@@ -29,6 +29,8 @@ export interface PlayerView {
   }[]
   status: 'ready' | 'busy' | 'paused' | 'error'
   canInterrupt?: boolean
+  /** Only the current input's committed ID, while NPC follow-up can be interrupted. No world metadata. */
+  inputProgress?: { actionId: string; committed: true } | null
   /** In-scene roles currently forming a response; off-scene roles are never listed. */
   responders?: string[]
   expression?: { speech: 'free' | 'none' | 'choices'; speechChoices: string[]; narration: boolean }
@@ -134,6 +136,8 @@ export function playerViewPatch(before: PlayerView, after: PlayerView): Record<s
   ] as const) {
     if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) changes[key] = after[key]
   }
+  if (JSON.stringify(before.inputProgress) !== JSON.stringify(after.inputProgress))
+    changes.inputProgress = after.inputProgress ?? null
   if (JSON.stringify(before.history) !== JSON.stringify(after.history)) {
     const prefix =
       before.history.length <= after.history.length &&

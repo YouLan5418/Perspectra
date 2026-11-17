@@ -152,6 +152,10 @@ it('loads actual Cordis communication and autonomy replacements, preserving send
     .map(event => ((event.data as WorldJsonObject).value as WorldJsonObject).observerId)
   expect(new Set(receivers)).toEqual(new Set(['character:friend', 'character:player']))
   expect(currentLocation(f.events(), 'character:friend')).toBe('location:back-room')
+  // Delivery is a normal response even when autonomy is also due. A later self-only
+  // input exercises the independent autonomous provider without giving it player speech.
+  expect(f.requests.some(request => (request.context as WorldJsonObject)?.autonomy !== undefined)).toBe(false)
+  await f.runtime.submit('/act speak {"text":"我继续自己的事。","scope":"self"}')
   expect(
     f.requests.some(
       request => ((request.context as WorldJsonObject)?.autonomy as WorldJsonObject)?.instruction === '外部自主指引',

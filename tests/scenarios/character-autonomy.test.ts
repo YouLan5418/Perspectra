@@ -332,7 +332,7 @@ it('gives the declared expressions to that character alone and carries its pick 
   ])
 })
 
-it('merges a present role ordinary response into its autonomous opportunity and caps author requests', async () => {
+it('lets a present role answer normally and absorbs the overlapping autonomous opportunity', async () => {
   const f = await fixture(role => {
     role.opportunities = 5
   })
@@ -344,7 +344,7 @@ it('merges a present role ordinary response into its autonomous opportunity and 
   f.setDecision(() => ({ decision: 'abstain' }))
   await f.runtime.submit('现在同场交谈')
   expect(f.requests.filter(input => actor(input) === 'character:friend')).toHaveLength(1)
-  expect(autonomous(f.requests)).toHaveLength(1)
+  expect(autonomous(f.requests)).toHaveLength(0)
 }, 60_000)
 
 it.each(['location', 'interaction', 'target'])(
@@ -564,7 +564,7 @@ it('serializes co-located ordinary and autonomous roles while keeping each auton
   const state = await f.runtime.submit('同场各自安排')
   expect(state.error).toBe(false)
   expect(peak).toBe(1)
-  expect(autonomous(f.requests)).toHaveLength(2)
+  expect(autonomous(f.requests)).toHaveLength(1)
   expect(f.requests.filter(input => actor(input) === 'character:friend')).toHaveLength(2)
   expect(f.requests.filter(input => actor(input) === 'character:companion')).toHaveLength(1)
 }, 60000)
@@ -577,7 +577,7 @@ it('reserves the shared autonomous budget before dispatching multiple due roles'
     { autonomyNpcCalls: 3, autonomyReactionWaves: 0 },
   )
   f.setDecision(input => (input.continuation ? { decision: 'abstain' } : move('location:back-room')))
-  const state = await f.runtime.submit('自行安排')
+  const state = await f.runtime.submit('/act speak {"text":"自行安排","scope":"self"}')
   expect(state.error).toBe(false)
   expect(state.debug.autonomy).toMatchObject({ autonomousCalls: 2, terminalReason: 'call_limit' })
   expect(f.requests.map(actor)).toEqual(['character:companion', 'character:companion'])
