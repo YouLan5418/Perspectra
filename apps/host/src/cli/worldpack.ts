@@ -90,9 +90,32 @@ try {
         ) + '\n',
       )
     }
+  } else if (args[0] === 'catalog') {
+    const { listAuthoringCapabilities, describeAuthoringCapability } = await import('../authoring-catalog.ts')
+    const usage = 'worldpack catalog list | worldpack catalog detail <id>'
+    let result
+    if (args.length === 2 && args[1] === '--help') result = { command: 'catalog.help', usage }
+    else if (args.length === 2 && args[1] === 'list')
+      result = { command: 'catalog.list', ...listAuthoringCapabilities() }
+    else if (args.length === 3 && args[1] === 'detail')
+      result = { command: 'catalog.detail', ...describeAuthoringCapability(args[2]!) }
+    else throw new TypeError(usage)
+    process.stdout.write(JSON.stringify(result) + '\n')
   } else if (args[0] === 'editor') {
     const { runEditorCli } = await import('../editor/cli.ts')
     process.stdout.write(JSON.stringify(await runEditorCli(args.slice(1))) + '\n')
+  } else if (args[0] === 'accept') {
+    if (!args[1] || !args[2] || (args.length > 3 && (args[3] !== '--only' || args.length === 4)))
+      throw new TypeError('usage: worldpack accept <export-dir> <manifest.json> [--only <case-id> ...]')
+    const { runAcceptance } = await import('../simulation/acceptance.ts')
+    try {
+      const { report, exitCode } = await runAcceptance(args[1], args[2], args.slice(4))
+      process.stdout.write(JSON.stringify(report) + '\n')
+      process.exitCode = exitCode
+    } catch {
+      // Filesystem and parser errors may contain local paths or the contents of author inputs.
+      throw new TypeError('验收清单、筛选或临时目录无效。请在本机核对输入。')
+    }
   } else if (args[0] === 'simulate') {
     if (args.length !== 3) throw new TypeError('usage: worldpack simulate <source> <scenario.json>')
     const { parseScenario, runScenario } = await import('../simulation/scenario.ts')

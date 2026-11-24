@@ -156,6 +156,8 @@ export async function executeWorldPackCli(args: readonly string[], options: Worl
     return output({
       command: 'help',
       excerpt: 'worldpack excerpt --help: export a committed story excerpt to a new local Markdown or JSON file.',
+      catalog:
+        'worldpack catalog list | worldpack catalog detail <id>: read this build’s authoring definitions; pack and live Host availability are not evaluated.',
       editor: 'worldpack editor --help: open, edit, play or export a source pack; serve opens the authoring UI.',
       usage: USAGE,
       output: 'One JSON line on stdout on success; ErrorEnvelope JSON on stderr and exit code 1 on failure.',
@@ -165,6 +167,8 @@ export async function executeWorldPackCli(args: readonly string[], options: Worl
       activate: 'Initialize local databases only; does not start the game Host or load Host-side extensions.',
       presets:
         'preset validate <file> accepts native library exchanges; --pack requires a bare RolePreset. Checks fields, macros and regex syntax, not style quality.',
+      accept:
+        'worldpack accept <export-dir> <manifest.json> [--only <case-id> ...]: 0 selected checks passed, 1 input/Host error, 2 acceptance failed. Only a full run can pass delivery.',
       simulate:
         'worldpack simulate <dir> <scenario.json>: run gameplay assertions in the Host using a scripted model. A failed scenario exits with code 2.',
     })

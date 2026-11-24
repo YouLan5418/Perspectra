@@ -206,6 +206,9 @@ Interaction 定义和绑定提供玩法可选行为，规则负责重要状态�
 
 作者可用 `worldpack simulate <源目录> <剧本.json>` 验证活动触发与结果。Host 读取当前草稿，在临时副本中启动正式运行时，用脚本模型执行步骤。结果包含动作裁定、状态变化与各角色收到的观察，剧本断言失败时退出码为 2。[剧本执行](../../../apps/host/src/simulation/scenario.ts) · [临时副本与运行时](../../../apps/host/src/simulation/simulation.ts)
 
+2026-11-22 源码新增 `worldpack accept <导出目录> <清单.json> [--only <用例ID> ...]`。例如验收门廊空手不能拆信，先用玩家的正式候选检查开信操作，再在有刀新档检查实际裁定。清单对导出内容取临时副本，每个剧本在独立 Host 新档执行同一套场景断言；交接报告只投影必验 ID、执行状态和输入身份。全跑且必验项都有证据才可交付。[验收入口](../../../apps/host/src/simulation/acceptance.ts) · [创作者用法](../../../skills/perspectra-creator/references/gameplay.md#交付验收)
+
+
 编辑器的活动流程图、规则与 RPG 配置还可在对应表单试玩。角色对白与表现仍需用真实模型验收。[活动编辑](../guides/activity-editor.md) · [工作台](../guides/world-workbench.md)
 
 物品记录可以直接查看一把钥匙在哪张地图掉落、哪个出口需要它，并跳转到相应配置。工作台和 CLI 共用[物品用途查询](../../../apps/host/src/editor/item-uses.ts)和[物品操作保存](../../../apps/host/src/editor/item-actions.ts)。[掉落与通行试玩](../../../apps/host/src/editor/rpg-exit-play.ts)在导出的临时包内经过玩家实际可用的战斗、拿起、开锁和移动入口，并核对拒绝原因和抵达地点。
@@ -320,3 +323,9 @@ SQLite 逻辑分叉在同一写事务中检查游标、创建分支、复制选�
 有人在现场目击招工告示，后来者到场时只看到“查看告示栏上的告示”。在当前场景具备访问资格、已有该次张贴的个人观察且没有前台活动时，玩家可以选择“报名”，也可以直接离开。已报名者可在同一告示栏放弃一次。此版本的放弃为终态，告示持续开放。实验提案只可增加固定值 `commission: "signup"`，与正文在同一条登记回执中保存。每次张贴有独立报名簿，报名键由实际发生 ID 和绑定角色组成。Host 在持有写入租约时复查条件，将报名或放弃以及引用的观察序号写为一份回合凭据。读档、分叉和菜单从当前有效前缀重建。世界包原有委托继续使用编译活动及自身的见证门槛。此模板只记录个人报名进度。[报名裁定](../../../apps/host/src/runtime/notice-commission.ts)
 
 正式存档继续使用 v21。新安装的隔离实验使用 `user_version=21003`，支持可报名告示，上一版 Host 会拒绝打开。已有 21001 实验档维持登记和双游标恢复，21002 维持张贴与阅读；两者都拒绝登记带报名标记的告示。安装对象须是已停止旧写入者的独立测试副本。没有登记的旧节点按空前缀恢复；早期未标记实验库如已有登记，新 Host 会拒绝打开，保留原件供对应实验版本读取。
+
+## 创作能力目录
+
+作者要做「第二回合响钟，在场角色听见」时，`worldpack catalog list` 可发现定时告示，`catalog detail official-world-events/scheduled-notice` 返回包级布尔状态依赖、受众与验证步骤。另有遭遇与委托表、通信联系人。稳定 ID 由提供者 ID 和功能键构成，定义版本独立于提供者版本。provider.version 对应包清单要匹配的插件版本；运行时服务有各自版本。新字段可向后兼容扩展，破坏性定义修改需提升定义版本。
+
+只读查询投影随构建的官方插件描述。事件和候选表的字段来自解析器，通信配置取插件的 schema。结果标记 `coverage: partial`，并保留包和实时 Host 的待核对状态。Host 侧适配器可从 `@perspectra/host/authoring-catalog` 调用 `listAuthoringCapabilities()` 和 `describeAuthoringCapability(id)`，按 ID 和版本复用查询结果，在自己的上下文另行核对安装、包选择、分支授权及实时可用性。CLI 查询不读取作品或存档，也不附加 Host 会话。现有作者工具用 `editor event-candidates`、`editor tables`、`editor communication` 查询具体作品，再用正式导出验证。[只读查询](../../../apps/host/src/authoring-catalog.ts) · [插件描述](../../../apps/host/src/official-pack-metadata.ts)
