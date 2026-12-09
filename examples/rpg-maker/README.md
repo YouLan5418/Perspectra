@@ -11,7 +11,7 @@
 | [PerspectraBridge.js](PerspectraBridge.js) | 作者 MZ 工程的 `js/plugins`，在插件管理器中启用；保留此文件名 | 连接桌面桥，读取队员视图、接收白名单事件请求、请求 AI 同伴处理 |
 | [rpg-maker-bridge.mjs](../host-plugins/rpg-maker-bridge.mjs) 和 [transport.mjs](../host-plugins/rpg-maker/transport.mjs) | Perspectra 本地宿主插件目录，两个文件按原相对位置一起保留 | 提供 `rpg-maker@0.1.0` 能力及底层 `ctx.rpgMaker` 服务，一个游戏只绑定一个世界会话 |
 | [pack-module.js](pack-module.js) 和 [plugins.example.json](plugins.example.json) | 按下节复制到世界包并登记资产 | 以本人私有状态记录已确认视图；事件请求仅确认排队 |
-| [桥接测试](../../tests/apps/host/src/rpg-maker-bridge.test.ts) | 本仓库 | 真实 Cordis、真实 TCP、真实桥接脚本；RPG Maker 对象使用小型接口替身 |
+| [桥接测试](../../tests/desktop/rpg-maker-bridge.test.ts) | 本仓库 | 真实 Cordis、真实 TCP、真实桥接脚本；RPG Maker 对象使用小型接口替身 |
 
 这条路径走 Cordis 能力入口（上一轮的 `ctx.gameplay` 规则生成器已删除）。外部游戏运行时是异步、有独立生命周期的进程，不能装进每个 hook 100ms 的同步活动脚本里。
 
@@ -26,6 +26,7 @@ const result = await ctx.rpgMaker.queueCommonEvent(1, 2)
 - `observe(actorId)` 要求该角色在 RPG Maker 当前队伍里，只返回该队员的 ID、名称、HP / MP、当前地图 ID、战斗是否进行，以及已出现敌人的名称和生存状态。不读取全部开关、变量、存档、隐藏敌人或其他队员 HP / MP。
 - `queueCommonEvent(actorId, eventId)` 只允许作者在 MZ 插件参数里列出的公共事件。队员不存在、事件未列入白名单、正在战斗、地图事件执行中或已有预留公共事件时拒绝。
 - `{ queued: true }` 只表示请求已交给 RPG Maker 的公共事件队列，**不表示事件已经执行，更不证明伤害、移动或奖励已发生**。
+- 请配套更新 Host 侧桥接和 MZ 工程的 `js/plugins/PerspectraBridge.js`。游戏忙碌、队员不在场或事件不在白名单时，新版 MZ 会明确告知命令未入队；玩家解除限制后可以在同一世界重新操作。旧版只有错误码，不能证明命令未入队；断线、超时和执行中抛错也都保留“结果未知”，不会自动重发。断线时，与该连接绑定的角色请求会取消，重连后需发起新的请求。
 - `connected` 表示当前连接存在。断线和超时使未完成请求明确失败；不会自动重试可能已经被游戏接收的命令。
 
 底层服务仅供可信原生代码使用。包模块通过 `rpg-maker/observe`（空参数）及 `rpg-maker/queue-common-event`（`{eventId}`）调用。调用者由宿主绑定到 `config.actors` 中的 MZ 队员，模型不能用参数指定另一个队员。示例将观察提交为本人已确认的 `rm-view` 状态，不同步宿主地点、物品或 HP 真值。返回 queued 时宿主不运行完成裁定。

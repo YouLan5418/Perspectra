@@ -35,7 +35,9 @@
     for (const work of decisions.values()) { clearTimeout(work.timer); work.reject(new Error('BRIDGE_DISCONNECTED')) }
     decisions.clear()
   }
-  const fail = code => { throw new Error(code) }
+  // Only guards before the engine write may issue a definitive negative receipt.
+  class PreflightRejection extends Error {}
+  const fail = code => { throw new PreflightRejection(code) }
   const actor = id => {
     if (!Number.isSafeInteger(id) || id < 1) fail('INVALID_ACTOR')
     const found = $gameParty.members().find(member => member.actorId() === id)
@@ -61,7 +63,8 @@
       if (!Number.isSafeInteger(id) || !allowed.has(id) || !$dataCommonEvents[id]) fail('EVENT_NOT_ALLOWED')
       // Battle AI input needs a separate engine-verified adapter; do not guess at BattleManager internals.
       if ($gameParty.inBattle() || $gameMap.isEventRunning() || $gameTemp.isCommonEventReserved()) fail('GAME_BUSY')
-      $gameTemp.reserveCommonEvent(id)
+      try { $gameTemp.reserveCommonEvent(id) }
+      catch { throw new Error('ENGINE_REQUEST_FAILED') }
       return { queued: true, eventId: id }
     }
     fail('METHOD_NOT_ALLOWED')
@@ -101,6 +104,7 @@
         reject(new Error('BRIDGE_DISCONNECTED'))
       })
       peer.on('data', chunk => {
+        if (socket !== peer) return
         buffer += chunk
         if (Buffer.byteLength(buffer) > 65536) { peer.destroy(); return }
         let newline
@@ -124,8 +128,12 @@
             const result = handle(message)
             peer.write(JSON.stringify({ id: message.id, ok: true, result }) + '\n')
           } catch (error) {
-            const code = /^[A-Z_]{1,60}$/.test(error.message) ? error.message : 'ENGINE_REQUEST_FAILED'
-            peer.write(JSON.stringify({ id: message?.id, ok: false, error: code }) + '\n')
+            // An exception in reserveCommonEvent can occur after it changed game state.
+            const refused = error instanceof PreflightRejection
+            peer.write(JSON.stringify({ id: message?.id, ok: false,
+              error: refused ? error.message : 'ENGINE_REQUEST_FAILED',
+              ...(refused && message?.method === 'common-event' ? { completion: 'rejected' } : {}),
+            }) + '\n')
           }
         }
       })

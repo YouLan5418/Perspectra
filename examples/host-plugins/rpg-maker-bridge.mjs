@@ -1,4 +1,4 @@
-import { createRpgMakerBridge } from './rpg-maker/transport.mjs'
+import { createRpgMakerBridge, RpgMakerPreflightRejection } from './rpg-maker/transport.mjs'
 
 // The lowest host API this plugin needs (packages/plugin-sdk); an older or newer-major host skips it.
 export const hostApi = '2.0'
@@ -39,7 +39,12 @@ export default async function rpgMakerBridge(ctx) {
           const engineActor = actors[actorId]
           if (!engineActor) throw new TypeError('Character is not mapped to an RPG Maker actor')
           if (method === 'observe') return { completion: 'completed', data: await bridge.observe(engineActor) }
-          return { completion: 'queued', data: await bridge.queueCommonEvent(engineActor, args.eventId) }
+          try {
+            return { completion: 'queued', data: await bridge.queueCommonEvent(engineActor, args.eventId) }
+          } catch (error) {
+            if (error instanceof RpgMakerPreflightRejection) return { completion: 'rejected', data: null }
+            throw error
+          }
         },
         async close() { unbind() },
       }

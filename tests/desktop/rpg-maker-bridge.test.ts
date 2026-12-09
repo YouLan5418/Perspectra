@@ -1,20 +1,25 @@
 import { Context } from '@deepseek-ai/cordis'
 import { createConnection, type Socket } from 'node:net'
 import { once } from 'node:events'
-import { readFileSync } from 'node:fs'
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createContext, Script } from 'node:vm'
 import { afterEach, expect, it, vi } from 'vitest'
 import { brandId } from '@perspectra/sdk/contracts'
 import { HostCapabilities } from '../../apps/host/src/host-capabilities.ts'
 
+import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
+import { startStubModel } from '../support/stub-model.ts'
+
 interface Bridge {
   port: number
   connected: boolean
   observe(actorId: number): Promise<unknown>
   queueCommonEvent(actorId: number, eventId: number): Promise<unknown>
+  bindCharacterRequester(callback: (actor: number, signal: AbortSignal) => Promise<unknown>): () => void
   close(): Promise<void>
 }
 interface EnginePlugin {
@@ -53,7 +58,7 @@ async function cordis() {
   return { ctx, owner, capabilities, bridge: ctx.get('rpgMaker') as Bridge }
 }
 
-function engine(bridge: Bridge, secret = token) {
+function engine(bridge: Bridge, secret = token, afterReserve?: () => void) {
   let inBattle = true,
     running = false,
     reserved = 0
@@ -97,6 +102,7 @@ function engine(bridge: Bridge, secret = token) {
       isCommonEventReserved: () => reserved !== 0,
       reserveCommonEvent: (id: number) => {
         reserved = id
+        afterReserve?.()
       },
     },
   })
@@ -107,6 +113,9 @@ function engine(bridge: Bridge, secret = token) {
     client,
     commands,
     reserved: () => reserved,
+    consume: () => {
+      reserved = 0
+    },
     map: () => {
       inBattle = false
     },
@@ -189,6 +198,11 @@ it('binds native capabilities to a world and routes MZ requests through the scop
     expect(requested).toEqual(['character:companion'])
     await expect(rm.client.requestCharacter(1)).rejects.toThrow('CHARACTER_REQUEST_FAILED')
     expect(requested).toHaveLength(1)
+    expect(await session.invoke('rpg-maker', 'queue-common-event', { eventId: 2 }, 'character:companion')).toEqual({
+      completion: 'rejected',
+      data: null,
+    })
+    expect(session.resultUnknown).toBe(false)
     rm.map()
     expect(await session.invoke('rpg-maker', 'queue-common-event', { eventId: 2 }, 'character:companion')).toEqual({
       completion: 'queued',
@@ -200,6 +214,69 @@ it('binds native capabilities to a world and routes MZ requests through the scop
   await expect(rm.client.requestCharacter(2)).rejects.toThrow('CHARACTER_REQUEST_FAILED')
 })
 
+it('leaves the same world playable after MZ refuses, but not after an ambiguous post-write error', async () => {
+  const { bridge, capabilities } = await cordis()
+  let writes = 0,
+    failAfterWrite = false
+  const rm = engine(bridge, token, () => {
+    writes++
+    if (failAfterWrite) throw new Error('GAME_BUSY') // An engine extension threw after reserving the event.
+  })
+  await rm.client.connect()
+  const root = mkdtempSync(join(tmpdir(), 'perspectra-mz-receipts-'))
+  const model = await startStubModel()
+  let runtime: WorldHostRuntime | undefined
+  try {
+    const packPath = join(root, 'pack')
+    cpSync('examples/world-packs/plugin-capabilities-demo', packPath, { recursive: true })
+    cpSync('examples/rpg-maker/pack-module.js', join(packPath, 'plugins/rpg-maker.js'))
+    cpSync('examples/rpg-maker/plugins.example.json', join(packPath, 'plugins.json'))
+    const file = join(packPath, 'worldpack.source.json')
+    const manifest = JSON.parse(readFileSync(file, 'utf8'))
+    manifest.assetFiles = ['plugins.json', 'plugins/rpg-maker.js']
+    delete manifest.scripts
+    writeFileSync(file, JSON.stringify(manifest))
+    runtime = await WorldHostRuntime.create({
+      packPath,
+      dataDirectory: join(root, 'data'),
+      capabilities,
+      models: model.models,
+    })
+    const queue = () =>
+      runtime!.perform({
+        actionType: 'interact',
+        parameters: {
+          bindingId: 'status',
+          definitionRef: { id: 'status:rm-event', version: 1 },
+          targetRef: { kind: 'character', id: 'character:player' },
+          arguments: { eventId: 2 },
+        },
+      })
+    await expect(queue()).rejects.toThrow('外部程序已拒绝')
+    expect(writes).toBe(0)
+    rm.map()
+    await queue()
+    expect(rm.reserved()).toBe(2)
+    expect(writes).toBe(1)
+    rm.consume()
+    failAfterWrite = true
+    await expect(queue()).rejects.toThrow('ENGINE_REQUEST_FAILED')
+    expect(rm.reserved()).toBe(2)
+    expect(writes).toBe(2)
+    rm.consume()
+    failAfterWrite = false
+    await expect(queue()).rejects.toThrow('外部执行结果尚未确认')
+    expect(writes).toBe(2)
+  } finally {
+    try {
+      await runtime?.close()
+    } finally {
+      await model.close()
+      rmSync(root, { recursive: true, force: true, maxRetries: 3 })
+    }
+  }
+}, 60_000)
+
 async function peer(bridge: Bridge) {
   const socket = createConnection({ host: '127.0.0.1', port: bridge.port })
   sockets.push(socket)
@@ -209,6 +286,20 @@ async function peer(bridge: Bridge) {
   await ready
   return socket
 }
+
+it("treats an older peer's unmarked GAME_BUSY as unknown, not a preflight refusal", async () => {
+  const bridge = await createBridge({ token })
+  bridges.push(bridge)
+  const old = await peer(bridge)
+  const incoming = once(old, 'data')
+  const outcome = bridge.queueCommonEvent(1, 2).catch(error => error)
+  const { id } = JSON.parse(String((await incoming)[0]))
+  old.write(JSON.stringify({ id, ok: false, error: 'GAME_BUSY' }) + '\n')
+  const error = await outcome
+  expect(error).toBeInstanceOf(Error)
+  expect((error as Error).constructor).toBe(Error)
+  expect((error as Error).message).toContain('GAME_BUSY')
+})
 
 it('rejects in-flight requests and closes its listener when Cordis unloads the bridge', async () => {
   const { bridge, owner } = await cordis()
@@ -220,6 +311,52 @@ it('rejects in-flight requests and closes its listener when Cordis unloads the b
   await closed
   expect(bridge.connected).toBe(false)
   await expect(bridge.observe(1)).rejects.toThrow('not connected')
+})
+
+it("releases only the timed-out peer's character opportunity before a new session is used", async () => {
+  const bridge = await createBridge({ token, timeoutMs: 300 })
+  bridges.push(bridge)
+  const oldStarted = Promise.withResolvers<AbortSignal>()
+  const oldResult = Promise.withResolvers<string>()
+  const nextStarted = Promise.withResolvers<AbortSignal>()
+  const nextResult = Promise.withResolvers<string>()
+  const calls: number[] = []
+  bridge.bindCharacterRequester(async (actor, signal) => {
+    calls.push(actor)
+    if (calls.length === 1) {
+      oldStarted.resolve(signal)
+      return oldResult.promise
+    }
+    nextStarted.resolve(signal)
+    return nextResult.promise
+  })
+  const old = await peer(bridge)
+  const command = once(old, 'data')
+  old.write(JSON.stringify({ type: 'request-character', id: 1, actorId: 1 }) + '\n')
+  const oldSignal = await oldStarted.promise
+  const timeout = expect(bridge.queueCommonEvent(1, 2)).rejects.toThrow('inspect the game before retrying')
+  expect(JSON.parse(String((await command)[0]))).toMatchObject({ method: 'common-event' })
+  await timeout
+  expect(oldSignal.aborted).toBe(true)
+  const fresh = await peer(bridge)
+  const messages: string[] = []
+  fresh.on('data', chunk => messages.push(String(chunk)))
+  fresh.write(JSON.stringify({ type: 'request-character', id: 1, actorId: 2 }) + '\n')
+  const nextSignal = await nextStarted.promise
+  oldResult.resolve('stale')
+  await new Promise<void>(done => setImmediate(done))
+  expect(nextSignal.aborted).toBe(false)
+  const reply = once(fresh, 'data')
+  nextResult.resolve('new')
+  await reply
+  expect(
+    messages
+      .join('')
+      .trim()
+      .split('\n')
+      .map(s => JSON.parse(s)),
+  ).toEqual([{ type: 'character-result', id: 1, ok: true, result: 'new' }])
+  expect(calls).toEqual([1, 2])
 })
 
 it('times out an unanswered command without retrying a potentially executed game event', async () => {

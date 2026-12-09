@@ -1,6 +1,10 @@
 import { createServer } from 'node:net'
 import { timingSafeEqual } from 'node:crypto'
 
+// Older peers and arbitrary engine exceptions have no definitive receipt.
+export class RpgMakerPreflightRejection extends Error {}
+const commandRefusals = new Set(['INVALID_ACTOR', 'ACTOR_NOT_IN_PARTY', 'EVENT_NOT_ALLOWED', 'GAME_BUSY'])
+
 /** Connection skeleton only. Remote results are not committed Perspectra facts. */
 export async function createRpgMakerBridge({ port = 0, token, timeoutMs = 5000 }) {
   if (!/^[a-f0-9]{64}$/i.test(token ?? '') || !Number.isInteger(port) || port < 0 || port > 65535 ||
@@ -17,6 +21,10 @@ export async function createRpgMakerBridge({ port = 0, token, timeoutMs = 5000 }
     for (const work of pending.values()) { clearTimeout(work.timer); work.reject(new Error('RPG Maker connection closed; inspect the game before retrying a command')) }
     pending.clear()
   }
+  const release = socket => {
+    if (peer !== socket) return
+    peer = undefined; rejectPending(); cancelDecision()
+  }
   const server = createServer(socket => {
     if (closed || peer) { socket.destroy(); return }
     sockets.add(socket)
@@ -26,9 +34,10 @@ export async function createRpgMakerBridge({ port = 0, token, timeoutMs = 5000 }
     socket.on('error', () => socket.destroy())
     socket.on('close', () => {
       clearTimeout(handshake); sockets.delete(socket)
-      if (peer === socket) { peer = undefined; rejectPending(); cancelDecision() }
+      release(socket)
     })
     socket.on('data', chunk => {
+      if (closed || (authenticated && peer !== socket)) return
       buffer += chunk
       if (Buffer.byteLength(buffer) > 65536) { socket.destroy(); return }
       let newline
@@ -65,7 +74,12 @@ export async function createRpgMakerBridge({ port = 0, token, timeoutMs = 5000 }
         if (!work || typeof message.ok !== 'boolean') { socket.destroy(); return }
         pending.delete(message.id); clearTimeout(work.timer)
         if (message.ok) work.resolve(message.result)
-        else work.reject(new Error('RPG Maker rejected the request: ' + (typeof message.error === 'string' && /^[A-Z_]{1,60}$/.test(message.error) ? message.error : 'INVALID_RESPONSE')))
+        else {
+          const code = typeof message.error === 'string' && /^[A-Z_]{1,60}$/.test(message.error) ? message.error : 'INVALID_RESPONSE'
+          const Reason = work.method === 'common-event' && message.completion === 'rejected' && commandRefusals.has(code)
+            ? RpgMakerPreflightRejection : Error
+          work.reject(new Reason('RPG Maker rejected the request: ' + code))
+        }
       }
     })
   })
@@ -79,11 +93,10 @@ export async function createRpgMakerBridge({ port = 0, token, timeoutMs = 5000 }
     const socket = peer, id = ++counter
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (peer === socket) peer = undefined
+        release(socket)
         socket.destroy()
-        rejectPending()
       }, timeoutMs)
-      pending.set(id, { resolve, reject, timer })
+      pending.set(id, { method, resolve, reject, timer })
       socket.write(JSON.stringify({ id, method, params }) + '\n')
     })
   }
@@ -100,9 +113,9 @@ export async function createRpgMakerBridge({ port = 0, token, timeoutMs = 5000 }
     close: async () => {
       if (closed) return
       closed = true
-      requester = undefined; cancelDecision()
+      requester = undefined
+      if (peer) release(peer)
       for (const socket of sockets) socket.destroy()
-      rejectPending()
       await new Promise((done, reject) => server.close(error => error ? reject(error) : done()))
     },
   }
