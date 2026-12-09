@@ -345,6 +345,39 @@ function provider(invoke: Awaited<ReturnType<CapabilityProvider['open']>>['invok
   }
 }
 
+it('correlates an outbound capability with the authoritative game action ID', async () => {
+  const observed: { method: string; actor: string; id: string | undefined }[] = []
+  const stub = provider(async (method, _args, actor, _signal, id) => {
+    observed.push({ method, actor, id })
+    return method === 'queue'
+      ? { completion: 'queued', data: {} }
+      : { completion: 'completed', data: { confirmed: true, actorId: actor } }
+  })
+  const f = await fixture({
+    provider: {
+      ...stub,
+      methods: { ...stub.methods, queue: { ...stub.methods.queue!, arguments: stub.methods.confirm!.arguments } },
+    },
+  })
+  await f.act('排队请求设备')
+  await f.act('请求设备确认')
+  f.setMode('perform')
+  await expect(f.ask(ALLY)).resolves.toMatchObject({ status: 'published' })
+  expect(observed.map(call => [call.method, call.actor])).toEqual([
+    ['queue', PLAYER],
+    ['confirm', PLAYER],
+    ['confirm', ALLY],
+  ])
+  expect(new Set(observed.map(call => call.id)).size).toBe(3)
+  for (const { id, actor } of observed) {
+    expect(typeof id).toBe('string')
+    expect(f.events().find(e => e.eventType === 'action.resolved' && obj(e.data).actionId === id)?.data).toMatchObject({
+      actorId: actor,
+      accepted: true,
+    })
+  }
+}, 60_000)
+
 it('rolls back invalid completion effects and prevents repeating an external effect after a local failure', async () => {
   let calls = 0
   const f = await fixture({

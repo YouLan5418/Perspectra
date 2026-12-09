@@ -33,7 +33,14 @@ export interface CapabilityWorld {
   ) => Promise<CapabilityObservationReceipt>
 }
 export interface CapabilityService {
-  invoke(method: string, args: WorldJsonObject, actorId: string, signal: AbortSignal): Promise<CapabilityOutcome>
+  /** Host action ID, when invoked by a declared game action. Correlation only, not a retry guarantee. */
+  invoke(
+    method: string,
+    args: WorldJsonObject,
+    actorId: string,
+    signal: AbortSignal,
+    actionId?: string,
+  ): Promise<CapabilityOutcome>
   close(): Promise<void>
 }
 export interface CapabilityProvider {

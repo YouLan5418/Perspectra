@@ -94,6 +94,10 @@ export default function myPlugin(ctx) {
 
 调用不接收外部系统伪造的 Context、角色知识或任意刺激文本。返回 `{status,calls,expressions}`；expressions 仅含本次新提交且玩家有权阅读的该角色表达，不返回心理、私有上下文或凭证。目前没有“提交一组外部合法技能供角色选择”的通用接口，RPG Maker 战斗接入仍需实际工程验证。
 
+### 出站动作的关联 ID
+
+在包内动作调用能力时，Host 会把已分配的 `actionId` 作为 `invoke(method, args, actorId, signal, actionId?)` 的第 5 个参数传给适配器。它与正式的 `action.resolved` ID 相同。只声明原先 4 个参数的适配器仍可使用。这个 ID 当前用于关联日志和回执，不代表异步终态补交已实现，也不能靠它自动重做结果不明的动作。
+
 ## 外部程序提交一次观察
 
 如果外部程序只是报告一条消息，而不是请求角色直接回应或修改游戏状态，请用能力作用域内的 `world.submitObservation`。它只对作者在 `plugins.json` 中为这个能力声明过观察类型的绑定开放，不添加 HTTP 端点，也不扩大 `ctx.worldEvents` 的订阅权限。

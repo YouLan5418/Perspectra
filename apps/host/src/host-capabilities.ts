@@ -232,6 +232,7 @@ export class CapabilitySession {
     args: WorldJsonObject,
     actorId: string,
     signal?: AbortSignal,
+    actionId?: string,
   ): Promise<CapabilityOutcome> {
     const binding = this.bindings.get(id),
       spec = binding?.provider.methods[method]
@@ -254,7 +255,7 @@ export class CapabilitySession {
     let onAbort!: () => void
     try {
       const outcome = await Promise.race([
-        binding.service.invoke(method, structuredClone(args), actorId, abort),
+        binding.service.invoke(method, structuredClone(args), actorId, abort, actionId),
         new Promise<never>((_resolve, reject) => {
           onAbort = () =>
             reject(

@@ -598,6 +598,7 @@ export class StatusRuntime {
             manifest,
             events,
             characterId: playerId,
+            actionId,
             asOfWorldSeq: head.headSeq,
             action: {
               actionType: 'interact',
