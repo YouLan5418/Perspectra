@@ -1,0 +1,10 @@
+{
+  "id": "unity-bridge-lab",
+  "name": "Unity Bridge Lab",
+  "version": "0.1.0",
+  "author": "Perspectra",
+  "description": "Loopback-only native adapter for the standalone Unity bridge demo.",
+  "services": [
+    "capabilities"
+  ]
+}
