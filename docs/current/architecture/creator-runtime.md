@@ -329,3 +329,9 @@ SQLite 逻辑分叉在同一写事务中检查游标、创建分支、复制选�
 作者要做「第二回合响钟，在场角色听见」时，`worldpack catalog list` 可发现定时告示，`catalog detail official-world-events/scheduled-notice` 返回包级布尔状态依赖、受众与验证步骤。另有遭遇与委托表、通信联系人。稳定 ID 由提供者 ID 和功能键构成，定义版本独立于提供者版本。provider.version 对应包清单要匹配的插件版本；运行时服务有各自版本。新字段可向后兼容扩展，破坏性定义修改需提升定义版本。
 
 只读查询投影随构建的官方插件描述。事件和候选表的字段来自解析器，通信配置取插件的 schema。结果标记 `coverage: partial`，并保留包和实时 Host 的待核对状态。Host 侧适配器可从 `@perspectra/host/authoring-catalog` 调用 `listAuthoringCapabilities()` 和 `describeAuthoringCapability(id)`，按 ID 和版本复用查询结果，在自己的上下文另行核对安装、包选择、分支授权及实时可用性。CLI 查询不读取作品或存档，也不附加 Host 会话。现有作者工具用 `editor event-candidates`、`editor tables`、`editor communication` 查询具体作品，再用正式导出验证。[只读查询](../../../apps/host/src/authoring-catalog.ts) · [插件描述](../../../apps/host/src/official-pack-metadata.ts)
+
+## 卡牌活动（2026-11-16）
+
+玩家支付攻击，另一席防御或第三席援助，等待点均可保存。`official-cards` 通过现有 `nativeGameplay` 展开原生操作，把持久纯牌局放入所属 Activity；公开桌面和本人私有数据分别投影，自定义舞台只提交既有操作。它不依赖 RPG，不增加 Core/SDK 服务。三个规则、固定公开响应包络、全树分叉验证与末端重新生成支持范围见[指南](../guides/cards.md)和[验收](../../superpowers/plans/2026-11-16-card-activity-foundation.md)。
+
+2026-11-16 奖励补验：卡牌样板通过作者显式 `reward` 配置，在竞价胜局的原生活动结果中同时提出 `cards-credit` 所属角色状态变化，终局和积分经公共执行器同事务提交。纯牌局引擎仍只产出结果，其他包默认无奖励状态。真实Host防重、节点/完整树恢复、分叉和无效奖励整批拒绝见[验收记录](../../superpowers/plans/2026-11-16-card-activity-foundation.md#奖励收口补验)。卡牌本版不支持末端重新生成，按用户确认不把它列为待修项；普通恢复与确定性重放继续支持。

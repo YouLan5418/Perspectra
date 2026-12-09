@@ -1,3 +1,4 @@
+import { officialCardsContent } from '@perspectra/plugins/cards'
 export { mapActivityKey } from '@perspectra/plugins/rpg'
 export { KnowledgeSelection } from '@perspectra/providers/knowledge'
 import { StatusScripts } from '@perspectra/providers/status'
@@ -72,6 +73,7 @@ export type AuthoringPackPlugin = PackPluginDescriptor & { readonly authoring?: 
 export const officialPackPlugins: readonly AuthoringPackPlugin[] = [
   officialRpgContent,
   officialTrpgContent,
+  officialCardsContent,
   { ...officialWorldEvents, authoring: [scheduledNotice] },
   { id: 'official-dice', version: '1', authoring: [encounterTables] },
   {
@@ -126,7 +128,7 @@ export const officialPackPlugins: readonly AuthoringPackPlugin[] = [
   // Existing source scripts remain explicitly opt-in until their authors migrate.
   { id: 'pack-scripts', version: '1' },
 ]
-export const officialPackContent = [officialRpgContent, officialTrpgContent, officialWorldEvents]
+export const officialPackContent = [officialRpgContent, officialTrpgContent, officialCardsContent, officialWorldEvents]
 
 /** Only derive the official RPG status declarations. Runtime content generators stay unopened. */
 export function authoringRpgModules(pack: CompiledWorldPackV5, read: (file: string) => string) {

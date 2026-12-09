@@ -8,7 +8,8 @@
     "./dice": "./src/dice/index.ts",
     "./pacing": "./src/pacing/index.ts",
     "./rpg": "./src/rpg/index.ts",
-    "./trpg": "./src/trpg/index.ts"
+    "./trpg": "./src/trpg/index.ts",
+    "./cards": "./src/cards/index.ts"
   },
   "dependencies": {
     "@perspectra/sdk": "workspace:*",
