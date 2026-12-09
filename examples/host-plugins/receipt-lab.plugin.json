@@ -1,0 +1,8 @@
+{
+  "id": "receipt-lab",
+  "name": "External Receipt Lab",
+  "version": "0.1.0",
+  "author": "Perspectra",
+  "description": "Loopback-only native capability adapter for the standalone receipt lab device.",
+  "services": ["capabilities"]
+}
