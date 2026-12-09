@@ -117,7 +117,12 @@ export const officialWorldOrder = [
   'characterLoop',
 ] as const
 
-const officialContent: readonly ContentGenerator[] = [officialRpgContent, officialTrpgContent, officialCardsContent, officialWorldEvents]
+const officialContent: readonly ContentGenerator[] = [
+  officialRpgContent,
+  officialTrpgContent,
+  officialCardsContent,
+  officialWorldEvents,
+]
 
 /** Direct hosts and the plugin loader share the same default choices and decision ordering. */
 export function composeWorldSeams(plugins: Partial<HostSeams> = {}) {
