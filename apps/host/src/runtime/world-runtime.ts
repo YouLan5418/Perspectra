@@ -157,7 +157,7 @@ import { modelCharacters, playerTranscript, sceneChangedAt } from './player-tran
 import { DEFAULT_RUNTIME_TUNING, type RuntimeTuning } from './runtime-tuning.ts'
 import { eventWakeupsPerWindow, WorldEventRuntime } from './world-events.ts'
 import { PackModules } from './pack-modules.ts'
-import { CapabilitySession, type CapabilityCatalog } from '../host-capabilities.ts'
+import { CapabilitySession, type CapabilityCatalog, type CapabilityHostWorld } from '../host-capabilities.ts'
 import { CORE_MEMORY_ID, llmTimeoutMs, type HostSeams, type ModelOptions } from '../official-bundle.ts'
 import { playerSchedulerSummary } from './scheduler-result.ts'
 import { createWorldReader } from './world-reader.ts'
@@ -395,6 +395,46 @@ export class WorldHostCore implements HostRuntime {
   async requestCharacter(characterId: string, signal?: AbortSignal): Promise<WorldJsonObject> {
     return WorldStore.withEventReadCache(() => this.#requestCharacter(characterId, signal))
   }
+  readonly #submitExternalObservation: NonNullable<CapabilityHostWorld['submitExternalObservation']> = (
+    source,
+    policy,
+    observation,
+    signal,
+  ) =>
+    WorldStore.withEventReadCache(async () => {
+      if (!this.#pluginsReady || !this.#worldEvents || this.#closing || signal.aborted)
+        return { admission: 'unavailable' }
+      if (this.#busy || this.#escaping || this.#paused || this.#roundHolds > 0 || this.#capabilities?.resultUnknown)
+        return { admission: 'busy' }
+
+      // Admit synchronously before acquiring the fenced writer. Do not open scheduler, activity or clock hooks.
+      this.#occupyHost()
+      try {
+        await this.#application.yieldWriter(this.#address)
+        const receipt = await this.#worldEvents.submitExternalObservation(
+          resolve(this.#dataDirectory, 'world.sqlite'),
+          source,
+          policy,
+          observation,
+          signal,
+        )
+        if (receipt.admission === 'accepted') {
+          try {
+            await this.#refresh()
+          } catch (error) {
+            // Acceptance is durable even if the projections need their normal next refresh.
+            console.warn(
+              '[external observation] committed; player projection refresh failed',
+              error instanceof Error ? error.name : '',
+            )
+          }
+        }
+        return receipt
+      } finally {
+        this.#releaseHost()
+      }
+    })
+
   /** Processes already committed stimuli through the normal engine; no player text or wait action is fabricated. */
   async processStimulus(afterSeq?: number): Promise<HostState> {
     return WorldStore.withEventReadCache(async () => {
@@ -811,9 +851,10 @@ export class WorldHostCore implements HostRuntime {
       })
       runtime.#gameplay.modules = modules
       if (modules) {
-        const scope = {
+        const scope: CapabilityHostWorld = {
           address: runtime.#address,
           worldVersion: runtime.#worldVersion,
+          submitExternalObservation: runtime.#submitExternalObservation,
           requestCharacter: (characterId: string, signal?: AbortSignal) =>
             runtime.requestCharacter(characterId, signal),
         }
@@ -918,17 +959,17 @@ export class WorldHostCore implements HostRuntime {
         runtime.#pacingEnabled =
           options.pacingEnabled ?? readPacingPreference(options.logicalDirectory ?? options.dataDirectory)
       await runtime.#openWakeups()
-      if (generated?.worldEvents) {
+      if (generated?.worldEvents || modules?.requirements.some(requirement => requirement.observations?.length)) {
         const store = new WorldStore(resolve(runtime.#dataDirectory, 'world.sqlite'))
         try {
-          const excluded = new Set(generated.gameplay.flatMap(g => g.states?.map(s => s.key) ?? []))
+          const excluded = new Set((generated?.gameplay ?? []).flatMap(g => g.states?.map(s => s.key) ?? []))
           for (const module of status?.moduleDefinitions ?? [])
             for (const row of (module.definition.statuses ?? []) as WorldJsonObject[]) excluded.add(String(row.key))
           const service = new WorldEventRuntime(
             store,
             runtime.#address,
             pack.packId,
-            generated.worldEvents,
+            generated?.worldEvents ?? { rules: [], grants: [] },
             options.plugins?.worldEventConsumers ?? [],
             status,
             excluded,

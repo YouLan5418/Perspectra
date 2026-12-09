@@ -5,9 +5,12 @@ import type {
   CapabilitiesApi,
   CapabilityListing,
   CapabilityMethod,
+  CapabilityObservation,
+  CapabilityObservationReceipt,
   CapabilityOutcome,
   CapabilityProvider,
   CapabilityWorld,
+  Witness,
 } from '@perspectra/sdk'
 
 // The plugin-facing shapes live in the SDK so the host cannot drift from what plugin authors are promised.
@@ -22,16 +25,31 @@ export class MissingCapabilityError extends TypeError {
   }
 }
 
+export interface InboundObservationPolicy {
+  readonly type: string
+  readonly location: string
+  readonly witnesses: readonly Witness[]
+  readonly wakeCharacters: readonly string[]
+}
+export type CapabilityHostWorld = Omit<CapabilityWorld, 'submitObservation'> & {
+  readonly submitExternalObservation?: (
+    source: { readonly id: string; readonly version: string },
+    policy: InboundObservationPolicy,
+    observation: CapabilityObservation,
+    signal: AbortSignal,
+  ) => Promise<CapabilityObservationReceipt>
+}
 export interface CapabilityRequirement {
   readonly id: string
   readonly version: string
   readonly required: boolean
   readonly config: WorldJsonObject
   readonly characters?: readonly string[]
+  readonly observations?: readonly InboundObservationPolicy[]
 }
 export interface CapabilityCatalog {
   list(): readonly CapabilityListing[]
-  attach(world: CapabilityWorld, requirements: readonly CapabilityRequirement[]): Promise<CapabilitySession>
+  attach(world: CapabilityHostWorld, requirements: readonly CapabilityRequirement[]): Promise<CapabilitySession>
 }
 
 /** Native providers are trusted. Their game sessions still receive only explicitly bound host operations. */
@@ -80,7 +98,7 @@ export class HostCapabilities extends Service implements CapabilityCatalog, Capa
   readonly list = () =>
     [...this.providers.values()].map(({ id, version, methods }) => ({ id, version, methods: structuredClone(methods) }))
   readonly attach = async (
-    world: CapabilityWorld,
+    world: CapabilityHostWorld,
     requirements: readonly CapabilityRequirement[],
   ): Promise<CapabilitySession> => {
     if (this.closed) throw new Error('Capability catalog is closed')
@@ -114,7 +132,7 @@ export class CapabilitySession {
   private readonly active = new Set<AbortController>()
   private constructor(private readonly disposed: () => void) {}
   static async open(
-    world: CapabilityWorld,
+    world: CapabilityHostWorld,
     requirements: readonly CapabilityRequirement[],
     providers: ReadonlyMap<string, CapabilityProvider>,
     disposed: () => void,
@@ -128,9 +146,26 @@ export class CapabilitySession {
           continue
         }
         const lifetime = new AbortController()
+        const submit = world.submitExternalObservation
+        const policies = new Map(requirement.observations?.map(policy => [policy.type, structuredClone(policy)]))
         const boundWorld: CapabilityWorld = {
-          ...world,
+          worldVersion: world.worldVersion,
           address: structuredClone(world.address),
+          ...(submit && policies.size
+            ? {
+                submitObservation: async (observation: CapabilityObservation, signal?: AbortSignal) => {
+                  if (session.closed || lifetime.signal.aborted) return { admission: 'unavailable' as const }
+                  const policy = policies.get(observation?.type)
+                  if (!policy) throw new TypeError('Observation type is not bound to this capability')
+                  return submit(
+                    { id: requirement.id, version: requirement.version },
+                    policy,
+                    observation,
+                    AbortSignal.any([session.lifetime.signal, lifetime.signal, ...(signal ? [signal] : [])]),
+                  )
+                },
+              }
+            : {}),
           requestCharacter: (characterId, signal) => {
             if (session.closed || lifetime.signal.aborted)
               return Promise.reject(new Error('Capability session is closed'))
@@ -153,7 +188,8 @@ export class CapabilitySession {
           lifetime,
           characters: [...(requirement.characters ?? [])],
         })
-        session.external ||= Object.values(provider.methods).some(method => method.effect === 'external')
+        session.external ||=
+          policies.size > 0 || Object.values(provider.methods).some(method => method.effect === 'external')
       }
       return session
     } catch (error) {

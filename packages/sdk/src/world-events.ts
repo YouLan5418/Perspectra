@@ -180,6 +180,19 @@ function sceneNotices(rule: Record<string, unknown>, pack: ContentPackFacts): Sc
     return { locations, text, ...(group.fromOperation === undefined ? {} : { fromOperation: id(group.fromOperation) }) }
   })
 }
+export function parseEventWitnesses(audience: unknown, entityIds: readonly string[]): Witness[] {
+  const members =
+    typeof audience === 'object' && audience && 'anyOf' in audience
+      ? list(object(audience, ['anyOf']).anyOf, eventLimits.maxAudienceMembers)
+      : [audience]
+  if (!members.length) throw new TypeError('world-events: empty anyOf')
+  return members.map((raw): Witness => {
+    if (raw === 'scene' || raw === 'global') return raw
+    const item = object(raw, ['holds']).holds
+    if (typeof item !== 'string' || !entityIds.includes(item)) throw new TypeError('world-events: unknown held item')
+    return { holds: item }
+  })
+}
 export function parseEventBook(raw: unknown, pack: ContentPackFacts): EventBook {
   const book = object(raw, worldEventFields.book)
   const rules = list(book.rules, eventLimits.maxRules).map((entry): EventRule => {
@@ -197,18 +210,7 @@ export function parseEventBook(raw: unknown, pack: ContentPackFacts): EventBook 
     if (rule.duringActivity !== undefined && (rule.trigger !== 'paced' || typeof rule.duringActivity !== 'boolean'))
       throw new TypeError('world-events: duringActivity requires a paced rule and a boolean')
     const audience = rule.audience === undefined ? 'scene' : rule.audience
-    const members =
-      typeof audience === 'object' && audience && 'anyOf' in audience
-        ? list(object(audience, ['anyOf']).anyOf, eventLimits.maxAudienceMembers)
-        : [audience]
-    if (!members.length) throw new TypeError('world-events: empty anyOf')
-    const witnesses = members.map((raw): Witness => {
-      if (raw === 'scene' || raw === 'global') return raw
-      const item = object(raw, ['holds']).holds
-      if (typeof item !== 'string' || !pack.entityIds.includes(item))
-        throw new TypeError('world-events: unknown held item')
-      return { holds: item }
-    })
+    const witnesses = parseEventWitnesses(audience, pack.entityIds)
     const wakeCharacters =
       rule.wakeCharacters === undefined
         ? undefined

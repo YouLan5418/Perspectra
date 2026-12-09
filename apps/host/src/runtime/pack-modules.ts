@@ -5,6 +5,7 @@ import { relative, resolve } from 'node:path'
 import { canonicalizeWorldJson, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import type { RulebookResolution, RulebookResolutionContext } from '@perspectra/core/kernel'
 import type { CompiledWorldPackV5 } from '@perspectra/world-pack'
+import { parseEventWitnesses, worldEventType } from '@perspectra/sdk'
 import {
   CAPABILITY_PENDING,
   MissingCapabilityError,
@@ -12,6 +13,7 @@ import {
   type CapabilityOutcome,
   type CapabilityRequirement,
   type CapabilitySession,
+  type InboundObservationPolicy,
 } from '../host-capabilities.ts'
 import { actorWorldView } from '@perspectra/core'
 import type { StatusRuntime } from './status-runtime.ts'
@@ -22,6 +24,37 @@ const object = (value: unknown): WorldJsonObject => {
   return value as WorldJsonObject
 }
 const name = (value: unknown) => typeof value === 'string' && /^[a-z][a-z0-9-]{0,40}$/u.test(value)
+function observationPolicies(value: unknown, pack: CompiledWorldPackV5): readonly InboundObservationPolicy[] {
+  if (!Array.isArray(value) || !value.length || value.length > 16)
+    throw new TypeError('Expected 1–16 external observation policies')
+  const types = new Set<string>()
+  return value.map(entry => {
+    const policy = object(entry),
+      type = worldEventType(policy.type)
+    const wakeCharacters = policy.wakeCharacters === undefined ? [] : policy.wakeCharacters
+    if (
+      Object.keys(policy).some(key => !['type', 'location', 'audience', 'wakeCharacters'].includes(key)) ||
+      typeof policy.location !== 'string' ||
+      !pack.content.locations.some(location => location.locationId === policy.location) ||
+      !Array.isArray(wakeCharacters) ||
+      wakeCharacters.length > 8 ||
+      new Set(wakeCharacters).size !== wakeCharacters.length ||
+      !wakeCharacters.every(id => typeof id === 'string' && pack.content.characters.some(c => c.characterId === id)) ||
+      types.has(type)
+    )
+      throw new TypeError('Invalid or duplicate external observation policy: ' + type)
+    types.add(type)
+    return {
+      type,
+      location: policy.location,
+      witnesses: parseEventWitnesses(
+        policy.audience === undefined ? 'scene' : policy.audience,
+        pack.content.entities.map(entity => entity.entityId),
+      ),
+      wakeCharacters: wakeCharacters as string[],
+    }
+  })
+}
 type ModuleImplementation =
   | { readonly source: string }
   | { readonly module: import('@perspectra/sdk').StatusModuleHooks }
@@ -156,20 +189,33 @@ export class PackModules {
       for (const value of item.capabilities) {
         const requirement = object(value)
         if (
-          Object.keys(requirement).sort().join() !== 'config,id,required,version' ||
+          Object.keys(requirement)
+            .filter(key => key !== 'observations')
+            .sort()
+            .join() !== 'config,id,required,version' ||
           !name(requirement.id) ||
           typeof requirement.version !== 'string' ||
           typeof requirement.required !== 'boolean'
         )
           throw new TypeError('Invalid module capability requirement')
-        object(requirement.config)
-        const typed = requirement as unknown as CapabilityRequirement,
+        const typed: CapabilityRequirement = {
+            id: String(requirement.id),
+            version: requirement.version,
+            required: requirement.required,
+            config: object(requirement.config),
+            ...(requirement.observations === undefined
+              ? {}
+              : { observations: observationPolicies(requirement.observations, pack) }),
+          },
           prior = requirements.get(typed.id)
         if (
           prior &&
           (prior.version !== typed.version ||
             prior.required !== typed.required ||
-            !Buffer.from(canonicalizeWorldJson(prior.config)).equals(Buffer.from(canonicalizeWorldJson(typed.config))))
+            !Buffer.from(canonicalizeWorldJson(prior.config)).equals(
+              Buffer.from(canonicalizeWorldJson(typed.config)),
+            ) ||
+            JSON.stringify(prior.observations) !== JSON.stringify(typed.observations))
         )
           throw new TypeError('Conflicting module capability requirement: ' + typed.id)
         requirements.set(typed.id, typed)

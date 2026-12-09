@@ -1,11 +1,20 @@
 import { commissionSource, NoticeCommissions, type BoardOperation } from './notice-commission.ts'
 import { localWitnesses, NoticeBoard } from './notice-board.ts'
 import { firstPackTimeCrossing } from './pack-time.ts'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { activityProgress, executeWorldRound, type WorldRoundEffects, type WorldRoundSnapshot } from '@perspectra/core'
 import { currentCharacterLifecycle, currentEntityState } from '@perspectra/core/kernel'
 import { WorldStore, WriterLeaseService, type NoticeReceipt } from '@perspectra/core/store'
-import type { BooleanWrite, EventBook, EventGrant, EventRule, WorldEventEnvelope } from '@perspectra/sdk'
+import type {
+  BooleanWrite,
+  CapabilityObservation,
+  CapabilityObservationReceipt,
+  EventBook,
+  EventGrant,
+  EventRule,
+  WorldEventEnvelope,
+} from '@perspectra/sdk'
+import type { InboundObservationPolicy } from '../host-capabilities.ts'
 import {
   playerRoundNumber,
   type WorldAddress,
@@ -18,6 +27,8 @@ import type { StatusRuntime } from './status-runtime.ts'
 import type { EventRuleCheck, InspectedEventRule } from './creator-inspection.ts'
 
 const source = 'host.world-events/v1'
+const externalObservationSource = 'host.external-observation/v1'
+const observationHash = (value: readonly unknown[]) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 export const eventWakeupsPerWindow = 4
 type WakeStatus = 'pending' | 'claimed' | 'completed'
 interface EventWake {
@@ -40,7 +51,7 @@ interface Occurrence extends WorldEventEnvelope, WorldJsonObject {
 const grantId = (g: EventGrant) =>
   JSON.stringify([g.plugin, g.type, g.mode, g.effect?.key ?? null, g.effect?.value ?? null])
 const receiptId = (g: EventGrant, event: Occurrence) => JSON.stringify([g.plugin, g.mode, event.occurrenceId])
-function witnesses(rule: EventRule, snapshot: WorldRoundSnapshot): string[] {
+function witnesses(rule: Pick<EventRule, 'witnesses' | 'location'>, snapshot: WorldRoundSnapshot): string[] {
   const { events, manifest } = snapshot
   const sameScene = localWitnesses(snapshot.events, rule.location)
   return manifest.characters
@@ -182,6 +193,10 @@ export class WorldEventRuntime {
         this.commissions.index(row, event.seq)
         continue
       }
+      if (row.source === externalObservationSource) {
+        this.indexExternalWake(row, event.seq - event.eventOrdinal - 1, event.seq)
+        continue
+      }
       if (row.source !== source) continue
       const occurrences = (row.occurrences ?? []) as Occurrence[]
       const observations =
@@ -222,6 +237,120 @@ export class WorldEventRuntime {
       for (const id of (row.receipts ?? []) as string[]) this.receipts.add(id)
     }
     this.indexed = through
+  }
+  private indexExternalWake(row: WorldJsonObject, afterSeq: number, through: number): void {
+    const stamp = row.externalObservation as WorldJsonObject
+    const recipients = (stamp.wakeRecipients ?? []) as string[]
+    if (!recipients.length) return
+    const observations = this.store.readEventsRange(this.address, afterSeq, through, ['observation.upsert'])
+    for (const recipient of recipients) {
+      const key = stamp.occurrenceId + ':witness:' + recipient
+      const witness = observations.find(event => (event.data as WorldJsonObject).id === key)
+      if (!witness) throw new Error('external observation wake lacks its committed personal observation')
+      this.wakes.set(key, { key, recipient, observationSeq: witness.seq, status: 'pending' })
+    }
+  }
+  async submitExternalObservation(
+    path: string,
+    capability: { readonly id: string; readonly version: string },
+    policy: InboundObservationPolicy,
+    observation: CapabilityObservation,
+    signal: AbortSignal,
+  ): Promise<CapabilityObservationReceipt> {
+    if (!this.active) return { admission: 'unavailable' }
+    const { id, type, text, stimulateCharacterIds } = observation
+    if (
+      Object.keys(observation).some(key => !['id', 'type', 'text', 'stimulateCharacterIds'].includes(key)) ||
+      typeof id !== 'string' ||
+      !/^[A-Za-z0-9._:-]{1,96}$/.test(id) ||
+      type !== policy.type ||
+      typeof text !== 'string' ||
+      !text.trim() ||
+      text.length > 512 ||
+      (stimulateCharacterIds !== undefined &&
+        (!Array.isArray(stimulateCharacterIds) ||
+          stimulateCharacterIds.length > 8 ||
+          [...stimulateCharacterIds].some(
+            character => typeof character !== 'string' || !character || character.length > 128,
+          )))
+    )
+      throw new TypeError('Invalid external observation')
+    const requested = [...new Set(stimulateCharacterIds ?? [])].sort()
+    const receiptKey =
+      'external-observation:' +
+      observationHash([
+        this.address.tenantId,
+        this.address.worldId,
+        this.address.branchId,
+        capability.id,
+        capability.version,
+        id,
+      ])
+    const fingerprint = observationHash([type, text, requested])
+    const leases = new WriterLeaseService(path)
+    try {
+      const committed = await executeWorldRound(
+        {
+          store: this.store,
+          leases,
+          address: this.address,
+          owner: receiptKey,
+          signal,
+          captureCognition: this.captureCognition,
+        },
+        snapshot => {
+          const prior = snapshot.prior?.authority
+          if (prior) {
+            if (
+              prior.source !== externalObservationSource ||
+              prior.packId !== this.packId ||
+              (prior.externalObservation as WorldJsonObject | undefined)?.fingerprint !== fingerprint
+            )
+              throw new TypeError('Conflicting external observation ID')
+            return undefined
+          }
+          const recipients = witnesses(policy, snapshot)
+          const wakeRecipients = recipients.filter(
+            recipient =>
+              requested.includes(recipient) &&
+              policy.wakeCharacters.includes(recipient) &&
+              !snapshot.manifest.playerBindings.some(binding => binding.characterId === recipient),
+          )
+          const occurrenceId = receiptKey
+          return {
+            events: recipients.map(
+              (recipient): WorldEventDraft => ({
+                eventType: 'observation.upsert',
+                eventVersion: 1,
+                data: {
+                  id: occurrenceId + ':witness:' + recipient,
+                  value: {
+                    observerId: recipient,
+                    content: { eventNotice: '收到外部转述：' + text, externalObservationType: type },
+                  },
+                },
+              }),
+            ),
+            authority: {
+              source: externalObservationSource,
+              packId: this.packId,
+              externalObservation: {
+                occurrenceId,
+                fingerprint,
+                capability: capability.id,
+                version: capability.version,
+                type,
+                wakeRecipients,
+              },
+            },
+          }
+        },
+      )
+      if (committed) this.index(this.store.head(this.address).headSeq)
+      return { admission: committed ? 'accepted' : 'duplicate', processing: 'recorded' }
+    } finally {
+      leases.close()
+    }
   }
   pendingWakes(): EventWake[] {
     if (!this.hasWakeRules) return []

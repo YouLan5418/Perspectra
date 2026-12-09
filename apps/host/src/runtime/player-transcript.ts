@@ -62,7 +62,14 @@ export function playerTranscript(
           : manifestationText(content?.manifestation)
       // Something that happened around the player: nobody here did it.
       if (typeof content?.eventNotice === 'string')
-        return [{ seq: observation.sourceSeq, speaker: '旁白', text: content.eventNotice, player: false }]
+        return [
+          {
+            seq: observation.sourceSeq,
+            speaker: typeof content.externalObservationType === 'string' ? '外部消息' : '旁白',
+            text: content.eventNotice,
+            player: false,
+          },
+        ]
       if (content?.status !== 'accepted') return []
       // Common-script results are projected separately for each recipient by the rulebook.
       if (

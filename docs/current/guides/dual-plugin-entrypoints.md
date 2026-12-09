@@ -94,6 +94,44 @@ export default function myPlugin(ctx) {
 
 调用不接收外部系统伪造的 Context、角色知识或任意刺激文本。返回 `{status,calls,expressions}`；expressions 仅含本次新提交且玩家有权阅读的该角色表达，不返回心理、私有上下文或凭证。目前没有“提交一组外部合法技能供角色选择”的通用接口，RPG Maker 战斗接入仍需实际工程验证。
 
+## 外部程序提交一次观察
+
+如果外部程序只是报告一条消息，而不是请求角色直接回应或修改游戏状态，请用能力作用域内的 `world.submitObservation`。它只对作者在 `plugins.json` 中为这个能力声明过观察类型的绑定开放，不添加 HTTP 端点，也不扩大 `ctx.worldEvents` 的订阅权限。
+
+作者在现有能力声明（`modules[].capabilities[]`）里加一项：
+
+```json
+{
+  "id": "demo-device",
+  "version": "0.1.0",
+  "required": true,
+  "config": {},
+  "observations": [{
+    "type": "device.signal@1",
+    "location": "location:hall",
+    "audience": "scene",
+    "wakeCharacters": ["character:companion"]
+  }]
+}
+```
+
+- `type` 是版本化事件名，`location` 必须是本包地点。可见性沿用世界事件：`scene`（默认）、`global`、`{"holds":"entity:receiver"}` 或 `{"anyOf":[...]}`。外部程序不能自己选地点、受众或冒充发言者。
+- `wakeCharacters` 可省略。实际刺激对象 = 提交时有权观察 ∩ 作者允许此来源唤醒 ∩ 提交时点名；玩家角色永远不获模型机会。点名不改变可见性，也不会强迫角色做动作。
+- 同一能力重复声明时，该段配置也必须相同。未授予时插件应视 `submitObservation` 为不可用。
+
+```ts
+const receipt = await world.submitObservation?.({
+  id: 'device-725',
+  type: 'device.signal@1',
+  text: '接收器亮了一次。',
+  stimulateCharacterIds: ['character:companion'],
+})
+```
+
+`accepted / recorded` 只表示观察已落库，未承诺有角色可见或已回应；`duplicate / recorded` 表示同一世界、分支及能力绑定已收过同样的请求。重试请保持相同 ID 和内容；换内容须换新 ID。`busy` 或 `unavailable` 不表示交付，适配器可在安全空档重新尝试；结果不返回收件者、正文或模型输出。
+
+省略 `stimulateCharacterIds` 时只记观察，不自动调用模型。即使点名，接收调用本身也不启动模型；额外机会等下一次可处理世界事件的正常交互周期，活动中的参与者仍要等活动释放额外机会。角色在活动的正常模型轮次就能从获授权的上下文读到观察，不必等活动结束。一次性刺激消费后不改写已记入的历史。接收可能新增引擎逻辑 tick，但不计玩家回合，也不触发节拍或推进包日历。启用入站观察的能力和其它有外部状态的能力一样，不支持路线回退或尾轮重跑；正常关闭后重开同一个存档仍去重。
+
 ## 生命周期、失败与存档
 
 关闭世界、卸载 provider 或暂停未完成工作时取消调用；忽略取消的晚到结果也不提交。provider 由 `ctx.effect` 清理，会话有 `close()`，不因插件常驻而混用不同世界的角色绑定。

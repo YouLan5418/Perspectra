@@ -10,11 +10,27 @@ export interface CapabilityMethod {
 export type CapabilityOutcome =
   | { readonly completion: 'completed' | 'queued'; readonly data: WorldJsonValue }
   | { readonly completion: 'rejected'; readonly data: null }
+export interface CapabilityObservation {
+  /** Opaque source-local identifier. Reuse it, unchanged, after an ambiguous delivery error. */
+  readonly id: string
+  readonly type: string
+  readonly text: string
+  /** Omission never gives a character an extra opportunity. */
+  readonly stimulateCharacterIds?: readonly string[]
+}
+export type CapabilityObservationReceipt =
+  | { readonly admission: 'accepted' | 'duplicate'; readonly processing: 'recorded' }
+  | { readonly admission: 'busy' | 'unavailable' }
 export interface CapabilityWorld {
   readonly address: WorldAddress
   readonly worldVersion: string
   /** Bound by the host to the pack's declared NPCs; never accepts caller-supplied Context. */
   readonly requestCharacter: (characterId: string, signal?: AbortSignal) => Promise<WorldJsonObject>
+  /** Exists only when the active pack grants this source an observation type. No narrator or world-write API. */
+  readonly submitObservation?: (
+    observation: CapabilityObservation,
+    signal?: AbortSignal,
+  ) => Promise<CapabilityObservationReceipt>
 }
 export interface CapabilityService {
   invoke(method: string, args: WorldJsonObject, actorId: string, signal: AbortSignal): Promise<CapabilityOutcome>
