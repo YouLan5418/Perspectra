@@ -6,7 +6,7 @@
 
 例如你让澄向一个外部设备打招呼：澄自己决定是否行动；设备确认后，包内规则才增加她自己的确认次数。旁观者看不到她的私有数值。设备只说“已排队”时，宿主只记录排队说明，不提交完成效果。[最小示例包](../../../examples/world-packs/plugin-capabilities-demo/README.md)可以复现这条链路。
 
-本指南核对 2026-10-26 实验分支。2026-11-04 仅更新示例的宿主 API 2.0 声明，能力与玩法语义不变。两种入口已经接入源码宿主和后端构建；复用现有状态、交互、角色回合与事件提交，没有新建存储或另一套角色协议。
+双入口最初在 2026-10-26 实验分支接通，后续已补充异步最终回执和外部观察。两种入口复用现有状态、交互、角色回合与事件提交；各项实测范围见下文“验证到哪一步”。
 
 | 入口 | 谁分发、谁选择 | 可以做什么 |
 | --- | --- | --- |
@@ -128,7 +128,7 @@ const received = await world.submitActionReceipt?.({
 - 最终回执是只对原发起者可见的外部观察，不是任何角色说的话，不自动写背包、门锁、状态变量或活动结果。只有原发起者是 NPC、作者允许、并且回执显式要求唤醒，才登记一次额外机会。接收请求不等模型，也不触发节拍/包日历；额外机会在下一次合资格交互周期消费，角色参与活动时先能正常读到回执，额外机会则延期。
 - `not-executed` 仅用于外部权威明确确认没有执行。断线、超时、丢应答不能用它替代。已正式提交排队后，可在同一分支重开再接收并去重。本入口不能补认尚未正式提交过的队列动作，也无法修补「外部已执行但整进程在排队标记提交前崩溃」的窗口；对此保持人工核对，不自动重发。原有同步完成、明确拒绝和未知防线不变。
 
-可用[外部回执联调台](../../../examples/host-plugins/receipt-lab/README.md)验证这条链路：实际启动一个独立设备进程，重开 Host 后仍向同一个设备补投终态，不重发原动作。
+[Node 外部回执联调台](../../../examples/host-plugins/receipt-lab/README.md)专门验证这条链路：让独立设备进程保持运行，重开 Host 后补投同一个动作的终态，不重发原动作。[Unity 双向联调](../../../examples/unity-bridge-lab/README.md)另外让真实 Unity Player 闪灯，再回传终态。
 
 ## 外部程序提交一次观察
 
@@ -184,4 +184,9 @@ const receipt = await world.submitObservation?.({
 corepack pnpm@11.7.0 test:related tests/desktop/host-capabilities.test.ts tests/scenarios/dual-plugins.test.ts tests/desktop/rpg-maker-bridge.test.ts tests/host/capability-plugin-entry.test.ts
 ```
 
-没有真实模型试玩、实际 RPG Maker 工程、浏览器人工操作或发行包验收。接线和失败路径证据见[实验记录](../studies/2026-10-26_dual-plugin-entrypoints.md)。
+| 示例 | 实测与边界 |
+| --- | --- |
+| [Node 外部回执联调台](../../../examples/host-plugins/receipt-lab/README.md) | 独立 Node 设备经回环 TCP 收到排队请求，确认完成或明确未执行后发最终回执。保持同一设备进程、只重开 Host 后重投终态：设备不会再次执行，Host 不重复记录或唤醒。此例不提交独立的外部观察。 |
+| [Unity 双向联调](../../../examples/unity-bridge-lab/README.md) | 真实 Unity 6.6 Windows x64 Player、正式 Host HTTP 接口、临时 SQLite 与本机桩模型。Perspectra 请求闪灯，Unity 实际闪灯后凭原行动 ID 回传发起者私有回执；Unity 也能另发一条观察，由作者规则决定受众。自动化覆盖未授权角色隔离、默认不唤醒、下一次合资格交互中的一次可选唤醒，以及同一 Player 上 Host 重开后的去重。另以隔离编辑器的批处理 Play Mode 检查进入时监听、退出后释放端口。 |
+
+Unity 验证的是本机示例，不表示适配了任意 Unity 工程或其他平台，也未开放公网接口或 MCP。Host 重开时仍需原设备或 Unity 进程保有终态；Unity 退出会丢掉示例队列和执行计数。没有真实模型试玩、实际 RPG Maker 工程或 Perspectra 发行包验收。早期接线和失败路径见[原实验记录](../studies/2026-10-26_dual-plugin-entrypoints.md)。
