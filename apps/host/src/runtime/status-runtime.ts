@@ -260,6 +260,7 @@ export class StatusRuntime {
         })
       : undefined
     if (this.externalActions?.has(op.id) && !external) return { status: 'rejected', reason: CAPABILITY_PENDING }
+    if (external?.completion === 'rejected') return { status: 'rejected', reason: '外部程序已拒绝该操作。' }
     const result = parseStatusOperationResult(
       external?.completion === 'queued'
         ? {

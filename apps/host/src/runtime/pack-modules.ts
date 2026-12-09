@@ -315,7 +315,9 @@ export class PackModules {
       input.actorId,
       signal,
     )
-    this.awaitingCommit = this.session.isExternal(String(entry.action.capability), String(entry.action.method))
+    this.awaitingCommit =
+      outcome.completion !== 'rejected' &&
+      this.session.isExternal(String(entry.action.capability), String(entry.action.method))
     this.staged = { ...input, outcome }
     try {
       const result = resolve()

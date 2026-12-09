@@ -235,8 +235,8 @@ export class CapabilitySession {
       abort.throwIfAborted()
       if (
         !outcome ||
-        !['completed', 'queued'].includes(outcome.completion) ||
-        !ajv.compile(spec.result)(outcome.data) ||
+        !['completed', 'queued', 'rejected'].includes(outcome.completion) ||
+        (outcome.completion === 'rejected' ? outcome.data !== null : !ajv.compile(spec.result)(outcome.data)) ||
         JSON.stringify(outcome).length > 65536
       )
         throw new TypeError('Capability returned an invalid outcome')

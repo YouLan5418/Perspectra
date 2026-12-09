@@ -6,11 +6,10 @@ export interface CapabilityMethod {
   /** `external` for anything that can queue, write or change state outside Perspectra. */
   readonly effect: 'read' | 'external'
 }
-export interface CapabilityOutcome {
-  /** Only `completed` reaches the pack's resolve; `queued` never commits the requested effect. */
-  readonly completion: 'completed' | 'queued'
-  readonly data: WorldJsonValue
-}
+/** Only completed reaches the pack's resolver. Rejected confirms the authority applied no effect. */
+export type CapabilityOutcome =
+  | { readonly completion: 'completed' | 'queued'; readonly data: WorldJsonValue }
+  | { readonly completion: 'rejected'; readonly data: null }
 export interface CapabilityWorld {
   readonly address: WorldAddress
   readonly worldVersion: string
