@@ -141,12 +141,20 @@ export class NativeActivity implements ActivityInstance {
   readonly phases?: readonly string[]
   readonly definition: unknown
   readonly hasAutoStart: boolean
+  readonly canStart?: (world: WorldJsonObject) => boolean
   constructor(entry: Extract<ActivitySourceEntry, { readonly activity: ActivityHooks }>) {
     this.key = entry.key
     if (entry.activity.phases !== undefined) this.phases = [...entry.activity.phases]
     this.#hooks = entry.activity
     this.definition = cloneActivityJson(entry.activity.definition, ACTIVITY_CALL_LIMIT, '原生活动定义')
     this.hasAutoStart = entry.activity.autoStart !== undefined
+    if (this.#hooks.canStart)
+      this.canStart = world => {
+        const [cloned] = this.#cloneInput([world], ACTIVITY_CALL_LIMIT)
+        const result = this.#run(() => this.#hooks.canStart!(cloned))
+        if (typeof result !== 'boolean') throw new TypeError('canStart 必须返回布尔值')
+        return result
+      }
   }
   hasResume() {
     return typeof this.#hooks.resume === 'function'
