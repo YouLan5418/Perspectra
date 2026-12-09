@@ -48,8 +48,8 @@ import {
   type WorldRoundEffects,
 } from '@perspectra/core'
 import { activityProgress } from '@perspectra/core'
-import { CAPABILITY_PENDING, type CapabilityOutcome } from '../host-capabilities.ts'
-import type { ExternalStatusInput } from './pack-modules.ts'
+import { CAPABILITY_PENDING } from '../host-capabilities.ts'
+import type { ExternalStatusInput, StagedCapabilityOutcome } from './pack-modules.ts'
 const PREFIX = 'status:',
   REJECTED = 'STATUS_OPERATION_REJECTED'
 const record = (value: unknown) =>
@@ -78,7 +78,7 @@ export class StatusRuntime {
   externalActions:
     | {
         has(operation: string): boolean
-        outcome(input: ExternalStatusInput): CapabilityOutcome | undefined
+        outcome(input: ExternalStatusInput): StagedCapabilityOutcome | undefined
         committed(): void
         failed(): void
         execute<T>(
@@ -302,7 +302,17 @@ export class StatusRuntime {
       : []
     return {
       status: 'accepted',
-      events: [{ eventType: 'status.updated', eventVersion: 1, data: data as unknown as WorldJsonObject }, ...items],
+      events: [
+        {
+          eventType: 'status.updated',
+          eventVersion: 1,
+          data: {
+            ...(data as unknown as WorldJsonObject),
+            ...(external?.queueStamp ? { externalQueue: external.queueStamp } : {}),
+          },
+        },
+        ...items,
+      ],
       description: result.description,
       ...(result.sceneReaction === false ? { sceneReaction: false } : {}),
       observationScope,

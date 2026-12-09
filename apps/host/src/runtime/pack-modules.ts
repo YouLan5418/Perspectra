@@ -9,6 +9,7 @@ import { parseEventWitnesses, worldEventType } from '@perspectra/sdk'
 import {
   CAPABILITY_PENDING,
   MissingCapabilityError,
+  type AsyncReceiptPolicy,
   type CapabilityCatalog,
   type CapabilityOutcome,
   type CapabilityRequirement,
@@ -18,6 +19,7 @@ import {
 import { actorWorldView } from '@perspectra/core'
 import type { StatusRuntime } from './status-runtime.ts'
 import { knownStatusView } from '@perspectra/sdk/contracts'
+import { externalActionReceiptType } from './external-action-receipts.ts'
 
 const object = (value: unknown): WorldJsonObject => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Expected pack module object')
@@ -40,7 +42,8 @@ function observationPolicies(value: unknown, pack: CompiledWorldPackV5): readonl
       wakeCharacters.length > 8 ||
       new Set(wakeCharacters).size !== wakeCharacters.length ||
       !wakeCharacters.every(id => typeof id === 'string' && pack.content.characters.some(c => c.characterId === id)) ||
-      types.has(type)
+      types.has(type) ||
+      type === externalActionReceiptType
     )
       throw new TypeError('Invalid or duplicate external observation policy: ' + type)
     types.add(type)
@@ -55,6 +58,40 @@ function observationPolicies(value: unknown, pack: CompiledWorldPackV5): readonl
     }
   })
 }
+function asyncReceiptPolicies(value: unknown): readonly AsyncReceiptPolicy[] {
+  if (!Array.isArray(value) || !value.length || value.length > 16)
+    throw new TypeError('Expected 1–16 async receipt policies')
+  const methods = new Set<string>()
+  return value
+    .map(entry => {
+      const row = object(entry),
+        method = row.method
+      if (
+        Object.keys(row).some(key => key !== 'method' && key !== 'wakeCharacter') ||
+        typeof method !== 'string' ||
+        !name(method) ||
+        methods.has(method) ||
+        (row.wakeCharacter !== undefined && typeof row.wakeCharacter !== 'boolean')
+      )
+        throw new TypeError('Invalid or duplicate async receipt method')
+      methods.add(method)
+      return { method, wakeCharacter: row.wakeCharacter === true }
+    })
+    .sort((a, b) => a.method.localeCompare(b.method))
+}
+
+/** Host-only metadata attached to the queued action's zero-change status event. */
+export interface ExternalQueueStamp extends WorldJsonObject {
+  readonly kind: 'host.queued-external-action/v1'
+  readonly actionId: string
+  readonly branchId: string
+  readonly capability: string
+  readonly version: string
+  readonly method: string
+  readonly allowWake: boolean
+}
+export type StagedCapabilityOutcome = CapabilityOutcome & { readonly queueStamp?: ExternalQueueStamp }
+
 type ModuleImplementation =
   | { readonly source: string }
   | { readonly module: import('@perspectra/sdk').StatusModuleHooks }
@@ -84,7 +121,7 @@ export class PackModules {
   readonly characters = new Set<string>()
   private readonly modules: Module[] = []
   private readonly external = new Map<string, ExternalAction>()
-  private staged: (ExternalStatusInput & { outcome: CapabilityOutcome }) | undefined
+  private staged: (ExternalStatusInput & { outcome: StagedCapabilityOutcome }) | undefined
   private session: CapabilitySession | undefined
   private status: StatusRuntime | undefined
   private awaitingCommit = false
@@ -190,7 +227,7 @@ export class PackModules {
         const requirement = object(value)
         if (
           Object.keys(requirement)
-            .filter(key => key !== 'observations')
+            .filter(key => key !== 'observations' && key !== 'asyncReceipts')
             .sort()
             .join() !== 'config,id,required,version' ||
           !name(requirement.id) ||
@@ -206,6 +243,9 @@ export class PackModules {
             ...(requirement.observations === undefined
               ? {}
               : { observations: observationPolicies(requirement.observations, pack) }),
+            ...(requirement.asyncReceipts === undefined
+              ? {}
+              : { asyncReceipts: asyncReceiptPolicies(requirement.asyncReceipts) }),
           },
           prior = requirements.get(typed.id)
         if (
@@ -215,7 +255,8 @@ export class PackModules {
             !Buffer.from(canonicalizeWorldJson(prior.config)).equals(
               Buffer.from(canonicalizeWorldJson(typed.config)),
             ) ||
-            JSON.stringify(prior.observations) !== JSON.stringify(typed.observations))
+            JSON.stringify(prior.observations) !== JSON.stringify(typed.observations) ||
+            JSON.stringify(prior.asyncReceipts) !== JSON.stringify(typed.asyncReceipts))
         )
           throw new TypeError('Conflicting module capability requirement: ' + typed.id)
         requirements.set(typed.id, typed)
@@ -315,7 +356,7 @@ export class PackModules {
     if (this.awaitingCommit) this.session?.markUncertain()
     this.awaitingCommit = false
   }
-  outcome(input: ExternalStatusInput): CapabilityOutcome | undefined {
+  outcome(input: ExternalStatusInput): StagedCapabilityOutcome | undefined {
     return this.staged &&
       this.staged.operation === input.operation &&
       this.staged.actorId === input.actorId &&
@@ -354,18 +395,36 @@ export class PackModules {
         world,
       ),
     )
-    const outcome = await this.session.invoke(
-      String(entry.action.capability),
-      String(entry.action.method),
-      args,
-      input.actorId,
-      signal,
-      context.actionId,
-    )
+    const capability = String(entry.action.capability),
+      method = String(entry.action.method)
+    const asyncReceipt = this.session.receiptPolicy(capability, method)
+    if (asyncReceipt && !context.actionId) throw new TypeError('Async capability action requires its Host action ID')
+    const outcome = await this.session.invoke(capability, method, args, input.actorId, signal, context.actionId)
     this.awaitingCommit =
       outcome.completion !== 'rejected' &&
       this.session.isExternal(String(entry.action.capability), String(entry.action.method))
-    this.staged = { ...input, outcome }
+    this.staged = {
+      ...input,
+      outcome:
+        outcome.completion === 'queued' && asyncReceipt && context.actionId
+          ? {
+              completion: 'queued',
+              data: outcome.data,
+              queueStamp: {
+                kind: 'host.queued-external-action/v1',
+                capability,
+                method,
+                actionId: context.actionId,
+                branchId: address.branchId,
+                version: asyncReceipt.version,
+                allowWake: asyncReceipt.policy.wakeCharacter,
+              },
+            }
+          : // Do not let a provider-supplied extra field impersonate the Host queue stamp.
+            outcome.completion === 'rejected'
+            ? { completion: 'rejected', data: null }
+            : { completion: outcome.completion, data: outcome.data },
+    }
     try {
       const result = resolve()
       if (result && typeof result === 'object' && 'status' in result && result.status === 'rejected') this.failed()

@@ -3,12 +3,14 @@ import { Service, type Context } from '@deepseek-ai/cordis'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import type {
   CapabilitiesApi,
+  CapabilityActionReceipt,
   CapabilityListing,
   CapabilityMethod,
   CapabilityObservation,
   CapabilityObservationReceipt,
   CapabilityOutcome,
   CapabilityProvider,
+  CapabilitySubmissionReceipt,
   CapabilityWorld,
   Witness,
 } from '@perspectra/sdk'
@@ -31,13 +33,28 @@ export interface InboundObservationPolicy {
   readonly witnesses: readonly Witness[]
   readonly wakeCharacters: readonly string[]
 }
-export type CapabilityHostWorld = Omit<CapabilityWorld, 'submitObservation'> & {
+export interface AsyncReceiptPolicy {
+  readonly method: string
+  readonly wakeCharacter: boolean
+}
+export interface BoundReceiptSource {
+  readonly id: string
+  readonly version: string
+  readonly methods: ReadonlyMap<string, AsyncReceiptPolicy>
+  readonly characters: readonly string[]
+}
+export type CapabilityHostWorld = Omit<CapabilityWorld, 'submitObservation' | 'submitActionReceipt'> & {
   readonly submitExternalObservation?: (
     source: { readonly id: string; readonly version: string },
     policy: InboundObservationPolicy,
     observation: CapabilityObservation,
     signal: AbortSignal,
   ) => Promise<CapabilityObservationReceipt>
+  readonly submitExternalActionReceipt?: (
+    source: BoundReceiptSource,
+    receipt: CapabilityActionReceipt,
+    signal: AbortSignal,
+  ) => Promise<CapabilitySubmissionReceipt>
 }
 export interface CapabilityRequirement {
   readonly id: string
@@ -46,6 +63,7 @@ export interface CapabilityRequirement {
   readonly config: WorldJsonObject
   readonly characters?: readonly string[]
   readonly observations?: readonly InboundObservationPolicy[]
+  readonly asyncReceipts?: readonly AsyncReceiptPolicy[]
 }
 export interface CapabilityCatalog {
   list(): readonly CapabilityListing[]
@@ -123,6 +141,7 @@ export class CapabilitySession {
       service: Awaited<ReturnType<CapabilityProvider['open']>>
       lifetime: AbortController
       characters: readonly string[]
+      receiptPolicies: ReadonlyMap<string, AsyncReceiptPolicy>
     }
   >()
   private readonly lifetime = new AbortController()
@@ -148,6 +167,17 @@ export class CapabilitySession {
         const lifetime = new AbortController()
         const submit = world.submitExternalObservation
         const policies = new Map(requirement.observations?.map(policy => [policy.type, structuredClone(policy)]))
+        const submitReceipt = world.submitExternalActionReceipt
+        const receiptPolicies = new Map(
+          requirement.asyncReceipts?.map(policy => [policy.method, structuredClone(policy)]),
+        )
+        if (
+          [...receiptPolicies.keys()].some(
+            method => !Object.hasOwn(provider.methods, method) || provider.methods[method]?.effect !== 'external',
+          )
+        )
+          throw new TypeError('Async receipts require a declared external method: ' + provider.id)
+        const characters = [...(requirement.characters ?? [])]
         const boundWorld: CapabilityWorld = {
           worldVersion: world.worldVersion,
           address: structuredClone(world.address),
@@ -161,6 +191,18 @@ export class CapabilitySession {
                     { id: requirement.id, version: requirement.version },
                     policy,
                     observation,
+                    AbortSignal.any([session.lifetime.signal, lifetime.signal, ...(signal ? [signal] : [])]),
+                  )
+                },
+              }
+            : {}),
+          ...(submitReceipt && receiptPolicies.size
+            ? {
+                submitActionReceipt: async (receipt: CapabilityActionReceipt, signal?: AbortSignal) => {
+                  if (session.closed || lifetime.signal.aborted) return { admission: 'unavailable' as const }
+                  return submitReceipt(
+                    { id: provider.id, version: provider.version, methods: receiptPolicies, characters },
+                    receipt,
                     AbortSignal.any([session.lifetime.signal, lifetime.signal, ...(signal ? [signal] : [])]),
                   )
                 },
@@ -186,7 +228,8 @@ export class CapabilitySession {
           provider,
           service,
           lifetime,
-          characters: [...(requirement.characters ?? [])],
+          characters,
+          receiptPolicies,
         })
         session.external ||=
           policies.size > 0 || Object.values(provider.methods).some(method => method.effect === 'external')
@@ -205,6 +248,11 @@ export class CapabilitySession {
   }
   markUncertain(): void {
     this.uncertain = true
+  }
+  receiptPolicy(id: string, method: string): { version: string; policy: AsyncReceiptPolicy } | undefined {
+    const binding = this.bindings.get(id),
+      policy = binding?.receiptPolicies.get(method)
+    return binding && policy ? { version: binding.provider.version, policy } : undefined
   }
   isExternal(id: string, method: string): boolean {
     return this.bindings.get(id)?.provider.methods[method]?.effect === 'external'

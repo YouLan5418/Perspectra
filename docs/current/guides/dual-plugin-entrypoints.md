@@ -96,7 +96,37 @@ export default function myPlugin(ctx) {
 
 ### 出站动作的关联 ID
 
-在包内动作调用能力时，Host 会把已分配的 `actionId` 作为 `invoke(method, args, actorId, signal, actionId?)` 的第 5 个参数传给适配器。它与正式的 `action.resolved` ID 相同。只声明原先 4 个参数的适配器仍可使用。这个 ID 当前用于关联日志和回执，不代表异步终态补交已实现，也不能靠它自动重做结果不明的动作。
+在包内动作调用能力时，Host 会把已分配的 `actionId` 作为 `invoke(method, args, actorId, signal, actionId?)` 的第 5 个参数传给适配器。它与正式的 `action.resolved` ID 相同。只声明原先 4 个参数的适配器仍可使用。这个 ID 用于关联日志和异步回执，不能靠它自动重做结果不明的动作。
+
+## 外部动作的异步最终回执
+
+作者在 `plugins.json` 的现有能力声明里，按方法开启异步回执。只有注册为 `effect: 'external'` 的方法可以加入：
+
+```json
+{
+  "id": "demo-device",
+  "version": "0.1.0",
+  "required": true,
+  "config": {},
+  "asyncReceipts": [{ "method": "queue", "wakeCharacter": true }]
+}
+```
+
+能力仍通过 `invoke` 返回 `{completion: 'queued', data: ...}` 表示**只已排队**。Host 把排队标记和原行动一起提交，变更为空，不按最终成功结算。外部程序另行确认终态后，拿原始 `actionId` 提交，不要在 `invoke` 内等待最终回执被接收：
+
+```ts
+const received = await world.submitActionReceipt?.({
+  actionId,
+  outcome: 'applied', // 或确定未执行时：'not-executed'
+  text: '设备确认任务处理完成。',
+  wakeCharacter: true, // 省略等于 false
+})
+```
+
+- `accepted / recorded` 只表示最终回执已提交。`duplicate / recorded` 表示该动作先前已接收过相同终态、内容和唤醒意图；不会再投递或唤醒。重复提交不同终态、文本或唤醒意图会拒绝。
+- `busy` 时不写入，等 Host 空闲后用**相同动作 ID 和终态**重试，不要重发原外部命令。`unavailable` 表示当前会话无法接收该 ID，例如排队事务尚未提交、已经关闭、动作不属于此能力/分支或未启用该方法。响应不包含发起者、其他角色身份或正文。
+- 最终回执是只对原发起者可见的外部观察，不是任何角色说的话，不自动写背包、门锁、状态变量或活动结果。只有原发起者是 NPC、作者允许、并且回执显式要求唤醒，才登记一次额外机会。接收请求不等模型，也不触发节拍/包日历；额外机会在下一次合资格交互周期消费，角色参与活动时先能正常读到回执，额外机会则延期。
+- `not-executed` 仅用于外部权威明确确认没有执行。断线、超时、丢应答不能用它替代。已正式提交排队后，可在同一分支重开再接收并去重。本入口不能补认尚未正式提交过的队列动作，也无法修补「外部已执行但整进程在排队标记提交前崩溃」的窗口；对此保持人工核对，不自动重发。原有同步完成、明确拒绝和未知防线不变。
 
 ## 外部程序提交一次观察
 

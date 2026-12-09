@@ -401,30 +401,52 @@ export class WorldHostCore implements HostRuntime {
     observation,
     signal,
   ) =>
-    WorldStore.withEventReadCache(async () => {
+    this.#admitExternalIntake(signal, (world, path) =>
+      world.submitExternalObservation(path, source, policy, observation, signal),
+    )
+
+  readonly #submitExternalActionReceipt: NonNullable<CapabilityHostWorld['submitExternalActionReceipt']> = (
+    source,
+    receipt,
+    signal,
+  ) =>
+    this.#admitExternalIntake(
+      signal,
+      (world, path) => world.submitExternalActionReceipt(path, source, receipt, signal),
+      true,
+    )
+
+  #admitExternalIntake(
+    signal: AbortSignal,
+    record: (world: WorldEventRuntime, path: string) => ReturnType<WorldEventRuntime['submitExternalObservation']>,
+    recordingReceipt = false,
+  ): ReturnType<WorldEventRuntime['submitExternalObservation']> {
+    return WorldStore.withEventReadCache(async () => {
       if (!this.#pluginsReady || !this.#worldEvents || this.#closing || signal.aborted)
         return { admission: 'unavailable' }
-      if (this.#busy || this.#escaping || this.#paused || this.#roundHolds > 0 || this.#capabilities?.resultUnknown)
+      if (
+        this.#busy ||
+        this.#escaping ||
+        this.#paused ||
+        this.#roundHolds > 0 ||
+        (!recordingReceipt && this.#capabilities?.resultUnknown)
+      )
         return { admission: 'busy' }
 
       // Admit synchronously before acquiring the fenced writer. Do not open scheduler, activity or clock hooks.
       this.#occupyHost()
       try {
         await this.#application.yieldWriter(this.#address)
-        const receipt = await this.#worldEvents.submitExternalObservation(
-          resolve(this.#dataDirectory, 'world.sqlite'),
-          source,
-          policy,
-          observation,
-          signal,
-        )
+        // A known, already queued receipt may still be recorded while another external outcome is unknown.
+        // This path never clears that command's unknown guard or resumes ordinary interactions.
+        const receipt = await record(this.#worldEvents, resolve(this.#dataDirectory, 'world.sqlite'))
         if (receipt.admission === 'accepted') {
           try {
             await this.#refresh()
           } catch (error) {
             // Acceptance is durable even if the projections need their normal next refresh.
             console.warn(
-              '[external observation] committed; player projection refresh failed',
+              '[external intake] committed; player projection refresh failed',
               error instanceof Error ? error.name : '',
             )
           }
@@ -434,6 +456,7 @@ export class WorldHostCore implements HostRuntime {
         this.#releaseHost()
       }
     })
+  }
 
   /** Processes already committed stimuli through the normal engine; no player text or wait action is fabricated. */
   async processStimulus(afterSeq?: number): Promise<HostState> {
@@ -855,6 +878,7 @@ export class WorldHostCore implements HostRuntime {
           address: runtime.#address,
           worldVersion: runtime.#worldVersion,
           submitExternalObservation: runtime.#submitExternalObservation,
+          submitExternalActionReceipt: runtime.#submitExternalActionReceipt,
           requestCharacter: (characterId: string, signal?: AbortSignal) =>
             runtime.requestCharacter(characterId, signal),
         }
@@ -959,7 +983,10 @@ export class WorldHostCore implements HostRuntime {
         runtime.#pacingEnabled =
           options.pacingEnabled ?? readPacingPreference(options.logicalDirectory ?? options.dataDirectory)
       await runtime.#openWakeups()
-      if (generated?.worldEvents || modules?.requirements.some(requirement => requirement.observations?.length)) {
+      if (
+        generated?.worldEvents ||
+        modules?.requirements.some(requirement => requirement.observations?.length || requirement.asyncReceipts?.length)
+      ) {
         const store = new WorldStore(resolve(runtime.#dataDirectory, 'world.sqlite'))
         try {
           const excluded = new Set((generated?.gameplay ?? []).flatMap(g => g.states?.map(s => s.key) ?? []))

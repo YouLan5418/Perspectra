@@ -7,14 +7,17 @@ import { currentCharacterLifecycle, currentEntityState } from '@perspectra/core/
 import { WorldStore, WriterLeaseService, type NoticeReceipt } from '@perspectra/core/store'
 import type {
   BooleanWrite,
+  CapabilityActionReceipt,
   CapabilityObservation,
   CapabilityObservationReceipt,
+  CapabilitySubmissionReceipt,
   EventBook,
   EventGrant,
   EventRule,
   WorldEventEnvelope,
 } from '@perspectra/sdk'
-import type { InboundObservationPolicy } from '../host-capabilities.ts'
+import type { BoundReceiptSource, InboundObservationPolicy } from '../host-capabilities.ts'
+import { checkedActionReceipt, externalActionReceiptType, receiptTarget } from './external-action-receipts.ts'
 import {
   playerRoundNumber,
   type WorldAddress,
@@ -348,6 +351,98 @@ export class WorldEventRuntime {
       )
       if (committed) this.index(this.store.head(this.address).headSeq)
       return { admission: committed ? 'accepted' : 'duplicate', processing: 'recorded' }
+    } finally {
+      leases.close()
+    }
+  }
+  async submitExternalActionReceipt(
+    path: string,
+    capability: BoundReceiptSource,
+    input: CapabilityActionReceipt,
+    signal: AbortSignal,
+  ): Promise<CapabilitySubmissionReceipt> {
+    if (!this.active) return { admission: 'unavailable' }
+    const receipt = checkedActionReceipt(input)
+    const occurrenceId =
+      'external-action-receipt:' +
+      observationHash([
+        this.address.tenantId,
+        this.address.worldId,
+        this.address.branchId,
+        capability.id,
+        capability.version,
+        receipt.actionId,
+      ])
+    const fingerprint = observationHash([receipt.outcome, receipt.text, receipt.wakeCharacter])
+    let duplicate = false
+    const leases = new WriterLeaseService(path)
+    try {
+      const committed = await executeWorldRound(
+        {
+          store: this.store,
+          leases,
+          address: this.address,
+          owner: occurrenceId,
+          signal,
+          captureCognition: this.captureCognition,
+        },
+        snapshot => {
+          const target = receiptTarget(snapshot, this.address, capability, receipt.actionId)
+          if (!target) return
+          const prior = snapshot.prior?.authority
+          if (prior) {
+            if (
+              prior.source !== externalObservationSource ||
+              prior.packId !== this.packId ||
+              (prior.externalObservation as WorldJsonObject | undefined)?.fingerprint !== fingerprint
+            )
+              throw new TypeError('Conflicting external action receipt')
+            duplicate = true
+            return
+          }
+          const wake =
+            receipt.wakeCharacter &&
+            target.allowWake &&
+            currentCharacterLifecycle(snapshot.events, target.actorId) === 'active'
+          const prefix = receipt.outcome === 'applied' ? '外部程序确认完成' : '外部程序明确未执行'
+          return {
+            events: [
+              {
+                eventType: 'observation.upsert',
+                eventVersion: 1,
+                data: {
+                  id: occurrenceId + ':witness:' + target.actorId,
+                  value: {
+                    observerId: target.actorId,
+                    content: {
+                      eventNotice: receipt.text ? prefix + '：' + receipt.text : prefix + '。',
+                      externalObservationType: externalActionReceiptType,
+                    },
+                  },
+                },
+              },
+            ],
+            authority: {
+              source: externalObservationSource,
+              packId: this.packId,
+              externalObservation: {
+                occurrenceId,
+                fingerprint,
+                type: externalActionReceiptType,
+                capability: capability.id,
+                version: capability.version,
+                outcome: receipt.outcome,
+                wakeRecipients: wake ? [target.actorId] : [],
+              },
+            },
+          }
+        },
+      )
+      if (committed) {
+        this.index(this.store.head(this.address).headSeq)
+        return { admission: 'accepted', processing: 'recorded' }
+      }
+      return duplicate ? { admission: 'duplicate', processing: 'recorded' } : { admission: 'unavailable' }
     } finally {
       leases.close()
     }

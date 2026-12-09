@@ -18,9 +18,18 @@ export interface CapabilityObservation {
   /** Omission never gives a character an extra opportunity. */
   readonly stimulateCharacterIds?: readonly string[]
 }
-export type CapabilityObservationReceipt =
+export type CapabilitySubmissionReceipt =
   | { readonly admission: 'accepted' | 'duplicate'; readonly processing: 'recorded' }
   | { readonly admission: 'busy' | 'unavailable' }
+export type CapabilityObservationReceipt = CapabilitySubmissionReceipt
+export interface CapabilityActionReceipt {
+  /** Exact actionId received on invoke; never a game-controlled actor, method or branch selector. */
+  readonly actionId: string
+  /** Report not-executed only when the authority can prove no effect was applied. */
+  readonly outcome: 'applied' | 'not-executed'
+  readonly text?: string
+  readonly wakeCharacter?: boolean
+}
 export interface CapabilityWorld {
   readonly address: WorldAddress
   readonly worldVersion: string
@@ -31,6 +40,11 @@ export interface CapabilityWorld {
     observation: CapabilityObservation,
     signal?: AbortSignal,
   ) => Promise<CapabilityObservationReceipt>
+  /** Optional for author-approved external methods; an accepted receipt never makes an engine action. */
+  readonly submitActionReceipt?: (
+    receipt: CapabilityActionReceipt,
+    signal?: AbortSignal,
+  ) => Promise<CapabilitySubmissionReceipt>
 }
 export interface CapabilityService {
   /** Host action ID, when invoked by a declared game action. Correlation only, not a retry guarantee. */

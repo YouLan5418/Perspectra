@@ -65,7 +65,12 @@ export function playerTranscript(
         return [
           {
             seq: observation.sourceSeq,
-            speaker: typeof content.externalObservationType === 'string' ? '外部消息' : '旁白',
+            speaker:
+              content.externalObservationType === 'perspectra.action-receipt@1'
+                ? '外部回执'
+                : typeof content.externalObservationType === 'string'
+                  ? '外部消息'
+                  : '旁白',
             text: content.eventNotice,
             player: false,
           },
