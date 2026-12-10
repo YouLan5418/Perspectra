@@ -1,8 +1,10 @@
 import { cpSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+const v2Overlay = fileURLToPath(new URL('./v2-pack/', import.meta.url))
 const template = fileURLToPath(new URL('../world-packs/unity-observatory/', import.meta.url))
-export function makeUnityObservatoryPack(target) {
+export function makeUnityObservatoryPack(target, v2 = false) {
   cpSync(template, target, { recursive: true, force: false, errorOnExist: true })
+  if (v2) cpSync(v2Overlay, target, { recursive: true, force: true })
 }
 export const sealDecision = {
   decision: 'perform', actionType: 'interact',

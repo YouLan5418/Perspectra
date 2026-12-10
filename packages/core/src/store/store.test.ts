@@ -13,6 +13,7 @@ import {
   type WorldAddress,
   type WorldEventDraft,
   type WorldJsonValue,
+  type WorldJsonObject,
 } from '@perspectra/sdk/contracts'
 import {
   BranchAdministration,
@@ -239,7 +240,7 @@ describe('SQLite ownership helpers', () => {
   })
 })
 
-describe('World schema v21', () => {
+describe('World schema v22', () => {
   it('keeps the event type index and no retired Reaction tables', async () => {
     const path = database('world-current.sqlite')
     const address = fixtureAddress('current-schema')
@@ -253,9 +254,14 @@ describe('World schema v21', () => {
     const names = (worldSchemaRows(raw) as Array<{ readonly name: string }>).map(row => row.name)
     expect(names).toContain('events_type_range')
     expect(names.filter(name => name.startsWith('world_reaction_'))).toEqual([])
-    expect(hashWorldJson('world-sqlite-schema/v21', worldSchemaRows(raw))).toBe(
-      'sha256:a9ca8d882186c6f2376de3d9998435506f56c042bb772fc85dc8880d249817ec',
-    )
+    expect(names).toContain('external_action_intents')
+    expect(names).toContain('external_action_circuit')
+    expect(
+      hashWorldJson(
+        'world-sqlite-schema/v21',
+        (worldSchemaRows(raw) as WorldJsonObject[]).filter(row => !String(row.name).startsWith('external_action_')),
+      ),
+    ).toBe('sha256:a9ca8d882186c6f2376de3d9998435506f56c042bb772fc85dc8880d249817ec')
     raw.close()
   })
 

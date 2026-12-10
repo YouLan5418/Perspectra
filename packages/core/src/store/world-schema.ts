@@ -1,3 +1,4 @@
+import { EXTERNAL_ACTION_SCHEMA } from './external-action-ledger.ts'
 import { supportsNoticeSchema } from './notice-prefix.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { PLAYER_INPUT_SCHEMA, PLAYER_INPUT_FAULT_SCHEMA } from './player-input-schema.ts'
@@ -517,7 +518,7 @@ DROP TABLE world_reaction_waves;
 DROP TABLE world_reaction_cycles;
 `
 
-export const WORLD_SCHEMA_VERSION = 21
+export const WORLD_SCHEMA_VERSION = 22
 
 export function openWorldDatabase(path: string): DatabaseSync {
   const migrations = [
@@ -544,7 +545,12 @@ export function openWorldDatabase(path: string): DatabaseSync {
     { version: 18, sql: PLAYER_INPUT_SCHEMA },
     { version: 19, sql: WORLD_REACTION_EVIDENCE_SCHEMA },
     { version: 20, sql: WORLD_RETIRE_REACTION_SCHEMA },
-    { version: WORLD_SCHEMA_VERSION, sql: PLAYER_INPUT_FAULT_SCHEMA },
+    { version: 21, sql: PLAYER_INPUT_FAULT_SCHEMA },
+    { version: WORLD_SCHEMA_VERSION, sql: EXTERNAL_ACTION_SCHEMA },
   ]
-  return openMigratedDatabase(path, WORLD_APPLICATION_ID, migrations, supportsNoticeSchema)
+  const db = openMigratedDatabase(path, WORLD_APPLICATION_ID, migrations, supportsNoticeSchema)
+  // Existing tagged experiment worlds are not renumbered. Their base tables still get the ledger.
+  if (Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version) > WORLD_SCHEMA_VERSION)
+    db.exec(EXTERNAL_ACTION_SCHEMA)
+  return db
 }

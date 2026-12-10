@@ -693,6 +693,57 @@ export class ActivityRuntime {
     }
   }
 
+  /** A receipt authorizes only this instance and the explicitly declared point, not raw game state. */
+  prepareReceiptPoint(
+    snapshot: WorldRoundSnapshot,
+    expected: ActivityState,
+    actorId: string,
+    externalActionId: string,
+    point: string,
+    data: WorldJsonObject,
+    prior: readonly WorldEventDraft[],
+  ) {
+    const state = this.state(snapshot.events)
+    if (
+      !state?.game.active ||
+      state.id !== expected.id ||
+      state.revision !== expected.revision ||
+      !state.participants.includes(actorId) ||
+      !this.#rules.points.includes(point)
+    )
+      throw new TypeError('EXTERNAL_RECEIPT_ACTIVITY_POINT_STALE')
+    const events = [...snapshot.events, ...prior] as RulebookEvent[]
+    const { manifest, head } = snapshot
+    const characterId = brandId(actorId, 'CharacterId')
+    const operation = 'receipt:' + point
+    const actionId = externalActionId + ':settlement'
+    this.#bindings.native?.admitActivityControl(events, actorId, operation, this.key)
+    const world = this.#worldView(manifest, events, actorId, head.headSeq)
+    const resolved = parseActivityOperationResult(
+      this.#resolveOperation(
+        state,
+        actorId,
+        operation,
+        data,
+        world,
+        this.status?.truth(events) ?? this.#bindings.native?.truth(events) ?? null,
+      ),
+      this.#rules,
+      state,
+    )
+    if ('rejected' in resolved || !resolved.points?.some(emission => emission.id === point))
+      throw new TypeError('EXTERNAL_RECEIPT_ACTIVITY_POINT_REJECTED')
+    const main = this.#operationResult(
+      { manifest, events, characterId, actionId, asOfWorldSeq: head.headSeq },
+      state,
+      operation,
+      resolved,
+      world,
+    ).events
+    const derived = this.#bindings.native?.deriveActivityControl(events, characterId, operation, actionId, main) ?? []
+    return { events: [...main, ...derived], allowedMovers: state.participants }
+  }
+
   prepareAutomaticStep(
     snapshot: WorldRoundSnapshot,
     expected: Pick<ActivityState, 'id' | 'revision'>,
@@ -1652,6 +1703,7 @@ export class ActivityRuntime {
           owner,
           actorId: this.playerId,
           signal: AbortSignal.any([...(this.signal ? [this.signal] : []), ...(signal ? [signal] : [])]),
+          leaseTtlMs: 30_000,
         },
         async ({ head, events, prior }) => {
           const state = this.state(events)
@@ -1772,11 +1824,7 @@ export class ActivityRuntime {
           }
         },
       )
-      if (committed) this.status?.externalActions?.committed()
       return committed ? listeners : []
-    } catch (error) {
-      this.status?.externalActions?.failed()
-      throw error
     } finally {
       availability.close()
       leases.close()

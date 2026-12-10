@@ -1,0 +1,40 @@
+{
+  "modules": [
+    {
+      "id": "observatory",
+      "entry": "plugins/observatory.js",
+      "characters": ["character:player", "character:companion"],
+      "capabilities": [
+        {
+          "id": "unity-observatory",
+          "version": "0.1.0",
+          "required": true,
+          "config": { "receiptV2": true },
+          "asyncReceipts": [
+            { "method": "align", "wakeCharacter": false },
+            {
+              "method": "seal",
+              "wakeCharacter": true,
+              "idleWake": true,
+              "onReceipt": true,
+              "activityPoint": "beacon-restored",
+              "deadlineMs": 45000,
+              "dataSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["activityId", "aligned", "sealed", "alignActionId", "sealActionId"],
+                "properties": {
+                  "activityId": { "type": "string", "minLength": 1, "maxLength": 256 },
+                  "aligned": { "const": true },
+                  "sealed": { "const": true },
+                  "alignActionId": { "type": "string", "minLength": 1, "maxLength": 256 },
+                  "sealActionId": { "type": "string", "minLength": 1, "maxLength": 256 }
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

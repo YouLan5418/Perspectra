@@ -2,7 +2,11 @@
 
 这是一个原创的小活动，不是把 Perspectra 舞台迁到 Unity。玩家与暮宁在风雨中的天文台修复航标：玩家请求对准铜镜，暮宁在自己的正常活动回合请求扣稳中继。**Unity** 持有机关、实际执行与终态；**Perspectra** 持有谁能行动、谁知道结果及活动是否结束、获得多少纪念章。
 
-## 在本机试玩
+## V2：让回执自动交棒
+
+保留下面的手动 V1 示例。已有 Player 时，改运行 `node --import tsx examples/unity-activity-lab/run-demo.ts --v2` 即可加载示例的 V2 包覆盖层。网页开始「修复雾港航标」、校准铜镜、对暮宁说「请扣稳中继」。在 Unity 勾选 **Request optional NPC wake for next seal receipt** 再确认中继；终态会自动结束活动并给一枚章，随后暮宁在空闲时回应，无需点等待。V2 宿主指令、语义和实测命令见[外部能力 V2](../../docs/current/guides/external-capability-v2.md)。
+
+## 在本机试玩（V1 手动核对）
 
 准备现有仓库的 Node 开发依赖和 Unity 6.6 编辑器（Windows x64 Mono 构建支持）。不用打开或改动自己的 Unity 工程。在仓库根目录运行：
 

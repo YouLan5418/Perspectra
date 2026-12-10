@@ -8,7 +8,7 @@ import {
   type WorldJsonObject,
 } from '@perspectra/sdk/contracts'
 import { runtimeManifestFromStored, type CompiledWorldManifest } from '@perspectra/core/kernel'
-import { type WorldStore, type WriterLeaseService } from '@perspectra/core/store'
+import { type ExternalSettlementCommit, type WorldStore, type WriterLeaseService } from '@perspectra/core/store'
 import { assertPhysicalEffects } from './item-effects.ts'
 
 /** A committed prefix supplied to host adjudication, with no database or write capability. */
@@ -24,6 +24,7 @@ export interface WorldRoundEffects {
   readonly authority: WorldJsonObject
   /** Characters besides the bound player these effects may move: the participants an activity result names. */
   readonly allowedMovers?: readonly string[]
+  readonly externalSettlement?: ExternalSettlementCommit
 }
 
 /** Host-only execution for immediate rounds. Mechanisms return data; this is never a plugin service.
@@ -61,42 +62,45 @@ export async function executeWorldRound(
       events: store.readEvents(address, head.headSeq),
       prior: store.readRoundAuthority(address, brandId(owner, 'TransactionId')),
     }
-    const effects = await adjudicate(snapshot)
+    const effects = await store.withExternalActionFence(address, lease.fencingToken, () => adjudicate(snapshot))
     input.signal?.throwIfAborted()
     if (effects === undefined) return undefined
     validateWorldRoundEffects(snapshot, effects, input.actorId)
     const roundId = brandId(owner, 'InteractionRoundId')
-    await store.commitRound({
-      address,
-      transactionId: brandId(owner, 'TransactionId'),
-      roundId,
-      expectedHeadSeq: head.headSeq,
-      expectedTick: head.tick,
-      nextTick: head.tick + 1,
-      events: [
-        ...effects.events,
-        {
-          eventType: 'world.tick-advanced',
-          eventVersion: 1,
-          data: { tick: head.tick + 1, ...(input.tickRoundId ? { roundId } : {}) },
-        },
-      ],
-      outbox: [],
-      ...(input.captureCognition
-        ? {
-            cognitiveJobs: [
-              ...new Set(
-                effects.events
-                  .filter(event => event.eventType === 'observation.upsert')
-                  .map(event => String(((event.data as WorldJsonObject).value as WorldJsonObject).observerId)),
-              ),
-            ].map(characterId => ({ characterId: brandId(characterId, 'CharacterId') })),
-          }
-        : {}),
-      writerFencingToken: lease.fencingToken,
-      correlationId: owner,
-      authority: effects.authority,
-    })
+    await store.commitRound(
+      {
+        address,
+        transactionId: brandId(owner, 'TransactionId'),
+        roundId,
+        expectedHeadSeq: head.headSeq,
+        expectedTick: head.tick,
+        nextTick: head.tick + 1,
+        events: [
+          ...effects.events,
+          {
+            eventType: 'world.tick-advanced',
+            eventVersion: 1,
+            data: { tick: head.tick + 1, ...(input.tickRoundId ? { roundId } : {}) },
+          },
+        ],
+        outbox: [],
+        ...(input.captureCognition
+          ? {
+              cognitiveJobs: [
+                ...new Set(
+                  effects.events
+                    .filter(event => event.eventType === 'observation.upsert')
+                    .map(event => String(((event.data as WorldJsonObject).value as WorldJsonObject).observerId)),
+                ),
+              ].map(characterId => ({ characterId: brandId(characterId, 'CharacterId') })),
+            }
+          : {}),
+        writerFencingToken: lease.fencingToken,
+        correlationId: owner,
+        authority: effects.authority,
+      },
+      effects.externalSettlement,
+    )
     return { afterSeq: head.headSeq }
   } finally {
     leases.release(address, owner, lease.fencingToken)

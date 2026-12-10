@@ -52,7 +52,6 @@ it('distinguishes Unity transport capacity before sending from a lost reply afte
         await vi.waitFor(() => expect(frames).toHaveLength(16), { timeout: 1000, interval: 10 })
         await expect(invoke('not-sent')).resolves.toEqual({ completion: 'rejected', data: null })
         expect(frames).toHaveLength(16)
-        expect(session.resultUnknown).toBe(false)
       } finally {
         for (const frame of frames)
           socket!.write(JSON.stringify({ id: frame.id, ok: true, data: { queued: true } }) + '\n')
@@ -65,8 +64,8 @@ it('distinguishes Unity transport capacity before sending from a lost reply afte
       })
       socket!.destroy()
       expect(await uncertain).toBeInstanceOf(Error)
-      expect(session.resultUnknown).toBe(true)
-      await expect(invoke('not-repeated')).rejects.toThrow('EXTERNAL_RESULT_UNKNOWN')
+      // The transport is closed. Host persistence decides whether this capability can be called again.
+      await expect(invoke('not-repeated')).resolves.toEqual({ completion: 'rejected', data: null })
       expect(frames).toHaveLength(17)
     } finally {
       await session.close()

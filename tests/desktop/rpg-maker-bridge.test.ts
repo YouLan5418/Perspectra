@@ -202,7 +202,6 @@ it('binds native capabilities to a world and routes MZ requests through the scop
       completion: 'rejected',
       data: null,
     })
-    expect(session.resultUnknown).toBe(false)
     rm.map()
     expect(await session.invoke('rpg-maker', 'queue-common-event', { eventId: 2 }, 'character:companion')).toEqual({
       completion: 'queued',

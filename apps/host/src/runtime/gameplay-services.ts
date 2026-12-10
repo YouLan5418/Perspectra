@@ -215,6 +215,17 @@ export function guardedStatus(
       mechanismValue(context, id, 'resolve', input.actorId, report, () => instance.resolve(structuredClone(input))),
     endRound: (truth, round) =>
       mechanismValue(context, id, 'endRound', playerId, report, () => instance.endRound(structuredClone(truth), round)),
+    ...(instance.hasReceiptModule
+      ? { hasReceiptModule: (moduleId: string) => instance.hasReceiptModule!(moduleId) }
+      : {}),
+    ...(instance.receiptModule
+      ? {
+          receiptModule: (...args: Parameters<NonNullable<StatusInstance['receiptModule']>>) =>
+            mechanismValue(context, id, 'receiptModule', args[2], report, () =>
+              instance.receiptModule!(...structuredClone(args)),
+            ),
+        }
+      : {}),
     prepareModule: (...args) =>
       mechanismValue(context, id, 'prepareModule', args[2], report, () =>
         instance.prepareModule(

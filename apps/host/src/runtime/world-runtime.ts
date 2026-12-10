@@ -382,8 +382,147 @@ export class WorldHostCore implements HostRuntime {
   readonly #modulesInForce: Record<string, { id: string; version: string }[]> = {}
   #eventWakeWindow = false
   #worldEvents: WorldEventRuntime | undefined
+  #externalIdleTimer: ReturnType<typeof setTimeout> | undefined
+  #externalIdleAbort: AbortController | undefined
+  #lastExternalIdle = 0
+  readonly #externalRoleCooldowns = new Map<string, number>()
   selectWorldEventBranch(): void {
     this.#worldEvents?.select()
+    this.#scheduleExternalIdle()
+  }
+  #idleExternalAllowed(): boolean {
+    return (
+      this.#pluginsReady &&
+      !this.#busy &&
+      !this.#closing &&
+      !this.#escaping &&
+      !this.#paused &&
+      !this.#savingNode &&
+      this.#roundHolds === 0 &&
+      !this.#gameplay.activity?.current()?.game.active
+    )
+  }
+  #scheduleExternalIdle(): void {
+    if (
+      this.#externalIdleTimer ||
+      !this.#idleExternalAllowed() ||
+      !this.#worldEvents?.pendingWakes().some(wake => wake.idle)
+    )
+      return
+    const delay = Math.max(250, this.#lastExternalIdle + 2000 - Date.now())
+    this.#externalIdleTimer = setTimeout(() => {
+      this.#externalIdleTimer = undefined
+      void WorldStore.withEventReadCache(() => this.#runExternalIdle()).catch(error =>
+        console.warn('[external idle] paused this cycle:', error instanceof Error ? error.name : 'error'),
+      )
+    }, delay)
+    this.#externalIdleTimer.unref()
+  }
+  async #preemptExternalIdle(): Promise<void> {
+    if (!this.#externalIdleAbort) return
+    this.#externalIdleAbort.abort()
+    await this.#workDone
+  }
+  async #runExternalIdle(): Promise<void> {
+    const service = this.#worldEvents
+    if (!service || !this.#idleExternalAllowed()) return
+    const path = resolve(this.#dataDirectory, 'world.sqlite'),
+      store = new WorldStore(path)
+    let wake
+    try {
+      const events = store.readEvents(this.#address)
+      const eligible = service
+        .pendingWakes()
+        .filter(w => w.idle && currentCharacterLifecycle(events, w.recipient) === 'active')
+      const now = Date.now()
+      wake = eligible.find(w => (this.#externalRoleCooldowns.get(w.recipient) ?? 0) <= now)
+      if (!wake) {
+        if (eligible.length) {
+          const delay = Math.max(
+            250,
+            Math.min(...eligible.map(w => this.#externalRoleCooldowns.get(w.recipient)!)) - now,
+          )
+          this.#externalIdleTimer = setTimeout(() => {
+            this.#externalIdleTimer = undefined
+            this.#scheduleExternalIdle()
+          }, delay)
+          this.#externalIdleTimer.unref()
+        }
+        return
+      }
+    } finally {
+      store.close()
+    }
+
+    // Remain preemptible by player admission. Idle does not call the normal #beginWork/#endWork path.
+    const abort = (this.#externalIdleAbort = new AbortController())
+    this.#occupyHost()
+    this.#lastExternalIdle = Date.now()
+    this.#externalRoleCooldowns.set(wake.recipient, this.#lastExternalIdle + 10_000)
+    const request = this.#execution.beginRequest({
+      budget: {
+        maxActivations: 1,
+        maxConcurrentActivations: 1,
+        deadlineMs: this.#playSettings.activationTimeoutSeconds * 1000,
+      },
+      signal: abort.signal,
+    })
+    const cycle = request.openCycle()
+    this.#executionCycle = cycle
+    const selected = wake
+    try {
+      await this.#application.yieldWriter(this.#address)
+      await this.#application.withExecutionResources(
+        { scope: this.#scope, address: this.#address, signal: request.signal },
+        async ({ store, createTurn }) => {
+          const turn = this.#turnFactory(path, store, createTurn, true)
+          const characterId = brandId(selected.recipient, 'CharacterId')
+          await cycle.control.activate(characterId, async (signal, onProgress) => {
+            let attempts = 0
+            let claimed = false
+            try {
+              claimed = await service.markWake(path, selected.key, 'claimed', signal)
+              if (!claimed)
+                return { status: 'inactive', calls: 0, controlledCommitted: false, publicationCommitted: false }
+              const result = await this.#track(turn()).run(characterId, {
+                signal,
+                onProgress,
+                maxCalls: 2,
+                maxModelCalls: 2,
+                expressionOnly: true,
+                focusObservationSeq: selected.observationSeq,
+                beforeModelCall: () => {
+                  if (attempts >= 2) throw new Error('external idle decision model call limit')
+                  attempts++
+                },
+              })
+              if (result.status === 'abstained' || result.publicationCommitted) {
+                await this.#application.yieldWriter(this.#address)
+                await service.markWake(path, selected.key, 'completed', AbortSignal.timeout(5000))
+                claimed = false
+              }
+              return result
+            } finally {
+              // Only a definitively unstarted model request can be given another opportunity.
+              if (claimed && attempts === 0 && !this.#closing) {
+                await this.#application.yieldWriter(this.#address)
+                await service.markWake(path, selected.key, 'pending', AbortSignal.timeout(5000))
+              }
+            }
+          })
+        },
+      )
+    } finally {
+      try {
+        await cycle.completeWithoutSettlement()
+        if (!this.#closing) await this.#refresh()
+      } finally {
+        request.close()
+        this.#executionCycle = undefined
+        this.#externalIdleAbort = undefined
+        this.#releaseHost()
+      }
+    }
   }
   /** Generated by the composition's content generators from the pack's config files; their rules layers sit inside
    * the chosen rule plugins. */
@@ -433,11 +572,9 @@ export class WorldHostCore implements HostRuntime {
     const blocked =
       this.#busy || this.#escaping || this.#paused || this.#savingNode || this.#roundHolds > 0
         ? 'host-busy'
-        : this.#capabilities?.resultUnknown
-          ? 'external-outcome-unknown'
-          : this.#gameplay.activity?.current()?.game.active
-            ? 'activity-in-progress'
-            : null
+        : this.#gameplay.activity?.current()?.game.active
+          ? 'activity-in-progress'
+          : null
     return { characterIds, blocked }
   }
   validateExternalCharacters(allowedIds: readonly string[]): void {
@@ -464,35 +601,45 @@ export class WorldHostCore implements HostRuntime {
     receipt,
     signal,
   ) =>
-    this.#admitExternalIntake(
-      signal,
-      (world, path) => world.submitExternalActionReceipt(path, source, receipt, signal),
-      true,
-    )
+    this.#admitExternalIntake(signal, (world, path) => world.submitExternalActionReceipt(path, source, receipt, signal))
 
+  /** Operator-only APIs, used by a trusted local Host controller (never granted to an adapter or player HTTP). */
+  externalActionLedger() {
+    if (this.#worldEvents) return this.#worldEvents.externalActions()
+    const store = new WorldStore(resolve(this.#dataDirectory, 'world.sqlite'))
+    try {
+      return store.externalActions(this.#address)
+    } finally {
+      store.close()
+    }
+  }
+  reconcileExternalAction(receipt: import('@perspectra/sdk').CapabilityActionReceipt) {
+    const signal = AbortSignal.timeout(5000)
+    return this.#admitExternalIntake(signal, (world, path) => world.reconcileExternalAction(path, receipt, signal))
+  }
+  acknowledgeUnsettledInlineAction(actionId: string) {
+    const signal = AbortSignal.timeout(5000)
+    return this.#admitExternalIntake(signal, (world, path) =>
+      world.acknowledgeUnsettledInlineAction(path, actionId, signal),
+    )
+  }
+  retryExternalSettlement(actionId: string) {
+    const signal = AbortSignal.timeout(5000)
+    return this.#admitExternalIntake(signal, (world, path) => world.retryExternalSettlement(path, actionId, signal))
+  }
   #admitExternalIntake(
     signal: AbortSignal,
     record: (world: WorldEventRuntime, path: string) => ReturnType<WorldEventRuntime['submitExternalObservation']>,
-    recordingReceipt = false,
   ): ReturnType<WorldEventRuntime['submitExternalObservation']> {
     return WorldStore.withEventReadCache(async () => {
       if (!this.#pluginsReady || !this.#worldEvents || this.#closing || signal.aborted)
         return { admission: 'unavailable' }
-      if (
-        this.#busy ||
-        this.#escaping ||
-        this.#paused ||
-        this.#roundHolds > 0 ||
-        (!recordingReceipt && this.#capabilities?.resultUnknown)
-      )
-        return { admission: 'busy' }
+      if (this.#busy || this.#escaping || this.#paused || this.#roundHolds > 0) return { admission: 'busy' }
 
       // Admit synchronously before acquiring the fenced writer. Do not open scheduler, activity or clock hooks.
       this.#occupyHost()
       try {
         await this.#application.yieldWriter(this.#address)
-        // A known, already queued receipt may still be recorded while another external outcome is unknown.
-        // This path never clears that command's unknown guard or resumes ordinary interactions.
         const receipt = await record(this.#worldEvents, resolve(this.#dataDirectory, 'world.sqlite'))
         if (receipt.admission === 'accepted') {
           try {
@@ -1056,7 +1203,7 @@ export class WorldHostCore implements HostRuntime {
             context,
             resolve(runtime.#dataDirectory, 'world.sqlite'),
             runtime.#address,
-            AbortSignal.any([AbortSignal.timeout(10000), runtime.#gameplay.activity!.signal]),
+            runtime.#gameplay.activity!.signal,
             adjudicate,
           ),
         )
@@ -1082,10 +1229,7 @@ export class WorldHostCore implements HostRuntime {
         runtime.#pacingEnabled =
           options.pacingEnabled ?? readPacingPreference(options.logicalDirectory ?? options.dataDirectory)
       await runtime.#openWakeups()
-      if (
-        generated?.worldEvents ||
-        modules?.requirements.some(requirement => requirement.observations?.length || requirement.asyncReceipts?.length)
-      ) {
+      if (generated?.worldEvents || modules?.requirements.length) {
         const store = new WorldStore(resolve(runtime.#dataDirectory, 'world.sqlite'))
         try {
           const excluded = new Set((generated?.gameplay ?? []).flatMap(g => g.states?.map(s => s.key) ?? []))
@@ -1101,6 +1245,20 @@ export class WorldHostCore implements HostRuntime {
             excluded,
             compiled.manifest.plugins.some(plugin => plugin.pluginId === 'builtin:agent-context'),
           )
+          if (modules)
+            service.receiptHooks = {
+              policy: entry => modules.receiptPolicy(entry),
+              effects: (snapshot, path, entry, receipt, policy) =>
+                modules.receiptEffects(
+                  snapshot,
+                  runtime.#address,
+                  path,
+                  entry,
+                  receipt,
+                  policy,
+                  runtime.#gameplay.activity,
+                ),
+            }
           if (!options.candidate) service.select()
           runtime.#worldEvents = runtime.#scope.own('host:worldEvents', service, () => service.close())
         } catch (error) {
@@ -1147,6 +1305,7 @@ export class WorldHostCore implements HostRuntime {
         await runtime.saveNode('首次保存节点')
       runtime.#notePluginSet()
       runtime.#pluginsReady = true
+      runtime.#scheduleExternalIdle()
       if (runtime.#reflectionConfig.triggers.length || runtime.#decisions.some(decision => decision.committed)) {
         const { headSeq } = await runtime.#application.head(runtime.#address)
         if (runtime.#reflectionConfig.triggers.length) runtime.#reflectionThrough = headSeq
@@ -1190,7 +1349,7 @@ export class WorldHostCore implements HostRuntime {
       gameplay,
       ...(warnings.length ? { gameplayIncomplete: true as const } : {}),
       playerFeedback: { phase: this.#phaseLabel, message: [this.#notice, warning].filter(Boolean).join(' ') },
-      busy: this.#busy,
+      busy: this.#busy && !this.#externalIdleAbort,
       canInterrupt,
       background: canInterrupt && running.length > 0 && responders.length === 0,
       responders,
@@ -1285,6 +1444,7 @@ export class WorldHostCore implements HostRuntime {
     return WorldStore.withEventReadCache(() => this.#turn(inputs, idempotencyKey, onCommitted))
   }
   async #turn(inputs: readonly string[], idempotencyKey?: string, onCommitted?: () => void): Promise<HostState> {
+    if (this.#externalIdleAbort) await this.#preemptExternalIdle()
     if (this.#busy || this.#escaping || this.#closing) throw new HostBusyError('请等待当前行动完成。')
     if (this.#paused) {
       this.#notice = 'NPC 已暂停：这次输入没有提交。恢复后再试。'
@@ -1443,7 +1603,6 @@ export class WorldHostCore implements HostRuntime {
 
   #beginWork(signal?: AbortSignal, kind: 'interaction' | 'character' | 'maintenance' = 'interaction'): void {
     if (this.#busy || this.#closing) throw new HostBusyError('请等待当前行动完成。')
-    if (this.#capabilities?.resultUnknown) throw new TypeError('外部执行结果尚未确认，请检查外部游戏后重新启动实例。')
     this.#allowInterruption = false
     this.#autonomyCycle = undefined
     this.#autonomyStartedAt = undefined
@@ -1606,11 +1765,13 @@ export class WorldHostCore implements HostRuntime {
     this.#phaseLabel = this.#paused ? 'NPC 已暂停' : '可以输入'
     this.#finishWork?.()
     this.#finishWork = undefined
+    this.#scheduleExternalIdle()
   }
   async activityAction(request: ActivityRequest): Promise<HostState> {
     return WorldStore.withEventReadCache(() => this.#activityAction(request))
   }
   async #activityAction(request: ActivityRequest): Promise<HostState> {
+    if (this.#externalIdleAbort) await this.#preemptExternalIdle()
     if (this.#busy || this.#escaping || this.#closing) throw new HostBusyError('请等待当前处理完成，或使用逃生按钮。')
     if (this.#paused) throw new TypeError('请先恢复 NPC，或使用逃生按钮。')
     if (!this.#gameplay.activity) throw new TypeError('本包没有安装游戏脚本。')
@@ -1862,14 +2023,8 @@ export class WorldHostCore implements HostRuntime {
     beforeCommit?: () => void,
     onCommitted?: () => void,
   ) {
-    if (
-      this.#busy ||
-      this.#closing ||
-      this.#paused ||
-      this.#savingNode ||
-      this.#escaping ||
-      this.#capabilities?.resultUnknown
-    )
+    if (this.#externalIdleAbort) await this.#preemptExternalIdle()
+    if (this.#busy || this.#closing || this.#paused || this.#savingNode || this.#escaping)
       throw new HostBusyError('请等待当前行动完成。')
     if (!this.#worldEvents || this.#gameplay.activity?.current()?.game.active)
       throw new TypeError(operation === 'read' ? '当前无法查看这张告示。' : '当前无法办理这项告示操作。')
@@ -1960,11 +2115,13 @@ export class WorldHostCore implements HostRuntime {
   }
   holdCognition(): void {
     this.#roundHolds++
+    this.#externalIdleAbort?.abort()
     this.#memory?.holdInstallation?.()
   }
   releaseCognition(): void {
     this.#roundHolds = Math.max(0, this.#roundHolds - 1)
     this.#memory?.releaseInstallation?.()
+    this.#scheduleExternalIdle()
   }
   #track(turn: ActivationTurn): ActivationTurn {
     return {
@@ -2016,6 +2173,7 @@ export class WorldHostCore implements HostRuntime {
     if (this.#escaping) return this.#escaping
     // Set the override before awaiting anything. Late model outputs are cancelled,
     // and the host waits for the in-flight writer to release its lease.
+    this.#externalIdleAbort?.abort()
     this.#capabilities?.cancelPending()
     this.#continuationController?.abort()
     this.#escaping = (async () => {
@@ -2147,6 +2305,7 @@ export class WorldHostCore implements HostRuntime {
 
   async pause(): Promise<HostState> {
     this.#paused = true
+    this.#externalIdleAbort?.abort()
     this.#capabilities?.cancelPending()
     this.#continuationController?.abort()
     this.#notice = 'NPC 已暂停：暂停期间的输入不会推进世界。'
@@ -2158,6 +2317,7 @@ export class WorldHostCore implements HostRuntime {
     this.#notice = '已恢复。'
     this.#phaseLabel = '可以输入'
     await this.#refresh().catch(() => {})
+    this.#scheduleExternalIdle()
     return this.state()
   }
 
@@ -2167,6 +2327,8 @@ export class WorldHostCore implements HostRuntime {
 
   async #close(): Promise<void> {
     this.#closing = true
+    clearTimeout(this.#externalIdleTimer)
+    this.#externalIdleAbort?.abort()
     // A board write is local and has no execution cycle to abort. Drain it before disposing the store.
     if (this.#busy && !this.#executionCycle) await this.#workDone
     this.#pluginsReady = false
@@ -2319,7 +2481,7 @@ export class WorldHostCore implements HostRuntime {
               },
             },
             world: this.#worldReader(),
-            resultUnknown: () => this.#capabilities?.resultUnknown === true,
+            resultUnknown: () => false,
           })
           if (activity && (!settlementReactions || newActivity)) {
             const result = await runRound(activity)
@@ -2334,11 +2496,7 @@ export class WorldHostCore implements HostRuntime {
               this.#notice = '当前调度器本次未安排活动角色处理，活动停留在当前轮次；可再次请求处理或更换调度器。'
               return
             }
-            if (
-              ['plugin_failed', 'plugin_invalid'].includes(result.terminalReason) ||
-              this.#capabilities?.resultUnknown
-            )
-              return
+            if (['plugin_failed', 'plugin_invalid'].includes(result.terminalReason)) return
           }
           const active = catalog?.current()
           const due =
@@ -2467,7 +2625,12 @@ export class WorldHostCore implements HostRuntime {
   }
 
   /** Every opportunity uses the same rules, context projection and bound CharacterTurn. */
-  #turnFactory(path: string, store: WorldStore, bindTurn: WorldExecutionResources['createTurn']): () => CharacterTurn {
+  #turnFactory(
+    path: string,
+    store: WorldStore,
+    bindTurn: WorldExecutionResources['createTurn'],
+    idle = false,
+  ): () => CharacterTurn {
     const contextWindow = this.#decisions.find(decision => decision.shortTermAfterSeq)?.shortTermAfterSeq
     return () => {
       const base = this.#gameplay.rulebooks(path)
@@ -2485,18 +2648,18 @@ export class WorldHostCore implements HostRuntime {
           if (this.#inspector.enabled) this.#records.trace(kind, characterId, decisionId, data)
         },
         continueAfterPublish:
+          !idle &&
           (this.#options.continueAfterPublish === true || this.#playSettings.continueAfterPublish === 1) &&
           !this.#gameplay.activity?.current()?.game.active &&
           !this.#serialDecisions,
         beforeActionExpression:
+          !idle &&
           this.#options.beforeActionExpression === true &&
           !this.#gameplay.activity?.current()?.game.active &&
           !this.#serialDecisions,
         onCommitted: async () => {
-          this.#gameplay.modules?.committed()
           await this.#projectCommitted(store)
         },
-        onActionFailure: () => this.#gameplay.modules?.failed(),
         allowUnrelatedCommits:
           !this.#options.serialScheduling && !this.#gameplay.activity?.current()?.game.active && !this.#serialDecisions,
         projectContext: (context: WorldJsonObject, canPerform: boolean) =>

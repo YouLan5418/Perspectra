@@ -1,0 +1,262 @@
+import type { DatabaseSync } from 'node:sqlite'
+import { type WorldEventDraft, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { parseWorldJson, worldJsonText } from './sqlite.ts'
+
+export const EXTERNAL_ACTION_SCHEMA = `
+CREATE TABLE IF NOT EXISTS external_action_intents (
+  address_key TEXT NOT NULL REFERENCES branches(address_key),
+  action_id TEXT NOT NULL, capability TEXT NOT NULL, version TEXT NOT NULL, method TEXT NOT NULL,
+  actor_id TEXT NOT NULL, operation TEXT NOT NULL, activity_id TEXT, activity_revision INTEGER,
+  arguments_hash TEXT NOT NULL, base_seq INTEGER NOT NULL, deadline_ms INTEGER NOT NULL,
+  async_receipt INTEGER NOT NULL CHECK(async_receipt IN (0, 1)),
+  dispatch TEXT NOT NULL CHECK(dispatch IN ('intent', 'queued', 'terminal')),
+  terminal_json TEXT, fingerprint TEXT, terminal_source TEXT,
+  settlement TEXT NOT NULL CHECK(settlement IN ('none', 'pending', 'settled', 'failed')),
+  attempt INTEGER NOT NULL DEFAULT 0, error_code TEXT, conflicts INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(address_key, action_id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS external_action_circuit
+  ON external_action_intents(address_key, capability, dispatch, deadline_ms);
+`
+
+export interface ExternalActionIntent {
+  readonly actionId: string
+  readonly capability: string
+  readonly version: string
+  readonly method: string
+  readonly actorId: string
+  readonly operation: string
+  readonly activityId?: string
+  readonly activityRevision?: number
+  readonly argumentsHash: string
+  readonly baseSeq: number
+  readonly deadlineMs: number
+  readonly asyncReceipt: boolean
+}
+export interface ExternalActionEntry extends ExternalActionIntent {
+  readonly dispatch: 'intent' | 'queued' | 'terminal'
+  readonly terminal?: WorldJsonObject
+  readonly fingerprint?: string
+  readonly terminalSource?: 'invoke' | 'provider' | 'operator'
+  readonly settlement: 'none' | 'pending' | 'settled' | 'failed'
+  readonly attempt: number
+  readonly errorCode?: string
+  readonly conflicts: number
+}
+export interface ExternalSettlementCommit {
+  readonly actionId: string
+  readonly attempt: number
+  readonly fingerprint: string
+}
+
+interface Row {
+  action_id: string
+  capability: string
+  version: string
+  method: string
+  actor_id: string
+  operation: string
+  activity_id: string | null
+  activity_revision: number | null
+  arguments_hash: string
+  base_seq: number
+  deadline_ms: number
+  async_receipt: number
+  dispatch: ExternalActionEntry['dispatch']
+  terminal_json: string | null
+  fingerprint: string | null
+  terminal_source: NonNullable<ExternalActionEntry['terminalSource']> | null
+  settlement: ExternalActionEntry['settlement']
+  attempt: number
+  error_code: string | null
+  conflicts: number
+}
+const decode = (r: Row): ExternalActionEntry => ({
+  actionId: r.action_id,
+  capability: r.capability,
+  version: r.version,
+  method: r.method,
+  actorId: r.actor_id,
+  operation: r.operation,
+  ...(r.activity_id === null ? {} : { activityId: r.activity_id }),
+  ...(r.activity_revision === null ? {} : { activityRevision: r.activity_revision }),
+  argumentsHash: r.arguments_hash,
+  baseSeq: r.base_seq,
+  deadlineMs: r.deadline_ms,
+  asyncReceipt: r.async_receipt === 1,
+  dispatch: r.dispatch,
+  ...(r.terminal_json === null ? {} : { terminal: parseWorldJson(r.terminal_json) as WorldJsonObject }),
+  ...(r.fingerprint === null ? {} : { fingerprint: r.fingerprint }),
+  ...(r.terminal_source === null ? {} : { terminalSource: r.terminal_source }),
+  settlement: r.settlement,
+  attempt: r.attempt,
+  ...(r.error_code === null ? {} : { errorCode: r.error_code }),
+  conflicts: r.conflicts,
+})
+
+export function readExternalAction(db: DatabaseSync, key: string, actionId: string): ExternalActionEntry | undefined {
+  const row = db
+    .prepare('SELECT * FROM external_action_intents WHERE address_key=? AND action_id=?')
+    .get(key, actionId) as Row | undefined
+  return row && decode(row)
+}
+export function listExternalActions(db: DatabaseSync, key: string): ExternalActionEntry[] {
+  return (
+    db.prepare('SELECT * FROM external_action_intents WHERE address_key=? ORDER BY rowid').all(key) as unknown as Row[]
+  ).map(decode)
+}
+export function reserveExternalAction(
+  db: DatabaseSync,
+  key: string,
+  intent: ExternalActionIntent,
+  now: number,
+): boolean {
+  if (
+    readExternalAction(db, key, intent.actionId) ||
+    db
+      .prepare(
+        `
+    SELECT 1 FROM external_action_intents WHERE address_key=? AND capability=?
+    AND (dispatch='intent' OR (dispatch='queued' AND deadline_ms<=?)
+      OR (terminal_source='invoke' AND settlement='pending')) LIMIT 1
+  `,
+      )
+      .get(key, intent.capability, now)
+  )
+    return false
+  db.prepare(
+    `
+    INSERT INTO external_action_intents(address_key,action_id,capability,version,method,actor_id,operation,
+      activity_id,activity_revision,arguments_hash,base_seq,deadline_ms,async_receipt,dispatch,settlement)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'intent','none')
+  `,
+  ).run(
+    key,
+    intent.actionId,
+    intent.capability,
+    intent.version,
+    intent.method,
+    intent.actorId,
+    intent.operation,
+    intent.activityId ?? null,
+    intent.activityRevision ?? null,
+    intent.argumentsHash,
+    intent.baseSeq,
+    intent.deadlineMs,
+    intent.asyncReceipt ? 1 : 0,
+  )
+  return true
+}
+export function acceptExternalTerminal(
+  db: DatabaseSync,
+  key: string,
+  actionId: string,
+  terminal: WorldJsonObject,
+  fingerprint: string,
+  source: NonNullable<ExternalActionEntry['terminalSource']>,
+  settlement: 'none' | 'pending',
+): 'recorded' | 'duplicate' | 'conflict' | 'unavailable' {
+  const row = readExternalAction(db, key, actionId)
+  if (!row) return 'unavailable'
+  if (row.fingerprint !== undefined) {
+    if (row.fingerprint === fingerprint) return 'duplicate'
+    db.prepare('UPDATE external_action_intents SET conflicts=conflicts+1 WHERE address_key=? AND action_id=?').run(
+      key,
+      actionId,
+    )
+    return 'conflict'
+  }
+  db.prepare(
+    `UPDATE external_action_intents SET dispatch='terminal',terminal_json=?,fingerprint=?,terminal_source=?,
+    settlement=?,attempt=? WHERE address_key=? AND action_id=? AND dispatch<>'terminal'`,
+  ).run(worldJsonText(terminal), fingerprint, source, settlement, settlement === 'pending' ? 1 : 0, key, actionId)
+  return 'recorded'
+}
+/** Only the original Core round can commit an async reservation or inline completion. */
+export function recordCommittedExternalActions(
+  db: DatabaseSync,
+  key: string,
+  events: readonly WorldEventDraft[],
+): void {
+  const stamps = new Map<string, WorldJsonObject>()
+  for (const event of events) {
+    if (event.eventType !== 'status.updated') continue
+    const stamp = (event.data as WorldJsonObject).externalQueue as WorldJsonObject | undefined
+    if (stamp?.kind === 'host.queued-external-action/v1' && typeof stamp.actionId === 'string')
+      stamps.set(stamp.actionId, stamp)
+  }
+  for (const event of events) {
+    if (event.eventType !== 'action.resolved') continue
+    const row = event.data as WorldJsonObject
+    if (
+      row.actionType !== 'interact' ||
+      row.accepted !== true ||
+      typeof row.actionId !== 'string' ||
+      typeof row.actorId !== 'string'
+    )
+      continue
+    const stamp = stamps.get(row.actionId)
+    if (
+      stamp &&
+      typeof stamp.method === 'string' &&
+      typeof stamp.capability === 'string' &&
+      typeof stamp.version === 'string'
+    ) {
+      db.prepare(
+        `UPDATE external_action_intents SET dispatch='queued'
+        WHERE address_key=? AND action_id=? AND actor_id=? AND capability=? AND method=? AND version=? AND dispatch='intent'`,
+      ).run(key, row.actionId, row.actorId, stamp.capability, stamp.method, stamp.version)
+    } else {
+      db.prepare(
+        `UPDATE external_action_intents SET settlement='settled',error_code=NULL
+        WHERE address_key=? AND action_id=? AND actor_id=? AND terminal_source='invoke' AND settlement='pending'`,
+      ).run(key, row.actionId, row.actorId)
+    }
+  }
+}
+
+export function closeUnsettledInlineAction(db: DatabaseSync, key: string, actionId: string): boolean {
+  return (
+    db
+      .prepare(
+        `UPDATE external_action_intents SET settlement='failed',error_code='EXTERNAL_INLINE_OPERATOR_ACK'
+    WHERE address_key=? AND action_id=? AND terminal_source='invoke' AND settlement='pending'`,
+      )
+      .run(key, actionId).changes === 1
+  )
+}
+
+export function retryExternalSettlement(
+  db: DatabaseSync,
+  key: string,
+  actionId: string,
+): ExternalActionEntry | undefined {
+  const updated = db
+    .prepare(
+      `UPDATE external_action_intents SET settlement='pending',attempt=attempt+1,error_code=NULL
+    WHERE address_key=? AND action_id=? AND settlement='failed' AND terminal_source<>'invoke'`,
+    )
+    .run(key, actionId)
+  if (updated.changes !== 1) return undefined
+  return readExternalAction(db, key, actionId)
+}
+export function failExternalSettlement(
+  db: DatabaseSync,
+  key: string,
+  expected: ExternalSettlementCommit,
+  code: string,
+): void {
+  db.prepare(
+    `UPDATE external_action_intents SET settlement='failed',error_code=?
+    WHERE address_key=? AND action_id=? AND settlement='pending' AND attempt=? AND fingerprint=?`,
+  ).run(code, key, expected.actionId, expected.attempt, expected.fingerprint)
+}
+export function settleExternalAction(db: DatabaseSync, key: string, expected: ExternalSettlementCommit): void {
+  const result = db
+    .prepare(
+      `UPDATE external_action_intents SET settlement='settled',error_code=NULL
+    WHERE address_key=? AND action_id=? AND settlement='pending' AND attempt=? AND fingerprint=?`,
+    )
+    .run(key, expected.actionId, expected.attempt, expected.fingerprint)
+  if (result.changes !== 1) throw new TypeError('EXTERNAL_SETTLEMENT_NO_LONGER_PENDING')
+}

@@ -265,7 +265,8 @@ export class GameplayRuntime {
     if (operation === 'escape') return []
     if (
       !['start', 'suspend', 'resume', 'abandon'].includes(operation) &&
-      !(operation.startsWith('step:') && isActivityPointId(operation.slice(5)))
+      !(operation.startsWith('step:') && isActivityPointId(operation.slice(5))) &&
+      !(operation.startsWith('receipt:') && isActivityPointId(operation.slice(8)))
     )
       throw new TypeError('invalid lifecycle operation')
     return this.#derive(

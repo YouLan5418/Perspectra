@@ -199,6 +199,26 @@ export class StatusScripts implements StatusInstance {
   endRound(truth: StatusTruth, round: number) {
     return this.#base ? this.#base.endRound(truth, round) : null
   }
+  hasReceiptModule(moduleId: string): boolean {
+    return this.#modules.some(module => module.id === moduleId && module.onReceipt !== undefined)
+  }
+  receiptModule(...args: Parameters<NonNullable<StatusInstance['receiptModule']>>) {
+    const [moduleId, ...input] = args
+    const module = this.#modules.find(row => row.id === moduleId)
+    if (!module?.onReceipt) throw new TypeError('Pack module onReceipt is unavailable')
+    try {
+      return { status: 'evaluated' as const, draft: module.onReceipt(...input) }
+    } catch (error) {
+      if (
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        error.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT'
+      )
+        return { status: 'timeout' as const }
+      throw error
+    }
+  }
   prepareModule(
     moduleId: string,
     known: WorldJsonObject,

@@ -9,13 +9,16 @@ import type { StatusModuleHooks, StatusModuleSource } from '@perspectra/sdk'
 
 /** Adapter for the existing synchronous packPlugin hooks. No native capability is visible in this VM. */
 export function callModule(source: string, method: string, args: readonly WorldJsonValue[]): unknown {
+  const input = JSON.stringify(args)
+  if (method === 'onReceipt' && Buffer.byteLength(input) > STATUS_CALL_LIMIT)
+    throw new RangeError('Pack module input exceeds limit')
   const context = createContext(
-    { __method: method, __args: JSON.stringify(args) },
+    { __method: method, __args: input },
     { codeGeneration: { strings: false, wasm: false }, microtaskMode: 'afterEvaluate' },
   )
   const output: unknown = new Script(
     source +
-      '\nJSON.stringify(__method === "definition" ? packPlugin.definition : packPlugin[__method](...JSON.parse(__args)))',
+      '\n;(() => { const result = __method === "definition" ? packPlugin.definition : __method === "hasReceipt" ? typeof packPlugin.onReceipt === "function" : packPlugin[__method](...JSON.parse(__args)); if (result && typeof result.then === "function") throw new TypeError("Pack module hooks must be synchronous"); return JSON.stringify(result); })()',
   ).runInContext(context, { timeout: 100 })
   if (typeof output !== 'string' || output.length > 65536) throw new TypeError('Pack module must return bounded JSON')
   return JSON.parse(output)
@@ -49,6 +52,14 @@ function callNativeHook<T>(hooks: StatusModuleHooks, run: (target: StatusModuleH
   return cloneBoundedJson(result, '原生状态模块')
 }
 
+type StatusInstanceReceipt = (
+  truth: StatusTruth,
+  actorId: string,
+  operation: string,
+  receipt: WorldJsonObject,
+  world: WorldJsonObject,
+) => unknown
+
 export interface ResolvedStatusModule {
   readonly id: string
   readonly characters: readonly string[]
@@ -57,6 +68,7 @@ export interface ResolvedStatusModule {
     readonly statuses: readonly WorldJsonObject[]
     readonly actions: readonly WorldJsonObject[]
   }
+  readonly onReceipt?: NonNullable<StatusInstanceReceipt>
   initialize(characterIds: readonly string[]): WorldJsonObject
   policy(known: WorldJsonObject, actorId: string, place: WorldJsonObject): WorldJsonObject
   resolve(
@@ -89,6 +101,24 @@ export function openStatusModule(entry: StatusModuleSource): ResolvedStatusModul
       characters: [...entry.characters],
       unavailableCapabilities: [...entry.unavailableCapabilities],
       definition,
+      ...(callModule(entry.source, 'hasReceipt', []) === true
+        ? {
+            onReceipt: (
+              truth: StatusTruth,
+              actorId: string,
+              operation: string,
+              receipt: WorldJsonObject,
+              world: WorldJsonObject,
+            ) =>
+              callModule(entry.source, 'onReceipt', [
+                truth as unknown as WorldJsonObject,
+                actorId,
+                operation,
+                receipt,
+                world,
+              ]),
+          }
+        : {}),
       initialize: characterIds => callModule(entry.source, 'initialize', [[...characterIds]]) as WorldJsonObject,
       policy: (known, actorId, place) => callModule(entry.source, 'policy', [known, actorId, place]) as WorldJsonObject,
       resolve: (truth, actorId, actionId, parameters, world, targetId, external) =>

@@ -6,10 +6,11 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { afterEach, expect, it } from 'vitest'
-import { type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { afterEach, expect, it, vi } from 'vitest'
+import { setTimeout as delay } from 'node:timers/promises'
+import { hashWorldJson, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { compileWorldPackSource } from '@perspectra/world-pack'
-import { WorldStore } from '@perspectra/core/store'
+import { WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
 import { statusFromSource } from '../support/status-runtime.ts'
@@ -155,6 +156,7 @@ async function fixture(
     catalog,
     requests,
     ask,
+    scope: () => scopedWorld!,
     act: async (label: string) => runtime.perform(await action(label)),
     truth: () => status.truth(events()),
     setMode(value: typeof mode) {
@@ -324,6 +326,19 @@ it('keeps optional missing capabilities out of options while allowing local game
 }, 60_000)
 
 const empty = { type: 'object', additionalProperties: false, properties: {} }
+function patchExternalV2(path: string, policy: object, hook?: string) {
+  const file = join(path, 'plugins.json')
+  const config = JSON.parse(readFileSync(file, 'utf8'))
+  Object.assign(config.modules[0].capabilities[0], policy)
+  writeFileSync(file, JSON.stringify(config))
+  const script = join(path, 'plugins/greetings.js')
+  let code = readFileSync(script, 'utf8').replace(
+    "return { message: operation === 'queue' ? '排队招呼' : '你好' }",
+    "return operation === 'queue' ? {} : { message: 'test' }",
+  )
+  if (hook) code = code.replace('globalThis.packPlugin = {', 'globalThis.packPlugin = {\n' + hook + ',')
+  writeFileSync(script, code)
+}
 function provider(invoke: Awaited<ReturnType<CapabilityProvider['open']>>['invoke']): CapabilityProvider {
   return {
     id: 'demo-device',
@@ -344,6 +359,201 @@ function provider(invoke: Awaited<ReturnType<CapabilityProvider['open']>>['invok
     open: async () => ({ invoke, close: async () => {} }),
   }
 }
+
+it('records terminal evidence without a partial reward, and retries only the local authored hook', async () => {
+  let invokes = 0
+  const f = await fixture({
+    provider: provider(async () => {
+      invokes++
+      return { completion: 'queued', data: {} }
+    }),
+    modify: path =>
+      patchExternalV2(
+        path,
+        {
+          asyncReceipts: [
+            {
+              method: 'queue',
+              onReceipt: true,
+              dataSchema: {
+                type: 'object',
+                required: ['amount'],
+                properties: { amount: { const: 3 } },
+                additionalProperties: false,
+              },
+            },
+          ],
+        },
+        `onReceipt(truth, actor, operation, receipt) {
+      if (actor !== 'character:player' || operation !== 'queue') throw Error('wrong origin')
+      if (truth.public['greetings-enabled']) { while (true) {} }
+      return { status: { changes: [{ holderId: actor, key: 'greetings-count', value: receipt.data.amount }],
+        reveals: [], description: 'author-confirmed local reward', audience: 'self' } }
+    }`,
+      ),
+  })
+  await f.act('排队请求设备')
+  const { actionId } = f.runtime.externalActionLedger().at(-1)!
+  const deliver = f.scope().submitActionReceipt!
+  const oldEvents = f.events()
+  await expect(deliver({ actionId, outcome: 'applied', data: { amount: 5 } })).rejects.toThrow('schema')
+  expect(f.runtime.externalActionLedger().at(-1)).toMatchObject({ dispatch: 'queued', settlement: 'none' })
+  const receipt = { actionId, outcome: 'applied' as const, data: { amount: 3 }, text: 'receipt proof' }
+  await expect(deliver(receipt)).resolves.toEqual({
+    admission: 'accepted',
+    processing: 'recorded',
+    settlement: 'failed',
+  })
+  expect(f.runtime.externalActionLedger().at(-1)).toMatchObject({
+    dispatch: 'terminal',
+    settlement: 'failed',
+    attempt: 1,
+    errorCode: 'EXTERNAL_RECEIPT_HOOK_TIMEOUT',
+  })
+  expect(f.events()).toEqual(oldEvents)
+  await expect(deliver(receipt)).resolves.toMatchObject({ admission: 'duplicate', settlement: 'failed' })
+  await expect(deliver({ ...receipt, text: 'conflicting different terminal' })).rejects.toThrow('Conflicting')
+  expect(f.runtime.externalActionLedger().at(-1)?.conflicts).toBe(1)
+  await f.act('切换设备可用状态')
+  await expect(f.runtime.retryExternalSettlement(actionId)).resolves.toMatchObject({
+    admission: 'accepted',
+    settlement: 'settled',
+  })
+  expect(f.truth().characters[PLAYER]!['greetings-count']).toBe(3)
+  const row = f.runtime.externalActionLedger().at(-1)!
+  expect(row).toMatchObject({ terminal: receipt, attempt: 2, settlement: 'settled' })
+  const reward = f
+    .events()
+    .findLast(
+      event =>
+        event.eventType === 'status.updated' &&
+        ((obj(event.data).changes ?? []) as WorldJsonObject[]).some(
+          change => change.key === 'greetings-count' && change.value === 3,
+        ),
+    )!
+  expect(
+    f
+      .events()
+      .filter(event => event.transactionId === reward.transactionId && event.eventType === 'observation.upsert'),
+  ).toHaveLength(1)
+  await expect(f.runtime.retryExternalSettlement(actionId)).resolves.toEqual({ admission: 'unavailable' })
+  await expect(deliver(receipt)).resolves.toMatchObject({ admission: 'duplicate', settlement: 'settled' })
+  expect(invokes).toBe(1)
+}, 20_000)
+
+it('requires a trusted local retry after a terminal is recorded but no game effect commits', async () => {
+  let calls = 0
+  const f = await fixture({
+    provider: provider(async () => {
+      calls++
+      return { completion: 'queued', data: {} }
+    }),
+    modify: path =>
+      patchExternalV2(
+        path,
+        {
+          asyncReceipts: [
+            {
+              method: 'queue',
+              onReceipt: true,
+              dataSchema: { type: 'object' },
+            },
+          ],
+        },
+        `onReceipt(_truth, actor) { return { status: { changes: [
+      { holderId: actor, key: 'greetings-count', value: 7 },
+    ], reveals: [], description: 'local reconciliation', audience: 'self' } } }`,
+      ),
+  })
+  await f.act('排队请求设备')
+  const address = f.runtime.address
+  const { actionId } = f.runtime.externalActionLedger().at(-1)!
+  const receipt = { actionId, outcome: 'applied' as const, data: {}, wakeCharacter: false, text: '' }
+  const path = join(f.runtime.dataDirectory, 'world.sqlite')
+  const store = new WorldStore(path),
+    leases = new WriterLeaseService(path)
+  try {
+    const lease = leases.acquire(address, 'fixture-terminal-commit')
+    try {
+      // This is the exact durable state left if the Host died after recording terminal evidence but
+      // before executing the pure authored resolver. The second test uses a real process kill.
+      await store.withExternalActionFence(address, lease.fencingToken, () =>
+        expect(
+          store.acceptExternalTerminal(
+            address,
+            actionId,
+            receipt,
+            hashWorldJson('external-action-terminal', receipt),
+            'provider',
+            'pending',
+          ),
+        ).toBe('recorded'),
+      )
+    } finally {
+      leases.release(address, lease.ownerId, lease.fencingToken)
+    }
+  } finally {
+    leases.close()
+    store.close()
+  }
+  await expect(f.scope().submitActionReceipt!({ actionId, outcome: 'applied', data: {} })).resolves.toMatchObject({
+    admission: 'duplicate',
+    settlement: 'pending',
+  })
+  expect(f.truth().characters[PLAYER]!['greetings-count']).toBe(0)
+  await expect(f.runtime.retryExternalSettlement(actionId)).resolves.toMatchObject({
+    admission: 'accepted',
+    settlement: 'settled',
+  })
+  expect(f.truth().characters[PLAYER]!['greetings-count']).toBe(7)
+  expect(f.runtime.externalActionLedger().at(-1)?.attempt).toBe(1)
+  expect(calls).toBe(1)
+}, 20_000)
+
+it('coalesces opted-in idle hints without autonomously processing silent or legacy observations', async () => {
+  const f = await fixture({
+    provider: provider(async () => ({ completion: 'rejected', data: null })),
+    modify: path =>
+      patchExternalV2(path, {
+        observations: [
+          {
+            type: 'demo.room@1',
+            location: 'location:front-room',
+            audience: 'global',
+            wakeCharacters: [ALLY],
+            idleWake: true,
+          },
+          { type: 'demo.legacy@1', location: 'location:front-room', audience: 'global', wakeCharacters: [ALLY] },
+        ],
+      }),
+  })
+  const at = f.requests.length
+  const deliver = f.scope().submitObservation!
+  await deliver({
+    id: 'legacy-idle',
+    type: 'demo.legacy@1',
+    text: 'not an idle request',
+    stimulateCharacterIds: [ALLY],
+  })
+  await deliver({ id: 'silent-idle', type: 'demo.room@1', text: 'observation only' })
+  await delay(400)
+  expect(f.requests).toHaveLength(at)
+  const before = f.events().filter(event => event.eventType === 'status.updated').length
+  for (let i = 0; i < 3; i++)
+    await deliver({
+      id: 'idle-' + i,
+      type: 'demo.room@1',
+      text: 'authorized ' + i,
+      stimulateCharacterIds: [OTHER, ALLY],
+    })
+  await vi.waitFor(() => expect(f.requests).toHaveLength(at + 1), { timeout: 3500, interval: 50 })
+  const call = f.requests.at(-1)!
+  expect(obj(obj(call.context).character).characterId).toBe(ALLY)
+  expect(call.canPerform).toBe(false)
+  await delay(450)
+  expect(f.requests).toHaveLength(at + 1)
+  expect(f.events().filter(event => event.eventType === 'status.updated')).toHaveLength(before)
+}, 20_000)
 
 it('correlates an outbound capability with the authoritative game action ID', async () => {
   const observed: { method: string; actor: string; id: string | undefined }[] = []

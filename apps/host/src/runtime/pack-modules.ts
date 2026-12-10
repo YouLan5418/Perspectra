@@ -1,3 +1,6 @@
+import Ajv from 'ajv'
+import { WorldStore, type ExternalActionEntry } from '@perspectra/core/store'
+import { hashWorldJson, type WorldAddress, type WorldEventDraft } from '@perspectra/sdk/contracts'
 import { PACK_CONFIG_BYTE_LIMIT } from '@perspectra/world-pack'
 import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
@@ -17,6 +20,8 @@ import {
   type InboundObservationPolicy,
 } from '../host-capabilities.ts'
 import { activityProgress, actorWorldView } from '@perspectra/core'
+import type { ActivitiesRuntime } from './activities-runtime.ts'
+import type { WorldRoundSnapshot } from '@perspectra/core'
 import type { StatusRuntime } from './status-runtime.ts'
 import { knownStatusView } from '@perspectra/sdk/contracts'
 import { externalActionReceiptType } from './external-action-receipts.ts'
@@ -35,7 +40,7 @@ function observationPolicies(value: unknown, pack: CompiledWorldPackV5): readonl
       type = worldEventType(policy.type)
     const wakeCharacters = policy.wakeCharacters === undefined ? [] : policy.wakeCharacters
     if (
-      Object.keys(policy).some(key => !['type', 'location', 'audience', 'wakeCharacters'].includes(key)) ||
+      Object.keys(policy).some(key => !['type', 'location', 'audience', 'wakeCharacters', 'idleWake'].includes(key)) ||
       typeof policy.location !== 'string' ||
       !pack.content.locations.some(location => location.locationId === policy.location) ||
       !Array.isArray(wakeCharacters) ||
@@ -43,6 +48,8 @@ function observationPolicies(value: unknown, pack: CompiledWorldPackV5): readonl
       new Set(wakeCharacters).size !== wakeCharacters.length ||
       !wakeCharacters.every(id => typeof id === 'string' && pack.content.characters.some(c => c.characterId === id)) ||
       types.has(type) ||
+      (policy.idleWake !== undefined &&
+        (typeof policy.idleWake !== 'boolean' || (policy.idleWake && !wakeCharacters.length))) ||
       type === externalActionReceiptType
     )
       throw new TypeError('Invalid or duplicate external observation policy: ' + type)
@@ -55,6 +62,7 @@ function observationPolicies(value: unknown, pack: CompiledWorldPackV5): readonl
         pack.content.entities.map(entity => entity.entityId),
       ),
       wakeCharacters: wakeCharacters as string[],
+      ...(policy.idleWake === true ? { idleWake: true } : {}),
     }
   })
 }
@@ -67,15 +75,39 @@ function asyncReceiptPolicies(value: unknown): readonly AsyncReceiptPolicy[] {
       const row = object(entry),
         method = row.method
       if (
-        Object.keys(row).some(key => key !== 'method' && key !== 'wakeCharacter') ||
+        Object.keys(row).some(
+          key =>
+            !['method', 'wakeCharacter', 'idleWake', 'deadlineMs', 'dataSchema', 'onReceipt', 'activityPoint'].includes(
+              key,
+            ),
+        ) ||
         typeof method !== 'string' ||
         !name(method) ||
         methods.has(method) ||
-        (row.wakeCharacter !== undefined && typeof row.wakeCharacter !== 'boolean')
+        (row.wakeCharacter !== undefined && typeof row.wakeCharacter !== 'boolean') ||
+        (row.idleWake !== undefined && (typeof row.idleWake !== 'boolean' || (row.idleWake && !row.wakeCharacter))) ||
+        (row.onReceipt !== undefined && typeof row.onReceipt !== 'boolean') ||
+        (row.activityPoint !== undefined && (!name(row.activityPoint) || row.onReceipt !== true)) ||
+        (row.onReceipt === true && row.dataSchema === undefined) ||
+        (row.deadlineMs !== undefined &&
+          (typeof row.deadlineMs !== 'number' ||
+            !Number.isSafeInteger(row.deadlineMs) ||
+            row.deadlineMs < 1000 ||
+            row.deadlineMs > 3_600_000))
       )
         throw new TypeError('Invalid or duplicate async receipt method')
       methods.add(method)
-      return { method, wakeCharacter: row.wakeCharacter === true }
+      const dataSchema = row.dataSchema === undefined ? undefined : object(row.dataSchema)
+      if (dataSchema) new Ajv({ strict: true }).compile(dataSchema)
+      return {
+        method,
+        wakeCharacter: row.wakeCharacter === true,
+        ...(row.idleWake === true ? { idleWake: true } : {}),
+        ...(row.onReceipt === true ? { onReceipt: true } : {}),
+        ...(typeof row.activityPoint === 'string' ? { activityPoint: row.activityPoint } : {}),
+        ...(row.deadlineMs === undefined ? {} : { deadlineMs: row.deadlineMs as number }),
+        ...(dataSchema === undefined ? {} : { dataSchema }),
+      }
     })
     .sort((a, b) => a.method.localeCompare(b.method))
 }
@@ -125,7 +157,6 @@ export class PackModules {
   private staged: (ExternalStatusInput & { outcome: StagedCapabilityOutcome }) | undefined
   private session: CapabilitySession | undefined
   private status: StatusRuntime | undefined
-  private awaitingCommit = false
   private catalog: CapabilityCatalog | undefined
 
   /** 包内 plugins.json 模块，加上玩法插件直接注册的原生状态模块（无落盘脚本）。 */
@@ -337,6 +368,11 @@ export class PackModules {
             .find(provider => provider.id === requirement.id && provider.version === requirement.version)
           if (installed && !installed.methods[action.method])
             throw new TypeError('Module action uses an undeclared capability method')
+          if (
+            requirement.asyncReceipts?.find(row => row.method === action.method)?.onReceipt &&
+            !status.hasReceiptModule(module.id)
+          )
+            throw new TypeError('Author enabled onReceipt but bounded script hook is unavailable: ' + module.id)
           this.external.set(operation, { module, action, localId: id })
         }
       }
@@ -350,12 +386,92 @@ export class PackModules {
   has(operation: string): boolean {
     return this.external.has(operation)
   }
-  committed(): void {
-    this.awaitingCommit = false
+  receiptPolicy(entry: ExternalActionEntry): AsyncReceiptPolicy | undefined {
+    const action = this.external.get(entry.operation)
+    if (
+      action?.action.capability !== entry.capability ||
+      action.action.method !== entry.method ||
+      !action.module.characters.includes(entry.actorId)
+    )
+      return undefined
+    return action.module.requirements
+      .find(policy => policy.id === entry.capability && policy.version === entry.version)
+      ?.asyncReceipts?.find(row => row.method === entry.method)
   }
-  failed(): void {
-    if (this.awaitingCommit) this.session?.markUncertain()
-    this.awaitingCommit = false
+  receiptEffects(
+    snapshot: WorldRoundSnapshot,
+    address: WorldAddress,
+    path: string,
+    entry: ExternalActionEntry,
+    receipt: WorldJsonObject,
+    providerPolicy: AsyncReceiptPolicy,
+    activities?: ActivitiesRuntime,
+  ): { events: WorldEventDraft[]; allowedMovers?: readonly string[] } {
+    if (!providerPolicy.onReceipt) return { events: [] }
+    const action = this.external.get(entry.operation)
+    const policy = this.receiptPolicy(entry)
+    if (!policy?.onReceipt || !this.status || !action) throw new TypeError('EXTERNAL_RECEIPT_HOOK_NOT_BOUND')
+    const actorId = entry.actorId
+    const activity =
+      entry.activityId === undefined
+        ? undefined
+        : [...activityProgress(snapshot.events)].find(
+            ([, state]) =>
+              state.id === entry.activityId &&
+              state.revision === entry.activityRevision &&
+              state.game.active &&
+              state.participants.includes(actorId),
+          )
+    if (entry.activityId !== undefined && !activity) throw new TypeError('EXTERNAL_RECEIPT_ACTIVITY_STALE')
+    const world = actorWorldView(path, address, snapshot.manifest, snapshot.events, actorId, snapshot.head.headSeq)
+    const evaluated = this.status.receiptModule(
+      action.module.id,
+      this.status.truth(snapshot.events),
+      actorId,
+      action.localId,
+      receipt,
+      activity ? { ...world, activityId: activity[1].id, activityRevision: activity[1].revision } : world,
+    )
+    if (evaluated?.status === 'timeout') throw new TypeError('EXTERNAL_RECEIPT_HOOK_TIMEOUT')
+    if (evaluated?.status !== 'evaluated') throw new TypeError('EXTERNAL_RECEIPT_HOOK_INVALID')
+    if (evaluated.draft === null) return { events: [] }
+    const result = object(evaluated.draft)
+    if (Object.keys(result).some(key => key !== 'status' && key !== 'activity'))
+      throw new TypeError('EXTERNAL_RECEIPT_INVALID_DRAFT')
+    const events =
+      result.status === undefined
+        ? []
+        : [
+            this.status.receiptEvent(
+              snapshot.events,
+              action.module.id,
+              entry.operation,
+              actorId,
+              result.status,
+              activity?.[0],
+            ),
+          ]
+    if (result.activity === undefined) return { events }
+    const next = object(result.activity)
+    if (
+      !activity ||
+      !activities ||
+      !policy.activityPoint ||
+      next.point !== policy.activityPoint ||
+      Object.keys(next).some(key => key !== 'point' && key !== 'data')
+    )
+      throw new TypeError('EXTERNAL_RECEIPT_POINT_NOT_DECLARED')
+    const adjudicated = activities.prepareReceiptPoint(
+      activity[0],
+      snapshot,
+      activity[1],
+      actorId,
+      entry.actionId,
+      policy.activityPoint,
+      next.data === undefined ? {} : object(next.data),
+      events,
+    )
+    return { events: [...events, ...adjudicated.events], allowedMovers: adjudicated.allowedMovers }
   }
   outcome(input: ExternalStatusInput): StagedCapabilityOutcome | undefined {
     return this.staged &&
@@ -407,15 +523,62 @@ export class PackModules {
     const capability = String(entry.action.capability),
       method = String(entry.action.method)
     const asyncReceipt = this.session.receiptPolicy(capability, method)
-    if (asyncReceipt && !context.actionId) throw new TypeError('Async capability action requires its Host action ID')
-    const outcome = await this.session.invoke(capability, method, args, input.actorId, signal, context.actionId)
-    this.awaitingCommit =
-      outcome.completion !== 'rejected' &&
-      this.session.isExternal(String(entry.action.capability), String(entry.action.method))
+    const installed = this.session.method(capability, method)
+    const external = installed?.spec.effect === 'external'
+    const actionId = context.actionId
+    if (external && (!actionId || input.asOfWorldSeq === undefined))
+      throw new TypeError('External capability action requires its Core action ID and prefix')
+    if (Array.isArray(activityKeys) && !activity)
+      throw new TypeError('External capability action needs its declared active activity')
+    const ledger = external ? WorldStore.externalActionWriter(address) : undefined
+    let reserved = false
+    const outcome = await this.session.invoke(
+      capability,
+      method,
+      args,
+      input.actorId,
+      signal,
+      actionId,
+      ledger
+        ? () => {
+            reserved = ledger.reserveExternalAction(address, {
+              actionId: actionId!,
+              capability,
+              method,
+              version: installed!.version,
+              actorId: input.actorId,
+              operation: input.operation,
+              baseSeq: input.asOfWorldSeq!,
+              ...(activity ? { activityId: activity[1].id, activityRevision: activity[1].revision } : {}),
+              argumentsHash: hashWorldJson('external-action-arguments', args),
+              deadlineMs: Date.now() + (asyncReceipt?.policy.deadlineMs ?? 120_000),
+              asyncReceipt: asyncReceipt !== undefined,
+            })
+            if (!reserved) throw new TypeError('外部执行结果尚未确认，该能力暂不能执行写操作，可继续其他游戏操作。')
+            return true
+          }
+        : undefined,
+    )
+    if (ledger && reserved) {
+      if (outcome.completion !== 'queued') {
+        const terminal = {
+          actionId: actionId!,
+          outcome: outcome.completion === 'completed' ? 'applied' : 'not-executed',
+        }
+        ledger.acceptExternalTerminal(
+          address,
+          actionId!,
+          terminal,
+          hashWorldJson('external-action-terminal', terminal),
+          'invoke',
+          outcome.completion === 'completed' ? 'pending' : 'none',
+        )
+      }
+    }
     this.staged = {
       ...input,
       outcome:
-        outcome.completion === 'queued' && asyncReceipt && context.actionId
+        outcome.completion === 'queued' && external && installed && context.actionId
           ? {
               completion: 'queued',
               data: outcome.data,
@@ -426,8 +589,8 @@ export class PackModules {
                 actionId: context.actionId,
                 branchId: address.branchId,
                 ...(activity ? { activityId: activity[1].id } : {}),
-                version: asyncReceipt.version,
-                allowWake: asyncReceipt.policy.wakeCharacter,
+                version: installed.version,
+                allowWake: asyncReceipt?.policy.wakeCharacter === true,
               },
             }
           : // Do not let a provider-supplied extra field impersonate the Host queue stamp.
@@ -436,12 +599,7 @@ export class PackModules {
             : { completion: outcome.completion, data: outcome.data },
     }
     try {
-      const result = resolve()
-      if (result && typeof result === 'object' && 'status' in result && result.status === 'rejected') this.failed()
-      return result
-    } catch (error) {
-      this.failed()
-      throw error
+      return resolve()
     } finally {
       this.staged = undefined
     }
@@ -453,8 +611,6 @@ export class PackModules {
     signal: AbortSignal,
     resolve: () => RulebookResolution,
   ): Promise<RulebookResolution> {
-    if (this.session?.resultUnknown)
-      throw new Error('EXTERNAL_RESULT_UNKNOWN: inspect the external game before continuing')
     const initial = resolve()
     if (initial.reason !== CAPABILITY_PENDING) return initial
     const parameters = object(context.action.parameters),

@@ -239,6 +239,27 @@ export class TailRoundRuntime {
   autoStartEvaluations(mode: 'last' | 'now') {
     return this.#runtime.autoStartEvaluations(mode)
   }
+  /** Trusted in-process Host operations; no player or provider endpoint exposes them. */
+  externalActionLedger() {
+    return this.#runtime.externalActionLedger()
+  }
+  reconcileExternalAction(receipt: import('@perspectra/sdk').CapabilityActionReceipt) {
+    return this.#operatorExternal(() => this.#runtime.reconcileExternalAction(receipt))
+  }
+  retryExternalSettlement(actionId: string) {
+    return this.#operatorExternal(() => this.#runtime.retryExternalSettlement(actionId))
+  }
+  acknowledgeUnsettledInlineAction(actionId: string) {
+    return this.#operatorExternal(() => this.#runtime.acknowledgeUnsettledInlineAction(actionId))
+  }
+  async #operatorExternal<T>(work: () => Promise<T>): Promise<T> {
+    this.#begin()
+    try {
+      return await work()
+    } finally {
+      this.#end()
+    }
+  }
   statusDefinition() {
     return this.#runtime.statusDefinition()
   }

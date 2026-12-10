@@ -474,6 +474,11 @@ export class WorldExecutionCycle {
     return (this.#completion ??= this.#finish(afterSettlement))
   }
 
+  /** @internal A bounded Host stimulus drains activations without executing ordinary cycle hooks. */
+  completeWithoutSettlement(): Promise<ExecutionCycleResult> {
+    return (this.#completion ??= this.#finish(undefined, undefined, false))
+  }
+
   /** Shared settlement/reaction coordinator. The caller binds current opportunities; core drives every round. */
   completeScheduled(
     input: ExecutionSchedulerDriver,
@@ -508,6 +513,7 @@ export class WorldExecutionCycle {
   async #finish(
     afterSettlement?: (control: ExecutionCycleControl, afterSeq: number) => Promise<void>,
     reservedWork?: (control: ExecutionCycleControl) => Promise<void>,
+    settleHooks = true,
   ): Promise<ExecutionCycleResult> {
     this.#generation++
     let failure: PluginFault | undefined
@@ -516,7 +522,7 @@ export class WorldExecutionCycle {
       this.#observe(this.request.stopped() ?? '')
       let afterSeq: number | undefined
       const limited = this.#status === 'budget_exhausted' && this.#onlyCallLimit
-      if (this.#status === 'completed' || limited) {
+      if (settleHooks && (this.#status === 'completed' || limited)) {
         for (const hook of this.request.engine.hooks()) {
           const resolve = limited ? hook.resolveOnCallLimit : hook.resolve
           if (!resolve) continue

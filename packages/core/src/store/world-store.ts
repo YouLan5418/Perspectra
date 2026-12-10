@@ -35,6 +35,20 @@ import {
   type NoticeReceipt,
 } from './notice-prefix.ts'
 import { openWorldDatabase } from './world-schema.ts'
+import {
+  acceptExternalTerminal,
+  failExternalSettlement,
+  listExternalActions,
+  readExternalAction,
+  reserveExternalAction,
+  retryExternalSettlement,
+  settleExternalAction,
+  closeUnsettledInlineAction,
+  recordCommittedExternalActions,
+  type ExternalActionEntry,
+  type ExternalActionIntent,
+  type ExternalSettlementCommit,
+} from './external-action-ledger.ts'
 
 export interface ActivateBranchRequest {
   readonly address: WorldAddress
@@ -109,6 +123,13 @@ interface EventReadPrefix {
 const eventReadScope = new AsyncLocalStorage<{
   active: boolean
   prefixes: Map<string | DatabaseSync, Map<string, EventReadPrefix>>
+}>()
+
+const externalActionScope = new AsyncLocalStorage<{
+  active: boolean
+  store: WorldStore
+  addressKey: string
+  fencingToken: number
 }>()
 
 function freezeEventValue(value: unknown): void {
@@ -191,6 +212,84 @@ export class WorldStore {
 
   #auditLog(): OperationalAuditLog {
     return (this.#audit ??= new OperationalAuditLog(`${this.path}.audit.sqlite`, this.operationalNow))
+  }
+
+  /** Internal Core execution context. The store rechecks the current fence inside each write. */
+  async withExternalActionFence<T>(
+    address: WorldAddress,
+    fencingToken: number,
+    write: () => Promise<T> | T,
+  ): Promise<T> {
+    const scope = { active: true, store: this, addressKey: worldAddressKey(address), fencingToken }
+    return externalActionScope.run(scope, async () => {
+      try {
+        return await write()
+      } finally {
+        scope.active = false
+      }
+    })
+  }
+
+  /** Allows only the trusted host resolver running in the same existing commit preparation. */
+  static externalActionWriter(address: WorldAddress): WorldStore {
+    const scope = externalActionScope.getStore()
+    if (!scope?.active || scope.addressKey !== worldAddressKey(address))
+      throw new TypeError('EXTERNAL_ACTION_REQUIRES_FENCED_ROUND')
+    return scope.store
+  }
+
+  #externalWrite<T>(address: WorldAddress, operation: (key: string) => T): T {
+    const scope = externalActionScope.getStore()
+    const key = worldAddressKey(address)
+    if (!scope?.active || scope.store !== this || scope.addressKey !== key)
+      throw new TypeError('EXTERNAL_ACTION_REQUIRES_FENCED_ROUND')
+    this.#db.exec('BEGIN IMMEDIATE')
+    try {
+      const lease = this.#db
+        .prepare('SELECT fencing_token,expires_at_ms FROM writer_leases WHERE address_key=?')
+        .get(key) as { fencing_token: number; expires_at_ms: number } | undefined
+      if (!lease || lease.fencing_token !== scope.fencingToken || lease.expires_at_ms <= this.operationalNow())
+        throw new TypeError('EXTERNAL_ACTION_WRITER_LEASE_LOST')
+      const result = operation(key)
+      this.#db.exec('COMMIT')
+      return result
+    } catch (error) {
+      return rollbackAndThrow(this.#db, error)
+    }
+  }
+
+  reserveExternalAction(address: WorldAddress, intent: ExternalActionIntent): boolean {
+    return this.#externalWrite(address, key => {
+      if (this.#headRow(key).head_seq !== intent.baseSeq) throw new TypeError('EXTERNAL_ACTION_STALE_PREFIX')
+      return reserveExternalAction(this.#db, key, intent, this.operationalNow())
+    })
+  }
+  externalAction(address: WorldAddress, actionId: string): ExternalActionEntry | undefined {
+    return readExternalAction(this.#db, worldAddressKey(address), actionId)
+  }
+  externalActions(address: WorldAddress): ExternalActionEntry[] {
+    return listExternalActions(this.#db, worldAddressKey(address))
+  }
+  acceptExternalTerminal(
+    address: WorldAddress,
+    actionId: string,
+    terminal: WorldJsonObject,
+    fingerprint: string,
+    source: NonNullable<ExternalActionEntry['terminalSource']>,
+    settlement: 'none' | 'pending',
+  ) {
+    return this.#externalWrite(address, key =>
+      acceptExternalTerminal(this.#db, key, actionId, terminal, fingerprint, source, settlement),
+    )
+  }
+  closeUnsettledInlineAction(address: WorldAddress, actionId: string): boolean {
+    return this.#externalWrite(address, key => closeUnsettledInlineAction(this.#db, key, actionId))
+  }
+  retryExternalSettlement(address: WorldAddress, actionId: string): ExternalActionEntry | undefined {
+    return this.#externalWrite(address, key => retryExternalSettlement(this.#db, key, actionId))
+  }
+  failExternalSettlement(address: WorldAddress, expected: ExternalSettlementCommit, code: string): void {
+    this.#externalWrite(address, key => failExternalSettlement(this.#db, key, expected, code))
   }
 
   /** Create an empty root branch at seq/tick zero. */
@@ -613,7 +712,10 @@ export class WorldStore {
   }
 
   /** Atomically commit every authoritative effect of one accepted Round. */
-  async commitRound(request: CommitRoundRequest): Promise<CommitRoundResult> {
+  async commitRound(
+    request: CommitRoundRequest,
+    externalSettlement?: ExternalSettlementCommit,
+  ): Promise<CommitRoundResult> {
     if (request.events.length === 0) throw new TypeError('a committed round requires at least one event')
     if (request.nextTick !== request.expectedTick + 1)
       throw new TypeError('a committed round advances exactly one tick')
@@ -639,6 +741,7 @@ export class WorldStore {
       outbox: request.outbox,
       ...(cognitiveJobs.length === 0 ? {} : { cognitiveJobs }),
       ...(authorityHash === null ? {} : { authorityHash }),
+      ...(externalSettlement === undefined ? {} : { externalSettlement: { ...externalSettlement } }),
     })
 
     this.#db.exec('BEGIN IMMEDIATE')
@@ -833,6 +936,8 @@ export class WorldStore {
           }),
           this.operationalNow(),
         )
+      recordCommittedExternalActions(this.#db, addressKey, request.events)
+      if (externalSettlement !== undefined) settleExternalAction(this.#db, addressKey, externalSettlement)
       this.faultInjector?.hit('store.before-commit')
       this.#db.exec('COMMIT')
       result = { status: 'committed', headSeq: finalHeadSeq, tick: request.nextTick, bundleHash }

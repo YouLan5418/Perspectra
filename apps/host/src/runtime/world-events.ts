@@ -2,9 +2,21 @@ import { commissionSource, NoticeCommissions, type BoardOperation } from './noti
 import { localWitnesses, NoticeBoard } from './notice-board.ts'
 import { firstPackTimeCrossing } from './pack-time.ts'
 import { createHash, randomUUID } from 'node:crypto'
-import { activityProgress, executeWorldRound, type WorldRoundEffects, type WorldRoundSnapshot } from '@perspectra/core'
+import {
+  activityProgress,
+  executeWorldRound,
+  validateWorldRoundEffects,
+  type WorldRoundEffects,
+  type WorldRoundSnapshot,
+} from '@perspectra/core'
 import { currentCharacterLifecycle, currentEntityState, runtimeManifestFromStored } from '@perspectra/core/kernel'
-import { WorldStore, WriterLeaseService, type NoticeReceipt } from '@perspectra/core/store'
+import {
+  WorldStore,
+  WriterLeaseService,
+  type NoticeReceipt,
+  type ExternalActionEntry,
+  type ExternalSettlementCommit,
+} from '@perspectra/core/store'
 import type {
   BooleanWrite,
   CapabilityActionReceipt,
@@ -16,8 +28,15 @@ import type {
   EventRule,
   WorldEventEnvelope,
 } from '@perspectra/sdk'
-import type { BoundReceiptSource, InboundObservationPolicy } from '../host-capabilities.ts'
-import { checkedActionReceipt, externalActionReceiptType, receiptTarget } from './external-action-receipts.ts'
+import type { AsyncReceiptPolicy, BoundReceiptSource, InboundObservationPolicy } from '../host-capabilities.ts'
+import {
+  checkedActionReceipt,
+  externalActionReceiptType,
+  externalReceiptFingerprint,
+  originCommitted,
+  receiptIntent,
+  receiptTarget,
+} from './external-action-receipts.ts'
 import {
   playerRoundNumber,
   type WorldAddress,
@@ -38,6 +57,7 @@ interface EventWake {
   key: string
   recipient: string
   observationSeq: number
+  idle?: true
   status: WakeStatus
 }
 interface IndexedOccurrence extends Occurrence {
@@ -117,6 +137,17 @@ function notices(rule: EventRule, snapshot: WorldRoundSnapshot, crossing?: World
 
 /** One mounted branch. The local index can be rebuilt entirely from its effective committed prefix. */
 export class WorldEventRuntime {
+  /** Trusted Host composition, not an operation exposed to Cordis providers. */
+  receiptHooks?: {
+    policy(entry: ExternalActionEntry): AsyncReceiptPolicy | undefined
+    effects(
+      snapshot: WorldRoundSnapshot,
+      path: string,
+      entry: ExternalActionEntry,
+      receipt: WorldJsonObject,
+      policy: AsyncReceiptPolicy,
+    ): Pick<WorldRoundEffects, 'events' | 'allowedMovers'>
+  }
   private readonly board = new NoticeBoard()
   private readonly commissions = new NoticeCommissions(this.board)
   private readonly occurrences = new Map<string, IndexedOccurrence>()
@@ -250,7 +281,13 @@ export class WorldEventRuntime {
       const key = stamp.occurrenceId + ':witness:' + recipient
       const witness = observations.find(event => (event.data as WorldJsonObject).id === key)
       if (!witness) throw new Error('external observation wake lacks its committed personal observation')
-      this.wakes.set(key, { key, recipient, observationSeq: witness.seq, status: 'pending' })
+      this.wakes.set(key, {
+        key,
+        recipient,
+        observationSeq: witness.seq,
+        status: 'pending',
+        ...(stamp.idleWake === true ? { idle: true } : {}),
+      })
     }
   }
   async submitExternalObservation(
@@ -344,6 +381,7 @@ export class WorldEventRuntime {
                 version: capability.version,
                 type,
                 wakeRecipients,
+                ...(policy.idleWake && wakeRecipients.length ? { idleWake: true } : {}),
               },
             },
           }
@@ -358,6 +396,8 @@ export class WorldEventRuntime {
   /** Narrow read-side authorization for devices which reserve before applying an effect. */
   isCommittedExternalAction(capability: BoundReceiptSource, actionId: string, activityId: string): boolean {
     if (!this.active) return false
+    const intent = this.store.externalAction(this.address, actionId)
+    if (intent?.dispatch === 'terminal' && intent.terminal?.outcome !== 'applied') return false
     const head = this.store.head(this.address)
     const record = this.store.readManifest(this.address)
     if (!record) return false
@@ -373,6 +413,9 @@ export class WorldEventRuntime {
   ): Promise<CapabilitySubmissionReceipt> {
     if (!this.active) return { admission: 'unavailable' }
     const receipt = checkedActionReceipt(input)
+    if (this.store.externalAction(this.address, receipt.actionId))
+      return this.#ledgerReceipt(path, receipt.actionId, signal, { receipt, capability })
+    externalReceiptFingerprint(receipt) // Legacy committed queue entries did not have a data schema.
     const occurrenceId =
       'external-action-receipt:' +
       observationHash([
@@ -443,6 +486,7 @@ export class WorldEventRuntime {
                 version: capability.version,
                 outcome: receipt.outcome,
                 wakeRecipients: wake ? [target.actorId] : [],
+                ...(wake && capability.methods.get(target.method)?.idleWake ? { idleWake: true } : {}),
               },
             },
           }
@@ -453,6 +497,209 @@ export class WorldEventRuntime {
         return { admission: 'accepted', processing: 'recorded' }
       }
       return duplicate ? { admission: 'duplicate', processing: 'recorded' } : { admission: 'unavailable' }
+    } finally {
+      leases.close()
+    }
+  }
+  externalActions(): readonly ExternalActionEntry[] {
+    return this.store.externalActions(this.address)
+  }
+  async reconcileExternalAction(path: string, input: CapabilityActionReceipt, signal: AbortSignal) {
+    const receipt = checkedActionReceipt(input)
+    return this.#ledgerReceipt(path, receipt.actionId, signal, { receipt })
+  }
+  async acknowledgeUnsettledInlineAction(
+    path: string,
+    actionId: string,
+    signal: AbortSignal,
+  ): Promise<CapabilitySubmissionReceipt> {
+    const leases = new WriterLeaseService(path)
+    let acknowledged = false
+    try {
+      await executeWorldRound(
+        { store: this.store, leases, address: this.address, owner: 'external-inline-operator:' + randomUUID(), signal },
+        () => {
+          acknowledged = this.store.closeUnsettledInlineAction(this.address, actionId)
+          return undefined
+        },
+      )
+      return acknowledged
+        ? { admission: 'accepted', processing: 'recorded', settlement: 'failed' }
+        : { admission: 'unavailable' }
+    } finally {
+      leases.close()
+    }
+  }
+  async retryExternalSettlement(path: string, actionId: string, signal: AbortSignal) {
+    return this.#ledgerReceipt(path, actionId, signal)
+  }
+  async #ledgerReceipt(
+    path: string,
+    actionId: string,
+    signal: AbortSignal,
+    input?: { receipt: ReturnType<typeof checkedActionReceipt>; capability?: BoundReceiptSource },
+  ): Promise<CapabilitySubmissionReceipt> {
+    if (!this.active) return { admission: 'unavailable' }
+    const initial = this.store.externalAction(this.address, actionId)
+    if (!initial) return { admission: 'unavailable' }
+    const attempt = input ? Math.max(1, initial.attempt) : initial.attempt + (initial.settlement === 'failed' ? 1 : 0)
+    const occurrenceId =
+      'external-action-receipt:' +
+      observationHash([
+        this.address.tenantId,
+        this.address.worldId,
+        this.address.branchId,
+        initial.capability,
+        initial.version,
+        actionId,
+      ])
+    const leases = new WriterLeaseService(path)
+    let accepted = false
+    let known = false
+    let status: ExternalActionEntry['settlement'] | undefined
+    try {
+      const committed = await executeWorldRound(
+        {
+          store: this.store,
+          leases,
+          address: this.address,
+          owner: occurrenceId + ':local:' + attempt,
+          signal,
+          captureCognition: this.captureCognition,
+        },
+        snapshot => {
+          let entry = this.store.externalAction(this.address, actionId)
+          if (!entry) return
+          const originalActor = snapshot.manifest.characters.find(row => row.characterId === entry!.actorId)
+          if (!originalActor) return
+          const policy = input?.capability
+            ? receiptIntent(entry, snapshot, input.capability)
+            : this.receiptHooks?.policy(entry)
+          if (input?.capability && !policy) return
+          if (input) {
+            const fingerprint = externalReceiptFingerprint(input.receipt, policy)
+            const admission = this.store.acceptExternalTerminal(
+              this.address,
+              actionId,
+              input.receipt,
+              fingerprint,
+              input.capability ? 'provider' : 'operator',
+              entry.asyncReceipt || entry.dispatch !== 'terminal' ? 'pending' : 'none',
+            )
+            if (admission === 'conflict') throw new TypeError('Conflicting external action receipt')
+            if (admission === 'unavailable') return
+            known = true
+            accepted = admission === 'recorded'
+            entry = this.store.externalAction(this.address, actionId)!
+            if (!accepted) {
+              status = entry.settlement
+              return
+            }
+          } else {
+            if (
+              !entry.terminal ||
+              entry.terminalSource === 'invoke' ||
+              (entry.settlement !== 'failed' && entry.settlement !== 'pending')
+            )
+              return
+            if (entry.settlement === 'failed') {
+              const retry = this.store.retryExternalSettlement(this.address, actionId)
+              if (!retry) return
+              entry = retry
+            }
+            known = true
+            accepted = true
+          }
+          status = entry.settlement
+          if (entry.settlement !== 'pending' || entry.attempt !== attempt || !entry.terminal || !entry.fingerprint)
+            return
+          const receipt = entry.terminal
+          const externalSettlement: ExternalSettlementCommit = { actionId, attempt, fingerprint: entry.fingerprint }
+          try {
+            const hookBound = policy?.onReceipt === true
+            const originalCommitted = hookBound && originCommitted(snapshot, entry)
+            if (hookBound && receipt.outcome === 'applied' && !originalCommitted)
+              throw new TypeError('EXTERNAL_RECEIPT_ORIGINAL_ACTION_UNCOMMITTED')
+            // Engines only accept effects returned through authored gates; the sender submits data, not drafts.
+            const authored =
+              originalCommitted && policy
+                ? this.receiptHooks?.effects(snapshot, path, entry, receipt, policy)
+                : undefined
+            if (originalCommitted && !authored) throw new TypeError('EXTERNAL_RECEIPT_HOOK_NOT_BOUND')
+            const wake =
+              input?.capability !== undefined || entry.terminalSource === 'provider'
+                ? receipt.wakeCharacter === true &&
+                  policy?.wakeCharacter === true &&
+                  currentCharacterLifecycle(snapshot.events, entry.actorId) === 'active' &&
+                  !snapshot.manifest.playerBindings.some(binding => binding.characterId === entry.actorId)
+                : false
+            const prefix = receipt.outcome === 'applied' ? '外部权威确认完成' : '外部权威确认未执行'
+            const effects: WorldRoundEffects = {
+              events: [
+                ...(authored?.events ?? []),
+                {
+                  eventType: 'observation.upsert',
+                  eventVersion: 1,
+                  data: {
+                    id: occurrenceId + ':witness:' + entry.actorId,
+                    value: {
+                      observerId: entry.actorId,
+                      content: {
+                        eventNotice: receipt.text ? prefix + '：' + String(receipt.text) : prefix + '。',
+                        externalObservationType: externalActionReceiptType,
+                      },
+                    },
+                  },
+                },
+              ],
+              ...(authored?.allowedMovers ? { allowedMovers: authored.allowedMovers } : {}),
+              authority: {
+                source: externalObservationSource,
+                packId: this.packId,
+                externalObservation: {
+                  occurrenceId,
+                  fingerprint: entry.fingerprint,
+                  type: externalActionReceiptType,
+                  capability: entry.capability,
+                  version: entry.version,
+                  outcome: receipt.outcome!,
+                  wakeRecipients: wake ? [entry.actorId] : [],
+                  ...(wake && policy?.idleWake ? { idleWake: true } : {}),
+                },
+              },
+              externalSettlement,
+            }
+            validateWorldRoundEffects(snapshot, effects)
+            return effects
+          } catch (error) {
+            const code =
+              error instanceof Error && /^EXTERNAL_[A-Z_]+$/.test(error.message)
+                ? error.message
+                : error instanceof Error && /timed out/i.test(error.message)
+                  ? 'EXTERNAL_RECEIPT_HOOK_TIMEOUT'
+                  : 'EXTERNAL_RECEIPT_HOOK_INVALID'
+            this.store.failExternalSettlement(this.address, externalSettlement, code)
+            status = 'failed'
+            console.warn('[external receipt] local settlement failed:', code)
+            return
+          }
+        },
+      )
+      if (committed) {
+        status = 'settled'
+        this.index(this.store.head(this.address).headSeq)
+      }
+      if (!known) return { admission: 'unavailable' }
+      const policy = this.receiptHooks?.policy(initial)
+      return {
+        admission: accepted ? 'accepted' : 'duplicate',
+        processing: 'recorded',
+        ...((!input || !input.capability || policy?.onReceipt || status === 'failed' || status === 'pending') &&
+        status !== 'none' &&
+        status !== undefined
+          ? { settlement: status }
+          : {}),
+      }
     } finally {
       leases.close()
     }

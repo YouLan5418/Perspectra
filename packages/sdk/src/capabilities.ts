@@ -5,6 +5,8 @@ export interface CapabilityMethod {
   readonly result: WorldJsonObject
   /** `external` for anything that can queue, write or change state outside Perspectra. */
   readonly effect: 'read' | 'external'
+  /** Time to receive an outcome (or fast queue acceptance), 100–20,000 ms. Defaults to 10 seconds. */
+  readonly timeoutMs?: number
 }
 /** Only completed reaches the pack's resolver. Rejected confirms the authority applied no effect. */
 export type CapabilityOutcome =
@@ -19,7 +21,11 @@ export interface CapabilityObservation {
   readonly stimulateCharacterIds?: readonly string[]
 }
 export type CapabilitySubmissionReceipt =
-  | { readonly admission: 'accepted' | 'duplicate'; readonly processing: 'recorded' }
+  | {
+      readonly admission: 'accepted' | 'duplicate'
+      readonly processing: 'recorded'
+      readonly settlement?: 'pending' | 'failed' | 'settled'
+    }
   | { readonly admission: 'busy' | 'unavailable' }
 export type CapabilityObservationReceipt = CapabilitySubmissionReceipt
 export interface CapabilityActionReceipt {
@@ -29,6 +35,8 @@ export interface CapabilityActionReceipt {
   readonly outcome: 'applied' | 'not-executed'
   readonly text?: string
   readonly wakeCharacter?: boolean
+  /** Structured final outcome. If supplied, a pack must declare its receipt schema. */
+  readonly data?: WorldJsonValue
 }
 export interface CapabilityWorld {
   readonly address: WorldAddress
@@ -42,7 +50,7 @@ export interface CapabilityWorld {
   ) => Promise<CapabilityObservationReceipt>
   /** Checks a committed queue entry for this bound method and exact activity instance. */
   readonly isActionQueued?: (actionId: string, method: string, activityId: string, signal?: AbortSignal) => boolean
-  /** Optional for author-approved external methods; an accepted receipt never makes an engine action. */
+  /** Optional for author-approved external methods. Only an authored, adjudicated hook may settle the game. */
   readonly submitActionReceipt?: (
     receipt: CapabilityActionReceipt,
     signal?: AbortSignal,

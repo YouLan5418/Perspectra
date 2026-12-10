@@ -111,10 +111,10 @@ export default function unityObservatory(ctx) {
     id: 'unity-observatory', version: '0.1.0',
     methods: {
       align: { effect: 'external', arguments: argument, result: queued },
-      seal: { effect: 'external', arguments: argument, result: queued },
+      seal: { effect: 'external', timeoutMs: 3000, arguments: argument, result: queued },
       progress: { effect: 'read', arguments: argument, result: progress },
     },
-    async open(world) {
+    async open(world, config) {
       if (!world.isActionQueued || !world.submitActionReceipt)
         throw new Error('Unity observatory requires Host queue authorization and both declared receipt policies')
       const lifetime = new AbortController()
@@ -157,7 +157,21 @@ export default function unityObservatory(ctx) {
         for (const [id, record] of reports) {
           if (signal.aborted || !wire.live) return
           try {
-            const result = await world.submitActionReceipt(record.receipt, signal)
+            let receipt = record.receipt
+            if (config.receiptV2 === true && receipt.outcome === 'applied') {
+              const readback = await wire.send('progress', { activityId: record.activityId })
+              if (readback?.activityId !== record.activityId) continue
+              if (readback.alignActionId !== receipt.actionId) {
+                if (readback.sealActionId !== receipt.actionId || readback.aligned !== true || readback.sealed !== true ||
+                    readback.alignActionId === readback.sealActionId ||
+                    !world.isActionQueued(readback.alignActionId, 'align', record.activityId, signal)) continue
+                receipt = { ...receipt, data: {
+                  activityId: record.activityId, aligned: true, sealed: true,
+                  alignActionId: readback.alignActionId, sealActionId: receipt.actionId,
+                } }
+              }
+            }
+            const result = await world.submitActionReceipt(receipt, signal)
             if (!validAdmissions.has(result.admission)) continue
             await wire.send('record-delivery', { activityId: record.activityId, actionId: id, admission: result.admission })
             reports.delete(id)

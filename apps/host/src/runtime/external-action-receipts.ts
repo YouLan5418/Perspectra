@@ -1,4 +1,8 @@
 import type { WorldRoundSnapshot } from '@perspectra/core'
+import Ajv from 'ajv'
+import { canonicalizeWorldJson, hashWorldJson } from '@perspectra/sdk/contracts'
+import type { ExternalActionEntry } from '@perspectra/core/store'
+import type { AsyncReceiptPolicy } from '../host-capabilities.ts'
 import type { CapabilityActionReceipt } from '@perspectra/sdk'
 import type { WorldAddress, WorldJsonObject } from '@perspectra/sdk/contracts'
 import type { BoundReceiptSource } from '../host-capabilities.ts'
@@ -12,7 +16,7 @@ export function checkedActionReceipt(input: CapabilityActionReceipt) {
     !input ||
     typeof input !== 'object' ||
     Array.isArray(input) ||
-    Object.keys(input).some(key => !['actionId', 'outcome', 'text', 'wakeCharacter'].includes(key)) ||
+    Object.keys(input).some(key => !['actionId', 'outcome', 'text', 'wakeCharacter', 'data'].includes(key)) ||
     typeof input.actionId !== 'string' ||
     !input.actionId.trim() ||
     input.actionId.length > 256 ||
@@ -26,7 +30,53 @@ export function checkedActionReceipt(input: CapabilityActionReceipt) {
     outcome: input.outcome,
     text: input.text ?? '',
     wakeCharacter: input.wakeCharacter === true,
+    ...(input.data === undefined ? {} : { data: input.data }),
   }
+}
+
+export function externalReceiptFingerprint(
+  receipt: ReturnType<typeof checkedActionReceipt>,
+  policy?: AsyncReceiptPolicy,
+) {
+  if (canonicalizeWorldJson(receipt).byteLength > 65_536) throw new TypeError('External receipt exceeds size limit')
+  if (
+    receipt.data !== undefined &&
+    (!policy?.dataSchema || !new Ajv({ strict: true }).compile(policy.dataSchema)(receipt.data))
+  )
+    throw new TypeError('External receipt data does not match its declared schema')
+  if (receipt.outcome === 'applied' && policy?.dataSchema && receipt.data === undefined)
+    throw new TypeError('External applied receipt requires structured data')
+  return hashWorldJson('external-action-terminal', receipt)
+}
+
+export function receiptIntent(
+  entry: ExternalActionEntry,
+  snapshot: WorldRoundSnapshot,
+  source: BoundReceiptSource,
+): AsyncReceiptPolicy | undefined {
+  if (
+    !entry.asyncReceipt ||
+    entry.capability !== source.id ||
+    entry.version !== source.version ||
+    !source.characters.includes(entry.actorId) ||
+    !snapshot.manifest.characters.some(c => c.characterId === entry.actorId)
+  )
+    return undefined
+  return source.methods.get(entry.method)
+}
+
+export function originCommitted(snapshot: WorldRoundSnapshot, entry: ExternalActionEntry): boolean {
+  return snapshot.events.some(event => {
+    const row = event.data as WorldJsonObject
+    return (
+      event.seq > entry.baseSeq &&
+      event.eventType === 'action.resolved' &&
+      row.actionId === entry.actionId &&
+      row.accepted === true &&
+      row.actorId === entry.actorId &&
+      row.actionType === 'interact'
+    )
+  })
 }
 
 /** Correlate only in the effective committed prefix. The actor comes from the authoritative accepted action
@@ -37,7 +87,7 @@ export function receiptTarget(
   source: BoundReceiptSource,
   actionId: string,
   activityId?: string,
-): { readonly actorId: string; readonly allowWake: boolean } | undefined {
+): { readonly actorId: string; readonly method: string; readonly allowWake: boolean } | undefined {
   const rows = snapshot.events.filter(event => {
     if (event.eventType !== 'status.updated') return false
     const stamp = (event.data as WorldJsonObject).externalQueue as ExternalQueueStamp | undefined
@@ -75,6 +125,7 @@ export function receiptTarget(
     return undefined
   return {
     actorId,
+    method: stamp.method,
     allowWake:
       stamp.allowWake === true &&
       source.methods.get(stamp.method)?.wakeCharacter === true &&

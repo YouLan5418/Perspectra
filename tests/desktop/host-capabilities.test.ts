@@ -112,7 +112,6 @@ it('unregister cancels pending work, closes bound services and cannot remove a r
   finish({ completion: 'completed', data: 'late' })
   expect(cancelled).toBe(true)
   expect(closed).toBe(1)
-  expect(session.resultUnknown).toBe(true)
   catalog.register(provider)
   await unregister()
   expect(catalog.list()).toHaveLength(1)

@@ -701,7 +701,9 @@ export class CharacterTurn {
                 const actionContext = { ...ruleContext, action, roundId, actionId }
                 const resolve = () => rules.resolve(actionContext)
                 const resolution = this.options.resolveAction
-                  ? await this.options.resolveAction(actionContext, signal, resolve)
+                  ? await this.options.store.withExternalActionFence(this.options.address, lease.fencingToken, () =>
+                      this.options.resolveAction!(actionContext, signal, resolve),
+                    )
                   : resolve()
                 assertLive()
                 if (this.options.store.head(this.options.address).headSeq !== head.headSeq)

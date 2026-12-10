@@ -32,10 +32,16 @@ export interface InboundObservationPolicy {
   readonly location: string
   readonly witnesses: readonly Witness[]
   readonly wakeCharacters: readonly string[]
+  readonly idleWake?: boolean
 }
 export interface AsyncReceiptPolicy {
   readonly method: string
   readonly wakeCharacter: boolean
+  readonly idleWake?: boolean
+  readonly deadlineMs?: number
+  readonly dataSchema?: WorldJsonObject
+  readonly onReceipt?: boolean
+  readonly activityPoint?: string
 }
 export interface BoundReceiptSource {
   readonly id: string
@@ -103,7 +109,9 @@ export class HostCapabilities extends Service implements CapabilityCatalog, Capa
       if (
         !/^[a-z][a-z0-9-]{0,40}$/u.test(name) ||
         !['read', 'external'].includes(method.effect) ||
-        method.arguments.type !== 'object'
+        method.arguments.type !== 'object' ||
+        (method.timeoutMs !== undefined &&
+          (!Number.isSafeInteger(method.timeoutMs) || method.timeoutMs < 100 || method.timeoutMs > 20_000))
       )
         throw new TypeError('Invalid capability method')
       ajv.compile(method.arguments)
@@ -150,7 +158,6 @@ export class CapabilitySession {
   >()
   private readonly lifetime = new AbortController()
   private closed = false
-  private uncertain = false
   private external = false
   private readonly active = new Set<AbortController>()
   private constructor(private readonly disposed: () => void) {}
@@ -263,19 +270,15 @@ export class CapabilitySession {
   get externalEffects(): boolean {
     return this.external
   }
-  get resultUnknown(): boolean {
-    return this.uncertain
-  }
-  markUncertain(): void {
-    this.uncertain = true
-  }
   receiptPolicy(id: string, method: string): { version: string; policy: AsyncReceiptPolicy } | undefined {
     const binding = this.bindings.get(id),
       policy = binding?.receiptPolicies.get(method)
     return binding && policy ? { version: binding.provider.version, policy } : undefined
   }
-  isExternal(id: string, method: string): boolean {
-    return this.bindings.get(id)?.provider.methods[method]?.effect === 'external'
+  method(id: string, method: string): { version: string; spec: CapabilityMethod } | undefined {
+    const binding = this.bindings.get(id)
+    const spec = binding?.provider.methods[method]
+    return binding && spec ? { version: binding.provider.version, spec } : undefined
   }
   cancelPending(): void {
     for (const controller of this.active) controller.abort()
@@ -301,13 +304,13 @@ export class CapabilitySession {
     actorId: string,
     signal?: AbortSignal,
     actionId?: string,
+    beforeDispatch?: () => boolean,
   ): Promise<CapabilityOutcome> {
     const binding = this.bindings.get(id),
       spec = binding?.provider.methods[method]
     if (!binding || !spec || !this.has(id, method))
       throw new TypeError('Capability method unavailable: ' + id + '/' + method)
     if (!binding.characters.includes(actorId)) throw new TypeError('Actor is not bound to this capability session')
-    if (this.uncertain) throw new Error('EXTERNAL_RESULT_UNKNOWN: inspect the external game before continuing')
     const ajv = new Ajv({ strict: true })
     if (!ajv.compile(spec.arguments)(args)) throw new TypeError('Capability arguments do not match the declared schema')
     const controller = new AbortController()
@@ -316,9 +319,10 @@ export class CapabilitySession {
       this.lifetime.signal,
       binding.lifetime.signal,
       ...(signal ? [signal] : []),
-      AbortSignal.timeout(10000),
+      AbortSignal.timeout(spec.timeoutMs ?? 10_000),
     ])
     abort.throwIfAborted()
+    if (spec.effect === 'external' && beforeDispatch && !beforeDispatch()) return { completion: 'rejected', data: null }
     this.active.add(controller)
     let onAbort!: () => void
     try {
@@ -346,9 +350,6 @@ export class CapabilitySession {
       )
         throw new TypeError('Capability returned an invalid outcome')
       return structuredClone(outcome)
-    } catch (error) {
-      if (spec.effect === 'external') this.uncertain = true
-      throw error
     } finally {
       this.active.delete(controller)
       if (onAbort) abort.removeEventListener('abort', onAbort)

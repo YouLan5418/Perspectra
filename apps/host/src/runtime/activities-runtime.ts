@@ -291,6 +291,11 @@ export class ActivitiesRuntime {
       leases.close()
     }
   }
+  prepareReceiptPoint(key: string, ...args: Parameters<ActivityRuntime['prepareReceiptPoint']>) {
+    const entry = this.#selected(args[0].events)
+    if (!entry || entry.key !== key) throw new TypeError('EXTERNAL_RECEIPT_ACTIVITY_NOT_FOREGROUND')
+    return entry.prepareReceiptPoint(...args)
+  }
   setActionResolver(resolve: NonNullable<ActivityRuntime['resolveAction']>): void {
     for (const activity of this.#entries.values()) activity.resolveAction = resolve
   }

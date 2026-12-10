@@ -80,6 +80,16 @@ export interface StatusInstance {
     parameters: WorldJsonObject,
     world: WorldJsonObject,
   ): unknown
+  /** Receipts for author scripts run in the same bounded VM; custom providers need not support this hook. */
+  receiptModule?(
+    moduleId: string,
+    truth: StatusTruth,
+    actorId: string,
+    operation: string,
+    receipt: WorldJsonObject,
+    world: WorldJsonObject,
+  ): { readonly status: 'evaluated'; readonly draft: unknown } | { readonly status: 'timeout' }
+  hasReceiptModule?(moduleId: string): boolean
   close?(): void | Promise<void>
 }
 

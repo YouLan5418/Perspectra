@@ -79,8 +79,6 @@ export class StatusRuntime {
     | {
         has(operation: string): boolean
         outcome(input: ExternalStatusInput): StagedCapabilityOutcome | undefined
-        committed(): void
-        failed(): void
         execute<T>(
           input: ExternalStatusInput,
           context: RulebookResolutionContext,
@@ -140,6 +138,43 @@ export class StatusRuntime {
   }
   get moduleDefinitions() {
     return this.#mechanism.moduleDefinitions
+  }
+  hasReceiptModule(moduleId: string): boolean {
+    return this.#mechanism.hasReceiptModule?.(moduleId) === true && this.#mechanism.receiptModule !== undefined
+  }
+  receiptModule(...args: Parameters<NonNullable<StatusInstance['receiptModule']>>) {
+    return this.#mechanism.receiptModule?.(...args)
+  }
+  /** Receipt drafts may write only this authored module's variables, through normal status validation. */
+  receiptEvent(
+    events: readonly RulebookEvent[],
+    moduleId: string,
+    operation: string,
+    actorId: string,
+    value: unknown,
+    activityKey?: string,
+  ): WorldEventDraft {
+    const parsed = parseStatusOperationResult(value)
+    if ('rejected' in parsed || parsed.items !== undefined || parsed.audience !== 'self')
+      throw new TypeError('EXTERNAL_RECEIPT_INVALID_STATUS')
+    const changes = parsed.changes as StatusChange[]
+    if (
+      changes.some(row => typeof row?.key !== 'string' || !row.key.startsWith(moduleId + '-')) ||
+      parsed.reveals.some(
+        row =>
+          typeof (row as WorldJsonObject | null)?.key !== 'string' ||
+          !String((row as WorldJsonObject).key).startsWith(moduleId + '-'),
+      )
+    )
+      throw new TypeError('EXTERNAL_RECEIPT_STATUS_SCOPE')
+    const data: StatusEventData = {
+      source: { kind: 'operation', operation, actorId, ...(activityKey ? { activityKey } : {}) },
+      changes,
+      reveals: this.#state.reveals(events, changes, parsed.reveals, actorId),
+      description: parsed.description,
+    }
+    this.validate(events, data, [actorId])
+    return { eventType: 'status.updated', eventVersion: 1, data: data as unknown as WorldJsonObject }
   }
   prepareModule(...args: Parameters<StatusInstance['prepareModule']>) {
     return this.#mechanism.prepareModule(...args)
@@ -485,12 +520,11 @@ export class StatusRuntime {
     const store = new WorldStore(worldPath),
       leases = new WriterLeaseService(worldPath)
     try {
-      const committed = await executeWorldRound({ store, leases, address, owner, actorId, signal }, build)
-      if (committed) this.externalActions?.committed()
+      const committed = await executeWorldRound(
+        { store, leases, address, owner, actorId, signal, leaseTtlMs: 30_000 },
+        build,
+      )
       return committed !== undefined
-    } catch (error) {
-      this.externalActions?.failed()
-      throw error
     } finally {
       leases.close()
       store.close()
