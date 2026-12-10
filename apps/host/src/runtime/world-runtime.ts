@@ -167,6 +167,7 @@ import { DEFAULT_RUNTIME_TUNING, type RuntimeTuning } from './runtime-tuning.ts'
 import { eventWakeupsPerWindow, WorldEventRuntime } from './world-events.ts'
 import { PackModules } from './pack-modules.ts'
 import { CapabilitySession, type CapabilityCatalog, type CapabilityHostWorld } from '../host-capabilities.ts'
+import { ExternalTurnNotAdmitted, type ExternalTurnBlock } from './external-character-control.ts'
 import { CORE_MEMORY_ID, llmTimeoutMs, type HostSeams, type ModelOptions } from '../official-bundle.ts'
 import { playerSchedulerSummary } from './scheduler-result.ts'
 import { createWorldReader } from './world-reader.ts'
@@ -408,6 +409,46 @@ export class WorldHostCore implements HostRuntime {
   async requestCharacter(characterId: string, signal?: AbortSignal): Promise<WorldJsonObject> {
     return WorldStore.withEventReadCache(() => this.#requestCharacter(characterId, signal))
   }
+  /** Live, operator-scoped discovery; not the pack's full role roster or the authoring catalog. */
+  externalCharacterStatus(allowedIds: readonly string[]): {
+    characterIds: readonly string[]
+    blocked: ExternalTurnBlock | null
+  } {
+    if (!this.#pluginsReady || this.#closing) return { characterIds: [], blocked: 'host-not-ready' }
+    const store = new WorldStore(resolve(this.#dataDirectory, 'world.sqlite'))
+    let characterIds: string[]
+    try {
+      const history = store.readEventsRange(this.#address, 0, store.head(this.#address).headSeq, [
+        'character.upsert',
+        'character.created',
+        'character.lifecycle-changed',
+      ])
+      const players = new Set(this.#entities.playerBindings.map(binding => binding.characterId))
+      characterIds = this.#characterIds.filter(
+        id => allowedIds.includes(id) && !players.has(id) && currentCharacterLifecycle(history, id) === 'active',
+      )
+    } finally {
+      store.close()
+    }
+    const blocked =
+      this.#busy || this.#escaping || this.#paused || this.#savingNode || this.#roundHolds > 0
+        ? 'host-busy'
+        : this.#capabilities?.resultUnknown
+          ? 'external-outcome-unknown'
+          : this.#gameplay.activity?.current()?.game.active
+            ? 'activity-in-progress'
+            : null
+    return { characterIds, blocked }
+  }
+  validateExternalCharacters(allowedIds: readonly string[]): void {
+    const players = new Set<string>(this.#entities.playerBindings.map(binding => binding.characterId))
+    if (allowedIds.some(id => players.has(id) || !this.#characterIds.some(known => known === id)))
+      throw new TypeError('External interface scope must name declared model-controlled NPCs')
+  }
+  /** Same execution budget, arbitration and player transcript as a trusted provider's NPC request. */
+  requestExternalCharacter(characterId: string, signal: AbortSignal, onAdmitted: () => void) {
+    return WorldStore.withEventReadCache(() => this.#requestCharacter(characterId, signal, onAdmitted))
+  }
   readonly #submitExternalObservation: NonNullable<CapabilityHostWorld['submitExternalObservation']> = (
     source,
     policy,
@@ -498,16 +539,24 @@ export class WorldHostCore implements HostRuntime {
     })
   }
 
-  async #requestCharacter(characterId: string, signal?: AbortSignal): Promise<WorldJsonObject> {
-    if (
-      !this.#pluginsReady ||
-      this.#closing ||
-      !this.#gameplay.modules?.characters.has(characterId) ||
-      characterId === this.#playerId
-    )
-      throw new TypeError('Character is not bound to this plugin session')
-    if (this.#busy || this.#escaping || this.#paused || this.#roundHolds > 0)
-      throw new HostBusyError('当前实例不能处理新的角色请求。')
+  async #requestCharacter(characterId: string, signal?: AbortSignal, onAdmitted?: () => void) {
+    if (onAdmitted) {
+      if (signal?.aborted) throw new ExternalTurnNotAdmitted('host-not-ready')
+      const availability = this.externalCharacterStatus([characterId])
+      if (availability.blocked) throw new ExternalTurnNotAdmitted(availability.blocked)
+      if (!availability.characterIds.includes(characterId)) throw new ExternalTurnNotAdmitted('role-inactive')
+      onAdmitted()
+    } else {
+      if (
+        !this.#pluginsReady ||
+        this.#closing ||
+        !this.#gameplay.modules?.characters.has(characterId) ||
+        characterId === this.#playerId
+      )
+        throw new TypeError('Character is not bound to this plugin session')
+      if (this.#busy || this.#escaping || this.#paused || this.#roundHolds > 0)
+        throw new HostBusyError('当前实例不能处理新的角色请求。')
+    }
     this.#beginWork(signal, 'character')
     try {
       const before = (await this.#application.head(this.#address)).headSeq
@@ -525,7 +574,7 @@ export class WorldHostCore implements HostRuntime {
       return {
         status: result?.status ?? 'inactive',
         calls: result?.calls ?? 0,
-        expressions: expressions as unknown as WorldJsonObject[],
+        expressions,
       }
     } catch (error) {
       this.#executionControl?.observe('failed')

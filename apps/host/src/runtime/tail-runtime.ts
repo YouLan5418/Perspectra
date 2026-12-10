@@ -29,6 +29,7 @@ import {
   type PlayerLine,
 } from './http-server.ts'
 import type { WorldHostOptions, WorldHostCore } from './world-runtime.ts'
+import { ExternalTurnNotAdmitted, type ExternalCharacterControl } from './external-character-control.ts'
 import type { RuntimeModel, RuntimeRole } from '../model-connections.ts'
 import type { ActivityRequest } from '@perspectra/sdk/contracts'
 
@@ -91,6 +92,42 @@ export class TailRoundRuntime {
   }
   get address() {
     return this.#runtime.address
+  }
+  /** The loopback grant belongs to the currently selected branch and runtime, never later candidates. */
+  externalCharacterControl(allowedIds: readonly string[]): ExternalCharacterControl {
+    const mounted = this.#runtime
+    mounted.validateExternalCharacters(allowedIds)
+    const roles = [...allowedIds]
+    const live = () => !this.#closed && this.#runtime === mounted
+    const swapping = () => this.#busy || this.#escaping || this.#regenerating || this.#interrupting
+    return {
+      address: structuredClone(mounted.address),
+      live,
+      inspect: () => {
+        if (!live()) return { characterIds: [], blocked: 'host-not-ready' }
+        const status = mounted.externalCharacterStatus(roles)
+        return swapping() ? { ...status, blocked: 'host-busy' } : status
+      },
+      request: async (characterId, signal) => {
+        if (!live()) throw new ExternalTurnNotAdmitted('host-not-ready')
+        if (swapping()) throw new ExternalTurnNotAdmitted('host-busy')
+        if (!roles.includes(characterId)) throw new ExternalTurnNotAdmitted('role-inactive')
+        this.#begin()
+        try {
+          const result = await mounted.requestExternalCharacter(characterId, signal, () => {
+            // The prior player's replay candidate no longer includes this sanctioned external turn.
+            if (this.#selection.tail) this.#write({ ...this.#selection, tail: null })
+          })
+          return {
+            status: result.status,
+            calls: result.calls,
+            expressions: result.expressions.map(({ speaker, speakerId, text }) => ({ speaker, speakerId, text })),
+          }
+        } finally {
+          this.#end()
+        }
+      },
+    }
   }
   get dataDirectory(): string {
     return resolve(this.options.dataDirectory, this.#selection.directory)

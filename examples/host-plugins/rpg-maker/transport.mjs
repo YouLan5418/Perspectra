@@ -88,8 +88,9 @@ export async function createRpgMakerBridge({ port = 0, token, timeoutMs = 5000 }
     server.listen(port, '127.0.0.1', () => { server.removeListener('error', reject); done() })
   })
   const request = (method, params) => {
-    if (closed || !peer) return Promise.reject(new Error('RPG Maker is not connected'))
-    if (pending.size >= 16) return Promise.reject(new Error('RPG Maker bridge request limit reached'))
+    // These branches are before allocation and socket.write; no external effect is possible.
+    if (closed || !peer) return Promise.reject(new RpgMakerPreflightRejection('RPG Maker is not connected'))
+    if (pending.size >= 16) return Promise.reject(new RpgMakerPreflightRejection('RPG Maker bridge request limit reached'))
     const socket = peer, id = ++counter
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {

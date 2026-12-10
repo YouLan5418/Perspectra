@@ -68,7 +68,7 @@ $env:PERSPECTRA_RPG_MAKER_TOKEN = [Convert]::ToHexString([Security.Cryptography.
 ## 复现当前测试
 
 ```powershell
-corepack pnpm@11.7.0 test:related tests/apps/host/src/rpg-maker-bridge.test.ts tests/apps/host/src/host-plugins.test.ts
+corepack pnpm@11.7.0 test:related tests/desktop/rpg-maker-bridge.test.ts tests/scenarios/dual-plugins.test.ts
 ```
 
 本桥接覆盖队员视图裁剪、隐藏信息不导出、事件白名单与忙碌拒绝、错误令牌、Cordis 卸载清理、超时不自动重试，以及原生能力角色映射和 MZ 请求 NPC 回调。另有包模块及真实宿主入口测试。它们没有加载官方引擎、打开编辑器、运行真实战斗、调用真实模型或证明商业发行兼容性。
@@ -81,4 +81,4 @@ corepack pnpm@11.7.0 test:related tests/apps/host/src/rpg-maker-bridge.test.ts t
 | 桥接测试使用真实双端脚本、TCP 和原生能力会话 | 有限视图、事件白名单、角色映射和回调可独立验证 | 保留可运行骨架，不据此宣称实际 MZ 兼容 |
 | 默认宿主已消费包模块和异步能力，MZ 仍无战斗合法选项输入 | 通用接线不能替代实际战斗适配 | 拿到真实工程后验证技能选择、完成回报与配对存档 |
 
-本次全仓文档链接检查仍有两篇未修改的旧研究文档共 97 处断链，本说明及修改章节没有报告断链。未运行全仓测试，未提交或推送 Git。
+当前没有实际 MZ 工程验收。

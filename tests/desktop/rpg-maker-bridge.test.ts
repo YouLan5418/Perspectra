@@ -222,7 +222,6 @@ it('leaves the same world playable after MZ refuses, but not after an ambiguous 
     writes++
     if (failAfterWrite) throw new Error('GAME_BUSY') // An engine extension threw after reserving the event.
   })
-  await rm.client.connect()
   const root = mkdtempSync(join(tmpdir(), 'perspectra-mz-receipts-'))
   const model = await startStubModel()
   let runtime: WorldHostRuntime | undefined
@@ -252,6 +251,10 @@ it('leaves the same world playable after MZ refuses, but not after an ambiguous 
           arguments: { eventId: 2 },
         },
       })
+    // A disconnected peer proves no command was sent, so the same world remains playable.
+    await expect(queue()).rejects.toThrow('外部程序已拒绝')
+    expect(writes).toBe(0)
+    await rm.client.connect()
     await expect(queue()).rejects.toThrow('外部程序已拒绝')
     expect(writes).toBe(0)
     rm.map()

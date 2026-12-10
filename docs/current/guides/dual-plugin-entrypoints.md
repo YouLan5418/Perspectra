@@ -92,6 +92,8 @@ export default function myPlugin(ctx) {
 
 ## 外部请求角色处理
 
+以下是 Cordis provider 会话接口。若调用者是无需开发 Cordis 插件的本机应用或 Agent，可按[本机外部接口 V1](local-external-interface.md)单独授权；观察与异步回执仍由适配器提交。
+
 会话可调用 `world.requestCharacter(characterId, signal?)`。角色必须在依赖该能力的模块声明中、确实是本包 NPC，且实例已就绪、未忙碌或暂停。宿主复用原有 `CharacterTurn`、Context、Memory、规则裁定和结果续写；角色可表达、提出行动或沉默，每次最多两步，模型调用仍受宿主预算限制。
 
 调用不接收外部系统伪造的 Context、角色知识或任意刺激文本。返回 `{status,calls,expressions}`；expressions 仅含本次新提交且玩家有权阅读的该角色表达，不返回心理、私有上下文或凭证。目前没有“提交一组外部合法技能供角色选择”的通用接口，RPG Maker 战斗接入仍需实际工程验证。

@@ -21,12 +21,15 @@ import { loadPackWeb, saveStageMarks, type StageMarks } from './pack-frontend.ts
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { defaultGameDirectory } from './player-transcript.ts'
 import { MissingCapabilityError } from '../host-capabilities.ts'
+import { startExternalInterface, takeExternalInterfaceSettings } from './external-interface.ts'
 
 let hostPlugins: HostPlugins | undefined
 let startupRuntime: WorldHostRuntime | undefined
+let external: Awaited<ReturnType<typeof startExternalInterface>> | undefined
 
 async function main(): Promise<void> {
   const launch = parseHostLaunchArguments(process.argv.slice(2))
+  const externalSettings = takeExternalInterfaceSettings(process.env)
   const packPath = launch.packPath ?? (process.env.HCW_PLAYTEST_PACK?.trim() || undefined)
   const dataDirectory =
     launch.dataDirectory ?? (process.env.HCW_PLAYTEST_DATA_DIRECTORY?.trim() || defaultGameDirectory())
@@ -184,6 +187,10 @@ async function main(): Promise<void> {
   })
   startupRuntime = runtime
   const token = randomBytes(32).toString('hex')
+  if (externalSettings) {
+    const control = runtime.externalCharacterControl(externalSettings.characterIds)
+    external = await startExternalInterface(externalSettings, control)
+  }
   const policy: FrontendPolicy = { mode: 'sandbox', origin: '', revision: 0 }
   const approved = process.env.PERSPECTRA_FRONTEND_APPROVED_SHA256
   const trustedAssets =
@@ -214,7 +221,7 @@ async function main(): Promise<void> {
   const close = async () => {
     if (closing) return
     closing = true
-    const closingResources = Promise.allSettled([runtime.close(), hostPlugins!.close()])
+    const closingResources = Promise.allSettled([external?.close(), runtime.close(), hostPlugins!.close()])
     if (server.listening) {
       await new Promise<void>((resolveClose, rejectClose) => {
         server.close(error => (error === undefined ? resolveClose() : rejectClose(error)))
@@ -262,7 +269,19 @@ async function main(): Promise<void> {
     policy.origin = 'http://127.0.0.1:' + (await listenOnSafePort(trustedAssets))
     policy.mode = 'trusted'
   }
-  process.send?.({ type: 'ready', port, token, frontendMode: policy.mode, skippedPlugins: hostPlugins.skipped })
+  const externalInterface = external && { port: external.port, instanceId: external.instanceId }
+  process.send?.({
+    type: 'ready',
+    port,
+    token,
+    frontendMode: policy.mode,
+    skippedPlugins: hostPlugins.skipped,
+    ...(externalInterface === undefined ? {} : { externalInterface }),
+  })
+  if (external)
+    process.stdout.write(
+      `本机外部接口：http://127.0.0.1:${external.port}\n外部接口实例：${external.instanceId}（凭证不写入日志）\n`,
+    )
   process.stdout.write(`\n本机试玩页已启动：\nhttp://127.0.0.1:${port}/#token=${token}\n\n`)
   process.stdout.write(
     `世界数据：${dataDirectory}\n模型：${models.default.decision.protocol} ${models.default.decision.model} @ ${new URL(models.default.decision.endpoint).host}\n按 Ctrl+C 安全关闭。\n`,
@@ -281,7 +300,7 @@ async function main(): Promise<void> {
 try {
   await main()
 } catch (error: unknown) {
-  const cleanup = await Promise.allSettled([hostPlugins?.close(), startupRuntime?.close()])
+  const cleanup = await Promise.allSettled([external?.close(), hostPlugins?.close(), startupRuntime?.close()])
   if (cleanup.some(result => result.status === 'rejected')) console.error('启动失败后的资源清理未完成。')
   const message = error instanceof Error ? error.message : '未知错误'
   process.send?.(

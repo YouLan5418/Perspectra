@@ -6,6 +6,7 @@ export const hostApi = '2.0'
 const frameBytes = 8192
 const requestTimeout = 2500
 const maxPending = 16
+class UnityNotDispatched extends Error {}
 
 async function connect(port, token, receive) {
   const socket = createConnection({ host: '127.0.0.1', port })
@@ -44,7 +45,8 @@ async function connect(port, token, receive) {
   return {
     request(method, fields, signal) {
       signal.throwIfAborted()
-      if (socket.destroyed || pending.size >= maxPending) return Promise.reject(new Error('Unity bridge is not available'))
+      // These branches are before socket.write, unlike timeout, cancellation or a racing close.
+      if (socket.destroyed || pending.size >= maxPending) return Promise.reject(new UnityNotDispatched('Unity bridge is not available'))
       const id = ++next
       return new Promise((resolve, reject) => {
         const abort = () => finish(new Error('Unity bridge request cancelled'))
@@ -124,9 +126,14 @@ export default function unityBridgeLab(ctx) {
       return {
         async invoke(method, _args, _actor, abort, actionId) {
           if (method !== 'queue' || typeof actionId !== 'string') throw new TypeError('Unity bridge queue requires an action ID')
-          const data = await transport.request('queue', { actionId }, AbortSignal.any([signal, abort]))
-          if (data?.queued !== true) throw new Error('Unity bridge did not acknowledge queueing')
-          return { completion: 'queued', data }
+          try {
+            const data = await transport.request('queue', { actionId }, AbortSignal.any([signal, abort]))
+            if (data?.queued !== true) throw new Error('Unity bridge did not acknowledge queueing')
+            return { completion: 'queued', data }
+          } catch (error) {
+            if (error instanceof UnityNotDispatched) return { completion: 'rejected', data: null }
+            throw error
+          }
         },
         async close() {
           controller.abort()
