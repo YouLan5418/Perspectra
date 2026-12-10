@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import {
   brandId,
   canonicalizeWorldJson,
+  hashWorldJson,
   playerRoundNumber,
   knownStatusView,
   type WorldAddress,
@@ -49,7 +50,8 @@ import {
 } from '@perspectra/core'
 import { activityProgress } from '@perspectra/core'
 import { CAPABILITY_PENDING } from '../host-capabilities.ts'
-import type { ExternalStatusInput, StagedCapabilityOutcome } from './pack-modules.ts'
+import type { ExternalStatusInput, ModuleContext, StagedCapabilityOutcome } from './pack-modules.ts'
+export type ContextAdmission = { readonly offers: StatusOffers; readonly context: ModuleContext }
 const PREFIX = 'status:',
   REJECTED = 'STATUS_OPERATION_REJECTED'
 const record = (value: unknown) =>
@@ -79,6 +81,10 @@ export class StatusRuntime {
     | {
         has(operation: string): boolean
         blockedWrites?(actor: string): { operations: ReadonlySet<string> }
+        readonly hasContexts?: boolean
+        contextualOperation?(operation: string): string | undefined
+        contextMatchesProvider?(operation: string, context: ModuleContext): boolean
+        capturedContexts?(events: readonly RulebookEvent[], actor: string): Readonly<Record<string, ModuleContext>>
         outcome(input: ExternalStatusInput): StagedCapabilityOutcome | undefined
         execute<T>(
           input: ExternalStatusInput,
@@ -204,8 +210,64 @@ export class StatusRuntime {
     return undefined
   }
 
-  #allowedOperations(events: readonly RulebookEvent[], actorId: string): StatusOffers {
-    return this.#policy(knownStatusView(this.known(events, actorId), actorId), actorId, this.#place(events, actorId))
+  #operationInputs(events: readonly RulebookEvent[], actorId: string) {
+    return {
+      known: knownStatusView(this.known(events, actorId), actorId),
+      place: this.#place(events, actorId),
+      contexts: this.externalActions?.capturedContexts?.(events, actorId),
+    }
+  }
+  #allowedOperations(
+    events: readonly RulebookEvent[],
+    actorId: string,
+    inputs = this.#operationInputs(events, actorId),
+  ) {
+    const { known, place, contexts } = inputs
+    const policy = this.#policy(known, actorId, place, contexts)
+    if (!this.externalActions?.hasContexts) return { offers: policy, contexts }
+    const bindings: Record<string, string> = Object.create(null)
+    const operations = policy.operations.filter(operation => {
+      const moduleId = this.externalActions?.contextualOperation?.(operation)
+      if (!moduleId) return true
+      const context = contexts?.[moduleId]
+      if (!context?.proofs.length || !this.externalActions?.contextMatchesProvider?.(operation, context)) return false
+      bindings[operation] =
+        'statusctx:' +
+        hashWorldJson('module-menu-admission', {
+          operation,
+          actorId,
+          proofs: context.proofs,
+          choices: policy.argumentChoices?.[operation] ?? null,
+          targets: policy.targets?.[operation] ?? null,
+        } as unknown as WorldJsonObject).replace(/^sha256:/, '')
+      return true
+    })
+    return { offers: { ...policy, operations, bindings }, contexts }
+  }
+
+  contextAdmission(
+    events: readonly RulebookEvent[],
+    actorId: string,
+    operation: string,
+    parameters: WorldJsonObject,
+    bindingId?: string,
+    targetId?: string,
+  ): ContextAdmission {
+    const { offers, contexts } = this.#allowedOperations(events, actorId)
+    const moduleId = this.externalActions?.contextualOperation?.(operation)
+    const context = moduleId ? contexts?.[moduleId] : undefined
+    const narrowed = offers.argumentChoices?.[operation] ?? {}
+    const targets = offers.targets?.[operation]
+    if (
+      !context ||
+      !bindingId ||
+      bindingId !== offers.bindings?.[operation] ||
+      !offers.operations.includes(operation) ||
+      Object.entries(narrowed).some(([field, choices]) => !choices.includes(parameters[field] as string)) ||
+      (targets && (!targetId || !targets.includes(targetId)))
+    )
+      throw new TypeError('外部菜单已更新，请重新选择。')
+    return { context, offers }
   }
 
   /** What the actor can see and lay hands on: its location, and every item it holds or that lies there, such as
@@ -214,11 +276,29 @@ export class StatusRuntime {
     return statusPlaceView(events, actorId, [...this.#entityNames.keys()])
   }
 
-  #policy(view: ReturnType<typeof knownStatusView>, actorId: string, place: WorldJsonObject): StatusOffers {
-    return parseStatusOffers(
-      this.#mechanism.policy(view as unknown as WorldJsonObject, actorId, place),
-      this.operations,
-    )
+  #policy(
+    view: ReturnType<typeof knownStatusView>,
+    actorId: string,
+    place: WorldJsonObject,
+    contexts?: Readonly<Record<string, ModuleContext>>,
+  ): StatusOffers {
+    try {
+      return parseStatusOffers(
+        this.#mechanism.policy(
+          view as unknown as WorldJsonObject,
+          actorId,
+          place,
+          contexts && Object.keys(contexts).length
+            ? Object.fromEntries(Object.entries(contexts).map(([id, row]) => [id, row.view]))
+            : undefined,
+        ),
+        this.operations,
+      )
+    } catch (error) {
+      // A contextual policy may have interpolated raw provider values into its thrown error.
+      if (this.externalActions?.hasContexts) throw new TypeError('上下文状态操作许可无效。')
+      throw error
+    }
   }
 
   activityEvent(...args: Parameters<StatusState['activityEvent']>): WorldEventDraft {
@@ -237,12 +317,23 @@ export class StatusRuntime {
     readonly actorId: string
     readonly operationId: string
     readonly parameters: unknown
+    readonly bindingId?: string
     readonly targetId?: string
   }): Adjudication {
     const { events, actorId } = input
     let world: WorldJsonObject | undefined
     const declared = this.operations.find(o => o.id === input.operationId)
     const scopedActivity = declared?.activities ? this.#activityKey(events, actorId) : undefined
+    const contextual = this.externalActions?.contextualOperation?.(input.operationId)
+    const external = this.externalActions?.has(input.operationId)
+      ? this.externalActions.outcome({
+          operation: input.operationId,
+          actorId,
+          parameters: input.parameters as WorldJsonObject,
+          asOfWorldSeq: input.asOfWorldSeq,
+          ...(contextual && input.bindingId !== undefined ? { bindingId: input.bindingId } : {}),
+        })
+      : undefined
     const admission = admitStatusOperation({
       operations: this.operations,
       operationId: input.operationId,
@@ -253,7 +344,12 @@ export class StatusRuntime {
       activityKey: scopedActivity,
       characterIds: this.#characterIds,
       validArguments: (id, parameters) => this.#state.validArguments(id, parameters),
-      offers: () => this.#allowedOperations(events, actorId),
+      offers: () => {
+        const offers = external?.scopeAdmission?.offers ?? this.#allowedOperations(events, actorId).offers
+        if (contextual && (!input.bindingId || input.bindingId !== offers.bindings?.[input.operationId]))
+          return { operations: [] }
+        return offers
+      },
       sceneIds: () => {
         world = actorWorldView(input.worldPath, input.address, input.manifest, events, actorId, input.asOfWorldSeq)
         return [...new Set([actorId, ...(world.characterIds as string[])])]
@@ -287,14 +383,6 @@ export class StatusRuntime {
     const { op, sceneIds } = admission
     const activityKey = scopedActivity
     const parameters = input.parameters as Record<string, unknown>
-    const external = this.externalActions?.has(op.id)
-      ? this.externalActions.outcome({
-          operation: op.id,
-          actorId,
-          parameters: parameters as WorldJsonObject,
-          asOfWorldSeq: input.asOfWorldSeq,
-        })
-      : undefined
     if (this.externalActions?.has(op.id) && !external) return { status: 'rejected', reason: CAPABILITY_PENDING }
     if (external?.completion === 'rejected') return { status: 'rejected', reason: '外部程序已拒绝该操作。' }
     const result = parseStatusOperationResult(
@@ -364,14 +452,15 @@ export class StatusRuntime {
     actor: string,
     playerId: string,
     filterQuarantined = true,
+    contextualOnly = false,
   ): ActionAffordance[] {
     const activityKey = this.#activityKey(events, actor)
-    // Folding stored events stays outside the catch: corrupt history must surface, not read as a policy failure.
-    const view = knownStatusView(this.known(events, actor), actor)
     let allowed: StatusOffers
+    // Integrity errors from the committed prefix stay outside the author policy error boundary.
+    const inputs = this.#operationInputs(events, actor)
     // A failing author policy only hides this actor's status operations; executing one still throws.
     try {
-      allowed = this.#policy(view, actor, this.#place(events, actor))
+      allowed = this.#allowedOperations(events, actor, inputs).offers
       this.#policyErrors.delete(actor)
     } catch (cause) {
       this.#policyErrors.set(actor, cause instanceof Error ? cause.message : String(cause))
@@ -379,7 +468,11 @@ export class StatusRuntime {
     }
     const blocked = filterQuarantined ? this.externalActions?.blockedWrites?.(actor).operations : undefined
     const choices = statusOperationChoices({
-      operations: blocked?.size ? this.operations.filter(op => !blocked.has(op.id)) : this.operations,
+      operations: this.operations.filter(
+        op =>
+          !blocked?.has(op.id) && (!contextualOnly || this.externalActions?.contextualOperation?.(op.id) !== undefined),
+      ),
+
       offers: allowed,
       activityKey,
       actorId: actor,
@@ -413,7 +506,10 @@ export class StatusRuntime {
           target = object(p.targetRef, '状态操作目标')
         exact(target, ['kind', 'id'])
         if (
-          p.bindingId !== 'status' ||
+          (p.bindingId !== 'status' &&
+            (typeof p.bindingId !== 'string' ||
+              !p.bindingId.startsWith('statusctx:') ||
+              !this.externalActions?.contextualOperation?.(definition.id.slice(PREFIX.length)))) ||
           definition.version !== 1 ||
           !(target.kind === 'entity'
             ? typeof target.id === 'string'
@@ -431,6 +527,7 @@ export class StatusRuntime {
           actorId,
           operationId: definition.id.slice(PREFIX.length),
           parameters: p.arguments,
+          bindingId: p.bindingId as string,
           ...(target.kind === 'entity' ? { targetId: target.id as string } : {}),
         })
         if (result.status === 'accepted')

@@ -1097,6 +1097,7 @@ export class WorldHostCore implements HostRuntime {
         const scope: CapabilityHostWorld = {
           address: runtime.#address,
           worldVersion: runtime.#worldVersion,
+          ...(modules.hasContexts ? { contextActivity: runtime.#contextActivity } : {}),
           submitExternalObservation: runtime.#submitExternalObservation,
           submitExternalActionReceipt: runtime.#submitExternalActionReceipt,
           isCommittedExternalAction: (source, id, activityId) =>
@@ -1332,6 +1333,40 @@ export class WorldHostCore implements HostRuntime {
     return this.#playerId
   }
 
+  #contextProjectionEvents: readonly import('@perspectra/core/kernel').RulebookEvent[] | undefined
+  #contextActivityId: string | undefined
+  #contextActivityEpoch = 0
+  #contextActivity = () => {
+    const activity = this.#gameplay.activity?.current()
+    const active = activity?.game.active ? activity : undefined
+    if (active?.id !== this.#contextActivityId) {
+      this.#contextActivityId = active?.id
+      this.#contextActivityEpoch++
+    }
+    if (active) return { id: active.id, epoch: this.#contextActivityEpoch, participants: active.participants }
+  }
+  #liveContextActions(): readonly import('@perspectra/core/kernel').ActionAffordance[] {
+    const { modules, status, activity } = this.#gameplay
+    const events = this.#contextProjectionEvents
+    if (!modules?.hasContexts || !events || !status) return this.#availableActions
+    const isContextual = (option: WorldJsonObject) => {
+      const id = (option.definitionRef as WorldJsonObject | undefined)?.id
+      return typeof id === 'string' && id.startsWith('status:') && !!modules.contextualOperation(id.slice(7))
+    }
+    const base = this.#availableActions.flatMap(action => {
+      if (!action.interactions?.length) return [action]
+      const interactions = action.interactions.filter(option => !isContextual(option))
+      return interactions.length ? [{ ...action, interactions }] : []
+    })
+    const current = activity?.current()
+    if (!current?.game.active || !current.participants.includes(this.#playerId)) return base
+    const fresh = status.withOperations([], events, this.#playerId, this.#playerId, true, true)
+    const choices = activity!
+      .filterAffordances(fresh, current, this.#playerId)
+      .flatMap(offer => (offer.interactions ?? []).filter(isContextual))
+    return choices.length ? [...base, { actionType: 'interact', actionVersion: 2, interactions: choices }] : base
+  }
+
   async state(): Promise<HostState> {
     const canInterrupt =
       this.#busy && this.#allowInterruption && !this.#abortedWork && !this.#paused && !this.#escaping && !this.#closing
@@ -1344,9 +1379,10 @@ export class WorldHostCore implements HostRuntime {
       (await this.#gameplay.native?.playerView(this.#principalId, fault => warnings.push(fault.message))) ?? []
     const warning = warnings.join(' ')
     const quarantined = this.#gameplay.modules?.blockedWrites(this.#playerId)
+    const liveActions = this.#liveContextActions()
     const availableActions = !quarantined?.operations.size
-      ? this.#availableActions
-      : this.#availableActions.flatMap(action => {
+      ? liveActions
+      : liveActions.flatMap(action => {
           if (!action.interactions?.length) return [action]
           const interactions = action.interactions.filter(option => {
             const id = (option.definitionRef as WorldJsonObject | undefined)?.id
@@ -3569,6 +3605,7 @@ export class WorldHostCore implements HostRuntime {
 
   /** The activity panel follows every commit in a round, e.g. the enemy's HP right after the player's attack. */
   #projectActivity(world: ActivityWorld | undefined): void {
+    if (this.#gameplay.modules?.hasContexts) this.#contextActivity()
     this.#activityView = this.#gameplay.activity?.view(this.#playerId, world)
     this.#activityViews = this.#gameplay.activity?.views(this.#playerId, world)
   }
@@ -3593,6 +3630,7 @@ export class WorldHostCore implements HostRuntime {
       const availability = new CharacterRuntimeAvailabilityService(worldPath)
       try {
         const events = world.readEvents(this.#address, view.asOfWorldSeq)
+        if (this.#gameplay.modules?.hasContexts) this.#contextProjectionEvents = events
         this.#boardChoices = this.#worldEvents?.boardChoices(this.#playerId, events, view.asOfWorldSeq) ?? []
         if (this.#gameplay.activity)
           activityWorld = activityWorldFromEvents(worldPath, this.#address, view.asOfWorldSeq, events, this.#entities)

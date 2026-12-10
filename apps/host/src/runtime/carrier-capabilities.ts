@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type {
   CapabilityActionReceipt,
+  CapabilityContextProof,
   CapabilityListing,
   CapabilityMethod,
   CapabilityObservation,
@@ -9,16 +10,19 @@ import type {
   CapabilityWorld,
 } from '@perspectra/sdk'
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
+import { CarrierContext } from './carrier-context.ts'
 
 type RecordValue = Record<string, unknown>
 export type CarrierDeviceScope = Readonly<{ tenantId: string; worldId: string; branchId: string; worldVersion: string }>
-type Pair = BoundDevice & { key: string }
+type Pair = BoundDevice & { context?: CarrierContext }
 type BoundDevice = { definition: CapabilityListing; world: CapabilityWorld; deviceScope: string; life: AbortController }
 type Connection = {
   readonly life: AbortSignal
   readonly currentScope: () => CarrierDeviceScope | undefined
   readonly send: (message: object) => boolean
   readonly pairs: ReadonlyMap<string, Pair>
+  readonly executionAllowed: boolean
+  readonly contextAllowed: boolean
   inbound: number
 }
 type Pending = {
@@ -109,8 +113,14 @@ export class CarrierDevices {
         bindings.add(device)
         this.#bindings.set(deviceScope, bindings)
         return {
-          invoke: (method, args, actorId, signal, actionId) =>
-            this.#invoke(device, method, args, actorId, signal, actionId),
+          invoke: (method, args, actorId, signal, actionId, expectedContext) =>
+            this.#invoke(device, method, args, actorId, signal, actionId, expectedContext),
+          readContext: (key, actorId, activityId) => {
+            const connection = this.#connection
+            const pair = connection?.pairs.get(identity(definition))
+            if (connection && pair?.world === world && this.#usable(connection, pair))
+              return pair.context?.read(key, actorId, activityId)
+          },
           close: async () => {
             device.life.abort()
             bindings.delete(device)
@@ -134,6 +144,8 @@ export class CarrierDevices {
     currentScope: Connection['currentScope'],
     life: AbortSignal,
     send: Connection['send'],
+    executionAllowed: boolean,
+    contextAllowed: boolean,
   ) {
     const paired = new Map<string, Pair>()
     const scope = currentScope()
@@ -143,10 +155,14 @@ export class CarrierDevices {
       const deviceScope = scope ? deviceToken(scope, definition) : undefined
       const bound = deviceScope ? this.#bindings.get(deviceScope) : undefined
       const device = bound?.size === 1 ? [...bound][0] : undefined
-      if (device) paired.set(key, { ...device, key })
+      if (device)
+        paired.set(key, {
+          ...device,
+          ...(contextAllowed && device.world.contextSlots?.length ? { context: new CarrierContext(device.world) } : {}),
+        })
       return { id, version, registered: true, online: !!device, ...(device ? { deviceScope } : {}) }
     })
-    const connection = { life, currentScope, send, pairs: paired, inbound: 0 }
+    const connection = { life, currentScope, send, pairs: paired, inbound: 0, executionAllowed, contextAllowed }
     this.#connection = connection
     life.addEventListener(
       'abort',
@@ -155,7 +171,13 @@ export class CarrierDevices {
       },
       { once: true },
     )
-    return { ready, receive: (frame: RecordValue) => this.#receive(connection, frame) }
+    return {
+      ready,
+      receive: (frame: RecordValue) => this.#receive(connection, frame),
+      sweep: () => {
+        for (const pair of paired.values()) if (this.#usable(connection, pair)) pair.context?.sweep()
+      },
+    }
   }
 
   #usable(connection: Connection, device: BoundDevice): boolean {
@@ -175,17 +197,23 @@ export class CarrierDevices {
     actorId: string,
     signal: AbortSignal,
     actionId?: string,
+    expectedContext?: readonly CapabilityContextProof[],
   ): Promise<CapabilityOutcome> {
     const connection = this.#connection
     const paired = connection?.pairs.get(identity(device.definition))
     if (
-      !connection ||
+      !connection?.executionAllowed ||
       paired?.world !== device.world ||
       !this.#usable(connection, device) ||
       this.#pending.size >= 32 ||
       signal.aborted
     )
       return Promise.resolve(notDispatched)
+    const expected = expectedContext?.map(({ generation, activityEpoch, ...proof }) => ({
+      ...proof,
+      validForMs: paired.context?.remaining({ ...proof, generation, activityEpoch }) ?? 0,
+    }))
+    if (expected?.some(row => row.validForMs <= 0)) return Promise.resolve(notDispatched)
     const { id: capabilityId, version } = device.definition
     const id = randomUUID()
     return new Promise((resolve, reject) => {
@@ -210,6 +238,7 @@ export class CarrierDevices {
           actorId,
           actionId,
           arguments: args,
+          ...(expected?.length ? { expectedContext: expected } : {}),
         })
         if (!wrote) finish(undefined, notDispatched)
       } catch {
@@ -229,7 +258,15 @@ export class CarrierDevices {
 
   #receive(connection: Connection, frame: RecordValue): boolean {
     const { type, id, capabilityId, version, deviceScope } = frame
-    if (!['capability.result', 'capability.queued_check', 'capability.receipt', 'world.observe'].includes(String(type)))
+    if (
+      ![
+        'capability.result',
+        'capability.queued_check',
+        'capability.receipt',
+        'world.observe',
+        'capability.context',
+      ].includes(String(type))
+    )
       return false
     const pair =
       typeof capabilityId === 'string' && typeof version === 'string'
@@ -250,6 +287,20 @@ export class CarrierDevices {
       return true
     }
     const header = { id, capabilityId, version, deviceScope }
+    if (type === 'capability.context') {
+      let admission: 'accepted' | 'stale' | 'unavailable' = 'unavailable'
+      try {
+        if (connection.contextAllowed) admission = pair.context?.put(frame) ?? 'unavailable'
+      } catch {
+        /* Invalid proposed menu must never reach logs or storage. */
+      }
+      connection.send({ type: 'capability.context_ack', ...header, admission })
+      return true
+    }
+    if (!connection.executionAllowed) {
+      connection.send({ type: 'protocol.error', id, code: 'permission' })
+      return true
+    }
     if (type === 'capability.result') {
       const pending = this.#pending.get(id)
       if (

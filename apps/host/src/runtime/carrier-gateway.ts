@@ -14,7 +14,7 @@ const maxQueued = 2 * maxMessage
 const handshakeMilliseconds = 5_000
 const wireId = /^[A-Za-z0-9:-]{1,60}$/
 const tokenPattern = /^[a-f0-9]{64}$/
-const permissionNames = ['view', 'player-input', 'capabilities'] as const
+const permissionNames = ['view', 'player-input', 'capabilities', 'capability-context'] as const
 type Permission = (typeof permissionNames)[number]
 type JsonObject = Record<string, unknown>
 export type CarrierScope = Readonly<{ worldId: string; branchId: string; playerId: string }> &
@@ -63,7 +63,7 @@ export function takeCarrierSettings(env: NodeJS.ProcessEnv): CarrierSettings | u
     !permissions.every(p => permissionNames.includes(p))
   )
     throw invalid()
-  const withDevices = permissions.includes('capabilities')
+  const withDevices = permissions.includes('capabilities') || permissions.includes('capability-context')
   if (withDevices !== Object.hasOwn(value, 'capabilities')) throw invalid()
   try {
     return { token, permissions, ...(withDevices ? { capabilities: carrierDefinitions(value.capabilities) } : {}) }
@@ -118,7 +118,9 @@ export async function startCarrierGateway(
   const permissions = [...settings.permissions]
   const withView = permissions.includes('view')
   const withInput = permissions.includes('player-input')
-  const withDevices = permissions.includes('capabilities')
+  const executionAllowed = permissions.includes('capabilities')
+  const contextAllowed = permissions.includes('capability-context')
+  const withDevices = executionAllowed || contextAllowed
   if (withDevices !== (devices !== undefined) || (withDevices && (!tenantId || !worldVersion)))
     throw new TypeError('Carrier device registration or mounted game identity is not configured')
   function currentDeviceScope(): CarrierDeviceScope | undefined {
@@ -362,8 +364,13 @@ export async function startCarrierGateway(
       }
       peer.ready = true
       if (devices) {
-        peer.device = devices.bind(frame.capabilities as string[], currentDeviceScope, peer.lifetime.signal, update =>
-          send(peer, update),
+        peer.device = devices.bind(
+          frame.capabilities as string[],
+          currentDeviceScope,
+          peer.lifetime.signal,
+          update => send(peer, update),
+          executionAllowed,
+          contextAllowed,
         )
       }
       send(peer, {
@@ -453,7 +460,10 @@ export async function startCarrierGateway(
   })
   port = await listenOnSafePort(server, '127.0.0.1')
   const projection = setInterval(() => {
-    if (active && live()) void refresh(active)
+    if (active && live()) {
+      active.device?.sweep()
+      void refresh(active)
+    }
   }, 200)
   const heartbeat = setInterval(() => {
     for (const peer of peers) {

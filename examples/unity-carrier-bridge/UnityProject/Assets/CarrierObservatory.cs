@@ -10,6 +10,10 @@ public sealed partial class CarrierPlayer
     sealed class DeviceJob {
         public string Action, Method, Activity, Check, Ack;
         public JObject Terminal;
+        public JArray Expected;
+        public double ContextDeadline;
+        public int ContextGeneration;
+        public long ContextEpoch;
         public float CheckAt, ReceiptAt;
         public int Checks, Receipts;
     }
@@ -74,16 +78,19 @@ public sealed partial class CarrierPlayer
             case "capability.invoke":
                 string method = (string)frame["method"], action = (string)frame["actionId"];
                 string activity = (string)(frame["arguments"] as JObject)?["activityId"];
+                double receivedAt = Time.realtimeSinceStartupAsDouble;
+                var expected = frame["expectedContext"] as JArray;
+                double deadline = MenuDeadline(frame["expectedContext"],receivedAt);
                 var response = DeviceFrame("capability.result",id);
                 response["completion"] = "rejected"; response["data"] = JValue.CreateNull();
                 if (DeviceKey(activity) && method == "progress") {
                     response["completion"] = "completed"; response["data"] = DeviceProgress(memory, activity);
-                } else if (DeviceKey(activity) && DeviceKey(action) && (method == "align" || method == "seal")) {
+                } else if (DeviceKey(activity) && DeviceKey(action) && (method == "align" || method == "seal") && deadline > Time.realtimeSinceStartupAsDouble && MatchMenus(expected,activity)) {
                     if (!memory.Jobs.TryGetValue(action,out var old) && memory.Jobs.Count < 512) {
-                        old = new DeviceJob { Action = action, Activity = activity, Method = method };
+                        old = new DeviceJob { Action = action, Activity = activity, Method = method, Expected = (JArray)expected?.DeepClone(), ContextDeadline = deadline, ContextGeneration = generation, ContextEpoch = menuEpoch };
                         memory.Jobs.Add(action,old);
                     }
-                    if (old != null && old.Activity == activity && old.Method == method) {
+                    if (old != null && old.Activity == activity && old.Method == method && JToken.DeepEquals(old.Expected,expected)) {
                         if (dropBeforeCheck == method) {
                             dropBeforeCheck = null;
                             socket.Abort(); // Reservation exists only at the device; no queued response and no effect.
@@ -100,6 +107,9 @@ public sealed partial class CarrierPlayer
                 pending.Check = null;
                 if ((bool?)frame["queued"] == false) memory.QueueDenied.Add(pending.Action);
                 if ((bool?)frame["queued"] == true && HoldsActivity(pending.Activity)) ApplyDevice(memory,pending);
+                break;
+            case "capability.context_ack":
+                if (menuEnabled && id == menuRequest) menuAdmission = (string)frame["admission"];
                 break;
             case "capability.receipt_ack":
                 var terminal = memory.Jobs.Values.FirstOrDefault(job => job.Ack == id && job.Ack != null);
@@ -131,8 +141,11 @@ public sealed partial class CarrierPlayer
         if (!memory.Rooms.TryGetValue(job.Activity,out var room))
             memory.Rooms[job.Activity] = room = new DeviceRoom();
         bool align = job.Method == "align";
-        bool applied = align ? room.Align.Length == 0 :
-            room.Align.Length > 0 && room.Seal.Length == 0 && room.Align != job.Action;
+        bool contextValid = job.Expected == null || job.Expected.Count == 0 ||
+            (job.ContextGeneration == generation && job.ContextEpoch == menuEpoch &&
+                Time.realtimeSinceStartupAsDouble < job.ContextDeadline && MatchMenus(job.Expected,job.Activity));
+        bool applied = contextValid && (align ? room.Align.Length == 0 :
+            room.Align.Length > 0 && room.Seal.Length == 0 && room.Align != job.Action);
         if (applied) {
             if (align) { room.Align = job.Action; memory.AlignCount++; }
             else { room.Seal = job.Action; memory.SealCount++; }
@@ -141,6 +154,7 @@ public sealed partial class CarrierPlayer
             ["outcome"]=applied ? "applied" : "not-executed",
             ["text"]=applied ? (align ? "The brass mirror is aligned." : "The relay is sealed.") :
                 "Unity confirmed that the mechanism was not operated." };
+        if (applied && align) ConsumeMenus(job.Expected,job.Activity);
         if (applied && align) job.Terminal["data"] = new JObject { ["activityId"] = job.Activity };
         if (applied && !align) {
             if (wake) job.Terminal["wakeCharacter"]=true;
@@ -169,7 +183,7 @@ public sealed partial class CarrierPlayer
             case "device-config":
                 dropBeforeCheck = (string)row["dropBeforeCheck"];
                 dropAfterApply = (string)row["dropAfterApply"];
-                wake = (bool?)row["wake"] == true;
+                wake = (bool?)row["wake"] == true; consumeMenu = (bool?)row["consumeMenu"] == true;
                 return true;
             case "device-wait":
                 var device = LastDevice;
@@ -186,12 +200,13 @@ public sealed partial class CarrierPlayer
                 frame["observation"]=row["observation"]?.DeepClone();
                 Send(frame);
                 return true;
-            default: throw new ArgumentException();
+            default: return MenuExercise(op,row);
         }
     }
     void DrawDevice() {
         if (!observatory) return;
         var d = LastDevice;
+        DrawMenu();
         GUILayout.Label("Observatory device / " + (Device != null ? "connected" : "offline"));
         GUILayout.Label("Mirror alignments: " + (d?.AlignCount ?? 0) + "     Relay seals: " + (d?.SealCount ?? 0));
         wake = GUILayout.Toggle(wake,"Request an authored NPC wake for seal receipt");

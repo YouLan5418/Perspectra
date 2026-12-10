@@ -21,8 +21,9 @@ import {
 } from '../host-capabilities.ts'
 import { activityProgress, actorWorldView } from '@perspectra/core'
 import type { ActivitiesRuntime } from './activities-runtime.ts'
+import type { CapabilityContextPolicy, CapabilityContextProof } from '@perspectra/sdk'
 import type { WorldRoundSnapshot } from '@perspectra/core'
-import type { StatusRuntime } from './status-runtime.ts'
+import type { StatusRuntime, ContextAdmission } from './status-runtime.ts'
 import { knownStatusView } from '@perspectra/sdk/contracts'
 import {
   currentReceiptActivity,
@@ -35,6 +36,57 @@ const object = (value: unknown): WorldJsonObject => {
   return value as WorldJsonObject
 }
 const name = (value: unknown) => typeof value === 'string' && /^[a-z][a-z0-9-]{0,40}$/u.test(value)
+function contextPolicies(value: unknown, allowedActors: readonly string[]): readonly CapabilityContextPolicy[] {
+  if (!Array.isArray(value) || !value.length || value.length > 8) throw new TypeError('Invalid capability contexts')
+  const seen = new Set<string>()
+  const ajv = new Ajv({ strict: true })
+  return value.map(entry => {
+    const row = object(entry)
+    const { key, scope, maxAgeMs } = row
+    const characters = row.characters ?? (scope === 'public' ? [...allowedActors] : undefined)
+    const schema = object(row.schema)
+    if (
+      Object.keys(row).some(key => !['key', 'scope', 'characters', 'maxAgeMs', 'schema'].includes(key)) ||
+      typeof key !== 'string' ||
+      !name(key) ||
+      seen.has(key) ||
+      (scope !== 'public' && scope !== 'character') ||
+      !Array.isArray(characters) ||
+      !characters.length ||
+      characters.length > 16 ||
+      new Set(characters).size !== characters.length ||
+      !characters.every(id => typeof id === 'string' && allowedActors.includes(id)) ||
+      typeof maxAgeMs !== 'number' ||
+      !Number.isSafeInteger(maxAgeMs) ||
+      maxAgeMs < 100 ||
+      maxAgeMs > 60000 ||
+      schema.type !== 'object'
+    )
+      throw new TypeError('Invalid context slot or module audience')
+    ajv.compile(schema)
+    seen.add(key)
+    return { key, scope, maxAgeMs, characters: characters as string[], schema }
+  })
+}
+function mergeContexts(a: readonly CapabilityContextPolicy[] = [], b: readonly CapabilityContextPolicy[] = []) {
+  const combined = new Map(a.map(row => [row.key, row]))
+  for (const row of b) {
+    const previous = combined.get(row.key)
+    if (
+      previous &&
+      (previous.scope !== row.scope ||
+        previous.maxAgeMs !== row.maxAgeMs ||
+        hashWorldJson('context-slot', previous.schema) !== hashWorldJson('context-slot', row.schema))
+    )
+      throw new TypeError('Conflicting capability context slot')
+    combined.set(
+      row.key,
+      previous ? { ...row, characters: [...new Set([...previous.characters, ...row.characters])] } : row,
+    )
+  }
+  if (combined.size > 8) throw new TypeError('Too many capability context slots')
+  return [...combined.values()]
+}
 function observationPolicies(value: unknown, pack: CompiledWorldPackV5): readonly InboundObservationPolicy[] {
   if (!Array.isArray(value) || !value.length || value.length > 16)
     throw new TypeError('Expected 1–16 external observation policies')
@@ -127,7 +179,14 @@ export interface ExternalQueueStamp extends WorldJsonObject {
   readonly method: string
   readonly allowWake: boolean
 }
-export type StagedCapabilityOutcome = CapabilityOutcome & { readonly queueStamp?: ExternalQueueStamp }
+export type StagedCapabilityOutcome = CapabilityOutcome & {
+  readonly queueStamp?: ExternalQueueStamp
+  readonly scopeAdmission?: ContextAdmission
+}
+export type ModuleContext = {
+  readonly view: WorldJsonObject
+  readonly proofs: readonly Readonly<{ capability: string; proof: CapabilityContextProof }>[]
+}
 
 type ModuleImplementation =
   | { readonly source: string }
@@ -150,6 +209,7 @@ export interface ExternalStatusInput {
   actorId: string
   parameters: WorldJsonObject
   asOfWorldSeq: number | undefined
+  bindingId?: string
 }
 
 /** Pack modules compose existing status rules; native code and asynchronous execution stay in the host. */
@@ -263,7 +323,7 @@ export class PackModules {
         const requirement = object(value)
         if (
           Object.keys(requirement)
-            .filter(key => key !== 'observations' && key !== 'asyncReceipts')
+            .filter(key => key !== 'observations' && key !== 'asyncReceipts' && key !== 'contexts')
             .sort()
             .join() !== 'config,id,required,version' ||
           !name(requirement.id) ||
@@ -276,6 +336,9 @@ export class PackModules {
             version: requirement.version,
             required: requirement.required,
             config: object(requirement.config),
+            ...(requirement.contexts === undefined
+              ? {}
+              : { contexts: contextPolicies(requirement.contexts, module.characters) }),
             ...(requirement.observations === undefined
               ? {}
               : { observations: observationPolicies(requirement.observations, pack) }),
@@ -295,7 +358,8 @@ export class PackModules {
             JSON.stringify(prior.asyncReceipts) !== JSON.stringify(typed.asyncReceipts))
         )
           throw new TypeError('Conflicting module capability requirement: ' + typed.id)
-        requirements.set(typed.id, typed)
+        const contexts = mergeContexts(prior?.contexts, typed.contexts)
+        requirements.set(typed.id, { ...typed, ...(contexts.length ? { contexts } : {}) })
         module.requirements.push(typed)
       }
       module.characters.forEach(id => result.characters.add(id))
@@ -407,6 +471,55 @@ export class PackModules {
     }
     return { operations, capabilities }
   }
+  get hasContexts() {
+    return this.modules.some(module => module.requirements.some(row => row.contexts?.length))
+  }
+  contextualOperation(operation: string): string | undefined {
+    const entry = this.external.get(operation)
+    return entry?.module.requirements.some(row => row.contexts?.length) ? entry.module.id : undefined
+  }
+  contextMatchesProvider(operation: string, context: ModuleContext): boolean {
+    const entry = this.external.get(operation)
+    // The trusted device may verify only revisions it supplied. V1 does not authorize an operation
+    // from a combination of several devices' volatile menus.
+    return context.proofs.length > 0 && context.proofs.every(row => row.capability === entry?.action.capability)
+  }
+  capturedContexts(
+    events: readonly import('@perspectra/core/kernel').RulebookEvent[],
+    actor: string,
+  ): Readonly<Record<string, ModuleContext>> {
+    const activity = [...activityProgress(events)].find(
+      ([, state]) => state.game.active && state.participants.includes(actor),
+    )
+    const output: Record<string, ModuleContext> = Object.create(null)
+    if (!activity) return output
+    for (const module of this.modules) {
+      if (!module.characters.includes(actor)) continue
+      const view: Record<string, Record<string, WorldJsonObject>> = Object.create(null)
+      const proofs: { capability: string; proof: CapabilityContextProof }[] = []
+      for (const requirement of module.requirements) {
+        for (const slot of requirement.contexts ?? []) {
+          if (!slot.characters.includes(actor)) continue
+          const snapshot = this.session?.readContext(requirement.id, slot.key, actor, activity[1].id)
+          if (!snapshot) continue
+          ;(view[requirement.id] ??= Object.create(null))[slot.key] = snapshot.value
+          proofs.push({ capability: requirement.id, proof: snapshot.proof })
+        }
+      }
+      if (proofs.length) output[module.id] = { view, proofs }
+    }
+    return output
+  }
+  contextStillCurrent(context: ModuleContext, actor: string): boolean {
+    return context.proofs.every(({ capability, proof }) => {
+      const latest = this.session?.readContext(capability, proof.key, actor, proof.activityId)?.proof
+      return (
+        latest?.generation === proof.generation &&
+        latest.activityEpoch === proof.activityEpoch &&
+        latest.revision === proof.revision
+      )
+    })
+  }
   has(operation: string): boolean {
     return this.external.has(operation)
   }
@@ -501,6 +614,7 @@ export class PackModules {
       this.staged.operation === input.operation &&
       this.staged.actorId === input.actorId &&
       this.staged.asOfWorldSeq === input.asOfWorldSeq &&
+      this.staged.bindingId === input.bindingId &&
       JSON.stringify(this.staged.parameters) === JSON.stringify(input.parameters)
       ? this.staged.outcome
       : undefined
@@ -533,16 +647,35 @@ export class PackModules {
             activityKeys.includes(key) && state.game.active && state.participants.includes(input.actorId),
         )
       : undefined
-    const args = object(
-      this.status.prepareModule(
-        entry.module.id,
-        known as unknown as WorldJsonObject,
-        input.actorId,
-        entry.localId,
-        input.parameters,
-        activity ? { ...world, activityId: activity[1].id } : world,
-      ),
-    )
+    const contextual = this.contextualOperation(input.operation)
+    const target = contextual ? object((context.action.parameters as WorldJsonObject).targetRef) : undefined
+    const scopeAdmission = contextual
+      ? this.status.contextAdmission(
+          context.events,
+          input.actorId,
+          input.operation,
+          input.parameters,
+          input.bindingId,
+          target?.kind === 'entity' ? String(target.id) : undefined,
+        )
+      : undefined
+    let args: WorldJsonObject
+    try {
+      args = object(
+        this.status.prepareModule(
+          entry.module.id,
+          known as unknown as WorldJsonObject,
+          input.actorId,
+          entry.localId,
+          input.parameters,
+          activity ? { ...world, activityId: activity[1].id } : world,
+          scopeAdmission?.context.view,
+        ),
+      )
+    } catch (error) {
+      if (scopeAdmission) throw new TypeError('上下文状态操作参数无效。')
+      throw error
+    }
     const capability = String(entry.action.capability),
       method = String(entry.action.method)
     const asyncReceipt = this.session.receiptPolicy(capability, method)
@@ -555,6 +688,11 @@ export class PackModules {
       throw new TypeError('External capability action needs its declared active activity')
     const ledger = external ? WorldStore.externalActionWriter(address) : undefined
     let reserved = false
+    if (scopeAdmission && !this.contextStillCurrent(scopeAdmission.context, input.actorId))
+      throw new TypeError('外部菜单已更新，请重新选择。')
+    const expectedContext = scopeAdmission?.context.proofs
+      .filter(row => row.capability === capability)
+      .map(row => row.proof)
     const outcome = await this.session.invoke(
       capability,
       method,
@@ -581,6 +719,7 @@ export class PackModules {
             return true
           }
         : undefined,
+      expectedContext,
     )
     if (ledger && reserved) {
       if (outcome.completion !== 'queued') {
@@ -621,6 +760,7 @@ export class PackModules {
             ? { completion: 'rejected', data: null }
             : { completion: outcome.completion, data: outcome.data },
     }
+    if (scopeAdmission) this.staged.outcome = { ...this.staged.outcome, scopeAdmission }
     try {
       return resolve()
     } finally {
@@ -644,6 +784,9 @@ export class PackModules {
         actorId: String(context.characterId),
         parameters: object(parameters.arguments),
         asOfWorldSeq: context.asOfWorldSeq,
+        ...(this.contextualOperation(String(definition.id).slice('status:'.length))
+          ? { bindingId: String(parameters.bindingId) }
+          : {}),
       },
       context,
       worldPath,

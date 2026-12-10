@@ -57,9 +57,9 @@ it('registrations are operator-provided data and are not native plugin identitie
     takeCarrierSettings({ PERSPECTRA_CARRIER_TOKEN: token, PERSPECTRA_CARRIER_SCOPE: JSON.stringify(value) })
   expect(() => settings({ permissions: ['capabilities'] })).toThrow('Invalid Carrier')
   expect(() => settings({ permissions: ['view'], capabilities: [definition] })).toThrow('Invalid Carrier')
-  expect(() => settings({ permissions: ['capabilities', 'capability-context'], capabilities: [definition] })).toThrow(
-    'Invalid Carrier',
-  )
+  expect(() =>
+    settings({ permissions: ['capabilities', 'capability-context-v9'], capabilities: [definition] }),
+  ).toThrow('Invalid Carrier')
   expect(() =>
     settings({ permissions: ['capabilities'], capabilities: [definition, { ...definition, version: '2.0.0' }] }),
   ).toThrow('Invalid Carrier')
@@ -224,3 +224,71 @@ it('routes same-socket results, invalidates the old connection at takeover, and 
     await plugins.close()
   }
 }, 12000)
+
+it.each(['capabilities', 'capability-context'] as const)(
+  'enforces separate %s permission without smuggling observations or device execution',
+  async permission => {
+    const devices = new CarrierDevices([definition])
+    const plugins = await loadHostPlugins([], {}, {}, { builtinCapabilityProviders: devices.providers() })
+    const author = [
+      {
+        ...requirements[0]!,
+        contexts: [{ key: 'combat', scope: 'character' as const, characters: [actor], maxAgeMs: 1000, schema: empty }],
+      },
+    ]
+    const session = await plugins.capabilities.attach(
+      {
+        address,
+        worldVersion: original.worldVersion,
+        contextActivity: () => ({ id: 'activity:only', epoch: 1, participants: [actor] }),
+        requestCharacter: async () => ({}),
+      },
+      author,
+    )
+    const gateway = await startCarrierGateway(
+      { token, permissions: [permission], capabilities: [definition] },
+      () => ({ ...original, playerId: 'character:player' }),
+      noViews(),
+      devices,
+    )
+    try {
+      const client = (await carrierClient(gateway, token, { hello: { capabilities: [pair] } }))!
+      const ready = await client.wait('session.ready')
+      const device = (ready.capabilities as { deviceScope: string }[])[0]!
+      const bound = headers(device.deviceScope)
+      client.send({
+        type: 'capability.context',
+        id: 'menu',
+        ...bound,
+        key: 'combat',
+        characterId: actor,
+        revision: 1,
+        value: {},
+      })
+      const permitted = permission === 'capability-context'
+      expect(await client.wait('capability.context_ack')).toMatchObject({
+        admission: permitted ? 'accepted' : 'unavailable',
+      })
+      const snapshot = session.readContext(definition.id, 'combat', actor, 'activity:only')
+      expect(!!snapshot).toBe(permitted)
+      if (permitted) {
+        client.send({
+          type: 'world.observe',
+          id: 'outside-grant',
+          ...bound,
+          observation: { id: 'none', type: 'fixture.notice@1', text: 'not granted' },
+        })
+        expect(await client.wait('protocol.error', row => row.id === 'outside-grant')).toMatchObject({
+          code: 'permission',
+        })
+        await expect(session.invoke(definition.id, 'queue', {}, actor, undefined, 'never-sent')).resolves.toMatchObject(
+          { completion: 'rejected' },
+        )
+      }
+      expect(client.frames.some(frame => frame.type === 'view.snapshot')).toBe(false)
+    } finally {
+      await gateway.close()
+      await plugins.close()
+    }
+  },
+)

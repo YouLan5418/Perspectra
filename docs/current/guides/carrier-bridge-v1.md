@@ -31,7 +31,7 @@ node --import tsx examples/unity-carrier-bridge/run-demo.ts
 - **输入**：`player.input` 带短 `id`（本次关联）和稳定 `inputId`（同一个请求，最多 60 个 ASCII 字母、数字、冒号或短线）。`kind:"speak"` 的 `payload` 与网页结构化表达一致，如 `{"text":"你好"}`；以 `/` 开头也是字面文本。`kind:"perform"` 用当前候选里的 `optionId`，可带 `arguments`、`npcIds`、`say`、`order`。不接受原始世界动作，也不开放暂停、逃生、尾轮操作、玩法设置或活动管理按钮。
 - **结果**：`player.ack.status` 有 `received`、`busy`、`rejected`，“收到”不等于已写世界。等 `player.result` 或发 `player.query`（含 `id`、`inputId`）读 `player.status`。状态 `pending`、`complete`、`failed`、`missing` 中，只有 `committed:true` 提供正式提交证据。同一运行的 Host 中，同键同内容返回当前状态、不同内容拒绝。断线先查，不自动重发。Host 换代、切档或重新授予不沿用旧请求；旧结果无法确认时保留未知。Web 与原生载体走同一个正式玩家输入服务。
 
-设备能力与回执合流见 [Carrier 设备接入（2B）](carrier-devices-v1.md)；易失菜单上下文（2C）及全类型演出日志尚未实现。自动化通过真实原生 Player 操作和正式 Host，只用模型桩；不代替手工 GUI 或真实模型验收。
+设备能力与回执合流见 [Carrier 设备接入（2B）](carrier-devices-v1.md)；活动内易失菜单见 [实时技能菜单（2C）](carrier-context-v1.md)；全类型演出日志尚未实现。自动化通过真实原生 Player 操作和正式 Host，只用模型桩；不代替手工 GUI 或真实模型验收。
 
 ```
 $env:PERSPECTRA_CARRIER_UNITY_EXE = Join-Path $env:TEMP 'PerspectraUnityCarrierBridge\UnityCarrierBridge.exe'

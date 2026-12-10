@@ -36,7 +36,7 @@ public sealed partial class CarrierPlayer : MonoBehaviour
     {
         endpoint = Env("URL"); token = Env("TOKEN"); instance = Env("INSTANCE");
         world = Env("WORLD"); branch = Env("BRANCH"); player = Env("PLAYER");
-        trace = Env("TRACE"); observatory = Env("OBSERVATORY") == "1";
+        trace = Env("TRACE"); observatory = Env("OBSERVATORY") == "1"; menuEnabled = observatory && Env("MENU") == "1";
         if (!Application.isBatchMode)
             interfaceFont = Font.CreateDynamicFontFromOSFont(new[] { "Microsoft YaHei", "Segoe UI" }, 16);
         try
@@ -50,6 +50,7 @@ public sealed partial class CarrierPlayer : MonoBehaviour
     async void Connect()
     {
         int current = ++generation;
+        ClearMenus();
         life?.Cancel(); socket?.Dispose(); life?.Dispose();
         view = null; ready = false; deviceScope = null; resync = false; inputEnabled = false; write = Task.CompletedTask;
         status = "Connecting";
@@ -125,7 +126,9 @@ public sealed partial class CarrierPlayer : MonoBehaviour
                 break;
             case "view.snapshot":
                 if (!ready || !(message["view"] is JObject snapshot)) return;
+                string previousSnapshotActivity = ActiveDeviceActivity();
                 view = snapshot;
+                if (menuEnabled && ActiveDeviceActivity() != previousSnapshotActivity) ClearMenus();
                 epoch = message["viewEpoch"];
                 epochVersion = (long)message["version"];
                 resync = false;
@@ -136,8 +139,9 @@ public sealed partial class CarrierPlayer : MonoBehaviour
                     (long?)message["fromVersion"] != epochVersion ||
                     (long?)message["toVersion"] != epochVersion + 1 ||
                     !(message["patch"] is JObject patch)) {
-                    resync = true; view = null; Send(new JObject { ["type"]="view.resync" }); return;
+                    resync = true; if (menuEnabled) ClearMenus(); view = null; Send(new JObject { ["type"]="view.resync" }); return;
                 }
+                string previousPatchActivity = ActiveDeviceActivity();
                 foreach (var field in patch.Properties())
                 {
                     if (field.Name == "historyAppend" && field.Value is JArray added && view["history"] is JArray history)
@@ -145,6 +149,7 @@ public sealed partial class CarrierPlayer : MonoBehaviour
                     else if (field.Value.Type == JTokenType.Null) view.Remove(field.Name);
                     else view[field.Name] = field.Value.DeepClone();
                 }
+                if (menuEnabled && ActiveDeviceActivity() != previousPatchActivity) ClearMenus();
                 ++epochVersion;
                 break;
             case "player.ack": case "player.result": case "player.status":
@@ -264,7 +269,7 @@ public sealed partial class CarrierPlayer : MonoBehaviour
                 GUILayout.EndHorizontal();
                 foreach (var option in (view["actions"] as JArray ?? new JArray()).OfType<JObject>())
                 {
-                    if ((string)option["kind"] == "manage") continue;
+                    if ((string)option["kind"] == "manage" || DrawMenuOption(option)) continue;
                     GUI.enabled = option["participantSelection"] == null &&
                         !(option.SelectToken("argumentSchema.required") is JArray required && required.Count > 0);
                     if (GUILayout.Button((string)option["label"] ?? (string)option["id"])) Select(option,Guid.NewGuid().ToString("N"));

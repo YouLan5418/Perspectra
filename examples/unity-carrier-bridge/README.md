@@ -37,6 +37,13 @@ stub takes the companion’s seal turn when told “请扣稳中继”. Use the 
 sealing. The [2B guide](../../docs/current/guides/carrier-devices-v1.md) explains operator scope,
 confirmed queue requirements, and what can be recovered when a connection drops.
 
+## Activity menus (2C)
+
+Start the sample with `node --import tsx examples/unity-carrier-bridge/menu-demo.ts`. Begin the activity,
+publish the player's menu, and choose a currently offered bounded skill in the native window. The
+normal demo uses a local model stub. See the [2C guide](../../docs/current/guides/carrier-context-v1.md)
+for independent grants, scope, expiry, and the optional bounded live-model probe.
+
 ## Connect
 
 Launch the Player from trusted local tooling that already has the Host's transient connection

@@ -17,7 +17,7 @@ node --import tsx examples/unity-carrier-bridge/observatory-demo.ts
 
 ## 操作者授权与设备配对
 
-在受信任的 Host 环境设置 `PERSPECTRA_CARRIER_TOKEN` 和 `PERSPECTRA_CARRIER_SCOPE`。后者给设备单独的 `capabilities` 权限，另提供固化的 `capabilities` 列表：每项有 `id`、`version` 与具体方法的 `effect`、参数 schema、结果 schema、可选 `timeoutMs`。参见 `examples/unity-carrier-bridge/observatory-demo.ts` 中的完整声明。Host 在检测 Required 能力前把声明装入现有 Cordis 注册表；它**不等于**安装了同名原生插件，也不表示设备已连接。2A 的只读／玩家权限和默认关闭行为不变。`capability-context` 尚不支持。
+在受信任的 Host 环境设置 `PERSPECTRA_CARRIER_TOKEN` 和 `PERSPECTRA_CARRIER_SCOPE`。后者给设备单独的 `capabilities` 权限，另提供固化的 `capabilities` 列表：每项有 `id`、`version` 与具体方法的 `effect`、参数 schema、结果 schema、可选 `timeoutMs`。参见 `examples/unity-carrier-bridge/observatory-demo.ts` 中的完整声明。Host 在检测 Required 能力前把声明装入现有 Cordis 注册表；它**不等于**安装了同名原生插件，也不表示设备已连接。2A 的只读／玩家权限和默认关闭行为不变。`capability-context` 另见 [活动内实时技能菜单（2C）](carrier-context-v1.md)。
 
 连接后，`session.hello.capabilities` 仅列出准备使用的 `id@version`，例如 `["unity-observatory@0.1.0"]`。它只能缩小操作者给出的范围，不能提交 schema 或增加权限。`session.ready.capabilities` 对获准项分别给 `registered` 和 `online`；只有当前游戏确实绑定该能力，才给不透明的 `deviceScope`。它绑定已挂载的存档身份、分支与能力版本，独立于连接世代。换存档必须重新授权；即使两个档来自同一包、worldId/branchId 相同，也不能沿用旧设备范围。
 

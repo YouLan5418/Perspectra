@@ -207,10 +207,20 @@ export function guardedStatus(
     moduleDefinitions: structuredClone(instance.moduleDefinitions),
     initialize: ids =>
       mechanismValue(context, id, 'initialize', playerId, report, () => instance.initialize(structuredClone(ids))),
-    policy: (known, actorId, place) =>
-      mechanismValue(context, id, 'policy', actorId, report, () =>
-        instance.policy(structuredClone(known), actorId, structuredClone(place)),
-      ),
+    policy: (known, actorId, place, contextsByModule) =>
+      mechanismValue(context, id, 'policy', actorId, report, () => {
+        try {
+          return instance.policy(
+            structuredClone(known),
+            actorId,
+            structuredClone(place),
+            structuredClone(contextsByModule),
+          )
+        } catch (error) {
+          if (contextsByModule) throw new TypeError('上下文状态操作许可无效。')
+          throw error
+        }
+      }),
     resolve: input =>
       mechanismValue(context, id, 'resolve', input.actorId, report, () => instance.resolve(structuredClone(input))),
     endRound: (truth, round) =>
@@ -227,16 +237,14 @@ export function guardedStatus(
         }
       : {}),
     prepareModule: (...args) =>
-      mechanismValue(context, id, 'prepareModule', args[2], report, () =>
-        instance.prepareModule(
-          args[0],
-          structuredClone(args[1]),
-          args[2],
-          args[3],
-          structuredClone(args[4]),
-          structuredClone(args[5]),
-        ),
-      ),
+      mechanismValue(context, id, 'prepareModule', args[2], report, () => {
+        try {
+          return instance.prepareModule(...structuredClone(args))
+        } catch (error) {
+          if (args[6]) throw new TypeError('上下文状态操作参数无效。')
+          throw error
+        }
+      }),
   }
 }
 /** Checks what a pacing mechanism claims against what the world actually declares, then copies its inputs and outputs. */

@@ -4,6 +4,9 @@ import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import type {
   CapabilitiesApi,
   CapabilityActionReceipt,
+  CapabilityContextPolicy,
+  CapabilityContextProof,
+  CapabilityContextSnapshot,
   CapabilityListing,
   CapabilityMethod,
   CapabilityObservation,
@@ -51,7 +54,7 @@ export interface BoundReceiptSource {
 }
 export type CapabilityHostWorld = Omit<
   CapabilityWorld,
-  'submitObservation' | 'submitActionReceipt' | 'isActionQueued'
+  'submitObservation' | 'submitActionReceipt' | 'isActionQueued' | 'contextSlots'
 > & {
   readonly isCommittedExternalAction?: (source: BoundReceiptSource, actionId: string, activityId: string) => boolean
   readonly submitExternalObservation?: (
@@ -74,6 +77,7 @@ export interface CapabilityRequirement {
   readonly characters?: readonly string[]
   readonly observations?: readonly InboundObservationPolicy[]
   readonly asyncReceipts?: readonly AsyncReceiptPolicy[]
+  readonly contexts?: readonly CapabilityContextPolicy[]
 }
 export interface CapabilityCatalog {
   list(): readonly CapabilityListing[]
@@ -194,6 +198,9 @@ export class CapabilitySession {
         const boundWorld: CapabilityWorld = {
           worldVersion: world.worldVersion,
           address: structuredClone(world.address),
+          ...(requirement.contexts?.length && world.contextActivity
+            ? { contextSlots: structuredClone(requirement.contexts), contextActivity: world.contextActivity }
+            : {}),
           ...(submit && policies.size
             ? {
                 submitObservation: async (observation: CapabilityObservation, signal?: AbortSignal) => {
@@ -280,6 +287,11 @@ export class CapabilitySession {
     const spec = binding?.provider.methods[method]
     return binding && spec ? { version: binding.provider.version, spec } : undefined
   }
+  readContext(id: string, key: string, actorId: string, activityId: string): CapabilityContextSnapshot | undefined {
+    const binding = this.bindings.get(id)
+    if (this.closed || !binding || binding.lifetime.signal.aborted || !binding.characters.includes(actorId)) return
+    return binding.service.readContext?.(key, actorId, activityId)
+  }
   cancelPending(): void {
     for (const controller of this.active) controller.abort()
   }
@@ -305,6 +317,7 @@ export class CapabilitySession {
     signal?: AbortSignal,
     actionId?: string,
     beforeDispatch?: () => boolean,
+    expectedContext?: readonly CapabilityContextProof[],
   ): Promise<CapabilityOutcome> {
     const binding = this.bindings.get(id),
       spec = binding?.provider.methods[method]
@@ -327,7 +340,7 @@ export class CapabilitySession {
     let onAbort!: () => void
     try {
       const outcome = await Promise.race([
-        binding.service.invoke(method, structuredClone(args), actorId, abort, actionId),
+        binding.service.invoke(method, structuredClone(args), actorId, abort, actionId, expectedContext),
         new Promise<never>((_resolve, reject) => {
           onAbort = () =>
             reject(

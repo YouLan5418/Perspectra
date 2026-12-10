@@ -38,9 +38,36 @@ export interface CapabilityActionReceipt {
   /** Structured final outcome. If supplied, a pack must declare its receipt schema. */
   readonly data?: WorldJsonValue
 }
+export interface CapabilityContextPolicy {
+  readonly key: string
+  readonly scope: 'public' | 'character'
+  readonly characters: readonly string[]
+  readonly maxAgeMs: number
+  readonly schema: WorldJsonObject
+}
+export interface CapabilityContextProof {
+  readonly key: string
+  readonly activityId: string
+  readonly characterId?: string
+  readonly revision: number
+  /** Transport generation; never sent as a menu value or published. */
+  readonly generation: string
+  readonly activityEpoch: number
+}
+export interface CapabilityContextSnapshot {
+  readonly proof: CapabilityContextProof
+  readonly value: WorldJsonObject
+}
+export interface CapabilityContextActivity {
+  readonly id: string
+  readonly epoch: number
+  readonly participants: readonly string[]
+}
 export interface CapabilityWorld {
   readonly address: WorldAddress
   readonly worldVersion: string
+  readonly contextSlots?: readonly CapabilityContextPolicy[]
+  readonly contextActivity?: () => CapabilityContextActivity | undefined
   /** Bound by the host to the pack's declared NPCs; never accepts caller-supplied Context. */
   readonly requestCharacter: (characterId: string, signal?: AbortSignal) => Promise<WorldJsonObject>
   /** Exists only when the active pack grants this source an observation type. No narrator or world-write API. */
@@ -64,7 +91,9 @@ export interface CapabilityService {
     actorId: string,
     signal: AbortSignal,
     actionId?: string,
+    expectedContext?: readonly CapabilityContextProof[],
   ): Promise<CapabilityOutcome>
+  readContext?(key: string, actorId: string, activityId: string): CapabilityContextSnapshot | undefined
   close(): Promise<void>
 }
 export interface CapabilityProvider {

@@ -149,7 +149,13 @@ export interface PlayerLine {
 /** A world action as the text input a round records, so regenerating it replays the same operation. */
 export function actionText(action: HostAction): string {
   const id = (action.parameters.definitionRef as WorldJsonObject | undefined)?.id
-  if (action.actionType === 'interact' && typeof id === 'string' && id.startsWith('status:')) {
+  // A live menu's opaque binding must survive the formal action envelope, including speech+action.
+  if (
+    action.actionType === 'interact' &&
+    typeof id === 'string' &&
+    id.startsWith('status:') &&
+    !(typeof action.parameters.bindingId === 'string' && action.parameters.bindingId.startsWith('statusctx:'))
+  ) {
     const target = action.parameters.targetRef as WorldJsonObject | undefined
     const item = target?.kind === 'entity' ? '@' + String(target.id) : ''
     return '/status ' + id.slice('status:'.length) + item + ' ' + JSON.stringify(action.parameters.arguments ?? {})

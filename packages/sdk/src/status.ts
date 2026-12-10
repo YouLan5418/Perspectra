@@ -19,6 +19,7 @@ export interface StatusModuleHooks {
   ): {
     readonly operations: readonly string[]
     readonly targets?: Readonly<Record<string, readonly string[]>>
+    readonly argumentChoices?: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>>
   }
   resolve(
     truth: StatusTruth,
@@ -61,7 +62,12 @@ export interface StatusInstance {
   readonly hasRoundHook: boolean
   readonly moduleDefinitions: readonly { readonly id: string; readonly definition: WorldJsonObject }[]
   initialize(characterIds: readonly string[]): unknown
-  policy(known: WorldJsonObject, actorId: string, place: WorldJsonObject): unknown
+  policy(
+    known: WorldJsonObject,
+    actorId: string,
+    place: WorldJsonObject,
+    contextsByModule?: Readonly<Record<string, WorldJsonObject>>,
+  ): unknown
   resolve(input: {
     readonly truth: StatusTruth
     readonly actorId: string
@@ -79,6 +85,7 @@ export interface StatusInstance {
     operation: string,
     parameters: WorldJsonObject,
     world: WorldJsonObject,
+    externalContext?: WorldJsonObject,
   ): unknown
   /** Receipts for author scripts run in the same bounded VM; custom providers need not support this hook. */
   receiptModule?(

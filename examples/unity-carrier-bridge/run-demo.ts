@@ -29,12 +29,14 @@ export async function startCarrierLab(
     createPack?: (path: string) => Promise<void>
     decide?: StubModel['decide']
     device?: boolean
+    menu?: boolean
+    model?: StubModel
     scope?: object
   } = {},
 ) {
   const folder = await mkdtemp(join(tmpdir(), 'perspectra-carrier-'))
   const token = randomBytes(32).toString('hex')
-  const model = await startStubModel()
+  const model = options.model ?? (await startStubModel())
   let pack = join(root, 'examples/world-packs/multiple-activities')
   try {
     if (options.createPack) {
@@ -108,7 +110,17 @@ export async function startCarrierLab(
     const grant = ready.carrierBridge
     return {
       close,
+      grant,
+      carrierToken: token,
       databasePath: join(folder, 'save', 'world.sqlite'),
+      async carrierInputDiagnostic(inputId: string) {
+        const query = new URLSearchParams({ actionId: 'c:' + grant.instanceId + ':' + inputId })
+        const response = await fetch('http://127.0.0.1:' + ready.port + '/frontend-api/v1/action?' + query, {
+          headers: { 'x-playtest-token': ready.token },
+          signal: AbortSignal.timeout(6000),
+        })
+        return await response.json()
+      },
       async playerView(): Promise<PlayerView> {
         const response = await fetch('http://127.0.0.1:' + ready.port + '/frontend-api/v1/view', {
           headers: { 'x-playtest-token': ready.token },
@@ -146,6 +158,7 @@ export async function startCarrierLab(
               PERSPECTRA_CARRIER_BRANCH: grant.branchId,
               PERSPECTRA_CARRIER_PLAYER: grant.playerId,
               ...(options.device ? { PERSPECTRA_CARRIER_OBSERVATORY: '1' } : {}),
+              ...(options.menu ? { PERSPECTRA_CARRIER_MENU: '1' } : {}),
               ...(steps ? { PERSPECTRA_CARRIER_SCRIPT: script, PERSPECTRA_CARRIER_TRACE: trace } : {}),
             },
           },

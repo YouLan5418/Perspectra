@@ -156,25 +156,48 @@ export class StatusScripts implements StatusInstance {
     }
     return out
   }
-  policy(known: WorldJsonObject, actorId: string, place: WorldJsonObject) {
+  policy(
+    known: WorldJsonObject,
+    actorId: string,
+    place: WorldJsonObject,
+    contextsByModule?: Readonly<Record<string, WorldJsonObject>>,
+  ) {
     if (!this.#modules.length && this.#base) return this.#base.policy(known, actorId, place)
     const baseDef = this.#base?.definition as { readonly operations?: readonly WorldJsonObject[] } | null | undefined
     const original = (this.#base?.policy(known, actorId, place) ?? null) as
       | (WorldJsonObject & { readonly operations?: readonly string[] })
       | null
     const operations = [...(original?.operations ?? (baseDef?.operations ?? []).map(op => String(op.id)))]
+    const narrowed: Record<string, unknown> = Object.assign(Object.create(null), original?.argumentChoices ?? {})
     for (const module of this.#modules) {
       if (!module.characters.includes(actorId)) continue
-      const offered = (module.policy(known, actorId, place) as { readonly operations: readonly string[] }).operations
+      const externalContext =
+        contextsByModule && Object.hasOwn(contextsByModule, module.id) ? contextsByModule[module.id] : undefined
+      const result = module.policy(known, actorId, externalContext ? { ...place, externalContext } : place)
+      const offered = result.operations as readonly string[]
       for (const id of offered) {
         if (!module.definition.actions.some(action => action.id === id))
           throw new TypeError('状态脚本执行失败或超时：Undeclared module action')
       }
-      operations.push(
-        ...offered.map(id => module.id + '-' + id).filter(operationId => !this.#unavailable.has(operationId)),
-      )
+      const qualified = offered
+        .map(id => module.id + '-' + id)
+        .filter(operationId => !this.#unavailable.has(operationId))
+      operations.push(...qualified)
+      if (result.argumentChoices !== undefined) {
+        if (
+          result.argumentChoices === null ||
+          typeof result.argumentChoices !== 'object' ||
+          Array.isArray(result.argumentChoices)
+        )
+          throw new TypeError('Invalid module argument choices')
+        for (const [id, value] of Object.entries(result.argumentChoices)) {
+          const key = module.id + '-' + id
+          if (!offered.includes(id)) throw new TypeError('Undeclared module action choices')
+          if (qualified.includes(key)) narrowed[key] = value
+        }
+      }
     }
-    return { ...original, operations }
+    return { ...original, operations, ...(Object.keys(narrowed).length ? { argumentChoices: narrowed } : {}) }
   }
   resolve(input: Parameters<StatusInstance['resolve']>[0]) {
     if (!this.#modules.length && this.#base) return this.#base.resolve(input)
@@ -226,10 +249,17 @@ export class StatusScripts implements StatusInstance {
     operation: string,
     parameters: WorldJsonObject,
     world: WorldJsonObject,
+    externalContext?: WorldJsonObject,
   ) {
     const module = this.#modules.find(item => item.id === moduleId)
     if (!module) throw new TypeError('Module action unavailable')
-    return module.prepare(known, actorId, operation, parameters, world)
+    return module.prepare(
+      known,
+      actorId,
+      operation,
+      parameters,
+      externalContext ? { ...world, externalContext } : world,
+    )
   }
 }
 
