@@ -2,6 +2,7 @@ import { build } from 'esbuild'
 import { cp, mkdir, readFile, writeFile, readdir, stat, access } from 'node:fs/promises'
 import { resolve, join, dirname } from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { backendBundleOptions } from '../build/backend-bundle-options.ts'
 import { copyMemoryAssets, copyMemoryRuntime } from '../build/copy-memory-runtime.mjs'
 import { buildWorldPackCli } from '../build/build-worldpack-cli.mjs'
 const { version } = JSON.parse(await readFile('package.json', 'utf8'))
@@ -45,15 +46,9 @@ for (const [entry, file] of [
   const result = await build({
     entryPoints: [entry],
     outfile: join(runtime, file),
-    bundle: true,
-    platform: 'node',
-    target: 'node24',
-    format: 'esm',
+    ...backendBundleOptions,
     legalComments: 'eof',
     metafile: true,
-    banner: {
-      js: "import {createRequire as __createRequire} from 'node:module'; const require=__createRequire(import.meta.url);",
-    },
   })
   for (const path of Object.keys(result.metafile.inputs)) inputs.add(resolve(path))
 }

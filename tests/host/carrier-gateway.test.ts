@@ -69,6 +69,22 @@ it('removes launch credentials even if malformed, is opt-in, and does not enable
   expect(invalid).toEqual({})
 })
 
+it('preserves ordinary speech text and the metadata of structured speech', async () => {
+  const { frontend, submit } = fixture()
+  const plain = { text: '现在听我这句' }
+  const enriched = { text: '自言自语', narration: '压低声音', scope: 'self', addresseeIds: [] }
+  for (const [index, payload] of [plain, enriched].entries())
+    await frontend.perform(
+      frontendActionRequest({
+        requestId: 'req-' + index,
+        actionId: 'speech-' + index,
+        operation: 'speak',
+        payload,
+      }),
+    )
+  expect(submit.mock.calls.map(call => call[0])).toEqual([plain.text, '/act speak ' + JSON.stringify(enriched)])
+})
+
 it('binds the independent native grant and projects only authorized data; view-only cannot enter a turn', async () => {
   const { frontend, submit } = fixture()
   const gateway = await startCarrierGateway({ token, permissions: ['view'] }, () => scope, frontend)
@@ -123,7 +139,7 @@ it('applies literal speech, scoped recovery and same-Host dedup, and rejects sta
       id: 'send-1',
       inputId: 'stable-speech',
       kind: 'speak',
-      payload: { text: visibleLiteral },
+      payload: { text: '  ' + visibleLiteral },
     }
     first.send(speak)
     expect(await first.wait('player.ack', row => row.id === speak.id)).toMatchObject({ status: 'received' })

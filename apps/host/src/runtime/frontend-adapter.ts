@@ -550,8 +550,14 @@ export class FrontendActions {
         }
         if (request.operation === 'speak') {
           await checkRecipients(request.payload.addresseeIds as string[] | undefined)
-          // Structured speech must stay literal even when it starts with an internal control command.
-          const text = '/act speak ' + JSON.stringify(request.payload)
+          const speech = request.payload.text as string
+          // Preserve ordinary speech in the stored input, but keep slash-prefixed and enriched speech literal.
+          const text =
+            speech.trimStart().startsWith('/') ||
+            Object.hasOwn(request.payload, 'narration') ||
+            Object.hasOwn(request.payload, 'scope')
+              ? '/act speak ' + JSON.stringify(request.payload)
+              : speech
           checkScope()
           return projectPlayerView(await this.runtime.submit(text, request.actionId, onCommitted))
         }

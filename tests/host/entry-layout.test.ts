@@ -5,6 +5,7 @@ import { cp, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
+import { backendBundleOptions } from '../../scripts/build/backend-bundle-options.ts'
 
 it('boots the built backend from a source checkout and an isolated installed layout', async () => {
   await mkdir('.tmp', { recursive: true })
@@ -15,10 +16,7 @@ it('boots the built backend from a source checkout and an isolated installed lay
     await build({
       entryPoints: ['apps/host/src/runtime/web-entry.ts'],
       outfile: entry,
-      bundle: true,
-      platform: 'node',
-      target: 'node24',
-      format: 'esm',
+      ...backendBundleOptions,
       logLevel: 'silent',
     })
     await cp('packages/frontend/assets', join(directory, 'frontend-assets'), { recursive: true })

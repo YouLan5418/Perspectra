@@ -1,6 +1,7 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { build } from 'esbuild'
+import { backendBundleOptions } from '../../scripts/build/backend-bundle-options.ts'
 import { once } from 'node:events'
 import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { request } from 'node:http'
@@ -327,10 +328,7 @@ it('uses a distinct host-scoped grant and lets an independent native client quer
       entryPoints: [program],
       outfile: bundledEntry,
       write: false,
-      bundle: true,
-      platform: 'node',
-      target: 'node24',
-      format: 'esm',
+      ...backendBundleOptions,
       logLevel: 'silent',
     })
     // The privileged test process owns its temp path; esbuild's native worker need not write there.

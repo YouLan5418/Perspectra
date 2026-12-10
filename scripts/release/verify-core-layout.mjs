@@ -4,6 +4,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { build } from 'esbuild'
 import { cp, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
+import { backendBundleOptions } from '../build/backend-bundle-options.ts'
 import { copyMemoryAssets, copyMemoryRuntime } from '../build/copy-memory-runtime.mjs'
 
 const repository = resolve('.'),
@@ -58,14 +59,8 @@ await cp(resolve('packages/frontend/assets/gpt-6.png'), join(dirname(backend), '
 await build({
   entryPoints: ['apps/host/src/runtime/web-entry.ts'],
   outfile: backend,
-  bundle: true,
-  platform: 'node',
-  target: 'node24',
-  format: 'esm',
+  ...backendBundleOptions,
   legalComments: 'eof',
-  banner: {
-    js: "import {createRequire as __createRequire} from 'node:module'; const require=__createRequire(import.meta.url);",
-  },
 })
 await cp(resolve('packages/frontend/assets/gpt-6.png'), join(runtime, 'frontend-assets/gpt-6.png'), {
   recursive: true,

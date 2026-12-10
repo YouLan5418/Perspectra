@@ -19,6 +19,9 @@
 | 创作者 | 在浏览器里只读查看对话、物品去向、模型请求与记忆 | [创作者调试接口](../creator-debug-api.md) |
 | 创作者 | 添加活动、经裁定的状态与状态栏 | [活动与状态](activity-and-variables.md) |
 | 创作者／插件开发者 | 接入外部程序，区分动作回执、角色观察与可选唤醒（当前源码） | [包内插件与 Cordis 宿主能力](dual-plugin-entrypoints.md) |
+| 创作者／插件开发者 | 外部动作持久账本、能力级熔断对账、`onReceipt` 与有界空闲唤醒（当前源码） | [外部能力 V2](external-capability-v2.md) |
+| 游戏引擎开发者 | 用 Unity / Godot / Unreal / RPG Maker 等原生引擎作为双向载体接入 Perspectra（当前源码） | [外部游戏引擎接入指南（Carrier Bridge v1）](carrier-engine-integration.md)（专题：[2A 玩家入口](carrier-bridge-v1.md) · [2B 设备接入](carrier-devices-v1.md) · [2C 实时菜单](carrier-context-v1.md)） |
+| 开发者／外部 Agent | 仅从本机小脚本或 Agent 查询能力并请求 NPC 处理一次（当前源码） | [本机外部 Agent 接入 V1](local-external-interface.md) |
 | 创作者 | 控制事件疏密，改数值，给角色一次察觉或念头（当前源码） | [剧情节奏](story-pacing.md) |
 | 创作者 | 写战斗、队伍和副本地图（`rpg.json`，当前源码，未做真实模型试玩） | [RPG 玩法](rpg.md) |
 | 创作者 | 写 AI 主持的跑团：剧本或题目、角色卡、可信掷骰（`trpg.json`，当前源码，只做过一次脚本化真实模型试玩） | [跑团玩法](trpg.md) |
