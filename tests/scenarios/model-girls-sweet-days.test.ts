@@ -959,7 +959,12 @@ it('commits the release pack blackout at the board clock crossing even when ordi
   const atDusk = await f.runtime.perform(offer, undefined, 'board-at-dusk')
   expect(atDusk.debug.execution).toMatchObject({ status: 'budget_exhausted' })
   expect(atDusk.debug.autonomy).toMatchObject({ autonomousCalls: 2, terminalReason: 'call_limit' })
-  expect(f.requests.slice(count).map(req => req.actorId)).toEqual(['character:gpt', 'character:claude'])
+  // Fair scheduling rotates ordinary opportunities. The budget and blackout must not depend on which NPCs speak.
+  const ordinaryActors = f.requests.slice(count).map(req => req.actorId)
+  expect(ordinaryActors).toHaveLength(2)
+  expect(new Set(ordinaryActors).size).toBe(2)
+  for (const actor of ordinaryActors)
+    expect(['character:gpt', 'character:claude', 'character:deepseek']).toContain(actor)
   expect(f.runtime.creatorInspection().pacing).toEqual(priorPacing)
   expect(f.truth().public).toMatchObject({ day: 2, slot: '傍晚', 'power-on': false })
   expect(outage(f)).toEqual(
@@ -1009,11 +1014,12 @@ it('runs a declared witness decision after the limited clock settlement, outside
   const state = await f.act(board)
   expect(state.debug.execution).toMatchObject({ status: 'budget_exhausted' })
   expect(state.debug.autonomy).toMatchObject({ autonomousCalls: 2, terminalReason: 'call_limit' })
-  expect(f.requests.slice(count).map(req => req.actorId)).toEqual([
-    'character:gpt',
-    'character:claude',
-    'character:gpt',
-  ])
+  const actors = f.requests.slice(count).map(req => req.actorId)
+  expect(actors).toHaveLength(3)
+  expect(new Set(actors.slice(0, 2)).size).toBe(2)
+  for (const actor of actors.slice(0, 2))
+    expect(['character:gpt', 'character:claude', 'character:deepseek']).toContain(actor)
+  expect(actors.at(-1)).toBe('character:gpt')
   expect(JSON.stringify(f.requests.slice(count, count + 2))).not.toContain(direct)
   const wake = f.requests
     .at(-1)!
@@ -1144,7 +1150,14 @@ it('tells a character who wakes into the next morning that the day and time slot
   // Everyone answers with one line, so each character has a last own action to compare against.
   const f = await fixture({}, { decision: 'publish', segments: [{ type: 'speech', text: '嗯。' }] })
   for (let i = 0; i < 3; i++) await f.act('推进到下一时段（大家各自忙一阵）')
-  await f.runtime.submit('GPT，很晚了，晚安。')
+  // Give the same role two observed decisions in the same slot, independently of ordinary scheduling priority.
+  await f.runtime.submit(
+    '/act speak {"text":"It is late. Good night.","scope":"direct","addresseeIds":["character:gpt"]}',
+  )
+  const afterFirstNightDecision = f.contexts.length
+  await f.runtime.submit(
+    '/act speak {"text":"It is late. Good night.","scope":"direct","addresseeIds":["character:gpt"]}',
+  )
   const before = f.contexts.length
   await f.act('结束今天，休息迎接明天（恢复满精力）')
   const woken = f.contexts
@@ -1156,8 +1169,9 @@ it('tells a character who wakes into the next morning that the day and time slot
   ])
   // Nothing public changed between her own reply and the next call within the same night.
   const evening = f.contexts
-    .slice(0, before)
+    .slice(afterFirstNightDecision, before)
     .findLast(context => (context.character as WorldJsonObject).characterId === 'character:gpt')
+  expect(evening).toBeDefined()
   expect(evening?.statusChanges ?? []).toEqual([])
 })
 
