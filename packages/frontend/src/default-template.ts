@@ -1117,7 +1117,9 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
      else if(view.status==='paused')text='当前已暂停。';
      else text=view.feedback?.message||'';
    }
-   const live=generic?'off':'polite';
+   const capabilityNotice=view?.externalCapabilityNotice;
+   if(capabilityNotice&&!text.includes(capabilityNotice))text=[text,capabilityNotice].filter(Boolean).join(' ');
+   const live=generic&&!capabilityNotice?'off':'polite';
    if(notice.getAttribute('aria-live')!==live)notice.setAttribute('aria-live',live);
    if(notice.textContent!==text)notice.textContent=text;
    if(receiptId)notice.dataset.receipt=receiptId;

@@ -323,6 +323,7 @@ export function projectPlayerView(state: HostState): PlayerView {
         }
       : {}),
     status: state.busy && !background ? 'busy' : state.error ? 'error' : state.paused ? 'paused' : 'ready',
+    ...(state.externalCapabilityNotice ? { externalCapabilityNotice: state.externalCapabilityNotice } : {}),
     ...(state.canInterrupt === undefined || background ? {} : { canInterrupt: state.canInterrupt }),
     ...(state.busy && !background && state.responders?.length ? { responders: [...state.responders] } : {}),
     panels: (state.gameplay ?? []).flatMap(module =>

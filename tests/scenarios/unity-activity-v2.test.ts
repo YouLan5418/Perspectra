@@ -1,3 +1,4 @@
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { WorldStore } from '@perspectra/core/store'
@@ -7,10 +8,25 @@ import { expect, it, vi } from 'vitest'
 import { companion, startObservatoryLab } from '../../examples/unity-activity-lab/harness.ts'
 
 const executable = process.env.PERSPECTRA_UNITY_ACTIVITY_PLAYER
-it.skipIf(!executable)(
-  'retains an applied terminal after the player exits, without finishing another activity or awarding',
-  async () => {
-    const lab = await startObservatoryLab(executable!, true)
+it.skipIf(!executable).each([true, false])(
+  'retains an applied terminal after the player exits (author returns null: %s), with no game effects',
+  async allowNoop => {
+    const lab = await startObservatoryLab(
+      executable!,
+      true,
+      allowNoop
+        ? undefined
+        : path => {
+            const plugin = join(path, 'plugins/observatory.js')
+            writeFileSync(
+              plugin,
+              readFileSync(plugin, 'utf8').replace(
+                "    if (receipt.outcome === 'not-executed' || world.activityId === undefined) return null",
+                "    if (world.activityId === undefined) return { status: { changes: [{ holderId: null, key: 'observatory-medals', value: 9 }], reveals: [], description: 'late invalid draft', audience: 'self' } }",
+              ),
+            )
+          },
+    )
     try {
       const h = await lab.open()
       type Job = { actionId: string; activityId: string; phase: string; operation: string }
@@ -44,8 +60,8 @@ it.skipIf(!executable)(
           expect(h.runtime.externalActionLedger().find(row => row.actionId === seal.actionId)).toMatchObject({
             dispatch: 'terminal',
             terminal: { outcome: 'applied' },
-            settlement: 'failed',
-            errorCode: 'EXTERNAL_RECEIPT_ACTIVITY_STALE',
+            settlement: allowNoop ? 'settled' : 'failed',
+            ...(allowNoop ? {} : { errorCode: 'EXTERNAL_RECEIPT_ACTIVITY_STALE' }),
           }),
         { timeout: 10_000, interval: 75 },
       )
@@ -53,7 +69,20 @@ it.skipIf(!executable)(
       const calls = lab.calls.length
       await delay(450)
       expect(lab.calls).toHaveLength(calls)
-      await expect(h.runtime.retryExternalSettlement(seal.actionId)).resolves.toMatchObject({ settlement: 'failed' })
+      const store = new WorldStore(join(lab.dataDirectory, 'world.sqlite'))
+      try {
+        const observers = store.readEvents(h.runtime.address).flatMap(event => {
+          const value = (event.data as WorldJsonObject).value as WorldJsonObject | undefined
+          const content = value?.content as WorldJsonObject | undefined
+          return String(content?.eventNotice ?? '').includes('The relay is sealed.') ? [value?.observerId] : []
+        })
+        expect(observers).toEqual(allowNoop ? [companion] : [])
+      } finally {
+        store.close()
+      }
+      await expect(h.runtime.retryExternalSettlement(seal.actionId)).resolves.toMatchObject(
+        allowNoop ? { admission: 'unavailable' } : { settlement: 'failed' },
+      )
       expect((await h.runtime.state()).statusBar?.find(row => row.key === 'observatory-medals')?.value).toBe(0)
       expect((await lab.control<{ sealCount: number }>('inspect')).sealCount).toBe(1)
     } finally {
@@ -119,6 +148,12 @@ it.skipIf(!executable)(
       const asked = await first.ask()
       expect(asked.code, JSON.stringify(asked.body)).toBe(200)
       const seal = await armed('seal')
+      const originalRevision = first.runtime
+        .externalActionLedger()
+        .find(row => row.actionId === seal.actionId)!.activityRevision!
+      // A legitimate in-activity publication advances the revision while the original reservation is still outstanding.
+      expect((await first.ask()).code).toBe(200)
+      expect((await first.runtime.state()).activity?.revision).toBeGreaterThan(originalRevision)
       const before = lab.calls.length
       await lab.control('settle', {
         activityId: seal.activityId,

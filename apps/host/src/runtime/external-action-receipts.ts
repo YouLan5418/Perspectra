@@ -1,4 +1,4 @@
-import type { WorldRoundSnapshot } from '@perspectra/core'
+import { activityProgress, type WorldRoundSnapshot } from '@perspectra/core'
 import Ajv from 'ajv'
 import { canonicalizeWorldJson, hashWorldJson } from '@perspectra/sdk/contracts'
 import type { ExternalActionEntry } from '@perspectra/core/store'
@@ -7,6 +7,24 @@ import type { CapabilityActionReceipt } from '@perspectra/sdk'
 import type { WorldAddress, WorldJsonObject } from '@perspectra/sdk/contracts'
 import type { BoundReceiptSource } from '../host-capabilities.ts'
 import type { ExternalQueueStamp } from './pack-modules.ts'
+
+/** Binding is to the original activity instance and its current participants, not to an old turn number. */
+export function currentReceiptActivity(
+  snapshot: WorldRoundSnapshot,
+  entry: Pick<ExternalActionEntry, 'activityId' | 'actorId'>,
+) {
+  if (entry.activityId === undefined) return undefined
+  return [...activityProgress(snapshot.events)].find(
+    ([, state]) => state.id === entry.activityId && state.game.active && state.participants.includes(entry.actorId),
+  )
+}
+
+export function receiptActivityRevision(current: number, original: number | undefined): WorldJsonObject {
+  return {
+    activityRevision: current,
+    ...(original === undefined ? {} : { originalActivityRevision: original, revisionChanged: original !== current }),
+  }
+}
 
 /** Reserved Host observation provenance, not a type available to incoming observation sources. */
 export const externalActionReceiptType = 'perspectra.action-receipt@1'
@@ -87,7 +105,9 @@ export function receiptTarget(
   source: BoundReceiptSource,
   actionId: string,
   activityId?: string,
-): { readonly actorId: string; readonly method: string; readonly allowWake: boolean } | undefined {
+):
+  | { readonly actorId: string; readonly method: string; readonly activityId?: string; readonly allowWake: boolean }
+  | undefined {
   const rows = snapshot.events.filter(event => {
     if (event.eventType !== 'status.updated') return false
     const stamp = (event.data as WorldJsonObject).externalQueue as ExternalQueueStamp | undefined
@@ -126,6 +146,7 @@ export function receiptTarget(
   return {
     actorId,
     method: stamp.method,
+    ...(stamp.activityId === undefined ? {} : { activityId: stamp.activityId }),
     allowWake:
       stamp.allowWake === true &&
       source.methods.get(stamp.method)?.wakeCharacter === true &&

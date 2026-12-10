@@ -78,6 +78,7 @@ export class StatusRuntime {
   externalActions:
     | {
         has(operation: string): boolean
+        blockedWrites?(actor: string): { operations: ReadonlySet<string> }
         outcome(input: ExternalStatusInput): StagedCapabilityOutcome | undefined
         execute<T>(
           input: ExternalStatusInput,
@@ -362,6 +363,7 @@ export class StatusRuntime {
     events: readonly RulebookEvent[],
     actor: string,
     playerId: string,
+    filterQuarantined = true,
   ): ActionAffordance[] {
     const activityKey = this.#activityKey(events, actor)
     // Folding stored events stays outside the catch: corrupt history must surface, not read as a policy failure.
@@ -375,8 +377,9 @@ export class StatusRuntime {
       this.#policyErrors.set(actor, cause instanceof Error ? cause.message : String(cause))
       return [...values]
     }
+    const blocked = filterQuarantined ? this.externalActions?.blockedWrites?.(actor).operations : undefined
     const choices = statusOperationChoices({
-      operations: this.operations,
+      operations: blocked?.size ? this.operations.filter(op => !blocked.has(op.id)) : this.operations,
       offers: allowed,
       activityKey,
       actorId: actor,

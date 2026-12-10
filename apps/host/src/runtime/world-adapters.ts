@@ -114,14 +114,19 @@ export class WorldAdapters {
       ? { ...activityContext, communicationInstruction: this.communication.instruction }
       : activityContext
     const character = context.character as WorldJsonObject | undefined
+    const blocked =
+      typeof character?.characterId === 'string' ? this.modules?.blockedWrites(character.characterId) : undefined
+    const withReadiness = blocked?.operations.size
+      ? { ...projected, externalCapabilityNotice: '你的部分外部工具暂时不能写入，等待核对；仅从当前候选动作中选择。' }
+      : projected
     return this.autonomy?.roles.some(role => role.characterId === character?.characterId)
       ? {
-          ...projected,
+          ...withReadiness,
           autonomy: {
             instruction: this.autonomy!.instruction,
           },
         }
-      : projected
+      : withReadiness
   }
 
   /** The turn options that only exist when a pack has the module behind them. */

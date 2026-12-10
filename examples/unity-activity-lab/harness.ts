@@ -52,7 +52,7 @@ async function ready(child: ChildProcess, log: string) {
   throw new Error('Unity Player listener did not start')
 }
 
-export async function startObservatoryLab(executable = windowsPlayer, v2 = false) {
+export async function startObservatoryLab(executable = windowsPlayer, v2 = false, modifyPack?: (path: string) => void) {
   const root = mkdtempSync(join(tmpdir(), 'perspectra-observatory-'))
   const packPath = join(root, 'pack')
   const dataDirectory = join(root, 'data')
@@ -66,6 +66,7 @@ export async function startObservatoryLab(executable = windowsPlayer, v2 = false
   }
   try {
     makeUnityObservatoryPack(packPath, v2)
+    modifyPack?.(packPath)
     const unity = spawn(resolve(executable), ['-logFile', log, '-screen-fullscreen', '0', '-screen-width', '900', '-screen-height', '620'], {
       stdio: 'ignore',
       env: {

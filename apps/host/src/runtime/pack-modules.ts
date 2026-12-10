@@ -24,7 +24,11 @@ import type { ActivitiesRuntime } from './activities-runtime.ts'
 import type { WorldRoundSnapshot } from '@perspectra/core'
 import type { StatusRuntime } from './status-runtime.ts'
 import { knownStatusView } from '@perspectra/sdk/contracts'
-import { externalActionReceiptType } from './external-action-receipts.ts'
+import {
+  currentReceiptActivity,
+  externalActionReceiptType,
+  receiptActivityRevision,
+} from './external-action-receipts.ts'
 
 const object = (value: unknown): WorldJsonObject => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Expected pack module object')
@@ -383,6 +387,26 @@ export class PackModules {
     if (this.status !== status) this.describe(status)
     this.session = session
   }
+  /** Host-only live ledger query. Consumers receive no action IDs, actor IDs, receipt text, or payloads. */
+  readQuarantinedCapabilities?: () => ReadonlySet<string>
+  blockedWrites(actorId: string): { operations: ReadonlySet<string>; capabilities: ReadonlySet<string> } {
+    const operations = new Set<string>(),
+      capabilities = new Set<string>()
+    const quarantined = this.readQuarantinedCapabilities?.()
+    if (!quarantined?.size || !this.session) return { operations, capabilities }
+    for (const [operation, entry] of this.external) {
+      const capability = String(entry.action.capability)
+      if (
+        !quarantined.has(capability) ||
+        !entry.module.characters.includes(actorId) ||
+        this.session.method(capability, String(entry.action.method))?.spec.effect !== 'external'
+      )
+        continue
+      operations.add(operation)
+      capabilities.add(capability)
+    }
+    return { operations, capabilities }
+  }
   has(operation: string): boolean {
     return this.external.has(operation)
   }
@@ -412,17 +436,7 @@ export class PackModules {
     const policy = this.receiptPolicy(entry)
     if (!policy?.onReceipt || !this.status || !action) throw new TypeError('EXTERNAL_RECEIPT_HOOK_NOT_BOUND')
     const actorId = entry.actorId
-    const activity =
-      entry.activityId === undefined
-        ? undefined
-        : [...activityProgress(snapshot.events)].find(
-            ([, state]) =>
-              state.id === entry.activityId &&
-              state.revision === entry.activityRevision &&
-              state.game.active &&
-              state.participants.includes(actorId),
-          )
-    if (entry.activityId !== undefined && !activity) throw new TypeError('EXTERNAL_RECEIPT_ACTIVITY_STALE')
+    const activity = currentReceiptActivity(snapshot, entry)
     const world = actorWorldView(path, address, snapshot.manifest, snapshot.events, actorId, snapshot.head.headSeq)
     const evaluated = this.status.receiptModule(
       action.module.id,
@@ -430,11 +444,19 @@ export class PackModules {
       actorId,
       action.localId,
       receipt,
-      activity ? { ...world, activityId: activity[1].id, activityRevision: activity[1].revision } : world,
+      activity
+        ? {
+            ...world,
+            activityId: activity[1].id,
+            ...receiptActivityRevision(activity[1].revision, entry.activityRevision),
+          }
+        : world,
     )
     if (evaluated?.status === 'timeout') throw new TypeError('EXTERNAL_RECEIPT_HOOK_TIMEOUT')
     if (evaluated?.status !== 'evaluated') throw new TypeError('EXTERNAL_RECEIPT_HOOK_INVALID')
     if (evaluated.draft === null) return { events: [] }
+    // Even status-only changes could otherwise apply a reward from a closed/replaced activity.
+    if (entry.activityId !== undefined && !activity) throw new TypeError('EXTERNAL_RECEIPT_ACTIVITY_STALE')
     const result = object(evaluated.draft)
     if (Object.keys(result).some(key => key !== 'status' && key !== 'activity'))
       throw new TypeError('EXTERNAL_RECEIPT_INVALID_DRAFT')
@@ -467,6 +489,7 @@ export class PackModules {
       activity[1],
       actorId,
       entry.actionId,
+      entry.activityRevision,
       policy.activityPoint,
       next.data === undefined ? {} : object(next.data),
       events,

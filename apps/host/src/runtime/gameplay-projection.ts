@@ -55,6 +55,7 @@ export function projectStatus<A>(
       events as never,
       playerId as never,
       playerId as never,
+      false, // Keep the prefix-cached projection; state() applies the live readiness overlay.
     ) as unknown as A,
     statusBar: status
       .known(events as never, playerId)

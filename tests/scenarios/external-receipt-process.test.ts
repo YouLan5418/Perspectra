@@ -213,7 +213,7 @@ it('settles async actions from a standalone external process without asking it t
     expect(calls.at(-1)!.context.stimulus).toEqual([
       { observation: expect.stringMatching(/^context\.history\[\d+\]$/) },
     ])
-    expect(JSON.stringify(calls.at(-1)!.context.history)).toContain('外部程序确认完成')
+    expect(JSON.stringify(calls.at(-1)!.context.history)).toContain('Receipt lab pulse applied.')
     await first.close()
     await command('settle', { actionId: skipped, outcome: 'not-executed' })
     expect((await inspect()).jobs.find(job => job.actionId === skipped)).toMatchObject({
@@ -231,7 +231,9 @@ it('settles async actions from a standalone external process without asking it t
     expect(calls).toHaveLength(before)
     await say(reopened.runtime, friend, 'Can you tell me what happened?')
     expect(calls.at(-1)?.actor).toBe(friend)
-    expect(JSON.stringify(calls.at(-1)?.context)).not.toMatch(/外部程序确认完成|外部程序明确未执行/)
+    expect(JSON.stringify(calls.at(-1)?.context)).not.toMatch(
+      /Receipt lab pulse applied|Receipt lab pulse did not execute|perspectra\.action-receipt@1/,
+    )
     const final = await inspect()
     expect(final).toMatchObject({
       pid: ready.pid,
@@ -247,12 +249,15 @@ it('settles async actions from a standalone external process without asking it t
       const outcomes = store.readEvents(reopened.runtime.address).flatMap(event => {
         if (event.eventType !== 'observation.upsert') return []
         const value = (event.data as WorldJsonObject).value as WorldJsonObject
-        const notice = (value.content as WorldJsonObject).eventNotice
-        return typeof notice === 'string' && /外部程序确认完成|外部程序明确未执行/.test(notice)
-          ? [value.observerId]
+        const content = value.content as WorldJsonObject
+        return content.externalObservationType === 'perspectra.action-receipt@1'
+          ? [{ actor: value.observerId, text: content.eventNotice }]
           : []
       })
-      expect(outcomes).toEqual([ally, ally])
+      expect(outcomes).toEqual([
+        { actor: ally, text: expect.stringContaining('Receipt lab pulse applied.') },
+        { actor: ally, text: expect.stringContaining('Receipt lab pulse did not execute.') },
+      ])
     } finally {
       store.close()
     }

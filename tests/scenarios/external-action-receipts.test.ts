@@ -276,16 +276,30 @@ it('does not enroll a queued method that the author did not allow', async () => 
           event.eventType === 'status.updated' &&
           ((event.data as WorldJsonObject).externalQueue as WorldJsonObject | undefined)?.actionId === id,
       ),
-  ).toBeUndefined()
+  ).toMatchObject({ data: { changes: [], externalQueue: { actionId: id, method: 'confirm', allowWake: false } } })
+  expect(f.runtime.externalActionLedger().find(action => action.actionId === id)).toMatchObject({
+    dispatch: 'queued',
+    asyncReceipt: false,
+    settlement: 'none',
+  })
 }, 60_000)
 
-it('does not turn an ambiguous transport failure into a terminal observation', async () => {
+it('keeps an ambiguous failure unknown until the correct authority submits a terminal', async () => {
   const f = await fixture()
   f.loseNextReceipt()
   await expect(f.runtime.perform(interaction(player, 'queue'))).rejects.toThrow('test transport lost acknowledgement')
   const id = f.lastId()
-  await expect(f.submit(id, 'not-executed', 'unconfirmed-result')).resolves.toEqual({ admission: 'unavailable' })
-  expect(f.rows('unconfirmed-result')).toEqual([])
-  await expect(f.runtime.perform(interaction(player, 'queue'))).rejects.toThrow()
+  const marker = 'verified-original-terminal'
+  expect(f.runtime.externalActionLedger().find(action => action.actionId === id)).toMatchObject({
+    dispatch: 'intent',
+    settlement: 'none',
+  })
+  await expect(f.submit(id, 'not-executed', marker, true, 'other-device')).resolves.toEqual({
+    admission: 'unavailable',
+  })
+  expect(f.rows(marker)).toEqual([])
+  await expect(f.runtime.perform(interaction(player, 'queue'))).rejects.toThrow('外部执行结果尚未确认')
+  await expect(f.submit(id, 'not-executed', marker)).resolves.toEqual({ admission: 'accepted', processing: 'recorded' })
+  expect(f.rows(marker)).toEqual([player])
   expect(f.invocations).toHaveLength(1)
 }, 60_000)

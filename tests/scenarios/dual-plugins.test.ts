@@ -8,9 +8,13 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
 import { setTimeout as delay } from 'node:timers/promises'
-import { hashWorldJson, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { brandId, hashWorldJson, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { compileWorldPackSource } from '@perspectra/world-pack'
 import { WorldStore, WriterLeaseService } from '@perspectra/core/store'
+import { CharacterTurn } from '@perspectra/core'
+import { playerViewPatch } from '@perspectra/frontend'
+import { RulebookRegistry } from '@perspectra/core/kernel'
+import { WorldEventRuntime } from '../../apps/host/src/runtime/world-events.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
 import { statusFromSource } from '../support/status-runtime.ts'
@@ -32,6 +36,7 @@ const roots: string[] = [],
   servers: Server[] = []
 const obj = (value: unknown) => value as WorldJsonObject
 afterEach(async () => {
+  vi.restoreAllMocks()
   for (const runtime of runtimes.splice(0)) await runtime.close()
   for (const context of contexts.splice(0)) await context.fiber.dispose()
   for (const server of servers.splice(0)) {
@@ -54,6 +59,8 @@ function files(modify?: (path: string) => void) {
 async function fixture(
   options: {
     provider?: CapabilityProvider
+    otherProvider?: CapabilityProvider
+    modelReply?: (input: WorldJsonObject, signal: AbortSignal) => Promise<WorldJsonObject>
     status?: SeamProvider<StatusInstance>
     modify?: (path: string) => void
   } = {},
@@ -78,6 +85,7 @@ async function fixture(
     const plugin = await import(pathToFileURL(resolve('examples/host-plugins/demo-device.mjs')).href)
     await root.plugin(plugin.default)
   }
+  if (options.otherProvider) root.effect(() => catalog.register(options.otherProvider!))
   const compiled = await compileWorldPackSource(paths.packPath, [])
   const modules = PackModules.load(paths.packPath, compiled, catalog)!
   const status = statusFromSource({ modules: modules.sources }, compiled)
@@ -90,7 +98,9 @@ async function fixture(
     })
     request.on('end', () => {
       const messages = JSON.parse(body).messages as { role: string; content: string }[]
-      const input = JSON.parse(messages.findLast(m => m.role === 'user')!.content) as WorldJsonObject
+      const input = JSON.parse(
+        messages.findLast(m => m.role === 'user' && m.content.trimStart().startsWith('{'))!.content,
+      ) as WorldJsonObject
       requests.push(input)
       const actor = obj(obj(input.context).character).characterId
       const decision = input.continuation
@@ -107,8 +117,17 @@ async function fixture(
               },
             }
           : { decision: 'abstain' }
-      response.writeHead(200, { 'content-type': 'application/json' })
-      response.end(JSON.stringify({ message: { content: JSON.stringify(decision) } }))
+      const finish = (value: WorldJsonObject) => {
+        if (response.destroyed) return
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ message: { content: JSON.stringify(value) } }))
+      }
+      if (!options.modelReply) finish(decision as unknown as WorldJsonObject)
+      else {
+        const controller = new AbortController()
+        response.on('close', () => controller.abort())
+        void options.modelReply(input, controller.signal).then(finish, error => response.destroy(error as Error))
+      }
     })
   })
   servers.push(server)
@@ -133,6 +152,20 @@ async function fixture(
       store.close()
     }
   }
+  const authorities = () => {
+    const store = new WorldStore(join(runtime.dataDirectory, 'world.sqlite'))
+    try {
+      return store
+        .readEvents(runtime.address)
+        .filter(event => event.eventType === 'world.tick-advanced')
+        .flatMap(event => {
+          const authority = store.readRoundAuthority(runtime.address, event.transactionId)?.authority
+          return authority ? [authority] : []
+        })
+    } finally {
+      store.close()
+    }
+  }
   const view = async () => projectPlayerView(await runtime.state())
   const action = async (label: string) => {
     const option = (await view()).actions.find(a => a.label === label)
@@ -151,6 +184,7 @@ async function fixture(
     ...paths,
     runtime,
     events,
+    authorities,
     view,
     action,
     catalog,
@@ -555,6 +589,258 @@ it('coalesces opted-in idle hints without autonomously processing silent or lega
   expect(f.events().filter(event => event.eventType === 'status.updated')).toHaveLength(before)
 }, 20_000)
 
+const idlePolicy = {
+  observations: [
+    {
+      type: 'demo.idle@1',
+      location: 'location:front-room',
+      audience: 'global',
+      wakeCharacters: [ALLY, OTHER],
+      idleWake: true,
+    },
+  ],
+}
+const idleMessage = (id: string, target = ALLY) => ({
+  id,
+  type: 'demo.idle@1',
+  text: id,
+  stimulateCharacterIds: [target],
+})
+const modelRole = (request: WorldJsonObject) => obj(obj(request.context).character).characterId
+
+it('reschedules an existing timer when another character can wake sooner than the cooled-down head', async () => {
+  const f = await fixture({
+    provider: provider(async () => ({ completion: 'rejected', data: null })),
+    modify: path => patchExternalV2(path, idlePolicy),
+  })
+  const scope = f.scope()
+  await scope.submitObservation!(idleMessage('first-a'))
+  await vi.waitFor(() => expect(f.authorities().filter(a => a.to === 'completed')).toHaveLength(1))
+  await vi.waitFor(async () =>
+    expect(await scope.submitObservation!(idleMessage('second-a'))).toMatchObject({ admission: 'accepted' }),
+  )
+  // Let the previous implementation's initial 2s global timer fire and arm A's 10s cooldown timer.
+  await delay(2300)
+  expect(f.requests.map(modelRole)).toEqual([ALLY])
+  expect(await scope.submitObservation!(idleMessage('first-b', OTHER))).toMatchObject({ admission: 'accepted' })
+  // The old timer waited ~10s for A. B must enter under that interval (2s instance cooldown).
+  await vi.waitFor(() => expect(f.requests.map(modelRole)).toEqual([ALLY, OTHER]), { timeout: 5000, interval: 60 })
+}, 14_000)
+
+it.each([false, true])(
+  'lets real player admission preempt idle (provider called: %s)',
+  async postModel => {
+    let enter!: () => void
+    const entered = new Promise<void>(done => {
+      enter = done
+    })
+    let awaken = true
+    const waitForAbort = async (signal: AbortSignal) => {
+      if (!signal.aborted) await new Promise<void>(end => signal.addEventListener('abort', () => end(), { once: true }))
+    }
+    const f = await fixture({
+      provider: provider(async () => ({ completion: 'rejected', data: null })),
+      modify: path => patchExternalV2(path, idlePolicy),
+      modelReply: async (input, signal) => {
+        if (postModel && awaken && input.expressionOnly === true) {
+          awaken = false
+          enter()
+          await waitForAbort(signal)
+        }
+        return { decision: 'abstain' }
+      },
+    })
+    if (!postModel) {
+      const original = CharacterTurn.prototype.run
+      vi.spyOn(CharacterTurn.prototype, 'run').mockImplementation(async function (this: CharacterTurn, role, opts) {
+        if (awaken && opts?.publicationOnly && opts.signal) {
+          awaken = false
+          enter()
+          await waitForAbort(opts.signal)
+          return { status: 'interrupted', calls: 0, controlledCommitted: false, publicationCommitted: false }
+        }
+        return original.call(this, role, opts)
+      })
+    }
+    expect(await f.scope().submitObservation!(idleMessage('preempt-case'))).toMatchObject({ admission: 'accepted' })
+    await Promise.race([
+      entered,
+      delay(5000, undefined, { ref: false }).then(() => {
+        throw new Error('idle barrier not reached')
+      }),
+    ])
+    const claim = f.authorities().findLast(row => row.to === 'claimed')!
+    expect(claim.wakeKey).toBeDefined()
+    expect(f.requests).toHaveLength(postModel ? 1 : 0)
+    await expect(f.act('切换设备可用状态')).resolves.toBeDefined()
+    expect(f.truth().public['greetings-enabled']).toBe(false)
+    const transitions = () =>
+      f
+        .authorities()
+        .filter(row => row.wakeKey === claim.wakeKey)
+        .map(row => row.to)
+    if (postModel) {
+      expect(transitions()).toEqual(['claimed'])
+      expect(f.requests.filter(input => input.expressionOnly === true && modelRole(input) === ALLY)).toHaveLength(1)
+      await f.act('切换设备可用状态')
+      expect(transitions()).toEqual(['claimed'])
+    } else expect(transitions().slice(0, 2)).toEqual(['claimed', 'pending'])
+  },
+  14_000,
+)
+
+it('includes format retries in two provider calls and never admits scene-conversation operations during idle', async () => {
+  let attemptedExternal = 0,
+    resolutions = 0
+  const conversation = {
+    bindingId: 'fixture-scene-conversation',
+    targetRef: { kind: 'character', id: PLAYER },
+    definitionRef: { id: 'fixture-scene-conversation', version: 1 },
+    arguments: {},
+  } as const
+  const f = await fixture({
+    provider: provider(async () => {
+      attemptedExternal++
+      return { completion: 'rejected', data: null }
+    }),
+    modify: path => patchExternalV2(path, idlePolicy),
+    modelReply: async () => ({ decision: 'perform', actionType: 'interact', parameters: conversation }),
+  })
+  const original = RulebookRegistry.prototype.resolve
+  vi.spyOn(RulebookRegistry.prototype, 'resolve').mockImplementation(function (this: RulebookRegistry, ...args) {
+    const base = original.apply(this, args)
+    return {
+      affordances: context => [
+        ...base.affordances(context),
+        { actionType: 'interact', actionVersion: 2, interactions: [{ ...conversation, sceneConversation: true }] },
+      ],
+      resolve: context => {
+        if (obj(context.action.parameters).bindingId === conversation.bindingId) resolutions++
+        return base.resolve(context)
+      },
+    }
+  })
+  await f.scope().submitObservation!(idleMessage('malformed-conversation'))
+  await vi.waitFor(() => expect(f.requests).toHaveLength(2), { timeout: 5500, interval: 50 })
+  await delay(550)
+  expect(f.requests).toHaveLength(2)
+  for (const request of f.requests) {
+    expect(request.expressionOnly).toBe(true)
+    expect(request.canPerform).toBe(false)
+    expect(JSON.stringify(obj(request.context).affordances)).not.toContain('fixture-scene-conversation')
+  }
+  expect(resolutions).toBe(0)
+  expect(attemptedExternal).toBe(0)
+}, 14_000)
+
+it('refuses a receipt sent to the wrong branch of the same SQLite file', async () => {
+  const f = await fixture({
+    provider: provider(async () => ({ completion: 'queued', data: {} })),
+    modify: path => patchExternalV2(path, { asyncReceipts: [{ method: 'queue' }] }),
+  })
+  await f.act('排队请求设备')
+  const entry = f.runtime.externalActionLedger().at(-1)!
+  const path = join(f.runtime.dataDirectory, 'world.sqlite'),
+    store = new WorldStore(path)
+  const parent = f.runtime.address,
+    child = { ...parent, branchId: brandId('branch:receipt-fork', 'BranchId') }
+  const receipt = { actionId: entry.actionId, outcome: 'applied' as const, text: 'private evidence' }
+  const service = new WorldEventRuntime(
+    store,
+    child,
+    'pack:plugin-capabilities-demo',
+    { rules: [], grants: [] },
+    [],
+    undefined,
+    new Set(),
+  )
+  try {
+    store.forkBranch(parent, child, store.head(parent).headSeq)
+    service.select()
+    const head = store.head(child)
+    await expect(
+      service.submitExternalActionReceipt(
+        path,
+        {
+          id: entry.capability,
+          version: entry.version,
+          characters: [PLAYER],
+          methods: new Map([[entry.method, { method: entry.method, wakeCharacter: false }]]),
+        },
+        receipt,
+        AbortSignal.timeout(5000),
+      ),
+    ).resolves.toEqual({ admission: 'unavailable' })
+    expect(store.head(child)).toEqual(head)
+    expect(store.externalActions(child)).toEqual([])
+    expect(store.externalAction(parent, entry.actionId)?.dispatch).toBe('queued')
+  } finally {
+    service.close()
+  }
+  await expect(f.scope().submitActionReceipt!(receipt)).resolves.toMatchObject({ admission: 'accepted' })
+}, 15_000)
+
+it('filters only live-quarantined writes without a new world event and restores them on reconciliation', async () => {
+  const calls: string[] = []
+  const base = provider(async method => {
+    calls.push(method)
+    return method === 'queue'
+      ? { completion: 'queued', data: {} }
+      : { completion: 'completed', data: { confirmed: true, actorId: PLAYER } }
+  })
+  const f = await fixture({
+    provider: { ...base, methods: { ...base.methods, confirm: { ...base.methods.confirm!, effect: 'read' } } },
+    otherProvider: { ...base, id: 'other-device', methods: { queue: base.methods.queue! } },
+    modify: path => {
+      patchExternalV2(path, { asyncReceipts: [{ method: 'queue', deadlineMs: 1000 }] })
+      const configFile = join(path, 'plugins.json'),
+        config = JSON.parse(readFileSync(configFile, 'utf8'))
+      config.modules[0].capabilities.push({ id: 'other-device', required: true, version: '0.1.0', config: {} })
+      writeFileSync(configFile, JSON.stringify(config))
+      const script = join(path, 'plugins/greetings.js')
+      writeFileSync(
+        script,
+        readFileSync(script, 'utf8')
+          .replace(
+            "{ id: 'toggle',",
+            "{ id: 'other', label: '其他能力', schema: empty, capability: 'other-device', method: 'queue' },\n      { id: 'toggle',",
+          )
+          .replace("['confirm', 'queue']", "['confirm', 'queue', 'other']")
+          .replace("operation === 'queue' ? {}", "['queue','other'].includes(operation) ? {}"),
+      )
+    },
+  })
+  const labels = async () => (await f.view()).actions.map(action => action.label)
+  const stale = await f.action('排队请求设备')
+  await f.act('排队请求设备')
+  const queued = f.runtime.externalActionLedger().find(row => row.capability === 'demo-device')!
+  const seq = f.events().at(-1)!.seq
+  const beforeDeadline = await f.view()
+  expect(await labels()).toContain('排队请求设备')
+  await delay(Math.max(5, queued.deadlineMs - Date.now() + 10))
+  expect(f.events().at(-1)?.seq).toBe(seq)
+  expect(await labels()).not.toContain('排队请求设备')
+  expect(await labels()).toEqual(expect.arrayContaining(['请求设备确认', '切换设备可用状态', '其他能力']))
+  expect(JSON.stringify(await f.runtime.characterAffordances(ALLY))).not.toContain('status:greetings-queue')
+  await expect(f.runtime.perform(stale)).rejects.toThrow('外部执行结果尚未确认')
+  const failedView = await f.view()
+  expect(failedView.externalCapabilityNotice).toContain('外部能力待核对：demo-device')
+  expect(failedView.externalCapabilityNotice).not.toContain(queued.actionId)
+  expect(playerViewPatch(beforeDeadline, failedView)?.externalCapabilityNotice).toBe(
+    failedView.externalCapabilityNotice,
+  )
+  await f.act('请求设备确认')
+  await f.act('其他能力')
+  expect(calls).toEqual(['queue', 'confirm', 'queue'])
+  await expect(
+    f.scope().submitActionReceipt!({ actionId: queued.actionId, outcome: 'applied' }),
+  ).resolves.toMatchObject({ admission: 'accepted' })
+  expect(await labels()).toContain('排队请求设备')
+  const reconciled = await f.view()
+  expect(reconciled.externalCapabilityNotice).toBeUndefined()
+  expect(playerViewPatch(failedView, reconciled)?.externalCapabilityNotice).toBeNull()
+}, 18_000)
+
 it('correlates an outbound capability with the authoritative game action ID', async () => {
   const observed: { method: string; actor: string; id: string | undefined }[] = []
   const stub = provider(async (method, _args, actor, _signal, id) => {
@@ -644,6 +930,15 @@ it('rolls back invalid completion effects and prevents repeating an external eff
   expect(f.truth().characters[PLAYER]!['greetings-count']).toBe(0)
   await expect(f.runtime.perform(action)).rejects.toThrow('外部执行结果尚未确认')
   expect(calls).toBe(1)
+  const quarantined = await f.view()
+  expect(quarantined.externalCapabilityNotice).toContain('demo-device')
+  expect(quarantined.actions.some(choice => choice.label === '请求设备确认')).toBe(false)
+  const actionId = f.runtime.externalActionLedger().at(-1)!.actionId
+  await expect(f.runtime.acknowledgeUnsettledInlineAction(actionId)).resolves.toMatchObject({ admission: 'accepted' })
+  // A trusted inline acknowledgment does not append world events or refresh a prefix, but it must restore choices.
+  expect(f.events()).toHaveLength(head)
+  expect((await f.view()).actions.some(choice => choice.label === '请求设备确认')).toBe(true)
+  expect(calls).toBe(1)
 }, 60_000)
 
 it('cancels an in-flight external request on pause and discards a late completion', async () => {
@@ -703,9 +998,11 @@ it('uses activity policy and the same commit boundary for asynchronous module op
   await f.act('请求设备确认')
   expect(f.truth().characters[PLAYER]!['greetings-count']).toBe(1)
   const head = f.events().length
-  await expect(f.act('请求设备确认')).rejects.toThrow('设备没有确认')
+  const stale = await f.action('请求设备确认')
+  await expect(f.runtime.perform(stale)).rejects.toThrow('设备没有确认')
   expect(f.events()).toHaveLength(head)
-  await expect(f.act('请求设备确认')).rejects.toThrow('外部执行结果尚未确认')
+  expect((await f.view()).actions.some(a => a.label === '请求设备确认')).toBe(false)
+  await expect(f.runtime.perform(stale)).rejects.toThrow('外部执行结果尚未确认')
   expect(calls).toBe(2)
 }, 60_000)
 

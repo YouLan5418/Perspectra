@@ -33,6 +33,7 @@ export type PlayerPluginControl = {
   | { readonly kind: 'select'; readonly value: string; readonly options: readonly { value: string; label: string }[] }
 )
 export interface PlayerView {
+  readonly externalCapabilityNotice?: string
   activityStage?: (import('@perspectra/sdk/contracts').ActivityStageView & { readonly moduleId: string }) | null
   game: { title: string }
   player: { name: string }
@@ -191,6 +192,7 @@ export const PLAYER_VIEW_PATCH_FIELDS = [
   'activity',
   'activities',
   'feedback',
+  'externalCapabilityNotice',
   'statusBar',
   'statusTruth',
   'items',

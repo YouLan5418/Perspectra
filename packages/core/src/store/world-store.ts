@@ -41,6 +41,7 @@ import {
   listExternalActions,
   readExternalAction,
   reserveExternalAction,
+  quarantinedExternalCapabilities,
   retryExternalSettlement,
   settleExternalAction,
   closeUnsettledInlineAction,
@@ -266,6 +267,9 @@ export class WorldStore {
   }
   externalAction(address: WorldAddress, actionId: string): ExternalActionEntry | undefined {
     return readExternalAction(this.#db, worldAddressKey(address), actionId)
+  }
+  quarantinedExternalCapabilities(address: WorldAddress): string[] {
+    return quarantinedExternalCapabilities(this.#db, worldAddressKey(address), this.operationalNow())
   }
   externalActions(address: WorldAddress): ExternalActionEntry[] {
     return listExternalActions(this.#db, worldAddressKey(address))

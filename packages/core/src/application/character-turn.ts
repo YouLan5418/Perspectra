@@ -269,6 +269,8 @@ export class CharacterTurn {
       readonly maxModelCalls?: number
       /** An aside during an activity can publish or abstain while the scripted choice stays open. */
       readonly expressionOnly?: boolean
+      /** Stronger idle mode: no controlled operations, even sceneConversation choices. */
+      readonly publicationOnly?: boolean
       readonly beforeModelCall?: () => void
       readonly onCommitted?: (asOfWorldSeq: number, headSeq: number) => void
       readonly onProgress?: (
@@ -433,8 +435,9 @@ export class CharacterTurn {
           initialView ?? this.#view.rebuildFromEvents(this.options.address, characterId, head.headSeq, history)
         let scene = this.#scene.decideFromEvents(this.options.address, characterId, history, head.headSeq)
         const offered = rules.affordances(ruleContext)
+        const expressionOnly = options.expressionOnly || options.publicationOnly
         const conversationChoices =
-          options.expressionOnly && mayPerform
+          options.expressionOnly && !options.publicationOnly && mayPerform
             ? offered
                 .flatMap(offer => offer.interactions ?? [])
                 .filter(choice => {
@@ -447,7 +450,7 @@ export class CharacterTurn {
                   )
                 })
             : []
-        const canPerform = mayPerform && (!options.expressionOnly || conversationChoices.length > 0)
+        const canPerform = !options.publicationOnly && mayPerform && (!expressionOnly || conversationChoices.length > 0)
         const character = this.#manifest.characters.find(value => value.characterId === characterId)!
         const afterSeq = this.options.shortTermAfterSeq?.(characterId)
         // An accepted speech of one's own already appears in selfObservations; the actor's copy of its action
@@ -527,7 +530,7 @@ export class CharacterTurn {
           claims: view.claims,
           goals: view.goals,
           items: characterVisibleItems(this.#manifest, history, characterId, scene.observerIds),
-          affordances: (options.expressionOnly
+          affordances: (expressionOnly
             ? [
                 ...offered.filter(value => value.actionType === 'speak'),
                 ...(conversationChoices.length ? [{ actionType: 'interact', interactions: conversationChoices }] : []),
@@ -565,7 +568,7 @@ export class CharacterTurn {
           continuation:
             settings.continuation || options.continuationOf !== undefined || publicationFailure !== undefined,
           canPerform,
-          ...(options.expressionOnly ? { expressionOnly: true } : {}),
+          ...(expressionOnly ? { expressionOnly: true } : {}),
           // Not tied to canPerform, so the offered tool stays the same across steps; `before` still needs a perform,
           // and perform is refused once canPerform is false.
           canExpressBeforeAction: this.options.beforeActionExpression === true && context.activity === undefined,
@@ -642,7 +645,7 @@ export class CharacterTurn {
                 throw new TypeError('unsupported operation')
               const parameters = object(decision.parameters)
               if (
-                options.expressionOnly &&
+                expressionOnly &&
                 (decision.actionType !== 'interact' ||
                   !conversationChoices.some(
                     choice =>
@@ -921,7 +924,8 @@ export class CharacterTurn {
         maxCalls: options.maxCalls ?? 2,
         maxModelCalls: options.maxModelCalls ?? Infinity,
         continuation: options.continuationOf !== undefined,
-        continueAfterPublish: this.options.continueAfterPublish === true && !options.expressionOnly,
+        continueAfterPublish:
+          this.options.continueAfterPublish === true && !options.expressionOnly && !options.publicationOnly,
         get calls() {
           return calls
         },

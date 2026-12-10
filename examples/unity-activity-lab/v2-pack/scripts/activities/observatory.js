@@ -13,8 +13,10 @@ globalThis.activityScript = {
     return { speech: 'free', speechChoices: [], narration: true, move: false,
       interactions: ['status:observatory-align','status:observatory-seal'], operations: [] }
   },
-  resolve(state, actor, operation, data, _world, truth) {
+  resolve(state, actor, operation, data, world, truth) {
     if (operation !== 'receipt:beacon-restored' || actor !== companion || data.activityId !== state.id ||
+        state.game.phase !== 'repair' || world.activityRevision !== state.revision ||
+        world.originalActivityRevision !== data.originalActivityRevision || world.revisionChanged !== data.revisionChanged ||
         truth?.public?.['observatory-verified'] !== state.id || truth.public['observatory-medals'])
       return { rejectReason: '尚不能结算这场航标活动' }
     const description = '航标恢复，获得一枚铜制纪念章。'

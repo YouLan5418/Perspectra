@@ -285,13 +285,13 @@ export class TailRoundRuntime {
                 : this.#busy && !state.busy
                   ? '正在整理本轮进度'
                   : state.playerFeedback.phase,
-              message: this.#notice || state.playerFeedback.message,
+              message: [...new Set([this.#notice, state.playerFeedback.message].filter(Boolean))].join(' '),
             },
           }
         : {}),
       busy: this.#busy || state.busy,
       phaseLabel: this.#regenerating ? '正在重新生成末端回合' : state.phaseLabel,
-      notice: this.#notice || state.notice,
+      notice: [...new Set([this.#notice, state.notice].filter(Boolean))].join(' '),
       tailRound: this.#selection.tail
         ? {
             id: this.#selection.tail.id,

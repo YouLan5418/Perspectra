@@ -105,6 +105,20 @@ export function listExternalActions(db: DatabaseSync, key: string): ExternalActi
     db.prepare('SELECT * FROM external_action_intents WHERE address_key=? ORDER BY rowid').all(key) as unknown as Row[]
   ).map(decode)
 }
+const quarantinePredicate = `(dispatch='intent' OR (dispatch='queued' AND deadline_ms<=?)
+  OR (terminal_source='invoke' AND settlement='pending'))`
+
+export function quarantinedExternalCapabilities(db: DatabaseSync, key: string, now: number): string[] {
+  return (
+    db
+      .prepare(
+        `SELECT DISTINCT capability FROM external_action_intents
+    WHERE address_key=? AND ${quarantinePredicate} ORDER BY capability`,
+      )
+      .all(key, now) as { capability: string }[]
+  ).map(row => row.capability)
+}
+
 export function reserveExternalAction(
   db: DatabaseSync,
   key: string,
@@ -117,8 +131,7 @@ export function reserveExternalAction(
       .prepare(
         `
     SELECT 1 FROM external_action_intents WHERE address_key=? AND capability=?
-    AND (dispatch='intent' OR (dispatch='queued' AND deadline_ms<=?)
-      OR (terminal_source='invoke' AND settlement='pending')) LIMIT 1
+    AND ${quarantinePredicate} LIMIT 1
   `,
       )
       .get(key, intent.capability, now)

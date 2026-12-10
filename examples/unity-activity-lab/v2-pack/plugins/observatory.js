@@ -24,7 +24,7 @@ globalThis.packPlugin = {
   },
   resolve() { return { rejectReason: '必须等外部权威完整回报' } },
   onReceipt(truth, actor, operation, receipt, world) {
-    if (receipt.outcome === 'not-executed') return null
+    if (receipt.outcome === 'not-executed' || world.activityId === undefined) return null
     const data = receipt.data
     if (actor !== companion || operation !== 'seal' || !data?.activityId || data.activityId !== world.activityId ||
         data.aligned !== true || data.sealed !== true || data.alignActionId === data.sealActionId ||
@@ -36,7 +36,11 @@ globalThis.packPlugin = {
         changes: [{ holderId: null, key: 'observatory-verified', value: data.activityId }],
         reveals: [], description: '已核对两项操作的外部终态。', audience: 'self',
       },
-      activity: { point: 'beacon-restored', data: { activityId: data.activityId } },
+      activity: { point: 'beacon-restored', data: {
+        activityId: data.activityId,
+        originalActivityRevision: world.originalActivityRevision,
+        revisionChanged: world.revisionChanged,
+      } },
     }
   },
 }

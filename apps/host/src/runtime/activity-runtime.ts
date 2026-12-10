@@ -1,3 +1,4 @@
+import { receiptActivityRevision } from './external-action-receipts.ts'
 import { randomUUID } from 'node:crypto'
 import {
   brandId,
@@ -699,6 +700,7 @@ export class ActivityRuntime {
     expected: ActivityState,
     actorId: string,
     externalActionId: string,
+    originalActivityRevision: number | undefined,
     point: string,
     data: WorldJsonObject,
     prior: readonly WorldEventDraft[],
@@ -718,7 +720,11 @@ export class ActivityRuntime {
     const operation = 'receipt:' + point
     const actionId = externalActionId + ':settlement'
     this.#bindings.native?.admitActivityControl(events, actorId, operation, this.key)
-    const world = this.#worldView(manifest, events, actorId, head.headSeq)
+    const world = {
+      ...this.#worldView(manifest, events, actorId, head.headSeq),
+      activityId: state.id,
+      ...receiptActivityRevision(state.revision, originalActivityRevision),
+    }
     const resolved = parseActivityOperationResult(
       this.#resolveOperation(
         state,

@@ -31,6 +31,7 @@ import type {
 import type { AsyncReceiptPolicy, BoundReceiptSource, InboundObservationPolicy } from '../host-capabilities.ts'
 import {
   checkedActionReceipt,
+  currentReceiptActivity,
   externalActionReceiptType,
   externalReceiptFingerprint,
   originCommitted,
@@ -456,6 +457,7 @@ export class WorldEventRuntime {
           const wake =
             receipt.wakeCharacter &&
             target.allowWake &&
+            (target.activityId === undefined || currentReceiptActivity(snapshot, target) !== undefined) &&
             currentCharacterLifecycle(snapshot.events, target.actorId) === 'active'
           const prefix = receipt.outcome === 'applied' ? '外部程序确认完成' : '外部程序明确未执行'
           return {
@@ -630,6 +632,7 @@ export class WorldEventRuntime {
               input?.capability !== undefined || entry.terminalSource === 'provider'
                 ? receipt.wakeCharacter === true &&
                   policy?.wakeCharacter === true &&
+                  (entry.activityId === undefined || currentReceiptActivity(snapshot, entry) !== undefined) &&
                   currentCharacterLifecycle(snapshot.events, entry.actorId) === 'active' &&
                   !snapshot.manifest.playerBindings.some(binding => binding.characterId === entry.actorId)
                 : false
@@ -708,6 +711,15 @@ export class WorldEventRuntime {
     if (!this.hasWakeRules) return []
     this.index(this.store.head(this.address).headSeq)
     return [...this.wakes.values()].filter(wake => wake.status === 'pending')
+  }
+  eligibleIdleWakes(): EventWake[] {
+    const pending = this.pendingWakes().filter(wake => wake.idle)
+    if (!pending.length) return []
+    const events = this.store.readEvents(this.address)
+    return pending.filter(wake => currentCharacterLifecycle(events, wake.recipient) === 'active')
+  }
+  quarantinedCapabilities(): ReadonlySet<string> {
+    return new Set(this.store.quarantinedExternalCapabilities(this.address))
   }
   inspect(through: number): InspectedEventRule[] {
     this.index(through)

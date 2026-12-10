@@ -32,6 +32,8 @@ import { canonicalizeWorldJson, type WorldJsonObject } from '@perspectra/sdk/con
 import type { ActionAffordance } from '@perspectra/core/kernel'
 
 export interface HostState {
+  /** Safe readiness message independent of transient request/error feedback. */
+  readonly externalCapabilityNotice?: string
   readonly activityStepLimit?: true
   readonly boardChoices?: readonly import('./notice-commission.ts').BoardChoice[]
   /** Already scoped to the player by the common gameplay runtime. Never module truth. */
