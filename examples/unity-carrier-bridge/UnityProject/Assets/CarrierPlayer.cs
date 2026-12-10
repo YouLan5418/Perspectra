@@ -10,7 +10,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
 
-public sealed class CarrierPlayer : MonoBehaviour
+public sealed partial class CarrierPlayer : MonoBehaviour
 {
     static string Env(string key) => Environment.GetEnvironmentVariable("PERSPECTRA_CARRIER_" + key);
     static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
@@ -36,7 +36,7 @@ public sealed class CarrierPlayer : MonoBehaviour
     {
         endpoint = Env("URL"); token = Env("TOKEN"); instance = Env("INSTANCE");
         world = Env("WORLD"); branch = Env("BRANCH"); player = Env("PLAYER");
-        trace = Env("TRACE");
+        trace = Env("TRACE"); observatory = Env("OBSERVATORY") == "1";
         if (!Application.isBatchMode)
             interfaceFont = Font.CreateDynamicFontFromOSFont(new[] { "Microsoft YaHei", "Segoe UI" }, 16);
         try
@@ -51,7 +51,7 @@ public sealed class CarrierPlayer : MonoBehaviour
     {
         int current = ++generation;
         life?.Cancel(); socket?.Dispose(); life?.Dispose();
-        view = null; ready = false; resync = false; inputEnabled = false; write = Task.CompletedTask;
+        view = null; ready = false; deviceScope = null; resync = false; inputEnabled = false; write = Task.CompletedTask;
         status = "Connecting";
         try
         {
@@ -72,7 +72,7 @@ public sealed class CarrierPlayer : MonoBehaviour
             if (current != generation) return;
             Send(new JObject {
                 ["type"]="session.hello", ["protocolVersion"]=1, ["instanceId"]=instance, ["worldId"]=world,
-                ["branchId"]=branch, ["playerId"]=player, ["capabilities"]=new JArray(),
+                ["branchId"]=branch, ["playerId"]=player, ["capabilities"]=observatory ? new JArray(ObservatoryId+"@"+ObservatoryVersion) : new JArray(),
                 ["client"]=new JObject {["name"]="unity-carrier",["version"]="0.1.0"}
             });
             var buffer = new byte[8192];
@@ -93,7 +93,7 @@ public sealed class CarrierPlayer : MonoBehaviour
         }
         catch (Exception) { if (current == generation) status = "Disconnected or authorization failed"; }
         finally {
-            if (current == generation) { view = null; ready = false; inputEnabled = false; socket?.Dispose(); }
+            if (current == generation) { view = null; ready = false; inputEnabled = false; deviceScope = null; socket?.Dispose(); }
         }
     }
     void Send(JObject message)
@@ -121,7 +121,7 @@ public sealed class CarrierPlayer : MonoBehaviour
                 }
                 ready = true;
                 inputEnabled = (message["permissions"] as JArray)?.Values<string>().Contains("player-input") == true;
-                status = "Connected";
+                status = "Connected"; ObservatoryReady(message);
                 break;
             case "view.snapshot":
                 if (!ready || !(message["view"] is JObject snapshot)) return;
@@ -153,6 +153,8 @@ public sealed class CarrierPlayer : MonoBehaviour
                 last = id;
                 if ((string)message["type"] != "player.ack") results[id] = message;
                 status = (string)message["state"] ?? (string)message["status"] ?? "Connected";
+                break;
+            default: DispatchDevice(message);
                 break;
         }
     }
@@ -193,13 +195,16 @@ public sealed class CarrierPlayer : MonoBehaviour
     }
     void Update()
     {
+        CheckDevice();
         if (steps == null || step >= steps.Count) return;
         if (Time.realtimeSinceStartup > expiry) { Fail("timeout"); return; }
-        if (!ready || view == null) return;
+
         try {
             var row = (JObject)steps[step];
             string id = (string)row["inputId"];
-            switch ((string)row["op"])
+            string op = (string)row["op"];
+            if ((!ready || view == null) && !(observatory && (op == "reconnect" || op.StartsWith("device-")))) return;
+            switch (op)
             {
                 case "wait":
                     var observed = view.SelectToken((string)row["path"], false);
@@ -222,7 +227,7 @@ public sealed class CarrierPlayer : MonoBehaviour
                     break;
                 case "reconnect": Connect(); break;
                 case "quit": Record("ok"); ++step; Application.Quit(0); return;
-                default: Fail("invalid script step"); return;
+                default: if (!observatory || !DeviceExercise(op, row)) return; break;
             }
             Record("ok"); ++step;
             expiry = Time.realtimeSinceStartup + 40;
@@ -234,7 +239,7 @@ public sealed class CarrierPlayer : MonoBehaviour
         if (interfaceFont != null) GUI.skin.font = interfaceFont;
         GUILayout.BeginArea(new Rect(14,14,Math.Max(300,Screen.width-28),Math.Max(240,Screen.height-28)), GUI.skin.box);
         GUILayout.Label("Perspectra / Native Unity Carrier");
-        GUILayout.Label(status);
+        GUILayout.Label(status); DrawDevice();
         GUILayout.BeginHorizontal();
         if (GUILayout.Button("Reconnect")) Connect();
         if (inputEnabled && last.Length > 0 && GUILayout.Button("Check last input")) Query(last);

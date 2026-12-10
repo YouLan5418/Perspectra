@@ -19,6 +19,7 @@ import { WorldEventRuntime } from '../../apps/host/src/runtime/world-events.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { FrontendActions, projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
 import { startCarrierGateway } from '../../apps/host/src/runtime/carrier-gateway.ts'
+import { CarrierDevices } from '../../apps/host/src/runtime/carrier-capabilities.ts'
 import { carrierClient } from '../support/carrier-client.ts'
 import { statusFromSource } from '../support/status-runtime.ts'
 import { PackModules } from '../../apps/host/src/runtime/pack-modules.ts'
@@ -778,6 +779,225 @@ it('lets Carrier player input preempt an actually active idle response without s
     await gateway.close()
   }
 }, 15_000)
+
+it('keeps a Carrier lost pre-commit dispatch in the SQLite ledger while ordinary play stays available', async () => {
+  const { id, version, methods } = provider(async () => {
+    throw new Error('use the carrier transport')
+  })
+  const definition = { id, version, methods }
+  const devices = new CarrierDevices([definition])
+  const f = await fixture({
+    provider: devices.providers()[0]!,
+    modify: path =>
+      patchExternalV2(
+        path,
+        { asyncReceipts: [{ method: 'queue', wakeCharacter: false, onReceipt: true, dataSchema: empty }] },
+        "onReceipt() { throw new Error('An uncommitted original must not reach authored settlement') }",
+      ),
+  })
+  const token = randomBytes(32).toString('hex')
+  const gateway = await startCarrierGateway(
+    { token, permissions: ['view', 'player-input', 'capabilities'], capabilities: [definition] },
+    () => ({ ...f.runtime.address, playerId: f.runtime.playerId, worldVersion: f.runtime.worldVersion }),
+    new FrontendActions(f.runtime),
+    devices,
+  )
+  const select = async (label: string) => {
+    const option = (await f.view()).actions.find(choice => choice.label === label)
+    expect(option, label).toBeDefined()
+    return option!.id
+  }
+  try {
+    const ordinary = (await carrierClient(gateway, token))!
+    const queue = await select('排队请求设备')
+    ordinary.send({
+      type: 'player.input',
+      id: 'offline',
+      inputId: 'offline',
+      kind: 'perform',
+      payload: { optionId: queue },
+    })
+    await ordinary.wait('player.result')
+    expect(f.runtime.externalActionLedger()).toMatchObject([
+      { dispatch: 'terminal', terminal: { outcome: 'not-executed' } },
+    ])
+    expect((await f.view()).externalCapabilityNotice).toBeUndefined()
+    expect(await select('排队请求设备')).toBe(queue)
+
+    const hello = { capabilities: ['demo-device@0.1.0'] }
+    const device = (await carrierClient(gateway, token, { hello }))!
+    device.send({
+      type: 'player.input',
+      id: 'queued',
+      inputId: 'queued',
+      kind: 'perform',
+      payload: { optionId: queue },
+    })
+    const invoke = await device.wait('capability.invoke')
+    const { actionId, capabilityId, version, deviceScope } = invoke
+    expect(f.runtime.externalActionLedger().find(row => row.actionId === actionId)).toMatchObject({
+      dispatch: 'intent',
+    })
+    const pair = { capabilityId, version, deviceScope }
+    device.send({
+      type: 'capability.queued_check',
+      id: 'before',
+      ...pair,
+      actionId,
+      method: 'queue',
+      activityId: 'fixture:uncommitted',
+    })
+    expect(await device.wait('capability.queued_result')).toMatchObject({ queued: false })
+
+    // An actual second authorized native socket takes over while the first has no queue/result ACK.
+    const next = (await carrierClient(gateway, token, { hello }))!
+    await device.close
+    next.send({ type: 'player.query', id: 'previous', inputId: 'queued' })
+    const result = await next.wait('player.status', row => row.id === 'previous')
+    if (result.state === 'pending') {
+      await vi.waitFor(async () => expect((await f.view()).status).not.toBe('busy'))
+      next.send({ type: 'player.query', id: 'settled-request', inputId: 'queued' })
+      expect(await next.wait('player.status', row => row.id === 'settled-request')).toMatchObject({
+        state: 'failed',
+        committed: false,
+      })
+    } else expect(result).toMatchObject({ state: 'failed', committed: false })
+    expect(f.runtime.externalActionLedger().find(row => row.actionId === actionId)).toMatchObject({
+      dispatch: 'intent',
+    })
+    await vi.waitFor(async () => expect((await f.view()).externalCapabilityNotice).toContain('demo-device'))
+    expect((await f.view()).actions.some(choice => choice.label === '排队请求设备')).toBe(false)
+
+    const unrelated = await select('切换设备可用状态')
+    next.send({
+      type: 'player.input',
+      id: 'ordinary',
+      inputId: 'ordinary',
+      kind: 'perform',
+      payload: { optionId: unrelated },
+    })
+    expect(await next.wait('player.result', row => row.id === 'ordinary')).toMatchObject({ committed: true })
+    expect(f.truth().public['greetings-enabled']).toBe(false)
+    // Even a terminal from the correct device cannot retroactively authorize the lost original action.
+    next.send({
+      type: 'capability.receipt',
+      id: 'actual-terminal',
+      ...pair,
+      receipt: { actionId, outcome: 'applied', data: {} },
+    })
+    expect(await next.wait('capability.receipt_ack')).toMatchObject({ admission: 'accepted', settlement: 'failed' })
+    expect(f.runtime.externalActionLedger().find(row => row.actionId === actionId)).toMatchObject({
+      dispatch: 'terminal',
+      settlement: 'failed',
+      errorCode: 'EXTERNAL_RECEIPT_ORIGINAL_ACTION_UNCOMMITTED',
+    })
+    expect(f.truth().characters[PLAYER]!['greetings-count']).toBe(0)
+    expect(next.frames.some(row => row.type === 'capability.invoke')).toBe(false)
+  } finally {
+    await gateway.close()
+  }
+}, 17000)
+
+it('keeps the scoped Carrier receipt authority when the same real save and Host services reopen', async () => {
+  const { id, version, methods } = provider(async () => {
+    throw new Error('use the carrier transport')
+  })
+  const definition = { id, version, methods }
+  const devices = new CarrierDevices([definition])
+  const f = await fixture({
+    provider: devices.providers()[0]!,
+    modify: path =>
+      patchExternalV2(path, {
+        asyncReceipts: [{ method: 'queue', wakeCharacter: false }],
+        observations: [{ type: 'fixture.bound@1', location: 'location:front-room', audience: 'global' }],
+      }),
+  })
+  const permissions = ['view', 'player-input', 'capabilities'] as const
+  const token = randomBytes(32).toString('hex')
+  const open = (runtime: WorldHostRuntime, registry: CarrierDevices) =>
+    startCarrierGateway(
+      { token, permissions, capabilities: [definition] },
+      () => ({ ...runtime.address, playerId: runtime.playerId, worldVersion: runtime.worldVersion }),
+      new FrontendActions(runtime),
+      registry,
+    )
+  const first = await open(f.runtime, devices)
+  let second: Awaited<ReturnType<typeof open>> | undefined
+  try {
+    const hello = { capabilities: ['demo-device@0.1.0'] }
+    const native = (await carrierClient(first, token, { hello }))!
+    const option = (await f.view()).actions.find(choice => choice.label === '排队请求设备')!
+    expect(option).toBeDefined()
+    native.send({
+      type: 'player.input',
+      id: 'first',
+      inputId: 'first',
+      kind: 'perform',
+      payload: { optionId: option.id },
+    })
+    const invoke = await native.wait('capability.invoke')
+    const pair = { capabilityId: invoke.capabilityId, version: invoke.version, deviceScope: invoke.deviceScope }
+    native.send({ type: 'capability.result', id: invoke.id, ...pair, completion: 'queued', data: {} })
+    expect(await native.wait('player.result')).toMatchObject({ committed: true })
+    const expected = f.runtime.externalActionLedger().find(row => row.actionId === invoke.actionId)
+    expect(expected).toMatchObject({ dispatch: 'queued' })
+    await first.close()
+    await f.runtime.close()
+
+    // A new runtime, provider, transport and player request table open the existing SQLite save.
+    const reopenedDevices = new CarrierDevices([definition])
+    const context = new Context()
+    contexts.push(context)
+    const catalog = new HostCapabilities(context)
+    context.effect(() => catalog.register(reopenedDevices.providers()[0]!))
+    const { plugins: _alreadyComposed, ...options } = f.runtime.options
+    const runtime = await WorldHostRuntime.create({ ...options, capabilities: catalog })
+    runtimes.push(runtime)
+    second = await open(runtime, reopenedDevices)
+    expect(second.instanceId).not.toBe(first.instanceId)
+    const client = (await carrierClient(second, token, { hello }))!
+    expect((await client.wait('session.ready')).capabilities).toMatchObject([
+      { online: true, deviceScope: pair.deviceScope },
+    ])
+    client.send({ type: 'player.query', id: 'query-old', inputId: 'first' })
+    expect(await client.wait('player.status')).toMatchObject({ state: 'missing' })
+    expect(runtime.externalActionLedger().find(row => row.actionId === invoke.actionId)).toMatchObject({
+      dispatch: 'queued',
+    })
+    const terminal = {
+      actionId: invoke.actionId,
+      outcome: 'not-executed',
+      text: 'same authority explicitly did not act',
+    }
+    client.send({ type: 'capability.receipt', id: 'first-receipt', ...pair, receipt: terminal })
+    expect(await client.wait('capability.receipt_ack')).toMatchObject({ admission: 'accepted', processing: 'recorded' })
+    client.send({ type: 'capability.receipt', id: 'later-same-receipt', ...pair, receipt: terminal })
+    expect(await client.wait('capability.receipt_ack', row => row.id === 'later-same-receipt')).toMatchObject({
+      admission: 'duplicate',
+      processing: 'recorded',
+    })
+    expect(runtime.externalActionLedger().find(row => row.actionId === invoke.actionId)).toMatchObject({
+      dispatch: 'terminal',
+      settlement: 'settled',
+      terminal,
+      attempt: 1,
+    })
+    const observed = { id: 'post-reopen', type: 'fixture.bound@1', text: 'authorized device message after reopen' }
+    client.send({ type: 'world.observe', id: 'observe-first', ...pair, observation: observed })
+    expect(await client.wait('world.observe_ack')).toMatchObject({ admission: 'accepted' })
+    client.send({ type: 'world.observe', id: 'observe-repeat', ...pair, observation: observed })
+    expect(await client.wait('world.observe_ack', row => row.id === 'observe-repeat')).toMatchObject({
+      admission: 'duplicate',
+    })
+    expect(
+      projectPlayerView(await runtime.state()).history.filter(row => row.text.includes(observed.text)),
+    ).toHaveLength(1)
+    expect(client.frames.some(frame => frame.type === 'capability.invoke')).toBe(false)
+  } finally {
+    await second?.close()
+    await first.close()
+  }
+}, 15000)
 
 it('includes format retries in two provider calls and never admits scene-conversation operations during idle', async () => {
   let attemptedExternal = 0,

@@ -24,6 +24,19 @@ It pairs the native Player with a formal Host, ships no external model credentia
 temporary save and local model stub. See the [Carrier 2A guide](../../docs/current/guides/carrier-bridge-v1.md)
 for protocol and current limitations.
 
+## Unity Observatory (2B)
+
+Run the public, isolated observatory sample with:
+
+```powershell
+node --import tsx examples/unity-carrier-bridge/observatory-demo.ts
+```
+
+The same native connection carries play, actuator requests, and terminal receipts. The local model
+stub takes the companion’s seal turn when told “请扣稳中继”. Use the optional wake checkbox before
+sealing. The [2B guide](../../docs/current/guides/carrier-devices-v1.md) explains operator scope,
+confirmed queue requirements, and what can be recovered when a connection drops.
+
 ## Connect
 
 Launch the Player from trusted local tooling that already has the Host's transient connection

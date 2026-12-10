@@ -14,7 +14,7 @@ import { resolvePluginConfig } from './host-plugin-manifest.ts'
 import { readPluginManifest } from './plugin-manifest-file.ts'
 import type { FrontendHostServices } from '@perspectra/frontend'
 import { validBgmTrack, type FrontendBgmPlugin, type FrontendBgmService } from '@perspectra/frontend'
-import { HostCapabilities, type CapabilityCatalog } from './host-capabilities.ts'
+import { HostCapabilities, type CapabilityCatalog, type CapabilityProvider } from './host-capabilities.ts'
 import { installOfficialBundle, type HostSeams } from './official-bundle.ts'
 import { installPluginResolver } from './plugin-resolve.ts'
 import {
@@ -498,6 +498,8 @@ export interface HostPlugins {
 }
 
 export interface HostPluginLoadOptions {
+  /** Host-owned providers, from operator startup policy, not installed pack-plugin declarations. */
+  readonly builtinCapabilityProviders?: readonly CapabilityProvider[]
   /** Gameplay native modules require an explicit pack selection; provider/peripheral choices stay host-owned. */
   readonly gameplayIds?: readonly string[]
   /** A module import or initial apply that exceeds this limit is treated as a failure. */
@@ -652,6 +654,7 @@ export async function loadHostPlugins(
   }
   installPluginResolver()
   try {
+    for (const provider of options.builtinCapabilityProviders ?? []) root.effect(() => capabilities.register(provider))
     for (const plugin of candidates) {
       // Manifest and config are checked before the module is imported, so a misconfigured plugin runs no code.
       let manifest: PluginManifest | undefined

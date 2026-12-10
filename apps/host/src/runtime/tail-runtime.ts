@@ -96,6 +96,9 @@ export class TailRoundRuntime {
   get playerId() {
     return this.#runtime.playerId
   }
+  get worldVersion() {
+    return this.#selection.version
+  }
   /** The loopback grant belongs to the currently selected branch and runtime, never later candidates. */
   externalCharacterControl(allowedIds: readonly string[]): ExternalCharacterControl {
     const mounted = this.#runtime

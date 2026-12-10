@@ -19,6 +19,7 @@ import { WorldHostRuntime, isV5SourcePackDirectory } from './world-runtime.ts'
 import { createHostServer } from './http-server.ts'
 import { FrontendActions } from './frontend-adapter.ts'
 import { startCarrierGateway, takeCarrierSettings } from './carrier-gateway.ts'
+import { CarrierDevices } from './carrier-capabilities.ts'
 import { loadPackWeb, saveStageMarks, type StageMarks } from './pack-frontend.ts'
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { defaultGameDirectory } from './player-transcript.ts'
@@ -34,6 +35,7 @@ async function main(): Promise<void> {
   const launch = parseHostLaunchArguments(process.argv.slice(2))
   const externalSettings = takeExternalInterfaceSettings(process.env)
   const carrierSettings = takeCarrierSettings(process.env)
+  const carrierDevices = carrierSettings?.capabilities ? new CarrierDevices(carrierSettings.capabilities) : undefined
   if (carrierSettings && carrierSettings.token === externalSettings?.token)
     throw new TypeError('Carrier Bridge requires a separate token')
   const packPath = launch.packPath ?? (process.env.HCW_PLAYTEST_PACK?.trim() || undefined)
@@ -116,7 +118,10 @@ async function main(): Promise<void> {
             }),
         }
       : {},
-    { gameplayIds: Object.keys(compiled.plugins ?? {}) },
+    {
+      gameplayIds: Object.keys(compiled.plugins ?? {}),
+      ...(carrierDevices ? { builtinCapabilityProviders: carrierDevices.providers() } : {}),
+    },
   )
   const pluginProblems = checkPluginRequirements(compiled.requiresPlugins ?? [], hostPlugins.installed)
   if (pluginProblems.some(problem => !problem.optional))
@@ -201,8 +206,9 @@ async function main(): Promise<void> {
   if (carrierSettings)
     carrier = await startCarrierGateway(
       carrierSettings,
-      () => ({ ...runtime.address, playerId: runtime.playerId }),
+      () => ({ ...runtime.address, playerId: runtime.playerId, worldVersion: runtime.worldVersion }),
       frontendActions,
+      carrierDevices,
     )
   const policy: FrontendPolicy = { mode: 'sandbox', origin: '', revision: 0 }
   const approved = process.env.PERSPECTRA_FRONTEND_APPROVED_SHA256

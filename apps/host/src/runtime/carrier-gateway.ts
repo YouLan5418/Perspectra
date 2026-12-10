@@ -5,6 +5,8 @@ import { frontendActionRequest, playerViewPatch, type PlayerView } from '@perspe
 import { listenOnSafePort } from '../safe-port.ts'
 import { HostBusyError } from './http-server.ts'
 import type { FrontendActions } from './frontend-adapter.ts'
+import type { CapabilityListing } from '@perspectra/sdk'
+import { carrierDefinitions, type CarrierDeviceScope, type CarrierDevices } from './carrier-capabilities.ts'
 
 const path = '/carrier/v1'
 const maxMessage = 256 * 1024
@@ -12,13 +14,15 @@ const maxQueued = 2 * maxMessage
 const handshakeMilliseconds = 5_000
 const wireId = /^[A-Za-z0-9:-]{1,60}$/
 const tokenPattern = /^[a-f0-9]{64}$/
-const permissionNames = ['view', 'player-input'] as const
+const permissionNames = ['view', 'player-input', 'capabilities'] as const
 type Permission = (typeof permissionNames)[number]
 type JsonObject = Record<string, unknown>
-export type CarrierScope = Readonly<{ worldId: string; branchId: string; playerId: string }>
+export type CarrierScope = Readonly<{ worldId: string; branchId: string; playerId: string }> &
+  Partial<Pick<CarrierDeviceScope, 'tenantId' | 'worldVersion'>>
 export interface CarrierSettings {
   readonly token: string
   readonly permissions: readonly Permission[]
+  readonly capabilities?: readonly CapabilityListing[]
 }
 
 function object(input: unknown): input is JsonObject {
@@ -38,25 +42,34 @@ export function takeCarrierSettings(env: NodeJS.ProcessEnv): CarrierSettings | u
   delete env.PERSPECTRA_CARRIER_SCOPE
   if (token === undefined && raw === undefined) return
   const invalid = () =>
-    new TypeError(
-      'Invalid Carrier Bridge 2A settings: supply an independent token and explicit view/player-input scope',
-    )
-  if (!token || !tokenPattern.test(token) || !raw || raw.length > 2048) throw invalid()
+    new TypeError('Invalid Carrier Bridge settings: supply an independent token and explicit supported permissions')
+  if (!token || !tokenPattern.test(token) || !raw || raw.length > 48 * 1024) throw invalid()
   let value: unknown
   try {
     value = JSON.parse(raw)
   } catch {
     throw invalid()
   }
-  if (!object(value) || !sameKeys(value, ['permissions']) || !Array.isArray(value.permissions)) throw invalid()
+  if (
+    !object(value) ||
+    Object.keys(value).some(key => key !== 'permissions' && key !== 'capabilities') ||
+    !Array.isArray(value.permissions)
+  )
+    throw invalid()
   const { permissions } = value
   if (
     !permissions.length ||
     new Set(permissions).size !== permissions.length ||
-    !permissions.every(p => p === 'view' || p === 'player-input')
+    !permissions.every(p => permissionNames.includes(p))
   )
     throw invalid()
-  return { token, permissions }
+  const withDevices = permissions.includes('capabilities')
+  if (withDevices !== Object.hasOwn(value, 'capabilities')) throw invalid()
+  try {
+    return { token, permissions, ...(withDevices ? { capabilities: carrierDefinitions(value.capabilities) } : {}) }
+  } catch {
+    throw invalid()
+  }
 }
 
 type Connection = {
@@ -71,6 +84,8 @@ type Connection = {
   view?: PlayerView
   admitting: boolean
   pending: number
+  lifetime: AbortController
+  device?: ReturnType<CarrierDevices['bind']>
 }
 
 function projectCarrierView(view: PlayerView): PlayerView {
@@ -94,14 +109,23 @@ export async function startCarrierGateway(
   settings: CarrierSettings,
   currentScope: () => CarrierScope,
   frontend: FrontendActions,
+  devices?: CarrierDevices,
 ) {
   const instanceId = randomUUID()
-  const { worldId, branchId, playerId } = currentScope()
+  const { tenantId, worldId, branchId, playerId, worldVersion } = currentScope()
   const bound = { worldId, branchId, playerId }
   const secret = Buffer.from(settings.token, 'hex')
   const permissions = [...settings.permissions]
   const withView = permissions.includes('view')
   const withInput = permissions.includes('player-input')
+  const withDevices = permissions.includes('capabilities')
+  if (withDevices !== (devices !== undefined) || (withDevices && (!tenantId || !worldVersion)))
+    throw new TypeError('Carrier device registration or mounted game identity is not configured')
+  function currentDeviceScope(): CarrierDeviceScope | undefined {
+    if (!live()) return
+    const { worldVersion, tenantId, worldId, branchId } = currentScope()
+    if (tenantId && worldVersion) return { tenantId, worldId, branchId, worldVersion }
+  }
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: maxMessage,
@@ -122,12 +146,21 @@ export async function startCarrierGateway(
   function revoke() {
     revoked = true
     active = undefined
-    for (const peer of peers) peer.socket.terminate()
+    for (const peer of peers) {
+      peer.lifetime.abort()
+      peer.socket.terminate()
+    }
   }
   function live(): boolean {
     if (revoked) return false
     const now = currentScope()
-    if (now.worldId !== bound.worldId || now.branchId !== bound.branchId || now.playerId !== bound.playerId) {
+    if (
+      (withDevices && now.worldVersion !== worldVersion) ||
+      now.tenantId !== tenantId ||
+      now.worldId !== bound.worldId ||
+      now.branchId !== bound.branchId ||
+      now.playerId !== bound.playerId
+    ) {
       revoke()
       return false
     }
@@ -311,7 +344,7 @@ export async function startCarrierGateway(
         frame.branchId !== bound.branchId ||
         frame.playerId !== bound.playerId ||
         !Array.isArray(frame.capabilities) ||
-        frame.capabilities.length !== 0 ||
+        (devices ? !devices.accepts(frame.capabilities) : frame.capabilities.length !== 0) ||
         !object(frame.client) ||
         !sameKeys(frame.client, ['name', 'version']) ||
         ![frame.client.name, frame.client.version].every(
@@ -323,8 +356,16 @@ export async function startCarrierGateway(
       }
       const previous = active
       active = peer
-      if (previous && previous !== peer) previous.socket.terminate()
+      if (previous && previous !== peer) {
+        previous.lifetime.abort()
+        previous.socket.terminate()
+      }
       peer.ready = true
+      if (devices) {
+        peer.device = devices.bind(frame.capabilities as string[], currentDeviceScope, peer.lifetime.signal, update =>
+          send(peer, update),
+        )
+      }
       send(peer, {
         type: 'session.ready',
         protocolVersion: 1,
@@ -333,10 +374,12 @@ export async function startCarrierGateway(
         connectionEpoch: peer.connectionEpoch,
         viewEpoch: peer.viewEpoch,
         permissions,
+        ...(peer.device ? { capabilities: peer.device.ready } : {}),
       })
       void refresh(peer)
       return
     }
+    if (peer.device?.receive(frame)) return
     if (frame.type === 'player.input') {
       void admit(peer, frame)
       return
@@ -390,6 +433,7 @@ export async function startCarrierGateway(
         resync: false,
         admitting: false,
         pending: 0,
+        lifetime: new AbortController(),
       }
       peers.add(peer)
       const handshake = setTimeout(() => {
@@ -401,6 +445,7 @@ export async function startCarrierGateway(
       ws.on('message', (data, binary) => receive(peer, data, binary))
       ws.once('close', () => {
         clearTimeout(handshake)
+        peer.lifetime.abort()
         peers.delete(peer)
         if (active === peer) active = undefined
       })

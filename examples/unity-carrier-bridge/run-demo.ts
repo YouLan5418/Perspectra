@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { startStubModel } from '../../tests/support/stub-model.ts'
+import { startStubModel, type StubModel } from '../../tests/support/stub-model.ts'
 import type { PlayerView } from '@perspectra/frontend'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
@@ -24,19 +24,32 @@ function cleanEnvironment() {
   )
 }
 
-export async function startCarrierLab() {
+export async function startCarrierLab(
+  options: {
+    createPack?: (path: string) => Promise<void>
+    decide?: StubModel['decide']
+    device?: boolean
+    scope?: object
+  } = {},
+) {
   const folder = await mkdtemp(join(tmpdir(), 'perspectra-carrier-'))
   const token = randomBytes(32).toString('hex')
   const model = await startStubModel()
+  let pack = join(root, 'examples/world-packs/multiple-activities')
+  try {
+    if (options.createPack) {
+      pack = join(folder, 'pack')
+      await options.createPack(pack)
+    }
+    if (options.decide) model.decide = options.decide
+  } catch (error) {
+    await model.close()
+    await rm(folder, { recursive: true, force: true })
+    throw error
+  }
   const host = fork(
     join(root, 'apps/host/src/runtime/web-entry.ts'),
-    [
-      '--pack',
-      join(root, 'examples/world-packs/multiple-activities'),
-      '--data-dir',
-      join(folder, 'save'),
-      '--memory-none',
-    ],
+    ['--pack', pack, '--data-dir', join(folder, 'save'), '--memory-none'],
     {
       cwd: root,
       execArgv: ['--import', 'tsx'],
@@ -44,7 +57,7 @@ export async function startCarrierLab() {
         ...cleanEnvironment(),
         PERSPECTRA_ROLE_MODELS: JSON.stringify(model.models),
         PERSPECTRA_CARRIER_TOKEN: token,
-        PERSPECTRA_CARRIER_SCOPE: JSON.stringify({ permissions: ['view', 'player-input'] }),
+        PERSPECTRA_CARRIER_SCOPE: JSON.stringify(options.scope ?? { permissions: ['view', 'player-input'] }),
       },
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     },
@@ -95,6 +108,7 @@ export async function startCarrierLab() {
     const grant = ready.carrierBridge
     return {
       close,
+      databasePath: join(folder, 'save', 'world.sqlite'),
       async playerView(): Promise<PlayerView> {
         const response = await fetch('http://127.0.0.1:' + ready.port + '/frontend-api/v1/view', {
           headers: { 'x-playtest-token': ready.token },
@@ -131,6 +145,7 @@ export async function startCarrierLab() {
               PERSPECTRA_CARRIER_WORLD: grant.worldId,
               PERSPECTRA_CARRIER_BRANCH: grant.branchId,
               PERSPECTRA_CARRIER_PLAYER: grant.playerId,
+              ...(options.device ? { PERSPECTRA_CARRIER_OBSERVATORY: '1' } : {}),
               ...(steps ? { PERSPECTRA_CARRIER_SCRIPT: script, PERSPECTRA_CARRIER_TRACE: trace } : {}),
             },
           },

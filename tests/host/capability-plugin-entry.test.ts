@@ -83,7 +83,21 @@ export default function (ctx) {
             ...process.env,
             PERSPECTRA_ROLE_MODELS: undefined,
             PERSPECTRA_CARRIER_TOKEN: layout === 'built' ? carrierToken : undefined,
-            PERSPECTRA_CARRIER_SCOPE: layout === 'built' ? '{"permissions":["view"]}' : undefined,
+            PERSPECTRA_CARRIER_SCOPE:
+              layout === 'built'
+                ? JSON.stringify({
+                    permissions: ['view', 'capabilities'],
+                    capabilities: [
+                      {
+                        id: 'additional-device',
+                        version: '1.0.0',
+                        methods: {
+                          query: { effect: 'read', arguments: { type: 'object' }, result: { type: 'object' } },
+                        },
+                      },
+                    ],
+                  })
+                : undefined,
             PERSPECTRA_MODEL_KEYS: undefined,
             PERSPECTRA_PRESET_ROOT: undefined,
             PERSPECTRA_MODEL_ENDPOINT:
@@ -144,8 +158,13 @@ export default function (ctx) {
         if (layout === 'source') expect(ready.carrierBridge).toBeUndefined()
         else {
           expect(ready.carrierBridge).toBeDefined()
-          const peer = (await carrierClient(ready.carrierBridge!, carrierToken))!
+          const peer = (await carrierClient(ready.carrierBridge!, carrierToken, {
+            hello: { capabilities: ['additional-device@1.0.0'] },
+          }))!
           try {
+            expect((await peer.wait('session.ready')).capabilities).toEqual([
+              { id: 'additional-device', version: '1.0.0', registered: true, online: false },
+            ])
             expect(await peer.wait('view.snapshot')).toMatchObject({ version: 1, view: { status: 'ready' } })
           } finally {
             peer.socket.terminate()
