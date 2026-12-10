@@ -394,7 +394,7 @@ export class CharacterTurn {
         if (busy) throw new Error('character activation operation is busy')
         modelFailure = undefined
         const { canContinueAfterPublish, afterPublication } = settings
-        const canPerform = settings.canPerform && options.continuationOf === undefined && !options.expressionOnly
+        const mayPerform = settings.canPerform && options.continuationOf === undefined
         const attemptId = attempt++
         let head = this.options.store.head(this.options.address)
         asOfWorldSeq = head.headSeq
@@ -405,12 +405,12 @@ export class CharacterTurn {
         const state =
           initialView === undefined
             ? undefined
-            : this.#visibleState(characterId, head.headSeq, canPerform, { history, view: initialView })
+            : this.#visibleState(characterId, head.headSeq, mayPerform, { history, view: initialView })
         const isCurrent = () => {
           const current = this.options.store.head(this.options.address).headSeq
           return (
             current === asOfWorldSeq ||
-            (state !== undefined && state === this.#visibleState(characterId, current, canPerform))
+            (state !== undefined && state === this.#visibleState(characterId, current, mayPerform))
           )
         }
         if (currentCharacterLifecycle(history, characterId) !== 'active') throw new ActivationStopped('inactive')
@@ -432,6 +432,22 @@ export class CharacterTurn {
         const view =
           initialView ?? this.#view.rebuildFromEvents(this.options.address, characterId, head.headSeq, history)
         let scene = this.#scene.decideFromEvents(this.options.address, characterId, history, head.headSeq)
+        const offered = rules.affordances(ruleContext)
+        const conversationChoices =
+          options.expressionOnly && mayPerform
+            ? offered
+                .flatMap(offer => offer.interactions ?? [])
+                .filter(choice => {
+                  const target = object(choice.targetRef)
+                  return (
+                    choice.sceneConversation === true &&
+                    target.kind === 'character' &&
+                    typeof target.id === 'string' &&
+                    scene.observerIds.some(id => id === target.id && id !== characterId)
+                  )
+                })
+            : []
+        const canPerform = mayPerform && (!options.expressionOnly || conversationChoices.length > 0)
         const character = this.#manifest.characters.find(value => value.characterId === characterId)!
         const afterSeq = this.options.shortTermAfterSeq?.(characterId)
         // An accepted speech of one's own already appears in selfObservations; the actor's copy of its action
@@ -511,14 +527,19 @@ export class CharacterTurn {
           claims: view.claims,
           goals: view.goals,
           items: characterVisibleItems(this.#manifest, history, characterId, scene.observerIds),
-          affordances: rules
-            .affordances(ruleContext)
-            .filter(value => canPerform || value.actionType === 'speak')
-            .map(value => ({
-              actionType: value.actionType,
-              ...(value.destinations === undefined ? {} : { destinations: value.destinations }),
-              ...(value.interactions === undefined ? {} : { interactions: value.interactions }),
-            })),
+          affordances: (options.expressionOnly
+            ? [
+                ...offered.filter(value => value.actionType === 'speak'),
+                ...(conversationChoices.length ? [{ actionType: 'interact', interactions: conversationChoices }] : []),
+              ]
+            : offered.filter(value => canPerform || value.actionType === 'speak')
+          ).map(value => ({
+            actionType: value.actionType,
+            ...(!('destinations' in value) || value.destinations === undefined
+              ? {}
+              : { destinations: value.destinations }),
+            ...(value.interactions === undefined ? {} : { interactions: value.interactions }),
+          })),
         }
         context = this.options.projectContext?.(context, canPerform) ?? context
         if (this.options.projectGameplayContext)
@@ -620,6 +641,17 @@ export class CharacterTurn {
               if (decision.actionType !== 'move' && decision.actionType !== 'interact')
                 throw new TypeError('unsupported operation')
               const parameters = object(decision.parameters)
+              if (
+                options.expressionOnly &&
+                (decision.actionType !== 'interact' ||
+                  !conversationChoices.some(
+                    choice =>
+                      choice.bindingId === parameters.bindingId &&
+                      object(choice.definitionRef).id === object(parameters.definitionRef).id &&
+                      object(choice.targetRef).id === object(parameters.targetRef).id,
+                  ))
+              )
+                throw new TypeError('operation not offered in this conversation')
               keys(
                 parameters,
                 decision.actionType === 'move'

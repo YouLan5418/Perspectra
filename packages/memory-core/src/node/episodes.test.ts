@@ -121,8 +121,10 @@ it('revises subjective understanding with the original counter-evidence and refu
     contradictingAtomIds: [ids[0]],
   })
   const supplied = JSON.parse(model.mock.calls[0]![1]!) as {
+    ownerCharacterId: string
     existingObservationsWithEvidence: { eventAtoms: { evidence: { context: string } }[] }[]
   }
+  expect(supplied.ownerCharacterId).toBe(scope.characterId)
   expect(supplied.existingObservationsWithEvidence[0]!.eventAtoms[0]!.evidence.context).toBe('我泡了茶。')
   const changed = structuredClone({ ...archived, observations: result.observations! })
   object(rows(rows(changed.episodes)[0]!.eventAtoms)[0]!.evidence).context = '我确实完成泡茶。'

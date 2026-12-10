@@ -1,8 +1,100 @@
 import { describe, expect, it } from 'vitest'
-import { brandId, type CharacterView } from '@perspectra/sdk/contracts'
-import { playerTranscript } from '../../apps/host/src/runtime/player-transcript.ts'
+import { brandId, type CharacterView, type StoredWorldEvent } from '@perspectra/sdk/contracts'
+import {
+  activityTransitionReceipts,
+  playerMessages,
+  playerTranscript,
+} from '../../apps/host/src/runtime/player-transcript.ts'
+
+it('shows only the player’s own sent publications and directly delivered incoming mail', () => {
+  const player = brandId('character:player', 'CharacterId')
+  const sms = (from: string, to: string) => ({
+    characterId: from,
+    addresseeIds: [to],
+    scope: 'direct',
+    medium: '短信',
+    text: '试音',
+  })
+  const sent = [sms(player, '林遥'), sms('秦岚', '林遥'), { ...sms(player, '林遥'), medium: undefined }]
+  const events = sent.map((data, seq) => ({
+    eventType: 'character.speak',
+    data,
+    seq,
+    eventHash: 'sent' + seq,
+  })) as unknown as StoredWorldEvent[]
+  const observations = [
+    [player, sms('林澄', player)],
+    [player, sms(player, '林遥')],
+    ['林遥', sms('秦岚', '林遥')],
+    [player, sms('秦岚', '林遥')],
+  ].map(([observerId, speech], index) => ({
+    sourceSeq: index + 5,
+    value: { actionId: 'delivery' + index, observerId, content: { status: 'accepted', speech } },
+  }))
+  const view = { characterId: player, observations } as unknown as CharacterView
+  expect(playerMessages(view, new Map(), player, events).map(m => [m.contactId, m.outgoing])).toEqual([
+    ['林遥', true],
+    ['林澄', false],
+  ])
+})
 
 describe('player-facing playtest transcript', () => {
+  it('omits only the matching activity start receipt while retaining authored openings, speech and later results', () => {
+    const player = brandId('character:player', 'CharacterId')
+    const titleReceipt = '校园手帐开始。'
+    const receipts = activityTransitionReceipts([
+      {
+        eventType: 'activity.updated',
+        data: { operation: 'start', actionId: 'enter-campus', description: titleReceipt },
+      },
+      {
+        eventType: 'activity.updated',
+        data: { operation: 'start', actionId: 'enter-plaza', description: '广场合排开始。' },
+      },
+      {
+        eventType: 'activity.updated',
+        data: { operation: 'resume', actionId: 'return-plaza', description: '喷泉边的排练继续。' },
+      },
+      {
+        eventType: 'activity.updated',
+        data: { operation: 'resume', actionId: 'manual', requestId: 'click', description: '手动恢复。' },
+      },
+    ])
+    const start = (id: string) => ({ activity: { id, lifecycle: 'started' } })
+    const resumed = { activity: { id: 'plaza', lifecycle: 'resumed' } }
+    const actionIds = ['enter-campus', 'enter-campus', 'enter-plaza', 'speak', 'play', 'return-plaza', 'manual']
+    const observed = [
+      { resultMetadata: start('campus'), resultDescription: titleReceipt, actorId: player },
+      { resultMetadata: start('campus'), resultDescription: titleReceipt, source: { kind: 'cycle' } },
+      { resultMetadata: start('plaza'), resultDescription: '第一小节从弱拍开始。', source: { kind: 'cycle' } },
+      { speech: { characterId: player, text: titleReceipt } },
+      {
+        resultMetadata: { activity: { id: 'campus', lifecycle: 'updated' } },
+        resultDescription: titleReceipt,
+        actorId: player,
+      },
+      { resultMetadata: resumed, resultDescription: '喷泉边的排练继续。', actorId: player },
+      { resultMetadata: resumed, resultDescription: '手动恢复。', actorId: player },
+    ]
+    const view = {
+      characterId: player,
+      observations: observed.map((content, seq) => ({
+        sourceSeq: seq + 1,
+        value: { actionId: actionIds[seq], content: { status: 'accepted', actionType: 'interact', ...content } },
+      })),
+    } as unknown as CharacterView
+    expect(
+      playerTranscript(view, new Map([[player, '玩家']]), player, { activityTransitionReceipts: receipts }).map(
+        ({ seq, speaker, text }) => [seq, speaker, text],
+      ),
+    ).toEqual([
+      [3, '旁白', '第一小节从弱拍开始。'],
+      [4, '玩家', titleReceipt],
+      [5, '游戏结果', titleReceipt],
+      [7, '游戏结果', '手动恢复。'],
+    ])
+  })
+
   it('uses only the already authorized player observations', () => {
     const player = brandId('character:player', 'CharacterId')
     const address = {
@@ -102,17 +194,25 @@ describe('player-facing playtest transcript', () => {
       player,
     )
     expect(transcript).toEqual([
-      { seq: 3, speaker: '玩家', speakerId: player, text: 'player speech', player: true },
+      { seq: 3, speaker: '玩家', speakerId: player, text: 'player speech', player: true, sceneSpeech: true },
       {
         seq: 4,
         speaker: 'Bob',
         speakerId: 'character:bob',
+        sceneSpeech: true,
         text: '（避开玩家的视线，声音压得很低）\nvisible speech',
         player: false,
       },
-      { seq: 7, speaker: 'Bob', speakerId: 'character:bob', text: '（Bob离开了。）', player: false },
+      { seq: 7, speaker: 'Bob', speakerId: 'character:bob', text: '（Bob离开了。）', player: false, sceneNotice: true },
       { seq: 8, speaker: 'Bob', speakerId: 'character:bob', text: '（Bob拿取了一个物品。）', player: false },
-      { seq: 9, speaker: 'Bob', speakerId: 'character:bob', text: '（指尖蜷起，又慢慢松开。）', player: false },
+      {
+        seq: 9,
+        speaker: 'Bob',
+        speakerId: 'character:bob',
+        text: '（指尖蜷起，又慢慢松开。）',
+        player: false,
+        sceneSpeech: true,
+      },
     ])
     expect(JSON.stringify(transcript)).not.toMatch(/REJECTED_CANARY|PRIVATE_CLAIM_CANARY/)
   })
@@ -147,7 +247,14 @@ describe('player-facing playtest transcript', () => {
       bundleHash: 'sha256:view',
     } as CharacterView
     expect(playerTranscript(view, new Map(), player)).toEqual([
-      { seq: 2, speaker: 'character:unknown', speakerId: 'character:unknown', text: 'hello', player: false },
+      {
+        seq: 2,
+        speaker: 'character:unknown',
+        speakerId: 'character:unknown',
+        text: 'hello',
+        player: false,
+        sceneSpeech: true,
+      },
     ])
   })
 
@@ -207,7 +314,14 @@ describe('player-facing playtest transcript', () => {
     })
     expect(transcript).toEqual([
       { seq: 2, speaker: 'Bob', speakerId: 'character:bob', text: '黄铜钥匙 已交由Bob保管。', player: false },
-      { seq: 3, speaker: 'Bob', speakerId: 'character:bob', text: '（Bob去了后室。）', player: false },
+      {
+        seq: 3,
+        speaker: 'Bob',
+        speakerId: 'character:bob',
+        text: '（Bob去了后室。）',
+        player: false,
+        sceneNotice: true,
+      },
     ])
     expect(JSON.stringify(transcript)).not.toContain('entity:brass-key')
   })

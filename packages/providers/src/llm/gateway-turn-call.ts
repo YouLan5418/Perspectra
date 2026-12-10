@@ -44,11 +44,6 @@ function activityArguments(context: WorldJsonObject): WorldJsonObject | undefine
  */
 export function gatewayTurnCall(request: Parameters<typeof characterTurnCall>[0]) {
   const prepared = characterTurnCall(request)
-  const maximum = Number(request.context.publicationCharacters ?? 2000)
-  const expression = request.context.expressionPolicy as WorldJsonObject | undefined
-  const speechAllowed = expression?.speech !== 'none'
-  const narrationAllowed = expression?.narration !== false
-  const expressible = speechAllowed || narrationAllowed
   const publish = (prepared.schema.oneOf as WorldJsonObject[]).find(
     branch => ((branch.properties as WorldJsonObject).decision as WorldJsonObject | undefined)?.const === 'publish',
   )
@@ -98,37 +93,17 @@ export function gatewayTurnCall(request: Parameters<typeof characterTurnCall>[0]
         ...(beforeSchema === undefined ? {} : { before: beforeSchema }),
         decision: {
           type: 'string',
-          enum: ['abstain', ...(expressible ? ['publish'] : []), 'perform'],
+          enum: ['abstain', ...(publish ? ['publish'] : []), 'perform'],
           description: 'publish 需要有序 segments；perform 需要 actionType 和 parameters。',
         },
-        ...(expressible
+        ...(publish
           ? {
               scope: {
                 type: 'string',
                 enum: ['scene_public', 'direct', 'private', 'self'],
                 description: 'publish 的受众。direct/private 需非空 addresseeIds；scene_public/self 不指定接收者。',
               },
-              segments: {
-                type: 'array',
-                minItems: 1,
-                maxItems: maximum,
-                description: `按发生顺序交替或重复 speech/narration；文本合计最多 ${maximum} 字符。固定对白选项一次最多一个 speech 片段。`,
-                items: {
-                  type: 'object',
-                  additionalProperties: false,
-                  required: ['type', 'text'],
-                  properties: {
-                    type: {
-                      type: 'string',
-                      enum: [...(speechAllowed ? ['speech'] : []), ...(narrationAllowed ? ['narration'] : [])],
-                    },
-                    text: { type: 'string', minLength: 1, maxLength: maximum },
-                    ...(Array.isArray(request.context.expressions) && request.context.expressions.length
-                      ? { expression: { type: 'string', enum: request.context.expressions } }
-                      : {}),
-                  },
-                },
-              },
+              segments: (publish.properties as WorldJsonObject).segments!,
               addresseeIds: {
                 type: 'array',
                 uniqueItems: true,
@@ -162,11 +137,12 @@ export function gatewayTurnCall(request: Parameters<typeof characterTurnCall>[0]
             },
             arguments: activityArguments(request.context) ?? {
               type: 'object',
-              description: '按该选项的 argumentSchema 填写；没有参数时为 {}。',
+              description:
+                '有 argumentSchema 时按约束填值，自由文本填实际内容。没有 argumentSchema 时照用所选项的 arguments。',
             },
           },
           description:
-            'move 只填 locationId；interact 复制 context.affordances 中同一个选项的 targetRef、bindingId、definitionRef 和 arguments。',
+            'move 只填 locationId。interact 从 context.affordances 的同一个选项复制 targetRef、bindingId、definitionRef，再按该选项的约束填写 arguments。',
         },
       },
     },

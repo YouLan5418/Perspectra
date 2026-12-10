@@ -10,6 +10,7 @@ import type { ActivityState, WorldJsonObject } from '@perspectra/sdk/contracts'
 import { WorldStore } from '@perspectra/core/store'
 import { loadHostPlugins, type HostPlugins } from '../../apps/host/src/host-plugins.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
+import { projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
 import { startFakeProvider, fakeModels } from '../support/fake-provider.ts'
 
 const roots: string[] = [],
@@ -344,4 +345,72 @@ it('never regrants an activity option removed by an outer role rule and preserve
   expect(interactions).toEqual([allowed])
   expect(JSON.stringify(interactions)).not.toContain('activity:guess')
   expect(f.state().game.active).toBe(true)
+})
+
+it('validates playerExpression.addresseeIds and only wakes addressed in-scene observers', async () => {
+  const woken: { id: string; raw: string }[] = []
+  let addressees: unknown = ['character:friend']
+  const server = await startFakeProvider('openai', call => {
+    const req = JSON.parse(call.userText)
+    woken.push({ id: String(req.context.character.characterId), raw: call.userText })
+    return { tool: { decision: 'abstain' } }
+  })
+  servers.push(server)
+  const runtime = await WorldHostRuntime.create({
+    dataDirectory: fresh(),
+    packPath: pack(),
+    models: fakeModels(server.endpoint),
+    serialScheduling: true,
+    plugins: {
+      activities: decorated(instance => {
+        const entry = instance.entries[0]!
+        const baseResolve = entry.resolve.bind(entry)
+        entry.policy = () => ({
+          speech: 'free',
+          speechChoices: [],
+          narration: true,
+          move: false,
+          interactions: [],
+          operations: ['guess', 'pass', 'quit'],
+        })
+        entry.schedule = () => ({ kind: 'wait' })
+        entry.resolve = (...args) => {
+          const [, actorId] = args
+          const base = baseResolve(...args) as Record<string, unknown>
+          const baseGame = base.game as Record<string, unknown>
+          const game = baseGame.active ? { ...baseGame, turn: actorId } : baseGame
+          return {
+            ...base,
+            game,
+            playerExpression: {
+              narration: '你把书签递给对方。',
+              addresseeIds: addressees,
+            },
+          } as unknown as ReturnType<typeof entry.resolve>
+        }
+      }),
+    },
+  })
+  runtimes.push(runtime)
+  await runtime.activityAction({ activityId: null, revision: 0, operation: 'start', parameters: {}, requestId: 's0' })
+  const passOption = async () => {
+    const action = projectPlayerView(await runtime.state()).actions.find(item => item.label === '主动让出回合')
+    if (!action) throw new Error('缺少主动让出回合操作')
+    return action.action
+  }
+
+  // 1) 在场指定对象（character:friend）被唤醒一轮，不在指定列表中的同行者（character:companion）不被唤醒
+  await runtime.perform(await passOption())
+  expect(woken.map(item => item.id)).toEqual(['character:friend'])
+  expect(woken[0]!.raw).toContain('你把书签递给对方。')
+
+  // 2) 不在场或不存在的指定对象不会触发角色唤醒，且正常提交表达
+  woken.length = 0
+  addressees = ['character:ghost']
+  await runtime.perform(await passOption())
+  expect(woken).toEqual([])
+
+  // 3) 空数组或越界 addresseeIds 被规则拒绝且不提交事件
+  addressees = []
+  await expect(runtime.perform(await passOption())).rejects.toThrow('脚本玩家表达的指定回应者无效')
 })

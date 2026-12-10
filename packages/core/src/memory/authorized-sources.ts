@@ -94,8 +94,12 @@ function observedManifestation(
 }
 
 function orderedSources(values: readonly CognitiveSourceCandidate[]): CognitiveSourceCandidate[] {
-  // One authoritative World Event can produce at most one captured record for one character.
-  return [...values].sort((left, right) => left.sourceRef.sourceSeq - right.sourceRef.sourceSeq)
+  // One authoritative World Event can produce multiple cognitive operations; tie-break by sourceId for determinism.
+  return [...values].sort(
+    (left, right) =>
+      left.sourceRef.sourceSeq - right.sourceRef.sourceSeq ||
+      compareWorldText(left.sourceRef.sourceId, right.sourceRef.sourceId),
+  )
 }
 
 /**

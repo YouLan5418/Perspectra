@@ -9,21 +9,27 @@ import {
   type WorldJsonObject,
   type WorldJsonValue,
   type WorldEventDraft,
+  type StoredWorldEvent,
   type ActivityState,
   type ActivityPolicy as Policy,
   type ActivityRequest,
   type AutoStartCheck,
 } from '@perspectra/sdk/contracts'
-import type { ActivityInstance, DiceInstance, DiceRoll } from '@perspectra/sdk'
+import type { ActivityInstance, ActivityPoint, DiceInstance, DiceRoll } from '@perspectra/sdk'
 import { WorldStore, WriterLeaseService, CharacterRuntimeAvailabilityService } from '@perspectra/core/store'
 import {
   SceneDecisionService,
   executeWorldRound,
   characterExecutionResult,
   type CharacterTurnRequest,
+  type WorldRoundSnapshot,
   rejectionReasonText,
   ActivityStateRules,
+  type ActivityDerivation,
   activityProgress,
+  attachActivityPoints,
+  waitingForLiveChild,
+  pendingActivityReturn,
   activityObject as object,
   activityExact as exact,
   activityStrings as strings,
@@ -67,6 +73,21 @@ import {
   type CompiledWorldManifest,
 } from '@perspectra/core/kernel'
 import type { StatusRuntime } from './status-runtime.ts'
+
+/** Native gameplay modules (`afterAction` / handlers) have already validated their declared `physicalEffects.characters`. */
+function gameplayMovers(events: readonly WorldEventDraft[]): string[] {
+  return events.flatMap(event => {
+    if (event.eventType !== 'character.moved') return []
+    const data = object(event.data)
+    const source = data.movementSource
+    return source &&
+      typeof source === 'object' &&
+      !Array.isArray(source) &&
+      (source as WorldJsonObject).kind === 'gameplay'
+      ? [String(data.characterId)]
+      : []
+  })
+}
 /** What the catalog lends each activity: one round's random sequence, the live committed prefix, its lifetime, and
  * the dice that roll from that sequence while resolve runs. */
 export interface ActivityBindings {
@@ -100,6 +121,15 @@ export class ActivityRuntime {
   get hasAutoStart() {
     return this.#mechanism.hasAutoStart
   }
+  get hasNestedActivity() {
+    return this.#rules.handoffs.some(entry => entry.nested)
+  }
+  get automaticEntries() {
+    return this.#rules.handoffs.filter(entry => entry.autoEnter)
+  }
+  get hasAutomaticSteps(): boolean {
+    return this.#rules.steps.length > 0
+  }
   get participantSelection() {
     return this.#rules.participantSelection
   }
@@ -124,6 +154,8 @@ export class ActivityRuntime {
     this.#mechanism = mechanism
     this.#bindings = bindings
     this.#rules = new ActivityStateRules(mechanism.definition, playerId, key, mechanism.phases)
+    if (this.hasAutomaticSteps !== (mechanism.advance !== undefined))
+      throw new TypeError('活动自动步骤须同时声明 steps 与 advance')
   }
   state(events: readonly RulebookEvent[]) {
     return this.#rules.state(events)
@@ -185,7 +217,11 @@ export class ActivityRuntime {
     const read = () => (snapshot ??= readActivityWorld(this.worldPath, this.address))
     const input = this.#rules.policyInput(state, actorId, readWorld ?? (() => read().worldView(actorId)), () =>
       Object.fromEntries(
-        (this.status?.known(events ?? read().events, actorId) ?? [])
+        (
+          this.status?.known(events ?? read().events, actorId) ??
+          this.#bindings.native?.known(events ?? read().events, actorId) ??
+          []
+        )
           .filter(row => row.holderId === null)
           .map(row => [row.key, row.value]),
       ),
@@ -238,15 +274,10 @@ export class ActivityRuntime {
         ? this.#rules.operations.filter(op => op.quick).map(op => ({ id: op.id, label: op.label }))
         : []
     let handoffLabel: string | undefined
-    if (
-      actorId === this.playerId &&
-      this.#rules.handoff &&
-      state?.game.active &&
-      state.game.phase === this.#rules.handoff.phase
-    ) {
+    const handoff = this.#rules.handoffs.find(entry => !entry.autoEnter && entry.phase === state?.game.phase)
+    if (actorId === this.playerId && state?.game.active && handoff) {
       try {
-        this.#handoffChoice(state, read())
-        handoffLabel = this.#rules.handoff.label
+        handoffLabel = this.#handoffChoice(state, read()).label
       } catch {
         // A broken optional destination must still leave the ordinary ending usable.
       }
@@ -370,7 +401,7 @@ export class ActivityRuntime {
     checkActivityRequest(state, snapshot.id, snapshot.revision, actor)
     validateActivityDecision(decision, this.policy(state, actor), Number(request.context.publicationCharacters ?? 2000))
   }
-  rulebooks(external?: RulebookResolver): RulebookRegistry {
+  rulebooks(external?: RulebookResolver, includeGameplay = true): RulebookRegistry {
     const core = external ?? this.coreRules.resolve('builtin:speak-move', 2, 'activity', this.address)
     // The host's own player actions get the same status operations as the runtime chain.
     const base = external ?? this.status?.resolver(core, this.worldPath, this.address, this.playerId) ?? core
@@ -398,7 +429,11 @@ export class ActivityRuntime {
       resolve: context => this.#resolve(context, base),
     }
     const registry = new RulebookRegistry()
-    registry.register('builtin:speak-move', 2, this.#bindings.native?.resolver(resolver) ?? resolver)
+    registry.register(
+      'builtin:speak-move',
+      2,
+      includeGameplay && this.#bindings.native ? this.#bindings.native.resolver(resolver) : resolver,
+    )
     return registry
   }
   #resolve(context: RulebookResolutionContext, base: RulebookResolver) {
@@ -460,127 +495,12 @@ export class ActivityRuntime {
                 }
               : {}),
           },
-          this.status?.truth(context.events) ?? null,
+          this.status?.truth(context.events) ?? this.#bindings.native?.truth(context.events) ?? null,
         ),
         this.#rules,
         state,
       )
-      if ('rejected' in resolved) throw new TypeError(resolved.rejected)
-      const { next } = resolved
-      const update = this.#event(next, resolved.description, actor, context.actionId ?? '', operation)
-      // Status changes commit with the activity update or not at all; reveals reach only the actor's scene.
-      const status: WorldEventDraft[] = []
-      if (Object.hasOwn(resolved, 'status')) {
-        if (!this.status) throw new TypeError('本包没有状态脚本，活动不能改变状态')
-        status.push(
-          this.status.activityEvent(context.events, this.key, actor, resolved.status, [
-            ...new Set([actor, ...(world.characterIds as string[])]),
-          ]),
-        )
-      }
-      // Moves and items commit with the update too. They are the author's rule results, so no reach check applies;
-      // each mover's scene change and what witnesses see are added where the round commits.
-      const physical: WorldEventDraft[] = []
-      for (const move of resolved.moves ?? []) {
-        if (!context.manifest.locations.some(row => row.locationId === move.locationId))
-          throw new TypeError('活动移动的目的地不是包内地点：' + move.locationId)
-        const from = currentLocation([...context.events, ...physical] as RulebookEvent[], move.characterId) ?? null
-        // A participant already there, say at home when the party is sent home, stays put.
-        if (from === move.locationId) continue
-        physical.push({
-          eventType: 'character.moved',
-          eventVersion: 1,
-          data: {
-            characterId: move.characterId,
-            fromLocationId: from,
-            toLocationId: move.locationId,
-            movementSource: {
-              kind: 'activity',
-              activityKey: this.key,
-              operation,
-              phase: next.game.phase,
-              actorId: actor,
-              ...(context.actionId ? { actionId: context.actionId } : {}),
-            },
-          },
-        })
-      }
-      if (resolved.items !== undefined)
-        physical.push(
-          ...ruledItemChanges({
-            manifest: context.manifest,
-            events: [...context.events, ...physical] as RulebookEvent[],
-            actorId: actor,
-            interactionId: context.actionId ?? '',
-            value: resolved.items,
-          }),
-        )
-      // Each note reaches only its participant, as part of this round of the activity.
-      const notes =
-        resolved.privateNotes === undefined
-          ? []
-          : activityNoteObservations({
-              state: next,
-              notes: resolved.privateNotes,
-              actorId: actor,
-              actionId: context.actionId ?? '',
-              operation,
-            })
-      const scripted: WorldEventDraft[] = []
-      if (Object.hasOwn(resolved, 'playerExpression')) {
-        if (actor !== this.playerId) throw new TypeError('只有玩家活动操作可以提交脚本玩家表达')
-        // `narration` describes what happens around the player instead of putting words in their mouth.
-        const expression = object(resolved.playerExpression),
-          field = Object.hasOwn(expression, 'narration') ? 'narration' : 'text'
-        exact(expression, [field])
-        const content = expression[field]
-        if (typeof content !== 'string' || !content.trim() || content.length > 2000)
-          throw new TypeError('脚本玩家表达无效')
-        checkActivityExpression(policy, field === 'text' ? { speech: content } : { narration: content })
-        const actionId = (context.actionId ?? '') + ':scripted-player'
-        const speech = base.resolve({
-          ...context,
-          actionId,
-          action: {
-            actionType: 'speak',
-            parameters: {
-              ...(field === 'text' ? { text: content } : { text: '', narration: content }),
-              scope: 'scene_public',
-            },
-          },
-        })
-        if (speech.status !== 'accepted') throw new TypeError('脚本玩家表达没有通过规则裁定')
-        const source = { script: 'scripts/activity.js', operation, activityId: state.id, revision: state.revision }
-        const sourcedUpdate = {
-          ...update,
-          data: { ...object(update.data), scriptedPlayerExpression: { [field]: content, source } },
-        }
-        scripted.push(
-          ...speech.events,
-          ...this.#speechObservations(context.events, actor, actionId, speech.events, context.asOfWorldSeq),
-          {
-            eventType: 'action.resolved',
-            eventVersion: 1,
-            data: { actorId: actor, actionId, actionType: 'speak', accepted: true, sourceRole: 'player' },
-          },
-        )
-        return {
-          status: 'accepted' as const,
-          events: [sourcedUpdate, ...status, ...physical, ...notes, ...scripted],
-          observationScope: {
-            scope: 'direct' as const,
-            recipientIds: resolved.audience === 'self' ? [actor] : state.participants,
-          },
-        }
-      }
-      return {
-        status: 'accepted' as const,
-        events: [update, ...status, ...physical, ...notes],
-        observationScope: {
-          scope: 'direct' as const,
-          recipientIds: resolved.audience === 'self' ? [actor] : state.participants,
-        },
-      }
+      return this.#operationResult(context, state, operation, resolved, world, { context, base, policy })
     }
     if (state?.game.active && state.participants.includes(actor)) {
       const policy = this.policy(
@@ -624,6 +544,231 @@ export class ActivityRuntime {
     }
     return result
   }
+  #operationResult(
+    context: Pick<RulebookResolutionContext, 'manifest' | 'events' | 'actionId' | 'asOfWorldSeq' | 'characterId'> & {
+      cycleId?: string
+    },
+    state: ActivityState,
+    operation: string,
+    resolved: ReturnType<typeof parseActivityOperationResult>,
+    world: WorldJsonObject,
+    script?: { context: RulebookResolutionContext; base: RulebookResolver; policy: Policy },
+  ) {
+    const actor = String(context.characterId)
+    if ('rejected' in resolved) throw new TypeError(resolved.rejected)
+    const { next } = resolved
+    const update = this.#event(next, resolved.description, actor, context.actionId ?? '', operation)
+    // Status changes commit with the activity update or not at all; reveals reach only the actor's scene.
+    const status: WorldEventDraft[] = []
+    if (Object.hasOwn(resolved, 'status')) {
+      if (!this.status) throw new TypeError('本包没有状态脚本，活动不能改变状态')
+      status.push(
+        this.status.activityEvent(
+          context.events,
+          this.key,
+          actor,
+          resolved.status,
+          [...new Set([actor, ...(world.characterIds as string[])])],
+          context.cycleId,
+        ),
+      )
+    }
+    // Moves and items commit with the update too. They are the author's rule results, so no reach check applies;
+    // each mover's scene change and what witnesses see are added where the round commits.
+    const physical: WorldEventDraft[] = []
+    for (const move of resolved.moves ?? []) {
+      if (!context.manifest.locations.some(row => row.locationId === move.locationId))
+        throw new TypeError('活动移动的目的地不是包内地点：' + move.locationId)
+      const from = currentLocation([...context.events, ...physical] as RulebookEvent[], move.characterId) ?? null
+      // A participant already there, say at home when the party is sent home, stays put.
+      if (from === move.locationId) continue
+      physical.push({
+        eventType: 'character.moved',
+        eventVersion: 1,
+        data: {
+          characterId: move.characterId,
+          fromLocationId: from,
+          toLocationId: move.locationId,
+          movementSource: {
+            kind: 'activity',
+            activityKey: this.key,
+            operation,
+            phase: next.game.phase,
+            ...(context.cycleId === undefined ? { actorId: actor } : { cycleId: context.cycleId }),
+            ...(context.actionId ? { actionId: context.actionId } : {}),
+          },
+        },
+      })
+    }
+    if (resolved.items !== undefined)
+      physical.push(
+        ...ruledItemChanges({
+          manifest: context.manifest,
+          events: [...context.events, ...physical] as RulebookEvent[],
+          actorId: actor,
+          interactionId: context.actionId ?? '',
+          value: resolved.items,
+        }),
+      )
+    // Each note reaches only its participant, as part of this round of the activity.
+    const notes =
+      resolved.privateNotes === undefined
+        ? []
+        : activityNoteObservations({
+            state: next,
+            notes: resolved.privateNotes,
+            actorId: actor,
+            actionId: context.actionId ?? '',
+            operation,
+          })
+    const scripted: WorldEventDraft[] = []
+    if (Object.hasOwn(resolved, 'playerExpression')) {
+      if (!script || actor !== this.playerId) throw new TypeError('只有玩家活动操作可以提交脚本玩家表达')
+      const { base, policy } = script
+      // `narration` describes what happens around the player instead of putting words in their mouth.
+      const expression = object(resolved.playerExpression),
+        field = Object.hasOwn(expression, 'narration') ? 'narration' : 'text',
+        hasAddressees = Object.hasOwn(expression, 'addresseeIds')
+      exact(expression, hasAddressees ? [field, 'addresseeIds'] : [field])
+      const content = expression[field]
+      if (typeof content !== 'string' || !content.trim() || content.length > 2000)
+        throw new TypeError('脚本玩家表达无效')
+      const rawAddressees = hasAddressees ? expression.addresseeIds : undefined
+      if (
+        rawAddressees !== undefined &&
+        (!Array.isArray(rawAddressees) ||
+          rawAddressees.length === 0 ||
+          rawAddressees.length > 8 ||
+          rawAddressees.some(id => typeof id !== 'string' || !id.trim()))
+      )
+        throw new TypeError('脚本玩家表达的指定回应者无效')
+      const addresseeIds = rawAddressees ? [...new Set(rawAddressees as string[])] : undefined
+      checkActivityExpression(policy, field === 'text' ? { speech: content } : { narration: content })
+      const actionId = (context.actionId ?? '') + ':scripted-player'
+      const speech = base.resolve({
+        ...script.context,
+        actionId,
+        action: {
+          actionType: 'speak',
+          parameters: {
+            ...(field === 'text' ? { text: content } : { text: '', narration: content }),
+            scope: 'scene_public',
+          },
+        },
+      })
+      if (speech.status !== 'accepted') throw new TypeError('脚本玩家表达没有通过规则裁定')
+      const source = { script: 'scripts/activity.js', operation, activityId: state.id, revision: state.revision }
+      const sourcedUpdate = {
+        ...update,
+        data: {
+          ...object(update.data),
+          scriptedPlayerExpression: { [field]: content, source, ...(addresseeIds ? { addresseeIds } : {}) },
+        },
+      }
+      scripted.push(
+        ...speech.events,
+        ...this.#speechObservations(context.events, actor, actionId, speech.events, context.asOfWorldSeq),
+        {
+          eventType: 'action.resolved',
+          eventVersion: 1,
+          data: { actorId: actor, actionId, actionType: 'speak', accepted: true, sourceRole: 'player' },
+        },
+      )
+      return {
+        status: 'accepted' as const,
+        events: [attachActivityPoints(sourcedUpdate, resolved.points), ...status, ...physical, ...notes, ...scripted],
+        observationScope: {
+          scope: 'direct' as const,
+          recipientIds: resolved.audience === 'self' ? [actor] : state.participants,
+        },
+      }
+    }
+    return {
+      status: 'accepted' as const,
+      events: [attachActivityPoints(update, resolved.points), ...status, ...physical, ...notes],
+      observationScope: {
+        scope: 'direct' as const,
+        recipientIds: resolved.audience === 'self' ? [actor] : state.participants,
+      },
+    }
+  }
+
+  prepareAutomaticStep(
+    snapshot: WorldRoundSnapshot,
+    expected: Pick<ActivityState, 'id' | 'revision'>,
+    cycleId: string,
+    limitReached: boolean,
+  ) {
+    if (!this.hasAutomaticSteps) return undefined
+    const state = this.state(snapshot.events)
+    if (!state?.game.active || state.id !== expected.id || state.revision !== expected.revision) return undefined
+    const { manifest, events, head } = snapshot
+    const actor = this.playerId
+    const characterId = brandId(actor, 'CharacterId')
+    const world = this.#worldView(manifest, events, actor, head.headSeq)
+    const value = this.#mechanism.advance!(
+      state,
+      world,
+      this.status?.truth(events) ?? this.#bindings.native?.truth(events) ?? null,
+    )
+    if (value === null) return undefined
+    const proposal = object(value)
+    exact(proposal, ['step', 'result'])
+    if (typeof proposal.step !== 'string' || !this.#rules.steps.includes(proposal.step))
+      throw new TypeError('活动未声明此自动步骤')
+    const operation = 'step:' + proposal.step
+    const actionId = 'activity-step:' + state.id + ':' + state.revision
+    this.#bindings.native?.admitActivityControl(events, actor, operation, this.key)
+    const resolved = parseActivityOperationResult(proposal.result, this.#rules, state)
+    if ('rejected' in resolved) throw new TypeError(resolved.rejected)
+    if (limitReached) return false as const
+    const result = this.#operationResult(
+      { manifest, events, characterId, actionId, asOfWorldSeq: head.headSeq, cycleId },
+      state,
+      operation,
+      resolved,
+      world,
+    )
+    const main = [...result.events]
+    const derived =
+      this.#bindings.native?.deriveActivityControl(events, characterId, operation, actionId, main, {
+        cause: 'automatic',
+        cycleId,
+      }) ?? []
+    const [activity, ...other] = main
+    const { actorId: _actor, ...update } = object(activity!.data)
+    const observations = resolved.description
+      ? this.#observations(
+          resolved.next,
+          resolved.description,
+          actor,
+          actionId,
+          result.observationScope.recipientIds,
+          operation,
+        )
+      : []
+    const drafts = [
+      { ...activity!, data: { ...update, source: { kind: 'cycle', cycleId } } },
+      ...other,
+      ...observations,
+    ].map(event => {
+      if (event.eventType !== 'observation.upsert') return event
+      const data = object(event.data)
+      const value = object(data.value)
+      const { actorId: _actor, ...content } = object(value.content)
+      return {
+        ...event,
+        data: { ...data, value: { ...value, content: { ...content, source: { kind: 'cycle', cycleId } } } },
+      }
+    })
+    drafts.push(...derived)
+    this.#appendMoveObservations(events, head.headSeq, drafts, actionId)
+    return {
+      events: drafts,
+      authority: { source: 'activity-step', activityKey: this.key, step: proposal.step, cycleId },
+    }
+  }
+
   #event(
     state: ActivityState,
     description: string,
@@ -666,7 +811,11 @@ export class ActivityRuntime {
         eventVersion: 1,
         data: {
           id: actionId + ':' + observerId,
-          value: { observerId, content: { actorId, actionType: 'speak', status: 'accepted', speech: speech.data } },
+          value: {
+            observerId,
+            actionId,
+            content: { actorId, actionType: 'speak', status: 'accepted', speech: speech.data },
+          },
         },
       }))
     } finally {
@@ -730,7 +879,7 @@ export class ActivityRuntime {
     snapshot ??= readActivityWorld(this.worldPath, this.address)
     const current = this.state(snapshot.events)
     if (current?.game.active || current?.suspendedTurn !== undefined) return undefined
-    const truth = snapshot.truth(this.status)
+    const truth = snapshot.truth(this.status) ?? this.#bindings.native?.truth(snapshot.events) ?? null
     const world = snapshot.worldView(this.playerId)
     if (this.#mechanism.canStart && !this.#mechanism.canStart(world)) return undefined
     const previous = current ? this.scoped(structuredClone(current), this.playerId) : null
@@ -739,19 +888,24 @@ export class ActivityRuntime {
   }
 
   #startMembers(snapshot: ActivityWorld, parameters: WorldJsonObject, manual: boolean, releasingId?: string) {
-    this.#bindings.native?.admitActivityControl(snapshot.events, this.playerId, 'start', this.key)
+    const result = this.#startEligibility(snapshot, parameters, manual, releasingId)
+    if (typeof result === 'string') throw new TypeError(result)
+    return result
+  }
+  #startEligibility(snapshot: ActivityWorld, parameters: WorldJsonObject, manual: boolean, releasingId?: string) {
+    const rejection = this.#bindings.native?.activityControlRejection(snapshot.events, this.playerId, 'start', this.key)
+    if (rejection) return rejection.message
     const current = this.state(snapshot.events)
     if (
       [...activityProgress(snapshot.events).values()].some(state => state.game.active && state.id !== releasingId) ||
       current?.suspendedTurn !== undefined
     )
-      throw new TypeError('已有活动或存在暂停进度')
-    if (!this.#startAllowed(snapshot, manual)) throw new TypeError('这场活动的开始条件尚未满足')
+      return '已有活动或存在暂停进度'
+    if (!this.#startAllowed(snapshot, manual)) return '这场活动的开始条件尚未满足'
     if (this.participantSelection) exact(parameters, ['npcIds'])
     else if (Object.keys(parameters).length) throw new TypeError('开始操作没有参数')
     const npcIds = this.participantSelection ? strings(parameters.npcIds) : this.npcIds
-    if (!this.#rules.validParticipants([this.playerId, ...npcIds]))
-      throw new TypeError('选择的活动参与者不符合人数或候选限制')
+    if (!this.#rules.validParticipants([this.playerId, ...npcIds])) return '选择的活动参与者不符合人数或候选限制'
     if (
       npcIds.some(
         id =>
@@ -761,16 +915,15 @@ export class ActivityRuntime {
     )
       throw new TypeError('活动 NPC 未声明')
     const world = snapshot.worldView(this.playerId)
-    if (npcIds.some(id => !(world.characterIds as readonly string[]).includes(id)))
-      throw new TypeError('需要与游戏参与者在同一场景')
+    if (npcIds.some(id => !(world.characterIds as readonly string[]).includes(id))) return '需要与游戏参与者在同一场景'
     return { npcIds, world, current }
   }
-  #startState(snapshot: ActivityWorld, parameters: WorldJsonObject, manual: boolean) {
+  #startState(snapshot: ActivityWorld, parameters: WorldJsonObject, manual: boolean, id = 'activity:' + randomUUID()) {
     const { npcIds, world, current } = this.#startMembers(snapshot, parameters, manual)
     const participants = [this.playerId, ...npcIds],
-      truth = snapshot.truth(this.status)
+      truth = snapshot.truth(this.status) ?? this.#bindings.native?.truth(snapshot.events) ?? null
     return startedActivity({
-      id: 'activity:' + randomUUID(),
+      id,
       participants,
       game: this.#rules.game(
         this.#initialize({
@@ -791,49 +944,152 @@ export class ActivityRuntime {
   }
 
   #handoffChoice(source: ActivityState, snapshot: ActivityWorld) {
-    const config = this.#rules.handoff
+    const config = this.#rules.handoffs.find(entry => entry.phase === source.game.phase)
     if (
       !config ||
+      config.autoEnter ||
       !source.game.active ||
-      source.game.phase !== config.phase ||
       source.game.turn !== this.playerId ||
       !this.policy(source, this.playerId, () => snapshot.worldView(this.playerId), snapshot.events).operations.includes(
-        config.finish,
+        config.operation,
       )
     )
-      throw new TypeError('收尾选项已失效，请查看当前活动')
+      throw new TypeError('活动交接选项已失效，请查看当前活动')
     const target = this.#bindings.lookup?.(config.target)
-    if (!target) throw new TypeError('后续活动不可用，仍可正常结束')
+    if (!target) throw new TypeError('目标活动不可用，可继续当前活动')
     const npcIds = source.participants.filter(id => id !== this.playerId)
     if (
+      !config.nested &&
       !target.participantSelection &&
       (npcIds.length !== target.npcIds.length || target.npcIds.some(id => !npcIds.includes(id)))
     )
       throw new TypeError('参与角色与后续活动不匹配，仍可正常结束')
-    const parameters: WorldJsonObject = target.participantSelection ? { npcIds } : {}
+    const parameters = target.#handoffParameters(npcIds, config.nested)
     target.#startMembers(snapshot, parameters, true, source.id)
-    return { target, parameters, finish: config.finish }
+    if (config.nested) this.#bindings.native?.admitActivityControl(snapshot.events, this.playerId, 'suspend', this.key)
+    return { target, parameters, operation: config.operation, nested: config.nested, label: config.label }
   }
 
-  #handoffStart(snapshot: ActivityWorld, parameters: WorldJsonObject, actionId: string) {
+  #handoffParameters(npcIds: string[], nested: boolean): WorldJsonObject {
+    const candidates = nested ? this.participantSelection?.candidates : undefined
+    return this.participantSelection
+      ? { npcIds: candidates ? npcIds.filter(id => candidates.includes(id)) : npcIds }
+      : {}
+  }
+  matchingAutomaticEntries(parent: ActivityState, events: readonly StoredWorldEvent[], afterSeq: number) {
+    return this.automaticEntries.filter(entry => this.#matchesAutomaticEntry(entry, parent, events, afterSeq))
+  }
+
+  /** An operation uses its committed source phase. A phase-only entry can fire once per visit to that phase. */
+  #matchesAutomaticEntry(
+    entry: ActivityRuntime['automaticEntries'][number],
+    parent: ActivityState,
+    events: readonly StoredWorldEvent[],
+    afterSeq: number,
+  ): boolean {
+    if (!entry.operation && parent.game.phase !== entry.phase) return false
+    let previous: ActivityState | undefined
+    let triggered = false,
+      visited = false,
+      awaitingProgress = false
+    for (const event of events) {
+      if (event.eventType !== 'activity.updated') continue
+      const data = object(event.data),
+        state = data.state as ActivityState
+      // Let a freshly opened nested scene have the foreground before considering another automatic opening.
+      if (event.seq > afterSeq && state.waitingFor?.id === parent.id && data.operation === 'suspend')
+        awaitingProgress = true
+      if (state.id !== parent.id) continue
+      if (state.game.phase !== entry.phase) visited = false
+      if (state.waitingFor?.key === entry.target) visited = true
+      if (event.seq > afterSeq) {
+        if (data.operation === 'resume' || data.operation === 'nested-return-deferred') awaitingProgress = true
+        else if (data.operation !== 'start') awaitingProgress = false
+        triggered = Boolean(
+          entry.operation &&
+            data.operation === entry.operation &&
+            data.actorId === this.playerId &&
+            previous?.game.active &&
+            previous.game.phase === entry.phase,
+        )
+      }
+      previous = state
+    }
+    return !awaitingProgress && (entry.operation ? triggered : !visited)
+  }
+  prepareAutomaticEntry(
+    world: ActivityWorld,
+    parent: ActivityState,
+    cycleId: string,
+    entry: ActivityRuntime['automaticEntries'][number],
+  ) {
+    const target = this.#bindings.lookup?.(entry.target)
+    if (!target) throw new TypeError('自动进入的目标活动不存在：' + entry.target)
+    if (this.#bindings.native?.activityControlRejection(world.events, this.playerId, 'suspend', this.key))
+      return undefined
+    const roster = target.#handoffParameters(parent.participants.slice(1), true)
+    const eligible = (snapshot: ActivityWorld) => {
+      const nomination = target.hasAutoStart ? target.autoStartCandidate(snapshot) : undefined
+      if (target.hasAutoStart && !nomination?.met) return undefined
+      const parameters = nomination?.parameters ?? roster
+      return typeof target.#startEligibility(snapshot, parameters, false, parent.id) === 'string'
+        ? undefined
+        : parameters
+    }
+    let parameters = eligible(world)
+    if (!parameters) return undefined
+    const childId = 'activity:' + randomUUID(),
+      actionId = 'nested-entry:' + parent.id + ':' + parent.revision
+    const drafts = this.#nestedPause(world.events, world.headSeq, parent, target.key, childId, actionId + ':suspend')
+    const pausedWorld = activityWorldFromEvents(
+      this.worldPath,
+      this.address,
+      world.headSeq + drafts.length,
+      [...world.events, ...drafts],
+      world.manifest,
+    )
+    parameters = eligible(pausedWorld)
+    if (!parameters) return undefined
+    drafts.push(...target.#handoffStart(pausedWorld, parameters, actionId, childId, cycleId, 'nested'))
+    this.#bindings.native?.validateCandidate([...world.events, ...drafts])
+    return { events: drafts, authority: { source: 'nested-activity-entry', cycleId, activityKey: this.key } }
+  }
+  #nestedPause(
+    events: readonly RulebookEvent[],
+    headSeq: number,
+    parent: ActivityState,
+    childKey: string,
+    childId: string,
+    actionId: string,
+  ) {
+    const paused = { ...suspendedActivity(parent), waitingFor: { key: childKey, id: childId } }
+    const pause = this.#event(paused, '', this.playerId, actionId, 'suspend')
+    return [pause, ...this.#controlEffects(events, headSeq, 'suspend', actionId, [pause], { cause: 'nested' })]
+  }
+  #handoffStart(
+    snapshot: ActivityWorld,
+    parameters: WorldJsonObject,
+    actionId: string,
+    id: string,
+    cycleId?: string,
+    cause: ActivityPoint['cause'] = 'operation',
+  ) {
     let state: ActivityState
     try {
-      state = this.#startState(snapshot, parameters, true)
+      state = this.#startState(snapshot, parameters, cycleId === undefined, id)
     } catch (cause) {
-      throw new TypeError('后续活动未通过开局检查或初始化失败。剧情仍在收尾处，可选择正常结束。', { cause })
+      throw new TypeError('目标活动未通过开局检查或初始化失败，已保留当前进度。', { cause })
     }
-    if (!state.game.active) throw new TypeError('后续活动未能开始，仍可正常结束')
+    if (!state.game.active) throw new TypeError('目标活动未能开始，已保留当前进度')
     const description = this.title + '开始。'
-    const start = this.#event(state, description, this.playerId, actionId, 'start')
+    const update = this.#event(state, description, this.playerId, actionId, 'start')
+    const start =
+      cycleId === undefined
+        ? update
+        : { ...update, data: { ...object(update.data), source: { kind: 'cycle', cycleId } } }
     return [
       start,
-      ...(this.#bindings.native?.deriveActivityControl(
-        snapshot.events,
-        brandId(this.playerId, 'CharacterId'),
-        'start',
-        actionId,
-        [start],
-      ) ?? []),
+      ...this.#controlEffects(snapshot.events, snapshot.headSeq, 'start', actionId, [start], { cause }),
       ...this.#observations(state, this.opening ?? description, this.playerId, actionId, [this.playerId], 'start'),
       ...this.#observations(
         state,
@@ -895,8 +1151,19 @@ export class ActivityRuntime {
         } as WorldJsonObject,
       }
     })
+    const start = { ...event, data: { ...data, source: { kind: 'cycle', cycleId } } as WorldJsonObject }
     const effects = {
-      events: [{ ...event, data: { ...data, source: { kind: 'cycle', cycleId } } as WorldJsonObject }, ...observations],
+      events: [
+        start,
+        ...this.#controlEffects(snapshot.events, snapshot.headSeq, 'start', actionId, [start], {
+          cause: 'automatic',
+          onlyPoints: true,
+          cycleId,
+          cycle: true,
+          cycleMoves: true,
+        }),
+        ...observations,
+      ],
       authority: { source: 'activity-cycle-start', cycleId, activityKey: this.key },
     }
     this.#bindings.native?.validateCandidate([...snapshot.events, ...effects.events])
@@ -907,6 +1174,100 @@ export class ActivityRuntime {
     if (this.#mechanism.canStart) return this.#mechanism.canStart(snapshot.worldView(this.playerId))
     // Older scripts used the nomination conditions for manual starts too.
     return !manual || this.autoStartCandidate(snapshot)?.met !== false
+  }
+  #resumeRejection(state: ActivityState, world: WorldJsonObject): string | undefined {
+    const rejection = this.#mechanism.resume(this.scoped(state, this.playerId), world)
+    if (rejection !== null) {
+      const result = object(rejection)
+      exact(result, ['rejectReason'])
+      if (typeof result.rejectReason !== 'string' || !result.rejectReason.trim() || result.rejectReason.length > 2000)
+        throw new TypeError('活动恢复条件返回无效')
+      return result.rejectReason
+    }
+    if (
+      !this.#mechanism.hasResume() &&
+      state.participants.slice(1).some(id => !(world.characterIds as string[]).includes(id))
+    )
+      return '恢复活动需要与参与者在同一场景'
+    this.#rules.game(state.game, state.participants)
+    return undefined
+  }
+
+  #appendMoveObservations(
+    events: readonly RulebookEvent[],
+    headSeq: number,
+    drafts: WorldEventDraft[],
+    actionId: string,
+  ) {
+    if (!drafts.some(event => event.eventType === 'character.moved')) return
+    const store = new WorldStore(this.worldPath)
+    const availability = new CharacterRuntimeAvailabilityService(this.worldPath)
+    try {
+      const scene = new SceneDecisionService(store, availability)
+      const moves = moveEffects({ scene, address: this.address, events, headSeq, drafts })
+      drafts.push(...moves.transitions)
+      drafts.push(
+        ...otherMoverObservations({
+          scene,
+          address: this.address,
+          roundId: brandId(actionId, 'InteractionRoundId'),
+          actionId,
+          actorId: undefined,
+          moved: moves.moved,
+          before: { events, asOfSeq: headSeq },
+          after: { events: [...events, ...drafts], asOfSeq: headSeq + drafts.length },
+          playerBindings: [],
+          observationId: (mover, observer) => `${actionId}:moved:${mover}:${observer}`,
+        }).events,
+      )
+    } finally {
+      availability.close()
+      store.close()
+    }
+  }
+
+  #controlEffects(
+    events: readonly RulebookEvent[],
+    headSeq: number,
+    operation: string,
+    actionId: string,
+    main: WorldEventDraft[],
+    options?: ActivityDerivation,
+  ) {
+    const derived =
+      this.#bindings.native?.deriveActivityControl(
+        events,
+        brandId(this.playerId, 'CharacterId'),
+        operation,
+        actionId,
+        main,
+        options,
+      ) ?? []
+    this.#appendMoveObservations([...events, ...main], headSeq + main.length, derived, actionId)
+    return derived
+  }
+
+  /** Called only for the exact paused parent of a normally completed child, on the post-child world. */
+  nestedReturn(snapshot: ActivityWorld, parent: ActivityState, actionId: string): WorldEventDraft[] {
+    const actor = this.playerId
+    const resumed = resumedActivity(parent)
+    const reason =
+      this.#bindings.native?.activityControlRejection(snapshot.events, actor, 'resume', this.key)?.message ??
+      this.#resumeRejection(resumed, snapshot.worldView(actor))
+    const { waitingFor: _child, ...paused } = parent
+    const state = reason ? { ...paused, revision: parent.revision + 1 } : resumed
+    const description = reason ? this.title + '暂时无法继续：' + reason : this.title + '继续。'
+    const operation = reason ? 'nested-return-deferred' : 'resume'
+    const update = this.#event(state, description, actor, actionId, operation)
+    const drafts = [
+      update,
+      ...(!reason
+        ? this.#controlEffects(snapshot.events, snapshot.headSeq, 'resume', actionId, [update], { cause: 'nested' })
+        : []),
+      ...this.#observations(state, description, actor, actionId, [actor], operation),
+    ]
+    this.#bindings.native?.validateCandidate([...snapshot.events, ...drafts])
+    return drafts
   }
 
   #manualStartAllowed(snapshot: ActivityWorld): boolean {
@@ -964,7 +1325,9 @@ export class ActivityRuntime {
             return undefined
           }
           let operation = request.operation
-          let handoff: { target: ActivityRuntime; parameters: WorldJsonObject; finish: string } | undefined
+          let handoff:
+            | { target: ActivityRuntime; parameters: WorldJsonObject; operation: string; nested: boolean }
+            | undefined
           if (operation === 'host:handoff') {
             checkActivityRequest(current, request.activityId, request.revision, this.playerId)
             if (foreground?.id !== current.id || Object.keys(request.parameters).length)
@@ -973,7 +1336,7 @@ export class ActivityRuntime {
               current,
               activityWorldFromEvents(this.worldPath, this.address, head.headSeq, events, manifest),
             )
-            operation = handoff.finish
+            operation = handoff.operation
           }
           const actionId = owner + ':action'
           if (['suspend', 'resume', 'abandon', 'escape'].includes(operation))
@@ -1009,32 +1372,17 @@ export class ActivityRuntime {
               state = suspendedActivity(current)
               description = this.title + '已暂停，进度保留，恢复自由互动。'
             } else if (operation === 'abandon') {
+              if (waitingForLiveChild(current, activityProgress(events))) throw new TypeError('请先结束子活动')
               state = abandonedActivity(current)
               description = this.title + '的暂停进度已放弃，已提交的经历仍保留。'
             } else {
               if (foreground || current.suspendedTurn === undefined)
                 throw new TypeError('请先暂停当前活动，或选择有暂停进度的活动')
+              if (waitingForLiveChild(current, activityProgress(events))) throw new TypeError('请先结束子活动')
               state = resumedActivity(current)
               const world = this.#worldView(manifest, events, this.playerId, head.headSeq)
-              const rejection = this.#mechanism.resume(this.scoped(state, this.playerId), world)
-              // A hook may accept remote continuation; without one, retain the original same-scene rule.
-              if (rejection !== null) {
-                const result = object(rejection)
-                exact(result, ['rejectReason'])
-                if (
-                  typeof result.rejectReason !== 'string' ||
-                  !result.rejectReason.trim() ||
-                  result.rejectReason.length > 2000
-                )
-                  throw new TypeError('活动恢复条件返回无效')
-                throw new TypeError(result.rejectReason)
-              }
-              if (
-                this.#mechanism.hasResume() !== true &&
-                state.participants.slice(1).some(id => !(world.characterIds as string[]).includes(id))
-              )
-                throw new TypeError('恢复活动需要与参与者在同一场景')
-              this.#rules.game(state.game, state.participants)
+              const rejection = this.#resumeRejection(state, world)
+              if (rejection) throw new TypeError(rejection)
               description = this.title + '已恢复，继续此前进度。'
             }
             observerIds = [this.playerId]
@@ -1073,36 +1421,22 @@ export class ActivityRuntime {
             observerIds = [...(resolution.observationScope?.recipientIds ?? current.participants)]
             drafts = [...resolution.events]
             // The result may send participants elsewhere: each gets a scene change and is seen leaving and arriving.
-            const scene = new SceneDecisionService(store, availability)
-            const moves = moveEffects({ scene, address: this.address, events, headSeq: head.headSeq, drafts })
-            drafts.push(...moves.transitions)
-            drafts.push(
-              ...otherMoverObservations({
-                scene,
-                address: this.address,
-                roundId: brandId(actionId, 'InteractionRoundId'),
-                actionId,
-                actorId: undefined,
-                moved: moves.moved,
-                before: { events, asOfSeq: head.headSeq },
-                after: { events: [...events, ...(drafts as RulebookEvent[])], asOfSeq: head.headSeq + drafts.length },
-                playerBindings: [],
-                observationId: (moverId, observerId) => `${actionId}:moved:${moverId}:${observerId}`,
-              }).events,
-            )
-            allowedMovers = current.participants
+            this.#appendMoveObservations(events, head.headSeq, drafts, actionId)
+            allowedMovers = [...new Set([...current.participants, ...gameplayMovers(resolution.events)])]
             state = object(drafts[0]!.data).state as ActivityState
             description = String(object(drafts[0]!.data).description)
           }
-          if (!auto && ['start', 'suspend', 'resume', 'abandon'].includes(operation)) {
+          const lifecycleStart = drafts.length
+          if (['start', 'suspend', 'resume', 'abandon'].includes(operation)) {
             drafts.push(
-              ...(this.#bindings.native?.deriveActivityControl(
+              ...this.#controlEffects(
                 events,
-                brandId(this.playerId, 'CharacterId'),
+                head.headSeq,
                 operation,
                 actionId,
                 drafts,
-              ) ?? []),
+                auto === undefined ? undefined : { cause: 'automatic', onlyPoints: true },
+              ),
             )
           } else if (operation !== 'escape') this.#bindings.native?.validateCandidate([...events, ...drafts])
           if (auto && operation !== 'start') throw new TypeError('只有开始可以由宿主自动发出')
@@ -1166,8 +1500,42 @@ export class ActivityRuntime {
             },
           )
           if (handoff) {
-            if (state.game.active || state.game.phase === 'host-aborted' || state.suspendedTurn !== undefined)
-              throw new TypeError('剧情尚未正常结束，无法接力')
+            const childId = 'activity:' + randomUUID()
+            if (handoff.nested) {
+              if (!state.game.active) throw new TypeError('进入子活动的操作须保留父活动的返回阶段和轮次')
+              this.#bindings.native?.admitActivityControl([...events, ...drafts], this.playerId, 'suspend', this.key)
+              drafts.push(
+                ...this.#nestedPause(
+                  [...events, ...drafts],
+                  head.headSeq + drafts.length,
+                  state,
+                  handoff.target.key,
+                  childId,
+                  actionId + ':suspend',
+                ),
+              )
+            } else {
+              if (state.game.active || state.game.phase === 'host-aborted' || state.suspendedTurn !== undefined)
+                throw new TypeError('剧情尚未正常结束，无法接力')
+              // Carry a nested child's return address through an ordinary end-to-start handoff.
+              for (const [key, parent] of activityProgress(events)) {
+                if (parent.waitingFor?.id !== state.id) continue
+                drafts.push(
+                  activityUpdatedEvent({
+                    key,
+                    state: {
+                      ...parent,
+                      revision: parent.revision + 1,
+                      waitingFor: { key: handoff.target.key, id: childId },
+                    },
+                    description: '',
+                    actorId: this.playerId,
+                    actionId: actionId + ':forward',
+                    operation: 'nested-handoff',
+                  }),
+                )
+              }
+            }
             // Recheck manual admission against the source's staged settlement (including moves and items).
             const prefix = [...events, ...drafts]
             const world = activityWorldFromEvents(
@@ -1177,13 +1545,29 @@ export class ActivityRuntime {
               prefix,
               manifest,
             )
-            drafts.push(...handoff.target.#handoffStart(world, handoff.parameters, actionId + ':handoff'))
+            drafts.push(
+              ...handoff.target.#handoffStart(
+                world,
+                handoff.parameters,
+                actionId + ':handoff',
+                childId,
+                undefined,
+                handoff.nested ? 'nested' : 'operation',
+              ),
+            )
             this.#bindings.native?.validateCandidate([...events, ...drafts])
+          } else if (!state.game.active && state.suspendedTurn === undefined && state.game.phase !== 'host-aborted') {
+            drafts.push(...this.#returnAfterEnding(events, drafts, manifest, head.headSeq, actionId))
           }
+          // Lifecycle hooks have already checked their own declared movers in GameplayRuntime.
+          const lifecycleMovers = drafts
+            .slice(lifecycleStart)
+            .filter(e => e.eventType === 'character.moved')
+            .map(e => String(object(e.data).characterId))
           return {
             events: drafts,
             authority: { actorId: this.playerId, request: input, status: 'accepted' },
-            ...(allowedMovers ? { allowedMovers } : {}),
+            allowedMovers: [...(allowedMovers ?? []), ...lifecycleMovers],
           }
         },
       )
@@ -1231,6 +1615,23 @@ export class ActivityRuntime {
       requestId,
       signal,
     )
+  }
+  #returnAfterEnding(
+    events: readonly RulebookEvent[],
+    drafts: readonly WorldEventDraft[],
+    manifest: CompiledWorldManifest,
+    headSeq: number,
+    actionId: string,
+  ): WorldEventDraft[] {
+    const prefix = [...events, ...drafts]
+    const pending = pendingActivityReturn(activityProgress(prefix))
+    if (!pending) return []
+    const parent = this.#bindings.lookup?.(pending[0])
+    if (!parent) throw new TypeError('父活动不可用：' + pending[0])
+    const world = activityWorldFromEvents(this.worldPath, this.address, headSeq + drafts.length, prefix, manifest)
+    const returned = parent.nestedReturn(world, pending[1], actionId + ':return')
+    this.#bindings.native?.validateCandidate([...prefix, ...returned])
+    return returned
   }
   async worldAction(
     action: { actionType: string; parameters: WorldJsonObject },
@@ -1312,37 +1713,62 @@ export class ActivityRuntime {
             description: String(description),
           })
           const operation = String(object(object(action.parameters).definitionRef ?? {}).id).startsWith('activity:')
-          // If the author consumed this publication as an activity step, its own scheduler handles the result.
-          if (freeSpeech && !result.events.some(event => event.eventType === 'activity.updated')) {
-            listeners = drafts.flatMap(draft => {
-              if (draft.eventType !== 'observation.upsert') return []
-              const value = object(object(draft.data).value)
-              const content = value.content as WorldJsonObject | undefined
-              if (
-                value.actionId !== owner ||
-                content?.actorId !== this.playerId ||
-                value.observerId === this.playerId ||
-                typeof value.observerId !== 'string'
-              )
-                return []
-              const speech = content.speech as WorldJsonObject | undefined
-              return speech &&
-                publicationSegments(speech).some(segment => segment.type === 'speech' && segment.text.trim())
-                ? [value.observerId]
-                : []
+          const exprAddressees = result.events
+            .filter(event => event.eventType === 'activity.updated')
+            .flatMap(event => {
+              const expr = object(event.data).scriptedPlayerExpression
+              if (!expr || typeof expr !== 'object' || Array.isArray(expr)) return []
+              const ids = (expr as WorldJsonObject).addresseeIds
+              return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : []
             })
+          // 活动内操作（如赠礼）显式指定回应目标时，只唤醒在场目击到该刺激的目标同伴回应一轮；自由发言则沿用场景广播监听者
+          if (
+            exprAddressees.length > 0 ||
+            (freeSpeech && !result.events.some(event => event.eventType === 'activity.updated'))
+          ) {
+            const targetActionId = exprAddressees.length > 0 ? owner + ':scripted-player' : owner
+            listeners = [
+              ...new Set(
+                drafts.flatMap(draft => {
+                  if (draft.eventType !== 'observation.upsert') return []
+                  const value = object(object(draft.data).value)
+                  const content = value.content as WorldJsonObject | undefined
+                  if (
+                    value.actionId !== targetActionId ||
+                    content?.actorId !== this.playerId ||
+                    value.observerId === this.playerId ||
+                    typeof value.observerId !== 'string'
+                  )
+                    return []
+                  if (exprAddressees.length > 0)
+                    return exprAddressees.includes(value.observerId) ? [value.observerId] : []
+                  const speech = content.speech as WorldJsonObject | undefined
+                  return speech &&
+                    publicationSegments(speech).some(segment => segment.type === 'speech' && segment.text.trim())
+                    ? [value.observerId]
+                    : []
+                }),
+              ),
+            ]
           }
           // An activity operation sent as a world action may move the participants its result names; the player's own
-          // move may bring along whoever the rules walk with her, such as a party.
-          const allowedMovers = operation
+          // move may bring along whoever the rules walk with her, such as a party; registered gameplay modules
+          // (`afterAction` / handlers) may also relocate their declared `physicalEffects.characters`.
+          const returned = result.events.some(event => event.eventType === 'activity.updated')
+            ? this.#returnAfterEnding(events, drafts, context.manifest, head.headSeq, owner)
+            : []
+          drafts.push(...returned)
+          const declaredMovers = gameplayMovers([...result.events, ...returned])
+          const actionMovers = operation
             ? state.participants
             : action.actionType === 'move'
               ? movedAlongWith(result.events, this.playerId)
-              : undefined
+              : []
+          const allowedMovers = [...new Set([...actionMovers, ...declaredMovers])]
           return {
             events: drafts,
             authority: { actorId: this.playerId, action, status: 'accepted' },
-            ...(allowedMovers ? { allowedMovers } : {}),
+            ...(allowedMovers.length ? { allowedMovers } : {}),
           }
         },
       )

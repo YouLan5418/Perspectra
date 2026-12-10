@@ -2,10 +2,78 @@ import {
   brandId,
   type ActivityGame,
   type ActivityState,
+  type ActivityPointEmission,
+  type RulebookEvent,
   type WorldEventDraft,
   type WorldJsonObject,
 } from '@perspectra/sdk/contracts'
+import type { ActivityPoint } from '@perspectra/sdk'
 import { actionObservations } from './action-observations.ts'
+import { activityObject, activityProgress } from './activity-state.ts'
+
+const pointEmissions = new WeakMap<WorldEventDraft, readonly ActivityPointEmission[]>()
+
+/** Emissions belong to the draft being adjudicated. Replay reads only the committed effects. */
+export function attachActivityPoints(
+  draft: WorldEventDraft,
+  points?: readonly ActivityPointEmission[],
+): WorldEventDraft {
+  if (points?.length) pointEmissions.set(draft, points)
+  return draft
+}
+
+export const activityTransitionPoints = [
+  'lifecycle.start',
+  'lifecycle.suspend',
+  'lifecycle.resume',
+  'lifecycle.finish',
+  'phase.enter',
+  'phase.leave',
+]
+
+export function collectActivityPoints(
+  events: readonly RulebookEvent[],
+  main: readonly WorldEventDraft[],
+  cause: ActivityPoint['cause'],
+): ActivityPoint[] {
+  const updates = main.filter(event => event.eventType === 'activity.updated')
+  if (!updates.length) return []
+  const progress = activityProgress(events)
+  const points: ActivityPoint[] = []
+  for (const event of updates) {
+    const data = activityObject(event.data)
+    const key = String(data.activityKey ?? 'default')
+    const state = data.state as ActivityState
+    const previous = progress.get(key)
+    const before = previous?.id === state.id ? previous : undefined
+    progress.set(key, state)
+    if (state.game.phase === 'host-aborted') continue
+    const context = {
+      activityKey: key,
+      activityId: state.id,
+      revision: state.revision,
+      cause,
+      fromPhase: before?.game.phase ?? null,
+      toPhase: state.game.phase,
+      round: state.game.round,
+      turn: state.game.turn,
+    }
+    if (!before && state.game.active) {
+      points.push({ ...context, point: 'lifecycle.start' }, { ...context, point: 'phase.enter' })
+    } else if (before?.game.active && state.suspendedTurn !== undefined) {
+      points.push({ ...context, point: 'lifecycle.suspend' })
+    } else if (before?.suspendedTurn !== undefined && state.game.active) {
+      points.push({ ...context, point: 'lifecycle.resume' })
+    } else if (before?.game.active && !state.game.active) {
+      points.push({ ...context, point: 'phase.leave' }, { ...context, point: 'lifecycle.finish' })
+    } else if (before?.game.active && state.game.active && before.game.phase !== state.game.phase) {
+      points.push({ ...context, point: 'phase.leave' }, { ...context, point: 'phase.enter' })
+    }
+    for (const point of pointEmissions.get(event) ?? [])
+      points.push({ ...context, point: point.id, ...(point.data && { data: point.data }) })
+  }
+  return points
+}
 
 /** A request is live only against the committed state it was offered from, and only for a participant. */
 export function checkActivityRequest(
@@ -38,14 +106,14 @@ export function suspendedActivity(state: ActivityState): ActivityState {
 
 export function resumedActivity(state: ActivityState): ActivityState {
   if (state.suspendedTurn === undefined) throw new TypeError('只能恢复暂停中的活动')
-  const { suspendedTurn, ...saved } = state
+  const { suspendedTurn, waitingFor: _child, ...saved } = state
   return { ...saved, revision: state.revision + 1, game: { ...state.game, active: true, turn: suspendedTurn } }
 }
 
 /** Giving up paused progress keeps what was already committed. */
 export function abandonedActivity(state: ActivityState): ActivityState {
   if (state.suspendedTurn === undefined) throw new TypeError('只能放弃暂停中的活动')
-  const { suspendedTurn: _turn, ...saved } = state
+  const { suspendedTurn: _turn, waitingFor: _child, ...saved } = state
   return {
     ...saved,
     revision: state.revision + 1,

@@ -16,6 +16,7 @@ export function createActivityRound(input: {
   readonly turn: ActivationTurn
   readonly world: WorldReader
   readonly resultUnknown: () => boolean
+  readonly enterAfterTurn?: (signal: AbortSignal) => Promise<'changed' | 'waiting' | 'limit'>
 }): ExecutionSchedulerRound | undefined {
   const { activity, settings, address, signal, store, turn, world, resultUnknown } = input
   let selected = activity?.schedule()
@@ -53,10 +54,13 @@ export function createActivityRound(input: {
         running = true
         try {
           const result = await turn.run(id, options)
-          selected =
-            signal.aborted || options?.signal?.aborted || resultUnknown()
-              ? undefined
-              : activity!.outcome(result as unknown as WorldJsonObject)
+          if (signal.aborted || options?.signal?.aborted || resultUnknown()) selected = undefined
+          else {
+            const progress = await input.enterAfterTurn?.(options?.signal ?? signal)
+            if (progress === 'limit') selected = undefined
+            else if (progress === 'changed') selected = activity!.schedule()
+            else selected = activity!.outcome(result as unknown as WorldJsonObject)
+          }
           return result
         } finally {
           running = false

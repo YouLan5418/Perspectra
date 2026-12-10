@@ -21,8 +21,6 @@ const cwd = join(work, '工作目录')
 await mkdir(cwd)
 const source = join(work, '我的游戏')
 await cp(resolve('examples/world-packs/hand-in-hand'), source, { recursive: true })
-// A compiler check must read this asset without running it.
-await writeFile(join(source, 'scripts/status.js'), 'throw new Error("CLI must not execute gameplay scripts")\n')
 const env = {
   ...process.env,
   PATH: '',
@@ -77,7 +75,19 @@ const packageJson = JSON.parse(await readFile('package.json', 'utf8'))
 assert.equal(version.version, packageJson.version)
 assert.equal(version.sourceSchemaVersion, 'worldpack-source/v5')
 assert.equal((await success(['--help'])).command, 'help')
+const statusPath = join(source, 'scripts/status.js')
+const statusScript = await readFile(statusPath, 'utf8')
+await writeFile(statusPath, 'throw new Error("invalid status definition")\n')
+const badStatus = await run(['validate', source])
+assert.equal(badStatus.code, 1)
+assert.match(badStatus.result.message, /invalid status definition/u)
+// Validation loads the declared definitions, while resolving an action belongs to play.
+await writeFile(
+  statusPath,
+  statusScript + '\nglobalThis.statusScript.resolve = () => { throw Error("unexpected play") }\n',
+)
 assert.equal((await success(['validate', source])).status, 'valid')
+await writeFile(statusPath, statusScript)
 const report = (await success(['test', source])).report
 assert.equal(report.status, 'compiled')
 assert.equal(report.assertionsExecuted, 0)
@@ -130,7 +140,7 @@ console.log(
       'schema',
       'references',
       'missing-source',
-      'scripts-not-executed',
+      'status-definition-validated-without-resolving-actions',
       'editor-records',
       'simulate',
     ],

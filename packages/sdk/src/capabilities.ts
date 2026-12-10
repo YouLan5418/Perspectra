@@ -47,7 +47,7 @@ export interface CapabilityWorld {
   ) => Promise<CapabilitySubmissionReceipt>
 }
 export interface CapabilityService {
-  /** Host action ID, when invoked by a declared game action. Correlation only, not a retry guarantee. */
+  /** Host action ID correlates an attempt with its committed observation, when available. Not a retry guarantee. */
   invoke(
     method: string,
     args: WorldJsonObject,

@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>世界包、玩法与核心 · Perspectra</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f6f8fa;
+      --ink: #172e40;
+      --muted: #456071;
+      --line: #c1cdd4;
+      --blue: #234e7b;
+      --teal: #08635b;
+      --purple: #60437f;
+      --amber: #875621;
+      --mono: "IBM Plex Mono", Consolas, "Microsoft YaHei", monospace;
+      font: 16px/1.55 "Inter", "Microsoft YaHei UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; color: var(--ink); background: var(--paper); }
+    main { max-width: 1460px; margin: 0 auto; padding: 24px clamp(18px, 3.4vw, 55px) 25px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 20px; border-bottom: 1px solid var(--line); padding-bottom: 13px; }
+    .brand { display: flex; align-items: center; gap: 12px; font-size: 14px; color: var(--muted); }
+    .brand b { color: var(--ink); font-size: 18px; letter-spacing: -.5px; }
+    .prism { display: inline-block; width: 19px; height: 19px; transform: rotate(-7deg) skewY(-17deg); border: 2px solid var(--teal); box-shadow: inset 4px 0 var(--paper), inset 7px 0 var(--teal); }
+    nav { display: flex; gap: 6px; font-size: 14px; }
+    nav a { text-decoration: none; color: var(--muted); padding: 3px 10px; border-radius: 4px; }
+    nav [aria-current] { background: #dfe9ee; color: #213f54; font-weight: 700; }
+    a { color: var(--blue); text-underline-offset: 3px; }
+    a:hover { text-decoration: underline; }
+    :focus-visible { outline: 3px solid #aa520c; outline-offset: 3px; }
+    h1, h2, h3, p, figure, dl, dd, ol { margin: 0; }
+    .heading { padding: 22px 0 20px; }
+    h1 { font-size: clamp(29px, 3.05vw, 46px); letter-spacing: -.045em; line-height: 1.2; }
+    .heading p { margin-top: 8px; color: var(--muted); font-size: clamp(15px, 1.15vw, 17px); }
+    h2 { font-size: 20px; letter-spacing: -.035em; line-height: 1.35; }
+    h3 { font-size: 15px; line-height: 1.45; }
+    code { font-family: var(--mono); font-size: .94em; overflow-wrap: anywhere; }
+    .diagram { background-color: #edf2f5; background-image: radial-gradient(#c1cdd3 .75px, transparent .9px); background-size: 13px 13px; border: 1px solid #bac9d0; border-radius: 8px; padding: clamp(15px, 1.65vw, 25px); }
+    .source { margin-top: 15px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; }
+    summary { padding: 10px 0 5px; cursor: pointer; width: fit-content; color: var(--blue); font-weight: 600; }
+    .source ul { display: flex; flex-wrap: wrap; gap: 5px 24px; list-style: none; padding: 0; margin: 8px 0; }
+    @media (max-width: 650px) {
+      main { padding: 15px 12px; }
+      header { flex-wrap: wrap; gap: 7px 15px; }
+      .brand { gap: 8px; }
+      nav { font-size: 13px; }
+      nav a { padding: 3px 6px; }
+      .heading { padding: 19px 0 15px; }
+    }
+    @page { size: A3 landscape; margin: 9mm; }
+    @media print {
+      * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      body { background: white; }
+      main { max-width: none; padding: 0; }
+      nav, .source { display: none; }
+      .diagram { break-inside: avoid; }
+    }
+    .layers { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 26px minmax(200px, .66fr); grid-template-rows: auto auto auto auto auto; column-gap: 0; }
+    .card { min-width: 0; background: white; border: 1px solid #b8c7d0; border-radius: 5px; padding: 13px 16px; }
+    .card p, .wiring p { color: var(--muted); font-size: 14px; }
+    .pack { grid-area: 1 / 1 / 2 / 3; display: flex; align-items: center; gap: 12px 27px; border-left: 5px solid #7b6494; background: #fcfaff; }
+    .pack h2 { color: var(--purple); white-space: nowrap; }
+    .pack b { font-weight: 600; color: #3b3546; }
+    .pack p + p { margin-top: 2px; }
+    .wire { display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 12px; font-weight: 600; color: #425e70; min-height: 34px; }
+    .wire i { display: block; align-self: stretch; width: 1.5px; background: currentColor; position: relative; flex-shrink: 0; }
+    .wire i::after { content: ""; position: absolute; left: -3px; bottom: 2px; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+    .wire .up::after { top: 2px; bottom: auto; transform: rotate(225deg); }
+    .pick { grid-area: 2 / 1; }
+    .require { grid-area: 2 / 2; }
+    .rules { grid-area: 3 / 1; margin-right: 7px; border-top: 3px solid #796092; }
+    .providers { grid-area: 3 / 2; margin-left: 7px; border-top: 3px solid #547b99; }
+    .rules h2 { color: var(--purple); }
+    .providers h2 { color: var(--blue); }
+    .card .desc { margin-top: 4px; }
+    .row-list { margin-top: 9px; }
+    .row-list > div { padding: 5px 0; border-top: 1px solid #dbe2e7; }
+    .row-list dt { color: var(--ink); font-size: 14px; font-weight: 700; }
+    .row-list dd { font-size: 13px; color: var(--muted); }
+    .effect { grid-area: 4 / 1; }
+    .read { grid-area: 4 / 2; }
+    .core { grid-area: 5 / 1 / 6 / 3; padding: 13px 17px 16px; background: #194d4a; border-color: #194d4a; color: #fff; }
+    .core h2 { color: #fff; }
+    .core-items { margin-top: 10px; display: grid; grid-template-columns: 1fr 1.1fr 1.1fr; gap: 12px; }
+    .core-items div { border-left: 1px solid #669491; padding-left: 12px; }
+    .core-items div:first-child { border: 0; padding-left: 0; }
+    .core-items dt { color: white; font-size: 15px; font-weight: 700; }
+    .core-items dd { font-size: 13px; color: #e2f2ed; margin-top: 2px; }
+    .wiring { grid-area: 1 / 4 / 6 / 5; align-self: stretch; min-width: 0; padding: 14px 17px; background: #f8f3e9; border: 1px solid #c8b79b; border-left: 4px solid #98713f; border-radius: 5px; position: relative; }
+    .wiring::before { content: ""; width: 26px; border-top: 1px dashed #937042; position: absolute; left: -30px; top: 50%; }
+    .wiring h2 { color: #725022; }
+    .wiring > p { color: #645a4e; margin-top: 5px; }
+    .wiring dl { margin-top: 14px; display: grid; gap: 14px; }
+    .wiring dl > div { border-top: 1px solid #d8cab5; padding-top: 8px; }
+    .wiring dt { font-size: 15px; font-weight: 700; color: #674b2a; }
+    .wiring dd { font-size: 14px; color: #594e42; margin-top: 3px; }
+    .example { margin-top: 17px; padding-top: 14px; border-top: 1px solid var(--line); display: grid; align-items: start; grid-template-columns: auto 1fr; gap: 12px 22px; }
+    .example h2 { font-size: 18px; }
+    .example h2 code { display: block; color: var(--muted); font-size: 12px; font-weight: 400; letter-spacing: 0; margin-top: 3px; }
+    .trace { list-style: none; display: grid; grid-template-columns: repeat(4, 1fr); gap: 17px; padding: 0; counter-reset: stage; }
+    .trace li { position: relative; padding-left: 25px; counter-increment: stage; }
+    .trace li::before { content: counter(stage); position: absolute; left: 0; top: 3px; display: grid; place-content: center; width: 18px; height: 18px; border-radius: 50%; background: #d9e8e4; color: #255b53; font: 700 11px var(--mono); }
+    .trace strong { font-size: 14px; }
+    .trace p { margin-top: 1px; font-size: 13px; color: var(--muted); }
+    @media screen and (max-width: 960px) {
+      .layers { grid-template-columns: 1fr 1fr; row-gap: 0; }
+      .wiring { grid-area: 6 / 1 / 7 / 3; margin-top: 15px; }
+      .wiring::before { display: none; }
+      .wiring dl { grid-template-columns: repeat(3, 1fr); }
+      .example { grid-template-columns: 1fr; }
+    }
+    @media screen and (max-width: 650px) {
+      .layers { display: flex; flex-direction: column; gap: 10px; }
+      .pack { display: block; }
+      .pack h2 { margin-bottom: 5px; }
+      .rules, .providers, .wiring { margin: 0; }
+      .wire { display: none; }
+      .core-items, .wiring dl { grid-template-columns: 1fr; gap: 7px; }
+      .core-items div { padding-left: 0; border: 0; }
+      .core-items dd { margin: 0; }
+      .trace { grid-template-columns: 1fr 1fr; gap: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="brand"><span class="prism" aria-hidden="true"></span><b>Perspectra</b><span>引擎架构</span></div>
+      <nav aria-label="架构图"><a href="runtime-processes.html">运行进程</a><a href="gameplay-layers.html" aria-current="page">玩法分层</a></nav>
+    </header>
+    <div class="heading">
+      <h1>世界包、玩法与核心</h1>
+      <p>玩家选择「牵起同行者的手」时，世界包给出玩法，规则检查两人能否接触。核心提交成功后，牵手才成为这个世界的事实。</p>
+    </div>
+    <figure class="diagram layers" aria-label="世界包显式选择玩法，宿主装配能力，核心按权限执行并提交">
+      <section class="card pack">
+        <h2>游戏包</h2>
+        <div>
+          <p><b>角色、地点、物品、文档、美术与玩法配置</b></p>
+          <p><code>worldpack.source.json</code> 用 <code>plugins</code> 选玩法，<code>scripts.gameplay</code> 指定包内脚本，可用 <code>services</code> 指定必需的能力实现。</p>
+        </div>
+      </section>
+      <div class="wire pick"><i aria-hidden="true"></i>选择与注册</div>
+      <div class="wire require"><i aria-hidden="true"></i>核对所需服务</div>
+      <section class="card rules">
+        <h2>玩法与策略</h2>
+        <p class="desc">包内脚本和原生玩法共用 SDK 定义。玩法描述角色可以尝试什么，以及如何裁定。</p>
+        <dl class="row-list">
+          <div><dt>状态、操作与活动</dt><dd>声明参数、可见选项、结果与表现。</dd></div>
+          <div><dt>限制、处理器与钩子</dt><dd>限制通过后由唯一处理器裁定。<code>afterAction</code> 可派生一层效果，<code>onCycleEnd</code> 在符合条件的周期末结算。</dd></div>
+          <div><dt>可选官方玩法</dt><dd>RPG、TRPG、世界事件，按包内清单启用。</dd></div>
+        </dl>
+      </section>
+      <section class="card providers">
+        <h2>可替换的能力服务</h2>
+        <p class="desc">服务按实例打开。调度器给角色行动机会，角色依据自己知道的信息决定如何回应。</p>
+        <dl class="row-list">
+          <div><dt>调度、角色循环与决策</dt><dd>分配机会，组织上下文，调用模型。</dd></div>
+          <div><dt>知识与长期记忆</dt><dd>筛选可见设定，从角色授权经历中召回记忆。</dd></div>
+          <div><dt>状态、活动、通信与节奏</dt><dd>按选定机制计算选项、约束与候选结果。</dd></div>
+        </dl>
+      </section>
+      <div class="wire effect"><i aria-hidden="true"></i>候选效果交由核心验证</div>
+      <div class="wire read"><i class="up" aria-hidden="true"></i>按角色提供授权视图</div>
+      <section class="card core">
+        <h2>核心 · 权限、执行与世界事实</h2>
+        <dl class="core-items">
+          <div><dt>执行资格</dt><dd>核对主体、激活次数、并发与期限。</dd></div>
+          <div><dt>规则与观察</dt><dd>检查效果、归属和受众，限制私有信息的交付。</dd></div>
+          <div><dt>原子提交</dt><dd>校验分支前缀与写租约，<code>WorldStore.commitRound</code> 写入事件日志。</dd></div>
+        </dl>
+      </section>
+      <aside class="wiring">
+        <h2>宿主如何装配</h2>
+        <p><code>apps/host</code> 连接世界包、能力服务和核心执行入口。</p>
+        <dl>
+          <div><dt>载入内容</dt><dd>编译源包，按锁定的文件摘要载入脚本，校验插件选择与配置。</dd></div>
+          <div><dt>打开实例服务</dt><dd><code>assembleRoleplay</code> 组合默认能力。Cordis Context 隔离服务绑定，实例 Fiber 管理释放。</dd></div>
+          <div><dt>交付授权输入</dt><dd>绑定实际行动者，向角色提供已知状态。可信规则可读取裁定所需的真值。玩法接口返回候选效果，提交权由核心持有。</dd></div>
+        </dl>
+      </aside>
+    </figure>
+    <section class="example" aria-label="牵手玩法的实际数据流">
+      <h2>一次牵手<code>hand-in-hand</code></h2>
+      <ol class="trace">
+        <li><strong>玩家选择</strong><p>从可用动作中选同行者，发起牵手。</p></li>
+        <li><strong>脚本裁定</strong><p>检查双方同地点、同场景，且尚未牵手。</p></li>
+        <li><strong>核心提交</strong><p>同时更新双方的接触状态和相应观察。</p></li>
+        <li><strong>角色回应</strong><p>同行者随后可以说话、松手或保持沉默。</p></li>
+      </ol>
+    </section>
+    <details class="source"><summary>查看这张图对应的源码</summary>
+      <ul>
+        <li><a href="../../../../examples/world-packs/hand-in-hand/worldpack.source.json">示例包清单</a></li>
+        <li><a href="../../../../examples/world-packs/hand-in-hand/scripts/gameplay.cjs">牵手脚本</a></li>
+        <li><a href="../../../../packages/world-pack/src/composition.ts">插件选择与服务要求</a></li>
+        <li><a href="../../../../apps/host/src/runtime/pack-content.ts">玩法脚本装载</a></li>
+        <li><a href="../../../../apps/host/src/official-bundle.ts">官方组合</a></li>
+        <li><a href="../../../../packages/core/src/runtime/instance-scope.ts">实例生命周期</a></li>
+        <li><a href="../../../../packages/sdk/src/gameplay.ts">共同玩法定义</a></li>
+        <li><a href="../../../../packages/core/src/application/gameplay-runtime.ts">玩法执行</a></li>
+        <li><a href="../../../../packages/core/src/application/execution-engine.ts">执行预算</a></li>
+        <li><a href="../../../../packages/core/src/store/world-store.ts">事实提交</a></li>
+      </ul>
+    </details>
+  </main>
+</body>
+</html>

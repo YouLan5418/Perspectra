@@ -15,6 +15,14 @@ export type ActivityState = WorldJsonObject & {
   participants: string[]
   game: ActivityGame
   suspendedTurn?: string
+  /** Host-owned link while this suspended instance is waiting for a child. */
+  waitingFor?: { key: string; id: string }
+}
+
+/** An explicitly public payload for a point declared by the activity. */
+export interface ActivityPointEmission {
+  readonly id: string
+  readonly data?: WorldJsonObject
 }
 
 export type ActivityPolicy = WorldJsonObject & {

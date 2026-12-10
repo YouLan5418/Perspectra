@@ -1,5 +1,7 @@
 # 当前 Interaction
 
+例如角色答应把票送到茶室，后来听见敲门。角色契约引导它先读 `context.stimulus`，遇到历史引用就读指定条目，再按需要核对目标、承诺的内容和状态。甜蜜日常的角色预设区分物品的当前保管与上次观察。固定对白从本步的 `speechChoices` 原样选；短信等交互沿用同一选项的三个标识，正文按 `argumentSchema` 填写。若私聊对象正确、正文为空，格式重试只指出 `/segments/0/text`；尚未投递的消息不会进入历史。修改与离线样例见[系统提示词复验](../studies/system-prompt-review-20261122.md#六项修改后的离线复验)。
+
 2026-11-05 M5：例如后室同伴收到玩家短信后，自主处理自己的目标。通信选项与消息计算由 ctx.communication 提供，自主配置、触发频率和许可由 ctx.autonomy 提供；两者不直接提交事件。CommunicationRules 与执行适配绑定真实收发者，AutonomyRuntime 提取交易摘要并检查声明范围，机会继续交现有 scheduler／characterLoop。源码与验证边界见[M5 记录](../studies/2026-11-core-migration-m5.md)。
 
 2026-11-04 M2：例如作者只需要实体与普通发言，可显式选择空交互目录；源包、编译目录和存档读取均允许它，未安装的非空选择仍拒绝。核心应用与默认桌面组合均不再提供基础交互包，牵手由世界包脚本显式定义。物品变更由核心 [item-effects](../../../packages/core/src/application/item-effects.ts)校验后提交，具体玩法仍来自作者规则；范围见[M2 记录](../studies/2026-11-core-migration-m2.md)。

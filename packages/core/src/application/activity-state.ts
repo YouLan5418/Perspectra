@@ -3,6 +3,7 @@ import {
   canonicalizeWorldJson,
   type ActivityGame as Game,
   type ActivityState,
+  type ActivityPointEmission,
   type ActivityPolicy as Policy,
   type ActivityOperation as Operation,
   type WorldJsonObject,
@@ -44,6 +45,32 @@ const object = activityObject,
   exact = activityExact,
   strings = activityStrings,
   json = activityJson
+
+export function isActivityPointId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z][a-z0-9-]{0,63}$/u.test(value)
+}
+
+export function activityPointIds(value: unknown, label = '活动挂载点'): string[] {
+  const ids = value === undefined ? [] : strings(value)
+  if (ids.length > 32 || !ids.every(isActivityPointId)) throw new TypeError(label + '声明无效')
+  return ids
+}
+
+export function activityPointEmissions(value: unknown, declared: readonly string[]): ActivityPointEmission[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > declared.length) throw new TypeError('活动挂载点列表无效')
+  const points = value.map(raw => {
+    const point = object(raw)
+    const hasData = Object.hasOwn(point, 'data')
+    exact(point, hasData ? ['id', 'data'] : ['id'])
+    if (typeof point.id !== 'string' || !declared.includes(point.id)) throw new TypeError('活动挂载点未声明')
+    const data = hasData ? object(point.data) : undefined
+    if (data && canonicalizeWorldJson(data).length > 4096) throw new TypeError('活动挂载点数据过长')
+    return { id: point.id, ...(data && { data: structuredClone(data) }) }
+  })
+  if (new Set(points.map(point => point.id)).size !== points.length) throw new TypeError('活动挂载点重复触发')
+  return points
+}
 /** Latest committed progress for each script; paused activities do not occupy the foreground. */
 export function activityProgress(events: readonly RulebookEvent[]): Map<string, ActivityState> {
   const progress = new Map<string, ActivityState>()
@@ -59,11 +86,38 @@ export function activityProgress(events: readonly RulebookEvent[]): Map<string, 
   return progress
 }
 
+export function waitingForLiveChild(state: ActivityState, progress: ReadonlyMap<string, ActivityState>): boolean {
+  if (!state.waitingFor) return false
+  const child = progress.get(state.waitingFor.key)
+  return child?.id === state.waitingFor.id && (child.game.active || child.suspendedTurn !== undefined)
+}
+
+/** The saved instance id distinguishes this visit from a later run of the same child script. */
+export function pendingActivityReturn(
+  progress: ReadonlyMap<string, ActivityState>,
+): [string, ActivityState] | undefined {
+  if ([...progress.values()].some(state => state.game.active)) return undefined
+  for (const [key, parent] of progress) {
+    if (!parent.waitingFor) continue
+    const child = progress.get(parent.waitingFor.key)
+    if (child?.id === parent.waitingFor.id && child.suspendedTurn === undefined && child.game.phase !== 'host-aborted')
+      return [key, parent]
+  }
+  return undefined
+}
+
+type ActivityHandoff = { phase: string; target: string } & (
+  | { autoEnter: true; nested: true; operation?: string }
+  | { autoEnter: false; nested: boolean; operation: string; label: string }
+)
+
 /** Existing activity event shape and authorized projections; never evaluates a script. */
 export class ActivityStateRules {
   readonly #validators = new Map<string, ReturnType<Ajv['compile']>>()
   readonly operations: Operation[]
-  readonly handoff?: { phase: string; finish: string; target: string; label: string }
+  readonly points: readonly string[]
+  readonly steps: readonly string[]
+  readonly handoffs: readonly ActivityHandoff[]
   readonly title: string
   readonly opening: string | undefined
   readonly readsStatus: boolean
@@ -89,11 +143,15 @@ export class ActivityStateRules {
       'title',
       Object.hasOwn(definition, 'participants') ? 'participants' : 'npcIds',
       'operations',
+      ...(Object.hasOwn(definition, 'points') ? ['points'] : []),
+      ...(Object.hasOwn(definition, 'steps') ? ['steps'] : []),
       ...(Object.hasOwn(definition, 'readsStatus') ? ['readsStatus'] : []),
       ...(Object.hasOwn(definition, 'readsScene') ? ['readsScene'] : []),
       ...(Object.hasOwn(definition, 'handoff') ? ['handoff'] : []),
       ...(Object.hasOwn(definition, 'opening') ? ['opening'] : []),
     ])
+    this.points = activityPointIds(definition.points)
+    this.steps = activityPointIds(definition.steps, '活动自动步骤')
     if (
       typeof definition.title !== 'string' ||
       definition.title.length > 80 ||
@@ -166,10 +224,21 @@ export class ActivityStateRules {
       this.#validators.set(op.id, ajv.compile(schema))
       return { id: op.id, label: op.label, requiresTurn: op.requiresTurn, schema, quick: op.quick === true }
     })
-    if (definition.handoff !== undefined) {
-      const h = object(definition.handoff)
-      exact(h, ['phase', 'finish', 'target', 'label'])
-      const op = this.operations.find(op => op.id === h.finish)
+    const handoffs = Array.isArray(definition.handoff)
+      ? definition.handoff
+      : definition.handoff === undefined
+        ? []
+        : [definition.handoff]
+    const phasesWithHandoffs = new Set<string>()
+    this.handoffs = handoffs.map((raw): ActivityHandoff => {
+      const h = object(raw)
+      const autoEnter = h.autoEnter === true
+      const nested = autoEnter || Object.hasOwn(h, 'enter')
+      if (Object.hasOwn(h, 'autoEnter') && (typeof h.autoEnter !== 'boolean' || !nested))
+        throw new TypeError('autoEnter 仅用于嵌套活动，须为布尔值')
+      const fields = ['phase', 'target', 'label', 'autoEnter', nested ? 'enter' : 'finish']
+      if (Object.keys(h).some(key => !fields.includes(key))) throw new TypeError('活动交接字段不合法')
+      const op = this.operations.find(op => op.id === (nested ? h.enter : h.finish))
       if (
         typeof h.phase !== 'string' ||
         !h.phase.trim() ||
@@ -178,17 +247,21 @@ export class ActivityStateRules {
         typeof h.target !== 'string' ||
         !/^[a-z][a-z0-9-]{0,40}$/u.test(h.target) ||
         h.target === key ||
-        typeof h.label !== 'string' ||
-        !h.label.trim() ||
-        h.label.length > 80 ||
-        !op ||
-        op.id === 'escape' ||
-        op.quick ||
-        !this.validArguments(op.id, {})
+        (h.label !== undefined && (typeof h.label !== 'string' || !h.label.trim() || h.label.length > 80))
       )
-        throw new TypeError('活动接力须声明收尾阶段、可无参数执行的结束操作、其他目标活动和玩家选项名称')
-      this.handoff = { phase: h.phase, finish: op.id, target: h.target, label: h.label }
-    }
+        throw new TypeError('活动交接的阶段、目标或选项名称无效')
+      if (phasesWithHandoffs.has(h.phase)) throw new TypeError('同一个阶段只能声明一个活动交接入口')
+      phasesWithHandoffs.add(h.phase)
+      if (autoEnter) {
+        if (Object.hasOwn(h, 'enter') && (!op || op.id === 'escape'))
+          throw new TypeError('自动进入须指定有效的父活动操作')
+        return { phase: h.phase, target: h.target, nested: true, autoEnter, ...(op && { operation: op.id }) }
+      } else {
+        if (!op || op.id === 'escape' || op.quick || !this.validArguments(op.id, {}) || typeof h.label !== 'string')
+          throw new TypeError('手动交接需要可无参数执行的操作与按钮名称')
+        return { phase: h.phase, target: h.target, operation: op.id, label: h.label, nested, autoEnter }
+      }
+    })
   }
   game(value: unknown, participants: string[]): Game {
     const game = object(value)
@@ -238,6 +311,7 @@ export class ActivityStateRules {
       'participants',
       'game',
       ...(Object.hasOwn(state, 'suspendedTurn') ? ['suspendedTurn'] : []),
+      ...(Object.hasOwn(state, 'waitingFor') ? ['waitingFor'] : []),
     ])
     const participants = strings(state.participants)
     if (
@@ -253,6 +327,18 @@ export class ActivityStateRules {
       (object(state.game).active !== false || !participants.includes(String(state.suspendedTurn)))
     )
       throw new TypeError('暂停活动状态损坏')
+    if (state.waitingFor !== undefined) {
+      const link = object(state.waitingFor)
+      exact(link, ['key', 'id'])
+      if (
+        state.suspendedTurn === undefined ||
+        typeof link.key !== 'string' ||
+        typeof link.id !== 'string' ||
+        !link.id ||
+        link.key === this.key
+      )
+        throw new TypeError('嵌套活动的返回点损坏')
+    }
     return state as ActivityState
   }
   scoped(state: ActivityState, actorId: string): WorldJsonObject {

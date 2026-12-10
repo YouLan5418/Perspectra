@@ -1,4 +1,5 @@
 import type { ActivitiesInstance, ActivityInstance, ActivitySource } from '@perspectra/sdk'
+import type { ActivityState, StatusTruth, WorldJsonObject } from '@perspectra/sdk/contracts'
 import {
   callPluginForValue,
   hostCapability,
@@ -35,7 +36,8 @@ export function guardedActivities(
     if (
       !declared.delete(entry.key) ||
       typeof entry.hasAutoStart !== 'boolean' ||
-      (entry.canStart !== undefined && typeof entry.canStart !== 'function')
+      (entry.canStart !== undefined && typeof entry.canStart !== 'function') ||
+      (entry.advance !== undefined && typeof entry.advance !== 'function')
     )
       throw invalidPluginResult(context, providerId, 'open:entries')
     for (const method of [
@@ -88,6 +90,14 @@ export function guardedActivities(
         guard('published', entry.key, () =>
           entry.published(structuredClone(state), actorId, structuredClone(publication)),
         ),
+      ...(entry.advance
+        ? {
+            advance: (state: ActivityState, world: WorldJsonObject, truth: StatusTruth | null) =>
+              guard('advance', entry.key, () =>
+                entry.advance!(structuredClone(state), structuredClone(world), structuredClone(truth)),
+              ),
+          }
+        : {}),
       resume: (scoped, world) =>
         guard('resume', entry.key, () => entry.resume(structuredClone(scoped), structuredClone(world))),
       autoStart: (truth, world, previous) =>

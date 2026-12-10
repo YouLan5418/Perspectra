@@ -378,6 +378,40 @@ it('correlates an outbound capability with the authoritative game action ID', as
   }
 }, 60_000)
 
+it('keeps a confirmed external refusal local and permits a subsequent deliberate action', async () => {
+  const actionIds: (string | undefined)[] = []
+  const f = await fixture({
+    provider: provider(async (_method, _args, actorId, _signal, actionId) => {
+      actionIds.push(actionId)
+      if (actionIds.length === 1) return { completion: 'rejected', data: null }
+      return { completion: 'completed', data: { confirmed: true, actorId } }
+    }),
+  })
+  const head = f.events().length
+  await expect(f.act('请求设备确认')).rejects.toThrow('外部程序已拒绝')
+  expect(f.events()).toHaveLength(head)
+  expect(f.truth().characters[PLAYER]!['greetings-count']).toBe(0)
+  await f.act('请求设备确认')
+  f.setMode('perform')
+  await f.ask(ALLY)
+  expect(actionIds).toHaveLength(3)
+  expect(new Set(actionIds).size).toBe(3)
+  for (const [actor, actionId] of [
+    [PLAYER, actionIds[1]],
+    [ALLY, actionIds[2]],
+  ]) {
+    expect(typeof actionId).toBe('string')
+    expect(
+      f.events().some(event => {
+        if (event.eventType !== 'observation.upsert') return false
+        const observation = obj(obj(event.data).value)
+        return observation.observerId === actor && observation.actionId === actionId
+      }),
+    ).toBe(true)
+  }
+  expect(f.truth().characters[PLAYER]!['greetings-count']).toBe(1)
+}, 60_000)
+
 it('rolls back invalid completion effects and prevents repeating an external effect after a local failure', async () => {
   let calls = 0
   const f = await fixture({

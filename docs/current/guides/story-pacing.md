@@ -108,7 +108,40 @@ globalThis.pacingScript = {
 
 察觉要和她的处境相符。程序不检查文字和位置是否矛盾：写“你瞥见屋主看手机”，却在她不在屋主身边时也发给她，她就会记住一件没发生过的事。用 `world.places` 判断她在不在场。
 
-## 5. 怎么检查
+## 5. 在睡前或章节结束时反思
+
+例如，玩家按下「睡觉」把时段切到深夜后，见证转场的 NPC 可以把当天的约定留作次日待办。在 `worldpack.source.json` 的 `assetFiles` 登记 `cognition-reflection.json`。
+
+```json
+{
+  "maxCallsPerCycle": 4,
+  "triggers": [
+    { "kind": "status", "key": "slot", "to": "深夜", "actors": "present" },
+    { "kind": "world-event", "key": "festival-outage", "actors": "witnesses" },
+    { "kind": "activity-end", "key": "hotpot", "actors": "witnesses" },
+    { "kind": "conversation", "minimumObservations": 10, "channels": ["speech", "message"], "actors": "witnesses" },
+    { "kind": "beat", "key": "lights-out", "actors": ["character:alin"] }
+  ]
+}
+```
+
+| `kind` | 触发条件 |
+| --- | --- |
+| `status` | 声明的状态键发生已提交变化。可用 `to` 限定目标值，仅已获授权知晓变化的角色入选 |
+| `world-event` | 指定世界事件正式发生，仅有该事件个人观察的角色入选 |
+| `activity-end` | 指定活动实例正常结束，仅参与者入选。暂停、逃离和放弃不会匹配 |
+| `conversation` | 角色在最近 256 个事件位置内累计达到指定数量的授权对白或私信观察，且本周期有新的有效观察。默认 6 条，可设为 2–30 条 |
+| `beat` | 指定剧情节拍成功提交。可以继续使用旧版的节拍 ID 到 NPC 名单映射 |
+
+`actors` 可填写已声明 NPC 名单、`present`（触发时玩家场景的在场 NPC），或 `witnesses`（拥有相关观察或已获知变化的 NPC，默认）。候选还须有可用的新证据。关闭剧情节奏只停用依赖节拍的触发，其余规则继续按各自条件运行。
+
+`conversation.channels` 默认只计 `["speech"]`（现场对白）。可以写 `["message"]` 单独按飞讯条数触发，也可以混合计数。每条成功投递且有正文的私信，对发信人和收信人各计一次。失败投递、重复请求和旁观者知道「有人在私聊」的记录都不计。飞讯需要覆盖场外角色时，使用 `actors: "witnesses"` 或指定名单。
+
+宿主在周期收尾时分批处理候选。普通调度达到局部上限时，已提交的触发仍可使用宿主剩余预算。每周期反思请求默认最多 4 次，可设为 1–12 次。未轮到的候选留在当前实例，之后有合格周期时再处理。重新打开存档会恢复已提交认知，待处理候选需要新的触发。每次调用最多提议 5 项更新，官方模型通道生成上限为 1100 Token。角色可自行返回空结果。
+
+证据优先包含触发节点及较早的关键观察，同时保留近期对话、角色当前地点和已知状态。提议可使用 `strengthPermille` 表达目标优先级、态度强度、承诺重要性或心结压力，关系态度还可填写 `confidencePermille`。已有关系记录可以修改态度类型，记录对象保持固定。
+
+## 6. 怎么检查
 
 用 `worldpack simulate <源目录> <剧本.json>` 推演，每一步的结果都带 `pacing`，能看到这一轮的紧张度、概率和原因：
 

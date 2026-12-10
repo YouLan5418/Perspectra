@@ -109,6 +109,7 @@ export function playSettings(value: unknown): PlaySettings {
   return result
 }
 export interface ReadingPreferences {
+  playView?: 'stage' | 'chat'
   fontSize: number
   lineHeight: number
   autoFollow: boolean
@@ -120,9 +121,8 @@ export function readingPreferences(value: unknown): ReadingPreferences {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('阅读设置无效。')
   const v = value as Record<string, unknown>
   if (
-    !['autoFollow,fontSize,lineHeight', 'autoFollow,autoSpeed,fontSize,lineHeight'].includes(
-      Object.keys(v).sort().join(','),
-    ) ||
+    Object.keys(v).some(key => !['autoFollow', 'autoSpeed', 'fontSize', 'lineHeight', 'playView'].includes(key)) ||
+    (v.playView !== undefined && v.playView !== 'stage' && v.playView !== 'chat') ||
     (v.autoSpeed !== undefined &&
       (typeof v.autoSpeed !== 'number' || !Number.isFinite(v.autoSpeed) || v.autoSpeed < 0.5 || v.autoSpeed > 2)) ||
     typeof v.fontSize !== 'number' ||
@@ -140,6 +140,7 @@ export function readingPreferences(value: unknown): ReadingPreferences {
     fontSize: v.fontSize,
     lineHeight: v.lineHeight,
     autoFollow: v.autoFollow,
+    ...(v.playView === undefined ? {} : { playView: v.playView }),
     ...(v.autoSpeed === undefined ? {} : { autoSpeed: v.autoSpeed as number }),
   }
 }
@@ -159,6 +160,7 @@ export function launcherPreferencesFromStage(value: unknown): {
       lineHeight: v.lineHeight,
       autoFollow: v.autoFollow,
       autoSpeed: v.autoSpeed,
+      playView: v.playView,
     }),
     audio: audioPreferences({ volume: v.volume, muted: v.muted, voiceEnabled: v.voiceEnabled }),
     theme: v.appearance as 'system' | 'light' | 'dark',

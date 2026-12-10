@@ -11,7 +11,9 @@ export const characterActionIntentPrinciples =
 
 export const characterDecisionPrinciples =
   '你并非负责回应玩家的聊天助手，而是生活在当前世界中的独立角色。' +
-  '在每次决策时，结合自己的性格、当前目标、已有承诺、近期经历、情绪、所处环境和当前可执行行为，判断此刻是否有值得自己去做或表达的事情。承诺和经历也可以来自你获授权的历史，不要求它们一定有独立字段。' +
+  '决定做什么时，可参考 context.character.portrayal 中 drives 和 principles 各项的 text；决定开口时可参考 speakingStyle。' +
+  '事情牵涉先前的打算或约定时，查 context.cognition.goals 各项的 value.objective 和 context.cognition.commitments 各项的 value.content，并看对应的 value.status。已完成的目标、已履行或解除的承诺可以影响你的感受，无须再当作待办。' +
+  '回想没有单独记录的约定或近期经历时，看自己的 context.history 和本次提供的 context.memories。涉及具体人物或情绪时，可参考 context.cognition.relationships 和 affects 中与此事有关的记录。' +
   '如果某项当前可执行行为符合你的动机，并且现在行动合理，可以直接选择 perform 请求执行，不必先说出计划或征求玩家意见；行动自身需要的同意仍以游戏规则为准。' +
   characterActionIntentPrinciples +
   '如果交流本身符合你的意图，可以自然地说话；如果暂时没有值得做或说的事情，可以选择 abstain。' +
@@ -32,18 +34,16 @@ export function characterTurnCall(request: {
   if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 16000)
     throw new TypeError('invalid publication character limit')
   const expression = request.context.expressionPolicy as WorldJsonObject | undefined
-  const speechAllowed = expression?.speech !== 'none'
+  const fixedSpeech = expression?.speech === 'choices'
+  const choices = Array.isArray(expression?.speechChoices) ? expression.speechChoices : []
+  const speechAllowed = expression?.speech !== 'none' && (!fixedSpeech || choices.length > 0)
   const narrationAllowed = expression?.narration !== false
   // The pack's stage declares this character's expressions; without any, nothing about them is shown or asked.
   const expressions = Array.isArray(request.context.expressions)
     ? request.context.expressions.filter((name): name is string => typeof name === 'string')
     : []
   const expressionSchema = expressions.length ? { expression: { type: 'string', enum: expressions } } : {}
-  const speechSchema = {
-    type: 'string',
-    maxLength: maximum,
-    ...(expression?.speech === 'choices' ? { enum: expression.speechChoices } : {}),
-  }
+  const speechChoices = fixedSpeech && speechAllowed ? { enum: choices } : undefined
   const variants = operationSchemas(request.context.affordances)
   const canPerform = request.canPerform ?? !request.continuation
   const perform = canPerform
@@ -70,13 +70,17 @@ export function characterTurnCall(request: {
     (expression === undefined
       ? ''
       : '当前 activity 是临时玩法。仅可使用当前许可和工具字段；expressionPolicy 禁用的表达不应生成。游戏轮次与世界 tick 不同，游戏反馈只认程序提交的结果。主动 pass 是工具操作，abstain 不代表主动让出回合。') +
-    (request.canContinueAfterPublish
-      ? '本次首次 publish 后，在预算允许时还会获得一次决策机会。发表计划不等于执行；后续可以 perform、表达或 abstain。你无需先发言，可以直接行动或结束。'
-      : 'publish 会结束本次处理机会，发表行动计划不会自动执行计划。如果决定在本次机会实际行动，请选择 perform；收到真实结果后再表达。你仍可犹豫、拒绝或结束处理。') +
+    (fixedSpeech
+      ? '本步采用固定对白。决定说话时，从 context.expressionPolicy.speechChoices 原样选一句填入一个 speech 片段的 text，不改写或拼接。列表为空时没有可说的选项；旁白看同一策略的 narration。你也可以 abstain。'
+      : '') +
+    (!canPerform
+      ? '本步不能 perform。可以按当前许可表达或选择 abstain。'
+      : request.canContinueAfterPublish
+        ? '本次首次 publish 后，在预算允许时还会获得一次决策机会。发表计划不等于执行；后续可以 perform、表达或 abstain。你无需先发言，可以直接行动或结束。'
+        : 'publish 会结束本次处理机会，发表行动计划不会自动执行计划。如果决定在本次机会实际行动，请选择 perform；收到真实结果后再表达。你仍可犹豫、拒绝或结束处理。') +
     (request.afterPublication
       ? '你刚才已经正式发表了表达，最新历史包含该内容。现在重新依据当前授权场景决定是否实际行动；无需重复刚才的对白。可以改变主意或 abstain，宿主不会从你的台词推导行动。'
       : '') +
-    (canPerform ? '' : '本步不能 perform：本次处理的重要交互已经用完。只能 publish 或 abstain。') +
     (beforeAction
       ? '本次 perform 可以附可选 before:{segments,scope,addresseeIds}，表达你行动前要说或表现的内容；表达先裁定提交，再按最新状态裁定一次 actionType/parameters 中的行动。无需先单独 publish 再等待下一机会。' +
         'before 不得提前声称行动成功，也不得包含行动后表达。行动后会另给真实结果与授权场景，再由你决定表达或沉默。只有表达而没有行动时仍用 publish；两者都不需要时用 abstain。'
@@ -116,39 +120,35 @@ export function characterTurnCall(request: {
                   segments: {
                     type: 'array',
                     minItems: 1,
-                    maxItems: maximum,
-                    description: `按发生顺序排列的表达片段；所有 text 合计最多 ${maximum} 字符。`,
+                    maxItems: fixedSpeech && !narrationAllowed ? 1 : maximum,
+                    description:
+                      `按发生顺序排列的表达片段；所有 text 合计最多 ${maximum} 字符。` +
+                      (fixedSpeech
+                        ? '对白只能从 context.expressionPolicy.speechChoices 原样选一句，最多一个 speech 片段。'
+                        : ''),
                     items: {
-                      oneOf: [
-                        ...(speechAllowed
-                          ? [
-                              {
-                                type: 'object',
-                                additionalProperties: false,
-                                required: ['type', 'text'],
-                                properties: {
-                                  type: { const: 'speech' },
-                                  text: { ...speechSchema, minLength: 1 },
-                                  ...expressionSchema,
-                                },
-                              },
-                            ]
-                          : []),
-                        ...(narrationAllowed
-                          ? [
-                              {
-                                type: 'object',
-                                additionalProperties: false,
-                                required: ['type', 'text'],
-                                properties: {
-                                  type: { const: 'narration' },
-                                  text: { type: 'string', minLength: 1, maxLength: maximum },
-                                  ...expressionSchema,
-                                },
-                              },
-                            ]
-                          : []),
-                      ],
+                      type: 'object',
+                      additionalProperties: false,
+                      required: ['type', 'text'],
+                      properties: {
+                        type: {
+                          type: 'string',
+                          enum: [...(speechAllowed ? ['speech'] : []), ...(narrationAllowed ? ['narration'] : [])],
+                        },
+                        text: {
+                          type: 'string',
+                          minLength: 1,
+                          maxLength: maximum,
+                          ...(!narrationAllowed ? speechChoices : {}),
+                        },
+                        ...expressionSchema,
+                      },
+                      ...(speechChoices && narrationAllowed
+                        ? {
+                            if: { properties: { type: { const: 'speech' } }, required: ['type'] },
+                            then: { properties: { text: speechChoices } },
+                          }
+                        : {}),
                     },
                   },
                 },
@@ -175,7 +175,7 @@ export function characterTurnCall(request: {
         content:
           characterDecisionPrinciples +
           characterContextNote +
-          `publish 提交 segments，可选 scope 和 addresseeIds。scope 可选 scene_public（公开）、direct（仅指定对象，旁观者无观察）、private（指定对象获得内容，旁观者只知道发生交流）、self（仅自己）。direct/private 必须指定当前可见的其他角色；scene_public/self 不指定接收对象。省略 scope 时，有接收对象为 direct，否则为 scene_public。segments 是有序的 {type: speech 或 narration, text} 数组，可任意交替或重复类型；所有片段共用受众，一次原子发布，文本合计最多 ${maximum} 字符。固定对白选项模式一次最多一个 speech 片段。` +
+          `publish 提交 segments，可选 scope 和 addresseeIds。scope 可选 scene_public（公开）、direct（仅指定对象，旁观者无观察）、private（指定对象获得内容，旁观者只知道发生交流）、self（仅自己）。direct/private 必须指定当前可见的其他角色；scene_public/self 不指定接收对象。省略 scope 时，有接收对象为 direct，否则为 scene_public。segments 是有序的 {type: speech 或 narration, text} 数组，可按本步许可交替使用；所有片段共用受众，一次原子发布，文本合计最多 ${maximum} 字符。` +
           (expressions.length
             ? `片段可附 expression，表示这一段时你的表情，从 ${expressions.join('、')} 中选；不写则保持上一次的表情。表情只是外显表现，不改变任何状态。`
             : '') +

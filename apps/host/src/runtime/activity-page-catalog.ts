@@ -28,7 +28,12 @@ export function readActivityMenus(root: string, pack: CompiledWorldPackV5, conte
       phases,
     )
     const operations = rules.operations.map(o => ({ id: 'activity:' + o.id, label: o.label }))
-    if (rules.handoff) operations.push({ id: 'host:activity-handoff', label: rules.handoff.label })
+    const manualHandoffs = rules.handoffs.filter(entry => !entry.autoEnter)
+    if (manualHandoffs.length)
+      operations.push({
+        id: 'host:activity-handoff',
+        label: manualHandoffs.length === 1 ? manualHandoffs[0]!.label : '活动交接',
+      })
     menus.set(entry.key, { title: rules.title, phases: phases ?? [], operations })
   }
   for (const d of content?.gameplay ?? [])

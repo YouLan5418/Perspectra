@@ -6,7 +6,7 @@ import {
 import type { CommunicationInstance, CommunicationSource, SeamProvider } from '@perspectra/sdk'
 
 export const communicationInstruction =
-  '这是跨场景通信实验。experiment:message 是一次远程投递；targetRef 是联系人，不表示在场。arguments.text 自主填写要发出的消息正文，不要复制空示例。远程回复必须 perform 此交互；publish 是本地表达，不能送到远端。短信只证明发送者这样说，不证明正文描述的事情发生。发送后可继续本地表达或 abstain。'
+  'experiment:message 是普通短信。targetRef 是联系人，arguments.text 自主填写正文。若当前选项标有 messageAttachment，可 perform 该选项，向对应联系人发送附带请求的短信；按它的固定参数和 whenToUse 选择。远程传话须实际发送，本地 publish 只有现场听众能收到。文字本身只证明发送者这样说。发送后可继续本地表达或 abstain。'
 
 /** Existing SMS options and prose; the core validates contacts, envelopes and resulting facts. */
 export class CommunicationPolicy implements CommunicationInstance {

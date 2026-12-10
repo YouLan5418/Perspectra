@@ -1,7 +1,32 @@
-import Ajv from 'ajv'
+import Ajv, { type ErrorObject } from 'ajv'
 import type { ChatCall } from '@perspectra/providers/chat'
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
 import { InvalidCharacterOutputError } from '@perspectra/core'
+
+function fieldDiagnostic(error: ErrorObject): string {
+  const path = error.instancePath || '根对象'
+  switch (error.keyword) {
+    case 'required':
+      return `${path} 缺少字段 ${error.params.missingProperty}。`
+    case 'additionalProperties':
+      return `${path} 不接受字段 ${error.params.additionalProperty}。`
+    case 'type':
+      return `${path} 应为 JSON ${error.params.type} 类型${['number', 'integer'].includes(error.params.type) ? '，数值不加引号' : ''}。`
+    case 'minLength':
+      return `${path} 至少填写 ${error.params.limit} 个字符。`
+    case 'minItems':
+      return `${path} 至少填写 ${error.params.limit} 项。`
+    case 'maxItems':
+      return `${path} 最多填写 ${error.params.limit} 项。`
+    case 'enum':
+    case 'const':
+      return `${path} 请使用工具在此字段列出的值。`
+    case 'oneOf':
+      return `${path} 须完整匹配一个选项，请核对所选项的字段和值。`
+    default:
+      return `${path} ${error.message ?? error.keyword}。`
+  }
+}
 
 /** Shared schema-only retry; ordinary turns reserve its call, activities retain their existing handling.
  * Execution and permissions are still validated by the turn. */
@@ -12,20 +37,14 @@ export async function decideWithFormatRetry(
   schema: WorldJsonObject = call.schema,
   reserveRetry?: () => boolean,
 ): Promise<WorldJsonValue> {
-  const validate = new Ajv({ strict: false, allErrors: true }).compile(schema)
+  const ajv = new Ajv({ strict: false, allErrors: true })
+  const validate = ajv.compile(schema)
   signal.throwIfAborted()
   const first = await decide(call)
   signal.throwIfAborted()
   if (validate(first)) return first
   if (reserveRetry !== undefined && !reserveRetry())
     throw new InvalidCharacterOutputError('角色输出格式无效，剩余预算不足以修正；本次未执行操作。')
-  // No invalid dialogue is published or appended to the visible context. Only field diagnostics are returned.
-  const issues = (validate.errors ?? []).map(e => ({
-    path: e.instancePath,
-    keyword: e.keyword,
-    ...(e.keyword === 'additionalProperties' ? { field: e.params.additionalProperty } : {}),
-    ...(e.keyword === 'type' ? { expectedType: e.params.type } : {}),
-  }))
   const chosen = first !== null && typeof first === 'object' && !Array.isArray(first) ? (first as WorldJsonObject) : {}
   const branches = Array.isArray(schema.oneOf) ? (schema.oneOf as WorldJsonObject[]) : []
   const selected = branches.filter(branch => {
@@ -44,7 +63,7 @@ export async function decideWithFormatRetry(
     const parameters = properties.parameters as WorldJsonObject
     const choices = Array.isArray(parameters.oneOf) ? (parameters.oneOf as WorldJsonObject[]) : []
     const proposed = chosen.parameters as WorldJsonObject | undefined
-    const matches = choices.filter(choice => {
+    let matches = choices.filter(choice => {
       const fields = choice.properties as WorldJsonObject
       const target = fields.targetRef as WorldJsonObject,
         definition = fields.definitionRef as WorldJsonObject
@@ -56,7 +75,38 @@ export async function decideWithFormatRetry(
           (proposed?.definitionRef as WorldJsonObject | undefined)?.id
       )
     })
+    // The same operation can offer several argument variants. Only narrow further when its
+    // submitted option values distinguish one; an invalid free text field is still diagnosable.
+    if (matches.length > 1) {
+      matches = matches.filter(choice => {
+        const checkOption = ajv.compile(choice)
+        checkOption(proposed)
+        return !checkOption.errors?.some(error => error.keyword === 'const' || error.keyword === 'enum')
+      })
+    }
     if (matches.length === 1) retrySchema = { ...retrySchema, properties: { ...properties, parameters: matches[0]! } }
+  }
+  let guidance: string
+  if (branches.length && selected.length !== 1) {
+    const operations = new Set<string>()
+    const decisions = new Set<string>()
+    for (const branch of branches) {
+      const fields = branch.properties as WorldJsonObject
+      decisions.add(String((fields.decision as WorldJsonObject).const))
+      if (fields.actionType) operations.add(String((fields.actionType as WorldJsonObject).const))
+    }
+    guidance =
+      chosen.decision === 'perform' && operations.size
+        ? `/actionType 请选择本步允许的操作：${[...operations].join('、')}。`
+        : `/decision 请选择本步允许的决策：${[...decisions].join('、')}。`
+  } else {
+    // Diagnose the selected strict branch, never its gateway approximation or rejected siblings.
+    const checkBranch = ajv.compile(selected.length === 1 ? retrySchema : schema)
+    checkBranch(first)
+    const issues = (checkBranch.errors ?? []).filter(
+      error => error.keyword !== 'if' && !/\/oneOf\/\d+\//.test(error.schemaPath),
+    )
+    guidance = '修正下列字段，其余合法内容可以保留。' + [...new Set(issues.map(fieldDiagnostic))].join('')
   }
   // Some local gateways stringify numeric const values. Equal numeric bounds express the same
   // constraint without converting any model output; the original schema remains the validator.
@@ -79,18 +129,7 @@ export async function decideWithFormatRetry(
       ...call.messages,
       {
         role: 'system',
-        content:
-          (validate.errors?.some(
-            issue =>
-              (issue.instancePath.includes('/addresseeIds') && issue.keyword === 'enum') ||
-              (issue.keyword === 'additionalProperties' && issue.params.additionalProperty === 'addresseeIds'),
-          )
-            ? '指定收件人不在当前可交流范围，上一次表达没有发表，也没有传达给对方。只能使用当前场景列出的收件人。\n'
-            : '') +
-          '上一次返回不符合本次工具 JSON schema。请重新选择一个合法分支；perform 只含 decision、actionType、parameters；对白属于 publish。' +
-          'integer/number 字段必须返回 JSON 数值，不能用带引号的字符串代替；尤其 definitionRef.version 和 arguments.revision。' +
-          '不改变上下文、可用操作或剩余预算，不预先声称执行成功。格式错误：' +
-          JSON.stringify(issues),
+        content: '上一次返回不符合本次工具 JSON schema。' + guidance + '上次输出没有执行或发表。',
       },
     ],
   }

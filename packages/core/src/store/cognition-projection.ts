@@ -201,10 +201,10 @@ function emptyState(): CognitionState {
   }
 }
 
-function actualSource(event: StoredWorldEvent): ContextSourceRef {
+function actualSource(event: StoredWorldEvent, operationId?: string): ContextSourceRef {
   return {
     sourceKind: 'world_event',
-    sourceId: `event:${event.seq}`,
+    sourceId: operationId === undefined ? `event:${event.seq}` : `event:${event.seq}:${operationId}`,
     sourceSeq: event.seq,
     sourceHash: event.eventHash,
   }
@@ -218,6 +218,7 @@ function applyRecord(
   characterId: CharacterId,
   value: WorldJsonObject,
   path: string,
+  operationId?: string,
 ): void {
   validateValue(kind, value, `${path}.value`)
   const versions = state[kind].get(id) ?? []
@@ -233,7 +234,7 @@ function applyRecord(
     value,
     validFromSeq: event.seq,
     validToSeq: null,
-    sourceRef: actualSource(event),
+    sourceRef: actualSource(event, operationId),
   })
   state[kind].set(id, versions)
 }
@@ -296,7 +297,7 @@ function applyReflection(state: CognitionState, event: StoredWorldEvent): void {
       throw new Error(`${operationPath}.expectedStateHash diverges from the event prefix`)
     if (previous !== undefined && previous.characterId !== actorId)
       throw new Error(`${operationPath} cannot change another character's cognition`)
-    applyRecord(state, event, kind, id, actorId, value, operationPath)
+    applyRecord(state, event, kind, id, actorId, value, operationPath, operationId)
   }
 }
 

@@ -25,28 +25,37 @@ export function transportSend(options: {
   readonly failure: (characterId: string, error: unknown) => void
 }) {
   return async (characterId: string, prepared: ChatCall, preset: RolePreset, signal: AbortSignal) => {
+    const reflection = prepared.purpose === 'reflection'
     const generation = Object.fromEntries(
       ['temperature', 'topP', 'frequencyPenalty', 'presencePenalty', 'maxOutputTokens', 'stop']
-        .filter(key => preset[key as keyof RolePreset] !== undefined)
+        .filter(key => !reflection && preset[key as keyof RolePreset] !== undefined)
         .map(key => [key, preset[key as keyof RolePreset]]),
     )
-    const messages = preset.prompt?.trim()
-      ? [
-          ...prepared.messages.slice(0, 1),
-          { role: 'system', content: '角色表现预设：' + preset.prompt },
-          ...prepared.messages.slice(1),
-        ]
-      : prepared.messages
+    if (prepared.maxOutputTokens !== undefined)
+      generation.maxOutputTokens = Math.min(
+        preset.maxOutputTokens ?? prepared.maxOutputTokens,
+        prepared.maxOutputTokens,
+      )
+    const messages =
+      !reflection && preset.prompt?.trim()
+        ? [
+            ...prepared.messages.slice(0, 1),
+            { role: 'system', content: '角色表现预设：' + preset.prompt },
+            ...prepared.messages.slice(1),
+          ]
+        : prepared.messages
     const sources = [...(prepared.inspection?.sources ?? [])]
     if (preset.prompt?.trim()) sources.splice(1, 0, { source: 'preset', name: '附加角色提示', original: preset.prompt })
     const call: LlmTransportCall = { messages, schema: prepared.schema, generation: structuredClone(generation) }
     const inspection = prepared.inspection ? { ...prepared.inspection, sources } : undefined
-    const id = options.inspector.begin(
-      { transport: options.id, model: options.instance.model, ...call },
-      inspection,
-      call.messages,
-      options.instance.model,
-    )
+    const id = reflection
+      ? undefined
+      : options.inspector.begin(
+          { transport: options.id, model: options.instance.model, ...call },
+          inspection,
+          call.messages,
+          options.instance.model,
+        )
     const started = performance.now()
     const limited = AbortSignal.any([signal, AbortSignal.timeout(options.timeoutMs)])
     try {

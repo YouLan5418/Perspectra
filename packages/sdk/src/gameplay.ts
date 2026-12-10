@@ -3,6 +3,7 @@ import type { JSONSchemaType } from 'ajv'
 import type {
   ActionAffordance,
   ActivityOperation,
+  ActivityPointEmission,
   ActivityState,
   CharacterId,
   StatusChange,
@@ -126,11 +127,37 @@ export interface GameplayAfterActionInput<TState extends WorldJsonObject, TOutco
   readonly candidateWorld?: Readonly<WorldJsonObject>
 }
 
+export interface ActivityPoint {
+  readonly point: string
+  readonly activityKey: string
+  readonly activityId: string
+  readonly revision: number
+  readonly cause: 'operation' | 'automatic' | 'nested'
+  readonly fromPhase: string | null
+  readonly toPhase: string
+  readonly round: number
+  readonly turn: string | null
+  readonly data?: WorldJsonObject
+}
+
+export interface GameplayActivityHook<TState extends WorldJsonObject> {
+  readonly activityKey: string
+  readonly point: string
+  readonly derive: (
+    input: Readonly<ActivityPoint> &
+      Pick<
+        GameplayAfterActionInput<TState, WorldJsonValue>,
+        'actorId' | 'operationId' | 'before' | 'candidate' | 'beforeWorld' | 'candidateWorld'
+      >,
+  ) => readonly GameplayEffect[]
+}
+
 export type OperationResolution<TOutcome extends WorldJsonValue> =
   | {
       readonly status: 'accepted'
       readonly outcome: TOutcome
       readonly effects: readonly GameplayEffect[]
+      readonly points?: readonly ActivityPointEmission[]
     }
   | {
       readonly status: 'rejected'
@@ -160,6 +187,10 @@ export interface OperationDefinition<
   readonly id: string
   readonly argumentSchema: JSONSchemaType<TParams>
   readonly resultSchema: JSONSchemaType<TOutcome>
+  /** Deliver this string field of the accepted outcome to the offered character via the world's SMS rule. */
+  readonly messageOutcomeField?: string
+  /** Offer this same-scene character interaction during ordinary conversation. */
+  readonly sceneConversation?: true
   /** Optional binding to one declared activity operation and its current participant/turn checks. */
   readonly activity?: { readonly key: string; readonly operationId: string }
   /** Local status action whose declared actor/target policy the core must recheck. */
@@ -204,6 +235,7 @@ export interface GameplayActivityOutcomeInput {
 /** One authored activity. Runtime registration and execution remain B4 work. */
 export interface GameplayActivityDefinition<TOutcome extends WorldJsonValue> {
   readonly key: string
+  readonly points?: readonly string[]
   readonly title: string
   readonly opening?: string
   readonly operations: readonly ActivityOperation[]
@@ -389,6 +421,7 @@ export interface GameplayDefinition<
   readonly playerView?: (input: GameplayPlayerViewInput<TState>) => GameplayPlayerView
   /** One module-level derivation hook may select any main operation through `operationId`. */
   readonly afterAction?: (input: GameplayAfterActionInput<TState, WorldJsonValue>) => readonly GameplayEffect[]
+  readonly activityHooks?: readonly GameplayActivityHook<TState>[]
   readonly onCycleEnd?: (input: GameplayCycleEndInput<TState>) => readonly GameplayEffect[]
   /** Optional pure wakeup sources. Nominations only propose opportunities and owned stimulus sequences. */
   readonly wakeupSources?: readonly WakeupSource[]

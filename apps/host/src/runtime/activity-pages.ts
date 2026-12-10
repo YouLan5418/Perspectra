@@ -5,10 +5,13 @@ import type { PackWebAsset } from './pack-frontend.ts'
 export interface ActivityPage {
   html: string
   css?: string
+  mailbox?: true
+  sceneChat?: true
+  sceneInteractions?: string[]
   elements?: PageElement[]
 }
 export const activityPagesFile = 'frontend/activity-pages.json'
-export function activityAssetPath(value: unknown, extension: 'html' | 'css' | 'image'): string {
+export function activityAssetPath(value: unknown, extension: 'html' | 'css' | 'js' | 'mjs' | 'image'): string {
   if (
     typeof value !== 'string' ||
     !value.startsWith('activities/') ||
@@ -133,12 +136,20 @@ export function activityPage(value: unknown): ActivityPage {
     !value ||
     typeof value !== 'object' ||
     Array.isArray(value) ||
-    Object.keys(value).some(k => !['html', 'css', 'elements'].includes(k))
+    Object.keys(value).some(k => !['html', 'css', 'elements', 'mailbox', 'sceneChat', 'sceneInteractions'].includes(k))
   )
     throw new TypeError('活动页面需要 html，可选 css')
   const row = value as Record<string, unknown>
+  if (row.mailbox !== undefined && row.mailbox !== true && row.mailbox !== false)
+    throw new TypeError('mailbox 必须是布尔值')
+  if (row.sceneChat !== undefined && typeof row.sceneChat !== 'boolean') throw new TypeError('sceneChat 必须是布尔值')
+  if (row.sceneInteractions !== undefined && !Array.isArray(row.sceneInteractions))
+    throw new TypeError('sceneInteractions 必须是操作名称列表')
   return {
     html: activityAssetPath(row.html, 'html'),
+    ...(row.mailbox === true ? { mailbox: true as const } : {}),
+    ...(row.sceneChat === true ? { sceneChat: true as const } : {}),
+    ...(row.sceneInteractions === undefined ? {} : { sceneInteractions: row.sceneInteractions.map(name) }),
     ...(row.css === undefined ? {} : { css: activityAssetPath(row.css, 'css') }),
     ...(row.elements === undefined ? {} : { elements: readElements(row.elements) }),
   }

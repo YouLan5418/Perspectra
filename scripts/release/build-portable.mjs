@@ -74,9 +74,14 @@ for (const file of inputs) {
   for (;;) {
     try {
       const data = JSON.parse(await readFile(join(folder, 'package.json'), 'utf8'))
-      packages.set(data.name, { folder, name: data.name, version: data.version, license: data.license })
-      break
-    } catch {}
+      // Some dependencies have nested package.json files that only select CJS or ESM.
+      if (typeof data.name === 'string' && data.name.length > 0) {
+        packages.set(data.name, { folder, name: data.name, version: data.version, license: data.license })
+        break
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
     const parent = dirname(folder)
     if (parent === folder) break
     folder = parent
@@ -100,6 +105,11 @@ await writeFile(
 )
 await cp(resolve('apps/launcher/src-tauri/target/release/perspectra-launcher.exe'), join(output, 'Perspectra.exe'))
 await cp(resolve('scripts/release/README.zh-CN.md'), join(output, '使用说明.md'))
+execFileSync(
+  process.execPath,
+  ['scripts/docs/build-api-reference.mjs', join(runtime, 'worldpack.mjs'), join(output, 'API明细.md')],
+  { stdio: 'inherit', windowsHide: true, env: { ...process.env, PERSPECTRA_RUNTIME_ROOT: runtime } },
+)
 await cp(resolve('scripts/release/feedback-template.zh-CN.md'), join(output, '反馈模板.md'))
 await cp(resolve('scripts/release/clean-windows-checklist.zh-CN.md'), join(output, '干净系统验收.md'))
 execFileSync(

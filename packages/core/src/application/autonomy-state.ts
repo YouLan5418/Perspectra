@@ -1,5 +1,6 @@
 import {
   ACTIVITY_MANAGEMENT_OPERATIONS,
+  canonicalizeWorldJson,
   isMechanismOperation,
   type AutonomousRole,
   type WorldJsonObject,
@@ -16,7 +17,7 @@ export function validateAutonomyRoles(
   },
   playerId: string,
 ): readonly AutonomousRole[] {
-  if (!Array.isArray(roles) || roles.length > 8 || new Set(roles.map(role => role.characterId)).size !== roles.length)
+  if (!Array.isArray(roles) || new Set(roles.map(role => role.characterId)).size !== roles.length)
     throw new TypeError('自主角色声明无效')
   const strings = (value: unknown): value is string[] =>
     Array.isArray(value) &&
@@ -27,6 +28,16 @@ export function validateAutonomyRoles(
     const trigger = (value: unknown): boolean => {
       if (!value || typeof value !== 'object' || Array.isArray(value)) return false
       const row = value as Record<string, unknown>
+      if ('statusKey' in row) {
+        if (
+          typeof row.statusKey !== 'string' ||
+          !row.statusKey.trim() ||
+          Object.keys(row).some(key => !['statusKey', 'from', 'to'].includes(key))
+        )
+          return false
+        canonicalizeWorldJson(row as WorldJsonObject)
+        return true
+      }
       if (
         row.everyPlayerTurns !== undefined &&
         (!Number.isSafeInteger(row.everyPlayerTurns) ||
@@ -66,6 +77,7 @@ export function validateAutonomyRoles(
       !Number.isSafeInteger(role.opportunities) ||
       role.opportunities < 1 ||
       role.opportunities > 100 ||
+      (role.waitForDecision !== undefined && typeof role.waitForDecision !== 'boolean') ||
       !Array.isArray(role.triggers) ||
       !strings(role.interactions) ||
       !strings(role.locationIds) ||

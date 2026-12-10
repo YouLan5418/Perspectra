@@ -22,6 +22,13 @@ ${PARTICIPANT_PICKER_STYLE}
   --ease-out:cubic-bezier(0.16, 1, 0.3, 1);
 }
 *{box-sizing:border-box}[hidden]{display:none!important}
+:root[data-chat-appearance]{
+  --ink:light-dark(#efeded,#1d1d1f);--ink-0:light-dark(#faf9f7,#29292b);--ink-2:light-dark(#e9e6e2,#343436);--ink-3:var(--ink-0);
+  --text:light-dark(#393735,#e8e5e0);--muted:light-dark(#66625e,#bcb8b3);--faint:var(--muted);
+  --lamp:var(--text);--lamp-strong:var(--text);--lamp-ink:var(--ink-0);--danger-text:light-dark(#92281d,#f2a497);
+}
+:root[data-chat-appearance="dark"]{color-scheme:dark}
+:root[data-chat-appearance="light"]{color-scheme:light}
 body{margin:0;height:100dvh;position:relative;overflow:hidden;background:var(--ink)}
 button,input,select,summary{font:inherit}
 button,summary{cursor:pointer}
@@ -158,7 +165,7 @@ body:has(#activity-page) #game{display:none}
   #notice,#memory-status{left:12px}
 }
 </style></head><body>
-<header><div class="brand"><strong>Perspectra</strong><small>游玩中</small></div><span id="frontend-status" role="status">正在载入</span><div class="toolbar"><span id="host-tail-tools" hidden><button id="host-candidate-prev" type="button" aria-label="上一个候选">‹</button><span id="host-candidate-count"></span><button id="host-candidate-next" type="button" aria-label="下一个候选">›</button><button id="regenerate" type="button" aria-label="重新生成" title="重新生成此回合" disabled>↻</button></span><details id="tools"><summary>工具 ···</summary><div class="tool-menu"><button id="cancel-regenerate" type="button" hidden>取消重新生成</button><button id="reload-frontend" type="button">重新加载界面</button><button id="default-frontend" type="button">切换官方默认界面</button><button id="memory" type="button" hidden>整理长期记忆</button><p>这些操作不会清空已提交的进度。</p></div></details><button id="stage-toggle" type="button" hidden aria-pressed="false" title="仅切换查看界面，活动继续进行">返回活动</button><button id="save-progress" type="button">保存进度</button><button id="escape" type="button" title="逃生：中止活动并恢复自由互动">中止活动</button></div></header>
+<header><div class="brand"><strong>Perspectra</strong><small>游玩中</small></div><span id="frontend-status" role="status">正在载入</span><div class="toolbar"><span id="host-tail-tools" hidden><button id="host-candidate-prev" type="button" aria-label="上一个候选">‹</button><span id="host-candidate-count"></span><button id="host-candidate-next" type="button" aria-label="下一个候选">›</button><button id="regenerate" type="button" aria-label="重新生成" title="重新生成此回合" disabled>↻</button></span><details id="tools"><summary>工具 ···</summary><div class="tool-menu"><button id="play-view-toggle" type="button" hidden>切换到聊天视图</button><button id="cancel-regenerate" type="button" hidden>取消重新生成</button><button id="reload-frontend" type="button">重新加载界面</button><button id="default-frontend" type="button">切换官方默认界面</button><button id="memory" type="button" hidden>整理长期记忆</button><p>这些操作不会清空已提交的进度。</p></div></details><button id="stage-toggle" type="button" hidden aria-pressed="false" title="仅切换查看界面，活动继续进行">返回活动</button><button id="save-progress" type="button">保存进度</button><button id="escape" type="button" title="逃生：中止活动并恢复自由互动">中止活动</button></div></header>
 <p id="notice" role="status"></p><p id="memory-status" role="status"></p>
 <details id="game" hidden><summary class="activity-heading"><small>当前活动</small><strong id="title"></strong><span id="activity-toggle"></span><span id="card-status"></span></summary><p id="round"></p><p id="activity-objective"></p><dl id="activity-state"></dl><p class="activity-section-label">可执行操作</p><div id="options"></div><p id="activity-feedback" role="status"></p><div id="management"></div></details>
 <iframe id="experience" title="游戏界面" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
@@ -181,7 +188,11 @@ body:has(#activity-page) #game{display:none}
   function post(value){if(port)port.postMessage(value)}
   let stageSession=null,stageOpen=false,stageFailed=null,stageBinding=null;
   ${ACTIVITY_PAGE_CLIENT}
-  function presentStage(){updatePage();post({type:'presentation',activityOpen:!!node('game').open&&!node('game').hidden,stageOpen:stageOpen&&!boundPage(),stageId:stageSession});node('stage-toggle').textContent=stageOpen?'回场景看看':'返回活动';node('stage-toggle').setAttribute('aria-pressed',String(stageOpen))}
+  function presentStage(playView){
+    updatePage();
+    post({type:'presentation',...(playView?{playView}:{}),activityOpen:!!node('game').open&&!node('game').hidden,stageOpen:stageOpen&&!boundPage(),stageId:stageSession});
+    node('stage-toggle').textContent=stageOpen?'回场景看看':'返回活动';node('stage-toggle').setAttribute('aria-pressed',String(stageOpen));
+  }
   function syncStage(){
     const stage=init?.frontend==='default'&&playerView?.status!=='paused'?playerView?.activityStage:null;
     const page=boundPage(), id=page?playerView.activity.id:(stage?.activityId||null);
@@ -230,7 +241,7 @@ body:has(#activity-page) #game{display:none}
         if(['stagePreferences','saveProgress'].includes(r.method)){
           if(init.frontend!=='default')throw new Error('仅官方默认舞台可使用此操作');
           if(r.method==='stagePreferences'){
-            const preferences=normalizePreferences(r.payload);
+            const preferences=normalizePreferences(r.payload);syncShellAppearance(preferences);
             try{localStorage.setItem('perspectra.stage.preferences',JSON.stringify(preferences))}catch{}
             // Kept beyond this session by the launcher, once the player stops dragging a slider.
             clearTimeout(preferenceTimer);preferenceTimer=setTimeout(()=>api('/api/stage-preferences',preferences).catch(()=>{}),400);
@@ -286,12 +297,22 @@ body:has(#activity-page) #game{display:none}
   const normalizePreferences=(${stagePreferences.toString()});
   const participantPicker=(${createParticipantPicker.toString()});
   let preferenceTimer=null;
+  function syncShellAppearance(preferences){
+    const root=document.documentElement;
+    const toggle=node('play-view-toggle');
+    toggle.hidden=!preferences;
+    toggle.value=preferences?.playView==='chat'?'stage':'chat';
+    toggle.textContent=toggle.value==='chat'?'切换到聊天视图':'切换到 Galgame 舞台';
+    if(preferences?.playView==='chat')root.dataset.chatAppearance=preferences.appearance;
+    else delete root.dataset.chatAppearance;
+  }
   function readPreferences(){
     let stored={};try{stored=JSON.parse(localStorage.getItem('perspectra.stage.preferences')||'{}')}catch{}
-    return normalizePreferences(stored,{...playerView?.settings?.reading,...playerView?.settings?.audio,...(playerView?.settings?.appearance?{appearance:playerView.settings.appearance}:{})});
+    const preferences=normalizePreferences(stored,{...playerView?.settings?.reading,...playerView?.settings?.audio,...(playerView?.settings?.appearance?{appearance:playerView.settings.appearance}:{})});
+    syncShellAppearance(preferences);return preferences;
   }
   async function mount(fallback=false){
-    revoke();useDefault=fallback;
+    revoke();syncShellAppearance(null);useDefault=fallback;
     init=await publicApi('init'+(fallback?'?template=default':''));
     readingPending=init.frontend==='default';historyOpen=false;signature='';if(latest)render(latest);
     playerView=init.view;syncStage();
@@ -318,6 +339,12 @@ body:has(#activity-page) #game{display:none}
       }
     }catch(error){if(error.name!=='AbortError'){post({type:'disconnected'});node('frontend-status').textContent='公开视图连接断开；正在重连';setTimeout(events,1500)}}
   }
+  node('play-view-toggle').onclick=()=>{
+    if(!connected||init?.frontend!=='default')return;
+    node('tools').open=false;node('tools').querySelector('summary').focus();
+    // Release the activity and select the destination reader in the same presentation update.
+    stageOpen=false;presentStage(node('play-view-toggle').value);
+  };
   node('reload-frontend').onclick=()=>{node('tools').open=false;mount(useDefault).catch(()=>node('frontend-status').textContent='前端载入失败')};
   node('default-frontend').onclick=()=>{node('tools').open=false;mount(true).catch(()=>node('frontend-status').textContent='默认模板载入失败')};
   window.addEventListener('pagehide',()=>{streamController?.abort();revoke()});
@@ -378,7 +405,7 @@ body:has(#activity-page) #game{display:none}
     const blocked=init?.frontend==='default'&&(readingPending||rawHistory!==readHistorySignature||selected(state.tailRound)!==selected(playerView?.tailRound));
     if(shownActivity===undefined||!blocked)shownActivity=a?structuredClone(a):null;
     const shown=shownActivity;
-    node('game').hidden=!shown||historyOpen||init?.frontend==='default';
+    node('game').hidden=!init||!shown||historyOpen||init.frontend==='default'||Boolean(init.capabilities?.includes('perform'));
     panelPresentation();
     if(blocked)node('activity-feedback').textContent='阅读当前演出后继续操作。';
     else if(!currentNotice&&shown?.game?.public?.lastResult)node('activity-feedback').textContent=shown.game.public.lastResult;
@@ -400,6 +427,7 @@ body:has(#activity-page) #game{display:none}
       button.disabled=disabled;button.onclick=work;node(management?'management':'options').append(button);return button;
     };
     if(!active)for(const choice of state.activities||[a]){
+      if(choice.waitingForChild)continue;
       if(!choice.suspended&&choice.manualStart===false)continue;
       if(!choice.suspended&&choice.participantSelection){
         const selection=choice.participantSelection,disabled=state.busy||state.paused||posting||blocked;

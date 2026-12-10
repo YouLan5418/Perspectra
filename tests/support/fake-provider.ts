@@ -154,6 +154,8 @@ export async function startFakeProvider(
 ): Promise<{ endpoint: string; calls: FakeProviderCall[]; close(): Promise<void> }> {
   const calls: FakeProviderCall[] = []
   const server = createServer((request: IncomingMessage, response: ServerResponse) => {
+    // Scenario days can run synchronously past an idle socket's expiry between two model calls.
+    response.setHeader('connection', 'close')
     let raw = ''
     request.on('data', chunk => {
       raw += String(chunk)

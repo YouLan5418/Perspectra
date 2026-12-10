@@ -7,6 +7,7 @@ import { playerViewPatch, type PlayerView } from '../../packages/frontend/src/pl
 it('keeps stored display preferences bounded and excludes unrelated data', () => {
   const normalize = runInNewContext('(' + stagePreferences.toString() + ')') as typeof stagePreferences
   expect(normalize({ fontSize: 24, appearance: 'dark', token: 'secret', volume: -1, lineHeight: Infinity })).toEqual({
+    playView: 'stage',
     fontSize: 24,
     lineHeight: 1.9,
     autoFollow: true,
@@ -17,6 +18,8 @@ it('keeps stored display preferences bounded and excludes unrelated data', () =>
     appearance: 'dark',
   })
   expect(normalize({}, { fontSize: 17, volume: 35 })).toMatchObject({ fontSize: 17, volume: 35 })
+  expect(normalize({}, { playView: 'chat' }).playView).toBe('chat')
+  expect(normalize({ playView: 'unknown' }).playView).toBe('stage')
 })
 
 function bridge(frontend: string) {
@@ -50,6 +53,7 @@ function bridge(frontend: string) {
     syncStage: vi.fn(),
     readPreferences: () => ({}),
     normalizePreferences: stagePreferences,
+    syncShellAppearance: vi.fn(),
     localStorage: { setItem: vi.fn() },
     api,
   }
@@ -139,4 +143,55 @@ it('forwards changed visible items, known status and responders through both pat
   })
   expect(post).toHaveBeenCalledWith({ type: 'view-patch', changes })
   expect(syncStage).toHaveBeenCalledOnce()
+})
+
+it('hides the host fallback activity card whenever a custom frontend owns perform actions', () => {
+  const start = HOST_ACTIVITY_PAGE.indexOf('  function render(state) {')
+  const end = HOST_ACTIVITY_PAGE.indexOf('  function panelPresentation(){', start)
+  const renderFn = HOST_ACTIVITY_PAGE.slice(start, end)
+  const makeNode = () => ({
+    hidden: false,
+    disabled: false,
+    open: false,
+    textContent: '',
+    dataset: {} as Record<string, string>,
+    replaceChildren() {},
+    append() {},
+    setAttribute() {},
+  })
+  const runHiddenCheck = (init: unknown) => {
+    const nodes = new Map<string, ReturnType<typeof makeNode>>()
+    const getNode = (id: string) => {
+      if (!nodes.has(id)) nodes.set(id, makeNode())
+      return nodes.get(id)!
+    }
+    const ctx = {
+      init,
+      latest: null,
+      posting: false,
+      readingPending: false,
+      historyOpen: false,
+      signature: 'same',
+      pending: null,
+      shownActivity: undefined,
+      readHistorySignature: '',
+      currentNotice: null,
+      playerView: null,
+      document: { createElement: () => makeNode() },
+      structuredClone,
+      node: getNode,
+      renderNotice() {},
+      panelPresentation() {},
+    }
+    runInNewContext(
+      renderFn + ';render({ activity: { title: "校园事务协同", options: [] }, activities: [], transcript: [] })',
+      ctx,
+    )
+    return getNode('game').hidden
+  }
+
+  expect(runHiddenCheck(null)).toBe(true)
+  expect(runHiddenCheck({ frontend: 'default', capabilities: ['view'] })).toBe(true)
+  expect(runHiddenCheck({ frontend: 'custom', capabilities: ['view', 'perform'] })).toBe(true)
+  expect(runHiddenCheck({ frontend: 'custom', capabilities: ['view', 'speak'] })).toBe(false)
 })

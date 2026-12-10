@@ -633,6 +633,54 @@ it.each([false, true])('returns focus to editing only for an explicitly suspende
   expect(focused).toEqual(restore ? ['input'] : [])
 })
 
+it('keeps available scene shortcuts visible when the player opens the reply editor', () => {
+  const shortcuts = new Map(['activity-discover', 'move-toggle', 'nearby-toggle'].map(id => [id, { hidden: true }]))
+  const start = DEFAULT_SCRIPT.indexOf(' function updateActionBar(')
+  const end = DEFAULT_SCRIPT.indexOf('\n // Item controls', start)
+  const update = runInNewContext('(' + DEFAULT_SCRIPT.slice(start, end).trim() + ')', {
+    node: (id: string) => shortcuts.get(id),
+    document: { activeElement: null },
+    stageOpen: false,
+    activityReadActive: true,
+    moveReadOptions: [{ id: 'kitchen' }],
+    itemReadView: { items: [{ where: 'here' }] },
+    currentComponents: {},
+    placeComponents() {},
+  }) as (mode: string, disabled: boolean) => void
+  for (const mode of ['reading', 'response']) {
+    update(mode, false)
+    expect([...shortcuts.values()].map(button => button.hidden)).toEqual([false, false, false])
+  }
+})
+
+it('closes the open character menu and returns focus when its trigger is activated again', () => {
+  const menu = { hidden: false, replaceChildren() {} }
+  const trigger = {
+    isConnected: true,
+    setAttribute: (name: string, value: string) => attributes.set(name, value),
+    focus: () => (focused = true),
+  }
+  const attributes = new Map([['aria-expanded', 'true']])
+  let focused = false
+  const open = DEFAULT_SCRIPT.slice(
+    DEFAULT_SCRIPT.indexOf(' function characterMenu('),
+    DEFAULT_SCRIPT.indexOf(' function positionCharacterMenu('),
+  )
+  const close = DEFAULT_SCRIPT.slice(
+    DEFAULT_SCRIPT.indexOf(' function closeCharacterMenu('),
+    DEFAULT_SCRIPT.indexOf(" document.addEventListener('click',event=>{if(!node('character-menu')"),
+  )
+  runInNewContext(open + close + "\ncharacterMenu('claude', characterMenuAnchor)", {
+    characterMenuAnchor: trigger,
+    node: () => menu,
+    readableCharacter: () => ({ name: 'Claude' }),
+    syncDialogueControl() {},
+  })
+  expect(menu.hidden).toBe(true)
+  expect(attributes.get('aria-expanded')).toBe('false')
+  expect(focused).toBe(true)
+})
+
 it('enters the first readable nearby item and recovers focus by identity when that list changes', () => {
   const start = DEFAULT_SCRIPT.indexOf(' function focusNearbyItem(')
   const end = DEFAULT_SCRIPT.indexOf('\n function itemCard(', start)

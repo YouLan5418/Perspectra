@@ -21,6 +21,83 @@ it('offers the RPG operation ID used in character affordances and trigger record
   expect(ids.filter(id => id === 'activity:guard')).toHaveLength(1)
   expect(ids).not.toContain('activity:rpg-map-ruin-1:guard')
 })
+it('offers authored status keys and saves and exports a status-only role', async () => {
+  cpSync('examples/world-packs/character-autonomy', root, { recursive: true })
+  const script = join(root, 'scripts/status.js')
+  writeFileSync(
+    script,
+    readFileSync(script, 'utf8') +
+      `
+    statusScript.definition.statuses.push({key:'slot',label:'时段',type:'string',owner:'public',alwaysKnown:true})
+    const initializeStatus=statusScript.initialize
+    statusScript.initialize=ids=>{const state=initializeStatus(ids);state.public.slot='白天';return state}
+  `,
+  )
+  const book = await autonomyBook(root)
+  expect(
+    (await autonomyCandidates(root, { path: ['characters', '0', 'triggers', '0', 'statusKey'] })).options,
+  ).toContainEqual({ id: 'slot', name: '时段' })
+  const role = book.config!.characters as Record<string, unknown>[]
+  const config = {
+    characters: role.map(({ everyPlayerTurns: _interval, ...row }) => ({
+      ...row,
+      triggers: [{ statusKey: 'slot', from: '白天', to: '傍晚' }],
+    })),
+  }
+  expect((await saveAutonomy(root, { file: book.file, base: book.config, config })).config).toEqual(config)
+  await expect(exportProject(root, join(temp, 'status-out'))).resolves.toHaveProperty('directory')
+})
+it('exports and schedules a twelve-NPC autonomy list across bounded turns', async () => {
+  await createWorld(root, { title: '值班', player: '访客', companion: '阿林', location: '门廊' })
+  saveRecord(root, { kind: 'location', id: 'location:other', base: null, values: { name: '茶水间' } })
+  const records = worldRecords(root).records
+  const actor = records.find(record => record.id === npc)!
+  const scene = records.find(record => record.kind === 'scene')!
+  const ids = Array.from({ length: 12 }, (_, index) => `character:worker-${index}`)
+  saveRecord(root, {
+    kind: 'scene',
+    id: scene.id,
+    base: scene.values,
+    values: { participantIds: ['character:player'] },
+  })
+  const path = join(root, actor.file)
+  const cast = JSON.parse(readFileSync(path, 'utf8'))
+  const template = cast.characters.find((row: { characterId: string }) => row.characterId === npc)
+  for (const id of ids) cast.characters.push({ ...template, characterId: id, initialLocationId: 'location:other' })
+  writeFileSync(path, JSON.stringify(cast))
+  saveRecord(root, {
+    kind: 'scene',
+    id: 'scene:workers',
+    base: null,
+    values: { lifecycle: 'active', locationId: 'location:other', participantIds: ids },
+  })
+  const book = await saveAutonomy(root, { operation: 'autonomy-enable' })
+  const config = {
+    characters: ids.map(characterId => ({
+      characterId,
+      triggers: [{ actionType: 'speak' }],
+      everyPlayerTurns: 1,
+      opportunities: 1,
+      locationIds: ['location:other'],
+      interactions: [],
+    })),
+  }
+  expect((await saveAutonomy(root, { file: book.file, base: book.config, config })).config).toEqual(config)
+  const out = await exportProject(root, join(temp, 'out'))
+  const sim = await LensSimulation.open(out.directory)
+  try {
+    const activated = new Set<string>()
+    for (let turn = 0; turn < ids.length; turn++) {
+      const step = await sim.step({ kind: 'say', text: '继续值班。' })
+      expect(step.error).toBeUndefined()
+      for (const input of step.modelInputs ?? []) activated.add(input.characterId)
+      if (ids.every(id => activated.has(id))) break
+    }
+    expect([...activated]).toEqual(expect.arrayContaining(ids))
+  } finally {
+    await sim.close()
+  }
+})
 it('prevents assigning an autonomous role to the player and can repair an imported conflict', async () => {
   await createWorld(root, { title: '值班', player: '访客', companion: '阿林', location: '门廊' })
   const enabled = await saveAutonomy(root, { operation: 'autonomy-enable' })

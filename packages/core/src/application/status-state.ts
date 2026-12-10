@@ -57,11 +57,11 @@ export function committedStatusTruth(events: readonly RulebookEvent[]): StatusTr
   for (const event of events) {
     if (event.eventType !== 'status.updated') continue
     for (const { holderId, key, value } of statusData(event).changes) {
-      if (holderId === null) truth.public[key] = structuredClone(value)
-      else (truth.characters[holderId] ??= {})[key] = structuredClone(value)
+      if (holderId === null) truth.public[key] = value
+      else (truth.characters[holderId] ??= {})[key] = value
     }
   }
-  return truth
+  return structuredClone(truth)
 }
 
 const object = statusObject,
@@ -92,8 +92,8 @@ export function publicStatusChanges(
   // decision compare against the entire initial prefix, stopping before the first actual change.
   const firstChange = own ? undefined : updates.find(event => statusData(event).source.kind !== 'initial')
   const baseline = own
-    ? updates.filter(event => event.seq <= own.seq)
-    : updates.filter(event => !firstChange || event.seq < firstChange.seq)
+    ? events.filter(event => event.seq <= own.seq)
+    : events.filter(event => !firstChange || event.seq < firstChange.seq)
   const before = new Map(
     status
       .known(baseline, actorId)
@@ -292,36 +292,37 @@ export class StatusState {
   }
 
   known(events: readonly RulebookEvent[], observerId: string): KnownStatus[] {
-    const lastChange = new Map<string, number>(),
+    const lastChange = new Map<string, { index: number; value: StatusValue }>(),
       lastReveal = new Map<string, { index: number; value: StatusValue }>()
     events.forEach((event, index) => {
       if (event.eventType !== 'status.updated') return
       const data = statusData(event)
-      for (const change of data.changes) lastChange.set(slot(change.holderId, change.key), index)
+      for (const change of data.changes)
+        lastChange.set(slot(change.holderId, change.key), { index, value: change.value })
       for (const reveal of data.reveals) {
         if (reveal.observerId === observerId)
           lastReveal.set(slot(reveal.holderId, reveal.key), { index, value: reveal.value })
       }
     })
-    const truth = this.truth(events),
-      result: KnownStatus[] = []
+    const result: KnownStatus[] = []
     const observerAt = currentLocation(events, observerId)
     for (const status of this.statuses) {
       // `locations` limits who can see the status, never whether it changes or is revealed.
       if (status.locations && (observerAt === undefined || !status.locations.includes(observerAt))) continue
       for (const holderId of status.owner === 'public' ? [null] : this.#characterIds) {
-        const real = holderId === null ? truth.public[status.key] : truth.characters[holderId]?.[status.key]
+        const address = slot(holderId, status.key)
+        const change = lastChange.get(address)
         const base = { key: status.key, label: status.label, holderId }
         if (status.alwaysKnown) {
-          if (real !== undefined) result.push({ ...base, value: structuredClone(real), current: true })
+          if (change !== undefined) result.push({ ...base, value: structuredClone(change.value), current: true })
           continue
         }
-        const reveal = lastReveal.get(slot(holderId, status.key))
+        const reveal = lastReveal.get(address)
         if (reveal === undefined) continue
         result.push({
           ...base,
           value: structuredClone(reveal.value),
-          current: (lastChange.get(slot(holderId, status.key)) ?? -1) <= reveal.index,
+          current: (change?.index ?? -1) <= reveal.index,
         })
       }
     }
@@ -397,8 +398,13 @@ export class StatusState {
       exact(source, ['kind', 'round'], ['pause'])
       if (Object.hasOwn(source, 'pause') && source.pause !== true) throw new TypeError('状态来源无效')
     } else if (source.kind === 'cycle') {
-      exact(source, ['kind', 'cycleId'])
-      if (typeof source.cycleId !== 'string' || !source.cycleId) throw new TypeError('执行周期来源无效')
+      exact(source, ['kind', 'cycleId'], ['activityKey'])
+      if (
+        typeof source.cycleId !== 'string' ||
+        !source.cycleId ||
+        (source.activityKey !== undefined && (typeof source.activityKey !== 'string' || !source.activityKey))
+      )
+        throw new TypeError('执行周期来源无效')
     } else if (source.kind === 'beat') {
       exact(source, ['kind', 'beatId'])
       if (typeof source.beatId !== 'string' || !source.beatId) throw new TypeError('状态来源无效')
@@ -493,6 +499,7 @@ export class StatusState {
     actorId: string,
     value: unknown,
     sceneIds: readonly string[],
+    cycleId?: string,
   ): WorldEventDraft {
     const result = object(value, '活动状态结果')
     exact(result, ['changes', 'reveals'])
@@ -500,7 +507,8 @@ export class StatusState {
       throw new TypeError('状态变化或告知必须是列表')
     const changes = result.changes as StatusChange[]
     const data: StatusEventData = {
-      source: { kind: 'activity', activityKey, actorId },
+      source:
+        cycleId === undefined ? { kind: 'activity', activityKey, actorId } : { kind: 'cycle', cycleId, activityKey },
       changes,
       reveals: this.reveals(events, changes, result.reveals, actorId),
     }

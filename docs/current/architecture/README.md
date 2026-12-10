@@ -1,5 +1,7 @@
 # 当前代码技术文档
 
+从启动器打开一个世界，见[运行进程与数据流（HTML 图）](figures/runtime-processes.html)。沿着“牵起同行者的手”跟一次玩法裁定，见[世界包、玩法与核心（HTML 图）](figures/gameplay-layers.html)。两图均可展开对应的源码入口。
+
 2026-11-18 独立世界事件的作者声明、角色观察、Cordis 消费和分支恢复见[世界事件](world-events.md)。
 
 2026-11-16 B11：8025 DeepSeek Flash 已真实使用 RPG 技能、持续效果及作者数值；修复技能认知材料缺失、活动候选重新放宽及浏览器刷新抢写租约。默认检查 264 文件／2476 项、Launcher 103 项通过，隔离便携入口和实际浏览器回合通过。范围、独立复审及未验收的原生窗口／干净机器／长局见 [B11 记录](../../superpowers/plans/2026-11-16-composable-engine-b11-acceptance.md)。
@@ -79,7 +81,7 @@
 | 怎样重新生成最近一回合 | [末端回合重新生成](../tail-round-regeneration.md) |
 | 节点、分叉和分享怎样工作 | [故事线](../storylines.md) |
 | 游戏页面怎样获授权 | [前端授权](../frontend-authorization.md) |
-| 默认舞台怎样播放对白和活动 | [默认情景舞台](../frontend-stage.md) |
+| 怎样切换聊天视图与 Galgame 舞台，阅读对白和参与活动 | [官方玩家前端](../frontend-stage.md) |
 | 启动器怎样选择 Cordis 宿主插件、注册语音与 BGM 服务 | [宿主插件](../host-plugins.md)、[插件制作指南](../guides/host-plugin-authoring.md) |
 | 第三方插件能替换哪些模块，世界包怎样依赖插件 | [插件能替换什么](../guides/plugin-seams.md) |
 | 创作者用前端插件能做到什么、还缺什么 | [前端表现插件的能力边界](../studies/frontend-plugin-capability-boundary.md) |

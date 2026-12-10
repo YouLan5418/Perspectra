@@ -15,7 +15,11 @@ import type { OpportunityRound } from './opportunity-round.ts'
 
 type Activation = SchedulerActivation
 type ActivationResult = SchedulerCycle
-type ScheduleOptions = { readonly maximumConcurrent?: number; readonly strictCallBudget?: boolean }
+type ScheduleOptions = {
+  readonly maximumConcurrent?: number
+  readonly strictCallBudget?: boolean
+  readonly lastOpportunity?: ReadonlyMap<CharacterId, number>
+}
 
 /** Every scheduled part must finish normally before the common cycle may settle. */
 function terminalReason(...reasons: string[]): string {
@@ -31,7 +35,30 @@ function terminalReason(...reasons: string[]): string {
 export const officialSchedulerProvider: SeamProvider<SchedulerInstance> = {
   id: 'official-scheduler',
   version: '2.0.0',
-  open: async () => ({ run: round => runOfficialSchedule(round, { strictCallBudget: true }) }),
+  open: async () => {
+    let sequence = 0
+    const lastOpportunity = new Map<CharacterId, number>()
+    return {
+      run: round => {
+        const nominated = [...(round.wakeups?.() ?? [])].sort(
+          (a, b) => (lastOpportunity.get(a.characterId) ?? 0) - (lastOpportunity.get(b.characterId) ?? 0),
+        )
+        const due = new Set(nominated.map(candidate => candidate.characterId))
+        return runOfficialSchedule(
+          {
+            ...round,
+            wakeups: () => nominated,
+            turn: async (id, input) => {
+              const result = await round.turn(id, input)
+              if (result.calls > 0 && due.has(id)) lastOpportunity.set(id, ++sequence)
+              return result
+            },
+          },
+          { strictCallBudget: true, lastOpportunity },
+        )
+      },
+    }
+  },
 }
 
 export async function runOfficialSchedule(
@@ -466,6 +493,8 @@ async function runDynamicActivations(round: OpportunityRound, options: ScheduleO
             Number(present.has(b.id)) - Number(present.has(a.id)) ||
             (consecutiveStale.get(a.id) ?? 0) - (consecutiveStale.get(b.id) ?? 0) ||
             (counts.get(a.id) ?? 0) - (counts.get(b.id) ?? 0) ||
+            (opportunities.has(a.id) ? (options.lastOpportunity?.get(a.id) ?? 0) : 0) -
+              (opportunities.has(b.id) ? (options.lastOpportunity?.get(b.id) ?? 0) : 0) ||
             a.rank - b.rank,
         )
       for (const { id } of order) {

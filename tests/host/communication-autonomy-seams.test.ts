@@ -258,15 +258,41 @@ function pack(enabled = true) {
   writeFileSync(file, JSON.stringify(manifest))
   return path
 }
+function conversationPack(channels?: readonly string[]) {
+  const path = pack()
+  const file = join(path, 'worldpack.source.json')
+  const manifest = JSON.parse(readFileSync(file, 'utf8'))
+  manifest.assetFiles = manifest.assetFiles.filter((name: string) => name !== 'autonomy.json')
+  delete manifest.plugins['official-autonomy']
+  manifest.assetFiles.push('cognition-reflection.json')
+  writeFileSync(file, JSON.stringify(manifest))
+  writeFileSync(
+    join(path, 'cognition-reflection.json'),
+    JSON.stringify({
+      triggers: [
+        {
+          kind: 'conversation',
+          minimumObservations: 2,
+          actors: 'witnesses',
+          ...(channels === undefined ? {} : { channels }),
+        },
+      ],
+    }),
+  )
+  return path
+}
 async function start(
   plugins: Partial<HostSeams> = {},
   packPath = pack(),
   options: Pick<Parameters<typeof WorldHostRuntime.create>[0], 'serialScheduling' | 'playSettings'> = {},
+  decide: (input: WorldJsonObject) => unknown = input =>
+    Array.isArray(input.evidence) ? { updates: [] } : { decision: 'abstain' },
 ) {
   const requests: WorldJsonObject[] = []
   const server = await startFakeProvider('openai', input => {
-    requests.push(JSON.parse(input.userText) as WorldJsonObject)
-    return { tool: { decision: 'abstain' } }
+    const request = JSON.parse(input.userText) as WorldJsonObject
+    requests.push(request)
+    return { tool: decide(request) }
   })
   servers.push(server)
   const runtime = await WorldHostRuntime.create({
@@ -294,6 +320,76 @@ async function start(
       runtime.submit('/message ' + JSON.stringify({ recipientId: 'character:friend', text: '门外的传闻' })),
   }
 }
+
+it.each([false, true])('counts committed player messages only when enabled (enabled=%s)', async enabled => {
+  const f = await start({}, conversationPack(enabled ? ['message'] : undefined), {}, request => {
+    if (!Array.isArray(request.evidence)) return { decision: 'abstain' }
+    const source = request.evidence.find(row => JSON.stringify(row).includes('带上那封信。')) as WorldJsonObject
+    return { updates: [{ kind: 'open-loop', status: 'open', text: '明早带信去后门。', evidenceSeq: source.seq }] }
+  })
+  const reflect = () => f.requests.filter(request => Array.isArray(request.evidence))
+  const send = (text: string, key: string) =>
+    f.runtime.submit('/message ' + JSON.stringify({ recipientId: 'character:friend', text }), key)
+  await send('私下约定明早去后门。', 'first-private-msg')
+  await send('私下约定明早去后门。', 'first-private-msg')
+  expect(reflect()).toHaveLength(0)
+  await send('请带上那封信。', 'second-private-msg')
+  expect(reflect().map(request => request.character)).toEqual(enabled ? ['留守者'] : [])
+  if (enabled) {
+    expect(JSON.stringify(reflect()[0])).toContain('私下约定明早去后门。')
+    expect(JSON.stringify(reflect()[0])).toContain('请带上那封信。')
+  }
+  const written = f.events().filter(event => event.eventType === 'character.reflect')
+  expect(written.map(event => (event.data as WorldJsonObject).actorId)).toEqual(enabled ? ['character:friend'] : [])
+})
+
+it.each([false, true])(
+  'uses both NPC sides of a private message and counts speech only in mixed mode (mixed=%s)',
+  async mixed => {
+    const path = conversationPack(mixed ? ['speech', 'message'] : ['message'])
+    const file = join(path, 'communication.json')
+    const communication = JSON.parse(readFileSync(file, 'utf8'))
+    communication.contacts['character:companion'] = ['character:friend']
+    writeFileSync(file, JSON.stringify(communication))
+    let sent = 0
+    const f = await start({}, path, {}, request => {
+      if (Array.isArray(request.evidence)) return { updates: [] }
+      const context = request.context as WorldJsonObject | undefined
+      if (
+        (context?.character as WorldJsonObject | undefined)?.characterId !== 'character:companion' ||
+        request.canPerform !== true ||
+        request.continuation
+      )
+        return { decision: 'abstain' }
+      sent++
+      return {
+        decision: 'perform',
+        actionType: 'interact',
+        parameters: {
+          targetRef: { kind: 'character', id: 'character:friend' },
+          bindingId: 'experiment:message',
+          definitionRef: { id: 'experiment:message', version: 1 },
+          arguments: { text: '飞讯私下交接，第' + sent + '条' },
+        },
+      }
+    })
+    const reflect = () => f.requests.filter(request => Array.isArray(request.evidence))
+    await f.runtime.submit('请联系留守者，告诉他我们的打算。')
+    expect(sent).toBe(1)
+    expect(reflect().map(request => request.character)).toEqual(mixed ? ['同行者'] : [])
+    await f.runtime.submit('还有一件事，请再联系留守者。')
+    expect(sent).toBe(2)
+    expect(
+      reflect()
+        .map(request => request.character)
+        .sort(),
+    ).toEqual(mixed ? ['同行者', '同行者', '留守者'] : ['同行者', '留守者'])
+    const recipient = reflect().find(request => request.character === '留守者')
+    expect(JSON.stringify(recipient)).toContain('飞讯私下交接，第1条')
+    expect(JSON.stringify(recipient)).toContain('飞讯私下交接，第2条')
+    expect(JSON.stringify(recipient)).not.toContain('请联系留守者，告诉他我们的打算。')
+  },
+)
 function communication(change: (instance: CommunicationPolicy) => void): SeamProvider<CommunicationInstance> {
   return {
     id: 'custom-communication',

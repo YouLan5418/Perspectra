@@ -1,11 +1,13 @@
 import {
   ACTIVITY_MANAGEMENT_OPERATIONS,
   activityOperationId,
+  hashWorldJson,
   statusOperationId,
   type AutonomousRole,
   type WorldAddress,
   type StoredWorldEvent,
   type WorldJsonObject,
+  type WorldJsonValue,
 } from '@perspectra/sdk/contracts'
 import {
   currentCharacterLifecycle,
@@ -14,9 +16,16 @@ import {
   type ActionAffordance,
   type RulebookResolver,
 } from '@perspectra/core/kernel'
-import { autonomousActionAllowed, validateAutonomyRoles } from '@perspectra/core'
+import { autonomousActionAllowed, statusData, validateAutonomyRoles } from '@perspectra/core'
 import type { WorldStore } from '@perspectra/core/store'
-import type { AutonomyAction, AutonomyInstance, AutonomySource } from '@perspectra/sdk'
+import {
+  matchesAutonomyStatus,
+  type AutonomyAction,
+  type AutonomyInstance,
+  type AutonomySource,
+  type AutonomyStatusTransition,
+} from '@perspectra/sdk'
+import type { StatusRuntime } from './status-runtime.ts'
 const management = ACTIVITY_MANAGEMENT_OPERATIONS
 function object(value: unknown): WorldJsonObject {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('自主配置需要对象')
@@ -35,6 +44,81 @@ export class AutonomyRuntime {
   get instruction() {
     return this.mechanism.instruction
   }
+  get hasStatusTriggers() {
+    return this.roles.some(role => role.triggers.some(trigger => 'statusKey' in trigger))
+  }
+  /** Match committed changes, and authorize both sides independently from each role's known view. */
+  dueForStatus(
+    store: WorldStore,
+    address: WorldAddress,
+    afterSeq: number,
+    status: Pick<StatusRuntime, 'known'>,
+  ): AutonomousRole[] {
+    const events = store.readEvents(address)
+    const roles = this.roles.filter(
+      role =>
+        role.triggers.some(trigger => 'statusKey' in trigger) &&
+        currentCharacterLifecycle(events, role.characterId) === 'active' &&
+        role.locationIds.includes(currentLocation(events, role.characterId) ?? ''),
+    )
+    if (!roles.length) return []
+    const keys = new Set(
+      roles.flatMap(role => role.triggers.flatMap(trigger => ('statusKey' in trigger ? [trigger.statusKey] : []))),
+    )
+    const statusTransitions: AutonomyStatusTransition[] = []
+    const previousValues = new Map<string, WorldJsonValue>()
+    const equals = (a: WorldJsonValue, b: WorldJsonValue) =>
+      hashWorldJson('autonomy-status', a) === hashWorldJson('autonomy-status', b)
+    for (const [index, event] of events.entries()) {
+      if (event.eventType !== 'status.updated') continue
+      const data = statusData(event)
+      for (const change of data.changes) {
+        if (!keys.has(change.key)) continue
+        const slot = JSON.stringify([change.holderId, change.key])
+        const previous = previousValues.get(slot)
+        previousValues.set(slot, change.value)
+        if (
+          event.seq <= afterSeq ||
+          data.source.kind === 'initial' ||
+          (previous !== undefined && equals(previous, change.value))
+        )
+          continue
+        for (const role of roles) {
+          const id = role.characterId
+          if (change.holderId !== null && change.holderId !== id) continue
+          const triggers = role.triggers.filter(
+            trigger =>
+              'statusKey' in trigger &&
+              trigger.statusKey === change.key &&
+              (trigger.to === undefined || equals(trigger.to, change.value)) &&
+              (trigger.from === undefined || (previous !== undefined && equals(trigger.from, previous))),
+          )
+          if (!triggers.length) continue
+          const matchesKey = (entry: { holderId: string | null; key: string; current: boolean }) =>
+            entry.holderId === change.holderId && entry.key === change.key && entry.current
+          const to = status.known(events.slice(0, index + 1), id).find(matchesKey)
+          if (!to || !equals(to.value, change.value)) continue
+          const from = status.known(events.slice(0, index), id).find(matchesKey)
+          const transition: AutonomyStatusTransition = {
+            characterId: id,
+            seq: event.seq,
+            statusKey: change.key,
+            ...(from && previous !== undefined && equals(from.value, previous) ? { from: from.value } : {}),
+            to: to.value,
+          }
+          if (!triggers.some(trigger => 'statusKey' in trigger && matchesAutonomyStatus(trigger, transition))) continue
+          statusTransitions.push(transition)
+        }
+      }
+    }
+    if (!statusTransitions.length) return []
+    const selected = this.mechanism.due({ actions: [], afterSeq, statusTransitions })
+    return roles.filter(
+      role =>
+        selected.includes(role.characterId) &&
+        statusTransitions.some(change => change.characterId === role.characterId),
+    )
+  }
   /** Count each matching player transaction once; agent ticks, failed actions and management do not count.
    * Deriving from the committed prefix gives nodes/replays the same frequency without extra storage. */
   due(
@@ -44,6 +128,7 @@ export class AutonomyRuntime {
     afterSeq: number,
     beforeSeq: number,
   ): AutonomousRole[] {
+    if (!this.roles.some(role => role.triggers.some(trigger => !('statusKey' in trigger)))) return []
     const events = store.readEvents(address, beforeSeq)
     // A round the player let pass is their turn too, whatever the role's triggers: it is how they yield time.
     const pause = (e: StoredWorldEvent) =>

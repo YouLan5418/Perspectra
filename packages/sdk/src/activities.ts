@@ -3,6 +3,11 @@ import type { MemoryRequest } from './memory.ts'
 import type { DiceRoll } from './dice.ts'
 import type { SeamProvider } from './world.ts'
 
+export interface ActivityAdvance {
+  readonly step: string
+  readonly result: WorldJsonObject
+}
+
 /** 原生 TypeScript 活动定义与钩子；受控随机源与骰子由核心按调用作用域注入。 */
 export interface ActivityHooks {
   readonly definition: WorldJsonObject
@@ -20,6 +25,7 @@ export interface ActivityHooks {
     roll?: (expression: string) => DiceRoll,
   ): WorldJsonObject
   onPublished?(state: ActivityState, actorId: string, publication: WorldJsonValue | null): WorldJsonObject | null
+  advance?(state: ActivityState, world: WorldJsonObject, truth: StatusTruth | null): ActivityAdvance | null
   resume?(scoped: WorldJsonObject, world: WorldJsonObject): WorldJsonObject | null
   autoStart?(
     truth: StatusTruth | null,
@@ -63,6 +69,7 @@ export interface ActivityInstance {
     roll?: (expression: string) => DiceRoll,
   ): unknown
   published(state: ActivityState, actorId: string, publication: WorldJsonValue | null): unknown
+  readonly advance?: (state: ActivityState, world: WorldJsonObject, truth: StatusTruth | null) => unknown
   resume(scoped: WorldJsonObject, world: WorldJsonObject): unknown
   autoStart(truth: StatusTruth | null, world: WorldJsonObject, previous: WorldJsonObject | null): unknown
   simulate(request: MemoryRequest): unknown

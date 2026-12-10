@@ -155,7 +155,7 @@ Agent 用 `gameplay` 读取 `activities[].cues` 和 `config.maps[].scripted`。`
 
 ## 给活动配自己的页面
 
-打开「活动专属页面」，按名称或键选中活动，选择包内 HTML，按需选附加 CSS。已有网页用相对路径引用多份 CSS 时，保留文件的目录关系即可。也可在「导入 HTML、CSS 和图片」一起选择文件并指定子目录，工作台会把它们写入 `frontend/activities/`。保存绑定后点「预览活动页面」再打开试玩窗口。预览使用独立新档和固定测试模型。有地点或组队要求的活动可在「试玩起点」配置初始位置，再按玩法条件进入。
+打开「活动专属页面」，按名称或键选中活动，选择包内 HTML，按需选附加 CSS。已有网页用相对路径引用多份 CSS 时，保留文件的目录关系即可。也可在「导入 HTML、CSS、JS 和图片」一起选择文件并指定子目录，工作台会把它们写入 `frontend/activities/`。保存绑定后点「预览活动页面」再打开试玩窗口。预览使用独立新档和固定测试模型。有地点或组队要求的活动可在「试玩起点」配置初始位置，再按玩法条件进入。
 
 在「元素交互与显示」选中 HTML 里带唯一 `id` 的元素。按钮可以选择点击后执行的活动操作；图片、按钮和容器都可以添加条件，决定何时显示、应用哪个 CSS 类或换成哪张图。要使用遗迹守卫的生命百分比等动态字段，先选好试玩起点，再点「读取试玩字段和操作」。
 
@@ -249,7 +249,7 @@ node --import tsx apps/host/src/cli/worldpack.ts editor serve
 | `script-read <目录> <请求.json>`、`script-save <目录> <请求.json>` | 读取传 `{key}`。保存传 `{key,base,source}`，新建时 `base:null`，修改时传上次读取的源码。已有手写活动另传 `kind:"activity"`。 |
 | `script-assist <目录> <请求.json>` | 传入 `key,source,provider,prompt` 和可选的 `kind`，取得可对照的候选源码。 |
 | `ruling-candidates <目录> <请求.json>` | 传入活动 `key`，获取可读写变量与脚本声明。用 `save` 写入选项的 `ruling`，再用 `play` 试玩或 `export` 导出。 |
-| `activity-pages <包目录>` | 列出活动键、操作和阶段声明、现有绑定、可选 HTML、CSS 和图片，以及预览起点候选。 |
+| `activity-pages <包目录>` | 列出活动键、操作和阶段声明、现有绑定、可选 HTML、CSS、JS 和图片，以及预览起点候选。 |
 | `activity-page-candidates <包目录> <请求.json>` | 输入 `key` 和当前 `html` 返回元素、变量、操作候选。可设 `trial:true` 和 `scenes` 读取真实玩家视图里的字段。 |
 | `activity-page-import <包目录> <请求.json>` | 例如 `{"path":"activities/note.css","text":"main { color: navy; }"}`。图片传 `path` 与 `base64`。也可直接把资源放入源目录。 |
 | `activity-page-save <包目录> <请求.json>` | 例如 `{"key":"read-note","base":null,"page":{"html":"activities/note.html","css":"activities/note.css"}}`。修改时用上次读取的绑定作 `base`，解绑传 `page:null`。 |

@@ -1,70 +1,15 @@
 import { pageFieldValue, pageRuleMatches } from './activity-page-rules.ts'
 
-/** Activity pages submit only current Host candidates, including bound travel destinations. */
+/** The opaque activity document receives one revocable port and a projection of its current options. */
 export const ACTIVITY_PAGE_CLIENT = String.raw`
 const readPageField = (${pageFieldValue.toString()})
 const matchesPageRule = (${pageRuleMatches.toString()})
-let pageParts = []
-function bindPageElements(doc, page) {
-  pageParts = (page.elements || []).flatMap(row => {
-    const el = doc.getElementById(row.id)
-    if (!el || !el.style) return []
-    const rules = row.rules || []
-    const classes = new Set(Array.from(el.classList))
-    const background = el.style.getPropertyValue('background-image'),
-      priority = el.style.getPropertyPriority('background-image')
-    const display = el.style.display === 'none' ? '' : el.style.display,
-      displayPriority = el.style.getPropertyPriority('display')
-    const src = el.getAttribute('src'),
-      srcset = el.getAttribute('srcset')
-    const part = {
-      el,
-      row,
-      form: null,
-      refresh() {
-        const matching = rules.filter(r => matchesPageRule(r, readPageField(r.field, playerView)))
-        for (const r of rules)
-          if (r.effect.kind === 'class')
-            el.classList.toggle(
-              r.effect.value,
-              classes.has(r.effect.value) ||
-                matching.some(m => m.effect.kind === 'class' && m.effect.value === r.effect.value),
-            )
-        const show = rules.filter(r => r.effect.kind === 'show')
-        if (show.length) {
-          const visible = show.every(r => matching.includes(r))
-          el.hidden = !visible
-          el.style.setProperty('display', visible ? display : 'none', visible ? displayPriority : 'important')
-          if (visible && doc.defaultView.getComputedStyle(el).display === 'none')
-            el.style.setProperty('display', 'revert', 'important')
-          if (part.form) part.form.hidden = !visible
-        }
-        if (!rules.some(r => r.effect.kind === 'image')) return
-        const image = matching.findLast(r => r.effect.kind === 'image')
-        if (el.tagName === 'IMG') {
-          const set = (key, val) => {
-            if (val === null) el.removeAttribute(key)
-            else if (el.getAttribute(key) !== val) el.setAttribute(key, val)
-          }
-          set('srcset', image ? null : srcset)
-          set('src', image ? pageURL(image.effect.value) : src)
-        } else
-          el.style.setProperty(
-            'background-image',
-            image ? 'url("' + pageURL(image.effect.value) + '")' : background,
-            image ? 'important' : priority,
-          )
-      },
-    }
-    if (row.operation && el.tagName === 'BUTTON') el.setAttribute('data-activity-operation', row.operation)
-    return [part]
-  })
+let pageFrame = null, pagePort = null, pageMount = '', pageEntry = '', pageModel = '', pageBusy = false, pageTimer
+let sceneStart = 0, chatLocation
+function canSpeakHere() {
+  return boundPage()?.sceneChat && init.capabilities.includes('speak') &&
+    playerView.expression?.speech === 'free' && playerView.scene?.recipients?.length > 0
 }
-let pageFrame = null,
-  pageEntry = '',
-  pageModel = '',
-  pageBusy = false,
-  pageReady = false
 const pageURL = path => '/frontend/activity/' + path.split('/').map(encodeURIComponent).join('/')
 function boundPage() {
   const a = playerView?.activity,
@@ -76,8 +21,28 @@ function boundPage() {
 function pageActions() {
   return (playerView?.actions || []).filter(
     o => (o.kind === 'move' && o.target?.kind === 'location') ||
+      (boundPage()?.mailbox && isRemoteMessage(o)) ||
+      (o.kind === 'interact' && o.target?.kind === 'character' && !isRemoteMessage(o) &&
+        boundPage()?.sceneInteractions?.includes(o.action.parameters.definitionRef?.id) &&
+        playerView.scene?.recipients?.some(recipient => recipient.id === o.target.id)) ||
       (o.kind === 'activity' && o.target?.kind === 'activity' && o.target.id === playerView.activity.key),
   )
+}
+function isRemoteMessage(o) {
+  return o.kind === 'interact' && o.target?.kind === 'character' &&
+    (o.action?.parameters?.bindingId === 'experiment:message' || o.messageAttachment === true)
+}
+function pageMailbox() {
+  const contacts = new Map(), messages = [], readThrough = {}, unread = new Set()
+  for (const o of playerView.actions.filter(isRemoteMessage)) contacts.set(o.target.id, o.target.name)
+  const read = new Set(init.readMessageIds || [])
+  for (const { contactId, name, id, seq, text, outgoing, attachment } of playerView.messages || []) {
+    contacts.set(contactId, name)
+    messages.push({ contactId, seq, outgoing, text, ...(attachment ? { attachment } : {}) })
+    if (!outgoing && !read.has(id)) unread.add(contactId)
+    if (!outgoing && !unread.has(contactId)) readThrough[contactId] = seq
+  }
+  return { contacts: Array.from(contacts, ([id, name]) => ({id, name})), messages, readThrough }
 }
 function pageIdentity() {
   const a = playerView?.activity,
@@ -86,20 +51,28 @@ function pageIdentity() {
     a?.key,
     a?.id,
     a?.revision,
+    playerView?.scene?.locationId,
     tail?.worldVersion,
     tail?.candidateIds?.[(tail.candidateIndex ?? 1) - 1],
   ])
 }
+
 function clearPage() {
   if (!pageFrame) return
   if (currentNotice?.operation === 'activity-page') clearNotice()
+  clearTimeout(pageTimer)
+  pagePort?.close()
+  pagePort = null
   pageFrame.remove()
   pageFrame = null
-  pageEntry = ''
-  pageModel = ''
-  pageReady = false
-  pageParts = []
+  pageMount = pageEntry = pageModel = ''
   frame.inert = false
+}
+function failPage() {
+  stageFailed = stageSession
+  stageOpen = false
+  syncStage()
+  setNotice('error', 'activity', '活动页面无法显示，已回到场景。')
 }
 function updatePage() {
   const page = boundPage()
@@ -107,229 +80,123 @@ function updatePage() {
     clearPage()
     return
   }
-  const active = playerView.activity,
-    entry = JSON.stringify([active.id, page.html, page.css, page.elements])
-  if (pageEntry !== entry) {
+  const active = playerView.activity, entry = JSON.stringify([active.key, active.id, page.html])
+  if (entry !== pageEntry) {
     clearPage()
     pageEntry = entry
+    sceneStart = playerView.history?.at(-1)?.seq ?? 0
+    chatLocation = playerView.scene?.locationId
     frame.inert = true
     const child = document.createElement('iframe')
     pageFrame = child
     child.id = 'activity-page'
     child.style.visibility = 'hidden'
     child.title = active.title + ' · 活动页面'
-    child.setAttribute('sandbox', 'allow-same-origin')
+    child.setAttribute('sandbox', 'allow-scripts')
     child.referrerPolicy = 'no-referrer'
     const url = new URL(pageURL(page.html), location.origin)
-    child.onload = async () => {
+    url.searchParams.set('activity', active.key)
+    pageMount = crypto.randomUUID()
+    url.hash = pageMount
+    let loaded = false
+    child.onload = () => {
       if (child !== pageFrame) return
-      try {
-        const d = child.contentDocument
-        if (!d || d.URL !== url.href || d.contentType !== 'text/html') throw Error('页面未能载入')
-        if (
-          page.css &&
-          !Array.from(d.querySelectorAll('link[rel~=stylesheet]')).some(
-            l => l.href === new URL(pageURL(page.css), location.origin).href,
-          )
-        ) {
-          const link = d.createElement('link')
-          link.rel = 'stylesheet'
-          link.href = pageURL(page.css)
-          await new Promise(resolve => {
-            link.onload = link.onerror = resolve
-            d.head.append(link)
-          })
-          if (child !== pageFrame) return
-        }
-        d.addEventListener('submit', e => e.preventDefault())
-        d.addEventListener('click', e => {
-          if (e.target.closest?.('a')) e.preventDefault()
-        })
-        bindPageElements(d, page)
-        pageReady = true
-        pageModel = ''
-        updatePage()
-        child.style.visibility = 'visible'
-      } catch (e) {
-        stageFailed = stageSession
-        stageOpen = false
-        setNotice('error', 'activity', '活动页面无法显示，已回到场景。')
-        syncStage()
-      }
+      if (loaded) { failPage(); return }
+      loaded = true
+      if (child.style.visibility === 'hidden')
+        pageTimer = setTimeout(() => { if (pageFrame === child && child.style.visibility === 'hidden') failPage() }, 5000)
     }
     child.src = url.href
     frame.after(child)
     return
   }
-  if (!pageReady) return
-  const doc = pageFrame.contentDocument
-  if (!doc) return
-  const identity = pageIdentity(),
-    actions = pageActions()
-  const disabled = pageBusy || playerView.status !== 'ready' || !init.capabilities.includes('perform')
-  for (const part of pageParts) part.refresh()
-  const model = JSON.stringify([
-    identity,
-    active.title,
-    active.phase,
-    active.public,
-    playerView.activityStage?.payload,
-    playerView.scene?.recipients,
-    actions,
-    disabled,
-  ])
-  if (model === pageModel) return
-  pageModel = model
-  for (const el of doc.querySelectorAll('[data-activity-title]')) el.textContent = active.title
-  for (const el of doc.querySelectorAll('[data-activity-phase]')) el.textContent = active.phase
-  for (const el of doc.querySelectorAll('[data-activity-field],[data-stage-field]')) {
-    const publicField = el.hasAttribute('data-activity-field'),
-      key = el.getAttribute(publicField ? 'data-activity-field' : 'data-stage-field')
-    const source = publicField ? active.public : playerView.activityStage?.payload
-    const val = source && Object.hasOwn(source, key) ? source[key] : null
-    el.textContent = val == null ? '' : typeof val === 'object' ? JSON.stringify(val) : String(val)
+  if (!pagePort) return
+  if (page.sceneChat && chatLocation !== playerView.scene?.locationId) {
+    chatLocation = playerView.scene?.locationId
+    sceneStart = playerView.scene?.changedAt ?? playerView.history?.at(-1)?.seq ?? 0
   }
-  const mounted = pageFrame
-  async function perform(option, args) {
-    if (
-      mounted !== pageFrame ||
-      !stageOpen ||
-      pageBusy ||
-      identity !== pageIdentity() ||
-      playerView.status !== 'ready' ||
-      !init.capabilities.includes('perform') ||
-      !pageActions().some(o => o.id === option.id)
-    )
+  const elements = page.elements || []
+  const view = {
+    identity: pageIdentity(),
+    title: active.title, phase: active.phase, public: active.public, stage: playerView.activityStage?.payload,
+    disabled: pageBusy || playerView.status !== 'ready' || !init.capabilities.includes('perform'),
+    ...(page.mailbox ? { mailbox: pageMailbox() } : {}),
+    ...(page.sceneChat ? {
+      canSpeak: Boolean(canSpeakHere()) && !pageBusy && playerView.status === 'ready',
+      dialogue: init.capabilities.includes('history') ? (playerView.history || [])
+        .filter(line => line.sceneSpeech && line.seq > sceneStart)
+        .map(({ seq, speaker, text, player, segments }) => ({ seq, speaker, text, player, ...(segments ? { segments } : {}) })) : []
+    } : {}),
+    actions: pageActions().map(o => ({
+      id: o.id, kind: o.kind, label: o.label,
+      operation: o.kind === 'move' ? 'move:' + o.target.id : o.action.parameters.definitionRef?.id,
+      argumentSchema: o.argumentSchema, characterArguments: o.characterArguments,
+      ...(o.kind === 'interact' ? { parameters: o.action.parameters.arguments } : {}),
+      ...(isRemoteMessage(o) ? { contactId: o.target.id } : {})
+    })),
+    recipients: (playerView.scene?.recipients || []).map(({ id, name }) => ({ id, name })),
+    elements, css: page.css,
+    matched: Object.fromEntries(elements.map(e => [e.id, (e.rules || []).map(r => matchesPageRule(r, readPageField(r.field, playerView)))]))
+  }
+  const signature = JSON.stringify(view)
+  if (signature !== pageModel) { pageModel = signature; pagePort.postMessage({ type: 'view', view }) }
+}
+window.addEventListener('message', event => {
+  const channel = event.ports[0]
+  if (!channel || pagePort || !pageFrame || event.source !== pageFrame.contentWindow || event.origin !== 'null' ||
+      event.data?.type !== 'activity-page-ready' || event.data.mount !== pageMount) return
+  pagePort = channel
+  channel.onmessage = async ({ data: r }) => {
+    if (channel !== pagePort) return
+    if (r?.type === 'rendered') {
+      clearTimeout(pageTimer)
+      pageFrame.style.visibility = 'visible'
       return
+    }
+    if (r?.type === 'markRead' && typeof r.requestId === 'string') {
+      const row = (playerView.messages || []).find(line => !line.outgoing && line.contactId === r.contactId && line.seq === r.seq)
+      const reply = result => { if (pagePort === channel) channel.postMessage({ type: 'result', requestId: r.requestId, ...result }) }
+      if (!stageOpen || !boundPage()?.mailbox || r.identity !== pageIdentity() || !row)
+        return reply({ ok: false, error: '找不到当前会话里的来信' })
+      try {
+        const { ids } = await publicApi('mailbox-read', { contactId: r.contactId, messageId: row.id })
+        init.readMessageIds = [...new Set([...(init.readMessageIds || []), ...ids])]
+        updatePage()
+        reply({ ok: true })
+      } catch (error) { reply({ ok: false, error: error.message }) }
+      return
+    }
+    if (!['perform', 'speak'].includes(r?.type) || typeof r.requestId !== 'string') return
+    const reply = result => { if (pagePort === channel) channel.postMessage({ type: 'result', requestId: r.requestId, ...result }) }
+    const speaking = r.type === 'speak'
+    const valid = speaking
+      ? canSpeakHere() && typeof r.text === 'string' && r.text.trim() && r.text.length <= (playerView.settings?.inputCharacters || 2000)
+      : init.capabilities.includes('perform') && pageActions().some(o => o.id === r.optionId) &&
+        r.args && typeof r.args === 'object' && !Array.isArray(r.args)
+    if (!stageOpen || !boundPage() || pageBusy || playerView.status !== 'ready' ||
+        !valid || r.identity !== pageIdentity()) {
+      reply({ ok: false, error: '请使用当前活动的可用操作' })
+      return
+    }
     if (currentNotice?.operation === 'activity-page') clearNotice()
     pageBusy = true
     updatePage()
     try {
       const next = await publicApi('action', {
-        requestId: crypto.randomUUID(),
-        actionId: crypto.randomUUID(),
-        operation: 'perform',
-        payload: { optionId: option.id, ...(Object.keys(args).length ? { arguments: args } : {}) },
+        requestId: crypto.randomUUID(), actionId: crypto.randomUUID(), operation: speaking ? 'speak' : 'perform',
+        payload: speaking ? { text: r.text.trim(), scope: 'scene_public' }
+          : { optionId: r.optionId, ...(Object.keys(r.args).length ? { arguments: r.args } : {}) }
       })
       applyView(next)
+      reply({ ok: true })
     } catch (error) {
-      if (mounted === pageFrame) setNotice('error', 'activity-page', error.message)
+      if (channel === pagePort) setNotice('error', 'activity-page', error.message)
+      reply({ ok: false, error: error.message })
     } finally {
       pageBusy = false
       updatePage()
     }
   }
-  function setup(button, option, controls) {
-    button.disabled = disabled || !option
-    button.onclick = e => {
-      e.preventDefault()
-      if (!option || button.disabled) return
-      const args = Object.create(null)
-      for (const [key, input, choices] of controls) {
-        if (!input.reportValidity()) return
-        if (input.value === '') continue
-        if (input.tagName === 'TEXTAREA') {
-          try {
-            args[key] = JSON.parse(input.value)
-          } catch {
-            input.setCustomValidity('请输入有效的 JSON')
-            input.reportValidity()
-            return
-          }
-        } else if (choices) args[key] = choices[Number(input.value)].value
-        else if (input.type === 'number') args[key] = input.valueAsNumber
-        else args[key] = input.value
-      }
-      void perform(option, args)
-    }
-  }
-  function controlsFor(option, group) {
-    const schema = option.argumentSchema || {},
-      fields = []
-    for (const [key, s] of Object.entries(schema.properties || {})) {
-      let choices
-      if (option.characterArguments?.includes(key))
-        choices = (playerView.scene?.recipients || []).map(c => ({ value: c.id, label: c.name }))
-      else if (Array.isArray(s.enum))
-        choices = s.enum.map(value => ({
-          value,
-          label: typeof value === 'object' ? JSON.stringify(value) : String(value),
-        }))
-      else if (Array.isArray(s.oneOf) && s.oneOf.every(v => v && Object.hasOwn(v, 'const')))
-        choices = s.oneOf.map(v => ({ value: v.const, label: v.title || String(v.const) }))
-      else if (s.type === 'boolean')
-        choices = [
-          { value: true, label: '是' },
-          { value: false, label: '否' },
-        ]
-      const label = doc.createElement('label')
-      label.textContent = s.title || key
-      const scalar = ['string', 'number', 'integer'].includes(s.type)
-      const input = doc.createElement(choices ? 'select' : scalar ? 'input' : 'textarea')
-      if (choices) {
-        input.append(doc.createElement('option'))
-        for (const [i, c] of choices.entries()) {
-          const el = doc.createElement('option')
-          el.value = String(i)
-          el.textContent = c.label
-          input.append(el)
-        }
-      } else if (scalar) {
-        input.type = s.type === 'string' ? 'text' : 'number'
-        if (input.type === 'number') input.step = s.type === 'integer' ? '1' : 'any'
-      } else {
-        input.placeholder = '填写 JSON'
-        input.oninput = () => input.setCustomValidity('')
-      }
-      if (s.default !== undefined) {
-        if (choices) {
-          const selected = choices.findIndex(c => JSON.stringify(c.value) === JSON.stringify(s.default))
-          if (selected >= 0) input.value = String(selected)
-        } else input.value = scalar ? String(s.default) : JSON.stringify(s.default)
-      }
-      if (s.type === 'string' && s.maxLength !== undefined) input.maxLength = s.maxLength
-      if (s.type === 'string' && s.minLength !== undefined) input.minLength = s.minLength
-      if (s.minimum !== undefined) input.min = s.minimum
-      if (s.maximum !== undefined) input.max = s.maximum
-      input.disabled = disabled
-      input.required = (schema.required || []).includes(key)
-      input.name = key
-      label.append(input)
-      group.append(label)
-      fields.push([key, input, choices])
-    }
-    return fields
-  }
-  for (const group of doc.querySelectorAll('[data-activity-actions]')) {
-    group.replaceChildren()
-    for (const option of actions) {
-      if (option.kind === 'move') continue
-      const row = doc.createElement('div'),
-        btn = doc.createElement('button')
-      btn.type = 'button'
-      btn.textContent = option.label
-      setup(btn, option, controlsFor(option, row))
-      row.append(btn)
-      group.append(row)
-    }
-  }
-  for (const btn of doc.querySelectorAll('button[data-activity-operation]')) {
-    const op = btn.getAttribute('data-activity-operation')
-    const matches = actions.filter(o => (o.kind === 'move' ? 'move:' + o.target.id : o.action.parameters.definitionRef?.id) === op)
-    const option = matches.length === 1 ? matches[0] : null
-    const args = option?.argumentSchema?.properties
-    // Editor-bound buttons get controls for the arguments on the currently offered operation.
-    const part = pageParts.find(p => p.el === btn && p.row.operation)
-    if (part?.form) {
-      part.form.remove()
-      part.form = null
-    }
-    if (part && option && args && Object.keys(args).length) {
-      part.form = doc.createElement('div')
-      part.form.hidden = btn.hidden
-      btn.before(part.form)
-      setup(btn, option, controlsFor(option, part.form))
-    } else setup(btn, option && (!args || !Object.keys(args).length) ? option : null, [])
-  }
-}
+  updatePage()
+})
 `

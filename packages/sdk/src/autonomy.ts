@@ -1,4 +1,10 @@
-import type { WorldJsonObject } from '@perspectra/sdk/contracts'
+import {
+  hashWorldJson,
+  type CharacterId,
+  type StatusAutonomyTrigger,
+  type WorldJsonObject,
+  type WorldJsonValue,
+} from '@perspectra/sdk/contracts'
 import type { SeamProvider } from './world.ts'
 
 export interface AutonomySource {
@@ -18,10 +24,32 @@ export interface AutonomyAction {
   readonly activityKey?: string
   readonly operation?: string
 }
+/** A committed status change as known by this one candidate. An unknown previous value is omitted. */
+export interface AutonomyStatusTransition {
+  readonly characterId: CharacterId
+  readonly seq: number
+  readonly statusKey: string
+  readonly from?: WorldJsonValue
+  readonly to: WorldJsonValue
+}
+export function matchesAutonomyStatus(trigger: StatusAutonomyTrigger, transition: AutonomyStatusTransition): boolean {
+  const matches = (wanted: WorldJsonValue | undefined, actual: WorldJsonValue | undefined) =>
+    wanted === undefined ||
+    (actual !== undefined && hashWorldJson('autonomy-status', wanted) === hashWorldJson('autonomy-status', actual))
+  return (
+    trigger.statusKey === transition.statusKey &&
+    matches(trigger.from, transition.from) &&
+    matches(trigger.to, transition.to)
+  )
+}
 export interface AutonomyInstance {
   readonly roles: readonly import('@perspectra/sdk/contracts').AutonomousRole[]
   readonly instruction: string
-  due(input: { readonly actions: readonly AutonomyAction[]; readonly afterSeq: number }): readonly string[]
+  due(input: {
+    readonly actions: readonly AutonomyAction[]
+    readonly afterSeq: number
+    readonly statusTransitions?: readonly AutonomyStatusTransition[]
+  }): readonly string[]
   permits(input: {
     readonly characterId: string
     readonly locationId: string | null

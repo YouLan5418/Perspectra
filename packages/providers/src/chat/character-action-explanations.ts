@@ -63,4 +63,4 @@ export function characterActionExplanations(context: WorldJsonObject): WorldJson
 }
 
 export const characterActionExplanationsNote =
-  'context.actionExplanations 只是系统按当前 affordances 生成的操作语义说明，operation 对应已有 perform 请求；不是新增能力、固定行动要求或成功保证。需要行动时使用工具规定的字段与同一选项的参数，等待实际裁定结果。'
+  '需要行动时，可用 context.actionExplanations 理解 context.affordances 列出的操作。选定交互后，从同一选项照抄 targetRef、bindingId、definitionRef。有 argumentSchema 时按它填写 arguments：固定值照用，枚举从列出的值中选，自由文本填写你要表达的内容。没有 argumentSchema 时才原样使用该选项的 arguments。行动效果以实际裁定为准。'

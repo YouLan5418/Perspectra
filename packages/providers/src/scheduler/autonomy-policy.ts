@@ -1,12 +1,13 @@
 import {
   brandId,
+  canonicalizeWorldJson,
   ACTIVITY_MANAGEMENT_OPERATIONS,
   isMechanismOperation,
   type AutonomousRole,
   type AutonomyTrigger as Trigger,
 } from '@perspectra/sdk/contracts'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
-import type { AutonomyInstance, AutonomySource, SeamProvider } from '@perspectra/sdk'
+import { matchesAutonomyStatus, type AutonomyInstance, type AutonomySource, type SeamProvider } from '@perspectra/sdk'
 export const autonomyInstruction =
   '现在是你自主处理自身目标的机会。依据自己的目标、经历和眼前情况决定是否行动；可以表达或 abstain。没有新消息不代表发生了你不知道的事；但 context.statusChanges 里的变化已经发生，例如时间已经推进，请按现在的时段与处境行动，不要接着已经过去的对话收尾。'
 function object(value: unknown): WorldJsonObject {
@@ -49,7 +50,7 @@ export class AutonomyPolicy implements AutonomyInstance {
   ): AutonomyPolicy {
     const root = object(value)
     exact(root, ['characters'])
-    if (!Array.isArray(root.characters) || root.characters.length > 8) throw new TypeError('自主角色最多 8 个')
+    if (!Array.isArray(root.characters)) throw new TypeError('自主角色必须为列表')
     const characters = new Set(source.characterIds)
     const locations = new Set(source.locationIds)
     const targets = new Set(source.targetIds)
@@ -61,15 +62,28 @@ export class AutonomyPolicy implements AutonomyInstance {
       const row = object(entry)
       exact(
         row,
-        ['characterId', 'triggers', 'everyPlayerTurns', 'opportunities', 'interactions', 'locationIds'],
-        ['targetIds'],
+        ['characterId', 'triggers', 'opportunities', 'interactions', 'locationIds'],
+        ['targetIds', 'waitForDecision', 'everyPlayerTurns'],
       )
       if (typeof row.characterId !== 'string' || row.characterId === playerId || !characters.has(row.characterId))
         throw new TypeError('自主角色必须是已声明 NPC')
+      if (row.waitForDecision !== undefined && typeof row.waitForDecision !== 'boolean')
+        throw new TypeError('waitForDecision 必须是布尔值')
       if (!Array.isArray(row.triggers) || !row.triggers.length || row.triggers.length > 32)
         throw new TypeError('自主触发列表无效')
       const triggers: Trigger[] = row.triggers.map(value => {
         const trigger = object(value)
+        if (Object.hasOwn(trigger, 'statusKey')) {
+          exact(trigger, ['statusKey'], ['from', 'to'])
+          if (typeof trigger.statusKey !== 'string' || !trigger.statusKey.trim())
+            throw new TypeError('自主状态触发需要状态键')
+          canonicalizeWorldJson(trigger)
+          return {
+            statusKey: trigger.statusKey,
+            ...(trigger.from !== undefined ? { from: trigger.from } : {}),
+            ...(trigger.to !== undefined ? { to: trigger.to } : {}),
+          }
+        }
         if (Object.hasOwn(trigger, 'activityKey')) {
           exact(trigger, ['activityKey', 'operation'], ['everyPlayerTurns'])
           if (
@@ -110,8 +124,12 @@ export class AutonomyPolicy implements AutonomyInstance {
       return {
         characterId: brandId(row.characterId, 'CharacterId'),
         triggers,
-        everyPlayerTurns: integer(row.everyPlayerTurns),
+        everyPlayerTurns:
+          row.everyPlayerTurns === undefined && triggers.every(trigger => 'statusKey' in trigger)
+            ? 1
+            : integer(row.everyPlayerTurns),
         opportunities: integer(row.opportunities),
+        ...(row.waitForDecision === true ? { waitForDecision: true } : {}),
         interactions,
         locationIds,
         ...(targetIds === undefined ? {} : { targetIds }),
@@ -121,9 +139,23 @@ export class AutonomyPolicy implements AutonomyInstance {
     return new AutonomyPolicy(roles)
   }
 
-  due({ actions, afterSeq }: Parameters<AutonomyInstance['due']>[0]): readonly string[] {
+  due({ actions, afterSeq, statusTransitions = [] }: Parameters<AutonomyInstance['due']>[0]): readonly string[] {
     return this.roles
       .filter(role => {
+        if (
+          role.triggers.some(
+            trigger =>
+              'statusKey' in trigger &&
+              statusTransitions.some(
+                change =>
+                  change.characterId === role.characterId &&
+                  change.seq > afterSeq &&
+                  matchesAutonomyStatus(trigger, change),
+              ),
+          )
+        )
+          return true
+        if (!role.triggers.some(trigger => !('statusKey' in trigger))) return false
         // Triggers with their own interval are counted alone; the rest and the player's pause share the role's.
         const groups = new Map<number, Map<string, number>>()
         const count = (group: number, action: (typeof actions)[number]) => {
@@ -134,6 +166,7 @@ export class AutonomyPolicy implements AutonomyInstance {
         for (const action of actions) {
           if (action.pause) count(-1, action)
           role.triggers.forEach((trigger, index) => {
+            if ('statusKey' in trigger) return
             const matches =
               'activityKey' in trigger
                 ? trigger.activityKey === action.activityKey && trigger.operation === action.operation
@@ -143,7 +176,11 @@ export class AutonomyPolicy implements AutonomyInstance {
           })
         }
         return [...groups].some(([group, matched]) => {
-          const every = group === -1 ? role.everyPlayerTurns : role.triggers[group]!.everyPlayerTurns!
+          const trigger = role.triggers[group]
+          const every =
+            trigger && !('statusKey' in trigger)
+              ? (trigger.everyPlayerTurns ?? role.everyPlayerTurns)
+              : role.everyPlayerTurns
           return [...matched.values()].some((seq, index) => seq > afterSeq && (index + 1) % every === 0)
         })
       })

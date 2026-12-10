@@ -15,7 +15,7 @@ mkdirSync(root,{recursive:true})
 const results:WorldJsonObject[]=[]
 for(const choice of ['hear','leave']){
   const dataDirectory=resolve(root,choice)
-  const runtime=await WorldHostRuntime.create({models: environmentRoleModels({ PERSPECTRA_MODEL_ENDPOINT: 'http://127.0.0.1:1/api/chat', PERSPECTRA_MODEL: 'unused' }),dataDirectory,
+  const runtime=await WorldHostRuntime.create({models: environmentRoleModels({ PERSPECTRA_MODEL_ENDPOINT: 'http://127.0.0.1:1/v1/chat/completions', PERSPECTRA_MODEL: 'unused' }),dataDirectory,
     packPath:resolve('examples/world-packs/scripted-performance'),timeoutMs:1000})
   const operation=(state:HostState,id:string,parameters:WorldJsonObject={})=>({
     activityId:typeof state.activity?.id==='string'?state.activity.id:null,revision:Number(state.activity?.revision),

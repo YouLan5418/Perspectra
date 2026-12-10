@@ -95,7 +95,7 @@
 
 ## 活动页面与独立 CSS
 
-`frontend/activity-pages.json` 选填。每个活动键对应一条绑定，其中 `html` 必填，`css` 选填，均为相对于 `frontend/` 的 `activities/…` 路径。`elements` 选填。在其中配置时每个元素的 `id` 必填，`operation`（按钮）和 `rules` 选填。每条规则须填 `field`、`compare`、`value` 和 `effect`。HTML 自身也可链接多份本地 CSS。工作台枚举活动键及已有资源，CLI 校验与游戏加载会检查显式引用的文件，工作台导出时还会核对活动键。包内链接的样式或图片需要在浏览器里核对。[活动页面标记与示例](activity-stages.md)
+`frontend/activity-pages.json` 选填。每个活动键对应一条绑定，其中 `html` 必填，`css` 选填，均为相对于 `frontend/` 的 `activities/…` 路径。`elements` 选填。在其中配置时每个元素的 `id` 必填，`operation`（按钮）和 `rules` 选填。每条规则须填 `field`、`compare`、`value` 和 `effect`。HTML 自身可链接本地 CSS，运行内联脚本，或引用活动目录内的 JS 和 ES 模块。工作台枚举活动键及已有资源，CLI 校验与游戏加载会检查显式引用的文件，工作台导出时还会核对活动键。包内链接的样式或图片需要在浏览器里核对。[活动页面标记与示例](activity-stages.md)
 
 ## 自定义完整网页：`frontend/manifest.json`
 

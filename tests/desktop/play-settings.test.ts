@@ -2,6 +2,7 @@ import { expect, it } from 'vitest'
 import {
   playSettings,
   DEFAULT_PLAY_SETTINGS,
+  DEFAULT_READING,
   readingPreferences,
   audioPreferences,
   launcherPreferencesFromStage,
@@ -101,5 +102,7 @@ it('keeps the default stage settings as launcher reading, sound and appearance p
     autoFollow: true,
   })
   expect(() => launcherPreferencesFromStage({ ...stage, autoSpeed: 3 })).toThrow('阅读字号')
+  expect(launcherPreferencesFromStage({ ...stage, playView: 'chat' }).reading.playView).toBe('chat')
+  expect(() => readingPreferences({ ...DEFAULT_READING, playView: 'other' })).toThrow()
   expect(() => launcherPreferencesFromStage({ ...stage, appearance: 'sepia' })).toThrow('外观')
 })

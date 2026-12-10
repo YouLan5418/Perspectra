@@ -36,6 +36,7 @@ export class ActivityScript implements ActivityInstance {
   readonly definition: unknown
   readonly hasAutoStart: boolean
   readonly canStart?: (world: WorldJsonObject) => boolean
+  readonly advance?: NonNullable<ActivityInstance['advance']>
   constructor(source: Extract<ActivitySourceEntry, { readonly source: string }>) {
     this.key = source.key
     this.#script = new Script(
@@ -45,14 +46,15 @@ JSON.stringify((() => {
   switch (__method) {
     case "definition": return activityScript.definition
     case "hasResume": return typeof activityScript.resume === "function"
-    case "startHooks": return { eligibility: activityScript.canStart !== undefined, auto: activityScript.autoStart !== undefined }
+    case "startHooks": return { eligibility: activityScript.canStart !== undefined, auto: activityScript.autoStart !== undefined,
+      advance: typeof activityScript.advance === "function" }
   }
   if (["simulate", "onPublished", "resume", "autoStart"].includes(__method) && activityScript[__method] === undefined) return null
   return activityScript[__method](...JSON.parse(__args))
 })())`,
     )
     this.definition = this.#call('definition', [])
-    const hooks = this.#call('startHooks', []) as { eligibility: boolean; auto: boolean }
+    const hooks = this.#call('startHooks', []) as { eligibility: boolean; auto: boolean; advance: boolean }
     this.hasAutoStart = hooks.auto
     if (hooks.eligibility)
       this.canStart = world => {
@@ -60,6 +62,7 @@ JSON.stringify((() => {
         if (typeof result !== 'boolean') throw new TypeError('canStart 必须返回布尔值')
         return result
       }
+    if (hooks.advance) this.advance = (state, world, truth) => this.#call('advance', [state, world, truth])
   }
   hasResume() {
     return this.#call('hasResume', []) === true
@@ -141,12 +144,18 @@ export class NativeActivity implements ActivityInstance {
   readonly phases?: readonly string[]
   readonly definition: unknown
   readonly hasAutoStart: boolean
+  readonly advance?: NonNullable<ActivityInstance['advance']>
   constructor(entry: Extract<ActivitySourceEntry, { readonly activity: ActivityHooks }>) {
     this.key = entry.key
     if (entry.activity.phases !== undefined) this.phases = [...entry.activity.phases]
     this.#hooks = entry.activity
     this.definition = cloneActivityJson(entry.activity.definition, ACTIVITY_CALL_LIMIT, '原生活动定义')
     this.hasAutoStart = entry.activity.autoStart !== undefined
+    if (entry.activity.advance)
+      this.advance = (state, world, truth) => {
+        const input = this.#cloneInput([state, world, truth], ACTIVITY_CALL_LIMIT)
+        return this.#runNullable(() => this.#hooks.advance!(...input))
+      }
   }
   hasResume() {
     return typeof this.#hooks.resume === 'function'

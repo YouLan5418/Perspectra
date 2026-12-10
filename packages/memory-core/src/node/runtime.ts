@@ -28,7 +28,7 @@ import { createE5Worker } from './e5-client.ts'
 import { coreE5WorkerEntry } from '../node-paths.ts'
 
 const OBSERVATIONS_MISSION =
-  '只形成证据支持的可修正认识，不把主持人的裁决改成独立核实的数值事实；不从一次猜错推断性格、智力或动机。'
+  '只形成证据支持的可修正认识，不把主持人的裁决改成独立核实的数值事实；不从一次猜错推断性格、智力或动机。视角固定属于归档主体 ownerCharacterId：写明具体是谁说了或做了什么、保留明确的偏好口味/物件名称/约定时间地点，绝不把对方（例如玩家）写成“我”。'
 
 export interface CoreRuntimeConfig {
   readonly model: MemoryModel

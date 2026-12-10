@@ -63,39 +63,7 @@ export class SceneDecisionService {
     asOfSeq: number,
   ): readonly WorldEventDraft[] {
     try {
-      const scenes = currentSceneDecisionStates(events)
-      const sources = scenes.filter(scene => scene.lifecycle === 'active' && scene.participantIds.includes(characterId))
-      if (sources.length > 1) throw new TypeError(`${characterId} belongs to multiple active Scenes before move`)
-      const destinations = scenes.filter(scene => scene.lifecycle !== 'closed' && scene.locationId === targetLocationId)
-      if (destinations.length > 1) throw new TypeError(`Location ${targetLocationId} maps to multiple open Scenes`)
-      const source = sources[0]
-      const destination = destinations[0]
-      if (source?.sceneId === destination?.sceneId) return []
-      const transitions: WorldEventDraft[] = []
-      if (source !== undefined) {
-        transitions.push({
-          eventType: 'scene.member_left',
-          eventVersion: 1,
-          data: { sceneId: source.sceneId, characterId },
-        })
-        // Fixed rooms remain available for a later visit, even when empty.
-        if (source.participantIds.length === 1 && source.locationId === null) {
-          transitions.push({ eventType: 'scene.closed', eventVersion: 1, data: { sceneId: source.sceneId } })
-        }
-      }
-      if (destination !== undefined) {
-        if (destination.lifecycle === 'created') {
-          transitions.push({ eventType: 'scene.activated', eventVersion: 1, data: { sceneId: destination.sceneId } })
-        }
-        if (!destination.participantIds.includes(characterId)) {
-          transitions.push({
-            eventType: 'scene.member_joined',
-            eventVersion: 1,
-            data: { sceneId: destination.sceneId, characterId },
-          })
-        }
-      }
-      return transitions
+      return sceneTransitionsForMove(events, characterId, targetLocationId)
     } catch (error: unknown) {
       failWorld({
         errorCode: 'PROJECTION_INVARIANT_FAILED',
@@ -209,4 +177,45 @@ export class SceneDecisionService {
     }
     return { ...semantic, decisionHash: hashWorldJson('scene-decision/v2', semantic) }
   }
+}
+
+/** Calculate the scene membership the ordinary move will commit, for both adjudication and projection. */
+export function sceneTransitionsForMove(
+  events: readonly RulebookEvent[],
+  characterId: CharacterId,
+  targetLocationId: string,
+): WorldEventDraft[] {
+  const scenes = currentSceneDecisionStates(events)
+  const sources = scenes.filter(scene => scene.lifecycle === 'active' && scene.participantIds.includes(characterId))
+  if (sources.length > 1) throw new TypeError(`${characterId} belongs to multiple active Scenes before move`)
+  const destinations = scenes.filter(scene => scene.lifecycle !== 'closed' && scene.locationId === targetLocationId)
+  if (destinations.length > 1) throw new TypeError(`Location ${targetLocationId} maps to multiple open Scenes`)
+  const source = sources[0]
+  const destination = destinations[0]
+  if (source?.sceneId === destination?.sceneId) return []
+  const transitions: WorldEventDraft[] = []
+  if (source !== undefined) {
+    transitions.push({
+      eventType: 'scene.member_left',
+      eventVersion: 1,
+      data: { sceneId: source.sceneId, characterId },
+    })
+    // Fixed rooms remain available for a later visit, even when empty.
+    if (source.participantIds.length === 1 && source.locationId === null) {
+      transitions.push({ eventType: 'scene.closed', eventVersion: 1, data: { sceneId: source.sceneId } })
+    }
+  }
+  if (destination !== undefined) {
+    if (destination.lifecycle === 'created') {
+      transitions.push({ eventType: 'scene.activated', eventVersion: 1, data: { sceneId: destination.sceneId } })
+    }
+    if (!destination.participantIds.includes(characterId)) {
+      transitions.push({
+        eventType: 'scene.member_joined',
+        eventVersion: 1,
+        data: { sceneId: destination.sceneId, characterId },
+      })
+    }
+  }
+  return transitions
 }

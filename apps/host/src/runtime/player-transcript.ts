@@ -5,6 +5,7 @@ import { resolve } from 'node:path'
 import { brandId, compareWorldText, type CharacterId, type CharacterView } from '@perspectra/sdk/contracts'
 import type { CompiledWorldManifest } from '@perspectra/core/kernel'
 import type { HostState } from './http-server.ts'
+import type { StoredWorldEvent } from '@perspectra/sdk/contracts'
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -43,6 +44,67 @@ export function modelCharacters(
 export interface PlayerTranscriptLabels {
   readonly entityNames?: ReadonlyMap<string, string>
   readonly locationNames?: ReadonlyMap<string, string>
+  readonly activityTransitionReceipts?: ReadonlyMap<string, string>
+}
+
+/** Outbox entries are the player's own publications. Inbox entries require actual private delivery. */
+export function playerMessages(
+  view: CharacterView,
+  names: ReadonlyMap<string, string>,
+  playerId: CharacterId,
+  events: readonly StoredWorldEvent[],
+) {
+  const messages: NonNullable<HostState['messages']> = []
+  if (view.characterId !== playerId) return messages
+  function add(raw: unknown, outgoing: boolean, id: string, seq: number) {
+    const speech = object(raw)
+    if (
+      speech?.scope !== 'direct' ||
+      typeof speech.medium !== 'string' ||
+      typeof speech.text !== 'string' ||
+      !Array.isArray(speech.addresseeIds) ||
+      speech.addresseeIds.length !== 1
+    )
+      return
+    const to = speech.addresseeIds[0]
+    if (outgoing ? speech.characterId !== playerId : to !== playerId || speech.characterId === playerId) return
+    const contactId = outgoing ? to : speech.characterId
+    if (typeof contactId === 'string')
+      messages.push({
+        id,
+        seq,
+        contactId,
+        name: names.get(contactId) ?? contactId,
+        outgoing,
+        text: speech.text,
+        ...(typeof speech.messageAttachment === 'string' ? { attachment: speech.messageAttachment } : {}),
+      })
+  }
+  for (const event of events) {
+    if (event.eventType === 'character.speak') add(event.data, true, event.eventHash, event.seq)
+  }
+  for (const observation of view.observations) {
+    const envelope = object(observation.value),
+      content = object(envelope?.content)
+    if (envelope?.observerId === playerId && typeof envelope.actionId === 'string' && content?.status === 'accepted')
+      add(content.speech, false, envelope.actionId, observation.sourceSeq)
+  }
+  return messages.sort((a, b) => a.seq - b.seq)
+}
+
+/** Receipts accompanying a start or an automatic return, keyed by the committed action that produced them. */
+export function activityTransitionReceipts(
+  events: readonly { eventType: string; data: unknown }[],
+): Map<string, string> {
+  const receipts = new Map<string, string>()
+  for (const event of events) {
+    if (event.eventType !== 'activity.updated') continue
+    const data = object(event.data)
+    if (!data || typeof data.actionId !== 'string' || typeof data.description !== 'string') continue
+    if (data.operation === 'start' || (data.operation === 'resume' && data.requestId === undefined))
+      receipts.set(data.actionId, data.description)
+  }
+  return receipts
 }
 
 export function playerTranscript(
@@ -54,7 +116,8 @@ export function playerTranscript(
 ): HostState['transcript'] {
   return view.observations
     .flatMap(observation => {
-      const content = object(object(observation.value)?.content)
+      const envelope = object(observation.value)
+      const content = object(envelope?.content)
       const speech = object(content?.speech)
       const stage =
         typeof speech?.narration === 'string' && speech.narration.length > 0
@@ -73,9 +136,25 @@ export function playerTranscript(
                   : '旁白',
             text: content.eventNotice,
             player: false,
+            sceneNotice: true as const,
           },
         ]
       if (content?.status !== 'accepted') return []
+      const activity = object(content.activity) ?? object(object(content.resultMetadata)?.activity)
+      if (
+        (activity?.lifecycle === 'started' || activity?.lifecycle === 'resumed') &&
+        !speech &&
+        typeof content.resultDescription === 'string'
+      ) {
+        const text = content.resultDescription
+        if (
+          !text.trim() ||
+          (typeof envelope?.actionId === 'string' && text === labels.activityTransitionReceipts?.get(envelope.actionId))
+        )
+          return []
+        if (activity.lifecycle === 'started')
+          return [{ seq: observation.sourceSeq, speaker: '旁白', text, player: false, sceneNotice: true as const }]
+      }
       // Common-script results are projected separately for each recipient by the rulebook.
       if (
         typeof content.operationId === 'string' &&
@@ -88,6 +167,7 @@ export function playerTranscript(
           {
             seq: observation.sourceSeq,
             speaker: '游戏结果',
+            sceneNotice: true as const,
             text: content.resultDescription,
             player: false,
             ...(content.actorId === playerId ? { interactionReceipt: true as const } : {}),
@@ -104,19 +184,12 @@ export function playerTranscript(
               ? [
                   {
                     seq: observation.sourceSeq,
-                    speaker:
-                      object(content.activity) || object(object(content.resultMetadata)?.activity)
-                        ? '游戏结果'
-                        : (names.get(content.actorId) ?? content.actorId),
-                    ...(object(content.activity) || object(object(content.resultMetadata)?.activity)
-                      ? {}
+                    speaker: activity ? '游戏结果' : (names.get(content.actorId) ?? content.actorId),
+                    ...(activity
+                      ? { sceneNotice: true as const }
                       : { speakerId: brandId(content.actorId, 'CharacterId') }),
                     text: content.resultDescription,
-                    ...(content.actorId === playerId &&
-                    !object(content.activity) &&
-                    !object(object(content.resultMetadata)?.activity)
-                      ? { interactionReceipt: true as const }
-                      : {}),
+                    ...(content.actorId === playerId && !activity ? { interactionReceipt: true as const } : {}),
                     player: false,
                   },
                 ]
@@ -124,7 +197,6 @@ export function playerTranscript(
           }
           // The row and its optional backpack navigation share this committed, visible observation.
           // Other transfers supersede the earlier pickup, including an item later given back to the player.
-          const envelope = object(observation.value)
           const ownPickup =
             view.characterId === playerId &&
             envelope?.observerId === playerId &&
@@ -175,6 +247,7 @@ export function playerTranscript(
             speaker: names.get(content.actorId) ?? content.actorId,
             speakerId: brandId(content.actorId, 'CharacterId'),
             text: stage === undefined ? actionText : `（${stage}）\n${actionText}`,
+            ...(content.actionType === 'move' ? { sceneNotice: true as const } : {}),
             player: content.actorId === playerId,
           },
         ]
@@ -190,6 +263,7 @@ export function playerTranscript(
             (names.get(speech.characterId) ?? speech.characterId) +
             (typeof speech.medium === 'string' ? `（${speech.medium}）` : ''),
           speakerId: brandId(speech.characterId, 'CharacterId'),
+          ...(speech.medium === undefined && { sceneSpeech: true as const }),
           ...(segments === undefined ? {} : { segments }),
           text:
             segments !== undefined

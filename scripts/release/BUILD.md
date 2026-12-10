@@ -1,6 +1,6 @@
 # Windows x64 便携测试包构建
 
-2026-10-24 起，本轮只构建 Perspectra 程序，不附带试玩包。版本读取根 `package.json`（当前 0.3.5），随包 `worldpack.cmd --version` 使用同一版本；2026-10-29 起 Launcher 的 package.json、Tauri 配置与 Cargo 包版本也统一为根版本（2026-10-30 起 0.3.5）。历史 test3 记录见 docs/current/studies。以下从仓库根目录执行。构建机需要现有 pnpm/Cargo/Node；玩家机不需要这些开发工具。
+便携包提供 Perspectra 程序和创作工具，试玩包单独导入。版本读取根 `package.json`，随包 `worldpack.cmd --version`、Launcher 的 package.json、Tauri 配置与 Cargo 包均使用同一版本。历史 test3 记录见 docs/current/studies。以下从仓库根目录执行。构建机需要现有 pnpm/Cargo/Node；玩家机不需要这些开发工具。
 
 ## 素材
 
@@ -23,7 +23,7 @@
 node scripts/release/verify-worldpack-cli.mjs
 ```
 
-此命令在新临时目录创建 CLI、Node 与 jieba-wasm 的隔离布局，并在空 PATH、源码外工作目录中实际运行 `worldpack.cmd`。覆盖版本、帮助、校验、编译、概要、适配、本地数据库初始化，以及参数、源格式、引用和缺失目录错误；还验证校验不会执行玩法脚本。产物和夹具目录写在末尾 JSON 的 `root`、`evidenceDirectory`。可传已构建程序根目录，改为检查实际发行载荷：`node scripts/release/verify-worldpack-cli.mjs <程序目录>`。此检查不是可公开分发的完整程序包，也不代替完整宿主或真实体验验收。
+此命令在新临时目录创建 CLI 与随包 Node 运行环境，并在空 PATH、源码外工作目录中实际运行 `worldpack.cmd`。它覆盖版本、帮助、校验、编译、概要、适配、本地数据库初始化，以及参数、源格式、引用和缺失目录错误。状态定义加载失败时应返回错误，校验有效定义时不会调用动作结算。末尾 JSON 的 `root`、`evidenceDirectory` 给出程序和夹具目录。传入完整程序目录即可检查实际发行载荷，例如 `node scripts/release/verify-worldpack-cli.mjs <程序目录>`。
 
 同一构建函数还复制仓库 `skills/perspectra-creator` 到程序根目录的 skills，排除 `.py`、Node 测试文件、Python 缓存及 Git Bash 重定向遗留的空 nul 文件；源目录保留原样。Skill 的静态酒馆卡提取器使用随包 Node，不执行原卡脚本。运行 `node scripts/release/verify-creator-skill.mjs <完整程序目录>`，使用实际随包 Node 检查脚手架拒绝覆盖、合成卡片 PNG／JSON 提取与容量报告、预设模板和 CLI；同时在空 PATH 下用真实宿主离线推演随 skill 的手写活动，检查低代码草稿导出后能重开编辑。本项回归仅用合成测试材料与脚本模型。输出 sourceDirectory 可作为后续 `verify-portable.mjs` 的外部源包参数，检查宿主扩展与包推荐预设启动；夹具不进入程序载荷。Skill 的 Markdown 结构校验不能代替这些可执行检查。
 
@@ -41,9 +41,13 @@ node scripts/release/verify-core-layout.mjs
 corepack pnpm@11.7.0 check
 corepack pnpm@11.7.0 launcher:check
 corepack pnpm@11.7.0 --filter @perspectra/launcher tauri build --no-bundle
-node scripts/release/build-portable.mjs dist/portable/Perspectra-0.3.5-win-x64
-node scripts/release/verify-portable.mjs dist/portable/Perspectra-0.3.5-win-x64 .tmp/portable-0.3.5-smoke examples/world-packs/prototype-g1 offline
-node scripts/release/archive-portable.mjs dist/portable/Perspectra-0.3.5-win-x64
+$version = (Get-Content -Raw package.json | ConvertFrom-Json).version
+$program = "dist/portable/Perspectra-$version-win-x64"
+node scripts/release/build-portable.mjs $program
+node scripts/release/verify-creator-skill.mjs $program
+node scripts/release/verify-portable.mjs $program ".tmp/portable-$version-smoke" examples/world-packs/prototype-g1 offline
+# 将本轮结果写入程序目录的「验收记录.md」后执行
+node scripts/release/archive-portable.mjs $program
 ```
 
 输出目录必须不存在；验收数据目录必须全新。`verify-portable.mjs` 用构建机 esbuild 生成前端比对值，再规范化内嵌脚本的局部变量名，避免源码加载器或整包符号重命名导致无意义差异；HTML/CSS 和可观察字符串仍参加比对。它不会给玩家增加开发依赖。第三个参数是另行准备的源包目录，验收夹具不会被加入程序载荷；检查程序包没有 `examples` 或 Python runtime，校验 Node worker/平台原生文件与六个 E5 哈希，使用随包 node.exe 执行真实 CPU E5 编码，再运行随包 CLI、载入／实例／Core 生命周期和前端一致性。以上命令末尾 `offline` 跳过真实模型连接，报告明确标注；去掉它会请求本机 8046/gemini-3.7-flash，需服务可用。它不代替界面试玩、完整玩法或干净系统验收，也不再验收官方试玩包序章。

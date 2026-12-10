@@ -12,6 +12,7 @@ import { createStatusPlayback } from './status-playback.ts'
 import { actionReplyOutcome } from './request-outcome.ts'
 import { createSuccessFeedback } from './success-feedback.ts'
 import { COMPONENT_SCRIPT } from './stage-components.ts'
+import { CHAT_STYLE } from './chat-view.ts'
 import { STAGE_STYLE } from './stage-style.ts'
 import { stagePreferences } from './stage-preferences.ts'
 import { createBgmPlayback } from './bgm-playback.ts'
@@ -22,36 +23,43 @@ export const DEFAULT_PAGE = String.raw`<!doctype html>
 <title>Perspectra 对话</title><link rel="stylesheet" href="/frontend/default.css"></head>
 <body><main>
   <div class="backdrop" aria-hidden="true"><img id="background" alt="" hidden></div>
-  <header class="world-header"><div class="scene-heading"><div><h2><button id="scene" data-stage-component="location" class="scene-move" type="button" aria-controls="move-panel" aria-expanded="false">正在进入情景</button></h2><h1 id="title">正在进入世界</h1><button id="status-toggle" data-stage-component="statusSummary" class="status-bar" type="button" aria-expanded="false" aria-controls="status-panel"><span>状态</span><span id="status-bar" class="status-preview-list" hidden></span><span id="status-cut" class="status-cut" hidden></span><span class="status-chevron" aria-hidden="true">▾</span></button></div></div><nav class="stage-tools" aria-label="辅助工具"><span id="plugin-tools" hidden></span><button id="history-toggle" data-stage-component="history" type="button" aria-expanded="false" aria-controls="history-panel">记录</button><button id="settings-toggle" type="button" aria-expanded="false" aria-controls="settings-panel">设置</button></nav></header>
+  <header class="world-header"><div class="scene-heading"><div><h2><button id="scene" data-stage-component="location" class="scene-move" type="button" aria-controls="move-panel" aria-expanded="false">正在进入情景</button></h2><h1 id="title">正在进入世界</h1><button id="status-toggle" data-stage-component="statusSummary" class="status-bar" type="button" aria-expanded="false" aria-controls="status-panel"><span>状态</span><span id="status-bar" class="status-preview-list" hidden></span><span id="status-cut" class="status-cut" hidden></span><span class="status-chevron" aria-hidden="true">▾</span></button></div></div><nav class="stage-tools" aria-label="辅助工具"><span id="plugin-tools" hidden></span><button id="history-toggle" data-stage-component="history" type="button" aria-expanded="false" aria-controls="history-panel">记录</button><button id="settings-toggle" type="button" aria-expanded="false" aria-controls="settings-panel">设置</button></nav><div id="chat-people" role="group" aria-label="在场角色" hidden></div></header>
   <div id="characters" aria-label="当前可见角色"></div><div id="character-menu" class="character-menu" role="menu" hidden></div>
   <span id="success-announcement" class="visually-hidden" role="status"></span>
   <div class="stage-notifications" aria-live="polite"><p id="movement-toast" class="movement-toast" hidden></p><p id="item-toast" class="movement-toast" hidden></p></div>
+  <section id="chat-reader" aria-label="聊天记录" hidden><div id="chat-scroll" role="region" aria-label="对话内容" tabindex="0"></div></section>
   <section id="activity-card" class="activity-card" aria-label="当前活动" hidden><button id="activity-heading" class="activity-heading" type="button" aria-expanded="true"><small>当前活动</small><strong id="activity-title"></strong><span id="activity-phase"></span></button><div id="activity-body"><p id="activity-objective" hidden></p><dl id="activity-state"></dl><p id="activity-result" class="hint" role="status" hidden></p><div id="activity-options"></div><div id="activity-manage" class="activity-manage"></div><details id="activity-rules" hidden><summary>规则与说明</summary><p id="activity-instructions"></p></details></div></section>
-  <section class="stage-bottom" aria-label="故事与对话"><nav class="stage-action-bar" aria-label="游戏操作"><button id="actions-toggle" type="button" aria-expanded="false" aria-controls="action-panel">行动</button><button id="activity-discover" data-stage-component="activity" type="button" aria-controls="activity-drawer" aria-expanded="false" hidden>活动</button><button id="move-toggle" type="button" aria-controls="move-panel" aria-expanded="false">移动</button><button id="nearby-toggle" data-stage-component="nearby" type="button" aria-controls="nearby-panel" aria-expanded="false">周围物品</button></nav><span id="status" class="status" role="status">正在连接</span>
+  <section class="stage-bottom" aria-label="故事与对话"><nav class="stage-action-bar" aria-label="游戏操作"><button id="actions-toggle" type="button" aria-expanded="false" aria-controls="action-panel">行动</button><button id="activity-discover" data-stage-component="activity" type="button" aria-controls="activity-drawer" aria-expanded="false" hidden>活动</button><button id="move-toggle" type="button" aria-controls="move-panel" aria-expanded="false">移动</button><button id="nearby-toggle" data-stage-component="nearby" type="button" aria-controls="nearby-panel" aria-expanded="false">周围物品</button><span id="character-buttons" role="group" aria-label="在场角色"></span></nav><span id="status" class="status" role="status">正在连接</span>
     <div class="dialogue-wrap" id="dialogue-wrap"><div class="dialogue-meta"><strong id="speaker" class="speaker-label">序幕</strong><span id="reading-count" class="reading-count"></span></div><div id="dialogue" class="dialogue" tabindex="-1"><span id="dialogue-text">世界正在醒来……</span><span id="read-arrow" aria-hidden="true" hidden></span></div><div id="auto-progress" class="auto-progress" hidden><div id="auto-progress-bar" class="auto-progress-bar"></div></div><div id="feedback" class="feedback"><p id="notice" role="status"></p><p id="host-notice"></p><div id="request-feedback" class="request-feedback" hidden><div class="request-copy" aria-live="polite"><strong id="request-title"></strong><p id="request-detail"></p></div><div class="request-controls"><button id="check-result" type="button">检查结果</button><button id="review-request" type="button">重新选择</button><button id="dismiss-request" type="button" aria-label="收起操作提示">×</button></div></div></div><div class="dialogue-footer"><button id="pickup-item" type="button" hidden>查看物品</button><button id="auto-read" type="button" aria-pressed="false">自动</button><button id="skip-read" type="button" title="跳到已经发生的最新内容">跳过</button>      <div id="round-tools" class="round-tools" role="group" aria-label="末端回合候选" hidden><button id="candidate-prev" type="button" aria-label="上一个候选" title="上一个候选">‹</button><span id="candidate-count" aria-live="polite"></span><button id="candidate-next" type="button" aria-label="下一个候选" title="下一个候选">›</button><button id="regenerate-round" type="button" aria-label="重新生成" title="重新生成此回合"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 6a8 8 0 0 1 13 3l1 3M4 12l1 3a8 8 0 0 0 13 3"/></svg></button><button id="cancel-round" type="button" aria-label="取消重新生成" title="取消重新生成" hidden>停止</button></div>
 </div></div>
 <div id="reply-bar" class="reply-bar" hidden><button id="reply-open" type="button">说点什么…</button></div>
       <div class="composer" id="composer" hidden><div class="reply-context" id="reply-context" role="button" tabindex="0" title="点击返回对白"><span id="reply-speaker"></span><p id="reply-summary"></p></div>
         <div id="composer-unread" class="composer-unread" hidden><span id="composer-unread-text" role="status"></span><button id="composer-read" type="button">先读未读</button><button id="composer-skip" type="button">跳过并继续编辑</button></div>
         <div class="composer-body"><div class="composer-main">
-        <div id="expression-choices" class="expression-choices"></div><label class="visually-hidden" for="input">写下你的回应</label><textarea id="input" maxlength="2000" placeholder="说出你想对角色说的话……" rows="2"></textarea>
+        <div id="expression-choices" class="expression-choices"></div>
+        <div class="composer-field">
+          <label class="visually-hidden" for="input">写下你的回应</label>
+          <textarea id="input" aria-describedby="composer-keys" maxlength="2000" placeholder="说出你想对角色说的话……" rows="2"></textarea>
+          <span class="composer-keys" id="composer-keys">Enter 发送 · Shift+Enter 换行</span>
+        </div>
         <div class="composer-footer">
-        <span id="attached-action" class="attached-action" hidden><span id="attached-label"></span><select id="attached-order" aria-label="说和做的顺序"><option value="before">先说后做</option><option value="after">先做后说</option></select><button id="attached-clear" type="button" aria-label="取消这个行动">×</button></span>
-
-
-        <details class="composer-more"><summary>更多</summary><div class="composer-more-body"><details class="narration-composer" id="narration-panel"><summary title="描写你的动作、神态或语气（可选），与发言一起发送">描写</summary><label class="visually-hidden" for="narration">细节描写</label><textarea id="narration" maxlength="2000" placeholder="动作、神态或语气（可选）" rows="1" title="不会直接改变位置或物品归属"></textarea></details><button id="composer-actions" type="button" aria-controls="action-panel" aria-expanded="false" title="挑一个行动；输入框有字时，它会和这句话一起提交">＋ 行动</button><button id="composer-message" type="button" aria-controls="message-panel" title="给不在身边的人发消息，单独发送" hidden>短信</button><button id="wait" type="button" hidden title="不说也不做，让这一轮过去">静观</button><span class="composer-keys">Enter 发送 · Shift+Enter 换行</span></div></details><div id="send-cluster" data-stage-component="sendAudience" class="send-cluster"><div id="audience-inline" class="audience-inline"><div class="audience-picker" id="audience-picker">
+        <button class="composer-tool" id="narration-toggle" type="button" aria-controls="narration-panel" aria-expanded="false" title="描写你的动作、神态或语气，与发言一起发送">描写</button>
+        <button class="composer-tool" id="composer-message" type="button" aria-controls="message-panel" title="给不在身边的人发消息，单独发送" hidden>短信</button>
+        <button class="composer-tool" id="wait" type="button" hidden title="不说也不做，让这一轮过去">静观</button>
+        <div id="send-cluster" data-stage-component="sendAudience" class="send-cluster"><div id="audience-inline" class="audience-inline"><div class="audience-picker" id="audience-picker">
           <button id="audience-button" class="audience-button" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="audience-menu"><span class="audience-dot" aria-hidden="true"></span><span id="audience-badge">公开</span><span class="chevron" aria-hidden="true">▴</span></button>
           <div id="audience-menu" class="audience-menu" role="dialog" aria-label="设置发言受众" hidden>
-            <fieldset class="audience-options"><legend>谁能听到这句话</legend>
-              <label data-tip="当前场景里有权观察的角色都会收到完整内容。"><input type="radio" name="speech-scope" value="scene_public" checked><span>公开</span><small>在场的人都能听到</small></label>
-              <label data-tip="只有选定的角色收到内容，其他角色不会观察到这次发言。"><input type="radio" name="speech-scope" value="direct"><span>定向</span><small>只说给一个人</small></label>
-              <label data-tip="只有选定的角色收到内容；其他有权观察的角色只知道你们在私下交谈。"><input type="radio" name="speech-scope" value="private"><span>私密</span><small>悄悄话，旁人只看到在交谈</small></label>
-              <label data-tip="只留给你自己，不会传播给任何角色。"><input type="radio" name="speech-scope" value="self"><span>仅自己</span><small>不让任何角色知道</small></label>
-            </fieldset>
-            <div id="recipient-panel" hidden><label for="speech-recipient">接收对象</label><select id="speech-recipient"></select><p id="recipient-hint" class="hint" hidden></p></div>
-            <p id="audience-detail"></p><button id="audience-done" type="button">完成</button>
+            <div class="audience-options" role="group" aria-labelledby="audience-heading"><p id="audience-heading">谁能听到这句话</p>
+              <button type="button" data-scope="scene_public"><span>公开</span><small>在场的人都能听到</small></button>
+              <button type="button" data-scope="direct" aria-controls="recipient-panel" aria-expanded="false"><span>定向</span><small>只说给一个人</small></button>
+              <button type="button" data-scope="private" aria-controls="recipient-panel" aria-expanded="false"><span>私密</span><small>悄悄话，旁人只看到在交谈</small></button>
+              <button type="button" data-scope="self"><span>仅自己</span><small>不让任何角色知道</small></button>
+            </div>
+            <div id="recipient-panel" role="group" aria-label="接收对象" hidden><p id="recipient-hint">当前没有可接收发言的角色。</p><div id="audience-recipients"></div></div>
           </div>
         </div></div><span class="composer-submit"><button id="send" type="button" aria-label="发送"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m21 3-7.1 18-4.1-6.8L3 10.1 21 3Z"/><path d="M21 3 9.8 14.2"/></svg></button></span></div></div>
+        <div id="narration-panel" hidden><label class="visually-hidden" for="narration">细节描写</label><textarea id="narration" maxlength="2000" placeholder="动作、神态或语气（可选）" rows="2" title="不会直接改变位置或物品归属"></textarea></div>
+        <span id="attached-action" class="attached-action" hidden><span id="attached-label"></span><button id="attached-order" type="button" value="before" title="点击切换发言和行动的顺序">先说后做</button><button id="attached-clear" type="button" aria-label="取消这个行动">×</button></span>
         <p id="audience-preview" class="visually-hidden" aria-live="polite"></p>
         </div></div>
       </div>
@@ -86,7 +94,7 @@ export const DEFAULT_PAGE = String.raw`<!doctype html>
     <div class="panel-body move-body"><p id="activity-drawer-hint" class="hint" role="status"></p><div id="activity-discover-list" class="action-group"></div></div>
   </section>
   <section id="move-panel" class="panel" aria-label="移动地点" hidden><div class="panel-header"><span>移动地点</span><button id="move-close" type="button" aria-label="关闭移动">×</button></div><div class="panel-body move-body"><p id="move-current"></p><p id="move-hint" class="hint" role="status"></p><div id="move-list" class="action-group"></div></div></section>
-  <section id="message-panel" class="panel message-panel" aria-label="短信" hidden><div class="panel-header"><span id="message-title">短信</span><button id="message-close" type="button" aria-label="关闭短信">×</button></div><div class="panel-body message-body"><label for="message-to">发给</label><select id="message-to"></select><label for="message-text">内容</label><textarea id="message-text" rows="4" placeholder="写下要发出的内容……"></textarea><p id="message-hint" class="hint">对方不在身边也能收到；同一房间的人看不到内容。</p><button id="message-send" class="primary" type="button">发送</button></div></section>
+  <section id="message-panel" class="panel message-panel" aria-label="短信" hidden><div class="panel-header"><span id="message-title">短信</span><button id="message-close" type="button" aria-label="关闭短信">×</button></div><div class="panel-body message-body"><label for="message-to">发给</label><select id="message-to"></select><label id="message-attachment-field" hidden>随信附上<select id="message-attachment"></select></label><label for="message-text">内容</label><textarea id="message-text" rows="4" placeholder="写下要发出的内容……"></textarea><p id="message-hint" class="hint">对方不在身边也能收到；同一房间的人看不到内容。</p><button id="message-send" class="primary" type="button">发送</button></div></section>
   <section id="character-panel" class="panel" aria-label="角色详情" hidden>
     <div class="panel-header"><span id="character-detail-name"></span><button id="character-close" type="button" aria-label="关闭角色详情">×</button></div>
     <div id="character-detail-body" class="panel-body"></div>
@@ -95,7 +103,7 @@ export const DEFAULT_PAGE = String.raw`<!doctype html>
   <section id="inventory-panel" class="panel inventory-panel" aria-label="背包" hidden><div class="panel-header"><span>背包 · 随身物品</span><button id="inventory-close" type="button" aria-label="关闭背包">×</button></div><div id="inventory-list" class="panel-body"></div></section>
   <section id="status-panel" class="panel status-panel" aria-label="状态" hidden><div class="panel-header"><span>状态</span><button id="status-close" type="button" aria-label="关闭状态">×</button></div><div class="panel-body"><p id="status-read-note" class="status-read-note" role="status" hidden></p><div id="status-list"></div><div id="gameplay-panels"></div></div></section>
   <section id="settings-panel" class="panel settings-panel" aria-label="设置" hidden>
-    <div class="panel-header"><span>舞台设置</span><button id="settings-close" type="button" aria-label="关闭设置">×</button></div>
+    <div class="panel-header"><span>游玩设置</span><button id="settings-close" type="button" aria-label="关闭设置">×</button></div>
     <div class="panel-body settings-body">
       <p class="settings-intro">让故事以你喜欢的方式展开。</p>
       <fieldset><legend>阅读</legend>
@@ -126,7 +134,7 @@ export const DEFAULT_PAGE = String.raw`<!doctype html>
   </div></dialog>
 </main>${ACTIVITY_STAGE_HTML}<script src="/frontend/sdk.js"></script><script src="/frontend/default.js"></script></body></html>`
 
-export const DEFAULT_STYLE = STAGE_STYLE + ACTIVITY_STAGE_STYLE
+export const DEFAULT_STYLE = STAGE_STYLE + ACTIVITY_STAGE_STYLE + CHAT_STYLE
 
 /** Status bar rows grouped by holder, in the order the view lists them; a stale value reads "上次确认". */
 function statusBarRows(view: {
@@ -197,7 +205,8 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
  function hasActiveActivity(view){
    return !!(view?.activity?.active||view?.activities?.some(activity=>activity.active));
  }
- let audienceHovered=false,recipientLost=false,editorContext=null,wasResponse=false,resumeDraft=false;
+ let audienceHovered=false,selectedScope='scene_public',selectedRecipient='',recipientBranch=null;
+ let editorContext=null,wasResponse=false,resumeDraft=false;
  const activityStage=(${createActivityStage.toString()})(node('activity-stage'),/*ACTIVITY_STAGE_RENDERERS*/[],(optionId,args)=>send('perform',{optionId,...(Object.keys(args).length?{arguments:args}:{})}),()=>advance());
  function updateActivityStage(disabled,reading){
    const root=node('activity-stage'),main=document.querySelector('main');
@@ -284,35 +293,44 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
  // Keep statusRows and roundTools adjacent and in this order: frontend-reading tests extract the helper by these markers.
  const statusRows=(${statusBarRows.toString()});
  const roundTools=node('round-tools');
- const history=node('history');
+ const history=node('history'),chatScroll=node('chat-scroll');
+ const inChat=()=>preferences.playView==='chat';
+ const scrollSurface=()=>inChat()?chatScroll:history;
+ let renderedHistory=[];
  const QUOTE=/([“”"「『][^“”"」』\n]*[“”"」』])/;
  function fillText(el,text){
    const parts=text.split(QUOTE);
    if(parts.length===1){el.textContent=text;return}
    parts.forEach((part,index)=>{if(!part)return;const span=document.createElement('span');span.className=index%2?'say':'act';span.textContent=part;el.append(span)});
  }
- function speechScope(){return document.querySelector('input[name="speech-scope"]:checked').value}
+ function needsRecipient(scope){return scope==='direct'||scope==='private'}
  function audience(){
-   const scope=speechScope(),direct=scope==='direct'||scope==='private',select=node('speech-recipient');
-   node('recipient-panel').hidden=!direct;
-   node('recipient-hint').hidden=!recipientLost&&!!displayedScene?.recipients?.length;
-   node('recipient-hint').textContent=recipientLost?'原接收对象当前不可用，请重新选择。':'当前没有可接收发言的角色。';
-   const name=select.value?select.selectedOptions[0].textContent:recipientLost?'请重选对象':'选择对象';
-   const label=({scene_public:'公开',direct:'定向 · '+name,private:'私聊 · '+name,self:'仅自己'})[scope];
+   const scope=selectedScope,name=(selectedRecipient&&readableCharacter(selectedRecipient)?.name)||'请重选对象';
+   const label=({scene_public:'公开',direct:'定向 · '+name,private:'私密 · '+name,self:'仅自己'})[scope];
    node('audience-badge').textContent=label;
+   audienceButton.dataset.scope=scope;
+   for(const button of scopeButtons)button.setAttribute('aria-pressed',String(button.dataset.scope===scope));
    node('audience-button').setAttribute('aria-label','设置发言受众：'+label);
-   const preview=({scene_public:'发送效果：当前场景有权观察的角色将收到完整内容。',direct:'发送效果：只有 '+name+' 收到内容，其他角色不会获得这次发言的观察。',private:'发送效果：只有 '+name+' 收到内容，其他有权观察的角色仅知道发生了私密交流。',self:'发送效果：只有玩家自己保留这段表达，不会向其他角色传播。'})[scope];
-   node('audience-preview').textContent=preview;node('audience-detail').textContent=direct&&!select.value?'请先选择接收对象。':preview;node('audience-button').title=preview;
+   const preview=needsRecipient(scope)&&!selectedRecipient?'原接收对象当前不可用，请重新选择。':({scene_public:'发送效果：当前场景有权观察的角色将收到完整内容。',direct:'发送效果：只有 '+name+' 收到内容，其他角色不会获得这次发言的观察。',private:'发送效果：只有 '+name+' 收到内容，其他有权观察的角色仅知道发生了私密交流。',self:'发送效果：只有玩家自己保留这段表达，不会向其他角色传播。'})[scope];
+   node('audience-preview').textContent=preview;node('audience-button').title=preview;
    node('send').title=({scene_public:'发送 · 场景公开',direct:'发送 · 定向给 '+name,private:'发送 · 私密给 '+name,self:'发送 · 仅自己'})[scope];syncAudienceDisclosure();
  }
  function renderRecipients(scene){
-   const select=node('speech-recipient'),previous=select.value;
-   const people=scene?.recipients||[],signature=JSON.stringify(people);
-   if(select.dataset.people!==signature){
-     select.dataset.people=signature;select.replaceChildren();const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='请选择接收对象';select.append(placeholder);
-     for(const person of people){const option=document.createElement('option');option.value=person.id;option.textContent=person.name;select.append(option)}
-     recipientLost=!!previous&&!people.some(person=>person.id===previous);
-     if(people.some(person=>person.id===previous))select.value=previous;
+   const list=node('audience-recipients'),people=(scene?.recipients||[]).filter(person=>readableCharacter(person.id));
+   const signature=JSON.stringify(people.map(person=>[person.id,person.name]));
+   if(list.dataset.people===signature)return;
+   const focused=list.contains(document.activeElement)?document.activeElement.value:null;
+   list.dataset.people=signature;list.replaceChildren();
+   for(const person of people){
+     const button=document.createElement('button');button.type='button';button.value=person.id;button.textContent=person.name;
+     button.onclick=()=>{if(recipientBranch&&readableCharacter(person.id))chooseAudience(recipientBranch.dataset.scope,person.id)};
+     list.append(button);
+   }
+   if(selectedRecipient&&!readableCharacter(selectedRecipient))selectedRecipient='';
+   node('recipient-hint').hidden=people.length>0;
+   if(recipientBranch){
+     showRecipients(recipientBranch);
+     if(focused)(Array.from(list.children).find(button=>button.value===focused)||recipientBranch).focus({preventScroll:true});
    }
    audience();
  }
@@ -323,17 +341,18 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    const disabled=readingBlocked||posting||sceneArtLoading||!connected||(!['ready','error'].includes(latest?.status)&&!latest?.canInterrupt);
    const actionDisabled=!!actionGate();
    const hasLine=!!((policy.speech==='free'&&node('input').value.trim())||(policy.narration&&node('narration').value.trim()));
-   node('send').disabled=!!pending||(attached?actionDisabled:disabled)||(!hasLine&&!attached)||(hasLine&&(speechScope()==='direct'||speechScope()==='private')&&!node('speech-recipient').value);
+   const missingRecipient=needsRecipient(selectedScope)&&!selectedRecipient;
+   node('send').disabled=!!pending||(attached?actionDisabled:disabled)||(!hasLine&&!attached)||(hasLine&&missingRecipient);
    node('attached-order').disabled=actionDisabled||!hasLine;
    node('wait').hidden=!waitOption;node('wait').disabled=actionDisabled||hasLine||!!attached;
-   for(const radio of document.querySelectorAll('input[name="speech-scope"]'))radio.disabled=draftLocked;
    node('audience-button').disabled=draftLocked;if(draftLocked)audienceMenu(false);
-   node('speech-recipient').disabled=draftLocked||!displayedScene?.recipients?.length;
    node('input').readOnly=draftLocked||policy.speech!=='free';node('input').hidden=policy.speech!=='free'&&!node('input').value;
-   node('narration').readOnly=draftLocked||!policy.narration;node('narration-panel').hidden=!policy.narration&&!node('narration').value;
-   for(const button of node('expression-choices').querySelectorAll('button'))button.disabled=disabled||(['direct','private'].includes(speechScope())&&!node('speech-recipient').value);
+   node('narration').readOnly=draftLocked||!policy.narration;
+   node('narration-toggle').hidden=!policy.narration&&!node('narration').value;
+   node('narration-panel').hidden=node('narration-toggle').hidden||node('narration-toggle').getAttribute('aria-expanded')!=='true';
+   for(const button of node('expression-choices').querySelectorAll('button'))button.disabled=disabled||missingRecipient;
    const canReply=!disabled&&canReplyNow();
-   const mode=activityOpen?'activity':composerExpanded&&draftable?'response':'reading';
+   const mode=activityOpen?'activity':(composerExpanded||inChat())&&draftable?'response':'reading';
    document.querySelector('main').dataset.mode=mode;
    document.querySelector('main').dataset.hasActivity=String(!!(latest?.activity||latest?.activities?.length));
    if(latest){
@@ -459,8 +478,9 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
      section.append(heading,table);list.append(section);
    }
  }
- function bottom(){history.scrollTop=history.scrollHeight;node('latest').hidden=true}
- history.onscroll=()=>{node('latest').hidden=history.scrollHeight-history.scrollTop-history.clientHeight<70};
+ function nearBottom(scroller){return scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight<70}
+ function bottom(){const scroller=scrollSurface();scroller.scrollTop=scroller.scrollHeight;node('latest').hidden=true}
+ history.onscroll=chatScroll.onscroll=event=>{if(event.target===scrollSurface())node('latest').hidden=nearBottom(event.target)};
  node('latest').onclick=bottom;
  ${GAMEPLAY_WIDGETS}
  function committedInput(view,request){return !!request&&view.inputProgress?.committed===true&&view.inputProgress.actionId===request.actionId}
@@ -487,52 +507,85 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    else if(committed)finishRequest(committed);
    renderStage();
    const expression=view.expression||{speech:'free',speechChoices:[],narration:true};
-   if(JSON.stringify(expression)!==expressionKey){expressionKey=JSON.stringify(expression);node('expression-choices').replaceChildren();if(expression.speech==='choices')for(const text of expression.speechChoices){const button=document.createElement('button');button.type='button';button.textContent=text;button.onclick=()=>send('speak',{text,scope:speechScope(),addresseeIds:['direct','private'].includes(speechScope())?[node('speech-recipient').value]:[]});node('expression-choices').append(button)}}
-   const reading=preferences;
+   if(JSON.stringify(expression)!==expressionKey){expressionKey=JSON.stringify(expression);node('expression-choices').replaceChildren();if(expression.speech==='choices')for(const text of expression.speechChoices){const button=document.createElement('button');button.type='button';button.textContent=text;button.onclick=()=>send('speak',{text,scope:selectedScope,addresseeIds:selectedRecipient?[selectedRecipient]:[]});node('expression-choices').append(button)}}
    node('input').maxLength=node('narration').maxLength=view.settings?.inputCharacters||2000;
    node('title').textContent=view.game.title;node('player').textContent='你 · '+view.player.name;
    node('status').textContent=statusText(view,playback.pending());
    node('status').dataset.state=view.status;
    const nextHistory=JSON.stringify(view.history);
+   const scroller=scrollSurface(),changed=nextHistory!==historyKey;
+   const follow=!historyKey||(preferences.autoFollow&&nearBottom(scroller));
    if(nextHistory!==historyKey){
-     const oldTop=history.scrollTop;
-     const follow=!historyKey||(reading.autoFollow&&history.scrollHeight-oldTop-history.clientHeight<70);
-     historyKey=nextHistory;history.replaceChildren();
+     // Keep unchanged rows in place while someone is reading or selecting older text.
+     let prefix=0;
+     while(prefix<renderedHistory.length&&prefix<view.history.length&&JSON.stringify(renderedHistory[prefix])===JSON.stringify(view.history[prefix]))prefix++;
+     while(history.childElementCount>prefix)history.lastElementChild.remove();
+     historyKey=nextHistory;renderedHistory=view.history;
      if(!view.history.length){const empty=document.createElement('div');empty.className='empty-history';const title=document.createElement('strong');title.textContent='故事从你的第一句话开始';empty.append(title,document.createTextNode('看看眼前的世界，向角色打个招呼吧。'));history.append(empty)}
-     for(const line of view.history){
+     for(const line of view.history.slice(prefix)){
        const article=document.createElement('article');article.className='line'+(line.player?' player':'');article.dataset.historySeq=String(line.seq);
+       if(line.sceneNotice)article.classList.add('scene-notice');
        const avatar=document.createElement('span');avatar.className='avatar';avatar.setAttribute('aria-hidden','true');avatar.textContent=Array.from(line.speaker)[0]||'·';
+       const photo=art('portraits',line.speakerId);
+       if(photo){const img=document.createElement('img');img.alt='';img.loading='lazy';img.onerror=()=>img.remove();img.src=photo;avatar.append(img)}
        const message=document.createElement('div');message.className='message';
        const speaker=document.createElement('strong');speaker.className='speaker';speaker.textContent=line.speaker;
-       const text=document.createElement('div');text.className='text';if(line.segments){for(const segment of line.segments){const span=document.createElement('span');span.className=segment.type==='speech'?'say':'act';span.textContent=segment.text;text.append(span,document.createElement('br'));}}else fillText(text,line.text);
+       const text=document.createElement('div');text.className='text';if(line.segments?.length){for(const segment of line.segments){const span=document.createElement('span');span.className=segment.type==='speech'?'say':'act narration';span.textContent=segment.text;text.append(span,document.createElement('br'));}}else fillText(text,line.text);
        message.append(speaker,text);article.append(avatar,message);history.append(article);
      }
 
-     if(follow)bottom();else{history.scrollTop=oldTop;node('latest').hidden=false}
    }
    const messages=view.actions.filter(isMessage);
-   const nextMessages=JSON.stringify(messages);
-   if(nextMessages!==messageKey){messageKey=nextMessages;renderMessages(messages)}
+   const attachments=view.actions.filter(option=>option.messageAttachment&&option.argumentSchema?.properties?.text?.type==='string'&&Object.keys(option.argumentSchema.properties).length===1);
+   const nextMessages=JSON.stringify([messages,attachments]);
+   if(nextMessages!==messageKey){messageKey=nextMessages;messageAttachments=attachments;renderMessages(messages)}
    if(!pending&&attached&&!liveOption(attached.option.id)){detach();node('notice').textContent='附带的行动已经不可用，请重新选择。'}
    renderInventory();
    controls();
+   if(changed){if(follow)bottom();else node('latest').hidden=nearBottom(scroller)}
  }
  function isMessage(option){return option.action?.parameters?.bindingId==='experiment:message'}
- let messageOptions=[];
+ let messageOptions=[],messageAttachments=[];
+ function selectedMessage(){
+   const contact=messageOptions.find(entry=>entry.id===node('message-to').value);
+   const selected=node('message-attachment').value;
+   return selected?messageAttachments.find(entry=>entry.id===selected&&entry.target?.id===contact?.target?.id):contact;
+ }
+ function messageLimit(){
+   const limit=selectedMessage()?.argumentSchema?.properties?.text?.maxLength,input=node('message-text');
+   if(typeof limit==='number')input.maxLength=limit;else input.removeAttribute('maxlength');
+ }
+ function renderAttachments(){
+   const contact=messageOptions.find(entry=>entry.id===node('message-to').value);
+   const options=messageAttachments.filter(entry=>entry.target?.id===contact?.target?.id);
+   const picker=node('message-attachment'),chosen=picker.value;
+   picker.replaceChildren(new Option('仅发文字',''));
+   for(const option of options)picker.append(new Option(option.label,option.id));
+   if(options.some(option=>option.id===chosen))picker.value=chosen;
+   else if(chosen&&!node('message-panel').hidden){const expired=new Option('附件已失效，请重新选择','expired',true,true);expired.disabled=true;picker.append(expired)}
+   node('message-attachment-field').hidden=!options.length&&picker.value!=='expired';
+   messageLimit();
+ }
+ node('message-to').onchange=()=>{node('message-attachment').value='';renderAttachments()};
+ node('message-attachment').onchange=messageLimit;
  // One recipient list for every contact; the medium's name comes from the host's label, e.g. 给 Claude 发短信.
  function renderMessages(options){
    messageOptions=options;const picker=node('message-to'),chosen=picker.value;picker.replaceChildren();
    for(const option of options){const item=document.createElement('option');item.value=option.id;item.textContent=option.target?.name||option.label;picker.append(item)}
    if(options.some(option=>option.id===chosen))picker.value=chosen;
+   renderAttachments();
    const medium=(/^给 .+ 发(.+)$/.exec(options[0]?.label||'')||[])[1]||'短信';
    node('composer-message').textContent=medium;node('message-title').textContent=medium;node('message-panel').setAttribute('aria-label',medium);
-   const limit=options[0]?.argumentSchema?.properties?.text?.maxLength;if(typeof limit==='number')node('message-text').maxLength=limit;
    node('composer-message').hidden=!options.length;if(!options.length&&!node('message-panel').hidden)drawer(null);
  }
  function sendMessage(){
-   const option=messageOptions.find(entry=>entry.id===node('message-to').value),text=node('message-text').value.trim();
-   if(!option||actionGate(option.id))return;if(!text){node('notice').textContent='请先写下要发出的内容。';node('message-text').focus();return}
-   send('perform',{optionId:option.id,arguments:{text}});
+   const option=selectedMessage(),text=node('message-text').value.trim();
+   if(!option){node('notice').textContent='请重新选择收件人或附件。';return}
+   if(actionGate(option.id))return;
+   if(!text&&(!option.messageAttachment||option.argumentSchema?.required?.includes('text'))){node('notice').textContent='请先写下要发出的内容。';node('message-text').focus();return}
+   const spec=option.argumentSchema?.properties?.text||{},length=Array.from(text).length;
+   if(text&&(length<spec.minLength||length>spec.maxLength)){node('notice').textContent='内容长度超出当前短信允许的范围。';node('message-text').focus();return}
+   send('perform',{optionId:option.id,arguments:text?{text}:{}});
  }
  // Index rows are built from a complete read batch. The live offer can veto submission,
  // but cannot add new labels, targets or argument choices ahead of reading.
@@ -583,8 +636,7 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
      (node('index-text').hidden?node('index-choices'):node('index-text')).focus();return;
    }
    drawer(null);
-   const radio=document.querySelector('input[name="speech-scope"][value="'+scope+'"]');
-   radio.checked=true;node('speech-recipient').value=id;audience();composerExpanded=true;activityOpen=false;
+   selectedScope=scope;selectedRecipient=id;audience();composerExpanded=true;activityOpen=false;
    controls();(node('input').hidden?node('expression-choices').querySelector('button'):node('input'))?.focus();
  }
  function indexCategory(option){
@@ -644,7 +696,7 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
        body=>{
          if(message){const button=indexButton(title,()=>{
            if(actionGate(option.id))return;
-           node('message-to').value=option.id;browseFromIndex('message-panel',node('message-text'));
+           node('message-to').value=option.id;node('message-attachment').value='';renderAttachments();browseFromIndex('message-panel',node('message-text'));
          });button.dataset.optionId=option.id;body.append(button)}
          else if(input.reason){
            const button=indexButton(title,null),note=document.createElement('p');
@@ -770,8 +822,7 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
  function isVisible(element){return !!element?.getClientRects().length&&!element.disabled}
  function toggleActionIndex(trigger,origin){
    if(!node('action-panel').hidden){closeActionIndex();return}
-   indexChild=null;indexReturnFocus=[node('input'),node('narration')].includes(origin)?origin:trigger===node('composer-actions')?node('input'):trigger;
-   if(trigger===node('composer-actions'))node('composer').querySelector('.composer-more').open=false;
+   indexChild=null;indexReturnFocus=[node('input'),node('narration')].includes(origin)?origin:trigger;
    drawer('action-panel');controls();node('actions-close').focus({preventScroll:true});
  }
  function closeActionIndex(){
@@ -793,7 +844,7 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
  }
  ${COMPONENT_SCRIPT}
  function updateActionBar(mode,disabled){
-   const visible=mode==='reading'&&!disabled&&!stageOpen;
+   const visible=mode!=='activity'&&!disabled&&!stageOpen;
    const contextual=[
      ['activity-discover',activityReadActive||activityReadOffers.length>0],
      ['move-toggle',!!moveReadOptions?.length],
@@ -892,8 +943,8 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    card.open=true;const heading=card.querySelector('summary');heading.focus();heading.scrollIntoView({block:'nearest'});
  }
  function closePickup(){
-   const origin=pickupOrigin;drawer(origin.inHistory?'history-panel':null);controls();
-   const fallback=origin.inHistory?node('history-close'):node('dialogue-wrap').hidden?node('input'):node('dialogue');
+   const origin=pickupOrigin;drawer(origin.inHistory&&!inChat()?'history-panel':null);controls();
+   const fallback=origin.inHistory?(inChat()?chatScroll:node('history-close')):node('dialogue-wrap').hidden?node('input'):node('dialogue');
    (origin.anchor.isConnected&&isVisible(origin.anchor)?origin.anchor:fallback).focus({preventScroll:true});
  }
  function focusNearbyItem(previousId){
@@ -1120,7 +1171,7 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
      if(!(node('input').value||node('narration').value))composerExpanded=false;
    }
    const message=node('message-text');
-   if(request.message&&message.value.trim()===request.payload.arguments.text)message.value='';
+   if(request.message&&message.value.trim()===request.payload.arguments?.text)message.value='';
    if(request.method==='perform'&&attached?.option.id===request.payload.optionId)detach();
    if(openingHalted&&!wasUnknown)resumeOpening();
  }
@@ -1230,7 +1281,7 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    const index=!node('action-panel').hidden&&(indexSpeech||(option?.kind==='interact'&&option.id!=='wait'&&!isMessage(option)&&!payload.say));
    if(index)indexSince=latest.history.at(-1)?.seq??-1;
    else drawer(null);
-   pending={method,payload,index,actionId:api.newActionId(),move:option?.kind==='move',message:!!option&&isMessage(option),
+   pending={method,payload,index,actionId:api.newActionId(),move:option?.kind==='move',message:!!option&&(isMessage(option)||option.messageAttachment),
      battleSkill:battleReading?.submittedSkill(latest,option,payload.arguments),
      statusOperation:option?.action?.parameters?.definitionRef?.id?.startsWith('status:')===true};
    submit(pending);
@@ -1244,10 +1295,17 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
  function attach(option,args){composerExpanded=true;attached={option,args};node('attached-label').textContent='连同行动：'+option.label;node('attached-action').hidden=false;drawer(null);controls();node('input').focus()}
  function detach(){attached=null;node('attached-action').hidden=true;controls()}
  function act(option,args){if(actionGate(option.id))return;if(composerLine()){attach(option,args);return}send('perform',{optionId:option.id,...(args?{arguments:args}:{})})}
+ const orderButton=node('attached-order');
+ orderButton.onclick=()=>{
+   const speakFirst=orderButton.value==='after';
+   orderButton.value=speakFirst?'before':'after';
+   orderButton.textContent=speakFirst?'先说后做':'先做后说';
+ };
  node('attached-clear').onclick=detach;
  /** What the player can do with one character, from the current view only: speak to them, act on them, give
   * them something that names a character as its one input, or invite them to an activity. */
  function characterMenu(id,anchor){
+   if(characterMenuAnchor===anchor){closeCharacterMenu(true);return}
    const menu=node('character-menu'),person=readableCharacter(id);
    if(!person){closeCharacterMenu();return}
    closeCharacterMenu();
@@ -1275,22 +1333,28 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
  function positionCharacterMenu(){
    if(!characterMenuAnchor)return;
    const menu=node('character-menu'),box=characterMenuAnchor.getBoundingClientRect(),gap=6,margin=8;
+   const inBar=[node('character-buttons'),node('chat-people')].includes(characterMenuAnchor.parentElement);
+   const above=box.top-gap-margin,below=innerHeight-box.bottom-gap-margin;
+   // Keep every name in the row clickable, including when a long menu needs its own scrollbar.
+   menu.style.maxHeight=inBar?'min(360px,60dvh,'+Math.max(0,above,below)+'px)':'';
    const width=menu.offsetWidth,height=menu.offsetHeight;
    const right=box.right+gap,leftEdge=box.left-gap-width;
-   const beside=right+width<=innerWidth-margin?right:leftEdge>=margin?leftEdge:null;
+   const beside=inBar?null:right+width<=innerWidth-margin?right:leftEdge>=margin?leftEdge:null;
    const left=beside??box.left+(box.width-width)/2;
-   const below=box.bottom+gap;
-   const top=beside!==null?box.bottom-height:below+height<=innerHeight-margin?below:box.top-gap-height;
+   const openAbove=inBar?(height<=above||above>=below):height>below;
+   const top=beside!==null?box.bottom-height:openAbove?box.top-gap-height:box.bottom+gap;
    menu.style.left=Math.max(margin,Math.min(left,innerWidth-menu.offsetWidth-margin))+'px';
    menu.style.top=Math.max(margin,Math.min(top,innerHeight-menu.offsetHeight-margin))+'px';
  }
- // Keep the only character trigger reachable as the conversation area grows in short windows.
+ // Packs can explicitly anchor a nameplate to the portrait instead of the action bar.
  const stageBar=document.querySelector('.stage-action-bar'),portraits=node('characters');
  const nameplateLayout=new ResizeObserver(()=>{
    const floor=stageBar.getBoundingClientRect().top-portraits.getBoundingClientRect().top-8;
    portraits.style.setProperty('--nameplate-floor',floor+'px');positionCharacterMenu();
  });
  for(const element of [portraits,document.querySelector('.stage-bottom'),stageBar])nameplateLayout.observe(element);
+ stageBar.addEventListener('scroll',positionCharacterMenu);
+ node('chat-people').addEventListener('scroll',positionCharacterMenu);
  // Let buttons handle activation natively. A held opening key cannot activate the newly focused menu item.
  function characterActivationKey(event){
    if(event.key!=='Enter'&&event.key!==' ')return;
@@ -1325,41 +1389,82 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
 
  node('wait').onclick=()=>{if(waitOption&&!actionGate(waitOption.id))send('perform',{optionId:waitOption.id})};
  node('reply-open').onclick=()=>{composerExpanded=true;activityOpen=false;controls();node('input').focus()};
- node('send').onclick=()=>{const text=latest?.expression&&latest.expression.speech!=='free'?'':node('input').value.trim(),narration=latest?.expression?.narration===false?'':node('narration').value.trim();if(!text&&!narration&&!attached)return;const maximum=latest?.settings?.inputCharacters||2000;if(text.length+narration.length>maximum){node('notice').textContent='发言与描写合计不能超过 '+maximum+' 个字符';return}const scope=speechScope(),addresseeIds=scope==='direct'||scope==='private'?[node('speech-recipient').value]:[];if((text||narration)&&(scope==='direct'||scope==='private')&&!addresseeIds[0])return;
+ node('send').onclick=()=>{const text=latest?.expression&&latest.expression.speech!=='free'?'':node('input').value.trim(),narration=latest?.expression?.narration===false?'':node('narration').value.trim();if(!text&&!narration&&!attached)return;const maximum=latest?.settings?.inputCharacters||2000;if(text.length+narration.length>maximum){node('notice').textContent='发言与描写合计不能超过 '+maximum+' 个字符';return}const scope=selectedScope,addresseeIds=selectedRecipient?[selectedRecipient]:[];if((text||narration)&&needsRecipient(scope)&&!selectedRecipient)return;
    if(attached){const payload={optionId:attached.option.id,...(attached.args?{arguments:attached.args}:{})};if(text||narration)Object.assign(payload,{say:{text,narration,scope,addresseeIds},order:node('attached-order').value});send('perform',payload);return}
    send('speak',{text,narration,scope,addresseeIds})};
  const sendCluster=node('send-cluster'),audienceButton=node('audience-button'),scopeMenu=node('audience-menu');
+ const scopeButtons=scopeMenu.querySelectorAll('.audience-options button'),recipientPanel=node('recipient-panel');
  const compactAudience=matchMedia('(hover:none), (max-width:900px)');
  document.querySelector('.stage-bottom').append(scopeMenu);
  function syncAudienceDisclosure(){
    const keyboardFocus=sendCluster.contains(document.activeElement)&&document.activeElement.matches(':focus-visible');
-   const open=compactAudience.matches||speechScope()!=='scene_public'||audienceHovered||keyboardFocus||!scopeMenu.hidden;
+   const open=inChat()||compactAudience.matches||selectedScope!=='scene_public'||audienceHovered||keyboardFocus||!scopeMenu.hidden;
    sendCluster.dataset.expanded=String(open);
  }
  function positionScopeMenu(){
    const button=audienceButton.getBoundingClientRect(),box=scopeMenu.offsetParent.getBoundingClientRect();
+   const margin=8,available=document.documentElement.clientWidth-2*margin;
+   const minRecipients=Math.min(100,available*.4);
+   scopeMenu.style.maxWidth=(available-minRecipients)+'px';
    const width=scopeMenu.offsetWidth;
-   scopeMenu.style.left=(Math.max(8,Math.min(button.right-width,innerWidth-width-8))-box.left)+'px';
+   const centered=button.left+(button.width-width)/2;
+   const left=Math.max(margin,Math.min(centered,margin+available-width-minRecipients));
+   scopeMenu.style.left=(left-box.left)+'px';
+   scopeMenu.style.setProperty('--recipient-room',(margin+available-left-width)+'px');
    scopeMenu.style.bottom=(box.bottom-button.top+6)+'px';
    scopeMenu.style.maxHeight=Math.max(44,button.top-12)+'px';
+   positionRecipients();
+ }
+ function positionRecipients(){
+   if(!recipientBranch)return;
+   const row=recipientBranch.getBoundingClientRect(),menu=scopeMenu.getBoundingClientRect();
+   const top=Math.max(8,Math.min(row.top,innerHeight-recipientPanel.offsetHeight-8));
+   recipientPanel.style.top=(top-menu.top)+'px';
+ }
+ function showRecipients(branch){
+   recipientBranch?.setAttribute('aria-expanded','false');
+   recipientBranch=branch;recipientPanel.hidden=!branch;
+   if(!branch)return;
+   branch.setAttribute('aria-expanded','true');
+   recipientPanel.setAttribute('aria-label',branch.querySelector('span').textContent+'接收对象');
+   for(const button of node('audience-recipients').children){
+     button.setAttribute('aria-pressed',String(selectedScope===branch.dataset.scope&&button.value===selectedRecipient));
+   }
+   positionRecipients();
+ }
+ function chooseAudience(scope,id=''){
+   selectedScope=scope;selectedRecipient=id;
+   audience();audienceMenu(false,true);controls();
  }
  function audienceMenu(open,restoreFocus=false){
+   if(!open&&scopeMenu.hidden)return;
+   showRecipients(null);
    scopeMenu.hidden=!open;
    audienceButton.setAttribute('aria-expanded',String(open));
    syncAudienceDisclosure();
    if(open){
      positionScopeMenu();
-     scopeMenu.querySelector('input:checked').focus({preventScroll:true});
+     scopeMenu.querySelector('[aria-pressed="true"]').focus({preventScroll:true});
    }else if(restoreFocus)audienceButton.focus({preventScroll:true});
  }
  audienceButton.onclick=()=>audienceMenu(scopeMenu.hidden);
- node('audience-done').onclick=()=>audienceMenu(false,true);
- for(const radio of scopeMenu.querySelectorAll('input[name="speech-scope"]'))radio.onchange=()=>{audience();controls()};
- node('speech-recipient').onchange=()=>{recipientLost=false;audience();controls()};
+ for(const button of scopeButtons){
+   const scope=button.dataset.scope,branch=needsRecipient(scope)?button:null;
+   button.onpointerenter=event=>{if(event.pointerType!=='touch')showRecipients(branch)};
+   const enterBranch=()=>{showRecipients(button);node('audience-recipients').firstElementChild?.focus({preventScroll:true})};
+   button.onclick=()=>{if(branch)enterBranch();else chooseAudience(scope)};
+   button.onkeydown=event=>{if(branch&&event.key==='ArrowRight'){event.preventDefault();enterBranch()}};
+ }
+ scopeMenu.querySelector('.audience-options').onscroll=positionRecipients;
+ recipientPanel.onkeydown=event=>{
+   if(recipientBranch&&(event.key==='ArrowLeft'||event.key==='Escape')){
+     event.preventDefault();event.stopPropagation();recipientBranch.focus({preventScroll:true});showRecipients(null);
+   }
+ };
  document.addEventListener('click',event=>{if(!scopeMenu.hidden&&!audienceButton.contains(event.target)&&!scopeMenu.contains(event.target))audienceMenu(false)});
  scopeMenu.addEventListener('keydown',event=>{
    if(event.key!=='Tab')return;
-   const first=scopeMenu.querySelector('input:checked'),last=node('audience-done');
+   const first=scopeButtons[0],last=(!recipientPanel.hidden&&node('audience-recipients').lastElementChild)||scopeButtons[scopeButtons.length-1];
    if((event.shiftKey&&document.activeElement===first)||(!event.shiftKey&&document.activeElement===last)){
      event.preventDefault();audienceMenu(false,true);
    }
@@ -1374,7 +1479,12 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
  node('composer-skip').onclick=()=>{playback.skip();rememberReadItems();editorContext=playback.lastRead();renderStage();controls();node('input').focus()};
  audience();
  node('input').oninput=controls;node('narration').oninput=controls;
- node('narration-panel').addEventListener('toggle',()=>{if(node('narration-panel').open)node('narration').focus()});
+ node('narration-toggle').onclick=()=>{
+   const open=node('narration-panel').hidden;
+   node('narration-toggle').setAttribute('aria-expanded',String(open));
+   node('narration-panel').hidden=!open;
+   if(open)node('narration').focus();
+ };
  node('input').onkeydown=node('narration').onkeydown=event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing&&event.keyCode!==229){event.preventDefault();node('send').click()}};
  let composerExpanded=false,activityOpen=false,auto=false,autoTimer=null,autoKey='',expressionKey='',sceneKey='',dialogueKey='';
  let openingSeen=false,openingPreviousAuto=false,openingHalted=false,openingTimer=null,openingRetried='';
@@ -1396,8 +1506,17 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    label.setAttribute('aria-haspopup','menu');label.setAttribute('aria-controls','character-menu');label.setAttribute('aria-expanded','false');
    label.onclick=event=>{event.stopPropagation();characterMenu(id,label)};
    label.onkeydown=characterActivationKey;
-   portrait.append(label);
+   portrait.menuButton=label;
    return portrait;
+ }
+ function placeCharacterButtons(){
+   const group=node(inChat()?'chat-people':'character-buttons'),onPortrait=!inChat()&&!!currentComponents.identity?.anchor;
+   let before=null;
+   for(const portrait of Array.from(node('characters').querySelectorAll('.portrait:not(.leaving)')).reverse()){
+     const button=portrait.menuButton;
+     if(onPortrait)placeNode(portrait,button);
+     else{placeNode(group,button,before);before=button}
+   }
  }
  /** Put a pose and an expression on a portrait, from the pack's stage.json. A pose replaces the base image; an
   * expression is a layer the size of the base, a patch at its box, or one cell of a sheet shown in place. */
@@ -1453,6 +1572,19 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
  }
  function applyPreferences(){
    const root=document.documentElement;root.dataset.appearance=preferences.appearance;
+   if(root.dataset.playView!==preferences.playView){
+     const chat=inChat();root.dataset.playView=preferences.playView;
+     const theme=document.querySelector('link[href="/frontend/custom/theme.css"]');if(theme)theme.disabled=chat;
+     node('chat-reader').hidden=node('chat-people').hidden=!chat;
+     if(chat){
+       chatScroll.append(history,roundTools);node('chat-reader').append(node('latest'));
+     }else{
+       node('history-panel').append(history,node('latest'));document.querySelector('.dialogue-footer').append(roundTools);
+       if(node('input').value||node('narration').value||attached)composerExpanded=true;
+     }
+     placeCharacterButtons();syncAudienceDisclosure();
+     if(latest){renderStage();controls();if(chat)bottom()}
+   }
    root.style.setProperty('--fs-story',preferences.fontSize+'px');root.style.setProperty('--story-line-height',String(preferences.lineHeight));
    for(const key of ['fontSize','lineHeight','autoSpeed','volume']){node('setting-'+key).value=String(preferences[key]);node('value-'+key).textContent=key==='fontSize'?preferences[key]+' px':key==='volume'?preferences[key]+'%':preferences[key]+' ×'}
    for(const key of ['autoFollow','muted','voiceEnabled'])node('setting-'+key).checked=preferences[key];
@@ -1510,6 +1642,8 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    }
  }
  function renderStage(){
+   // Chat publishes the whole authorized batch at once. Full-screen activity readers keep their own cursor.
+   if(inChat()&&!stageOpen&&playback.pending()&&battleReading?.boundary(playback.current()?.seq)===undefined)playback.skip();
    const unit=playback.current();
    node('reading-count').textContent=playback.pending()?'待阅读 '+playback.remaining()+' 段':'';
    // New views arrive while a queued text is read; only a different text is redrawn and fades in.
@@ -1528,7 +1662,7 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    sceneArtLoading=false;
    if(changingLocation&&displayedScene&&(playback.pending()||latest?.status==='busy'))scene=displayedScene;
    else if(changingLocation&&!displayedScene&&playback.pending()&&candidate?.changedAt>(unit?.seq??0))scene=null;
-   else if(changingLocation){
+   else if(!inChat()){
      const url=art('backgrounds',candidate?.locationId);
      if(url&&readyBackground?.url!==url){
        scene=displayedScene;
@@ -1548,35 +1682,42 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    const previousScene=displayedScene;
    const arrived=scene?.locationId!==previousScene?.locationId;
    displayedScene=scene;
+   if(!inChat()){
+     const image=readyBackground?.url===art('backgrounds',scene?.locationId)?readyBackground?.image:null;
+     const background=node('background');
+     if(image){image.hidden=false;if(image!==background){image.id='background';background.replaceWith(image)}}
+     else background.hidden=true;
+   }
    renderRecipients(displayedScene);
    if(canReadScene()){
-     if(!itemReadView||arrived)rememberReadItems();
+     if(!itemReadView||arrived||inChat())rememberReadItems();
      if(['ready','error'].includes(latest.status))moveReadOptions=latest.actions.filter(option=>option.kind==='move');
    }
    const key=JSON.stringify(scene);
    if(key!==sceneKey){
      if(previousScene&&arrived&&scene?.locationName)showToast('movement-toast','当前情景 · '+scene.locationName);
     sceneKey=key;node('scene').textContent=scene?.locationName||'情景尚未开始';
-    if(arrived){
-      const image=readyBackground?.url===art('backgrounds',scene?.locationId)?readyBackground?.image:null;
-      const background=node('background');
-      if(image){image.id='background';background.replaceWith(image)}
-      else{background.hidden=true;background.removeAttribute('src')}
-    }
     closeCharacterMenu();
     const box=node('characters'),present=scene?.recipients||[],kept=new Map();
     box.querySelector('.alone')?.remove();
     if(arrived)for(const old of box.querySelectorAll('.portrait.leaving'))old.remove();
     for(const old of box.querySelectorAll('.portrait:not(.leaving)')){
       if(present.some(person=>person.id===old.dataset.characterId))kept.set(old.dataset.characterId,old);
-      else if(arrived)old.remove();
-      else{old.inert=true;old.classList.add('leaving');setTimeout(()=>old.remove(),320)}
+      else{
+        old.menuButton.remove();
+        if(arrived)old.remove();
+        else{old.inert=true;old.classList.add('leaving');setTimeout(()=>old.remove(),320)}
+      }
     }
     for(const {id,name} of present)box.append(kept.get(id)||createPortrait(id,name));
+    placeCharacterButtons();
     if(!present.length){const empty=document.createElement('span');empty.className='alone';empty.textContent='片刻的宁静';box.append(empty)}
    }
    if(unit?.speakerId&&unit.expression){const speaker=[...node('characters').querySelectorAll('.portrait:not(.leaving)')].find(p=>p.dataset.characterId===unit.speakerId);if(speaker)dress(speaker,unit.expression,speaker.dataset.pose||null)}
-   for(const portrait of node('characters').querySelectorAll('.portrait'))portrait.classList.toggle('speaking',!!unit?.speakerId&&unit.speakerId===portrait.dataset.characterId);
+   for(const portrait of node('characters').querySelectorAll('.portrait')){
+     const speaking=!!unit?.speakerId&&unit.speakerId===portrait.dataset.characterId;
+     portrait.classList.toggle('speaking',speaking);portrait.menuButton.classList.toggle('speaking',speaking);
+   }
    playVoice();playBgm();scheduleAuto();
  }
  function scheduleAuto(){
@@ -1636,7 +1777,7 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    if(!stageOpen&&restore)node('input').focus({preventScroll:true});
  }
  // Only one drawer is visible at a time; every drawer pauses automatic reading.
- function drawer(name){pickupOrigin=null;if(name!=='status-panel')statusOrigin=null;if(indexChild&&indexChild.panel!==name)indexChild=null;closeCharacterMenu();audienceMenu(false);node('character-panel').hidden=name!=='character-panel';if(name!=='character-panel')clearCharacterDetail();for(const [id,toggle] of [['history-panel','history-toggle'],['action-panel','actions-toggle'],['message-panel','composer-message'],['inventory-panel','inventory-toggle'],['nearby-panel','nearby-toggle'],['move-panel','move-toggle'],['activity-drawer','activity-discover'],['status-panel','status-toggle'],['settings-panel','settings-toggle']]){node(id).hidden=id!==name;node(toggle).setAttribute('aria-expanded',String(id===name))}node('scene').setAttribute('aria-expanded',String(name==='move-panel'));node('composer-actions').setAttribute('aria-expanded',String(name==='action-panel'));scheduleAuto()}
+ function drawer(name){pickupOrigin=null;if(name!=='status-panel')statusOrigin=null;if(indexChild&&indexChild.panel!==name)indexChild=null;closeCharacterMenu();audienceMenu(false);node('character-panel').hidden=name!=='character-panel';if(name!=='character-panel')clearCharacterDetail();for(const [id,toggle] of [['history-panel','history-toggle'],['action-panel','actions-toggle'],['message-panel','composer-message'],['inventory-panel','inventory-toggle'],['nearby-panel','nearby-toggle'],['move-panel','move-toggle'],['activity-drawer','activity-discover'],['status-panel','status-toggle'],['settings-panel','settings-toggle']]){node(id).hidden=id!==name;node(toggle).setAttribute('aria-expanded',String(id===name))}node('scene').setAttribute('aria-expanded',String(name==='move-panel'));scheduleAuto()}
  function historyPanel(open){if(open)drawer('history-panel');else node('history-panel').hidden=true;node('history-toggle').setAttribute('aria-expanded',String(open));if(open){clearTimeout(autoTimer);autoTimer=null;updateAutoProgress(0);node('history-close').focus();bottom()}else{node('history-toggle').focus();scheduleAuto()}controls()}
  // The same reading surface supports a pointer, assistive activation and the stage keyboard shortcut.
  const readBox=node('dialogue-wrap'),readSurface=node('dialogue'),readArrow=node('read-arrow');
@@ -1697,11 +1838,9 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
  function setAuto(value){auto=value;node('auto-read').setAttribute('aria-pressed',String(auto));node('auto-read').classList.toggle('active',auto);if(latest)renderActivity(latest);scheduleAuto()}
  node('auto-read').onclick=()=>{if(!auto&&openingSeen&&openingHalted)resumeOpening();setAuto(!auto);controls()};
  node('history-toggle').onclick=()=>historyPanel(node('history-panel').hidden);node('history-close').onclick=()=>historyPanel(false);
- for(const id of ['actions-toggle','composer-actions']){
-   const trigger=node(id);
-   trigger.onpointerdown=()=>{indexPointerOrigin=document.activeElement};
-   trigger.onclick=event=>toggleActionIndex(trigger,event.detail?indexPointerOrigin:null);
- }
+ const actionsToggle=node('actions-toggle');
+ actionsToggle.onpointerdown=()=>{indexPointerOrigin=document.activeElement};
+ actionsToggle.onclick=event=>toggleActionIndex(actionsToggle,event.detail?indexPointerOrigin:null);
  node('actions-close').onclick=closeActionIndex;
  node('action-search').oninput=filterActionIndex;node('action-category').onchange=filterActionIndex;
  node('index-browse-move').onclick=()=>browseFromIndex('move-panel',node('move-close'));
@@ -1780,7 +1919,7 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
  document.addEventListener('keydown',event=>{if(node('save-dialog').open)return;if(event.key==='Escape'){if(!stageOpen&&!node('activity-stage').hidden)return;if(!statusPanel.hidden){event.preventDefault();closeStatusPanel(true);return}if(stageOpen){parent.postMessage({type:'activity-stage-close',activityId:stageId,revision:latest?.activityStage?.revision,renderer:latest?.activityStage?.renderer},'*');return}if(!node('character-menu').hidden){closeCharacterMenu(true);return}if(!node('audience-menu').hidden){audienceMenu(false);node('audience-button').focus();return}if(!node('character-panel').hidden){closeCharacterDetail();return}if(!node('move-panel').hidden){closeMovePanel();return}if(!node('activity-drawer').hidden){closeActivityDrawer();return}if(!node('action-panel').hidden){closeActionIndex();return}if(!node('nearby-panel').hidden){node('nearby-close').click();return}if(!node('inventory-panel').hidden){node('inventory-close').click();return}if(!node('message-panel').hidden){node('message-close').click();return}if(currentComponents.history&&!node('history-panel').hidden){historyPanel(false);return}const toggle=document.querySelector('.stage-tools button[aria-expanded="true"]');drawer(null);composerExpanded=false;controls();toggle?.focus();return}});
  let lastWheel=0;
  document.addEventListener('wheel',event=>{
-   if(!node('activity-stage').hidden||!statusPanel.hidden)return;
+   if(inChat()||!node('activity-stage').hidden||!statusPanel.hidden)return;
    if(['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName))return;
    if(event.target.closest('.panel,.character-menu,.audience-menu,.activity-card,dialog,.stage-bottom,button,a,input,textarea,select,summary,[contenteditable]'))return;
    const now=Date.now();
@@ -1788,7 +1927,23 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    if(event.deltaY<-40&&node('history-panel').hidden){lastWheel=now;historyPanel(true)}
    else if(event.deltaY>40&&dailyReadAvailable()&&!selectingDialogue()){lastWheel=now;advance()}
  },{passive:true});
- api.subscribe(event=>{if(event.type==='presentation'){if(typeof event.stageOpen==='boolean'){stageOpen=event.stageOpen;stageId=event.stageId||null;if(stageOpen&&!statusPanel.hidden)drawer(null)}activityOpen=event.activityOpen===true;if(activityOpen)composerExpanded=false;controls()}if(event.view){connected=true;render(event.view)}if(event.type==='disconnected'){connected=false;if(pending&&posting)setRequestIssue(pending,{kind:'unknown'});controls()}});
+ api.subscribe(event=>{
+   if(event.type==='presentation'){
+     const returning=stageOpen&&event.stageOpen===false;
+     if(typeof event.stageOpen==='boolean'){
+       stageOpen=event.stageOpen;stageId=event.stageId||null;
+       if(stageOpen&&!statusPanel.hidden)drawer(null);
+     }
+     activityOpen=event.activityOpen===true;if(activityOpen)composerExpanded=false;
+     if((event.playView==='chat'||event.playView==='stage')&&event.playView!==preferences.playView){
+       drawer(null);changePreference('playView',event.playView);return;
+     }
+     if(returning&&latest&&inChat())renderStage();
+     controls();
+   }
+   if(event.view){connected=true;render(event.view)}
+   if(event.type==='disconnected'){connected=false;if(pending&&posting)setRequestIssue(pending,{kind:'unknown'});controls()}
+ });
  controls();api.ready.then(info=>{canRegenerate=info.capabilities.includes('regenerate');hasSpeech=info.capabilities.includes('speech');hasBgm=info.capabilities.includes('bgm');node('setting-bgm').disabled=!hasBgm;node('setting-bgm').checked=hasBgm;node('bgm-hint').textContent=hasBgm?'随阅读进度切换音乐':'尚未安装背景音乐插件';canSave=info.canSave===true;stageAssets=info.stageAssets||[];stageConfig=info.stageConfig||null;selectComponents();preferences=normalizePreferences(info.stagePreferences,{...info.view.settings?.reading,...info.view.settings?.audio,...(info.view.settings?.appearance?{appearance:info.view.settings.appearance}:{})});applyPreferences();node('setting-voiceEnabled').disabled=!hasSpeech;node('voice-hint').textContent=hasSpeech?'朗读当前角色的对白':'尚未安装语音服务';node('save-unavailable').hidden=canSave;connected=true;render(info.view)}).catch(()=>{node('notice').textContent='舞台暂时无法连接。';controls()});
 })();`
 

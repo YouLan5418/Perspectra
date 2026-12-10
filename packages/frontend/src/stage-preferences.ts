@@ -15,6 +15,7 @@ export function stagePreferences(value: unknown, defaults: unknown = {}) {
     },
   }
   return {
+    playView: fields.playView === 'chat' ? 'chat' : 'stage',
     fontSize: helpers.number('fontSize', 19, 14, 28, true),
     lineHeight: helpers.number('lineHeight', 1.9, 1.4, 2.4),
     autoFollow: helpers.boolean('autoFollow', true),

@@ -1,4 +1,4 @@
-import { playerRoundNumber, type WorldAddress, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { playerRoundNumber, type StatusTruth, type WorldAddress, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { currentLocation } from '@perspectra/core/kernel'
 import type { PacingBeatInput, PacingCandidate, PacingChoice, PacingHistory, PacingInstance } from '@perspectra/sdk'
 import {
@@ -40,6 +40,7 @@ export class PacingRuntime {
       readonly playerId: string
       readonly activities: ActivitiesRuntime | undefined
       readonly status: StatusRuntime | undefined
+      readonly nativeTruth?: ((events: ActivityWorld['events']) => StatusTruth) | undefined
     },
   ) {
     this.#managedEvents = [...(world.mechanism.worldEvents ?? [])]
@@ -76,8 +77,22 @@ export class PacingRuntime {
     const places: Record<string, string | null> = {}
     for (const character of world.manifest.characters)
       places[character.characterId] = currentLocation(world.events, character.characterId) ?? null
+    const legacy = this.world.status ? world.truth(this.world.status) : undefined
+    const gameplay = this.world.nativeTruth?.(world.events)
+    const truth =
+      legacy && gameplay
+        ? {
+            public: { ...gameplay.public, ...legacy.public },
+            characters: Object.fromEntries(
+              [...new Set([...Object.keys(gameplay.characters), ...Object.keys(legacy.characters)])].map(id => [
+                id,
+                { ...gameplay.characters[id], ...legacy.characters[id] },
+              ]),
+            ),
+          }
+        : (legacy ?? gameplay)!
     return {
-      truth: world.truth(this.world.status)!,
+      truth,
       world: { ...world.worldView(this.world.playerId), places } as WorldJsonObject,
     }
   }
@@ -166,7 +181,7 @@ export class PacingRuntime {
       const candidates: PacingCandidate[] = ready.map(candidate => ({ kind: 'activity', key: candidate.key }))
       // One broken beat is left out and named; the others and the rest of the world carry on.
       const excluded: { beatId: string; error: string }[] = []
-      if (!busy && status && mechanism.beats.length) {
+      if (!busy && (status || this.world.nativeTruth) && mechanism.beats.length) {
         const input = this.#input(world)
         for (const beatId of mechanism.beats) {
           try {
@@ -242,9 +257,14 @@ export class PacingRuntime {
         beatStimulusTargets(world.manifest, world.events, playerId),
         playerId,
       )
+      if (!status && (result.changes.length > 0 || result.reveals.length > 0)) {
+        throw new TypeError('原生玩法模式下节奏节拍不能直接写入状态变更')
+      }
       return {
         events: beatDrafts({
-          status: status!.beatResult(world.events, beatId, result.changes, result.reveals),
+          status: status
+            ? status.beatResult(world.events, beatId, result.changes, result.reveals)
+            : { source: { kind: 'beat', beatId }, changes: [], reveals: [] },
           actionId: `${cycleId}:beat:${beatId}`,
           notice: result.notice,
           sceneNotice: result.sceneNotice,

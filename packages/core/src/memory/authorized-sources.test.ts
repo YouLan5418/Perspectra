@@ -623,4 +623,65 @@ describe('Cognitive Memory v2', () => {
       expect(tables).not.toContain(gone)
     world.close()
   })
+
+  it('captures multiple cognitive operations from one character.reflect event without sourceId collision', async () => {
+    const path = paths()
+    const world = new WorldStore(path.world)
+    world.createBranch(address())
+    const contextReceiptId = 'context-receipt:alice-reflect'
+    const sourceHash = hashWorldJson('reflect-ctx', contextReceiptId)
+    const reflectSource = {
+      sourceKind: 'context_receipt',
+      sourceId: contextReceiptId,
+      sourceSeq: 1,
+      sourceHash,
+    }
+    await commit(world, 'multi-op-seed', [
+      { eventType: 'character.created', eventVersion: 1, data: { characterId: alice, locationId: 'location:road' } },
+      {
+        eventType: 'observation.upsert',
+        eventVersion: 1,
+        data: {
+          id: 'obs:seed',
+          value: { observerId: alice, content: 'Rehearsal room check', epistemicKind: 'direct_observation' },
+        },
+      },
+      {
+        eventType: 'character.reflect',
+        eventVersion: 1,
+        data: {
+          actorId: alice,
+          contextReceiptId,
+          policyReceiptHash: hashWorldJson('reflect-policy', contextReceiptId),
+          operations: [
+            {
+              operationId: 'operation:0',
+              kind: 'subjective-claim',
+              recordId: 'claim:rehearsal-acoustic',
+              expectedStateHash: null,
+              basisRefs: [],
+              value: { ...claimValue(), basisRefs: [], source: reflectSource },
+            },
+            {
+              operationId: 'operation:1',
+              kind: 'character-goal',
+              recordId: 'goal:rehearsal-finish',
+              expectedStateHash: null,
+              basisRefs: [],
+              value: { ...goalValue(), basisRefs: [], source: reflectSource },
+            },
+          ],
+        },
+      },
+    ])
+    const memory = new AuthorizedSourceStore(path.memory, world)
+    const first = memory.catchUp(address(), alice, 3, 'reflect-multi-op:1')
+    const second = memory.catchUp(address(), alice, 3, 'reflect-multi-op:2')
+    expect(second.receiptHash).toBe(first.receiptHash)
+    const sources = memory.sources(address(), alice, 3)
+    expect(sources.some(s => s.text.includes('The north road is blocked'))).toBe(true)
+    expect(sources.some(s => s.text.includes('Reach the station'))).toBe(true)
+    memory.close()
+    world.close()
+  })
 })

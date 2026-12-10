@@ -1,11 +1,30 @@
 import type { JSONSchemaType } from 'ajv'
-import type { ActivityState, StatusDefinition, WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
+import type {
+  ActivityPointEmission,
+  ActivityState,
+  StatusDefinition,
+  WorldJsonObject,
+  WorldJsonValue,
+} from '@perspectra/sdk/contracts'
+import type { ActivityAdvance } from './activities.ts'
 import type { ContentGameplay, GeneratedActivity, GeneratedStatusModule } from './content.ts'
-import type { OperationDefinition } from './gameplay.ts'
+import type { OperationDefinition, OperationResolution } from './gameplay.ts'
 import type { HostServices } from './host.ts'
 
 const jsonResult = {} as JSONSchemaType<WorldJsonValue>
 const configSchema = { type: 'object', additionalProperties: true, required: [] } as JSONSchemaType<WorldJsonObject>
+
+function activityResolution(key: string, raw: WorldJsonObject): OperationResolution<WorldJsonValue> {
+  if (typeof raw.rejectReason === 'string')
+    return { status: 'rejected', rejection: { code: 'ACTIVITY_REJECTED', message: raw.rejectReason } }
+  const { points, ...result } = raw
+  return {
+    status: 'accepted',
+    outcome: result,
+    effects: [{ kind: 'activity-result', activityKey: key, result }],
+    ...(points === undefined ? {} : { points: points as unknown as readonly ActivityPointEmission[] }),
+  }
+}
 
 /** Expands configuration computations into ordinary registered operations, never a second executor. */
 export function nativeGameplay(input: {
@@ -71,13 +90,7 @@ export function nativeGameplay(input: {
             value.truth ?? null,
             value.rollDice,
           )
-          if (typeof result.rejectReason === 'string')
-            return { status: 'rejected', rejection: { code: 'ACTIVITY_REJECTED', message: result.rejectReason } }
-          return {
-            status: 'accepted',
-            outcome: result,
-            effects: [{ kind: 'activity-result', activityKey: key, result }],
-          }
+          return activityResolution(key, result)
         },
         ui: { label: action.label },
       })
@@ -112,8 +125,10 @@ export function nativeGameplay(input: {
       : {}),
     activities: input.activities.map(({ key, activity }) => {
       const { resolve: _resolve, ...behavior } = activity
+      const points = activity.definition.points as unknown as readonly string[] | undefined
       return {
         key,
+        ...(points === undefined ? {} : { points }),
         title: String(activity.definition.title),
         operations: activity.definition.operations as never,
         resultSchema: jsonResult,
@@ -251,13 +266,7 @@ export function bindNativeGameplay(
                 value.rollDice,
               ),
             )
-            return typeof result.rejectReason === 'string'
-              ? { status: 'rejected', rejection: { code: 'ACTIVITY_REJECTED', message: result.rejectReason } }
-              : {
-                  status: 'accepted',
-                  outcome: result,
-                  effects: [{ kind: 'activity-result', activityKey: binding.key, result }],
-                }
+            return activityResolution(binding.key, result)
           },
         }
       }
@@ -276,6 +285,11 @@ export function bindNativeGameplay(
           const result = entry.published(state, actor, publication)
           return result === null ? null : object(result)
         },
+        ...(entry.advance
+          ? {
+              advance: (state, world, truth) => entry.advance!(state, world, truth) as ActivityAdvance | null,
+            }
+          : {}),
         ...(entry.hasAutoStart
           ? {
               autoStart: (truth, world, previous) => {

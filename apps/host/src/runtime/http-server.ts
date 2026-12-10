@@ -26,11 +26,13 @@ import type { ActivityRequest } from '@perspectra/sdk/contracts'
 import type { KnownStatus, PlayerTruthStatus } from '@perspectra/sdk/contracts'
 import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import type { PackWeb, StageBox, StageConfig, StageMarks } from './pack-frontend.ts'
 import { canonicalizeWorldJson, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import type { ActionAffordance } from '@perspectra/core/kernel'
 
 export interface HostState {
+  readonly activityStepLimit?: true
   readonly boardChoices?: readonly import('./notice-commission.ts').BoardChoice[]
   /** Already scoped to the player by the common gameplay runtime. Never module truth. */
   /** At least one player-view projection failed. Partial output cannot prove absence. */
@@ -56,12 +58,15 @@ export interface HostState {
     readonly speaker: string
     readonly speakerId?: import('@perspectra/sdk/contracts').CharacterId
     readonly interactionReceipt?: true
+    readonly sceneNotice?: true
+    readonly sceneSpeech?: true
     readonly text: string
     readonly player: boolean
     readonly segments?: readonly import('@perspectra/sdk/contracts').ExpressionSegment[]
     /** A round the player let pass; the text is empty and a frontend shows what it likes, or nothing. */
     readonly pause?: true
   }[]
+  readonly messages?: import('@perspectra/frontend').PlayerView['messages']
   /** Items the player can see: held, here, or with someone present. */
   readonly items?: readonly {
     readonly id: string
@@ -315,13 +320,22 @@ export function createHostServer(
   token: string,
   packWeb?: PackWeb,
   policy: FrontendPolicy = { mode: 'sandbox', origin: '', revision: 0 },
-  services: FrontendHostServices = {},
+  services: FrontendHostServices & { mailboxReadFile?: string } = {},
   creatorDirectory: URL | null = creatorAssetDirectory(),
   stageRenderers: readonly ActivityStageRenderer[] = officialStageRenderers,
 ): Server {
   if (!/^[a-f0-9]{64}$/.test(token)) throw new TypeError('playtest token must be 32 random bytes in hexadecimal')
   const builtinFrontend = defaultFrontendAssets(stageRenderers)
   const frontendActions = new FrontendActions(runtime)
+  const hasMailbox = Object.values(packWeb?.activityPages ?? {}).some(page => page.mailbox)
+  const readMessages = new Set<string>(
+    hasMailbox && services.mailboxReadFile && existsSync(services.mailboxReadFile)
+      ? readFileSync(services.mailboxReadFile, 'utf8')
+          .split('\n')
+          .filter(Boolean)
+          .map(line => JSON.parse(line) as string)
+      : [],
+  )
   let subscriptions = 0
   // Marks saved from the creator page reach the next stage that opens, without restarting the game.
   let stage = packWeb?.stage
@@ -381,6 +395,7 @@ export function createHostServer(
           if (!services.synthesizeSpeech && capabilities.includes('speech'))
             capabilities.splice(capabilities.indexOf('speech'), 1)
           if (!services.bgm && capabilities.includes('bgm')) capabilities.splice(capabilities.indexOf('bgm'), 1)
+          const view = await frontendActions.view()
           json(response, 200, {
             apiVersion: 1,
             frontend: useDefault ? 'default' : 'custom',
@@ -402,8 +417,32 @@ export function createHostServer(
                 }
               : {}),
             capabilities,
-            view: await frontendActions.view(),
+            ...(!plain && hasMailbox
+              ? {
+                  readMessageIds: (view.messages ?? [])
+                    .filter(m => !m.outgoing && readMessages.has(m.id))
+                    .map(m => m.id),
+                }
+              : {}),
+            view,
           })
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/frontend-api/v1/mailbox-read' && hasMailbox) {
+          const input = (await body(request)) as { contactId?: string; messageId?: string }
+          const view = await frontendActions.view()
+          const key = view.activity?.key
+          if (!key || !view.activity?.active || !packWeb?.activityPages?.[key]?.mailbox)
+            throw new TypeError('当前页面未启用短信')
+          const incoming = (view.messages ?? []).filter(row => !row.outgoing && row.contactId === input?.contactId)
+          const end = incoming.findIndex(row => row.id === input?.messageId)
+          if (end < 0) throw new TypeError('找不到这条来信')
+          const ids = incoming.slice(0, end + 1).map(row => row.id)
+          const fresh = ids.filter(id => !readMessages.has(id))
+          if (services.mailboxReadFile && fresh.length)
+            appendFileSync(services.mailboxReadFile, fresh.map(id => JSON.stringify(id) + '\n').join(''))
+          for (const id of fresh) readMessages.add(id)
+          json(response, 200, { ids })
           return
         }
         if (request.method === 'GET' && url.pathname === '/frontend-api/v1/view') {

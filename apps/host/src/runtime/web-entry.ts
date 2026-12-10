@@ -203,6 +203,7 @@ async function main(): Promise<void> {
     policy,
     {
       ...hostPlugins.services,
+      mailboxReadFile: resolve(dataDirectory, 'mailbox-read.jsonl'),
       // Under the launcher, the stage's settings go back to it; a standalone host keeps them for this session only.
       ...(process.send
         ? { saveStagePreferences: preferences => process.send?.({ type: 'stage-preferences', preferences }) }

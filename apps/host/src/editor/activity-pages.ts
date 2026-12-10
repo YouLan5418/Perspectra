@@ -23,7 +23,7 @@ function pageFiles(root: string) {
     for (const entry of readdirSync(packPath(root, 'frontend/' + dir), { withFileTypes: true })) {
       const path = dir + '/' + entry.name
       if (entry.isDirectory()) visit(path)
-      else if (entry.isFile() && /\.(html|css|png|jpe?g|webp|gif|svg)$/i.test(path)) files.push(path)
+      else if (entry.isFile() && /\.(html|css|m?js|png|jpe?g|webp|gif|svg)$/i.test(path)) files.push(path)
     }
   }
   if (existsSync(packPath(root, 'frontend/activities'))) visit('activities')
@@ -97,7 +97,7 @@ export async function saveActivityPage(source: string, body: Record<string, unkn
 export function importActivityPageFile(source: string, body: Record<string, unknown>) {
   const root = realpathSync(source),
     name = String(body.path).toLowerCase()
-  const kind = name.endsWith('.css') ? 'css' : name.endsWith('.html') ? 'html' : 'image',
+  const kind = (['css', 'html', 'js', 'mjs'] as const).find(ext => name.endsWith('.' + ext)) ?? 'image',
     path = activityAssetPath(body.path, kind)
   let bytes: Buffer
   if (kind === 'image') {
@@ -110,7 +110,7 @@ export function importActivityPageFile(source: string, body: Record<string, unkn
     bytes = Buffer.from(body.base64, 'base64')
     if (bytes.toString('base64') !== body.base64) throw new TypeError('图片数据格式无效')
   } else {
-    if (typeof body.text !== 'string') throw new TypeError('请提供 HTML 或 CSS 文本')
+    if (typeof body.text !== 'string') throw new TypeError('请提供 HTML、CSS 或 JavaScript 文本')
     bytes = Buffer.from(body.text)
   }
   if (bytes.length > 4 * 1024 * 1024) throw new TypeError('每次可导入最多 4 MiB 的文件')

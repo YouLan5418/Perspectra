@@ -4,89 +4,76 @@
 
 **A character-centered, AI-native game engine.**
 
-You share a world with a few AI characters. Each one is played by the model on its own, knows only what it has seen and heard, and decides for itself what to say and do. Who holds the keys and who went into which room is recorded by the program, not left for the model to remember. Creators write people, places, rules and events as a "world pack", without changing the program. This brings the character interaction of visual novels (Galgame), the exploration and rules of RPGs, and the daily life and management of life-simulation games (SLG) into one persistent world.
+You share a persistent world with a cast of AI characters. Each character is played independently by a model, knows only what it has seen and heard, and decides for itself what to say and do. Who holds the keys and who walked into which room is tracked by rules in code, not left for the model to remember. Creators write people, places, rules, activities, and UI as a **world pack** without modifying engine code—bringing visual novel (Galgame) character interaction, RPG rules and exploration, and life-simulation (SLG) daily routines into one continuous world.
 
 > **Let models play the characters, let the system maintain the world, let players participate in the game, and let creators define what is possible.**
 
-**[Product vision](docs/current/vision.en.md)** · [Current implementation and validation status](docs/current/PROJECT-STATE.en.md) · [Architecture documentation](docs/current/architecture/README.md) (Chinese)
+[Product vision](docs/current/vision.en.md) · [Quick start](#quick-start) · [Create your own world](#create-your-own-world) · [Current status](docs/current/PROJECT-STATE.en.md) · [Architecture docs](docs/current/architecture/README.md) (Chinese)
 
-The project is in **early public testing**. It is suitable for trying the prototype, creating small content packs, and validating gameplay mechanisms, and is not yet recommended for large projects that need long-term stability. The project was previously named Cordis World; some code, commands and historical documents still use the old name.
+The project is in **early public testing**. It is suitable for trying out the prototype, building small world packs, and experimenting with gameplay mechanisms, and is not yet recommended for large projects that need long-term stability. Previously named Cordis World; some code, commands, and historical docs still use the old name.
 
-## An example: who saw the keys?
+## How is it different from ordinary AI roleplay?
 
-The player asks in the living room, "Has anyone seen my keys?" A and B, in the living room, hear it. C, in the kitchen, does not, and C has just slipped the keys into a pocket.
+Suppose the player asks in the living room, "Has anyone seen my keys?" A and B in the living room hear it; C in the kitchen does not—and C just slipped the keys into a pocket.
 
 ![One question, two ways: common AI roleplay puts everything into one shared chat log; Perspectra records facts in the world and gives each character only what it can see](docs/current/assets/readme/keys.en.svg)
 
-In Perspectra, A may guess "on the table" and C may keep quiet, but the keys stay where they are, whoever says what. The round then goes on like this:
+In Perspectra, A may guess "on the table" and C may play dumb, but who actually holds the keys will not change just because someone misspoke or lied. Three core differences set it apart:
+
+- **Knowledge isolation**: Each character sees and hears only what they are authorized to perceive; characters can misunderstand, conceal secrets, or be deceived.
+- **Facts separate from narration**: Controlled state such as item ownership and character location is adjudicated and recorded by rules; saying "the keys are in my hand" never grants the keys by itself, while dialogue, tone, and expressions remain free-form.
+- **Character autonomy**: Characters decide whether to respond, act, or stay silent on their own—players do not have to act as writer and director.
+
+Each round flows through action proposal, rule adjudication, location-scoped delivery, and per-character decisions:
 
 ![What happens in a round: the player acts, rules check and record it, it reaches those present, each character decides, their actions are checked again, the round ends](docs/current/assets/readme/round.en.svg)
 
-### A few terms
+## What can you play today?
 
-| Term | Meaning |
-| --- | --- |
-| World pack | Everything in one work: cast, places, items, rule scripts, activities and the stage UI. Written by creators, no code changes needed |
-| Activity | A stretch of play with its own rules, such as a dinner, a game of werewolf or a turn-based fight. Afterwards play returns to normal |
-| Story pacing | How often small events and surprises come, set by the creator: a doorbell, rain at the window. Players can switch it off in game |
-| Check (adjudication) | The program decides by the rules whether an action works. Only checked results change the world |
-| Mechanism | Replaceable parts such as scheduling, memory, the character loop and story pacing. Official defaults ship; players can swap in plugins |
-| Host, core | The host assembles a game; the core keeps world facts and makes sure each character sees only what it may. The core is not replaceable |
-| Launcher, stage | The launcher is the desktop app for works, saves and models; the game itself is played on the "stage" page in your browser |
-| Core memory | Characters' long-term memory, run as a Python subprocess. Not the same thing as LauncherCore, the desktop backend |
+- **Free dialogue alongside rule-checked actions**: Text typed into the input box is always treated as speech or self-expression; moving, taking, or handing over items goes through adjudicated action options. [Interactions](docs/current/architecture/interaction.md) (Chinese)
+- **Independent cognition and long-term memory**: Each character has an isolated perception view and long-term archive distilled from their own experiences with source and time boundaries. [Knowledge and memory](docs/current/architecture/cognition-memory.md) (Chinese)
+- **Composable activities**: Creators can organize a dinner, date, cooking contest, Werewolf game, card table, or turn-based battle into an activity with phases, temporary rules, private views, and resolution, then return to normal daily play. [Activities and state](docs/current/guides/activity-and-variables.md) (Chinese)
+- **Autonomous actions, cross-scene messaging & story pacing**: Characters act or react within bounded turns and send private messages across scenes via contacts; creators can also configure event frequency, calendar world events, or "beats" (which players can toggle off in game). [Creator runtime](docs/current/architecture/creator-runtime.md) · [Story pacing](docs/current/guides/story-pacing.md) (Chinese)
+- **Storylines, excerpt export & multi-model routing**: Branch saves, regenerate the most recent round, export story excerpts from committed player history, and assign different models or presets per character. [Storylines](docs/current/storylines.md) · [Model presets](docs/current/model-presets.md) (Chinese)
 
-## Why Perspectra
+> **Playtest status & trade-offs**
+>
+> Short real-model playtests have covered daily cohabitation, dinner parties, Who Is the Undercover, Werewolf, date invitations, and multi-character item contests; long-run stability is not yet verified. Because each character calls the model separately, each round issues multiple requests—latency (often 5–47 seconds per round in earlier runs) and token usage are noticeably higher than single-turn chat generation, and live models may still occasionally produce formatting errors, ungrounded claims, or announce actions without executing them. See [Current project status](docs/current/PROJECT-STATE.en.md).
 
-In many AI roleplay setups built around continuing a conversation, the chat log is not only the record of the story but also the main carrier of the world. Where an item is, who knows what, and how far the plot has gone all live in text that the model has to read back before writing the next part.
+## External program integration & runtime extensibility (experimental)
 
-That works well for free-form storytelling. But when a work needs clear rules, several characters and persistent state, three problems appear:
+The core strictly guards world facts, knowledge isolation, and atomic commits; on top of it, Perspectra is expanding external program integration and runtime extensibility. These capabilities are now merged into `main`, though still experimental—APIs, boundaries, and live-model experience are actively evolving:
 
-- **Someone has to keep the world moving.** Characters may have goals but no real chance to act, so players end up acting as writer and director.
-- **Important rules depend on the model choosing to follow them.** Once the model writes "you got the key", that line is both the story and the fact everything after it assumes.
-- **The world does not keep characters' knowledge apart.** When several characters share one context full of secrets, only the model can sort out who knows what.
+### External program integration
 
-Even with several agents, if one narrating agent still decides what happened, most of the load stays on its generation.
+- **Bidirectional bridges to standalone processes, devices & external games**: Through local host native plugins (`.mjs`) paired with world-pack modules, the host can connect to standalone processes, TCP devices, or external programs—including a **Unity 6.6 Windows bidirectional bridge lab**, a standalone TCP receipt lab, and an RPG Maker bridge in the repo. External systems return seat-scoped private results per actor, passing back through world-pack rule adjudication, atomic commits, and character memory. [Dual plugin entry points](docs/current/guides/dual-plugin-entrypoints.md) · [Unity bridge lab](examples/unity-bridge-lab/README.md) (Chinese)
+- **Async receipts, external observations & controlled wakeups**: Supports async final receipts for queued actions, scoped external observation injection, directed character wakeups within permission and budget bounds, and recovery from external rejections or timeouts (currently verified mainly via local loopback runs and stub-model automation, not a general-purpose Unity SDK).
 
-Perspectra's basic approach is **characters as the subjects, the world as the medium, rules as the boundary**:
+### Runtime extensibility
 
-- **Facts are separate from narration**: state the creator marks for strict tracking is recorded through rules and events. Narration can be expressive, but it cannot by itself prove that state has changed.
-- **Proposals are separate from adjudication**: players and characters can attempt actions; rules decide the outcome of anything that needs control.
-- **Each character's knowledge is separate**: every character receives only what they are entitled to know and responds from their own experience.
+- **Swappable runtime mechanisms**: Scheduling, long-term memory, character loop, story pacing, and model transport can each be swapped for custom plugins without modifying engine core. [Plugin seams](docs/current/guides/plugin-seams.md) (Chinese)
+- **Composable gameplay plugins**: Compose **RPG exploration/combat, TRPG, extensible card tables (four-color solitaire, identity battle, sealed auction), and dice checks** into a world pack on demand (currently verified mainly via automated or small-sample runs). [Core and plugin standard](docs/current/architecture/plugin-standard.md) · [RPG](docs/current/guides/rpg.md) · [TRPG](docs/current/guides/trpg.md) · [Cards](docs/current/guides/cards.md) (Chinese)
+- **Per-activity stages & custom UI**: Beyond pack-wide custom web UIs, creators can bind sandboxed HTML/CSS/JS pages to individual activities (such as maps, notes, or battle panels) to subscribe to authorized views, submit legal actions, or embed scene chat and SMS overlays. [Activity stages](docs/current/guides/activity-stages.md) · [Web UI guide](docs/current/guides/web-ui.md) (Chinese)
 
-For example, a character may say "the key is in my hand". The line was really spoken, and those who hear it may believe it, but who actually holds the key is still decided by adjudicated world state. Ordinary dialogue, expressions, tone and details that need no strict tracking are still left to the model.
+## Quick start
 
-## Core mechanisms
+No up-to-date prebuilt binary is published right now—please run from source.
 
-**Character knowledge and memory.** Characters receive only the information they are authorized to access; a secret they did not hear does not enter their context just because someone else knows it. Knowing a claim is not knowing the truth: characters can believe lies and misunderstand events. Long-term memory organizes what a character has learned from their own experiences, keeping source and time boundaries. [Knowledge and memory](docs/current/architecture/cognition-memory.md) (Chinese)
+- **Requirements**: Node.js 22.19+ or 24+, and the repo-pinned `pnpm@11.7.0`.
+- **Extra requirements for native desktop**: Rust / Cargo, Windows build tools, and the [local Core memory setup](packages/memory-core/README.md) (Chinese).
 
-**World facts and actions.** Changes the creator explicitly tracks, such as movement and item ownership, become world events only after rules adjudicate them. Whatever the player types in the input box is always treated as speech or self-description: writing "I take the key" does not change who holds it. To actually take the key, the player uses an action option. This limit is deliberate, so that world facts stay trustworthy. [Interactions](docs/current/architecture/interaction.md) (Chinese)
+### Option 1: Launch the desktop Launcher (recommended)
 
-**Activities.** Creators can turn a dinner, a date, a cooking contest or a turn-based battle into an activity with start conditions, participants, phases, temporary rules, shared and private information, scripted performances and resolution; ordinary interaction resumes when it ends. A date invitation can be turned down, because the invited character decides whether to accept. [Activities and state guide](docs/current/guides/activity-and-variables.md) (Chinese)
-
-**Autonomous actions.** The scheduler gives characters opportunities to act, within limits on count and time; characters decide whether to respond, act or stay silent. Creators can let key characters pursue their own goals while the player is elsewhere, and some packs offer a "wait" action that lets a round pass. [Creator runtime](docs/current/architecture/creator-runtime.md) (Chinese)
-
-**Story pacing.** Creators can set how often events come: cooldowns, a rising and falling rhythm, and how long before the same thing may happen again. They can also write "beats": a utility bill slipped under the door (and the money really goes), or something a character notices or a thought that crosses her mind. These are only new stimuli; the character may ignore them. Players can switch pacing off in game. [Story pacing](docs/current/guides/story-pacing.md) (Chinese)
-
-**Plugins.** Mechanisms such as scheduling, memory, the character loop and story pacing can each be swapped for a third-party plugin in the launcher. Host plugins provide services such as speech, BGM and external devices. World packs can also bring their own modules and stage UI. Plugins only compute results; world facts are still committed by the core. [Plugin seams](docs/current/guides/plugin-seams.md) · [Two plugin entry points](docs/current/guides/dual-plugin-entrypoints.md) (Chinese)
-
-## Playtests so far
-
-Short real-model playtests have covered daily life in a shared home, a dinner party, Who Is the Undercover, Werewolf, number guessing and date invitations, and a multi-character contest over an item. Characters act on their own, keep secrets, and reason from what they actually saw (including reasoning wrongly). They sometimes announce an action without carrying it out, or narrate details that do not exist. These are small samples of a few games or a dozen-odd turns; stability over long play has not been verified.
-
-This design has a cost. Each character calls the model separately, and one round often takes several calls, so cost and waiting time are higher than with a single generation. In earlier playtests, ordinary dialogue rounds took 5–37 seconds and rounds with off-scene character actions took 19–47 seconds; one three-character contest used 61 model calls and about 280k tokens over 24 turns.
-
-## Run from source
-
-There is no program package to download at the moment. The earlier pre-release was built long ago and is behind the current code; please run from source.
-
-Requires Node.js 22.19+ or 24+ and the repository-pinned pnpm version. Native launcher development additionally requires Rust/Cargo, Windows build tools, and a [Python/E5 memory environment](packages/memory-core/README.md).
+The desktop Launcher manages world packs, isolated save instances, multiple model connections, per-character model selection, and a read-only creator debug page.
 
 ```powershell
 corepack pnpm@11.7.0 install --frozen-lockfile
 corepack pnpm@11.7.0 launcher:desktop
 ```
 
-You can also use the source-based local web entry point without the launcher. Start your model service first, then configure its endpoint and model:
+### Option 2: Run the local web entry only (no Rust required)
+
+Start your model endpoint first, configure the endpoint URL and model ID, and launch an example pack:
 
 ```powershell
 $env:PERSPECTRA_MODEL_ENDPOINT = "http://127.0.0.1:8046/v1/chat/completions"
@@ -96,108 +83,66 @@ corepack pnpm@11.7.0 experience:web `
   --data-dir .tmp/my-playtest
 ```
 
-These values are local examples; adjust them to your provider. If authentication is required, set `PERSPECTRA_MODEL_API_KEY` in the environment rather than committing credentials to the pack or repository. Open the full local URL printed by the process and do not share its session token. The source web entry uses Core memory by default, which requires Python/E5; use `--memory-none` explicitly for offline development, in which case characters have no long-term memory.
+OpenAI-compatible, Anthropic Messages, and Google Gemini protocols are supported via `pi-ai`. Pass API keys via `PERSPECTRA_MODEL_API_KEY`—never commit keys to packs or scripts, and never share the local URL with its access token printed in the terminal. For offline debugging without local E5 memory assets, append `--memory-none`.
 
-The model adapter goes through pi-ai and covers OpenAI-compatible, Anthropic Messages and Google Gemini protocols; DeepSeek and Ollama are configured as OpenAI-compatible addresses. See [model protocols](docs/current/model-protocols.md) (Chinese).
+See also: [Model protocols](docs/current/model-protocols.md) · [Launcher README](apps/launcher/README.md) · [Creator playtest guide](docs/current/guides/creator-playtest.md) (Chinese)
 
-[Launcher development](apps/launcher/README.md) · [Portable build instructions](scripts/release/BUILD.md) (Chinese) · [Creator and real-model playtest guide](docs/current/guides/creator-playtest.md) (Chinese)
+## Create your own world
 
-## Create your own content
+Creators define characters, locations, items, initial knowledge, rule scripts, activities, and stage UI using **World Pack v5**, without touching engine source code. Alongside hand-edited configs or the AI Skill, you can launch the **visual creator workbench** directly from the Launcher ("Edit Pack") or via `corepack pnpm@11.7.0 worldpack editor serve` to create casts and initial knowledge, configure character contacts, design activity flows, bind per-activity pages, and playtest opening lines immediately.
 
-World Pack v5 defines characters, initial knowledge, locations, items, scenes, player slots, interactions, activities and frontend resources. The current launcher loads v5 **source directories**, not ZIP archives; keep the pack's path in place after loading.
+Example world packs included in the repo:
 
-Examples to start from:
+- `examples/world-packs/model-girls-official`: Official prologue plus dinner, private chats, and cross-day follow-ups.
+- `examples/world-packs/model-girls-sweet-days`: *Sweet Days Under One Roof*, cohabitation romance and scheduling with replayable activities such as Who Is the Undercover.
+- `examples/world-packs/model-girls-dinner`: *Apology Dinner*, a four-person dinner with no prologue and no fixed ending.
+- `examples/world-packs/model-girls-werewolf`: 7-player Werewolf experiment validating role isolation and cross-game memory.
+- `examples/world-packs/card-table`: *Lantern Card Table*, showcasing four-color solitaire, identity battle, and sealed auction with private hands and save branching.
+- `examples/world-packs/prototype-g1`: Minimal two-room starter pack demonstrating characters and basic item interactions.
 
-- `examples/world-packs/model-girls-official`: official prologue plus dinner, private conversation, cake, and next-day follow-up events.
-- `examples/world-packs/model-girls-sweet-days`: *Sweet Days Under One Roof*, shared-home romance and daily scheduling, with replayable activities such as Who Is the Undercover.
-- `examples/world-packs/model-girls-dinner`: *Apology Dinner*, a four-roommate dinner with no prologue and no fixed ending.
-- `examples/world-packs/model-girls-werewolf`: a seven-player Werewolf experiment testing role isolation and memory across games.
-- `examples/world-packs/multiple-activities`: pausing and resuming several activities, plus date invitations.
-- `examples/world-packs/hidden-cure`: a multi-character contest experiment with no activities or preset branches.
-- `examples/world-packs/prototype-g1`: a minimal two-room example with characters and basic item interactions.
+### Authoring Skill & CLI validation
 
-### Creator Skill and command-line tools
-
-The repository's `skills/perspectra-creator` combines original world creation, static Tavern PNG/JSON card extraction and migration, and native model preset creation. Copy the whole folder into your AI tool's skill directory and tell it where the repository is and what you want to make. Scripts, HTML, EJS and regex from original cards are reviewed only as data; any gameplay they need is rewritten. Check a world pack from the repository root:
+The repository includes `skills/perspectra-creator` (combining original world-pack creation, static extraction/migration from SillyTavern PNG/JSON character cards, and native model preset authoring). Copy the folder into your AI coding tool's skill directory, then validate your pack from the repo root:
 
 ```powershell
-corepack pnpm@11.7.0 worldpack validate 'D:\My Game'
-corepack pnpm@11.7.0 worldpack test 'D:\My Game'
-corepack pnpm@11.7.0 worldpack preset validate 'D:\My Game\model-preset.json' --pack
+corepack pnpm@11.7.0 worldpack validate 'D:\MyGame'
+corepack pnpm@11.7.0 worldpack test 'D:\MyGame'
+corepack pnpm@11.7.0 worldpack preset validate 'D:\MyGame\model-preset.json' --pack
 ```
 
-`test` compiles and adapts only (`assertionsExecuted: 0`). After static checks pass, create a new launcher instance to verify actual gameplay.
+> `worldpack test` checks compilation and static adaptation only (`assertionsExecuted: 0`). Always create a fresh instance in the Launcher and playtest with real models afterwards.
 
-[World Pack v5 creator guide](docs/current/guides/world-pack-authoring.md) · [Activities and state](docs/current/guides/activity-and-variables.md) · [Story pacing](docs/current/guides/story-pacing.md) · [Creator runtime](docs/current/architecture/creator-runtime.md) · [Two plugin entry points](docs/current/guides/dual-plugin-entrypoints.md) (Chinese)
+See also: [World workbench](docs/current/guides/world-workbench.md) · [Activity editor](docs/current/guides/activity-editor.md) · [World Pack v5 authoring guide](docs/current/guides/world-pack-authoring.md) · [Activities and state](docs/current/guides/activity-and-variables.md) · [Story pacing](docs/current/guides/story-pacing.md) · [Web UI](docs/current/guides/web-ui.md) · [Plugin seams](docs/current/guides/plugin-seams.md) (Chinese)
 
-## Features at a glance
+## Development, docs & feedback
 
-| Feature | Current scope | Details (Chinese) |
-| --- | --- | --- |
-| Character knowledge isolation | Observations, experiences and context delivered by each character's permissions | [Knowledge and memory](docs/current/architecture/cognition-memory.md) |
-| Long-term memory | Knowledge organized from authorized experiences, with recall and background consolidation | [Knowledge and memory](docs/current/architecture/cognition-memory.md) |
-| World state and interactions | Tracked state is committed only after rule adjudication | [Interactions](docs/current/architecture/interaction.md) |
-| Activities | Start conditions, participants, phases, temporary rules, information scope and resolution; one at a time | [Activities and state](docs/current/guides/activity-and-variables.md) |
-| Autonomous actions | Bounded reactions and off-scene opportunities, decided by the characters | [Creator runtime](docs/current/architecture/creator-runtime.md) |
-| Story pacing | Event density, beats that change values, something noticed or thought for a character; players can switch it off | [Story pacing](docs/current/guides/story-pacing.md) |
-| Plugins | Replaceable mechanisms, host service plugins, world-pack modules and stage UI | [Plugin seams](docs/current/guides/plugin-seams.md) |
-| Storylines | Save checkpoints with contemporary memory, branch and continue, export/import single nodes; regenerate the latest round | [Storylines](docs/current/storylines.md) |
-| Character presets | Global defaults, pack recommendations, instance overrides, character groups and per-character settings | [Presets](docs/current/model-presets.md) |
-| Custom frontends | HTML/CSS/JavaScript through a public player interface; sandboxed by default, with an explicitly authorized trusted mode | [Frontend guide](docs/current/guides/web-ui.md) |
-| Desktop launcher | Loads world packs, separate instances, multiple model connections, per-character models | [Launcher](apps/launcher/README.md) |
-| Creator page | Read-only view of conversation, action trace, actual model requests, item custody and character memory during play | [Debug API](docs/current/creator-debug-api.md) |
-
-These paths are wired into the runtime, but passing automated checks or short local playtests does not validate every gameplay style, model, or machine.
-
-## Known limitations
-
-- Real models may produce invalid formats, fail operations, repeat responses or overstep their authority in narration. A successful connection test is not proof of stable gameplay.
-- Knowledge isolation controls the information the program supplies; it cannot guarantee a model never misreads information or fabricates details. **Free text can still claim an unadjudicated change, and that claim may affect what other characters believe.** An untouched database does not mean the narrative contradiction is resolved.
-- Only one activity runs at a time, a paused activity does not advance in the background, and activities cannot move characters directly. Activities isolate activity information, not sound: non-participants in the same scene still hear public speech.
-- Autonomous actions happen inside player-driven rounds; there is no world that keeps running in the background on real time.
-- Story pacing has only been compared in scripted real-model runs; how dense events should be still needs human playtesting. What a creator writes as something noticed or a thought is not checked by the program: written as an instruction, or at odds with where the character is, it makes characters recite it or remember things that never happened.
-- Long-term recall can deliver irrelevant memories. Background consolidation, large-context performance and sustained character quality need further testing.
-- A trusted-mode frontend can reach external networks, and remote content it loads may change without changing the pack's checksum. Only trust sources you understand. A trusted frontend still gets no Core tokens, model credentials, private character contexts or database access.
-
-See [project status](docs/current/PROJECT-STATE.en.md) for the evidence.
-
-## Feedback
-
-Please use [GitHub Issues](https://github.com/YouLan5418/Perspectra/issues) to report bugs, design concerns and player experiences. Feedback on character naturalness, unintended knowledge, meaningful long-term recall, contradictions between narration and world state, and whether rules actually improve gameplay is especially useful.
-
-Include the commit you ran (`git rev-parse --short HEAD`), Windows environment, pack and frontend mode, model and protocol, minimum steps to reproduce, expected vs. observed behavior, and error text or redacted screenshots. A [feedback template](scripts/release/feedback-template.zh-CN.md) is available in Chinese.
-
-**Never publish API keys, raw model requests, complete databases, or private character logs.** Request traces can contain private character contexts.
-
-## Development and documentation
+Run automated checks and Launcher tests (these verify mechanism and type boundaries, not real-model gameplay):
 
 ```powershell
 corepack pnpm@11.7.0 check
 corepack pnpm@11.7.0 launcher:check
 ```
 
-Automated checks verify specific mechanism boundaries, not the quality of real-model play. `launcher:dev` displays a mock UI and cannot start the real Core.
+<details>
+<summary>View architecture layers</summary>
 
-### How the code is layered
+![Code layers: world pack, replaceable mechanisms, host, core; plus launcher, stage, model service and long-term memory running in separate processes](docs/current/assets/readme/layers.en.svg)
 
-![Code layers: world packs, replaceable mechanisms, host and core; the launcher, stage, model service and long-term memory run in separate processes](docs/current/assets/readme/layers.en.svg)
+Read the source top-down: world-pack scripts are interpreted by `packages/providers` · `plugins`, `apps/host/src/runtime` binds results to actual characters, and `packages/core/src/application` + `packages/core/src/store` commit state atomically. See the [Module map](docs/current/architecture/modules.md) (Chinese) for package responsibilities.
 
-Read the code from the top down: world-pack scripts are interpreted by `packages/providers · plugins`, `apps/host/src/runtime` binds the results to real characters, and `packages/core/src/application` with `packages/core/src/store` commits them. The images are drawn by `node scripts/docs/readme-diagrams.mjs`. Each module's job is listed in the [module map](docs/current/architecture/modules.md) (Chinese).
+</details>
 
-| Topic | Document |
+| Topic | Entry |
 | --- | --- |
-| Long-term product direction | [Product vision](docs/current/vision.en.md) |
-| Current state and evidence | [Project status](docs/current/PROJECT-STATE.en.md) |
-| How the code works | [Architecture documentation](docs/current/architecture/README.md) (Chinese) |
-| Playing and making content | [Guides](docs/current/guides/README.md) (Chinese) |
-| Memory research and performance | [AI Girls research](docs/current/studies/ai-girls/README.md) (Chinese) |
-| Windows portable builds | [Build guide](scripts/release/BUILD.md) (Chinese) |
-| Experiments and evidence | [Experiments](experiments/README.md) |
-| Historical documents | [Archive](docs/archive/README.md), [ADRs](docs/adr/README.md), [specs](docs/spec/README.md) |
-| Development constraints | [AGENTS.md](AGENTS.md) (Chinese) |
+| Product vision & design trade-offs | [Product vision and core design principles](docs/current/vision.en.md) |
+| Current progress, limits & evidence | [Current project status](docs/current/PROJECT-STATE.en.md) |
+| Code architecture & core mechanisms | [Architecture docs](docs/current/architecture/README.md) (Chinese) |
+| Playtest, authoring & scripting guides | [Current guides index](docs/current/guides/README.md) (Chinese) |
+| Portable builds & release workflow | [Build guide](scripts/release/BUILD.md) (Chinese) |
+| Debug API & development rules | [Creator debug API](docs/current/creator-debug-api.md) (Chinese) · [AGENTS.md](AGENTS.md) |
 
-Historical statements that a feature was "complete" apply to the version documented at the time. Current behavior should be established from maintained docs, source and relevant validation.
+Bug reports and playtest feedback are welcome on [GitHub Issues](https://github.com/YouLan5418/Perspectra/issues) (see [feedback template](scripts/release/feedback-template.zh-CN.md) (Chinese)). **Never publish API keys, raw model requests, full databases, or private character logs.**
 
 ## License
 
-Unless otherwise stated, the original source code of this project is licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0-only)](LICENSE). Third-party code, dependencies, and artwork remain subject to their respective licenses or rights notices.
+Unless otherwise noted, original source code in this project is licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0-only)](LICENSE) (version 3 only). Third-party code, dependencies, and art assets follow their respective licenses or terms.

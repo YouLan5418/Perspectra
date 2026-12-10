@@ -10,11 +10,24 @@ import type {
 } from '@perspectra/sdk/contracts'
 import { isPluginFault, PluginFaultError } from './plugin-runtime.ts'
 import type { ActivitiesInstance, DiceInstance } from '@perspectra/sdk'
-import { WorldStore } from '@perspectra/core/store'
+import { WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import { RulebookRegistry, type RulebookEvent, type RulebookResolver } from '@perspectra/core/kernel'
-import { characterExecutionResult, activityProgress, readActivityWorld, type ActivityWorld } from '@perspectra/core'
+import {
+  characterExecutionResult,
+  activityProgress,
+  pendingActivityReturn,
+  waitingForLiveChild,
+  activityWorldFromEvents,
+  executeWorldRound,
+  readActivityWorld,
+  type ActivityWorld,
+  type WorldRoundSnapshot,
+} from '@perspectra/core'
 import { ActivityRuntime } from './activity-runtime.ts'
 import type { StatusRuntime } from './status-runtime.ts'
+
+const MAX_AUTOMATIC_STEPS = 16
+
 /** An activity whose author conditions all hold, ready to start. */
 export type AutoStartCandidate = NonNullable<ReturnType<ActivityRuntime['autoStartCandidate']>> & {
   readonly key: string
@@ -148,6 +161,136 @@ export class ActivitiesRuntime {
     const entry = this.#selected()
     return structuredClone(entry ? this.#selection!.states.get(entry.key) : undefined)
   }
+  get hasNestedActivities() {
+    return [...this.#entries.values()].some(entry => entry.hasNestedActivity)
+  }
+  get hasAutomaticEntries() {
+    return [...this.#entries.values()].some(entry => entry.automaticEntries.length > 0)
+  }
+  get hasAutomaticSteps() {
+    return [...this.#entries.values()].some(entry => entry.hasAutomaticSteps)
+  }
+  /** Drive committed deterministic progress until the activity needs a participant. */
+  async advanceBeforeReactions(
+    afterSeq: number | undefined,
+    cycleId: string,
+    signal: AbortSignal,
+    yieldWriter: () => Promise<void>,
+  ): Promise<'changed' | 'waiting' | 'limit'> {
+    signal = AbortSignal.any([signal, this.signal])
+    let changed = false
+    let steps = 0
+    while (true) {
+      signal.throwIfAborted()
+      if (await this.recoverNestedReturn(yieldWriter, cycleId, signal)) changed = true
+      if (afterSeq !== undefined && (await this.enterBeforeReactions(afterSeq, cycleId, signal))) changed = true
+      if (!this.hasAutomaticSteps) return changed ? 'changed' : 'waiting'
+      const entry = this.#selected()
+      const state = entry?.hasAutomaticSteps ? this.#current(entry.key) : undefined
+      if (!entry || !state?.game.active) return changed ? 'changed' : 'waiting'
+      // A retry can continue a saved phase without a fresh player-round window.
+      if (afterSeq === undefined && (await this.enterBeforeReactions(this.#snapshot!.headSeq, cycleId, signal))) {
+        changed = true
+        continue
+      }
+      const owner = 'activity-step:' + state.id + ':' + state.revision
+      const leases = new WriterLeaseService(this.worldPath)
+      try {
+        let limited = false
+        const advanced = await executeWorldRound(
+          { store: this.#readStore(), leases, address: this.address, owner, signal },
+          snapshot => {
+            const next = entry.prepareAutomaticStep(snapshot, state, cycleId, steps >= MAX_AUTOMATIC_STEPS)
+            limited = next === false
+            return next === false ? undefined : next
+          },
+        )
+        if (limited) return 'limit'
+        if (!advanced) return changed ? 'changed' : 'waiting'
+      } finally {
+        leases.close()
+      }
+      changed = true
+      steps++
+    }
+  }
+  /** Preserve the committed parent turn before its next character can advance the scene. */
+  async enterBeforeReactions(afterSeq: number, cycleId: string, signal: AbortSignal) {
+    if (!this.#selected()?.automaticEntries.length) return false
+    const owner = cycleId + ':nested-entry:' + this.#snapshot!.headSeq
+    const leases = new WriterLeaseService(this.worldPath)
+    try {
+      const entered = await executeWorldRound(
+        { store: this.#readStore(), leases, address: this.address, owner, signal },
+        snapshot => this.prepareAutomaticEntry(snapshot, afterSeq, cycleId),
+      )
+      return entered !== undefined
+    } finally {
+      leases.close()
+    }
+  }
+  prepareAutomaticEntry(snapshot: WorldRoundSnapshot, afterSeq: number, cycleId: string) {
+    for (const [key, state] of activityProgress(snapshot.events)) {
+      const entry = this.#entries.get(key)
+      if (!state.game.active || !entry) continue
+      const matches = entry.matchingAutomaticEntries(state, snapshot.events, afterSeq)
+      if (!matches.length) continue
+      const world = activityWorldFromEvents(
+        this.worldPath,
+        this.address,
+        snapshot.head.headSeq,
+        snapshot.events,
+        snapshot.manifest,
+      )
+      for (const match of matches) {
+        const prepared = entry.prepareAutomaticEntry(world, state, cycleId, match)
+        if (prepared) return prepared
+      }
+    }
+    return undefined
+  }
+  /** A character's publication or native operation can finish a child outside a host player command. */
+  prepareNestedReturn(snapshot: WorldRoundSnapshot, cycleId?: string) {
+    const pending = pendingActivityReturn(activityProgress(snapshot.events))
+    if (!pending) return undefined
+    const parent = this.#entries.get(pending[0])
+    if (!parent) throw new TypeError('父活动不可用：' + pending[0])
+    const world = activityWorldFromEvents(
+      this.worldPath,
+      this.address,
+      snapshot.head.headSeq,
+      snapshot.events,
+      snapshot.manifest,
+    )
+    const parentState = pending[1]
+    const actionId = 'nested-return:' + parentState.id + ':' + parentState.revision
+    const events = parent.nestedReturn(world, parentState, actionId)
+    if (cycleId !== undefined) {
+      const returned = events[0]!
+      events[0] = {
+        ...returned,
+        data: { ...(returned.data as WorldJsonObject), source: { kind: 'cycle', cycleId } },
+      }
+    }
+    return { events, authority: { source: 'nested-activity-return', activityKey: parent.key } }
+  }
+  /** Resume after a committed child ending, either within its cycle or when recovering the world. */
+  async recoverNestedReturn(yieldWriter: () => Promise<void>, cycleId?: string, signal = this.signal) {
+    if (!this.hasNestedActivities) return undefined
+    const pending = pendingActivityReturn(activityProgress(this.#events()))
+    if (!pending) return undefined
+    await yieldWriter()
+    const owner = 'nested-return:' + pending[1].id + ':' + pending[1].revision
+    const leases = new WriterLeaseService(this.worldPath)
+    try {
+      return await executeWorldRound(
+        { store: this.#readStore(), leases, address: this.address, owner, signal },
+        snapshot => this.prepareNestedReturn(snapshot, cycleId),
+      )
+    } finally {
+      leases.close()
+    }
+  }
   setActionResolver(resolve: NonNullable<ActivityRuntime['resolveAction']>): void {
     for (const activity of this.#entries.values()) activity.resolveAction = resolve
   }
@@ -174,14 +317,17 @@ export class ActivitiesRuntime {
     const states = this.#selection!.states
     const foreground = selected !== undefined && states.get(selected.key)?.game.active === true
     let world = sharedWorld?.headSeq === this.#snapshot?.headSeq ? sharedWorld : undefined
-    return [...this.#entries.values()].map(entry =>
-      entry.view(actorId, {
+    return [...this.#entries.values()].map(entry => ({
+      ...entry.view(actorId, {
         // Hooks may touch what they are given; the cached prefix stays untouched.
         state: structuredClone(states.get(entry.key)),
         foreground,
         readWorld: () => (world ??= readActivityWorld(this.worldPath, this.address)),
       }),
-    )
+      ...(states.get(entry.key)?.participants.includes(actorId) && waitingForLiveChild(states.get(entry.key)!, states)
+        ? { waitingForChild: true }
+        : {}),
+    }))
   }
   // One recorded sequence per round, so regenerating replays the tie-break, every initialize and every dice roll in order.
   #randomValues: number[] = []
@@ -412,12 +558,12 @@ export class ActivitiesRuntime {
   }
   executionResult = (...args: Parameters<typeof characterExecutionResult>) =>
     this.#selected()?.executionResult(...args) ?? characterExecutionResult(...args)
-  rulebooks(external?: RulebookResolver): RulebookRegistry {
+  rulebooks(external?: RulebookResolver, includeGameplay = true): RulebookRegistry {
     const base = external ?? this.coreRules.resolve('builtin:speak-move', 2, 'activities', this.address)
     const resolverFor = (events: readonly RulebookEvent[]) => {
       const entry = this.#selected(events)
       return entry?.state(events)?.game.active
-        ? entry.rulebooks(external).resolve('builtin:speak-move', 2, 'activities', this.address)
+        ? entry.rulebooks(external, includeGameplay).resolve('builtin:speak-move', 2, 'activities', this.address)
         : base
     }
     const resolver: RulebookResolver = {

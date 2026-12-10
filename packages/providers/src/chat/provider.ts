@@ -440,7 +440,8 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
     kind: ChatCallObservation['kind'],
     signal?: AbortSignal,
   ): Promise<WorldJsonValue> {
-    const generation = kind === 'character' ? preset : {}
+    const reflection = prepared.purpose === 'reflection'
+    const generation = kind === 'character' && !reflection ? preset : {}
     if (
       protocol === 'anthropic' &&
       (generation.frequencyPenalty !== undefined || generation.presencePenalty !== undefined)
@@ -455,7 +456,8 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
           ]
         : prepared.messages
     if (kind === 'character' && generation.maxOutputTokens !== undefined) maximum = generation.maxOutputTokens
-    const level = kind === 'character' ? options.thinkingLevel : undefined
+    if (prepared.maxOutputTokens !== undefined) maximum = Math.min(maximum, prepared.maxOutputTokens)
+    const level = kind === 'character' && !reflection ? options.thinkingLevel : undefined
     const enabled = level !== undefined && level !== 'off'
     if (enabled) maximum = Math.max(maximum, THINKING_FLOOR[level])
     const model = callModel({ protocol, endpoint: options.endpoint, model: modelId })
@@ -505,7 +507,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
         ...(cacheHeaders ? { headers: { ...authentication.headers, ...cacheHeaders } } : {}),
         signal: combined,
         timeoutMs,
-        maxRetries: options.maxRetries ?? 0,
+        maxRetries: reflection ? 0 : (options.maxRetries ?? 0),
         maxTokens: maximum,
         cacheRetention: 'none',
         ...(temperature === undefined ? {} : { temperature }),
@@ -528,7 +530,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
             kind === 'character' ? cacheMode : 'passive',
             cacheKey,
           )
-          inspectionId = options.inspector?.begin(payload, inspection, messages, modelId)
+          if (!reflection) inspectionId = options.inspector?.begin(payload, inspection, messages, modelId)
           return payload
         },
       }

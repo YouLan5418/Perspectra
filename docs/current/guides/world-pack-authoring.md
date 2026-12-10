@@ -176,7 +176,7 @@ corepack pnpm@11.7.0 worldpack validate examples/world-packs/launcher-demo
 corepack pnpm@11.7.0 worldpack test examples/world-packs/launcher-demo
 ```
 
-校验检查源格式、引用、声明资产与已安装交互选择，不执行玩法脚本，也不加载完整宿主的状态、活动、知识、前端及预设扩展配置；`worldpack test` 当前返回 `status: compiled`、`assertionsExecuted: 0`，只编译和适配断言计划，不能当成断言执行成功或真实角色体验通过。可以用 `worldpack compile <源目录> --out <文件>` 导出编译制品，并用 `worldpack inspect <文件>` 查看；**Launcher 和当前网页的 --pack 仍传源目录，不传该制品**。
+例如，物品规则包的状态脚本在加载定义时出错，`worldpack validate` 会报告错误。校验读取源格式、引用、声明资产、插件组合和绑定前端，并加载共同玩法与官方状态定义。拿起物品后的规则结果可用 `worldpack simulate` 在新档验证。`worldpack test` 当前返回 `status: compiled`、`assertionsExecuted: 0`，表示断言计划已经编译和适配。可以用 `worldpack compile <源目录> --out <文件>` 导出编译制品，并用 `worldpack inspect <文件>` 查看。**Launcher 和当前网页的 --pack 使用源目录**。
 
 加载修改后的包并创建新实例，进行[真实模型试玩](creator-playtest.md)。让玩家在下一轮向知情角色追问刚才约定的事，再向当时不在场的角色问同一个问题。核对两人的回答与各自实际收到的观察。无界面测试可使用[随 skill 的 Host 命令行说明](../../../skills/perspectra-creator/references/tavern/validation.md#用命令行做真实模型试玩)。同一兼容包可以续玩，内容改变后旧实例可能因摘要不一致拒绝启动。保留原包及旧存档，新实验使用新目录，不写入 `D:/worlds` 历史数据。
 

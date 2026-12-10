@@ -7,6 +7,8 @@ import type { SeamProvider } from './world.ts'
 export interface LlmCall {
   readonly messages: readonly { readonly role: string; readonly content: string }[]
   readonly schema: WorldJsonObject
+  readonly maxOutputTokens?: number
+  readonly purpose?: 'reflection'
 }
 /** How characters reach a model. Only `send` is required. */
 export interface LlmInstance {

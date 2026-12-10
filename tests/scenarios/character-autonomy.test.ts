@@ -276,6 +276,94 @@ it('matches specific committed interactions and leaves ordinary speech uncounted
   expect(currentEntityState(f.events(), 'entity:brass-key')?.holderId).toBe('character:player')
 }, 60_000)
 
+it('wakes an off-scene NPC at an authorized clock crossing, while chat and pause alone leave them alone', async () => {
+  const f = await fixture((role, pack) => {
+    role.triggers = [
+      { statusKey: 'slot', from: '白天', to: '傍晚' },
+      { statusKey: 'sealed-chapter', to: true },
+    ]
+    delete role.everyPlayerTurns
+    writeFileSync(
+      join(pack, 'scripts/status.js'),
+      `
+      globalThis.statusScript = {
+        definition: { statuses: [
+          {key:'slot',label:'时段',owner:'public',type:'string',alwaysKnown:true,locations:['location:back-room']},
+          {key:'round-count',label:'回合',owner:'public',type:'number'},
+          {key:'sealed-chapter',label:'私密章节',owner:'public',type:'boolean',locations:['location:front-room']},
+        ], operations: [] },
+        initialize: ids => ({public:{slot:'白天','round-count':0,'sealed-chapter':false},
+          characters:Object.fromEntries(ids.map(id => [id,{}]))}),
+        onRoundEnd(truth) {
+          const count = truth.public['round-count'] + 1
+          return {changes:[
+            {holderId:null,key:'round-count',value:count},
+            {holderId:null,key:'slot',value:count >= 3 ? '傍晚' : '白天'},
+            {holderId:null,key:'sealed-chapter',value:count >= 1},
+          ],reveals:[]}
+        },
+      }
+    `,
+    )
+  })
+  const remote = () => f.requests.filter(input => actor(input) === 'character:friend')
+  f.setDecision(input =>
+    actor(input) === 'character:friend' && input.canPerform && !input.continuation
+      ? move('location:front-room')
+      : { decision: 'abstain' },
+  )
+  await f.runtime.submit('我们白天先各做各的。')
+  await f.runtime.perform(WAIT_ACTION)
+  expect(remote()).toHaveLength(0)
+  expect(currentLocation(f.events(), 'character:friend')).toBe('location:back-room')
+
+  await f.runtime.submit('在前室看看。')
+  expect(remote()[0]).toBeDefined()
+  expect(context(remote()[0]!).statusChanges).toEqual(
+    expect.arrayContaining([expect.objectContaining({ key: 'slot', from: '白天', to: '傍晚' })]),
+  )
+  expect(JSON.stringify(remote()[0])).not.toContain('sealed-chapter')
+  expect(currentLocation(f.events(), 'character:friend')).toBe('location:front-room')
+
+  const previous = remote().length
+  await f.runtime.perform(WAIT_ACTION)
+  expect(remote()).toHaveLength(previous)
+  const resolved = f
+    .events()
+    .filter(event => event.eventType === 'character.moved' && object(event.data).characterId === 'character:friend')
+  expect(resolved).toHaveLength(1)
+})
+
+it('shares one autonomous call budget between player-action and late status triggers', async () => {
+  const f = await fixture(
+    (role, pack) => {
+      role.triggers = [
+        { actionType: 'interact', definitionId: 'status:set-slot' },
+        { statusKey: 'slot', to: '傍晚' },
+      ]
+      role.opportunities = 2
+      writeFileSync(
+        join(pack, 'scripts/status.js'),
+        `
+      globalThis.statusScript = {
+        definition: {statuses:[{key:'slot',label:'时段',type:'string',owner:'public'}],
+          operations:[{id:'set-slot',label:'进到傍晚',schema:{type:'object',additionalProperties:false}}]},
+        initialize: ids => ({public:{slot:'白天'},characters:Object.fromEntries(ids.map(id=>[id,{}]))}),
+        resolve: () => ({changes:[{holderId:null,key:'slot',value:'傍晚'}],reveals:[],description:'进到傍晚了。',audience:'self'}),
+      }
+    `,
+      )
+    },
+    { autonomyOpportunities: 2, autonomyNpcCalls: 2 },
+  )
+  await f.runtime.submit('/status set-slot {}')
+  const remote = f.requests.filter(input => actor(input) === 'character:friend')
+  expect(remote).toHaveLength(1)
+  expect(
+    f.events().some(event => event.eventType === 'status.updated' && JSON.stringify(event.data).includes('傍晚')),
+  ).toBe(true)
+})
+
 it('lets a round pass on wait: the round is recorded, every autonomous role gets its turn, nothing is said', async () => {
   const f = await fixture(role => {
     // Waiting is the player's turn whatever the triggers say.

@@ -34,6 +34,7 @@ import { loadActivitySource } from './activity-source.ts'
 import { assertSavedPackContent, loadPackContent, type PackContent } from './pack-content.ts'
 import { loadStatusSource } from './status-source.ts'
 import { loadPacingSource } from './pacing-source.ts'
+import { loadReflectionConfig } from './reflection-source.ts'
 import { PacingRuntime } from './pacing-runtime.ts'
 import { readPacingPreference, writePacingPreference } from './pacing-preference.ts'
 import { StatusRuntime } from './status-runtime.ts'
@@ -77,6 +78,8 @@ import {
   type ExecutionCycleControl,
   type ExecutionSchedulerRound,
   type ExecutionRoundRunner,
+  type ReflectionConfig,
+  type ReflectionCandidate,
   type WorldExecutionResources,
   executeSchedulerRound,
   recordExecutionModelObservation,
@@ -153,7 +156,13 @@ import {
   type HostState,
   type PlayerLine,
 } from './http-server.ts'
-import { modelCharacters, playerTranscript, sceneChangedAt } from './player-transcript.ts'
+import {
+  activityTransitionReceipts,
+  modelCharacters,
+  playerMessages,
+  playerTranscript,
+  sceneChangedAt,
+} from './player-transcript.ts'
 import { DEFAULT_RUNTIME_TUNING, type RuntimeTuning } from './runtime-tuning.ts'
 import { eventWakeupsPerWindow, WorldEventRuntime } from './world-events.ts'
 import { PackModules } from './pack-modules.ts'
@@ -356,6 +365,10 @@ export class WorldHostCore implements HostRuntime {
   #pacing: PacingInstance | undefined
   #dice: DiceInstance | undefined
   #pacingSource: PacingSource | undefined
+  #reflectionConfig: ReflectionConfig = { triggers: [], maxCallsPerCycle: 4 }
+  readonly #pendingReflections = new Map<CharacterId, ReflectionCandidate>()
+  readonly #lastReflectionAttempts = new Map<CharacterId, number>()
+  #reflectionThrough: number | undefined
   #communicationSource: import('@perspectra/sdk').CommunicationSource | undefined
   #autonomySource: import('@perspectra/sdk').AutonomySource | undefined
   #activities!: ActivitiesInstance
@@ -523,10 +536,13 @@ export class WorldHostCore implements HostRuntime {
   }
   /** The pack's SMS contacts; the rule wraps the core resolver anew for every resolver chain. */
   #autonomyCycle: Record<string, unknown> | undefined
+  #autonomyStartedAt: number | undefined
+  #statusAutonomyWindow = false
   #wakeupWarnings: string[] = []
   #cyclePlayerTurn = false
   #statusSettledBeforeReactions = false
   #retryClockOnly = false
+  #activityStepLimit = false
   // A reused stimulus prefix can predate this work. Only calendar changes committed after admission
   // qualify for the limited settlement path; maintenance and rejected inputs never open the window.
   #clockWindowStart: number | undefined
@@ -562,6 +578,7 @@ export class WorldHostCore implements HostRuntime {
   readonly #playSettings: PlaySettings
   readonly #tuning: RuntimeTuning
   #transcript: HostState['transcript'] = []
+  #messages: NonNullable<HostState['messages']> = []
   #boardChoices: NonNullable<HostState['boardChoices']> = []
   #availableActions: NonNullable<HostState['availableActions']> = []
   #statusBar: HostState['statusBar']
@@ -811,6 +828,7 @@ export class WorldHostCore implements HostRuntime {
       runtime.#knowledgeSource = loadKnowledgeSource(options.packPath, pack)
       runtime.#statusSource = statusSource
       runtime.#pacingSource = loadPacingSource(options.packPath, pack)
+      runtime.#reflectionConfig = loadReflectionConfig(options.packPath, pack)
       const open = {
         knowledge: () => runtime.#openKnowledge(),
         status: () => runtime.#openStatus(),
@@ -844,11 +862,8 @@ export class WorldHostCore implements HostRuntime {
               compiled.manifest,
               runtime.#coreRules().resolve('builtin:speak-move', 2, 'communication', runtime.#address),
               (events, actorId) =>
-                runtime.#gameplay.status
-                  ? (knownStatusView(
-                      runtime.#gameplay.status.known(events, actorId),
-                      actorId,
-                    ) as unknown as WorldJsonObject)
+                runtime.#gameplay.status || runtime.#gameplay.native
+                  ? (knownStatusView(runtime.#gameplay.known(events, actorId), actorId) as unknown as WorldJsonObject)
                   : {},
             )
       runtime.#gameplay.autonomy =
@@ -864,6 +879,20 @@ export class WorldHostCore implements HostRuntime {
               pack.content.entities ?? [],
               pack.content.locations.map(location => location.locationId),
             )
+      const declaredStatusKeys = new Set(status?.statuses.map(definition => definition.key))
+      for (const definition of generated?.gameplay ?? []) {
+        const mirrorsStatus = generated!.scriptDefinitions.has(definition)
+          ? pack.scripts?.gameplay.entry === 'scripts/status.js'
+          : definition.statusPolicy !== undefined
+        for (const { key } of definition.states ?? []) {
+          if (declaredStatusKeys.has(key) && !mirrorsStatus) throw new TypeError('玩法状态键重复：' + key)
+          declaredStatusKeys.add(key)
+        }
+      }
+      for (const role of runtime.#gameplay.autonomy?.roles ?? [])
+        for (const trigger of role.triggers)
+          if ('statusKey' in trigger && !declaredStatusKeys.has(trigger.statusKey))
+            throw new TypeError('自主触发引用了未声明的状态：' + trigger.statusKey)
       if (modules && status) modules.describe(status)
       if (recovered) status?.validateRecovered(recovered.events)
       runtime.#application.activate(compiled)
@@ -893,10 +922,23 @@ export class WorldHostCore implements HostRuntime {
         status!.externalActions = modules
       }
       if (generated?.gameplay.length) {
+        const communication = runtime.#gameplay.communication
         const native = await runtime.#application.createGameplayRuntime({
           scope: runtime.#scope,
           address: runtime.#address,
           engine: runtime.#execution,
+          ...(communication
+            ? {
+                messageChannel: {
+                  contacts: (events, actorId) => communication.activeContacts(events, actorId),
+                  resolve: context =>
+                    runtime.#gameplay
+                      .rulebooks(resolve(runtime.#dataDirectory, 'world.sqlite'), false)
+                      .resolve('builtin:speak-move', 2, 'gameplay-message', runtime.#address)
+                      .resolve(context),
+                },
+              }
+            : {}),
           availableServices: [
             ...(runtime.#status ? ['status' as const] : []),
             ...(runtime.#activities ? ['activities' as const] : []),
@@ -907,7 +949,7 @@ export class WorldHostCore implements HostRuntime {
                 projectKnownStatus: (
                   events: readonly import('@perspectra/core/kernel').RulebookEvent[],
                   actorId: string,
-                ) => knownStatusView(status.known(events, actorId), actorId) as unknown as WorldJsonObject,
+                ) => knownStatusView(runtime.#gameplay.known(events, actorId), actorId) as unknown as WorldJsonObject,
               }
             : {}),
           rollDice: expression => {
@@ -977,8 +1019,12 @@ export class WorldHostCore implements HostRuntime {
               playerId: String(runtime.#playerId),
               activities: runtime.#gameplay.activity,
               status: runtime.#gameplay.status,
+              ...(runtime.#gameplay.native ? { nativeTruth: events => runtime.#gameplay.native!.truth(events) } : {}),
             })
           : undefined
+      for (const trigger of runtime.#reflectionConfig.triggers)
+        if (trigger.kind === 'beat' && !runtime.#pacing?.beats.includes(trigger.key!))
+          throw new TypeError('认知反思引用了未声明的剧情节拍：' + trigger.key)
       if (runtime.#gameplay.pacing)
         runtime.#pacingEnabled =
           options.pacingEnabled ?? readPacingPreference(options.logicalDirectory ?? options.dataDirectory)
@@ -1037,6 +1083,10 @@ export class WorldHostCore implements HostRuntime {
         unlinkSync(rebuildPath)
       }
       if (
+        await runtime.#gameplay.activity?.recoverNestedReturn(() => runtime.#application.yieldWriter(runtime.#address))
+      )
+        await runtime.#refresh()
+      if (
         options.storyNodes &&
         runtime.supportsHistoryRestore() &&
         readStoryNodes(options.logicalDirectory ?? options.dataDirectory).length === 0
@@ -1044,8 +1094,9 @@ export class WorldHostCore implements HostRuntime {
         await runtime.saveNode('首次保存节点')
       runtime.#notePluginSet()
       runtime.#pluginsReady = true
-      if (runtime.#decisions.some(decision => decision.committed)) {
+      if (runtime.#reflectionConfig.triggers.length || runtime.#decisions.some(decision => decision.committed)) {
         const { headSeq } = await runtime.#application.head(runtime.#address)
+        if (runtime.#reflectionConfig.triggers.length) runtime.#reflectionThrough = headSeq
         for (const decision of runtime.#decisions) decision.committed?.(headSeq)
       }
       return runtime
@@ -1095,6 +1146,7 @@ export class WorldHostCore implements HostRuntime {
       notice: this.#notice,
       error: this.#error,
       transcript: this.#transcript,
+      messages: this.#messages,
       items: this.#items,
       ...(this.#waitable ? { canWait: true } : {}),
       ...(this.#gameplay.pacing ? { pacing: { enabled: this.#pacingEnabled } } : {}),
@@ -1131,6 +1183,7 @@ export class WorldHostCore implements HostRuntime {
         : {}),
       ...(this.#memory?.backgroundState ? { memoryMaintenance: this.#memory.backgroundState() } : {}),
       ...(this.#activityView ? { activity: structuredClone(this.#activityView) } : {}),
+      ...(this.#activityStepLimit ? { activityStepLimit: true } : {}),
       ...(this.#activityViews ? { activities: structuredClone(this.#activityViews) } : {}),
       ...(this.#statusBar ? { statusBar: structuredClone(this.#statusBar) } : {}),
       ...(this.#statusTruth?.length ? { statusTruth: structuredClone(this.#statusTruth) } : {}),
@@ -1187,7 +1240,11 @@ export class WorldHostCore implements HostRuntime {
     const inActivity = this.#gameplay.activity?.current()?.game.active === true
     if (!inputs.length && !this.#canWait()) throw new TypeError('现在不能静观。')
     for (const text of inputs) {
-      if (inActivity && text.startsWith('/') && !text.startsWith('/act ') && !text.startsWith('/status '))
+      if (
+        inActivity &&
+        text.startsWith('/') &&
+        !['/act ', '/status ', '/message '].some(prefix => text.startsWith(prefix))
+      )
         throw new TypeError('活动期间禁止变量调试与未声明命令。')
       if (text.startsWith('/status ') && !this.#gameplay.status) throw new TypeError('本包没有状态脚本')
     }
@@ -1336,11 +1393,13 @@ export class WorldHostCore implements HostRuntime {
     if (this.#capabilities?.resultUnknown) throw new TypeError('外部执行结果尚未确认，请检查外部游戏后重新启动实例。')
     this.#allowInterruption = false
     this.#autonomyCycle = undefined
+    this.#autonomyStartedAt = undefined
     this.#wakeupWarnings = []
     this.#cyclePlayerTurn = false
     this.#statusSettledBeforeReactions = false
     this.#statusRoundError = undefined
     this.#retryClockOnly = false
+    this.#activityStepLimit = false
     this.#clockWindowStart = undefined
     this.#cycleSettlementEnabled = kind === 'character'
     this.#abortedWork = false
@@ -1348,6 +1407,7 @@ export class WorldHostCore implements HostRuntime {
     this.#eventWakeWindow = kind === 'interaction' && this.#worldEvents?.hasWakeRules === true
     const autonomous =
       kind === 'interaction' && this.#gameplay.autonomy !== undefined && this.#playSettings.autonomyOpportunities > 0
+    this.#statusAutonomyWindow = autonomous && this.#gameplay.autonomy!.hasStatusTriggers
     const activity = kind === 'interaction' && this.#gameplay.activity !== undefined
     // Silent world observations require no extra activation or reaction budget.
     const pacing =
@@ -1393,19 +1453,55 @@ export class WorldHostCore implements HostRuntime {
   async #endWork(): Promise<void> {
     try {
       if (this.#savingNode) this.#executionControl?.observe('interrupted')
-      const result = await this.#executionCycle?.completeScheduled(
+      const cycle = this.#executionCycle
+      const reflectionStart = this.#reflectionThrough
+      const statusAutonomyStart = this.#rootBeforeSeq
+      const statusAutonomy = this.#statusAutonomyWindow && (this.#cycleSettlementEnabled || this.#retryClockOnly)
+      const wakeEvents =
+        !this.#activityStepLimit && this.#eventWakeWindow && (this.#cycleSettlementEnabled || this.#retryClockOnly)
+      const result = await cycle?.completeScheduled(
         { scheduler: this.#scheduler, pluginId: this.#options.plugins!.scheduler!.id, context: this.#schedulerContext },
         async (afterSeq, runRound) => {
           const priorNotice = this.#notice,
             priorAutonomy = this.#autonomyCycle
           this.#rootBeforeSeq = afterSeq
           await this.#activateCharacters('scene', undefined, undefined, runRound, true)
+          // A resumed NPC can finish the enclosing scene too. Let each returned turn use the same cycle budget.
+          while (cycle.canSettle && !this.#closing && !this.#escaping && !this.#abortedWork) {
+            const resumed = await this.#gameplay.activity?.recoverNestedReturn(
+              () => this.#application.yieldWriter(this.#address),
+              cycle.cycleId,
+            )
+            if (!resumed) break
+            this.#rootBeforeSeq = resumed.afterSeq
+            await this.#activateCharacters('activity', undefined, undefined, runRound, true)
+          }
           await this.#refresh()
           this.#notice = [...new Set([priorNotice, this.#notice].filter(Boolean))].join(' ')
           this.#autonomyCycle = priorAutonomy
         },
-        this.#eventWakeWindow && (this.#cycleSettlementEnabled || this.#retryClockOnly)
-          ? control => this.#deliverWorldEventWakes(control)
+        wakeEvents || statusAutonomy || (reflectionStart !== undefined && this.#cycleSettlementEnabled)
+          ? async control => {
+              if (wakeEvents) await this.#deliverWorldEventWakes(control)
+              if (statusAutonomy) await this.#runStatusAutonomy(statusAutonomyStart, control)
+              if (reflectionStart === undefined || !this.#cycleSettlementEnabled) return
+              this.#reflectionThrough = await this.#application.settleReflections({
+                address: this.#address,
+                afterSeq: reflectionStart,
+                config: this.#reflectionConfig,
+                pending: this.#pendingReflections,
+                lastAttempted: this.#lastReflectionAttempts,
+                remainingActivations: !this.#activityStepLimit
+                  ? (this.#executionRequest?.snapshot().remainingActivations ?? 0)
+                  : 0,
+                knownStatus: (events, id) => this.#gameplay.known(events, id),
+                ...(this.#worldEvents
+                  ? { occurrences: through => this.#worldEvents!.reflectionOccurrences(through) }
+                  : {}),
+                control,
+                send: (id, call, signal) => this.#llm.send(id, call, { context: {} }, signal),
+              })
+            }
           : undefined,
       )
       if (result?.status === 'failed' && !this.#error) {
@@ -1420,6 +1516,12 @@ export class WorldHostCore implements HostRuntime {
           this.#notice = `插件 ${failure.pluginId} 的周期结算失败；已提交事实保留，未提交结算已停止。`
         }
       }
+      if (
+        !this.#closing &&
+        !this.#escaping &&
+        (await this.#gameplay.activity?.recoverNestedReturn(() => this.#application.yieldWriter(this.#address)))
+      )
+        await this.#refresh()
       if (result) this.#lastExecutionResult = result
       if (result)
         this.#debug.execution = {
@@ -1511,6 +1613,29 @@ export class WorldHostCore implements HostRuntime {
 
   #installCycleHooks(): void {
     const coreRead = <T>(work: () => T): T => hostCallback(this.#callbackErrors, work)
+    const activities = this.#gameplay.activity
+    if (activities?.hasNestedActivities)
+      this.#scope.context.effect(() =>
+        this.#execution.registerCoreCycleEndHook({
+          pluginId: this.#options.plugins!.activities!.id,
+          hookId: 'nested-activity-return',
+          order: -25,
+          resolve: (snapshot, cycleId) => coreRead(() => activities.prepareNestedReturn(snapshot, cycleId)),
+          resolveOnCallLimit: (snapshot, cycleId) => coreRead(() => activities.prepareNestedReturn(snapshot, cycleId)),
+        }),
+      )
+    if (activities?.hasAutomaticEntries)
+      this.#scope.context.effect(() =>
+        this.#execution.registerCoreCycleEndHook({
+          pluginId: this.#options.plugins!.activities!.id,
+          hookId: 'nested-activity-entry',
+          order: -12,
+          resolve: (snapshot, cycleId) =>
+            this.#cycleSettlementEnabled && this.#clockWindowStart !== undefined
+              ? coreRead(() => activities.prepareAutomaticEntry(snapshot, this.#clockWindowStart!, cycleId))
+              : undefined,
+        }),
+      )
     if (this.#gameplay.status)
       this.#scope.context.effect(() =>
         this.#execution.registerCoreCycleEndHook({
@@ -2061,11 +2186,30 @@ export class WorldHostCore implements HostRuntime {
     settlementReactions = false,
   ): Promise<CharacterTurnResult | undefined> {
     await this.#application.yieldWriter(this.#address)
-    if (this.#escaping || this.#closing || this.#abortedWork) return
+    if (this.#escaping || this.#closing || this.#abortedWork || this.#activityStepLimit) return
     const path = resolve(this.#dataDirectory, 'world.sqlite')
     const request = this.#executionRequest,
       controller = this.#continuationController
     if (!request || !controller) throw new Error('missing execution request')
+    const catalog = this.#gameplay.activity
+    const clockWindowStart = this.#cycleSettlementEnabled ? this.#clockWindowStart : undefined
+    const entryAfterSeq = settlementReactions && catalog?.hasAutomaticSteps ? this.#rootBeforeSeq : clockWindowStart
+    const yieldWriter = () => this.#application.yieldWriter(this.#address)
+    const advanceActivity = async (afterSeq: number | undefined, signal: AbortSignal) => {
+      const result = await catalog?.advanceBeforeReactions(afterSeq, this.#executionCycle!.cycleId, signal, yieldWriter)
+      if (result === 'limit') {
+        this.#activityStepLimit = true
+        this.#notice = '日程已推进一段。选择「继续日程」从当前进度继续。'
+      }
+      return result ?? 'waiting'
+    }
+    if (!requestedCharacter && !this.#paused) {
+      await advanceActivity(
+        settlementReactions && !catalog?.hasAutomaticSteps ? undefined : entryAfterSeq,
+        request.signal,
+      )
+      if (this.#activityStepLimit) return
+    }
     return this.#application.withExecutionResources(
       { scope: this.#scope, address: this.#address, signal: request.signal },
       async ({ store, createTurn: bindTurn }) => {
@@ -2083,10 +2227,10 @@ export class WorldHostCore implements HostRuntime {
               }),
             )
           this.#phaseLabel = '角色正在处理场景与行动结果'
-          const active = this.#gameplay.activity?.current()
+          const scheduledActivity = catalog?.current()
           const newActivity = Boolean(
             settlementReactions &&
-              active?.game.active &&
+              scheduledActivity?.game.active &&
               store
                 .readEventsRange(this.#address, this.#rootBeforeSeq, store.head(this.#address).headSeq, [
                   'activity.updated',
@@ -2095,23 +2239,22 @@ export class WorldHostCore implements HostRuntime {
                   const data = event.data as WorldJsonObject,
                     source = data.source as WorldJsonObject | undefined
                   return (
-                    data.operation === 'start' &&
-                    (data.state as WorldJsonObject | undefined)?.id === active.id &&
+                    (data.operation === 'start' || data.operation === 'resume') &&
+                    (data.state as WorldJsonObject | undefined)?.id === scheduledActivity.id &&
                     source?.kind === 'cycle' &&
                     source.cycleId === this.#executionCycle?.cycleId
                   )
                 }),
           )
-          const due =
-            settlementReactions || this.#playSettings.autonomyOpportunities === 0
-              ? []
-              : this.#dueCandidates(store)
-                  // Activity owns its participants' opportunities; autonomy never takes over its turn.
-                  .filter(role => !active?.game.active || !active.participants.includes(role.characterId))
           let activityTurns = 0
           const trackedActivityTurn = this.#track(turn)
           const activity = createActivityRound({
-            activity: this.#gameplay.activity,
+            activity: catalog,
+            ...(catalog && (catalog.hasNestedActivities || catalog.hasAutomaticSteps)
+              ? {
+                  enterAfterTurn: (signal: AbortSignal) => advanceActivity(entryAfterSeq, signal),
+                }
+              : {}),
             settings: this.#playSettings,
             address: this.#address,
             signal: controller.signal,
@@ -2127,6 +2270,7 @@ export class WorldHostCore implements HostRuntime {
           })
           if (activity && (!settlementReactions || newActivity)) {
             const result = await runRound(activity)
+            if (this.#activityStepLimit) return
             activityNotice(this.#roundStatus, result)
             if (
               activityTurns === 0 &&
@@ -2143,10 +2287,19 @@ export class WorldHostCore implements HostRuntime {
             )
               return
           }
-          this.#allowInterruption = !this.#gameplay.activity?.current()?.game.active
+          const active = catalog?.current()
+          const due =
+            settlementReactions || this.#playSettings.autonomyOpportunities === 0
+              ? []
+              : this.#dueCandidates(store).filter(
+                  role => !active?.game.active || !active.participants.includes(role.characterId),
+                )
+          this.#allowInterruption =
+            !this.#gameplay.activity?.current()?.game.active && !due.some(role => role.waitForDecision)
           const extraWakeups = settlementReactions ? [] : this.#execution.wakeupSources()
           if (source !== 'scene' || (!settlementReactions && due.length > 0 && this.#onlyPassiveResults(store))) {
             const counts = new Map<CharacterId, number>()
+            const beforeReactions = store.head(this.#address).headSeq
             if (typeof source === 'object' && !activity) {
               const aside = 'speechListeners' in source
               const eligible = aside ? (active?.game.active ? source.speechListeners : []) : source.operationResponders
@@ -2155,7 +2308,28 @@ export class WorldHostCore implements HostRuntime {
                 for (const { characterId } of replies) counts.set(characterId, (counts.get(characterId) ?? 0) + 1)
               }
             }
+            const beforeAutonomy = store.head(this.#address).headSeq
             await this.#autonomousRound(store, createTurn, due, extraWakeups, counts, runRound)
+            // A scene NPC can change facts used by the foreground activity's automatic steps.
+            if (
+              active?.game.active &&
+              catalog?.hasAutomaticSteps &&
+              !this.#paused &&
+              !controller.signal.aborted &&
+              store.head(this.#address).headSeq > beforeReactions
+            ) {
+              const sceneInteraction =
+                typeof source === 'object' &&
+                'speechListeners' in source &&
+                store
+                  .readEventsRange(this.#address, beforeReactions, beforeAutonomy, ['action.resolved'])
+                  .some(event => {
+                    const result = event.data as WorldJsonObject
+                    return result.sourceRole === 'agent' && result.actionType === 'interact' && result.accepted === true
+                  })
+              const afterSeq = sceneInteraction ? beforeReactions : beforeAutonomy
+              if (store.head(this.#address).headSeq > afterSeq) await advanceActivity(afterSeq, controller.signal)
+            }
             return
           }
           await this.#runSceneReactions(
@@ -2186,6 +2360,7 @@ export class WorldHostCore implements HostRuntime {
   /** A separate bounded allowance in the same execution cycle. Pending promises come only
    * from committed facts on the selected branch, including a previous incomplete settlement. */
   async #deliverWorldEventWakes(control: ExecutionCycleControl): Promise<void> {
+    if (this.#activityStepLimit) return
     const service = this.#worldEvents!
     const pending = service.pendingWakes()
     if (!pending.length || this.#paused || this.#closing || this.#escaping) return
@@ -2301,6 +2476,7 @@ export class WorldHostCore implements HostRuntime {
         : []),
       ...extraWakeups,
     ]
+    const started = performance.now()
     const { autonomy, ...cycle } = await runRound(
       createSchedulerRound({
         store,
@@ -2348,6 +2524,7 @@ export class WorldHostCore implements HostRuntime {
     )
     this.#activationCycle = cycle
     this.#autonomyCycle = autonomy
+    if (autonomy?.autonomousCalls) this.#autonomyStartedAt ??= started
     reactionNotice(this.#roundStatus, cycle, this.#roleCalls, this.#pluginFailures)
     if (autonomy) autonomyNotice(this.#roundStatus, autonomy.terminalReason)
     return cycle.activations
@@ -2657,10 +2834,13 @@ export class WorldHostCore implements HostRuntime {
             pacedRuleIds: this.#generated?.worldEvents?.rules.filter(r => r.trigger === 'paced').map(r => r.id) ?? [],
             hasSource: this.#pacingSource !== undefined,
             id,
-            hasStatus: this.#statusSource !== undefined,
-            statusKeys: (
-              (this.#status?.definition as { statuses?: { key: string }[] } | undefined)?.statuses ?? []
-            ).map(status => status.key),
+            hasStatus: this.#statusSource !== undefined || (this.#generated?.gameplay.length ?? 0) > 0,
+            statusKeys: [
+              ...((this.#status?.definition as { statuses?: { key: string }[] } | undefined)?.statuses ?? []).map(
+                status => status.key,
+              ),
+              ...(this.#generated?.gameplay.flatMap(g => g.states?.map(s => s.key) ?? []) ?? []),
+            ],
             activities: this.#activities,
             report: this.#reportPlugin,
           },
@@ -2914,6 +3094,81 @@ export class WorldHostCore implements HostRuntime {
     })
   }
 
+  async #runStatusAutonomy(afterSeq: number, control: ExecutionCycleControl): Promise<void> {
+    const autonomy = this.#gameplay.autonomy
+    if (
+      (!this.#gameplay.status && !this.#gameplay.native) ||
+      !autonomy ||
+      this.#paused ||
+      this.#activityStepLimit ||
+      this.#abortedWork ||
+      control.signal.aborted
+    )
+      return
+    const prior = this.#autonomyCycle
+    const usedCalls = Number(prior?.autonomousCalls ?? prior?.calls ?? 0)
+    const usedReactions = Number(prior?.reactionCalls ?? 0)
+    const settings = this.#playSettings
+    const remaining = settings.autonomyNpcCalls - usedCalls
+    const remainingSeconds =
+      this.#autonomyStartedAt === undefined
+        ? settings.autonomyDeadlineSeconds
+        : Math.floor(settings.autonomyDeadlineSeconds - (performance.now() - this.#autonomyStartedAt) / 1000)
+    if (remaining < 2 || remainingSeconds < 1) return
+    const counts = new Map<CharacterId, number>()
+    const previous = (prior?.activations ?? []) as SchedulerResult['activations']
+    for (const activation of previous)
+      if (activation.result.calls > 0) counts.set(activation.characterId, (counts.get(activation.characterId) ?? 0) + 1)
+    const reactionCalls = Math.max(0, settings.autonomyReactionCalls - usedReactions)
+    await this.#application.yieldWriter(this.#address)
+    await this.#application.withExecutionResources(
+      { scope: this.#scope, address: this.#address, signal: control.signal },
+      async ({ store, createTurn }) => {
+        let due: AutonomousRole[]
+        try {
+          due = autonomy.dueForStatus(store, this.#address, afterSeq, this.#gameplay)
+        } catch (error) {
+          if (!isPluginFault(error)) throw error
+          this.#reportWakeupWarning(error)
+          return
+        }
+        if (!due.length) return
+        const bindTurn = this.#turnFactory(resolve(this.#dataDirectory, 'world.sqlite'), store, createTurn)
+        await this.#autonomousRound(
+          store,
+          bindTurn,
+          due,
+          [],
+          counts,
+          round =>
+            executeSchedulerRound({
+              round,
+              control,
+              scheduler: this.#scheduler,
+              pluginId: this.#options.plugins!.scheduler!.id,
+              context: this.#schedulerContext,
+            }),
+          {
+            ...settings,
+            autonomyNpcCalls: remaining,
+            autonomyReactionWaves: reactionCalls ? settings.autonomyReactionWaves : 0,
+            autonomyReactionCalls: reactionCalls,
+            autonomyDeadlineSeconds: remainingSeconds,
+          },
+          afterSeq,
+        )
+        const latest = this.#autonomyCycle
+        if (prior && latest && latest !== prior)
+          this.#autonomyCycle = {
+            ...latest,
+            autonomousCalls: usedCalls + Number(latest.autonomousCalls ?? latest.calls ?? 0),
+            reactionCalls: usedReactions + Number(latest.reactionCalls ?? 0),
+            activations: [...previous, ...((latest.activations ?? []) as SchedulerResult['activations'])],
+          }
+      },
+    )
+  }
+
   /** Each due character's own opportunities, then what the round left for the player to read. */
   async #autonomousRound(
     store: WorldStore,
@@ -2922,13 +3177,16 @@ export class WorldHostCore implements HostRuntime {
     extraWakeups: readonly WakeupSource[],
     counts: Map<CharacterId, number>,
     runRound: ExecutionRoundRunner,
+    settings = this.#playSettings,
+    afterSeq = this.#rootBeforeSeq,
   ): Promise<void> {
     if ((!due.length && !extraWakeups.length) || this.#paused || this.#abortedWork || !this.#continuationController)
       return
+    this.#autonomyStartedAt ??= performance.now()
     const active = this.#gameplay.activity?.current()
     const result = await runRound(
       createAutonomyRound({
-        settings: this.#playSettings,
+        settings,
         address: this.#address,
         signal: this.#continuationController.signal,
         store,
@@ -2940,7 +3198,7 @@ export class WorldHostCore implements HostRuntime {
         onWakeupWarning: fault => this.#reportWakeupWarning(fault),
         isCoreError: error => this.#callbackErrors.has(error),
         counts,
-        rootBeforeSeq: this.#rootBeforeSeq,
+        rootBeforeSeq: afterSeq,
         characterIds: this.#characterIds,
         activeParticipants: active?.game.active ? active.participants : [],
         allowConcurrent: !this.#options.serialScheduling && !active?.game.active && !this.#serialDecisions,
@@ -2991,12 +3249,14 @@ export class WorldHostCore implements HostRuntime {
       {
         entityNames: this.#entityNames,
         locationNames: this.#locationNames,
+        activityTransitionReceipts: activityTransitionReceipts(events),
       },
       (id, seq, pickup) => {
         if (held.has(id) && seq > (custody.get(id)?.seq ?? -1)) custody.set(id, { seq, pickup })
       },
     )
     this.#transcript = this.#withPauses(transcript, events)
+    this.#messages = this.#gameplay.communication ? playerMessages(view, this.#names, this.#playerId, events) : []
     this.#items = items.map(item => {
       const result = custody.get(item.id)
       return result?.pickup ? { ...item, pickupResultSeq: result.seq } : item

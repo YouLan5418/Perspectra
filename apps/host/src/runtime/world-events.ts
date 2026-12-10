@@ -489,6 +489,14 @@ export class WorldEventRuntime {
       .filter(e => e.seq <= through && e.witnesses.some(w => w.id === actor))
       .map(e => e.ruleId)
   }
+  reflectionOccurrences(through: number) {
+    if (through > this.indexed) this.index(through)
+    return [...this.occurrences.values()].map(event => ({
+      key: event.ruleId,
+      seq: event.seq,
+      witnesses: event.witnesses.map(({ id, seq }) => ({ id, seq })),
+    }))
+  }
   boardNotices(actor: string) {
     const head = this.store.head(this.address).headSeq
     this.index(head)

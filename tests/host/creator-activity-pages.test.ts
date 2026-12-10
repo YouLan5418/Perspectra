@@ -44,13 +44,19 @@ it('discovers existing activity keys, preserves imported bytes and resolves bind
   const html = 'activities/reading/letter.html',
     css = 'activities/reading/纸张.css'
   const files = [
-    { path: html, text: '<link rel="stylesheet" href="纸张.css"><main data-activity-actions></main>' },
+    {
+      path: html,
+      text: '<link rel="stylesheet" href="纸张.css"><script type="module" src="./letter.mjs"></script><main data-activity-actions></main>',
+    },
     { path: css, text: 'body { color: navy; }' },
+    { path: 'activities/reading/letter.mjs', text: "import './fold.js'" },
+    { path: 'activities/reading/fold.js', text: "document.title = '翻过信纸'" },
   ]
   for (const file of files) {
     importActivityPageFile(source, file)
     expect(importActivityPageFile(source, file)).toEqual({ path: file.path })
   }
+  expect((await activityPages(source)).files).toEqual(expect.arrayContaining(files.map(f => f.path)))
   await saveActivityPage(source, { key, base: original, page: { html } })
   await expect(saveActivityPage(source, { key, base: original, page: { html, css } })).rejects.toBeInstanceOf(
     EditConflict,
@@ -95,8 +101,9 @@ it('validates operation and image references and exports conditional assets byte
   const image = 'activities/letter.svg'
   const bytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><desc>信封</desc></svg>')
   const rule = { field: { source: 'phase' }, compare: 'eq', value: 'choice', effect: { kind: 'image', value: image } }
-  const page = { ...original, elements: [{ id: 'leave', operation: 'activity:leave', rules: [rule] }] }
+  const page = { ...original, sceneChat: true, elements: [{ id: 'leave', operation: 'activity:leave', rules: [rule] }] }
   const save = (p: unknown) => saveActivityPage(source, { key, base: original, page: p })
+  await expect(save({ ...page, sceneChat: 'yes' })).rejects.toThrow('sceneChat')
   await expect(save(page)).rejects.toThrow(/找不到页面资源/)
   importActivityPageFile(source, { path: image, base64: bytes.toString('base64') })
   await expect(save({ ...page, elements: [{ id: 'leave', operation: 'activity:missing' }] })).rejects.toThrow(
@@ -127,6 +134,9 @@ it('checks raw HTML button references after applying editor overrides', async ()
   await expect(validateExportedPages(source)).rejects.toThrow(/HTML 按钮操作/)
 })
 it('serves the bound page and local stylesheet in a real preview and preserves the plain template', async () => {
+  const path = join(source, 'frontend', original.html)
+  const markup = '<!-- 信笺 -->\n' + readFileSync(path, 'utf8')
+  writeFileSync(path, markup)
   const session = await previewActivityPage(source, { key })
   try {
     expect(session.started).toBe(true)
@@ -139,6 +149,16 @@ it('serves the bound page and local stylesheet in a real preview and preserves t
     const html = await fetch(url.origin + '/frontend/activity/' + original.html)
     expect(html.headers.get('content-security-policy')).toContain("script-src 'none'")
     expect(await html.text()).toBe(readFileSync(join(source, 'frontend', original.html), 'utf8'))
+    const active = await fetch(url.origin + '/frontend/activity/' + original.html + '?activity=' + key)
+    const csp = active.headers.get('content-security-policy')
+    expect(csp).toContain('sandbox allow-scripts;')
+    expect(csp).toContain("connect-src 'none'")
+    expect(csp).not.toContain('allow-same-origin')
+    expect(await active.text()).toMatch(
+      /^<!-- 信笺 -->\s*<!doctype html><script src="\/frontend\/activity-runtime\.js"><\/script>/i,
+    )
+    const other = await fetch(url.origin + '/frontend/activity/' + original.html + '?activity=unknown')
+    expect(other.headers.get('content-security-policy')).toContain("script-src 'none'")
     const css = await fetch(url.origin + '/frontend/activity/' + original.css)
     expect(css.headers.get('content-type')).toMatch(/^text\/css/)
     expect(await css.text()).toBe(readFileSync(join(source, 'frontend', original.css), 'utf8'))

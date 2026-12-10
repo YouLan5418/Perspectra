@@ -19,7 +19,7 @@ export type StatusSource =
   /** `pause` marks a round the player let pass without saying or doing anything. */
   | { kind: 'round'; round: number; pause?: true }
   /** Input-independent execution-cycle settlement; never counts as a player round. */
-  | { kind: 'cycle'; cycleId: string }
+  | { kind: 'cycle'; cycleId: string; activityKey?: string }
   /** Something the author's pacing script made happen; also its record, even with no changes. */
   | { kind: 'beat'; beatId: string }
 /** `description` is the author's result text for an operation; round and initial events have none. */

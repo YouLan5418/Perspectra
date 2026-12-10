@@ -40,7 +40,8 @@ export async function routeGameplayInput(input: {
 }): Promise<GameplayInputOutcome | undefined> {
   const { gameplay, status, worldPath, address, playerId, manifest, publicationCharacters, text, key, inActivity } =
     input
-  if (inActivity) {
+  // SMS uses the delivery rulebook below, which also enforces the foreground activity's policy.
+  if (inActivity && !text.startsWith('/message ')) {
     let speechListeners: readonly string[] = []
     // A refusal throws: an activity commits nothing for a rejected player action.
     if (text.startsWith('/act ')) {

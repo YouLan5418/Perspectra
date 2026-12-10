@@ -35,12 +35,13 @@ const GROUP_PROMPT =
   'Never rewrite atoms or infer that reported/planned/narrated actions happened. ' +
   'Labels are grouping hints only. If a connection is unclear make separate episodes.'
 const CONSOLIDATE_PROMPT =
-  'Form revisable SUBJECTIVE Observations for one character from Episodes and their Event Atoms. ' +
+  'Form revisable SUBJECTIVE Observations for one character (ownerCharacterId) from Episodes and their Event Atoms. ' +
   'Return JSON {"observations":[{"observation_id":null,"text":"subjective understanding",' +
   '"supporting_atom_ids":["..."],"contradicting_atom_ids":["..."]}]}. ' +
+  'Always preserve perspective cleanly: identify each actor explicitly by name or ID (never write "我" for character:player or another speaker inside ownerCharacterId\'s observations). ' +
   'An existing observation_id updates that understanding. Re-read its ORIGINAL atoms, not just its old summary. ' +
   'Cite only atoms that support or challenge this particular understanding, not an entire Episode. ' +
-  'Prefer durable preferences/relationship impressions/uncertainties over timeline recaps. ' +
+  'Prefer durable preferences/relationship impressions/promises/items/uncertainties with exact names over vague timeline recaps. ' +
   'Repeated speech/narration/player-input from one source is not independent corroboration or repeated experience. ' +
   'Preserve speakers, negation, uncertainty, reports versus observation, intention versus execution. ' +
   'An Episode never establishes that all its actions happened. No motive or causal assertion without evidence. ' +
@@ -233,6 +234,7 @@ export async function consolidate(doc: WorldJsonObject, utility: MemoryUtility):
   const answer = await utility(
     CONSOLIDATE_PROMPT,
     memoryJson({
+      ownerCharacterId: object(doc.scope).characterId!,
       episodes: doc.episodes ?? [],
       atoms: facts,
       existingObservationsWithEvidence: existing,

@@ -106,6 +106,7 @@ export function projectPlayerView(state: HostState): PlayerView {
                 ? { kind: 'self', id: targetId, name: state.world.playerName }
                 : { kind: target.kind === 'character' ? 'character' : 'item', id: targetId, name: name(targetId) },
           ...(inputs ? { argumentSchema: inputs } : {}),
+          ...(option.messageAttachment === true ? { messageAttachment: true } : {}),
           ...(characterArguments.length ? { characterArguments } : {}),
         })
       }
@@ -126,6 +127,7 @@ export function projectPlayerView(state: HostState): PlayerView {
   const activities = state.activities ?? (state.activity ? [state.activity] : [])
   const foreground = activities.some(activity => (activity.game as WorldJsonObject | undefined)?.active === true)
   for (const activity of activities) {
+    if (activity.waitingForChild === true) continue
     const active = (activity.game as WorldJsonObject | undefined)?.active === true
     if (!active && foreground) continue
     // The host checks the author's start conditions against its current snapshot.
@@ -218,7 +220,10 @@ export function projectPlayerView(state: HostState): PlayerView {
   const background = state.busy && state.background === true
   const activityGame = state.activity?.game as WorldJsonObject | undefined
   const expressionPolicy = activityGame?.active ? (state.activity?.policy as WorldJsonObject | undefined) : undefined
-  if (activityGame?.active && activityGame.turn !== (state.activity!.participants as string[])[0]) {
+  if (
+    activityGame?.active &&
+    (state.activityStepLimit || activityGame.turn !== (state.activity!.participants as string[])[0])
+  ) {
     const action: HostAction = {
       actionType: 'interact',
       parameters: {
@@ -229,9 +234,9 @@ export function projectPlayerView(state: HostState): PlayerView {
     }
     actions.push({
       id: optionId(action),
-      label: '再次请求角色处理',
+      label: state.activityStepLimit ? '继续日程' : '再次请求角色处理',
       action,
-      kind: 'manage',
+      kind: state.activityStepLimit ? 'activity' : 'manage',
       target: activityTarget(state.activity!),
     })
   }
@@ -365,6 +370,7 @@ export function projectPlayerView(state: HostState): PlayerView {
               fontSize: state.playerSettings.reading.fontSize,
               lineHeight: state.playerSettings.reading.lineHeight,
               autoFollow: state.playerSettings.reading.autoFollow,
+              ...(state.playerSettings.reading.playView ? { playView: state.playerSettings.reading.playView } : {}),
               ...(state.playerSettings.reading.autoSpeed === undefined
                 ? {}
                 : { autoSpeed: state.playerSettings.reading.autoSpeed }),
@@ -413,6 +419,7 @@ export function projectPlayerView(state: HostState): PlayerView {
         }
       : {}),
     items: (state.items ?? []).map(item => ({ ...item })),
+    ...(state.messages?.length ? { messages: state.messages } : {}),
     history: state.transcript.map(line => ({
       seq: line.seq,
       speaker: line.speaker,
@@ -420,6 +427,8 @@ export function projectPlayerView(state: HostState): PlayerView {
       text: line.text,
       player: line.player,
       ...(line.interactionReceipt && { interactionReceipt: true as const }),
+      ...(line.sceneNotice && { sceneNotice: true as const }),
+      ...(line.sceneSpeech && { sceneSpeech: true as const }),
       ...(line.segments === undefined ? {} : { segments: line.segments }),
       ...(line.pause ? { pause: true as const } : {}),
     })),

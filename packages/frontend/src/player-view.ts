@@ -74,7 +74,13 @@ export interface PlayerView {
   feedback?: { phase: string; message: string }
   settings?: {
     inputCharacters: number
-    reading: { fontSize: number; lineHeight: number; autoFollow: boolean; autoSpeed?: number }
+    reading: {
+      fontSize: number
+      lineHeight: number
+      autoFollow: boolean
+      autoSpeed?: number
+      playView?: 'stage' | 'chat'
+    }
     audio?: { volume: number; muted: boolean; voiceEnabled: boolean }
     /** The player's chosen appearance for the stage; absent means follow the system. */
     appearance?: 'system' | 'light' | 'dark'
@@ -125,11 +131,22 @@ export interface PlayerView {
     holderId?: string
     holderName?: string
   }[]
+  messages?: {
+    id: string
+    seq: number
+    contactId: string
+    name: string
+    outgoing: boolean
+    text: string
+    attachment?: string
+  }[]
   history: {
     seq: number
     speaker: string
     speakerId?: CharacterId
     interactionReceipt?: true
+    sceneNotice?: true
+    sceneSpeech?: true
     text: string
     player: boolean
     segments?: readonly import('@perspectra/sdk/contracts').ExpressionSegment[]
@@ -153,6 +170,7 @@ export interface PlayerView {
     argumentSchema?: WorldJsonObject
     /** Inputs among `argumentSchema` that name a character in the player's scene. */
     characterArguments?: string[]
+    messageAttachment?: boolean
     participantSelection?: { min: number; max: number; candidates: { id: string; name: string }[] }
   }[]
 }
@@ -166,6 +184,7 @@ export const PLAYER_VIEW_PATCH_FIELDS = [
   'responders',
   'expression',
   'actions',
+  'messages',
   'tailRound',
   'settings',
   'activityStage',

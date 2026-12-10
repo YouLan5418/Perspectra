@@ -108,6 +108,7 @@ export function officialLlmProvider(
           const raw = transport
             ? await sendFor(characterId)!(characterId, call as ChatCall, portrayal.presets.get(characterId)!, signal)
             : await providerFor(characterId).decide(call as ChatCall, signal)
+          if (call.purpose === 'reflection') return raw
           return presetOutput(
             raw as WorldJsonValue,
             portrayal.presets.get(characterId)!,

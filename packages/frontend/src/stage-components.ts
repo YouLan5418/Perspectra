@@ -56,6 +56,7 @@ export const COMPONENT_SCRIPT = String.raw`
    if(currentComponents.identity){
      node('characters').dataset.packIdentity='true';
      for(const label of document.querySelectorAll('.character-name'))componentAppearance(label,currentComponents.identity);
+     placeCharacterButtons();
    }
    if((placed(settings.location)||placed(settings.location?.narrow))&&!locationGroup){
      const heading=node('scene').closest('h2');
@@ -74,17 +75,18 @@ export const COMPONENT_SCRIPT = String.raw`
  }
  function placeComponents(contextVisible){
    const {inventory,nearby}=currentComponents;
+   const chat=inChat();
    const entries=[];
    const active=document.activeElement;
    for(const [id,elementId,,fallback] of navigationParts){
      const style=currentComponents[id];
      if(!style&&!(id==='inventory'&&nearby)&&!(id==='nearby'&&inventory))continue;
      const element=id==='location'?locationGroup:node(elementId);
-     if(id!=='inventory'&&id!=='nearby'&&!placed(style)){
+     if(id!=='inventory'&&id!=='nearby'&&(chat||!placed(style))){
        if(nativePositions.has(element))entries.push({element,slot:'native',order:0});
        continue;
      }
-     const slot=id==='inventory'&&!node('action-panel').hidden?'index':style?.anchor||fallback;
+     const slot=chat?fallback:id==='inventory'&&!node('action-panel').hidden?'index':style?.anchor||fallback;
      entries.push({element,slot,order:style?.order??5});
    }
    if(!entries.length)return;
@@ -97,7 +99,7 @@ export const COMPONENT_SCRIPT = String.raw`
      }
      for(const [slot,parent] of Object.entries(componentSlots)){
        const group=entries.filter(row=>row.slot===slot).sort((a,b)=>a.order-b.order);
-       let before=null;
+       let before=slot==='story'?node('character-buttons'):null;
        for(const {element} of group.reverse()){placeNode(parent,element,before);before=element}
      }
    }
@@ -114,7 +116,7 @@ export const COMPONENT_STYLE = String.raw`
 [data-stage-component][data-pack-tone="indigo"]{--pack-fill:#ecebfa;--pack-ink:#34346d;--pack-edge:#8582ac}
 button[data-stage-component][data-pack-tone]{background:var(--pack-fill);color:var(--pack-ink);border:1px solid var(--pack-edge)}
 button[data-stage-component][data-pack-tone]:is(:hover,[aria-expanded="true"]):not(:disabled),
-.portrait.speaking .character-name[data-pack-tone]{background:var(--pack-ink);color:var(--pack-fill)}
+.portrait .character-name.speaking[data-pack-tone]{background:var(--pack-ink);color:var(--pack-fill)}
 button[data-stage-component][data-pack-shape="soft"]{border-radius:9px}
 button[data-stage-component][data-pack-shape="pill"]{border-radius:999px}
 button[data-stage-component][data-pack-size="large"]{min-height:48px;--nameplate-height:48px}

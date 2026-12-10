@@ -84,6 +84,7 @@ import { CycleHookFault, WorldExecutionEngine } from './execution-engine.ts'
 import { GameplayRuntime } from './gameplay-runtime.ts'
 import { gameplayWorldView } from './world-view.ts'
 import { executeWorldRound, validateWorldRoundEffects } from './world-round-execution.ts'
+import { settleReflections } from './character-reflection.ts'
 import type { ExecutionCycleBudget, HostServices } from '@perspectra/sdk'
 
 /** Every application entrance rechecks the active branch's registered gameplay, including existing player APIs. */
@@ -504,6 +505,7 @@ export class WorldApplication {
     readonly availableServices: readonly (keyof HostServices)[]
     readonly projectWorld?: import('./gameplay-runtime.ts').GameplayRuntimeOptions['projectWorld']
     readonly projectKnownStatus?: import('./gameplay-runtime.ts').GameplayRuntimeOptions['projectKnownStatus']
+    readonly messageChannel?: import('./gameplay-runtime.ts').GameplayRuntimeOptions['messageChannel']
     readonly rollDice?: import('./gameplay-runtime.ts').GameplayRuntimeOptions['rollDice']
   }): Promise<GameplayRuntime> {
     this.#assertOpen()
@@ -526,6 +528,7 @@ export class WorldApplication {
         options.projectWorld ??
         ((events, actorId) => gameplayWorldView(this.options.worldPath, address, manifest, events, actorId)),
       ...(options.projectKnownStatus ? { projectKnownStatus: options.projectKnownStatus } : {}),
+      ...(options.messageChannel ? { messageChannel: options.messageChannel } : {}),
       ...(options.rollDice ? { rollDice: options.rollDice } : {}),
       read: async () => {
         this.#assertOpen()
@@ -1184,6 +1187,13 @@ export class WorldApplication {
       this.runtimeMetrics.recordSessionDeliveryFailure()
       throw error
     }
+  }
+
+  /** Host-only reflection after committed triggers. */
+  async settleReflections(input: Omit<Parameters<typeof settleReflections>[0], 'store' | 'leases'>): Promise<number> {
+    const branch = await this.#branch(input.address)
+    branch.kernel.yieldWriter()
+    return settleReflections({ ...input, store: branch.store.store, leases: branch.store.leases })
   }
 
   /** Yield only the writer lease; the next write operation resumes the same branch components. */

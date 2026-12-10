@@ -329,6 +329,9 @@ it('uses the declared opening line for a manual start, and the notice still wins
     requestId: 'manual',
   })
   expect(openingsOf(manual)).toEqual(['character:companion：other开始。', PLAYER + '：同伴把骰子推到你面前。'])
+  expect((await manual.runtime.state()).transcript).toContainEqual(
+    expect.objectContaining({ speaker: '旁白', text: '同伴把骰子推到你面前。' }),
+  )
   expect(JSON.stringify(manual.inputs)).not.toContain('骰子推到你面前')
 
   const auto = await fixture({ other: "() => ({ when: [true], notice: '同伴朝你走了过来。' })" }, false, {
@@ -336,6 +339,9 @@ it('uses the declared opening line for a manual start, and the notice still wins
   })
   await auto.runtime.submit('/status wait {}')
   expect(openingsOf(auto)).toEqual(['character:companion：other开始。', PLAYER + '：同伴朝你走了过来。'])
+  expect((await auto.runtime.state()).transcript).toContainEqual(
+    expect.objectContaining({ speaker: '旁白', text: '同伴朝你走了过来。' }),
+  )
 
   // An empty opening is an author error caught when the pack loads.
   await expect(fixture({}, false, { other: '' })).rejects.toThrow()

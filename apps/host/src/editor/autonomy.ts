@@ -26,10 +26,9 @@ const schema: ConfigField = {
   properties: {
     characters: {
       type: 'array',
-      maxItems: 8,
       items: {
         type: 'object',
-        required: ['characterId', 'triggers', 'everyPlayerTurns', 'opportunities', 'locationIds', 'interactions'],
+        required: ['characterId', 'triggers', 'opportunities', 'locationIds', 'interactions'],
         properties: {
           characterId: text,
           triggers: {
@@ -42,11 +41,19 @@ const schema: ConfigField = {
                 trigger('移动', { actionType: { const: 'move' } }, ['actionType']),
                 trigger('交互', { actionType: { const: 'interact' }, definitionId: text }, ['actionType']),
                 trigger('活动操作', { activityKey: text, operation: text }, ['activityKey', 'operation']),
+                {
+                  title: '状态变迁',
+                  type: 'object',
+                  properties: { statusKey: { ...text, title: '状态键' }, from: {}, to: {} },
+                  required: ['statusKey'],
+                  additionalProperties: false,
+                },
               ],
             },
           },
           everyPlayerTurns: interval,
           opportunities: interval,
+          waitForDecision: { type: 'boolean', title: '等待角色决定后再开放输入' },
           interactions: ids,
           locationIds: { ...ids, minItems: 1 },
           targetIds: ids,
@@ -78,12 +85,13 @@ export async function autonomyBook(source: string) {
       for (const op of d.operations) if (!op.activity) operations.set(op.id, op.ui?.label ?? op.id)
     if (pack.plugins?.['official-communication']) operations.set(MESSAGE_DEFINITION_ID, '发送消息')
     for (const a of activities) for (const op of a.operations) operations.set(activityOperationId(op.id), op.name)
-    const { operations: status, warning } = editorStatusOperations(root, pack, content)
+    const { operations: status, statuses, warning } = editorStatusOperations(root, pack, content)
     for (const op of status) operations.set('status:' + op.id, op.label)
     return {
       ...book,
       schema,
       activityMenus: activities,
+      statusKeys: statuses.map(definition => ({ id: definition.key, name: definition.label })),
       operations: [...operations].map(([id, name]) => ({ id, name })),
       warning,
     }
@@ -131,6 +139,12 @@ export function saveAutonomy(source: string, body: Record<string, unknown>) {
           ? original.map(configObject).find(r => r.characterId === role.characterId)?.triggers
           : undefined
         for (const trigger of role.triggers) {
+          if (
+            'statusKey' in trigger &&
+            !book.warning &&
+            !book.statusKeys.some(option => option.id === trigger.statusKey)
+          )
+            throw new TypeError('找不到自主触发状态：' + trigger.statusKey)
           if (!('activityKey' in trigger)) continue
           if (
             book.activityMenus.some(

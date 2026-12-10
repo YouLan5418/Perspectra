@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { FRONTEND_SDK, defaultFrontendAssets } from '@perspectra/frontend'
 import { officialStageRenderers } from '../official-bundle.ts'
 import type { PackWeb } from './pack-frontend.ts'
+import { ACTIVITY_PAGE_RUNTIME } from './activity-page-runtime.ts'
 import { readFileSync } from 'node:fs'
 
 const DEFAULT_STYLESHEET = '<link rel="stylesheet" href="/frontend/default.css">'
@@ -31,6 +32,7 @@ export function frontendAsset(
   const builtins: Record<string, { contentType: string; bytes: string | Buffer }> = {
     '/frontend/assets/gpt-6.png': { contentType: 'image/png', bytes: defaultPortrait },
     '/frontend/sdk.js': { contentType: 'text/javascript; charset=utf-8', bytes: FRONTEND_SDK },
+    '/frontend/activity-runtime.js': { contentType: 'text/javascript; charset=utf-8', bytes: ACTIVITY_PAGE_RUNTIME },
     // A pack that only restyles the stage adds its theme.css after the stage's own styles.
     '/frontend/default.html': {
       contentType: 'text/html; charset=utf-8',
@@ -78,9 +80,24 @@ export function frontendAsset(
   const trusted =
     "default-src 'none'; sandbox allow-scripts allow-same-origin; script-src 'self' 'unsafe-inline' 'unsafe-eval' http: https:; style-src 'self' 'unsafe-inline' http: https:; img-src 'self' data: blob: http: https:; font-src 'self' data: http: https:; media-src 'self' blob: http: https:; connect-src http: https:; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors " +
     hostOrigin
-  // The Host can populate declarative fields, while authored HTML can only load local presentation assets.
+  const activityKey = url.searchParams.get('activity')
+  const boundDocument =
+    activityAsset &&
+    activityKey &&
+    pack?.activityPages &&
+    Object.hasOwn(pack.activityPages, activityKey) &&
+    path === '/frontend/activity/' + pack.activityPages[activityKey]!.html
+  const activityScripts = boundDocument
+    ? "sandbox allow-scripts; script-src 'unsafe-inline' " +
+      origin +
+      '/frontend/activity-runtime.js ' +
+      origin +
+      '/frontend/activity/activities/;'
+    : "sandbox; script-src 'none';"
   const activityCsp =
-    "default-src 'none'; sandbox allow-same-origin; script-src 'none'; style-src 'unsafe-inline' " +
+    "default-src 'none'; " +
+    activityScripts +
+    " connect-src 'none'; worker-src 'none'; style-src 'unsafe-inline' " +
     origin +
     '/frontend/activity/activities/; img-src ' +
     origin +
@@ -97,7 +114,13 @@ export function frontendAsset(
     return true
   }
   response.setHeader('content-type', asset.contentType)
-  response.end(asset.bytes)
+  if (boundDocument) {
+    // Initialize the page API before any authored script, preserving the HTML document's rendering mode.
+    const boot = '<script src="/frontend/activity-runtime.js"></script>'
+    const html = asset.bytes.toString()
+    const prolog = /^(?:\s|<!--[\s\S]*?-->)*(?:<!doctype\s+html\b[^>]*>)?/i
+    response.end(html.replace(prolog, prefix => prefix + boot))
+  } else response.end(asset.bytes)
   return true
 }
 

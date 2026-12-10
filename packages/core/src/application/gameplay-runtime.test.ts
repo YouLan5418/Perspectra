@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
-import { GameplayScript } from '@perspectra/providers/activities'
+import { createActivityInstance, GameplayScript } from '@perspectra/providers/activities'
 import type { ContentGameplay } from '@perspectra/sdk'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -21,6 +21,7 @@ import { WorldStore } from '@perspectra/core/store'
 import {
   defineGameplay,
   defineOperation,
+  bindNativeGameplay,
   nativeGameplay,
   type ActivityHooks,
   type GameplayComputation,
@@ -128,8 +129,22 @@ it('starts official-style definitions through the public activity API with a fre
   const f = await fixture()
   let startAllowed = false
   const initialized = vi.fn()
+  const settled = vi.fn(() => [])
   const hooks: ActivityHooks = {
-    definition: { title: 'table', npcIds: [npc], operations: [] },
+    definition: {
+      title: 'table',
+      npcIds: [npc],
+      points: ['table-settled'],
+      steps: ['draw'],
+      operations: [
+        {
+          id: 'settle',
+          label: '结算',
+          requiresTurn: true,
+          schema: { type: 'object', properties: {}, additionalProperties: false },
+        },
+      ],
+    },
     phases: ['ready'],
     initialize: input => (
       initialized(),
@@ -150,14 +165,60 @@ it('starts official-style definitions through the public activity API with a fre
       narration: true,
       move: false,
       interactions: [],
-      operations: [],
+      operations: ['settle'],
     }),
-    resolve: () => ({ rejectReason: 'none' }),
+    resolve: state => ({
+      game: state.game,
+      description: '已结算',
+      audience: 'self',
+      points: [{ id: 'table-settled' }],
+    }),
+    advance: state => ({ step: 'draw', result: { game: state.game, description: '摸牌', audience: 'self' } }),
     schedule: () => ({ kind: 'wait' }),
     onOutcome: () => ({}),
   }
+  const entry = { key: 'table', activity: hooks }
+  const generated = nativeGameplay({ id: 'test:table', version: '1', dataVersion: 1, activities: [entry] })
+  const bound = bindNativeGameplay(generated, {
+    activities: { entries: [createActivityInstance(entry)], select: () => undefined, chooseAutoStart: () => undefined },
+  })
   f.gameplay.register(
-    nativeGameplay({ id: 'test:table', version: '1', dataVersion: 1, activities: [{ key: 'table', activity: hooks }] }),
+    {
+      ...bound,
+      states: [
+        {
+          key: 'tablestarts',
+          label: '开局次数',
+          owner: 'public',
+          type: 'number',
+          activities: ['table'],
+          schema: { type: 'number' },
+          alwaysKnown: true,
+          playerTruth: false,
+          bar: false,
+        },
+      ],
+      initializeState: ({ characterIds }) => ({
+        public: { tablestarts: 0 },
+        characters: Object.fromEntries(characterIds.map(id => [id, {}])),
+      }),
+      activityHooks: [
+        { activityKey: 'table', point: 'table-settled', derive: settled },
+        {
+          activityKey: 'table',
+          point: 'lifecycle.start',
+          derive: ({ candidate }) => [
+            {
+              kind: 'status',
+              changes: [
+                { holderId: null, key: 'tablestarts', value: Number(statusObject(candidate.public).tablestarts) + 1 },
+              ],
+              reveals: [],
+            },
+          ],
+        },
+      ],
+    },
     {},
   )
   await f.gameplay.initialize()
@@ -170,6 +231,13 @@ it('starts official-style definitions through the public activity API with a fre
   expect(await f.gameplay.startActivity(principal, 'table', [npc])).toMatchObject({ status: 'accepted' })
   const first = activityProgress(f.events()).get('table')!
   expect(first.participants).toEqual([player, npc])
+  expect(f.events().findLast(event => event.eventType === 'status.updated')?.data).toMatchObject({
+    source: { activityKey: 'table' },
+    changes: [{ key: 'tablestarts', value: 1 }],
+  })
+  expect(f.gameplay.activityHooks('table').advance?.(first, {}, null)).toMatchObject({ step: 'draw' })
+  expect(await f.gameplay.executePlayer(principal, 'activity:table:settle', {})).toMatchObject({ status: 'accepted' })
+  expect(settled).toHaveBeenCalledOnce()
   await f.gameplay.controlActivity(principal, 'table', 'escape')
   expect(await f.gameplay.startActivity(principal, 'table', [npc])).toMatchObject({ status: 'accepted' })
   expect(activityProgress(f.events()).get('table')!.id).not.toBe(first.id)
@@ -1131,6 +1199,7 @@ it('runs native activity lifecycle and projects each participant private materia
   const derive = vi.fn((_input: GameplayAfterActionInput<InvestigationState, WorldJsonValue>) => [])
   const cycleHook = vi.fn((_input: GameplayCycleEndInput<InvestigationState>) => [])
   const outsideHook = vi.fn((_input: GameplayCycleEndInput<Empty>) => [])
+  const pointHook = vi.fn(() => [])
   const { npc: _operationDescription, ...activitySearch } = searchOperation
   const definition = {
     ...investigationGameplay,
@@ -1139,6 +1208,7 @@ it('runs native activity lifecycle and projects each participant private materia
     activities: [
       {
         ...original,
+        points: ['search-settled'],
         formatResult: formatActivity,
         initialize: (input: Parameters<typeof original.initialize>[0]) => {
           const state = original.initialize(input)
@@ -1176,14 +1246,25 @@ it('runs native activity lifecycle and projects each participant private materia
               game: { ...state.game, phase: 'after-search', turn: npc },
             },
           }
-          return { ...result, effects: [...result.effects, effect] }
+          return {
+            ...result,
+            effects: [...result.effects, effect],
+            points: [{ id: 'search-settled', data: { room: 'archive' } }],
+          }
         },
       },
       inspectOperation,
     ] as const,
   }
   f.gameplay.register(definition, config)
-  f.gameplay.register({ ...empty('outside:observer'), onCycleEnd: outsideHook }, {})
+  f.gameplay.register(
+    {
+      ...empty('outside:observer'),
+      onCycleEnd: outsideHook,
+      activityHooks: [{ activityKey: original.key, point: 'search-settled', derive: pointHook }],
+    },
+    {},
+  )
   await f.gameplay.initialize()
   expect(
     (
@@ -1272,6 +1353,15 @@ it('runs native activity lifecycle and projects each participant private materia
   ).toBe('accepted')
   await f.gameplay.controlActivity('principal:player', original.key, 'escape')
   expect(formatActivity).toHaveBeenCalledOnce()
+  expect(pointHook).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      point: 'search-settled',
+      activityKey: original.key,
+      toPhase: 'after-search',
+      data: { room: 'archive' },
+    }),
+  )
+  expect(JSON.stringify(pointHook.mock.calls)).not.toMatch(/NPC_NOTE|PLAYER_NOTE|INTERNAL_ANSWER/)
   expect(formatActivity.mock.calls[0]![0]).toMatchObject({
     actorId: player,
     recipientId: player,

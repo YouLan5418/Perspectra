@@ -10,7 +10,12 @@ import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { brandId, resolutionAuthority } from '@perspectra/sdk/contracts'
 import { WorldBranchComponentFactory } from '@perspectra/core'
 import { compileWorldPackSource } from '@perspectra/world-pack'
-import { createCoreRulebookRegistry, type CompiledWorldManifest } from '@perspectra/core/kernel'
+import {
+  createCoreRulebookRegistry,
+  currentLocation,
+  currentSceneDecisionStates,
+  type CompiledWorldManifest,
+} from '@perspectra/core/kernel'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import type { HostState } from '../../apps/host/src/runtime/http-server.ts'
 import { frontendActionRequest } from '../../packages/frontend/src/player-view.ts'
@@ -35,7 +40,11 @@ afterEach(async () => {
   }
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
 })
-async function fixture(secondHook = '', dynamic?: { min: number; max: number; candidates?: string[] }) {
+async function fixture(
+  secondHook = '',
+  dynamic?: { min: number; max: number; candidates?: string[] },
+  extras: { firstHook?: string; thirdHook?: string; gameplay?: string; status?: string } = {},
+) {
   const root = mkdtempSync(join(tmpdir(), 'multi-activity-'))
   roots.push(root)
   const pack = join(root, 'pack'),
@@ -46,7 +55,8 @@ async function fixture(secondHook = '', dynamic?: { min: number; max: number; ca
     'const answer = 1 + Math.floor(Math.random() * 100);',
     'const answer = 73;',
   )
-  for (const key of ['guess', 'other'])
+  const keys = extras.thirdHook !== undefined ? ['guess', 'other', 'third'] : ['guess', 'other']
+  for (const key of keys)
     writeFileSync(
       join(pack, 'scripts/activities', key + '.js'),
       original
@@ -55,7 +65,7 @@ async function fixture(secondHook = '', dynamic?: { min: number; max: number; ca
         .replace(
           'private: { [playerId]: {}, [npcId]: {} }',
           "private: { [playerId]: {}, [npcId]: { secret:'" + key + "-npc-secret' } }",
-        ) + (key === 'other' ? secondHook : ''),
+        ) + (key === 'other' ? secondHook : key === 'guess' ? (extras.firstHook ?? '') : (extras.thirdHook ?? '')),
     )
   if (dynamic) {
     const file = join(pack, 'scripts/activities/other.js')
@@ -68,8 +78,15 @@ async function fixture(secondHook = '', dynamic?: { min: number; max: number; ca
     )
   }
   const manifest = JSON.parse(readFileSync(join(pack, 'worldpack.source.json'), 'utf8'))
-  manifest.assetFiles = ['scripts/activities/guess.js', 'scripts/activities/other.js']
-  delete manifest.scripts
+  manifest.assetFiles = keys.map(key => 'scripts/activities/' + key + '.js')
+  if (extras.gameplay) {
+    writeFileSync(join(pack, 'scripts/gameplay.cjs'), extras.gameplay)
+    manifest.assetFiles.push('scripts/gameplay.cjs')
+  } else delete manifest.scripts
+  if (extras.status) {
+    writeFileSync(join(pack, 'scripts/status.js'), extras.status)
+    manifest.assetFiles.push('scripts/status.js')
+  }
   writeFileSync(join(pack, 'worldpack.source.json'), JSON.stringify(manifest))
   const inputs: WorldJsonObject[] = []
   const hooks: { onModel?: () => Promise<void> } = {}
@@ -162,6 +179,634 @@ it('keeps the mounted application through activity handoffs and tail backups', a
   expect(creates).not.toHaveBeenCalled()
 })
 
+const rehearsal = `
+  activityScript.definition.handoff = { phase: 'playing', enter: 'pass', target: 'guess', label: '听林遥试奏' };
+  const previousResolve = activityScript.resolve;
+  activityScript.resolve = (state, actor, op, ...rest) => {
+    if (op !== 'pass') return previousResolve(state, actor, op, ...rest);
+    return { game: { ...state.game, phase: 'after-solo', round: state.game.round + 1 }, description: '合排来到中场。', audience: 'self' };
+  };
+`
+const automaticRehearsal = rehearsal + 'activityScript.definition.handoff.autoEnter = true;'
+
+const lessonPoint = `
+  activityScript.definition.points = ['lesson-settled'];
+  const settle = activityScript.resolve;
+  activityScript.resolve = (...args) => {
+    const result = settle(...args);
+    return args[2] === 'pass' ? {...result, points: [{id:'lesson-settled',data:{course:'algebra'}}]} : result;
+  };
+`
+
+const pointGameplay = (fail = false) => `
+  const subscriptions = [
+    ['other','lifecycle.start'], ['other','phase.leave'], ['other','phase.enter'],
+    ['other','day-started'], ['other','lesson-settled'], ['other','draw-settled'],
+    ['other','lifecycle.suspend'], ['guess','lifecycle.start'],
+    ['guess','lifecycle.finish'], ['other','lifecycle.resume']
+  ];
+  function observe(input) {
+    if (/-npc-secret|-internal-secret|HIDDEN-NPC-CARD/.test(JSON.stringify(input)))
+      throw new Error('unauthorized activity data');
+    if (${fail} && input.point === 'lesson-settled') throw new Error('lesson hook failed');
+    return [{kind:'event',event:{eventType:'observation.upsert',eventVersion:1,data:{
+      value:{observerId:'character:player',content:{hookPoint:input.point,activity:input.activityKey,
+        cause:input.cause,phase:input.toPhase, ...input.data}}
+    }}}];
+  }
+  module.exports={id:'test-activity-points',version:'1',dataVersion:1,requiredServices:[],
+    configSchema:{type:'object',properties:{},required:[],additionalProperties:false},operations:[],
+    activityHooks:subscriptions.map(([activityKey,point])=>({activityKey,point,derive:observe}))};
+`
+
+it('derives lifecycle and custom point effects across a nested publication and return', async () => {
+  const f = await fixture(rehearsal + lessonPoint, undefined, {
+    gameplay: pointGameplay(),
+    firstHook: `
+      const initialize = activityScript.initialize;
+      activityScript.initialize = input => ({...initialize(input),turn:input.npcIds[0]});
+      activityScript.simulate = () => ({decision:'publish',segments:[{type:'speech',text:'试奏结束了。'}]});
+      activityScript.onPublished = state => ({...state.game,active:false,turn:null,phase:'finished'});
+    `,
+  })
+  await choose(f.runtime, '开始 other')
+  const returned = await choose(f.runtime, '听林遥试奏')
+  expect(returned.activity).toMatchObject({ activityKey: 'other', game: { phase: 'after-solo', active: true } })
+  const observations = f.events().flatMap(event => {
+    if (event.eventType !== 'observation.upsert') return []
+    const content = ((event.data as WorldJsonObject).value as WorldJsonObject).content as WorldJsonObject
+    return content?.hookPoint ? [content] : []
+  })
+  expect(observations.map(event => event.hookPoint)).toEqual([
+    'lifecycle.start',
+    'phase.enter',
+    'phase.leave',
+    'phase.enter',
+    'lesson-settled',
+    'lifecycle.suspend',
+    'lifecycle.start',
+    'lifecycle.finish',
+    'lifecycle.resume',
+  ])
+  expect(observations[4]).toMatchObject({ activity: 'other', course: 'algebra' })
+  expect(observations.slice(5).map(event => event.cause)).toEqual(['nested', 'nested', 'operation', 'nested'])
+})
+
+it.each([true, false])('checks activity start hook world views and declared automatic movers (%s)', async declared => {
+  const f = await fixture('activityScript.autoStart = (_truth, _world, previous) => ({when:[!previous]});', undefined, {
+    gameplay: `
+      module.exports={id:'test-start-movement',version:'1',dataVersion:1,requiredServices:[],
+        configSchema:{type:'object',properties:{},required:[],additionalProperties:false},operations:[],
+        physicalEffects:{characters:${JSON.stringify(declared ? ['character:friend'] : [])},entities:[]},
+        afterAction({operationId}) { if(operationId==='activity:start') throw new Error('unexpected afterAction'); return []; },
+        activityHooks:[{
+          activityKey:'other',point:'lifecycle.start',
+          derive({beforeWorld,candidateWorld}) {
+            const fromLocationId = candidateWorld.characters['character:friend'].locationId;
+            if (fromLocationId !== beforeWorld.characters['character:friend'].locationId ||
+                candidateWorld.characters['character:friend'].lifecycle !== 'active') throw new Error('bad world views');
+            return [{kind:'event',event:{eventType:'character.moved',eventVersion:1,data:{
+              characterId:'character:friend',fromLocationId,toLocationId:'location:back-room'
+            }}}];
+          }
+        }]};
+    `,
+  })
+  const after = await f.runtime.submit('开始今天的排练吧。')
+  expect(after.error).toBe(!declared)
+  expect(currentLocation(f.events(), 'character:friend')).toBe(declared ? 'location:back-room' : 'location:front-room')
+  expect(f.events().some(event => event.eventType === 'activity.updated')).toBe(declared)
+})
+
+it('rolls back the activity update and other proposals when a point hook fails', async () => {
+  const f = await fixture(rehearsal + lessonPoint, undefined, { gameplay: pointGameplay(true) })
+  const before = await choose(f.runtime, '开始 other')
+  const after = await choose(f.runtime, '听林遥试奏').catch(() => f.runtime.state())
+  expect(after.activity).toEqual(before.activity)
+  expect(f.events().filter(event => event.eventType === 'activity.updated')).toHaveLength(1)
+  expect(f.events().some(event => JSON.stringify(event.data).includes('lesson-settled'))).toBe(false)
+})
+
+it.each(['manual', 'automatic'])(
+  'runs a %s day opening, waits for the nested story, then settles the evening once',
+  async start => {
+    const f = await fixture(
+      `
+    activityScript.definition.steps = ['start-day', 'attend-class', 'run-evening'];
+    activityScript.definition.points = ['day-started', 'lesson-settled'];
+    activityScript.definition.handoff = {phase:'after-class',target:'guess',autoEnter:true};
+    ${start === 'automatic' ? 'activityScript.autoStart = (_truth, _world, previous) => ({when:[!previous]});' : ''}
+    const initialize = activityScript.initialize;
+    activityScript.initialize = input => ({...initialize(input),phase:'morning',public:{agenda:[]}});
+    activityScript.advance = state => {
+      const step = {
+        morning:['start-day', 'class', '阿布的便条', 'day-started'],
+        class:['attend-class', 'after-class', '代数课结束', 'lesson-settled'],
+        'after-class':['run-evening', 'free', '晚间安排结束']
+      }[state.game.phase];
+      if (!step) return null;
+      const [id, phase, description, point] = step;
+      const game = {...state.game,phase,public:{agenda:[...state.game.public.agenda,id]}};
+      return {step:id,result:{game,description,audience:'self',
+        ...(point ? {points:[{id:point,data:{date:'03/28'}}]} : {}),
+        ...(id === 'attend-class' ? {status:{changes:[{holderId:null,key:'lessoncount',value:1}],reveals:[]}} : {}),
+        ...(id === 'run-evening' ? {moves:[{characterId:state.participants[0],locationId:'location:back-room'}]} : {})}};
+    };
+  `,
+      undefined,
+      {
+        gameplay: pointGameplay(),
+        status: `globalThis.statusScript = {
+        definition: {statuses:[{key:'lessoncount',label:'课时',type:'number',owner:'public',activities:['other']}],operations:[]},
+        initialize: ids => ({public:{lessoncount:0},characters:Object.fromEntries(ids.map(id=>[id,{}]))}),
+        policy: () => ({operations:[]}),
+        resolve: () => ({rejectReason:'没有状态操作'}),
+      };`,
+      },
+    )
+    const child = start === 'manual' ? await choose(f.runtime, '开始 other') : await f.runtime.submit('今天是周四。')
+    expect(child.activity).toMatchObject({ activityKey: 'guess', game: { active: true } })
+    expect(progress(child, 'other')).toMatchObject({ suspended: true, game: { phase: 'after-class' } })
+    const finish = request(child, 'guess', 'quit')
+    const returned = await f.runtime.activityAction(finish)
+    expect(returned.activity).toMatchObject({
+      activityKey: 'other',
+      game: { phase: 'free', public: { agenda: ['start-day', 'attend-class', 'run-evening'] } },
+    })
+    await f.runtime.activityAction(finish)
+    const updates = f
+      .events()
+      .filter(event => event.eventType === 'activity.updated')
+      .map(event => event.data as WorldJsonObject)
+    const steps = updates.filter(data => String(data.operation).startsWith('step:'))
+    expect(steps.map(data => data.operation)).toEqual(['step:start-day', 'step:attend-class', 'step:run-evening'])
+    for (const step of steps) {
+      expect(step.source).toMatchObject({ kind: 'cycle' })
+      expect(step).not.toHaveProperty('actorId')
+    }
+    expect(updates.map(data => data.operation).slice(-3)).toEqual(['quit', 'resume', 'step:run-evening'])
+    expect(f.events().findLast(event => event.eventType === 'status.updated')?.data).toMatchObject({
+      source: { ...(steps[1]!.source as WorldJsonObject), activityKey: 'other' },
+      changes: [{ key: 'lessoncount', value: 1 }],
+    })
+    const movement = f.events().findLast(event => event.eventType === 'character.moved')?.data as WorldJsonObject
+    expect(movement).toMatchObject({
+      characterId: 'character:player',
+      toLocationId: 'location:back-room',
+      movementSource: { cycleId: (steps[2]!.source as WorldJsonObject).cycleId, operation: 'step:run-evening' },
+    })
+    expect(movement.movementSource).not.toHaveProperty('actorId')
+  },
+)
+
+it('draws once per seat and turn, and stops before the next draw while awaiting a card response', async () => {
+  const f = await fixture(
+    `
+    activityScript.definition.steps = ['draw'];
+    activityScript.definition.points = ['draw-settled'];
+    const schema = {type:'object',properties:{},additionalProperties:false};
+    activityScript.definition.operations = [
+      {id:'play',label:'出牌',requiresTurn:true,schema},
+      {id:'respond',label:'应答',requiresTurn:true,schema},
+    ];
+    const initialize = activityScript.initialize;
+    activityScript.initialize = input => {
+      const game = initialize(input);
+      game.phase = 'draw';
+      game.internal.deck = ['PLAYER-CARD-ONE','HIDDEN-NPC-CARD','PLAYER-CARD-TWO','PLAYER-BONUS-CARD'];
+      for (const hand of Object.values(game.private)) hand.hand = [];
+      return game;
+    };
+    const policy = activityScript.policy;
+    activityScript.policy = (state,actor) => ({
+      ...policy(),operations:state.game.turn !== actor ? []
+        : state.game.phase === 'play' ? ['play'] : state.game.phase === 'response' ? ['respond'] : [],
+    });
+    activityScript.advance = state => {
+      const game = state.game;
+      if (game.phase !== 'draw') return null;
+      const count = game.round === 2 && game.turn === state.participants[0] ? 2 : 1;
+      game.private[game.turn].hand.push(...game.internal.deck.splice(0,count));
+      game.phase = 'play';
+      return {step:'draw',result:{game,description:'摸牌完毕。',audience:'self',
+        points:[{id:'draw-settled',data:{seat:game.turn,round:game.round,count}}]}};
+    };
+    activityScript.resolve = (state,actor,operation) => {
+      const [player,npc] = state.participants;
+      const game = state.game;
+      if (operation === 'respond') { game.phase = 'draw'; game.turn = player; game.round++; }
+      else if (actor === player) { game.phase = 'draw'; game.turn = npc; }
+      else { game.phase = 'response'; game.turn = player; }
+      return {game,description:operation === 'respond' ? '已应答。' : '已出牌。',audience:'participants'};
+    };
+    activityScript.simulate = ({context}) => {
+      const activity = context.activity, actor = context.character.characterId;
+      return {decision:'perform',actionType:'interact',parameters:{
+        targetRef:{kind:'character',id:actor},bindingId:activity.id,definitionRef:{id:'activity:play',version:1},
+        arguments:{activityId:activity.id,revision:activity.revision},
+      }};
+    };
+  `,
+    undefined,
+    { gameplay: pointGameplay() },
+  )
+  const draws = () =>
+    f.events().flatMap(event => {
+      if (event.eventType !== 'observation.upsert') return []
+      const content = ((event.data as WorldJsonObject).value as WorldJsonObject).content as WorldJsonObject
+      return content?.hookPoint === 'draw-settled' ? [content] : []
+    })
+  const playing = await choose(f.runtime, '开始 other')
+  expect(playing.activity).toMatchObject({ game: { phase: 'play' } })
+  await expect(f.runtime.activityAction(request(playing, 'other', 'step:draw'))).rejects.toThrow()
+  const play = request(playing, 'other', 'play')
+  const waiting = await f.runtime.activityAction(play)
+  expect(waiting.activity).toMatchObject({ game: { phase: 'response' } })
+  expect(draws().map(({ seat, round }) => [seat, round])).toEqual([
+    ['character:player', 1],
+    ['character:companion', 1],
+  ])
+  expect(JSON.stringify(projectPlayerView(waiting))).not.toContain('HIDDEN-NPC-CARD')
+  expect((await f.runtime.activityAction(play)).activity).toMatchObject({ game: { phase: 'response' } })
+  expect(draws()).toHaveLength(2)
+  const resumed = await f.runtime.activityAction(request(waiting, 'other', 'respond'))
+  expect(resumed.activity).toMatchObject({ game: { phase: 'play' } })
+  expect(draws().map(({ seat, round }) => [seat, round])).toEqual([
+    ['character:player', 1],
+    ['character:companion', 1],
+    ['character:player', 2],
+  ])
+  expect(draws().map(draw => draw.count)).toEqual([1, 1, 2])
+  for (const draw of draws()) {
+    expect(draw.source).toMatchObject({ kind: 'cycle' })
+    expect(draw).not.toHaveProperty('actorId')
+  }
+})
+
+it('pauses a long automatic flow at its commit limit and continues from the saved step', async () => {
+  const f = await fixture(`
+    activityScript.definition.steps = ['tick'];
+    activityScript.advance = state => state.game.round >= 19 ? null : ({
+      step:'tick',result:{game:{...state.game,round:state.game.round+1},description:'',audience:'self'},
+    });
+  `)
+  const paused = await choose(f.runtime, '开始 other')
+  expect(paused).toMatchObject({
+    error: false,
+    activityStepLimit: true,
+    activity: { activityKey: 'other', game: { round: 17 } },
+  })
+  const finished = await choose(f.runtime, '继续日程')
+  expect(finished).toMatchObject({ error: false, activity: { activityKey: 'other', game: { round: 19 } } })
+  expect(finished.activityStepLimit).toBeUndefined()
+  const steps = f
+    .events()
+    .filter(
+      event => event.eventType === 'activity.updated' && (event.data as WorldJsonObject).operation === 'step:tick',
+    )
+  expect(steps).toHaveLength(18)
+})
+
+it('can enter a deeper phase after a newly opened child actually advances in the same cycle', async () => {
+  const f = await fixture(automaticRehearsal, undefined, {
+    firstHook: `
+    activityScript.definition.handoff = {phase:'checkpoint',target:'third',autoEnter:true};
+    const init = activityScript.initialize;
+    activityScript.initialize = input => ({...init(input),turn:input.npcIds[0]});
+    activityScript.simulate = () => ({decision:'publish',segments:[{type:'speech',text:'听听这一段。'}]});
+    activityScript.onPublished = state => ({...state.game,phase:'checkpoint',round:2,turn:state.participants[0]});
+  `,
+    thirdHook: '',
+  })
+  await choose(f.runtime, '开始 other')
+  const child = await choose(f.runtime, '主动让出回合')
+  expect(child.activity?.activityKey).toBe('third')
+  const middle = await choose(f.runtime, '按玩法退出')
+  expect(middle.activity).toMatchObject({ activityKey: 'guess', game: { round: 2, phase: 'checkpoint' } })
+  const parent = await choose(f.runtime, '按玩法退出')
+  expect(parent.activity).toMatchObject({ activityKey: 'other', game: { round: 2, phase: 'after-solo' } })
+})
+
+it('opens a phase reached between two consecutive NPC turns before the second speaker advances it', async () => {
+  const f = await fixture(
+    automaticRehearsal.replace("phase: 'after-solo'", "phase: 'after-solo', turn:state.participants[1]") +
+      `
+    activityScript.definition.handoff = {phase:'checkpoint',target:'guess',autoEnter:true};
+    activityScript.definition.npcIds.push('character:friend');
+    const init = activityScript.initialize;
+    activityScript.initialize = input => {const game=init(input);game.private['character:friend']={};return game};
+    activityScript.simulate = () => ({decision:'publish',segments:[{type:'speech',text:'到你了。'}]});
+    activityScript.onPublished = state => state.game.phase === 'after-solo'
+      ? {...state.game,phase:'checkpoint',round:3,turn:state.participants[2]}
+      : {...state.game,phase:'after-checkpoint',round:4,turn:state.participants[0]};
+    activityScript.onOutcome = (_result,view) => activityScript.schedule(view);
+  `,
+  )
+  await choose(f.runtime, '开始 other')
+  const child = await choose(f.runtime, '主动让出回合')
+  expect(child.activity?.activityKey).toBe('guess')
+  expect(progress(child, 'other').game).toMatchObject({ phase: 'checkpoint', round: 3 })
+  const back = await choose(f.runtime, '按玩法退出')
+  expect(back.activity).toMatchObject({ activityKey: 'other', game: { phase: 'after-checkpoint', round: 4 } })
+})
+
+it.each(['operation', 'phase', 'ineligible'])('preserves the NPC turn at the automatic %s checkpoint', async mode => {
+  const parent =
+    automaticRehearsal.replace("phase: 'after-solo'", "phase: 'after-solo', turn:state.participants[1]") +
+    `
+    activityScript.simulate = () => ({decision:'publish',segments:[{type:'speech',text:'现在轮到我了。'}]});
+    activityScript.onPublished = state => ({...state.game,phase:'after-npc',round:3,turn:state.participants[0]});
+  `
+  const f = await fixture(
+    mode === 'phase'
+      ? parent + "activityScript.definition.handoff={phase:'after-solo',target:'guess',autoEnter:true};"
+      : parent,
+    undefined,
+    { firstHook: mode === 'ineligible' ? 'activityScript.canStart = () => false;' : '' },
+  )
+  await choose(f.runtime, '开始 other')
+  const after = await choose(f.runtime, '主动让出回合')
+  if (mode === 'ineligible') {
+    expect(after.activity).toMatchObject({ activityKey: 'other', game: { phase: 'after-npc', round: 3 } })
+    return
+  }
+  expect(after.activity?.activityKey).toBe('guess')
+  expect(progress(after, 'other').game).toMatchObject({ phase: 'after-solo', round: 2 })
+  expect(
+    f
+      .events()
+      .filter(e => e.eventType === 'activity.updated')
+      .map(e => (e.data as WorldJsonObject).operation),
+  ).not.toContain('published')
+  expect((await choose(f.runtime, '按玩法退出')).activity).toMatchObject({
+    activityKey: 'other',
+    game: { phase: 'after-npc', round: 3 },
+  })
+})
+
+it.each(['panel', 'player menu'])('automatically enters after the accepted parent operation through %s', async path => {
+  const f = await fixture(automaticRehearsal)
+  const start = await choose(f.runtime, '开始 other')
+  expect(projectPlayerView(start).actions.some(action => action.label === '听林遥试奏')).toBe(false)
+  await expect(f.runtime.activityAction(request(start, 'other', 'host:handoff'))).rejects.toThrow()
+  const count = f.events().length
+  const pass = request(start, 'other', 'pass')
+  const child = path === 'panel' ? await f.runtime.activityAction(pass) : await choose(f.runtime, '主动让出回合')
+  expect(child.activity?.activityKey).toBe('guess')
+  expect(progress(child, 'other').game).toMatchObject({ active: false, phase: 'after-solo', round: 2 })
+  if (path === 'panel') expect((await f.runtime.activityAction(pass)).activity).toEqual(child.activity)
+  const tail = f.events().slice(count)
+  expect(tail.filter(e => e.eventType === 'activity.updated').map(e => (e.data as WorldJsonObject).operation)).toEqual([
+    'pass',
+    'suspend',
+    'start',
+  ])
+  expect(
+    tail.filter(e => e.eventType === 'action.resolved' && (e.data as WorldJsonObject).actorId === 'character:player'),
+  ).toHaveLength(1)
+  const returned = await choose(f.runtime, '按玩法退出')
+  expect(returned.activity).toMatchObject({
+    activityKey: 'other',
+    game: { active: true, phase: 'after-solo', round: 2 },
+  })
+})
+
+it('opens once on arriving at an automatic phase, preserves the read position and re-arms on another visit', async () => {
+  const f = await fixture(
+    rehearsal +
+      `
+    activityScript.definition.handoff = {phase:'after-solo',target:'guess',autoEnter:true};
+    const advance = activityScript.resolve;
+    activityScript.resolve = (state,actor,op,...rest) => state.game.phase === 'after-solo' && op === 'guess'
+      ? {game:{...state.game,phase:'playing'},description:'回到广场入口。',audience:'self'}
+      : advance(state,actor,op,...rest);
+  `,
+  )
+  await choose(f.runtime, '开始 other')
+  let child = await choose(f.runtime, '主动让出回合')
+  expect(child.activity?.activityKey).toBe('guess')
+  await f.runtime.close()
+  const runtime = await f.create()
+  const back = await choose(runtime, '按玩法退出')
+  expect(back.activity).toMatchObject({ activityKey: 'other', game: { phase: 'after-solo', round: 2 } })
+  const stillHere = await choose(runtime, '主动让出回合')
+  expect(stillHere.activity?.activityKey).toBe('other')
+  await runtime.activityAction(request(stillHere, 'other', 'guess', { value: 1 }))
+  child = await choose(runtime, '主动让出回合')
+  expect(child.activity?.activityKey).toBe('guess')
+})
+
+it('keeps the completed parent action when the child has not qualified, even when its manual start is allowed', async () => {
+  const f = await fixture(automaticRehearsal, undefined, {
+    firstHook: `
+    activityScript.canStart = () => true;
+    activityScript.autoStart = () => ({when:[false]});
+    activityScript.initialize = () => { throw new Error('ineligible child initialized') };
+  `,
+  })
+  await choose(f.runtime, '开始 other')
+  expect((await choose(f.runtime, '主动让出回合')).activity).toMatchObject({
+    activityKey: 'other',
+    game: { active: true, phase: 'after-solo', round: 2 },
+  })
+  expect(
+    f
+      .events()
+      .filter(e => e.eventType === 'activity.updated')
+      .map(e => (e.data as WorldJsonObject).operation),
+  ).toEqual(['start', 'pass'])
+})
+it('plays a nested scene from the player menu, then returns once to the saved rehearsal turn after reopening', async () => {
+  const f = await fixture(rehearsal)
+  const before = await choose(f.runtime, '开始 other')
+  const enter = request(before, 'other', 'host:handoff')
+  let state = await choose(f.runtime, '听林遥试奏')
+  const parent = progress(state, 'other')
+  expect(parent).toMatchObject({ id: progress(before, 'other').id, suspended: true, waitingForChild: true })
+  expect(parent.game).toMatchObject({ phase: 'after-solo', active: false, round: 2 })
+  expect(state.activity).toMatchObject({ activityKey: 'guess', game: { active: true } })
+  await expect(f.runtime.activityAction(enter)).rejects.toThrow()
+  await f.runtime.close()
+  const runtime = await f.create()
+  state = await runtime.state()
+  expect(state.activity?.activityKey).toBe('guess')
+  const finish = request(state, 'guess', 'guess', { value: 73 })
+  state = await runtime.activityAction(finish)
+  expect(state.activity).toMatchObject({
+    id: parent.id,
+    activityKey: 'other',
+    suspended: false,
+    game: { active: true, phase: 'after-solo', turn: 'character:player', round: 2 },
+  })
+  expect(progress(state, 'guess').game).toMatchObject({ active: false, phase: 'finished' })
+  expect((await runtime.activityAction(finish)).activity).toEqual(state.activity)
+  const transitions = f.events().filter(e => e.eventType === 'activity.updated')
+  expect(transitions.slice(-2).map(e => (e.data as WorldJsonObject).operation)).toEqual(['guess', 'resume'])
+  expect(JSON.stringify(projectPlayerView(state))).not.toContain('guess-npc-secret')
+})
+
+it('rolls back the parent transition when a nested scene cannot initialize', async () => {
+  const f = await fixture(rehearsal, undefined, {
+    firstHook: "activityScript.initialize = () => { throw new Error('bad opening') }",
+  })
+  const before = await choose(f.runtime, '开始 other')
+  await expect(choose(f.runtime, '听林遥试奏')).rejects.toThrow()
+  expect((await f.runtime.state()).activity).toEqual(before.activity)
+  expect(f.events().filter(e => e.eventType === 'activity.updated')).toHaveLength(1)
+})
+
+it.each(['enter', 'finish'] as const)('returns through a child that uses a further %s handoff', async mode => {
+  const next =
+    mode === 'enter'
+      ? rehearsal.replace("target: 'guess'", "target: 'third'").replace('听林遥试奏', '进入第三场')
+      : "activityScript.definition.handoff = {phase:'playing',finish:'quit',target:'third',label:'进入第三场'};"
+  const f = await fixture(rehearsal, undefined, { firstHook: next, thirdHook: '' })
+  await choose(f.runtime, '开始 other')
+  await choose(f.runtime, '听林遥试奏')
+  const third = await choose(f.runtime, '进入第三场')
+  expect(third.activity?.activityKey).toBe('third')
+  let after = await f.runtime.activityAction(request(third, 'third', 'quit'))
+  if (mode === 'enter') {
+    expect(after.activity).toMatchObject({ activityKey: 'guess', game: { active: true, phase: 'after-solo' } })
+    after = await f.runtime.activityAction(request(after, 'guess', 'quit'))
+  }
+  expect(after.activity).toMatchObject({ activityKey: 'other', game: { active: true, phase: 'after-solo' } })
+})
+
+it.each([1, 2])('continues the saved NPC turn after %i nested scenes finish by publication', async depth => {
+  const saveNpcTurn = rehearsal.replace("phase: 'after-solo'", "phase: 'after-solo', turn:state.participants[1]")
+  const parent =
+    saveNpcTurn +
+    `
+    activityScript.simulate = () => ({decision:'publish',segments:[{type:'speech',text:'我们接着排。'}]});
+    activityScript.onPublished = state => ({...state.game,phase:'parent-continued',turn:state.participants[0]});
+  `
+  const finishOnPublication = `
+    activityScript.simulate = () => ({decision:'publish',segments:[{type:'speech',text:'这是最后一段。'}]});
+    activityScript.onPublished = state => ({...state.game,active:false,turn:null,phase:'finished'});
+  `
+  const innermost =
+    finishOnPublication +
+    `
+    const init = activityScript.initialize;
+    activityScript.initialize = input => ({...init(input), turn:input.npcIds[0]});
+  `
+  const middle = saveNpcTurn.replace("target: 'guess'", "target: 'third'").replace('听林遥试奏', '去听尾声')
+  const f = await fixture(
+    parent,
+    undefined,
+    depth === 1 ? { firstHook: innermost } : { firstHook: middle + finishOnPublication, thirdHook: innermost },
+  )
+  await choose(f.runtime, '开始 other')
+  let after = await choose(f.runtime, '听林遥试奏')
+  if (depth === 2) after = await choose(f.runtime, '去听尾声')
+  expect(progress(after, 'guess').game).toMatchObject({ active: false, phase: 'finished' })
+  expect(after.activity).toMatchObject({
+    activityKey: 'other',
+    game: { active: true, phase: 'parent-continued', turn: 'character:player' },
+  })
+  const events = f.events()
+  const resumes = events.filter(
+    e => e.eventType === 'activity.updated' && (e.data as WorldJsonObject).operation === 'resume',
+  )
+  const actionIds = new Set(resumes.map(e => (e.data as WorldJsonObject).actionId))
+  expect(resumes).toHaveLength(depth)
+  expect(actionIds.size).toBe(depth)
+  const observations = events.filter(e => {
+    if (e.eventType !== 'observation.upsert') return false
+    const witness = (e.data as WorldJsonObject).value as WorldJsonObject
+    return witness.observerId === 'character:player' && actionIds.has(witness.actionId)
+  })
+  expect(new Set(observations.map(e => (e.data as WorldJsonObject).id)).size).toBe(depth)
+})
+
+it.each(['activity panel', 'player action'])(
+  'updates witnesses when a parent-only participant moves on return via %s',
+  async entry => {
+    const f = await fixture(
+      rehearsal +
+        `
+    activityScript.definition.npcIds.push('character:friend');
+    const init = activityScript.initialize;
+    activityScript.initialize = input => { const game = init(input); game.private['character:friend'] = {}; return game; };
+  `,
+      undefined,
+      {
+        firstHook:
+          entry === 'activity panel'
+            ? ''
+            : `
+    delete activityScript.definition.npcIds;
+    activityScript.definition.participants={mode:'player-select',min:1,max:1,candidates:['character:companion']};
+  `,
+        gameplay: `
+    module.exports={id:'test-return-mover',version:'1',dataVersion:1,requiredServices:[],
+      configSchema:{type:'object',properties:{},required:[],additionalProperties:false},
+      operations:[],physicalEffects:{characters:['character:friend'],entities:[]},
+      afterAction:({operationId,candidateWorld}) => operationId === 'activity:resume'
+        ? [{kind:'event',event:{eventType:'character.moved',eventVersion:1,data:{characterId:'character:friend',
+             fromLocationId:candidateWorld.characters['character:friend'].locationId,toLocationId:'location:back-room'}}}] : []};
+  `,
+      },
+    )
+    await choose(f.runtime, '开始 other')
+    const child = await choose(f.runtime, '听林遥试奏')
+    expect(child.activity?.participants).toEqual(['character:player', 'character:companion'])
+    const after =
+      entry === 'activity panel'
+        ? await f.runtime.activityAction(request(child, 'guess', 'quit'))
+        : await choose(f.runtime, '按玩法退出')
+    expect(after.activity).toMatchObject({ activityKey: 'other', game: { active: true } })
+    const events = f.events()
+    const ending = events.findLast(
+      event => event.eventType === 'activity.updated' && (event.data as WorldJsonObject).operation === 'quit',
+    )
+    const returned = events.findLast(
+      event => event.eventType === 'activity.updated' && (event.data as WorldJsonObject).operation === 'resume',
+    )
+    expect(ending).toBeDefined()
+    expect(returned?.transactionId).toBe(ending?.transactionId)
+    expect(currentLocation(events, 'character:friend')).toBe('location:back-room')
+    const scenes = currentSceneDecisionStates(events)
+    expect(scenes.find(s => s.locationId === 'location:front-room')?.participantIds).not.toContain('character:friend')
+    expect(scenes.find(s => s.locationId === 'location:back-room')?.participantIds).toContain('character:friend')
+    const witnesses = events
+      .filter(e => e.eventType === 'observation.upsert')
+      .map(e => (e.data as WorldJsonObject).value)
+    expect(witnesses).toContainEqual(
+      expect.objectContaining({
+        observerId: 'character:player',
+        content: expect.objectContaining({ actorId: 'character:friend', actionType: 'moved' }),
+      }),
+    )
+  },
+)
+
+it('keeps a paused child resumable and leaves its parent paused after a host escape', async () => {
+  const f = await fixture(rehearsal)
+  await choose(f.runtime, '开始 other')
+  const child = await choose(f.runtime, '听林遥试奏')
+  const paused = await f.runtime.activityAction(request(child, 'guess', 'suspend'))
+  expect(projectPlayerView(paused).actions.some(a => a.label === '继续 other')).toBe(false)
+  for (const op of ['resume', 'abandon'])
+    await expect(f.runtime.activityAction(request(paused, 'other', op))).rejects.toThrow('请先结束子活动')
+  await choose(f.runtime, '继续 guess')
+  const escaped = await f.runtime.escape()
+  expect(progress(escaped, 'other')).toMatchObject({ suspended: true, game: { active: false } })
+  expect((await choose(f.runtime, '继续 other')).activity?.game).toMatchObject({ active: true, phase: 'after-solo' })
+})
+
+it('commits the child ending and leaves the parent resumable when its current resume condition rejects', async () => {
+  const f = await fixture(rehearsal + "activityScript.resume = () => ({ rejectReason: '合排场地已关闭' })")
+  await choose(f.runtime, '开始 other')
+  const child = await choose(f.runtime, '听林遥试奏')
+  const after = await f.runtime.activityAction(request(child, 'guess', 'quit'))
+  expect(progress(after, 'guess').game).toMatchObject({ active: false })
+  expect(progress(after, 'other')).toMatchObject({ suspended: true, game: { active: false } })
+  expect(progress(after, 'other')).not.toHaveProperty('waitingForChild')
+  await expect(choose(f.runtime, '继续 other')).rejects.toThrow('合排场地已关闭')
+})
+
 it('lets only listeners answer a standalone line while the activity waits for the same player choice', async () => {
   const f = await fixture(`activityScript.simulate = () => { throw new Error('只有正式演出才使用脚本'); };`)
   const started = await choose(f.runtime, '开始 other')
@@ -234,6 +879,57 @@ it('keeps an authored publication step on the activity schedule', async () => {
   const after = await f.runtime.submit('我的答案是七。')
   expect(progress(after, 'other').game).toMatchObject({ phase: 'answered' })
   expect(Number(after.activity!.revision)).toBe(Number(started.activity!.revision) + 1)
+  expect(f.inputs).toHaveLength(0)
+})
+
+it('restores the parent before nominating a due parent participant after an NPC ends the child', async () => {
+  const f = await fixture(
+    rehearsal +
+      `
+      activityScript.definition.npcIds.push('character:friend');
+      const initialize = activityScript.initialize;
+      activityScript.initialize = input => {
+        const game = initialize(input);
+        game.private['character:friend'] = {};
+        return game;
+      };
+    `,
+    undefined,
+    {
+      firstHook: `
+        activityScript.simulate = () => ({decision:'publish',segments:[{type:'speech',text:'试奏告一段落。'}]});
+        activityScript.onPublished = (state, actor) => actor === state.participants[0]
+          ? {...state.game,turn:state.participants[1]}
+          : {...state.game,active:false,turn:null,phase:'finished'};
+      `,
+    },
+  )
+  const file = join(f.pack, 'worldpack.source.json')
+  const manifest = JSON.parse(readFileSync(file, 'utf8'))
+  manifest.plugins['official-autonomy'] = {}
+  manifest.assetFiles.push('autonomy.json')
+  writeFileSync(file, JSON.stringify(manifest))
+  writeFileSync(
+    join(f.pack, 'autonomy.json'),
+    JSON.stringify({
+      characters: [
+        {
+          characterId: 'character:friend',
+          triggers: [{ actionType: 'speak' }],
+          everyPlayerTurns: 1,
+          opportunities: 1,
+          interactions: [],
+          locationIds: ['location:front-room'],
+          waitForDecision: true,
+        },
+      ],
+    }),
+  )
+  const runtime = await f.create(join(f.root, 'return-before-autonomy'))
+  await choose(runtime, '开始 other')
+  await choose(runtime, '听林遥试奏')
+  const result = await runtime.submit('请弹完最后一句。')
+  expect(result.activity).toMatchObject({ activityKey: 'other', game: { active: true, phase: 'after-solo' } })
   expect(f.inputs).toHaveLength(0)
 })
 

@@ -1,0 +1,127 @@
+tables	读取遭遇表、委托表及编辑草稿
+tables-save	合并并保存遭遇表和委托表
+tables-preview	在预览数据中试抽表项
+interaction-script	读取作品的交互脚本及声明
+interaction-script-save	保存交互脚本
+interaction-script-draft	生成交互脚本草稿
+interaction-script-assist	调用创作助手修改交互脚本
+stage	读取舞台配置、人物与画面资源
+stage-save	保存舞台配置
+stage-candidates	列出舞台字段候选
+stage-art-import	导入舞台图片
+stage-art-preview	预览已存在的舞台图片
+autonomy	读取角色自主行动配置
+autonomy-enable	启用或更新自主行动配置
+autonomy-save	保存自主行动配置
+communication	读取角色通信配置
+communication-enable	启用或更新通信配置
+communication-save	保存角色通信配置
+world-setup	读取世界开局及其配置
+world-setup-save	保存世界开局字段
+world-setup-candidates	获取开局字段的可选引用
+trpg	读取 TRPG 玩法配置
+trpg-enable	启用或更新 TRPG 配置
+trpg-save	保存 TRPG 配置
+mode-candidates	获取玩法模式字段候选
+item-uses	查询物品在玩法中的使用位置
+item-actions-save	保存物品关联行动
+rpg-exit-play	试玩 RPG 出口
+rpg-cue-candidates	列出 RPG 提示的目标候选
+rpg-cue-play	试玩单条 RPG 提示
+rpg-journey-play	试玩 RPG 旅程
+rpg-item-play	试玩 RPG 物品
+gameplay	读取 RPG 玩法设置与活动
+rpg-enable	启用或更新 RPG 配置
+rpg-save	保存 RPG 配置
+rpg-play	执行 RPG 试玩步骤
+scripts	列出裁定和活动脚本
+script-read	按类别及键读取脚本
+script-save	保存裁定或手写活动脚本
+script-assist	调用助手编辑脚本
+ruling-candidates	列出当前活动可用裁定目标和脚本
+activity-page-candidates	获取活动页面可绑定内容
+activity-pages	读取活动页面配置
+activity-page-save	保存活动页面配置
+activity-page-import	导入活动页面文件
+presets	读取当前作品推荐预设
+preset-candidates	列出预设配置候选
+preset-references	按预设 ID 查使用位置
+preset-sample	试运行预设的样例输入
+preset-validate	校验当前作品预设
+preset-save	保存作品预设
+preset-assist	调用助手编辑预设
+preset-play	试玩预设
+knowledge-references	列出知识条目引用
+knowledge	读取知识书条目和预算
+knowledge-fields	列出条件可读取的知识字段
+knowledge-condition	由结构化条件构建知识条件
+knowledge-candidates	列出知识配置候选
+knowledge-save	合并并保存知识条目
+knowledge-budget	保存知识字符预算
+knowledge-play	试玩知识召回
+knowledge-assist	调用助手编辑知识条目
+rule-candidates	列出规则配置候选
+event-candidates	列出可用于世界事件的候选
+event-references	查找世界事件引用
+rule-references	查找规则与变量的引用
+rule-play	试玩规则
+rule-save	保存规则
+rule-assist	调用助手编辑规则
+records	读取世界设定记录
+candidates	获取世界记录的可选引用
+references	检索世界记录引用
+record-save	合并并保存世界记录
+location-opening-save	保存地点开局设定
+record-assist	调用助手编辑世界记录
+opening	预览开局
+overview	读取作品概览、脚本与封面
+activity-references	按活动、选项、类型、ID 或作用域筛选引用
+open	读取编辑器完整工程
+save	保存活动图；可请求撤销数据
+export	导出独立作品目录
+assist	调用助手编辑活动图
+play	执行活动图试玩
+interaction-preview	打开交互试玩窗口
+activity-page-preview	打开活动页面预览
+rpg-preview	打开 RPG 试玩窗口
+snapshot	读取启动器完整状态
+pack-cover	按游戏包 ID 取封面数据 URL
+connection-save	新增或更新模型连接
+connection-remove	移除模型连接
+list-models	读取连接可见的模型列表
+thinking-levels	查询指定连接与模型支持的思考档位
+test-model	发送模型连通性测试
+preset-library-add	向启动器预设库添加条目
+preset-library-update	编辑预设库条目
+preset-library-remove	移除预设库条目
+preset-library-import	从文件导入预设
+preset-export-file	将预设导出到文件
+preset-inspect	检查包推荐的预设
+preset-apply-bundle	应用预设组合
+preset-global	设置全局预设分配
+preset-instance	设置实例预设分配
+frontend-inspect	读取包前端声明及授权信息
+frontend-grant	授予包前端权限
+frontend-revoke	撤销包前端授权
+pack-config-read	读取可编辑的游戏包配置
+pack-config-save	提交游戏包配置
+load	加载源包到启动器
+tree-backup	备份实例故事树
+tree-restore	从备份恢复故事树
+story-excerpt	导出故事摘录
+story-export	导出故事文件
+story-import	导入故事文件
+story-select	选择故事线或节点
+story-fork	从指定节点分支
+create	用游戏包创建实例
+instance-remove	删除指定实例
+play-settings	更新游玩设置
+preferences	更新启动器偏好
+plugin-inspect	检查原生插件清单
+settings	更新全局模型等设置
+configure	配置游戏实例
+start	启动选中实例
+open-creator	打开正在运行实例的创作者页
+editor-open	打开作品编辑器
+editor-close	关闭作品编辑器
+stop	停止当前游戏实例

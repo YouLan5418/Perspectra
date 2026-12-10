@@ -19,6 +19,8 @@ export interface ChatCall {
   readonly messages: readonly ChatMessage[]
   readonly schema: WorldJsonObject
   readonly description: string
+  readonly maxOutputTokens?: number
+  readonly purpose?: 'reflection'
 }
 
 /**

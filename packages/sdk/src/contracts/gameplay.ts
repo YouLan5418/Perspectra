@@ -39,15 +39,23 @@ export function parseCommunicationDefinition(value: unknown): CommunicationDefin
   }
   return { medium: row.medium, contacts }
 }
-/** everyPlayerTurns on a trigger counts that condition alone; without it the role's own interval applies. */
+export interface StatusAutonomyTrigger {
+  statusKey: string
+  from?: WorldJsonValue
+  to?: WorldJsonValue
+}
+/** everyPlayerTurns on an action trigger counts that condition alone. */
 export type AutonomyTrigger =
   | { actionType: 'speak' | 'move' | 'interact'; definitionId?: string; everyPlayerTurns?: number }
   | { activityKey: string; operation: string; everyPlayerTurns?: number }
+  | StatusAutonomyTrigger
 export interface AutonomousRole {
   characterId: CharacterId
   triggers: AutonomyTrigger[]
   everyPlayerTurns: number
   opportunities: number
+  /** Keep this opportunity in the foreground until its bounded decision finishes. */
+  waitForDecision?: boolean
   interactions: string[]
   locationIds: string[]
   targetIds?: string[]

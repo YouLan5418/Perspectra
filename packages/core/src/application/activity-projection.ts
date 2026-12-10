@@ -2,12 +2,18 @@ import {
   checkExpressionPolicy,
   parseExpressionSegments,
   type ActivityOperation,
+  type ActivityPointEmission,
   type ActivityPolicy,
   type ActivityState,
   type WorldJsonObject,
 } from '@perspectra/sdk/contracts'
 import type { ActionAffordance } from '@perspectra/core/kernel'
-import { activityExact as exact, activityObject as object, type ActivityStateRules } from './activity-state.ts'
+import {
+  activityExact as exact,
+  activityObject as object,
+  activityPointEmissions,
+  type ActivityStateRules,
+} from './activity-state.ts'
 
 /** Choices bound to the exact activity and revision they were offered from, so a late answer cannot act on newer state. */
 export function activityOperationOptions(
@@ -108,6 +114,7 @@ export function parseActivityOperationResult(
       readonly next: ActivityState
       readonly description: string
       readonly audience: 'participants' | 'self'
+      readonly points?: readonly ActivityPointEmission[]
       readonly status?: unknown
       readonly playerExpression?: unknown
       readonly moves?: readonly ActivityMove[]
@@ -131,7 +138,9 @@ export function parseActivityOperationResult(
     'game',
     'description',
     'audience',
-    ...['playerExpression', 'status', 'moves', 'items', 'privateNotes'].filter(k => Object.hasOwn(resolved, k)),
+    ...['playerExpression', 'status', 'moves', 'items', 'privateNotes', 'points'].filter(k =>
+      Object.hasOwn(resolved, k),
+    ),
   ])
   if (
     typeof resolved.description !== 'string' ||
@@ -148,6 +157,7 @@ export function parseActivityOperationResult(
     next: { ...state, revision: state.revision + 1, game: rules.game(resolved.game, state.participants) },
     description: resolved.description,
     audience: resolved.audience as 'participants' | 'self',
+    ...(Object.hasOwn(resolved, 'points') ? { points: activityPointEmissions(resolved.points, rules.points) } : {}),
     ...(Object.hasOwn(resolved, 'status') ? { status: resolved.status } : {}),
     ...(Object.hasOwn(resolved, 'playerExpression') ? { playerExpression: resolved.playerExpression } : {}),
     ...(Object.hasOwn(resolved, 'moves') ? { moves: activityMoves(resolved.moves, state.participants) } : {}),

@@ -93,7 +93,7 @@
 
 试玩请求的 `take` 和 `world` 都是选填。省略时按包内开局进入活动。见[编辑和试玩步骤](activity-editor.md#让展开便笺同时检查物品和灯光)。
 
-`globalThis.activityScript` 的基本钩子为 `definition`、`initialize`、`policy`、`resolve`、`schedule`、`onOutcome`。可选钩子为 `canStart`、`autoStart`、`resume`、`simulate`、`onPublished`；不需要用模拟脚本替代模型。[示例](../../../examples/world-packs/launcher-demo/scripts/activity.js) · [活动字段校验](../../../packages/core/src/application/activity-state.ts) · [返回校验](../../../packages/core/src/application/activity-projection.ts)
+`globalThis.activityScript` 的基本钩子为 `definition`、`initialize`、`policy`、`resolve`、`schedule`、`onOutcome`。可选钩子为 `canStart`、`autoStart`、`resume`、`simulate`、`onPublished`、`advance`。模拟脚本可按需选用。[示例](../../../examples/world-packs/launcher-demo/scripts/activity.js) · [活动字段校验](../../../packages/core/src/application/activity-state.ts) · [返回校验](../../../packages/core/src/application/activity-projection.ts)
 
 ### `definition`
 
@@ -106,13 +106,17 @@
 | `participants` | 二选一 | 封闭 `{mode: 'player-select', min, max, candidates?}`；`min`、`max` 是 1–8 整数且 `min ≤ max`；`candidates` 为不重复 NPC ID 白名单，省略时不额外限名单。开始时还须存在且与玩家在同一授权场景 |
 | `operations` | 是 | 最多 16 项，允许为空，见下表 |
 | `opening` | 否 | 非空白、最多 500 字符的玩家开场；不进入 NPC 上下文 |
-| `handoff` | 否 | 封闭 `{phase, finish, target, label}`；在指定阶段将当前活动收尾后接另一活动，详见下表 |
+| `handoff` | 否 | `{phase, finish, target, label}` 结束后交接；`{phase, enter, target, label, autoEnter?: false}` 手动插入子活动；`{phase, target, autoEnter: true, enter?, label?}` 自动插入子活动 |
+| `points` | 否 | 自定义挂载点 ID，最多 32 个，互不重复。小写字母开头，后接小写字母、数字或连字符，最多 64 字符 |
+| `steps` | 否 | 自动步骤 ID，格式与 `points` 相同。非空列表与 `advance` 成对提供 |
 | `readsStatus` | 否 | 布尔值，省略时关闭。开启后，`policy` 可以从 `scoped.knownPublic` 读取执行者已知的公共值。未获知的键省略。 |
 | `readsScene` | 否 | 布尔值，省略时关闭。开启后，`policy` 的 `scoped.scene` 附带执行者可见的角色和本人持有的物品。 |
 
 每个 `operations[]` 是封闭 `{id, label, requiresTurn, schema, quick?}`：`id` 格式同状态操作且不得使用五个宿主管理名；`label` 是字符串；`requiresTurn` 必填布尔；`schema` 是顶层 `type: 'object'`、`additionalProperties: false` 的 AJV schema，不能声明宿主保留参数 `activityId`、`revision`；`quick` 默认 `false`，为真只适用于无 NPC、无动态选人、无参数的操作。
 
 `handoff.phase` 为非空白、最多 80 字符的收尾阶段；`finish` 是已声明、非 `escape`、非快捷且允许空参数的操作；`target` 是另一活动 key；`label` 非空白、最多 80 字符。目标活动和参与者仍须在点击时满足开始条件。
+
+手动嵌套时 `enter` 与 `finish` 使用相同的操作声明和策略检查，执行结果须保留父活动的有效换手。自动模式下，指定 `enter` 表示监听玩家在 `phase` 阶段实际完成的操作，可带参数；省略它则在父活动处于 `phase` 时检查，每次进入该阶段最多触发一次。`autoEnter` 是布尔字段，仅用于嵌套。自动模式可省略 `label`。见[走进广场时自动开场](activity-and-variables.md#走进广场时自动开场)。
 
 ### 活动数据、回调和结果
 
@@ -142,6 +146,7 @@
 | `autoStart(truth, world, previous)` | 否 | 全部状态真值或 `null`、玩家授权世界、上次玩家活动视图或 `null` | `null` 或下面的自动开始对象 |
 | `simulate(request)` | 否 | 当前角色获准读取的决策请求 | 返回 `null` 时继续调用模型。固定演出的返回字段见下表。 |
 | `onPublished(state, actorId, publication)` | 否 | 参与者成功发言后的完整活动状态和发言数据，后者可能为 `null` | `null` 或更新后的完整 `game` |
+| `advance(state, world, truth)` | 有自动步骤时必填 | 当前活动状态、玩家授权世界和活动规则读取的状态 | `null` 表示等待，或封闭 `{ step, result }`。步骤须已声明，`result` 使用接受对象格式 |
 
 `resolve` 拒绝为封闭 `{rejectReason}`，非空白、最多 2000 字符。接受结果封闭：
 
@@ -154,7 +159,8 @@
 | `moves` | 否 | 最多 8 项封闭 `{characterId, locationId}`，只能移动本场参与者到包内地点 |
 | `items` | 否 | 最多 16 项，格式见物品变化节 |
 | `privateNotes` | 否 | 最多 8 个 `参与者ID: 文字`；每条非空白、最多 2000 字符，只投递本人 |
-| `playerExpression` | 否 | 仅玩家执行操作时可用；封闭 `{text}` 或 `{narration}`，非空白、最多 2000 字符，仍须符合活动表达许可 |
+| `playerExpression` | 否 | 仅玩家执行操作时可用；须含 `text` 或 `narration`（非空白、最多 2000 字符），可选 `addresseeIds`（1–8 个非空白角色 ID，唤醒在场目击的目标同伴回应一轮），仍须符合活动表达许可 |
+| `points` | 否 | 互不重复的 `{ id, data? }` 列表。ID 须已声明，`data` 是至多 4096 字节的公开 World JSON 对象。挂载方法见[活动挂载点与自动步骤](activity-and-variables.md#活动挂载点与自动步骤) |
 
 `autoStart` 对象封闭，必填 `when`，可选 `notice`、`sceneNotice`；动态选人活动还**必须**写 `npcIds`，固定 NPC 活动不能写。`when` 为 1–32 项布尔或 `[标签, 布尔]`，标签 1–80 字符，全部为真才合格；两种提示各为非空白、最多 500 字符。`notice` 给玩家，`sceneNotice` 给同场观察者。未交由节奏管理的合格活动按条件数量最多优先，同数时随机选一个。
 

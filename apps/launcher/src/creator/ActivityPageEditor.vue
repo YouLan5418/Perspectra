@@ -12,6 +12,8 @@ const book = ref<Book>(),
   key = ref(''),
   html = ref(''),
   css = ref(''),
+  mailbox = ref(false),
+  sceneChat = ref(false),
   base = ref<Binding | null>(null)
 const search = ref(''),
   folder = ref(''),
@@ -25,6 +27,8 @@ const value = computed(() =>
   html.value
     ? {
         html: html.value,
+        ...(mailbox.value ? { mailbox: true as const } : {}),
+        ...(sceneChat.value ? { sceneChat: true as const } : {}),
         ...(css.value ? { css: css.value } : {}),
         ...(elements.value.length ? { elements: elements.value } : {}),
       }
@@ -40,7 +44,7 @@ const activities = computed(() => {
 })
 const files = (extension: string) => book.value?.files.filter(f => f.toLowerCase().endsWith(extension)) ?? []
 watch(
-  [key, html, css, scenes, elements],
+  [key, html, css, mailbox, sceneChat, scenes, elements],
   () => {
     preview.value = undefined
   },
@@ -50,6 +54,8 @@ function pick(id: string) {
   key.value = id
   base.value = book.value && Object.hasOwn(book.value.bindings, id) ? book.value.bindings[id]! : null
   html.value = base.value?.html ?? ''
+  mailbox.value = base.value?.mailbox === true
+  sceneChat.value = base.value?.sceneChat === true
   css.value = base.value?.css ?? ''
   elements.value = JSON.parse(JSON.stringify(base.value?.elements ?? []))
   conflict.value = undefined
@@ -119,7 +125,8 @@ async function upload(e: Event) {
     for (const f of list) {
       const path = ['activities', prefix, f.name].filter(Boolean).join('/')
       if (f.size > 4 * 1024 * 1024) throw Error('每次可导入最多 4 MiB 的文件')
-      if (/\.(html|css)$/i.test(f.name)) await editorRequest('activity-page-import', { path, text: await f.text() })
+      if (/\.(html|css|m?js)$/i.test(f.name))
+        await editorRequest('activity-page-import', { path, text: await f.text() })
       else {
         const reader = new FileReader()
         const base64 = await new Promise<string>((resolve, reject) => {
@@ -181,11 +188,17 @@ onMounted(
             <option v-for="f in files('.css')" :key="f">{{ f }}</option>
           </select></label
         >
+        <label><input type="checkbox" v-model="mailbox" />启用玩家短信接口</label>
+        <label><input type="checkbox" v-model="sceneChat" />启用现场对话接口</label>
         <details>
-          <summary>导入 HTML、CSS 和图片</summary>
+          <summary>导入 HTML、CSS、JS 和图片</summary>
           <label>存入 frontend/activities/ 下的子目录 · 选填<input v-model="folder" placeholder="例如 porch" /></label
           ><label
-            >选择文件<input type="file" multiple accept=".html,.css,.png,.jpg,.jpeg,.webp,.gif,.svg" @change="upload"
+            >选择文件<input
+              type="file"
+              multiple
+              accept=".html,.css,.js,.mjs,.png,.jpg,.jpeg,.webp,.gif,.svg"
+              @change="upload"
           /></label>
         </details>
         <ActivityPageRules

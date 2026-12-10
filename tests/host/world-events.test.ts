@@ -72,6 +72,7 @@ async function fixture(
   calendar = false,
   wakes?: { recipients: string[]; failModel?: boolean; ordinary?: boolean },
   configurePack?: (pack: string) => void,
+  respondReflection?: (input: WorldJsonObject) => unknown,
 ) {
   const root = mkdtempSync(join(tmpdir(), 'world-events-')),
     pack = join(root, 'pack'),
@@ -222,9 +223,14 @@ async function fixture(
   configurePack?.(pack)
   const plugins = await loadHostPlugins(mods, {}, {}, { gameplayIds: Object.keys(meta.plugins) })
   cleanup.push(() => plugins.close())
-  const stub = await startFakeProvider('openai', () =>
-    wakes?.failModel ? { dropReply: true } : { tool: { decision: 'abstain' } },
-  )
+  const stub = await startFakeProvider('openai', call => {
+    if (wakes?.failModel) return { dropReply: true }
+    if (respondReflection) {
+      const input = JSON.parse(call.userText) as WorldJsonObject
+      if (Array.isArray(input.evidence)) return { tool: { updates: respondReflection(input) } }
+    }
+    return { tool: { decision: 'abstain' } }
+  })
   cleanup.push(() => stub.close())
   async function open(replace = false, directory = data) {
     // Same locked pack and save. A different, installed Cordis generator now proposes the rule ID.
@@ -288,6 +294,133 @@ async function fixture(
     },
   }
 }
+
+it('nominates a remote NPC after a public status change settles during an active activity', async () => {
+  const f = await fixture(4, [], false, undefined, false, undefined, pack => {
+    const manifestPath = join(pack, 'worldpack.source.json')
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    manifest.plugins['official-autonomy'] = {}
+    manifest.assetFiles.push('autonomy.json')
+    writeFileSync(manifestPath, JSON.stringify(manifest))
+    writeFileSync(
+      join(pack, 'autonomy.json'),
+      JSON.stringify({
+        characters: [
+          {
+            characterId: 'character:friend',
+            locationIds: ['location:back-room', 'location:front-room'],
+            triggers: [{ statusKey: 'power', from: true, to: false }],
+            opportunities: 1,
+            interactions: [],
+          },
+        ],
+      }),
+    )
+    appendFileSync(
+      join(pack, 'scripts/status.js'),
+      "\nstatusScript.definition.statuses.find(row => row.key === 'power').alwaysKnown = true\n",
+    )
+  })
+  const remote = () =>
+    f.stub.calls
+      .map(call => JSON.parse(call.userText))
+      .filter(input => input.context?.character?.characterId === 'character:friend')
+  await f.runtime.perform(wait)
+  await f.runtime.perform(wait)
+  const started = await f.runtime.activityAction({
+    activityKey: 'cook',
+    activityId: null,
+    revision: 0,
+    operation: 'start',
+    parameters: {},
+    requestId: randomUUID(),
+  })
+  const cook = started.activities!.find(row => row.activityKey === 'cook')!
+  expect(remote()).toHaveLength(0)
+  const simmer = await f.runtime.activityAction({
+    activityKey: 'cook',
+    activityId: String(cook.id),
+    revision: Number(cook.revision),
+    operation: 'heat-stove',
+    parameters: {},
+    requestId: randomUUID(),
+  })
+  expect(simmer.activities!.find(row => row.activityKey === 'cook')).toMatchObject({ game: { active: true } })
+  expect(remote()).toHaveLength(1)
+  expect(remote()[0].context.statusChanges).toEqual(
+    expect.arrayContaining([expect.objectContaining({ key: 'power', from: true, to: false })]),
+  )
+})
+
+it('reflects on a witnessed world event while cooking and again when the activity ends, without pacing', async () => {
+  const reflectionInputs: WorldJsonObject[] = []
+  const f = await fixture(
+    4,
+    [],
+    false,
+    undefined,
+    false,
+    undefined,
+    pack => {
+      const manifestPath = join(pack, 'worldpack.source.json')
+      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+      manifest.assetFiles.push('cognition-reflection.json')
+      writeFileSync(manifestPath, JSON.stringify(manifest))
+      writeFileSync(
+        join(pack, 'cognition-reflection.json'),
+        JSON.stringify({
+          triggers: [
+            { kind: 'world-event', key: 'kitchen-blackout', actors: 'witnesses' },
+            { kind: 'activity-end', key: 'cook', actors: 'witnesses' },
+          ],
+        }),
+      )
+    },
+    input => {
+      reflectionInputs.push(input)
+      const evidence = input.evidence as readonly WorldJsonObject[]
+      const anchor =
+        evidence.find(row => String(row.excerpt).includes(rule.observation)) ??
+        evidence.find(row => String(row.excerpt).includes('用余温完成了料理'))
+      return anchor
+        ? [
+            {
+              kind: 'open-loop',
+              text: String(anchor.excerpt).includes(rule.observation) ? '查清楚停电。' : '记下余温收尾的办法。',
+              evidenceSeq: anchor.seq,
+              status: 'open',
+            },
+          ]
+        : []
+    },
+  )
+  await f.runtime.perform(wait)
+  await f.runtime.perform(wait)
+  async function cook(operation: string) {
+    const state = (await f.runtime.state()).activities?.find(row => row.activityKey === 'cook')
+    return f.runtime.activityAction({
+      activityKey: 'cook',
+      activityId: operation === 'start' ? null : String(state?.id),
+      revision: operation === 'start' ? 0 : Number(state?.revision),
+      operation,
+      parameters: {},
+      requestId: randomUUID(),
+    })
+  }
+  await cook('start')
+  const cooking = await cook('heat-stove')
+  expect(cooking.activities?.find(row => row.activityKey === 'cook')).toMatchObject({ game: { active: true } })
+  expect(reflectionInputs).toHaveLength(1)
+  expect(JSON.stringify(reflectionInputs[0])).toContain(rule.observation)
+  await cook('plate')
+  expect(reflectionInputs).toHaveLength(2)
+  expect(JSON.stringify(reflectionInputs[1])).toContain('用余温完成了料理')
+  const reflections = f.history().events.filter(event => event.eventType === 'character.reflect')
+  expect(reflections.map(event => (event.data as WorldJsonObject).actorId)).toEqual([
+    'character:companion',
+    'character:companion',
+  ])
+})
 
 it('settles round four during cooking, delivers authorized envelopes and persists independent receipts across reopen', async () => {
   const f = await fixture()

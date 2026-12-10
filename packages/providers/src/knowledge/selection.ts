@@ -1,7 +1,7 @@
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import Ajv, { type ValidateFunction } from 'ajv'
 import type { KnowledgeContent } from '@perspectra/sdk'
-import { knownStatusView, type KnownStatusEntry } from '@perspectra/sdk/contracts'
+import { knownStatusView, mergeKnownStatus, type KnownStatusEntry } from '@perspectra/sdk/contracts'
 
 /** Sized for imported Tavern lorebooks: hundreds of entries, long keyword lists, and entries near 40k characters. */
 const MAX_ENTRIES = 4096,
@@ -87,7 +87,15 @@ export class KnowledgeSelection {
   }
   select(context: WorldJsonObject): WorldJsonObject {
     const actor = String((context.character as WorldJsonObject).characterId)
-    const knownStatus = (context.knownStatus ?? []) as unknown as readonly KnownStatusEntry[]
+    const gameplayKnown = Array.isArray(context.gameplay)
+      ? (context.gameplay as readonly { known?: readonly KnownStatusEntry[] }[]).flatMap(mod =>
+          Array.isArray(mod?.known) ? mod.known : [],
+        )
+      : []
+    const legacyKnown = Array.isArray(context.knownStatus)
+      ? (context.knownStatus as unknown as readonly KnownStatusEntry[])
+      : []
+    const knownStatus = mergeKnownStatus(legacyKnown, gameplayKnown)
     // Explicit fields only: never spread the request, world truth or previously injected knowledge.
     const conditionView = {
       ...knownStatusView(knownStatus, actor),

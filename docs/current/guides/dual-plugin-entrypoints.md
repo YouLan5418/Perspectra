@@ -84,9 +84,11 @@ export default function myPlugin(ctx) {
 
 `effect: 'read'` 表示不会改变外部状态；能排队、写入或改变外部世界的方法必须声明 `external`。这是可信插件契约，不是宿主对外部程序的自动检测。
 
-`completion: 'completed'` 才把 data 交给包的完成裁定。`queued` 不执行作者完成裁定，只提交固定的自见排队说明，无数值变化。不要用 queued 冒充伤害、物品转移或奖励已经完成。
+`completion: 'completed'` 才把 data 交给包的完成裁定。`queued` 不执行作者完成裁定，只提交固定的自见排队说明，无数值变化。外部程序明确确认未执行时返回 `{ completion: "rejected", data: null }`，宿主反馈拒绝并允许下一次独立操作。取消、断线和响应无效仍走结果未知路径。
 
 宿主先按原有操作 Schema、角色权限、可达性及活动 policy 做预检，再等待原生执行，最后经原有状态／物品校验提交。等待期间持有现有写租约，但不持有 SQLite 写事务；状态变化、行动结果和授权观察仍原子提交。不能把远端返回对象直接当作全部世界事实。
+
+声明了 `activities` 的能力操作在 `prepare` 的 `world.activityId` 取得当前已获准活动的实例 ID，可用于绑定外部棋桌。宿主调用 provider 的 `invoke` 时可在第五个参数提供当前行动 ID，用于核对调用与已提交的个人观察。
 
 ## 外部请求角色处理
 

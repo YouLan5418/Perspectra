@@ -16,7 +16,7 @@ import {
   type CapabilitySession,
   type InboundObservationPolicy,
 } from '../host-capabilities.ts'
-import { actorWorldView } from '@perspectra/core'
+import { activityProgress, actorWorldView } from '@perspectra/core'
 import type { StatusRuntime } from './status-runtime.ts'
 import { knownStatusView } from '@perspectra/sdk/contracts'
 import { externalActionReceiptType } from './external-action-receipts.ts'
@@ -385,6 +385,14 @@ export class PackModules {
       context.asOfWorldSeq,
     )
     const known = knownStatusView(this.status.known(context.events, input.actorId), input.actorId)
+    // Scope an external table to the admitted activity instance, including after a retry starts a new game.
+    const activityKeys = entry.action.activities
+    const activity = Array.isArray(activityKeys)
+      ? [...activityProgress(context.events)].find(
+          ([key, state]) =>
+            activityKeys.includes(key) && state.game.active && state.participants.includes(input.actorId),
+        )
+      : undefined
     const args = object(
       this.status.prepareModule(
         entry.module.id,
@@ -392,7 +400,7 @@ export class PackModules {
         input.actorId,
         entry.localId,
         input.parameters,
-        world,
+        activity ? { ...world, activityId: activity[1].id } : world,
       ),
     )
     const capability = String(entry.action.capability),

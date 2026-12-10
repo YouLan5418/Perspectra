@@ -1,4 +1,4 @@
-import { isMessageAction } from '@perspectra/sdk/contracts'
+import { isMessageAction, mergeKnownStatus, type RulebookEvent } from '@perspectra/sdk/contracts'
 import type { MemoryRequest } from '@perspectra/sdk'
 import type { CharacterTurnRequest } from '@perspectra/core'
 import { characterExecutionResult } from '@perspectra/core'
@@ -34,24 +34,32 @@ export class WorldAdapters {
     },
   ) {}
 
+  known(events: readonly RulebookEvent[], actorId: string) {
+    return mergeKnownStatus(this.status?.known(events, actorId) ?? [], this.native?.known(events, actorId) ?? [])
+  }
+
   /** Resolver chain: core, then the pack's SMS, then status operations, then the running activity's permissions. */
-  rulebooks(worldPath: string): RulebookRegistry {
+  rulebooks(worldPath: string, includeGameplay = true): RulebookRegistry {
     const core = this.communication?.registry() ?? this.world.coreRules()
-    if (!this.status) return this.#permissions(this.activity?.rulebooks(this.communication?.resolver()) ?? core)
+    if (!this.status)
+      return this.#permissions(
+        this.activity?.rulebooks(this.communication?.resolver(), includeGameplay) ?? core,
+        includeGameplay,
+      )
     const status = this.status.resolver(
       core.resolve('builtin:speak-move', 2, 'status', this.world.address),
       worldPath,
       this.world.address,
       this.world.playerId,
     )
-    if (this.activity) return this.#permissions(this.activity.rulebooks(status))
+    if (this.activity) return this.#permissions(this.activity.rulebooks(status, includeGameplay), includeGameplay)
     const registry = new RulebookRegistry()
     registry.register('builtin:speak-move', 2, status)
-    return this.#permissions(registry)
+    return this.#permissions(registry, includeGameplay)
   }
 
-  #permissions(registry: RulebookRegistry): RulebookRegistry {
-    if (this.native) {
+  #permissions(registry: RulebookRegistry, includeGameplay: boolean): RulebookRegistry {
+    if (includeGameplay && this.native) {
       const wrapped = new RulebookRegistry()
       wrapped.register(
         'builtin:speak-move',
@@ -86,13 +94,7 @@ export class WorldAdapters {
         events.filter(event => event.eventType !== 'action.resolved'),
         characterId,
       )
-      const statusChanges = publicStatusChanges(
-        this.status,
-        updates,
-        events.filter(event => !LOCATION_EVENTS.includes(event.eventType)),
-        characterId,
-        known,
-      )
+      const statusChanges = publicStatusChanges(this.status, updates, events, characterId, known)
       request = {
         ...request,
         context: {
