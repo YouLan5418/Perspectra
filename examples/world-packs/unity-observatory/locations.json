@@ -1,0 +1,9 @@
+{
+  "schemaVersion": "worldpack-locations/v1",
+  "locations": [
+    {
+      "locationId": "location:observatory",
+      "name": "潮灯台"
+    }
+  ]
+}

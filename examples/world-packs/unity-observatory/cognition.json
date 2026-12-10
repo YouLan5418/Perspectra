@@ -1,0 +1,27 @@
+{
+  "schemaVersion": "worldpack-cognition/v2",
+  "characters": [
+    {
+      "characterId": "character:player",
+      "observations": [],
+      "claims": [],
+      "goals": [],
+      "relationships": [],
+      "affects": [],
+      "innerTensions": [],
+      "commitments": [],
+      "openLoops": []
+    },
+    {
+      "characterId": "character:companion",
+      "observations": [],
+      "claims": [],
+      "goals": [],
+      "relationships": [],
+      "affects": [],
+      "innerTensions": [],
+      "commitments": [],
+      "openLoops": []
+    }
+  ]
+}

@@ -85,6 +85,7 @@ export interface ExternalQueueStamp extends WorldJsonObject {
   readonly kind: 'host.queued-external-action/v1'
   readonly actionId: string
   readonly branchId: string
+  readonly activityId?: string
   readonly capability: string
   readonly version: string
   readonly method: string
@@ -424,6 +425,7 @@ export class PackModules {
                 method,
                 actionId: context.actionId,
                 branchId: address.branchId,
+                ...(activity ? { activityId: activity[1].id } : {}),
                 version: asyncReceipt.version,
                 allowWake: asyncReceipt.policy.wakeCharacter,
               },

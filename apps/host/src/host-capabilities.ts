@@ -43,7 +43,11 @@ export interface BoundReceiptSource {
   readonly methods: ReadonlyMap<string, AsyncReceiptPolicy>
   readonly characters: readonly string[]
 }
-export type CapabilityHostWorld = Omit<CapabilityWorld, 'submitObservation' | 'submitActionReceipt'> & {
+export type CapabilityHostWorld = Omit<
+  CapabilityWorld,
+  'submitObservation' | 'submitActionReceipt' | 'isActionQueued'
+> & {
+  readonly isCommittedExternalAction?: (source: BoundReceiptSource, actionId: string, activityId: string) => boolean
   readonly submitExternalObservation?: (
     source: { readonly id: string; readonly version: string },
     policy: InboundObservationPolicy,
@@ -178,6 +182,8 @@ export class CapabilitySession {
         )
           throw new TypeError('Async receipts require a declared external method: ' + provider.id)
         const characters = [...(requirement.characters ?? [])]
+        const receiptSource = { id: provider.id, version: provider.version, methods: receiptPolicies, characters }
+        const isCommitted = world.isCommittedExternalAction
         const boundWorld: CapabilityWorld = {
           worldVersion: world.worldVersion,
           address: structuredClone(world.address),
@@ -196,12 +202,26 @@ export class CapabilitySession {
                 },
               }
             : {}),
+          ...(isCommitted && receiptPolicies.size
+            ? {
+                isActionQueued: (actionId: string, method: string, activityId: string, signal?: AbortSignal) => {
+                  if (session.closed || lifetime.signal.aborted || signal?.aborted) return false
+                  if ([actionId, activityId].some(id => typeof id !== 'string' || !id.trim() || id.length > 256))
+                    return false
+                  const policy = receiptPolicies.get(method)
+                  return (
+                    policy !== undefined &&
+                    isCommitted({ ...receiptSource, methods: new Map([[method, policy]]) }, actionId, activityId)
+                  )
+                },
+              }
+            : {}),
           ...(submitReceipt && receiptPolicies.size
             ? {
                 submitActionReceipt: async (receipt: CapabilityActionReceipt, signal?: AbortSignal) => {
                   if (session.closed || lifetime.signal.aborted) return { admission: 'unavailable' as const }
                   return submitReceipt(
-                    { id: provider.id, version: provider.version, methods: receiptPolicies, characters },
+                    receiptSource,
                     receipt,
                     AbortSignal.any([session.lifetime.signal, lifetime.signal, ...(signal ? [signal] : [])]),
                   )

@@ -134,6 +134,10 @@ const received = await world.submitActionReceipt?.({
 
 [Node 外部回执联调台](../../../examples/host-plugins/receipt-lab/README.md)专门验证这条链路：让独立设备进程保持运行，重开 Host 后补投同一个动作的终态，不重发原动作。[Unity 双向联调](../../../examples/unity-bridge-lab/README.md)另外让真实 Unity Player 闪灯，再回传终态。
 
+异步回执方法可用 `world.isActionQueued(actionId, method, activityId)` 查本能力在**同一活动实例**的已提交排队证据。不暴露原发起者或世界状态，也不执行原操作；旧的无活动标记排队项仍能正常收回执，但不会通过这项活动核验。
+
+[黄铜天文台](../../../examples/unity-activity-lab/README.md)把外部程序接进一整场协作活动。提供方先预约，检查本活动的 Host 已提交排队证据后才执行；终态仍作为私人观察，作者另外通过受控活动核对并结算。
+
 ## 外部程序提交一次观察
 
 如果外部程序只是报告一条消息，而不是请求角色直接回应或修改游戏状态，请用能力作用域内的 `world.submitObservation`。它只对作者在 `plugins.json` 中为这个能力声明过观察类型的绑定开放，不添加 HTTP 端点，也不扩大 `ctx.worldEvents` 的订阅权限。

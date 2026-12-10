@@ -3,7 +3,7 @@ import { localWitnesses, NoticeBoard } from './notice-board.ts'
 import { firstPackTimeCrossing } from './pack-time.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { activityProgress, executeWorldRound, type WorldRoundEffects, type WorldRoundSnapshot } from '@perspectra/core'
-import { currentCharacterLifecycle, currentEntityState } from '@perspectra/core/kernel'
+import { currentCharacterLifecycle, currentEntityState, runtimeManifestFromStored } from '@perspectra/core/kernel'
 import { WorldStore, WriterLeaseService, type NoticeReceipt } from '@perspectra/core/store'
 import type {
   BooleanWrite,
@@ -354,6 +354,16 @@ export class WorldEventRuntime {
     } finally {
       leases.close()
     }
+  }
+  /** Narrow read-side authorization for devices which reserve before applying an effect. */
+  isCommittedExternalAction(capability: BoundReceiptSource, actionId: string, activityId: string): boolean {
+    if (!this.active) return false
+    const head = this.store.head(this.address)
+    const record = this.store.readManifest(this.address)
+    if (!record) return false
+    const manifest = runtimeManifestFromStored(record.manifest)
+    const events = this.store.readEventsRange(this.address, 0, head.headSeq, ['status.updated', 'action.resolved'])
+    return receiptTarget({ manifest, events }, this.address, capability, actionId, activityId) !== undefined
   }
   async submitExternalActionReceipt(
     path: string,

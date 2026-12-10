@@ -32,10 +32,11 @@ export function checkedActionReceipt(input: CapabilityActionReceipt) {
 /** Correlate only in the effective committed prefix. The actor comes from the authoritative accepted action
  * of the same transaction, not from the provider message or from an ordinary status variable. */
 export function receiptTarget(
-  snapshot: WorldRoundSnapshot,
+  snapshot: Pick<WorldRoundSnapshot, 'events' | 'manifest'>,
   address: WorldAddress,
   source: BoundReceiptSource,
   actionId: string,
+  activityId?: string,
 ): { readonly actorId: string; readonly allowWake: boolean } | undefined {
   const rows = snapshot.events.filter(event => {
     if (event.eventType !== 'status.updated') return false
@@ -43,6 +44,7 @@ export function receiptTarget(
     return (
       stamp?.kind === 'host.queued-external-action/v1' &&
       stamp.actionId === actionId &&
+      (activityId === undefined || stamp.activityId === activityId) &&
       stamp.branchId === address.branchId &&
       stamp.capability === source.id &&
       stamp.version === source.version &&

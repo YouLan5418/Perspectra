@@ -957,6 +957,10 @@ export class WorldHostCore implements HostRuntime {
           worldVersion: runtime.#worldVersion,
           submitExternalObservation: runtime.#submitExternalObservation,
           submitExternalActionReceipt: runtime.#submitExternalActionReceipt,
+          isCommittedExternalAction: (source, id, activityId) =>
+            runtime.#pluginsReady &&
+            !runtime.#closing &&
+            runtime.#worldEvents?.isCommittedExternalAction(source, id, activityId) === true,
           requestCharacter: (characterId: string, signal?: AbortSignal) =>
             runtime.requestCharacter(characterId, signal),
         }

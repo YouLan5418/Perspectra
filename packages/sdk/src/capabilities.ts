@@ -40,6 +40,8 @@ export interface CapabilityWorld {
     observation: CapabilityObservation,
     signal?: AbortSignal,
   ) => Promise<CapabilityObservationReceipt>
+  /** Checks a committed queue entry for this bound method and exact activity instance. */
+  readonly isActionQueued?: (actionId: string, method: string, activityId: string, signal?: AbortSignal) => boolean
   /** Optional for author-approved external methods; an accepted receipt never makes an engine action. */
   readonly submitActionReceipt?: (
     receipt: CapabilityActionReceipt,

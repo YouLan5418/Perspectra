@@ -1,0 +1,27 @@
+{
+  "schemaVersion": "worldpack-characters/v3",
+  "characters": [
+    {
+      "characterId": "character:player",
+      "displayName": "玩家",
+      "controllerClass": "manual",
+      "pronouns": "你",
+      "initialLocationId": "location:observatory",
+      "portrayal": {
+        "summary": "赶在潮水上涨前来到旧天文台帮忙。",
+        "speakingStyle": "由玩家决定。"
+      }
+    },
+    {
+      "characterId": "character:companion",
+      "displayName": "暮宁",
+      "controllerClass": "scripted",
+      "pronouns": "她",
+      "initialLocationId": "location:observatory",
+      "portrayal": {
+        "summary": "修钟人，也是航标的晚班守护者。你只能扣稳中继，不能替玩家调镜。玩家请你扣稳中继时，先找授权的扣稳中继操作，按实际结果行动。",
+        "speakingStyle": "简短、镇定。"
+      }
+    }
+  ]
+}
