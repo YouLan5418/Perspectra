@@ -2,6 +2,7 @@ import type { SeamProvider, StatusInstance } from '@perspectra/sdk'
 import { StatusScripts } from '@perspectra/providers/status'
 import { Context } from '@deepseek-ai/cordis'
 import { type Server } from 'node:http'
+import { randomBytes } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -16,7 +17,9 @@ import { playerViewPatch } from '@perspectra/frontend'
 import { RulebookRegistry } from '@perspectra/core/kernel'
 import { WorldEventRuntime } from '../../apps/host/src/runtime/world-events.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
-import { projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
+import { FrontendActions, projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
+import { startCarrierGateway } from '../../apps/host/src/runtime/carrier-gateway.ts'
+import { carrierClient } from '../support/carrier-client.ts'
 import { statusFromSource } from '../support/status-runtime.ts'
 import { PackModules } from '../../apps/host/src/runtime/pack-modules.ts'
 import {
@@ -688,6 +691,93 @@ it.each([false, true])(
   },
   14_000,
 )
+
+it('lets Carrier player input preempt an actually active idle response without sharing its private context', async () => {
+  let started!: () => void
+  let aborted!: () => void
+  const entered = new Promise<void>(done => {
+    started = done
+  })
+  const reclaimed = new Promise<void>(done => {
+    aborted = done
+  })
+  let blocked = false
+  const f = await fixture({
+    provider: provider(async () => ({ completion: 'rejected', data: null })),
+    modify(path) {
+      patchExternalV2(path, {
+        observations: [{ ...idlePolicy.observations[0]!, location: 'location:back-room', audience: 'scene' }],
+      })
+      const chars = join(path, 'characters.json'),
+        scenes = join(path, 'scenes.json')
+      const cast = JSON.parse(readFileSync(chars, 'utf8')),
+        map = JSON.parse(readFileSync(scenes, 'utf8'))
+      cast.characters.find((c: { characterId: string }) => c.characterId === ALLY).initialLocationId =
+        'location:back-room'
+      map.scenes[0].participantIds = map.scenes[0].participantIds.filter((id: string) => id !== ALLY)
+      map.scenes[1].lifecycle = 'active'
+      map.scenes[1].participantIds = [ALLY]
+      writeFileSync(chars, JSON.stringify(cast))
+      writeFileSync(scenes, JSON.stringify(map))
+    },
+    modelReply: async (input, signal) => {
+      if (!blocked && input.expressionOnly === true) {
+        blocked = true
+        started()
+        if (!signal.aborted)
+          await new Promise<void>(done => signal.addEventListener('abort', () => done(), { once: true }))
+        aborted()
+      }
+      return { decision: 'abstain' }
+    },
+  })
+  const token = randomBytes(32).toString('hex')
+  const gateway = await startCarrierGateway(
+    { token, permissions: ['view', 'player-input'] },
+    () => ({ ...f.runtime.address, playerId: f.runtime.playerId }),
+    new FrontendActions(f.runtime),
+  )
+  try {
+    const peer = (await carrierClient(gateway, token))!
+    const snap = await peer.wait('view.snapshot')
+    const option = (snap.view as Awaited<ReturnType<FrontendActions['view']>>).actions.find(
+      a => a.label === '切换设备可用状态',
+    )
+    expect(option).toBeDefined()
+    const privateObservation = idleMessage('private-carrier-idle')
+    expect(await f.scope().submitObservation!(privateObservation)).toMatchObject({ admission: 'accepted' })
+    await Promise.race([
+      entered,
+      delay(5000, undefined, { ref: false }).then(() => {
+        throw new Error('idle barrier not reached')
+      }),
+    ])
+    const claim = f.authorities().findLast(row => row.to === 'claimed')!
+    expect(claim.wakeKey).toBeDefined()
+    peer.send({
+      type: 'player.input',
+      id: 'preempt',
+      inputId: 'preempt',
+      kind: 'perform',
+      payload: { optionId: option!.id },
+    })
+    expect(await peer.wait('player.ack')).toMatchObject({ status: 'received' })
+    await reclaimed
+    expect(await peer.wait('player.result')).toMatchObject({ state: 'complete', committed: true })
+    expect(f.truth().public['greetings-enabled']).toBe(false)
+    expect(
+      f
+        .authorities()
+        .filter(row => row.wakeKey === claim.wakeKey)
+        .map(row => row.to),
+    ).toEqual(['claimed'])
+    // Neither the private machine context nor raw external records are the player's projection.
+    expect(JSON.stringify(f.requests.filter(input => input.expressionOnly === true))).toContain('private-carrier-idle')
+    expect(JSON.stringify(peer.frames)).not.toMatch(/private-carrier-idle|wakeRecipients|expressionOnly|tenantId/)
+  } finally {
+    await gateway.close()
+  }
+}, 15_000)
 
 it('includes format retries in two provider calls and never admits scene-conversation operations during idle', async () => {
   let attemptedExternal = 0,

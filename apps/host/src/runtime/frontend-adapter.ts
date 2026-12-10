@@ -439,6 +439,7 @@ export function projectPlayerView(state: HostState): PlayerView {
 type FrontendActionEntry = {
   fingerprint: string
   result: Promise<PlayerView>
+  progress: { committed: boolean }
   outcome?:
     | { state: 'complete'; committed: boolean; reply: Pick<PlayerView, 'status' | 'feedback'> }
     | { state: 'failed'; committed: boolean; failure: { retryable: boolean; message?: string } }
@@ -451,7 +452,8 @@ export class FrontendActions {
   constructor(readonly runtime: HostRuntime) {}
   actionResult(actionId: string) {
     const request = this.#requests.get(actionId)
-    return request?.outcome ?? { state: request ? ('pending' as const) : ('missing' as const) }
+    if (!request) return { state: 'missing' as const }
+    return request.outcome ?? { state: 'pending' as const, ...(request.progress.committed && { committed: true }) }
   }
   async view(): Promise<PlayerView> {
     const input = this.#input,
@@ -463,7 +465,9 @@ export class FrontendActions {
       view.inputProgress = { actionId: input.actionId, committed: true }
     return view
   }
-  perform(request: FrontendActionRequest): Promise<PlayerView> {
+  perform(request: FrontendActionRequest, policy?: { storyOnly: true; stillBound(): boolean }): Promise<PlayerView> {
+    if (policy?.storyOnly && request.operation !== 'speak' && request.operation !== 'perform')
+      throw new TypeError('只允许故事内玩家操作')
     const fingerprint = Buffer.from(
       canonicalizeWorldJson({ operation: request.operation, payload: request.payload as WorldJsonObject }),
     ).toString('utf8')
@@ -475,6 +479,9 @@ export class FrontendActions {
     if (this.#requests.size >= 4096) throw new RangeError('本会话操作数量达到上限，请保存后重新启动')
     const input = { actionId: request.actionId, committed: false }
     if (request.operation === 'speak' || request.operation === 'perform') this.#input = input
+    const checkScope = () => {
+      if (policy && !policy.stillBound()) throw new TypeError('玩家授权已失效')
+    }
     const onCommitted = () => {
       input.committed = true
     }
@@ -543,15 +550,15 @@ export class FrontendActions {
         }
         if (request.operation === 'speak') {
           await checkRecipients(request.payload.addresseeIds as string[] | undefined)
-          const text =
-            Object.hasOwn(request.payload, 'narration') || Object.hasOwn(request.payload, 'scope')
-              ? '/act speak ' + JSON.stringify(request.payload)
-              : (request.payload.text as string)
+          // Structured speech must stay literal even when it starts with an internal control command.
+          const text = '/act speak ' + JSON.stringify(request.payload)
+          checkScope()
           return projectPlayerView(await this.runtime.submit(text, request.actionId, onCommitted))
         }
         const view = projectPlayerView(await this.runtime.state())
         const option = view.actions.find(a => a.id === request.payload.optionId)
-        if (!option || !this.runtime.perform) throw new TypeError('该操作不在玩家当前可用操作中')
+        if (!option || !this.runtime.perform || (policy?.storyOnly && option.kind === 'manage'))
+          throw new TypeError('该操作不在玩家当前可用操作中')
         const selected = request.payload.npcIds as string[] | undefined,
           selection = option.participantSelection
         if (selection) {
@@ -579,6 +586,7 @@ export class FrontendActions {
         }
         const say = request.payload.say as WorldJsonObject | undefined
         if (say !== undefined) await checkRecipients(say.addresseeIds as string[] | undefined)
+        checkScope()
         if (say === undefined)
           return projectPlayerView(await this.runtime.perform(action, undefined, request.actionId, onCommitted))
         const order = request.payload.order === 'after' ? 'after' : 'before'
@@ -589,7 +597,7 @@ export class FrontendActions {
       .finally(() => {
         if (this.#input === input) this.#input = undefined
       })
-    const entry: FrontendActionEntry = { fingerprint, result }
+    const entry: FrontendActionEntry = { fingerprint, result, progress: input }
     this.#requests.set(request.actionId, entry)
     // Only return the original operation's outcome. World and transcript data must be read from the current view.
     void result.then(

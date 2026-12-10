@@ -17,6 +17,8 @@ import { randomBytes } from 'node:crypto'
 import { parseHostLaunchArguments } from './launch-arguments.ts'
 import { WorldHostRuntime, isV5SourcePackDirectory } from './world-runtime.ts'
 import { createHostServer } from './http-server.ts'
+import { FrontendActions } from './frontend-adapter.ts'
+import { startCarrierGateway, takeCarrierSettings } from './carrier-gateway.ts'
 import { loadPackWeb, saveStageMarks, type StageMarks } from './pack-frontend.ts'
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { defaultGameDirectory } from './player-transcript.ts'
@@ -26,10 +28,14 @@ import { startExternalInterface, takeExternalInterfaceSettings } from './externa
 let hostPlugins: HostPlugins | undefined
 let startupRuntime: WorldHostRuntime | undefined
 let external: Awaited<ReturnType<typeof startExternalInterface>> | undefined
+let carrier: Awaited<ReturnType<typeof startCarrierGateway>> | undefined
 
 async function main(): Promise<void> {
   const launch = parseHostLaunchArguments(process.argv.slice(2))
   const externalSettings = takeExternalInterfaceSettings(process.env)
+  const carrierSettings = takeCarrierSettings(process.env)
+  if (carrierSettings && carrierSettings.token === externalSettings?.token)
+    throw new TypeError('Carrier Bridge requires a separate token')
   const packPath = launch.packPath ?? (process.env.HCW_PLAYTEST_PACK?.trim() || undefined)
   const dataDirectory =
     launch.dataDirectory ?? (process.env.HCW_PLAYTEST_DATA_DIRECTORY?.trim() || defaultGameDirectory())
@@ -191,6 +197,13 @@ async function main(): Promise<void> {
     const control = runtime.externalCharacterControl(externalSettings.characterIds)
     external = await startExternalInterface(externalSettings, control)
   }
+  const frontendActions = new FrontendActions(runtime)
+  if (carrierSettings)
+    carrier = await startCarrierGateway(
+      carrierSettings,
+      () => ({ ...runtime.address, playerId: runtime.playerId }),
+      frontendActions,
+    )
   const policy: FrontendPolicy = { mode: 'sandbox', origin: '', revision: 0 }
   const approved = process.env.PERSPECTRA_FRONTEND_APPROVED_SHA256
   const trustedAssets =
@@ -210,6 +223,7 @@ async function main(): Promise<void> {
     policy,
     {
       ...hostPlugins.services,
+      frontendActions,
       mailboxReadFile: resolve(dataDirectory, 'mailbox-read.jsonl'),
       // Under the launcher, the stage's settings go back to it; a standalone host keeps them for this session only.
       ...(process.send
@@ -221,7 +235,12 @@ async function main(): Promise<void> {
   const close = async () => {
     if (closing) return
     closing = true
-    const closingResources = Promise.allSettled([external?.close(), runtime.close(), hostPlugins!.close()])
+    const closingResources = Promise.allSettled([
+      carrier?.close(),
+      external?.close(),
+      runtime.close(),
+      hostPlugins!.close(),
+    ])
     if (server.listening) {
       await new Promise<void>((resolveClose, rejectClose) => {
         server.close(error => (error === undefined ? resolveClose() : rejectClose(error)))
@@ -251,6 +270,11 @@ async function main(): Promise<void> {
       process.send?.({ type: 'frontend-revoked' })
     }
 
+    if (message !== null && typeof message === 'object' && 'type' in message && message.type === 'carrier-revoke') {
+      carrier?.revoke()
+      process.send?.({ type: 'carrier-revoked' })
+    }
+
     if (message !== null && typeof message === 'object' && 'type' in message && message.type === 'shutdown') {
       void close()
         .then(() => {
@@ -270,6 +294,13 @@ async function main(): Promise<void> {
     policy.mode = 'trusted'
   }
   const externalInterface = external && { port: external.port, instanceId: external.instanceId }
+  const carrierBridge = carrier && {
+    port: carrier.port,
+    instanceId: carrier.instanceId,
+    worldId: carrier.worldId,
+    branchId: carrier.branchId,
+    playerId: carrier.playerId,
+  }
   process.send?.({
     type: 'ready',
     port,
@@ -277,7 +308,9 @@ async function main(): Promise<void> {
     frontendMode: policy.mode,
     skippedPlugins: hostPlugins.skipped,
     ...(externalInterface === undefined ? {} : { externalInterface }),
+    ...(carrierBridge === undefined ? {} : { carrierBridge }),
   })
+  if (carrierBridge) process.stdout.write('Carrier Bridge v1: ' + JSON.stringify(carrierBridge) + '\n')
   if (external)
     process.stdout.write(
       `本机外部接口：http://127.0.0.1:${external.port}\n外部接口实例：${external.instanceId}（凭证不写入日志）\n`,
@@ -300,7 +333,12 @@ async function main(): Promise<void> {
 try {
   await main()
 } catch (error: unknown) {
-  const cleanup = await Promise.allSettled([external?.close(), hostPlugins?.close(), startupRuntime?.close()])
+  const cleanup = await Promise.allSettled([
+    carrier?.close(),
+    external?.close(),
+    hostPlugins?.close(),
+    startupRuntime?.close(),
+  ])
   if (cleanup.some(result => result.status === 'rejected')) console.error('启动失败后的资源清理未完成。')
   const message = error instanceof Error ? error.message : '未知错误'
   process.send?.(

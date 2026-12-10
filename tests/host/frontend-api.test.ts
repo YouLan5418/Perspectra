@@ -333,7 +333,7 @@ it('passes the request action ID and commit callback for speech and hides progre
   })
 
   await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce())
-  expect(submit).toHaveBeenCalledWith('你好', 'action:speech', expect.any(Function))
+  expect(submit).toHaveBeenCalledWith('/act speak {"text":"你好"}', 'action:speech', expect.any(Function))
   onCommitted()
   state = { ...state, canInterrupt: false }
   expect((await actions.view()).inputProgress).toBeUndefined()

@@ -1,0 +1,15 @@
+/Library/
+/Logs/
+/Temp/
+/UserSettings/
+/obj/
+/*.csproj
+/*.sln
+/ProjectSettings/*
+!/ProjectSettings/ProjectVersion.txt
+/Packages/packages-lock.json
+*.meta
+/Assets/Newtonsoft.Json.dll
+/Assets/Newtonsoft.Json.dll.meta
+/Assets/GeneratedCarrier.unity
+/Assets/GeneratedCarrier.unity.meta

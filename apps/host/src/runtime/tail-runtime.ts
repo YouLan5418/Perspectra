@@ -93,6 +93,9 @@ export class TailRoundRuntime {
   get address() {
     return this.#runtime.address
   }
+  get playerId() {
+    return this.#runtime.playerId
+  }
   /** The loopback grant belongs to the currently selected branch and runtime, never later candidates. */
   externalCharacterControl(allowedIds: readonly string[]): ExternalCharacterControl {
     const mounted = this.#runtime
@@ -421,7 +424,7 @@ export class TailRoundRuntime {
           ? await this.#runtime.submit(input.text, idempotencyKey, onCommitted)
           : 'texts' in input
             ? await this.#runtime.turn(input.texts, idempotencyKey, onCommitted)
-            : await this.#runtime.activityAction(input.activity as ActivityRequest)
+            : await this.#runtime.activityAction(input.activity as ActivityRequest, onCommitted)
       if (result.paused || this.#escaping) return result
       const head = await this.#runtime.settleRound()
       if (this.supportsHistoryRestore() && (head.headSeq > before.headSeq || 'activity' in input))
@@ -497,7 +500,7 @@ export class TailRoundRuntime {
     const handoff = handoffRequest(action, idempotencyKey)
     if (handoff) {
       if (line) throw new TypeError('接力不能附带发言')
-      return this.activityAction(handoff)
+      return this.activityAction(handoff, onCommitted)
     }
     if (line !== undefined) {
       const id = String((action.parameters.definitionRef as WorldJsonObject | undefined)?.id ?? '')
@@ -522,14 +525,17 @@ export class TailRoundRuntime {
       const current = (await this.state()).activities?.find(view => view.activityKey === action.parameters.activityKey)
       if (!current || !(current.quickOperations as WorldJsonObject[] | undefined)?.some(op => op.id === operation))
         throw new TypeError('活动入口已失效，请刷新')
-      return this.activityAction({
-        activityKey: String(current.activityKey),
-        activityId: null,
-        revision: 0,
-        operation,
-        parameters: {},
-        requestId: randomUUID(),
-      })
+      return this.activityAction(
+        {
+          activityKey: String(current.activityKey),
+          activityId: null,
+          revision: 0,
+          operation,
+          parameters: {},
+          requestId: randomUUID(),
+        },
+        onCommitted,
+      )
     }
     if (
       action.actionType === 'interact' &&
@@ -561,19 +567,22 @@ export class TailRoundRuntime {
         (!startParameters || typeof startParameters !== 'object' || Array.isArray(startParameters))
       )
         throw new TypeError('开始参数无效')
-      return this.activityAction({
-        ...(current.activityKey === undefined ? {} : { activityKey: String(current.activityKey) }),
-        activityId: operation === 'start' ? null : String(current.id),
-        revision: operation === 'start' ? 0 : Number(current.revision),
-        operation,
-        parameters: (startParameters as WorldJsonObject | undefined) ?? {},
-        requestId: randomUUID(),
-      })
+      return this.activityAction(
+        {
+          ...(current.activityKey === undefined ? {} : { activityKey: String(current.activityKey) }),
+          activityId: operation === 'start' ? null : String(current.id),
+          revision: operation === 'start' ? 0 : Number(current.revision),
+          operation,
+          parameters: (startParameters as WorldJsonObject | undefined) ?? {},
+          requestId: randomUUID(),
+        },
+        onCommitted,
+      )
     }
     return this.submit(actionText(action), idempotencyKey, onCommitted)
   }
-  async activityAction(activity: ActivityRequest): Promise<HostState> {
-    await this.#run({ activity: structuredClone(activity) })
+  async activityAction(activity: ActivityRequest, onCommitted?: () => void): Promise<HostState> {
+    await this.#run({ activity: structuredClone(activity) }, undefined, onCommitted)
     return this.state()
   }
   regenerate(tailId: string, requestId: string): Promise<HostState> {

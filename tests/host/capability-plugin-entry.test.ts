@@ -1,6 +1,7 @@
 import { build } from 'esbuild'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { randomBytes } from 'node:crypto'
 import { createChatServer } from '../support/fake-provider.ts'
 import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -8,8 +9,10 @@ import { join, resolve } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import type { PlayerView } from '@perspectra/frontend'
 import { expect, it } from 'vitest'
+import { carrierClient, type CarrierGrant } from '../support/carrier-client.ts'
 
 it('loads capability plugins through both source and bundled host entries and exposes real player actions', async () => {
+  const carrierToken = randomBytes(32).toString('hex')
   const pack = 'plugin-capabilities-demo',
     plugin = 'demo-device'
   await mkdir('.tmp', { recursive: true })
@@ -55,6 +58,9 @@ export default function (ctx) {
       platform: 'node',
       target: 'node24',
       format: 'esm',
+      banner: {
+        js: 'import { createRequire as __backendRequire } from "node:module"; const require = __backendRequire(import.meta.url);',
+      },
       logLevel: 'silent',
     })
     await cp('packages/frontend/assets', join(directory, 'frontend-assets'), { recursive: true })
@@ -76,6 +82,8 @@ export default function (ctx) {
           env: {
             ...process.env,
             PERSPECTRA_ROLE_MODELS: undefined,
+            PERSPECTRA_CARRIER_TOKEN: layout === 'built' ? carrierToken : undefined,
+            PERSPECTRA_CARRIER_SCOPE: layout === 'built' ? '{"permissions":["view"]}' : undefined,
             PERSPECTRA_MODEL_KEYS: undefined,
             PERSPECTRA_PRESET_ROOT: undefined,
             PERSPECTRA_MODEL_ENDPOINT:
@@ -98,7 +106,12 @@ export default function (ctx) {
         errors += String(chunk)
       })
       try {
-        const ready = await new Promise<{ port: number; token: string; skippedPlugins: unknown }>((done, reject) => {
+        const ready = await new Promise<{
+          port: number
+          token: string
+          skippedPlugins: unknown
+          carrierBridge?: CarrierGrant
+        }>((done, reject) => {
           const timer = setTimeout(() => reject(new Error('Host startup timed out: ' + errors.slice(-1000))), 30_000)
           child.once('error', error => {
             clearTimeout(timer)
@@ -115,6 +128,7 @@ export default function (ctx) {
               token: string
               message?: string
               skippedPlugins: unknown
+              carrierBridge?: CarrierGrant
             }
             if (message.type === 'ready') {
               clearTimeout(timer)
@@ -127,6 +141,17 @@ export default function (ctx) {
           })
         })
         expect(ready.skippedPlugins).toEqual([])
+        if (layout === 'source') expect(ready.carrierBridge).toBeUndefined()
+        else {
+          expect(ready.carrierBridge).toBeDefined()
+          const peer = (await carrierClient(ready.carrierBridge!, carrierToken))!
+          try {
+            expect(await peer.wait('view.snapshot')).toMatchObject({ version: 1, view: { status: 'ready' } })
+          } finally {
+            peer.socket.terminate()
+            await peer.close
+          }
+        }
         const url = 'http://127.0.0.1:' + ready.port
         const headers = { 'x-playtest-token': ready.token, 'content-type': 'application/json' }
         const view = async () => {

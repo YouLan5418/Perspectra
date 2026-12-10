@@ -22,6 +22,10 @@
     "@perspectra/memory-core": "workspace:*",
     "@perspectra/providers": "workspace:*",
     "@perspectra/core": "workspace:*",
-    "@perspectra/jev-audit": "workspace:*"
+    "@perspectra/jev-audit": "workspace:*",
+    "ws": "8.22.0"
+  },
+  "devDependencies": {
+    "@types/ws": "8.18.1"
   }
 }

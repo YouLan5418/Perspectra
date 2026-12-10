@@ -322,13 +322,13 @@ export function createHostServer(
   token: string,
   packWeb?: PackWeb,
   policy: FrontendPolicy = { mode: 'sandbox', origin: '', revision: 0 },
-  services: FrontendHostServices & { mailboxReadFile?: string } = {},
+  services: FrontendHostServices & { mailboxReadFile?: string; frontendActions?: FrontendActions } = {},
   creatorDirectory: URL | null = creatorAssetDirectory(),
   stageRenderers: readonly ActivityStageRenderer[] = officialStageRenderers,
 ): Server {
   if (!/^[a-f0-9]{64}$/.test(token)) throw new TypeError('playtest token must be 32 random bytes in hexadecimal')
   const builtinFrontend = defaultFrontendAssets(stageRenderers)
-  const frontendActions = new FrontendActions(runtime)
+  const frontendActions = services.frontendActions ?? new FrontendActions(runtime)
   const hasMailbox = Object.values(packWeb?.activityPages ?? {}).some(page => page.mailbox)
   const readMessages = new Set<string>(
     hasMailbox && services.mailboxReadFile && existsSync(services.mailboxReadFile)

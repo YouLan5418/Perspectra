@@ -1328,6 +1328,9 @@ export class WorldHostCore implements HostRuntime {
   get address(): WorldAddress {
     return this.#address
   }
+  get playerId(): CharacterId {
+    return this.#playerId
+  }
 
   async state(): Promise<HostState> {
     const canInterrupt =
@@ -1784,10 +1787,10 @@ export class WorldHostCore implements HostRuntime {
     this.#finishWork = undefined
     this.#scheduleExternalIdle()
   }
-  async activityAction(request: ActivityRequest): Promise<HostState> {
-    return WorldStore.withEventReadCache(() => this.#activityAction(request))
+  async activityAction(request: ActivityRequest, onCommitted?: () => void): Promise<HostState> {
+    return WorldStore.withEventReadCache(() => this.#activityAction(request, onCommitted))
   }
-  async #activityAction(request: ActivityRequest): Promise<HostState> {
+  async #activityAction(request: ActivityRequest, onCommitted?: () => void): Promise<HostState> {
     if (this.#externalIdleAbort) await this.#preemptExternalIdle()
     if (this.#busy || this.#escaping || this.#closing) throw new HostBusyError('请等待当前处理完成，或使用逃生按钮。')
     if (this.#paused) throw new TypeError('请先恢复 NPC，或使用逃生按钮。')
@@ -1801,6 +1804,7 @@ export class WorldHostCore implements HostRuntime {
       const committed = (await this.#application.head(this.#address)).headSeq > this.#rootBeforeSeq
       this.#cycleSettlementEnabled = changed && committed
       this.#retryClockOnly = changed && !committed && request.operation === 'retry'
+      if (committed) onCommitted?.()
       this.#notice = changed ? '游戏操作已提交。' : '已返回原提交结果，没有再次执行。'
       if (changed) {
         this.#clockWindowStart = this.#rootBeforeSeq
