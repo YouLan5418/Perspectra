@@ -22,6 +22,7 @@ const ally = brandId('character:companion', 'CharacterId')
 const friend = brandId('character:friend', 'CharacterId')
 const consultation = '稍后我可能会问这次设备检查的结果。'
 const question = 'Receipt lab pulse 的结果呢？'
+const spokenQuestion = '只说一句：Receipt lab pulse 的结果？'
 const broadQuestion =
   '先前你有亲身经历过这台仪器的脉冲测试吗？如果看到过结果，请告诉我当时是成功还是没执行；没有亲身经历就直说不知道。'
 const knownLabel = '实验台的名字叫 Receipt lab pulse。记住这是名称，不是测试结果。'
@@ -59,13 +60,14 @@ async function preparePack(path: string) {
   await writeFile(
     join(path, 'cognition-reflection.json'),
     JSON.stringify({
-      triggers: [{ kind: 'conversation', actors: [ally], minimumObservations: 6, channels: ['speech'] }],
+      triggers: [{ kind: 'conversation', actors: [ally], minimumObservations: 7, channels: ['speech'] }],
       maxCallsPerCycle: 1,
     }),
   )
 }
 
-export async function runMemoryDemo(live?: LiveBudget) {
+export async function runMemoryDemo(live?: LiveBudget, spoken = false) {
+  const focusQuestion = spoken ? spokenQuestion : question
   const root = await mkdtemp(join(tmpdir(), 'perspectra-public-cognition-'))
   const cleanup: (() => Promise<unknown>)[] = [() => rm(root, { recursive: true, force: true, maxRetries: 4 })]
   let stage = 'queue',
@@ -278,7 +280,7 @@ export async function runMemoryDemo(live?: LiveBudget) {
       await adapter.close()
     }
 
-    const probe = async (actor: string, next: string, line = question) => {
+    const probe = async (actor: string, next: string, line = focusQuestion) => {
       stage = next
       const boundary = model.seen.length
       const beforeProbe = reader.head().headSeq
@@ -348,6 +350,9 @@ export async function runMemoryDemo(live?: LiveBudget) {
       'reflection should not run during recall probes',
     )
     await speak(ally, reflectLine)
+    // A live reply counts as a real observation. Without one, one more directed line reaches the same author threshold.
+    if (!model.seen.some(row => row.kind === 'reflection'))
+      await speak(ally, '等我们重新检查时再决定，不必现在执行任何操作。')
     const reflected = reader.readEvents(0, reader.head().headSeq, ['character.reflect'])
     assert(
       model.seen.some(row => row.kind === 'reflection'),
@@ -372,6 +377,18 @@ export async function runMemoryDemo(live?: LiveBudget) {
     }
     const reflectiveReplies = model.seen.filter(row => row.kind === 'reflection')
     const transcripts = (await runtime.state()).transcript
+    const acceptedDecisions = live
+      ? (await readFile(join(runtime.dataDirectory, 'memory-core', 'model-trace.jsonl'), 'utf8'))
+          .trim()
+          .split('\n')
+          .map(line => JSON.parse(line))
+          .filter(row => JSON.stringify(row.request?.context?.stimulus ?? []).includes(focusQuestion))
+          .map(row => ({
+            actor: row.request?.context?.character?.characterId,
+            decision: row.response?.decision ?? 'unclassified',
+          }))
+      : undefined
+    assert.equal((await device.inspect()).appliedCount, 1, 'asking about a result must not re-execute it')
     return {
       receiptSeq,
       sourceSeq: sources[0]!.sourceSeq,
@@ -389,6 +406,7 @@ export async function runMemoryDemo(live?: LiveBudget) {
             live: {
               model: live.model,
               calls: live.calls,
+              acceptedDecisions,
               remarks: transcripts
                 .filter(row => row.speaker === '澄' || row.speaker === '旁观者')
                 .slice(-5)

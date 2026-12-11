@@ -26,7 +26,7 @@ for (const scenario of scenarios) {
       outcomes.A = await runCarrierDemo(executable, live)
     }
     if (scenario === 'B') outcomes.B = await runMcpDemo(live)
-    if (scenario === 'C') outcomes.C = await runMemoryDemo(live)
+    if (scenario === 'C') outcomes.C = await runMemoryDemo(live, args.includes('--spoken'))
   } catch (error) {
     outcomes[scenario] = { failed: error instanceof Error ? error.message : String(error) }
     process.exitCode = 1
