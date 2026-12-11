@@ -204,6 +204,8 @@ export const isWait = (action: HostAction): boolean =>
   (action.parameters.definitionRef as WorldJsonObject | undefined)?.id === 'host:wait'
 
 export interface HostRuntime {
+  /** Compared server-side to replace a cached view after a same-save content remount. */
+  readonly presentationGeneration?: string
   creatorMeta?(): {
     title: string
     storyline: string
@@ -620,7 +622,8 @@ export function createHostServer(
           response.flushHeaders()
           let previous: ReturnType<typeof projectPlayerView> | undefined,
             reading = false,
-            policyRevision = policy.revision
+            policyRevision = policy.revision,
+            presentationGeneration = runtime.presentationGeneration
           const update = async () => {
             if (reading || response.destroyed) return
             reading = true
@@ -629,7 +632,13 @@ export function createHostServer(
                 policyRevision = policy.revision
                 response.write('data: ' + JSON.stringify({ type: 'frontend-policy', mode: policy.mode }) + '\n\n')
               }
+              const generation = runtime.presentationGeneration
               const next = await frontendActions.view()
+              if (generation !== runtime.presentationGeneration) return
+              if (generation !== presentationGeneration) {
+                presentationGeneration = generation
+                previous = undefined
+              }
               const changes = previous ? playerViewPatch(previous, next) : null
               if (!response.destroyed && (!previous || changes))
                 response.write(

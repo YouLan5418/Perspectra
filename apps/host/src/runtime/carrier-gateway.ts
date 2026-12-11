@@ -18,7 +18,7 @@ const permissionNames = ['view', 'player-input', 'capabilities', 'capability-con
 type Permission = (typeof permissionNames)[number]
 type JsonObject = Record<string, unknown>
 export type CarrierScope = Readonly<{ worldId: string; branchId: string; playerId: string }> &
-  Partial<Pick<CarrierDeviceScope, 'tenantId' | 'worldVersion'>>
+  Partial<Pick<CarrierDeviceScope, 'tenantId' | 'worldVersion'> & { generation: string; available: boolean }>
 export interface CarrierSettings {
   readonly token: string
   readonly permissions: readonly Permission[]
@@ -77,6 +77,7 @@ type Connection = {
   alive: boolean
   ready: boolean
   connectionEpoch: string
+  generation: string | undefined
   viewEpoch: string
   version: number
   reading: boolean
@@ -112,7 +113,9 @@ export async function startCarrierGateway(
   devices?: CarrierDevices,
 ) {
   const instanceId = randomUUID()
-  const { tenantId, worldId, branchId, playerId, worldVersion } = currentScope()
+  const initial = currentScope()
+  const { tenantId, worldId, branchId, playerId, worldVersion } = initial
+  let generation = initial.generation
   const bound = { worldId, branchId, playerId }
   const secret = Buffer.from(settings.token, 'hex')
   const permissions = [...settings.permissions]
@@ -145,13 +148,16 @@ export async function startCarrierGateway(
   server.maxConnections = 12
   server.setTimeout(handshakeMilliseconds, socket => socket.destroy())
 
-  function revoke() {
-    revoked = true
+  function disconnectPeers() {
     active = undefined
     for (const peer of peers) {
       peer.lifetime.abort()
       peer.socket.terminate()
     }
+  }
+  function revoke() {
+    revoked = true
+    disconnectPeers()
   }
   function live(): boolean {
     if (revoked) return false
@@ -166,10 +172,19 @@ export async function startCarrierGateway(
       revoke()
       return false
     }
-    return true
+    // Remounting content on the same save invalidates sockets and transient context, not the operator's
+    // same-save grant or the stable device identity. A new native handshake must bind the new Core.
+    if (generation !== now.generation || now.available === false) {
+      generation = now.generation
+      disconnectPeers()
+    }
+    return now.available !== false
+  }
+  function stillBound(peer: Connection) {
+    return live() && peer.generation === generation
   }
   function allowed(peer: Connection) {
-    return active === peer && peer.socket.readyState === WebSocket.OPEN && live()
+    return stillBound(peer) && active === peer && peer.socket.readyState === WebSocket.OPEN
   }
   function send(peer: Connection, frame: object) {
     if (!allowed(peer)) return false
@@ -288,7 +303,7 @@ export async function startCarrierGateway(
         }
       }
       // The formal action layer revalidates the *fresh* option after any intervening change.
-      work = frontend.perform(request, { storyOnly: true, stillBound: live })
+      work = frontend.perform(request, { storyOnly: true, stillBound: () => stillBound(peer) })
       peer.pending++
       ack('received')
     } catch (error) {
@@ -311,7 +326,7 @@ export async function startCarrierGateway(
   }
 
   function receive(peer: Connection, message: RawData, binary: boolean) {
-    if (!live() || (peer.ready && !allowed(peer))) return
+    if (!stillBound(peer) || (peer.ready && !allowed(peer))) return
     if (binary) {
       peer.socket.close(1003)
       return
@@ -434,6 +449,7 @@ export async function startCarrierGateway(
         alive: true,
         ready: false,
         connectionEpoch: randomUUID(),
+        generation,
         viewEpoch: randomUUID(),
         version: 0,
         reading: false,
@@ -460,9 +476,10 @@ export async function startCarrierGateway(
   })
   port = await listenOnSafePort(server, '127.0.0.1')
   const projection = setInterval(() => {
-    if (active && live()) {
-      active.device?.sweep()
-      void refresh(active)
+    const peer = active
+    if (peer && allowed(peer)) {
+      peer.device?.sweep()
+      void refresh(peer)
     }
   }, 200)
   const heartbeat = setInterval(() => {

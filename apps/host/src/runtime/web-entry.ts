@@ -217,7 +217,13 @@ async function main(): Promise<void> {
   if (carrierSettings)
     carrier = await startCarrierGateway(
       carrierSettings,
-      () => ({ ...runtime.address, playerId: runtime.playerId, worldVersion: runtime.worldVersion }),
+      () => ({
+        ...runtime.address,
+        playerId: runtime.playerId,
+        worldVersion: runtime.worldVersion,
+        generation: runtime.presentationGeneration,
+        available: runtime.carrierAvailable,
+      }),
       frontendActions,
       carrierDevices,
     )

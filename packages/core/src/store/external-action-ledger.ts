@@ -110,6 +110,21 @@ export function listExternalActions(db: DatabaseSync, key: string): ExternalActi
     db.prepare('SELECT * FROM external_action_intents WHERE address_key=? ORDER BY rowid').all(key) as unknown as Row[]
   ).map(decode)
 }
+// A Director remount is stricter than the capability circuit: even a freshly queued action
+// or a known terminal awaiting local retry has to settle first. An explicit operator closure is final.
+export function hasUnsettledExternalActions(db: DatabaseSync, key: string): boolean {
+  return !!db
+    .prepare(
+      `
+    SELECT 1 FROM external_action_intents WHERE address_key=? AND (
+      dispatch<>'terminal' OR settlement='pending' OR
+      (settlement='failed' AND coalesce(error_code,'')<>'EXTERNAL_INLINE_OPERATOR_ACK')
+    ) LIMIT 1
+  `,
+    )
+    .get(key)
+}
+
 const quarantinePredicate = `(dispatch='intent' OR (dispatch='queued' AND deadline_ms<=?)
   OR (terminal_source='invoke' AND settlement='pending'))`
 

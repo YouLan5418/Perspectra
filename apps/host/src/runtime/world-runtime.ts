@@ -84,6 +84,7 @@ import {
   type WorldExecutionResources,
   executeSchedulerRound,
   executeWorldRound,
+  activityProgress,
   type WorldRoundSnapshot,
   recordExecutionModelObservation,
   recordExecutionModelAttempt,
@@ -181,11 +182,13 @@ import {
   directorOwner,
   directorPolicy,
   directorPublication,
+  directorReceipt,
   directorTarget,
   sameDirectorData,
   type DirectorCommitRequest,
   type DirectorPolicy,
   type DirectorProposal,
+  type DirectorPublicationReceipt,
 } from './runtime-director.ts'
 import { createWorldReader } from './world-reader.ts'
 import type { WorldInstanceScope } from '@perspectra/core/runtime'
@@ -791,6 +794,8 @@ export class WorldHostCore implements HostRuntime {
   #packHash = ''
   #directorPolicy: DirectorPolicy | undefined
   #directorInstalled = false
+  /** Ephemeral authority/projection generation. The persisted worldVersion is the save lineage. */
+  readonly generation = randomUUID()
 
   get hasRuntimeCreation() {
     return this.#directorInstalled
@@ -801,11 +806,10 @@ export class WorldHostCore implements HostRuntime {
       !this.#directorPolicy ||
       this.#options.candidate ||
       this.#closing ||
-      !this.supportsHistoryRestore() ||
       this.#gameplay.native ||
       this.#gameplay.status?.statuses.some(status => status.owner === 'character')
     )
-      throw new TypeError('当前未授权，或此包含有 V1 不支持的外部能力、原生玩法或角色私有数值')
+      throw new TypeError('当前未授权，或此包含有 Phase 0 不支持的原生玩法或角色私有数值')
     return this.#directorPolicy
   }
 
@@ -822,8 +826,19 @@ export class WorldHostCore implements HostRuntime {
         calendar: { ...policy },
         authoredPack: this.#packHash,
         revision: manifest.manifestHash,
+        externalReviewRequired: store.hasUnsettledExternalActions(this.#address),
         savedRequests: store.runtimeContent(this.#address).map(row => row.definition.requestId),
       }
+    } finally {
+      store.close()
+    }
+  }
+
+  directorPublicationReceipt(requestId: string): DirectorPublicationReceipt | undefined {
+    const store = new WorldStore(resolve(this.#dataDirectory, 'world.sqlite'))
+    try {
+      const prior = store.runtimeContent(this.#address).find(row => row.definition.requestId === requestId)
+      return prior && directorReceipt(store, this.#address, prior)
     } finally {
       store.close()
     }
@@ -857,9 +872,14 @@ export class WorldHostCore implements HostRuntime {
         wake: false,
       } satisfies WorldJsonObject
       return {
-        target: directorTarget(this.#address, this.#worldVersion, snapshot),
+        target: directorTarget(this.#address, this.generation, snapshot),
         summary,
-        ...(prior ? { alreadyCommitted: true as const } : {}),
+        ...(prior
+          ? {
+              alreadyCommitted: true as const,
+              publication: { ...directorReceipt(store, this.#address, prior), status: 'loaded' as const },
+            }
+          : {}),
       }
     } finally {
       store.close()
@@ -892,29 +912,71 @@ export class WorldHostCore implements HostRuntime {
       this.#gameplay.activity?.current()?.game.active
     )
       throw new HostBusyError('请在当前行动和活动结束后的空档确认提案')
+    // Occupy synchronously before yielding the writer, excluding player/idle work and external
+    // observations, receipts and reconciliation until either the check fails or this mount retires.
     this.#occupyHost()
+    this.holdCognition()
     const path = resolve(this.#dataDirectory, 'world.sqlite')
-    const store = new WorldStore(path)
-    const leases = new WriterLeaseService(path)
+    let store: WorldStore | undefined
+    let leases: WriterLeaseService | undefined
+    let alreadyMounted = false
     try {
+      store = new WorldStore(path)
+      leases = new WriterLeaseService(path)
       await this.#application.yieldWriter(this.#address)
-      await executeWorldRound(
-        { store, leases, address: this.#address, owner: directorOwner(this.#address, request.proposal.id) },
-        snapshot => {
-          if (!sameDirectorData(request.target, directorTarget(this.#address, this.#worldVersion, snapshot)))
-            throw new TypeError('世界已经改变，请重新预检')
-          const receipts = store.runtimeContent(this.#address, snapshot.head.headSeq)
-          const prior = receipts.find(row => row.definition.requestId === request.proposal.id)
-          if (prior && !sameDirectorData(prior.definition.proposal, request.proposal))
-            throw new TypeError('同一提案 ID 不可改变内容')
-          return prior ? undefined : this.#checkDirectorPublication(request.proposal, policy, snapshot, receipts)
-        },
-      )
-      return store.head(this.#address).headSeq
+      assertSettled(this.#dataDirectory, this.#address)
+      const reader = store
+      const committed = () =>
+        reader.runtimeContent(this.#address).find(row => row.definition.requestId === request.proposal.id)
+      try {
+        await executeWorldRound(
+          { store, leases, address: this.#address, owner: directorOwner(this.#address, request.proposal.id) },
+          snapshot => {
+            const receipts = reader.runtimeContent(this.#address, snapshot.head.headSeq)
+            const prior = receipts.find(row => row.definition.requestId === request.proposal.id)
+            if (prior) {
+              if (!sameDirectorData(prior.definition.proposal, request.proposal))
+                throw new TypeError('同一提案 ID 不可改变内容')
+              alreadyMounted = true
+              return
+            }
+            if (
+              [...activityProgress(snapshot.events).values()].some(
+                state => state.game.active || state.suspendedTurn !== undefined,
+              )
+            )
+              throw new HostBusyError('请在当前行动和活动结束后的空档确认提案')
+            // Recheck under Core's writer lease, not just while the owner was reading the preview.
+            if (reader.hasUnsettledExternalActions(this.#address))
+              throw new HostBusyError('还有外部动作或结算待核对；先处理原回执，再发布。')
+            if (!sameDirectorData(request.target, directorTarget(this.#address, this.generation, snapshot)))
+              throw new TypeError('世界已经改变，请重新预检')
+            return this.#checkDirectorPublication(request.proposal, policy, snapshot, receipts)
+          },
+        )
+      } catch (error) {
+        // The committed transaction is authoritative even if releasing its writer reported failure.
+        const prior = committed()
+        if (!prior || alreadyMounted || !sameDirectorData(prior.definition.proposal, request.proposal)) throw error
+      }
+      const prior = committed()
+      if (!prior) throw new Error('Director publication returned without a committed record')
+      if (!alreadyMounted) {
+        // From here on this generation cannot start external work, including between this return and remount.
+        this.#pluginsReady = false
+      }
+      return { receipt: directorReceipt(store, this.#address, prior), reload: !alreadyMounted }
     } finally {
-      leases.close()
-      store.close()
-      this.#releaseHost()
+      try {
+        leases?.close()
+      } finally {
+        try {
+          store?.close()
+        } finally {
+          this.releaseCognition()
+          this.#releaseHost()
+        }
+      }
     }
   }
   #storyParentNodeId: string | null = null

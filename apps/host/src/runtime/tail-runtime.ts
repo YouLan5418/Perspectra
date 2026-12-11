@@ -2,7 +2,7 @@ import { boardCommand, type BoardOperation } from './notice-commission.ts'
 import type { NoticeRegistration } from './notice-registration.ts'
 import { readPacingPreference } from './pacing-preference.ts'
 import { Context } from '@deepseek-ai/cordis'
-import { RuntimeDirector } from './runtime-director.ts'
+import { RuntimeDirector, directorHash, type DirectorPublicationResult } from './runtime-director.ts'
 import { tailRuntimeIdentity } from '../tail-runtime-identity.ts'
 import { randomUUID } from 'node:crypto'
 import { join, resolve } from 'node:path'
@@ -60,7 +60,23 @@ export class TailRoundRuntime {
   #requests = new Map<string, { tailId: string; result: Promise<HostState> }>()
   #directorContext: Context | undefined
   #director: RuntimeDirector | undefined
-  #directorReloadFailed = false
+  #directorPublishing = false
+  #directorLoad: DirectorPublicationResult | undefined
+  #directorFallbackView: HostState | undefined
+  #presentationGeneration = randomUUID()
+
+  get #directorReloadFailed() {
+    return this.#directorLoad?.status === 'load-failed'
+  }
+
+  /** Internal view/connection fencing, not a save identity or a client wire field. */
+  get presentationGeneration() {
+    return this.#presentationGeneration
+  }
+
+  get carrierAvailable() {
+    return !this.#closed && !this.#directorLoad
+  }
 
   /** Local Agent interface; intentionally not forwarded by the public player HTTP server. */
   get director() {
@@ -77,29 +93,73 @@ export class TailRoundRuntime {
     return this.#director
   }
 
+  withdrawDirector(ticket: string): boolean {
+    return RuntimeDirector.withdraw(this.director, ticket)
+  }
+
+  /** Authoritative read-back is available to the owner even if the new mount failed. */
+  directorPublicationStatus(requestId: string): DirectorPublicationResult | undefined {
+    if (!this.options.runtimeCreation || this.#closed) throw new TypeError('当前宿主未授权运行时创作')
+    if (this.#directorLoad?.requestId === requestId) return { ...this.#directorLoad }
+    const receipt = this.#runtime.directorPublicationReceipt(requestId)
+    return receipt && { ...receipt, status: 'loaded' }
+  }
+
   /** Trusted owner confirmation. Never hand to the proposing Agent. */
-  async confirmDirector(ticket: string): Promise<HostState> {
+  async confirmDirector(ticket: string): Promise<DirectorPublicationResult> {
     const director = this.director
     const request = RuntimeDirector.take(director, ticket)
     this.#begin()
+    this.#directorPublishing = true
+    const previous = this.#runtime
     try {
-      await this.#runtime.publishDirector(request)
+      const fallback = await previous.state()
+      let publication
+      try {
+        publication = await previous.publishDirector(request)
+      } catch (error) {
+        const committed = previous.directorPublicationReceipt(request.proposal.id)
+        if (!committed || committed.proposalHash !== directorHash(request.proposal)) throw error
+        publication = { receipt: committed, reload: true }
+      }
       RuntimeDirector.finish(director, ticket)
-      this.#directorReloadFailed = true
-      const version = randomUUID()
-      this.#write({ ...this.#selection, version, tail: null })
-      this.#requests.clear()
-      await this.#runtime.close()
-      this.#runtime = await this.factory({
-        ...this.options,
-        dataDirectory: this.dataDirectory,
-        logicalDirectory: this.options.dataDirectory,
-        worldVersion: version,
-      })
-      this.#directorReloadFailed = false
-      this.#notice = '创作内容已加入当前故事线。'
-      return await this.state()
+      const receipt = publication.receipt
+      if (!publication.reload) return { ...receipt, status: 'loaded' }
+      // From this point the old mount is no longer served for input, device work or fresh projections.
+      this.#directorFallbackView = fallback
+      this.#directorLoad = { ...receipt, status: 'committed-pending-load' }
+      const feed = this.#candidateFeed()
+      try {
+        await previous.close()
+        if (this.#closed) return { ...this.#directorLoad }
+        if (this.#selection.tail) this.#write({ ...this.#selection, tail: null })
+        this.#requests.clear()
+        this.#runtime = await this.factory({
+          ...this.options,
+          ...feed.options,
+          dataDirectory: this.dataDirectory,
+          logicalDirectory: this.options.dataDirectory,
+          // The same anchored save must preserve deviceScope and terminal deduplication.
+          worldVersion: this.#selection.version,
+        })
+        this.#presentationGeneration = this.#runtime.generation
+        this.#directorLoad = undefined
+        feed.open()
+        // A failing subscriber does not undo a successfully loaded, authoritative mount.
+        try {
+          this.#runtime.publishPlayerFeed()
+        } catch {
+          console.warn('[director] player feed refresh failed')
+        }
+        this.#directorFallbackView = undefined
+        this.#notice = '创作内容已加入当前故事线。'
+        return { ...receipt, status: 'loaded' }
+      } catch {
+        this.#directorLoad = { ...receipt, status: 'load-failed' }
+        return { ...this.#directorLoad }
+      }
     } finally {
+      this.#directorPublishing = false
       this.#end()
     }
   }
@@ -121,7 +181,8 @@ export class TailRoundRuntime {
     const root = resolve(options.dataDirectory),
       release = ownStoryline(root)
     try {
-      const selection = readTailSelection(root) ?? { directory: '.', version: randomUUID(), tail: null }
+      const saved = readTailSelection(root)
+      const selection = saved ?? { directory: '.', version: randomUUID(), tail: null }
       const runtime = await factory({
         ...options,
         dataDirectory: resolve(root, selection.directory),
@@ -131,6 +192,9 @@ export class TailRoundRuntime {
       const owner = new TailRoundRuntime({ ...options, dataDirectory: root }, factory, runtime, selection, release)
       try {
         owner.#startingEnvironment = await owner.#environment()
+        // Opt-in Director sessions pin the scope before a device can observe or execute any work.
+        if (options.runtimeCreation && !saved) owner.#write(selection)
+        else if (runtime.hasRuntimeCreation && selection.tail) owner.#write({ ...selection, tail: null })
       } catch (error) {
         await runtime.close()
         throw error
@@ -152,7 +216,7 @@ export class TailRoundRuntime {
   }
   externalDiagnosticsControl(registered: () => readonly { id: string; version: string }[]) {
     const mounted = this.#runtime
-    const live = () => !this.#closed && this.#runtime === mounted
+    const live = () => this.carrierAvailable && this.#runtime === mounted
     return {
       live,
       read: () =>
@@ -171,7 +235,7 @@ export class TailRoundRuntime {
     const mounted = this.#runtime
     mounted.validateExternalCharacters(allowedIds)
     const roles = [...allowedIds]
-    const live = () => !this.#closed && this.#runtime === mounted
+    const live = () => this.carrierAvailable && this.#runtime === mounted
     const swapping = () => this.#busy || this.#escaping || this.#regenerating || this.#interrupting
     return {
       address: structuredClone(mounted.address),
@@ -261,15 +325,18 @@ export class TailRoundRuntime {
   }
 
   requestInspection(enabled?: boolean) {
-    if (this.#closed || this.#regenerating || this.#interrupting) throw new HostBusyError('请等待世界切换完成。')
+    if (this.#directorLoad || this.#directorPublishing || this.#closed || this.#regenerating || this.#interrupting)
+      throw new HostBusyError('请等待世界切换完成。')
     return this.#runtime.requestInspection(enabled)
   }
   creatorRecords(query: import('./creator-records.ts').CreatorRecordsQuery = {}) {
-    if (this.#closed || this.#regenerating || this.#interrupting) throw new HostBusyError('请等待世界切换完成。')
+    if (this.#directorLoad || this.#directorPublishing || this.#closed || this.#regenerating || this.#interrupting)
+      throw new HostBusyError('请等待世界切换完成。')
     return this.#runtime.creatorRecords(query)
   }
   creatorHistory(query: import('./creator-history.ts').CreatorHistoryQuery = {}) {
-    if (this.#closed || this.#regenerating || this.#interrupting) throw new HostBusyError('请等待世界切换完成。')
+    if (this.#directorLoad || this.#directorPublishing || this.#closed || this.#regenerating || this.#interrupting)
+      throw new HostBusyError('请等待世界切换完成。')
     return {
       ...this.#runtime.creatorHistory(query),
       selection: {
@@ -281,7 +348,8 @@ export class TailRoundRuntime {
     }
   }
   creatorInspection(query: import('./creator-inspection.ts').CreatorInspectionQuery = {}) {
-    if (this.#closed || this.#regenerating || this.#interrupting) throw new HostBusyError('请等待世界切换完成。')
+    if (this.#directorLoad || this.#directorPublishing || this.#closed || this.#regenerating || this.#interrupting)
+      throw new HostBusyError('请等待世界切换完成。')
     return this.#runtime.creatorInspection(query)
   }
   /** A candidate stays silent until it is installed, so subscribers never read an unselected tail. */
@@ -303,7 +371,8 @@ export class TailRoundRuntime {
     return this.#runtime.pacingDecision()
   }
   async setPacing(enabled: boolean): Promise<HostState> {
-    if (this.#closed || this.#regenerating || this.#interrupting) throw new HostBusyError('请等待世界切换完成。')
+    if (this.#directorLoad || this.#directorPublishing || this.#closed || this.#regenerating || this.#interrupting)
+      throw new HostBusyError('请等待世界切换完成。')
     await this.#runtime.setPacing(enabled)
     return this.state()
   }
@@ -350,9 +419,36 @@ export class TailRoundRuntime {
     return this.#runtime.characterAffordances(characterId)
   }
   async state(): Promise<HostState> {
-    const state = await this.#runtime.state()
+    const current = this.#runtime
+    let state = this.#directorFallbackView ?? (await current.state())
+    if (current !== this.#runtime && !this.#directorFallbackView) state = await this.#runtime.state()
+    if (this.#directorFallbackView) {
+      const message = this.#directorReloadFailed
+        ? '创作内容已发布，待重新打开同一存档恢复。'
+        : '创作内容已保存，正在加载。'
+      return {
+        ...this.#directorFallbackView,
+        availableActions: [],
+        boardChoices: [],
+        canWait: false,
+        canInterrupt: false,
+        background: false,
+        responders: [],
+        busy: true,
+        error: false,
+        phaseLabel: message,
+        notice: message,
+        playerFeedback: { phase: message, message },
+        tailRound: { id: null, worldVersion: this.#selection.version, canRegenerate: false, regenerating: false },
+      }
+    }
     const canInterrupt =
-      state.canInterrupt === true && !this.#interrupting && !this.#regenerating && !this.#closed && !this.#escaping
+      state.canInterrupt === true &&
+      !this.#directorPublishing &&
+      !this.#interrupting &&
+      !this.#regenerating &&
+      !this.#closed &&
+      !this.#escaping
     return {
       ...state,
       canInterrupt,
@@ -396,8 +492,8 @@ export class TailRoundRuntime {
     )
   }
   #begin(): void {
-    if (this.#directorReloadFailed || this.#busy || this.#closed || this.#escaping)
-      throw new HostBusyError('请等待当前行动完成。')
+    if (this.#directorReloadFailed) throw new HostBusyError('创作内容已发布，请重新打开同一存档恢复。')
+    if (this.#busy || this.#closed || this.#escaping) throw new HostBusyError('请等待当前行动完成。')
     this.#busy = true
     this.#notice = ''
     this.#done = new Promise<void>(done => {
@@ -524,6 +620,7 @@ export class TailRoundRuntime {
   }
   /** A new player input or action cancels unfinished NPC work; committed results stay. */
   async #interruptIfBusy(): Promise<void> {
+    if (this.#directorLoad || this.#directorPublishing) throw new HostBusyError('请等待当前世界加载完成。')
     if (this.#interrupting) throw new HostBusyError('正在受理新的输入，请稍候。')
     if (!this.#busy) return
     this.#interrupting = true
@@ -891,19 +988,20 @@ export class TailRoundRuntime {
     }
   }
   async refreshMemory(): Promise<HostState> {
-    if (this.#directorReloadFailed || this.#regenerating || this.#closed)
-      throw new HostBusyError('请等待重新生成完成。')
+    if (this.#directorLoad || this.#directorPublishing || this.#regenerating || this.#closed)
+      throw new HostBusyError('请等待当前世界加载完成。')
     return this.#runtime.refreshMemory()
   }
   async cancelMemory(): Promise<HostState> {
-    if (this.#regenerating || this.#busy) throw new HostBusyError('请等待当前回合完成。')
+    if (this.#directorLoad || this.#regenerating || this.#busy) throw new HostBusyError('请等待当前回合完成。')
     return this.#runtime.cancelMemory()
   }
   async waitForMemory(): Promise<void> {
     await this.#runtime.waitForMemory()
   }
   async escape(): Promise<HostState> {
-    if (this.#directorReloadFailed || this.#closed || this.#escaping) throw new HostBusyError('正在结束操作。')
+    if (this.#directorLoad || this.#directorPublishing || this.#closed || this.#escaping)
+      throw new HostBusyError('正在结束操作。')
     this.#escaping = true
     try {
       if (this.#regenerating) {
@@ -920,7 +1018,8 @@ export class TailRoundRuntime {
     }
   }
   async pause(): Promise<HostState> {
-    if (this.#directorReloadFailed || this.#regenerating) throw new HostBusyError('请先取消重新生成或重新打开世界。')
+    if (this.#directorLoad || this.#directorPublishing || this.#regenerating)
+      throw new HostBusyError('请先取消重新生成或重新打开世界。')
     return this.#runtime.pause()
   }
   async resume(): Promise<HostState> {

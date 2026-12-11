@@ -47,6 +47,15 @@ export interface DirectorCommitRequest {
   readonly target: DirectorTarget
   readonly proposal: DirectorProposal
 }
+export interface DirectorPublicationReceipt {
+  readonly requestId: string
+  readonly proposalHash: string
+  readonly headSeq: number
+  readonly revision: string
+}
+export type DirectorPublicationResult = DirectorPublicationReceipt & {
+  readonly status: 'loaded' | 'committed-pending-load' | 'load-failed'
+}
 export interface DirectorSchedule {
   readonly id: string
   readonly location: string
@@ -119,8 +128,24 @@ export function directorTarget(
 export function directorOwner(address: WorldAddress, id: string) {
   return 'runtime-content:' + hashWorldJson(source, [address, id]).slice(7)
 }
+export function directorHash(value: WorldJsonObject) {
+  return hashWorldJson(source, value)
+}
 export function sameDirectorData(a: WorldJsonObject, b: WorldJsonObject) {
-  return hashWorldJson(source, a) === hashWorldJson(source, b)
+  return directorHash(a) === directorHash(b)
+}
+/** Scope and replay come from the chosen SQLite branch prefix, not a process-local ticket. */
+export function directorReceipt(
+  store: WorldStore,
+  address: WorldAddress,
+  row: StoredDefinition,
+): DirectorPublicationReceipt {
+  return {
+    requestId: row.definition.requestId,
+    proposalHash: row.definition.proposalHash ?? directorHash(row.definition.proposal),
+    headSeq: row.headSeq,
+    revision: store.readManifest(address, row.headSeq)!.manifestHash,
+  }
 }
 
 export function directorPublication(
@@ -167,7 +192,16 @@ export function directorPublication(
       previousRevision: snapshot.manifestHash,
       requestId: proposal.id,
       proposal,
+      proposalHash: directorHash(proposal),
       activation: { day, slot },
+      resolved: {
+        version: 1,
+        template,
+        clock: { ...policy, slots: [...policy.slots], at: { day: proposal.day, slot: proposal.slot } },
+        announcement: proposal.announcement,
+        activityTitle: proposal.activityTitle,
+        quest: proposal.quest,
+      },
       locations: [location],
       characters: [character],
       scenes: [scene],
@@ -195,6 +229,22 @@ export function directorContent(
   return entries.map(row => {
     const data = checkedDirectorProposal(row.definition.proposal)
     const ids = directorIds(data.key)
+    const resolved = row.definition.resolved
+    if (
+      resolved &&
+      (resolved.version !== 1 ||
+        resolved.template !== template ||
+        !isJsonObject(resolved.clock) ||
+        !wording(resolved.announcement, textLimits.announcement) ||
+        !wording(resolved.activityTitle, textLimits.activityTitle) ||
+        !wording(resolved.quest, textLimits.quest) ||
+        !sameDirectorData(resolved.clock, {
+          ...policy,
+          slots: [...policy.slots],
+          at: { day: data.day, slot: data.slot },
+        }))
+    )
+      throw new TypeError('未安装这笔运行时增量使用的日历及模板版本')
     const day = row.definition.activation.day,
       slot = row.definition.activation.slot
     if (typeof day !== 'number' || typeof slot !== 'string' || !policy.slots.includes(slot))
@@ -203,15 +253,23 @@ export function directorContent(
       id: ids.event,
       location: ids.location,
       npcId: ids.character,
-      observation: data.announcement,
+      observation: resolved ? (resolved.announcement as string) : data.announcement,
       clock: { ...policy, at: { day: data.day, slot: data.slot } },
       activation: { afterWorldSeq: row.headSeq, day, slot },
     }
     const activity = tableActivity(
       {
         key: ids.activity,
-        title: data.activityTitle,
-        rows: [{ key: 'quest', kind: 'quest', title: data.quest, location: ids.location, limit: 1 }],
+        title: resolved ? (resolved.activityTitle as string) : data.activityTitle,
+        rows: [
+          {
+            key: 'quest',
+            kind: 'quest',
+            title: resolved ? (resolved.quest as string) : data.quest,
+            location: ids.location,
+            limit: 1,
+          },
+        ],
       },
       { locations: [{ id: ids.location, name: data.locationName }], variables: [], events: [] },
     )
@@ -233,11 +291,17 @@ export function directorContent(
   })
 }
 
-type Preview = { readonly target: DirectorTarget; readonly summary: WorldJsonObject; readonly alreadyCommitted?: true }
+type Preview = {
+  readonly target: DirectorTarget
+  readonly summary: WorldJsonObject
+  readonly alreadyCommitted?: true
+  readonly publication?: DirectorPublicationResult
+}
+const ticketLifetimeMs = 10 * 60 * 1000
 type Previewer = (proposal: DirectorProposal) => Preview
 /** Local read/plan/propose surface. Commit lives on a separate Host owner method. */
 export class RuntimeDirector extends Service {
-  readonly #plans = new Map<string, { request: DirectorCommitRequest; proposed: boolean }>()
+  readonly #plans = new Map<string, { request: DirectorCommitRequest; proposed: boolean; expires: number }>()
   constructor(
     ctx: Context,
     private readonly look: () => WorldJsonObject,
@@ -252,23 +316,36 @@ export class RuntimeDirector extends Service {
     const proposal = checkedDirectorProposal(value)
     const preview = this.preview(proposal)
     if (preview.alreadyCommitted) return { ...preview, ticket: null }
+    const now = Date.now()
+    for (const [ticket, plan] of this.#plans) if (plan.expires <= now) this.#plans.delete(ticket)
     if (this.#plans.size >= 16) throw new TypeError('未处理的提案已达上限')
     const ticket = randomUUID()
-    this.#plans.set(ticket, { request: { target: preview.target, proposal }, proposed: false })
+    this.#plans.set(ticket, {
+      request: { target: preview.target, proposal },
+      proposed: false,
+      expires: now + ticketLifetimeMs,
+    })
     return { ...structuredClone(preview), ticket }
   }
   propose(ticket: string) {
     const plan = this.#plans.get(ticket)
-    if (!plan) throw new TypeError('未知的预检凭证')
+    if (!plan || Date.now() >= plan.expires) {
+      this.#plans.delete(ticket)
+      throw new TypeError('未知或已过期的预检凭证')
+    }
     const current = this.preview(plan.request.proposal)
     if (!sameDirectorData(current.target, plan.request.target)) throw new TypeError('预检前缀已过期，请重新预检')
     plan.proposed = true
     return { ticket, status: 'awaiting-player-confirmation' as const }
   }
+  /** Discard an uncommitted plan without modifying the world. */
+  static withdraw(service: RuntimeDirector, ticket: string): boolean {
+    return service.#plans.delete(ticket)
+  }
   /** A closure held by the Host; not part of the Cordis Agent interface. */
   static take(service: RuntimeDirector, ticket: string): DirectorCommitRequest {
     const plan = service.#plans.get(ticket)
-    if (!plan?.proposed) throw new TypeError('提案尚未提交预检，或已失效')
+    if (!plan?.proposed || Date.now() >= plan.expires) throw new TypeError('提案尚未提交预检，或已失效')
     return structuredClone(plan.request)
   }
   static finish(service: RuntimeDirector, ticket: string) {

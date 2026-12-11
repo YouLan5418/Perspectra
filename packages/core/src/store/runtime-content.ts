@@ -14,6 +14,9 @@ export interface RuntimeContentAuthority extends WorldJsonObject {
   previousRevision: WorldHash
   requestId: string
   proposal: WorldJsonObject
+  // Absent only for the original V1 saves; new publications pin the proposal and resolved definition.
+  proposalHash?: WorldHash
+  resolved?: WorldJsonObject
   activation: WorldJsonObject
   locations: WorldJsonObject[]
   characters: WorldJsonObject[]
@@ -28,6 +31,8 @@ export function runtimeContentRecord(value: WorldJsonObject): RuntimeContentAuth
     typeof row.requestId !== 'string' ||
     !isJsonObject(row.proposal) ||
     !isJsonObject(row.activation) ||
+    ((row.proposalHash !== undefined || row.resolved !== undefined) &&
+      (row.proposalHash !== hashWorldJson(source, row.proposal) || !isJsonObject(row.resolved))) ||
     ![row.locations, row.characters, row.scenes].every(list => Array.isArray(list) && list.every(isJsonObject))
   ) {
     throw new TypeError('Invalid runtime content authority')
