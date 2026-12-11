@@ -1,5 +1,5 @@
 import { Context } from '@deepseek-ai/cordis'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { brandId } from '@perspectra/sdk/contracts'
 import {
   HostCapabilities,
@@ -77,6 +77,45 @@ it('opens separate world services, validates schemas and binds role callbacks to
   expect(second.has('fixture', 'inspect')).toBe(true)
   await second.close()
   expect(closes).toBe(2)
+})
+
+it('checks actor binding before availability and policy, and never dispatches a rejected capability', async () => {
+  const catalog = fixture()
+  let online = true,
+    permitted = false
+  const availability = vi.fn((): 'online' | 'offline' => (online ? 'online' : 'offline'))
+  const permitsActor = vi.fn(() => permitted)
+  const invoke = vi.fn(async () => ({ completion: 'completed' as const, data: {} }))
+  const beforeDispatch = vi.fn(() => true)
+  catalog.register({
+    id: 'fixture',
+    version: '1',
+    methods: { run: { arguments: schema, result: schema, effect: 'external' } },
+    open: async () => ({ availability, permitsActor, invoke, close: async () => {} }),
+  })
+  const session = await catalog.attach(world('world:test'), [requirement])
+  availability.mockClear()
+  online = false
+  const bound = () => session.invoke('fixture', 'run', {}, 'character:companion', undefined, undefined, beforeDispatch)
+  const unbound = session.invoke('fixture', 'run', {}, 'character:other', undefined, undefined, beforeDispatch)
+  await expect(unbound).rejects.toThrow(TypeError)
+  await expect(unbound).rejects.toThrow('Actor is not bound to this capability session')
+  expect(availability).not.toHaveBeenCalled()
+  expect(permitsActor).not.toHaveBeenCalled()
+
+  await expect(bound()).resolves.toEqual({ completion: 'rejected', data: null })
+  expect(permitsActor).not.toHaveBeenCalled()
+  online = true
+  await expect(bound()).resolves.toEqual({ completion: 'rejected', data: null })
+  expect(permitsActor).toHaveBeenCalledExactlyOnceWith('run', 'character:companion')
+  expect(beforeDispatch).not.toHaveBeenCalled()
+  expect(invoke).not.toHaveBeenCalled()
+
+  permitted = true
+  await expect(bound()).resolves.toEqual({ completion: 'completed', data: {} })
+  expect(beforeDispatch).toHaveBeenCalledOnce()
+  expect(invoke).toHaveBeenCalledOnce()
+  await session.close()
 })
 
 it('unregister cancels pending work, closes bound services and cannot remove a replacement provider', async () => {

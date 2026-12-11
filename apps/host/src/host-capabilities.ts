@@ -352,7 +352,9 @@ export class CapabilitySession {
       spec = binding?.provider.methods[method]
     if (!binding || !spec || !this.has(id, method))
       throw new TypeError('Capability method unavailable: ' + id + '/' + method)
-    if (!this.allows(id, method, actorId)) return { completion: 'rejected', data: null }
+    if (!binding.characters.includes(actorId)) throw new TypeError('Actor is not bound to this capability session')
+    if (binding.service.availability?.() === 'offline' || binding.service.permitsActor?.(method, actorId) === false)
+      return { completion: 'rejected', data: null }
     const ajv = new Ajv({ strict: true })
     if (!ajv.compile(spec.arguments)(args)) throw new TypeError('Capability arguments do not match the declared schema')
     const controller = new AbortController()
