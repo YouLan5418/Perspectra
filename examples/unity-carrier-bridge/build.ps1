@@ -1,8 +1,8 @@
 [CmdletBinding()]
-param([Parameter(Mandatory = $true)] [string] $Editor)
+param([Parameter(Mandatory = $true)] [string] $Editor, [string] $OutputDirectory)
 $ErrorActionPreference = 'Stop'
 $project = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot 'UnityProject')).Path
-$output = Join-Path $env:TEMP 'PerspectraUnityCarrierBridge'
+$output = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $env:TEMP 'PerspectraUnityCarrierBridge' }
 New-Item -ItemType Directory -Force -Path $output | Out-Null
 $log = Join-Path $output 'build.log'
 # Use the Newtonsoft.Json net472 library shipped in the local Unity Editor.
