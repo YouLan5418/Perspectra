@@ -17,6 +17,7 @@ import {
   type ExternalActionEntry,
   type ExternalSettlementCommit,
 } from '@perspectra/core/store'
+import type { DirectorSchedule } from './runtime-director.ts'
 import type {
   BooleanWrite,
   CapabilityActionReceipt,
@@ -174,6 +175,7 @@ export class WorldEventRuntime {
     private readonly status: StatusRuntime | undefined,
     forbiddenKeys: ReadonlySet<string>,
     private readonly captureCognition = false,
+    private readonly directorSchedules: readonly DirectorSchedule[] = [],
   ) {
     this.configuredWakes = book.rules.some(rule => rule.wakeCharacters?.length)
     for (const { crossesPackTime: clock, sceneNotices } of book.rules) {
@@ -752,6 +754,13 @@ export class WorldEventRuntime {
       }
     })
   }
+  hasRule(id: string) {
+    return this.book.rules.some(rule => rule.id === id) || this.directorSchedules.some(rule => rule.id === id)
+  }
+  hasOccurred(id: string) {
+    this.index(this.store.head(this.address).headSeq)
+    return this.occurrences.has(id)
+  }
   witnessedRules(actor: string, through: number): string[] {
     if (through > this.indexed) this.index(through)
     return [...this.occurrences.values()]
@@ -973,7 +982,16 @@ export class WorldEventRuntime {
     return { events, occurrences }
   }
   private effects(events: WorldEventDraft[], occurrences: Occurrence[], receipts: string[]) {
-    return { events, authority: { source, packId: this.packId, occurrences, receipts } } satisfies WorldRoundEffects
+    return {
+      events,
+      authority: {
+        source,
+        packId: this.packId,
+        occurrences,
+        receipts,
+        ...(occurrences.some(value => value.type === 'director.announcement@1') ? { atomicPrefix: true } : {}),
+      },
+    } satisfies WorldRoundEffects
   }
   settlePaced(snapshot: WorldRoundSnapshot, cycle: string, start: number, ruleId: string, busy: boolean) {
     const { round } = playerRoundNumber(snapshot.events, start, false)
@@ -1014,6 +1032,43 @@ export class WorldEventRuntime {
       return checked('ready')
     })
     const { events, occurrences } = this.occurrenceEffects(snapshot, cycle, hard, undefined, crossings)
+    for (const schedule of this.directorSchedules) {
+      if (
+        this.occurrences.has(schedule.id) ||
+        !snapshot.manifest.locations.some(location => location.locationId === schedule.location) ||
+        currentCharacterLifecycle(snapshot.events, schedule.npcId) !== 'active'
+      )
+        continue
+      const crossing = firstPackTimeCrossing(snapshot.events, schedule.clock, () => {}, {
+        ...schedule.activation,
+        complete: (first, last) =>
+          first.eventOrdinal === 0 &&
+          this.store.committedRound(first.address, first.transactionId)?.headSeq === last.seq,
+      })
+      if (!crossing || (currentClockOnly && crossing.at(-1)!.seq <= start)) continue
+      const clockTransaction = crossing[0]!.transactionId
+      const occurrenceId = 'director:' + observationHash([schedule.id, clockTransaction])
+      const atCrossing = { ...snapshot, events: snapshot.events.slice(0, crossing.at(-1)!.seq) }
+      const observers = witnesses({ witnesses: ['scene'], location: schedule.location }, atCrossing)
+      for (const observerId of observers)
+        events.push({
+          eventType: 'observation.upsert',
+          eventVersion: 1,
+          data: {
+            id: occurrenceId + ':witness:' + observerId,
+            value: { observerId, content: { eventNotice: schedule.observation } },
+          },
+        })
+      // Authorization is just this world announcement; no state write, consumer, wake or auto-start.
+      occurrences.push({
+        ruleId: schedule.id,
+        type: 'director.announcement@1',
+        occurrenceId,
+        cycle,
+        clockTransaction,
+        grants: [],
+      })
+    }
     const receipts: string[] = []
     if (this.active && !currentClockOnly)
       for (const event of this.occurrences.values()) {

@@ -1,0 +1,277 @@
+import { Context, Service } from '@deepseek-ai/cordis'
+import { randomUUID } from 'node:crypto'
+import { committedStatusTruth, type WorldRoundSnapshot } from '@perspectra/core'
+import type { WorldStore } from '@perspectra/core/store'
+import {
+  hashWorldJson,
+  isJsonObject,
+  worldAddressKey,
+  type WorldAddress,
+  type WorldJsonObject,
+} from '@perspectra/sdk/contracts'
+import { runtimeCreationDefinition, type PackTimeThreshold } from '@perspectra/sdk'
+import type { CompiledWorldPackV5 } from '@perspectra/world-pack'
+import { tableActivity } from './encounter-tables.ts'
+import { lockedPackAsset } from './pack-modules.ts'
+
+const limitedId = /^[a-z][a-z0-9-]{0,22}$/u
+const requestId = /^[A-Za-z0-9_:-]{1,100}$/u
+const { template, policyAsset, maxBatches, textLimits } = runtimeCreationDefinition
+const source = 'runtime-content/v1'
+
+export interface DirectorPolicy {
+  readonly dayKey: string
+  readonly slotKey: string
+  readonly slots: readonly string[]
+}
+export interface DirectorProposal extends WorldJsonObject {
+  id: string
+  key: string
+  locationName: string
+  characterName: string
+  portrayal: string
+  activityTitle: string
+  quest: string
+  day: number
+  slot: string
+  announcement: string
+}
+export interface DirectorTarget extends WorldJsonObject {
+  address: string
+  instance: string
+  headSeq: number
+  headHash: string
+  revision: string
+}
+export interface DirectorCommitRequest {
+  readonly target: DirectorTarget
+  readonly proposal: DirectorProposal
+}
+export interface DirectorSchedule {
+  readonly id: string
+  readonly location: string
+  readonly npcId: string
+  readonly observation: string
+  readonly clock: PackTimeThreshold
+  readonly activation: { readonly afterWorldSeq: number; readonly day: number; readonly slot: string }
+}
+type StoredDefinition = ReturnType<WorldStore['runtimeContent']>[number]
+
+function wording(value: unknown, max: number): value is string {
+  return typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= max
+}
+export function directorPolicy(packPath: string, pack: CompiledWorldPackV5): DirectorPolicy | undefined {
+  if (!pack.assets.some(asset => asset.path === policyAsset)) return undefined
+  const p: unknown = JSON.parse(lockedPackAsset(packPath, pack, policyAsset))
+  if (
+    !isJsonObject(p) ||
+    Object.keys(p).sort().join() !== 'dayKey,slotKey,slots,template' ||
+    p.template !== template ||
+    !wording(p.dayKey, 80) ||
+    !wording(p.slotKey, 80) ||
+    p.dayKey === p.slotKey ||
+    !Array.isArray(p.slots) ||
+    !p.slots.length ||
+    p.slots.length > 16 ||
+    p.slots.some(s => !wording(s, 64)) ||
+    new Set(p.slots).size !== p.slots.length
+  )
+    throw new TypeError('无效的 director.json：需要明确日历与已安装的委托模板')
+  return { dayKey: p.dayKey, slotKey: p.slotKey, slots: p.slots as string[] }
+}
+
+export function checkedDirectorProposal(value: unknown): DirectorProposal {
+  const keys = [...Object.keys(textLimits), 'day']
+  if (
+    !isJsonObject(value) ||
+    Object.keys(value).sort().join() !== keys.sort().join() ||
+    Object.entries(textLimits).some(([name, max]) => !wording(value[name], max)) ||
+    !requestId.test(String(value.id)) ||
+    !limitedId.test(String(value.key)) ||
+    !Number.isSafeInteger(value.day) ||
+    Number(value.day) < 1
+  )
+    throw new TypeError('导演提案只接受四类新增内容；请检查标识、名称、文案和日期')
+  return structuredClone(value) as DirectorProposal
+}
+export function directorIds(key: string) {
+  return {
+    location: 'location:director-' + key,
+    character: 'character:director-' + key,
+    scene: 'scene:director-' + key,
+    event: 'director.' + key,
+    activity: 'director-' + key,
+  }
+}
+export function directorTarget(
+  address: WorldAddress,
+  instance: string,
+  snapshot: Pick<WorldRoundSnapshot, 'head' | 'manifestHash'>,
+): DirectorTarget {
+  return {
+    address: worldAddressKey(address),
+    instance,
+    headSeq: snapshot.head.headSeq,
+    headHash: snapshot.head.eventHash,
+    revision: snapshot.manifestHash,
+  }
+}
+export function directorOwner(address: WorldAddress, id: string) {
+  return 'runtime-content:' + hashWorldJson(source, [address, id]).slice(7)
+}
+export function sameDirectorData(a: WorldJsonObject, b: WorldJsonObject) {
+  return hashWorldJson(source, a) === hashWorldJson(source, b)
+}
+
+export function directorPublication(
+  proposal: DirectorProposal,
+  policy: DirectorPolicy,
+  snapshot: WorldRoundSnapshot,
+  entries: readonly StoredDefinition[],
+) {
+  const ids = directorIds(proposal.key)
+  if (
+    entries.length >= maxBatches ||
+    snapshot.manifest.locations.some(row => row.locationId === ids.location) ||
+    snapshot.manifest.characters.some(row => row.characterId === ids.character) ||
+    snapshot.manifest.scenes.some(row => row.sceneId === ids.scene)
+  )
+    throw new TypeError('导演内容标识已存在，或已用满 8 项额度')
+  const clock = committedStatusTruth(snapshot.events).public
+  const day = clock[policy.dayKey],
+    slot = clock[policy.slotKey]
+  if (
+    typeof day !== 'number' ||
+    !Number.isSafeInteger(day) ||
+    typeof slot !== 'string' ||
+    !policy.slots.includes(slot) ||
+    !policy.slots.includes(proposal.slot) ||
+    proposal.day < day ||
+    (proposal.day === day && policy.slots.indexOf(proposal.slot) <= policy.slots.indexOf(slot))
+  )
+    throw new TypeError('必须按当前包日历安排未来事件')
+  const location = { locationId: ids.location, name: proposal.locationName }
+  const character = {
+    characterId: ids.character,
+    name: proposal.characterName,
+    locationId: ids.location,
+    controllerClass: 'scripted',
+    pronouns: 'ta',
+    lifecycle: 'active',
+    portrayal: { summary: proposal.portrayal, speakingStyle: '自然、简洁。不假定已经认识玩家。' },
+  }
+  const scene = { sceneId: ids.scene, lifecycle: 'active', locationId: ids.location, participantIds: [ids.character] }
+  return {
+    authority: {
+      source,
+      previousRevision: snapshot.manifestHash,
+      requestId: proposal.id,
+      proposal,
+      activation: { day, slot },
+      locations: [location],
+      characters: [character],
+      scenes: [scene],
+    },
+    events: [
+      { eventType: 'location.upsert', eventVersion: 1, data: location },
+      { eventType: 'character.created', eventVersion: 1, data: { ...character, lifecycleState: 'active' } },
+      {
+        eventType: 'scene.upsert',
+        eventVersion: 1,
+        data: {
+          sceneId: ids.scene,
+          value: { lifecycle: scene.lifecycle, locationId: ids.location, participantIds: scene.participantIds },
+        },
+      },
+    ],
+  }
+}
+
+export function directorContent(
+  entries: readonly StoredDefinition[],
+  policy: DirectorPolicy,
+  occurred: (id: string) => boolean,
+) {
+  return entries.map(row => {
+    const data = checkedDirectorProposal(row.definition.proposal)
+    const ids = directorIds(data.key)
+    const day = row.definition.activation.day,
+      slot = row.definition.activation.slot
+    if (typeof day !== 'number' || typeof slot !== 'string' || !policy.slots.includes(slot))
+      throw new TypeError('创作内容缺少有效日历锚点')
+    const schedule: DirectorSchedule = {
+      id: ids.event,
+      location: ids.location,
+      npcId: ids.character,
+      observation: data.announcement,
+      clock: { ...policy, at: { day: data.day, slot: data.slot } },
+      activation: { afterWorldSeq: row.headSeq, day, slot },
+    }
+    const activity = tableActivity(
+      {
+        key: ids.activity,
+        title: data.activityTitle,
+        rows: [{ key: 'quest', kind: 'quest', title: data.quest, location: ids.location, limit: 1 }],
+      },
+      { locations: [{ id: ids.location, name: data.locationName }], variables: [], events: [] },
+    )
+    return {
+      schedule,
+      entry: {
+        key: ids.activity,
+        generator: 'runtime-director',
+        activity: {
+          ...activity,
+          canStart: (world: WorldJsonObject) =>
+            world.locationId === ids.location &&
+            Array.isArray(world.characterIds) &&
+            world.characterIds.includes(ids.character) &&
+            occurred(ids.event),
+        },
+      },
+    }
+  })
+}
+
+type Preview = { readonly target: DirectorTarget; readonly summary: WorldJsonObject; readonly alreadyCommitted?: true }
+type Previewer = (proposal: DirectorProposal) => Preview
+/** Local read/plan/propose surface. Commit lives on a separate Host owner method. */
+export class RuntimeDirector extends Service {
+  readonly #plans = new Map<string, { request: DirectorCommitRequest; proposed: boolean }>()
+  constructor(
+    ctx: Context,
+    private readonly look: () => WorldJsonObject,
+    private readonly preview: Previewer,
+  ) {
+    super(ctx, 'director')
+  }
+  inspect() {
+    return structuredClone(this.look())
+  }
+  prepare(value: unknown) {
+    const proposal = checkedDirectorProposal(value)
+    const preview = this.preview(proposal)
+    if (preview.alreadyCommitted) return { ...preview, ticket: null }
+    if (this.#plans.size >= 16) throw new TypeError('未处理的提案已达上限')
+    const ticket = randomUUID()
+    this.#plans.set(ticket, { request: { target: preview.target, proposal }, proposed: false })
+    return { ...structuredClone(preview), ticket }
+  }
+  propose(ticket: string) {
+    const plan = this.#plans.get(ticket)
+    if (!plan) throw new TypeError('未知的预检凭证')
+    const current = this.preview(plan.request.proposal)
+    if (!sameDirectorData(current.target, plan.request.target)) throw new TypeError('预检前缀已过期，请重新预检')
+    plan.proposed = true
+    return { ticket, status: 'awaiting-player-confirmation' as const }
+  }
+  /** A closure held by the Host; not part of the Cordis Agent interface. */
+  static take(service: RuntimeDirector, ticket: string): DirectorCommitRequest {
+    const plan = service.#plans.get(ticket)
+    if (!plan?.proposed) throw new TypeError('提案尚未提交预检，或已失效')
+    return structuredClone(plan.request)
+  }
+  static finish(service: RuntimeDirector, ticket: string) {
+    service.#plans.delete(ticket)
+  }
+}

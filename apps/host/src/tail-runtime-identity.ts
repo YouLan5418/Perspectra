@@ -62,6 +62,7 @@ export function tailRuntimeIdentity(): string {
       'apps/host/src/runtime/tail-runtime.ts',
       'apps/host/src/runtime/world-runtime.ts',
       'apps/host/src/runtime/world-events.ts',
+      'apps/host/src/runtime/runtime-director.ts',
       'apps/host/src/runtime/notice-registration.ts',
       'apps/host/src/runtime/notice-board.ts',
       'apps/host/src/runtime/notice-commission.ts',

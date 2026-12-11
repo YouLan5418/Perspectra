@@ -1,6 +1,7 @@
 import { WORLD_PACK_COMPILER_VERSION_V5, WORLD_PACK_SOURCE_SCHEMA_VERSION_V5 } from '@perspectra/world-pack'
 import product from '../../../package.json' with { type: 'json' }
 import { officialPackPlugins } from './official-pack-metadata.ts'
+import { runtimeCreationDefinition } from '@perspectra/sdk'
 
 const scope = {
   schemaVersion: 'worldpack-authoring-catalog/v1',
@@ -32,7 +33,11 @@ function entries() {
 
 /** Pure, detached projections. No package, save, provider session or execution authority is involved. */
 export function listAuthoringCapabilities() {
-  return { ...scope, capabilities: entries().map(entry => entry.summary) }
+  return {
+    ...scope,
+    capabilities: entries().map(entry => entry.summary),
+    runtimeCreation: structuredClone(runtimeCreationDefinition),
+  }
 }
 
 export function describeAuthoringCapability(id: string) {

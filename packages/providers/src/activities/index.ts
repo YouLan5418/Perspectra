@@ -145,6 +145,7 @@ export class NativeActivity implements ActivityInstance {
   readonly definition: unknown
   readonly hasAutoStart: boolean
   readonly advance?: NonNullable<ActivityInstance['advance']>
+  readonly canStart?: (world: WorldJsonObject) => boolean
   constructor(entry: Extract<ActivitySourceEntry, { readonly activity: ActivityHooks }>) {
     this.key = entry.key
     if (entry.activity.phases !== undefined) this.phases = [...entry.activity.phases]
@@ -155,6 +156,13 @@ export class NativeActivity implements ActivityInstance {
       this.advance = (state, world, truth) => {
         const input = this.#cloneInput([state, world, truth], ACTIVITY_CALL_LIMIT)
         return this.#runNullable(() => this.#hooks.advance!(...input))
+      }
+    if (this.#hooks.canStart)
+      this.canStart = world => {
+        const [cloned] = this.#cloneInput([world], ACTIVITY_CALL_LIMIT)
+        const result = this.#run(() => this.#hooks.canStart!(cloned))
+        if (typeof result !== 'boolean') throw new TypeError('canStart 必须返回布尔值')
+        return result
       }
   }
   hasResume() {

@@ -1,6 +1,6 @@
 import { boardCommand, type BoardOperation } from './notice-commission.ts'
 import { assertServiceRequirements } from '@perspectra/world-pack'
-import { bindNativeGameplay } from '@perspectra/sdk'
+import { bindNativeGameplay, runtimeCreationDefinition } from '@perspectra/sdk'
 import { createWorldCast } from './world-cast.ts'
 import { preflightGameplay } from './gameplay-preflight.ts'
 import { AutonomyRuntime } from './autonomy-runtime.ts'
@@ -47,6 +47,7 @@ import { type CreatorInspectionQuery, type CreatorInspectionSnapshot } from './c
 import {
   currentLocation,
   currentCharacterLifecycle,
+  runtimeManifestFromStoredRecord,
   RulebookRegistry,
   type ActionAffordance,
   type CompiledWorldManifest,
@@ -82,6 +83,8 @@ import {
   type ReflectionCandidate,
   type WorldExecutionResources,
   executeSchedulerRound,
+  executeWorldRound,
+  type WorldRoundSnapshot,
   recordExecutionModelObservation,
   recordExecutionModelAttempt,
   withoutExecutionObservation,
@@ -145,6 +148,7 @@ import {
   PlayerInputJobs,
   readExternalActionSummary,
   WorldStore,
+  WriterLeaseService,
 } from '@perspectra/core/store'
 import { adaptCompiledWorldPack, compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
 import {
@@ -171,6 +175,18 @@ import { CapabilitySession, type CapabilityCatalog, type CapabilityHostWorld } f
 import { ExternalTurnNotAdmitted, type ExternalTurnBlock } from './external-character-control.ts'
 import { CORE_MEMORY_ID, llmTimeoutMs, type HostSeams, type ModelOptions } from '../official-bundle.ts'
 import { playerSchedulerSummary } from './scheduler-result.ts'
+import {
+  directorContent,
+  directorIds,
+  directorOwner,
+  directorPolicy,
+  directorPublication,
+  directorTarget,
+  sameDirectorData,
+  type DirectorCommitRequest,
+  type DirectorPolicy,
+  type DirectorProposal,
+} from './runtime-director.ts'
 import { createWorldReader } from './world-reader.ts'
 import type { WorldInstanceScope } from '@perspectra/core/runtime'
 import {
@@ -206,6 +222,8 @@ import type {
 export interface WorldHostOptions extends Omit<ModelOptions, 'models' | 'playSettings'> {
   /** Opened as a regeneration candidate; told to plugins through WorldServices. */
   readonly candidate?: boolean
+  /** Trusted owner opt-in. The active authored pack must also contain a locked director.json. */
+  readonly runtimeCreation?: boolean
   readonly models: RuntimeRoleModels
   readonly playSettings?: PlaySettings
   readonly capabilities?: CapabilityCatalog
@@ -771,6 +789,134 @@ export class WorldHostCore implements HostRuntime {
   readonly #intentEnabled: boolean
   readonly #dataDirectory: string
   #packHash = ''
+  #directorPolicy: DirectorPolicy | undefined
+  #directorInstalled = false
+
+  get hasRuntimeCreation() {
+    return this.#directorInstalled
+  }
+  #assertDirector() {
+    if (
+      !this.#options.runtimeCreation ||
+      !this.#directorPolicy ||
+      this.#options.candidate ||
+      this.#closing ||
+      !this.supportsHistoryRestore() ||
+      this.#gameplay.native ||
+      this.#gameplay.status?.statuses.some(status => status.owner === 'character')
+    )
+      throw new TypeError('当前未授权，或此包含有 V1 不支持的外部能力、原生玩法或角色私有数值')
+    return this.#directorPolicy
+  }
+
+  directorInspection(): WorldJsonObject {
+    const policy = this.#assertDirector()
+    const store = new WorldStore(resolve(this.#dataDirectory, 'world.sqlite'))
+    try {
+      const manifest = store.readManifest(this.#address)!
+      return {
+        title: '运行时创造',
+        scope: 'selected-storyline',
+        templates: [runtimeCreationDefinition.template],
+        definition: runtimeCreationDefinition,
+        calendar: { ...policy },
+        authoredPack: this.#packHash,
+        revision: manifest.manifestHash,
+        savedRequests: store.runtimeContent(this.#address).map(row => row.definition.requestId),
+      }
+    } finally {
+      store.close()
+    }
+  }
+
+  directorPreview(proposal: DirectorProposal) {
+    const policy = this.#assertDirector()
+    const store = new WorldStore(resolve(this.#dataDirectory, 'world.sqlite'))
+    try {
+      const record = store.readManifest(this.#address)!
+      const head = store.head(this.#address)
+      const snapshot: WorldRoundSnapshot = {
+        head,
+        manifest: runtimeManifestFromStoredRecord(record),
+        manifestHash: record.manifestHash,
+        events: store.readEvents(this.#address, head.headSeq),
+        prior: undefined,
+      }
+      const receipts = store.runtimeContent(this.#address)
+      const prior = receipts.find(row => row.definition.requestId === proposal.id)
+      if (prior && !sameDirectorData(prior.definition.proposal, proposal))
+        throw new TypeError('同一提案 ID 不可改变内容')
+      if (!prior) this.#checkDirectorPublication(proposal, policy, snapshot, receipts)
+      const summary = {
+        ...directorIds(proposal.key),
+        locationName: proposal.locationName,
+        characterName: proposal.characterName,
+        activityTitle: proposal.activityTitle,
+        due: { day: proposal.day, slot: proposal.slot },
+        audience: 'same-scene',
+        wake: false,
+      } satisfies WorldJsonObject
+      return {
+        target: directorTarget(this.#address, this.#worldVersion, snapshot),
+        summary,
+        ...(prior ? { alreadyCommitted: true as const } : {}),
+      }
+    } finally {
+      store.close()
+    }
+  }
+
+  #checkDirectorPublication(
+    proposal: DirectorProposal,
+    policy: DirectorPolicy,
+    snapshot: WorldRoundSnapshot,
+    receipts: ReturnType<WorldStore['runtimeContent']>,
+  ) {
+    const ids = directorIds(proposal.key)
+    if (
+      this.#activitySource?.entries.some(entry => entry.key === ids.activity) ||
+      this.#worldEvents?.hasRule(ids.event)
+    )
+      throw new TypeError('活动或世界事件的标识已被作者内容使用')
+    return directorPublication(proposal, policy, snapshot, receipts)
+  }
+
+  async publishDirector(request: DirectorCommitRequest) {
+    const policy = this.#assertDirector()
+    if (
+      this.#busy ||
+      this.#savingNode ||
+      this.#escaping ||
+      this.#paused ||
+      this.#roundHolds > 0 ||
+      this.#gameplay.activity?.current()?.game.active
+    )
+      throw new HostBusyError('请在当前行动和活动结束后的空档确认提案')
+    this.#occupyHost()
+    const path = resolve(this.#dataDirectory, 'world.sqlite')
+    const store = new WorldStore(path)
+    const leases = new WriterLeaseService(path)
+    try {
+      await this.#application.yieldWriter(this.#address)
+      await executeWorldRound(
+        { store, leases, address: this.#address, owner: directorOwner(this.#address, request.proposal.id) },
+        snapshot => {
+          if (!sameDirectorData(request.target, directorTarget(this.#address, this.#worldVersion, snapshot)))
+            throw new TypeError('世界已经改变，请重新预检')
+          const receipts = store.runtimeContent(this.#address, snapshot.head.headSeq)
+          const prior = receipts.find(row => row.definition.requestId === request.proposal.id)
+          if (prior && !sameDirectorData(prior.definition.proposal, request.proposal))
+            throw new TypeError('同一提案 ID 不可改变内容')
+          return prior ? undefined : this.#checkDirectorPublication(request.proposal, policy, snapshot, receipts)
+        },
+      )
+      return store.head(this.#address).headSeq
+    } finally {
+      leases.close()
+      store.close()
+      this.#releaseHost()
+    }
+  }
   #storyParentNodeId: string | null = null
   #savingNode = false
   #closing = false
@@ -979,7 +1125,7 @@ export class WorldHostCore implements HostRuntime {
       generated?.compatibility ?? {},
     )
     const modules = PackModules.load(options.packPath, pack, options.capabilities, generated?.statusModules)
-    const activitySource = loadActivitySource(options.packPath, pack, generated?.activities)
+    const policy = directorPolicy(options.packPath, pack)
     const statusSource = loadStatusSource(options.packPath, pack, modules?.sources)
     const recovered = await preflightGameplay(
       options.dataDirectory,
@@ -999,7 +1145,7 @@ export class WorldHostCore implements HostRuntime {
       generated.close()
       throw new TypeError('日历规则需要创建此存档时锁定的世界包。请选回原包或新建存档。')
     }
-    const compiled = adaptCompiledWorldPack(pack, {
+    const baseCompiled = adaptCompiledWorldPack(pack, {
       address: {
         tenantId: brandId('tenant:web-playtest', 'TenantId'),
         worldId: brandId(`world:web-playtest:${pack.packHash.slice(7, 23)}`, 'WorldId'),
@@ -1008,10 +1154,37 @@ export class WorldHostCore implements HostRuntime {
       principalId: 'principal:web-playtest',
       sessionId: brandId('session:web-playtest', 'SessionId'),
     })
+    let records: ReturnType<WorldStore['runtimeContent']> = []
+    let eventsRuntime: WorldEventRuntime | undefined
+    let compiled = baseCompiled
+    if (recovered) {
+      const store = new WorldStore(resolve(options.dataDirectory, 'world.sqlite'))
+      try {
+        records = store.runtimeContent(baseCompiled.manifest.address)
+        if (records.length) {
+          if (!policy) throw new TypeError('此故事线的运行时创作需要原包的 director.json')
+          const effective = store.readManifest(baseCompiled.manifest.address)!
+          compiled = {
+            ...baseCompiled,
+            manifest: runtimeManifestFromStoredRecord(effective),
+            manifestHash: effective.manifestHash,
+          }
+        }
+      } finally {
+        store.close()
+      }
+    }
+    const additions = policy ? directorContent(records, policy, id => eventsRuntime?.hasOccurred(id) === true) : []
+    const activitySource = loadActivitySource(options.packPath, pack, [
+      ...(generated?.activities ?? []),
+      ...additions.map(a => a.entry),
+    ])
     const intentEnabled =
       (compiled.manifest as { readonly playerInputPolicy?: { readonly version: string } }).playerInputPolicy
         ?.version === 'player-intent/v1'
     const runtime = new WorldHostCore(options, compiled, intentEnabled)
+    runtime.#directorPolicy = policy
+    runtime.#directorInstalled = records.length > 0 || (policy !== undefined && options.runtimeCreation === true)
     runtime.#requiredLlmId = pack.services?.llm
     runtime.#generated = generated
     try {
@@ -1076,9 +1249,9 @@ export class WorldHostCore implements HostRuntime {
           ? undefined
           : new StatusRuntime(
               runtime.#status,
-              pack.content.characters.map(character => character.characterId),
+              compiled.manifest.characters.map(character => character.characterId),
               pack.content.entities ?? [],
-              pack.content.locations.map(location => location.locationId),
+              compiled.manifest.locations.map(location => location.locationId),
             )
       const declaredStatusKeys = new Set(status?.statuses.map(definition => definition.key))
       for (const definition of generated?.gameplay ?? []) {
@@ -1096,7 +1269,7 @@ export class WorldHostCore implements HostRuntime {
             throw new TypeError('自主触发引用了未声明的状态：' + trigger.statusKey)
       if (modules && status) modules.describe(status)
       if (recovered) status?.validateRecovered(recovered.events)
-      runtime.#application.activate(compiled)
+      runtime.#application.activate(baseCompiled)
       runtime.#execution = await runtime.#application.createExecutionEngine({
         scope: runtime.#scope,
         address: runtime.#address,
@@ -1242,7 +1415,7 @@ export class WorldHostCore implements HostRuntime {
         runtime.#pacingEnabled =
           options.pacingEnabled ?? readPacingPreference(options.logicalDirectory ?? options.dataDirectory)
       await runtime.#openWakeups()
-      if (generated?.worldEvents || modules?.requirements.length) {
+      if (generated?.worldEvents || additions.length || modules?.requirements.length) {
         const store = new WorldStore(resolve(runtime.#dataDirectory, 'world.sqlite'))
         try {
           const excluded = new Set((generated?.gameplay ?? []).flatMap(g => g.states?.map(s => s.key) ?? []))
@@ -1257,6 +1430,7 @@ export class WorldHostCore implements HostRuntime {
             status,
             excluded,
             compiled.manifest.plugins.some(plugin => plugin.pluginId === 'builtin:agent-context'),
+            additions.map(addition => addition.schedule),
           )
           if (modules) {
             modules.readQuarantinedCapabilities = () => service.quarantinedCapabilities()
@@ -1274,6 +1448,7 @@ export class WorldHostCore implements HostRuntime {
                 ),
             }
           }
+          eventsRuntime = service
           if (!options.candidate) service.select()
           runtime.#worldEvents = runtime.#scope.own('host:worldEvents', service, () => service.close())
         } catch (error) {

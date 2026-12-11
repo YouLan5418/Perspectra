@@ -1,3 +1,9 @@
+import {
+  appendRuntimeContent,
+  checkRuntimeInitializers,
+  runtimeContentRecord,
+  runtimeContentTransaction,
+} from './runtime-content.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { resolve } from 'node:path'
@@ -538,8 +544,38 @@ export class WorldStore {
   /** Read the compiled manifest bound to an activated branch. */
   readManifest(
     address: WorldAddress,
+    asOfSeq?: number,
   ): { readonly manifest: WorldJsonValue; readonly manifestHash: WorldHash } | undefined {
-    return this.#readManifestByKey(worldAddressKey(address))
+    const base = this.#readManifestByKey(worldAddressKey(address))
+    if (!base) return undefined
+    let effective = base
+    for (const { definition } of this.runtimeContent(address, asOfSeq)) {
+      effective = appendRuntimeContent(effective.manifest as WorldJsonObject, effective.manifestHash, definition)
+    }
+    return effective
+  }
+
+  /** Effective, whole administrative transactions at exactly this branch prefix. */
+  runtimeContent(address: WorldAddress, asOfSeq = this.head(address).headSeq) {
+    const key = worldAddressKey(address)
+    const ranges = this.#eventRangesByKey(key, 0, asOfSeq)
+    const result = []
+    const find = this.#db.prepare(
+      'SELECT a.transaction_id, r.head_seq FROM round_authority a JOIN round_commits r ON r.transaction_id=a.transaction_id ' +
+        'WHERE a.address_key=? AND r.head_seq>? AND r.head_seq<=? AND a.transaction_id GLOB ? ORDER BY r.head_seq',
+    )
+    for (const range of ranges) {
+      const rows = find.all(range.addressKey, range.afterSeq, range.asOfSeq, runtimeContentTransaction + '*') as {
+        transaction_id: TransactionId
+        head_seq: number
+      }[]
+      for (const row of rows) {
+        const authority = this.#authorityRow(row.transaction_id, range.address)
+        if (!authority) throw new Error('Missing committed runtime content authority')
+        result.push({ headSeq: row.head_seq, definition: runtimeContentRecord(authority.authority) })
+      }
+    }
+    return result
   }
 
   #readManifestByKey(
@@ -660,6 +696,13 @@ export class WorldStore {
       const forkEvent =
         forkSeq === 0 ? undefined : this.#readEventsByKey(parentKey, 0, forkSeq).find(event => event.seq === forkSeq)
       if (forkSeq !== 0 && forkEvent === undefined) throw new Error(`fork event ${forkSeq} is missing`)
+      if (
+        forkEvent &&
+        (forkEvent.transactionId.startsWith(runtimeContentTransaction) ||
+          this.#authorityRow(forkEvent.transactionId, forkEvent.address)?.authority.atomicPrefix === true) &&
+        this.committedRound(forkEvent.address, forkEvent.transactionId)?.headSeq !== forkSeq
+      )
+        throw new Error('Cannot fork inside a runtime content transaction')
       if (noticeCursor && forkEvent) assertNoticeForkBoundary(this.#db, forkEvent.transactionId, forkSeq)
       if (this.#branchDepth(parentKey) >= 8) {
         failWorld({
@@ -730,8 +773,14 @@ export class WorldStore {
     if (new Set(cognitiveJobs.map(job => job.characterId)).size !== cognitiveJobs.length) {
       throw new TypeError('cognitive job characterId values must be unique within one Round')
     }
-    const activeManifest = this.#readManifestByKey(addressKey)
+    const activeManifest = this.readManifest(request.address, request.expectedHeadSeq)
     if (activeManifest !== undefined) assertManifestEvents(activeManifest.manifest, request.events)
+    if (request.transactionId.startsWith(runtimeContentTransaction)) {
+      if (!activeManifest || !request.authority) throw new TypeError('Runtime content must commit with its authority')
+      const revision = runtimeContentRecord(request.authority)
+      appendRuntimeContent(activeManifest.manifest as WorldJsonObject, activeManifest.manifestHash, revision)
+      checkRuntimeInitializers(request.events, revision)
+    }
     const authorityHash =
       request.authority === undefined ? null : hashWorldJson('world-round-authority', request.authority)
     const requestHash = hashWorldJson('world-round-commit-request', {

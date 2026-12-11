@@ -13,6 +13,8 @@ export interface ActivityHooks {
   readonly definition: WorldJsonObject
   /** 持久状态中允许出现的阶段名列表，读档数据兼容校验按此核对。 */
   readonly phases?: readonly string[]
+  /** Pure admission. Providing it does not nominate an automatic start. */
+  canStart?(world: WorldJsonObject): boolean
   initialize(input: WorldJsonObject, random: () => number): WorldJsonObject
   policy(scoped: WorldJsonObject, actorId: string): WorldJsonObject
   resolve(

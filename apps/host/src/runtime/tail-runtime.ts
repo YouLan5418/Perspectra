@@ -1,6 +1,8 @@
 import { boardCommand, type BoardOperation } from './notice-commission.ts'
 import type { NoticeRegistration } from './notice-registration.ts'
 import { readPacingPreference } from './pacing-preference.ts'
+import { Context } from '@deepseek-ai/cordis'
+import { RuntimeDirector } from './runtime-director.ts'
 import { tailRuntimeIdentity } from '../tail-runtime-identity.ts'
 import { randomUUID } from 'node:crypto'
 import { join, resolve } from 'node:path'
@@ -56,6 +58,55 @@ export class TailRoundRuntime {
   #notice = ''
   #closePromise: Promise<void> | undefined
   #requests = new Map<string, { tailId: string; result: Promise<HostState> }>()
+  #directorContext: Context | undefined
+  #director: RuntimeDirector | undefined
+  #directorReloadFailed = false
+
+  /** Local Agent interface; intentionally not forwarded by the public player HTTP server. */
+  get director() {
+    if (!this.options.runtimeCreation || !this.#noticeHost().hasRuntimeCreation)
+      throw new TypeError('此故事线未开启运行时创造')
+    if (!this.#director) {
+      this.#directorContext = new Context()
+      this.#director = new RuntimeDirector(
+        this.#directorContext,
+        () => this.#noticeHost().directorInspection(),
+        proposal => this.#noticeHost().directorPreview(proposal),
+      )
+    }
+    return this.#director
+  }
+
+  /** Trusted owner confirmation. Never hand to the proposing Agent. */
+  async confirmDirector(ticket: string): Promise<HostState> {
+    const director = this.director
+    const request = RuntimeDirector.take(director, ticket)
+    this.#begin()
+    try {
+      await this.#runtime.publishDirector(request)
+      RuntimeDirector.finish(director, ticket)
+      this.#directorReloadFailed = true
+      const version = randomUUID()
+      this.#write({ ...this.#selection, version, tail: null })
+      this.#requests.clear()
+      await this.#runtime.close()
+      this.#runtime = await this.factory({
+        ...this.options,
+        dataDirectory: this.dataDirectory,
+        logicalDirectory: this.options.dataDirectory,
+        worldVersion: version,
+      })
+      this.#directorReloadFailed = false
+      this.#notice = '创作内容已加入当前故事线。'
+      return await this.state()
+    } finally {
+      this.#end()
+    }
+  }
+
+  #allowsTailRestore() {
+    return !this.#runtime.hasRuntimeCreation && this.#runtime.supportsHistoryRestore()
+  }
   protected constructor(
     readonly options: WorldHostOptions,
     readonly factory: Factory,
@@ -155,7 +206,14 @@ export class TailRoundRuntime {
     return resolve(this.options.dataDirectory, this.#selection.directory)
   }
   #noticeHost() {
-    if (this.#busy || this.#closed || this.#escaping || this.#regenerating || this.#interrupting)
+    if (
+      this.#directorReloadFailed ||
+      this.#busy ||
+      this.#closed ||
+      this.#escaping ||
+      this.#regenerating ||
+      this.#interrupting
+    )
       throw new HostBusyError('请等待世界切换完成。')
     return this.#runtime
   }
@@ -324,11 +382,7 @@ export class TailRoundRuntime {
                 candidate => candidate.id === (this.#selection.tail!.selected ?? this.#selection.tail!.id),
               ) + 1,
             canRegenerate:
-              this.#runtime.supportsHistoryRestore() &&
-              !this.#busy &&
-              !this.#closed &&
-              !this.#escaping &&
-              !state.paused,
+              this.#allowsTailRestore() && !this.#busy && !this.#closed && !this.#escaping && !state.paused,
             regenerating: this.#regenerating,
           }
         : { id: null, worldVersion: this.#selection.version, canRegenerate: false, regenerating: this.#regenerating },
@@ -342,7 +396,8 @@ export class TailRoundRuntime {
     )
   }
   #begin(): void {
-    if (this.#busy || this.#closed || this.#escaping) throw new HostBusyError('请等待当前行动完成。')
+    if (this.#directorReloadFailed || this.#busy || this.#closed || this.#escaping)
+      throw new HostBusyError('请等待当前行动完成。')
     this.#busy = true
     this.#notice = ''
     this.#done = new Promise<void>(done => {
@@ -434,7 +489,7 @@ export class TailRoundRuntime {
       // Old eligibility is invalidated durably BEFORE the next world operation.
       this.#write({ ...this.#selection, tail: null })
       const before = await this.#runtime.settleRound()
-      if (this.supportsHistoryRestore())
+      if (this.#allowsTailRestore())
         await this.#runtime.snapshotRound(join(this.options.dataDirectory, '.tail', 'bases', base))
       this.#runtime.beginRoundRandom()
       const pacingOff = !this.#runtime.pacingEnabled
@@ -446,7 +501,7 @@ export class TailRoundRuntime {
             : await this.#runtime.activityAction(input.activity as ActivityRequest, onCommitted)
       if (result.paused || this.#escaping) return result
       const head = await this.#runtime.settleRound()
-      if (this.supportsHistoryRestore() && (head.headSeq > before.headSeq || 'activity' in input))
+      if (this.#allowsTailRestore() && (head.headSeq > before.headSeq || 'activity' in input))
         this.#write({
           ...this.#selection,
           tail: {
@@ -616,7 +671,7 @@ export class TailRoundRuntime {
     return result
   }
   async #regenerate(tailId: string): Promise<HostState> {
-    if (!this.#runtime.supportsHistoryRestore()) throw new TypeError('当前外部能力不支持回退或重新生成。')
+    if (!this.#allowsTailRestore()) throw new TypeError('当前能力或运行时创造模式不支持末轮重新生成。')
     const tail = this.#selection.tail
     if (!tail || tail.id !== tailId) throw new TypeError('只能重新生成当前世界线的末端回合。')
     this.#begin()
@@ -737,7 +792,7 @@ export class TailRoundRuntime {
     return result
   }
   async #selectCandidate(tailId: string, candidateId: string): Promise<HostState> {
-    if (!this.#runtime.supportsHistoryRestore()) throw new TypeError('当前外部能力不支持候选切换。')
+    if (!this.#allowsTailRestore()) throw new TypeError('当前能力或运行时创造模式不支持候选切换。')
     const tail = this.#selection.tail,
       candidates = this.#candidates()
     const target = candidates.find(candidate => candidate.id === candidateId)
@@ -836,7 +891,8 @@ export class TailRoundRuntime {
     }
   }
   async refreshMemory(): Promise<HostState> {
-    if (this.#regenerating || this.#closed) throw new HostBusyError('请等待重新生成完成。')
+    if (this.#directorReloadFailed || this.#regenerating || this.#closed)
+      throw new HostBusyError('请等待重新生成完成。')
     return this.#runtime.refreshMemory()
   }
   async cancelMemory(): Promise<HostState> {
@@ -847,7 +903,7 @@ export class TailRoundRuntime {
     await this.#runtime.waitForMemory()
   }
   async escape(): Promise<HostState> {
-    if (this.#closed || this.#escaping) throw new HostBusyError('正在结束操作。')
+    if (this.#directorReloadFailed || this.#closed || this.#escaping) throw new HostBusyError('正在结束操作。')
     this.#escaping = true
     try {
       if (this.#regenerating) {
@@ -864,11 +920,12 @@ export class TailRoundRuntime {
     }
   }
   async pause(): Promise<HostState> {
-    if (this.#regenerating) throw new HostBusyError('请先取消重新生成。')
+    if (this.#directorReloadFailed || this.#regenerating) throw new HostBusyError('请先取消重新生成或重新打开世界。')
     return this.#runtime.pause()
   }
   async resume(): Promise<HostState> {
-    if (this.#busy || this.#closed || this.#escaping) throw new HostBusyError('请等待当前行动完成。')
+    if (this.#directorReloadFailed || this.#busy || this.#closed || this.#escaping)
+      throw new HostBusyError('请等待当前行动完成。')
     return this.#runtime.resume()
   }
   close(): Promise<void> {
@@ -882,7 +939,11 @@ export class TailRoundRuntime {
       try {
         await this.#runtime.close()
       } finally {
-        this.releaseOwner()
+        try {
+          await this.#directorContext?.fiber.dispose()
+        } finally {
+          this.releaseOwner()
+        }
       }
     })()
     return this.#closePromise
