@@ -1,5 +1,10 @@
-import type { DatabaseSync } from 'node:sqlite'
-import { type WorldEventDraft, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { DatabaseSync } from 'node:sqlite'
+import {
+  worldAddressKey,
+  type WorldAddress,
+  type WorldEventDraft,
+  type WorldJsonObject,
+} from '@perspectra/sdk/contracts'
 import { parseWorldJson, worldJsonText } from './sqlite.ts'
 
 export const EXTERNAL_ACTION_SCHEMA = `
@@ -117,6 +122,65 @@ export function quarantinedExternalCapabilities(db: DatabaseSync, key: string, n
       )
       .all(key, now) as { capability: string }[]
   ).map(row => row.capability)
+}
+
+type QuarantineReason = 'intent' | 'deadline-expired' | 'inline-pending'
+const operatorErrorCodes = new Set([
+  'EXTERNAL_INLINE_OPERATOR_ACK',
+  'EXTERNAL_RECEIPT_ORIGINAL_ACTION_UNCOMMITTED',
+  'EXTERNAL_RECEIPT_HOOK_NOT_BOUND',
+  'EXTERNAL_RECEIPT_HOOK_TIMEOUT',
+  'EXTERNAL_RECEIPT_HOOK_INVALID',
+  'EXTERNAL_RECEIPT_ACTIVITY_STALE',
+  'EXTERNAL_RECEIPT_INVALID_DRAFT',
+  'EXTERNAL_RECEIPT_POINT_NOT_DECLARED',
+  'EXTERNAL_RECEIPT_ACTIVITY_POINT_STALE',
+  'EXTERNAL_RECEIPT_ACTIVITY_POINT_REJECTED',
+])
+
+/** Bounded operator DTO. SQLite extracts the enum, never returning the terminal JSON body. */
+export function readExternalActionSummary(path: string, address: WorldAddress) {
+  const db = new DatabaseSync(path, { readOnly: true })
+  try {
+    return externalActionSummary(db, worldAddressKey(address), Date.now())
+  } finally {
+    db.close()
+  }
+}
+function externalActionSummary(db: DatabaseSync, key: string, now: number) {
+  const recent = db
+    .prepare(
+      `
+    SELECT action_id AS actionId, capability, version, method, dispatch, settlement, attempt, conflicts,
+      error_code AS errorCode, deadline_ms AS deadlineMs,
+      CASE json_extract(terminal_json, '$.outcome') WHEN 'applied' THEN 'applied'
+        WHEN 'not-executed' THEN 'not-executed' END AS outcome, terminal_source AS terminalSource,
+      CASE WHEN deadline_ms<=? AND dispatch!='terminal' THEN 1 ELSE 0 END AS expired
+    FROM external_action_intents WHERE address_key=? ORDER BY rowid DESC LIMIT 50
+  `,
+    )
+    .all(now, key)
+    .map(row => ({
+      ...row,
+      expired: row.expired === 1,
+      errorCode:
+        typeof row.errorCode === 'string' && operatorErrorCodes.has(row.errorCode)
+          ? row.errorCode
+          : row.errorCode === null
+            ? null
+            : 'EXTERNAL_SETTLEMENT_FAILED',
+    }))
+  const quarantine = db
+    .prepare(
+      `
+    SELECT DISTINCT capability,
+      CASE WHEN dispatch='intent' THEN 'intent'
+        WHEN dispatch='queued' THEN 'deadline-expired' ELSE 'inline-pending' END AS reason
+    FROM external_action_intents WHERE address_key=? AND ${quarantinePredicate} ORDER BY capability, reason
+  `,
+    )
+    .all(key, now) as { capability: string; reason: QuarantineReason }[]
+  return { recent, quarantine }
 }
 
 export function reserveExternalAction(

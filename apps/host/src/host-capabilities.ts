@@ -197,6 +197,7 @@ export class CapabilitySession {
         const isCommitted = world.isCommittedExternalAction
         const boundWorld: CapabilityWorld = {
           worldVersion: world.worldVersion,
+          ...(world.capabilityScope ? { capabilityScope: Object.freeze({ ...world.capabilityScope }) } : {}),
           address: structuredClone(world.address),
           ...(requirement.contexts?.length && world.contextActivity
             ? { contextSlots: structuredClone(requirement.contexts), contextActivity: world.contextActivity }
@@ -258,6 +259,11 @@ export class CapabilitySession {
           await service.close()
           throw new Error('Capability was unloaded during initialization')
         }
+        const offline = service.availability?.() === 'offline'
+        if (requirement.required && offline) {
+          await service.close()
+          throw new MissingCapabilityError(requirement.id + '@' + requirement.version)
+        }
         session.bindings.set(requirement.id, {
           provider,
           service,
@@ -265,6 +271,7 @@ export class CapabilitySession {
           characters,
           receiptPolicies,
         })
+        // An offline write provider does not make its past external state rewindable.
         session.external ||=
           policies.size > 0 || Object.values(provider.methods).some(method => method.effect === 'external')
       }
@@ -286,6 +293,28 @@ export class CapabilitySession {
     const binding = this.bindings.get(id)
     const spec = binding?.provider.methods[method]
     return binding && spec ? { version: binding.provider.version, spec } : undefined
+  }
+  operatorMethods() {
+    return [...this.bindings.values()].map(({ provider, service, receiptPolicies }) => ({
+      id: provider.id,
+      version: provider.version,
+      availability: service.availability?.() ?? 'not-observed',
+      methods: Object.entries(provider.methods).map(([name, method]) => ({
+        name,
+        effect: method.effect,
+        timeoutMs: method.timeoutMs ?? 10_000,
+        asyncReceipt: receiptPolicies.has(name),
+      })),
+    }))
+  }
+  allows(id: string, method: string, actorId: string): boolean {
+    const binding = this.bindings.get(id)
+    return (
+      this.has(id, method) &&
+      !!binding?.characters.includes(actorId) &&
+      binding.service.availability?.() !== 'offline' &&
+      binding.service.permitsActor?.(method, actorId) !== false
+    )
   }
   readContext(id: string, key: string, actorId: string, activityId: string): CapabilityContextSnapshot | undefined {
     const binding = this.bindings.get(id)
@@ -323,7 +352,7 @@ export class CapabilitySession {
       spec = binding?.provider.methods[method]
     if (!binding || !spec || !this.has(id, method))
       throw new TypeError('Capability method unavailable: ' + id + '/' + method)
-    if (!binding.characters.includes(actorId)) throw new TypeError('Actor is not bound to this capability session')
+    if (!this.allows(id, method, actorId)) return { completion: 'rejected', data: null }
     const ajv = new Ajv({ strict: true })
     if (!ajv.compile(spec.arguments)(args)) throw new TypeError('Capability arguments do not match the declared schema')
     const controller = new AbortController()

@@ -451,6 +451,10 @@ export class PackModules {
     if (this.status !== status) this.describe(status)
     this.session = session
   }
+  allows(operation: string, actorId: string): boolean {
+    const row = this.external.get(operation)
+    return !row || this.session?.allows(String(row.action.capability), String(row.action.method), actorId) === true
+  }
   /** Host-only live ledger query. Consumers receive no action IDs, actor IDs, receipt text, or payloads. */
   readQuarantinedCapabilities?: () => ReadonlySet<string>
   blockedWrites(actorId: string): { operations: ReadonlySet<string>; capabilities: ReadonlySet<string> } {

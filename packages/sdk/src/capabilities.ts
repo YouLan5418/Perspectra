@@ -66,6 +66,8 @@ export interface CapabilityContextActivity {
 export interface CapabilityWorld {
   readonly address: WorldAddress
   readonly worldVersion: string
+  /** Trusted Host identity of the compiled pack and selected local save, not supplied by pack rules. */
+  readonly capabilityScope?: Readonly<{ packHash: string; saveScope: string }>
   readonly contextSlots?: readonly CapabilityContextPolicy[]
   readonly contextActivity?: () => CapabilityContextActivity | undefined
   /** Bound by the host to the pack's declared NPCs; never accepts caller-supplied Context. */
@@ -93,6 +95,10 @@ export interface CapabilityService {
     actionId?: string,
     expectedContext?: readonly CapabilityContextProof[],
   ): Promise<CapabilityOutcome>
+  /** Optional live availability; absence means the Host has no health probe. */
+  availability?(): 'online' | 'offline'
+  /** Additional operator restriction; never expands the pack's role grant. */
+  permitsActor?(method: string, actorId: string): boolean
   readContext?(key: string, actorId: string, activityId: string): CapabilityContextSnapshot | undefined
   close(): Promise<void>
 }

@@ -80,6 +80,7 @@ export class StatusRuntime {
   externalActions:
     | {
         has(operation: string): boolean
+        allows?(operation: string, actor: string): boolean
         blockedWrites?(actor: string): { operations: ReadonlySet<string> }
         readonly hasContexts?: boolean
         contextualOperation?(operation: string): string | undefined
@@ -470,7 +471,9 @@ export class StatusRuntime {
     const choices = statusOperationChoices({
       operations: this.operations.filter(
         op =>
-          !blocked?.has(op.id) && (!contextualOnly || this.externalActions?.contextualOperation?.(op.id) !== undefined),
+          !blocked?.has(op.id) &&
+          this.externalActions?.allows?.(op.id, actor) !== false &&
+          (!contextualOnly || this.externalActions?.contextualOperation?.(op.id) !== undefined),
       ),
 
       offers: allowed,

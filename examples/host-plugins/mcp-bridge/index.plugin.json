@@ -1,0 +1,11 @@
+{
+  "id": "mcp-bridge",
+  "name": "本机 MCP 能力桥",
+  "version": "0.1.0",
+  "description": "可选、本机 stdio；由操作者主动配置允许的存档、方法、角色和数据范围。",
+  "services": ["capabilities"],
+  "config": {
+    "configPath": {"type":"string", "title":"操作者的本地 JSON 映射文件", "required":true, "maxLength":1200},
+    "mcpToken": {"type":"string", "title":"专用 MCP 凭据", "secret":true, "maxLength":1024}
+  }
+}

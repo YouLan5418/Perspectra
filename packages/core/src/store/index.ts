@@ -16,6 +16,7 @@ export * from './writer-lease.ts'
 export * from './visible-state.ts'
 export * from './world-schema.ts'
 export * from './world-store.ts'
+export { readExternalActionSummary } from './external-action-ledger.ts'
 export type { ExternalActionEntry, ExternalActionIntent, ExternalSettlementCommit } from './external-action-ledger.ts'
 export * from './player-input-jobs.ts'
 

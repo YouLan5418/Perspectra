@@ -1,5 +1,7 @@
 # 外部能力 V2：账本、对账与回执结算
 
+MCP 工具映射和独立操作者只读诊断见[第三梯队首批](mcp-capability-bridge.md)。
+
 这条链针对已经由包绑定的 `ctx.capabilities` 外部工具。它不是外部 Agent 请求一次角色回应的本机 API，也不是公开 HTTP 或 MCP。
 
 ## 1. 发送与对账

@@ -124,8 +124,8 @@ import type { ActivityDefinitionView, AutoStartEvaluation } from '@perspectra/sd
 import { pauseRounds } from '@perspectra/core'
 import type { StatusDefinition, StatusOperation } from '@perspectra/sdk/contracts'
 import type { AutonomousRole } from '@perspectra/sdk/contracts'
-import { mkdirSync, readFileSync } from 'node:fs'
-import { randomUUID } from 'node:crypto'
+import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
 import { resolve, relative, basename } from 'node:path'
 import {
   brandId,
@@ -143,6 +143,7 @@ import {
   CharacterViewBuilder,
   CharacterRuntimeAvailabilityService,
   PlayerInputJobs,
+  readExternalActionSummary,
   WorldStore,
 } from '@perspectra/core/store'
 import { adaptCompiledWorldPack, compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
@@ -597,6 +598,15 @@ export class WorldHostCore implements HostRuntime {
     signal,
   ) =>
     this.#admitExternalIntake(signal, (world, path) => world.submitExternalActionReceipt(path, source, receipt, signal))
+
+  /** Only consumed by the separate, generation-bound read-only operator transport. */
+  externalDiagnostics() {
+    return {
+      scope: { address: this.#address, worldVersion: this.#worldVersion },
+      bound: this.#capabilities?.operatorMethods() ?? [],
+      ...readExternalActionSummary(resolve(this.#dataDirectory, 'world.sqlite'), this.#address),
+    }
+  }
 
   /** Operator-only APIs, used by a trusted local Host controller (never granted to an adapter or player HTTP). */
   externalActionLedger() {
@@ -1097,6 +1107,13 @@ export class WorldHostCore implements HostRuntime {
         const scope: CapabilityHostWorld = {
           address: runtime.#address,
           worldVersion: runtime.#worldVersion,
+          capabilityScope: {
+            packHash: runtime.#packHash,
+            saveScope: createHash('sha256')
+              .update('perspectra-local-save-v1\0')
+              .update(realpathSync(runtime.#dataDirectory))
+              .digest('hex'),
+          },
           ...(modules.hasContexts ? { contextActivity: runtime.#contextActivity } : {}),
           submitExternalObservation: runtime.#submitExternalObservation,
           submitExternalActionReceipt: runtime.#submitExternalActionReceipt,
@@ -1380,13 +1397,17 @@ export class WorldHostCore implements HostRuntime {
     const warning = warnings.join(' ')
     const quarantined = this.#gameplay.modules?.blockedWrites(this.#playerId)
     const liveActions = this.#liveContextActions()
-    const availableActions = !quarantined?.operations.size
+    const availableActions = !this.#gameplay.modules
       ? liveActions
       : liveActions.flatMap(action => {
           if (!action.interactions?.length) return [action]
           const interactions = action.interactions.filter(option => {
             const id = (option.definitionRef as WorldJsonObject | undefined)?.id
-            return typeof id !== 'string' || !id.startsWith('status:') || !quarantined.operations.has(id.slice(7))
+            return (
+              typeof id !== 'string' ||
+              !id.startsWith('status:') ||
+              (!quarantined?.operations.has(id.slice(7)) && this.#gameplay.modules!.allows(id.slice(7), this.#playerId))
+            )
           })
           return interactions.length ? [{ ...action, interactions }] : []
         })

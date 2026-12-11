@@ -99,6 +99,22 @@ export class TailRoundRuntime {
   get worldVersion() {
     return this.#selection.version
   }
+  externalDiagnosticsControl(registered: () => readonly { id: string; version: string }[]) {
+    const mounted = this.#runtime
+    const live = () => !this.#closed && this.#runtime === mounted
+    return {
+      live,
+      read: () =>
+        live() && !this.#regenerating && !this.#interrupting && !this.#escaping
+          ? {
+              version: 1,
+              registered: registered().map(({ id, version }) => ({ id, version })),
+              ...mounted.externalDiagnostics(),
+            }
+          : undefined,
+    }
+  }
+
   /** The loopback grant belongs to the currently selected branch and runtime, never later candidates. */
   externalCharacterControl(allowedIds: readonly string[]): ExternalCharacterControl {
     const mounted = this.#runtime

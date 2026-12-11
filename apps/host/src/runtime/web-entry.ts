@@ -25,16 +25,21 @@ import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/wo
 import { defaultGameDirectory } from './player-transcript.ts'
 import { MissingCapabilityError } from '../host-capabilities.ts'
 import { startExternalInterface, takeExternalInterfaceSettings } from './external-interface.ts'
+import { startExternalDiagnostics, takeExternalDiagnosticsToken } from './external-diagnostics.ts'
 
 let hostPlugins: HostPlugins | undefined
 let startupRuntime: WorldHostRuntime | undefined
 let external: Awaited<ReturnType<typeof startExternalInterface>> | undefined
 let carrier: Awaited<ReturnType<typeof startCarrierGateway>> | undefined
+let externalDiagnostics: Awaited<ReturnType<typeof startExternalDiagnostics>> | undefined
 
 async function main(): Promise<void> {
   const launch = parseHostLaunchArguments(process.argv.slice(2))
   const externalSettings = takeExternalInterfaceSettings(process.env)
   const carrierSettings = takeCarrierSettings(process.env)
+  const diagnosticsToken = takeExternalDiagnosticsToken(process.env)
+  if (diagnosticsToken && [externalSettings?.token, carrierSettings?.token].includes(diagnosticsToken))
+    throw new TypeError('External capability diagnostics require their own operator token')
   const carrierDevices = carrierSettings?.capabilities ? new CarrierDevices(carrierSettings.capabilities) : undefined
   if (carrierSettings && carrierSettings.token === externalSettings?.token)
     throw new TypeError('Carrier Bridge requires a separate token')
@@ -202,6 +207,12 @@ async function main(): Promise<void> {
     const control = runtime.externalCharacterControl(externalSettings.characterIds)
     external = await startExternalInterface(externalSettings, control)
   }
+  if (diagnosticsToken) {
+    externalDiagnostics = await startExternalDiagnostics(
+      diagnosticsToken,
+      runtime.externalDiagnosticsControl(() => hostPlugins!.capabilities.list()),
+    )
+  }
   const frontendActions = new FrontendActions(runtime)
   if (carrierSettings)
     carrier = await startCarrierGateway(
@@ -244,6 +255,7 @@ async function main(): Promise<void> {
     const closingResources = Promise.allSettled([
       carrier?.close(),
       external?.close(),
+      externalDiagnostics?.close(),
       runtime.close(),
       hostPlugins!.close(),
     ])
@@ -307,6 +319,10 @@ async function main(): Promise<void> {
     branchId: carrier.branchId,
     playerId: carrier.playerId,
   }
+  const diagnostics = externalDiagnostics && {
+    port: externalDiagnostics.port,
+    instanceId: externalDiagnostics.instanceId,
+  }
   process.send?.({
     type: 'ready',
     port,
@@ -314,8 +330,10 @@ async function main(): Promise<void> {
     frontendMode: policy.mode,
     skippedPlugins: hostPlugins.skipped,
     ...(externalInterface === undefined ? {} : { externalInterface }),
+    ...(diagnostics === undefined ? {} : { externalDiagnostics: diagnostics }),
     ...(carrierBridge === undefined ? {} : { carrierBridge }),
   })
+  if (diagnostics) process.stdout.write('External capability diagnostics v1: ' + JSON.stringify(diagnostics) + '\n')
   if (carrierBridge) process.stdout.write('Carrier Bridge v1: ' + JSON.stringify(carrierBridge) + '\n')
   if (external)
     process.stdout.write(
@@ -342,6 +360,7 @@ try {
   const cleanup = await Promise.allSettled([
     carrier?.close(),
     external?.close(),
+    externalDiagnostics?.close(),
     hostPlugins?.close(),
     startupRuntime?.close(),
   ])
