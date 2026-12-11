@@ -117,3 +117,25 @@ node node_modules/vitest/vitest.mjs run --config vitest.config.ts --configLoader
 ```
 
 测试用真正宿主、临时库与桩模型。Native 验收可在 Unity Windows Player 的 batch 模式、Godot 原生 headless 运行，验证与普通窗口相同的原型/占位生成路径和实际玩家指令；不等同于肉眼画面验收，也不包括 WebGL 或真模型。
+
+## Phase 3：旧温室夏日祭
+
+运行 `node --import tsx examples/runtime-creation/phase2-demo.ts --phase3-demo`。在终端给出的**本机宿主审阅页**确认「greenhouse-festival-phase3」，然后在另一个**玩家页**试玩：
+
+1. **演出**：进旧温室，开始「园艺值班簿」，点「阅读线索」。学姐的固定台词告诉你后室水阀钥匙的银叶刻纹和之后换种子牌的条件。没有要求模型即兴编造线索。
+2. **调查**：点「快进到两天后的深夜」，去后室「找出水阀钥匙」。返回温室「开始 物证登记 → 核对随身物证」，须真的持有钥匙且见过前面的演出。
+3. **交付和兑换**：完成原「温室委托」（抽取、接受、交付、离开），获得一枚园艺纪念章。然后去前室「开始 前室兑换 → 交还物件并兑换」：钥匙回到工作台、陈列的种子牌进背包，两条实际库存变更同时提交。
+4. **里程碑**：带种子牌返回温室，「开始 温室里程碑 → 领取里程碑」，获得一枚夏日祭徽章。既有园艺纪念章仍保留。重新加载不会再次发放。
+
+这些实例都需要实际到达指定地点并见到规定 NPC。开始后可以选择「离开（不结算）」，再次进入不会补做。在导演审阅卡提交过提案还不等于已经玩过某步，普通玩家动作仍走正式裁定。
+
+作者在锁定的 `director.json` 中通过 `storyBindings` 开放 `scripted-scene/v1`、`clue-investigation/v1`、`exchange-shop/v1`、`status-milestone/v1`。每条定义固定地点、角色、结果点与公共完成标志、文本、受众、允许前置；调查/里程碑额外查已声明且随身的物件，兑换查两个不同的已声明物件（输入由玩家持有，输出在同地点可见且未被人持有）。导演提案只能选择已有版本、白名单结果点和明确 `after` 活动 ID；引用必须指向本分支既有记录或同批更早的记录，顺序与作者指定的结果点完全一致。指定前置不仅需要公共标志，也需要已提交的活动结果证据。自设/清空旗标不补演出、不重发奖。
+
+演出与调查只投递给当次参与者，兑换和里程碑的文字结果只投递给玩家；不把物件归属或私人上下文扩散到包的其他角色。步骤不是强制串联或后台自动执行，需要玩家手动启动。同一批最多八项；既有的旧式温室和 `encounter-quest/v1` 仍可使用，不开放生成 JS、脚本资源、任意 state patch 或通用流程 DSL。
+
+专项验收：
+```powershell
+node node_modules/vitest/vitest.mjs run --config vitest.config.ts --configLoader runner --no-cache --maxWorkers=1 tests/scenarios/runtime-director-phase3.test.ts
+```
+
+用临时包、桩模型、真实 HTTP 玩家动作和独立宿主审阅，涵盖同批及跨批依赖、兑换原子性、日期、退出、重开、按节点前缀分叉、观察范围和重复结果。阶段 2 的可选原生入口仍可用于本例；本阶段没有新增 Carrier 协议。

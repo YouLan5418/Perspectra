@@ -907,11 +907,29 @@ export class WorldHostCore implements HostRuntime {
       if (prior && !sameDirectorData(prior.definition.proposal, proposal))
         throw new TypeError('同一提案 ID 不可改变内容')
       if (!prior) this.#checkDirectorPublication(proposal, policy, snapshot, receipts)
+      const activityResults = isDirectorBatch(proposal)
+        ? proposal.operations.flatMap(op => {
+            if (op.kind !== 'instantiate-activity' || op.template === runtimeCreationDefinition.template) return []
+            const binding = policy.storyBindings.find(row => row.id === op.resultPoint)
+            return binding
+              ? [
+                  {
+                    point: binding.id,
+                    template: binding.template,
+                    audience: binding.audience,
+                    requires: binding.requires,
+                    items: storyItems(binding),
+                  },
+                ]
+              : []
+          })
+        : []
       const summary = isDirectorBatch(proposal)
         ? {
             request: proposal.id,
             version: proposal.version,
             operations: proposal.operations,
+            ...(activityResults.length ? { activityResults } : {}),
             audience: 'same-scene',
             wake: false,
           }
