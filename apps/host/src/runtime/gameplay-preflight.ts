@@ -13,10 +13,12 @@ import {
   hostCapability,
 } from '@perspectra/core/runtime'
 import { runtimeManifestFromStored } from '@perspectra/core/kernel'
-import type { WorldHash, WorldJsonObject } from '@perspectra/sdk/contracts'
+import { worldAddressKey, type WorldHash, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { noticeCursorAt, noticeStorageEnabled } from '@perspectra/core/store'
 import { readPluginSet } from './plugin-set.ts'
 import { assertSavedPackContent, type PackContent } from './pack-content.ts'
+
+type RecoveredGameplay = WorldRoundSnapshot & { readonly manifest: ReturnType<typeof runtimeManifestFromStored> }
 
 /** Uses the same registered core against a read-only prefix. No initialization effects may be persisted here. */
 export async function preflightGameplay(
@@ -24,27 +26,29 @@ export async function preflightGameplay(
   recordDirectory: string,
   content: PackContent | undefined,
   availableServices: readonly (keyof HostServices)[],
-): Promise<WorldRoundSnapshot | undefined> {
+): Promise<RecoveredGameplay | undefined> {
   const saved = readPluginSet(recordDirectory)
   assertSavedPackContent(saved, content?.compatibility ?? {})
   const file = join(directory, 'world.sqlite')
   if (!existsSync(file)) return
   if (!saved) throw new Error('已有世界缺少 plugin-set.json 插件数据兼容记录，当前版本不能自动迁移此实验存档。')
   const db = new DatabaseSync(file, { readOnly: true })
-  let snapshot: WorldRoundSnapshot
+  let snapshot: RecoveredGameplay
   try {
     const branch = db
       .prepare('SELECT b.*,h.head_seq,h.tick,h.event_hash FROM branches b JOIN heads h ON b.address_key=h.address_key')
       .all() as Record<string, unknown>[]
     if (branch.length !== 1) throw new Error('玩法读档预检需要唯一世界分支。')
     if (noticeStorageEnabled(db)) noticeCursorAt(db, String(branch[0]!.address_key), Number(branch[0]!.head_seq))
+    const addressKey = String(branch[0]!.address_key)
     const record = db
       .prepare(
-        'SELECT m.manifest_json,m.manifest_hash FROM branch_activations a JOIN world_manifests m ON m.manifest_hash=a.manifest_hash',
+        'SELECT m.manifest_json,m.manifest_hash FROM branch_activations a JOIN world_manifests m ON m.manifest_hash=a.manifest_hash WHERE a.address_key=?',
       )
-      .get() as { manifest_json: string; manifest_hash: string } | undefined
+      .get(addressKey) as { manifest_json: string; manifest_hash: string } | undefined
     if (!record) throw new Error('已有世界缺少已激活的 Manifest。')
     const manifest = runtimeManifestFromStored(JSON.parse(record.manifest_json))
+    if (worldAddressKey(manifest.address) !== addressKey) throw new Error('存档分支与 Manifest 的地址不一致。')
     const events = (
       db.prepare('SELECT seq,tick,event_type,event_version,data_json FROM events ORDER BY seq').all() as {
         seq: number

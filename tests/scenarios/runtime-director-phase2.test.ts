@@ -225,6 +225,58 @@ it('withdraws only future access and activation: live egress, award and cognitio
   }
 }, 100_000)
 
+it('requires a new Carrier handshake after the remount, without accepting input during it', async () => {
+  const mounting = Promise.withResolvers<void>()
+  const releaseMount = Promise.withResolvers<void>()
+  const composition = assembleRoleplay()
+  let mount = 0
+  const lab = await startDirectorPhase2Lab(options =>
+    TailRoundRuntime.open({ ...options, composition, plugins: composition.mechanisms }, async opts => {
+      if (++mount === 2) {
+        mounting.resolve()
+        await releaseMount.promise
+      }
+      return WorldHostCore.create({ ...opts, composition })
+    }),
+  )
+  let publication: Promise<unknown> | undefined
+  try {
+    const old = (await carrierClient(lab.grant, lab.carrierToken))!
+    const initial = await old.wait('view.snapshot')
+    expect(JSON.stringify(initial)).not.toContain('前往 旧温室')
+    const generation = lab.runtime.presentationGeneration
+    const priorDeviceScope = lab.runtime.worldVersion
+
+    const ticket = await prepared(lab, greenhousePhase2Batch)
+    publication = review(lab, 'confirm', { ticket }).then(response => response.json())
+    await Promise.race([
+      mounting.promise,
+      publication.then(() => {
+        throw new Error('publication completed without the controlled remount')
+      }),
+    ])
+    expect(lab.runtime.carrierAvailable).toBe(false)
+    expect(lab.runtime.presentationGeneration).toBe(generation)
+    await carrierClient(lab.grant, lab.carrierToken, { expectDenied: true })
+    expect(await old.close).toBe(1006)
+
+    releaseMount.resolve()
+    expect(await publication).toMatchObject({ status: 'loaded' })
+    expect(lab.runtime.presentationGeneration).not.toBe(generation)
+    expect(lab.runtime.worldVersion).toBe(priorDeviceScope)
+    const fresh = (await carrierClient(lab.grant, lab.carrierToken))!
+    const snapshot = await fresh.wait('view.snapshot')
+    expect(snapshot.view).toMatchObject({ scene: { locationId: 'location:front-room' } })
+    expect(JSON.stringify(snapshot)).toContain('前往 旧温室')
+    fresh.socket.close()
+    await fresh.close
+  } finally {
+    releaseMount.resolve()
+    await publication?.catch(() => {})
+    await lab.close()
+  }
+}, 30_000)
+
 it('shows durable-but-not-loaded during failure and recovers the same request on reopen', async () => {
   let mount = 0
   const composition = assembleRoleplay()

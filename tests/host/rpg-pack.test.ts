@@ -159,6 +159,12 @@ describe('rpg.json in a pack', () => {
   it('editing compatible copy such as a locked exit reason reopens cleanly, while removing a saved map or bumping dataVersion diagnoses clearly', async () => {
     const { pack, data } = copy()
     const first = await open(pack, data)
+    const line = '这句要留在真正的旧存档里。'
+    expect((await first.runtime.submit(line)).error).toBe(false)
+    const address = first.runtime.address
+    const worldVersion = first.runtime.worldVersion
+    const committed = first.events()
+    expect(JSON.stringify(committed)).toContain(line)
     await first.close()
     worlds.splice(worlds.indexOf(first), 1)
 
@@ -167,10 +173,20 @@ describe('rpg.json in a pack', () => {
     writeJson(join(pack, 'rpg.json'), config)
 
     const withNewCopy = await open(pack, data)
+    expect(withNewCopy.runtime.address).toEqual(address)
+    expect(withNewCopy.runtime.worldVersion).toBe(worldVersion)
+    expect(withNewCopy.events().slice(0, committed.length)).toEqual(committed)
     const refused = await withNewCopy.move(RUIN2)
     expect(refused.notice).toContain('门上的锁换了。')
     await withNewCopy.close()
     worlds.splice(worlds.indexOf(withNewCopy), 1)
+
+    // Not a second root: the same saved history can be reopened repeatedly.
+    const reopenedAgain = await open(pack, data)
+    expect(reopenedAgain.runtime.address).toEqual(address)
+    expect(JSON.stringify(reopenedAgain.events())).toContain(line)
+    await reopenedAgain.close()
+    worlds.splice(worlds.indexOf(reopenedAgain), 1)
 
     await expect(open(pack, data, { composition: incompatibleRpg() })).rejects.toThrow(
       'official-rpg 插件的数据版本与存档不兼容（存档 dataVersion 3，当前支持 4）',
@@ -180,6 +196,19 @@ describe('rpg.json in a pack', () => {
     missingMap.maps = missingMap.maps.slice(0, 1)
     writeJson(join(pack, 'rpg.json'), missingMap)
     await expect(open(pack, data)).rejects.toThrow('official-rpg 插件缺少存档所需的活动标识 rpg-map-ruin-2')
+  })
+
+  it('will not silently start a new world when the saved Core definitions change', async () => {
+    const { pack, data } = copy()
+    const first = await open(pack, data)
+    await first.close()
+    worlds.splice(worlds.indexOf(first), 1)
+    const worldPath = join(pack, 'world.json')
+    const original = readJson(worldPath)
+    writeJson(worldPath, { ...original, roundQueueLimit: original.roundQueueLimit + 1 })
+    await expect(open(pack, data)).rejects.toThrow(/世界定义或外部能力不兼容/)
+    writeJson(worldPath, original)
+    expect((await open(pack, data)).runtime.address).toEqual(first.runtime.address)
   })
 
   it('an rpg.json without its plugin field says the field is missing', async () => {

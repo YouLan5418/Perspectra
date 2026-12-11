@@ -125,7 +125,12 @@ public sealed partial class CarrierPlayer : MonoBehaviour
                     if (!results.TryGetValue(id,out var found) || (string)found["state"] != (string)row["state"]
                         || row["committed"] != null && !JToken.DeepEquals(row["committed"],found["committed"])) return;
                     break;
-                case "reconnect": Connect(); break;
+                case "reconnect":
+                    // Scripted integration only: a disconnect fences the old mount, not proof that the next one is ready.
+                    if ((bool?)row["afterPublication"] == true &&
+                        (trace == null || !File.Exists(Path.Combine(Path.GetDirectoryName(trace), "director-publication.ready")))) return;
+                    Connect();
+                    break;
                 case "quit": Record("ok"); ++step; Application.Quit(0); return;
                 default: if (!observatory || !DeviceExercise(op, row)) return; break;
             }

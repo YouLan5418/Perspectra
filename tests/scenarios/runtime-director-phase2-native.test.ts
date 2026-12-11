@@ -1,4 +1,5 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { startDirectorPhase2Lab } from '../../examples/runtime-creation/phase2-demo.ts'
 import { launchDirectorUnity } from '../../examples/runtime-creation/director-native.ts'
@@ -36,7 +37,7 @@ for (const { name, exe } of engine) {
           wait('scene.locationId', 'location:front-room'),
           model(0, 0),
           { op: 'disconnected' },
-          { op: 'reconnect' },
+          { op: 'reconnect', afterPublication: true },
           wait('scene.locationId', 'location:front-room'),
           model(0, 0),
           option('greenhouse', '前往 旧温室'),
@@ -83,6 +84,8 @@ for (const { name, exe } of engine) {
         const draft = lab.runtime.director.prepare(greenhousePhase2Batch)
         lab.runtime.director.propose(draft.ticket!)
         expect(await lab.runtime.confirmDirector(draft.ticket!)).toMatchObject({ status: 'loaded' })
+        // The old connection can close before the new generation accepts upgrades.
+        await writeFile(join(dirname(player.trace), 'director-publication.ready'), '')
         const status = await player.exit
         expect(
           status,

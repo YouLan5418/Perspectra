@@ -3,6 +3,7 @@ extends Node
 var demo: Node
 var carrier: Node
 var steps: Array = []
+var fixture_directory := ""
 var index := 0
 var expires := 0
 var status_frames := {}
@@ -23,6 +24,7 @@ var finished := false
 func _init(parent_demo: Node, script: String) -> void:
 	demo = parent_demo
 	carrier = demo.carrier
+	fixture_directory = script.get_base_dir()
 	var fixture = JSON.parse_string(FileAccess.get_file_as_string(script))
 	if fixture is Dictionary:
 		steps = fixture.get("steps",[])
@@ -119,7 +121,10 @@ func _run(row: Dictionary) -> bool:
 	var op = row["op"]
 	var id = row.get("inputId","")
 	match op:
-		"reconnect": return carrier.reconnect()
+		"reconnect":
+			if row.get("afterPublication",false) and not FileAccess.file_exists(fixture_directory.path_join("director-publication.ready")):
+				return false
+			return carrier.reconnect()
 		"replace-grant":
 			var next = JSON.parse_string(demo.env("ALT_GRANT"))
 			return next is Dictionary and carrier.connect_grant(next)

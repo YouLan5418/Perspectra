@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { expect, it } from 'vitest'
@@ -202,6 +202,21 @@ it('publishes an actual four-part director addition and keeps its knowledge, sch
     await afterHost.perform('快进到两天后的深夜')
     expect(occurrences(after)).toHaveLength(1)
     expect(occurrences(dataDirectory)).toHaveLength(1)
+
+    // A genuine overlay remains tied to the original pack, even when the owner mode is off.
+    await afterHost.close()
+    const directorFile = join(packPath, 'director.json')
+    const lockedDirector = readFileSync(directorFile, 'utf8')
+    writeFileSync(directorFile, lockedDirector + '\n')
+    try {
+      await expect(open(after, false)).rejects.toThrow(/已有运行时创作内容.*原世界包/)
+      expect(read(after, store => store.runtimeContent(afterHost.runtime.address))).toHaveLength(1)
+    } finally {
+      writeFileSync(directorFile, lockedDirector)
+    }
+    const originalPack = await open(after, false)
+    expect(originalPack.runtime.address).toEqual(afterHost.runtime.address)
+    expect(occurrences(after)).toHaveLength(1)
   } finally {
     for (const close of cleanup.reverse()) await close()
     await model.close()

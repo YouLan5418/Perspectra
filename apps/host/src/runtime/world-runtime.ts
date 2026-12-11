@@ -134,6 +134,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { resolve, relative, basename } from 'node:path'
 import {
   brandId,
+  hashWorldJson,
   interactionPackageDescription,
   resolutionAuthority,
   type CharacterId,
@@ -1375,31 +1376,83 @@ export class WorldHostCore implements HostRuntime {
       generated.close()
       throw new TypeError('日历规则需要创建此存档时锁定的世界包。请选回原包或新建存档。')
     }
+    const tenantId = brandId('tenant:web-playtest', 'TenantId')
+    const principalId = 'principal:web-playtest'
+    if (
+      recovered &&
+      (recovered.manifest.address.tenantId !== tenantId ||
+        !recovered.manifest.playerBindings.some(binding => binding.principalId === principalId))
+    ) {
+      generated?.close()
+      throw new TypeError('当前游玩入口不能加载属于其他作用域的存档。')
+    }
     const baseCompiled = adaptCompiledWorldPack(pack, {
-      address: {
-        tenantId: brandId('tenant:web-playtest', 'TenantId'),
+      address: recovered?.manifest.address ?? {
+        tenantId,
         worldId: brandId(`world:web-playtest:${pack.packHash.slice(7, 23)}`, 'WorldId'),
         branchId: brandId('branch:main', 'BranchId'),
       },
-      principalId: 'principal:web-playtest',
+      principalId,
       sessionId: brandId('session:web-playtest', 'SessionId'),
     })
     let records: ReturnType<WorldStore['runtimeContent']> = []
     let eventsRuntime: WorldEventRuntime | undefined
     let compiled = baseCompiled
+    let compatibleResume = false
     if (recovered) {
+      const { address, contentPack } = recovered.manifest
+      const through = recovered.head.headSeq
       const store = new WorldStore(resolve(options.dataDirectory, 'world.sqlite'))
       try {
-        records = store.runtimeContent(baseCompiled.manifest.address)
+        records = store.runtimeContent(address, through)
         if (records.length) {
           if (!policy) throw new TypeError('此故事线的运行时创作需要原包的 director.json')
-          const effective = store.readManifest(baseCompiled.manifest.address)!
+          if (contentPack?.packHash !== pack.packHash)
+            throw new TypeError('此故事线已有运行时创作内容，请使用存档锁定的原世界包。')
+          const effective = store.readManifest(address, through)!
           compiled = {
             ...baseCompiled,
             manifest: runtimeManifestFromStoredRecord(effective),
             manifestHash: effective.manifestHash,
           }
+        } else if (contentPack?.packHash !== pack.packHash) {
+          // A compatible source refresh may change authored copy, but must not activate a second world,
+          // rewrite the sealed Core definitions, or carry a device grant/ledger onto a different pack.
+          const runtimeShape = ({
+            specHash: _specHash,
+            genesisPlanHash: _genesisPlanHash,
+            contentPack,
+            ...shape
+          }: typeof recovered.manifest) => ({
+            ...shape,
+            contentPack: contentPack ? { ...contentPack, packHash: null } : null,
+          })
+          const expectedGenesis = baseCompiled.genesisEvents.slice(2)
+          const originalGenesis = recovered.events
+            .slice(0, baseCompiled.genesisEvents.length)
+            .map(({ eventType, eventVersion, data }) => ({ eventType, eventVersion, data }))
+          if (
+            !contentPack ||
+            modules?.requirements.length ||
+            store.externalActions(address).length ||
+            hashWorldJson('compatible-world-mount/manifest', runtimeShape(recovered.manifest)) !==
+              hashWorldJson('compatible-world-mount/manifest', runtimeShape(baseCompiled.manifest)) ||
+            hashWorldJson('compatible-world-mount/genesis', originalGenesis.slice(2)) !==
+              hashWorldJson('compatible-world-mount/genesis', expectedGenesis)
+          )
+            throw new TypeError('当前世界包与此存档的世界定义或外部能力不兼容，请使用原包。')
+          compatibleResume = true
+          compiled = {
+            ...baseCompiled,
+            manifest: recovered.manifest,
+            manifestHash: recovered.manifestHash,
+            genesisEvents: originalGenesis,
+            genesisHash: hashWorldJson('world-genesis-plan', originalGenesis),
+          }
         }
+      } catch (error) {
+        generated?.close()
+        throw error
       } finally {
         store.close()
       }
@@ -1442,10 +1495,11 @@ export class WorldHostCore implements HostRuntime {
         store.close()
       }
     }
-    const additions = policy
+    const activePolicy = compatibleResume ? undefined : policy
+    const additions = activePolicy
       ? directorContent(
           records,
-          policy,
+          activePolicy,
           String(compiled.manifest.playerBindings[0]!.characterId),
           id => eventsRuntime?.hasOccurred(id) === true,
           played,
@@ -1459,10 +1513,10 @@ export class WorldHostCore implements HostRuntime {
       (compiled.manifest as { readonly playerInputPolicy?: { readonly version: string } }).playerInputPolicy
         ?.version === 'player-intent/v1'
     const runtime = new WorldHostCore(options, compiled, intentEnabled)
-    runtime.#directorPolicy = policy
-    if (policy) {
-      runtime.#directorVisuals = directorVisualIndex(records, policy)
-      if (policy.portraitBindings.length) {
+    runtime.#directorPolicy = activePolicy
+    if (activePolicy) {
+      runtime.#directorVisuals = directorVisualIndex(records, activePolicy)
+      if (activePolicy.portraitBindings.length) {
         const published = new Map<string, number>()
         for (const row of records)
           for (const character of row.definition.characters)
@@ -1470,13 +1524,13 @@ export class WorldHostCore implements HostRuntime {
         runtime.#directorAssets = new DirectorAssets(
           runtime.address,
           runtime.#worldVersion,
-          policy.portraitBindings,
+          activePolicy.portraitBindings,
           options.directorAssets ?? [],
           published,
         )
       }
     }
-    runtime.#directorInstalled = records.length > 0 || (policy !== undefined && options.runtimeCreation === true)
+    runtime.#directorInstalled = records.length > 0 || (activePolicy !== undefined && options.runtimeCreation === true)
     runtime.#requiredLlmId = pack.services?.llm
     runtime.#generated = generated
     try {
@@ -1561,7 +1615,8 @@ export class WorldHostCore implements HostRuntime {
             throw new TypeError('自主触发引用了未声明的状态：' + trigger.statusKey)
       if (modules && status) modules.describe(status)
       if (recovered) status?.validateRecovered(recovered.events)
-      runtime.#application.activate(baseCompiled)
+      // Revalidate/adopt the exact saved activation, without installing a new genesis for compatible copy.
+      runtime.#application.activate(compatibleResume ? compiled : baseCompiled)
       runtime.#execution = await runtime.#application.createExecutionEngine({
         scope: runtime.#scope,
         address: runtime.#address,
