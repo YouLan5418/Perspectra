@@ -1,6 +1,6 @@
 # 随代码维护这套文档
 
-入口是[当前架构](README.md)。入门、模块地图、代码路线帮助读者理解源码；专题页解释机制；指南说明操作；研究页保存当次证据。历史 ADR 与 archive 不承担现行行为说明。
+入口是[当前架构](README.md)。入门、模块地图、代码路线帮助读者理解源码；专题页解释机制；指南说明操作。历史研究记录、阶段快照、ADR 与 archive（含 `docs/archive/studies/`、`docs/archive/snapshots/`）不承担现行行为说明。
 
 新增或整理机制时，按[统一规范的契约模板](plugin-standard.md#7-每个机制统一写清的契约)说明职责、公开接口、权限、状态、失败与生命周期，并核对所属层。规范是目标约束，现状章节仍须依照实际代码编写。
 
@@ -9,7 +9,6 @@
 | 内容 | 维护位置 | 更新触发 |
 | --- | --- | --- |
 | 已确认架构与当前差距 | composable-engine.md、plugin-standard.md | 设计语义或真实接通范围变化 |
-| 分批施工与验收证据 | docs/superpowers/plans/2026-11-11-composable-engine-refactor.md | 批次开始、完成或技术依赖调整 |
 | 初学者概念与例子 | getting-started.md | 产品流程或术语发生变化 |
 | 目录与模块职责 | modules.md | 新增、删除、合并包或改变职责 |
 | 实际入口与调用路线 | code-walkthrough.md、runtime.md | 入口、循环或提交流程变化 |
@@ -17,7 +16,7 @@
 | 原生与 Core 记忆 | cognition-memory.md | 来源、窗口、召回或整理行为变化 |
 | 活动与作者能力 | creator-runtime.md、controlled-interaction.md | 脚本能力、限制或调度变化 |
 | 操作和发行范围 | guides 与专题说明 | 命令、配置、源码能力或发行包变化 |
-| 实测记录 | studies 与 experiments | 新实验另记日期、配置和证据 |
+| 实验证据 | experiments/ 与 docs/archive/studies/ | 仅留档，不作为活文档维护 |
 
 其他页面引用主要解释，避免复制整段。新增模块有实际职责就补地图与必要说明，不为每个文件生成独立文档。
 
@@ -44,7 +43,7 @@ node scripts/docs/check-links.mjs
 
 ## 4. 自动检查的边界
 
-[check-links.mjs](../../../scripts/docs/check-links.mjs)检查整个 `docs/current`（含指南和研究页）、根 README 和 docs/README 中本地链接目标，并核对模块地图涵盖 packages 的直接子目录。指向 `.tmp`、`output` 的本地实验产物可能未随仓库保存，缺失时单独报告数量，不作为源码导航失败。它不访问外网、不读取角色数据、不调用模型。
+[check-links.mjs](../../../scripts/docs/check-links.mjs)检查整个 `docs/current`（现行指南与架构页，不含已归档的 `docs/archive/`）、根 README 和 `docs/README.md` 中的本地链接目标，并核对模块地图涵盖 `packages/` 下含 `package.json` 的真实工作区包。指向 `.tmp`、`output` 的本地实验产物可能未随仓库保存，缺失时单独报告数量，不作为源码导航失败。它不访问外网、不读取角色数据、不调用模型。
 
 它能发现文件移动后的断链，以及新增包后遗漏地图；不核对标题锚点、函数语义或自然语言准确性，也不能保证新功能都被写进文档。修改者仍需核对正文。
 

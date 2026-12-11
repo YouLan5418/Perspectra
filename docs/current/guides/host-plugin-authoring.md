@@ -81,7 +81,7 @@ export default function (ctx) {
 
 两种机制方法均同步，输入和结果复制；close 可异步，每世界／候选独立实例。ID、version、公开 identity 参与候选环境比较。打开失败不回退，计算失败提示 Provider ID；非法消息提案不提交，自主计算失败保留此前已提交玩家行动。关闭和取消继续使用现有宿主与执行器生命周期。官方机会预算、串行／并发与续写仍属于 scheduler／characterLoop；可信第三方调度器的预算语义保持。
 
-验证记录与限制见[M5 记录](../studies/2026-11-core-migration-m5.md)。电话仍是实验路径；本批没有加入生产电话协议，也没有实施剧情导演或通用外部插件状态。
+验证记录与限制见[M5 记录](../../archive/studies/2026-11-core-migration-m5.md)。电话仍是实验路径；本批没有加入生产电话协议，也没有实施剧情导演或通用外部插件状态。
 
 ## 替换活动机制（2.7）
 
@@ -106,7 +106,7 @@ export default function (ctx) {
 
 活动启动、暂停、继续、放弃、逃生、操作 Schema、真实参与者和前缀复核仍沿核心执行；活动提出的状态变化复用 M3 StatusRuntime 与 StatusState，不维护第二份 truth。非法提案不提交；开始已提交后调度失败，保留合法开始。TypeError／RangeError 在自动开场逐项检查中作为原有可报告错误，其他机制故障沿异常路径中止；诊断带 Provider ID 和活动 key。每世界与候选独立 open／close，ID、version、公开 identity 参与环境比较。
 
-这不提供通用外部插件持久状态，也不引入剧情导演。实现与自动验证范围见[M4 记录](../studies/2026-11-core-migration-m4.md)。
+这不提供通用外部插件持久状态，也不引入剧情导演。实现与自动验证范围见[M4 记录](../../archive/studies/2026-11-core-migration-m4.md)。
 
 ## 替换状态脚本机制（2.6）
 
@@ -128,7 +128,7 @@ export default function (ctx) {
 
 打开失败不回退；机制执行异常提示实际 Provider ID。policy 失败沿原路径隐藏该角色状态选项并显示诊断；轮末错误保留已提交玩家行动，故障钩子不补跑。替代实现返回非法候选时仍拒绝，不能用解释器替换绕开核心检查。每世界和候选独立 open／close，ID／version／公开 identity 参与重生环境比较。
 
-这不是通用插件状态注册：仍绑定世界包已声明的状态资产和既有 status.updated，不开放任意 Cordis 插件自行挂载持久状态。没有新增事件、存档或脚本格式。源码、测试和发布限制见[M3 记录](../studies/2026-11-core-migration-m3.md)。
+这不是通用插件状态注册：仍绑定世界包已声明的状态资产和既有 status.updated，不开放任意 Cordis 插件自行挂载持久状态。没有新增事件、存档或脚本格式。源码、测试和发布限制见[M3 记录](../../archive/studies/2026-11-core-migration-m3.md)。
 
 ## 替换设定知识机制（2.5）
 
@@ -140,7 +140,7 @@ export default function (ctx) {
 
 每个世界与候选独立 open/close；公开 identity 纳入重生与候选比较。打开失败不回退，选择失败提示真实机制 ID，玩家输入与先前提交内容保留。当前仍是可信原生插件，不提供恶意代码沙箱。
 
-依赖就绪：插件可用 Cordis 的 `inject` 声明所需服务，提供者可以排在后面。宿主完成全部装载后核对状态；B2 开始，核心实现缺服务或互相等待时停止启动，只有明确的外围可选插件可报告后跳过。异步初始化仍保留设置列表中的注册优先级。该声明不替代世界包的 requiresPlugins，也不决定决策步骤顺序。历史实现见[默认组合与依赖诊断](../studies/2026-11-plugin-first-phase-11.md)。
+依赖就绪：插件可用 Cordis 的 `inject` 声明所需服务，提供者可以排在后面。宿主完成全部装载后核对状态；B2 开始，核心实现缺服务或互相等待时停止启动，只有明确的外围可选插件可报告后跳过。异步初始化仍保留设置列表中的注册优先级。该声明不替代世界包的 requiresPlugins，也不决定决策步骤顺序。历史实现见[默认组合与依赖诊断](../../archive/studies/2026-11-plugin-first-phase-11.md)。
 
 ## 替换角色执行循环（2.4）
 
@@ -169,13 +169,13 @@ export default function(ctx) {
 
 `maxCalls`、`maxModelCalls` 和 `continueAfterPublish` 是现有策略输入。第三方自己决定次数，官方实现遵守上限；声明 canPerform 只影响本次请求提供的选项，不能绕过活动和规则检查。`continuation` 表示宿主正在续写已提交行动，此时主干强制禁用新的 perform，并从已验证的日志结果继续，不重做原行动。`performResult` 是最近真实操作结果的副本。返回 published 没有成功发布支撑时会失败，返回值本身不写事件。
 
-宿主 API 2.4 为增量能力，2.0～2.3 插件仍可加载。源码和自动验证范围见[阶段 10 记录](../studies/2026-11-plugin-first-phase-10.md)，设计边界见[接口设计](../../superpowers/specs/2026-11-04-character-loop.md)。第三方是可信代码，预算、额外读权限与自然度仍由作者负责。
+宿主 API 2.4 为增量能力，2.0～2.3 插件仍可加载。源码和自动验证范围见[阶段 10 记录](../../archive/studies/2026-11-plugin-first-phase-10.md)，设计边界见[接口设计](../../superpowers/specs/2026-11-04-character-loop.md)。第三方是可信代码，预算、额外读权限与自然度仍由作者负责。
 
 2026-11-04：本次核对宿主 API 2.0 与完整调度接缝；下方声音等历史验收范围保留。想先知道插件能替换什么、不能替换什么，看[总入口](plugin-seams.md)。世界包依赖插件的写法也在那里。
 
 2026-10-26：例如同伴操作外部设备，包内模块负责玩法规则，Cordis 插件通过 `ctx.capabilities.register` 提供异步原生能力。按世界创建会话、角色请求、完成后裁定及失败限制见[双入口指南](dual-plugin-entrypoints.md)。原生完整例子是 [demo-device.mjs](../../../examples/host-plugins/demo-device.mjs)，外部程序方向见 [RPG Maker](../../../examples/rpg-maker/README.md)。下方声音指南仍沿用原验收范围。
 
-2026-10-26 玩法补充：宿主插件不负责生成包的玩法规则。可复用的规则以作者工具形式分发，例如 [RPG Core 生成器](../../../examples/rpg-core/generate.mjs) 在创作时输出普通活动脚本，随包发布；同日删除的 `ctx.gameplay.registerActivity` 不再可用。说明见[示例包](../../../examples/world-packs/rpg-core-demo/README.md)与[实验记录](../studies/2026-10-26_cordis-rpg-core-prototype.md)。
+2026-10-26 玩法补充：宿主插件不负责生成包的玩法规则。可复用的规则以作者工具形式分发，例如 [RPG Core 生成器](../../../examples/rpg-core/generate.mjs) 在创作时输出普通活动脚本，随包发布；同日删除的 `ctx.gameplay.registerActivity` 不再可用。说明见[示例包](../../../examples/world-packs/rpg-core-demo/README.md)与[实验记录](../../archive/studies/2026-10-26_cordis-rpg-core-prototype.md)。
 
 例如同行者读到“门外的争执让气氛变得紧张”，创作者希望日常曲淡出、紧张曲响起。创作者编写曲库和选曲规则；默认舞台提供播放器，玩家读到那一段才触发选择。音乐不会写入世界事件、存档或角色记忆。
 
@@ -302,7 +302,7 @@ export default function (ctx) {
 
 调度器抛错或返回非法结果时，这一轮反应结束，已提交的内容保留，玩家看到提示后可以继续。打开失败时停止打开世界。请求取消或实例关闭会主动结束异步等待并撤销后续调用资格；可信原生同步代码不能被抢占。调度的核心硬预算在 B3 接通，当前不能据此声称所有插件都遵守官方调度预算。
 
-玩家移除插件后，同一个存档回到官方调度，已提交的世界事实不变。自动测试覆盖替换、异常、候选与存档重开。阶段 7 的真实模型验收单独记录在[实施记录](../studies/2026-11-plugin-first-phase-7.md)，不能从单测推导。示例采用自主处理后不追加反应波的简化策略；官方实现保留原有后续反应。
+玩家移除插件后，同一个存档回到官方调度，已提交的世界事实不变。自动测试覆盖替换、异常、候选与存档重开。阶段 7 的真实模型验收单独记录在[实施记录](../../archive/studies/2026-11-plugin-first-phase-7.md)，不能从单测推导。示例采用自主处理后不追加反应波的简化策略；官方实现保留原有后续反应。
 
 ## 替换长期记忆
 
@@ -370,7 +370,7 @@ export default function (ctx) {
 
 该模式只替换角色决策发送。Core 继续走原来的记忆模型配置，不能靠启用适配器就宣称已替换 Core。当前玩家输入由确定性的命令/发言解析处理；`player-intent/v1` 是旧名称，不表示本次需要模型 dispatch。发送适配器不提供模型 dispatch，现有入口若请求它会明确报不支持，不会转发到原模型。原模型连接设置仍保留供 Core 等现有路径使用，不会被自动改写。
 
-源码、测试、短程真实试玩与发行限制见[阶段 9 记录](../studies/2026-11-plugin-first-phase-9.md)。
+源码、测试、短程真实试玩与发行限制见[阶段 9 记录](../../archive/studies/2026-11-plugin-first-phase-9.md)。
 
 ## 替换模型通道
 

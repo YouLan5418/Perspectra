@@ -2,7 +2,7 @@
 
 **Languages: [English](vision.en.md) | [简体中文](vision.md)**
 
-> **Status: product vision, not a feature-completion claim.** This document describes the kind of game engine Perspectra aims to become. For what currently works, what has been tested, and what is included in the release package, see the [current project status](PROJECT-STATE.en.md) and [README](../../README.en.md).
+> **Status: product vision, not a feature-completion claim.** This document describes the kind of game engine Perspectra aims to become. For current scope, boundaries, and architecture, see the repository [README](../../README.en.md), [AGENTS.md](../../AGENTS.md) (Chinese), and [architecture docs](architecture/README.md) (Chinese); earlier small-sample records are archived in the [2026-10 status snapshot](../archive/snapshots/PROJECT-STATE.en.md).
 
 ## 1. What Perspectra is
 
@@ -258,4 +258,4 @@ The project already has verifiable foundations for knowledge permissions, charac
 
 **Future work should be judged not by how many agent mechanisms it adds, but by whether it improves the game players experience and makes creation easier.**
 
-For implementation details and release limitations, consult the [current project status](PROJECT-STATE.en.md), [creator runtime](architecture/creator-runtime.md) (Chinese), and repository [README](../../README.en.md).
+For current implementation boundaries and scope, consult the repository [README](../../README.en.md), [AGENTS.md](../../AGENTS.md), [architecture docs](architecture/README.md), and [creator runtime](architecture/creator-runtime.md) (Chinese); earlier small-sample records are kept in the [2026-10 status snapshot](../archive/snapshots/PROJECT-STATE.en.md).

@@ -44,7 +44,7 @@ DeepSeek 自动不加 user_id（2026-11-07 调整）：例如玩家点“重新�
 
 轻量 onCall 回调与现有运行时诊断的 lastProviderCall 携带 SDK 用量，不需要开启正文捕获。创作者请求页在已捕获请求中展示实际策略、总输入、非缓存输入、缓存读写、输出及合计。总输入是 SDK 的 input + cacheRead + cacheWrite，而不是只计 SDK 的非缓存 input。SDK 的零值可能表示上游未报告，不能据此断言真实未命中；读取比例也不等于费用节省比例。
 
-当前仍把角色经历和处境组装成单条 JSON，上游缓存点之前的系统说明和工具 Schema 也可能变化。此次没有拆上下文、扩大工具权限或修改调度，不能保证完整角色历史命中。Gemini 显式缓存对象、方舟 Responses 会话链、跨启动保温均未接入。调研与离线复现见[缓存研究](studies/2026-11-06_character-prompt-cache-report.md)。
+当前仍把角色经历和处境组装成单条 JSON，上游缓存点之前的系统说明和工具 Schema 也可能变化。此次没有拆上下文、扩大工具权限或修改调度，不能保证完整角色历史命中。Gemini 显式缓存对象、方舟 Responses 会话链、跨启动保温均未接入。调研与离线复现见[缓存研究](../archive/studies/2026-11-06_character-prompt-cache-report.md)。
 
 ## 模型能力声明
 
@@ -80,19 +80,19 @@ OpenAI 兼容协议的 topP、penalty 与 stop 原样传递；Anthropic 传 topP
 
 2026-11-06 缓存改动：边界、类型、Lint 和格式检查通过；默认回归 1963 项中 1945 项通过，另外 18 项受沙箱 taskkill 限制，随后在允许结束测试自建子进程的环境复验对应两份文件，38 项全部通过。Launcher 类型检查与 99 项单测通过，三个前端生产目标构建通过。Mock 浏览器核对连接识别/保存和缓存用量展示。
 
-随后通过本机 Magpie 网关完成 OpenCode Go GLM-5.3-Flash 的首轮 60 次合成输入对照，原样重复的预热后读取占比为 89.59%，实验分块为 88.72%。再追加 60 次真实存档长历史对照，输入约 2.9～4.9 万 token：原样重复的连续和交替组均为 97.35%，但历史自然增长时，显式 Go 交替组为 16.09%，分块 Go 组为 35.83%，且后者只有一名角色持续命中；分块被动组为 81.30%。这些是本轮条件下的输入加权读取比例，不是费用节省或稳定保证。用量均与原始上游计数一致；长历史有 2 次工具格式失败，未当成可用角色输出。生产上下文尚未分块。具体条件、记录与限制见[实测报告](studies/2026-11-06_glm53flash-character-cache-live.md)。OpenRouter 与自然角色体验仍未在线验收，发行包未重建。
+随后通过本机 Magpie 网关完成 OpenCode Go GLM-5.3-Flash 的首轮 60 次合成输入对照，原样重复的预热后读取占比为 89.59%，实验分块为 88.72%。再追加 60 次真实存档长历史对照，输入约 2.9～4.9 万 token：原样重复的连续和交替组均为 97.35%，但历史自然增长时，显式 Go 交替组为 16.09%，分块 Go 组为 35.83%，且后者只有一名角色持续命中；分块被动组为 81.30%。这些是本轮条件下的输入加权读取比例，不是费用节省或稳定保证。用量均与原始上游计数一致；长历史有 2 次工具格式失败，未当成可用角色输出。生产上下文尚未分块。具体条件、记录与限制见[实测报告](../archive/studies/2026-11-06_glm53flash-character-cache-live.md)。OpenRouter 与自然角色体验仍未在线验收，发行包未重建。
 
-同日追加 [DeepSeek 官方直连对照](studies/2026-11-06_deepseek-character-cache-live.md)：用户明确授权相同长历史外发，使用其用户级 Key 和 `deepseek-flash` 完成 48 次请求，全部通过工具 Schema。原布局的连续、交替及有无角色 `user_id` 四组预热后读取占比均为 90.23%，分块两组为 83.03%；全部 36 次预热后请求均有读取，SDK 用量与官方 hit/miss 计数一致。暂不强制生产分块；由于模型与服务端也改变，该对照不能独立证明 Magpie 网关存在缺陷。
+同日追加 [DeepSeek 官方直连对照](../archive/studies/2026-11-06_deepseek-character-cache-live.md)：用户明确授权相同长历史外发，使用其用户级 Key 和 `deepseek-flash` 完成 48 次请求，全部通过工具 Schema。原布局的连续、交替及有无角色 `user_id` 四组预热后读取占比均为 90.23%，分块两组为 83.03%；全部 36 次预热后请求均有读取，SDK 用量与官方 hit/miss 计数一致。暂不强制生产分块；由于模型与服务端也改变，该对照不能独立证明 Magpie 网关存在缺陷。
 
-2026-11-07 再经同一网关用 Go 的 `deepseek-v4.1-flash` 跑相同长历史（[44 次对照](studies/2026-11-07_go-deepseek-character-cache-live.md)）：原布局四组预热后读取占比 13%～65%，逐字相同的请求也会连续未命中；同模型系列直连官方为 90.23%。随后绕过网关直连 Go，同一长历史两种顺序均为 77.50%，逐条读数一致；波动主要来自本机 Magpie 这一层，余下差距来自 Go 自身。直连 Go 不带 `x-opencode-session` 会返回 400 `MissingSessionID`，因此官方 Go 地址只接受“自动”或“OpenCode Go 角色会话”，其他选择在保存连接和启动时报错；连接测试与意图调用也带会话头。本机网关地址不受此限制。
+2026-11-07 再经同一网关用 Go 的 `deepseek-v4.1-flash` 跑相同长历史（[44 次对照](../archive/studies/2026-11-07_go-deepseek-character-cache-live.md)）：原布局四组预热后读取占比 13%～65%，逐字相同的请求也会连续未命中；同模型系列直连官方为 90.23%。随后绕过网关直连 Go，同一长历史两种顺序均为 77.50%，逐条读数一致；波动主要来自本机 Magpie 这一层，余下差距来自 Go 自身。直连 Go 不带 `x-opencode-session` 会返回 400 `MissingSessionID`，因此官方 Go 地址只接受“自动”或“OpenCode Go 角色会话”，其他选择在保存连接和启动时报错；连接测试与意图调用也带会话头。本机网关地址不受此限制。
 
 
 2026-10-27 自动化：本机流式模拟供应商覆盖三种协议的请求字段（强制工具、采样、思考字段、输出上限、认证头与无 Key）、响应提取、截断、非流式、HTTP 失败、取消与检查器；三种协议都跑通取钥匙 → 放回 → 续写，检查两次受控事实提交与最终保管状态。全量回归 1507 项通过。
 
-2026-10-27 真实模型：DeepSeek 官方 OpenAI 兼容（思考未设与低）及 Anthropic 兼容地址各 3 轮短场景全部成功，请求字段与事实提交符合预期，Key 未落盘，见[实测记录](studies/unified-provider-playtest-20261027.md)。
+2026-10-27 真实模型：DeepSeek 官方 OpenAI 兼容（思考未设与低）及 Anthropic 兼容地址各 3 轮短场景全部成功，请求字段与事实提交符合预期，Key 未落盘，见[实测记录](../archive/studies/unified-provider-playtest-20261027.md)。
 
 2026-10-28 审查修复的回归范围：本地模拟请求验证未知 OpenAI 兼容模型显式关闭、OpenRouter 未设与关闭的区别、非法工具参数原文同时进入 Host 与检查器，以及保存连接时拒绝不支持的 Anthropic 路径。这轮修复未调用真实模型或重建发行包，不扩展前述真实体验验收范围。
 
-尚未验证：8045 网关 Claude + Gemini 的改造前后对比、Ollama 小模型工具调用稳定性、经 Launcher 的 Core 记忆整理，以及较长游玩中角色表现是否退化。2026-10-17 的旧实现验收记录见[按角色模型研究](studies/launcher-role-models-20261017.md)与 [DeepSeek Anthropic 实测](studies/deepseek-anthropic-20261008.md)，不代表当前实现。
+尚未验证：8045 网关 Claude + Gemini 的改造前后对比、Ollama 小模型工具调用稳定性、经 Launcher 的 Core 记忆整理，以及较长游玩中角色表现是否退化。2026-10-17 的旧实现验收记录见[按角色模型研究](../archive/studies/launcher-role-models-20261017.md)与 [DeepSeek Anthropic 实测](../archive/studies/deepseek-anthropic-20261008.md)，不代表当前实现。
 
 协议依据：[Anthropic 工具](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools)、[Anthropic API 使用](https://platform.claude.com/docs/en/claude_api_primer)、[Google generateContent](https://ai.google.dev/api/generate-content)。

@@ -65,7 +65,17 @@ function check(file) {
     constructedPaths.some(p => /(?:tests\/experiments|experiments\/(?:activity-memory|hindsight-core))\//.test(p))
   )
     fail('production source depends on an experiment path')
+  if (/deepseek-harness-dsh/i.test(source))
+    fail('production source must not reference readonly research repo deepseek-harness-dsh')
+  if (/[dD]:[\\/]worlds\b/.test(source))
+    fail('production source must not reference local read-only playtest directory D:/worlds')
   for (const { specifier, typeOnly } of imports(source)) {
+    if (
+      /\.(?:ts|mts|cts)$/.test(file) &&
+      specifier.startsWith('.') &&
+      !/\.(?:ts|mts|cts|js|mjs|cjs|json|vue|css|svg|png|webp|jpg|html|md)$/.test(specifier)
+    )
+      fail('relative local imports in TypeScript files must include an explicit extension: ' + specifier)
     if (specifier.startsWith('@harness-world/')) fail('obsolete package name: ' + specifier)
     const target = specifier.startsWith('.') ? pathOf(resolve(dirname(file), specifier)) : specifier
     if (owner && target.startsWith('apps/'))

@@ -1,6 +1,6 @@
 # Windows x64 便携测试包构建
 
-便携包提供 Perspectra 程序和创作工具，试玩包单独导入。版本读取根 `package.json`，随包 `worldpack.cmd --version`、Launcher 的 package.json、Tauri 配置与 Cargo 包均使用同一版本。历史 test3 记录见 docs/current/studies。以下从仓库根目录执行。构建机需要现有 pnpm/Cargo/Node；玩家机不需要这些开发工具。
+便携包提供 Perspectra 程序和创作工具，试玩包单独导入。版本读取根 `package.json`，随包 `worldpack.cmd --version`、Launcher 的 package.json、Tauri 配置与 Cargo 包均使用同一版本。历史 test3 记录见 docs/archive/studies。以下从仓库根目录执行。构建机需要现有 pnpm/Cargo/Node；玩家机不需要这些开发工具。
 
 ## 素材
 

@@ -32,9 +32,9 @@ corepack pnpm@11.7.0 --filter @perspectra/launcher tauri icon "D:/DeepSeek Harne
 
 便携包在 EXE 同级 `runtime` 中自带 Node、Node Core/E5 worker、ONNX CPU 原生依赖、固定 E5 资产、固定 WebView2 和 C++ 运行库；玩家无需安装 Node、Python 或开发工具。正式构建缺少运行依赖时明确报错；源码回退仅用于 debug。
 
-2026-10-24 原生启动复核：工作区内的 candidate4 EXE 带 Low Mandatory Level 标签，创建 WebView2 时报 0x800700AA 并退出；将原 ZIP 完整重新解压到普通用户目录后，同一摘要的 EXE 已打开完整界面。开发工作区的限制不写入 ZIP；请在普通目录验收便携包，不通过修改系统权限或删除现有配置解决。完整过程见[本轮验收记录](../../docs/current/studies/program-package-creator-skill-20261024.md)。
+2026-10-24 原生启动复核：工作区内的 candidate4 EXE 带 Low Mandatory Level 标签，创建 WebView2 时报 0x800700AA 并退出；将原 ZIP 完整重新解压到普通用户目录后，同一摘要的 EXE 已打开完整界面。开发工作区的限制不写入 ZIP；请在普通目录验收便携包，不通过修改系统权限或删除现有配置解决。完整过程见[本轮验收记录](../../docs/archive/studies/program-package-creator-skill-20261024.md)。
 
-当前 test3 候选 ZIP 已上传到 [GitHub 预发布版](https://github.com/YouLan5418/Perspectra/releases/tag/v0.1.0-test3)。构建素材与命令见 [构建说明](../../scripts/release/BUILD.md)，实际验证与剩余门禁见 [验收记录](../../docs/current/studies/launcher-portable-test3-20261009.md)。本机隔离 PATH 的验证不等于干净 Windows 系统验收。
+当前 test3 候选 ZIP 已上传到 [GitHub 预发布版](https://github.com/YouLan5418/Perspectra/releases/tag/v0.1.0-test3)。构建素材与命令见 [构建说明](../../scripts/release/BUILD.md)，实际验证与剩余门禁见 [验收记录](../../docs/archive/studies/launcher-portable-test3-20261009.md)。本机隔离 PATH 的验证不等于干净 Windows 系统验收。
 
 ## 使用
 
@@ -48,7 +48,7 @@ corepack pnpm@11.7.0 --filter @perspectra/launcher tauri icon "D:/DeepSeek Harne
 - [故事线](../../docs/current/storylines.md)
 - [角色预设](../../docs/current/model-presets.md)
 - [前端授权](../../docs/current/frontend-authorization.md)
-- [第一阶段 Mock 交付说明](../../docs/current/launcher-v1.md)
+- [第一阶段 Mock 交付说明](../../docs/archive/snapshots/launcher-v1.md)
 
 ## 当前界面
 
@@ -64,4 +64,4 @@ corepack pnpm@11.7.0 --filter @perspectra/launcher tauri icon "D:/DeepSeek Harne
 
 ### 游玩参数
 
-游戏详情“游玩配置 → 运行参数”按包保存输入/发布字符上限、反应周期预算与超时（默认 120 秒），Activity 和 Core 记忆设置置于高级区。该包所有实例下次启动生效，运行中禁止修改；模型生成 Token 等参数继续使用角色预设。全局设置另提供默认游戏前端字号、行距和自动跟随偏好。[默认值、范围与验证](../../docs/current/launcher-play-settings-audit.md#8-本轮实现)。
+游戏详情“游玩配置 → 运行参数”按包保存输入/发布字符上限、反应周期预算与超时（默认 120 秒），Activity 和 Core 记忆设置置于高级区。该包所有实例下次启动生效，运行中禁止修改；模型生成 Token 等参数继续使用角色预设。全局设置另提供默认游戏前端字号、行距和自动跟随偏好。[默认值、范围与验证](../../docs/archive/snapshots/launcher-play-settings-audit.md#8-本轮实现)。

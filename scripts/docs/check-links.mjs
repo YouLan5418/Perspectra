@@ -45,7 +45,11 @@ for (const file of files) {
 }
 const moduleTargets = targets.get(resolve(architecture, 'modules.md')) ?? new Set()
 for (const entry of readdirSync(resolve(root, 'packages'), { withFileTypes: true })) {
-  if (entry.isDirectory() && !moduleTargets.has(resolve(root, 'packages', entry.name))) {
+  if (
+    entry.isDirectory() &&
+    existsSync(resolve(root, 'packages', entry.name, 'package.json')) &&
+    !moduleTargets.has(resolve(root, 'packages', entry.name))
+  ) {
     errors.push('docs/current/architecture/modules.md: missing package: ' + entry.name)
   }
 }

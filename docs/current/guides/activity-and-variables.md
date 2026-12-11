@@ -1,12 +1,12 @@
 # 创作者：活动与状态
 
-2026-11-05 M4：以下活动脚本格式保持，默认由 Cordis official-activities 解释，状态由 official-status 解释。参与者、private／internal 隔离和提交仍由核心／宿主检查；替换机制面见[活动机制 2.7](host-plugin-authoring.md#替换活动机制27)，迁移范围见[M4 记录](../studies/2026-11-core-migration-m4.md)。
+2026-11-05 M4：以下活动脚本格式保持，默认由 Cordis official-activities 解释，状态由 official-status 解释。参与者、private／internal 隔离和提交仍由核心／宿主检查；替换机制面见[活动机制 2.7](host-plugin-authoring.md#替换活动机制27)，迁移范围见[M4 记录](../../archive/studies/2026-11-core-migration-m4.md)。
 
-2026-11-05 M3：本指南的脚本格式继续适用。状态和模块脚本现由 Cordis official-status 解释；值、告知、物品与提交仍由核心校验。无须把普通玩法脚本改成 Cordis 插件，分层与验证见[M3 记录](../studies/2026-11-core-migration-m3.md)。
+2026-11-05 M3：本指南的脚本格式继续适用。状态和模块脚本现由 Cordis official-status 解释；值、告知、物品与提交仍由核心校验。无须把普通玩法脚本改成 Cordis 插件，分层与验证见[M3 记录](../../archive/studies/2026-11-core-migration-m3.md)。
 
 2026-10-26：可用[包内插件模块](dual-plugin-entrypoints.md)组合现有状态与操作，并声明所需的本地 Cordis 异步能力。规则仍通过同一状态／交互裁定，活动 policy 继续限制模块操作；外部只确认排队时不修改数值。它补充原脚本入口，不要求重写活动或状态文件。
 
-2026-10-26 新增[包内回合战斗示例](../../../examples/world-packs/rpg-turn-battle/README.md)：玩家与同伴轮流攻击守卫，支持 HP / MP、治疗、防御、药水与胜败奖励；只新增包内容，未修改宿主。完整宿主自动化通过，真实模型与浏览器体验未验收，边界见[评估记录](../studies/2026-10-26_gameplay-rpg-report.md)。
+2026-10-26 新增[包内回合战斗示例](../../../examples/world-packs/rpg-turn-battle/README.md)：玩家与同伴轮流攻击守卫，支持 HP / MP、治疗、防御、药水与胜败奖励；只新增包内容，未修改宿主。完整宿主自动化通过，真实模型与浏览器体验未验收，边界见[评估记录](../../archive/studies/2026-10-26_gameplay-rpg-report.md)。
 
 2026-10-22 核对：例如角色拿起保温杯后把它交给同伴，拿／放／给由包内作者脚本定义；本节更新了目标物品、候选筛选、物品结果和调试入口。旧日期的活动与状态验收保留当时范围，不代表当前物品模板已重验。
 
@@ -305,7 +305,7 @@ onRoundEnd 拿到真实值和轮次，拿不到角色上下文或模型输出；
 
 ### 已验证与已知限制
 
-源码已接通默认网页宿主；自动测试覆盖拒绝不提交、同事务提交、失主拿不到新值（只看到上次确认的旧值）、上次确认与重新确认、alwaysKnown 一致、分叉与重新生成回滚、Ollama 与本地 OpenAI 两种协议下私有值不进入其他角色请求、活动范围与每轮钩子规则。[无模型离线实验](../../../tests/experiments/status-market-offline.ts)驱动集市样例的偷窃、查看钱包、购买和时间推进。2026-10-19 用 OpenCode DeepSeek 与 Core 记忆做过一次 14 轮[真实试玩](../studies/status-market-deepseek-playtest-20261019.md)：认知隔离、NPC 自选状态操作、重复领奖拦截和台词与裁定结果一致都有样本证据；但那次没有发生偷窃，失主是否会凭空编出被偷金额或嫌疑人仍未验收，并观察到明显的表现重复；发行包未重建。
+源码已接通默认网页宿主；自动测试覆盖拒绝不提交、同事务提交、失主拿不到新值（只看到上次确认的旧值）、上次确认与重新确认、alwaysKnown 一致、分叉与重新生成回滚、Ollama 与本地 OpenAI 两种协议下私有值不进入其他角色请求、活动范围与每轮钩子规则。[无模型离线实验](../../../tests/experiments/status-market-offline.ts)驱动集市样例的偷窃、查看钱包、购买和时间推进。2026-10-19 用 OpenCode DeepSeek 与 Core 记忆做过一次 14 轮[真实试玩](../../archive/studies/status-market-deepseek-playtest-20261019.md)：认知隔离、NPC 自选状态操作、重复领奖拦截和台词与裁定结果一致都有样本证据；但那次没有发生偷窃，失主是否会凭空编出被偷金额或嫌疑人仍未验收，并观察到明显的表现重复；发行包未重建。
 
 有意接受的限制：
 

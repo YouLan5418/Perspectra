@@ -98,7 +98,7 @@ AsyncLocalStorage 按调用上下文传递范围，服务不必在构造时接�
 | [分支复用回归](../../../packages/core/src/application/branch-runtime-reuse.test.ts) | 保留实例、交接后同步私密来源、竞争租约不被清理、失败与维护屏障 | 改交接时核对重新取得写权限、记忆同步及失败清理 |
 | [读取范围回归](../../../packages/core/src/store/event-read-cache.test.ts) | 跨连接补读、旧前缀、分支／库隔离、并发、失败和过期后台任务、显式完整性验证 | 改范围时核对正确前缀、生命周期和损坏路径 |
 | [视图回归](../../../packages/core/src/store/character-view.test.ts) | 私密过滤、删除事件、旧前缀和独立副本 | 改投影缓存时比较完整视图与 Hash，验证修改副本不影响后续调用 |
-| [45 步实测](../studies/2026-10-30_event-prefix-reuse-report.md) | 同一新包离线状态、转录、头、事件类型及完整授权视图一致 | 按同包、同配置复测，计数与无插桩耗时分别记录 |
+| [45 步实测](../../archive/studies/2026-10-30_event-prefix-reuse-report.md) | 同一新包离线状态、转录、头、事件类型及完整授权视图一致 | 按同包、同配置复测，计数与无插桩耗时分别记录 |
 
 分支交接轮 139 项相关回归通过，含五项强制中断恢复；单步前缀轮 192 项通过，五项强制中断测试未重跑。文档合并不把这些既有结果表述为新执行的测试。真实模型、GUI、Tauri 与发行包仍未据本次优化验收。
 
@@ -114,4 +114,4 @@ AsyncLocalStorage 按调用上下文传递范围，服务不必在构造时接�
 
 后续若要跨步增量，先测剩余热点，再明确旧前缀与删除事件、分支／候选切换、外部提交、损坏与修复的失效边界；不能直接延长当前 AsyncLocalStorage 范围来宣称已解决。
 
-详细计数、耗时分布和复现条件见[分支组件复用记录](../studies/2026-10-30_branch-runtime-reuse-report.md)与[单步前缀记录](../studies/2026-10-30_event-prefix-reuse-report.md)。早两轮活动连接与读取优化见[第一轮](../studies/2026-10-30_sqlite-activity-performance-report.md)、[第二轮](../studies/2026-10-30_sqlite-activity-performance-round2-report.md)；不同样本的提速比例不能连乘。
+详细计数、耗时分布和复现条件见[分支组件复用记录](../../archive/studies/2026-10-30_branch-runtime-reuse-report.md)与[单步前缀记录](../../archive/studies/2026-10-30_event-prefix-reuse-report.md)。早两轮活动连接与读取优化见[第一轮](../../archive/studies/2026-10-30_sqlite-activity-performance-report.md)、[第二轮](../../archive/studies/2026-10-30_sqlite-activity-performance-round2-report.md)；不同样本的提速比例不能连乘。

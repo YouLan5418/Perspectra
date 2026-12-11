@@ -2,15 +2,15 @@
 
 2026-11-05 M6：接口、输入权限、状态、错误和生命周期统一见[机制契约](../architecture/mechanism-contracts.md)。默认 RP 与显式组合分开，省略的可选机制不再被核心补回，API 仍为 2.8。
 
-2026-11-05 M5：API 2.8 新增 `ctx.communication` 和 `ctx.autonomy`；通信事实与自主行动仍经核心检查，机会调度继续使用既有 scheduler。见[M5 记录](../studies/2026-11-core-migration-m5.md)。
+2026-11-05 M5：API 2.8 新增 `ctx.communication` 和 `ctx.autonomy`；通信事实与自主行动仍经核心检查，机会调度继续使用既有 scheduler。见[M5 记录](../../archive/studies/2026-11-core-migration-m5.md)。
 
-2026-11-05 M4：API 2.7 新增 `ctx.activities`，活动计算与选择已独立；参与者、隐私、随机记录和提交仍由核心／宿主检查。见[M4 记录](../studies/2026-11-core-migration-m4.md)。
+2026-11-05 M4：API 2.7 新增 `ctx.activities`，活动计算与选择已独立；参与者、隐私、随机记录和提交仍由核心／宿主检查。见[M4 记录](../../archive/studies/2026-11-core-migration-m4.md)。
 
-2026-11-05 M3：API 2.6 新增 `ctx.status`，解释既有状态和包内玩法脚本；值、告知权限、物品与提交仍由核心检查。普通玩法作者继续写脚本，不需要编写 Cordis 插件。见[状态机制](host-plugin-authoring.md#替换状态脚本机制26)与[M3 记录](../studies/2026-11-core-migration-m3.md)。
+2026-11-05 M3：API 2.6 新增 `ctx.status`，解释既有状态和包内玩法脚本；值、告知权限、物品与提交仍由核心检查。普通玩法作者继续写脚本，不需要编写 Cordis 插件。见[状态机制](host-plugin-authoring.md#替换状态脚本机制26)与[M3 记录](../../archive/studies/2026-11-core-migration-m3.md)。
 
 2026-11-04 M1：API 2.5 新增 `ctx.knowledge`，替换作者设定选择；原有 2.0～2.4 插件仍可加载。它通过公开 select 接入官方知识扩充，配置读取与规则提交仍归宿主。注册方式见[知识机制](host-plugin-authoring.md#替换设定知识机制25)。
 
-2026-11-04 默认组合：第三方先注册，官方通过相同 register／effect 填充空位；打开顺序由组合声明。服务消费者可放在提供者前面，缺服务或互相等待时以 apply 原因显示未启动，不作为实际生效插件。requiresPlugins、Cordis inject 和 decisionOrder 是三种不同关系，详见[阶段 11](../studies/2026-11-plugin-first-phase-11.md)。
+2026-11-04 默认组合：第三方先注册，官方通过相同 register／effect 填充空位；打开顺序由组合声明。服务消费者可放在提供者前面，缺服务或互相等待时以 apply 原因显示未启动，不作为实际生效插件。requiresPlugins、Cordis inject 和 decisionOrder 是三种不同关系，详见[阶段 11](../../archive/studies/2026-11-plugin-first-phase-11.md)。
 
 核对日期：2026-11-05，宿主 API `2.8`（2.0～2.7 插件仍可加载；自定义记忆窗口见编写指南）。这是给插件作者的总入口，每一项的完整写法在[插件编写指南](host-plugin-authoring.md)。
 
@@ -136,4 +136,4 @@ export default function (ctx, config) {
 
 ## 验证范围
 
-官方实现和接缝都有自动测试和真实模型对比，记录在[阶段 1](../studies/2026-11-plugin-first-phase-1.md)到[阶段 5](../studies/2026-11-plugin-first-phase-5.md)。示例插件 `impulsive-scheduler`、`simple-llm`、`locked-room` 跑过真实模型。第三方的记忆插件和决策插件只用测试替身验证过，还没有真实插件试玩。
+官方实现和接缝都有自动测试和真实模型对比，记录在[阶段 1](../../archive/studies/2026-11-plugin-first-phase-1.md)到[阶段 5](../../archive/studies/2026-11-plugin-first-phase-5.md)。示例插件 `impulsive-scheduler`、`simple-llm`、`locked-room` 跑过真实模型。第三方的记忆插件和决策插件只用测试替身验证过，还没有真实插件试玩。

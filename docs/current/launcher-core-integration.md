@@ -31,7 +31,7 @@ Launcher 继续以 Rust 启动本机 Node 桥接；桥接启动网页 Core Host�
 | 实际验证 | 真实模型一次玩家输入、两次角色调用；原生窗口启停/续玩；正常退出与强制退出清理 |
 | 发布边界 | 当前源码工作区运行，尚未制作可独立分发的安装包 |
 
-此前的 [V1 Mock 交付说明](launcher-v1.md) 与 [Mock 原生验收](launcher-v1-validation.md) 保留第一阶段记录。本页描述后续真实接入，不将那些示例历史视为真实 Core 数据。
+此前的 [V1 Mock 交付说明](../archive/snapshots/launcher-v1.md) 与 [Mock 原生验收](../archive/snapshots/launcher-v1-validation.md) 保留第一阶段记录。本页描述后续真实接入，不将那些示例历史视为真实 Core 数据。
 
 ## 1. 当前可用流程
 
@@ -163,4 +163,4 @@ API Key 不进入索引、包、参数列表或分享对象；启动时 Rust 桥
 - 页面元数据的最后游玩时间表示最近成功启动；不等同于最后一次世界事件提交时间。
 - 本次模型验证只有一轮，未重新验收连续 G3 玩法、跨地点认知隔离、后台整理高水位与长时间性能。
 
-后续游戏前端已改为 frontend/ 显式 manifest 与 iframe 沙箱，公共玩家接口不传递 Core 令牌；详见 [前端最小沙箱实验](frontend-v1.md)。旧 web/ 的直接 API 约定不再适用。
+后续游戏前端已改为 frontend/ 显式 manifest 与 iframe 沙箱，公共玩家接口不传递 Core 令牌；详见 [前端最小沙箱实验](../archive/snapshots/frontend-v1.md)。旧 web/ 的直接 API 约定不再适用。

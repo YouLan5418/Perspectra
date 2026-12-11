@@ -4,7 +4,7 @@
 
 - **源码已接通**：配置校验、活动脚本（筹备、邀请、提出行动、检定、主持人工具、聚光、结束）、可信掷骰、私密点数进记忆、宿主载入与存档摘要与 `worldpack validate`。
 - **自动测试范围**：上述各项有单元测试和真实宿主测试，见第 7 节；验收包 [雨夜古宅](../../../examples/world-packs/rainy-manor/README.md) 的三份推演通过。
-- **真实体验验收**：只有一次 GLM-5.3-Flash 的脚本化试玩（两局，玩家一方是脚本），见[雨夜古宅试玩记录](../studies/2026-11-09-rainy-manor-playtest.md)。主持人都接下了，7 次检定的讲述都和点数一致；但主持人几乎只用说话讲结果、很少用“宣布结果”，于是待处理行动堆积，聚光几乎不转。此后改为：有待处理行动时，主持人对全桌说出结果也算一次宣布（自动测试覆盖，尚未重新试玩）。没有真人试玩。
+- **真实体验验收**：只有一次 GLM-5.3-Flash 的脚本化试玩（两局，玩家一方是脚本），见[雨夜古宅试玩记录](../../archive/studies/2026-11-09-rainy-manor-playtest.md)。主持人都接下了，7 次检定的讲述都和点数一致；但主持人几乎只用说话讲结果、很少用“宣布结果”，于是待处理行动堆积，聚光几乎不转。此后改为：有待处理行动时，主持人对全桌说出结果也算一次宣布（自动测试覆盖，尚未重新试玩）。没有真人试玩。
 - **发行包**：未重建，随程序发行的是否包含此机制以发行说明为准。
 
 ## 1. 一个例子
@@ -123,5 +123,5 @@
 
 - 自动测试：[config.test.ts](../../../packages/plugins/src/trpg/config.test.ts)；真实宿主：`tests/host/trpg-activity.test.ts`（可见范围、暗骰、主持人错误、重新生成重放同一点数、聚光）、`tests/host/trpg-pack.test.ts`（载入与坏配置）、`tests/host/trpg-memory.test.ts`（记忆里标明是游戏）、`tests/host/trpg-dice-agreement.test.ts`（骰子语法一致）。
 - 验收包：[雨夜古宅](../../../examples/world-packs/rainy-manor/README.md) 的三份推演通过（剧本局、题目局、暗骰）。
-- 真实模型：[雨夜古宅试玩记录](../studies/2026-11-09-rainy-manor-playtest.md)，两局，玩家一方是脚本。
+- 真实模型：[雨夜古宅试玩记录](../../archive/studies/2026-11-09-rainy-manor-playtest.md)，两局，玩家一方是脚本。
 - **未验证**：真人试玩；主持人用错工具后的恢复，`note`、`content`、`set-stat` 的实际使用；主持人拒绝邀请；待处理行动排满之后；Launcher 窗口里的实际观感；发行包。
