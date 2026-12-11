@@ -111,6 +111,20 @@ export async function startCarrierLab(
     return {
       close,
       grant,
+      async speakThroughHost(actionId: string, text: string, addresseeId: string) {
+        const response = await fetch('http://127.0.0.1:' + ready.port + '/frontend-api/v1/action', {
+          method: 'POST',
+          headers: { 'x-playtest-token': ready.token, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            requestId: 'public-demo-' + actionId,
+            actionId,
+            operation: 'speak',
+            payload: { text, scope: 'direct', addresseeIds: [addresseeId] },
+          }),
+          signal: AbortSignal.timeout(65_000),
+        })
+        if (!response.ok) throw new Error('Public demo follow-up not completed: ' + response.status)
+      },
       carrierToken: token,
       databasePath: join(folder, 'save', 'world.sqlite'),
       async carrierInputDiagnostic(inputId: string) {

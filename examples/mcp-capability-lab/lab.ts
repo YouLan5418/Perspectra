@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { loadHostPlugins } from '../../apps/host/src/host-plugins.ts'
+import type { RuntimeRoleModels } from '../../apps/host/src/model-connections.ts'
 import { createHostServer } from '../../apps/host/src/runtime/http-server.ts'
 import { startExternalDiagnostics } from '../../apps/host/src/runtime/external-diagnostics.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
@@ -11,7 +12,7 @@ export const diagnosticsPath = '/operator/v1/external-capabilities'
 type LabSetup = Awaited<ReturnType<typeof setupLab>>
 
 /** A public pack with the same Host, HTTP frontend and SQLite as the production launcher. */
-export async function startLab(paths: LabSetup, options: { enabled?: boolean; secret?: string } = {}) {
+export async function startLab(paths: LabSetup, options: { enabled?: boolean; secret?: string; models?: RuntimeRoleModels } = {}) {
   const model = await startStubModel()
   const token = randomBytes(32).toString('hex')
   const operator = randomBytes(32).toString('hex')
@@ -25,7 +26,7 @@ export async function startLab(paths: LabSetup, options: { enabled?: boolean; se
     })
     resources.push(() => plugins.close())
     const runtime = await WorldHostRuntime.create({
-      packPath:paths.packPath,dataDirectory:paths.dataDirectory,models:model.models,capabilities:plugins.capabilities,
+      packPath:paths.packPath,dataDirectory:paths.dataDirectory,models:options.models??model.models,capabilities:plugins.capabilities,
       plugins:plugins.seams, playerFeed:plugins.playerFeed, storyNodes:true,
     })
     resources.push(() => runtime.close())
