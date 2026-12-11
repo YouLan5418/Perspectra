@@ -116,7 +116,10 @@ it('reuses activity state only at the same committed head and isolates returned 
 it('atomically commits the scripted player question and cursor, hides its source from role observations, and rejects stale next actions', async () => {
   const f = await fixture()
   const opened = await f.activate()
-  expect(opened.transcript.at(-1)).toMatchObject({ speaker: '游戏结果', player: false })
+  expect(opened.activity?.game).toMatchObject({ active: true, phase: 'prologue', public: { index: 0 } })
+  expect(projectPlayerView(opened).actions).toEqual(
+    expect.arrayContaining([expect.objectContaining({ kind: 'activity', label: '继续' })]),
+  )
   for (let i = 0; i < 7; i++) await f.operation('继续')
   const gateway = new FrontendActions(f.runtime),
     next = projectPlayerView(await f.runtime.state()).actions.find(a => a.label === '继续')!

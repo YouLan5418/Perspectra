@@ -9,13 +9,13 @@ it('only offers mail actions to an opted-in page and keeps each contact’s read
     target: { kind: 'character', id: 'peer', name: '林澄' },
     action: { parameters: { bindingId } },
   })
-  const run = (mailbox: boolean, sceneInteractions?: string[]) =>
+  const run = (mailbox: boolean, sceneInteractions?: string[], readMessageIds = ['first']) =>
     runInNewContext(
       ACTIVITY_PAGE_CLIENT +
         '\n;({ actions: pageActions().map(o=>o.id), mailbox: boundPage().mailbox ? pageMailbox() : null })',
       {
         window: { addEventListener() {} },
-        init: { activityPages: { home: { mailbox, sceneInteractions } }, readMessageIds: ['first'] },
+        init: { activityPages: { home: { mailbox, sceneInteractions } }, readMessageIds },
         playerView: {
           activity: { key: 'home', id: 'instance', active: true },
           status: 'ready',
@@ -42,7 +42,8 @@ it('only offers mail actions to an opted-in page and keeps each contact’s read
   expect(run(false, ['dream:invite-here']).actions).toEqual(['in-person'])
   const enabled = run(true)
   expect(enabled.actions).toEqual(['send', 'invite'])
-  expect(enabled.mailbox.readThrough).toEqual({ cart: 1 })
+  expect(enabled.mailbox.readThrough).toEqual({ peer: 1 })
+  expect(run(true, undefined, ['second']).mailbox.readThrough).toEqual({ summer: 2 })
   expect(enabled.mailbox.contacts.map((c: { id: string }) => c.id)).toEqual(['peer', 'summer'])
   expect(enabled.mailbox.messages[0]).not.toHaveProperty('id')
 })
