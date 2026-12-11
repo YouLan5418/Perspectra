@@ -142,6 +142,12 @@ export class WorldEventRuntime {
   /** Trusted Host composition, not an operation exposed to Cordis providers. */
   receiptHooks?: {
     policy(entry: ExternalActionEntry): AsyncReceiptPolicy | undefined
+    validateDirectorReceipt?(entry: ExternalActionEntry, receipt: WorldJsonObject): void
+    directorAsset?(
+      snapshot: WorldRoundSnapshot,
+      entry: ExternalActionEntry,
+      receipt: WorldJsonObject,
+    ): WorldJsonObject | undefined
     effects(
       snapshot: WorldRoundSnapshot,
       path: string,
@@ -581,6 +587,7 @@ export class WorldEventRuntime {
             : this.receiptHooks?.policy(entry)
           if (input?.capability && !policy) return
           if (input) {
+            this.receiptHooks?.validateDirectorReceipt?.(entry, input.receipt)
             const fingerprint = externalReceiptFingerprint(input.receipt, policy)
             const admission = this.store.acceptExternalTerminal(
               this.address,
@@ -630,6 +637,10 @@ export class WorldEventRuntime {
                 ? this.receiptHooks?.effects(snapshot, path, entry, receipt, policy)
                 : undefined
             if (originalCommitted && !authored) throw new TypeError('EXTERNAL_RECEIPT_HOOK_NOT_BOUND')
+            // A supervised presentation-only stamp. The provider cannot return authority, paths or bytes.
+            const directorAsset = originalCommitted
+              ? this.receiptHooks?.directorAsset?.(snapshot, entry, receipt)
+              : undefined
             const wake =
               input?.capability !== undefined || entry.terminalSource === 'provider'
                 ? receipt.wakeCharacter === true &&
@@ -661,6 +672,7 @@ export class WorldEventRuntime {
               authority: {
                 source: externalObservationSource,
                 packId: this.packId,
+                ...(directorAsset ? { directorAsset } : {}),
                 externalObservation: {
                   occurrenceId,
                   fingerprint: entry.fingerprint,

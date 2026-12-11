@@ -314,6 +314,10 @@ export function projectPlayerView(state: HostState): PlayerView {
           recipients: (state.world.currentScene.recipients ?? []).map(({ id, name }) => ({ id, name })),
         }
       : null,
+    ...(state.directorPortrait &&
+    state.world.currentScene?.recipients?.some(r => r.id === state.directorPortrait!.characterId)
+      ? { directorPortrait: { ...state.directorPortrait } }
+      : {}),
     // Off-scene work stays invisible: the player sees an idle scene and acting cancels that work.
     ...(state.playerFeedback
       ? {

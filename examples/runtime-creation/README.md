@@ -139,3 +139,32 @@ node node_modules/vitest/vitest.mjs run --config vitest.config.ts --configLoader
 ```
 
 用临时包、桩模型、真实 HTTP 玩家动作和独立宿主审阅，涵盖同批及跨批依赖、兑换原子性、日期、退出、重开、按节点前缀分叉、观察范围和重复结果。阶段 2 的可选原生入口仍可用于本例；本阶段没有新增 Carrier 协议。
+
+
+## Phase 4（有限切片）：用已审核的静态立绘替换占位
+
+从项目根目录运行：
+
+```powershell
+node --import tsx examples/runtime-creation/phase4-demo.ts --phase4-demo 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+```
+
+在打开的隔离 Chrome 中，先用本机宿主卡确认公开温室提案；切换到玩家页，前往旧温室。学姐先用默认的首字占位。点「核验园艺立绘」后，正式 Host 先接受排队回执；单独授权的环回设备确认原动作已经提交，再交付原动作的不可变终态。下一次视图更新显示合成的 64×64 立绘，不需要刷新网页。普通调查、委托、交易和出入仍然使用原玩法。关闭临时浏览器或 Ctrl+C 结束；日志不输出浏览器/设备凭证。
+
+- **作者与本机装配都要同意**：锁定的 `director.json` 中 `portraitBindings` 最多 8 项，固定角色 ID、能力及版本、方法、包内操作和 SHA-256。只有已发布的导演角色可以绑定。运行 Host 的受信任本机装配另外提供 `WorldHostOptions.directorAssets` 中对应的 `id + Uint8Array`，不从提案、模型、回执或任意路径读取文件。不配置等于不提供；这不是上传或在线生成服务。
+- **类型和尺寸固定**：本期仅非隔行 8 位 RGBA PNG，最大 24 KiB、边长 256 像素；校验摘要、CRC、像素行大小和有界解码，不收 SVG、HTML、动画、附加元数据、原始文件路径或 URL。Web 携带单张现场角色的小图，不广播目录、能力参数或历史；仅播放器当前授权场景里仍可见的角色会显示，离场和退场撤下显示。不能收回玩家已经保存的像素副本。旧 Carrier 保持原协议和本地原型，未新增 Native 图像传输。
+- **设备回执不是写世界指令**：只有在现有账本的原动作已正式提交、包启用该方法的回执，并且装配确认匹配的同档设备返回已执行，才能随正常终态结算提交一条受管引用。素材回执仅接收结果 ID，不接收文本、字节、路径或唤醒请求。不存在或校验失败时继续用占位；重开若没有同一份登记字节也不会画旧图。设备、动作、档案、分支、旧代授权仍按旧规则核验；原终态可在同档重新配对后核对一次，不重派发、不允许跨档重复贴图，也不为此放开外部副作用档的回退。
+- **仍未开放**：无真实图像模型、远程资产、通用下载、MCP 异步替代、生成 JS/HTML 或活动页。此验收用公开合成图、桩模型、独立临时保存及真实环回设备协议。
+
+专项测试（设 Chrome 路径才运行实际浏览器用例）：
+
+```powershell
+$env:PERSPECTRA_DIRECTOR_CHROME_EXE = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+node node_modules/vitest/vitest.mjs run --config vitest.config.ts --configLoader runner --no-cache --maxWorkers=1 tests/scenarios/runtime-director-phase4-assets.test.ts
+```
+
+### 若后续单独批准生成脚本与活动页
+
+先定可审计的最小输入/输出与独立隔离边界。未知脚本不得接触宿主文件、网络、进程、密钥、数据库、真实模型、设备或操作员会话；固定 CPU、内存、时间、输出量和取消策略，输出只允许经类型检查的候选结果，再由正式规则裁定。现有 `node:vm` 或时限不是安全隔离，也不因此获得执行新代码的能力。
+
+`prepare` 可以在独立公开替身/临时状态中测试开局、合法操作、缺少前置、取消退出、重复调用与恢复；测试通过只证明这组用例，不能代替隔离与权限的独立审查。活动页单独审查沙箱和最少授权桥，仅接收批准的视图及操作，不继承宿主审阅、调试或外部设备权限。明确失败与回退行为之前，不合并运行时执行入口。

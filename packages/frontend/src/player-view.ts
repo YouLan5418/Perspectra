@@ -34,6 +34,8 @@ export type PlayerPluginControl = {
 )
 export interface PlayerView {
   readonly externalCapabilityNotice?: string
+  /** At most one small Host-verified inline static portrait for a currently visible role. Web only. */
+  readonly directorPortrait?: { readonly characterId: string; readonly png: string }
   activityStage?: (import('@perspectra/sdk/contracts').ActivityStageView & { readonly moduleId: string }) | null
   game: { title: string }
   player: { name: string }
@@ -179,6 +181,7 @@ export const PLAYER_VIEW_PATCH_FIELDS = [
   'game',
   'player',
   'scene',
+  'directorPortrait',
   'status',
   'canInterrupt',
   'inputProgress',

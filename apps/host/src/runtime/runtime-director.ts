@@ -13,6 +13,7 @@ import { runtimeCreationDefinition, type PackTimeThreshold, type GeneratedActivi
 import type { CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { tableActivity } from './encounter-tables.ts'
 import { lockedPackAsset } from './pack-modules.ts'
+import { directorAssetBindings, type DirectorAssetBinding } from './director-assets.ts'
 import { storyBindings, type DirectorStoryBinding, type StoryResultRef } from './runtime-director-templates.ts'
 import {
   batchIds,
@@ -55,6 +56,7 @@ export interface DirectorPolicy {
   readonly slotKey: string
   readonly slots: readonly string[]
   readonly questBindings: readonly DirectorQuestBinding[]
+  readonly portraitBindings: readonly DirectorAssetBinding[]
   readonly storyBindings: readonly DirectorStoryBinding[]
   readonly allowPrivateDefaults: boolean
   readonly visualArchetypes: readonly DirectorVisualArchetype[]
@@ -150,6 +152,7 @@ export function directorPolicy(packPath: string, pack: CompiledWorldPackV5): Dir
           'slots',
           'template',
           'questBindings',
+          'portraitBindings',
           'storyBindings',
           'allowPrivateDefaults',
           'visualArchetypes',
@@ -182,6 +185,7 @@ export function directorPolicy(packPath: string, pack: CompiledWorldPackV5): Dir
     slots: p.slots as string[],
     allowPrivateDefaults: p.allowPrivateDefaults === true,
     questBindings: quests,
+    portraitBindings: directorAssetBindings(p.portraitBindings),
     storyBindings: stories,
     visualArchetypes: archetypes(p.visualArchetypes),
   }

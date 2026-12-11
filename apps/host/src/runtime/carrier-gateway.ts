@@ -94,7 +94,8 @@ type Connection = {
 
 function projectCarrierView(view: PlayerView): PlayerView {
   // A finite history window is a snapshot, not a durable event replay. Long histories never prevent reconnect.
-  const base = { ...view, actions: view.actions.filter(action => action.kind !== 'manage'), history: [] }
+  const { directorPortrait: _webPortrait, ...legacy } = view
+  const base = { ...legacy, actions: view.actions.filter(action => action.kind !== 'manage'), history: [] }
   if (Buffer.byteLength(JSON.stringify(base)) > maxMessage - 1024)
     throw new RangeError('Carrier view exceeds its message limit')
   let lower = 0

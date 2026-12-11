@@ -113,6 +113,7 @@ export interface HostState {
   })[]
   /** True values only for statuses the author declared `playerTruth`; the frontend decides whether to show them. */
   readonly statusTruth?: readonly (PlayerTruthStatus & { readonly holderName?: string; readonly self?: boolean })[]
+  readonly directorPortrait?: import('./director-assets.ts').DirectorPortraitView
   readonly memoryMaintenance?: WorldJsonObject
   readonly activity?: WorldJsonObject
   readonly activities?: readonly WorldJsonObject[]

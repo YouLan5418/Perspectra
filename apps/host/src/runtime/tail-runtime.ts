@@ -136,7 +136,8 @@ export class TailRoundRuntime {
       const receipt = publication.receipt
       if (!publication.reload) return { ...receipt, status: 'loaded' }
       // From this point the old mount is no longer served for input, device work or fresh projections.
-      this.#directorFallbackView = fallback
+      const { directorPortrait: _oldPortrait, ...safeView } = fallback
+      this.#directorFallbackView = safeView
       this.#directorLoad = { ...receipt, status: 'committed-pending-load' }
       const feed = this.#candidateFeed()
       try {

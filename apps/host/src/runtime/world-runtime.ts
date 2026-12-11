@@ -198,6 +198,7 @@ import {
   type DirectorPublicationReceipt,
 } from './runtime-director.ts'
 import { prepareDirectorBatch } from './runtime-director-batch.ts'
+import { DirectorAssets, type DirectorAssetInput, type DirectorPortraitView } from './director-assets.ts'
 import { storyItems, type StoryResultRef } from './runtime-director-templates.ts'
 import { createWorldReader } from './world-reader.ts'
 import type { WorldInstanceScope } from '@perspectra/core/runtime'
@@ -236,6 +237,8 @@ export interface WorldHostOptions extends Omit<ModelOptions, 'models' | 'playSet
   readonly candidate?: boolean
   /** Trusted owner opt-in. The active authored pack must also contain a locked director.json. */
   readonly runtimeCreation?: boolean
+  /** Installed by trusted process composition, never read from model/plugin input or paths. */
+  readonly directorAssets?: readonly DirectorAssetInput[]
   readonly models: RuntimeRoleModels
   readonly playSettings?: PlaySettings
   readonly capabilities?: CapabilityCatalog
@@ -803,6 +806,8 @@ export class WorldHostCore implements HostRuntime {
   #packHash = ''
   #directorPolicy: DirectorPolicy | undefined
   #directorInstalled = false
+  #directorAssets?: DirectorAssets
+  #directorPortrait: DirectorPortraitView | undefined
   #directorVisuals: ReadonlyMap<string, DirectorVisual> = new Map()
   /** Join by IDs from the same already-authorized PlayerView; never project a world roster. */
   directorPresentation(view: import('@perspectra/frontend').PlayerView): readonly DirectorVisual[] {
@@ -1455,7 +1460,22 @@ export class WorldHostCore implements HostRuntime {
         ?.version === 'player-intent/v1'
     const runtime = new WorldHostCore(options, compiled, intentEnabled)
     runtime.#directorPolicy = policy
-    if (policy) runtime.#directorVisuals = directorVisualIndex(records, policy)
+    if (policy) {
+      runtime.#directorVisuals = directorVisualIndex(records, policy)
+      if (policy.portraitBindings.length) {
+        const published = new Map<string, number>()
+        for (const row of records)
+          for (const character of row.definition.characters)
+            if (typeof character.characterId === 'string') published.set(character.characterId, row.headSeq)
+        runtime.#directorAssets = new DirectorAssets(
+          runtime.address,
+          runtime.#worldVersion,
+          policy.portraitBindings,
+          options.directorAssets ?? [],
+          published,
+        )
+      }
+    }
     runtime.#directorInstalled = records.length > 0 || (policy !== undefined && options.runtimeCreation === true)
     runtime.#requiredLlmId = pack.services?.llm
     runtime.#generated = generated
@@ -1708,6 +1728,13 @@ export class WorldHostCore implements HostRuntime {
             modules.readQuarantinedCapabilities = () => service.quarantinedCapabilities()
             service.receiptHooks = {
               policy: entry => modules.receiptPolicy(entry),
+              validateDirectorReceipt: (entry, receipt) => runtime.#directorAssets?.validateReceipt(entry, receipt),
+              directorAsset: (snapshot, entry, receipt) => {
+                const assets = runtime.#directorAssets
+                if (!assets?.enabled) return undefined
+                assets.read(store, pack.packId, snapshot.head.headSeq, [])
+                return assets.receipt(snapshot, entry, receipt, runtime.playerId)
+              },
               effects: (snapshot, path, entry, receipt, policy) =>
                 modules.receiptEffects(
                   snapshot,
@@ -1868,6 +1895,9 @@ export class WorldHostCore implements HostRuntime {
     return {
       gameplay,
       ...(externalNotice ? { externalCapabilityNotice: externalNotice } : {}),
+      ...(this.#directorPortrait && present.has(this.#directorPortrait.characterId)
+        ? { directorPortrait: this.#directorPortrait }
+        : {}),
       ...(warnings.length ? { gameplayIncomplete: true as const } : {}),
       playerFeedback: {
         phase: this.#phaseLabel,
@@ -3978,10 +4008,17 @@ export class WorldHostCore implements HostRuntime {
   }
 
   #projectPlayerReadout(
+    store: WorldStore,
     view: CharacterView,
     events: readonly StoredWorldEvent[],
     observers: readonly CharacterId[],
   ): void {
+    this.#directorPortrait = this.#directorAssets?.read(
+      store,
+      this.#entities.contentPack!.packId,
+      events.at(-1)?.seq ?? 0,
+      observers,
+    )
     const items = this.#visibleItems(events, observers)
     const held = new Set(items.filter(item => item.where === 'held').map(item => item.id))
     const custody = new Map<string, { seq: number; pickup: boolean }>()
@@ -4037,7 +4074,7 @@ export class WorldHostCore implements HostRuntime {
         events,
         head.headSeq,
       )
-      this.#projectPlayerReadout(await this.#displayView(view), events, scene.observerIds)
+      this.#projectPlayerReadout(store, await this.#displayView(view), events, scene.observerIds)
       if (this.#gameplay.activity)
         this.#projectActivity(
           activityWorldFromEvents(
@@ -4121,7 +4158,7 @@ export class WorldHostCore implements HostRuntime {
           this.#statusBar = projected.statusBar
           this.#statusTruth = projected.statusTruth
         }
-        this.#projectPlayerReadout(displayView, events, scene.observerIds)
+        this.#projectPlayerReadout(world, displayView, events, scene.observerIds)
         this.#currentScene = {
           ...(view.locationId === null ? {} : { locationId: view.locationId }),
           changedAt: sceneChangedAt(events, this.#playerId),

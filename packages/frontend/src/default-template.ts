@@ -1500,8 +1500,10 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    const portrait=document.createElement('div');portrait.className='portrait';portrait.dataset.characterId=id;
    const frame=framing(id);portrait.style.setProperty('--top',String(frame.top));portrait.style.setProperty('--waist',String(frame.waist));
    const badge=document.createElement('div');badge.className='portrait-badge';badge.textContent=Array.from(name)[0]||'◇';
-   const src=art('portraits',id);badge.hidden=!!src;
-   if(src){const figure=document.createElement('div');figure.className='figure';const base=document.createElement('img');base.className='base';base.alt=name+'的立绘';base.onerror=()=>{figure.remove();badge.hidden=false};base.src=src;figure.append(base);portrait.append(figure);dress(portrait,stageConfig?.characters?.[id]?.defaultExpression,null)}portrait.append(badge);
+   portrait.append(badge);
+   syncDirectorPortrait(portrait,name);
+
+
    const label=document.createElement('button');label.type='button';label.className='character-name';
    label.dataset.stageComponent='identity';if(currentComponents.identity)componentAppearance(label,currentComponents.identity);
    label.textContent=name;label.dataset.characterId=id;label.setAttribute('aria-label',name+'，角色菜单');
@@ -1510,6 +1512,30 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    label.onkeydown=characterActivationKey;
    portrait.menuButton=label;
    return portrait;
+ }
+ function syncDirectorPortrait(portrait,name){
+   const id=portrait.dataset.characterId,badge=portrait.querySelector('.portrait-badge');
+   const dynamic=latest?.directorPortrait;
+   // Latest authoritative presence wins over old lines retained by narrative playback.
+   const png=dynamic?.characterId===id&&latest?.scene?.recipients?.some(row=>row.id===id)&&
+     typeof dynamic.png==='string'&&dynamic.png.length<=32768&&/^[A-Za-z0-9+/]+={0,2}$/.test(dynamic.png)?dynamic.png:null;
+   const before=portrait.dataset.directorPng;
+   const setArt=(src,live)=>{
+     portrait.querySelector('.figure')?.remove(); badge.hidden=!!src;
+     delete portrait.dataset.pose;delete portrait.dataset.expression;
+     if(!src)return;
+     const figure=document.createElement('div');figure.className='figure';
+     const base=document.createElement('img');base.className='base';base.alt=name+'的立绘';
+     if(live)base.dataset.directorPortrait='true';
+     base.onerror=()=>{if(figure.isConnected){figure.remove();badge.hidden=false}};
+     base.src=src;figure.append(base);portrait.prepend(figure);
+     if(!live)dress(portrait,stageConfig?.characters?.[id]?.defaultExpression,null);
+   };
+   if(png){
+     if(before!==png){portrait.dataset.directorPng=png;setArt('data:image/png;base64,'+png,true)}
+   }else if(before!==undefined||portrait.dataset.baseArt!=='true'){
+     delete portrait.dataset.directorPng;portrait.dataset.baseArt='true';setArt(art('portraits',id),false);
+   }
  }
  function placeCharacterButtons(){
    const group=node(inChat()?'chat-people':'character-buttons'),onPortrait=!inChat()&&!!currentComponents.identity?.anchor;
@@ -1523,7 +1549,7 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
  /** Put a pose and an expression on a portrait, from the pack's stage.json. A pose replaces the base image; an
   * expression is a layer the size of the base, a patch at its box, or one cell of a sheet shown in place. */
  function dress(portrait,expression,pose){
-   const figure=portrait.querySelector('.figure'),own=stageConfig?.characters?.[portrait.dataset.characterId];if(!figure||!own)return;
+   const figure=portrait.querySelector('.figure'),own=stageConfig?.characters?.[portrait.dataset.characterId];if(!figure||!own||portrait.dataset.directorPng!==undefined)return;
    if((portrait.dataset.expression||'')===(expression||'')&&(portrait.dataset.pose||'')===(pose||''))return;
    // A name the pack never declared changes nothing.
    if(expression&&!own.expressions?.[expression])return;
@@ -1715,6 +1741,8 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
     placeCharacterButtons();
     if(!present.length){const empty=document.createElement('span');empty.className='alone';empty.textContent='片刻的宁静';box.append(empty)}
    }
+   for(const portrait of node('characters').querySelectorAll('.portrait'))
+     syncDirectorPortrait(portrait,portrait.menuButton?.textContent||'角色');
    if(unit?.speakerId&&unit.expression){const speaker=[...node('characters').querySelectorAll('.portrait:not(.leaving)')].find(p=>p.dataset.characterId===unit.speakerId);if(speaker)dress(speaker,unit.expression,speaker.dataset.pose||null)}
    for(const portrait of node('characters').querySelectorAll('.portrait')){
      const speaking=!!unit?.speakerId&&unit.speakerId===portrait.dataset.characterId;
