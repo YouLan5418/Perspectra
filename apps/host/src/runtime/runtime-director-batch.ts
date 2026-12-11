@@ -4,6 +4,17 @@ import { hashWorldJson, isJsonObject, type WorldEventDraft, type WorldJsonObject
 import { runtimeCreationDefinition, type GeneratedActivity } from '@perspectra/sdk'
 import { tableActivity } from './encounter-tables.ts'
 import { archetypeId, type DirectorPolicy, type DirectorSchedule, type DirectorVisual } from './runtime-director.ts'
+import {
+  describeStoryOperation,
+  storyEntry,
+  storyRef,
+  storyTemplate,
+  storedStory,
+  type DirectorStoryBinding,
+  type ResolvedStory,
+  type StoryOperation,
+  type StoryResultRef,
+} from './runtime-director-templates.ts'
 
 const { operationKinds, operationVersion, maxOperations, template, textLimits } = runtimeCreationDefinition
 const shortId = /^[a-z][a-z0-9-]{0,22}$/u
@@ -42,7 +53,7 @@ type Commission = WorldJsonObject & {
 }
 type Close = WorldJsonObject & { kind: 'update-location-access'; key: string; locationId: string; access: 'closed' }
 type Retire = WorldJsonObject & { kind: 'retire-entity'; key: string; characterId: string }
-export type DirectorOperation = Location | Character | Schedule | Commission | Close | Retire
+export type DirectorOperation = Location | Character | Schedule | Commission | StoryOperation | Close | Retire
 export type DirectorBatch = WorldJsonObject & { version: 2; id: string; operations: DirectorOperation[] }
 export type DirectorQuestBinding = WorldJsonObject & {
   id: string
@@ -144,7 +155,9 @@ function checkedOperation(value: unknown): DirectorOperation {
       )
         return value as Schedule
       break
-    case 'instantiate-activity':
+    case 'instantiate-activity': {
+      const story = describeStoryOperation(value)
+      if (story) return story
       if (
         exact(value, [
           'kind',
@@ -166,6 +179,8 @@ function checkedOperation(value: unknown): DirectorOperation {
         (!Object.hasOwn(value, 'eventId') || test(value.eventId, ref))
       )
         return value as Commission
+      break
+    }
   }
   throw new TypeError('导演操作字段、模板或引用无效：' + String(value.kind))
 }
@@ -201,7 +216,7 @@ type ResolvedSchedule = WorldJsonObject & {
 }
 type ResolvedBatch = WorldJsonObject & {
   version: 2
-  activities: ResolvedQuest[]
+  activities: (ResolvedQuest | ResolvedStory)[]
   schedules: ResolvedSchedule[]
   visuals?: DirectorVisual[]
 }
@@ -210,6 +225,8 @@ type ModuleCheck = {
   activityExists(key: string): boolean
   eventExists(id: string): boolean
   resolveQuest(point: string): DirectorQuestBinding
+  resolveStory(operation: StoryOperation): DirectorStoryBinding
+  priorResults: ReadonlyMap<string, StoryResultRef>
   defaultStatus(characters: readonly string[]): WorldJsonObject | undefined
   priorLocations: ReadonlySet<string>
   priorCharacters: ReadonlySet<string>
@@ -226,8 +243,9 @@ export function prepareDirectorBatch(
     characters: WorldJsonObject[] = [],
     scenes: Scene[] = []
   const memberships: WorldJsonObject[] = []
-  const activities: ResolvedQuest[] = [],
+  const activities: (ResolvedQuest | ResolvedStory)[] = [],
     schedules: ResolvedSchedule[] = []
+  const earlier = new Map(check.priorResults)
   const locationIds = new Set(snapshot.manifest.locations.map(row => String(row.locationId)))
   const characterIds = new Set(snapshot.manifest.characters.map(row => String(row.characterId)))
   const sceneIds = new Set(snapshot.manifest.scenes.map(row => String(row.sceneId)))
@@ -346,6 +364,27 @@ export function prepareDirectorBatch(
       snapshot.manifest.playerBindings.some(row => row.characterId === operation.characterId)
     )
       throw new TypeError('委托角色引用不存在、是玩家或尚未创建')
+    if (operation.template !== template) {
+      const result = check.resolveStory(operation)
+      const after = operation.after.map(key => earlier.get(key))
+      if (
+        after.length !== result.requires.length ||
+        after.some((value, index) => !value || value.id !== result.requires[index])
+      )
+        throw new TypeError('前置必须是本分支已发布或同批先声明的精确结果，且与作者规定的顺序一致')
+      const story: ResolvedStory = {
+        activityKey: refs.activity,
+        title: operation.title,
+        locationId: operation.locationId,
+        characterId: operation.characterId,
+        template: operation.template,
+        result,
+        after: after as StoryResultRef[],
+      }
+      activities.push(story)
+      earlier.set(refs.activity, storyRef(story))
+      continue
+    }
     if (
       operation.eventId &&
       !check.eventExists(operation.eventId) &&
@@ -353,6 +392,7 @@ export function prepareDirectorBatch(
     )
       throw new TypeError('世界事件引用不存在或不是前置操作')
     const result = check.resolveQuest(operation.resultPoint)
+    earlier.set(refs.activity, { activityKey: refs.activity, id: result.id, completedFlag: result.completedFlag })
     activities.push({
       activityKey: refs.activity,
       title: operation.title,
@@ -477,6 +517,8 @@ export function mountDirectorBatch(
   policy: DirectorPolicy,
   player: string,
   occurred: (id: string) => boolean,
+  earlier: Map<string, StoryResultRef>,
+  played: (ref: StoryResultRef) => boolean,
 ): { entries: (GeneratedActivity & { readonly generator: string })[]; schedules: DirectorSchedule[] } {
   if (
     !exact(raw, ['version', 'activities', 'schedules', ...(Object.hasOwn(raw, 'visuals') ? ['visuals'] : [])]) ||
@@ -490,9 +532,15 @@ export function mountDirectorBatch(
   if (typeof day !== 'number' || typeof slot !== 'string' || !policy.slots.includes(slot))
     throw new TypeError('运行时增量缺少发布日历锚点')
   const resolved = raw as ResolvedBatch
-  for (const quest of resolved.activities)
+  const entries = resolved.activities.map(raw => {
+    if (!isJsonObject(raw)) throw new TypeError('运行时活动记录无效')
+    if (storyTemplate(raw.template)) {
+      const story = storedStory(raw, policy.storyBindings, earlier)
+      earlier.set(story.activityKey, storyRef(story))
+      return storyEntry(story, player, played)
+    }
+    const quest = raw as ResolvedQuest
     if (
-      !isJsonObject(quest) ||
       quest.template !== template ||
       !sameBinding(
         policy.questBindings.find(row => row.id === quest.result?.id),
@@ -500,8 +548,15 @@ export function mountDirectorBatch(
       )
     )
       throw new TypeError('运行时委托使用的模板或结果点不再可用')
+    earlier.set(quest.activityKey, {
+      activityKey: quest.activityKey,
+      id: quest.result.id,
+      completedFlag: quest.result.completedFlag,
+    })
+    return commissionEntry(quest, player, occurred)
+  })
   return {
-    entries: resolved.activities.map(quest => commissionEntry(quest, player, occurred)),
+    entries,
     schedules: resolved.schedules.map(schedule => ({
       id: schedule.id,
       location: schedule.locationId,

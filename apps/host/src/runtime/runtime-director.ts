@@ -13,6 +13,7 @@ import { runtimeCreationDefinition, type PackTimeThreshold, type GeneratedActivi
 import type { CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { tableActivity } from './encounter-tables.ts'
 import { lockedPackAsset } from './pack-modules.ts'
+import { storyBindings, type DirectorStoryBinding, type StoryResultRef } from './runtime-director-templates.ts'
 import {
   batchIds,
   checkedDirectorBatch,
@@ -54,6 +55,7 @@ export interface DirectorPolicy {
   readonly slotKey: string
   readonly slots: readonly string[]
   readonly questBindings: readonly DirectorQuestBinding[]
+  readonly storyBindings: readonly DirectorStoryBinding[]
   readonly allowPrivateDefaults: boolean
   readonly visualArchetypes: readonly DirectorVisualArchetype[]
 }
@@ -148,6 +150,7 @@ export function directorPolicy(packPath: string, pack: CompiledWorldPackV5): Dir
           'slots',
           'template',
           'questBindings',
+          'storyBindings',
           'allowPrivateDefaults',
           'visualArchetypes',
         ].includes(key),
@@ -164,12 +167,22 @@ export function directorPolicy(packPath: string, pack: CompiledWorldPackV5): Dir
     new Set(p.slots).size !== p.slots.length
   )
     throw new TypeError('无效的 director.json：需要明确日历与已安装的委托模板')
+  const quests = questBindings(p.questBindings)
+  const stories = storyBindings(p.storyBindings)
+  const pointIds = new Set([...quests, ...stories].map(binding => binding.id))
+  if (
+    pointIds.size !== quests.length + stories.length ||
+    new Set([...quests, ...stories].map(binding => binding.completedFlag)).size !== pointIds.size ||
+    stories.some(binding => binding.requires.some(id => !pointIds.has(id)))
+  )
+    throw new TypeError('导演模板的结果点与完成标志不得重复，前置结果必须在基础包声明')
   return {
     dayKey: p.dayKey,
     slotKey: p.slotKey,
     slots: p.slots as string[],
     allowPrivateDefaults: p.allowPrivateDefaults === true,
-    questBindings: questBindings(p.questBindings),
+    questBindings: quests,
+    storyBindings: stories,
     visualArchetypes: archetypes(p.visualArchetypes),
   }
 }
@@ -330,17 +343,28 @@ export function directorContent(
   policy: DirectorPolicy,
   player: string,
   occurred: (id: string) => boolean,
+  played: (ref: StoryResultRef) => boolean,
 ): { entries: (GeneratedActivity & { readonly generator: string })[]; schedules: DirectorSchedule[] } {
   const result: { entries: (GeneratedActivity & { readonly generator: string })[]; schedules: DirectorSchedule[] } = {
     entries: [],
     schedules: [],
   }
+  const earlier = new Map<string, StoryResultRef>()
   for (const row of entries) {
     const data = checkedDirectorProposal(row.definition.proposal)
     const resolved = row.definition.resolved
     if (isDirectorBatch(data)) {
       if (!resolved) throw new TypeError('V2 运行时存档缺少解析后增量')
-      const mounted = mountDirectorBatch(resolved, row.definition.activation, row.headSeq, policy, player, occurred)
+      const mounted = mountDirectorBatch(
+        resolved,
+        row.definition.activation,
+        row.headSeq,
+        policy,
+        player,
+        occurred,
+        earlier,
+        played,
+      )
       result.entries.push(...mounted.entries)
       result.schedules.push(...mounted.schedules)
       continue

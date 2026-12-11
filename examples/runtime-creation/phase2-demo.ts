@@ -15,6 +15,7 @@ import { greenhouseNpc, makeGreenhousePhase1Pack } from './greenhouse.ts'
 
 export async function startDirectorPhase2Lab(
   open: (options: WorldHostOptions) => Promise<TailRoundRuntime> = WorldHostRuntime.create.bind(WorldHostRuntime),
+  makePack: (path:string)=>void = path=>makeGreenhousePhase1Pack(path,true),
 ) {
   const root = mkdtempSync(join(tmpdir(), 'perspectra-director2-'))
   const model = await startStubModel()
@@ -30,7 +31,7 @@ export async function startDirectorPhase2Lab(
     finally { rmSync(root, { recursive: true, force: true, maxRetries: 5 }) }
   }
   try {
-    makeGreenhousePhase1Pack(packPath, true)
+    makePack(packPath)
     const options = { packPath, dataDirectory, models: model.models, runtimeCreation: true }
     const runtime = await open(options)
     cleanup.push(() => runtime.close())
@@ -57,7 +58,9 @@ export async function startDirectorPhase2Lab(
   }
 }
 
-if (process.argv.includes('--phase2-demo')) {
+const phase3 = process.argv.includes('--phase3-demo')
+if (phase3 || process.argv.includes('--phase2-demo')) {
+  const festival = phase3 ? await import('./greenhouse-festival.ts') : undefined
   const { greenhousePhase2Batch } = await import('./greenhouse.ts')
   const flag = (name: string) => {
     const index = process.argv.indexOf(name)
@@ -68,10 +71,10 @@ if (process.argv.includes('--phase2-demo')) {
   }
   const unity = flag('--unity-exe'), godot = flag('--godot-exe')
   if (unity && godot) throw new TypeError('一次只能选择一个原生载体')
-  const lab = await startDirectorPhase2Lab()
+  const lab = await startDirectorPhase2Lab(undefined,festival?.makeGreenhousePhase3Pack)
   let native: { exit: Promise<number | null>; close(): Promise<void> } | undefined
   try {
-    const preview = lab.runtime.director.prepare(greenhousePhase2Batch)
+    const preview = lab.runtime.director.prepare(festival?.greenhousePhase3Batch ?? greenhousePhase2Batch)
     lab.runtime.director.propose(preview.ticket!)
     console.log('本机宿主审阅（不要分享）：' + lab.review.origin + '/#owner=' + lab.ownerToken)
     console.log('本机玩家页（可同时打开）：' + lab.playerOrigin + '/#token=' + lab.token)

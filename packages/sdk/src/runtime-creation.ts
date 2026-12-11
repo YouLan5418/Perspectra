@@ -12,6 +12,7 @@ export const runtimeCreationDefinition = {
   ],
   maxOperations: 8,
   template: 'encounter-quest/v1',
+  storyTemplates: ['scripted-scene/v1', 'clue-investigation/v1', 'exchange-shop/v1', 'status-milestone/v1'],
   policyAsset: 'director.json',
   proposedKinds: ['append-location', 'append-npc', 'instantiate-quest', 'schedule-world-event'],
   maxBatches: 8,

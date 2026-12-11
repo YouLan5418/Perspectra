@@ -198,6 +198,7 @@ import {
   type DirectorPublicationReceipt,
 } from './runtime-director.ts'
 import { prepareDirectorBatch } from './runtime-director-batch.ts'
+import { storyItems, type StoryResultRef } from './runtime-director-templates.ts'
 import { createWorldReader } from './world-reader.ts'
 import type { WorldInstanceScope } from '@perspectra/core/runtime'
 import {
@@ -848,7 +849,16 @@ export class WorldHostCore implements HostRuntime {
         headSeq: head.headSeq,
         currentTime: { day: clock[policy.dayKey] ?? null, slot: clock[policy.slotKey] ?? null },
         activeActivity: this.#gameplay.activity?.current()?.game.active === true,
-        templates: [runtimeCreationDefinition.template],
+        templates: [runtimeCreationDefinition.template, ...new Set(policy.storyBindings.map(row => row.template))],
+        storyBindings: policy.storyBindings.map(row => ({
+          id: row.id,
+          template: row.template,
+          locationId: row.locationId,
+          characterId: row.characterId,
+          completedFlag: row.completedFlag,
+          requires: row.requires,
+          audience: row.audience,
+        })),
         visualArchetypes: policy.visualArchetypes.map(row => ({ ...row })),
         definition: runtimeCreationDefinition,
         calendar: { dayKey: policy.dayKey, slotKey: policy.slotKey, slots: [...policy.slots] },
@@ -943,25 +953,42 @@ export class WorldHostCore implements HostRuntime {
     if (isDirectorBatch(proposal)) {
       if (receipts.length >= runtimeCreationDefinition.maxBatches) throw new TypeError('已用满 8 项额度')
       const status = this.#gameplay.status
-      const usedPoints = new Set(
-        receipts.flatMap(({ definition }) => {
-          const activities = definition.resolved?.version === 2 ? definition.resolved.activities : undefined
-          if (!Array.isArray(activities)) return []
-          return activities.flatMap(row =>
-            isJsonObject(row) && isJsonObject(row.result) && typeof row.result.id === 'string' ? [row.result.id] : [],
+      const priorResults = new Map<string, StoryResultRef>()
+      for (const { definition } of receipts) {
+        const activities = definition.resolved?.version === 2 ? definition.resolved.activities : undefined
+        if (!Array.isArray(activities)) continue
+        for (const row of activities) {
+          if (
+            isJsonObject(row) &&
+            typeof row.activityKey === 'string' &&
+            isJsonObject(row.result) &&
+            typeof row.result.id === 'string' &&
+            typeof row.result.completedFlag === 'string'
           )
-        }),
-      )
+            priorResults.set(row.activityKey, {
+              activityKey: row.activityKey,
+              id: row.result.id,
+              completedFlag: row.result.completedFlag,
+            })
+        }
+      }
+      const usedPoints = new Set([...priorResults.values()].map(row => row.id))
+      const declared = (key: string, type: string) =>
+        status?.statuses.some(
+          row => row.key === key && row.owner === 'public' && row.type === type && row.alwaysKnown && !row.activities,
+        )
+      const publicStatus = status?.truth(snapshot.events).public
+      const entity = (id: string) => snapshot.manifest.entities.some(row => row.entityId === id)
+      const reservePoint = (point: string, flag: string) => {
+        if (usedPoints.has(point)) throw new TypeError('此分支已使用该委托结果点')
+        if (publicStatus?.[flag] !== false) throw new TypeError('结果点已结算，或基础包未初始化结果标记')
+        usedPoints.add(point)
+      }
       return prepareDirectorBatch(proposal, policy, snapshot, {
         activityExists: key => this.#activitySource?.entries.some(entry => entry.key === key) === true,
         eventExists: id => this.#worldEvents?.hasRule(id) === true,
         resolveQuest: point => {
           const binding = policy.questBindings.find(row => row.id === point)
-          const declared = (key: string, type: string) =>
-            status?.statuses.some(
-              row =>
-                row.key === key && row.owner === 'public' && row.type === type && row.alwaysKnown && !row.activities,
-            )
           if (
             !binding ||
             !snapshot.manifest.entities.some(row => row.entityId === binding.keyItemId) ||
@@ -969,10 +996,24 @@ export class WorldHostCore implements HostRuntime {
             !declared(binding.rewardKey, 'number')
           )
             throw new TypeError('结果点、钥匙物件或奖励必须由基础包声明')
-          if (usedPoints.has(point)) throw new TypeError('此分支已使用该委托结果点')
-          if (status?.truth(snapshot.events).public[binding.completedFlag] !== false)
-            throw new TypeError('结果点已结算，或基础包未初始化结果标记')
-          usedPoints.add(point)
+          reservePoint(point, binding.completedFlag)
+          return binding
+        },
+        priorResults,
+        resolveStory: operation => {
+          const binding = policy.storyBindings.find(row => row.id === operation.resultPoint)
+          if (
+            !binding ||
+            binding.template !== operation.template ||
+            binding.locationId !== operation.locationId ||
+            binding.characterId !== operation.characterId ||
+            !declared(binding.completedFlag, 'boolean') ||
+            !storyItems(binding).every(entity) ||
+            (binding.template === 'status-milestone/v1' &&
+              (!declared(binding.rewardKey, 'number') || !Number.isSafeInteger(publicStatus?.[binding.rewardKey])))
+          )
+            throw new TypeError('组合活动的模板、场景、角色、物品与结果必须与基础包白名单精确一致')
+          reservePoint(binding.id, binding.completedFlag)
           return binding
         },
         defaultStatus: ids => status?.directorDefaults(snapshot.events, ids),
@@ -1340,12 +1381,51 @@ export class WorldHostCore implements HostRuntime {
         store.close()
       }
     }
+    // One small, branch-local read projection of committed result evidence. No mutable play ledger and
+    // no resynthesis of receipts from an editable status flag. Each mounted candidate has its own cursor.
+    let directorPointThrough = 0
+    const directorPoints = new Set<string>()
+    const played = (ref: StoryResultRef) => {
+      const store = new WorldStore(resolve(options.dataDirectory, 'world.sqlite'))
+      try {
+        const through = store.head(compiled.manifest.address).headSeq
+        if (through < directorPointThrough) {
+          directorPointThrough = 0
+          directorPoints.clear()
+        }
+        if (through > directorPointThrough) {
+          for (const ev of store.readEventsRange(compiled.manifest.address, directorPointThrough, through, [
+            'activity.updated',
+          ])) {
+            const data = ev.data
+            if (
+              !isJsonObject(data) ||
+              (data.operation !== 'claim' && data.operation !== 'complete') ||
+              typeof data.activityKey !== 'string' ||
+              !isJsonObject(data.state) ||
+              !isJsonObject(data.state.game) ||
+              !isJsonObject(data.state.game.internal) ||
+              !isJsonObject(data.state.game.internal.directorResult)
+            )
+              continue
+            const point = data.state.game.internal.directorResult
+            if (point.version === 1 && typeof point.point === 'string')
+              directorPoints.add(data.activityKey + '\0' + point.point)
+          }
+          directorPointThrough = through
+        }
+        return directorPoints.has(ref.activityKey + '\0' + ref.id)
+      } finally {
+        store.close()
+      }
+    }
     const additions = policy
       ? directorContent(
           records,
           policy,
           String(compiled.manifest.playerBindings[0]!.characterId),
           id => eventsRuntime?.hasOccurred(id) === true,
+          played,
         )
       : { entries: [], schedules: [] }
     const activitySource = loadActivitySource(options.packPath, pack, [
