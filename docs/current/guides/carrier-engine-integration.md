@@ -1,13 +1,13 @@
 # 外部游戏引擎接入指南（Carrier Bridge v1）
 
-核对日期：2026-12-10。适用于 `feat/carrier-bridge-v1` 源码（`6b0f8977`）；不要假定主干或当前便携包已经包含这些接口。
+核对日期：2026-12-10。适用于 `feat/carrier-bridge-v1`（`6b0f8977`）及包含它的后续分支；不要假定主干或当前便携包已经包含这些接口。跨引擎原生客户端模板见 [Carrier Client Kit](carrier-client-kit.md)。
 
 在 Unity 里开始「修复雾港航标」，校准反光镜，再对暮宁说「请扣稳中继」。Perspectra 先保存外部动作的意向记录，再发送设备请求；Unity 接单并确认原动作正式入队后，才操作机关。若执行后回执没送达，保有执行证据的载体可以在同一存档重连后补投终态。满足包的活动规则时只发一枚铜章；若请求了唤醒、包作者允许且调度条件满足，暮宁还有一次回应机会。
 
 这就是 **Carrier Bridge v1** 要做的事：**Perspectra 继续当角色大脑、记忆、认知隔离和权威事实内核，外部游戏引擎通过一条本机 WebSocket，同时充当玩家画面、玩家输入口、外部设备执行器和实时菜单上报源。**
 
 > [!NOTE]
-> **验证范围**：2A、2B、2C 已在正式 Host 与 Windows x64 Unity 6.6 Player 上用模型桩联调；2C 另有一次 [DeepSeek 4.1 Flash 短试](carrier-context-v1.md#有限真实模型复验可选)，不代表手工 GUI 或其他引擎验收。原生 Godot、Unreal、RPG Maker 尚未实机验证。Carrier v1 仅限本机 IPv4 回环，不支持公网、多人联机、浏览器或 WebGL 载体。
+> **验证范围**：2A、2B、2C 已在正式 Host 与 Windows x64 Unity 6.6 Player 上用模型桩联调；2C 另有一次 [DeepSeek 4.1 Flash 短试](carrier-context-v1.md#有限真实模型复验可选)，不代表手工 GUI 验收。Godot 的独立原生自动化验收见 [Carrier Client Kit](carrier-client-kit.md)。Unreal、RPG Maker 尚未用 Carrier v1 实机验证。Carrier v1 仅限本机 IPv4 回环，不支持公网、多人联机、浏览器或 WebGL 载体。
 
 ---
 

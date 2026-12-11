@@ -1,86 +1,36 @@
 using System;
 using System.Linq;
 using System.Collections.Generic;
-using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
 
 public sealed partial class CarrierPlayer
 {
-    sealed class LocalMenu {
-        public string Key, Character, Activity;
-        public long Revision;
-        public JObject Value;
-    }
-    bool menuEnabled, consumeMenu;
-    string menuRequest, menuAdmission;
-    long menuEpoch;
-    readonly Dictionary<(string, string), LocalMenu> menus = new Dictionary<(string, string), LocalMenu>();
-    string ActiveDeviceActivity() => (bool?)view?.SelectToken("activity.active") == true ?
-        (string)view.SelectToken("activity.id") : null;
-
-    void ClearMenus() { ++menuEpoch; menus.Clear(); menuRequest = menuAdmission = null; }
-
-    bool PublishMenu(string key, string character, long revision, JObject value)
+    sealed class LocalMenu{public string Activity;public JObject Value;}
+    bool menuEnabled,consumeMenu;
+    string menuAdmission;
+    readonly Dictionary<(string,string),LocalMenu> menus=new Dictionary<(string,string),LocalMenu>();
+    string ActiveDeviceActivity()=>client.ActivityId;
+    bool PublishMenu(string key,string actor,long revision,JObject value)
     {
-        var activity = ActiveDeviceActivity();
-        if (!menuEnabled || Device == null || activity == null || revision < 0 || value == null ||
-            !(value["skills"] is JArray skills) || skills.Count > 16 ||
-            skills.Any(x => x.Type != JTokenType.String || ((string)x).Length > 256) ||
-            Utf8.GetByteCount(value.ToString(Formatting.None)) > 16 * 1024) return false;
-        if (key == "battle-menu") {
-            if (character != "character:player" && character != "character:companion") return false;
-        } else if (key != "base-menu" || character != null) return false;
-        var index = (key, character);
-        if (!menus.TryGetValue(index, out var local) || local.Activity != activity || local.Revision < revision)
-            menus[index] = new LocalMenu {Key=key,Character=character,Activity=activity,Revision=revision,
-                Value=(JObject)value.DeepClone()};
-        menuRequest = Serial(); menuAdmission = null;
-        var frame = DeviceFrame("capability.context",menuRequest);
-        frame["key"] = key;
-        if (character != null) frame["characterId"] = character;
-        frame["revision"] = revision; frame["value"] = value.DeepClone();
-        Send(frame);
-        return true;
+        if(!menuEnabled||value==null)return false;
+        menuAdmission=null;
+        var minimum=client.NextMenuRevision(ObservatoryId,ObservatoryVersion,key,actor);
+        var request=client.PublishMenu(ObservatoryId,ObservatoryVersion,key,actor,value,revision);
+        if(request!=null&&revision>=minimum)
+            menus[(key,actor)]=new LocalMenu{Activity=client.ActivityId,Value=(JObject)value.DeepClone()};
+        return request!=null;
     }
-
-    double MenuDeadline(JToken raw, double receivedAt)
+    void ConsumeMenus(JArray claims,string activity)
     {
-        if (raw == null) return double.PositiveInfinity;
-        if (!(raw is JArray list) || list.Count > 16) return double.NegativeInfinity;
-        double deadline = double.PositiveInfinity;
-        foreach (var item in list) {
-            if (!(item is JObject row) || row["validForMs"]?.Type != JTokenType.Integer) return double.NegativeInfinity;
-            long ms = (long)row["validForMs"];
-            if (ms < 1 || ms > 60000) return double.NegativeInfinity;
-            deadline = Math.Min(deadline,receivedAt + ms / 1000d);
-        }
-        return deadline;
-    }
-
-    bool MatchMenus(JArray expected, string activity)
-    {
-        if (expected == null || expected.Count == 0) return true;
-        if (!menuEnabled || expected.Count > 16 || !HoldsActivity(activity)) return false;
-        return expected.All(row => row is JObject claim &&
-            (string)claim["activityId"] == activity && (string)claim["key"] is string key &&
-            menus.TryGetValue((key,(string)claim["characterId"]),out var menu) &&
-            menu.Activity == activity && menu.Revision == (long?)claim["revision"]);
-    }
-
-    void ConsumeMenus(JArray expected, string activity)
-    {
-        if (!menuEnabled || !consumeMenu || expected == null) return;
-        foreach (var row in expected.OfType<JObject>()) {
-            string key = (string)row["key"], character = (string)row["characterId"];
-            if (key != "battle-menu" || !menus.TryGetValue((key,character),out var state) || state.Activity != activity)
-                continue;
-            var value = (JObject)state.Value.DeepClone();
-            value["skills"] = new JArray();
-            PublishMenu(key,character,state.Revision + 1,value);
+        if(!menuEnabled||!consumeMenu||claims==null)return;
+        foreach(var row in claims.OfType<JObject>()){
+            string key=(string)row["key"],actor=(string)row["characterId"];
+            if(key!="battle-menu"||!menus.TryGetValue((key,actor),out var old)||old.Activity!=activity)continue;
+            var value=(JObject)old.Value.DeepClone();value["skills"]=new JArray();
+            PublishMenu(key,actor,client.NextMenuRevision(ObservatoryId,ObservatoryVersion,key,actor),value);
         }
     }
-
     bool MenuExercise(string op, JObject row)
     {
         if (!menuEnabled) return false;
@@ -112,13 +62,11 @@ public sealed partial class CarrierPlayer
 
     void DrawMenu()
     {
-        if (!menuEnabled || Device == null || ActiveDeviceActivity() == null) return;
+        if (!menuEnabled || Scope == null || ActiveDeviceActivity() == null) return;
         GUILayout.BeginHorizontal();
         foreach (var actor in new[] {"character:player","character:companion"}) {
             if (!GUILayout.Button("Publish " + actor + " menu")) continue;
-            string activity = ActiveDeviceActivity();
-            var next = menus.TryGetValue(("battle-menu",actor),out var prior) && prior.Activity == activity ?
-                prior.Revision + 1 : 1;
+            var next = client.NextMenuRevision(ObservatoryId,ObservatoryVersion,"battle-menu",actor);
             PublishMenu("battle-menu",actor,next,new JObject {["skills"]=new JArray("align","seal")});
         }
         GUILayout.EndHorizontal();

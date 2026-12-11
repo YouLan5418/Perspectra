@@ -1,0 +1,14 @@
+; Native Carrier Client Kit example. No add-ons required.
+config_version=5
+
+[application]
+config/name="Perspectra Native Carrier"
+run/main_scene="res://demo/main.tscn"
+
+[display]
+window/size/viewport_width=1000
+window/size/viewport_height=720
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
