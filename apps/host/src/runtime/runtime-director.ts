@@ -9,10 +9,18 @@ import {
   type WorldAddress,
   type WorldJsonObject,
 } from '@perspectra/sdk/contracts'
-import { runtimeCreationDefinition, type PackTimeThreshold } from '@perspectra/sdk'
+import { runtimeCreationDefinition, type PackTimeThreshold, type GeneratedActivity } from '@perspectra/sdk'
 import type { CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { tableActivity } from './encounter-tables.ts'
 import { lockedPackAsset } from './pack-modules.ts'
+import {
+  batchIds,
+  checkedDirectorBatch,
+  mountDirectorBatch,
+  questBindings,
+  type DirectorBatch,
+  type DirectorQuestBinding,
+} from './runtime-director-batch.ts'
 
 const limitedId = /^[a-z][a-z0-9-]{0,22}$/u
 const requestId = /^[A-Za-z0-9_:-]{1,100}$/u
@@ -23,8 +31,10 @@ export interface DirectorPolicy {
   readonly dayKey: string
   readonly slotKey: string
   readonly slots: readonly string[]
+  readonly questBindings: readonly DirectorQuestBinding[]
+  readonly allowPrivateDefaults: boolean
 }
-export interface DirectorProposal extends WorldJsonObject {
+export interface LegacyDirectorProposal extends WorldJsonObject {
   id: string
   key: string
   locationName: string
@@ -35,6 +45,10 @@ export interface DirectorProposal extends WorldJsonObject {
   day: number
   slot: string
   announcement: string
+}
+export type DirectorProposal = LegacyDirectorProposal | DirectorBatch
+export function isDirectorBatch(proposal: DirectorProposal): proposal is DirectorBatch {
+  return proposal.version === 2
 }
 export interface DirectorTarget extends WorldJsonObject {
   address: string
@@ -59,7 +73,7 @@ export type DirectorPublicationResult = DirectorPublicationReceipt & {
 export interface DirectorSchedule {
   readonly id: string
   readonly location: string
-  readonly npcId: string
+  readonly npcId?: string
   readonly observation: string
   readonly clock: PackTimeThreshold
   readonly activation: { readonly afterWorldSeq: number; readonly day: number; readonly slot: string }
@@ -74,7 +88,10 @@ export function directorPolicy(packPath: string, pack: CompiledWorldPackV5): Dir
   const p: unknown = JSON.parse(lockedPackAsset(packPath, pack, policyAsset))
   if (
     !isJsonObject(p) ||
-    Object.keys(p).sort().join() !== 'dayKey,slotKey,slots,template' ||
+    Object.keys(p).some(
+      key => !['dayKey', 'slotKey', 'slots', 'template', 'questBindings', 'allowPrivateDefaults'].includes(key),
+    ) ||
+    (p.allowPrivateDefaults !== undefined && typeof p.allowPrivateDefaults !== 'boolean') ||
     p.template !== template ||
     !wording(p.dayKey, 80) ||
     !wording(p.slotKey, 80) ||
@@ -86,10 +103,31 @@ export function directorPolicy(packPath: string, pack: CompiledWorldPackV5): Dir
     new Set(p.slots).size !== p.slots.length
   )
     throw new TypeError('无效的 director.json：需要明确日历与已安装的委托模板')
-  return { dayKey: p.dayKey, slotKey: p.slotKey, slots: p.slots as string[] }
+  return {
+    dayKey: p.dayKey,
+    slotKey: p.slotKey,
+    slots: p.slots as string[],
+    allowPrivateDefaults: p.allowPrivateDefaults === true,
+    questBindings: questBindings(p.questBindings),
+  }
+}
+const calendarPolicy = (policy: DirectorPolicy) => ({
+  dayKey: policy.dayKey,
+  slotKey: policy.slotKey,
+  slots: [...policy.slots],
+})
+export function directorStatusHidden(
+  policy: DirectorPolicy,
+  privateStatuses: readonly { alwaysKnown: boolean; playerTruth: boolean }[],
+) {
+  return (
+    privateStatuses.length > 0 &&
+    (!policy.allowPrivateDefaults || privateStatuses.some(s => s.alwaysKnown || s.playerTruth))
+  )
 }
 
 export function checkedDirectorProposal(value: unknown): DirectorProposal {
+  if (isJsonObject(value) && Object.hasOwn(value, 'version')) return checkedDirectorBatch(value)
   const keys = [...Object.keys(textLimits), 'day']
   if (
     !isJsonObject(value) ||
@@ -101,28 +139,21 @@ export function checkedDirectorProposal(value: unknown): DirectorProposal {
     Number(value.day) < 1
   )
     throw new TypeError('导演提案只接受四类新增内容；请检查标识、名称、文案和日期')
-  return structuredClone(value) as DirectorProposal
+  return structuredClone(value) as LegacyDirectorProposal
 }
-export function directorIds(key: string) {
-  return {
-    location: 'location:director-' + key,
-    character: 'character:director-' + key,
-    scene: 'scene:director-' + key,
-    event: 'director.' + key,
-    activity: 'director-' + key,
-  }
-}
+export const directorIds = batchIds
 export function directorTarget(
   address: WorldAddress,
   instance: string,
   snapshot: Pick<WorldRoundSnapshot, 'head' | 'manifestHash'>,
+  revision: string = snapshot.manifestHash,
 ): DirectorTarget {
   return {
     address: worldAddressKey(address),
     instance,
     headSeq: snapshot.head.headSeq,
     headHash: snapshot.head.eventHash,
-    revision: snapshot.manifestHash,
+    revision,
   }
 }
 export function directorOwner(address: WorldAddress, id: string) {
@@ -134,6 +165,14 @@ export function directorHash(value: WorldJsonObject) {
 export function sameDirectorData(a: WorldJsonObject, b: WorldJsonObject) {
   return directorHash(a) === directorHash(b)
 }
+/** The runtime content revision includes activity/event-only batches without redefining the Core manifest hash. */
+export function directorContentRevision(manifestHash: string, rows: readonly StoredDefinition[]): string {
+  if (!rows.some(row => row.definition.resolved?.version === 2)) return manifestHash
+  return hashWorldJson('runtime-director-content/v2', [
+    manifestHash,
+    ...rows.map(({ headSeq, definition }) => [headSeq, definition.proposalHash ?? directorHash(definition.proposal)]),
+  ])
+}
 /** Scope and replay come from the chosen SQLite branch prefix, not a process-local ticket. */
 export function directorReceipt(
   store: WorldStore,
@@ -144,12 +183,15 @@ export function directorReceipt(
     requestId: row.definition.requestId,
     proposalHash: row.definition.proposalHash ?? directorHash(row.definition.proposal),
     headSeq: row.headSeq,
-    revision: store.readManifest(address, row.headSeq)!.manifestHash,
+    revision: directorContentRevision(
+      store.readManifest(address, row.headSeq)!.manifestHash,
+      store.runtimeContent(address, row.headSeq),
+    ),
   }
 }
 
 export function directorPublication(
-  proposal: DirectorProposal,
+  proposal: LegacyDirectorProposal,
   policy: DirectorPolicy,
   snapshot: WorldRoundSnapshot,
   entries: readonly StoredDefinition[],
@@ -197,7 +239,7 @@ export function directorPublication(
       resolved: {
         version: 1,
         template,
-        clock: { ...policy, slots: [...policy.slots], at: { day: proposal.day, slot: proposal.slot } },
+        clock: { ...calendarPolicy(policy), at: { day: proposal.day, slot: proposal.slot } },
         announcement: proposal.announcement,
         activityTitle: proposal.activityTitle,
         quest: proposal.quest,
@@ -224,12 +266,24 @@ export function directorPublication(
 export function directorContent(
   entries: readonly StoredDefinition[],
   policy: DirectorPolicy,
+  player: string,
   occurred: (id: string) => boolean,
-) {
-  return entries.map(row => {
+): { entries: (GeneratedActivity & { readonly generator: string })[]; schedules: DirectorSchedule[] } {
+  const result: { entries: (GeneratedActivity & { readonly generator: string })[]; schedules: DirectorSchedule[] } = {
+    entries: [],
+    schedules: [],
+  }
+  for (const row of entries) {
     const data = checkedDirectorProposal(row.definition.proposal)
-    const ids = directorIds(data.key)
     const resolved = row.definition.resolved
+    if (isDirectorBatch(data)) {
+      if (!resolved) throw new TypeError('V2 运行时存档缺少解析后增量')
+      const mounted = mountDirectorBatch(resolved, row.definition.activation, row.headSeq, policy, player, occurred)
+      result.entries.push(...mounted.entries)
+      result.schedules.push(...mounted.schedules)
+      continue
+    }
+    const ids = directorIds(data.key)
     if (
       resolved &&
       (resolved.version !== 1 ||
@@ -239,8 +293,7 @@ export function directorContent(
         !wording(resolved.activityTitle, textLimits.activityTitle) ||
         !wording(resolved.quest, textLimits.quest) ||
         !sameDirectorData(resolved.clock, {
-          ...policy,
-          slots: [...policy.slots],
+          ...calendarPolicy(policy),
           at: { day: data.day, slot: data.slot },
         }))
     )
@@ -254,7 +307,7 @@ export function directorContent(
       location: ids.location,
       npcId: ids.character,
       observation: resolved ? (resolved.announcement as string) : data.announcement,
-      clock: { ...policy, at: { day: data.day, slot: data.slot } },
+      clock: { ...calendarPolicy(policy), at: { day: data.day, slot: data.slot } },
       activation: { afterWorldSeq: row.headSeq, day, slot },
     }
     const activity = tableActivity(
@@ -273,22 +326,21 @@ export function directorContent(
       },
       { locations: [{ id: ids.location, name: data.locationName }], variables: [], events: [] },
     )
-    return {
-      schedule,
-      entry: {
-        key: ids.activity,
-        generator: 'runtime-director',
-        activity: {
-          ...activity,
-          canStart: (world: WorldJsonObject) =>
-            world.locationId === ids.location &&
-            Array.isArray(world.characterIds) &&
-            world.characterIds.includes(ids.character) &&
-            occurred(ids.event),
-        },
+    result.schedules.push(schedule)
+    result.entries.push({
+      key: ids.activity,
+      generator: 'runtime-director',
+      activity: {
+        ...activity,
+        canStart: (world: WorldJsonObject) =>
+          world.locationId === ids.location &&
+          Array.isArray(world.characterIds) &&
+          world.characterIds.includes(ids.character) &&
+          occurred(ids.event),
       },
-    }
-  })
+    })
+  }
+  return result
 }
 
 type Preview = {

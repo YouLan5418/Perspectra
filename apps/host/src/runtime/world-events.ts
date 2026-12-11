@@ -1036,7 +1036,7 @@ export class WorldEventRuntime {
       if (
         this.occurrences.has(schedule.id) ||
         !snapshot.manifest.locations.some(location => location.locationId === schedule.location) ||
-        currentCharacterLifecycle(snapshot.events, schedule.npcId) !== 'active'
+        (schedule.npcId !== undefined && currentCharacterLifecycle(snapshot.events, schedule.npcId) !== 'active')
       )
         continue
       const crossing = firstPackTimeCrossing(snapshot.events, schedule.clock, () => {}, {

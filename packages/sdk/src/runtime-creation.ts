@@ -1,6 +1,9 @@
 /** Installed definitions only. This is not authorization to inspect or change a saved world. */
 export const runtimeCreationDefinition = {
   version: 1,
+  operationVersion: 2,
+  operationKinds: ['append-location', 'append-character', 'instantiate-activity', 'schedule-world-event'],
+  maxOperations: 8,
   template: 'encounter-quest/v1',
   policyAsset: 'director.json',
   proposedKinds: ['append-location', 'append-npc', 'instantiate-quest', 'schedule-world-event'],

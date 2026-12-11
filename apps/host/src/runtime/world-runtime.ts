@@ -140,6 +140,7 @@ import {
   type StoredWorldEvent,
   playerRoundNumber,
   knownStatusView,
+  isJsonObject,
   type WorldJsonObject,
   type WorldAddress,
 } from '@perspectra/sdk/contracts'
@@ -178,18 +179,22 @@ import { CORE_MEMORY_ID, llmTimeoutMs, type HostSeams, type ModelOptions } from 
 import { playerSchedulerSummary } from './scheduler-result.ts'
 import {
   directorContent,
+  directorContentRevision,
   directorIds,
   directorOwner,
   directorPolicy,
   directorPublication,
   directorReceipt,
   directorTarget,
+  directorStatusHidden,
+  isDirectorBatch,
   sameDirectorData,
   type DirectorCommitRequest,
   type DirectorPolicy,
   type DirectorProposal,
   type DirectorPublicationReceipt,
 } from './runtime-director.ts'
+import { prepareDirectorBatch } from './runtime-director-batch.ts'
 import { createWorldReader } from './world-reader.ts'
 import type { WorldInstanceScope } from '@perspectra/core/runtime'
 import {
@@ -807,9 +812,12 @@ export class WorldHostCore implements HostRuntime {
       this.#options.candidate ||
       this.#closing ||
       this.#gameplay.native ||
-      this.#gameplay.status?.statuses.some(status => status.owner === 'character')
+      directorStatusHidden(
+        this.#directorPolicy,
+        this.#gameplay.status?.statuses.filter(status => status.owner === 'character') ?? [],
+      )
     )
-      throw new TypeError('当前未授权，或此包含有 Phase 0 不支持的原生玩法或角色私有数值')
+      throw new TypeError('当前未授权，或此包使用原生玩法／未授权初始化的角色私有数值')
     return this.#directorPolicy
   }
 
@@ -823,9 +831,16 @@ export class WorldHostCore implements HostRuntime {
         scope: 'selected-storyline',
         templates: [runtimeCreationDefinition.template],
         definition: runtimeCreationDefinition,
-        calendar: { ...policy },
+        calendar: { dayKey: policy.dayKey, slotKey: policy.slotKey, slots: [...policy.slots] },
+        resultPoints: policy.questBindings.map(binding => ({
+          id: binding.id,
+          keyItemId: binding.keyItemId,
+          completedFlag: binding.completedFlag,
+          rewardKey: binding.rewardKey,
+          reward: binding.reward,
+        })),
         authoredPack: this.#packHash,
-        revision: manifest.manifestHash,
+        revision: directorContentRevision(manifest.manifestHash, store.runtimeContent(this.#address)),
         externalReviewRequired: store.hasUnsettledExternalActions(this.#address),
         savedRequests: store.runtimeContent(this.#address).map(row => row.definition.requestId),
       }
@@ -862,17 +877,30 @@ export class WorldHostCore implements HostRuntime {
       if (prior && !sameDirectorData(prior.definition.proposal, proposal))
         throw new TypeError('同一提案 ID 不可改变内容')
       if (!prior) this.#checkDirectorPublication(proposal, policy, snapshot, receipts)
-      const summary = {
-        ...directorIds(proposal.key),
-        locationName: proposal.locationName,
-        characterName: proposal.characterName,
-        activityTitle: proposal.activityTitle,
-        due: { day: proposal.day, slot: proposal.slot },
-        audience: 'same-scene',
-        wake: false,
-      } satisfies WorldJsonObject
+      const summary = isDirectorBatch(proposal)
+        ? {
+            request: proposal.id,
+            version: proposal.version,
+            operations: proposal.operations,
+            audience: 'same-scene',
+            wake: false,
+          }
+        : ({
+            ...directorIds(proposal.key),
+            locationName: proposal.locationName,
+            characterName: proposal.characterName,
+            activityTitle: proposal.activityTitle,
+            due: { day: proposal.day, slot: proposal.slot },
+            audience: 'same-scene',
+            wake: false,
+          } satisfies WorldJsonObject)
       return {
-        target: directorTarget(this.#address, this.generation, snapshot),
+        target: directorTarget(
+          this.#address,
+          this.generation,
+          snapshot,
+          directorContentRevision(record.manifestHash, receipts),
+        ),
         summary,
         ...(prior
           ? {
@@ -892,6 +920,46 @@ export class WorldHostCore implements HostRuntime {
     snapshot: WorldRoundSnapshot,
     receipts: ReturnType<WorldStore['runtimeContent']>,
   ) {
+    if (isDirectorBatch(proposal)) {
+      if (receipts.length >= runtimeCreationDefinition.maxBatches) throw new TypeError('已用满 8 项额度')
+      const status = this.#gameplay.status
+      const usedPoints = new Set(
+        receipts.flatMap(({ definition }) => {
+          const activities = definition.resolved?.version === 2 ? definition.resolved.activities : undefined
+          if (!Array.isArray(activities)) return []
+          return activities.flatMap(row =>
+            isJsonObject(row) && isJsonObject(row.result) && typeof row.result.id === 'string' ? [row.result.id] : [],
+          )
+        }),
+      )
+      return prepareDirectorBatch(proposal, policy, snapshot, {
+        activityExists: key => this.#activitySource?.entries.some(entry => entry.key === key) === true,
+        eventExists: id => this.#worldEvents?.hasRule(id) === true,
+        resolveQuest: point => {
+          const binding = policy.questBindings.find(row => row.id === point)
+          const declared = (key: string, type: string) =>
+            status?.statuses.some(
+              row =>
+                row.key === key && row.owner === 'public' && row.type === type && row.alwaysKnown && !row.activities,
+            )
+          if (
+            !binding ||
+            !snapshot.manifest.entities.some(row => row.entityId === binding.keyItemId) ||
+            !declared(binding.completedFlag, 'boolean') ||
+            !declared(binding.rewardKey, 'number')
+          )
+            throw new TypeError('结果点、钥匙物件或奖励必须由基础包声明')
+          if (usedPoints.has(point)) throw new TypeError('此分支已使用该委托结果点')
+          if (status?.truth(snapshot.events).public[binding.completedFlag] !== false)
+            throw new TypeError('结果点已结算，或基础包未初始化结果标记')
+          usedPoints.add(point)
+          return binding
+        },
+        defaultStatus: ids => status?.directorDefaults(snapshot.events, ids),
+      })
+    }
+    if (this.#gameplay.status?.statuses.some(status => status.owner === 'character'))
+      throw new TypeError('角色私有数值需要 V2 初始化；不能提交旧式四元组')
     const ids = directorIds(proposal.key)
     if (
       this.#activitySource?.entries.some(entry => entry.key === ids.activity) ||
@@ -949,7 +1017,17 @@ export class WorldHostCore implements HostRuntime {
             // Recheck under Core's writer lease, not just while the owner was reading the preview.
             if (reader.hasUnsettledExternalActions(this.#address))
               throw new HostBusyError('还有外部动作或结算待核对；先处理原回执，再发布。')
-            if (!sameDirectorData(request.target, directorTarget(this.#address, this.generation, snapshot)))
+            if (
+              !sameDirectorData(
+                request.target,
+                directorTarget(
+                  this.#address,
+                  this.generation,
+                  snapshot,
+                  directorContentRevision(snapshot.manifestHash, receipts),
+                ),
+              )
+            )
               throw new TypeError('世界已经改变，请重新预检')
             return this.#checkDirectorPublication(request.proposal, policy, snapshot, receipts)
           },
@@ -1236,10 +1314,17 @@ export class WorldHostCore implements HostRuntime {
         store.close()
       }
     }
-    const additions = policy ? directorContent(records, policy, id => eventsRuntime?.hasOccurred(id) === true) : []
+    const additions = policy
+      ? directorContent(
+          records,
+          policy,
+          String(compiled.manifest.playerBindings[0]!.characterId),
+          id => eventsRuntime?.hasOccurred(id) === true,
+        )
+      : { entries: [], schedules: [] }
     const activitySource = loadActivitySource(options.packPath, pack, [
       ...(generated?.activities ?? []),
-      ...additions.map(a => a.entry),
+      ...additions.entries,
     ])
     const intentEnabled =
       (compiled.manifest as { readonly playerInputPolicy?: { readonly version: string } }).playerInputPolicy
@@ -1477,7 +1562,7 @@ export class WorldHostCore implements HostRuntime {
         runtime.#pacingEnabled =
           options.pacingEnabled ?? readPacingPreference(options.logicalDirectory ?? options.dataDirectory)
       await runtime.#openWakeups()
-      if (generated?.worldEvents || additions.length || modules?.requirements.length) {
+      if (generated?.worldEvents || additions.schedules.length || modules?.requirements.length) {
         const store = new WorldStore(resolve(runtime.#dataDirectory, 'world.sqlite'))
         try {
           const excluded = new Set((generated?.gameplay ?? []).flatMap(g => g.states?.map(s => s.key) ?? []))
@@ -1492,7 +1577,7 @@ export class WorldHostCore implements HostRuntime {
             status,
             excluded,
             compiled.manifest.plugins.some(plugin => plugin.pluginId === 'builtin:agent-context'),
-            additions.map(addition => addition.schedule),
+            additions.schedules,
           )
           if (modules) {
             modules.readQuarantinedCapabilities = () => service.quarantinedCapabilities()

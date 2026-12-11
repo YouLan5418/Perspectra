@@ -21,6 +21,8 @@ export interface RuntimeContentAuthority extends WorldJsonObject {
   locations: WorldJsonObject[]
   characters: WorldJsonObject[]
   scenes: WorldJsonObject[]
+  memberships?: WorldJsonObject[]
+  statusDefaults?: WorldJsonObject
 }
 
 export function runtimeContentRecord(value: WorldJsonObject): RuntimeContentAuthority {
@@ -36,6 +38,16 @@ export function runtimeContentRecord(value: WorldJsonObject): RuntimeContentAuth
     ![row.locations, row.characters, row.scenes].every(list => Array.isArray(list) && list.every(isJsonObject))
   ) {
     throw new TypeError('Invalid runtime content authority')
+  }
+  if (row.resolved?.version === 2) {
+    if (
+      !Array.isArray(row.memberships) ||
+      !row.memberships.every(isJsonObject) ||
+      (row.statusDefaults !== undefined && !isJsonObject(row.statusDefaults))
+    )
+      throw new TypeError('Invalid runtime content initializers')
+  } else if (row.memberships !== undefined || row.statusDefaults !== undefined) {
+    throw new TypeError('Extended initializers require runtime content format 2')
   }
   return row
 }
@@ -64,6 +76,55 @@ export function appendRuntimeContent(
     }
     next[key] = [...prior, ...addition[key]]
   }
+  if (addition.resolved?.version === 2) {
+    const priorScenes = new Map((manifest.scenes as WorldJsonObject[]).map(scene => [scene.sceneId, scene.locationId]))
+    const locations = new Set(addition.locations.map(location => location.locationId))
+    const populated = new Set<unknown>()
+    const newCharacters = new Map<unknown, unknown>(addition.characters.map(c => [c.characterId, c.locationId]))
+    const seen = new Set<unknown>()
+    const checkMember = (id: unknown, locationId: unknown) => {
+      if (typeof id !== 'string' || !newCharacters.has(id) || newCharacters.get(id) !== locationId || seen.has(id))
+        throw new TypeError('Initial scene membership does not match an added character')
+      seen.add(id)
+    }
+    for (const scene of addition.scenes) {
+      if (
+        !locations.has(scene.locationId) ||
+        populated.has(scene.locationId) ||
+        scene.lifecycle !== 'active' ||
+        !Array.isArray(scene.participantIds)
+      )
+        throw new TypeError('Invalid new scene location or participants')
+      populated.add(scene.locationId)
+      for (const id of scene.participantIds) checkMember(id, scene.locationId)
+    }
+    if (populated.size !== locations.size) throw new TypeError('Missing scene for an added location')
+    for (const member of addition.memberships!) {
+      if (
+        !priorScenes.has(member.sceneId) ||
+        (member.activate !== undefined && member.activate !== true) ||
+        Object.keys(member).some(key => !['sceneId', 'characterId', 'activate'].includes(key))
+      )
+        throw new TypeError('Invalid existing scene membership')
+      checkMember(member.characterId, priorScenes.get(member.sceneId))
+    }
+    if (seen.size !== newCharacters.size) throw new TypeError('Missing scene for an added character')
+    if (addition.statusDefaults) {
+      const { source, changes, reveals } = addition.statusDefaults
+      if (
+        Object.keys(addition.statusDefaults).length !== 3 ||
+        !isJsonObject(source) ||
+        source.kind !== 'initial' ||
+        Object.keys(source).length !== 1 ||
+        !Array.isArray(changes) ||
+        !changes.length ||
+        !Array.isArray(reveals) ||
+        !changes.every(c => isJsonObject(c) && newCharacters.has(c.holderId)) ||
+        !reveals.every(c => isJsonObject(c) && c.observerId === c.holderId && newCharacters.has(c.holderId))
+      )
+        throw new TypeError('Runtime defaults may initialize only their own new characters')
+    }
+  }
   return { manifest: next, manifestHash: hashWorldJson('compiled-world-manifest', next) }
 }
 
@@ -76,6 +137,11 @@ export function checkRuntimeInitializers(events: readonly WorldEventDraft[], rec
       if (typeof sceneId !== 'string') throw new TypeError('Runtime scene ID must be a string')
       return ['scene.upsert', { sceneId, value }] as const
     }),
+    ...(record.memberships ?? []).flatMap(({ sceneId, characterId, activate }) => [
+      ...(activate ? [['scene.activated', { sceneId: sceneId! }] as const] : []),
+      ['scene.member_joined', { sceneId: sceneId!, characterId: characterId! }] as const,
+    ]),
+    ...(record.statusDefaults ? [['status.updated', record.statusDefaults] as const] : []),
   ]
   if (
     events.length !== expected.length + 1 ||

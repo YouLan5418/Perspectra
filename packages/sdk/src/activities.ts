@@ -13,8 +13,8 @@ export interface ActivityHooks {
   readonly definition: WorldJsonObject
   /** 持久状态中允许出现的阶段名列表，读档数据兼容校验按此核对。 */
   readonly phases?: readonly string[]
-  /** Pure admission. Providing it does not nominate an automatic start. */
-  canStart?(world: WorldJsonObject): boolean
+  /** Pure admission. When provided, publicStatus contains only current public values known to the player. */
+  canStart?(world: WorldJsonObject, publicStatus?: WorldJsonObject | null): boolean
   initialize(input: WorldJsonObject, random: () => number): WorldJsonObject
   policy(scoped: WorldJsonObject, actorId: string): WorldJsonObject
   resolve(
@@ -53,7 +53,7 @@ export interface ActivityInstance {
   readonly definition: unknown
   readonly hasAutoStart: boolean
   /** Pure eligibility from the player-visible world. Its presence never nominates an automatic start. */
-  readonly canStart?: (world: WorldJsonObject) => boolean
+  readonly canStart?: (world: WorldJsonObject, publicStatus?: WorldJsonObject | null) => boolean
   hasResume(): boolean
   /** Random draws are recorded by the core and expire when this synchronous call returns. */
   initialize(input: WorldJsonObject, random: () => number): unknown

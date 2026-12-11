@@ -938,7 +938,8 @@ export class ActivityRuntime {
     if (current?.game.active || current?.suspendedTurn !== undefined) return undefined
     const truth = snapshot.truth(this.status) ?? this.#bindings.native?.truth(snapshot.events) ?? null
     const world = snapshot.worldView(this.playerId)
-    if (this.#mechanism.canStart && !this.#mechanism.canStart(world)) return undefined
+    if (this.#mechanism.canStart && !this.#mechanism.canStart(world, this.#startPublic(snapshot.events)))
+      return undefined
     const previous = current ? this.scoped(structuredClone(current), this.playerId) : null
     const output = this.#mechanism.autoStart(truth, world, previous)
     return parseActivityAutoStart(output, this.participantSelection)
@@ -1227,8 +1228,20 @@ export class ActivityRuntime {
     return effects
   }
 
+  #startPublic(events: readonly RulebookEvent[]): WorldJsonObject | null {
+    // Admission predicates do not learn other actors' state or unrevealed public facts.
+    return this.status
+      ? Object.fromEntries(
+          this.status
+            .known(events, this.playerId)
+            .filter(status => status.holderId === null && status.current)
+            .map(status => [status.key, status.value]),
+        )
+      : null
+  }
   #startAllowed(snapshot: ActivityWorld, manual: boolean): boolean {
-    if (this.#mechanism.canStart) return this.#mechanism.canStart(snapshot.worldView(this.playerId))
+    if (this.#mechanism.canStart)
+      return this.#mechanism.canStart(snapshot.worldView(this.playerId), this.#startPublic(snapshot.events))
     // Older scripts used the nomination conditions for manual starts too.
     return !manual || this.autoStartCandidate(snapshot)?.met !== false
   }

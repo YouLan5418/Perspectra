@@ -54,3 +54,68 @@ globalThis.statusScript = {
 }
 `.trimStart())
 }
+
+// Public Phase 1 slice. These facts and interaction rules belong to the immutable authored pack.
+export const greenhouseNpc = 'character:director-greenhouse-guide'
+export const greenhouseLocation = 'location:director-greenhouse'
+export const greenhouseKeyItem = 'entity:water-valve-key'
+export const greenhouseBatch = {
+  version: 2,
+  id: 'greenhouse-quest-phase1',
+  operations: [
+    { kind: 'append-location', key: 'greenhouse', name: '旧温室' },
+    { kind: 'append-character', key: 'greenhouse-guide', name: '园艺社学姐', locationId: greenhouseLocation,
+      portrayal: '园艺社学姐，负责温室，只依据自己的见闻说话。' },
+    { kind: 'schedule-world-event', key: 'greenhouse-opening', locationId: greenhouseLocation,
+      day: 2, slot: '午后', observation: '温室开放了，找到水阀钥匙就可以帮忙。' },
+    { kind: 'instantiate-activity', key: 'greenhouse-quest', title: '温室委托', quest: '帮学姐打开水阀',
+      locationId: greenhouseLocation, characterId: greenhouseNpc, template: 'encounter-quest/v1',
+      eventId: 'director.greenhouse-opening', resultPoint: 'greenhouse-water-restored' },
+  ],
+} satisfies import('../../apps/host/src/runtime/runtime-director.ts').DirectorProposal
+
+export function makeGreenhousePhase1Pack(pack: string) {
+  makeGreenhouseDemoPack(pack)
+  const json = (file: string, value: unknown) => writeFileSync(join(pack, file), JSON.stringify(value, null, 2) + '\n')
+  const read = (file: string) => JSON.parse(readFileSync(join(pack, file), 'utf8'))
+  const entities = read('entities.json')
+  entities.entities.push({ entityId: greenhouseKeyItem, kind: 'key', name: '水阀钥匙', locationId: 'location:back-room' })
+  json('entities.json', entities)
+  json('director.json', {
+    ...read('director.json'),
+    allowPrivateDefaults: true,
+    questBindings: [{ id: 'greenhouse-water-restored', keyItemId: greenhouseKeyItem,
+      completedFlag: 'greenhouse-unlocked', rewardKey: 'garden-stamps', reward: 1 }],
+  })
+  const empty = { type: 'object', properties: {}, additionalProperties: false }
+  writeFileSync(join(pack, 'scripts/status.js'), [
+    'globalThis.statusScript = {',
+    '  definition: ' + JSON.stringify({ statuses: [
+      { key: 'day', label: '天数', owner: 'public', type: 'number', alwaysKnown: true, bar: true },
+      { key: 'slot', label: '时段', owner: 'public', type: 'string', alwaysKnown: true, bar: true },
+      { key: 'greenhouse-unlocked', label: '温室已解锁', owner: 'public', type: 'boolean', alwaysKnown: true, bar: true },
+      { key: 'garden-stamps', label: '园艺纪念章', owner: 'public', type: 'number', alwaysKnown: true, bar: true },
+      { key: 'private-garden-skill', label: '本人园艺经验', owner: 'character', type: 'number' },
+    ], operations: [
+      { id: 'fast-forward', label: '快进到两天后的深夜', actors: 'player', schema: empty },
+      { id: 'take-key', label: '找出水阀钥匙', actors: 'player', targets: [greenhouseKeyItem], schema: empty },
+    ] }) + ',',
+    '  initialize(ids) { return { public: { day: 1, slot: "清晨", "greenhouse-unlocked": false, "garden-stamps": 0 },',
+    '    characters: Object.fromEntries(ids.map(id => [id, { "private-garden-skill":',
+    '      id === "character:player" ? 701 : id.startsWith("character:director-") ? 7 : 59 }])) }; },',
+    '  policy(_known, actorId, place) {',
+    '    if (actorId !== "character:player") return { operations: [] };',
+    '    const keys = place.items.filter(item => item.entityId === "' + greenhouseKeyItem + '" && item.holderId === null);',
+    '    return { operations: ["fast-forward", "take-key"], targets: { "take-key": keys.map(item => item.entityId) } };',
+    '  },',
+    '  resolve(truth, actor, op, _args, world, target) {',
+    '    if (op === "fast-forward") return { changes: [{ holderId: null, key: "day", value: truth.public.day + 2 },',
+    '          { holderId: null, key: "slot", value: "深夜" }], reveals: [], description: "你跳到了两天后的深夜。", audience: "self" };',
+    '    if (op !== "take-key" || !world.items.current.some(item => item.entityId === target && item.holderId === null))',
+    '      return { rejectReason: "没有可取的水阀钥匙。" };',
+    '    return { changes: [], reveals: [], items: [{ entityId: target, to: { holderId: actor } }],',
+    '      description: "你找到了水阀钥匙。", audience: "scene" };',
+    '  },',
+    '};',
+  ].join('\n'))
+}

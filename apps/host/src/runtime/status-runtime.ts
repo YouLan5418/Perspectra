@@ -101,6 +101,8 @@ export class StatusRuntime {
   readonly #mechanism: StatusInstance
   readonly #state: StatusState
   readonly #characterIds: readonly string[]
+  readonly #statusEntities: readonly { entityId: string; name?: string }[]
+  readonly #statusLocations: readonly string[] | undefined
   readonly #entityNames: ReadonlyMap<string, string>
   readonly #policyErrors = new Map<string, string>()
   constructor(
@@ -111,6 +113,8 @@ export class StatusRuntime {
   ) {
     this.#mechanism = mechanism
     this.#characterIds = [...characterIds]
+    this.#statusEntities = entities
+    this.#statusLocations = locationIds
     this.#entityNames = new Map(entities.map(e => [e.entityId, e.name ?? e.entityId]))
     this.#state = new StatusState(mechanism.definition, characterIds, entities, locationIds)
   }
@@ -201,6 +205,32 @@ export class StatusRuntime {
   }
   initialEvent() {
     return this.#state.initialEvent(this.#mechanism.initialize(this.#characterIds))
+  }
+  /** Snapshot-only preflight: reuse the locked initializer and persist defaults only for added holders.
+   * No current state or actor metadata other than the declared IDs is provided to the initializer. */
+  directorDefaults(events: readonly RulebookEvent[], newIds: readonly string[]): WorldJsonObject | undefined {
+    const owned = this.statuses.filter(status => status.owner === 'character')
+    if (!newIds.length || !owned.length) return undefined
+    if (owned.some(status => status.alwaysKnown || status.playerTruth))
+      throw new TypeError('运行时角色只允许初始化不会公开投影的角色私有状态')
+    const characters = [...this.#characterIds, ...newIds]
+    const validation = new StatusState(
+      this.#mechanism.definition,
+      characters,
+      this.#statusEntities,
+      this.#statusLocations,
+    )
+    const initial = statusData(validation.initialEvent(this.#mechanism.initialize(characters)))
+    const changes = initial.changes.filter(change => change.holderId !== null && newIds.includes(change.holderId))
+    const data: StatusEventData = {
+      source: { kind: 'initial' },
+      changes,
+      reveals: changes.map(({ holderId, key, value }) => ({ observerId: holderId!, holderId, key, value })),
+    }
+    validation.validate(events, data, newIds)
+    const output = data as unknown as WorldJsonObject
+    validation.validateSnapshot([...events, { eventType: 'status.updated', eventVersion: 1, data: output }])
+    return output
   }
   /** The foreground activity's key when this actor takes part in it; status operations scoped to that
    * activity are offered and executed only then, and recorded with this key. */

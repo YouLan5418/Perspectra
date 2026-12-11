@@ -37,3 +37,40 @@ node ./node_modules/vitest/vitest.mjs run --config vitest.config.ts --configLoad
 ```
 
 测试通过真实 Host HTTP 验证开始前没有变化、确认后正常进场和 NPC 回话、等待日历跨越后手动委托、重开去重，以及按三个故事节点恢复。新增验收另用真回环 WebSocket 客户端模拟设备，覆盖发送后未知、正式排队后丢失回执、同档重开、旧设备作用域重新配对、一次结算及跨档拒绝；注入加载失败证明恢复无需二次初始化，Web SSE 保持连接并收到新快照。这些测试不是 Unity/Godot 真机、真实模型试玩、强制杀进程或公开发行包验收。
+
+## Phase 1：找钥匙 → 温室委托 → 解锁
+
+```powershell
+node --import tsx examples/runtime-creation/run-demo.ts --phase1
+```
+
+打开终端显示的试玩链接。发布前可以先在网页写一句草稿。回到终端输入「确认」后，网页会自动出现「前往 旧温室」。
+
+1. 去旧温室，向园艺社学姐说一句；桩模型会用她自己的角色上下文回应。
+2. 在温室点「快进到两天后的深夜」，见到开放公告。公告不会自动唤醒学姐或开始活动；未持钥匙时仍不能开始。
+3. 去后室点「找出水阀钥匙」，确认物品进背包，再回旧温室。
+4. 「开始 温室委托」→「抽取候选」→「接受委托」→「交付委托」。状态栏显示「温室已解锁」「园艺纪念章 1」。离开活动后不会再开放同一结算。钥匙不被没收。
+5. 按回车结束，关闭 Host 和模型桩并删除临时包及存档。
+
+### 作者授权和操作格式
+
+- Phase 1 的提案是 `{version: 2, id, operations}`，每批 1–8 项，每个故事分支至多保有 8 批。支持 `append-location`、`append-character`、`schedule-world-event`、`instantiate-activity`，允许只做一项。显式引用已经登记的 ID 或本批**前面**生成的 ID；标识、模板或任意一个引用失效就不发布整批。完整实例在 [greenhouse.ts](./greenhouse.ts)。
+- 已有地点需有唯一登记的开放场景。新角色加入它，不复制场景或旧角色历史。不新增地图通行规则；移动托管给原有规则。不支持历史改写、退场、写入新脚本、导入素材或改变插件权限。
+- 委托只接受锁定 `director.json` 中 `questBindings` 声明的钥匙物件、结果点 ID、公开解锁旗标和奖励数值。正常玩家拾取给出真实物品归属，不能靠对白拿到钥匙。正常活动裁定同时提交结算证据、旗标和奖励，每个分支只允许一条生成的委托引用同一个结果点；活动进度和该点的解锁旗标共同防止重复领取。公告与活动互不强启。
+- 基础包须明确声明 `allowPrivateDefaults` 才给新增角色运行已有状态初始化器；只追加新增角色自己的默认状态和本人知情记录，不写旧角色的值，也不接受宣告为他人公开可见的角色私有状态。不向新角色复制创建前私聊。原生玩法包的发布仍未开放。
+- Phase 0 已保存的四元组继续可读，旧试玩入口保持不变。纯活动或事件批次可以不改变基础 manifest；有效运行时内容修订仍随确认前进。设备待核对时仍须先收口，不得借发布重建或回退外部副作用。
+
+### 验收
+
+```powershell
+node ./node_modules/vitest/vitest.mjs run --config vitest.config.ts --configLoader runner --no-cache --maxWorkers=2 tests/scenarios/runtime-director.test.ts tests/scenarios/runtime-director-phase0.test.ts tests/scenarios/runtime-director-phase1.test.ts
+```
+
+如需验收真实网页草稿，在本机安装的 Chromium 系浏览器上设置其 exe 路径：
+
+```powershell
+$env:PERSPECTRA_DIRECTOR_CHROME_EXE = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+node ./node_modules/vitest/vitest.mjs run --config vitest.config.ts --configLoader runner --no-cache --maxWorkers=1 tests/scenarios/runtime-director-phase1-browser.test.ts
+```
+
+浏览器用单独的临时配置连接本机 Host，不接触个人浏览器、账号或线上模型。协议部分用旧消息格式的独立 WebSocket 客户端；不把它和 Unity/Godot 画面验收算成同一件事。
