@@ -1,6 +1,7 @@
 import { brandId, type StatusTruth, type WorldAddress, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import {
   currentLocation,
+  closedDirectorLocations,
   currentEntityState,
   currentCharacterLifecycle,
   currentSceneStates,
@@ -62,6 +63,9 @@ export function actorWorldView(
   const scene = withSceneDecisions(worldPath, service => service.decideFromEvents(address, actor, events, asOfWorldSeq))
   return {
     locationId: currentLocation(events, actorId) ?? null,
+    ...(closedDirectorLocations(events).has(currentLocation(events, actorId) ?? '')
+      ? { directorLocationClosed: true }
+      : {}),
     arrivedAtSeq: arrivedAtSeq(events, actorId),
     characterIds: [...scene.observerIds],
     items: characterVisibleItems(manifest, events, actor, scene.observerIds),

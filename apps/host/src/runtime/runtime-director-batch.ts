@@ -1,9 +1,9 @@
 import { committedStatusTruth, type WorldRoundEffects, type WorldRoundSnapshot } from '@perspectra/core'
-import { currentSceneDecisionStates } from '@perspectra/core/kernel'
+import { closedDirectorLocations, currentCharacterLifecycle, currentSceneDecisionStates } from '@perspectra/core/kernel'
 import { hashWorldJson, isJsonObject, type WorldEventDraft, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { runtimeCreationDefinition, type GeneratedActivity } from '@perspectra/sdk'
 import { tableActivity } from './encounter-tables.ts'
-import type { DirectorPolicy, DirectorSchedule } from './runtime-director.ts'
+import { archetypeId, type DirectorPolicy, type DirectorSchedule, type DirectorVisual } from './runtime-director.ts'
 
 const { operationKinds, operationVersion, maxOperations, template, textLimits } = runtimeCreationDefinition
 const shortId = /^[a-z][a-z0-9-]{0,22}$/u
@@ -12,12 +12,13 @@ const ref = /^[A-Za-z0-9_.:/-]{1,128}$/u
 const requestId = /^[A-Za-z0-9_:-]{1,100}$/u
 const source = 'runtime-content/v1'
 
-type Location = WorldJsonObject & { kind: 'append-location'; key: string; name: string }
+type Location = WorldJsonObject & { kind: 'append-location'; key: string; name: string; visualArchetypeId?: string }
 type Character = WorldJsonObject & {
   kind: 'append-character'
   key: string
   name: string
   portrayal: string
+  visualArchetypeId?: string
   locationId: string
 }
 type Schedule = WorldJsonObject & {
@@ -39,7 +40,9 @@ type Commission = WorldJsonObject & {
   resultPoint: string
   eventId?: string
 }
-export type DirectorOperation = Location | Character | Schedule | Commission
+type Close = WorldJsonObject & { kind: 'update-location-access'; key: string; locationId: string; access: 'closed' }
+type Retire = WorldJsonObject & { kind: 'retire-entity'; key: string; characterId: string }
+export type DirectorOperation = Location | Character | Schedule | Commission | Close | Retire
 export type DirectorBatch = WorldJsonObject & { version: 2; id: string; operations: DirectorOperation[] }
 export type DirectorQuestBinding = WorldJsonObject & {
   id: string
@@ -97,14 +100,32 @@ function checkedOperation(value: unknown): DirectorOperation {
     !operationKinds.includes(value.kind as DirectorOperation['kind'])
   )
     throw new TypeError('导演操作或标识无效')
+  const visualField = Object.hasOwn(value, 'visualArchetypeId') ? ['visualArchetypeId'] : []
+  const validVisual = !visualField.length || test(value.visualArchetypeId, archetypeId)
   switch (value.kind) {
+    case 'update-location-access':
+      if (
+        exact(value, ['kind', 'key', 'locationId', 'access']) &&
+        id(value.locationId, 'location:') &&
+        value.access === 'closed'
+      )
+        return value as Close
+      break
+    case 'retire-entity':
+      if (exact(value, ['kind', 'key', 'characterId']) && id(value.characterId, 'character:')) return value as Retire
+      break
     case 'append-location':
-      if (exact(value, ['kind', 'key', 'name']) && wording(value.name, textLimits.locationName))
+      if (
+        exact(value, ['kind', 'key', 'name', ...visualField]) &&
+        validVisual &&
+        wording(value.name, textLimits.locationName)
+      )
         return value as Location
       break
     case 'append-character':
       if (
-        exact(value, ['kind', 'key', 'name', 'portrayal', 'locationId']) &&
+        exact(value, ['kind', 'key', 'name', 'portrayal', 'locationId', ...visualField]) &&
+        validVisual &&
         wording(value.name, textLimits.characterName) &&
         wording(value.portrayal, textLimits.portrayal) &&
         id(value.locationId, 'location:')
@@ -178,13 +199,20 @@ type ResolvedSchedule = WorldJsonObject & {
   slot: string
   observation: string
 }
-type ResolvedBatch = WorldJsonObject & { version: 2; activities: ResolvedQuest[]; schedules: ResolvedSchedule[] }
+type ResolvedBatch = WorldJsonObject & {
+  version: 2
+  activities: ResolvedQuest[]
+  schedules: ResolvedSchedule[]
+  visuals?: DirectorVisual[]
+}
 type Scene = WorldJsonObject & { sceneId: string; locationId: string; lifecycle: 'active'; participantIds: string[] }
 type ModuleCheck = {
   activityExists(key: string): boolean
   eventExists(id: string): boolean
   resolveQuest(point: string): DirectorQuestBinding
   defaultStatus(characters: readonly string[]): WorldJsonObject | undefined
+  priorLocations: ReadonlySet<string>
+  priorCharacters: ReadonlySet<string>
 }
 const ruleDraft = (eventType: string, data: WorldJsonObject): WorldEventDraft => ({ eventType, eventVersion: 1, data })
 
@@ -205,6 +233,16 @@ export function prepareDirectorBatch(
   const sceneIds = new Set(snapshot.manifest.scenes.map(row => String(row.sceneId)))
   const authoredScenes = currentSceneDecisionStates(snapshot.events).filter(row => row.lifecycle !== 'closed')
   const plannedActivation = new Set<string>()
+  const visuals: DirectorVisual[] = []
+  const addVisual = (kind: DirectorVisual['kind'], entityId: string, visualArchetypeId?: string) => {
+    if (!visualArchetypeId) return
+    if (!policy.visualArchetypes.some(row => row.kind === kind && row.id === visualArchetypeId))
+      throw new TypeError('所选表现原型未在基础包公开，或类别不匹配')
+    visuals.push({ entityId, kind, visualArchetypeId })
+  }
+  const closed = new Set<string>(closedDirectorLocations(snapshot.events))
+  const closedHere = new Set<string>(),
+    departedHere = new Set<string>()
   const clock = committedStatusTruth(snapshot.events).public
   const day = clock[policy.dayKey],
     slot = clock[policy.slotKey]
@@ -218,14 +256,40 @@ export function prepareDirectorBatch(
     throw new TypeError('包的创作日历必须已初始化')
   for (const operation of proposal.operations) {
     const refs = batchIds(operation.key)
+    if (operation.kind === 'update-location-access') {
+      if (
+        !check.priorLocations.has(operation.locationId) ||
+        closed.has(operation.locationId) ||
+        characters.some(c => c.locationId === operation.locationId) ||
+        activities.some(c => c.locationId === operation.locationId) ||
+        schedules.some(s => s.locationId === operation.locationId)
+      )
+        throw new TypeError('只能关闭已发布且开放、且本批没有新增内容的导演地点')
+      closed.add(operation.locationId)
+      closedHere.add(operation.locationId)
+      continue
+    }
+    if (operation.kind === 'retire-entity') {
+      if (
+        !check.priorCharacters.has(operation.characterId) ||
+        departedHere.has(operation.characterId) ||
+        currentCharacterLifecycle(snapshot.events, operation.characterId) !== 'active' ||
+        activities.some(a => a.characterId === operation.characterId)
+      )
+        throw new TypeError('只能让已经发布、仍活跃且本批无新委托的导演角色退场')
+      departedHere.add(operation.characterId)
+      continue
+    }
     if (operation.kind === 'append-location') {
       if (locationIds.has(refs.location) || sceneIds.has(refs.scene)) throw new TypeError('导演地点或场景标识已存在')
+      addVisual('location', refs.location, operation.visualArchetypeId)
       locations.push({ locationId: refs.location, name: operation.name })
       scenes.push({ sceneId: refs.scene, locationId: refs.location, lifecycle: 'active', participantIds: [] })
       locationIds.add(refs.location)
       sceneIds.add(refs.scene)
       continue
     }
+    if (closed.has(operation.locationId)) throw new TypeError('已关闭的地点不能接收新的导演内容')
     if (!locationIds.has(operation.locationId))
       throw new TypeError('地点引用不存在或不是前置操作：' + operation.locationId)
     if (operation.kind === 'append-character') {
@@ -241,6 +305,7 @@ export function prepareDirectorBatch(
         if (activate) plannedActivation.add(scene.sceneId)
         memberships.push({ sceneId: scene.sceneId, characterId: refs.character, ...(activate ? { activate } : {}) })
       }
+      addVisual('character', refs.character, operation.visualArchetypeId)
       characters.push({
         characterId: refs.character,
         name: operation.name,
@@ -275,6 +340,9 @@ export function prepareDirectorBatch(
       throw new TypeError('导演活动标识已存在')
     if (
       !characterIds.has(operation.characterId) ||
+      departedHere.has(operation.characterId) ||
+      (!characters.some(row => row.characterId === operation.characterId) &&
+        currentCharacterLifecycle(snapshot.events, operation.characterId) !== 'active') ||
       snapshot.manifest.playerBindings.some(row => row.characterId === operation.characterId)
     )
       throw new TypeError('委托角色引用不存在、是玩家或尚未创建')
@@ -297,6 +365,10 @@ export function prepareDirectorBatch(
     })
   }
   const statusDefaults = check.defaultStatus(characters.map(c => String(c.characterId)))
+  const lifecycle =
+    closedHere.size || departedHere.size
+      ? { closedLocations: [...closedHere], departedCharacters: [...departedHere] }
+      : undefined
   const events = [
     ...locations.map(row => ruleDraft('location.upsert', row)),
     ...characters.map(row => ruleDraft('character.created', { ...row, lifecycleState: 'active' })),
@@ -306,8 +378,12 @@ export function prepareDirectorBatch(
       ruleDraft('scene.member_joined', { sceneId: sceneId!, characterId: characterId! }),
     ]),
     ...(statusDefaults ? [ruleDraft('status.updated', statusDefaults)] : []),
+    ...[...closedHere].map(locationId => ruleDraft('location.upsert', { locationId, directorAccess: 'closed' })),
+    ...[...departedHere].map(characterId =>
+      ruleDraft('character.lifecycle-changed', { characterId, lifecycleState: 'departed' }),
+    ),
   ]
-  const resolved: ResolvedBatch = { version: 2, activities, schedules }
+  const resolved: ResolvedBatch = { version: 2, activities, schedules, ...(visuals.length ? { visuals } : {}) }
   return {
     events,
     authority: {
@@ -323,6 +399,7 @@ export function prepareDirectorBatch(
       scenes,
       memberships,
       ...(statusDefaults ? { statusDefaults } : {}),
+      ...(lifecycle ? { lifecycle } : {}),
     },
   }
 }
@@ -349,6 +426,7 @@ function commissionEntry(
   )
   const allowed = (world: WorldJsonObject, publicStatus?: WorldJsonObject | null) =>
     world.locationId === quest.locationId &&
+    world.directorLocationClosed !== true &&
     Array.isArray(world.characterIds) &&
     world.characterIds.includes(quest.characterId) &&
     heldItem(world, quest.result.keyItemId, player) &&
@@ -401,7 +479,7 @@ export function mountDirectorBatch(
   occurred: (id: string) => boolean,
 ): { entries: (GeneratedActivity & { readonly generator: string })[]; schedules: DirectorSchedule[] } {
   if (
-    !exact(raw, ['version', 'activities', 'schedules']) ||
+    !exact(raw, ['version', 'activities', 'schedules', ...(Object.hasOwn(raw, 'visuals') ? ['visuals'] : [])]) ||
     raw.version !== 2 ||
     !Array.isArray(raw.activities) ||
     !Array.isArray(raw.schedules)

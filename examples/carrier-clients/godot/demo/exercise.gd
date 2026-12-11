@@ -157,6 +157,9 @@ func _run(row: Dictionary) -> bool:
 					return value.any(func(line):return line is Dictionary and str(line.get("text","")).contains(row["contains"]))
 				return str(value).contains(row["contains"])
 			return value == row.get("equals")
+		"presentation":
+			var rows = carrier.current_presentation()
+			return carrier.has_presentation and demo.presentation.get_child_count() == row["count"] and rows.filter(func(item):return item["fallback"]).size() == row["fallback"]
 		"frames":
 			return snapshots >= row.get("snapshots",0) and patches >= row.get("patches",0) and snapshot_bytes >= row.get("bytes",0)
 		"stale-view-baseline":

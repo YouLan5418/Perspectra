@@ -26,11 +26,13 @@ import { defaultGameDirectory } from './player-transcript.ts'
 import { MissingCapabilityError } from '../host-capabilities.ts'
 import { startExternalInterface, takeExternalInterfaceSettings } from './external-interface.ts'
 import { startExternalDiagnostics, takeExternalDiagnosticsToken } from './external-diagnostics.ts'
+import { startDirectorReview, takeDirectorOwnerToken } from './director-review.ts'
 
 let hostPlugins: HostPlugins | undefined
 let startupRuntime: WorldHostRuntime | undefined
 let external: Awaited<ReturnType<typeof startExternalInterface>> | undefined
 let carrier: Awaited<ReturnType<typeof startCarrierGateway>> | undefined
+let directorReview: Awaited<ReturnType<typeof startDirectorReview>> | undefined
 let externalDiagnostics: Awaited<ReturnType<typeof startExternalDiagnostics>> | undefined
 
 async function main(): Promise<void> {
@@ -38,6 +40,12 @@ async function main(): Promise<void> {
   const externalSettings = takeExternalInterfaceSettings(process.env)
   const carrierSettings = takeCarrierSettings(process.env)
   const diagnosticsToken = takeExternalDiagnosticsToken(process.env)
+  const directorOwnerToken = takeDirectorOwnerToken(process.env)
+  if (
+    directorOwnerToken &&
+    [diagnosticsToken, externalSettings?.token, carrierSettings?.token].includes(directorOwnerToken)
+  )
+    throw new TypeError('Director review requires a separate owner token')
   if (diagnosticsToken && [externalSettings?.token, carrierSettings?.token].includes(diagnosticsToken))
     throw new TypeError('External capability diagnostics require their own operator token')
   const carrierDevices = carrierSettings?.capabilities ? new CarrierDevices(carrierSettings.capabilities) : undefined
@@ -147,6 +155,7 @@ async function main(): Promise<void> {
     models,
     packPath,
     storyNodes: !!process.send,
+    ...(directorOwnerToken ? { runtimeCreation: true } : {}),
     ...(launch.playSettings === undefined ? {} : { playSettings: launch.playSettings }),
     ...(process.env.PERSPECTRA_READING === undefined
       ? {}
@@ -213,6 +222,7 @@ async function main(): Promise<void> {
       runtime.externalDiagnosticsControl(() => hostPlugins!.capabilities.list()),
     )
   }
+  if (directorOwnerToken) directorReview = await startDirectorReview(directorOwnerToken, runtime)
   const frontendActions = new FrontendActions(runtime)
   if (carrierSettings)
     carrier = await startCarrierGateway(
@@ -226,6 +236,7 @@ async function main(): Promise<void> {
       }),
       frontendActions,
       carrierDevices,
+      view => runtime.directorPresentation(view),
     )
   const policy: FrontendPolicy = { mode: 'sandbox', origin: '', revision: 0 }
   const approved = process.env.PERSPECTRA_FRONTEND_APPROVED_SHA256
@@ -262,6 +273,7 @@ async function main(): Promise<void> {
       carrier?.close(),
       external?.close(),
       externalDiagnostics?.close(),
+      directorReview?.close(),
       runtime.close(),
       hostPlugins!.close(),
     ])
@@ -339,6 +351,8 @@ async function main(): Promise<void> {
     ...(diagnostics === undefined ? {} : { externalDiagnostics: diagnostics }),
     ...(carrierBridge === undefined ? {} : { carrierBridge }),
   })
+  if (directorReview)
+    process.stdout.write('本机导演审阅：' + directorReview.origin + '/（凭证只用本机 URL 片段 #owner=，不写日志）\n')
   if (diagnostics) process.stdout.write('External capability diagnostics v1: ' + JSON.stringify(diagnostics) + '\n')
   if (carrierBridge) process.stdout.write('Carrier Bridge v1: ' + JSON.stringify(carrierBridge) + '\n')
   if (external)
@@ -367,6 +381,7 @@ try {
     carrier?.close(),
     external?.close(),
     externalDiagnostics?.close(),
+    directorReview?.close(),
     hostPlugins?.close(),
     startupRuntime?.close(),
   ])

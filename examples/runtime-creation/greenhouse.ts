@@ -74,7 +74,23 @@ export const greenhouseBatch = {
   ],
 } satisfies import('../../apps/host/src/runtime/runtime-director.ts').DirectorProposal
 
-export function makeGreenhousePhase1Pack(pack: string) {
+export const greenhousePhase2Batch = {
+  ...greenhouseBatch,
+  id: 'greenhouse-quest-phase2',
+  operations: greenhouseBatch.operations.map(op => op.kind === 'append-location'
+    ? { ...op, visualArchetypeId: 'garden.greenhouse' }
+    : op.kind === 'append-character' ? { ...op, visualArchetypeId: 'garden.guide' } : op),
+} satisfies DirectorProposal
+export const greenhouseRetirement = {
+  version: 2,
+  id: 'greenhouse-close-and-depart',
+  operations: [
+    { kind: 'update-location-access', key: 'close-greenhouse', locationId: greenhouseLocation, access: 'closed' },
+    { kind: 'retire-entity', key: 'guide-departs', characterId: greenhouseNpc },
+  ],
+} satisfies DirectorProposal
+
+export function makeGreenhousePhase1Pack(pack: string, phase2 = false) {
   makeGreenhouseDemoPack(pack)
   const json = (file: string, value: unknown) => writeFileSync(join(pack, file), JSON.stringify(value, null, 2) + '\n')
   const read = (file: string) => JSON.parse(readFileSync(join(pack, file), 'utf8'))
@@ -84,6 +100,10 @@ export function makeGreenhousePhase1Pack(pack: string) {
   json('director.json', {
     ...read('director.json'),
     allowPrivateDefaults: true,
+    ...(phase2 ? { visualArchetypes: [
+      { id: 'garden.greenhouse', kind: 'location' },
+      { id: 'garden.guide', kind: 'character' },
+    ] } : {}),
     questBindings: [{ id: 'greenhouse-water-restored', keyItemId: greenhouseKeyItem,
       completedFlag: 'greenhouse-unlocked', rewardKey: 'garden-stamps', reward: 1 }],
   })

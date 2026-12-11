@@ -22,6 +22,10 @@ public sealed partial class CarrierPlayer : MonoBehaviour
     string trace, speech="", last="", status="Connecting";
     Vector2 scroll;
     Font interfaceFont;
+    GameObject[] scenePreviews=Array.Empty<GameObject>();
+    Camera previewCamera;
+    RenderTexture previewTexture;
+    bool directorPresentation;
     [RuntimeInitializeOnLoadMethod]
     static void Boot() => new GameObject("Perspectra Carrier").AddComponent<CarrierPlayer>();
     void Start()
@@ -40,6 +44,11 @@ public sealed partial class CarrierPlayer : MonoBehaviour
             status=(string)frame["state"]??(string)frame["status"]??"Connected";
         };
         if(observatory) WireObservatory();
+        directorPresentation=Env("DIRECTOR_PRESENTATION")=="1";
+        if(directorPresentation){
+            client.EnablePresentation(new[]{"garden.greenhouse"});
+            client.PresentationChanged+=RenderArchetypes;
+        }
         try{
             if(Env("SCRIPT") is string script)steps=(JArray)JObject.Parse(File.ReadAllText(script))["steps"];
             expiry=Time.realtimeSinceStartup+40;
@@ -89,7 +98,7 @@ public sealed partial class CarrierPlayer : MonoBehaviour
             var row = (JObject)steps[step];
             string id = (string)row["inputId"];
             string op = (string)row["op"];
-            if ((!client.IsOnline || view == null) && !(observatory && (op == "reconnect" || op.StartsWith("device-")))) return;
+            if ((!client.IsOnline || view == null) && op != "reconnect" && op != "disconnected" && !(observatory && op.StartsWith("device-"))) return;
             switch (op)
             {
                 case "wait":
@@ -106,6 +115,11 @@ public sealed partial class CarrierPlayer : MonoBehaviour
                     if (option == null) return;
                     Select(option, id, row);
                     break;
+                case "disconnected": if(client.IsOnline)return;break;
+                case "presentation":
+                    if(!client.HasPresentation || scenePreviews.Length!=(int)row["count"] ||
+                        client.Presentation.OfType<JObject>().Count(v=>(bool?)v["fallback"]==true)!=(int)row["fallback"])return;
+                    break;
                 case "query": Query(id); break;
                 case "result":
                     if (!results.TryGetValue(id,out var found) || (string)found["state"] != (string)row["state"]
@@ -119,7 +133,37 @@ public sealed partial class CarrierPlayer : MonoBehaviour
             expiry = Time.realtimeSinceStartup + 40;
         } catch { Fail("invalid exercise state"); }
     }
-    void OnDestroy() => client.Dispose();
+    void RenderArchetypes(JArray entities)
+    {
+        foreach(var before in scenePreviews)if(before!=null)Destroy(before);
+        int count=0;
+        scenePreviews=entities.OfType<JObject>().Select(row=>{
+            bool fallback=(bool?)row["fallback"]==true;
+            var preview=GameObject.CreatePrimitive(fallback?PrimitiveType.Sphere:PrimitiveType.Cube);
+            preview.name=fallback?"Director placeholder":"Local greenhouse";
+            preview.layer=31;
+            preview.transform.position=new Vector3((count++-0.5f)*1.6f,0,0);
+            preview.transform.localScale=fallback?Vector3.one*0.85f:new Vector3(1.4f,0.65f,0.85f);
+            return preview;
+        }).ToArray();
+        if(!Application.isBatchMode&&previewCamera==null){
+            previewTexture=new RenderTexture(400,120,16);
+            previewCamera=new GameObject("Director preview camera").AddComponent<Camera>();
+            previewCamera.transform.position=new Vector3(0,2,-5);
+            previewCamera.transform.LookAt(Vector3.zero);
+            previewCamera.orthographic=true;previewCamera.orthographicSize=1.25f;
+            previewCamera.clearFlags=CameraClearFlags.SolidColor;previewCamera.backgroundColor=new Color(0.16f,0.24f,0.26f);
+            previewCamera.cullingMask=1<<31;previewCamera.targetTexture=previewTexture;
+            var light=new GameObject("Director preview light").AddComponent<Light>();
+            light.transform.SetParent(previewCamera.transform);light.type=LightType.Directional;
+            light.transform.rotation=Quaternion.Euler(36,-30,0);light.cullingMask=1<<31;
+        }
+    }
+    void OnDestroy(){
+        client.Dispose(); foreach(var item in scenePreviews)if(item!=null)Destroy(item);
+        if(previewCamera!=null)Destroy(previewCamera.gameObject);
+        if(previewTexture!=null){previewTexture.Release();Destroy(previewTexture);}
+    }
     void OnGUI()
     {
         if (interfaceFont != null) GUI.skin.font = interfaceFont;
@@ -136,6 +180,11 @@ public sealed partial class CarrierPlayer : MonoBehaviour
             GUILayout.Label(string.Join(", ",(view.SelectToken("scene.visibleCharacters") as JArray)?.Values<string>() ?? Enumerable.Empty<string>()));
             GUILayout.Label(((string)view.SelectToken("activity.title") ?? "") + " " + ((string)view.SelectToken("activity.phase") ?? ""));
             GUILayout.Label((string)view["externalCapabilityNotice"] ?? "");
+            if(directorPresentation&&scenePreviews.Length>0){
+                if(previewTexture!=null)GUILayout.Box(previewTexture,GUILayout.Width(400),GUILayout.Height(120));
+                GUILayout.Label(string.Join(" · ",client.Presentation.OfType<JObject>().Select(row=>
+                    ((bool?)row["fallback"]==true?"占位：":"本地原型：")+(string)row["visualArchetypeId"])));
+            }
             scroll = GUILayout.BeginScrollView(scroll);
             foreach (var line in (view["history"] as JArray ?? new JArray()).TakeLast(50))
                 GUILayout.Label((string)line["speaker"] + ": " + (string)line["text"]);

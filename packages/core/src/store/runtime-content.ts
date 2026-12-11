@@ -23,6 +23,7 @@ export interface RuntimeContentAuthority extends WorldJsonObject {
   scenes: WorldJsonObject[]
   memberships?: WorldJsonObject[]
   statusDefaults?: WorldJsonObject
+  lifecycle?: WorldJsonObject
 }
 
 export function runtimeContentRecord(value: WorldJsonObject): RuntimeContentAuthority {
@@ -46,7 +47,24 @@ export function runtimeContentRecord(value: WorldJsonObject): RuntimeContentAuth
       (row.statusDefaults !== undefined && !isJsonObject(row.statusDefaults))
     )
       throw new TypeError('Invalid runtime content initializers')
-  } else if (row.memberships !== undefined || row.statusDefaults !== undefined) {
+    if (row.lifecycle !== undefined) {
+      const update = row.lifecycle
+      const list = (value: unknown): value is string[] =>
+        Array.isArray(value) &&
+        value.length <= 8 &&
+        value.every(id => typeof id === 'string') &&
+        new Set(value).size === value.length
+      if (
+        !isJsonObject(update) ||
+        Object.keys(update).length !== 2 ||
+        !list(update.closedLocations) ||
+        !list(update.departedCharacters) ||
+        update.closedLocations.length + update.departedCharacters.length === 0 ||
+        update.closedLocations.length + update.departedCharacters.length > 8
+      )
+        throw new TypeError('Invalid runtime content lifecycle')
+    }
+  } else if (row.memberships !== undefined || row.statusDefaults !== undefined || row.lifecycle !== undefined) {
     throw new TypeError('Extended initializers require runtime content format 2')
   }
   return row
@@ -142,6 +160,12 @@ export function checkRuntimeInitializers(events: readonly WorldEventDraft[], rec
       ['scene.member_joined', { sceneId: sceneId!, characterId: characterId! }] as const,
     ]),
     ...(record.statusDefaults ? [['status.updated', record.statusDefaults] as const] : []),
+    ...((record.lifecycle?.closedLocations ?? []) as string[]).map(
+      locationId => ['location.upsert', { locationId, directorAccess: 'closed' }] as const,
+    ),
+    ...((record.lifecycle?.departedCharacters ?? []) as string[]).map(
+      characterId => ['character.lifecycle-changed', { characterId, lifecycleState: 'departed' }] as const,
+    ),
   ]
   if (
     events.length !== expected.length + 1 ||

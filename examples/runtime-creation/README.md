@@ -74,3 +74,46 @@ node ./node_modules/vitest/vitest.mjs run --config vitest.config.ts --configLoad
 ```
 
 浏览器用单独的临时配置连接本机 Host，不接触个人浏览器、账号或线上模型。协议部分用旧消息格式的独立 WebSocket 客户端；不把它和 Unity/Godot 画面验收算成同一件事。
+
+
+## Phase 2：审阅卡、原型、退场
+
+在仓库根目录运行 `node --import tsx examples/runtime-creation/phase2-demo.ts --phase2-demo`。终端会显示两个**只在本机使用**的地址：
+一个是宿主审阅卡，一个是玩家页面。两个凭证不同；不要分享链接或粘贴进外部 Agent。临时公共温室包、存档和桩模型会在退出时清理。
+
+1. 从审阅页确认已准备的「旧温室」提案。也可以先撤回，从 `greenhouse.ts` 的 `greenhousePhase2Batch` 取同结构 JSON 重新预检。草稿改动后不能使用之前的确认按钮。票据 10 分钟有效、前缀变化失效，提案 ID 已落盘后不可换内容。
+2. 在玩家页进入旧温室。到约定日期后先到后室找水阀钥匙，回温室按「开始温室委托 → 抽取候选 → 接受委托 → 交付委托 → 离开」。正式规则结算一次，获得 1 枚园艺纪念章。
+3. 想验证关闭时，将下面的 JSON 粘进宿主卡预检。它只作用于本分支，当前活动或仍有外部动作/结算待核对就不能发布。在温室里的玩家仍可正常回前室，但以后不再出现温室入口；退场的学姐不再接受新回合。已经取得的道具、纪念章、角色 Source、原 ID 和历史都不动。
+
+```json
+{
+  "version": 2,
+  "id": "greenhouse-close-and-depart",
+  "operations": [
+    { "kind": "update-location-access", "key": "close-greenhouse", "locationId": "location:director-greenhouse", "access": "closed" },
+    { "kind": "retire-entity", "key": "guide-departs", "characterId": "character:director-greenhouse-guide" }
+  ]
+}
+```
+
+本版本只允许关闭已发布的导演地点、让已经发布且活跃的导演 NPC 退场。不能关闭基础地点、退场玩家或作者基础角色，不能重开/复活/复用 ID，也不强制搬走任何人或更新原包。对已发布的旧委托和回执只按原规则结算，不补发。已经落盘但载入失败时，使用卡上的请求 ID 核对状态，重开**同一存档**恢复，不重新发布或者再次领取。
+
+### 单独启用正式宿主页面
+
+正式 Web Host 默认不会开启审阅。使用者启动它时显式设置 `PERSPECTRA_DIRECTOR_OWNER_TOKEN`，值是仅操作员持有的 64 位小写十六进制随机串。正式启动会消费并移除此环境变量；用终端显示的独立本机审阅地址，在浏览器 URL 后加 `#owner=<本机凭证>`，凭证不会进入 HTTP 网址或日志。审阅页加载后移除片段，要刷新时请从可信入口重新打开。仅绑定 `127.0.0.1` 和当前存档/分支，可从卡片结束授权；不等同于 Launcher 已内置入口、玩家试玩、Carrier、Creator Debug 或对外 Agent 的权限。
+
+### Native Carrier（可选）
+
+`director.json` 可声明至多 16 个 `visualArchetypes: [{"id":"garden.greenhouse","kind":"location"},{"id":"garden.guide","kind":"character"}]`。两种新增实体可引用同类别链路中的 `visualArchetypeId`；包不发布载体代码、绝对路径、URL 或新资产。现有 `session.hello` v1 不变；原生客户端在 ready 后可单独发 `{"type":"presentation.subscribe","version":1,"archetypes":[...]}`。宿主回复 ready 或 unavailable；只按已获授权的当前地点和现场可见角色发出最多 32 项的独立 `presentation.snapshot`，标有当前 `viewEpoch`、`viewVersion` 和逻辑原型 ID，不发送世界清单或历史。其中 `fallback` 提示本地池缺少，客户端仍自行落到本地占位。Unity 示例仅带温室外形，Godot 示例仅带学姐标记，其他各用占位。两者都由 Perspectra 裁定，断开后重新连拿当前快照，不重播放置/发奖/公告。
+
+同一 grant 只给一个活跃原生载体使用。可以在上述演示命令后另外传 `--unity-exe "…UnityCarrierBridge.exe"` 或 `--godot-exe "…Godot_v4.x-stable_win64.exe"`（二选一）。用宿主卡确认后，在原生窗口点 Reconnect/重连，沿用上面的玩法。Unity 可用 `examples/unity-carrier-bridge/build.ps1 -Editor <Unity.exe> -OutputDirectory <独立目录>` 先构建。
+
+复跑（可选依赖路径不足会跳过对应实机测试）：
+```powershell
+$env:PERSPECTRA_DIRECTOR_CHROME_EXE = '<本地 Chrome.exe>'
+$env:PERSPECTRA_DIRECTOR_UNITY_EXE = '<本分支构建的 UnityCarrierBridge.exe>'
+$env:PERSPECTRA_GODOT_EXE = '<官方原生 Godot 4.x 便携版>'
+node node_modules/vitest/vitest.mjs run --config vitest.config.ts --configLoader runner --no-cache --maxWorkers=1 tests/scenarios/runtime-director-phase2.test.ts tests/scenarios/runtime-director-phase2-browser.test.ts tests/scenarios/runtime-director-phase2-native.test.ts
+```
+
+测试用真正宿主、临时库与桩模型。Native 验收可在 Unity Windows Player 的 batch 模式、Godot 原生 headless 运行，验证与普通窗口相同的原型/占位生成路径和实际玩家指令；不等同于肉眼画面验收，也不包括 WebGL 或真模型。

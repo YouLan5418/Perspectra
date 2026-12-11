@@ -38,6 +38,48 @@ namespace Perspectra.Carrier
         public event Action Ready, Disconnected;
         public event Action<JObject,string[]> ViewChanged;
         public event Action<JObject> InputChanged;
+        public event Action<JArray> PresentationChanged;
+        readonly HashSet<string> archetypePool = new HashSet<string>();
+        bool presentationEnabled, presentationReady;
+        public JArray Presentation {get;private set;} = new JArray();
+        public bool HasPresentation {get;private set;}
+        public void EnablePresentation(IEnumerable<string> localArchetypes)
+        {
+            var ids=localArchetypes.Distinct(StringComparer.Ordinal).ToArray();
+            if(ids.Length>16||ids.Any(id=>id==null||!Regex.IsMatch(id,@"^[a-z][a-z0-9.-]{0,39}\z")))
+                throw new ArgumentException("Invalid local presentation archetypes");
+            archetypePool.Clear(); foreach(var id in ids)archetypePool.Add(id);
+            presentationEnabled=true;
+            if(IsOnline)SubscribePresentation();
+        }
+        void SubscribePresentation()=>Send(new JObject{
+            ["type"]="presentation.subscribe",["version"]=1,["archetypes"]=new JArray(archetypePool)
+        });
+        void ClearPresentation()
+        {
+            HasPresentation=false;
+            if(Presentation.Count==0)return;
+            Presentation=new JArray();PresentationChanged?.Invoke(new JArray());
+        }
+        void AcceptPresentation(JObject frame)
+        {
+            if(!presentationReady||resync||view==null||(long?)frame["version"]!=1||
+                (string)frame["viewEpoch"]!=viewEpoch||(long?)frame["viewVersion"]!=version||
+                !(frame["entities"] is JArray entities)||entities.Count>32)return;
+            string scene=(string)view.SelectToken("scene.locationId");
+            var recipients=(view.SelectToken("scene.recipients") as JArray??new JArray())
+                .OfType<JObject>().Select(row=>(string)row["id"]).ToHashSet();
+            var valid=new JArray();
+            foreach(var row in entities.OfType<JObject>()){
+                string id=(string)row["entityId"],kind=(string)row["kind"],asset=(string)row["visualArchetypeId"];
+                if((kind=="location"?id==scene:kind=="character"&&recipients.Contains(id))&&Key(id)&&
+                    asset!=null&&Regex.IsMatch(asset,@"^[a-z][a-z0-9.-]{0,39}\z"))
+                    valid.Add(new JObject{["entityId"]=id,["kind"]=kind,["visualArchetypeId"]=asset,["fallback"]=!archetypePool.Contains(asset)});
+            }
+            HasPresentation=true;
+            if(JToken.DeepEquals(valid,Presentation))return;
+            Presentation=valid;PresentationChanged?.Invoke((JArray)valid.DeepClone());
+        }
         public bool IsOnline {get;private set;}
         public bool MayInput => IsOnline && permissions.Contains("player-input");
         public string ConnectionEpoch {get;private set;}
@@ -145,6 +187,7 @@ namespace Perspectra.Carrier
             writes=Task.CompletedTask;queuedBytes=0;
             permissions.Clear();IsOnline=false;ConnectionEpoch=null;bindings.Clear();ClearMenus();
             view=null;viewEpoch=null;version=0;resync=false;
+            presentationReady=false;ClearPresentation();
             if(hadTransport){ViewChanged?.Invoke(null,Array.Empty<string>());Disconnected?.Invoke();}
         }
         bool AcceptReady(JObject frame,Grant g)
@@ -159,6 +202,7 @@ namespace Perspectra.Carrier
             foreach(var entry in inputs.Values)if(!Final(entry.Result)){
                 entry.Recovery=0;entry.NextQuery=Now;
             }
+            if(presentationEnabled&&permissions.Contains("view"))SubscribePresentation();
             Ready?.Invoke();return true;
         }
         bool Send(JObject frame)
@@ -182,6 +226,9 @@ namespace Perspectra.Carrier
         {
             switch((string)frame["type"]){
                 case "view.snapshot":case "view.patch":ApplyView(frame);break;
+                case "presentation.ready":presentationReady=presentationEnabled&&(long?)frame["version"]==1;break;
+                case "presentation.unavailable":presentationReady=false;ClearPresentation();break;
+                case "presentation.snapshot":AcceptPresentation(frame);break;
                 case "player.ack":case "player.result":case "player.status":AcceptInput(frame);break;
                 default:AcceptDevice(frame);break;
             }
@@ -194,17 +241,18 @@ namespace Perspectra.Carrier
                 if(!Key(epoch)||(long?)frame["version"]!=1||!(frame["view"] is JObject snapshot))
                     throw new InvalidDataException("Invalid Carrier snapshot");
                 if(viewEpoch!=null&&viewEpoch!=epoch)ClearMenus();
-                view=snapshot;viewEpoch=epoch;version=1;resync=false;
+                ClearPresentation();view=snapshot;viewEpoch=epoch;version=1;resync=false;
                 if(oldActivity!=ActivityId)ClearMenus();
                 ViewChanged?.Invoke(CurrentView,view.Properties().Select(x=>x.Name).ToArray());return;
             }
             if(resync)return;
             if(view==null||epoch!=viewEpoch||(long?)frame["fromVersion"]!=version||
                 (long?)frame["toVersion"]!=version+1||!(frame["patch"] is JObject patch)){
-                RequestViewResync();return;
+                ClearPresentation();RequestViewResync();return;
             }
             if(patch.Property("historyAppend")!=null&&(!(patch["historyAppend"] is JArray)||
                 !(view["history"] is JArray)||patch.Property("history")!=null)){RequestViewResync();return;}
+            if(patch.Property("scene")!=null)ClearPresentation();
             foreach(var field in patch.Properties()){
                 if(field.Name=="historyAppend"){
                     var history=(JArray)view["history"];

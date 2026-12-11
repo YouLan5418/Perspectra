@@ -74,6 +74,10 @@ export class TailRoundRuntime {
     return this.#presentationGeneration
   }
 
+  directorPresentation(view: import('@perspectra/frontend').PlayerView) {
+    return this.carrierAvailable ? this.#runtime.directorPresentation(view) : []
+  }
+
   get carrierAvailable() {
     return !this.#closed && !this.#directorLoad
   }
@@ -91,6 +95,12 @@ export class TailRoundRuntime {
       )
     }
     return this.#director
+  }
+
+  directorReview() {
+    if (this.#closed) throw new TypeError('当前会话已关闭')
+    if (this.#directorLoad) return { pending: [], publication: { ...this.#directorLoad } }
+    return { pending: RuntimeDirector.reviews(this.director), publication: null }
   }
 
   withdrawDirector(ticket: string): boolean {

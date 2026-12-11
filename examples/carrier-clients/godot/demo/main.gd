@@ -9,6 +9,7 @@ var exercise: Node
 var status: Label
 var history: RichTextLabel
 var actions: VBoxContainer
+var presentation: HBoxContainer
 var last_input := ""
 
 static func env(field: String) -> String:
@@ -21,6 +22,9 @@ func _ready() -> void:
 	carrier.session_ready.connect(func(): status.text = "Perspectra connected")
 	carrier.disconnected.connect(func(): status.text = "Disconnected")
 	carrier.view_changed.connect(_show_view)
+	if env("DIRECTOR_PRESENTATION") == "1":
+		carrier.enable_presentation(["garden.guide"])
+		carrier.presentation_changed.connect(_show_presentation)
 	carrier.input_changed.connect(func(frame): status.text = str(frame.get("state",frame.get("status","Connected"))))
 	add_child(carrier)
 	if not env("SCRIPT").is_empty():
@@ -44,6 +48,8 @@ func _build_ui() -> void:
 	status = Label.new()
 	status.text = "Connecting"
 	panel.add_child(status)
+	presentation = HBoxContainer.new()
+	panel.add_child(presentation)
 	history = RichTextLabel.new()
 	history.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	panel.add_child(history)
@@ -72,6 +78,21 @@ func _build_ui() -> void:
 	composer.add_child(check)
 	actions = VBoxContainer.new()
 	panel.add_child(actions)
+
+func _show_presentation(entities: Array) -> void:
+	for child in presentation.get_children():
+		presentation.remove_child(child)
+		child.queue_free()
+	for row in entities:
+		var badge := VBoxContainer.new()
+		var marker := ColorRect.new()
+		marker.custom_minimum_size = Vector2(36, 16) if row["fallback"] else Vector2(80, 28)
+		marker.color = Color.SLATE_GRAY if row["fallback"] else Color.SEA_GREEN
+		badge.add_child(marker)
+		var caption := Label.new()
+		caption.text = ("占位：" if row["fallback"] else "本地原型：") + row["visualArchetypeId"]
+		badge.add_child(caption)
+		presentation.add_child(badge)
 
 func _show_view(view: Dictionary, _fields: Array) -> void:
 	history.clear()

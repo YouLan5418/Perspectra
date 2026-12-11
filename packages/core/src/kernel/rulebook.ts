@@ -46,6 +46,17 @@ export function currentLocation(events: readonly RulebookEvent[], characterId: s
   return locationId
 }
 
+// This reserved location.upsert field is written only by a committed Director lifecycle batch.
+export function closedDirectorLocations(events: readonly RulebookEvent[]): ReadonlySet<string> {
+  const closed = new Set<string>()
+  for (const event of events) {
+    if (event.eventType !== 'location.upsert') continue
+    const value = worldJsonObject(event.data)
+    if (value?.directorAccess === 'closed' && typeof value.locationId === 'string') closed.add(value.locationId)
+  }
+  return closed
+}
+
 export interface EntityState extends WorldJsonObject {
   readonly entityId: string
   readonly locationId: string | null
@@ -262,6 +273,8 @@ export class SpeakMoveRulebook {
       if (typeof target !== 'string' || !manifest.locations.some(location => location.locationId === target)) {
         return rejectRulebookResolution(characterId, action.actionType, 'move target is not a manifest location')
       }
+      if (closedDirectorLocations(events).has(target))
+        return rejectRulebookResolution(characterId, action.actionType, 'DIRECTOR_LOCATION_CLOSED')
       const from = currentLocation(events, characterId)
       if (from === target)
         return rejectRulebookResolution(characterId, action.actionType, 'character is already at the target location')

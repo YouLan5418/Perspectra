@@ -8,6 +8,8 @@ import type { FrontendActions } from './frontend-adapter.ts'
 import type { CapabilityListing } from '@perspectra/sdk'
 import { carrierDefinitions, type CarrierDeviceScope, type CarrierDevices } from './carrier-capabilities.ts'
 
+import { archetypeId, type DirectorVisual } from './runtime-director.ts'
+
 const path = '/carrier/v1'
 const maxMessage = 256 * 1024
 const maxQueued = 2 * maxMessage
@@ -83,6 +85,7 @@ type Connection = {
   reading: boolean
   resync: boolean
   view?: PlayerView
+  presentation?: { archetypes: ReadonlySet<string>; sent?: string }
   admitting: boolean
   pending: number
   lifetime: AbortController
@@ -111,6 +114,7 @@ export async function startCarrierGateway(
   currentScope: () => CarrierScope,
   frontend: FrontendActions,
   devices?: CarrierDevices,
+  projectPresentation?: (view: PlayerView) => readonly DirectorVisual[],
 ) {
   const instanceId = randomUUID()
   const initial = currentScope()
@@ -202,6 +206,34 @@ export async function startCarrierGateway(
     return true
   }
 
+  function refreshPresentation(peer: Connection) {
+    if (!peer.presentation || !peer.view || !withView || !projectPresentation) return
+    const stamp = peer.viewEpoch + ':' + peer.version
+    if (peer.presentation.sent === stamp) return
+    const visible = peer.view.scene
+    const characters = new Set(visible?.recipients.map(row => row.id))
+    // Keep this a separate, small bounded message. Existing snapshots retain their entire independent budget.
+    const entities = projectPresentation(peer.view)
+      .filter(row => (row.kind === 'location' ? row.entityId === visible?.locationId : characters.has(row.entityId)))
+      .slice(0, 32)
+      .map(({ entityId, kind, visualArchetypeId }) => ({
+        entityId,
+        kind,
+        visualArchetypeId,
+        fallback: !peer.presentation!.archetypes.has(visualArchetypeId),
+      }))
+    if (
+      send(peer, {
+        type: 'presentation.snapshot',
+        version: 1,
+        viewEpoch: peer.viewEpoch,
+        viewVersion: peer.version,
+        entities,
+      })
+    )
+      peer.presentation.sent = stamp
+  }
+
   async function refresh(peer: Connection) {
     if (!withView || !allowed(peer) || peer.reading) return
     peer.reading = true
@@ -234,6 +266,7 @@ export async function startCarrierGateway(
           peer.view = next
         }
       }
+      refreshPresentation(peer)
     } catch {
       if (allowed(peer)) {
         send(peer, { type: 'protocol.error', code: 'view-unavailable' })
@@ -415,6 +448,24 @@ export async function startCarrierGateway(
       if (withInput)
         send(peer, { type: 'player.status', id: frame.id, inputId: frame.inputId, ...outcome(frame.inputId) })
       else send(peer, { type: 'protocol.error', id: frame.id, code: 'permission' })
+      return
+    }
+    if (frame.type === 'presentation.subscribe' && sameKeys(frame, ['type', 'version', 'archetypes'])) {
+      if (
+        !withView ||
+        !projectPresentation ||
+        frame.version !== 1 ||
+        !Array.isArray(frame.archetypes) ||
+        frame.archetypes.length > 16 ||
+        new Set(frame.archetypes).size !== frame.archetypes.length ||
+        !frame.archetypes.every(id => typeof id === 'string' && archetypeId.test(id))
+      ) {
+        send(peer, { type: 'presentation.unavailable', version: 1 })
+        return
+      }
+      peer.presentation = { archetypes: new Set<string>(frame.archetypes) }
+      send(peer, { type: 'presentation.ready', version: 1 })
+      refreshPresentation(peer)
       return
     }
     if (frame.type === 'view.resync' && sameKeys(frame, ['type']) && withView) {

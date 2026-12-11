@@ -2,6 +2,7 @@ import type { WorldEventDraft } from '@perspectra/sdk/contracts'
 import {
   currentEntityState,
   currentLocation,
+  closedDirectorLocations,
   type CompiledWorldManifest,
   type RulebookEvent,
 } from '@perspectra/core/kernel'
@@ -77,6 +78,8 @@ export function assertPhysicalEffects(input: {
     if (draft.eventType === 'character.moved') {
       character(data.characterId)
       location(data.toLocationId)
+      if (closedDirectorLocations(applied).has(String(data.toLocationId)))
+        throw new TypeError('character.moved cannot enter a closed Director location')
       if (
         input.actorId !== undefined &&
         data.characterId !== input.actorId &&

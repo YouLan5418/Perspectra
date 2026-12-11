@@ -4,6 +4,63 @@ extends Node
 signal session_ready
 signal disconnected
 signal view_changed(view: Dictionary, keys: Array)
+signal presentation_changed(entities: Array)
+var _presentation_enabled := false
+var _presentation_ready := false
+var _presentation: Array = []
+var has_presentation := false
+var _archetypes: Array = []
+
+func enable_presentation(archetypes: Array) -> bool:
+	if archetypes.size() > 16:
+		return false
+	var valid = RegEx.create_from_string("^[a-z][a-z0-9.-]{0,39}$")
+	var accepted: Array = []
+	for id in archetypes:
+		if not id is String or id in accepted or valid.search(id) == null:
+			return false
+		accepted.append(id)
+	_archetypes = accepted
+	_presentation_enabled = true
+	if online:
+		_subscribe_presentation()
+	return true
+
+func current_presentation() -> Array:
+	return _presentation.duplicate(true)
+
+func _subscribe_presentation() -> void:
+	send_frame({"type":"presentation.subscribe","version":1,"archetypes":_archetypes})
+
+func _clear_presentation() -> void:
+	has_presentation = false
+	if not _presentation.is_empty():
+		_presentation.clear()
+		presentation_changed.emit([])
+
+func _receive_presentation(frame: Dictionary) -> void:
+	if not _presentation_ready or _resync or _view.is_empty() or frame.get("version") != 1 or frame.get("viewEpoch") != _view_epoch or frame.get("viewVersion") != view_version:
+		return
+	var entities = frame.get("entities")
+	if not entities is Array or entities.size() > 32:
+		return
+	var visible = _view.get("scene")
+	var rows: Array = []
+	var pattern = RegEx.create_from_string("^[a-z][a-z0-9.-]{0,39}$")
+	for item in entities:
+		if not visible is Dictionary or not item is Dictionary or not key(item.get("entityId")) or not item.get("visualArchetypeId") is String:
+			continue
+		var id: String = item["entityId"]
+		var kind = item.get("kind")
+		var archetype: String = item["visualArchetypeId"]
+		if pattern.search(archetype) == null:
+			continue
+		if (kind == "location" and id == visible.get("locationId")) or (kind == "character" and visible.get("recipients",[]).any(func(person): return person.get("id") == id)):
+			rows.append({"entityId":id,"kind":kind,"visualArchetypeId":archetype,"fallback":archetype not in _archetypes})
+	has_presentation = true
+	if rows != _presentation:
+		_presentation = rows
+		presentation_changed.emit(current_presentation())
 signal input_changed(frame: Dictionary)
 signal device_event(event: String, value: Dictionary)
 
@@ -98,6 +155,8 @@ func disconnect_peer() -> void:
 	online = false
 	connection_epoch = ""
 	permissions.clear()
+	_presentation_ready = false
+	_clear_presentation()
 	_hello_sent = false
 	_view.clear()
 	_view_epoch = ""
@@ -172,11 +231,20 @@ func _receive(frame: Dictionary) -> void:
 			if not _is_final(entry.get("result")):
 				entry["recovery"] = 0
 				entry["next_query"] = Time.get_ticks_msec()
+		if _presentation_enabled and permissions.has("view"):
+			_subscribe_presentation()
 		session_ready.emit()
 		return
 	match kind:
 		"view.snapshot", "view.patch":
 			_reduce_view(frame)
+		"presentation.ready":
+			_presentation_ready = _presentation_enabled and frame.get("version") == 1
+		"presentation.unavailable":
+			_presentation_ready = false
+			_clear_presentation()
+		"presentation.snapshot":
+			_receive_presentation(frame)
 		"player.ack", "player.result", "player.status":
 			var input_id = frame.get("inputId")
 			if _inputs.has(input_id):
@@ -198,6 +266,7 @@ func _reduce_view(frame: Dictionary) -> void:
 			return
 		if not _view_epoch.is_empty() and epoch != _view_epoch:
 			device.clear_menus()
+		_clear_presentation()
 		_view = frame["view"].duplicate(true)
 		_view_epoch = epoch
 		view_version = 1
@@ -216,6 +285,8 @@ func _reduce_view(frame: Dictionary) -> void:
 	if patch.has("historyAppend") and (not patch["historyAppend"] is Array or not _view.get("history") is Array or patch.has("history")):
 		request_view_resync()
 		return
+	if patch.has("scene"):
+		_clear_presentation()
 	for field in patch.keys():
 		if field == "historyAppend":
 			_view["history"].append_array(patch[field].duplicate(true))
@@ -235,6 +306,7 @@ func request_view_resync() -> bool:
 	if not online or _resync or not permissions.has("view"):
 		return false
 	_resync = true
+	_clear_presentation()
 	_view.clear()
 	device.clear_menus()
 	view_changed.emit({}, [])

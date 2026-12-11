@@ -2,7 +2,14 @@
 export const runtimeCreationDefinition = {
   version: 1,
   operationVersion: 2,
-  operationKinds: ['append-location', 'append-character', 'instantiate-activity', 'schedule-world-event'],
+  operationKinds: [
+    'append-location',
+    'append-character',
+    'instantiate-activity',
+    'schedule-world-event',
+    'update-location-access',
+    'retire-entity',
+  ],
   maxOperations: 8,
   template: 'encounter-quest/v1',
   policyAsset: 'director.json',

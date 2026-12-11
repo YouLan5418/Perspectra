@@ -26,6 +26,28 @@ const limitedId = /^[a-z][a-z0-9-]{0,22}$/u
 const requestId = /^[A-Za-z0-9_:-]{1,100}$/u
 const { template, policyAsset, maxBatches, textLimits } = runtimeCreationDefinition
 const source = 'runtime-content/v1'
+export const archetypeId = /^[a-z][a-z0-9.-]{0,39}$/u
+export type DirectorVisualArchetype = { id: string; kind: 'location' | 'character' }
+export type DirectorVisual = { entityId: string; kind: DirectorVisualArchetype['kind']; visualArchetypeId: string }
+
+function archetypes(value: unknown): readonly DirectorVisualArchetype[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > 16) throw new TypeError('原型池最多 16 项')
+  const used = new Set<string>()
+  return value.map(row => {
+    if (
+      !isJsonObject(row) ||
+      Object.keys(row).length !== 2 ||
+      typeof row.id !== 'string' ||
+      !archetypeId.test(row.id) ||
+      used.has(row.id) ||
+      (row.kind !== 'location' && row.kind !== 'character')
+    )
+      throw new TypeError('原型只能是唯一的本地预编译 ID，且须声明地点或角色类别')
+    used.add(row.id)
+    return { id: row.id, kind: row.kind }
+  })
+}
 
 export interface DirectorPolicy {
   readonly dayKey: string
@@ -33,6 +55,7 @@ export interface DirectorPolicy {
   readonly slots: readonly string[]
   readonly questBindings: readonly DirectorQuestBinding[]
   readonly allowPrivateDefaults: boolean
+  readonly visualArchetypes: readonly DirectorVisualArchetype[]
 }
 export interface LegacyDirectorProposal extends WorldJsonObject {
   id: string
@@ -70,6 +93,35 @@ export interface DirectorPublicationReceipt {
 export type DirectorPublicationResult = DirectorPublicationReceipt & {
   readonly status: 'loaded' | 'committed-pending-load' | 'load-failed'
 }
+export function directorVisualIndex(
+  entries: readonly StoredDefinition[],
+  policy: DirectorPolicy,
+): ReadonlyMap<string, DirectorVisual> {
+  const index = new Map<string, DirectorVisual>()
+  for (const { definition } of entries) {
+    const visuals = definition.resolved?.visuals
+    if (visuals === undefined) continue
+    if (definition.resolved?.version !== 2 || !Array.isArray(visuals) || visuals.length > 8)
+      throw new TypeError('运行时表现引用记录无效')
+    for (const visual of visuals) {
+      if (
+        !isJsonObject(visual) ||
+        Object.keys(visual).length !== 3 ||
+        typeof visual.entityId !== 'string' ||
+        typeof visual.visualArchetypeId !== 'string' ||
+        index.has(visual.entityId) ||
+        !policy.visualArchetypes.some(p => p.id === visual.visualArchetypeId && p.kind === visual.kind) ||
+        !(visual.kind === 'location'
+          ? definition.locations.some(r => r.locationId === visual.entityId)
+          : visual.kind === 'character' && definition.characters.some(r => r.characterId === visual.entityId))
+      )
+        throw new TypeError('运行时表现引用必须精确匹配已开放的包原型与当批实体')
+      index.set(visual.entityId, visual as DirectorVisual)
+    }
+  }
+  return index
+}
+
 export interface DirectorSchedule {
   readonly id: string
   readonly location: string
@@ -89,7 +141,16 @@ export function directorPolicy(packPath: string, pack: CompiledWorldPackV5): Dir
   if (
     !isJsonObject(p) ||
     Object.keys(p).some(
-      key => !['dayKey', 'slotKey', 'slots', 'template', 'questBindings', 'allowPrivateDefaults'].includes(key),
+      key =>
+        ![
+          'dayKey',
+          'slotKey',
+          'slots',
+          'template',
+          'questBindings',
+          'allowPrivateDefaults',
+          'visualArchetypes',
+        ].includes(key),
     ) ||
     (p.allowPrivateDefaults !== undefined && typeof p.allowPrivateDefaults !== 'boolean') ||
     p.template !== template ||
@@ -109,6 +170,7 @@ export function directorPolicy(packPath: string, pack: CompiledWorldPackV5): Dir
     slots: p.slots as string[],
     allowPrivateDefaults: p.allowPrivateDefaults === true,
     questBindings: questBindings(p.questBindings),
+    visualArchetypes: archetypes(p.visualArchetypes),
   }
 }
 const calendarPolicy = (policy: DirectorPolicy) => ({
@@ -334,6 +396,7 @@ export function directorContent(
         ...activity,
         canStart: (world: WorldJsonObject) =>
           world.locationId === ids.location &&
+          world.directorLocationClosed !== true &&
           Array.isArray(world.characterIds) &&
           world.characterIds.includes(ids.character) &&
           occurred(ids.event),
@@ -353,7 +416,15 @@ const ticketLifetimeMs = 10 * 60 * 1000
 type Previewer = (proposal: DirectorProposal) => Preview
 /** Local read/plan/propose surface. Commit lives on a separate Host owner method. */
 export class RuntimeDirector extends Service {
-  readonly #plans = new Map<string, { request: DirectorCommitRequest; proposed: boolean; expires: number }>()
+  readonly #plans = new Map<
+    string,
+    {
+      request: DirectorCommitRequest
+      summary: WorldJsonObject
+      proposed: boolean
+      expires: number
+    }
+  >()
   constructor(
     ctx: Context,
     private readonly look: () => WorldJsonObject,
@@ -374,6 +445,7 @@ export class RuntimeDirector extends Service {
     const ticket = randomUUID()
     this.#plans.set(ticket, {
       request: { target: preview.target, proposal },
+      summary: structuredClone(preview.summary),
       proposed: false,
       expires: now + ticketLifetimeMs,
     })
@@ -389,6 +461,24 @@ export class RuntimeDirector extends Service {
     if (!sameDirectorData(current.target, plan.request.target)) throw new TypeError('预检前缀已过期，请重新预检')
     plan.proposed = true
     return { ticket, status: 'awaiting-player-confirmation' as const }
+  }
+  /** Only available through the native Host owner, not to the proposing Cordis service. */
+  static reviews(service: RuntimeDirector) {
+    const now = Date.now()
+    for (const [ticket, plan] of service.#plans) if (plan.expires <= now) service.#plans.delete(ticket)
+    return [...service.#plans.entries()].flatMap(([ticket, plan]) =>
+      plan.proposed
+        ? [
+            {
+              ticket,
+              expires: plan.expires,
+              requestId: plan.request.proposal.id,
+              summary: structuredClone(plan.summary),
+              target: structuredClone(plan.request.target),
+            },
+          ]
+        : [],
+    )
   }
   /** Discard an uncommitted plan without modifying the world. */
   static withdraw(service: RuntimeDirector, ticket: string): boolean {

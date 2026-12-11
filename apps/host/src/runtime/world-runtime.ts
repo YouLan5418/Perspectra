@@ -85,6 +85,7 @@ import {
   executeSchedulerRound,
   executeWorldRound,
   activityProgress,
+  committedStatusTruth,
   type WorldRoundSnapshot,
   recordExecutionModelObservation,
   recordExecutionModelAttempt,
@@ -180,6 +181,8 @@ import { playerSchedulerSummary } from './scheduler-result.ts'
 import {
   directorContent,
   directorContentRevision,
+  directorVisualIndex,
+  type DirectorVisual,
   directorIds,
   directorOwner,
   directorPolicy,
@@ -799,6 +802,15 @@ export class WorldHostCore implements HostRuntime {
   #packHash = ''
   #directorPolicy: DirectorPolicy | undefined
   #directorInstalled = false
+  #directorVisuals: ReadonlyMap<string, DirectorVisual> = new Map()
+  /** Join by IDs from the same already-authorized PlayerView; never project a world roster. */
+  directorPresentation(view: import('@perspectra/frontend').PlayerView): readonly DirectorVisual[] {
+    const keys = [view.scene?.locationId, ...(view.scene?.recipients.map(r => r.id) ?? [])]
+    return keys.flatMap(key => {
+      const found = key && this.#directorVisuals.get(key)
+      return found ? [found] : []
+    })
+  }
   /** Ephemeral authority/projection generation. The persisted worldVersion is the save lineage. */
   readonly generation = randomUUID()
 
@@ -826,10 +838,18 @@ export class WorldHostCore implements HostRuntime {
     const store = new WorldStore(resolve(this.#dataDirectory, 'world.sqlite'))
     try {
       const manifest = store.readManifest(this.#address)!
+      const head = store.head(this.#address)
+      const events = store.readEvents(this.#address, head.headSeq)
+      const clock = committedStatusTruth(events).public
       return {
         title: '运行时创造',
         scope: 'selected-storyline',
+        branchId: this.#address.branchId,
+        headSeq: head.headSeq,
+        currentTime: { day: clock[policy.dayKey] ?? null, slot: clock[policy.slotKey] ?? null },
+        activeActivity: this.#gameplay.activity?.current()?.game.active === true,
         templates: [runtimeCreationDefinition.template],
+        visualArchetypes: policy.visualArchetypes.map(row => ({ ...row })),
         definition: runtimeCreationDefinition,
         calendar: { dayKey: policy.dayKey, slotKey: policy.slotKey, slots: [...policy.slots] },
         resultPoints: policy.questBindings.map(binding => ({
@@ -956,6 +976,12 @@ export class WorldHostCore implements HostRuntime {
           return binding
         },
         defaultStatus: ids => status?.directorDefaults(snapshot.events, ids),
+        priorLocations: new Set(
+          receipts.flatMap(row => row.definition.locations.map(value => String(value.locationId))),
+        ),
+        priorCharacters: new Set(
+          receipts.flatMap(row => row.definition.characters.map(value => String(value.characterId))),
+        ),
       })
     }
     if (this.#gameplay.status?.statuses.some(status => status.owner === 'character'))
@@ -1331,6 +1357,7 @@ export class WorldHostCore implements HostRuntime {
         ?.version === 'player-intent/v1'
     const runtime = new WorldHostCore(options, compiled, intentEnabled)
     runtime.#directorPolicy = policy
+    if (policy) runtime.#directorVisuals = directorVisualIndex(records, policy)
     runtime.#directorInstalled = records.length > 0 || (policy !== undefined && options.runtimeCreation === true)
     runtime.#requiredLlmId = pack.services?.llm
     runtime.#generated = generated

@@ -24,6 +24,7 @@ function grant(lab: Lab) {
 export async function launchGodot(executable: string, lab: Lab, options: {
   steps?: readonly object[]
   observatory?: boolean
+  directorPresentation?: boolean
   alternate?: Lab
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), 'perspectra-godot-carrier-'))
@@ -52,6 +53,7 @@ export async function launchGodot(executable: string, lab: Lab, options: {
         PERSPECTRA_CARRIER_PLAYER: binding.playerId,
         ...(options.steps ? { PERSPECTRA_CARRIER_SCRIPT: script } : {}),
         ...(options.observatory ? { PERSPECTRA_CARRIER_OBSERVATORY: '1' } : {}),
+        ...(options.directorPresentation ? { PERSPECTRA_CARRIER_DIRECTOR_PRESENTATION: '1' } : {}),
         ...(options.alternate ? { PERSPECTRA_CARRIER_ALT_GRANT: JSON.stringify(grant(options.alternate)) } : {}),
       },
     })

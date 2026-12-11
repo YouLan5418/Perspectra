@@ -13,6 +13,7 @@ import {
   deterministicId,
   failWorld,
   hashWorldJson,
+  isJsonObject,
   worldAddressKey,
   type CommitRoundRequest,
   type CommitRoundResult,
@@ -784,6 +785,29 @@ export class WorldStore {
       const revision = runtimeContentRecord(request.authority)
       appendRuntimeContent(activeManifest.manifest as WorldJsonObject, activeManifest.manifestHash, revision)
       checkRuntimeInitializers(request.events, revision)
+      if (revision.lifecycle) {
+        const history = this.runtimeContent(request.address, request.expectedHeadSeq)
+        const locations = history.flatMap(row => row.definition.locations.map(value => value.locationId))
+        const characters = history.flatMap(row => row.definition.characters.map(value => value.characterId))
+        const closed = history.flatMap(row => (row.definition.lifecycle?.closedLocations ?? []) as string[])
+        const departed = history.flatMap(row => (row.definition.lifecycle?.departedCharacters ?? []) as string[])
+        if (
+          (revision.lifecycle.closedLocations as string[]).some(id => !locations.includes(id) || closed.includes(id)) ||
+          (revision.lifecycle.departedCharacters as string[]).some(
+            id => !characters.includes(id) || departed.includes(id),
+          )
+        )
+          throw new TypeError('Lifecycle targets must be previous active Director content')
+      }
+    } else if (
+      request.events.some(
+        event =>
+          event.eventType === 'location.upsert' &&
+          isJsonObject(event.data) &&
+          Object.hasOwn(event.data, 'directorAccess'),
+      )
+    ) {
+      throw new TypeError('Location lifecycle facts require a Director publication')
     }
     const authorityHash =
       request.authority === undefined ? null : hashWorldJson('world-round-authority', request.authority)
