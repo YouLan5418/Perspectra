@@ -34,15 +34,17 @@ Perspectra 是以角色为中心的 AI 原生游戏引擎（融合 Galgame / RPG
 ## 4. 分层验证与常用命令
 
 机械校验命令：
-- 全量检查（依赖边界 + 类型 + Lint + 格式 + 回归单测）：`corepack pnpm@11.7.0 check`
-- 局部测试：`corepack pnpm@11.7.0 vitest run <test-file>`
+- 依赖边界与导入校验：`node scripts/check-host-boundaries.mjs`
+- 类型与风格检查：`corepack pnpm@11.7.0 typecheck` / `corepack pnpm@11.7.0 oxlint <files>`
+- 局部/单包测试：`corepack pnpm@11.7.0 vitest run <test-file-or-dir>`（如 `packages/core/`）
 - Launcher 检查：`corepack pnpm@11.7.0 launcher:check`
 - 文档链接与模块地图检查：`node scripts/docs/check-links.mjs`
+- 全仓检查（耗时较长，且集成测试需本机已通过 `node scripts/setup-memory-assets.mjs` 准备 E5 资产）：`corepack pnpm@11.7.0 check`
 
-按改动风险选验证范围（不追 100% 覆盖率，不写无价值防御测试）：
-- 文档/纯文案：仅跑 `check-links.mjs`，不跑全仓测试。
-- 局部逻辑修复：类型检查 + 相关单测/最小回归测试。
-- 权限隔离、权威提交、持久化、SDK/WorldPack 契约：必须验证不变量与失败路径 + `check`。
+按改动风险选验证范围（不追 100% 覆盖率，不写无价值防御测试；**日常单包/局部修复默认不跑全仓 `check`**，避免长耗时阻塞）：
+- 文档/纯文案：仅跑 `check-links.mjs`，不跑测试。
+- 局部逻辑、单模块缺陷或不变量修复：跑 `check-host-boundaries.mjs` + `typecheck` + 相关单测/所属包测试（如 `vitest run packages/core/`）+ 变更文件 `oxlint` / `prettier --check`。
+- 跨包改动、SDK/WorldPack 公开契约变更（含 `tests/host/p0-public-exports.test.ts`）或合入主干前终检：再跑全仓 `corepack pnpm@11.7.0 check`。
 - 角色协议、Context、Memory、调度或舞台体验：除自动化测试外，**必须区分程序隔离与自由文本语义一致性**；测试通过不等于真实试玩体验通过。
 
 ## 5. 文档边界与交付要求
