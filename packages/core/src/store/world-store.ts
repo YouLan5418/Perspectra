@@ -539,7 +539,12 @@ export class WorldStore {
   readManifest(
     address: WorldAddress,
   ): { readonly manifest: WorldJsonValue; readonly manifestHash: WorldHash } | undefined {
-    return this.#readManifestByKey(worldAddressKey(address))
+    return WorldStore.readFreshManifest(this, address)
+  }
+
+  /** Non-virtual read for immediate runtime validation. Never return a cached or previously exposed object. */
+  static readFreshManifest(store: WorldStore, address: WorldAddress) {
+    return store.#readManifestByKey(worldAddressKey(address))
   }
 
   #readManifestByKey(
