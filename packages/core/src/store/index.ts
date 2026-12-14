@@ -5,19 +5,37 @@ export * from './branch-administration.ts'
 export * from './archive-service.ts'
 export * from './outbox-worker.ts'
 export * from './operational-audit.ts'
-export * from './projection.ts'
+export {
+  PROJECTION_EVENT_TYPES,
+  ProjectionRebuilder,
+  ProjectionStore,
+  rebuildProjectionFromEvents,
+} from './projection.ts'
 export * from './quarantine.ts'
 export * from './round-inbox.ts'
 export * from './session-compaction.ts'
 export * from './session-delivery.ts'
 export * from './snapshot-store.ts'
 export * from './sqlite.ts'
-export * from './writer-lease.ts'
+export { WriterLeaseService, type WriterLease } from './writer-lease.ts'
 export * from './visible-state.ts'
 export * from './world-schema.ts'
-export * from './world-store.ts'
+export {
+  WorldStore,
+  type ActivateBranchRequest,
+  type ActivateBranchResult,
+  type BranchIntegrityReport,
+  type CommittedRoundRecord,
+} from './world-store.ts'
 export { readExternalActionSummary } from './external-action-ledger.ts'
 export type { ExternalActionEntry, ExternalActionIntent, ExternalSettlementCommit } from './external-action-ledger.ts'
-export * from './player-input-jobs.ts'
+export {
+  PLAYER_INPUT_TRANSITIONS,
+  PlayerInputJobs,
+  readPlayerInputRow,
+  type PlayerInputJob,
+  type PlayerInputRow,
+  type PlayerInputStatus,
+} from './player-input-jobs.ts'
 
 export * from './notice-prefix.ts'

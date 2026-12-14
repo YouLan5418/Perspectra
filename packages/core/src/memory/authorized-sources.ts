@@ -8,12 +8,10 @@ import {
   hashWorldJson,
   worldAddressKey,
   type CognitiveEpistemicKind,
-  type CognitiveMemoryEntry,
   type CognitiveMemoryKind,
   type CognitiveMemoryReceipt,
   type CognitiveMemoryWatermark,
   type CharacterId,
-  type CharacterView,
   type ContextSourceRef,
   type FaultInjector,
   type WorldAddress,
@@ -91,6 +89,24 @@ function observedManifestation(
     text: typeof manifestation.description === 'string' ? manifestation.description : cueDescriptions.join('；'),
     value: manifestation,
   }
+}
+
+function prepareCapture(address: WorldAddress, characterId: CharacterId, candidate: CognitiveSourceCandidate) {
+  const memoryId = deterministicId('cognitive-memory-entry/v2', {
+    address,
+    characterId,
+    sourceType: candidate.sourceType,
+    sourceRef: candidate.sourceRef,
+  })
+  const captureHash = hashWorldJson('cognitive-memory-capture/v2', {
+    memoryId,
+    memoryKind: candidate.memoryKind,
+    epistemicKind: candidate.epistemicKind,
+    text: candidate.text,
+    metadata: candidate.metadata,
+    sourceRef: candidate.sourceRef,
+  })
+  return { candidate, memoryId, captureHash }
 }
 
 function orderedSources(values: readonly CognitiveSourceCandidate[]): CognitiveSourceCandidate[] {
@@ -191,6 +207,8 @@ export class AuthorizedSourceStore {
       cognitionHistoryHash: hashWorldJson('cognitive-memory-cognition-history/v2', cognitionHistory),
       sourceMapHash,
     })
+    // Hash only this observer's committed sources, before taking the memory writer lock.
+    const captures = candidates.map(candidate => prepareCapture(address, characterId, candidate))
     const key = namespace(address, characterId)
     this.#db.exec('BEGIN IMMEDIATE')
     try {
@@ -216,8 +234,8 @@ export class AuthorizedSourceStore {
         this.#unverifiedV2(address, correlationId, 'Cognitive Memory source map diverged at one watermark')
       }
       const memoryEpoch = current?.memory_epoch ?? 1
-      for (const candidate of candidates) this.#captureV2Candidate(key, address, characterId, candidate, correlationId)
-      const rows = this.#readV2Entries(key, requiredAsOfSeq)
+      this.#captureV2Candidates(key, address, captures, correlationId)
+      const capturedMemoryIds = this.#readV2Ids(key, requiredAsOfSeq)
       const watermark: CognitiveMemoryWatermark = {
         schemaVersion: 'cognitive-memory-watermark/v2',
         address,
@@ -255,7 +273,7 @@ export class AuthorizedSourceStore {
         requiredAsOfSeq,
         watermark,
         sourceBundleHash,
-        capturedMemoryIds: rows.map(row => row.memoryId),
+        capturedMemoryIds,
         summaryIds: [],
       }
       const receipt: CognitiveMemoryReceipt = {
@@ -447,60 +465,38 @@ export class AuthorizedSourceStore {
     return candidates
   }
 
-  #captureV2Candidate(
+  #captureV2Candidates(
     key: string,
     address: WorldAddress,
-    characterId: CharacterId,
-    candidate: CognitiveSourceCandidate,
+    captures: readonly ReturnType<typeof prepareCapture>[],
     correlationId: string,
   ): void {
-    const memoryId = deterministicId('cognitive-memory-entry/v2', {
-      address,
-      characterId,
-      sourceType: candidate.sourceType,
-      sourceRef: candidate.sourceRef,
-    })
-    const captureInput = {
-      memoryId,
-      memoryKind: candidate.memoryKind,
-      epistemicKind: candidate.epistemicKind,
-      text: candidate.text,
-      metadata: candidate.metadata,
-      sourceRef: candidate.sourceRef,
-    }
-    const captureHash = hashWorldJson('cognitive-memory-capture/v2', captureInput)
-    const existing = this.#db
-      .prepare(
-        `
-      SELECT source_seq, source_hash, capture_hash FROM cognitive_memory_v2_sources
+    if (!captures.length) return
+    const lookup = this.#db.prepare(`
+      SELECT memory_id, source_seq, source_hash, capture_hash FROM cognitive_memory_v2_sources
       WHERE namespace_key = ? AND source_id = ?
-    `,
-      )
-      .get(key, candidate.sourceRef.sourceId) as
-      | {
-          source_seq: number
-          source_hash: WorldHash
-          capture_hash: WorldHash
-        }
-      | undefined
-    if (
-      existing !== undefined &&
-      (existing.source_seq !== candidate.sourceRef.sourceSeq ||
-        existing.source_hash !== candidate.sourceRef.sourceHash ||
-        existing.capture_hash !== captureHash)
-    ) {
-      this.#unverifiedV2(address, correlationId, 'Cognitive Memory source identity is bound to divergent content')
-    }
-    this.#db
-      .prepare(
-        `
-      INSERT OR IGNORE INTO cognitive_memory_v2_sources(
+    `)
+    const insert = this.#db.prepare(`
+      INSERT INTO cognitive_memory_v2_sources(
         namespace_key, memory_id, source_type, source_id, source_seq, source_hash,
         memory_kind, epistemic_kind, text_value, metadata_json, capture_hash
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `,
-      )
-      .run(
+      ON CONFLICT(namespace_key, memory_id) DO NOTHING
+    `)
+    for (const { candidate, memoryId, captureHash } of captures) {
+      const existing = lookup.get(key, candidate.sourceRef.sourceId)
+      if (existing) {
+        if (
+          existing.memory_id !== memoryId ||
+          existing.source_seq !== candidate.sourceRef.sourceSeq ||
+          existing.source_hash !== candidate.sourceRef.sourceHash ||
+          existing.capture_hash !== captureHash
+        ) {
+          this.#unverifiedV2(address, correlationId, 'Cognitive Memory source identity is bound to divergent content')
+        }
+        continue
+      }
+      const inserted = insert.run(
         key,
         memoryId,
         candidate.sourceType,
@@ -513,44 +509,28 @@ export class AuthorizedSourceStore {
         worldJsonText(candidate.metadata),
         captureHash,
       )
+      if (inserted.changes !== 1) {
+        this.#unverifiedV2(address, correlationId, 'Cognitive Memory ID is bound to divergent content')
+      }
+    }
   }
 
-  #readV2Entries(key: string, asOfWorldSeq: number): CognitiveMemoryEntry[] {
+  #readV2Ids(key: string, asOfWorldSeq: number): string[] {
     const rows = this.#db
       .prepare(
         `
-      SELECT memory_id, memory_kind, epistemic_kind, text_value, metadata_json,
-             source_id, source_seq, source_hash, capture_hash
+      SELECT memory_id, metadata_json
       FROM cognitive_memory_v2_sources
       WHERE namespace_key = ? AND source_seq <= ?
       ORDER BY source_seq, source_type, source_id
     `,
       )
-      .all(key, asOfWorldSeq) as Array<{
-      memory_id: string
-      memory_kind: CognitiveMemoryKind
-      epistemic_kind: Exclude<CognitiveEpistemicKind, 'derived_summary'>
-      text_value: string
-      metadata_json: string
-      source_id: string
-      source_seq: number
-      source_hash: WorldHash
-      capture_hash: WorldHash
-    }>
-    return rows.map(row => ({
-      memoryId: row.memory_id,
-      memoryKind: row.memory_kind,
-      epistemicKind: row.epistemic_kind,
-      text: row.text_value,
-      metadata: parseWorldJson(row.metadata_json),
-      sourceRef: {
-        sourceKind: 'world_event',
-        sourceId: row.source_id,
-        sourceSeq: row.source_seq,
-        sourceHash: row.source_hash,
-      },
-      captureHash: row.capture_hash,
-    }))
+      .all(key, asOfWorldSeq) as Array<{ memory_id: string; metadata_json: string }>
+    return rows.map(row => {
+      // Receipts need only ordered IDs, but malformed durable metadata must still abort the transaction.
+      parseWorldJson(row.metadata_json)
+      return row.memory_id
+    })
   }
 
   /** This character's sources through one prefix, in the order they happened. */

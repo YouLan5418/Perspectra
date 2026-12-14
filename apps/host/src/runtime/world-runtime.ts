@@ -2219,19 +2219,25 @@ export class WorldHostCore implements HostRuntime {
     this.#capabilities?.cancelPending()
     this.#continuationController?.abort()
   }
+  #requireRoundIdle(): void {
+    if (this.#busy || this.#escaping || this.#paused) throw new HostBusyError('当前玩家回合尚未完成。')
+  }
   async settleRound() {
     // TailRoundRuntime reserves player work before entering #turn. Let idle teardown drain here too.
     if (this.#externalIdleAbort) await this.#preemptExternalIdle()
-    if (this.#busy || this.#escaping || this.#paused) throw new HostBusyError('当前玩家回合尚未完成。')
+    this.#requireRoundIdle()
     await this.#application.deliver(this.#address, 'tail-round:deliver')
     await this.#application.yieldWriter(this.#address)
     return assertSettled(this.#dataDirectory, this.#address)
   }
-  async snapshotRound(target: string): Promise<void> {
-    await this.settleRound()
+  async snapshotRound(target: string) {
+    const before = await this.settleRound()
+    // Delivery may have been interrupted. snapshotTail also checks the durable queues and lease.
+    this.#requireRoundIdle()
     const aliases = this.#memory?.snapshotAliases?.(this.#characterIds) ?? {}
-    await snapshotTail(this.#dataDirectory, target, this.#address, aliases)
+    const baseDigest = await snapshotTail(this.#dataDirectory, target, this.#address, aliases)
     this.#records.snapshotBase(basename(target))
+    return { ...before, baseDigest }
   }
   async refreshMemory(): Promise<HostState> {
     if (this.#savingNode || this.#closing) throw new HostBusyError('正在保存节点。')

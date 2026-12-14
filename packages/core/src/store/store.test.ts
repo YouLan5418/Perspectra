@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
+import { writerHeartbeat } from './writer-lease.ts'
 import {
   brandId,
   hashWorldJson,
@@ -314,6 +315,56 @@ describe('World schema v22', () => {
 })
 
 describe('WriterLeaseService', () => {
+  it('checks the live fence on every heartbeat while coalescing only very recent renewals', () => {
+    const path = database('writer-heartbeat.sqlite')
+    const address = fixtureAddress('heartbeat')
+    const world = new WorldStore(path)
+    world.createBranch(address)
+    world.close()
+    let now = 1000
+    const writer = new WriterLeaseService(path, () => now)
+    const peer = new WriterLeaseService(path, () => now)
+    const db = new DatabaseSync(path)
+    try {
+      db.exec(`
+        CREATE TABLE renewals(deadline INTEGER);
+        CREATE TRIGGER count_updates AFTER UPDATE OF expires_at_ms ON writer_leases
+        BEGIN INSERT INTO renewals VALUES (NEW.expires_at_ms); END;
+      `)
+      const count = () => db.prepare('SELECT COUNT(*) AS n FROM renewals').get()!.n
+      const first = writer.acquire(address, 'worker', 30_000)
+      const beat = (lease = first, ttl = 30_000) =>
+        writer[writerHeartbeat](address, lease.ownerId, lease.fencingToken, ttl)
+      now += 249
+      expect(beat()).toEqual(first)
+      expect(count()).toBe(0)
+      now++
+      expect(beat().expiresAtMs).toBe(now + 30_000)
+      expect(count()).toBe(1)
+      // A backward clock jump and an explicit renew must both write even within the interval.
+      now -= 10
+      expect(beat().expiresAtMs).toBe(now + 30_000)
+      writer.renew(address, first.ownerId, first.fencingToken, 30_000)
+      expect(count()).toBe(3)
+      expect(peer.release(address, first.ownerId, first.fencingToken)).toBe(true)
+      expect(() => beat()).toThrow('expired or was fenced')
+      const replacement = peer.acquire(address, first.ownerId, 1000)
+      expect(() => beat(first, 1000)).toThrow('expired or was fenced')
+      now += 9
+      expect(beat(replacement, 1000)).toEqual(replacement)
+      now++
+      const renewed = beat(replacement, 1000)
+      expect(renewed.expiresAtMs).toBe(now + 1000)
+      now = renewed.expiresAtMs
+      expect(() => beat(renewed, 1000)).toThrow('expired or was fenced')
+      expect(count()).toBe(4)
+    } finally {
+      db.close()
+      peer.close()
+      writer.close()
+    }
+  })
+
   it('serializes durable ownership and advances fencing tokens after expiry', () => {
     const path = database('writer-lease.sqlite')
     const address = fixtureAddress('lease')

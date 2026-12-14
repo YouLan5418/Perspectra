@@ -24,6 +24,39 @@ const initial = (state: StatusState) =>
     characters: Object.fromEntries(ids.map(id => [id, { 'rpg-hp': 7, mood: 'calm' }])),
   }) as RulebookEvent
 
+it('keeps only the last value revealed to this observer, in declaration and holder order', () => {
+  const state = new StatusState(declaration({ alwaysKnown: true }), ids, [])
+  const player = 'character:player',
+    friend = 'character:friend'
+  const events = [initial(state)]
+  const update = (value: string, observerId: string): RulebookEvent => {
+    const mood = { key: 'mood', holderId: friend, value }
+    return {
+      eventType: 'status.updated',
+      data: {
+        changes: [mood, { key: 'rpg-hp', holderId: friend, value: 5 }],
+        reveals: [{ ...mood, observerId }],
+      },
+    }
+  }
+  events.push(update('visible', player))
+  expect(state.known(events, player).at(-1)).toMatchObject({ holderId: friend, value: 'visible', current: true })
+  events.push(update('private', friend))
+  expect(
+    state.known(events, player).map(({ key, holderId, value, current }) => [key, holderId, value, current]),
+  ).toEqual([
+    ['rpg-hp', player, 7, true],
+    ['rpg-hp', friend, 5, true],
+    ['mood', player, 'calm', true],
+    ['mood', friend, 'visible', false],
+  ])
+  expect(state.known(events, friend).filter(row => row.key === 'mood')).toEqual([
+    { key: 'mood', label: '心情', holderId: friend, value: 'private', current: true },
+  ])
+  events.push(update('told again', player))
+  expect(state.known(events, player).at(-1)).toMatchObject({ value: 'told again', current: true })
+})
+
 describe('status locations', () => {
   const state = () => new StatusState(declaration({ locations: ['location:ruin-1'] }), ids, [])
 

@@ -2,7 +2,29 @@ import { expect, it } from 'vitest'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { characterRequestText } from './character-context-text.ts'
 import { characterTurnCall } from './character-turn-call.ts'
+import { presetCall } from './preset-runtime.ts'
 const source = { sourceKind: 'reported_speech', sourceId: 'event:private', sourceHash: 'sha256:internal' }
+it('keeps decision correlation in the inspector without varying the prompt or hiding authored fields', () => {
+  const render = (decisionId: string) => {
+    const request = {
+      decisionId,
+      continuation: true,
+      context: { character: { characterId: 'character:a' }, activity: { game: { decisionId: 'authored' } } },
+      result: { status: 'accepted', action: { parameters: { decisionId: 'selected' } } },
+    }
+    const call = presetCall(characterTurnCall(request), {}, request, '玩家')
+    expect(call.inspection?.decisionId).toBe(decisionId)
+    expect(request.decisionId).toBe(decisionId)
+    return call.messages
+  }
+  const messages = render('trace-a')
+  const user = JSON.parse(messages.at(-1)!.content)
+  expect(user).not.toHaveProperty('decisionId')
+  expect(user.context.activity.game.decisionId).toBe('authored')
+  expect(user.result.action.parameters.decisionId).toBe('selected')
+  expect(messages).toEqual(render('trace-b'))
+})
+
 it('highlights only the newly authorized scene after a successful move', () => {
   const context: WorldJsonObject = {
     character: { characterId: 'character:a', locationId: 'church' },

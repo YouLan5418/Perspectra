@@ -21,6 +21,7 @@ import {
 } from '@perspectra/sdk/contracts'
 import { FrozenInteractionWorld, InteractionRegistry } from '@perspectra/core/interactions'
 import { currentSceneStates } from './interactions.ts'
+import { candidatePrefixHash } from './interaction-prefix.ts'
 import {
   SpeakMoveRulebook,
   currentCharacterLifecycle,
@@ -70,18 +71,6 @@ export interface InteractionHostSnapshot {
 
 function text(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 && value.trim() === value ? value : undefined
-}
-
-/** The candidate prefix is identified by its own contents, never by where it happens to sit. */
-function candidatePrefixHash(events: readonly RulebookEvent[]): WorldHash {
-  return hashWorldJson(
-    'interaction-candidate-prefix/v1',
-    events.map(event => ({
-      eventType: event.eventType,
-      eventVersion: event.eventVersion ?? 1,
-      data: event.data,
-    })),
-  )
 }
 
 /**

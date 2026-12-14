@@ -11,7 +11,9 @@ import {
   flushTailData,
   ownStoryline,
   readTailSelection,
+  retireTailBase,
   restoreTail,
+  type TailBase,
   type TailRecord,
   type TailSelection,
 } from '../tail-storage.ts'
@@ -44,6 +46,8 @@ export class TailRoundRuntime {
   #startingEnvironment = ''
   #runtime: WorldHostCore
   #selection: TailSelection
+  // A rejected input revokes replay, but a successful retry can still retire the same predecessor.
+  #retryBase: TailBase | undefined
   #busy = false
   #interrupting = false
   #closed = false
@@ -55,7 +59,7 @@ export class TailRoundRuntime {
   #finish: (() => void) | undefined
   #notice = ''
   #closePromise: Promise<void> | undefined
-  #requests = new Map<string, { tailId: string; result: Promise<HostState> }>()
+  #requests = new Map<string, { target: string; result?: Promise<HostState> }>()
   protected constructor(
     readonly options: WorldHostOptions,
     readonly factory: Factory,
@@ -357,6 +361,7 @@ export class TailRoundRuntime {
   #write(selection: TailSelection): void {
     durableJson(join(this.options.dataDirectory, 'current-world.json'), selection)
     this.#selection = selection
+    this.#retryBase = undefined
   }
   async #environment(): Promise<string> {
     const pack = await compileWorldPackSource(
@@ -427,31 +432,43 @@ export class TailRoundRuntime {
     this.#runtime.holdCognition()
     const roundId = randomUUID(),
       base = randomUUID()
+    const previous = this.#selection.tail ?? this.#retryBase
+    let unused: Awaited<ReturnType<WorldHostCore['snapshotRound']>> | undefined
     try {
       if ((await this.#runtime.state()).paused) throw new HostBusyError('请先恢复 NPC。')
       // The executor's loaded pack/config is immutable. Recheck disk/code only at replay boundaries.
       const environment = this.#startingEnvironment
       // Old eligibility is invalidated durably BEFORE the next world operation.
       this.#write({ ...this.#selection, tail: null })
-      const before = await this.#runtime.settleRound()
-      if (this.supportsHistoryRestore())
-        await this.#runtime.snapshotRound(join(this.options.dataDirectory, '.tail', 'bases', base))
+      const snapshot = this.supportsHistoryRestore()
+        ? await this.#runtime.snapshotRound(join(this.options.dataDirectory, '.tail', 'bases', base))
+        : undefined
+      unused = snapshot
+      const before = snapshot ?? (await this.#runtime.settleRound())
+      const committed = () => {
+        unused = undefined
+        onCommitted?.()
+      }
       this.#runtime.beginRoundRandom()
       const pacingOff = !this.#runtime.pacingEnabled
       const result =
         'text' in input
-          ? await this.#runtime.submit(input.text, idempotencyKey, onCommitted)
+          ? await this.#runtime.submit(input.text, idempotencyKey, committed)
           : 'texts' in input
-            ? await this.#runtime.turn(input.texts, idempotencyKey, onCommitted)
-            : await this.#runtime.activityAction(input.activity as ActivityRequest, onCommitted)
-      if (result.paused || this.#escaping) return result
+            ? await this.#runtime.turn(input.texts, idempotencyKey, committed)
+            : await this.#runtime.activityAction(input.activity as ActivityRequest, committed)
+      if (result.paused || this.#escaping) {
+        unused = undefined
+        return result
+      }
       const head = await this.#runtime.settleRound()
-      if (this.supportsHistoryRestore() && (head.headSeq > before.headSeq || 'activity' in input))
+      if (snapshot && this.supportsHistoryRestore() && (head.headSeq > before.headSeq || 'activity' in input)) {
         this.#write({
           ...this.#selection,
           tail: {
             id: roundId,
             base,
+            baseDigest: snapshot.baseDigest,
             input: structuredClone(input),
             environment,
             ...head,
@@ -461,8 +478,26 @@ export class TailRoundRuntime {
             candidates: [{ id: roundId, directory: this.#selection.directory, ...head }],
           },
         })
+        unused = undefined
+        if (
+          previous &&
+          !result.error &&
+          !this.#closed &&
+          head.headSeq > before.headSeq &&
+          previous.headSeq === before.headSeq &&
+          previous.tick === before.tick
+        )
+          retireTailBase(this.options.dataDirectory, previous, this.#selection, this.address)
+      }
       return result
     } finally {
+      if (unused && !this.#closed && !this.#escaping && !this.#selection.tail) {
+        const discarded = retireTailBase(this.options.dataDirectory, { ...unused, base }, this.#selection, this.address)
+        if (discarded && previous?.baseDigest && previous.headSeq === unused.headSeq && previous.tick === unused.tick) {
+          const { baseDigest, headSeq, tick } = previous
+          this.#retryBase = { base: previous.base, baseDigest, headSeq, tick }
+        }
+      }
       this.#runtime.releaseCognition()
       this.#end()
     }
@@ -604,16 +639,23 @@ export class TailRoundRuntime {
     await this.#run({ activity: structuredClone(activity) }, undefined, onCommitted)
     return this.state()
   }
-  regenerate(tailId: string, requestId: string): Promise<HostState> {
+  #request(requestId: string, target: string, conflict: string, start: () => Promise<HostState>): Promise<HostState> {
     const prior = this.#requests.get(requestId)
     if (prior) {
-      if (prior.tailId !== tailId) throw new TypeError('同一请求不能改变目标回合。')
-      return prior.result.then(() => this.state())
+      if (prior.target !== target) throw new TypeError(conflict)
+      return (prior.result ?? Promise.resolve()).then(() => this.state())
     }
     if (this.#requests.size >= 4096) throw new RangeError('本会话请求过多，请重新启动。')
-    const result = this.#regenerate(tailId)
-    this.#requests.set(requestId, { tailId, result })
+    const result = start().then(state => {
+      // Retain the target for deduplication, not a snapshot of a possibly replaced world.
+      this.#requests.set(requestId, { target })
+      return state
+    })
+    this.#requests.set(requestId, { target, result })
     return result
+  }
+  regenerate(tailId: string, requestId: string): Promise<HostState> {
+    return this.#request(requestId, tailId, '同一请求不能改变目标回合。', () => this.#regenerate(tailId))
   }
   async #regenerate(tailId: string): Promise<HostState> {
     if (!this.#runtime.supportsHistoryRestore()) throw new TypeError('当前外部能力不支持回退或重新生成。')
@@ -635,9 +677,10 @@ export class TailRoundRuntime {
       const head = await this.#runtime.settleRound()
       if (head.headSeq !== tail.headSeq || head.tick !== tail.tick)
         throw new TypeError('末端回合之后已有新的世界变化。')
-      restoreTail(
+      await restoreTail(
         join(this.options.dataDirectory, '.tail', 'bases', tail.base),
         resolve(this.options.dataDirectory, directory),
+        tail.baseDigest,
       )
       this.#runtime.inheritCreatorBase(tail.base, directory)
       const feed = this.#candidateFeed()
@@ -725,16 +768,9 @@ export class TailRoundRuntime {
     return this.state()
   }
   selectCandidate(tailId: string, candidateId: string, requestId: string): Promise<HostState> {
-    const fingerprint = 'select:' + tailId + ':' + candidateId,
-      prior = this.#requests.get(requestId)
-    if (prior) {
-      if (prior.tailId !== fingerprint) throw new TypeError('同一请求不能改变目标候选。')
-      return prior.result.then(() => this.state())
-    }
-    if (this.#requests.size >= 4096) throw new RangeError('本会话请求过多，请重新启动。')
-    const result = this.#selectCandidate(tailId, candidateId)
-    this.#requests.set(requestId, { tailId: fingerprint, result })
-    return result
+    return this.#request(requestId, 'select:' + tailId + ':' + candidateId, '同一请求不能改变目标候选。', () =>
+      this.#selectCandidate(tailId, candidateId),
+    )
   }
   async #selectCandidate(tailId: string, candidateId: string): Promise<HostState> {
     if (!this.#runtime.supportsHistoryRestore()) throw new TypeError('当前外部能力不支持候选切换。')

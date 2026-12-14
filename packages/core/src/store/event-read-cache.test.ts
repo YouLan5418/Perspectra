@@ -3,7 +3,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it, vi } from 'vitest'
-import { brandId, worldAddressKey, type WorldAddress } from '@perspectra/sdk/contracts'
+import * as contracts from '@perspectra/sdk/contracts'
+import {
+  brandId,
+  hashWorldJson,
+  worldAddressKey,
+  type RulebookEvent,
+  type WorldAddress,
+} from '@perspectra/sdk/contracts'
+import { candidatePrefixHash } from '../kernel/interaction-prefix.ts'
 import { WorldStore } from './world-store.ts'
 
 const roots: string[] = []
@@ -26,7 +34,7 @@ function fixture() {
   return { path, address, store }
 }
 
-async function append(store: WorldStore, address: WorldAddress, value: number) {
+async function append(store: WorldStore, address: WorldAddress, value: number, count = 1) {
   const head = store.head(address)
   return store.commitRound({
     address,
@@ -35,11 +43,138 @@ async function append(store: WorldStore, address: WorldAddress, value: number) {
     expectedHeadSeq: head.headSeq,
     expectedTick: head.tick,
     nextTick: head.tick + 1,
-    events: [{ eventType: 'fixture.value', eventVersion: 1, data: { value } }],
+    events: Array.from({ length: count }, (_, index) => ({
+      eventType: 'fixture.value',
+      eventVersion: 1,
+      data: { value: value + index },
+    })),
     outbox: [],
     correlationId: `cache:${value}`,
   })
 }
+
+function check(events: readonly RulebookEvent[]) {
+  const expected = hashWorldJson(
+    'interaction-candidate-prefix/v1',
+    events.map(event => ({ eventType: event.eventType, eventVersion: event.eventVersion ?? 1, data: event.data })),
+  )
+  expect(candidatePrefixHash(events)).toBe(expected)
+  return expected
+}
+
+it('only reuses identical successful reads, keeps returned graphs separate and revalidates same-height changes', async () => {
+  const { store, address, path } = fixture()
+  const raw = new DatabaseSync(path)
+  try {
+    await append(store, address, 1)
+    const canonical = vi.spyOn(contracts, 'canonicalizeWorldJson')
+    const open = () =>
+      WorldStore.withEventReadCache(async () => {
+        const rows = store.readEvents(address)
+        return { rows, digest: check(rows) }
+      })
+    await expect(
+      WorldStore.withEventReadCache(async () => {
+        check(store.readEvents(address))
+        throw new Error('aborted')
+      }),
+    ).rejects.toThrow('aborted')
+    canonical.mockClear()
+    const first = await open()
+    expect(canonical).toHaveBeenCalledWith({ value: 1 })
+    canonical.mockClear()
+    const again = await open()
+    expect(again).toStrictEqual(first)
+    expect(again.rows[0]!.data).not.toBe(first.rows[0]!.data)
+    expect(canonical).not.toHaveBeenCalled()
+    await append(store, address, 2)
+    canonical.mockClear()
+    const advanced = await open()
+    expect(canonical).not.toHaveBeenCalledWith({ value: 1 })
+    expect(canonical).toHaveBeenCalledWith({ value: 2 })
+    expect(advanced.digest).not.toBe(first.digest)
+    raw.exec('UPDATE events SET event_version = 2 WHERE seq = 1')
+    const replaced = await open()
+    expect(replaced.digest).not.toBe(advanced.digest)
+    const update = raw.prepare('UPDATE events SET data_json = ? WHERE seq = 1')
+    update.run('{"value":3}')
+    expect((await open()).digest).not.toBe(replaced.digest)
+    expect(() => store.verifyBranchIntegrity(address)).toThrow('divergent')
+    update.run('{"value":-0}')
+    // Even if a caller catches a bad read, there is no successful validation to retain.
+    await WorldStore.withEventReadCache(async () => {
+      expect(() => store.readEvents(address)).toThrow('negative zero')
+    })
+    await expect(open()).rejects.toThrow('negative zero')
+  } finally {
+    raw.close()
+    store.close()
+  }
+})
+
+it('continues hashing and validating the suffix beyond the retained row limit', async () => {
+  const { store, address, path } = fixture()
+  const raw = new DatabaseSync(path)
+  try {
+    await append(store, address, 1, 4097)
+    const read = (through?: number) =>
+      WorldStore.withEventReadCache(async () => check(store.readEvents(address, through)))
+    const full = await read()
+    expect(await read()).toBe(full)
+    raw.prepare('UPDATE events SET data_json = ? WHERE seq = 4097').run('{"value":"new"}')
+    expect(await read()).not.toBe(full)
+    raw.prepare('UPDATE events SET data_json = ? WHERE seq = 4097').run('{"value":"\\ud800"}')
+    await expect(read()).rejects.toThrow('unpaired')
+    expect(await read(4096)).not.toBe(full)
+    expect(await read(5)).not.toBe(full)
+  } finally {
+    raw.close()
+    store.close()
+  }
+})
+
+it('preserves the v1 digest across exact reads, staged actions, extensions and same-height forks', async () => {
+  const { store, address } = fixture()
+  const child = { ...address, branchId: brandId('branch:child', 'BranchId') }
+  try {
+    await append(store, address, 1)
+    store.forkBranch(address, child, 1)
+    await WorldStore.withEventReadCache(async () => {
+      check([])
+      const initial = store.readEvents(address)
+      const original = check(initial)
+      expect(check([...initial])).toBe(original)
+      const draft = Object.freeze({ eventType: 'draft', data: { text: '雪🌠\n"quoted"' } })
+      const first = check([...initial, draft])
+      draft.data.text = 'changed'
+      expect(check([...initial, draft])).not.toBe(first)
+      for (const invalid of [-0, '\ud800']) {
+        expect(() => candidatePrefixHash([...initial, { eventType: 'invalid', data: invalid }])).toThrow(TypeError)
+      }
+      expect(check(initial)).toBe(original)
+      await append(store, address, 2)
+      await append(store, address, 3)
+      await append(store, child, 4)
+      await append(store, child, 5)
+      const rows = store.readEvents(address)
+      const digest = check(rows)
+      expect(check(store.readEvents(child))).not.toBe(digest)
+      expect(check(initial)).toBe(original)
+      expect(check([rows[0]!, rows[2]!, rows[1]!])).not.toBe(digest)
+      expect(check([rows[0]!, { ...rows[1]!, data: 9 }, rows[2]!])).not.toBe(digest)
+      expect(check(structuredClone(rows))).toBe(digest)
+      check([...rows, draft, { eventType: 'other', eventVersion: 2, data: null }])
+      for (const index of [0, 1, 2, 3]) {
+        const sparse = [...rows, draft]
+        Reflect.deleteProperty(sparse, index)
+        expect(() => candidatePrefixHash(sparse)).toThrow('holes')
+      }
+      expect(check(rows)).toBe(digest)
+    })
+  } finally {
+    store.close()
+  }
+})
 
 it('shares parsed prefixes across connections and awaited phases, then reads only new committed events', async () => {
   const f = fixture(),

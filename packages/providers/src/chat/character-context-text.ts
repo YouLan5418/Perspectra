@@ -132,6 +132,7 @@ function plainEventNotice(value: WorldJsonValue): string | undefined {
 export function characterRequestText(
   request: {
     readonly context: WorldJsonObject
+    readonly decisionId?: string
     readonly canPerform?: boolean
     readonly continuation?: boolean
   },
@@ -218,7 +219,8 @@ export function characterRequestText(
     ...(renderedStimulus === undefined ? {} : { stimulus: renderedStimulus }),
     ...(isObject(character) && character.locationId !== undefined ? { locationId: character.locationId } : {}),
   }
-  const { context: _context, ...stage } = request
+  // Only the host's top-level correlation ID belongs to the inspector. Authored fields keep their names.
+  const { context: _context, decisionId: _decisionId, ...stage } = request
   const explanations = (request.canPerform ?? !request.continuation) ? characterActionExplanations(context) : []
   const result = (stage as WorldJsonObject).result
   const moved =

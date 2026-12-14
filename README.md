@@ -34,7 +34,7 @@
 - **独立认知与长期记忆**：每个角色拥有独立的观察视野与长期档案，记忆从其亲身经历中整理并保留来源与时间边界。[认知与记忆](docs/current/architecture/cognition-memory.md)
 - **可组合的“活动”玩法**：创作者可以把晚餐、约会、料理比赛、狼人杀、卡牌牌桌或回合战斗组织成一场活动，定义阶段、临时规则、私密信息与结算；活动结束后回到普通日常。[活动与状态](docs/current/guides/activity-and-variables.md)
 - **自主行动、跨场景通信与剧情节奏**：角色可以在有界回合内自主决定反应或场外行动、跨场景通过通讯录发私信；创作者也可以配置事件疏密、历法世界事件或“节拍”刺激（玩家可在游戏内关闭）。[创作者运行时](docs/current/architecture/creator-runtime.md) · [剧情节奏](docs/current/guides/story-pacing.md)
-- **故事线、摘录导出与多模型支持**：支持存档分叉续玩、最近一回合重新生成、从已提交经历导出故事摘录，以及按角色分别指定模型与预设。[故事线](docs/current/storylines.md) · [模型预设](docs/current/model-presets.md)
+- **故事线、摘录导出与多模型支持** 支持存档分叉续玩、最近一回合重新生成、从已提交经历导出故事摘录，以及按角色分别指定模型与预设。引擎压缩[回合起点](docs/current/tail-round-regeneration.md)，回收已失效的内部副本，保留手动保存节点。[故事线](docs/current/storylines.md) · [模型预设](docs/current/model-presets.md)
 
 > **试玩现状与代价**
 >
