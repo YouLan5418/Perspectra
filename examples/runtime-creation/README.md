@@ -1,6 +1,6 @@
 # 运行时创造
 
-要让 Codex、Claude Code 或独立模型客户端在运行中创造世界，请从[外部 Agent 试玩](./agent-guide.md)开始。另见[真实模型实验记录](./agent-study.md)。下文保留旧温室的各阶段示例。
+要让 Codex、Claude Code 或独立客户端按玩家要求添加地点和人物，请从[外部 Agent 试玩](./agent-guide.md)开始。[新角色实测](./agent-insertion.md)记录了活动、私聊、移动、存档和交换联系方式的验证结果。另见[自主起草实验](./agent-study.md)。下文保留旧温室的各阶段示例。
 
 ## 旧温室开放日（V1 内容，Phase 0 同档发布）
 

@@ -1,13 +1,14 @@
 // No credentials in command arguments, config files, or project settings. Both clients receive an ephemeral grant.
 import { fork, spawnSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { campusEndpoint, campusModel } from './agent-roles.mjs'
 
 const bridge = fileURLToPath(new URL('../host-plugins/mcp-bridge/director.mjs', import.meta.url))
 const descriptor = { command: process.execPath, args: [bridge] }
 const envNames = ['PERSPECTRA_DIRECTOR_AGENT_ORIGIN', 'PERSPECTRA_DIRECTOR_AGENT_TOKEN']
 
 // A dedicated Node client receives the same four MCP tools as other clients. No owner variables.
-export function launchDraft(grant, snapshot, print) {
+export function launchDraft(grant, snapshot, print, request) {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) =>
       /^(PATH|PATHEXT|SYSTEMROOT|COMSPEC|TEMP|TMP|WINDIR|LANG)$/iu.test(key),
@@ -21,8 +22,8 @@ export function launchDraft(grant, snapshot, print) {
       ...env,
       ...grant,
       PERSPECTRA_LAB_SNAPSHOT: snapshot,
-      PERSPECTRA_MODEL: 'google-vertex/gemini-3.8-flash',
-      PERSPECTRA_MODEL_ENDPOINT: 'http://127.0.0.1:8025/v1/chat/completions',
+      PERSPECTRA_MODEL: campusModel,
+      PERSPECTRA_MODEL_ENDPOINT: campusEndpoint,
     },
   })
   const done = new Promise(resolve => {
@@ -34,11 +35,16 @@ export function launchDraft(grant, snapshot, print) {
     child.once('close', () => {
       if (result?.outcome === 'awaiting-owner') print('已送审。输入「预览」查看，确认前不会发布。')
       else if (result?.outcome === 'hold') print('本次不扩展。' + result.reason)
+      else if (result?.outcome === 'timeout')
+        print('模型本次响应超时，未发布任何内容。请先查看「预览」，没有待审提案时可以再试。')
+      else if (result?.outcome === 'no-call' && result.reason) print('未送审。模型说明 · ' + result.reason)
       else if (['cancelled', 'stale'].includes(result?.outcome)) print('本次起草已停止或世界已更新。')
       else print('未产生可送审提案。' + (result?.outcome ?? '进程已结束'))
       resolve()
     })
   })
+  // Keep the player's words out of process listings, inherited settings and the review grant.
+  child.send({ request })
   return {
     done,
     stop() {

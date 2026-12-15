@@ -10,6 +10,7 @@ import { environmentRoleModels } from '../../apps/host/src/model-connections.ts'
 import { startDirectorReview } from '../../apps/host/src/runtime/director-review.ts'
 import { openDirectorClient } from '../host-plugins/mcp-bridge/director-client.mjs'
 import { makeEmptyCampus } from './campus.ts'
+import { jsonTransport } from './agent-roles.mjs'
 import { playReviewedNotebook } from './agent-scenario.mjs'
 import { startStubModel } from '../../tests/support/stub-model.ts'
 import { WorldStore } from '@perspectra/core/store'
@@ -37,44 +38,6 @@ const root = mkdtempSync(join(tmpdir(), 'agent-play-')),
   packPath = join(root, 'pack'),
   dataDirectory = join(root, 'save')
 const locations = makeEmptyCampus(packPath)
-// The gateway can reject the default streamed, forced tool schema. Keep Host validation unchanged.
-const jsonTransport = {
-  id: 'director-lab-json',
-  version: '1',
-  open: async () => ({
-    model: process.env.PERSPECTRA_MODEL,
-    schemaMode: 'native',
-    async send(_actor, call, signal) {
-      const messages = [
-        {
-          role: 'system',
-          content: '仅回复一个符合下列 JSON Schema 的 JSON 对象，使用中文。' + JSON.stringify(call.schema),
-        },
-        ...call.messages,
-      ]
-      const r = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        signal,
-        redirect: 'error',
-        body: JSON.stringify({
-          model: process.env.PERSPECTRA_MODEL,
-          messages,
-          response_format: { type: 'json_object' },
-          stream: false,
-          max_tokens: call.maxOutputTokens ?? 3000,
-        }),
-      })
-      if (!r.ok) throw new Error('角色模型请求失败。')
-      const content = (await r.json()).choices[0].message.content
-      try {
-        return { value: JSON.parse(content), httpStatus: r.status }
-      } catch {
-        return { value: content, httpStatus: r.status }
-      }
-    },
-  }),
-}
 const options = {
   models,
   packPath,
@@ -82,7 +45,9 @@ const options = {
   runtimeCreation: true,
   ...(selected.lab ? { directorLabPackHash: selected.pack } : {}),
   storyNodes: true,
-  ...(!stub && process.env.PERSPECTRA_LAB_JSON === '1' ? { plugins: { llmTransport: jsonTransport } } : {}),
+  ...(!stub && process.env.PERSPECTRA_LAB_JSON === '1'
+    ? { plugins: { llmTransport: jsonTransport(endpoint, process.env.PERSPECTRA_MODEL) } }
+    : {}),
 }
 let host, review, agent
 const owner = randomBytes(32).toString('hex'),
