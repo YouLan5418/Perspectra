@@ -1,8 +1,23 @@
+import { zstdCompressSync, zstdDecompressSync, constants } from 'node:zlib'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { canonicalizeWorldJson, type WorldJsonObject, type WorldJsonValue } from '@perspectra/sdk/contracts'
 
+// Store large object rows as JSON strings so JSON1 path predicates still work.
+const limit = 64 * 1024 * 1024
+export function packRecord(text: string) {
+  if (text.length < 1024 || Buffer.byteLength(text) > limit) return text
+  const frame = zstdCompressSync(text, { params: { [constants.ZSTD_c_checksumFlag]: 1 } })
+  const encoded = JSON.stringify('zstd:' + frame.toString('base64'))
+  return encoded.length < Buffer.byteLength(text) ? encoded : text
+}
+export function unpackRecord(text: string) {
+  if (!text.startsWith('"zstd:')) return text
+  const frame = Buffer.from(text.slice(6, -1), 'base64')
+  if (JSON.stringify('zstd:' + frame.toString('base64')) !== text) throw new TypeError('invalid compressed record')
+  return new TextDecoder('utf8', { fatal: true }).decode(zstdDecompressSync(frame, { maxOutputLength: limit }))
+}
 export const WORLD_APPLICATION_ID = 0x48435757
 export const SESSION_APPLICATION_ID = 0x48435753
 export const PROJECTION_APPLICATION_ID = 0x48435750

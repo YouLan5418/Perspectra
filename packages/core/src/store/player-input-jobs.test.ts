@@ -1,3 +1,4 @@
+import { packRecord, unpackRecord } from './sqlite.ts'
 import { ACTIVE_INPUT_PREDICATE, PLAYER_INPUT_SCHEMA } from './player-input-schema.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -20,6 +21,14 @@ import { FrozenInteractionRulebook, WorldBootstrap } from '@perspectra/core/kern
 import { frozenIntentWorld } from '../../../../tests/fixtures/player-intent-world.ts'
 import { basicInteractionPackage } from '../../../../tests/fixtures/frozen-interaction-world.ts'
 
+it('reads legacy and compact records with identical JSON and rejects truncated evidence', () => {
+  const text = JSON.stringify({ input: '巡检🌠'.repeat(2000) })
+  const packed = packRecord(text)
+  expect(packed.length).toBeLessThan(text.length)
+  expect(unpackRecord(text)).toBe(text)
+  expect(unpackRecord(packed)).toBe(text)
+  expect(() => unpackRecord(packed.slice(0, -8) + '"')).toThrow()
+})
 function setup(encoding: 'UTF-8' | 'UTF-16le' = 'UTF-8') {
   const root = mkdtempSync(join(tmpdir(), 'intent-jobs-'))
   const path = join(root, 'world.sqlite')

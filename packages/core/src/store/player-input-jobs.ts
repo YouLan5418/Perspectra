@@ -1,3 +1,4 @@
+import { packRecord, unpackRecord } from './sqlite.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   assertProtocolString,
@@ -73,7 +74,7 @@ export interface PlayerInputRow {
 }
 
 export function readPlayerInputRow(row: PlayerInputRow): PlayerInputJob {
-  const job = JSON.parse(row.job_json) as PlayerInputJob
+  const job = JSON.parse(unpackRecord(row.job_json)) as PlayerInputJob
   // Hashing the complete state also validates World JSON before any field is used.
   const stateHash = hashWorldJson('player-input-state/v1', job)
   if (
@@ -323,7 +324,7 @@ export class PlayerInputJobs {
         )
         .run(
           status,
-          serialized,
+          PLAYER_INPUT_TRANSITIONS[status].length === 0 ? packRecord(serialized) : serialized,
           hashWorldJson('player-input-state/v1', next),
           key,
           job.inputSeq,

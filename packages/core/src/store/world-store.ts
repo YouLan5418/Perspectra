@@ -1,3 +1,4 @@
+import { packRecord, unpackRecord } from './sqlite.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { resolve } from 'node:path'
@@ -749,6 +750,12 @@ export class WorldStore {
     }
     const activeManifest = this.#readManifestByKey(addressKey)
     if (activeManifest !== undefined) assertManifestEvents(activeManifest.manifest, request.events)
+    const authorityText =
+      request.authority === undefined
+        ? null
+        : request.authority.source === 'host.world-events/v1'
+          ? worldJsonText(request.authority)
+          : packRecord(worldJsonText(request.authority))
     const authorityHash =
       request.authority === undefined ? null : hashWorldJson('world-round-authority', request.authority)
     const requestHash = hashWorldJson('world-round-commit-request', {
@@ -893,7 +900,7 @@ export class WorldStore {
           VALUES (?, ?, ?, ?, ?)
         `,
           )
-          .run(request.transactionId, addressKey, request.roundId, authorityHash, worldJsonText(request.authority!))
+          .run(request.transactionId, addressKey, request.roundId, authorityHash, authorityText)
       }
       this.#db
         .prepare(
@@ -1695,12 +1702,13 @@ export class WorldStore {
       | { round_id: CommitRoundRequest['roundId']; authority_hash: WorldHash; authority_json: string }
       | undefined
     if (row === undefined) return undefined
-    const authority = parseWorldJson(row.authority_json)
+    const text = unpackRecord(row.authority_json)
+    const authority = parseWorldJson(text)
     if (
       typeof authority !== 'object' ||
       authority === null ||
       Array.isArray(authority) ||
-      worldJsonText(authority) !== row.authority_json ||
+      worldJsonText(authority) !== text ||
       hashWorldJson('world-round-authority', authority) !== row.authority_hash
     ) {
       this.#invalidCommittedRound(address, transactionId, 'committed Round authority content is divergent')
