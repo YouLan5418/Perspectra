@@ -7,7 +7,7 @@ import {
   type WorldHash,
   type WorldJsonObject,
 } from '@perspectra/sdk/contracts'
-import { runtimeManifestFromStored, type CompiledWorldManifest } from '@perspectra/core/kernel'
+import { readRuntimeManifest, type CompiledWorldManifest } from '@perspectra/core/kernel'
 import { type ExternalSettlementCommit, type WorldStore, type WriterLeaseService } from '@perspectra/core/store'
 import { assertPhysicalEffects } from './item-effects.ts'
 
@@ -50,9 +50,9 @@ export async function executeWorldRound(
   const lease = leases.acquire(address, owner, input.leaseTtlMs ?? 180_000)
   try {
     const head = store.head(address),
-      record = store.readManifest(address)
+      record = readRuntimeManifest(store, address)
     if (!record) throw new Error('world round requires an active manifest')
-    const manifest = runtimeManifestFromStored(record.manifest)
+    const manifest = record.manifest
     if (input.actorId !== undefined && !manifest.playerBindings.some(row => row.characterId === input.actorId))
       throw new TypeError('immediate player round requires a bound player')
     const snapshot: WorldRoundSnapshot = {

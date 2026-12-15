@@ -10,7 +10,7 @@ import {
   type TransactionId,
   type WorldAddress,
 } from '@perspectra/sdk/contracts'
-import { runtimeManifestFromStored } from '@perspectra/core/kernel'
+import { readRuntimeManifest } from '@perspectra/core/kernel'
 import type { PresentationResult, PresenterOptions } from '@perspectra/core/presentation'
 import {
   BranchAdministration,
@@ -60,9 +60,9 @@ export class WorldReadQueries {
     const store = new WorldStore(this.#access.options.worldPath)
     try {
       return store.listBranches().flatMap(address => {
-        const record = store.readManifest(address)
+        const record = readRuntimeManifest(store, address)
         if (record === undefined) return []
-        const manifest = runtimeManifestFromStored(record.manifest)
+        const manifest = record.manifest
         return manifest.playerBindings.map(binding => ({
           address,
           principalId: binding.principalId,

@@ -24,8 +24,7 @@ import {
   createCoreRulebookRegistry,
   parsePlayerActionInput,
   readRuntimeManifest,
-  runtimeManifestFromStored,
-  runtimeManifestFromStoredRecord,
+  requireRuntimeManifest,
   type ActionAffordance,
   type CompiledWorldManifest,
   type CompiledWorldSpec,
@@ -106,18 +105,12 @@ class GameplayRulebooks extends BaseRulebookRegistry {
   }
 }
 
-function requireRuntimeManifest(store: WorldStore, address: WorldAddress) {
-  const record = readRuntimeManifest(store, address)
-  if (record === undefined) throw new Error('branch runtime has no stored Manifest')
-  return record.manifest
-}
-
 function assertCompatibleContentPackVersion(
-  existing: { readonly manifest: WorldJsonValue } | undefined,
+  existing: { readonly manifest: CompiledWorldManifest } | undefined,
   candidate: CompiledWorldManifest,
 ): void {
   if (existing === undefined || candidate.contentPack === undefined) return
-  const stored = runtimeManifestFromStored(existing.manifest).contentPack
+  const stored = existing.manifest.contentPack
   if (
     stored === undefined ||
     stored.packId !== candidate.contentPack.packId ||
@@ -337,7 +330,7 @@ export class WorldBranchComponentFactory implements BranchComponentFactory {
     )
     let cognitiveMemory: AuthorizedSourceStore | undefined
     try {
-      const manifest = runtimeManifestFromStoredRecord(store.store.readManifest(scope.address))
+      const manifest = requireRuntimeManifest(store.store, scope.address).manifest
       const policies = validateApplicationManifest(
         manifest,
         scope.address,
@@ -524,7 +517,7 @@ export class WorldApplication {
     if (options.scope.resolve(`execution:${worldAddressKey(address)}`) !== options.engine)
       throw new TypeError('gameplay requires this branch execution engine')
     const branch = await this.#branch(address)
-    const manifest = runtimeManifestFromStoredRecord(branch.store.store.readManifest(address))
+    const manifest = requireRuntimeManifest(branch.store.store, address).manifest
     branch.kernel.yieldWriter()
     const runtime = new GameplayRuntime({
       scope: options.scope,
@@ -542,10 +535,10 @@ export class WorldApplication {
         options.scope.assertActive()
         // Snapshot reads can run while an NPC is awaiting its model. They must not reclaim its writer lease.
         const current = await this.#branch(address, false)
-        const record = current.store.store.readManifest(address)!
+        const record = requireRuntimeManifest(current.store.store, address)
         return {
           head: current.store.store.head(address),
-          manifest: runtimeManifestFromStoredRecord(record),
+          manifest: record.manifest,
           manifestHash: record.manifestHash,
           events: current.store.store.readEvents(address),
           prior: undefined,
@@ -598,7 +591,7 @@ export class WorldApplication {
     options.scope.assertActive()
     const address = structuredClone(options.address)
     const branch = await this.#branch(address)
-    const manifest = runtimeManifestFromStoredRecord(branch.store.store.readManifest(address))
+    const manifest = requireRuntimeManifest(branch.store.store, address).manifest
     const players = new Set(manifest.playerBindings.map(row => row.characterId))
     branch.kernel.yieldWriter()
     const hookContext = createPluginCallContext(options.scope, options.callbacks)
@@ -660,7 +653,8 @@ export class WorldApplication {
     this.#assertOpen()
     const store = new WorldStore(this.options.worldPath)
     try {
-      assertCompatibleContentPackVersion(store.readManifest(compiled.manifest.address), compiled.manifest)
+      if (compiled.manifest.contentPack)
+        assertCompatibleContentPackVersion(readRuntimeManifest(store, compiled.manifest.address), compiled.manifest)
       this.#rulebooks.resolve(
         compiled.manifest.rulebook.rulebookId,
         compiled.manifest.rulebook.version,
@@ -731,8 +725,8 @@ export class WorldApplication {
     const interpretation = await this.#durableReadGuard(address, 'round.interpret', () => {
       const store = new WorldStore(this.options.worldPath)
       try {
-        const record = store.readManifest(address)!
-        const manifest = runtimeManifestFromStoredRecord(record)
+        const record = requireRuntimeManifest(store, address)
+        const manifest = record.manifest
         const binding = manifest.playerBindings.find(value => value.principalId === request.principalId)
         if (binding === undefined) {
           failWorld({
@@ -812,7 +806,7 @@ export class WorldApplication {
     const store = new WorldStore(this.options.worldPath)
     const jobs = new PlayerInputJobs(this.options.worldPath)
     try {
-      const manifest = requireRuntimeManifest(store, address)
+      const manifest = requireRuntimeManifest(store, address).manifest
       if (!manifest.playerBindings.some(value => value.principalId === request.principalId)) {
         failWorld({
           errorCode: 'UNAUTHORIZED',
@@ -902,7 +896,7 @@ export class WorldApplication {
         return branch.kernel.writerLease
       },
       prepare: job => {
-        const stored = branch.store.store.readManifest(address)!
+        const stored = requireRuntimeManifest(branch.store.store, address)
         if (stored.manifestHash !== job.acceptedManifestHash) {
           failWorld({
             errorCode: 'BUNDLE_HASH_MISMATCH',
@@ -913,7 +907,7 @@ export class WorldApplication {
             message: 'player input accepted Manifest no longer matches branch authority',
           })
         }
-        const current = runtimeManifestFromStoredRecord(stored)
+        const current = stored.manifest
         const history = branch.store.store.readEvents(address, job.acceptedHeadSeq)
         const acceptedHash = history.at(-1)?.eventHash
         if (history.length !== job.acceptedHeadSeq || acceptedHash !== job.acceptedHeadHash) {
@@ -949,7 +943,7 @@ export class WorldApplication {
       },
       dispatch: (input, profile, signal) => this.options.playerIntent!.dispatch(input, profile, signal),
       enqueue: job => {
-        const manifest = requireRuntimeManifest(branch.store.store, address)
+        const manifest = requireRuntimeManifest(branch.store.store, address).manifest
         return branch.store.inbox.enqueue(
           {
             address,
@@ -997,9 +991,9 @@ export class WorldApplication {
       const store = new WorldStore(this.options.worldPath)
       const inbox = new RoundInbox(this.options.worldPath)
       try {
-        const stored = store.readManifest(address)
+        const stored = readRuntimeManifest(store, address)
         if (stored === undefined) throw new Error('world branch has no active Compiled Manifest')
-        const manifest = runtimeManifestFromStored(stored.manifest)
+        const manifest = stored.manifest
         this.#rulebooks.resolve(manifest.rulebook.rulebookId, manifest.rulebook.version, request.correlationId, address)
         if (!manifest.playerBindings.some(value => value.principalId === request.principalId)) {
           failWorld({
@@ -1160,7 +1154,7 @@ export class WorldApplication {
       address,
       'view.character',
       branch => {
-        const manifest = requireRuntimeManifest(branch.store.store, address)
+        const manifest = requireRuntimeManifest(branch.store.store, address).manifest
         if (
           !manifest.playerBindings.some(
             binding => binding.principalId === principalId && binding.characterId === characterId,

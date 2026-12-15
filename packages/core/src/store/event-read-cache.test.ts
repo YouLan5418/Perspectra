@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it, vi } from 'vitest'
-import * as contracts from '@perspectra/sdk/contracts'
+import * as sqlite from './sqlite.ts'
 import {
   brandId,
   hashWorldJson,
@@ -67,7 +67,7 @@ it('only reuses identical successful reads, keeps returned graphs separate and r
   const raw = new DatabaseSync(path)
   try {
     await append(store, address, 1)
-    const canonical = vi.spyOn(contracts, 'canonicalizeWorldJson')
+    const validated = vi.spyOn(sqlite, 'parseWorldJson')
     const open = () =>
       WorldStore.withEventReadCache(async () => {
         const rows = store.readEvents(address)
@@ -79,19 +79,19 @@ it('only reuses identical successful reads, keeps returned graphs separate and r
         throw new Error('aborted')
       }),
     ).rejects.toThrow('aborted')
-    canonical.mockClear()
+    validated.mockClear()
     const first = await open()
-    expect(canonical).toHaveBeenCalledWith({ value: 1 })
-    canonical.mockClear()
+    expect(validated).toHaveBeenCalledWith('{"value":1}')
+    validated.mockClear()
     const again = await open()
     expect(again).toStrictEqual(first)
     expect(again.rows[0]!.data).not.toBe(first.rows[0]!.data)
-    expect(canonical).not.toHaveBeenCalled()
+    expect(validated).not.toHaveBeenCalled()
     await append(store, address, 2)
-    canonical.mockClear()
+    validated.mockClear()
     const advanced = await open()
-    expect(canonical).not.toHaveBeenCalledWith({ value: 1 })
-    expect(canonical).toHaveBeenCalledWith({ value: 2 })
+    expect(validated).not.toHaveBeenCalledWith('{"value":1}')
+    expect(validated).toHaveBeenCalledWith('{"value":2}')
     expect(advanced.digest).not.toBe(first.digest)
     raw.exec('UPDATE events SET event_version = 2 WHERE seq = 1')
     const replaced = await open()

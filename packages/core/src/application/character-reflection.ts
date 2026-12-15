@@ -19,7 +19,7 @@ import {
   type WorldJsonObject,
   type WorldJsonValue,
 } from '@perspectra/sdk/contracts'
-import { runtimeManifestFromStoredRecord } from '@perspectra/core/kernel'
+import { requireRuntimeManifest } from '@perspectra/core/kernel'
 import {
   CharacterViewBuilder,
   CognitionProjectionRebuilder,
@@ -209,7 +209,7 @@ export async function settleReflections(input: {
 }): Promise<number> {
   const { store, address, control } = input
   const initialHead = store.head(address).headSeq
-  const manifest = runtimeManifestFromStoredRecord(store.readManifest(address))
+  const manifest = requireRuntimeManifest(store, address).manifest
   const events = store.readEvents(address, initialHead)
   const existing = store.readEventsRange(address, 0, initialHead, ['character.reflect'])
   for (const event of existing) {

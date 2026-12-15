@@ -590,18 +590,17 @@ export class RoundInbox {
   #findStatusRow(address: WorldAddress, lookup: RoundLookup): StatusRow | undefined {
     if ((lookup.idempotencyKey === undefined) === (lookup.roundId === undefined))
       throw new TypeError('Round lookup requires exactly one selector')
-    const rows = this.#db
-      .prepare(
-        `
+    const select = `
       SELECT inbox_seq, idempotency_key, principal_id, input_json, input_hash, status, result_json, result_hash
-      FROM round_inbox WHERE address_key = ? ORDER BY inbox_seq
-    `,
-      )
-      .all(worldAddressKey(address)) as unknown as StatusRow[]
+      FROM round_inbox WHERE address_key = ?`
+    const key = worldAddressKey(address)
     if (lookup.idempotencyKey !== undefined) {
       this.#validateText(lookup.idempotencyKey, 'idempotencyKey')
-      return rows.find(row => row.idempotency_key === lookup.idempotencyKey)
+      return this.#db.prepare(select + ' AND idempotency_key = ?').get(key, lookup.idempotencyKey) as
+        | StatusRow
+        | undefined
     }
+    const rows = this.#db.prepare(select + ' ORDER BY inbox_seq').all(key) as unknown as StatusRow[]
     return rows.find(
       row => coordinatedRoundId(address, row.inbox_seq, row.idempotency_key, row.input_hash) === lookup.roundId,
     )

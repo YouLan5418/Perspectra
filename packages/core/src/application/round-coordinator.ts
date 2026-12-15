@@ -30,7 +30,7 @@ import {
   createCoreRulebookRegistry,
   parsePlayerActionInput,
   resolveManifestation,
-  runtimeManifestFromStored,
+  readRuntimeManifest,
   type CompiledWorldManifestV10,
   type PlayerActionInput,
   type RulebookRegistry,
@@ -201,7 +201,7 @@ export class RoundCoordinator {
   #closed = false
 
   constructor(private readonly options: RoundCoordinatorOptions) {
-    const stored = options.store.readManifest(options.runtimeLane.address)
+    const stored = readRuntimeManifest(options.store, options.runtimeLane.address)
     if (stored === undefined || stored.manifestHash !== options.runtimeLane.manifestHash) {
       failWorld({
         errorCode: 'MANIFEST_RUNTIME_UNAVAILABLE',
@@ -212,7 +212,7 @@ export class RoundCoordinator {
         address: options.runtimeLane.address,
       })
     }
-    this.#manifest = runtimeManifestFromStored(stored.manifest)
+    this.#manifest = stored.manifest
     this.#address = options.runtimeLane.address
     this.#rulebook = (options.rulebooks ?? createCoreRulebookRegistry()).resolve(
       this.#manifest.rulebook.rulebookId,

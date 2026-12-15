@@ -78,6 +78,12 @@ export function readRuntimeManifest(store: WorldStore, address: WorldAddress) {
   return { manifest: validateRuntimeFields(record.manifest), manifestHash: record.manifestHash }
 }
 
+export function requireRuntimeManifest(store: WorldStore, address: WorldAddress) {
+  const record = readRuntimeManifest(store, address)
+  if (record === undefined) throw new Error('branch runtime has no stored Manifest')
+  return record
+}
+
 function validateRuntimeFields(value: WorldJsonValue): CompiledWorldManifestV10 {
   const root = jsonObjectAt(value, 'StoredWorldManifest')
   if (root.schemaVersion !== 10) throw new TypeError('stored Manifest schemaVersion is unsupported')

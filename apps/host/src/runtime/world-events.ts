@@ -9,7 +9,7 @@ import {
   type WorldRoundEffects,
   type WorldRoundSnapshot,
 } from '@perspectra/core'
-import { currentCharacterLifecycle, currentEntityState, runtimeManifestFromStored } from '@perspectra/core/kernel'
+import { currentCharacterLifecycle, currentEntityState, readRuntimeManifest } from '@perspectra/core/kernel'
 import {
   WorldStore,
   WriterLeaseService,
@@ -400,9 +400,9 @@ export class WorldEventRuntime {
     const intent = this.store.externalAction(this.address, actionId)
     if (intent?.dispatch === 'terminal' && intent.terminal?.outcome !== 'applied') return false
     const head = this.store.head(this.address)
-    const record = this.store.readManifest(this.address)
+    const record = readRuntimeManifest(this.store, this.address)
     if (!record) return false
-    const manifest = runtimeManifestFromStored(record.manifest)
+    const manifest = record.manifest
     const events = this.store.readEventsRange(this.address, 0, head.headSeq, ['status.updated', 'action.resolved'])
     return receiptTarget({ manifest, events }, this.address, capability, actionId, activityId) !== undefined
   }

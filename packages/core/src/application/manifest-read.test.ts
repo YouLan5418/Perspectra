@@ -40,7 +40,7 @@ function fixture() {
   return { app, address: world.manifest.address, worldPath, open }
 }
 
-it('checks the entire fresh object once, not zero times; an escaped value never keeps that privilege', () => {
+it('validates fresh JSON without re-encoding it, but fully checks any escaped value', () => {
   const { address, open } = fixture()
   const store = open()
   const canonical = vi.spyOn(contracts, 'canonicalizeWorldJson')
@@ -48,10 +48,10 @@ it('checks the entire fresh object once, not zero times; an escaped value never 
     canonical.mock.calls.filter(([value]) => value === record.manifest).length
   const old = store.readManifest(address)!
   expect(runtimeManifestFromStoredRecord(old)).toBe(old.manifest)
-  expect(count(old)).toBe(2)
+  expect(count(old)).toBe(1)
   const fresh = readRuntimeManifest(store, address)!
   expect(fresh).toStrictEqual(old)
-  expect(count(fresh)).toBe(1)
+  expect(count(fresh)).toBe(0)
   expect(fresh.manifest).not.toBe(old.manifest)
   // The structural parser alone cannot detect an invalid character name.
   Object.assign(fresh.manifest.characters[0]!, { name: '\ud800' })

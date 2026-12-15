@@ -7,7 +7,7 @@ import {
   type SessionId,
   type WorldAddress,
 } from '@perspectra/sdk/contracts'
-import { runtimeManifestFromStoredRecord } from '@perspectra/core/kernel'
+import { requireRuntimeManifest } from '@perspectra/core/kernel'
 import { AuthorizedSourceStore } from '@perspectra/core/memory'
 import {
   BranchAdministration,
@@ -172,7 +172,7 @@ export class WorldAdministration {
         try {
           const world = store.verifyBranchIntegrity(address)
           const projection = new ProjectionRebuilder(store).rebuildAt(address, world.headSeq)
-          const manifest = runtimeManifestFromStoredRecord(store.readManifest(address))
+          const manifest = requireRuntimeManifest(store, address).manifest
           const contextPolicy = manifest.plugins.find(plugin => plugin.pluginId === 'builtin:agent-context')
           let memoryVerificationHash
           if (contextPolicy !== undefined) {

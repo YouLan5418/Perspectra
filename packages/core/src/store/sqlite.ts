@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { canonicalizeWorldJson, type WorldJsonValue } from '@perspectra/sdk/contracts'
+import { canonicalizeWorldJson, type WorldJsonObject, type WorldJsonValue } from '@perspectra/sdk/contracts'
 
 export const WORLD_APPLICATION_ID = 0x48435757
 export const SESSION_APPLICATION_ID = 0x48435753
@@ -85,11 +85,28 @@ export function worldJsonText(value: WorldJsonValue): string {
   return Buffer.from(canonicalizeWorldJson(value)).toString('utf8')
 }
 
-/** Parse and revalidate World JSON read from durable storage. */
+/** Only for fresh JSON.parse results. JSON already excludes cycles, accessors, array holes and symbols. */
+function validateWorldJson(value: WorldJsonValue): void {
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value) || Object.is(value, -0))
+      throw new TypeError('WorldJson numbers must be safe integers and cannot be negative zero')
+  } else if (typeof value === 'string') {
+    if (!value.isWellFormed()) throw new TypeError('WorldJson string contains an unpaired surrogate')
+  } else if (Array.isArray(value)) {
+    for (const item of value) validateWorldJson(item)
+  } else if (value !== null && typeof value === 'object') {
+    for (const key of Object.keys(value)) {
+      if (!key.isWellFormed()) throw new TypeError('WorldJson key contains an unpaired surrogate')
+      validateWorldJson((value as WorldJsonObject)[key]!)
+    }
+  }
+}
+
+/** Parse and revalidate durable data without constructing a second, sorted UTF-8 representation. */
 export function parseWorldJson(text: string): WorldJsonValue {
-  const value: unknown = JSON.parse(text)
-  canonicalizeWorldJson(value as WorldJsonValue)
-  return value as WorldJsonValue
+  const value = JSON.parse(text) as WorldJsonValue
+  validateWorldJson(value)
+  return value
 }
 
 /** Roll back an active transaction without hiding the original error. */

@@ -133,6 +133,10 @@ describe('SQLite ownership helpers', () => {
   it('round-trips validated JSON and rejects ownership/version mismatches', () => {
     expect(parseWorldJson(worldJsonText({ b: 2, a: 1 }))).toEqual({ a: 1, b: 2 })
     expect(() => parseWorldJson('{"value":1.5}')).toThrow(TypeError)
+    for (const text of ['[{"n":-0}]', '[1e500]', '9007199254740992', '{"x":["\\ud800"]}', '{"\\udfff":1}']) {
+      expect(() => parseWorldJson(text)).toThrow(TypeError)
+    }
+    expect(parseWorldJson('{"a":[null, true, {"🌠": -2}]}')).toEqual({ a: [null, true, { '🌠': -2 }] })
     const path = database('owned.sqlite')
     const first = openOwnedDatabase(path, 1234, 'CREATE TABLE IF NOT EXISTS owned(id INTEGER PRIMARY KEY) STRICT;')
     first.close()
