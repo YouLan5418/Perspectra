@@ -22,7 +22,7 @@ export function createWorldReader(worldPath: string, address: WorldAddress): Wor
     characterObservations: (characterId, throughSeq) =>
       withStore(store =>
         new CharacterViewBuilder(store)
-          .rebuildAt(address, characterId, throughSeq)
+          .readFieldsAt(address, characterId, throughSeq)
           .observations.map(observation => observation.value as WorldJsonObject),
       ),
     head: () =>
@@ -35,7 +35,7 @@ export function createWorldReader(worldPath: string, address: WorldAddress): Wor
       withStore(store => {
         const sources = new AuthorizedSourceStore(join(dirname(worldPath), 'memory.sqlite'), store)
         try {
-          if (options?.catchUp !== false) sources.catchUp(address, characterId, throughSeq, 'authorized-sources')
+          if (options?.catchUp !== false) sources.synchronize(address, characterId, throughSeq, 'authorized-sources')
           return sources.sources(address, characterId, throughSeq)
         } finally {
           sources.close()

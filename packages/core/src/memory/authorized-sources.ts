@@ -154,6 +154,89 @@ export class AuthorizedSourceStore {
     this.#viewBuilder = new CharacterViewBuilder(worldStore)
   }
 
+  /** Recompute capture identities from stored content, including metadata, without changing the watermark. */
+  verifyIntegrity(address: WorldAddress, characterId: CharacterId): void {
+    const rows = this.#db.prepare('SELECT * FROM cognitive_memory_v2_sources WHERE namespace_key = ?')
+    for (const row of rows.iterate(namespace(address, characterId))) {
+      const capture = prepareCapture(address, characterId, {
+        sourceType: row.source_type as CognitiveSourceCandidate['sourceType'],
+        sourceRef: {
+          sourceKind: 'world_event',
+          sourceId: row.source_id as string,
+          sourceSeq: row.source_seq as number,
+          sourceHash: row.source_hash as WorldHash,
+        },
+        memoryKind: row.memory_kind as CognitiveMemoryKind,
+        epistemicKind: row.epistemic_kind as CognitiveSourceCandidate['epistemicKind'],
+        text: row.text_value as string,
+        metadata: parseWorldJson(row.metadata_json as string),
+      })
+      if (row.memory_id !== capture.memoryId || row.capture_hash !== capture.captureHash) {
+        this.#unverifiedV2(address, 'memory:audit', 'Cognitive Memory source identity is bound to divergent content')
+      }
+    }
+  }
+
+  /**
+   * Append only this observer's new sources. The last full verification and its hashes stay together.
+   * A retry after the memory commit can acknowledge the World job without issuing another receipt.
+   */
+  synchronize(
+    address: WorldAddress,
+    characterId: CharacterId,
+    throughSeq: number,
+    correlationId: string,
+    heartbeat?: () => void,
+  ): void {
+    if (!Number.isSafeInteger(throughSeq) || throughSeq < 0 || throughSeq > this.#worldStore.head(address).headSeq)
+      throw new RangeError('invalid cognitive memory prefix')
+    const previous = this.watermark(address, characterId)
+    const afterSeq = previous?.capturedThroughSeq ?? 0
+    if (throughSeq < afterSeq)
+      this.#unverifiedV2(address, correlationId, 'Cognitive Memory watermark cannot move backward')
+    if (previous && throughSeq === afterSeq) return
+    // Resolve creation and ownership on the first capture, also after a namespace reset.
+    if (!afterSeq) this.#viewBuilder.readFieldsAt(address, characterId, throughSeq, heartbeat)
+    const { candidates } = this.#candidates(address, characterId, afterSeq, throughSeq, correlationId, heartbeat)
+    const captures = candidates.map(candidate => prepareCapture(address, characterId, candidate))
+    const key = namespace(address, characterId)
+    const emptyHash =
+      previous === undefined
+        ? hashWorldJson('cognitive-memory-source-map/v2', { address, characterId, sourceRefs: [] })
+        : undefined
+    heartbeat?.()
+    this.#db.exec('BEGIN IMMEDIATE')
+    try {
+      const current = this.watermark(address, characterId)
+      if (
+        current?.memoryEpoch !== previous?.memoryEpoch ||
+        current?.capturedThroughSeq !== previous?.capturedThroughSeq
+      )
+        this.#unverifiedV2(address, correlationId, 'Cognitive Memory watermark changed during capture')
+      this.#captureV2Candidates(key, address, captures, correlationId)
+      if (emptyHash !== undefined) {
+        this.#db
+          .prepare(
+            `
+          INSERT INTO cognitive_memory_v2_namespaces(
+            namespace_key, verified_through_seq, captured_through_seq, memory_epoch, source_map_hash, source_bundle_hash
+          ) VALUES (?, 0, ?, 1, ?, ?)
+        `,
+          )
+          .run(key, throughSeq, emptyHash, emptyHash)
+      } else {
+        this.#db
+          .prepare('UPDATE cognitive_memory_v2_namespaces SET captured_through_seq = ? WHERE namespace_key = ?')
+          .run(throughSeq, key)
+      }
+      this.#db.exec('COMMIT')
+    } catch (error: unknown) {
+      rollbackAndThrow(this.#db, error)
+    }
+    this.faultInjector?.hit('memory.after-catchup-commit')
+    heartbeat?.()
+  }
+
   /**
    * Rebuild, verify, capture, and receipt one character namespace at an exact World prefix.
    */
@@ -168,38 +251,14 @@ export class AuthorizedSourceStore {
       throw new RangeError('requiredAsOfSeq must be a non-negative safe integer')
     }
     const characterView = this.#viewBuilder.rebuildAt(address, characterId, requiredAsOfSeq, heartbeat)
-    const cognitionHistory = new CognitionProjectionRebuilder(this.#worldStore)
-      .historyAt(address, requiredAsOfSeq, heartbeat)
-      .filter(record => record.characterId === characterId)
-    const candidates = orderedSources([
-      ...this.#observationCandidates(address, characterId, requiredAsOfSeq, correlationId, heartbeat),
-      ...cognitionHistory
-        .filter(record => record.kind === 'subjective-claim')
-        .map(record => ({
-          sourceType: 'subjective_claim' as const,
-          sourceRef: record.sourceRef,
-          memoryKind: 'belief' as const,
-          epistemicKind: 'subjective_inference' as const,
-          text: canonicalText(objectValue(record.value, 'SubjectiveClaim').proposition as WorldJsonValue),
-          metadata: {
-            projectionId: record.id,
-            stance: objectValue(record.value, 'SubjectiveClaim').stance as WorldJsonValue,
-          },
-        })),
-      ...cognitionHistory
-        .filter(record => record.kind === 'character-goal')
-        .map(record => ({
-          sourceType: 'character_goal' as const,
-          sourceRef: record.sourceRef,
-          memoryKind: 'intention' as const,
-          epistemicKind: 'self_intention' as const,
-          text: goalObjectiveText(record.value),
-          metadata: {
-            projectionId: record.id,
-            status: objectValue(record.value, 'CharacterGoal').status as WorldJsonValue,
-          },
-        })),
-    ])
+    const { candidates, cognitionHistory } = this.#candidates(
+      address,
+      characterId,
+      0,
+      requiredAsOfSeq,
+      correlationId,
+      heartbeat,
+    )
     const sourceRefs = candidates.map(candidate => candidate.sourceRef)
     const sourceMapHash = hashWorldJson('cognitive-memory-source-map/v2', { address, characterId, sourceRefs })
     const sourceBundleHash = hashWorldJson('cognitive-memory-source-bundle/v2', {
@@ -227,7 +286,10 @@ export class AuthorizedSourceStore {
             source_map_hash: WorldHash
           }
         | undefined
-      if (current !== undefined && current.verified_through_seq > requiredAsOfSeq) {
+      if (
+        current !== undefined &&
+        Math.max(current.verified_through_seq, current.captured_through_seq) > requiredAsOfSeq
+      ) {
         this.#unverifiedV2(address, correlationId, 'Cognitive Memory watermark cannot move backward')
       }
       if (current?.verified_through_seq === requiredAsOfSeq && current.source_map_hash !== sourceMapHash) {
@@ -366,16 +428,60 @@ export class AuthorizedSourceStore {
     }
   }
 
+  #candidates(
+    address: WorldAddress,
+    characterId: CharacterId,
+    afterSeq: number,
+    requiredAsOfSeq: number,
+    correlationId: string,
+    heartbeat?: () => void,
+  ) {
+    const cognitionHistory = new CognitionProjectionRebuilder(this.#worldStore)
+      .historySince(address, afterSeq, requiredAsOfSeq, heartbeat)
+      .filter(record => record.characterId === characterId)
+    const candidates = orderedSources([
+      ...this.#observationCandidates(address, characterId, afterSeq, requiredAsOfSeq, correlationId, heartbeat),
+      ...cognitionHistory
+        .filter(record => record.kind === 'subjective-claim')
+        .map(record => ({
+          sourceType: 'subjective_claim' as const,
+          sourceRef: record.sourceRef,
+          memoryKind: 'belief' as const,
+          epistemicKind: 'subjective_inference' as const,
+          text: canonicalText(objectValue(record.value, 'SubjectiveClaim').proposition as WorldJsonValue),
+          metadata: {
+            projectionId: record.id,
+            stance: objectValue(record.value, 'SubjectiveClaim').stance as WorldJsonValue,
+          },
+        })),
+      ...cognitionHistory
+        .filter(record => record.kind === 'character-goal')
+        .map(record => ({
+          sourceType: 'character_goal' as const,
+          sourceRef: record.sourceRef,
+          memoryKind: 'intention' as const,
+          epistemicKind: 'self_intention' as const,
+          text: goalObjectiveText(record.value),
+          metadata: {
+            projectionId: record.id,
+            status: objectValue(record.value, 'CharacterGoal').status as WorldJsonValue,
+          },
+        })),
+    ])
+    return { candidates, cognitionHistory }
+  }
+
   #observationCandidates(
     address: WorldAddress,
     characterId: CharacterId,
+    afterSeq: number,
     asOfWorldSeq: number,
     correlationId: string,
     heartbeat?: () => void,
   ): CognitiveSourceCandidate[] {
     const candidates: CognitiveSourceCandidate[] = []
     for (const [index, event] of this.#worldStore
-      .readEventsRange(address, 0, asOfWorldSeq, ['observation.upsert'])
+      .readEventsRange(address, afterSeq, asOfWorldSeq, ['observation.upsert'])
       .entries()) {
       if (index % 128 === 0) heartbeat?.()
       try {
@@ -473,7 +579,7 @@ export class AuthorizedSourceStore {
   ): void {
     if (!captures.length) return
     const lookup = this.#db.prepare(`
-      SELECT memory_id, source_seq, source_hash, capture_hash FROM cognitive_memory_v2_sources
+      SELECT memory_id, source_seq, source_hash, capture_hash, metadata_json FROM cognitive_memory_v2_sources
       WHERE namespace_key = ? AND source_id = ?
     `)
     const insert = this.#db.prepare(`
@@ -490,7 +596,8 @@ export class AuthorizedSourceStore {
           existing.memory_id !== memoryId ||
           existing.source_seq !== candidate.sourceRef.sourceSeq ||
           existing.source_hash !== candidate.sourceRef.sourceHash ||
-          existing.capture_hash !== captureHash
+          existing.capture_hash !== captureHash ||
+          worldJsonText(parseWorldJson(existing.metadata_json as string)) !== worldJsonText(candidate.metadata)
         ) {
           this.#unverifiedV2(address, correlationId, 'Cognitive Memory source identity is bound to divergent content')
         }
@@ -519,21 +626,16 @@ export class AuthorizedSourceStore {
     const rows = this.#db
       .prepare(
         `
-      SELECT memory_id, metadata_json
+      SELECT memory_id
       FROM cognitive_memory_v2_sources
       WHERE namespace_key = ? AND source_seq <= ?
       ORDER BY source_seq, source_type, source_id
     `,
       )
-      .all(key, asOfWorldSeq) as Array<{ memory_id: string; metadata_json: string }>
-    return rows.map(row => {
-      // Receipts need only ordered IDs, but malformed durable metadata must still abort the transaction.
-      parseWorldJson(row.metadata_json)
-      return row.memory_id
-    })
+      .all(key, asOfWorldSeq) as Array<{ memory_id: string }>
+    return rows.map(row => row.memory_id)
   }
 
-  /** This character's sources through one prefix, in the order they happened. */
   sources(address: WorldAddress, characterId: CharacterId, throughSeq: number): readonly AuthorizedSource[] {
     const rows = this.#db
       .prepare(
@@ -570,8 +672,8 @@ export class AuthorizedSourceStore {
     for (const job of this.#worldStore.readCognitiveJobs(address)) {
       try {
         const watermark = this.watermark(address, job.characterId)
-        if (watermark === undefined || watermark.verifiedThroughSeq <= job.asOfWorldSeq) {
-          this.catchUp(address, job.characterId, job.asOfWorldSeq, `cognitive-job:${job.jobId}`, heartbeat)
+        if (watermark === undefined || watermark.capturedThroughSeq < job.asOfWorldSeq) {
+          this.synchronize(address, job.characterId, job.asOfWorldSeq, `cognitive-job:${job.jobId}`, heartbeat)
         }
         heartbeat()
         this.#worldStore.recordCognitiveJobResult(

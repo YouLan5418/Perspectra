@@ -14,7 +14,6 @@ import {
   parseExpressionSegments,
   resolutionAuthority,
   type CharacterId,
-  type CharacterView,
   type StoredWorldEvent,
   type WorldAddress,
   type WorldEventDraft,
@@ -213,14 +212,14 @@ export class CharacterTurn {
     characterId: CharacterId,
     asOfWorldSeq: number,
     canPerform: boolean,
-    prepared?: { readonly history: readonly StoredWorldEvent[]; readonly view: CharacterView },
+    prepared?: {
+      readonly history: readonly StoredWorldEvent[]
+      readonly view: ReturnType<CharacterViewBuilder['readFieldsAt']>
+    },
   ): string {
     const history = prepared?.history ?? this.options.store.readEvents(this.options.address, asOfWorldSeq)
-    const {
-      asOfWorldSeq: _viewSeq,
-      bundleHash: _viewHash,
-      ...view
-    } = prepared?.view ?? this.#view.rebuildAt(this.options.address, characterId, asOfWorldSeq)
+    const { asOfWorldSeq: _viewSeq, ...view } =
+      prepared?.view ?? this.#view.readFieldsAt(this.options.address, characterId, asOfWorldSeq)
     const {
       asOfWorldSeq: _cognitionSeq,
       bundleHash: _cognitionHash,
@@ -402,7 +401,7 @@ export class CharacterTurn {
         asOfWorldSeq = head.headSeq
         let history = this.options.store.readEvents(this.options.address, head.headSeq)
         const initialView = this.options.allowUnrelatedCommits
-          ? this.#view.rebuildFromEvents(this.options.address, characterId, head.headSeq, history)
+          ? this.#view.readFieldsAt(this.options.address, characterId, head.headSeq)
           : undefined
         const state =
           initialView === undefined
@@ -431,8 +430,7 @@ export class CharacterTurn {
           asOfWorldSeq: head.headSeq,
           resolutionAuthority: resolutionAuthority('agent', 'standard'),
         }
-        const view =
-          initialView ?? this.#view.rebuildFromEvents(this.options.address, characterId, head.headSeq, history)
+        const view = initialView ?? this.#view.readFieldsAt(this.options.address, characterId, head.headSeq)
         let scene = this.#scene.decideFromEvents(this.options.address, characterId, history, head.headSeq)
         const offered = rules.affordances(ruleContext)
         const expressionOnly = options.expressionOnly || options.publicationOnly

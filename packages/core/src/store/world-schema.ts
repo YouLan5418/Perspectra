@@ -1,7 +1,7 @@
 import { EXTERNAL_ACTION_SCHEMA } from './external-action-ledger.ts'
 import { supportsNoticeSchema } from './notice-prefix.ts'
 import type { DatabaseSync } from 'node:sqlite'
-import { PLAYER_INPUT_SCHEMA, PLAYER_INPUT_FAULT_SCHEMA } from './player-input-schema.ts'
+import { ACTIVE_INPUT_INDEX, PLAYER_INPUT_SCHEMA, PLAYER_INPUT_FAULT_SCHEMA } from './player-input-schema.ts'
 import { openMigratedDatabase, WORLD_APPLICATION_ID } from './sqlite.ts'
 
 /**
@@ -552,5 +552,7 @@ export function openWorldDatabase(path: string): DatabaseSync {
   // Existing tagged experiment worlds are not renumbered. Their base tables still get the ledger.
   if (Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version) > WORLD_SCHEMA_VERSION)
     db.exec(EXTERNAL_ACTION_SCHEMA)
+  // Index-only optimization: retain the same archive format and upgrade existing files on open.
+  db.exec(ACTIVE_INPUT_INDEX)
   return db
 }

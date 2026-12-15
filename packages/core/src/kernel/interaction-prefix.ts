@@ -53,14 +53,10 @@ export function candidatePrefixHash(events: readonly RulebookEvent[]): WorldHash
   })
   if (!owner || matched !== owner.events.length) return hashWorldJson(domain, rows)
 
-  let point = checkpoints.get(owner)
-  if (!point && owner.saved) {
-    const prior = owner.reused && checkpoints.get(owner.reused)
-    point = extend(prior, rows, owner.saved.length)
-    checkpoints.set(owner.saved, point)
-  }
-  point = extend(point, rows, matched)
+  const prior = checkpoints.get(owner) ?? (owner.reused && checkpoints.get(owner.reused))
+  const point = extend(prior, rows, matched)
   checkpoints.set(owner, point)
+  checkpoints.set(owner.events, point)
   if (rows.length === matched) return point.digest
   return finish(append(point.state.copy(), rows.slice(matched), matched))
 }

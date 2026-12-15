@@ -24,7 +24,8 @@ import {
   type WorldJsonValue,
 } from '@perspectra/sdk/contracts'
 import { readPragmaInteger, parseWorldJson, rollbackAndThrow, worldJsonText } from './sqlite.ts'
-import { jsonColumn, jsonText, sameJson } from './sqlite-json.ts'
+import { jsonColumn, jsonText } from './sqlite-json.ts'
+import { verifyPlayerInputs } from './player-input-jobs.ts'
 import { OperationalAuditLog } from './operational-audit.ts'
 import { eventReadScope, type EventReadPrefix, type EventReadScope } from './event-read-scope.ts'
 import {
@@ -119,39 +120,6 @@ interface EventRow<Data = string> {
 
 type RawEvent = EventRow<string | Uint8Array>
 
-export interface VerifiedEventRows {
-  readonly key: string
-  readonly rows: readonly RawEvent[]
-}
-
-function sameRow(left: RawEvent, right: RawEvent): boolean {
-  return (
-    left.seq === right.seq &&
-    left.tick === right.tick &&
-    left.event_version === right.event_version &&
-    left.event_type === right.event_type &&
-    left.previous_hash === right.previous_hash &&
-    left.event_hash === right.event_hash &&
-    left.transaction_id === right.transaction_id &&
-    left.event_ordinal === right.event_ordinal &&
-    sameJson(left.data_json, right.data_json)
-  )
-}
-
-// Keep only one bounded prefix of raw SQL columns per open connection, never decoded values or views.
-function boundedRows(rows: RawEvent[]): RawEvent[] {
-  let remaining = 8 * 1024 * 1024,
-    count = 0
-  for (const row of rows) {
-    remaining -=
-      (typeof row.data_json === 'string' ? 2 * row.data_json.length : row.data_json.byteLength) +
-      2 * (row.event_type.length + row.transaction_id.length + row.previous_hash.length + row.event_hash.length)
-    if (remaining < 0 || count === 4096) break
-    count++
-  }
-  return rows.slice(0, count)
-}
-
 const externalActionScope = new AsyncLocalStorage<{
   active: boolean
   store: WorldStore
@@ -215,9 +183,7 @@ export const matchProjectionRead = Symbol('matchProjectionRead')
 export class WorldStore {
   readonly #db: DatabaseSync
   readonly #eventCacheKey: string | DatabaseSync
-  #previousRead:
-    | (VerifiedEventRows & { inputs?: Pick<EventReadScope, 'terminalInputs' | 'remainingInputBytes'> })
-    | undefined
+  #previousRead: { key: string; head: EventReadPrefix['head']; events: StoredWorldEvent[] } | undefined
   #audit: OperationalAuditLog | undefined
 
   constructor(
@@ -229,38 +195,25 @@ export class WorldStore {
     this.#eventCacheKey = path === ':memory:' ? this.#db : resolve(path)
   }
 
-  /** Share immutable committed prefixes only for this operation, including its awaited continuations. */
+  /** Publish only the last successful immutable event prefix per open store. Projections stay operation-local. */
   static async withEventReadCache<T>(operation: () => Promise<T>): Promise<T> {
     if (eventReadScope.getStore()?.active) return operation()
     const scope: EventReadScope = {
       active: true,
       pendingRows: new Map(),
       prefixes: new Map(),
-      terminalInputs: new Map(),
-      remainingInputBytes: 4 * 1024 * 1024,
     }
     return eventReadScope.run(scope, async () => {
       try {
         const result = await operation()
-        for (const [store, read] of scope.pendingRows) {
-          if (!store.#db.isOpen) continue
-          const { terminalInputs, remainingInputBytes } = scope
-          // Never store a different branch's input evidence on this connection.
-          const sameBranch =
-            terminalInputs.size &&
-            [...terminalInputs.values()].every(
-              ({ file, row }) => file === store.#eventCacheKey && row.address_key === read.key,
-            )
-          store.#previousRead = sameBranch
-            ? { ...read, inputs: { terminalInputs: new Map(terminalInputs), remainingInputBytes } }
-            : read
+        for (const [store, { key, prefix }] of scope.pendingRows) {
+          if (store.#db.isOpen) store.#previousRead = { key, head: prefix.head, events: prefix.events }
         }
         return result
       } finally {
         scope.active = false
         scope.prefixes.clear()
         scope.pendingRows.clear()
-        scope.terminalInputs.clear()
       }
     })
   }
@@ -1019,31 +972,34 @@ export class WorldStore {
   } {
     const key = worldAddressKey(address)
     const row = this.#headRow(key)
-    // Admission precedes the first event read. This only attaches comparison data to the scope.
-    // Each queue transaction still reads every row and compares all nine columns.
-    const prior = this.#previousRead
-    if (prior?.inputs && prior.key === key) {
-      const scope = eventReadScope.getStore()
-      if (scope?.active && !scope.terminalInputs.size && !this.#db.isTransaction) {
-        scope.terminalInputs = new Map(prior.inputs.terminalInputs)
-        scope.remainingInputBytes = prior.inputs.remainingInputBytes
-      }
-    }
     return { headSeq: row.head_seq, tick: row.tick, eventHash: row.event_hash }
   }
 
   /** Read effective inherited history through asOfSeq. */
   readEvents(address: WorldAddress, asOfSeq = Number.MAX_SAFE_INTEGER): StoredWorldEvent[] {
-    const scope = eventReadScope.getStore(),
-      key = worldAddressKey(address)
-    if (!scope?.active) return this.#readEventsByKey(key, 0, asOfSeq)
-    const head = this.head(address),
-      throughSeq = Math.min(asOfSeq, head.headSeq)
+    return this.#readRange(address, 0, asOfSeq)
+  }
+
+  #readRange(address: WorldAddress, afterSeq: number, asOfSeq: number, types?: readonly string[]): StoredWorldEvent[] {
+    const scope = eventReadScope.getStore()
+    const key = worldAddressKey(address)
+    if (!scope?.active || this.#db.isTransaction) return this.#readEventsByKey(key, afterSeq, asOfSeq, types)
+    const head = this.head(address)
+    const throughSeq = Math.max(0, Math.min(asOfSeq, head.headSeq))
     let branches = scope.prefixes.get(this.#eventCacheKey)
-    if (branches === undefined) scope.prefixes.set(this.#eventCacheKey, (branches = new Map()))
+    if (!branches) scope.prefixes.set(this.#eventCacheKey, (branches = new Map()))
     let prefix = branches.get(key)
+    const previous = this.#previousRead
+    if (!prefix && previous?.key === key) {
+      prefix = {
+        head: previous.head,
+        events: previous.events,
+        throughSeq: previous.events.length,
+        reused: previous.events,
+      }
+    }
     if (
-      prefix !== undefined &&
+      prefix &&
       (head.headSeq < prefix.head.headSeq ||
         (head.headSeq === prefix.head.headSeq &&
           (head.eventHash !== prefix.head.eventHash || head.tick !== prefix.head.tick)))
@@ -1051,24 +1007,41 @@ export class WorldStore {
       branches.delete(key)
       prefix = undefined
     }
-    if (prefix === undefined) {
-      prefix = { head, throughSeq, events: [] }
-      prefix.events = this.#readEventsByKey(key, 0, throughSeq, undefined, prefix)
-      prefix.events.forEach(freezeEventValue)
-      branches.set(key, prefix)
-    } else if (throughSeq > prefix.throughSeq) {
+    // A narrow suffix on a cold connection must not materialize the whole history.
+    if (!prefix && afterSeq > 0) {
+      const rows = this.#readEventsByKey(key, afterSeq, throughSeq, types)
+      rows.forEach(freezeEventValue)
+      return rows
+    }
+    prefix ??= { head, throughSeq: 0, events: [] }
+    if (throughSeq > prefix.throughSeq) {
       const added = this.#readEventsByKey(key, prefix.throughSeq, throughSeq)
-      // A replaced prefix is a new snapshot, even when its final sequence advanced.
-      if (added.length && added[0]!.previousHash !== (prefix.events.at(-1)?.eventHash ?? 'genesis')) {
+      if (prefix.throughSeq && added[0]?.previousHash !== prefix.events.at(-1)?.eventHash) {
+        // A different lineage has replaced this prefix. Discard all derived hash identities too.
         branches.delete(key)
-        return this.readEvents(address, asOfSeq)
+        this.#previousRead = undefined
+        return this.#readRange(address, afterSeq, asOfSeq, types)
       }
-      added.forEach(freezeEventValue)
+      let previousHash = prefix.events.at(-1)?.eventHash ?? 'genesis'
+      for (const [index, event] of added.entries()) {
+        if (event.seq !== prefix.throughSeq + index + 1 || event.previousHash !== previousHash)
+          this.#invalidBranchIntegrity(address, 'appended Event chain is divergent')
+        previousHash = event.eventHash
+        freezeEventValue(event)
+      }
+      if (
+        prefix.throughSeq + added.length !== throughSeq ||
+        (throughSeq === head.headSeq && previousHash !== head.eventHash)
+      )
+        this.#invalidBranchIntegrity(address, 'Branch Head does not match appended Events')
       prefix.events = prefix.events.concat(added)
       prefix.throughSeq = throughSeq
     }
     prefix.head = head
-    return prefix.events.filter(event => event.seq <= throughSeq)
+    branches.set(key, prefix)
+    scope.pendingRows.set(this, { key, prefix })
+    const rows = prefix.events.slice(afterSeq, throughSeq)
+    return types === undefined ? rows : rows.filter(row => types.includes(row.eventType))
   }
 
   /** Return only store-owned, WorldJson-validated frozen rows, never a caller's draft or the cache array. */
@@ -1077,7 +1050,7 @@ export class WorldStore {
     at: number,
     rows: readonly StoredWorldEvent[],
     types: ReadonlySet<string>,
-  ): StoredWorldEvent[] | undefined {
+  ): { prefix: EventReadPrefix; events: StoredWorldEvent[] } | undefined {
     const scope = eventReadScope.getStore()
     if (!scope?.active) return
     const prefix = scope.prefixes.get(this.#eventCacheKey)?.get(worldAddressKey(address))
@@ -1089,7 +1062,7 @@ export class WorldStore {
       if (event !== rows[exact.length] || !Number.isSafeInteger(event.seq)) return
       exact.push(event)
     }
-    return exact.length === rows.length ? exact : undefined
+    return exact.length === rows.length ? { prefix, events: exact } : undefined
   }
 
   /** Read timestamps in the effective branch prefix without loading event payloads. */
@@ -1124,11 +1097,7 @@ export class WorldStore {
       throw new TypeError('Event range types must be non-empty, unpadded strings')
     }
     if (normalizedTypes?.length === 0) return []
-    if (eventReadScope.getStore()?.active)
-      return this.readEvents(address, asOfSeq).filter(
-        event => event.seq > afterSeq && (normalizedTypes === undefined || normalizedTypes.includes(event.eventType)),
-      )
-    return this.#readEventsByKey(worldAddressKey(address), afterSeq, asOfSeq, normalizedTypes)
+    return this.#readRange(address, afterSeq, asOfSeq, normalizedTypes)
   }
 
   /** Read committed Outbox items for one branch. */
@@ -1576,7 +1545,7 @@ export class WorldStore {
     return noticeReceipts(this.#db, key, this.#headRow(key).head_seq)
   }
 
-  /** Verify the effective Event chain, Head, and every local committed Round without mutating authority. */
+  /** Verify the effective Event chain, Head, local player inputs and every local committed Round without mutating authority. */
   verifyBranchIntegrity(address: WorldAddress): BranchIntegrityReport {
     const addressKey = worldAddressKey(address)
     const head = this.head(address)
@@ -1609,6 +1578,7 @@ export class WorldStore {
     if (events.length !== head.headSeq || previousHash !== head.eventHash || tick !== head.tick) {
       this.#invalidBranchIntegrity(address, 'Branch Head does not match the effective Event chain')
     }
+    verifyPlayerInputs(this.#db, addressKey)
     const transactions = this.#db
       .prepare(
         `
@@ -1946,7 +1916,6 @@ export class WorldStore {
     afterSeq: number,
     asOfSeq: number,
     eventTypes?: readonly string[],
-    prefix?: EventReadPrefix,
   ): StoredWorldEvent[] {
     const typeFilter = eventTypes === undefined ? '' : `AND event_type IN (${eventTypes.map(() => '?').join(', ')})`
     const dataColumn = jsonColumn(this.#db, 'data_json')
@@ -1960,44 +1929,18 @@ export class WorldStore {
       `,
         )
         .all(range.addressKey, range.afterSeq, range.asOfSeq, ...(eventTypes ?? [])) as unknown as RawEvent[]
-      // Only initial scoped reads of one physical branch qualify. Audits always replay from scratch.
-      const scope =
-        prefix && ranges.length === 1 && range.addressKey === addressKey && !this.#db.isTransaction
-          ? eventReadScope.getStore()
-          : undefined
-      if (prefix && scope?.active) {
-        const old = this.#previousRead
-        if (
-          old?.key === addressKey &&
-          old.rows.length <= rows.length &&
-          old.rows.every((row, i) => sameRow(row, rows[i]!))
-        ) {
-          prefix.reused = old.rows
-        }
-      }
-      // Reparse into a fresh object graph. Only identical bytes have already passed World JSON validation.
-      const trusted = prefix?.reused?.length ?? 0
-      const result = rows.map((row, index) => ({
+      return rows.map(row => ({
         address: range.address,
         seq: row.seq,
         tick: row.tick,
         eventType: row.event_type,
         eventVersion: row.event_version,
-        data:
-          index < trusted
-            ? (JSON.parse(jsonText(row.data_json)) as WorldJsonValue)
-            : parseWorldJson(jsonText(row.data_json)),
+        data: parseWorldJson(jsonText(row.data_json)),
         previousHash: row.previous_hash,
         eventHash: row.event_hash,
         transactionId: row.transaction_id as StoredWorldEvent['transactionId'],
         eventOrdinal: row.event_ordinal,
       }))
-      if (prefix && scope?.active) {
-        const saved = boundedRows(rows)
-        scope.pendingRows.set(this, { key: addressKey, rows: saved })
-        if (saved.length) prefix.saved = saved
-      }
-      return result
     })
   }
 }

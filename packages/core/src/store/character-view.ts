@@ -15,6 +15,7 @@ import {
 } from '@perspectra/sdk/contracts'
 import { PROJECTION_EVENT_TYPES, rebuildProjectionFromEvents, replayProjectionRecords } from './projection.ts'
 import { worldJsonText } from './sqlite.ts'
+import type { EventReadPrefix } from './event-read-scope.ts'
 import { matchProjectionRead, type WorldStore } from './world-store.ts'
 
 const CHARACTER_VIEW_EVENT_TYPES = [
@@ -148,10 +149,7 @@ function selfState(
   return { locationId, lifecycleState, observations }
 }
 
-const immutableViews = new WeakMap<
-  StoredWorldEvent,
-  Map<string, { readonly events: readonly StoredWorldEvent[]; readonly view: CharacterView }>
->()
+const immutableViews = new WeakMap<EventReadPrefix, Map<string, CharacterView>>()
 
 /** Builds the model-visible, character-scoped view from one exact event prefix. */
 export class CharacterViewBuilder {
@@ -209,23 +207,18 @@ export class CharacterViewBuilder {
       )
     }
     // The caller owns the address. Validate and key its full value, then detach it before caching.
-    const last = verified.at(-1)!
     const key = worldJsonText([address, characterId, asOfWorldSeq])
-    const entries = immutableViews.get(last),
-      cached = entries?.get(key)
-    if (
-      cached &&
-      cached.events.length === verified.length &&
-      verified.every((event, i) => event === cached.events[i])
-    ) {
+    const entries = immutableViews.get(verified.prefix)
+    const cached = entries?.get(key)
+    if (cached) {
       heartbeat?.()
-      return structuredClone(cached.view)
+      return structuredClone(cached)
     }
-    const view = this.#rebuild(structuredClone(address), characterId, asOfWorldSeq, verified, true, heartbeat)
+    const view = this.#rebuild(structuredClone(address), characterId, asOfWorldSeq, verified.events, true, heartbeat)
     if (!copy) {
       const values = entries ?? new Map()
-      values.set(key, { events: verified, view })
-      if (entries === undefined) immutableViews.set(last, values)
+      values.set(key, view)
+      if (!entries) immutableViews.set(verified.prefix, values)
     }
     // The verified rows are frozen. Only the visible subset needs a mutable copy.
     return structuredClone(view)
@@ -238,6 +231,13 @@ export class CharacterViewBuilder {
     if (asOfWorldSeq > head.headSeq) throw new RangeError('asOfWorldSeq cannot be later than the branch head')
   }
 
+  /** Runtime fields from the store's own validated rows. Only full views need a canonical bundle. */
+  readFieldsAt(address: WorldAddress, characterId: CharacterId, asOfWorldSeq: number, heartbeat?: () => void) {
+    this.#validatePrefix(address, asOfWorldSeq)
+    const events = this.worldStore.readEventsRange(address, 0, asOfWorldSeq, CHARACTER_VIEW_READ_EVENT_TYPES)
+    return this.#fields(address, characterId, asOfWorldSeq, events, true, heartbeat)
+  }
+
   #rebuild(
     address: WorldAddress,
     characterId: CharacterId,
@@ -246,6 +246,18 @@ export class CharacterViewBuilder {
     verified: boolean,
     heartbeat?: () => void,
   ): CharacterView {
+    const base = this.#fields(address, characterId, asOfWorldSeq, events, verified, heartbeat)
+    return { ...base, bundleHash: hashWorldJson('world-character-view', base) }
+  }
+
+  #fields(
+    address: WorldAddress,
+    characterId: CharacterId,
+    asOfWorldSeq: number,
+    events: readonly StoredWorldEvent[],
+    verified: boolean,
+    heartbeat?: () => void,
+  ) {
     heartbeat?.()
     const projections = verified
       ? replayProjectionRecords(events, heartbeat)
@@ -260,7 +272,7 @@ export class CharacterViewBuilder {
       .filter(scene => visibleScene(scene, characterId, visibility))
       .sort((left, right) => compareWorldText(left.sceneId, right.sceneId))
     const self = selfState(viewEvents, characterId, heartbeat)
-    const base = {
+    return {
       address,
       characterId,
       asOfWorldSeq,
@@ -273,6 +285,5 @@ export class CharacterViewBuilder {
       goals,
       visibility,
     }
-    return { ...base, bundleHash: hashWorldJson('world-character-view', base) }
   }
 }

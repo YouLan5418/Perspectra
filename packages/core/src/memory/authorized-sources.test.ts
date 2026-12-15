@@ -450,7 +450,85 @@ describe('Cognitive Memory v2', () => {
     world.close()
   })
 
-  it('does not reinsert verified sources and rolls back new evidence if old metadata fails validation', async () => {
+  it('synchronizes only the suffix without producing receipts, with identical explicit audit results', async () => {
+    const { world, memory, path } = await fixture()
+    const reference = new AuthorizedSourceStore(join(path.memory, '..', 'reference.sqlite'), world)
+    const db = new DatabaseSync(path.memory)
+    const ranges = vi.spyOn(world, 'readEventsRange')
+    try {
+      memory.synchronize(address(), alice, 4, 'first')
+      memory.synchronize(address(), alice, 8, 'cognition')
+      const expected = reference.catchUp(address(), alice, 8)
+      expect(memory.sources(address(), alice, 8)).toEqual(reference.sources(address(), alice, 8))
+      expect(memory.sources(address(), bob, 8)).toEqual([])
+      expect(memory.watermark(address(), alice)).toMatchObject({ capturedThroughSeq: 8, verifiedThroughSeq: 0 })
+      expect(db.prepare('SELECT count(*) AS n FROM cognitive_memory_v2_receipts').get()?.n).toBe(0)
+      expect(memory.catchUp(address(), alice, 8)).toStrictEqual(expected)
+      await commit(world, 'incremental', [
+        {
+          eventType: 'observation.upsert',
+          eventVersion: 1,
+          data: { id: 'private', value: { observerId: bob, content: 'private' } },
+        },
+        {
+          eventType: 'observation.upsert',
+          eventVersion: 1,
+          data: { id: 'fresh', value: { observerId: alice, content: 'fresh' } },
+        },
+      ])
+      ranges.mockClear()
+      memory.synchronize(address(), alice, 10, 'next')
+      expect(ranges.mock.calls.every(([, after]) => after === 8)).toBe(true)
+      expect(ranges).toHaveBeenCalledWith(address(), 8, 10, ['observation.upsert'])
+      ranges.mockClear()
+      memory.synchronize(address(), alice, 10, 'retry')
+      expect(ranges).not.toHaveBeenCalled()
+      expect(memory.watermark(address(), alice)).toEqual({ ...expected.watermark, capturedThroughSeq: 10 })
+      expect(db.prepare('SELECT count(*) AS n FROM cognitive_memory_v2_receipts').get()?.n).toBe(1)
+      expect(memory.sources(address(), alice, 10).map(s => s.text)).not.toContain('private')
+      expect(() => memory.catchUp(address(), alice, 8)).toThrow('cannot move backward')
+      expect(memory.catchUp(address(), alice, 10)).toEqual(reference.catchUp(address(), alice, 10))
+      memory.verifyIntegrity(address(), alice)
+    } finally {
+      ranges.mockRestore()
+      db.close()
+      reference.close()
+      memory.close()
+      world.close()
+    }
+  })
+
+  it('rejects a malformed new source and an intervening namespace reset without advancing the watermark', async () => {
+    const { world, memory } = await fixture()
+    try {
+      memory.synchronize(address(), alice, 5, 'first')
+      expect(() => memory.synchronize(address(), alice, 8, 'reset', () => memory.reset(address(), alice))).toThrow(
+        'watermark changed',
+      )
+      expect(memory.watermark(address(), alice)?.capturedThroughSeq).toBe(0)
+      memory.synchronize(address(), alice, 8, 'rebuild')
+      await commit(world, 'malformed-new', [
+        {
+          eventType: 'observation.upsert',
+          eventVersion: 1,
+          data: { id: 'good', value: { observerId: alice, content: 'pending' } },
+        },
+        {
+          eventType: 'observation.upsert',
+          eventVersion: 1,
+          data: { id: 'bad', value: { observerId: alice, content: { speech: {} } } },
+        },
+      ])
+      expect(() => memory.synchronize(address(), alice, 10, 'bad')).toThrow('requires characterId')
+      expect(memory.watermark(address(), alice)?.capturedThroughSeq).toBe(8)
+      expect(memory.sources(address(), alice, 10).map(s => s.text)).not.toContain('pending')
+    } finally {
+      memory.close()
+      world.close()
+    }
+  })
+
+  it('audits old metadata on demand and preserves rollback for explicit full receipts', async () => {
     const { world, memory, path } = await fixture()
     const db = new DatabaseSync(path.memory)
     try {
@@ -467,7 +545,10 @@ describe('Cognitive Memory v2', () => {
         .prepare('SELECT metadata_json FROM cognitive_memory_v2_sources WHERE memory_id=?')
         .get(id)!.metadata_json
       const write = db.prepare('UPDATE cognitive_memory_v2_sources SET metadata_json=? WHERE memory_id=?')
+      write.run('{"n":1}', id)
+      expect(() => memory.verifyIntegrity(address(), alice)).toThrow('divergent content')
       write.run('{"n":-0}', id)
+      expect(() => memory.verifyIntegrity(address(), alice)).toThrow('negative zero')
       await commit(world, 'new-observation', [
         {
           eventType: 'observation.upsert',
@@ -478,7 +559,11 @@ describe('Cognitive Memory v2', () => {
       expect(() => memory.catchUp(address(), alice, 9)).toThrow('negative zero')
       expect(memory.watermark(address(), alice)).toStrictEqual(first.watermark)
       expect(entries(alice, 'new evidence', 9)).toEqual([])
+      memory.synchronize(address(), alice, 9, 'incremental')
+      expect(memory.watermark(address(), alice)).toEqual({ ...first.watermark, capturedThroughSeq: 9 })
+      expect(() => memory.verifyIntegrity(address(), alice)).toThrow('negative zero')
       write.run(metadata as string, id)
+      memory.verifyIntegrity(address(), alice)
       const next = memory.catchUp(address(), alice, 9)
       expect(next.capturedMemoryIds.slice(0, -1)).toEqual(first.capturedMemoryIds)
       expect(entries(alice, 'new evidence', 9)).toHaveLength(1)

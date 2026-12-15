@@ -1,5 +1,4 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { resolve } from 'node:path'
 import {
   assertProtocolString,
   deterministicId,
@@ -13,9 +12,8 @@ import {
 } from '@perspectra/sdk/contracts'
 import { openWorldDatabase } from './world-schema.ts'
 import { rollbackAndThrow, worldJsonText } from './sqlite.ts'
-import { jsonColumn, jsonText, sameJson } from './sqlite-json.ts'
+import { ACTIVE_INPUT_PREDICATE } from './player-input-schema.ts'
 import type { WriterLease } from './writer-lease.ts'
-import { eventReadScope } from './event-read-scope.ts'
 
 export const PLAYER_INPUT_TRANSITIONS = {
   received: ['prepared', 'validated', 'clarification_required', 'cancelled', 'failed'],
@@ -106,77 +104,48 @@ export function readPlayerInputRow(row: PlayerInputRow): PlayerInputJob {
   return job
 }
 
-export interface ScannedInputRow extends Omit<PlayerInputRow, 'job_json'> {
-  readonly job_json: string | Uint8Array
-  readonly claim_owner_id: string | null
-  readonly claim_fencing_token: number | null
-}
-
-/** Each transaction reads the entire FIFO, including rows after the first pending input.
- * Only identical, already verified terminal rows can avoid decoding again. */
-export function scanPlayerInputs(db: DatabaseSync, file: string, key: string) {
-  const rows = db
-    .prepare(
-      `
-      SELECT address_key, input_seq, idempotency_key, input_hash, status, ${jsonColumn(db, 'job_json')},
-             state_hash, claim_owner_id, claim_fencing_token
-      FROM player_input_jobs WHERE address_key = ? ORDER BY input_seq`,
-    )
-    .all(key) as unknown as ScannedInputRow[]
-  const scope = file === ':memory:' ? undefined : eventReadScope.getStore()
-  const verified = scope?.active ? scope.terminalInputs : undefined
-  let first: PlayerInputJob | undefined
-  let pending = 0
-  for (const row of rows) {
-    const prior = verified?.get(row.input_seq)
-    if (prior && prior.file === file) {
-      const old = prior.row
-      if (
-        old.address_key === row.address_key &&
-        old.idempotency_key === row.idempotency_key &&
-        old.input_hash === row.input_hash &&
-        old.status === row.status &&
-        old.state_hash === row.state_hash &&
-        old.claim_owner_id === row.claim_owner_id &&
-        old.claim_fencing_token === row.claim_fencing_token &&
-        sameJson(old.job_json, row.job_json)
-      )
-        continue
-    }
-    const job = readPlayerInputRow({ ...row, job_json: jsonText(row.job_json) })
-    if (PLAYER_INPUT_TRANSITIONS[job.status].length) {
-      first ??= job
-      pending++
-    } else if (scope && verified && !prior && verified.size < 2048) {
-      // Count byte payloads and allow two bytes per retained JS code unit. Never cache parsed jobs.
-      const bytes =
-        (typeof row.job_json === 'string' ? row.job_json.length * 2 : row.job_json.byteLength) +
-        2 *
-          (row.idempotency_key.length +
-            row.address_key.length +
-            (row.claim_owner_id?.length ?? 0) +
-            row.input_hash.length +
-            row.state_hash.length +
-            row.status.length)
-      if (bytes <= scope.remainingInputBytes) {
-        scope.remainingInputBytes -= bytes
-        verified.set(row.input_seq, { file, row: Object.freeze(row) })
-      }
+/** Full audit only. Admission validates the live FIFO and explicit idempotency reads. */
+export function verifyPlayerInputs(db: DatabaseSync, key: string): void {
+  const rows = db.prepare('SELECT * FROM player_input_jobs WHERE address_key = ? ORDER BY input_seq')
+  let expected = 1
+  for (const row of rows.iterate(key)) {
+    const job = readPlayerInputRow(row as unknown as PlayerInputRow)
+    if (job.inputSeq !== expected++) {
+      failWorld({
+        errorCode: 'BUNDLE_HASH_MISMATCH',
+        category: 'integrity',
+        retryable: false,
+        message: 'player input sequence is inconsistent',
+        correlationId: 'player-input:audit',
+      })
     }
   }
-  return { first, pending, lastSeq: rows.at(-1)?.input_seq ?? 0 }
+}
+
+export const ACTIVE_INPUT_QUERY =
+  'SELECT * FROM player_input_jobs INDEXED BY player_input_jobs_active WHERE address_key = ? AND ' +
+  ACTIVE_INPUT_PREDICATE +
+  ' ORDER BY input_seq'
+
+/** Validate all active rows, including those behind the first claimant. */
+export function scanPlayerInputs(db: DatabaseSync, key: string) {
+  const rows = db.prepare(ACTIVE_INPUT_QUERY).all(key) as unknown as PlayerInputRow[]
+  let first: PlayerInputJob | undefined
+  for (const row of rows) {
+    const job = readPlayerInputRow(row)
+    first ??= job
+  }
+  return { first, pending: rows.length }
 }
 
 /** World-authoritative input FIFO. Network calls never run inside its transactions. */
 export class PlayerInputJobs {
   readonly #db: DatabaseSync
-  readonly #file: string
   constructor(
     path: string,
     private readonly now: () => number = Date.now,
   ) {
     this.#db = openWorldDatabase(path)
-    this.#file = path === ':memory:' ? path : resolve(path)
   }
   close(): void {
     this.#db.close()
@@ -238,9 +207,12 @@ export class PlayerInputJobs {
         .get(key, key) as { manifest_hash: WorldHash; head_seq: number; event_hash: WorldHash | 'genesis' } | undefined
       if (accepted === undefined)
         this.#fail('BRANCH_DRAINING', address, 'player input branch has no active Manifest or Head')
-      const queue = scanPlayerInputs(this.#db, this.#file, key)
+      const queue = scanPlayerInputs(this.#db, key)
       if (queue.pending >= queueLimit) this.#fail('ROUND_QUEUE_FULL', address, 'player input queue is full')
-      const inputSeq = queue.lastSeq + 1
+      const last = this.#db
+        .prepare('SELECT input_seq FROM player_input_jobs WHERE address_key = ? ORDER BY input_seq DESC LIMIT 1')
+        .get(key)
+      const inputSeq = Number(last?.input_seq ?? 0) + 1
       const job: PlayerInputJob = {
         version: 'player-input-job/v1',
         inputId: deterministicId('player-input', { address, inputSeq, inputHash }),
@@ -256,6 +228,7 @@ export class PlayerInputJobs {
         status: 'received',
         records: {},
       }
+      const serialized = worldJsonText(job)
       this.#db
         .prepare(
           'INSERT INTO player_input_jobs(address_key,input_seq,idempotency_key,input_hash,status,job_json,state_hash) VALUES (?,?,?,?,?,?,?)',
@@ -266,11 +239,11 @@ export class PlayerInputJobs {
           idempotencyKey,
           inputHash,
           job.status,
-          worldJsonText(job),
+          serialized,
           hashWorldJson('player-input-state/v1', job),
         )
       this.#db.exec('COMMIT')
-      return this.read(address, idempotencyKey)!
+      return JSON.parse(serialized) as PlayerInputJob
     } catch (error) {
       rollbackAndThrow(this.#db, error)
     }
@@ -303,7 +276,7 @@ export class PlayerInputJobs {
     this.#db.exec('BEGIN IMMEDIATE')
     try {
       this.#lease(address, lease)
-      const next = scanPlayerInputs(this.#db, this.#file, worldAddressKey(address)).first
+      const next = scanPlayerInputs(this.#db, worldAddressKey(address)).first
       if (next !== undefined)
         this.#db
           .prepare(
@@ -343,13 +316,14 @@ export class PlayerInputJobs {
       )
         throw new TypeError('player input transition is invalid or stale')
       const next: PlayerInputJob = { ...current, status, records: { ...current.records, [status]: evidence } }
+      const serialized = worldJsonText(next)
       const result = this.#db
         .prepare(
           'UPDATE player_input_jobs SET status = ?, job_json = ?, state_hash = ? WHERE address_key = ? AND input_seq = ? AND claim_owner_id = ? AND claim_fencing_token = ?',
         )
         .run(
           status,
-          worldJsonText(next),
+          serialized,
           hashWorldJson('player-input-state/v1', next),
           key,
           job.inputSeq,
@@ -359,7 +333,7 @@ export class PlayerInputJobs {
       if (result.changes !== 1)
         this.#fail('WRITER_LEASE_LOST', job.address, 'player input was not claimed by this writer')
       this.#db.exec('COMMIT')
-      return this.read(job.address, job.idempotencyKey)!
+      return JSON.parse(serialized) as PlayerInputJob
     } catch (error) {
       rollbackAndThrow(this.#db, error)
     }

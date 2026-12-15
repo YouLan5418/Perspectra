@@ -62,7 +62,7 @@ function check(events: readonly RulebookEvent[]) {
   return expected
 }
 
-it('only reuses identical successful reads, keeps returned graphs separate and revalidates same-height changes', async () => {
+it('shares only successful frozen prefixes across operations and rechecks same-height edits on audit', async () => {
   const { store, address, path } = fixture()
   const raw = new DatabaseSync(path)
   try {
@@ -85,7 +85,11 @@ it('only reuses identical successful reads, keeps returned graphs separate and r
     validated.mockClear()
     const again = await open()
     expect(again).toStrictEqual(first)
-    expect(again.rows[0]!.data).not.toBe(first.rows[0]!.data)
+    expect(again.rows).not.toBe(first.rows)
+    expect(again.rows[0]).toBe(first.rows[0])
+    expect(Object.isFrozen(again.rows[0]!.data)).toBe(true)
+    again.rows.pop()
+    expect(first.rows).toHaveLength(1)
     expect(validated).not.toHaveBeenCalled()
     await append(store, address, 2)
     validated.mockClear()
@@ -94,25 +98,32 @@ it('only reuses identical successful reads, keeps returned graphs separate and r
     expect(validated).toHaveBeenCalledWith('{"value":2}')
     expect(advanced.digest).not.toBe(first.digest)
     raw.exec('UPDATE events SET event_version = 2 WHERE seq = 1')
-    const replaced = await open()
-    expect(replaced.digest).not.toBe(advanced.digest)
+    expect((await open()).digest).toBe(advanced.digest)
+    expect(() => store.verifyBranchIntegrity(address)).toThrow('divergent')
+    raw.exec('UPDATE events SET event_version = 1 WHERE seq = 1')
     const update = raw.prepare('UPDATE events SET data_json = ? WHERE seq = 1')
     update.run('{"value":3}')
-    expect((await open()).digest).not.toBe(replaced.digest)
+    expect(store.readEvents(address)[0]!.data).toEqual({ value: 3 })
     expect(() => store.verifyBranchIntegrity(address)).toThrow('divergent')
     update.run('{"value":-0}')
-    // Even if a caller catches a bad read, there is no successful validation to retain.
     await WorldStore.withEventReadCache(async () => {
-      expect(() => store.readEvents(address)).toThrow('negative zero')
+      expect(() => store.verifyBranchIntegrity(address)).toThrow('negative zero')
     })
+    expect(() => store.verifyBranchIntegrity(address)).toThrow('negative zero')
+    update.run('{"value":1}')
+    expect(store.verifyBranchIntegrity(address).headSeq).toBe(2)
+    await append(store, address, 3)
+    raw.exec("UPDATE events SET data_json='-0' WHERE seq=3")
     await expect(open()).rejects.toThrow('negative zero')
+    raw.prepare('UPDATE events SET data_json=? WHERE seq=3').run('{"value":3}')
+    expect((await open()).rows[2]!.data).toEqual({ value: 3 })
   } finally {
     raw.close()
     store.close()
   }
 })
 
-it('continues hashing and validating the suffix beyond the retained row limit', async () => {
+it('reuses rows past 4096 and audits even the last historical event', async () => {
   const { store, address, path } = fixture()
   const raw = new DatabaseSync(path)
   try {
@@ -120,11 +131,13 @@ it('continues hashing and validating the suffix beyond the retained row limit', 
     const read = (through?: number) =>
       WorldStore.withEventReadCache(async () => check(store.readEvents(address, through)))
     const full = await read()
+    const validated = vi.spyOn(sqlite, 'parseWorldJson')
     expect(await read()).toBe(full)
+    expect(validated).not.toHaveBeenCalled()
     raw.prepare('UPDATE events SET data_json = ? WHERE seq = 4097').run('{"value":"new"}')
-    expect(await read()).not.toBe(full)
+    expect(() => store.verifyBranchIntegrity(address)).toThrow('divergent')
     raw.prepare('UPDATE events SET data_json = ? WHERE seq = 4097').run('{"value":"\\ud800"}')
-    await expect(read()).rejects.toThrow('unpaired')
+    expect(() => store.verifyBranchIntegrity(address)).toThrow('unpaired')
     expect(await read(4096)).not.toBe(full)
     expect(await read(5)).not.toBe(full)
   } finally {
@@ -250,9 +263,8 @@ it('always verifies current storage and discards the snapshot after an operation
     raw
       .prepare('UPDATE events SET data_json = ? WHERE address_key = ?')
       .run('{"value":1.5}', worldAddressKey(f.address))
-    await expect(WorldStore.withEventReadCache(async () => f.store.readEvents(f.address))).rejects.toThrow(
-      'safe integers',
-    )
+    expect(() => f.store.verifyBranchIntegrity(f.address)).toThrow('safe integers')
+    expect(() => f.store.readEvents(f.address)).toThrow('safe integers')
   } finally {
     raw.close()
     f.store.close()

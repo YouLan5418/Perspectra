@@ -82,6 +82,9 @@ describe('CharacterViewBuilder', () => {
       const audit = projection.rebuildAt(target, head)
       const hash = vi.spyOn(contracts, 'hashWorldJson')
       const count = (kind: string) => hash.mock.calls.filter(([key]) => key === kind).length
+      const { bundleHash: _digest, ...fields } = left
+      expect(builder.readFieldsAt(target, b, head)).toStrictEqual(fields)
+      expect(count('world-character-view')).toBe(0)
       const global = 'world-projection-bundle'
       try {
         await WorldStore.withEventReadCache(async () => {

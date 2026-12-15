@@ -340,6 +340,11 @@ export class WorldBranchComponentFactory implements BranchComponentFactory {
       cognitiveMemory = !policies.contextEnabled
         ? undefined
         : new AuthorizedSourceStore(this.options.memoryPath!, store.store, this.options.faultInjector)
+      // Mount (including a restored branch) is the trust boundary, not each transient reader or lease.
+      store.store.verifyBranchIntegrity(scope.address)
+      if (cognitiveMemory) {
+        for (const { characterId } of manifest.characters) cognitiveMemory.verifyIntegrity(scope.address, characterId)
+      }
       const agents = new BranchAgentComponent(cognitiveMemory)
       const presentation = new BranchPresentationComponent()
       const players = new Set(manifest.playerBindings.map(value => value.characterId))

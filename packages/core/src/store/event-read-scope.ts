@@ -1,24 +1,20 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { DatabaseSync } from 'node:sqlite'
 import type { RulebookEvent, StoredWorldEvent } from '@perspectra/sdk/contracts'
-import type { VerifiedEventRows, WorldStore } from './world-store.ts'
-import type { ScannedInputRow } from './player-input-jobs.ts'
+import type { WorldStore } from './world-store.ts'
 
 export interface EventReadPrefix {
   head: ReturnType<WorldStore['head']>
   throughSeq: number
   events: StoredWorldEvent[]
-  // Opaque identities of the source rows. Only the store can prove an exact extension.
-  saved?: readonly unknown[]
-  reused?: readonly unknown[]
+  // Identity of the exact committed prefix at the start of this operation, for digest extension.
+  reused?: readonly StoredWorldEvent[]
 }
 
 export interface EventReadScope {
   active: boolean
-  pendingRows: Map<WorldStore, VerifiedEventRows>
+  pendingRows: Map<WorldStore, { key: string; prefix: EventReadPrefix }>
   prefixes: Map<string | DatabaseSync, Map<string, EventReadPrefix>>
-  terminalInputs: Map<number, { file: string; row: ScannedInputRow }>
-  remainingInputBytes: number
 }
 
 /** Private to Core. Only WorldStore publishes recursively frozen rows here. */

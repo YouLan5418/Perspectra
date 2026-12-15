@@ -1,4 +1,4 @@
-import { PLAYER_INPUT_SCHEMA } from './player-input-schema.ts'
+import { ACTIVE_INPUT_PREDICATE, PLAYER_INPUT_SCHEMA } from './player-input-schema.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,6 +10,7 @@ import { RoundInbox } from './round-inbox.ts'
 import { WorldStore } from './world-store.ts'
 import { WriterLeaseService } from './writer-lease.ts'
 import {
+  ACTIVE_INPUT_QUERY,
   PlayerInputJobs,
   readPlayerInputRow,
   PLAYER_INPUT_TRANSITIONS,
@@ -91,10 +92,11 @@ it('includes accepted interpretation work in fork, maintenance and archive barri
 })
 
 it.each(['UTF-8', 'UTF-16le'] as const)(
-  'rechecks changed evidence and rows behind a pending input in %s',
+  'audits changed terminal evidence and immediately checks all active inputs in %s',
   async encoding => {
     const s = setup(encoding)
     const raw = new DatabaseSync(s.path)
+    const audit = new WorldStore(s.path)
     const inbox = new RoundInbox(s.path)
     try {
       expect(raw.prepare('PRAGMA encoding').get()?.encoding).toBe(encoding)
@@ -111,14 +113,14 @@ it.each(['UTF-8', 'UTF-16le'] as const)(
           const active = s.jobs.receive(s.address, 'p', 'new', 'next', 1)
           expect(active.inputSeq).toBe(2)
           expect(s.jobs.claim(s.address, s.lease)).toEqual(active)
-          expect(parse.mock.calls.filter(([text]) => text === evidence)).toHaveLength(1)
+          expect(parse.mock.calls.filter(([text]) => text === evidence)).toHaveLength(0)
           change.run(evidence.replace('上一条🌠', '\\ud800'))
-          expect(() => s.jobs.claim(s.address, s.lease)).toThrow('unpaired')
+          expect(() => audit.verifyBranchIntegrity(s.address)).toThrow('unpaired')
           change.run(bad)
-          expect(() => s.jobs.claim(s.address, s.lease)).toThrow('inconsistent')
+          expect(() => audit.verifyBranchIntegrity(s.address)).toThrow('inconsistent')
           change.run(evidence)
           raw.exec("UPDATE player_input_jobs SET idempotency_key='changed' WHERE input_seq=1")
-          expect(() => s.jobs.claim(s.address, s.lease)).toThrow('inconsistent')
+          expect(() => audit.verifyBranchIntegrity(s.address)).toThrow('inconsistent')
           raw.exec("UPDATE player_input_jobs SET idempotency_key='old' WHERE input_seq=1")
           const job = s.jobs.advance(active, s.lease, 'validated', {})
           const request = {
@@ -130,7 +132,7 @@ it.each(['UTF-8', 'UTF-16le'] as const)(
             input: { playerInputId: job.inputId },
           }
           change.run(bad)
-          expect(() => inbox.enqueue(request, 2)).toThrow('inconsistent')
+          expect(() => s.jobs.read(s.address, 'old')).toThrow('inconsistent')
           change.run(evidence)
           const later = s.jobs.receive(s.address, 'p', 'later', 'later', 2)
           expect(later.inputSeq).toBe(3)
@@ -143,6 +145,7 @@ it.each(['UTF-8', 'UTF-16le'] as const)(
         }
       })
     } finally {
+      audit.close()
       inbox.close()
       raw.close()
       s.close()
@@ -150,46 +153,37 @@ it.each(['UTF-8', 'UTF-16le'] as const)(
   },
 )
 
-it('reuses terminal evidence only after a successful scoped read on the same open store and checks the SQL bytes again', async () => {
+it('indexes precisely the active FIFO while preserving explicit terminal reads and audit', () => {
   const s = setup()
   const db = new DatabaseSync(s.path)
-  const mounted = new WorldStore(s.path)
-  const other = new WorldStore(s.path)
+  db.exec('DROP INDEX player_input_jobs_active')
+  const store = new WorldStore(s.path)
   try {
+    const statuses = Object.entries(PLAYER_INPUT_TRANSITIONS)
+      .filter(([, transitions]) => transitions.length)
+      .map(([status]) => status)
+    expect(ACTIVE_INPUT_PREDICATE.match(/[a-z_]+/gu)?.slice(1)).toEqual(statuses)
+    const plan = db.prepare('EXPLAIN QUERY PLAN ' + ACTIVE_INPUT_QUERY).all(worldAddressKey(s.address))
+    expect(plan.map(row => row.detail).join(' ')).toContain('player_input_jobs_active')
     const job = s.jobs.receive(s.address, 'p', 'cancel', '等一下🌠', 1)
     s.jobs.claim(s.address, s.lease)
-    s.jobs.advance(job, s.lease, 'cancelled', { reason: 'cancel' })
+    const terminal = s.jobs.advance(job, s.lease, 'cancelled', { reason: 'cancel' })
     const text = db.prepare('SELECT job_json FROM player_input_jobs').get()!.job_json as string
-    const change = db.prepare('UPDATE player_input_jobs SET job_json = ?')
-    const scan = (store: WorldStore, abort = false) =>
-      WorldStore.withEventReadCache(async () => {
-        // A Host turn reads the mounted head before admission, and the full events only after admission.
-        store.head(s.address)
-        expect(s.jobs.claim(s.address, s.lease)).toBeUndefined()
-        store.readEvents(s.address)
-        if (abort) throw new Error('interrupted')
-      })
     const parse = vi.spyOn(JSON, 'parse')
-    const decodes = () => parse.mock.calls.filter(([value]) => value === text).length
     try {
-      await expect(scan(mounted, true)).rejects.toThrow('interrupted')
-      await scan(mounted)
-      expect(decodes()).toBe(2)
-      await scan(mounted)
-      expect(decodes()).toBe(2)
-      change.run(text.replace('等一下🌠', '换一下🌠'))
-      await expect(scan(mounted)).rejects.toThrow('inconsistent')
-      change.run(text)
-      await scan(other)
-      expect(decodes()).toBe(3)
       expect(s.jobs.claim(s.address, s.lease)).toBeUndefined()
-      expect(decodes()).toBe(4)
+      expect(parse.mock.calls.some(([value]) => value === text)).toBe(false)
+      expect(s.jobs.read(s.address, 'cancel')).toEqual(terminal)
+      expect(store.verifyBranchIntegrity(s.address).headSeq).toBeGreaterThan(0)
+      expect(parse.mock.calls.filter(([value]) => value === text)).toHaveLength(2)
     } finally {
       parse.mockRestore()
     }
+    db.prepare('UPDATE player_input_jobs SET job_json = ?').run(text.replace('等一下🌠', '换一下🌠'))
+    expect(s.jobs.claim(s.address, s.lease)).toBeUndefined()
+    expect(() => store.verifyBranchIntegrity(s.address)).toThrow('inconsistent')
   } finally {
-    other.close()
-    mounted.close()
+    store.close()
     db.close()
     s.close()
   }

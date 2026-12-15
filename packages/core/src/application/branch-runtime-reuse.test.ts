@@ -108,6 +108,17 @@ it('retains components while yielding, captures externally committed authorized 
     writer.release(f.address, next.ownerId, next.fencingToken)
     await f.app.head(f.address)
     expect(creates).toHaveBeenCalledTimes(2)
+    await f.app.release(f.address)
+    const changed = new DatabaseSync(f.memoryPath)
+    try {
+      changed.exec(
+        "UPDATE cognitive_memory_v2_sources SET metadata_json='{}' WHERE text_value LIKE '%NPC_ONLY_RESUMED_SOURCE%'",
+      )
+    } finally {
+      changed.close()
+    }
+    await expect(f.app.head(f.address)).rejects.toThrow('divergent content')
+    expect(f.app.activeBranchCount).toBe(0)
   } finally {
     store.close()
     writer.close()

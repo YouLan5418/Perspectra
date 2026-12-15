@@ -356,6 +356,13 @@ function arrays(records: readonly CognitionProjectionRecord[]) {
 export class CognitionProjectionRebuilder {
   constructor(private readonly worldStore: WorldStore) {}
 
+  /** An observation-only suffix cannot change cognition. New operations still need prior state for validation. */
+  historySince(address: WorldAddress, afterSeq: number, asOfWorldSeq: number, heartbeat?: () => void) {
+    if (afterSeq && !this.worldStore.readEventsRange(address, afterSeq, asOfWorldSeq, COGNITION_EVENT_TYPES).length)
+      return []
+    return this.historyAt(address, asOfWorldSeq, heartbeat).filter(record => record.sourceRef.sourceSeq > afterSeq)
+  }
+
   historyAt(address: WorldAddress, asOfWorldSeq: number, heartbeat?: () => void): readonly CognitionProjectionRecord[] {
     if (!Number.isSafeInteger(asOfWorldSeq) || asOfWorldSeq < 0)
       throw new RangeError('asOfWorldSeq must be a non-negative safe integer')

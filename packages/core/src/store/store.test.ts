@@ -258,13 +258,18 @@ describe('World schema v22', () => {
     expect(readPragmaInteger(raw, 'user_version')).toBe(WORLD_SCHEMA_VERSION)
     const names = (worldSchemaRows(raw) as Array<{ readonly name: string }>).map(row => row.name)
     expect(names).toContain('events_type_range')
+    expect(raw.prepare("SELECT sql FROM sqlite_schema WHERE name='player_input_jobs_active'").get()?.sql).toBe(
+      "CREATE INDEX player_input_jobs_active ON player_input_jobs(address_key, input_seq)\n  WHERE status IN ('received','prepared','dispatch_started','response_received','validated','round_enqueued')",
+    )
     expect(names.filter(name => name.startsWith('world_reaction_'))).toEqual([])
     expect(names).toContain('external_action_intents')
     expect(names).toContain('external_action_circuit')
     expect(
       hashWorldJson(
         'world-sqlite-schema/v21',
-        (worldSchemaRows(raw) as WorldJsonObject[]).filter(row => !String(row.name).startsWith('external_action_')),
+        (worldSchemaRows(raw) as WorldJsonObject[]).filter(
+          row => row.name !== 'player_input_jobs_active' && !String(row.name).startsWith('external_action_'),
+        ),
       ),
     ).toBe('sha256:a9ca8d882186c6f2376de3d9998435506f56c042bb772fc85dc8880d249817ec')
     raw.close()

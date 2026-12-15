@@ -1,5 +1,4 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { resolve } from 'node:path'
 import {
   assertProtocolString,
   brandId,
@@ -100,7 +99,6 @@ function boundBundleHash(result: WorldJsonValue): WorldHash | undefined {
 /** Durable admission queue and idempotency ledger for one branch's player inputs. */
 export class RoundInbox {
   readonly #db: DatabaseSync
-  readonly #file: string
 
   readPlayerInput(address: WorldAddress, key: string): PlayerInputJob | undefined {
     const row = this.#db
@@ -115,7 +113,6 @@ export class RoundInbox {
     private readonly faultInjector?: FaultInjector,
   ) {
     this.#db = openWorldDatabase(path)
-    this.#file = path === ':memory:' ? path : resolve(path)
   }
 
   enqueue(request: EnqueueRoundRequest, queueLimit: number): EnqueueRoundResult {
@@ -155,7 +152,7 @@ export class RoundInbox {
         }
       }
       this.#assertNotQuarantined(request.address, key, request.correlationId)
-      const pendingInput = scanPlayerInputs(this.#db, this.#file, key).first
+      const pendingInput = scanPlayerInputs(this.#db, key).first
       if (
         pendingInput !== undefined &&
         (pendingInput.inputId !== request.playerInputId || pendingInput.status !== 'validated')

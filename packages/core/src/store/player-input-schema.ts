@@ -26,3 +26,10 @@ INSERT INTO player_input_jobs_with_faults SELECT * FROM player_input_jobs;
 DROP TABLE player_input_jobs;
 ALTER TABLE player_input_jobs_with_faults RENAME TO player_input_jobs;
 `
+
+export const ACTIVE_INPUT_PREDICATE =
+  "status IN ('received','prepared','dispatch_started','response_received','validated','round_enqueued')"
+export const ACTIVE_INPUT_INDEX = `
+CREATE INDEX IF NOT EXISTS player_input_jobs_active ON player_input_jobs(address_key, input_seq)
+  WHERE ${ACTIVE_INPUT_PREDICATE};
+`
