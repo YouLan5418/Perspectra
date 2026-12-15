@@ -4,7 +4,7 @@ import { hashWorldJson, isJsonObject, type WorldEventDraft, type WorldJsonObject
 import { runtimeCreationDefinition } from './director-definition.ts'
 import type { DirectorActivity } from './director-actions.ts'
 import { tableActivity } from './encounter-tables.ts'
-import { checkComposition, planComposition, type CompositionOperation } from './director-actions.ts'
+import { checkComposition, CompositionError, planComposition, type CompositionOperation } from './director-actions.ts'
 import type { DirectorPolicy, DirectorSchedule, DirectorVisual } from './runtime-director.ts'
 import {
   describeStoryOperation,
@@ -253,6 +253,10 @@ export function prepareDirectorBatch(
   check: ModuleCheck,
 ): WorldRoundEffects {
   const plan = planComposition(proposal.operations, policy.composition === true)
+  if (plan.entities.length && plan.steps.some(({ op }) => op.effect === 'observe' && !op.item && op.focus !== 'scene'))
+    throw new CompositionError(
+      '观察物品必须绑定 item。原地查看设 focus=placed，拿起后查看设 focus=held。仅与物品无关的环境观察可写 focus=scene。',
+    )
   if (plan.entities.some(item => snapshot.manifest.entities.some(entity => entity.entityId === item.entityId)))
     throw new TypeError('物品标识已被占用。')
   const locations: WorldJsonObject[] = [],

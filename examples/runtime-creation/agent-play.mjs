@@ -152,6 +152,21 @@ try {
   }
   let view = await menu()
   for (const command of play) {
+    if (command.startsWith('absent/')) {
+      const label = command.slice(7)
+      assert(!view.actions.some(row => row.label === label), 'Stale option still available: ' + label)
+      console.log('Absent as expected', label)
+      continue
+    }
+    if (command.startsWith('held/') || command.startsWith('placed/')) {
+      const [check, name] = command.split('/')
+      const item = inventory.find(row => row.name === name)
+      assert(item, 'Missing item ' + name)
+      if (check === 'held') assert(item.heldByPlayer)
+      else assert.equal(item.location, view.scene.locationId)
+      console.log('Custody verified', check, name)
+      continue
+    }
     const count = view.history.length
     const start = performance.now()
     if (command.startsWith('say/')) {

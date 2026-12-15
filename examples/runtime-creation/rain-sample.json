@@ -1,0 +1,74 @@
+{
+  "model": "google-vertex/gemini-3.8-flash",
+  "brief": "普通现代大学校园，无奇幻设定。有学生在公开栏发起了一个自愿小组，写着“下雨后我们需要一个可以聚一聚的地方”。没有人承诺参加。",
+  "pack": "sha256:13e6fffa4d8ed85fbc5c2e1fef03d443456059ceac02bcd9ad03d8be51cf2f5f",
+  "lab": true,
+  "steps": [
+    {
+      "name": "director_prepare",
+      "operations": [
+        {
+          "kind": "append-location",
+          "key": "shelter",
+          "name": "风雨长廊"
+        },
+        {
+          "kind": "schedule-world-event",
+          "day": 1,
+          "key": "rain-afternoon",
+          "observation": "午后天空阴沉，细雨沿着长廊顶棚边沿滴落，廊道内侧地面干爽。",
+          "locationId": "shelter",
+          "slot": "午后"
+        },
+        {
+          "kind": "append-entity",
+          "locationId": "site1",
+          "name": "连廊休息角指示牌",
+          "key": "sign"
+        },
+        {
+          "effect": "observe",
+          "title": "查看学生活动中心公开栏",
+          "locationId": "site1",
+          "focus": "scene",
+          "observation": "公开栏贴着一张便签：“下雨后我们需要一个可以聚一聚的地方。”下方留白处暂无签名。",
+          "kind": "compose-action",
+          "key": "read-bulletin"
+        },
+        {
+          "locationId": "site1",
+          "key": "check-sign",
+          "kind": "compose-action",
+          "focus": "placed",
+          "effect": "observe",
+          "item": "sign",
+          "observation": "轻便的木质指示牌上写着：“沿东侧通道直行即是风雨长廊，内设长椅可避雨停留。”",
+          "title": "查看靠墙放置的指示牌"
+        },
+        {
+          "item": "sign",
+          "effect": "take",
+          "title": "搬起指示牌",
+          "key": "take-sign",
+          "kind": "compose-action",
+          "locationId": "site1"
+        },
+        {
+          "after": "take-sign",
+          "kind": "compose-action",
+          "effect": "put",
+          "key": "put-sign-shelter",
+          "title": "将指示牌放在长廊入口",
+          "item": "sign",
+          "locationId": "shelter"
+        }
+      ],
+      "status": "prepared"
+    },
+    {
+      "name": "director_propose",
+      "status": "awaiting-owner"
+    }
+  ],
+  "outcome": "awaiting-owner"
+}

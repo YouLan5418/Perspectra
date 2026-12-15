@@ -23,6 +23,7 @@ if (!model || !endpoint || !/^http:\/\/127\.0\.0\.1:[0-9]+\/v1\/chat\/completion
 const models = environmentRoleModels({ PERSPECTRA_MODEL: model, PERSPECTRA_MODEL_ENDPOINT: endpoint })
 const repeats = Number(process.argv[2] ?? 1)
 const lab = process.env.PERSPECTRA_LAB_ACTIONS === '1'
+if (process.env.PERSPECTRA_LAB_EMPTY === '1') facts.bare = ''
 const grounded = process.env.PERSPECTRA_LAB_GROUNDED === '1'
 const skip = Number(process.argv[3] ?? 0)
 assert(Number.isInteger(skip) && skip >= 0 && skip < repeats * Object.keys(facts).length)

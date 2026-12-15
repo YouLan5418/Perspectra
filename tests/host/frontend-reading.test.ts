@@ -633,6 +633,52 @@ it.each([false, true])('returns focus to editing only for an explicitly suspende
   expect(focused).toEqual(restore ? ['input'] : [])
 })
 
+it('refreshes silent same-scene item changes only at the fully read, ready prefix', () => {
+  const start = DEFAULT_SCRIPT.indexOf(' function canReadScene(')
+  const end = DEFAULT_SCRIPT.indexOf(' function renderInventory(', start)
+  const item = { id: 'sign', where: 'here', name: '指示牌' }
+  const view = {
+    scene: { locationId: 'campus' },
+    items: [item],
+    history: [line(1, '已读')],
+    actions: [],
+    status: 'busy',
+  }
+  let unread = false
+  const context = {
+    latest: view,
+    displayedScene: { locationId: 'campus' },
+    playback: { pending: () => unread },
+    structuredClone,
+    itemReadView: { items: [] as object[], actions: [] },
+    itemReadHistory: view.history.map(row => JSON.stringify(row)),
+    inventoryKey: 'old',
+  }
+  const update = runInNewContext(DEFAULT_SCRIPT.slice(start, end) + '\nvalidateItemReadPrefix', context) as (
+    v: typeof view,
+  ) => void
+  update(view)
+  expect(context.itemReadView.items).toEqual([])
+  view.status = 'ready'
+  unread = true
+  update(view)
+  expect(context.itemReadView.items).toEqual([])
+  unread = false
+  context.displayedScene.locationId = 'elsewhere'
+  update(view)
+  expect(context.itemReadView.items).toEqual([])
+  context.displayedScene.locationId = 'campus'
+  update(view)
+  expect(context.itemReadView.items).toEqual([item])
+  context.inventoryKey = 'stable'
+  update(view)
+  expect(context.inventoryKey).toBe('stable')
+  view.items = []
+  view.history.push(line(2, '拿走物品'))
+  update(view)
+  expect(context.itemReadView.items).toEqual([item])
+})
+
 it('keeps available scene shortcuts visible when the player opens the reply editor', () => {
   const shortcuts = new Map(['activity-discover', 'move-toggle', 'nearby-toggle'].map(id => [id, { hidden: true }]))
   const start = DEFAULT_SCRIPT.indexOf(' function updateActionBar(')

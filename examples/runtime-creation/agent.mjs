@@ -54,6 +54,7 @@ export function toolsForScope(scope) {
   Object.assign(properties, {
     title: text,
     effect: { type: 'string', enum: ['take', 'put', 'observe'] },
+    focus: { type: 'string', enum: ['held', 'placed', 'scene'] },
     item: text,
     after: text,
     choice: text,

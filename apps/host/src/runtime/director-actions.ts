@@ -11,6 +11,7 @@ type Action = WorldJsonObject & {
   locationId: string
   effect: 'take' | 'put' | 'observe'
   item?: string
+  focus?: 'held' | 'placed' | 'scene'
   after?: string
   choice?: string
   observation?: string
@@ -41,13 +42,19 @@ export function checkComposition(value: Record<string, unknown>): CompositionOpe
     kind === 'compose-action' &&
     words(value.title, 48) &&
     Object.keys(value).every(k =>
-      ['kind', 'key', 'title', 'locationId', 'effect', 'item', 'after', 'choice', 'observation'].includes(k),
+      ['kind', 'key', 'title', 'locationId', 'effect', 'item', 'focus', 'after', 'choice', 'observation'].includes(k),
     ) &&
     (!Object.hasOwn(value, 'after') || short(value.after)) &&
     (!Object.hasOwn(value, 'choice') || short(value.choice)) &&
     (effect === 'observe'
-      ? words(value.observation, 240) && (!Object.hasOwn(value, 'item') || short(value.item))
-      : (effect === 'take' || effect === 'put') && short(value.item) && !Object.hasOwn(value, 'observation'))
+      ? words(value.observation, 240) &&
+        (Object.hasOwn(value, 'item')
+          ? short(value.item) && (value.focus === 'placed' || value.focus === 'held' || !Object.hasOwn(value, 'focus'))
+          : value.focus === 'scene' || !Object.hasOwn(value, 'focus'))
+      : (effect === 'take' || effect === 'put') &&
+        short(value.item) &&
+        !Object.hasOwn(value, 'observation') &&
+        !Object.hasOwn(value, 'focus'))
   )
     return value as Action
   throw new CompositionError('物品只填名称与地点。拿取和放回需要 item，观察需要 observation。请检查短名、字段及长度。')
@@ -65,7 +72,8 @@ const keyOf = (key: string) => 'director-' + key
 const available = (step: Step, done: ReadonlySet<string>) =>
   !done.has(step.key) && (!step.after || done.has(step.after)) && !step.alternatives.some(key => done.has(key))
 const reachable = (step: Step, place: string | null | undefined) =>
-  !step.item || (step.op.effect === 'take' ? place === step.op.locationId : place === null)
+  !step.item ||
+  (step.op.effect === 'take' || step.op.focus === 'placed' ? place === step.op.locationId : place === null)
 
 // At most eight one-shot operations. Explore reachable orders, including mutually exclusive outcomes.
 // An authorized site is assumed visitable. This is not a route planner for custom maps.

@@ -1,0 +1,63 @@
+{
+  "model": "google-vertex/gemini-3.8-flash",
+  "brief": "普通现代大学校园，无奇幻设定。",
+  "pack": "sha256:13e6fffa4d8ed85fbc5c2e1fef03d443456059ceac02bcd9ad03d8be51cf2f5f",
+  "lab": true,
+  "steps": [
+    {
+      "name": "director_prepare",
+      "operations": [
+        {
+          "key": "notebook",
+          "name": "遗落的记事本",
+          "kind": "append-entity",
+          "locationId": "site2"
+        },
+        {
+          "effect": "observe",
+          "kind": "compose-action",
+          "item": "notebook",
+          "locationId": "site2",
+          "title": "查看桌上的记事本",
+          "focus": "placed",
+          "observation": "一本深蓝色封皮的软面记事本，封底贴着一张便签纸，写着“高数作业整理”。",
+          "key": "examine-notebook"
+        },
+        {
+          "effect": "take",
+          "kind": "compose-action",
+          "title": "拿起记事本",
+          "locationId": "site2",
+          "key": "take-notebook",
+          "item": "notebook"
+        },
+        {
+          "item": "notebook",
+          "effect": "put",
+          "kind": "compose-action",
+          "choice": "resolve-notebook",
+          "key": "put-notebook-site2",
+          "locationId": "site2",
+          "after": "take-notebook",
+          "title": "放回阅览室桌上"
+        },
+        {
+          "title": "放到学生活动中心服务台",
+          "key": "put-notebook-site1",
+          "after": "take-notebook",
+          "choice": "resolve-notebook",
+          "item": "notebook",
+          "locationId": "site1",
+          "effect": "put",
+          "kind": "compose-action"
+        }
+      ],
+      "status": "prepared"
+    },
+    {
+      "name": "director_propose",
+      "status": "awaiting-owner"
+    }
+  ],
+  "outcome": "awaiting-owner"
+}

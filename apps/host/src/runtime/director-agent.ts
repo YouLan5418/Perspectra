@@ -48,15 +48,17 @@ const shapes = {
 }
 const compositionFields = {
   'append-entity': ['key', 'name', 'locationId'],
-  'compose-action': ['key', 'title', 'locationId', 'effect', 'item?', 'after?', 'choice?', 'observation?'],
+  'compose-action': ['key', 'title', 'locationId', 'effect', 'item?', 'focus?', 'after?', 'choice?', 'observation?'],
 }
 const actionRules = {
   effect: {
     take: '在 item 所在地拿起它。',
     put: '在此地放下当前持有的 item。',
-    observe: '显示 observation；如指定 item 则必须持有。',
+    observe: '显示 observation。涉及物品必须填写 item 和观察条件。',
   },
   item: '只引用本批更早的 append-entity 短名，take 与 put 必填。',
+  focus:
+    '仅用于 observe。placed 要求物品仍放在指定地点，held 要求玩家持有（有 item 时默认）。无关物品的纯环境观察填 scene 并省略 item。',
   after: '只引用本批先前的 compose-action 短名，完成该项后才出现。',
   choice: '同批同组短名互斥。每个操作至多完成一次，玩家可不参与。',
   observation: '操作中仅 observe 必填，描述可观察信息，不产生实物效果或安排人物行为。',

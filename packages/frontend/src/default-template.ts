@@ -901,6 +901,10 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    if(itemReadHistory.some((line,index)=>line!==JSON.stringify(view.history[index]))){
      itemReadView=null;itemReadHistory=[];moveReadOptions=null;indexSnapshot=null;activityReadOffers=[];activityReadActive=false;inventoryKey='';
    }
+   // A silent publication can update visible objects without adding a readable line or changing scenes.
+   // rememberReadItems also requires the displayed location and the complete read cursor to match.
+   if(itemReadView&&view.status==='ready'&&itemReadHistory.length===view.history.length&&
+     JSON.stringify(itemReadView.items)!==JSON.stringify(view.items||[]))rememberReadItems();
  }
  function renderInventory(){
    const items=itemReadView?.items||[],options=itemReadView?.actions||[];

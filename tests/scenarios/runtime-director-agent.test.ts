@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
@@ -14,6 +14,9 @@ import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { restoreStoryNode } from '../../apps/host/src/story-nodes.ts'
 import { makeEmptyCampus } from '../../examples/runtime-creation/campus.ts'
 import { startStubModel } from '../support/stub-model.ts'
+import { attachChrome } from '../support/director-browser.ts'
+import { createHostServer } from '../../apps/host/src/runtime/http-server.ts'
+import { listenOnSafePort } from '../../apps/host/src/safe-port.ts'
 
 const key = () => randomBytes(32).toString('hex')
 const actions = [
@@ -233,6 +236,77 @@ it('does not issue grants by default, or accept withdrawn, expired, stale or rev
 }, 60000)
 
 const item = { kind: 'append-entity', key: 'card', name: '留白卡', locationId: 'site1' }
+const chromePath = process.env.PERSPECTRA_DIRECTOR_CHROME_EXE
+it.skipIf(!chromePath)(
+  'shows an external proposal on the running default stage only after owner approval and updates inventory',
+  async () => {
+    const f = await lab(true)
+    const token = key()
+    const http = createHostServer(f.host, token)
+    let page: Awaited<ReturnType<typeof attachChrome>> | undefined
+    try {
+      const port = await listenOnSafePort(http)
+      const chrome = (page = await attachChrome(chromePath!, join(f.root, 'browser')))
+      await chrome.request('Page.navigate', { url: 'http://127.0.0.1:' + port + '/#token=' + token })
+      const frame = await vi.waitFor(
+        async () => {
+          for (const ctx of chrome.contexts.values()) {
+            const text = await chrome.evaluate(ctx, 'document.getElementById("scene")?.textContent')
+            if (text?.includes('学生活动中心')) return ctx
+          }
+          throw new Error('校园舞台尚未就绪')
+        },
+        { timeout: 10000 },
+      )
+      const js = (code: string) => chrome.evaluate(frame, code)
+      const read = (id: string) => js('document.getElementById(' + JSON.stringify(id) + ').textContent')
+      const start = await js('performance.timeOrigin')
+      const sample = JSON.parse(readFileSync('examples/runtime-creation/rain-sample.json', 'utf8'))
+      const scope = await f.cli('inspect')
+      const { draft } = await f.cli('prepare', { snapshot: scope.snapshot, operations: sample.steps[0].operations })
+      await f.cli('propose', { draft })
+      expect(await read('move-list')).not.toContain('风雨长廊')
+      expect(await read('nearby-list')).not.toContain('指示牌')
+      const [row] = f.host.directorReview().pending
+      expect((await f.request('/review/v1/confirm', { ticket: row!.ticket }, f.owner)).value.status).toBe('loaded')
+      expect((await new FrontendActions(f.host).view()).items).toContainEqual(
+        expect.objectContaining({ name: '连廊休息角指示牌', where: 'here' }),
+      )
+      await vi.waitFor(
+        async () => {
+          expect(await read('move-list')).toContain('风雨长廊')
+          expect(await read('actions')).toContain('搬起指示牌')
+          expect(await read('nearby-list')).toContain('连廊休息角指示牌')
+        },
+        { timeout: 8500 },
+      )
+      await js('document.getElementById("actions-toggle").click()')
+      const controls = await js(
+        '[...document.querySelectorAll("#actions button")].filter(b=>b.textContent.includes("搬起指示牌")&&!b.disabled).map(b=>b.textContent)',
+      )
+      expect(controls).toHaveLength(1)
+      await js(
+        '[...document.querySelectorAll("#actions button")].find(b=>b.textContent.includes("搬起指示牌")&&!b.disabled).click()',
+      )
+      await vi.waitFor(
+        async () => {
+          await js('document.getElementById("skip-read").click()')
+          expect(await read('inventory-list')).toContain('连廊休息角指示牌')
+          expect(await read('nearby-list')).not.toContain('连廊休息角指示牌')
+          expect(await read('actions')).not.toContain('查看靠墙放置的指示牌')
+        },
+        { timeout: 9500 },
+      )
+      expect(await js('performance.timeOrigin')).toBe(start)
+    } finally {
+      await page?.close()
+      http.closeAllConnections()
+      await new Promise<void>(resolve => http.close(() => resolve()))
+      await f.close()
+    }
+  },
+  60000,
+)
 const take = {
   kind: 'compose-action',
   key: 'pick',
@@ -272,7 +346,17 @@ const keep = {
   choice: 'end',
   observation: '背面是一行未填的日期。',
 }
-const operations = [item, take, read, put, keep]
+const posted = {
+  kind: 'compose-action',
+  key: 'posted',
+  title: '查看墙上的留白卡',
+  locationId: 'site1',
+  effect: 'observe',
+  focus: 'placed',
+  item: 'card',
+  observation: '钉在留言板上的卡片留有大片空白。',
+}
+const operations = [item, posted, take, read, put, keep]
 
 it('rejects unreachable orders, undeclared effects and hidden references without spending publication budget', async () => {
   const f = await lab(true)
@@ -284,6 +368,11 @@ it('rejects unreachable orders, undeclared effects and hidden references without
       [item, { ...take, locationId: 'site2' }],
       [item, { ...put, after: undefined }],
       [item, { ...take, effect: 'grant' }],
+      [item, { ...posted, focus: undefined, item: undefined }],
+      [item, { ...take, focus: 'scene' }],
+      [item, take, { ...read, item: undefined }],
+      [item, take, { ...read, focus: 'scene' }],
+      [item, take, { ...read, focus: 'placed' }],
       [item, { ...take, after: 'pick' }],
       [item, { ...take, item: 'entity:secret' }],
       [{ ...item, holderId: 'character:player' }],
@@ -347,6 +436,8 @@ it('settles an agent-created object, optional actions and a forked choice agains
       const state = () => currentEntityState(facts(), id)
       expect(state()).toMatchObject({ locationId: 'location:front-room', holderId: null })
       const entry = (await frontend.view()).actions.find(row => row.label === take.title)!
+      const onBoard = (await frontend.view()).actions.find(row => row.label === posted.title)!
+      expect(onBoard).toBeDefined()
       expect(entry, JSON.stringify(await menu())).toBeDefined()
       const activityKey = String(entry.action.parameters.activityKey)
       await host.activityAction({
@@ -373,6 +464,8 @@ it('settles an agent-created object, optional actions and a forked choice agains
       expect(state()?.holderId).toBe(owner)
       expect(await menu()).not.toContain(take.title)
       expect(await menu()).not.toContain(read.title)
+      expect(await menu()).not.toContain(posted.title)
+      await expect(host.perform(onBoard.action)).rejects.toThrow()
       await expect(host.perform(entry.action)).rejects.toThrow()
       await click('前往 阅览室')
       expect(await menu()).not.toContain(put.title)
@@ -383,6 +476,9 @@ it('settles an agent-created object, optional actions and a forked choice agains
       await click(put.title)
       expect(state()).toMatchObject({ holderId: null, locationId: 'location:back-room' })
       expect(await menu()).not.toContain(keep.title)
+      await click('前往 学生活动中心')
+      expect(await menu()).not.toContain(posted.title)
+      expect(state()?.locationId).toBe('location:back-room')
       const transfers = facts().filter(event => event.eventType === 'entity.transferred')
       expect(transfers).toHaveLength(2)
       for (const transfer of transfers)

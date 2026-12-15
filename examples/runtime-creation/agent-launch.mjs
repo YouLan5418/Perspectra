@@ -1,0 +1,59 @@
+// No credentials in command arguments, config files, or project settings. Both clients receive an ephemeral grant.
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const bridge = fileURLToPath(new URL('../host-plugins/mcp-bridge/director.mjs', import.meta.url))
+const descriptor = { command: process.execPath, args: [bridge] }
+const envNames = ['PERSPECTRA_DIRECTOR_AGENT_ORIGIN', 'PERSPECTRA_DIRECTOR_AGENT_TOKEN']
+
+export function clientArgs(client) {
+  if (client === 'codex')
+    return [
+      '-c',
+      'mcp_servers.perspectra={command=' +
+        JSON.stringify(descriptor.command) +
+        ',args=' +
+        JSON.stringify(descriptor.args) +
+        ',env_vars=' +
+        JSON.stringify(envNames) +
+        '}',
+    ]
+  if (client === 'claude')
+    return ['--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers: { perspectra: descriptor } })]
+  throw new Error('请选择 codex 或 claude。')
+}
+
+// Only started after a local operator asks for a second interactive terminal.
+export function launchClient(client, grant, workspace) {
+  if (!['codex', 'claude'].includes(client)) throw new Error('未知客户端。')
+  if (process.platform !== 'win32')
+    throw new Error('本演示的第二终端启动器仅支持 Windows。其他平台可直接使用 stdio 入口。')
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith('PERSPECTRA_')),
+  )
+  Object.assign(env, grant, {
+    PERSPECTRA_LAB_PROGRAM: process.execPath,
+    PERSPECTRA_LAB_ENTRY: fileURLToPath(import.meta.url),
+    PERSPECTRA_LAB_TARGET: client,
+  })
+  const cmd =
+    '$ErrorActionPreference="Stop"; $arg = [char]34 + $env:PERSPECTRA_LAB_ENTRY + [char]34 + " " + $env:PERSPECTRA_LAB_TARGET; Start-Process -FilePath $env:PERSPECTRA_LAB_PROGRAM -ArgumentList $arg -WorkingDirectory (Get-Location).Path'
+  const runner = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], {
+    env,
+    cwd: workspace,
+    windowsHide: true,
+    stdio: 'ignore',
+  })
+  if (runner.error || runner.status !== 0) throw new Error('未能启动独立客户端终端，请检查 PowerShell。')
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  if (!envNames.every(name => process.env[name])) throw new Error('请从独立宿主演示中启动。')
+  const client = process.argv[2]
+  const args = clientArgs(client)
+  if (client === 'codex') args.push('--sandbox', 'read-only')
+  else args.push('--tools', '')
+  const result = spawnSync(client, args, { stdio: 'inherit' })
+  if (result.error) console.error('无法启动本机客户端，请确认已安装并加入 PATH。')
+  process.exitCode = result.status ?? 1
+}
