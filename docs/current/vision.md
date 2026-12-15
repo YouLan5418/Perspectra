@@ -2,7 +2,7 @@
 
 **语言 / Languages：[简体中文](vision.md) | [English](vision.en.md)**
 
-> **文档性质：产品愿景与设计原则。** 本文描述 Perspectra 希望实现的游戏形态及长期方向，并不表示所有能力已经实现。当前源码、测试范围与发行包状态以 [项目状态](PROJECT-STATE.md) 和仓库 README 为准。
+> **文档性质：产品愿景与设计原则。** 本文描述 Perspectra 希望实现的游戏形态及长期方向，并不表示所有能力已经实现。当前源码范围、阶段边界与架构现状以仓库 [README](../../README.md)、[AGENTS.md](../../AGENTS.md) 和[代码技术文档](architecture/README.md)为准（早期小样本快照见 [2026-10 状态快照](../archive/snapshots/PROJECT-STATE.md)）。
 
 ## 一、项目定位
 
@@ -268,4 +268,4 @@ Perspectra 希望成为一种 **以角色为中心、可扩展的 AI 原生游�
 
 **后续开发的优先问题不是还能添加多少 Agent 机制，而是新能力能否实际改善玩家体验、降低创作者制作游戏的难度。**
 
-具体实现、测试和发行限制，请以 [当前项目状态](PROJECT-STATE.md)、[创作者运行时](architecture/creator-runtime.md) 和仓库 [README](../../README.md) 为准。
+具体实现、边界与交付范围，请以仓库 [README](../../README.md)、[AGENTS.md](../../AGENTS.md)、[代码技术文档](architecture/README.md)及[创作者运行时](architecture/creator-runtime.md)为准；早期小样本验收记录见[历史状态快照（2026-10）](../archive/snapshots/PROJECT-STATE.md)。

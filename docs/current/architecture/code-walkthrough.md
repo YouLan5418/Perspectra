@@ -1,6 +1,6 @@
 # 一次输入的代码路线
 
-2026-11-17 核对：以重构后的 main `97d4dcde` 为基线，普通观察与通用唤醒机会合并时优先普通预算；后台竞争时减少可选调用预留，最后一次普通调用仅允许表达。玩家操作提交通过请求自身的回调确认，前端按 actionId 解除提交锁，复用统一视图字段清单；核心硬预算、权限和周期结算判定保留。例子、测试与真实模型短测见[主干调度优化](../studies/2026-11-17-main-scheduling-responsiveness.md)。
+2026-11-17 核对：以重构后的 main `97d4dcde` 为基线，普通观察与通用唤醒机会合并时优先普通预算；后台竞争时减少可选调用预留，最后一次普通调用仅允许表达。玩家操作提交通过请求自身的回调确认，前端按 actionId 解除提交锁，复用统一视图字段清单；核心硬预算、权限和周期结算判定保留。例子、测试与真实模型短测见[主干调度优化](../../archive/studies/2026-11-17-main-scheduling-responsiveness.md)。
 
 
 2026-11-15 B10：包职责与应用目录已收敛，完整图见 [迁移记录](../../superpowers/plans/2026-11-15-composable-engine-b10-packages.md)。对照 B9 提交 `76d818dc` 阅读时，旧 `desktop/` 对应 `apps/host/src/`，旧 Launcher 管理文件对应 `apps/launcher/backend/`，旧 application 对应 `packages/core/src/application/`。
@@ -15,13 +15,13 @@
 作者查看角色或地点时，工作台和 `worldpack editor records` 都读取同一份[源包记录](../../../apps/host/src/editor/world-records.ts)。
 
 
-2026-11-05 M5：例如后室同伴收到玩家短信后，自主处理自己的目标。通信选项与消息计算由 ctx.communication 提供，自主配置、触发频率和许可由 ctx.autonomy 提供；两者不直接提交事件。CommunicationRules 与执行适配绑定真实收发者，AutonomyRuntime 提取交易摘要并检查声明范围，机会继续交现有 scheduler／characterLoop。源码与验证边界见[M5 记录](../studies/2026-11-core-migration-m5.md)。
+2026-11-05 M5：例如后室同伴收到玩家短信后，自主处理自己的目标。通信选项与消息计算由 ctx.communication 提供，自主配置、触发频率和许可由 ctx.autonomy 提供；两者不直接提交事件。CommunicationRules 与执行适配绑定真实收发者，AutonomyRuntime 提取交易摘要并检查声明范围，机会继续交现有 scheduler／characterLoop。源码与验证边界见[M5 记录](../../archive/studies/2026-11-core-migration-m5.md)。
 
-2026-11-05 M4：例如猜数字与 RPG 战斗共用活动机制，各自保留包内脚本。`ctx.activities` 选择独立的解释器与候选策略；宿主 ActivityRuntime／ActivitiesRuntime 只准备授权输入并调用核心执行。参与者、private／internal 隔离、前台唯一性和随机回放继续受检查。旧活动 VM 已迁至 official-activities；源码、自动验证与体验限制见[M4 记录](../studies/2026-11-core-migration-m4.md)。
+2026-11-05 M4：例如猜数字与 RPG 战斗共用活动机制，各自保留包内脚本。`ctx.activities` 选择独立的解释器与候选策略；宿主 ActivityRuntime／ActivitiesRuntime 只准备授权输入并调用核心执行。参与者、private／internal 隔离、前台唯一性和随机回放继续受检查。旧活动 VM 已迁至 official-activities；源码、自动验证与体验限制见[M4 记录](../../archive/studies/2026-11-core-migration-m4.md)。
 
-2026-11-04 M2：核心 WorldApplication 的交互安装列表省略时为空，默认桌面组合负责显式提供。状态、活动、通信的即时回合经 [executeWorldRound](../../../packages/core/src/application/world-round-execution.ts)统一提交；NPC 与玩家收件箱路径保持各自准入和观察处理。见[M2 记录](../studies/2026-11-core-migration-m2.md)。
+2026-11-04 M2：核心 WorldApplication 的交互安装列表省略时为空，默认桌面组合负责显式提供。状态、活动、通信的即时回合经 [executeWorldRound](../../../packages/core/src/application/world-round-execution.ts)统一提交；NPC 与玩家收件箱路径保持各自准入和观察处理。见[M2 记录](../../archive/studies/2026-11-core-migration-m2.md)。
 
-2026-11-04 模型发送接缝：替换角色发送时从 `ctx.llm.registerTransport` 进入 host-plugins 的同一单例槽位，world-runtime 打开适配器后装配官方包装。prepare 仍经 presetContext/presetCall，send 经 transportSend 后执行 presetOutput，玩家读取经 presetDisplay。完整通道替换不被包装；Core 不走该适配器，详见[阶段 9](../studies/2026-11-plugin-first-phase-9.md)。
+2026-11-04 模型发送接缝：替换角色发送时从 `ctx.llm.registerTransport` 进入 host-plugins 的同一单例槽位，world-runtime 打开适配器后装配官方包装。prepare 仍经 presetContext/presetCall，send 经 transportSend 后执行 presetOutput，玩家读取经 presetDisplay。完整通道替换不被包装；Core 不走该适配器，详见[阶段 9](../../archive/studies/2026-11-plugin-first-phase-9.md)。
 
 核对日期：2026-10-22。本次补充物品操作的包内脚本装配；此前入口与宿主迁移核对保留，其他体验验证范围沿用各节记录。建议先读[入门说明](getting-started.md)。下面是关键控制点，省略底层辅助调用；看具体分支时再顺着源码展开。
 
@@ -54,11 +54,11 @@ WorldApplication 负责玩家提交和授权记忆来源捕获；RoundCoordinato
 
 普通场景提交玩家输入后，宿主刷新视图并调用 #activateCharacters。活动输入先检查活动策略，不能把普通场景分支套到所有活动上。
 
-例如玩家行动提交后交给 NPC 续写，宿主用 WorldApplication.yieldWriter 归还当前写租约，保留分支组件；NPC 自己取得租约提交。后续应用读取恢复原实例的写租约并同步未完成的授权记忆任务，避免每个阶段重新挂载。手动存档、逃生、维护与关闭仍完整释放资源；常规末端备份只要求已经结算并交还写租约。实现与验证范围见[分支复用记录](../studies/2026-10-30_branch-runtime-reuse-report.md)。
+例如玩家行动提交后交给 NPC 续写，宿主用 WorldApplication.yieldWriter 归还当前写租约，保留分支组件；NPC 自己取得租约提交。后续应用读取恢复原实例的写租约并同步未完成的授权记忆任务，避免每个阶段重新挂载。手动存档、逃生、维护与关闭仍完整释放资源；常规末端备份只要求已经结算并交还写租约。实现与验证范围见[分支复用记录](../../archive/studies/2026-10-30_branch-runtime-reuse-report.md)。
 
 NPC 处理途中玩家也可以插话，规则见下一节末尾。
 
-例如序章一步先读活动、再处理角色、最后结算与刷新，turn／activityAction／requestCharacter 用 WorldStore.withEventReadCache 包住自身等待链：相同提交前缀只解析一次，写入后补读尾部，完成或失败后清空。角色仍按本人权限投影，候选哈希仍按原规则计算。实现、单步快照的限制与实测见[单步前缀记录](../studies/2026-10-30_event-prefix-reuse-report.md)。
+例如序章一步先读活动、再处理角色、最后结算与刷新，turn／activityAction／requestCharacter 用 WorldStore.withEventReadCache 包住自身等待链：相同提交前缀只解析一次，写入后补读尾部，完成或失败后清空。角色仍按本人权限投影，候选哈希仍按原规则计算。实现、单步快照的限制与实测见[单步前缀记录](../../archive/studies/2026-10-30_event-prefix-reuse-report.md)。
 
 ## 4. NPC 如何获得处理机会
 
@@ -70,9 +70,9 @@ NPC 处理途中玩家也可以插话，规则见下一节末尾。
 
 **并发（动态调度）。** 普通场景下，最多同时有两个角色在等模型返回，其中最多一个在玩家场景之外；同一地点、同一角色不会同时跑两份。谁先跑按这个顺序排：玩家所在场景优先，其次是重算次数少的、已完成次数少的，同级随机。模型思考时不占写锁；结果出来后排队逐个提交，提交前检查这个角色看到的东西（视图、场景成员、可见物品、可选操作）有没有变。变了就算“过期”（stale），丢掉这次结果重算一次；再过期就停止这个角色本轮。别的角色提交了无关事件，不会让它过期。
 
-以下情况不走并发，改为逐个串行：启动时加了 `--serial-scheduling`、活动正在指定参与者、或启用了发布审计（2026-10-19 起包变量已退役，不再是串行条件）。细节和边界见[动态调度实验](../studies/dynamic-scheduling-20261011.md)。
+以下情况不走并发，改为逐个串行：启动时加了 `--serial-scheduling`、活动正在指定参与者、或启用了发布审计（2026-10-19 起包变量已退役，不再是串行条件）。细节和边界见[动态调度实验](../../archive/studies/dynamic-scheduling-20261011.md)。
 
-**角色自主行动。** 世界包可以声明某些角色到时间会主动做点什么。[AutonomyRuntime](../../../apps/host/src/runtime/autonomy-runtime.ts) 在玩家成功提交后提取交易摘要，交给 [AutonomyPolicy](../../../packages/providers/src/scheduler/autonomy-policy.ts) 计算谁“到点了”，再复核合法角色与范围，把机会和普通反应交给同一个 runOfficialSchedule，共用并发和提交队列，但调用预算和时限分开算。被唤醒只是多一次处理机会，不会让角色多知道任何东西。实现见[接入记录](../studies/autonomy-dynamic-dispatch-20261011.md)，作者怎么声明见[创作者运行时](creator-runtime.md#关键角色自主行动2026-10-11实验分支)。
+**角色自主行动。** 世界包可以声明某些角色到时间会主动做点什么。[AutonomyRuntime](../../../apps/host/src/runtime/autonomy-runtime.ts) 在玩家成功提交后提取交易摘要，交给 [AutonomyPolicy](../../../packages/providers/src/scheduler/autonomy-policy.ts) 计算谁“到点了”，再复核合法角色与范围，把机会和普通反应交给同一个 runOfficialSchedule，共用并发和提交队列，但调用预算和时限分开算。被唤醒只是多一次处理机会，不会让角色多知道任何东西。实现见[接入记录](../../archive/studies/autonomy-dynamic-dispatch-20261011.md)，作者怎么声明见[创作者运行时](creator-runtime.md#关键角色自主行动)。
 
 **玩家插话。** 玩家输入提交后，宿主在允许打断时按本次 actionId 给出 `inputProgress`，默认舞台匹配后解除提交锁。场内 NPC 处理中可继续说话，仍遵守阅读限制；行动按钮要求 ready/error。只剩场外角色时，公开视图为 ready，可以继续发言或行动。[TailRoundRuntime](../../../apps/host/src/runtime/tail-runtime.ts) 取消旧回合尚未提交的计算，已提交事实保留。场内处理者列在 `responders`，默认舞台只显示处理提示、不点名；活动期间不开放插话。见[运行时](runtime.md)。
 
@@ -124,7 +124,7 @@ perform 请求经过 Rulebook；[character-execution-result.ts](../../../package
 | 预设 | 实例默认、角色组、专属与请求／输出／显示处理 | [preset-runtime.ts](../../../packages/providers/src/chat/preset-runtime.ts)、[预设说明](../model-presets.md) |
 | 社区前端 | 默认沙箱，授权后受信任模式；公共玩家接口 | [授权实现](../../../apps/host/src/frontend-authorization.ts)、[资产服务](../../../apps/host/src/runtime/frontend-server.ts)、[授权说明](../frontend-authorization.md) |
 | 故事线 | 完整节点、独立分叉与单节点文件分享 | [story-nodes.ts](../../../apps/host/src/story-nodes.ts)、[story-share.ts](../../../apps/host/src/story-share.ts)、[使用边界](../storylines.md) |
-| 动态角色调度与插话 | 跨地点有限并发、串行事实提交、角色视图过期检查及玩家中断 | [动态调度实验](../studies/dynamic-scheduling-20261011.md)、[官方调度器](../../../packages/providers/src/scheduler/index.ts)、[对照驱动](../../../tests/experiments/dynamic-scheduling.ts)、[样例包](../../../examples/world-packs/dynamic-scheduling/README.md) |
+| 动态角色调度与插话 | 跨地点有限并发、串行事实提交、角色视图过期检查及玩家中断 | [动态调度实验](../../archive/studies/dynamic-scheduling-20261011.md)、[官方调度器](../../../packages/providers/src/scheduler/index.ts)、[对照驱动](../../../tests/experiments/dynamic-scheduling.ts)、[样例包](../../../examples/world-packs/dynamic-scheduling/README.md) |
 | 末端重新生成 | 完整起点、隔离重演与候选选择 | [TailRoundRuntime](../../../apps/host/src/runtime/tail-runtime.ts)、[tail-storage.ts](../../../apps/host/src/tail-storage.ts)、[详细说明](../tail-round-regeneration.md) |
 
 ## 8. 解释基于什么

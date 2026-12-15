@@ -23,6 +23,7 @@ import {
   WorldBootstrap,
   createCoreRulebookRegistry,
   parsePlayerActionInput,
+  readRuntimeManifest,
   runtimeManifestFromStored,
   runtimeManifestFromStoredRecord,
   type ActionAffordance,
@@ -103,6 +104,12 @@ class GameplayRulebooks extends BaseRulebookRegistry {
       resolve: context => (this.gameplay(context.manifest.address)?.resolver(base) ?? base).resolve(context),
     }
   }
+}
+
+function requireRuntimeManifest(store: WorldStore, address: WorldAddress) {
+  const record = readRuntimeManifest(store, address)
+  if (record === undefined) throw new Error('branch runtime has no stored Manifest')
+  return record.manifest
 }
 
 function assertCompatibleContentPackVersion(
@@ -789,10 +796,7 @@ export class WorldApplication {
     this.#assertOpen()
     const store = new WorldStore(this.options.worldPath)
     try {
-      const stored = store.readManifest(address)
-      if (stored === undefined) return false
-      const manifest = runtimeManifestFromStored(stored.manifest)
-      return manifest.playerInputPolicy?.version === 'player-intent/v1'
+      return readRuntimeManifest(store, address)?.manifest.playerInputPolicy?.version === 'player-intent/v1'
     } finally {
       store.close()
     }
@@ -808,7 +812,7 @@ export class WorldApplication {
     const store = new WorldStore(this.options.worldPath)
     const jobs = new PlayerInputJobs(this.options.worldPath)
     try {
-      const manifest = runtimeManifestFromStoredRecord(store.readManifest(address))
+      const manifest = requireRuntimeManifest(store, address)
       if (!manifest.playerBindings.some(value => value.principalId === request.principalId)) {
         failWorld({
           errorCode: 'UNAUTHORIZED',
@@ -945,7 +949,7 @@ export class WorldApplication {
       },
       dispatch: (input, profile, signal) => this.options.playerIntent!.dispatch(input, profile, signal),
       enqueue: job => {
-        const manifest = runtimeManifestFromStoredRecord(branch.store.store.readManifest(address))
+        const manifest = requireRuntimeManifest(branch.store.store, address)
         return branch.store.inbox.enqueue(
           {
             address,
@@ -1108,9 +1112,9 @@ export class WorldApplication {
       address,
       'view.affordances',
       branch => {
-        const record = branch.store.store.readManifest(address)
+        const record = readRuntimeManifest(branch.store.store, address)
         if (record === undefined) throw new Error('active world has no Manifest')
-        const manifest = runtimeManifestFromStoredRecord(record)
+        const { manifest } = record
         if (
           !manifest.playerBindings.some(
             binding => binding.principalId === principalId && binding.characterId === characterId,
@@ -1156,7 +1160,7 @@ export class WorldApplication {
       address,
       'view.character',
       branch => {
-        const manifest = runtimeManifestFromStoredRecord(branch.store.store.readManifest(address))
+        const manifest = requireRuntimeManifest(branch.store.store, address)
         if (
           !manifest.playerBindings.some(
             binding => binding.principalId === principalId && binding.characterId === characterId,

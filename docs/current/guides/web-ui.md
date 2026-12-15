@@ -10,7 +10,7 @@
 
 > 社区前端授权已实现，含内容绑定、双记录、HMAC 与受信任模式；当前边界见 [授权交付](../frontend-authorization.md)。下文的沙箱描述仍适用于默认模式。
 
-当前原型使用显式 `frontend/` 目录。旧 `web/` 不再作为可执行入口，也不再让社区脚本持有 Core 令牌；没有 frontend 的包使用官方默认模板。完整边界、限制与验收见 [最小沙箱实验](../frontend-v1.md)。
+当前原型使用显式 `frontend/` 目录。旧 `web/` 不再作为可执行入口，也不再让社区脚本持有 Core 令牌；没有 frontend 的包使用官方默认模板。完整边界、限制与验收见 [最小沙箱实验](../../archive/snapshots/frontend-v1.md)。
 
 ## 文件约定
 

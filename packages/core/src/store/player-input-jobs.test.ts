@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { brandId, hashWorldJson, worldAddressKey } from '@perspectra/sdk/contracts'
 import { BranchAdministration } from './branch-administration.ts'
 import { RoundInbox } from './round-inbox.ts'
@@ -19,9 +19,14 @@ import { FrozenInteractionRulebook, WorldBootstrap } from '@perspectra/core/kern
 import { frozenIntentWorld } from '../../../../tests/fixtures/player-intent-world.ts'
 import { basicInteractionPackage } from '../../../../tests/fixtures/frozen-interaction-world.ts'
 
-function setup() {
+function setup(encoding: 'UTF-8' | 'UTF-16le' = 'UTF-8') {
   const root = mkdtempSync(join(tmpdir(), 'intent-jobs-'))
   const path = join(root, 'world.sqlite')
+  if (encoding === 'UTF-16le') {
+    const raw = new DatabaseSync(path)
+    raw.exec("PRAGMA encoding='UTF-16le'; CREATE TABLE fixture (id INTEGER)")
+    raw.close()
+  }
   const compiled = frozenIntentWorld()
   const address = compiled.manifest.address
   const world = new WorldStore(path)
@@ -81,6 +86,111 @@ it('includes accepted interpretation work in fork, maintenance and archive barri
     inbox.close()
     world.close()
     admin.close()
+    s.close()
+  }
+})
+
+it.each(['UTF-8', 'UTF-16le'] as const)(
+  'rechecks changed evidence and rows behind a pending input in %s',
+  async encoding => {
+    const s = setup(encoding)
+    const raw = new DatabaseSync(s.path)
+    const inbox = new RoundInbox(s.path)
+    try {
+      expect(raw.prepare('PRAGMA encoding').get()?.encoding).toBe(encoding)
+      const old = s.jobs.receive(s.address, 'p', 'old', '上一条🌠', 1)
+      s.jobs.claim(s.address, s.lease)
+      s.jobs.advance(old, s.lease, 'cancelled', { reason: 'cancel' })
+      const evidence = raw.prepare('SELECT job_json FROM player_input_jobs WHERE input_seq = 1').get()!
+        .job_json as string
+      const change = raw.prepare('UPDATE player_input_jobs SET job_json = ? WHERE input_seq = 1')
+      const bad = evidence.replace('上一条🌠', '改过了🌠')
+      await WorldStore.withEventReadCache(async () => {
+        const parse = vi.spyOn(JSON, 'parse')
+        try {
+          const active = s.jobs.receive(s.address, 'p', 'new', 'next', 1)
+          expect(active.inputSeq).toBe(2)
+          expect(s.jobs.claim(s.address, s.lease)).toEqual(active)
+          expect(parse.mock.calls.filter(([text]) => text === evidence)).toHaveLength(1)
+          change.run(evidence.replace('上一条🌠', '\\ud800'))
+          expect(() => s.jobs.claim(s.address, s.lease)).toThrow('unpaired')
+          change.run(bad)
+          expect(() => s.jobs.claim(s.address, s.lease)).toThrow('inconsistent')
+          change.run(evidence)
+          raw.exec("UPDATE player_input_jobs SET idempotency_key='changed' WHERE input_seq=1")
+          expect(() => s.jobs.claim(s.address, s.lease)).toThrow('inconsistent')
+          raw.exec("UPDATE player_input_jobs SET idempotency_key='old' WHERE input_seq=1")
+          const job = s.jobs.advance(active, s.lease, 'validated', {})
+          const request = {
+            address: s.address,
+            principalId: 'p',
+            idempotencyKey: job.idempotencyKey,
+            correlationId: 'test',
+            playerInputId: job.inputId,
+            input: { playerInputId: job.inputId },
+          }
+          change.run(bad)
+          expect(() => inbox.enqueue(request, 2)).toThrow('inconsistent')
+          change.run(evidence)
+          const later = s.jobs.receive(s.address, 'p', 'later', 'later', 2)
+          expect(later.inputSeq).toBe(3)
+          raw.exec("UPDATE player_input_jobs SET state_hash='bad' WHERE input_seq=3")
+          expect(() => inbox.enqueue(request, 2)).toThrow('inconsistent')
+          expect(() => s.jobs.claim(s.address, s.lease)).toThrow('inconsistent')
+          expect(raw.prepare('SELECT count(*) AS n FROM round_inbox').get()!.n).toBe(0)
+        } finally {
+          parse.mockRestore()
+        }
+      })
+    } finally {
+      inbox.close()
+      raw.close()
+      s.close()
+    }
+  },
+)
+
+it('reuses terminal evidence only after a successful scoped read on the same open store and checks the SQL bytes again', async () => {
+  const s = setup()
+  const db = new DatabaseSync(s.path)
+  const mounted = new WorldStore(s.path)
+  const other = new WorldStore(s.path)
+  try {
+    const job = s.jobs.receive(s.address, 'p', 'cancel', '等一下🌠', 1)
+    s.jobs.claim(s.address, s.lease)
+    s.jobs.advance(job, s.lease, 'cancelled', { reason: 'cancel' })
+    const text = db.prepare('SELECT job_json FROM player_input_jobs').get()!.job_json as string
+    const change = db.prepare('UPDATE player_input_jobs SET job_json = ?')
+    const scan = (store: WorldStore, abort = false) =>
+      WorldStore.withEventReadCache(async () => {
+        // A Host turn reads the mounted head before admission, and the full events only after admission.
+        store.head(s.address)
+        expect(s.jobs.claim(s.address, s.lease)).toBeUndefined()
+        store.readEvents(s.address)
+        if (abort) throw new Error('interrupted')
+      })
+    const parse = vi.spyOn(JSON, 'parse')
+    const decodes = () => parse.mock.calls.filter(([value]) => value === text).length
+    try {
+      await expect(scan(mounted, true)).rejects.toThrow('interrupted')
+      await scan(mounted)
+      expect(decodes()).toBe(2)
+      await scan(mounted)
+      expect(decodes()).toBe(2)
+      change.run(text.replace('等一下🌠', '换一下🌠'))
+      await expect(scan(mounted)).rejects.toThrow('inconsistent')
+      change.run(text)
+      await scan(other)
+      expect(decodes()).toBe(3)
+      expect(s.jobs.claim(s.address, s.lease)).toBeUndefined()
+      expect(decodes()).toBe(4)
+    } finally {
+      parse.mockRestore()
+    }
+  } finally {
+    other.close()
+    mounted.close()
+    db.close()
     s.close()
   }
 })

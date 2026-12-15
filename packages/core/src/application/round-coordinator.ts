@@ -47,6 +47,7 @@ import {
   type CommittedRoundRecord,
   type WriterLease,
 } from '@perspectra/core/store'
+import { writerHeartbeat } from '../store/writer-lease.ts'
 import { bindFrozenInteractionPerformance, resolveGroupAction, stepManifestation } from './action-groups.ts'
 import { actionObservations, movementRoute } from './action-observations.ts'
 import { actorTransfer } from './item-effects.ts'
@@ -1112,7 +1113,7 @@ export class RoundCoordinator {
   }
 
   #renewLease(): void {
-    this.#lease = this.options.leases.renew(
+    this.#lease = this.options.leases[writerHeartbeat](
       this.#address,
       this.options.ownerId,
       this.#lease.fencingToken,

@@ -66,4 +66,4 @@ corepack pnpm@11.7.0 experience:web --pack examples/world-packs/launcher-demo --
 
 先自由交谈，再尝试声明的物品交互和移动。服务失败可能只完成玩家提交，以公开转录和当前场景判断，不把错误当成玩家表意不清。程序权限与自由文本语义一致性分别验证；数据库未被修改不能证明叙事绕过已经解决。
 
-记录包版本、模型、记忆路径、前端模式、步骤及脱敏结果。存档含私密角色信息，原始模型请求不可公开。短冒烟不等于长历史或干净系统发行验收；当前证据与未完成项见 [test3 构建记录](../studies/launcher-portable-test3-20261009.md) 和[项目状态](../PROJECT-STATE.md)。
+记录包版本、模型、记忆路径、前端模式、步骤及脱敏结果。存档含私密角色信息，原始模型请求不可公开。短冒烟不等于长历史或干净系统发行验收；当前证据与未完成项见 [test3 构建记录](../../archive/studies/launcher-portable-test3-20261009.md) 和[项目状态](../../archive/snapshots/PROJECT-STATE.md)。

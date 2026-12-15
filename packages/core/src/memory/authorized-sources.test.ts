@@ -450,6 +450,61 @@ describe('Cognitive Memory v2', () => {
     world.close()
   })
 
+  it('does not reinsert verified sources and rolls back new evidence if old metadata fails validation', async () => {
+    const { world, memory, path } = await fixture()
+    const db = new DatabaseSync(path.memory)
+    try {
+      const first = memory.catchUp(address(), alice, 8)
+      db.exec(`
+        CREATE TRIGGER no_reinsert BEFORE INSERT ON cognitive_memory_v2_sources
+        WHEN EXISTS (SELECT 1 FROM cognitive_memory_v2_sources
+          WHERE namespace_key=NEW.namespace_key AND source_id=NEW.source_id)
+        BEGIN SELECT RAISE(ABORT, 'redundant insert'); END
+      `)
+      expect(memory.catchUp(address(), alice, 8)).toStrictEqual(first)
+      const id = first.capturedMemoryIds[0]!
+      const metadata = db
+        .prepare('SELECT metadata_json FROM cognitive_memory_v2_sources WHERE memory_id=?')
+        .get(id)!.metadata_json
+      const write = db.prepare('UPDATE cognitive_memory_v2_sources SET metadata_json=? WHERE memory_id=?')
+      write.run('{"n":-0}', id)
+      await commit(world, 'new-observation', [
+        {
+          eventType: 'observation.upsert',
+          eventVersion: 1,
+          data: { id: 'observation:new', value: { observerId: alice, content: 'new evidence' } },
+        },
+      ])
+      expect(() => memory.catchUp(address(), alice, 9)).toThrow('negative zero')
+      expect(memory.watermark(address(), alice)).toStrictEqual(first.watermark)
+      expect(entries(alice, 'new evidence', 9)).toEqual([])
+      write.run(metadata as string, id)
+      const next = memory.catchUp(address(), alice, 9)
+      expect(next.capturedMemoryIds.slice(0, -1)).toEqual(first.capturedMemoryIds)
+      expect(entries(alice, 'new evidence', 9)).toHaveLength(1)
+    } finally {
+      db.close()
+      memory.close()
+      world.close()
+    }
+  })
+
+  it('rejects a memory ID retained under a different source ID before issuing a receipt', async () => {
+    const { world, memory, path } = await fixture()
+    const db = new DatabaseSync(path.memory)
+    try {
+      const receipt = memory.catchUp(address(), alice, 8)
+      db.prepare("UPDATE cognitive_memory_v2_sources SET source_id='changed' WHERE memory_id=?").run(
+        receipt.capturedMemoryIds[0]!,
+      )
+      expect(() => memory.catchUp(address(), alice, 8)).toThrow('divergent content')
+    } finally {
+      db.close()
+      memory.close()
+      world.close()
+    }
+  })
+
   it('keeps fork, character, and future sources outside the selected namespace', async () => {
     const { world, memory } = await fixture()
     const child = address('child')
@@ -577,7 +632,8 @@ describe('Cognitive Memory v2', () => {
     const { world, memory } = await fixture()
     memory.catchUp(address(), alice, 8, 'sources:alice')
     const all = memory.sources(address(), alice, 8)
-    expect(all.map(source => source.sourceSeq)).toEqual([...all.map(source => source.sourceSeq)].sort((a, b) => a - b))
+    const sequence = all.map(source => source.sourceSeq)
+    expect(sequence).toEqual(sequence.toSorted((a, b) => a - b))
     expect(all.some(source => source.text.includes('the bridge is closed'))).toBe(true)
     expect(memory.sources(address(), bob, 8)).toEqual([])
     expect(memory.sources(address(), alice, 0)).toEqual([])

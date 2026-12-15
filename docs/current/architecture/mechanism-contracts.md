@@ -89,7 +89,7 @@ B1 的最小 Schema 边界见 [gameplay-contract](../../../packages/core/src/app
 
 [assembleRoleplay](../../../apps/host/src/official-bundle.ts)是桌面入口明确选择的默认 RP 安装，包含交互实现、机制和模型装配器。`WorldHostRuntime.create` 未提供 composition 时选择此组合；`WorldHostCore.create` 必须接收完整 composition，不补玩法。选定调度器打开失败时停止打开。
 
-显式 composition 的 mechanisms 就是实际选择。省略 knowledge／memory 等可选机制后，回合和重生都不补回默认。包声明了状态、活动、通信或自主资产却省略对应机制，会在激活前报错；scheduler、characterLoop 与模型通道／模型装配器为此宿主的必要能力。WorldApplication 的无具体玩法入口是最小核心，验收见[M7 记录](../studies/2026-11-core-migration-m7.md)。
+显式 composition 的 mechanisms 就是实际选择。省略 knowledge／memory 等可选机制后，回合和重生都不补回默认。包声明了状态、活动、通信或自主资产却省略对应机制，会在激活前报错；scheduler、characterLoop 与模型通道／模型装配器为此宿主的必要能力。WorldApplication 的无具体玩法入口是最小核心，验收见[M7 记录](../../archive/studies/2026-11-core-migration-m7.md)。
 
 不要同时传 composition 和 plugins。plugins 是默认 RP 入口的覆盖列表；显式组合在 mechanisms 中选择最终 Provider，决策与规则列表也不再二次填充。示例：
 
@@ -116,7 +116,7 @@ world-pack 库仍接收公开安装目录；CLI 进程不再预装基础交互�
 
 选中模型、记忆、状态、活动、知识、通信、自主、调度器和角色循环打开失败明确拒绝；默认实现只填未选择的空位。原生异常与无效结果报告插件故障，玩家提示不包含原始异常或私密输入；核心回调中的错误保留原来源。同一宿主实例共享错误来源记录，通过 CharacterTurn 的 propagateDecisionError 越过整条决策链的模型失败兜底，预设、输出与循环的已有分类仍保留。合法业务拒绝继续使用结构化结果。非法候选不提交，先前已成功的玩家行动或活动开始仍成立。
 
-源码、自动化、真实模型体验与完整发行分别记录。M6 的证据见[M6 记录](../studies/2026-11-core-migration-m6.md)，整体验收及其限制见[M7 记录](../studies/2026-11-core-migration-m7.md)。剧情节奏已有实现，原生插件持久状态已纳入本轮计划，进度见[范围记录](plugin-layering-direction.md)。
+源码、自动化、真实模型体验与完整发行分别记录。M6 的证据见[M6 记录](../../archive/studies/2026-11-core-migration-m6.md)，整体验收及其限制见[M7 记录](../../archive/studies/2026-11-core-migration-m7.md)。剧情节奏已有实现，原生插件持久状态已纳入本轮计划，进度见[范围记录](plugin-layering-direction.md)。
 
 ## 官方 RPG 活动内作者数值
 

@@ -1,6 +1,6 @@
 # 从一次角色互动理解代码
 
-本文面向知道“Agent 会读取上下文、调用模型和使用工具”，但还不熟悉本项目的读者。核对日期：2026-10-18；说明当前源码，便携包 test3 没有包含 10-15 之后的改动。
+本文面向知道“Agent 会读取上下文、调用模型和使用工具”，但还不熟悉本项目的读者，说明当前源码的整体运行脉络，便于配合模块地图与代码路线阅读。
 
 ## 1. 这个项目在做什么
 
@@ -57,10 +57,10 @@ NPC 自己决定怎么处理。当前普通角色决策包括 publish（发布�
 | 入口 | 用途 | 记忆选择 |
 | --- | --- | --- |
 | launcher:desktop | Tauri 桌面 Launcher 管理实例，启动系统浏览器里的游戏；运行中可再打开只读的创作者页面 | Launcher 后端启用 Core 记忆 |
-| experience:web | 直接启动源码网页宿主 | 默认 Core 记忆，需 Python/E5；加 --memory-none 则没有长期记忆，只用于离线开发 |
+| experience:web | 直接启动源码网页宿主 | 默认 Node Core 记忆，需本地 E5 资产（可用 `node scripts/setup-memory-assets.mjs` 准备，无需 Python）；加 `--memory-none` 仅用于离线开发 |
 | launcher:dev | 浏览和开发 Launcher 的 Mock 界面 | 不启动真实游戏 Core |
 
-“Core 记忆”是 Python 长期记忆桥；“Launcher Core”是桌面管理后端，两者职责不同。启动步骤和环境要求见[源码试玩指南](../guides/creator-playtest.md)与[Launcher 开发说明](../../../apps/launcher/README.md)。
+“Core 记忆”是 Node 长期记忆运行时（`packages/memory-core`，基于 Node worker 与本地 E5 模型）；“Launcher Core”是桌面管理后端，两者职责不同。启动步骤和环境要求见[源码试玩指南](../guides/creator-playtest.md)与[Launcher 开发说明](../../../apps/launcher/README.md)。
 
 ## 5. 当前保证到哪里
 

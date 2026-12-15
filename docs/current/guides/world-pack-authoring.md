@@ -159,7 +159,7 @@ NPC 自行决定回应或沉默，以及台词、情绪和行动。不要在调�
 
 ## 6. 校验与试玩
 
-2026-10-24：candidate4 已上传为 [v0.3.1-test1 预发行版](https://github.com/YouLan5418/Perspectra/releases/tag/v0.3.1-test1)，目录含 `worldpack.cmd` 和统一创作 Skill，使用随包 Node／Python，无需创作者安装源码、pnpm 或全局运行环境。程序不附试玩包；验收通过与未通过范围见[本轮记录](../studies/program-package-creator-skill-20261024.md)。先检查版本，再检查自己准备的作品源目录：
+2026-10-24：candidate4 已上传为 [v0.3.1-test1 预发行版](https://github.com/YouLan5418/Perspectra/releases/tag/v0.3.1-test1)，目录含 `worldpack.cmd` 和统一创作 Skill，使用随包 Node／Python，无需创作者安装源码、pnpm 或全局运行环境。程序不附试玩包；验收通过与未通过范围见[本轮记录](../../archive/studies/program-package-creator-skill-20261024.md)。先检查版本，再检查自己准备的作品源目录：
 
 ```powershell
 & 'D:\Perspectra\worldpack.cmd' --version

@@ -1,3 +1,4 @@
+import { request } from 'node:http'
 import type { Api, Model, ProviderStreams } from '@earendil-works/pi-ai'
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy'
 import { googleGenerativeAIApi } from '@earendil-works/pi-ai/api/google-generative-ai.lazy'
@@ -14,6 +15,32 @@ const apis: Record<'openai' | 'anthropic' | 'google', () => ProviderStreams> = {
 }
 
 describe('the streaming fake provider', () => {
+  it('preserves the exact player text when an HTTP chunk ends inside a UTF-8 character', async () => {
+    const server = await startFakeProvider('openai', () => ({ text: 'ok' }))
+    try {
+      const content = '巡检🌠结束'
+      const body = Buffer.from(JSON.stringify({ messages: [{ role: 'user', content }] }))
+      const split = body.indexOf('巡') + 1
+      await new Promise<void>((resolve, reject) => {
+        const client = request(
+          server.endpoint,
+          { method: 'POST', headers: { 'transfer-encoding': 'chunked' } },
+          res => {
+            res.once('end', resolve)
+            res.once('error', reject)
+            res.resume()
+          },
+        )
+        client.once('error', reject)
+        client.write(body.subarray(0, split))
+        client.end(body.subarray(split))
+      })
+      expect(server.calls[0]?.userText).toBe(content)
+    } finally {
+      await server.close()
+    }
+  })
+
   for (const protocol of ['openai', 'anthropic', 'google'] as const) {
     it(`${protocol}: pi-ai reads its tool call and the fake reads the user text`, async () => {
       const server = await startFakeProvider(protocol, () => ({ tool: { decision: 'abstain' } }))

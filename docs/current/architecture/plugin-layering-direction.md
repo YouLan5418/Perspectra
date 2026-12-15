@@ -32,7 +32,7 @@
 
 ### A. 剧情导演与节拍器
 
-2026-11-05 已实施为 official-pacing，通过世界包节奏脚本选择节拍或活动，并可提出状态与观察效果。当前能力及验收见[剧情节奏指南](../guides/story-pacing.md)和[当次记录](../studies/2026-11-story-pacing.md)。
+2026-11-05 已实施为 official-pacing，通过世界包节奏脚本选择节拍或活动，并可提出状态与观察效果。当前能力及验收见[剧情节奏指南](../guides/story-pacing.md)和[当次记录](../../archive/studies/2026-11-story-pacing.md)。
 
 新定稿沿用已有消费者，迁移其候选计算和正式效果应用。onCycleEnd 处理正常周期结算，玩法轮次由具体状态定义，机会提名继续保留角色自主决策。
 
@@ -46,4 +46,4 @@
 
 ## 5. 当前证据与阅读入口
 
-旧阶段 11 和 M0～M7 的历史实现记录继续见[阶段记录](../studies/2026-11-plugin-first-phase-11.md)、[模块地图](modules.md)及[共同契约](mechanism-contracts.md)。新目标和历史接通情况分别记录，当前施工进度由 2026-11-11 计划承接。
+旧阶段 11 和 M0～M7 的历史实现记录继续见[阶段记录](../../archive/studies/2026-11-plugin-first-phase-11.md)、[模块地图](modules.md)及[共同契约](mechanism-contracts.md)。新目标和历史接通情况分别记录，当前施工进度由 2026-11-11 计划承接。

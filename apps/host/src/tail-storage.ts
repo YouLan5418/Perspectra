@@ -1,21 +1,28 @@
 import {
   existsSync,
+  createReadStream,
+  createWriteStream,
+  statSync,
   mkdirSync,
   readFileSync,
+  readSync,
   openSync,
   closeSync,
   fsyncSync,
   writeFileSync,
   renameSync,
   unlinkSync,
+  lstatSync,
   rmdirSync,
   readdirSync,
   copyFileSync,
   realpathSync,
 } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
 import { backup, DatabaseSync } from 'node:sqlite'
+import { pipeline } from 'node:stream/promises'
+import { constants, createZstdCompress, createZstdDecompress } from 'node:zlib'
 import { worldAddressKey, type WorldAddress } from '@perspectra/sdk/contracts'
 
 export interface TailSelection {
@@ -32,6 +39,8 @@ export interface TailCandidate {
 export interface TailRecord {
   id: string
   base: string
+  /** Binds this managed base ID to the exact file list. Unmarked saves are never reclaimed. */
+  baseDigest?: string
   /** `texts` is one turn of several inputs, such as a line said with an action; none is a wait. */
   input: { text: string } | { texts: string[] } | { activity: unknown }
   environment: string
@@ -122,6 +131,19 @@ function flush(path: string): void {
   }
 }
 
+/** Reuse one buffer per snapshot, even when a single long-running database exceeds available memory. */
+function fileDigest(path: string, buffer: Buffer): string {
+  const hash = createHash('sha256')
+  const fd = openSync(path, 'r')
+  try {
+    let size: number
+    while ((size = readSync(fd, buffer, 0, buffer.length, null)) > 0) hash.update(buffer.subarray(0, size))
+    return hash.digest('hex')
+  } finally {
+    closeSync(fd)
+  }
+}
+
 /** One owner for the logical storyline, including its isolated candidate. */
 export function ownStoryline(root: string): () => void {
   mkdirSync(root, { recursive: true })
@@ -204,50 +226,156 @@ function pluginFiles(directory: string, relative = 'plugins'): string[] {
   })
 }
 
+interface SnapshotFile {
+  name: string
+  digest: string
+  zstd?: { bytes: number; digest: string }
+}
+
+const sqliteName = /^(world|session|memory|context)\.sqlite$/
+const archiveName = /^memory-core\/[A-Za-z0-9_-]+\.json$/
+const blockSize = 512 * 1024
+function compressionChunkSize(bytes: number) {
+  return Math.min(blockSize, Math.max(bytes, 4096))
+}
+function storedName(file: SnapshotFile) {
+  return file.zstd ? file.name + '.zst' : file.name
+}
+
+/** Read a settled file or an isolated SQLite backup. Never modify the source. */
+async function compressBackup(source: string, target: string, name: string): Promise<SnapshotFile | undefined> {
+  const path = join(source, name)
+  const bytes = statSync(path).size
+  if (!bytes) return
+  const chunkSize = compressionChunkSize(bytes)
+  const packed = join(target, name) + '.zst'
+  const raw = createHash('sha256')
+  const input = createReadStream(path, { highWaterMark: chunkSize })
+  let read = 0
+  input.on('data', chunk => {
+    read += chunk.length
+    raw.update(chunk)
+  })
+  await pipeline(
+    input,
+    createZstdCompress({
+      chunkSize,
+      params: { [constants.ZSTD_c_compressionLevel]: 1, [constants.ZSTD_c_checksumFlag]: 1 },
+    }),
+    createWriteStream(packed, { flags: 'wx', flush: true }),
+  )
+  if (read !== bytes) throw new Error('回合起点备份长度已改变。')
+  if (statSync(packed).size >= bytes) {
+    unlinkSync(packed)
+    return
+  }
+  const digest = fileDigest(packed, Buffer.allocUnsafe(chunkSize))
+  return { name, digest: raw.digest('hex'), zstd: { bytes, digest } }
+}
+
+function baseDigest(base: string, raw: string | Buffer) {
+  return createHash('sha256').update(basename(base)).update('\0').update(raw).digest('hex')
+}
+
+function snapshotFiles(base: string, expected?: string): SnapshotFile[] {
+  const raw = readFileSync(join(base, 'snapshot.json'))
+  if (expected !== undefined && baseDigest(base, raw) !== expected) throw new Error('回合起点清单损坏。')
+  const { files } = JSON.parse(raw.toString('utf8')) as { files: SnapshotFile[] }
+  if (
+    !files.some(file => file.name === 'world.sqlite') ||
+    !files.some(file => file.name === 'memory-aliases.json') ||
+    new Set(files.map(file => file.name)).size !== files.length
+  )
+    throw new Error('回合起点不完整。')
+  for (const { name, zstd } of files) {
+    if (
+      zstd !== undefined &&
+      ((!sqliteName.test(name) && !archiveName.test(name)) ||
+        !Number.isSafeInteger(zstd?.bytes) ||
+        zstd.bytes < 1 ||
+        !/^[0-9a-f]{64}$/.test(zstd.digest))
+    )
+      throw new Error('回合起点清单损坏。')
+    if (
+      !sqliteName.test(name) &&
+      name !== 'memory-aliases.json' &&
+      !archiveName.test(name) &&
+      !(/^plugins\/[^\\:]+$/.test(name) && !name.split('/').some(part => ['', '.', '..'].includes(part)))
+    )
+      throw new Error('回合起点文件损坏。')
+  }
+  return files
+}
+
 /** Backups include installed cognition and plugin data, never live WAL main files or diagnostic traces. */
 export async function snapshotTail(
   directory: string,
   target: string,
   address: WorldAddress,
   aliases: unknown,
-): Promise<void> {
+): Promise<string> {
   assertSettled(directory, address)
-  mkdirSync(target, { recursive: true })
-  const files: string[] = []
-  for (const name of ['world.sqlite', 'session.sqlite', 'memory.sqlite', 'context.sqlite']) {
-    const path = join(directory, name)
-    if (!existsSync(path)) continue
-    const db = new DatabaseSync(path, { readOnly: true })
-    try {
-      await backup(db, join(target, name))
-    } finally {
-      db.close()
-    }
-    files.push(name)
+  // A managed base belongs to exactly one new snapshot. Never reuse a caller's directory.
+  const parent = resolve(dirname(target))
+  let existing = parent
+  while (!existsSync(existing) && dirname(existing) !== existing) existing = dirname(existing)
+  if (realpathSync(existing) !== existing) throw new Error('回合起点目录不能使用链接。')
+  if (existing !== parent) mkdirSync(parent, { recursive: true })
+  mkdirSync(target)
+  const files = ['world.sqlite', 'session.sqlite', 'memory.sqlite', 'context.sqlite'].filter(name =>
+    existsSync(join(directory, name)),
+  )
+  const core = join(directory, 'memory-core')
+  if (existsSync(core)) {
+    const archives = readdirSync(core)
+      .map(n => 'memory-core/' + n)
+      .filter(n => archiveName.test(n))
+    if (archives.length) mkdirSync(join(target, 'memory-core'))
+    files.push(...archives)
   }
+  const packed = new Map<string, SnapshotFile>()
+  // Keep at most four compression streams, even with hundreds of installed character archives.
+  const pending = files.values()
+  async function copyFiles() {
+    for (const name of pending) {
+      const sqlite = sqliteName.test(name)
+      if (sqlite) {
+        const db = new DatabaseSync(join(directory, name), { readOnly: true })
+        try {
+          await backup(db, join(target, name))
+        } finally {
+          db.close()
+        }
+      }
+      const file = await compressBackup(sqlite ? target : directory, target, name)
+      if (file) {
+        packed.set(name, file)
+        if (sqlite) unlinkSync(join(target, name))
+      } else if (!sqlite) copyFileSync(join(directory, name), join(target, name))
+    }
+  }
+  // Even on failure, wait for all active backups before releasing the hold.
+  const copies = await Promise.allSettled(Array.from({ length: Math.min(4, files.length) }, copyFiles))
+  for (const copy of copies) if (copy.status === 'rejected') throw copy.reason
   durableJson(join(target, 'memory-aliases.json'), aliases)
   files.push('memory-aliases.json')
-  const core = join(directory, 'memory-core')
-  if (existsSync(core))
-    for (const name of readdirSync(core).filter(n => /^[A-Za-z0-9_-]+\.json$/.test(n))) {
-      mkdirSync(join(target, 'memory-core'), { recursive: true })
-      copyFileSync(join(core, name), join(target, 'memory-core', name))
-      files.push('memory-core/' + name)
-    }
   for (const name of pluginFiles(directory)) {
     mkdirSync(dirname(join(target, name)), { recursive: true })
     copyFileSync(join(directory, name), join(target, name))
     files.push(name)
   }
-  for (const name of files) flush(join(target, name))
-  durableJson(join(target, 'snapshot.json'), {
-    files: files.map(name => ({
-      name,
-      digest: createHash('sha256')
-        .update(readFileSync(join(target, name)))
-        .digest('hex'),
-    })),
-  })
+  const buffer = Buffer.allocUnsafe(blockSize)
+  const manifest = {
+    files: files.map(name => {
+      const compressed = packed.get(name)
+      if (compressed) return compressed
+      const path = join(target, name)
+      flush(path)
+      return { name, digest: fileDigest(path, buffer) }
+    }),
+  }
+  durableJson(join(target, 'snapshot.json'), manifest)
+  return baseDigest(target, JSON.stringify(manifest))
 }
 export function flushTailData(directory: string): void {
   for (const name of ['world.sqlite', 'session.sqlite', 'memory.sqlite', 'context.sqlite', 'memory-aliases.json']) {
@@ -260,31 +388,113 @@ export function flushTailData(directory: string): void {
     for (const name of readdirSync(core).filter(n => /^[A-Za-z0-9_-]+\.json$/.test(n))) flush(join(core, name))
   for (const name of pluginFiles(directory)) flush(join(directory, name))
 }
-export function restoreTail(base: string, target: string): void {
-  const manifest = JSON.parse(readFileSync(join(base, 'snapshot.json'), 'utf8')) as {
-    files: { name: string; digest: string }[]
-  }
-  if (
-    !manifest.files.some(f => f.name === 'world.sqlite') ||
-    !manifest.files.some(f => f.name === 'memory-aliases.json')
-  )
-    throw new Error('回合起点不完整。')
+export async function restoreTail(base: string, target: string, expected?: string): Promise<void> {
+  const files = snapshotFiles(base, expected)
   mkdirSync(target, { recursive: true })
   if (readdirSync(target).length) throw new Error('候选目录必须为空。')
-  for (const file of manifest.files) {
-    if (
-      !(
-        /^(world|session|memory|context)\.sqlite$|^memory-aliases\.json$|^memory-core\/[A-Za-z0-9_-]+\.json$/.test(
-          file.name,
-        ) ||
-        (/^plugins\/[^\\:]+$/.test(file.name) && !file.name.split('/').some(part => ['', '.', '..'].includes(part)))
-      ) ||
-      createHash('sha256')
-        .update(readFileSync(join(base, file.name)))
-        .digest('hex') !== file.digest
+  const buffer = Buffer.allocUnsafe(blockSize)
+  for (const file of files) {
+    const input = join(base, storedName(file))
+    if (fileDigest(input, buffer) !== (file.zstd?.digest ?? file.digest)) throw new Error('回合起点文件损坏。')
+    const output = join(target, file.name)
+    mkdirSync(dirname(output), { recursive: true })
+    if (!file.zstd) {
+      copyFileSync(input, output)
+      continue
+    }
+    const raw = createHash('sha256')
+    let remaining = file.zstd.bytes
+    const chunkSize = compressionChunkSize(remaining)
+    await pipeline(
+      createReadStream(input, { highWaterMark: chunkSize }),
+      createZstdDecompress({ chunkSize }),
+      async function* (chunks) {
+        for await (const chunk of chunks) {
+          remaining -= chunk.length
+          if (remaining < 0) throw new Error('回合起点文件损坏。')
+          raw.update(chunk)
+          yield chunk
+        }
+      },
+      createWriteStream(output, { flags: 'wx' }),
     )
-      throw new Error('回合起点文件损坏。')
-    mkdirSync(dirname(join(target, file.name)), { recursive: true })
-    copyFileSync(join(base, file.name), join(target, file.name))
+    if (remaining !== 0 || raw.digest('hex') !== file.digest) throw new Error('回合起点文件损坏。')
+  }
+}
+
+/** Take names from the actual directory, using the bound manifest only to verify a complete, unchanged set. */
+function verifiedBase(base: string, digest: string, buffer: Buffer) {
+  if (
+    realpathSync.native(base) !== base ||
+    !lstatSync(base).isDirectory() ||
+    !lstatSync(join(base, 'snapshot.json')).isFile()
+  )
+    return
+  const files = snapshotFiles(base, digest)
+  const expected = new Map(files.map(file => [storedName(file), file.zstd?.digest ?? file.digest]))
+  const leaves: string[] = [],
+    folders: string[] = []
+  function matches(directory: string, prefix: string): boolean {
+    const entries = readdirSync(directory, { withFileTypes: true })
+    if (!entries.length) return false
+    for (const entry of entries) {
+      const relative = prefix + entry.name
+      const path = join(directory, entry.name)
+      if (entry.isDirectory()) {
+        if (![...expected.keys()].some(name => name.startsWith(relative + '/')) || !matches(path, relative + '/'))
+          return false
+        folders.push(relative)
+      } else {
+        if (!entry.isFile() || lstatSync(path).nlink !== 1) return false
+        if (relative === 'snapshot.json') continue
+        const digest = expected.get(relative)
+        if (!digest || fileDigest(path, buffer) !== digest) return false
+        expected.delete(relative)
+        leaves.push(relative)
+      }
+    }
+    return true
+  }
+  return matches(base, '') && !expected.size ? { leaves, folders } : undefined
+}
+
+export type TailBase = Pick<TailRecord, 'base' | 'baseDigest' | 'headSeq' | 'tick'>
+
+/** Under exclusive storyline ownership, retire one known predecessor or a never-published attempt. */
+export function retireTailBase(root: string, old: TailBase, current: TailSelection, address: WorldAddress): boolean {
+  if (!old.baseDigest || !id.test(old.base) || old.base === current.tail?.base) return false
+  const parent = join(root, '.tail', 'bases')
+  const base = join(parent, old.base)
+  try {
+    const buffer = Buffer.allocUnsafe(blockSize)
+    if (current.tail) {
+      const next = current.tail
+      if (!next.baseDigest || !id.test(next.base) || !verifiedBase(join(parent, next.base), next.baseDigest, buffer))
+        return false
+    } else {
+      // Never discard an interrupted attempt if the world advanced or work is still in flight.
+      const head = assertSettled(resolve(root, current.directory), address)
+      if (head.headSeq !== old.headSeq || head.tick !== old.tick) return false
+    }
+    const tree = verifiedBase(base, old.baseDigest, buffer)
+    if (!tree) return false
+    if (!readFileSync(join(root, 'current-world.json')).equals(Buffer.from(JSON.stringify(current)))) return false
+    const retired = join(parent, '.retired-' + randomUUID())
+    renameSync(base, retired)
+    if (realpathSync.native(retired) !== retired || !lstatSync(retired).isDirectory()) return false
+    for (const leaf of tree.leaves) {
+      const path = join(retired, leaf)
+      const info = lstatSync(path)
+      if (realpathSync.native(path) !== path || !info.isFile() || info.nlink !== 1) return false
+      unlinkSync(path)
+    }
+    for (const folder of tree.folders) rmdirSync(join(retired, folder))
+    unlinkSync(join(retired, 'snapshot.json'))
+    rmdirSync(retired)
+    return true
+  } catch {
+    // A committed turn cannot be reported as failed because optional reclamation failed.
+    process.emitWarning('无法回收内部回合起点，已停止清理。')
+    return false
   }
 }

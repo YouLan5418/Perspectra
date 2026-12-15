@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { brandId, type WorldAddress, type WorldEventDraft, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import * as contracts from '@perspectra/sdk/contracts'
+import { ProjectionRebuilder } from './projection.ts'
 import { CharacterViewBuilder } from './character-view.ts'
 import { WorldStore } from './world-store.ts'
 
@@ -47,6 +49,108 @@ async function commit(
 }
 
 describe('CharacterViewBuilder', () => {
+  it('skips only the disposable bundle on exact scoped reads, not on replay or supplied drafts', async () => {
+    const file = database('projection-prefix.sqlite')
+    const target = address('fast'),
+      child = address('sibling')
+    const a = brandId('character:a', 'CharacterId'),
+      b = brandId('character:b', 'CharacterId')
+    const note = (content: string): WorldEventDraft => ({
+      eventType: 'observation.upsert',
+      eventVersion: 1,
+      data: { id: 'note:b', value: { observerId: b, content } },
+    })
+    const store = new WorldStore(file)
+    try {
+      store.createBranch(target)
+      await commit(store, target, 'create', [
+        ...[a, b].map(characterId => ({ eventType: 'character.created', eventVersion: 1, data: { characterId } })),
+        note('old'),
+      ])
+      const cut = store.head(target).headSeq
+      store.forkBranch(target, child, cut)
+      await commit(store, target, 'left', [note('left')])
+      await commit(store, child, 'right', [note('right')])
+      const head = store.head(target).headSeq
+      expect(store.head(child).headSeq).toBe(head)
+      const builder = new CharacterViewBuilder(store)
+      const old = builder.rebuildAt(target, b, cut)
+      const left = builder.rebuildAt(target, b, head)
+      const right = builder.rebuildAt(child, b, head)
+      const other = builder.rebuildAt(target, a, head)
+      const projection = new ProjectionRebuilder(store)
+      const audit = projection.rebuildAt(target, head)
+      const hash = vi.spyOn(contracts, 'hashWorldJson')
+      const count = (kind: string) => hash.mock.calls.filter(([key]) => key === kind).length
+      const global = 'world-projection-bundle'
+      try {
+        await WorldStore.withEventReadCache(async () => {
+          const rows = store.readEvents(target)
+          expect(builder.rebuildFromEvents(target, b, cut, rows)).toStrictEqual(old)
+          const view = builder.rebuildFromEvents(target, b, head, rows)
+          expect(view).toStrictEqual(left)
+          Object.assign(view.observations[0]!.value as WorldJsonObject, { content: 'mutated' })
+          expect(builder.rebuildAt(target, b, head)).toStrictEqual(left)
+          expect(builder.rebuildAt(child, b, head)).toStrictEqual(right)
+          expect(builder.rebuildAt(target, a, head)).toStrictEqual(other)
+          expect(other.observations).toEqual([])
+          expect(count(global)).toBe(0)
+          expect(count('world-character-view')).toBe(5)
+          expect(projection.rebuildAt(target, head)).toStrictEqual(audit)
+          expect(count(global)).toBe(1)
+
+          const staged = rows.map(event =>
+            event.seq === head ? Object.freeze({ ...event, data: note('staged').data }) : event,
+          )
+          expect(JSON.stringify(builder.rebuildFromEvents(target, b, head, staged))).toContain('staged')
+          expect(count(global)).toBe(2)
+          const invalid = rows.map(event =>
+            event.seq === head ? Object.freeze({ ...event, data: note('\ud800').data }) : event,
+          )
+          // The invalid row is invisible to A, so the final character hash alone would miss it.
+          expect(() => builder.rebuildFromEvents(target, a, head, invalid)).toThrow('unpaired')
+          expect(count(global)).toBe(3)
+
+          // Same cutoff on a sibling is not provenance for this branch.
+          expect(builder.rebuildFromEvents(child, b, head, rows).observations).toStrictEqual(left.observations)
+          expect(count(global)).toBe(4)
+          const heartbeat = vi.fn()
+          expect(builder.rebuildFromEvents(target, b, cut, rows, heartbeat)).toStrictEqual(old)
+          // Fenced reads still pulse at each replay stage and propagate loss of ownership.
+          expect(heartbeat).toHaveBeenCalledTimes(5)
+          expect(count(global)).toBe(4)
+          const lost = vi
+            .fn()
+            .mockImplementationOnce(() => {})
+            .mockImplementationOnce(() => {
+              throw new Error('lease lost during replay')
+            })
+          expect(() => builder.rebuildFromEvents(target, b, cut, rows, lost)).toThrow('lease lost during replay')
+          expect(lost).toHaveBeenCalledTimes(2)
+        })
+      } finally {
+        hash.mockRestore()
+      }
+    } finally {
+      store.close()
+    }
+    const reopened = new WorldStore(file)
+    try {
+      await WorldStore.withEventReadCache(async () => {
+        const builder = new CharacterViewBuilder(reopened)
+        for (const [branch, content] of [
+          [target, 'left'],
+          [child, 'right'],
+        ] as const) {
+          const view = builder.rebuildAt(branch, b, reopened.head(branch).headSeq)
+          expect(view.observations[0]!.value).toEqual({ observerId: b, content })
+        }
+      })
+    } finally {
+      reopened.close()
+    }
+  })
+
   it('reuses immutable scoped prefixes across builders without sharing mutable or private views', async () => {
     const store = new WorldStore(database('scoped-view.sqlite')),
       target = address('scoped-view'),
@@ -69,9 +173,16 @@ describe('CharacterViewBuilder', () => {
       const head = store.head(target).headSeq,
         expected = new CharacterViewBuilder(store).rebuildAt(target, character, head)
       await WorldStore.withEventReadCache(async () => {
-        const first = new CharacterViewBuilder(store).rebuildAt(target, character, head)
+        const supplied = { ...target }
+        const first = new CharacterViewBuilder(store).rebuildAt(supplied, character, head)
+        supplied.branchId = brandId('branch:changed-after-read', 'BranchId')
         Object.assign(first.observations[0]!.value as WorldJsonObject, { content: 'caller mutation' })
         expect(new CharacterViewBuilder(store).rebuildAt(target, character, head)).toEqual(expected)
+        const additional = { ...target, tag: 'different input' }
+        expect(new CharacterViewBuilder(store).rebuildAt(additional, character, head).address).toEqual(additional)
+        expect(() => new CharacterViewBuilder(store).rebuildAt({ ...target, tag: -0 }, character, head)).toThrow(
+          'negative zero',
+        )
         expect(
           new CharacterViewBuilder(store).rebuildFromEvents(target, character, head, store.readEvents(target)),
         ).toEqual(expected)
@@ -322,6 +433,12 @@ describe('CharacterViewBuilder', () => {
     expect(JSON.stringify(parentNow)).toContain('FUTURE_CANARY')
     expect(parentNow.scenes.map(scene => scene.sceneId)).toEqual(['scene:shared'])
     expect(fullHistoryRead).not.toHaveBeenCalled()
+    fullHistoryRead.mockRestore()
+    await WorldStore.withEventReadCache(async () => {
+      expect(builder.rebuildAt(child, characterA, forkSeq)).toStrictEqual(viewA)
+      expect(builder.rebuildFromEvents(child, characterB, forkSeq, store.readEvents(child))).toStrictEqual(viewB)
+      expect(builder.rebuildAt(parent, characterA, store.head(parent).headSeq)).toStrictEqual(parentNow)
+    })
     expect(() => builder.rebuildAt(parent, characterA, -1)).toThrow(RangeError)
     expect(() => builder.rebuildAt(parent, characterA, store.head(parent).headSeq + 1)).toThrow(
       'later than the branch head',

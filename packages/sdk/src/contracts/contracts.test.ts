@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import golden from '../../test-fixtures/world-json-v1-golden.json' with { type: 'json' }
 import {
@@ -36,6 +37,17 @@ describe('world-json/v1', () => {
     expect(hashWorldJson('text', 'é')).not.toBe(hashWorldJson('text', 'e\u0301'))
     expect(hashWorldJson('left', 1)).not.toBe(hashWorldJson('right', 1))
     expect(deterministicId('thing', { a: 1 })).toMatch(/^thing:[0-9a-f]{24}$/)
+  })
+
+  it('hashes long UTF-8 text as the exact canonical envelope and rejects malformed keys, values and domains', () => {
+    const kind = '对话🌠/v1'
+    const text = '台词🍵\n"\\\u0000e\u0301'.repeat(4000)
+    const value = { [kind]: [text, { [text]: '尾' }] }
+    const bytes = canonicalizeWorldJson({ kind, hashVersion: 1, value })
+    expect(hashWorldJson(kind, value)).toBe('sha256:' + createHash('sha256').update(bytes).digest('hex'))
+    expect(() => hashWorldJson(kind, { [text + '\udc00']: 0 })).toThrow('low surrogate')
+    expect(() => hashWorldJson(kind, [text + '\ud800'])).toThrow('high surrogate')
+    expect(() => hashWorldJson(kind + '\ud800x\udc00', value)).toThrow('high surrogate')
   })
 
   it('orders domain text by raw UTF-16 code units without locale or normalization', () => {

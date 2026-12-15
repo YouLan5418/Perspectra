@@ -292,37 +292,48 @@ export class StatusState {
   }
 
   known(events: readonly RulebookEvent[], observerId: string): KnownStatus[] {
-    const lastChange = new Map<string, { index: number; value: StatusValue }>(),
-      lastReveal = new Map<string, { index: number; value: StatusValue }>()
-    events.forEach((event, index) => {
+    // Keep only this observer's evidence. An unseen change makes a previous reveal stale
+    // without substituting the new value. Reveals in the same event take effect last.
+    const fields = new Map(
+      this.statuses.map(
+        status =>
+          [status.key, { status, values: new Map<string | null, { value: StatusValue; current: boolean }>() }] as const,
+      ),
+    )
+    events.forEach(event => {
       if (event.eventType !== 'status.updated') return
       const data = statusData(event)
-      for (const change of data.changes)
-        lastChange.set(slot(change.holderId, change.key), { index, value: change.value })
+      for (const change of data.changes) {
+        const field = fields.get(change.key)
+        if (!field) continue
+        if (field.status.alwaysKnown) field.values.set(change.holderId, { value: change.value, current: true })
+        else {
+          const seen = field.values.get(change.holderId)
+          if (seen) seen.current = false
+        }
+      }
       for (const reveal of data.reveals) {
-        if (reveal.observerId === observerId)
-          lastReveal.set(slot(reveal.holderId, reveal.key), { index, value: reveal.value })
+        if (reveal.observerId !== observerId) continue
+        const field = fields.get(reveal.key)
+        if (field && !field.status.alwaysKnown)
+          field.values.set(reveal.holderId, { value: reveal.value, current: true })
       }
     })
     const result: KnownStatus[] = []
     const observerAt = currentLocation(events, observerId)
-    for (const status of this.statuses) {
+    for (const { status, values } of fields.values()) {
+      if (!values.size) continue
       // `locations` limits who can see the status, never whether it changes or is revealed.
       if (status.locations && (observerAt === undefined || !status.locations.includes(observerAt))) continue
       for (const holderId of status.owner === 'public' ? [null] : this.#characterIds) {
-        const address = slot(holderId, status.key)
-        const change = lastChange.get(address)
-        const base = { key: status.key, label: status.label, holderId }
-        if (status.alwaysKnown) {
-          if (change !== undefined) result.push({ ...base, value: structuredClone(change.value), current: true })
-          continue
-        }
-        const reveal = lastReveal.get(address)
-        if (reveal === undefined) continue
+        const seen = values.get(holderId)
+        if (!seen) continue
         result.push({
-          ...base,
-          value: structuredClone(reveal.value),
-          current: (change?.index ?? -1) <= reveal.index,
+          key: status.key,
+          label: status.label,
+          holderId,
+          value: structuredClone(seen.value),
+          current: seen.current,
         })
       }
     }

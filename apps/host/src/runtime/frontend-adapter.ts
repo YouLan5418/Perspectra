@@ -442,7 +442,7 @@ export function projectPlayerView(state: HostState): PlayerView {
 }
 type FrontendActionEntry = {
   fingerprint: string
-  result: Promise<PlayerView>
+  result: Promise<PlayerView> | undefined
   progress: { committed: boolean }
   outcome?:
     | { state: 'complete'; committed: boolean; reply: Pick<PlayerView, 'status' | 'feedback'> }
@@ -478,7 +478,7 @@ export class FrontendActions {
     const previous = this.#requests.get(request.actionId)
     if (previous) {
       if (previous.fingerprint !== fingerprint) throw new TypeError('同一 actionId 不能对应不同操作')
-      return previous.result.then(() => this.view())
+      return (previous.result ?? Promise.resolve()).then(() => this.view())
     }
     if (this.#requests.size >= 4096) throw new RangeError('本会话操作数量达到上限，请保存后重新启动')
     const input = { actionId: request.actionId, committed: false }
@@ -612,6 +612,8 @@ export class FrontendActions {
     // Only return the original operation's outcome. World and transcript data must be read from the current view.
     void result.then(
       ({ status, feedback }) => {
+        // A fulfilled promise would pin a separate copy of the entire history for each action.
+        entry.result = undefined
         entry.outcome = {
           state: 'complete',
           committed: input.committed,

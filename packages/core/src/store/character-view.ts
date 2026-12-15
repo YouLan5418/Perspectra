@@ -2,7 +2,6 @@ import { parseExpressionSegments } from '@perspectra/sdk/contracts'
 import {
   compareWorldText,
   hashWorldJson,
-  worldAddressKey,
   type CharacterId,
   type CharacterLifecycleState,
   type CharacterSceneView,
@@ -14,8 +13,9 @@ import {
   type WorldJsonObject,
   type WorldJsonValue,
 } from '@perspectra/sdk/contracts'
-import { PROJECTION_EVENT_TYPES, rebuildProjectionFromEvents } from './projection.ts'
-import type { WorldStore } from './world-store.ts'
+import { PROJECTION_EVENT_TYPES, rebuildProjectionFromEvents, replayProjectionRecords } from './projection.ts'
+import { worldJsonText } from './sqlite.ts'
+import { matchProjectionRead, type WorldStore } from './world-store.ts'
 
 const CHARACTER_VIEW_EVENT_TYPES = [
   'action.rejected',
@@ -191,23 +191,44 @@ export class CharacterViewBuilder {
     copy: boolean,
     heartbeat?: () => void,
   ): CharacterView {
-    const last = events.at(-1),
-      cacheable = !copy && last !== undefined && events.every(event => Object.isFrozen(event)),
-      key = `${worldAddressKey(address)}\u001f${characterId}\u001f${asOfWorldSeq}`
-    const entries = last === undefined ? undefined : immutableViews.get(last),
+    // Only a full match against store-owned, validated rows covers values hidden from this actor.
+    const verified = this.worldStore[matchProjectionRead]?.(
+      address,
+      asOfWorldSeq,
+      events,
+      CHARACTER_VIEW_READ_EVENT_TYPE_SET,
+    )
+    if (!verified) {
+      return this.#rebuild(
+        address,
+        characterId,
+        asOfWorldSeq,
+        copy ? structuredClone(events) : events,
+        false,
+        heartbeat,
+      )
+    }
+    // The caller owns the address. Validate and key its full value, then detach it before caching.
+    const last = verified.at(-1)!
+    const key = worldJsonText([address, characterId, asOfWorldSeq])
+    const entries = immutableViews.get(last),
       cached = entries?.get(key)
-    if (cached && cached.events.length === events.length && events.every((event, i) => event === cached.events[i])) {
+    if (
+      cached &&
+      cached.events.length === verified.length &&
+      verified.every((event, i) => event === cached.events[i])
+    ) {
       heartbeat?.()
       return structuredClone(cached.view)
     }
-    const view = this.#rebuild(address, characterId, asOfWorldSeq, copy ? structuredClone(events) : events, heartbeat)
-    if (cacheable) {
+    const view = this.#rebuild(structuredClone(address), characterId, asOfWorldSeq, verified, true, heartbeat)
+    if (!copy) {
       const values = entries ?? new Map()
-      values.set(key, { events: [...events], view })
+      values.set(key, { events: verified, view })
       if (entries === undefined) immutableViews.set(last, values)
-      return structuredClone(view)
     }
-    return view
+    // The verified rows are frozen. Only the visible subset needs a mutable copy.
+    return structuredClone(view)
   }
 
   #validatePrefix(address: WorldAddress, asOfWorldSeq: number): void {
@@ -222,10 +243,13 @@ export class CharacterViewBuilder {
     characterId: CharacterId,
     asOfWorldSeq: number,
     events: readonly StoredWorldEvent[],
+    verified: boolean,
     heartbeat?: () => void,
   ): CharacterView {
     heartbeat?.()
-    const projections = rebuildProjectionFromEvents(address, asOfWorldSeq, events, heartbeat)
+    const projections = verified
+      ? replayProjectionRecords(events, heartbeat)
+      : rebuildProjectionFromEvents(address, asOfWorldSeq, events, heartbeat)
     const observations = projections.observations.filter(record => owned(record, characterId, 'observerId'))
     const claims = projections.claims.filter(record => owned(record, characterId, 'characterId'))
     const goals = projections.goals.filter(record => owned(record, characterId, 'characterId'))

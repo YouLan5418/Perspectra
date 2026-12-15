@@ -151,6 +151,25 @@ it('rejects experiment dependencies and package internals while allowing current
     expect(regression.status).toBe(1)
     expect(regression.stderr).toContain('move shared code to tests/support')
     writeFileSync(join(root, 'tests/scenarios/scenario.test.ts'), "import { scenario } from '../support/scenario.ts'")
+    writeFileSync(join(root, 'apps/host/src/entry.ts'), "import { x } from './helper'")
+    const missingExtension = spawnSync(process.execPath, [resolve('scripts/check-host-boundaries.mjs'), root], {
+      encoding: 'utf8',
+    })
+    expect(missingExtension.status).toBe(1)
+    expect(missingExtension.stderr).toContain('must include an explicit extension')
+    writeFileSync(join(root, 'apps/host/src/entry.ts'), "const ref = '../" + "deepseek-harness-dsh-v0.1.1-rc.1'")
+    const dshRef = spawnSync(process.execPath, [resolve('scripts/check-host-boundaries.mjs'), root], {
+      encoding: 'utf8',
+    })
+    expect(dshRef.status).toBe(1)
+    expect(dshRef.stderr).toContain('deepseek-harness-dsh')
+    writeFileSync(join(root, 'apps/host/src/entry.ts'), "const dir = 'D:" + "/worlds/sample'")
+    const worldsRef = spawnSync(process.execPath, [resolve('scripts/check-host-boundaries.mjs'), root], {
+      encoding: 'utf8',
+    })
+    expect(worldsRef.status).toBe(1)
+    expect(worldsRef.stderr).toContain('D:/worlds')
+    writeFileSync(join(root, 'apps/host/src/entry.ts'), "import { CharacterTurn } from '@perspectra/core'")
     expect(
       execFileSync(process.execPath, [resolve('scripts/check-host-boundaries.mjs'), root], { encoding: 'utf8' }),
     ).toContain('Host boundaries passed')

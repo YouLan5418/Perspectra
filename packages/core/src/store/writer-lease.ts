@@ -9,6 +9,9 @@ export interface WriterLease {
   readonly expiresAtMs: number
 }
 
+/** Internal coordinator heartbeat. Public renewals always extend to the requested deadline. */
+export const writerHeartbeat = Symbol('writerHeartbeat')
+
 /** Durable database lease with monotonically increasing fencing tokens. */
 export class WriterLeaseService {
   readonly #db: DatabaseSync
@@ -23,9 +26,9 @@ export class WriterLeaseService {
   acquire(address: WorldAddress, ownerId: string, ttlMs = 30_000): WriterLease {
     this.#validate(ownerId, ttlMs)
     const key = worldAddressKey(address)
-    const now = this.now()
     this.#db.exec('BEGIN IMMEDIATE')
     try {
+      const now = this.now()
       this.#requireWritableBranch(address, key)
       this.#db
         .prepare(
@@ -86,12 +89,34 @@ export class WriterLeaseService {
   }
 
   renew(address: WorldAddress, ownerId: string, fencingToken: number, ttlMs = 30_000): WriterLease {
+    return this.#renew(address, ownerId, fencingToken, ttlMs, false)
+  }
+
+  [writerHeartbeat](address: WorldAddress, ownerId: string, fencingToken: number, ttlMs: number): WriterLease {
+    return this.#renew(address, ownerId, fencingToken, ttlMs, true)
+  }
+
+  #renew(address: WorldAddress, ownerId: string, fencingToken: number, ttlMs: number, heartbeat: boolean): WriterLease {
     this.#validate(ownerId, ttlMs)
     const key = worldAddressKey(address)
-    const now = this.now()
-    const expiresAtMs = now + ttlMs
     this.#db.exec('BEGIN IMMEDIATE')
     try {
+      // A lock wait counts against the old lease. Check ownership even on consecutive heartbeats.
+      const now = this.now()
+      const expiresAtMs = now + ttlMs
+      if (heartbeat) {
+        const row = this.#db
+          .prepare(
+            'SELECT expires_at_ms FROM writer_leases WHERE address_key = ? AND owner_id = ? AND fencing_token = ?',
+          )
+          .get(key, ownerId, fencingToken) as { expires_at_ms: number } | undefined
+        if (!row || row.expires_at_ms <= now) this.#lost(address, key)
+        const extension = expiresAtMs - row.expires_at_ms
+        if (extension >= 0 && extension < Math.min(250, Math.floor(ttlMs / 100))) {
+          this.#db.exec('COMMIT')
+          return { ownerId, fencingToken, expiresAtMs: row.expires_at_ms }
+        }
+      }
       const result = this.#db
         .prepare(
           `

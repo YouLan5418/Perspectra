@@ -13,6 +13,7 @@ const config = JSON.parse(process.argv[2]!) as {
   candidateId?: string
 }
 const originalRename = fs.renameSync,
+  originalWriteStream = fs.createWriteStream,
   originalCopy = fs.copyFileSync
 function halt(path: string): never {
   fs.writeSync(1, 'CRASH_POINT ' + config.phase + ' ' + path + '\n')
@@ -25,20 +26,29 @@ const runtime = await WorldHostRuntime.create({
   models: fakeModels(config.endpoint, 'openai', 'fixture'),
   timeoutMs: 5000,
 })
+function interruptCandidate(path: string) {
+  if (config.phase === 'candidate-copy' && path.includes('results') && basename(path) === 'world.sqlite') {
+    fs.truncateSync(path, Math.floor(fs.statSync(path).size / 2))
+    halt(path)
+  }
+}
 fs.copyFileSync = (...args: Parameters<typeof fs.copyFileSync>) => {
   originalCopy(...args)
-  if (
-    config.phase === 'candidate-copy' &&
-    String(args[1]).includes('results') &&
-    basename(String(args[1])) === 'world.sqlite'
-  ) {
-    const bytes = fs.readFileSync(args[1])
-    fs.writeFileSync(args[1], bytes.subarray(0, Math.floor(bytes.length / 2)))
-    halt(String(args[1]))
-  }
+  interruptCandidate(String(args[1]))
+}
+fs.createWriteStream = (...args: Parameters<typeof fs.createWriteStream>) => {
+  const stream = originalWriteStream(...args)
+  stream.once('close', () => interruptCandidate(String(args[0])))
+  return stream
 }
 fs.renameSync = (...args: Parameters<typeof fs.renameSync>) => {
   const target = String(args[1])
+  if (basename(target).startsWith('.retired-')) {
+    if (config.phase === 'retire-before') halt(target)
+    originalRename(...args)
+    if (config.phase === 'retire-after') halt(target)
+    return
+  }
   if (basename(target) === 'current-world.json') {
     const selection = JSON.parse(fs.readFileSync(args[0], 'utf8'))
     if (
@@ -54,6 +64,7 @@ fs.renameSync = (...args: Parameters<typeof fs.renameSync>) => {
   originalRename(...args)
 }
 syncBuiltinESMExports()
-if (config.candidateId) await runtime.selectCandidate(config.tailId, config.candidateId, 'request:crash')
+if (config.phase.startsWith('retire-')) await runtime.submit('继续下一轮青石桥。')
+else if (config.candidateId) await runtime.selectCandidate(config.tailId, config.candidateId, 'request:crash')
 else await runtime.regenerate(config.tailId, 'request:crash')
 throw new Error('fault point not reached')

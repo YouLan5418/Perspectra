@@ -2,20 +2,32 @@ import { coreAdapter } from '../support/core-adapter.ts'
 import { createRuntimeWithCore } from '../support/core-memory-options.ts'
 import { spawn } from 'node:child_process'
 import type { Server } from 'node:http'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, readdirSync } from 'node:fs'
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  readdirSync,
+  renameSync,
+  symlinkSync,
+  linkSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
 import { CharacterViewBuilder, WorldStore } from '@perspectra/core/store'
 import { currentEntityState } from '@perspectra/core/kernel'
 import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
-import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
+import { WorldHostCore, WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import type { CoreRunner } from '../../packages/memory-core/src/node/worker-client.ts'
 import { knownTime, statusMarketWithoutRoundHook } from '../fixtures/status-market-no-hook.ts'
-import { readTailSelection } from '../../apps/host/src/tail-storage.ts'
-import { readStoryNodes } from '../../apps/host/src/story-nodes.ts'
+import { readTailSelection, restoreTail, snapshotTail } from '../../apps/host/src/tail-storage.ts'
+import { readStoryNodes, restoreStoryNode } from '../../apps/host/src/story-nodes.ts'
 import { preflightSave } from '../../apps/host/src/save-preflight.ts'
 import { frontendActionRequest, playerViewPatch } from '../../packages/frontend/src/player-view.ts'
 import { FrontendActions, projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
@@ -65,8 +77,8 @@ async function fixture(core = false, build?: CoreRunner, playerFeed?: PlayerFeed
     memoryRequests: WorldJsonObject[] = []
   const server = createChatServer((request, response) => {
     let body = ''
-    request.on('data', chunk => {
-      body += String(chunk)
+    request.setEncoding('utf8').on('data', chunk => {
+      body += chunk
     })
     request.on('end', () => {
       void (async () => {
@@ -137,6 +149,276 @@ const take = () => itemDecision('take', 'entity:brass-key')
 const actor = (input: WorldJsonObject) => String(object(object(input.context).character).characterId)
 const tail = async (runtime: WorldHostRuntime) => (await runtime.state()).tailRound!.id!
 const regenerate = async (runtime: WorldHostRuntime) => runtime.regenerate(await tail(runtime), randomUUID())
+
+it('keeps just the current managed base across turns and restarts without touching nodes or candidate worlds', async () => {
+  const f = await fixture()
+  const bases = join(f.data, '.tail', 'bases')
+  const plugin = 'plugins/example/saved.txt'
+  mkdirSync(join(f.data, 'plugins/example'), { recursive: true })
+  writeFileSync(join(f.data, plugin), '插件原文')
+  await f.runtime.submit('起点甲。')
+  const node = await f.runtime.saveNode('保留这个节点')
+  const events = f.events()
+  await f.runtime.submit('起点乙。')
+  expect(readdirSync(bases)).toEqual([readTailSelection(f.data)!.tail!.base])
+  await f.runtime.close()
+  const opened = await f.create()
+  await opened.submit('重开后继续。')
+  const third = readTailSelection(f.data)!.tail!
+  expect(readdirSync(bases)).toEqual([third.base])
+  await regenerate(opened)
+  const candidate = opened.dataDirectory
+  expect(readFileSync(join(candidate, plugin), 'utf8')).toBe('插件原文')
+  expect(readTailSelection(f.data)!.tail!.base).toBe(third.base)
+  await opened.selectCandidate(await tail(opened), third.selected!, randomUUID())
+  expect(opened.dataDirectory).toBe(f.data)
+  await opened.submit('继续选中的世界。')
+  expect(readdirSync(bases)).toEqual([readTailSelection(f.data)!.tail!.base])
+  expect(existsSync(join(candidate, 'world.sqlite'))).toBe(true)
+  const fork = join(f.root, 'node-restore')
+  restoreStoryNode(f.data, node.id, fork, node.packHash)
+  expect(f.events(fork)).toEqual(events)
+  await regenerate(opened)
+})
+
+it('leaves unrelated, changed, linked and unmarked bases alone, even when a new round is published', async () => {
+  const f = await fixture()
+  await f.runtime.submit('保留旧档。')
+  await f.runtime.close()
+  const pointer = join(f.data, 'current-world.json')
+  const legacy = JSON.parse(readFileSync(pointer, 'utf8'))
+  delete legacy.tail.baseDigest
+  writeFileSync(pointer, JSON.stringify(legacy))
+  const bases = join(f.data, '.tail', 'bases')
+  const current = () => join(bases, readTailSelection(f.data)!.tail!.base)
+  const keep = [current(), join(bases, randomUUID())]
+  cpSync(keep[0]!, keep[1]!, { recursive: true })
+  const runtime = await f.create()
+  await runtime.submit('已重开。')
+  const extra = current()
+  writeFileSync(join(extra, 'extra.txt'), '勿动')
+  await runtime.submit('文件有变化。')
+  const changed = current()
+  writeFileSync(join(changed, 'memory-aliases.json'), 'changed')
+  await runtime.submit('内容已变化。')
+  const linked = current(),
+    other = join(f.root, 'other')
+  renameSync(linked, other)
+  symlinkSync(other, linked, 'junction')
+  await runtime.submit('目录另有用处。')
+  const hard = current()
+  linkSync(join(hard, 'world.sqlite.zst'), join(f.root, 'linked.sqlite.zst'))
+  await runtime.submit('文件另有用处。')
+  expect(readFileSync(join(extra, 'extra.txt'), 'utf8')).toBe('勿动')
+  expect(readFileSync(join(changed, 'memory-aliases.json'), 'utf8')).toBe('changed')
+  for (const dir of [...keep, extra, changed, linked, other, hard])
+    expect(existsSync(join(dir, 'world.sqlite.zst'))).toBe(true)
+  await regenerate(runtime)
+})
+
+it('never reclaims a previous base on pause or a failed snapshot', async () => {
+  const f = await fixture()
+  await f.runtime.submit('这一轮可以重新生成。')
+  const base = join(f.data, '.tail', 'bases', readTailSelection(f.data)!.tail!.base)
+  await f.runtime.pause()
+  await expect(f.runtime.submit('暂停。')).rejects.toThrow('恢复')
+  await f.runtime.resume()
+  await regenerate(f.runtime)
+  const failure = new Error('snapshot failed')
+  const backup = vi.spyOn(WorldHostCore.prototype, 'snapshotRound').mockRejectedValueOnce(failure)
+  try {
+    await expect(f.runtime.submit('下一轮。')).rejects.toBe(failure)
+    expect(readTailSelection(f.data)?.tail).toBeNull()
+    await f.runtime.submit('再试。')
+    expect(existsSync(join(base, 'snapshot.json'))).toBe(true)
+  } finally {
+    backup.mockRestore()
+  }
+})
+
+it('drops only an unpublished attempt at an unchanged head, keeping evidence if the turn committed', async () => {
+  const f = await fixture()
+  const bases = join(f.data, '.tail', 'bases')
+  await f.runtime.submit('有用的起点。')
+  const first = readTailSelection(f.data)!.tail!.base
+  const events = f.events()
+  const failure = new Error('rejected before commit')
+  const spy = vi.spyOn(WorldHostCore.prototype, 'submit').mockRejectedValueOnce(failure).mockRejectedValueOnce(failure)
+  try {
+    for (let i = 0; i < 2; i++) {
+      await expect(f.runtime.submit('未被受理。')).rejects.toBe(failure)
+      expect(readTailSelection(f.data)?.tail).toBeNull()
+      expect(readdirSync(bases)).toEqual([first])
+      expect(f.events()).toEqual(events)
+    }
+  } finally {
+    spy.mockRestore()
+  }
+  const interrupted = new Error('interrupted after commit')
+  await expect(
+    f.runtime.submit('事实已提交。', undefined, () => {
+      throw interrupted
+    }),
+  ).rejects.toBe(interrupted)
+  expect(f.events().length).toBeGreaterThan(events.length)
+  expect(readTailSelection(f.data)?.tail).toBeNull()
+  expect(readdirSync(bases)).toHaveLength(2)
+  expect(existsSync(join(bases, first, 'snapshot.json'))).toBe(true)
+})
+
+it('retires a superseded base only after a rejected input is followed by a successful advance in the same host', async () => {
+  const f = await fixture()
+  const bases = join(f.data, '.tail', 'bases')
+  await f.runtime.submit('起点。')
+  const first = readTailSelection(f.data)!.tail!.base
+  const failure = new Error('input rejected')
+  const reject = async () => {
+    const spy = vi.spyOn(WorldHostCore.prototype, 'submit').mockRejectedValueOnce(failure)
+    try {
+      await expect(f.runtime.submit('无效输入。')).rejects.toBe(failure)
+    } finally {
+      spy.mockRestore()
+    }
+    expect(readTailSelection(f.data)?.tail).toBeNull()
+  }
+  await reject()
+  await reject()
+  expect(readdirSync(bases)).toEqual([first])
+  await f.runtime.submit('有效输入。')
+  const second = readTailSelection(f.data)!.tail!.base
+  expect(second).not.toBe(first)
+  expect(readdirSync(bases)).toEqual([second])
+  await reject()
+  await f.runtime.close()
+  const reopened = await f.create()
+  await reopened.submit('在新实例里继续。')
+  expect(existsSync(join(bases, second, 'snapshot.json'))).toBe(true)
+  await regenerate(reopened)
+})
+
+it('settles once on each side of an input and never publishes a partial multi-database snapshot', async () => {
+  const f = await fixture()
+  const settle = vi.spyOn(WorldHostCore.prototype, 'settleRound')
+  try {
+    await f.runtime.submit('记录这个起点。')
+    expect(settle).toHaveBeenCalledTimes(2)
+    const selection = readTailSelection(f.data)!
+    const base = join(f.data, '.tail', 'bases', selection.tail!.base)
+    const restored = join(f.root, 'restored')
+    const files = JSON.parse(readFileSync(join(base, 'snapshot.json'), 'utf8')).files
+    const world = files.find((file: { name: string }) => file.name === 'world.sqlite')
+    expect(world.zstd.bytes).toBeLessThan(1024 * 1024)
+    expect(readFileSync(join(base, 'world.sqlite.zst')).length).toBeLessThan(world.zstd.bytes)
+    await restoreTail(base, restored, selection.tail!.baseDigest)
+    const saved = new DatabaseSync(join(restored, 'world.sqlite'), { readOnly: true })
+    try {
+      const { headSeq, tick } = await settle.mock.results[0]!.value
+      expect(saved.prepare('SELECT head_seq, tick FROM heads').get()).toEqual({ head_seq: headSeq, tick })
+      expect(selection.tail!.headSeq).toBeGreaterThan(headSeq)
+    } finally {
+      saved.close()
+    }
+    const invalid = join(f.root, 'invalid-source')
+    const broken = join(f.root, 'blocked-backup')
+    mkdirSync(join(invalid, 'session.sqlite'), { recursive: true })
+    cpSync(join(restored, 'world.sqlite'), join(invalid, 'world.sqlite'))
+    await expect(snapshotTail(invalid, broken, f.runtime.address, {})).rejects.toThrow()
+    expect(existsSync(join(broken, 'world.sqlite.zst'))).toBe(true)
+    expect(existsSync(join(broken, 'snapshot.json'))).toBe(false)
+    expect(readTailSelection(f.data)).toEqual(selection)
+    await regenerate(f.runtime)
+  } finally {
+    settle.mockRestore()
+  }
+})
+
+it('compresses character archives across batches and preserves tiny files and live originals', async () => {
+  const f = await fixture()
+  const core = join(f.data, 'memory-core')
+  mkdirSync(core, { recursive: true })
+  const names = Array.from({ length: 9 }, (_, i) => 'actor' + i + '.json')
+  const records = names.map((actor, index) => JSON.stringify({ actor, index, facts: ['旧档案内容'.repeat(300)] }))
+  names.forEach((name, i) => writeFileSync(join(core, name), records[i]!))
+  writeFileSync(join(core, 'tiny.json'), '{}')
+  writeFileSync(join(core, 'not-installed.json.tmp'), 'pending')
+  await f.runtime.submit('保存回合起点。')
+  const tail = readTailSelection(f.data)!.tail!
+  const base = join(f.data, '.tail', 'bases', tail.base)
+  const stored = join(base, 'memory-core')
+  expect(readdirSync(stored).sort()).toEqual([...names.map(name => name + '.zst'), 'tiny.json'].sort())
+  const restored = join(f.root, 'restored')
+  await restoreTail(base, restored, tail.baseDigest)
+  expect(readFileSync(join(restored, 'memory-core', 'tiny.json'), 'utf8')).toBe('{}')
+  const read = (path: string) => names.map(name => readFileSync(join(path, name), 'utf8'))
+  expect(read(join(restored, 'memory-core'))).toEqual(records)
+  await f.runtime.submit('更新起点后回收旧副本。')
+  expect(existsSync(base)).toBe(false)
+  expect(read(core)).toEqual(records)
+  expect(readFileSync(join(core, 'not-installed.json.tmp'), 'utf8')).toBe('pending')
+})
+
+it('hashes every byte of large plugin files including a partial last block on snapshot and restore', async () => {
+  const f = await fixture()
+  const bytes = Buffer.alloc(1024 * 1024 + 3, 42)
+  const name = 'plugins/large.bin'
+  mkdirSync(join(f.data, 'plugins'), { recursive: true })
+  writeFileSync(join(f.data, name), bytes)
+  await f.runtime.submit('保留完整的插件数据。')
+  const base = join(f.data, '.tail', 'bases', readTailSelection(f.data)!.tail!.base)
+  const manifest = JSON.parse(readFileSync(join(base, 'snapshot.json'), 'utf8'))
+  expect(manifest.files).toContainEqual({ name, digest: createHash('sha256').update(bytes).digest('hex') })
+  const copy = join(f.root, 'restored')
+  await restoreTail(base, copy)
+  expect(readFileSync(join(copy, name)).equals(bytes)).toBe(true)
+  bytes[bytes.length - 1] = 0
+  writeFileSync(join(base, name), bytes)
+  await expect(restoreTail(base, join(f.root, 'corrupt'))).rejects.toThrow('损坏')
+})
+
+it('restores compressed databases byte for byte and refuses damaged or incorrectly sized archives', async () => {
+  const f = await fixture()
+  const db = new DatabaseSync(join(f.data, 'session.sqlite'))
+  try {
+    db.exec('CREATE TABLE large_record(data BLOB); INSERT INTO large_record VALUES(zeroblob(4194304))')
+  } finally {
+    db.close()
+  }
+  await f.runtime.submit('记录压缩存档。')
+  const previous = readTailSelection(f.data)!.tail!
+  const base = join(f.data, '.tail', 'bases', previous.base)
+  const path = join(base, 'snapshot.json')
+  const raw = readFileSync(path, 'utf8')
+  const manifest = JSON.parse(raw)
+  const file = manifest.files.find((row: { name: string }) => row.name === 'session.sqlite')
+  const stored = join(base, 'session.sqlite.zst')
+  expect(file.zstd.bytes).toBeGreaterThan(4194304)
+  expect(existsSync(join(base, 'session.sqlite'))).toBe(false)
+  const bytes = readFileSync(stored)
+  expect(bytes.length).toBeLessThan(file.zstd.bytes / 2)
+  const restored = join(f.root, 'decompressed')
+  await restoreTail(base, restored, previous.baseDigest)
+  const restoredRaw = readFileSync(join(restored, 'session.sqlite'))
+  expect(createHash('sha256').update(restoredRaw).digest('hex')).toBe(file.digest)
+  const copy = new DatabaseSync(join(restored, 'session.sqlite'), { readOnly: true })
+  try {
+    expect(copy.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' })
+    expect(copy.prepare('SELECT length(data) AS bytes FROM large_record').get()).toEqual({ bytes: 4194304 })
+  } finally {
+    copy.close()
+  }
+  file.zstd.bytes--
+  writeFileSync(path, JSON.stringify(manifest))
+  await expect(restoreTail(base, join(f.root, 'wrong-size'))).rejects.toThrow('损坏')
+  await expect(regenerate(f.runtime)).rejects.toThrow('清单损坏')
+  writeFileSync(path, raw)
+  writeFileSync(stored, bytes.subarray(0, -1))
+  await expect(regenerate(f.runtime)).rejects.toThrow('文件损坏')
+  expect(readTailSelection(f.data)!.tail).toEqual(previous)
+  writeFileSync(stored, bytes)
+  await regenerate(f.runtime)
+  await f.runtime.submit('继续。')
+  expect(existsSync(base)).toBe(false)
+}, 30_000)
 
 it('retains private creator records across candidate switches while keeping branches and exact action links separate', async () => {
   const f = await fixture(),
@@ -231,6 +513,9 @@ it('retains exactly the starting long-term archives while new candidate observat
       : { decision: 'abstain' },
   )
   await f.runtime.submit('说一句话。')
+  const base = join(f.data, '.tail', 'bases', readTailSelection(f.data)!.tail!.base)
+  expect(archiveNames.length).toBeGreaterThan(0)
+  expect(readdirSync(join(base, 'memory-core')).sort()).toEqual(archiveNames.map(name => name + '.zst').sort())
   await f.runtime.refreshMemory()
   await f.runtime.waitForMemory() // original future cognition must not be copied
   f.requests.length = 0
@@ -392,10 +677,13 @@ it('rejects changed scripts and corrupt snapshots before modifying the current w
   await f.runtime.submit('世界起点。')
   const before = JSON.stringify(f.events()),
     file = join(f.pack, 'scripts/activity.js'),
-    script = readFileSync(file, 'utf8')
+    script = readFileSync(file, 'utf8'),
+    tailId = await tail(f.runtime),
+    failedRequest = randomUUID()
   writeFileSync(file, script + '\n// changed script')
-  await expect(regenerate(f.runtime)).rejects.toThrow('环境')
+  await expect(f.runtime.regenerate(tailId, failedRequest)).rejects.toThrow('环境')
   writeFileSync(file, script)
+  await expect(f.runtime.regenerate(tailId, failedRequest)).rejects.toThrow('环境')
   const selection = readTailSelection(f.data)!
   writeFileSync(join(f.data, '.tail', 'bases', selection.tail!.base, 'memory-aliases.json'), 'corrupt')
   await expect(regenerate(f.runtime)).rejects.toThrow('损坏')
@@ -405,7 +693,7 @@ it('rejects changed scripts and corrupt snapshots before modifying the current w
 it('deduplicates regeneration and does not return an old history after a world replacement', async () => {
   const f = await fixture(),
     actions = new FrontendActions(f.runtime)
-  await actions.perform({
+  const original = await actions.perform({
     requestId: 'req:1',
     actionId: 'action:original',
     operation: 'speak',
@@ -423,6 +711,16 @@ it('deduplicates regeneration and does not return an old history after a world r
     payload: { text: '原输入。' },
   })
   expect(retry.tailRound!.worldVersion).toBe(a.tailRound!.worldVersion)
+  expect(actions.actionResult('action:original')).toEqual({
+    state: 'complete',
+    committed: true,
+    reply: { status: original.status, ...(original.feedback && { feedback: original.feedback }) },
+  })
+  expect(() => f.runtime.regenerate(a.tailRound!.id!, requestId)).toThrow('同一请求不能改变目标回合')
+  const next = await f.runtime.submit('选择之后。')
+  const replay = await f.runtime.regenerate(tailId, requestId)
+  expect(replay.tailRound).toEqual(next.tailRound)
+  expect(replay.transcript).toEqual(next.transcript)
   for (const name of ['world.sqlite', 'memory.sqlite', 'session.sqlite', 'context.sqlite']) {
     const db = new DatabaseSync(join(f.runtime.dataDirectory, name), { readOnly: true })
     try {
@@ -470,7 +768,6 @@ it('does not install a completed background archive during a round and discards 
   await f.runtime.waitForMemory()
   expect(readdirSync(join(f.data, 'memory-core')).filter(n => n.endsWith('.json'))).toHaveLength(2)
 
-  const { CoreMemoryAdapter } = await import('../../packages/memory-core/src/core-memory.ts')
   let valid = true,
     releaseExpired!: () => void,
     expiredEntered!: () => void
@@ -511,7 +808,15 @@ it('does not install a completed background archive during a round and discards 
   await adapter.close()
 }, 30_000)
 
-for (const phase of ['candidate-copy', 'switch-before', 'switch-after', 'select-before', 'select-after']) {
+for (const phase of [
+  'candidate-copy',
+  'switch-before',
+  'switch-after',
+  'select-before',
+  'select-after',
+  'retire-before',
+  'retire-after',
+]) {
   it(
     'recovers a complete selected result after forced process termination at ' + phase,
     async () => {
@@ -523,6 +828,7 @@ for (const phase of ['candidate-copy', 'switch-before', 'switch-after', 'select-
       if (phase.startsWith('select-')) await regenerate(f.runtime)
       const oldId = await tail(f.runtime),
         oldVersion = (await f.runtime.state()).tailRound!.worldVersion
+      const oldBase = readTailSelection(f.data)!.tail!.base
       const candidateId = phase.startsWith('select-')
         ? (await f.runtime.state()).tailRound!.candidateIds![0]
         : undefined
@@ -580,13 +886,28 @@ for (const phase of ['candidate-copy', 'switch-before', 'switch-after', 'select-
           await exited
         }
       }
-      expect(JSON.stringify(f.events(f.data))).toBe(original)
+      if (!phase.startsWith('retire-')) expect(JSON.stringify(f.events(f.data))).toBe(original)
       const reopened = await f.create(),
         state = await reopened.state()
-      expect(state.tailRound!.worldVersion === oldVersion).toBe(!phase.endsWith('after'))
-      const newResult = phase === 'switch-after' || phase === 'select-before'
-      expect(JSON.stringify(state.transcript)).toContain(newResult ? '青松七号' : '紫檀四号')
-      expect(JSON.stringify(state.transcript)).not.toContain(newResult ? '紫檀四号' : '青松七号')
+      if (phase.startsWith('retire-')) {
+        const next = readTailSelection(f.data)!.tail!
+        expect(next.base).not.toBe(oldBase)
+        expect(next.id).not.toBe(oldId)
+        expect(state.tailRound!.worldVersion).toBe(oldVersion)
+        expect(state.tailRound!.canRegenerate).toBe(true)
+        const previous = JSON.parse(original)
+        expect(f.events(f.data).slice(0, previous.length)).toEqual(previous)
+        expect(JSON.stringify(state.transcript)).toContain('青石桥')
+        const listed = readdirSync(join(f.data, '.tail', 'bases'))
+        expect(listed).toContain(next.base)
+        expect(listed.includes(oldBase)).toBe(phase === 'retire-before')
+        expect(listed.some(name => name.startsWith('.retired-'))).toBe(phase === 'retire-after')
+      } else {
+        expect(state.tailRound!.worldVersion === oldVersion).toBe(!phase.endsWith('after'))
+        const newResult = phase === 'switch-after' || phase === 'select-before'
+        expect(JSON.stringify(state.transcript)).toContain(newResult ? '青松七号' : '紫檀四号')
+        expect(JSON.stringify(state.transcript)).not.toContain(newResult ? '紫檀四号' : '青松七号')
+      }
       for (const name of ['world.sqlite', 'memory.sqlite', 'session.sqlite', 'context.sqlite']) {
         const db = new DatabaseSync(join(reopened.dataDirectory, name), { readOnly: true })
         try {
@@ -617,18 +938,22 @@ it('preserves private observation boundaries in candidate contexts and refuses a
   expect(JSON.stringify(companion)).toContain('银杏电台')
   const { WorldApplication } = await import('@perspectra/core')
   const original = WorldApplication.prototype.deliver
-  let settlements = 0
+  let committed = false
   const spy = vi.spyOn(WorldApplication.prototype, 'deliver').mockImplementation(function (
     this: InstanceType<typeof WorldApplication>,
     address,
     correlation,
   ) {
-    if (correlation === 'tail-round:deliver' && ++settlements === 3)
-      throw new Error('critical delivery fixture failure')
+    if (correlation === 'tail-round:deliver' && committed) throw new Error('critical delivery fixture failure')
     return original.call(this, address, correlation)
   })
   try {
-    await expect(f.runtime.submit('结算失败。')).rejects.toThrow('critical delivery')
+    await expect(
+      f.runtime.submit('结算失败。', undefined, () => {
+        committed = true
+      }),
+    ).rejects.toThrow('critical delivery')
+    expect(committed).toBe(true)
     expect((await f.runtime.state()).tailRound!.id).toBe(null)
   } finally {
     spy.mockRestore()
@@ -669,6 +994,8 @@ it('keeps three full candidates, switches without model calls, survives restart 
   expect(await runtime.selectCandidate(third.tailRound!.id!, ids[0]!, requestId)).toEqual(first)
   const second = await runtime.selectCandidate(first.tailRound!.id!, ids[1]!, randomUUID())
   expect(second.tailRound!.candidateIndex).toBe(2)
+  expect(await runtime.selectCandidate(third.tailRound!.id!, ids[0]!, requestId)).toEqual(second)
+  expect(() => runtime.selectCandidate(third.tailRound!.id!, ids[1]!, requestId)).toThrow('同一请求不能改变目标候选')
   expect(currentEntityState(f.events(), 'entity:brass-key')?.holderId).toBe(null)
   expect(JSON.stringify(second.transcript)).not.toContain('紫檀四号')
   expect(f.requests).toHaveLength(0)

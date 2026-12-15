@@ -157,8 +157,8 @@ export async function startFakeProvider(
     // Scenario days can run synchronously past an idle socket's expiry between two model calls.
     response.setHeader('connection', 'close')
     let raw = ''
-    request.on('data', chunk => {
-      raw += String(chunk)
+    request.setEncoding('utf8').on('data', chunk => {
+      raw += chunk
     })
     request.on('end', () => {
       void (async () => {

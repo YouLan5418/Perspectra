@@ -2,7 +2,7 @@
 
 需要处理不确定外部结果、用终态结算活动或为空闲 NPC 自动开一轮时，见[外部能力 V2](external-capability-v2.md)。不选择这些选项的包仍使用下面的默认个人观察模式。
 
-2026-11-05 M3：packPlugin 的源码组合与 prepare 解释现由所选 `ctx.status` 机制完成；PackModules 保留依赖与原生能力桥，核心仍校验并提交效果。现有文件、参数与 queued／completed 含义不变，见[M3 记录](../studies/2026-11-core-migration-m3.md)。
+2026-11-05 M3：packPlugin 的源码组合与 prepare 解释现由所选 `ctx.status` 机制完成；PackModules 保留依赖与原生能力桥，核心仍校验并提交效果。现有文件、参数与 queued／completed 含义不变，见[M3 记录](../../archive/studies/2026-11-core-migration-m3.md)。
 
 2026-11-04 分层规范：内部机制统一使用 Cordis；外部玩法可以使用包内声明和脚本组合这些机制，原生 `.mjs` 扩展是另一类适配入口。下文描述已有双入口的实际接口，不表示活动等机制已全部迁移，见[统一规范](../architecture/plugin-standard.md)。
 
@@ -201,4 +201,4 @@ corepack pnpm@11.7.0 test:related tests/desktop/host-capabilities.test.ts tests/
 | [Node 外部回执联调台](../../../examples/host-plugins/receipt-lab/README.md) | 独立 Node 设备经回环 TCP 收到排队请求，确认完成或明确未执行后发最终回执。保持同一设备进程、只重开 Host 后重投终态：设备不会再次执行，Host 不重复记录或唤醒。此例不提交独立的外部观察。 |
 | [Unity 双向联调](../../../examples/unity-bridge-lab/README.md) | 真实 Unity 6.6 Windows x64 Player、正式 Host HTTP 接口、临时 SQLite 与本机桩模型。Perspectra 请求闪灯，Unity 实际闪灯后凭原行动 ID 回传发起者私有回执；Unity 也能另发一条观察，由作者规则决定受众。自动化覆盖未授权角色隔离、默认不唤醒、下一次合资格交互中的一次可选唤醒，以及同一 Player 上 Host 重开后的去重。另以隔离编辑器的批处理 Play Mode 检查进入时监听、退出后释放端口。 |
 
-Unity 验证的是本机示例，不表示适配了任意 Unity 工程或其他平台，也未开放公网接口或 MCP。Host 重开时仍需原设备或 Unity 进程保有终态；Unity 退出会丢掉示例队列和执行计数。没有真实模型试玩、实际 RPG Maker 工程或 Perspectra 发行包验收。早期接线和失败路径见[原实验记录](../studies/2026-10-26_dual-plugin-entrypoints.md)。
+Unity 验证的是本机示例，不表示适配了任意 Unity 工程或其他平台，也未开放公网接口或 MCP。Host 重开时仍需原设备或 Unity 进程保有终态；Unity 退出会丢掉示例队列和执行计数。没有真实模型试玩、实际 RPG Maker 工程或 Perspectra 发行包验收。早期接线和失败路径见[原实验记录](../../archive/studies/2026-10-26_dual-plugin-entrypoints.md)。

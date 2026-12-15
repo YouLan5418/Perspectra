@@ -143,13 +143,8 @@ export class ProjectionStore {
   }
 }
 
-/** Replay an exact effective prefix already read by the host. */
-export function rebuildProjectionFromEvents(
-  address: WorldAddress,
-  asOfWorldSeq: number,
-  events: readonly StoredWorldEvent[],
-  heartbeat?: () => void,
-): ProjectionBundle {
+/** Internal fold; callers must validate the rows or hash the complete resulting bundle. */
+export function replayProjectionRecords(events: readonly StoredWorldEvent[], heartbeat?: () => void) {
   const state = emptyState()
   for (const [index, event] of events.entries()) {
     if (index % 128 === 0) heartbeat?.()
@@ -173,7 +168,17 @@ export function rebuildProjectionFromEvents(
   const claims = sorted('claim')
   const goals = sorted('goal')
   const visibility = sorted('visibility')
-  const base = { address, asOfWorldSeq, observations, claims, goals, visibility }
+  return { observations, claims, goals, visibility }
+}
+
+/** Replay an exact effective prefix already read by the host. */
+export function rebuildProjectionFromEvents(
+  address: WorldAddress,
+  asOfWorldSeq: number,
+  events: readonly StoredWorldEvent[],
+  heartbeat?: () => void,
+): ProjectionBundle {
+  const base = { address, asOfWorldSeq, ...replayProjectionRecords(events, heartbeat) }
   return { ...base, bundleHash: hashWorldJson('world-projection-bundle', base) }
 }
 

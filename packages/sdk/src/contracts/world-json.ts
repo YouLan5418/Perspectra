@@ -14,6 +14,8 @@ export function compareWorldText(left: string, right: string): number {
 }
 
 function assertLegalUnicode(value: string): void {
+  if (value.isWellFormed()) return
+  // Preserve the first offending surrogate in validation errors.
   for (let index = 0; index < value.length; index += 1) {
     const unit = value.charCodeAt(index)
     if (unit >= 0xd800 && unit <= 0xdbff) {
@@ -88,8 +90,8 @@ export function canonicalizeWorldJson(value: WorldJsonValue): Uint8Array {
 /** Hash a complete, domain-separated World JSON envelope. */
 export function hashWorldJson(kind: string, value: WorldJsonValue): WorldHash {
   assertLegalUnicode(kind)
-  const bytes = canonicalizeWorldJson({ kind, hashVersion: 1, value })
-  return `sha256:${createHash('sha256').update(bytes).digest('hex')}`
+  const text = serialize({ kind, hashVersion: 1, value }, new Set())
+  return `sha256:${createHash('sha256').update(text, 'utf8').digest('hex')}`
 }
 
 /** Derive a stable opaque identifier without using clock or entropy state. */

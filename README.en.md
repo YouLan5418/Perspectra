@@ -8,9 +8,9 @@ You share a persistent world with a cast of AI characters. Each character is pla
 
 > **Let models play the characters, let the system maintain the world, let players participate in the game, and let creators define what is possible.**
 
-[Product vision](docs/current/vision.en.md) · [Quick start](#quick-start) · [Create your own world](#create-your-own-world) · [Current status](docs/current/PROJECT-STATE.en.md) · [Architecture docs](docs/current/architecture/README.md) (Chinese)
+[Product vision](docs/current/vision.en.md) · [Quick start](#quick-start) · [Create your own world](#create-your-own-world) · [Docs index](docs/README.en.md) · [Architecture docs](docs/current/architecture/README.md) (Chinese)
 
-The project is in **early public testing**. It is suitable for trying out the prototype, building small world packs, and experimenting with gameplay mechanisms, and is not yet recommended for large projects that need long-term stability. Previously named Cordis World; some code, commands, and historical docs still use the old name.
+Core features are largely complete and the project is now in its **stabilization and optimization stage (public beta)**—suitable for playtesting, world-pack authoring, and plugin extension, though not yet recommended for large commercial deployments requiring long-term SLA. Previously named Cordis World; some code, commands, and historical docs still use the old name.
 
 ## How is it different from ordinary AI roleplay?
 
@@ -34,11 +34,11 @@ Each round flows through action proposal, rule adjudication, location-scoped del
 - **Independent cognition and long-term memory**: Each character has an isolated perception view and long-term archive distilled from their own experiences with source and time boundaries. [Knowledge and memory](docs/current/architecture/cognition-memory.md) (Chinese)
 - **Composable activities**: Creators can organize a dinner, date, cooking contest, Werewolf game, card table, or turn-based battle into an activity with phases, temporary rules, private views, and resolution, then return to normal daily play. [Activities and state](docs/current/guides/activity-and-variables.md) (Chinese)
 - **Autonomous actions, cross-scene messaging & story pacing**: Characters act or react within bounded turns and send private messages across scenes via contacts; creators can also configure event frequency, calendar world events, or "beats" (which players can toggle off in game). [Creator runtime](docs/current/architecture/creator-runtime.md) · [Story pacing](docs/current/guides/story-pacing.md) (Chinese)
-- **Storylines, excerpt export & multi-model routing**: Branch saves, regenerate the most recent round, export story excerpts from committed player history, and assign different models or presets per character. [Storylines](docs/current/storylines.md) · [Model presets](docs/current/model-presets.md) (Chinese)
+- **Storylines, excerpt export & multi-model routing** Branch saves, regenerate the most recent round, export story excerpts from committed player history, and assign different models or presets per character. The engine compresses [round snapshots](docs/current/tail-round-regeneration.md) and reclaims superseded copies while keeping manual saves. [Storylines](docs/current/storylines.md) · [Model presets](docs/current/model-presets.md) (Chinese)
 
 > **Playtest status & trade-offs**
 >
-> Short real-model playtests have covered daily cohabitation, dinner parties, Who Is the Undercover, Werewolf, date invitations, and multi-character item contests; long-run stability is not yet verified. Because each character calls the model separately, each round issues multiple requests—latency (often 5–47 seconds per round in earlier runs) and token usage are noticeably higher than single-turn chat generation, and live models may still occasionally produce formatting errors, ungrounded claims, or announce actions without executing them. See [Current project status](docs/current/PROJECT-STATE.en.md).
+> Short real-model playtests have covered daily cohabitation, dinner parties, Who Is the Undercover, Werewolf, date invitations, and multi-character item contests; long-run stability is not yet verified. Because each character calls the model separately, each round issues multiple requests—latency (often 5–47 seconds per round in earlier runs) and token usage are noticeably higher than single-turn chat generation, and live models may still occasionally produce formatting errors, ungrounded claims, or announce actions without executing them. For earlier small-sample validation records, see the [historical status snapshot (2026-10)](docs/archive/snapshots/PROJECT-STATE.en.md).
 
 ## External program integration & runtime extensibility (experimental)
 
@@ -135,7 +135,7 @@ Read the source top-down: world-pack scripts are interpreted by `packages/provid
 | Topic | Entry |
 | --- | --- |
 | Product vision & design trade-offs | [Product vision and core design principles](docs/current/vision.en.md) |
-| Current progress, limits & evidence | [Current project status](docs/current/PROJECT-STATE.en.md) |
+| Docs index & historical snapshot | [Docs index](docs/README.en.md) · [Historical snapshot (2026-10)](docs/archive/snapshots/PROJECT-STATE.en.md) |
 | Code architecture & core mechanisms | [Architecture docs](docs/current/architecture/README.md) (Chinese) |
 | Playtest, authoring & scripting guides | [Current guides index](docs/current/guides/README.md) (Chinese) |
 | Portable builds & release workflow | [Build guide](scripts/release/BUILD.md) (Chinese) |

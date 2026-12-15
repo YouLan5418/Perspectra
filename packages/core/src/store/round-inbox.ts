@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { resolve } from 'node:path'
 import {
   assertProtocolString,
   brandId,
@@ -15,12 +16,7 @@ import {
 } from '@perspectra/sdk/contracts'
 import { openWorldDatabase } from './world-schema.ts'
 import { parseWorldJson, rollbackAndThrow, worldJsonText } from './sqlite.ts'
-import {
-  PLAYER_INPUT_TRANSITIONS,
-  readPlayerInputRow,
-  type PlayerInputJob,
-  type PlayerInputRow,
-} from './player-input-jobs.ts'
+import { scanPlayerInputs, readPlayerInputRow, type PlayerInputJob, type PlayerInputRow } from './player-input-jobs.ts'
 
 export interface EnqueueRoundRequest {
   readonly playerInputId?: string
@@ -104,6 +100,7 @@ function boundBundleHash(result: WorldJsonValue): WorldHash | undefined {
 /** Durable admission queue and idempotency ledger for one branch's player inputs. */
 export class RoundInbox {
   readonly #db: DatabaseSync
+  readonly #file: string
 
   readPlayerInput(address: WorldAddress, key: string): PlayerInputJob | undefined {
     const row = this.#db
@@ -118,6 +115,7 @@ export class RoundInbox {
     private readonly faultInjector?: FaultInjector,
   ) {
     this.#db = openWorldDatabase(path)
+    this.#file = path === ':memory:' ? path : resolve(path)
   }
 
   enqueue(request: EnqueueRoundRequest, queueLimit: number): EnqueueRoundResult {
@@ -157,13 +155,7 @@ export class RoundInbox {
         }
       }
       this.#assertNotQuarantined(request.address, key, request.correlationId)
-      const pendingInput = (
-        this.#db
-          .prepare('SELECT * FROM player_input_jobs WHERE address_key = ? ORDER BY input_seq')
-          .all(key) as unknown as PlayerInputRow[]
-      )
-        .map(readPlayerInputRow)
-        .find(job => PLAYER_INPUT_TRANSITIONS[job.status].length > 0)
+      const pendingInput = scanPlayerInputs(this.#db, this.#file, key).first
       if (
         pendingInput !== undefined &&
         (pendingInput.inputId !== request.playerInputId || pendingInput.status !== 'validated')

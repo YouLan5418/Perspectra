@@ -15,9 +15,11 @@ import {
   type InteractionRef,
   type InteractionTargetRef,
   type ReactionPolicyV1,
+  type WorldAddress,
   type WorldJsonObject,
   type WorldJsonValue,
 } from '@perspectra/sdk/contracts'
+import { WorldStore } from '@perspectra/core/store'
 import type {
   CompiledWorldManifest,
   CompiledWorldManifestV10,
@@ -65,6 +67,18 @@ export function manifestUsesFrozenInteractions(manifest: CompiledWorldManifest):
 /** Validate a stored Manifest before opening its runtime view. */
 export function runtimeManifestFromStored(value: WorldJsonValue): CompiledWorldManifestV10 {
   canonicalizeWorldJson(value)
+  return validateRuntimeFields(value)
+}
+
+/** Only a fresh SQLite read is already canonical-checked by parseWorldJson.
+ * Never accept a caller-provided value here; validate synchronously before exposing it. */
+export function readRuntimeManifest(store: WorldStore, address: WorldAddress) {
+  const record = WorldStore.readFreshManifest(store, address)
+  if (record === undefined) return undefined
+  return { manifest: validateRuntimeFields(record.manifest), manifestHash: record.manifestHash }
+}
+
+function validateRuntimeFields(value: WorldJsonValue): CompiledWorldManifestV10 {
   const root = jsonObjectAt(value, 'StoredWorldManifest')
   if (root.schemaVersion !== 10) throw new TypeError('stored Manifest schemaVersion is unsupported')
   const policy = jsonObjectAt(root.actionGroupPolicy, 'actionGroupPolicy')
