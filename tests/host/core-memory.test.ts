@@ -114,7 +114,7 @@ const ref = (source: WorldJsonObject): WorldJsonObject =>
   )
 
 describe('optional web Core memory', () => {
-  it('projects a fresh authorized snapshot with one view build and propagates catch-up failure', async () => {
+  it('projects an authorized snapshot with one incremental sync, no full receipt and propagates failure', async () => {
     const f = await fixture(async () => empty),
       before = f.head()
     const adapter = coreAdapter(f.data, f.runtime.address, async () => {
@@ -122,6 +122,8 @@ describe('optional web Core memory', () => {
     })
     try {
       const builds = vi.spyOn(CharacterViewBuilder.prototype, 'rebuildAt')
+      const sync = vi.spyOn(AuthorizedSourceStore.prototype, 'synchronize')
+      const full = vi.spyOn(AuthorizedSourceStore.prototype, 'catchUp')
       const ticks = vi.spyOn(WorldStore.prototype, 'readEventTicks')
       const history = vi.spyOn(WorldStore.prototype, 'readEvents').mockImplementation(() => {
         throw new Error('snapshot must not load full event payloads')
@@ -137,7 +139,9 @@ describe('optional web Core memory', () => {
         continuation: false,
       }
       const projected = await adapter.project(request, AbortSignal.timeout(5000))
-      expect(builds).toHaveBeenCalledTimes(1)
+      expect(sync).toHaveBeenCalledTimes(1)
+      expect(full).not.toHaveBeenCalled()
+      expect(builds).not.toHaveBeenCalled()
       expect(ticks).toHaveBeenCalledWith(f.runtime.address, before)
       expect(history).not.toHaveBeenCalled()
       expect(projected.context.memories).toEqual([])
@@ -147,7 +151,7 @@ describe('optional web Core memory', () => {
         'authorized source timestamp is missing',
       )
       const failure = new Error('memory prefix verification failed')
-      vi.spyOn(AuthorizedSourceStore.prototype, 'catchUp').mockImplementation(() => {
+      sync.mockImplementation(() => {
         throw failure
       })
       await expect(adapter.project(request, AbortSignal.timeout(5000))).rejects.toThrow(failure)
@@ -170,7 +174,7 @@ describe('optional web Core memory', () => {
     const adapter = coreAdapter(f.data, f.runtime.address, async () => {
       throw new Error('inspection must not call Core')
     })
-    const catchUp = vi.spyOn(AuthorizedSourceStore.prototype, 'catchUp')
+    const catchUp = vi.spyOn(AuthorizedSourceStore.prototype, 'synchronize')
     const receipt = vi.spyOn(AuthorizedSourceStore.prototype, 'catchUp')
     const snapshot = adapter.inspectArchive(actor, 0, 1)
     expect(snapshot.archivePrefix).toBe(before)
@@ -200,7 +204,7 @@ describe('optional web Core memory', () => {
       people: [{ characterId: actor, name: 'Claude' }],
     }
     writeFileSync(join(f.data, 'memory-aliases.json'), JSON.stringify({ [actor]: [entry] }))
-    const catchUp = vi.spyOn(AuthorizedSourceStore.prototype, 'catchUp')
+    const catchUp = vi.spyOn(AuthorizedSourceStore.prototype, 'synchronize')
     const first = adapter.snapshotAliases([actor])
     expect(first[actor]).toEqual([entry])
     expect(catchUp).not.toHaveBeenCalled()

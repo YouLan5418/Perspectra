@@ -108,7 +108,7 @@ it('preserves the original storage error thrown through a Host callback from sel
         if (!isJsonObject(character) || typeof character.characterId !== 'string')
           throw new TypeError('missing character')
         const throughSeq = world.world.head().headSeq
-        const rebuild = vi.spyOn(CharacterViewBuilder.prototype, 'rebuildAt').mockImplementationOnce(() => {
+        const rebuild = vi.spyOn(CharacterViewBuilder.prototype, 'readFieldsAt').mockImplementationOnce(() => {
           rebuildCalls++
           throw exactFailure
         })

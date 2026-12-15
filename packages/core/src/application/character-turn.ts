@@ -214,12 +214,12 @@ export class CharacterTurn {
     canPerform: boolean,
     prepared?: {
       readonly history: readonly StoredWorldEvent[]
-      readonly view: ReturnType<CharacterViewBuilder['readFieldsAt']>
+      readonly view: ReturnType<CharacterViewBuilder['readFieldsFromEvents']>
     },
   ): string {
     const history = prepared?.history ?? this.options.store.readEvents(this.options.address, asOfWorldSeq)
     const { asOfWorldSeq: _viewSeq, ...view } =
-      prepared?.view ?? this.#view.readFieldsAt(this.options.address, characterId, asOfWorldSeq)
+      prepared?.view ?? this.#view.readFieldsFromEvents(this.options.address, characterId, asOfWorldSeq, history)
     const {
       asOfWorldSeq: _cognitionSeq,
       bundleHash: _cognitionHash,
@@ -401,7 +401,7 @@ export class CharacterTurn {
         asOfWorldSeq = head.headSeq
         let history = this.options.store.readEvents(this.options.address, head.headSeq)
         const initialView = this.options.allowUnrelatedCommits
-          ? this.#view.readFieldsAt(this.options.address, characterId, head.headSeq)
+          ? this.#view.readFieldsFromEvents(this.options.address, characterId, head.headSeq, history)
           : undefined
         const state =
           initialView === undefined
@@ -430,7 +430,8 @@ export class CharacterTurn {
           asOfWorldSeq: head.headSeq,
           resolutionAuthority: resolutionAuthority('agent', 'standard'),
         }
-        const view = initialView ?? this.#view.readFieldsAt(this.options.address, characterId, head.headSeq)
+        const view =
+          initialView ?? this.#view.readFieldsFromEvents(this.options.address, characterId, head.headSeq, history)
         let scene = this.#scene.decideFromEvents(this.options.address, characterId, history, head.headSeq)
         const offered = rules.affordances(ruleContext)
         const expressionOnly = options.expressionOnly || options.publicationOnly

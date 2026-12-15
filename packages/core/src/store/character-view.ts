@@ -238,6 +238,20 @@ export class CharacterViewBuilder {
     return this.#fields(address, characterId, asOfWorldSeq, events, true, heartbeat)
   }
 
+  /** Internal character decisions already hold this exact validated history. */
+  readFieldsFromEvents(
+    address: WorldAddress,
+    characterId: CharacterId,
+    asOfWorldSeq: number,
+    events: readonly StoredWorldEvent[],
+  ) {
+    this.#validatePrefix(address, asOfWorldSeq)
+    const relevant = events.filter(
+      event => event.seq <= asOfWorldSeq && CHARACTER_VIEW_READ_EVENT_TYPE_SET.has(event.eventType),
+    )
+    return this.#fields(address, characterId, asOfWorldSeq, relevant, true)
+  }
+
   #rebuild(
     address: WorldAddress,
     characterId: CharacterId,

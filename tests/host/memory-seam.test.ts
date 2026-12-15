@@ -171,7 +171,8 @@ async function reopenNode(
   await runtime.submit(MOVE)
   const node = await runtime.saveNode('节点')
   await runtime.close()
-  runtimes.length = 0
+  // A previous reader can still own live SQLite handles when a second node is restored.
+  runtimes.splice(runtimes.indexOf(runtime), 1)
   const target = mkdtempSync(join(tmpdir(), 'perspectra-memory-node-'))
   roots.push(target)
   restoreStoryNode(root, node.id, target, node.packHash)

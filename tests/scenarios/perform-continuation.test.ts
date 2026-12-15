@@ -9,14 +9,12 @@ import {
   publicationSourceText,
   checkExpressionPolicy,
   parseExpressionSegments,
-  RECALL_KEYWORD_TOKENIZER_ID,
   type ExpressionSegment,
 } from '@perspectra/sdk/contracts'
 import { DeterministicPresenter } from '@perspectra/core/presentation'
 import { playerTranscript } from '../../apps/host/src/runtime/player-transcript.ts'
 import { projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
 import type { HostState } from '../../apps/host/src/runtime/http-server.ts'
-import { CoreMemoryAdapter } from '../../packages/memory-core/src/core-memory.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -774,10 +772,13 @@ it('prepares and commits a dynamic decision with one history read and one author
     { allowUnrelatedCommits: true },
   )
   const history = vi.spyOn(f.store, 'readEvents')
-  const views = vi.spyOn(CharacterViewBuilder.prototype, 'rebuildFromEvents')
+  const views = vi.spyOn(CharacterViewBuilder.prototype, 'readFieldsFromEvents')
+  const bundles = vi.spyOn(CharacterViewBuilder.prototype, 'rebuildFromEvents')
   expect(await f.turn.run(npc)).toMatchObject({ status: 'published', calls: 1 })
   expect(history).toHaveBeenCalledTimes(1)
   expect(views).toHaveBeenCalledTimes(1)
+  expect(views.mock.calls[0]![3]).toBe(history.mock.results[0]!.value)
+  expect(bundles).not.toHaveBeenCalled()
 })
 
 it.each([false, true])(
