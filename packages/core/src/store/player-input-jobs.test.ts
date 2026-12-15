@@ -60,6 +60,34 @@ function setup(encoding: 'UTF-8' | 'UTF-16le' = 'UTF-8') {
   }
 }
 
+it('reopens packed terminal evidence, retries it and verifies legacy and damaged rows', () => {
+  const s = setup()
+  const raw = new DatabaseSync(s.path)
+  const evidence = { reason: '巡检🌠'.repeat(1000) }
+  try {
+    const job = s.jobs.receive(s.address, 'p', 'retry', 'input', 1)
+    s.jobs.claim(s.address, s.lease)
+    const done = s.jobs.advance(job, s.lease, 'cancelled', evidence)
+    const packed = raw.prepare('SELECT job_json FROM player_input_jobs').get()!.job_json as string
+    const original = unpackRecord(packed)
+    expect(packed.length).toBeLessThan(original.length)
+    const other = new PlayerInputJobs(s.path, () => 100)
+    try {
+      expect(other.read(s.address, 'retry')).toEqual(done)
+      expect(other.advance(job, s.lease, 'cancelled', evidence)).toEqual(done)
+      const update = raw.prepare('UPDATE player_input_jobs SET job_json=?')
+      update.run(original)
+      expect(other.read(s.address, 'retry')).toEqual(done)
+      update.run(packRecord(original.replace('巡检', '篡改')))
+      expect(() => other.read(s.address, 'retry')).toThrow('inconsistent')
+    } finally {
+      other.close()
+    }
+  } finally {
+    raw.close()
+    s.close()
+  }
+})
 it('includes accepted interpretation work in fork, maintenance and archive barriers while allowing it to drain', () => {
   const s = setup()
   const admin = new BranchAdministration(s.path, () => 2000)
