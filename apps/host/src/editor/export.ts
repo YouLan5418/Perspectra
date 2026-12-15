@@ -1,4 +1,5 @@
 import type { PlayerView } from '@perspectra/frontend'
+import { parseWorldPackPlayerSlotsSource } from '@perspectra/world-pack'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { acceptsVariableValue, conditionLeaves, rulingTargets, type Scalar } from '@perspectra/world-pack/editor-fields'
 import { FrontendActions } from '../runtime/frontend-adapter.ts'
@@ -9,6 +10,7 @@ import { validateExportedEvents } from './event-options.ts'
 import { materializePresets } from './presets.ts'
 import { checkKnowledgeActivities, materializeKnowledge } from './knowledge.ts'
 import { ruleEdits, materializeRules } from './rule-source.ts'
+import { materializeInteractions, type InteractionsDraft } from './interaction-compiler.ts'
 import { materializeTables } from './encounter-tables.ts'
 import { randomUUID } from 'node:crypto'
 import {
@@ -31,10 +33,18 @@ import { LensSimulation } from '../simulation/simulation.ts'
 import { assertStep, playerControls } from './trial-controls.ts'
 export { assertStep } from './trial-controls.ts'
 import { validateInstalledPack } from '../pack-validation.ts'
-import { activityScript, generatedActivity, type EditorGraph } from './activity-graph.ts'
+import {
+  graphPorts,
+  graphReferences,
+  activityScript,
+  generatedActivity,
+  type EditorGraph,
+  type EditorGraphV2,
+} from './activity-graph.ts'
 import { inside, layoutFolder, manifest, manifestFile, packPath, readProject, validateReferences } from './project.ts'
 
 function copyEntry(source: string, target: string, name: string): void {
+  if (/^creator-tests(?:\/|$)/i.test(name)) throw new TypeError('验收用例不能声明为玩家包资源')
   const from = packPath(source, name),
     to = packPath(target, name),
     stat = lstatSync(from)
@@ -51,6 +61,7 @@ export async function buildSource(
   target: string,
   snapshot = readProject(root),
   prepare?: (stage: string) => void,
+  interactions?: InteractionsDraft,
 ) {
   const m = manifest(root),
     files = new Set<string>()
@@ -75,20 +86,37 @@ export async function buildSource(
   for (const module of snapshot.adjudications) assets.add(module.path)
   const originalManifest = readFileSync(packPath(root, manifestFile), 'utf8')
   const raw = JSON.parse(originalManifest)
-  materializeRules(root, target, assets, raw, ruleEdits(root))
+  const targets = new Set<string>()
+  for (const graph of snapshot.graphs) {
+    validateReferences(graph, snapshot)
+    if (graph.graphVersion === 2)
+      for (const node of graph.nodes) if (node.kind === 'end' && node.nextActivity) targets.add(node.nextActivity)
+  }
+  // autoStart's world is actor-scoped but has no actorId. Bind the same player slot as the host.
+  const playerId = snapshot.graphs.some(g => g.graphVersion === 2 && g.autoStart)
+    ? m.playerSlotFiles.flatMap(
+        file =>
+          parseWorldPackPlayerSlotsSource(JSON.parse(readFileSync(packPath(root, file), 'utf8')), file).playerSlots,
+      )[0]?.characterId
+    : undefined
+  const claimed = materializeInteractions(root, target, raw, assets, snapshot, interactions)
+  const handoffKey = materializeRules(root, target, assets, raw, ruleEdits(root), claimed, targets.size > 0)
   materializeTables(root, target, assets, raw)
   materializeKnowledge(root, target, raw, assets)
   if (snapshot.graphs.length && assets.has('knowledge.json')) checkKnowledgeActivities(root, snapshot.graphs)
   materializePresets(root, target, assets)
   for (const graph of snapshot.graphs) {
-    validateReferences(graph, snapshot)
     const name = activityScriptPath(graph.key),
       original = packPath(root, name)
-    const keys = new Set(graph.choices.flatMap(c => (c.ruling?.kind === 'script' ? [c.ruling.script] : [])))
+    const keys = new Set(graphReferences(graph).flatMap(c => (c.ruling?.kind === 'script' ? [c.ruling.script] : [])))
     const sources = Object.fromEntries(
       [...keys].sort().map(k => [k, readRulingScript(target, k).source.replaceAll('\r\n', '\n')]),
     )
-    const output = activityScript(graph, sources)
+    const output = activityScript(graph, sources, {
+      ...(playerId ? { playerId } : {}),
+      ...(handoffKey ? { handoffKey } : {}),
+      receives: targets.has(graph.key),
+    })
     if (Buffer.byteLength(output) > SCRIPT_SOURCE_LIMIT)
       throw new TypeError('生成的活动脚本超出运行时上限：' + graph.key)
     if (existsSync(original)) {
@@ -117,9 +145,10 @@ export async function buildSource(
       : JSON.stringify(raw, null, 2) + '\n',
   )
   prepare?.(target)
-  await validateInstalledPack(target, [])
+  const notice = await validateInstalledPack(target, [])
   await validateExportedEvents(target)
   await validateExportedPages(target)
+  return notice
 }
 export async function exportProject(source: string, destination?: string) {
   const root = realpathSync(source),
@@ -151,9 +180,9 @@ export async function playActivity(
   source: string,
   key: string,
   scenes: Record<string, string> = {},
-  operation?: string,
-  expected?: EditorGraph,
-  start: { take?: unknown; world?: unknown } = {},
+  operation?: string | string[],
+  expected?: EditorGraph | EditorGraphV2,
+  start: { take?: unknown; world?: unknown; operations?: unknown } = {},
 ) {
   const root = realpathSync(source),
     snapshot = readProject(root),
@@ -161,7 +190,21 @@ export async function playActivity(
   if (!graph) throw new TypeError('找不到可编辑活动：' + key)
   if (expected && JSON.stringify(expected) !== JSON.stringify(graph))
     throw new TypeError('草稿刚有更新，请重新读取后试玩')
-  const predicates = graph.choices.flatMap(c => conditionLeaves(c.condition))
+  const path =
+    start.operations === undefined
+      ? operation === undefined
+        ? []
+        : Array.isArray(operation)
+          ? operation
+          : [operation]
+      : start.operations
+  if (
+    (start.operations !== undefined && operation !== undefined) ||
+    !Array.isArray(path) ||
+    path.some(id => typeof id !== 'string' || !id.trim())
+  )
+    throw new TypeError('请指定单个选项或操作序列')
+  const predicates = graphReferences(graph).flatMap(c => conditionLeaves(c.condition))
   const take = start.take === undefined ? [] : start.take
   if (
     !Array.isArray(take) ||
@@ -192,25 +235,45 @@ export async function playActivity(
         for (const id of take)
           await controls.itemAction(id, 'status:take', '起点无法拿起物品，请核对玩家地点和拾取规则：' + id)
       }
-      const started = await sim.step({
-        kind: 'activity',
-        request: { activityKey: key, activityId: null, revision: 0, operation: 'start', parameters: {} },
-      })
-      assertStep(started)
-      const state = await sim.state(),
-        active = state.activities?.find(a => a.activityKey === key)
-      if (typeof active?.id !== 'string' || !Array.isArray(active.options))
-        throw new TypeError('活动未能开始，请检查开局和参与者')
-      const offered = new Set(
-        active.options.map(o => String((o as { definitionRef: { id: string } }).definitionRef.id)),
-      )
-      const checks = graph.choices.map(c => ({
-        id: c.id,
-        label: c.label,
-        condition: c.condition,
-        available: offered.has('activity:' + c.id),
-      }))
-      const ruling = graph.choices.find(c => c.id === operation)?.ruling
+      // Taking an item is itself a round and can already have started this activity.
+      const startedOnTake =
+        take.length > 0 &&
+        (await sim.state()).activities?.some(
+          a => a.activityKey === key && (a.game as WorldJsonObject | undefined)?.active === true,
+        ) === true
+      if (!startedOnTake) {
+        const started = await sim.step({
+          kind: 'activity',
+          request: { activityKey: key, activityId: null, revision: 0, operation: 'start', parameters: {} },
+        })
+        if (started.error?.includes('开始条件尚未满足') && graph.graphVersion === 2)
+          throw new TypeError(
+            graph.autoStart
+              ? '自动开始条件尚未满足，请调整推演起点的场景、物品或世界变量。'
+              : '此活动需要接力开始，请从来源活动推演。',
+          )
+        assertStep(started)
+      }
+      async function inspect() {
+        const a = (await sim.state()).activities?.find(a => a.activityKey === key)
+        const phase = String((a?.game as WorldJsonObject | undefined)?.phase ?? 'ended')
+        const offered = new Set(
+          Array.isArray(a?.options)
+            ? a.options.map(o => String((o as { definitionRef: { id: string } }).definitionRef.id))
+            : [],
+        )
+        const checks = graphPorts(graph!, phase).map(c => ({
+          id: c.id,
+          label: c.label,
+          condition: c.condition,
+          available: offered.has('activity:' + c.id),
+        }))
+        return { id: a?.id, revision: a?.revision, phase, checks }
+      }
+      let current = await inspect()
+      if (typeof current.id !== 'string') throw new TypeError('活动未能开始，请检查开局和参与者')
+      const initial = current.checks
+      const ruling = graphReferences(graph).find(c => c.id === operation)?.ruling
       const target =
         ruling &&
         rulingTargets(snapshot.rules.variables, graph.variables ?? [], key).find(
@@ -229,27 +292,64 @@ export async function playActivity(
         return typeof value === 'number' || typeof value === 'boolean' || typeof value === 'string' ? value : null
       }
       const before = player ? visibleValue(await player.view()) : null
-      const trace =
-        operation === undefined
-          ? undefined
-          : await sim.step({
-              kind: 'activity',
-              request: {
-                activityKey: key,
-                activityId: active.id,
-                revision: Number(active.revision),
-                operation,
-                parameters: {},
-              },
-            })
-      if (trace) assertStep(trace)
+      const steps = []
+      for (const id of path) {
+        if (typeof current.id !== 'string' || current.phase === 'ended')
+          throw new TypeError('活动已结束，无法继续：' + id)
+        const trace = await sim.step({
+          kind: 'activity',
+          request: {
+            activityKey: key,
+            activityId: current.id,
+            revision: Number(current.revision),
+            operation: id,
+            parameters: {},
+          },
+        })
+        const rejection = trace.lines.find(line => line.kind === 'rejected' && line.actorId === sim.playerId)
+        const resolution = trace.resolutions?.find(r => r.sourceRole === 'player' && r.accepted === false)
+        const code = (resolution?.rejection as WorldJsonObject | undefined)?.code
+        if (typeof operation === 'string' || trace.fault) assertStep(trace)
+        // The activity entrance may return a refusal as an error without committing an action event.
+        const rejectReason = trace.error ?? rejection?.text ?? (resolution ? '操作被拒绝' : undefined)
+        const fromPhase = current.phase
+        const sourceId = current.id
+        current = await inspect()
+        const nextKey = trace.lines.find(line => line.kind === 'activity' && line.operation === 'start')?.activityKey
+        // An independent nomination may also start on this round. Report only this instance's receipt.
+        let nextActivity: string | undefined
+        if (
+          nextKey &&
+          graph.graphVersion === 2 &&
+          graph.nodes.some(n => n.kind === 'end' && n.nextActivity === nextKey)
+        ) {
+          const target = (await sim.state()).activities?.find(a => a.activityKey === nextKey)
+          const receipt = (target?.game as { private?: { handoff?: string } } | undefined)?.private?.handoff
+          if (receipt === nextKey + ':' + sourceId) nextActivity = nextKey
+        }
+        steps.push({
+          ...(nextActivity ? { nextActivity } : {}),
+          operation: id,
+          fromPhase,
+          ...current,
+          lines: trace.lines,
+          ...(trace.error ? { error: trace.error } : {}),
+          ...(typeof code === 'string' ? { rejectionCode: code } : {}),
+          ...(rejectReason ? { rejectReason } : {}),
+        })
+        if (rejectReason) break
+      }
       const settlement =
         player && target ? { label: target.label, before, after: visibleValue(await player.view()) } : undefined
       return {
         graph,
-        checks,
+        ...(startedOnTake ? { startedOnTake } : {}),
+        phase: current.phase,
+        steps,
+        checks: typeof operation === 'string' ? initial : current.checks,
+        currentChecks: current.checks,
         ...(settlement ? { settlement } : {}),
-        ...(trace ? { lines: trace.lines } : {}),
+        ...(steps.length ? { lines: steps.flatMap(s => s.lines) } : {}),
         scenes,
         packHash: sim.packHash,
       }

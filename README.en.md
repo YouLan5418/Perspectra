@@ -89,7 +89,7 @@ See also: [Model protocols](docs/current/model-protocols.md) · [Launcher README
 
 ## Create your own world
 
-Creators define characters, locations, items, initial knowledge, rule scripts, activities, and stage UI using **World Pack v5**, without touching engine source code. Alongside hand-edited configs or the AI Skill, you can launch the **visual creator workbench** directly from the Launcher ("Edit Pack") or via `corepack pnpm@11.7.0 worldpack editor serve` to create casts and initial knowledge, configure character contacts, design activity flows, bind per-activity pages, and playtest opening lines immediately.
+Creators define characters, locations, items, initial knowledge, rule scripts, activities, and stage UI using **World Pack v5**, without touching engine source code. Alongside hand-edited configs or the AI Skill, you can launch the **visual creator workbench** directly from the Launcher ("Edit Pack") or via `corepack pnpm@11.7.0 worldpack editor serve` to arrange opening locations on a visual map, define codeless daily interactions and travel locks, design multi-stage activity graphs with auto-start and cross-activity handoffs, and run scripted-model playtests and automated scenario verification.
 
 Example world packs included in the repo:
 
@@ -112,7 +112,7 @@ corepack pnpm@11.7.0 worldpack preset validate 'D:\MyGame\model-preset.json' --p
 
 > `worldpack test` checks compilation and static adaptation only (`assertionsExecuted: 0`). Always create a fresh instance in the Launcher and playtest with real models afterwards.
 
-See also: [World workbench](docs/current/guides/world-workbench.md) · [Activity editor](docs/current/guides/activity-editor.md) · [World Pack v5 authoring guide](docs/current/guides/world-pack-authoring.md) · [Activities and state](docs/current/guides/activity-and-variables.md) · [Story pacing](docs/current/guides/story-pacing.md) · [Web UI](docs/current/guides/web-ui.md) · [Plugin seams](docs/current/guides/plugin-seams.md) (Chinese)
+See also: [World workbench](docs/current/guides/world-workbench.md) · [Activity editor, map, interactions and travel locks CLI](docs/current/guides/activity-editor.md) · [World Pack v5 authoring guide](docs/current/guides/world-pack-authoring.md) · [Activities and state](docs/current/guides/activity-and-variables.md) · [Story pacing](docs/current/guides/story-pacing.md) · [Web UI](docs/current/guides/web-ui.md) · [Plugin seams](docs/current/guides/plugin-seams.md) (Chinese)
 
 ## Development, docs & feedback
 

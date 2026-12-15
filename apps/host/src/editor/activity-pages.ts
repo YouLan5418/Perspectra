@@ -1,3 +1,4 @@
+import { graphPorts, graphPhases } from './activity-graph.ts'
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
 import { locked, writeAtomic } from './source-files.ts'
 import { isDeepStrictEqual } from 'node:util'
@@ -43,8 +44,8 @@ export function withDraftActivities(
     menus.set(g.key, {
       title: g.title,
       destinations: project.locations.map(l => l.id),
-      phases: ['choice'],
-      operations: g.choices.map(c => ({ id: 'activity:' + c.id, label: c.label })),
+      phases: graphPhases(g),
+      operations: graphPorts(g).map(c => ({ id: 'activity:' + c.id, label: c.label })),
     })
   return menus
 }

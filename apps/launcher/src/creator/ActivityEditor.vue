@@ -10,6 +10,9 @@ import {
   type EditorVariable,
   type LocalVariable,
 } from '@perspectra/world-pack/editor-fields'
+import ActivityFlowCanvas from './ActivityFlowCanvas.vue'
+import { newFlow, upgrade } from './activity-flow-model.ts'
+import type { EditorGraphV2 } from '../../../host/src/editor/activity-graph.ts'
 import ActivityCanvas from './ActivityCanvas.vue'
 import FlowGroupForm from './FlowGroupForm.vue'
 import ActivityReferences from './ActivityReferences.vue'
@@ -24,7 +27,10 @@ const rpgActivities = ref<ReturnType<typeof rpgBook>['activities']>([])
 const rpgKey = ref(''),
   rpgMap = computed(() => rpgActivities.value.find(a => a.key === rpgKey.value))
 const emit = defineEmits<{
-  overview: []
+  log: [lines: string[]]
+  status: [text: string, failed: boolean]
+  dock: [tab: 'refs' | 'console']
+  project: [project: EditorProject]
   definition: [reference: ActivityReference]
   script: [id: string]
   gameplay: [location: string, field?: string]
@@ -40,22 +46,35 @@ import type { playActivity } from '../../../host/src/editor/export.ts'
 
 const project = ref<EditorProject>(),
   graph = ref<EditorGraph>(),
-  base = ref<EditorGraph | null>(null)
+  base = ref<EditorGraph | EditorGraphV2 | null>(null)
+const flow = ref<EditorGraphV2>(),
+  canvas = ref<InstanceType<typeof ActivityFlowCanvas>>()
+const current = computed(() => flow.value ?? graph.value)
+const simulating = ref(false)
+watch(project, p => {
+  if (p) emit('project', p)
+})
 const selected = ref(''),
   busy = ref(false),
   message = ref(''),
   error = ref(''),
   newKey = ref(''),
   creating = ref(false)
-const drawer = ref<'' | 'properties' | 'new' | 'group' | 'library' | 'references' | 'trial'>('')
+watch(error, text => {
+  if (text) emit('status', text, true)
+})
+watch(message, text => {
+  if (text) emit('status', text, false)
+})
+const drawer = ref<'' | 'properties' | 'new' | 'group' | 'library' | 'trial'>('')
 const scope = ref(''),
   groupId = ref(''),
   addingGroup = ref(false)
 const references = computed(() =>
   project.value
     ? activityReferences(project.value, [
-        ...project.value.graphs.filter(g => g.key !== graph.value?.key),
-        ...(graph.value ? [graph.value] : []),
+        ...project.value.graphs.filter(g => g.key !== current.value?.key),
+        ...(current.value ? [current.value] : []),
       ])
     : [],
 )
@@ -113,9 +132,16 @@ function applyGroup(rows: LayoutNode[], dissolved = false) {
   drawer.value = ''
 }
 async function jumpSource(r: ActivityReference) {
-  if (graph.value?.key !== r.activity) {
+  if (current.value?.key !== r.activity) {
     await selectGraph(r.activity)
-    if (graph.value?.key !== r.activity) return
+    if (current.value?.key !== r.activity) return
+  }
+  if (flow.value) {
+    simulating.value = false
+    drawer.value = ''
+    await nextTick()
+    canvas.value?.focus(r.choice, r.field)
+    return
   }
   editNode(r.choice)
   await nextTick()
@@ -126,12 +152,20 @@ async function openTarget(r: ActivityReference) {
     error.value = '请先保存或取消变量定义'
     return
   }
+  if (r.kind === 'activity') return selectGraph(r.id)
   if (r.kind !== 'local') {
     emit('definition', r)
     return
   }
-  if (graph.value?.key !== r.scope) await selectGraph(r.scope)
-  if (graph.value?.key !== r.scope) return
+  if (current.value?.key !== r.scope) await selectGraph(r.scope)
+  if (current.value?.key !== r.scope) return
+  if (flow.value) {
+    simulating.value = false
+    drawer.value = ''
+    await nextTick()
+    canvas.value?.focus(r.id, 'local')
+    return
+  }
   const v = graph.value?.variables?.find(v => v.key === r.id)
   if (v) {
     editNode('start')
@@ -180,9 +214,15 @@ function activateRow(index: number) {
   search.value = ''
 }
 const choiceIndex = computed(() => graph.value?.choices.findIndex(c => c.id === selected.value) ?? -1)
-const dirty = computed(() => JSON.stringify(graph.value) !== JSON.stringify(base.value))
+const dirty = computed(() => !!current.value && JSON.stringify(current.value) !== JSON.stringify(base.value))
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T
-function replaceGraph(g: EditorGraph) {
+function replaceGraph(g: EditorGraph | EditorGraphV2) {
+  if ('graphVersion' in g) {
+    flow.value = clone(g)
+    graph.value = undefined
+    return
+  }
+  flow.value = undefined
   const previous = activeLeaf.value
   graph.value = clone(g)
   const rows = leaves.value
@@ -192,7 +232,9 @@ function replaceGraph(g: EditorGraph) {
   if (index !== rowIndex.value || (addingCondition.value && choice.value?.condition.kind === 'always'))
     activateRow(index)
 }
-function load(g: EditorGraph | null, key = '') {
+function load(g: EditorGraph | EditorGraphV2 | null, key = '') {
+  simulating.value = false
+  emit('log', [])
   localOrigin.value = undefined
   drawer.value = ''
   scope.value = ''
@@ -201,8 +243,8 @@ function load(g: EditorGraph | null, key = '') {
   startWorld.value = {}
   rpgKey.value = ''
   base.value = g ? clone(g) : null
-  graph.value = g ? clone(g) : { key, title: '新活动', opening: '', choices: [] }
-  selected.value = graph.value.choices[0]?.id ?? ''
+  replaceGraph(g ?? newFlow(key))
+  selected.value = graph.value?.choices[0]?.id ?? ''
   preview.value = undefined
   localDraft.value = undefined
   localRefs.value = []
@@ -235,24 +277,71 @@ async function refresh() {
   }
 }
 async function save() {
-  if (!graph.value) return
-  if (!dirty.value) {
-    await refresh()
-    const latest = project.value?.graphs.find(g => g.key === graph.value?.key)
-    if (!latest) throw new Error('此活动已被外部删除，请重新打开作品。')
-    base.value = clone(latest)
-    replaceGraph(latest)
+  const g = current.value
+  if (!g) return
+  if (localDraft.value) throw new Error('请先保存或取消正在填写的变量')
+  if (conflict.value) throw new Error('请先处理活动里的并发修改')
+  try {
+    if (dirty.value) {
+      const saved = await editorRequest<EditorGraph | EditorGraphV2>('save', { graph: g, base: base.value })
+      base.value = clone(saved)
+      replaceGraph(saved)
+      await refresh()
+    } else {
+      await refresh()
+      const latest = project.value?.graphs.find(row => row.key === g.key)
+      if (!latest) throw new Error('此活动已被外部删除，请重新打开作品。')
+      if (JSON.stringify(latest) !== JSON.stringify(g)) load(latest)
+    }
+  } catch (e) {
+    const failure = e as { status?: number; details?: Conflict }
+    if (failure.status === 409) {
+      conflict.value = failure.details
+      emit('dock', 'console')
+    }
+    throw e
+  }
+}
+function upgradeGraph() {
+  if (!graph.value || localDraft.value) return
+  replaceGraph(upgrade(graph.value))
+  drawer.value = ''
+  message.value = '已转换为多阶段草稿，保存后生效。'
+}
+async function discard() {
+  if (!window.confirm('放弃未保存的活动修改？')) return
+  await refresh()
+  const original = project.value?.graphs.find(g => g.key === current.value?.key)
+  if (original) load(original)
+  else {
+    flow.value = undefined
+    graph.value = undefined
+    base.value = null
     conflict.value = undefined
-    if (selected.value && !latest.choices.some(c => c.id === selected.value))
-      selected.value = latest.choices[0]?.id ?? ''
+    drawer.value = 'library'
+  }
+}
+async function toggleTrial() {
+  if (busy.value) return
+  if (simulating.value) {
+    simulating.value = false
     return
   }
-  const edit = { graph: graph.value, base: base.value }
-  const saved = await editorRequest<EditorGraph>('save', edit)
-  base.value = clone(saved)
-  replaceGraph(saved)
-  conflict.value = undefined
-  await refresh()
+  if (!current.value) {
+    drawer.value = 'library'
+    return
+  }
+  if (graph.value) {
+    if (openPanel('trial')) await run()
+    return
+  }
+  await work(async () => {
+    await save()
+    drawer.value = ''
+    rpgKey.value = ''
+    simulating.value = true
+    emit('dock', 'console')
+  })
 }
 async function selectGraph(key: string) {
   await work(async () => {
@@ -356,8 +445,9 @@ const localRefKey = ref('')
 async function usesOfLocal(key: string) {
   await work(async () => {
     await save()
-    localRefs.value = await editorRequest('rule-references', { kind: 'local', id: key, activity: graph.value!.key })
+    localRefs.value = await editorRequest('rule-references', { kind: 'local', id: key, activity: current.value!.key })
     localRefKey.value = key
+    if (flow.value) emit('dock', 'refs')
     message.value = localRefs.value.length ? '' : '这个活动变量尚无引用'
   })
 }
@@ -367,12 +457,20 @@ async function focusLocal(r: { section: string; id: string; choice?: string; fie
     return
   }
   if (!r.choice) return
+  if (flow.value) {
+    canvas.value?.focus(r.choice, r.field)
+    return
+  }
   editNode(r.choice)
   await nextTick()
   focusField(r.field, 'local/' + localRefKey.value)
 }
 const rulingControl = ref<InstanceType<typeof ChoiceRuling>>()
 function focusField(field: string, reference?: string) {
+  if (flow.value) {
+    canvas.value?.focus(selected.value, field)
+    return
+  }
   if (field.startsWith('condition')) {
     let index = Number(field.split('/')[1] ?? 0)
     const matches = (leaf: ConditionLeaf) =>
@@ -531,18 +629,25 @@ function toggleWorldStart(v: EditorVariable, enabled: boolean) {
   else delete values[v.key]
   startWorld.value = values
 }
-async function exportSource() {
-  await work(async () => {
-    await save()
-    const r = await editorRequest<{ directory: string }>('export')
-    message.value = '已导出到 ' + r.directory
-  })
-}
 async function reloadConflict(useLocal: boolean) {
   await work(async () => {
     const c = conflict.value,
       g = graph.value
-    if (!c || !g) return
+    if (!c) return
+    if (flow.value || (base.value && 'graphVersion' in base.value) || c.field === current.value?.key) {
+      if (!useLocal) {
+        await refresh()
+        const key = current.value!.key
+        load(project.value?.graphs.find(v => v.key === key) ?? null, key)
+      } else {
+        if (!window.confirm('将用当前完整草稿覆盖发生冲突的版本，继续保存？')) return
+        base.value = clone((c.current ?? null) as EditorGraph | EditorGraphV2 | null)
+        conflict.value = undefined
+        await save()
+      }
+      return
+    }
+    if (!g) return
     const path = c.field.split('/')
     const field = path.at(-1)!
     const id = path[1]
@@ -596,18 +701,29 @@ async function reloadConflict(useLocal: boolean) {
 }
 defineExpose({
   refresh,
+  toggleTrial,
+  simulating,
+  busy,
+  current,
+  reset: () => canvas.value?.reset(),
   async openActivity(key?: string) {
     await ready
     await refresh()
-    const record = project.value?.graphs.find(g => g.key === (key ?? graph.value?.key))
+    const record = project.value?.graphs.find(g => g.key === (key ?? current.value?.key))
     if (record) load(record)
-    if (!key) drawer.value = 'library'
+    if (!record) drawer.value = 'library'
   },
   focusField,
   async openChoice(key: string, id: string) {
     await ready
     await refresh()
     const g = project.value?.graphs.find(g => g.key === key)
+    if (g && 'graphVersion' in g) {
+      load(g)
+      selected.value = id
+      await nextTick()
+      return
+    }
     if (!g?.choices.some(c => c.id === id)) throw new Error('引用的选项已更改，请刷新后重新定位')
     load(g)
     editNode(id)
@@ -617,21 +733,48 @@ defineExpose({
     if (busy.value) throw new Error('请等当前活动操作完成')
     if (conflict.value) throw new Error('请先处理活动里的并发修改')
     if (dirty.value) await save()
+    simulating.value = false
   },
 })
 const isActive = () => props.active !== false
 let polling = false
 async function syncExternal() {
-  if (polling || document.hidden || !isActive() || busy.value || conflict.value || !project.value) return
+  if (
+    dirty.value ||
+    localDraft.value ||
+    simulating.value ||
+    polling ||
+    document.hidden ||
+    !isActive() ||
+    busy.value ||
+    conflict.value ||
+    !project.value
+  )
+    return
   polling = true
   const original = base.value,
-    prior = graph.value?.key
+    prior = current.value?.key
   try {
     const latest = await editorRequest<EditorProject>('open')
-    if (!isActive() || original !== base.value || graph.value?.key !== prior || busy.value || conflict.value) return
+    if (
+      !isActive() ||
+      original !== base.value ||
+      current.value?.key !== prior ||
+      dirty.value ||
+      localDraft.value ||
+      simulating.value ||
+      busy.value ||
+      conflict.value
+    )
+      return
     project.value = latest
     const changed = latest.graphs.find(g => g.key === prior)
     if (changed && JSON.stringify(changed) !== JSON.stringify(original)) {
+      if ('graphVersion' in changed || flow.value) {
+        load(changed)
+        message.value = '已载入外部保存的活动'
+        return
+      }
       localDraft.value = undefined
       replaceGraph(changed)
       base.value = clone(changed)
@@ -648,6 +791,7 @@ async function syncExternal() {
       if (latest.graphs[0]) load(latest.graphs[0])
       else {
         graph.value = undefined
+        flow.value = undefined
         base.value = null
         scope.value = ''
         drawer.value = 'library'
@@ -685,20 +829,39 @@ onMounted(() => {
 </script>
 <template>
   <main class="activity-editor" @keydown.esc="openPanel('')">
-    <header>
-      <div class="breadcrumb">
-        <button :disabled="busy" @click="emit('overview')">← 作品总览</button><span>/</span
-        ><b>{{ rpgMap?.title ?? graph?.title ?? '作品活动' }}</b>
-      </div>
+    <div class="strip">
       <button :disabled="busy" @click="openPanel('library')">活动目录</button>
-      <div v-if="!rpgMap" class="actions">
-        <button :disabled="busy || !graph" @click="newNode">＋ 新增节点</button>
-        <button :disabled="busy" @click="openPanel('references')">
-          引用<span v-if="references.some(r => !r.valid)"> · 有问题</span>
+      <select
+        aria-label="切换活动"
+        :disabled="busy"
+        :value="current?.key"
+        @change="selectGraph(($event.target as HTMLSelectElement).value)"
+      >
+        <option v-if="current && !project?.graphs.some(g => g.key === current?.key)" :value="current.key">
+          {{ current.title }}
+        </option>
+        <option v-for="g in project?.graphs" :value="g.key" :key="g.key">{{ g.title }} · {{ g.key }}</option>
+      </select>
+      <button
+        :disabled="busy || simulating"
+        @click="
+          () => {
+            creating = true
+            openPanel('library')
+          }
+        "
+      >
+        新建活动
+      </button>
+      <template v-if="!rpgMap">
+        <button v-if="graph" :disabled="busy" @click="newNode">新增节点</button>
+        <button v-if="graph" :disabled="busy || !!localDraft" @click="upgradeGraph">升级为多阶段节点画布</button>
+        <button :disabled="busy" @click="emit('dock', 'refs')">
+          引用{{ references.some(r => !r.valid) ? ' · 有问题' : '' }}
         </button>
-        <small>{{ graph ? (dirty ? '有未保存修改' : '草稿已保存') : '' }}</small
-        ><button
-          :disabled="busy || !graph"
+        <small>{{ current ? (dirty ? '未保存' : '已保存') : '' }}</small>
+        <button
+          :disabled="busy || !current || simulating"
           @click="
             work(async () => {
               await save()
@@ -706,18 +869,24 @@ onMounted(() => {
             })
           "
         >
-          保存草稿</button
-        ><button :disabled="busy || !graph" @click="exportSource">导出源包</button
-        ><button class="primary" :disabled="busy || !graph" @click="openPanel('trial') && run()">试玩活动</button>
-      </div>
-    </header>
-    <p v-if="error" role="alert" class="notice">{{ error }}</p>
-    <div v-if="conflict" class="notice">
-      我的输入 {{ conflict.proposed }}　已保存 {{ conflict.current }}
-      <button @click="reloadConflict(true)">保留我的输入</button
-      ><button @click="reloadConflict(false)">采用已保存版本</button>
+          保存草稿
+        </button>
+        <button v-if="dirty && !simulating" :disabled="busy" @click="work(discard)">放弃修改</button>
+        <button v-if="graph" :disabled="busy" @click="toggleTrial">试玩活动</button>
+      </template>
     </div>
-    <p v-if="message || busy" role="status" class="notice">{{ busy ? '正在处理…' : message }}</p>
+    <Teleport to="#studio-issues" v-if="active && conflict">
+      <details>
+        <summary>并发冲突 · {{ conflict.field }}</summary>
+        我的输入 {{ conflict.proposed }}　已保存 {{ conflict.current }}
+      </details>
+      <button :disabled="busy" @click="reloadConflict(true)">保留我的输入</button>
+      <button :disabled="busy" @click="reloadConflict(false)">采用已保存版本</button>
+    </Teleport>
+    <Teleport to="#studio-refs" v-if="active">
+      <button v-for="r in localRefs" :key="r.id + r.field + r.choice" @click="focusLocal(r)">{{ r.label }}</button>
+      <ActivityReferences :rows="references" :activity="current?.key ?? ''" @source="jumpSource" @target="openTarget" />
+    </Teleport>
     <fieldset :disabled="busy" class="workspace">
       <aside v-if="drawer === 'library'" aria-label="活动目录">
         <div class="drawer-head">
@@ -727,7 +896,7 @@ onMounted(() => {
         <button
           v-for="g in project?.graphs"
           :key="g.key"
-          :aria-pressed="!rpgMap && g.key === graph?.key"
+          :aria-pressed="!rpgMap && g.key === current?.key"
           @click="selectGraph(g.key)"
         >
           {{ g.title }}
@@ -756,6 +925,21 @@ onMounted(() => {
         <h1>{{ rpgMap.title }}</h1>
         <RpgCueFlow :rows="rpgMap.cues" @select="i => emit('gameplay', rpgMap!.location, 'cue-' + i)" />
       </section>
+      <ActivityFlowCanvas
+        v-else-if="flow && project"
+        :key="flow.key"
+        ref="canvas"
+        :graph="flow"
+        :project="project"
+        :busy="busy"
+        :simulating="simulating"
+        @open="selectGraph"
+        @busy="busy = $event"
+        @error="text => emit('status', text, true)"
+        @log="emit('log', $event)"
+        @uses="usesOfLocal"
+        @script="emit('script', $event)"
+      />
       <ActivityCanvas
         v-else-if="graph"
         :graph="graph"
@@ -792,13 +976,7 @@ onMounted(() => {
           @dissolve="rows => applyGroup(rows, true)"
         />
       </aside>
-      <aside v-if="drawer === 'references'" aria-label="引用">
-        <div class="drawer-head">
-          <h2>引用</h2>
-          <button @click="openPanel('')">关闭</button>
-        </div>
-        <ActivityReferences :rows="references" :activity="graph?.key ?? ''" @source="jumpSource" @target="openTarget" />
-      </aside>
+
       <aside v-if="graph && !rpgMap && drawer === 'properties'" aria-label="节点属性">
         <div class="drawer-head">
           <h2>{{ choice ? '选项属性' : '活动属性' }}</h2>
@@ -1018,64 +1196,15 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   position: relative;
-  height: 100dvh;
-  color: #242424;
-  background: white;
-  font:
-    14px/1.5 'Source Sans 3',
-    'Microsoft YaHei UI',
-    sans-serif;
+  height: 100%;
 }
-header,
 .actions,
-.breadcrumb,
 .drawer-head,
 .check {
   display: flex;
   gap: 8px;
   align-items: center;
   flex-wrap: wrap;
-}
-header {
-  min-height: 54px;
-  box-sizing: border-box;
-  padding: 9px 16px;
-  border-bottom: 1px solid #ccc;
-  background: white;
-}
-.actions {
-  margin-left: auto;
-}
-.breadcrumb b {
-  font-size: 17px;
-}
-.breadcrumb span,
-small {
-  color: #666;
-}
-button,
-input,
-select,
-textarea {
-  font: inherit;
-  color: inherit;
-  background: white;
-  border: 1px solid #bbb;
-  border-radius: 3px;
-  padding: 6px 9px;
-  box-sizing: border-box;
-}
-button {
-  cursor: pointer;
-}
-button:disabled {
-  opacity: 0.5;
-}
-button[aria-pressed='true'],
-button.primary {
-  color: white;
-  background: #242424;
-  border-color: #242424;
 }
 .workspace {
   position: relative;
@@ -1096,11 +1225,10 @@ aside {
   inset: 0 0 0 auto;
   width: min(390px, 100%);
   box-sizing: border-box;
-  background: white;
+  background: var(--panel);
   border-left: 1px solid #c7c7c7;
   padding: 12px 18px;
   overflow: auto;
-  box-shadow: -4px 0 15px #0001;
 }
 aside label {
   display: block;
@@ -1129,7 +1257,7 @@ aside[aria-label='活动目录'] > button {
   justify-content: space-between;
   position: sticky;
   top: -12px;
-  background: white;
+  background: var(--panel);
   z-index: 1;
   padding: 6px 0 10px;
   border-bottom: 1px solid #ddd;
@@ -1143,33 +1271,7 @@ aside[aria-label='活动目录'] > button {
   padding: 9px 0;
   border-top: 1px solid #ddd;
 }
-.notice {
-  padding: 5px 16px;
-  margin: 0;
-  background: #f5f5f5;
-}
-.notice[role='alert'],
-.invalid {
-  color: #a32222;
-}
-[aria-invalid='true'] {
-  border-color: #ac2929;
-  color: #a32222;
-}
 @media (max-width: 700px) {
-  header {
-    gap: 4px;
-    padding: 6px;
-  }
-  .actions {
-    margin-left: 0;
-  }
-  .actions small {
-    display: none;
-  }
-  button {
-    padding: 4px 7px;
-  }
   aside {
     width: min(350px, 93vw);
   }

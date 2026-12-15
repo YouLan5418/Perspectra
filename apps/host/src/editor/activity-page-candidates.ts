@@ -1,3 +1,4 @@
+import { graphPorts, graphPhases } from './activity-graph.ts'
 import { readFileSync, realpathSync } from 'node:fs'
 import type { PlayerView } from '@perspectra/frontend'
 import type { PageField, PageStep } from '../runtime/activity-page-rules.ts'
@@ -66,7 +67,10 @@ export async function activityPageCandidates(source: string, body: Record<string
   const project = readProject(root),
     graph = project.graphs.find(g => g.key === key)
   const menu = graph
-    ? { phases: ['choice'], operations: graph.choices.map(c => ({ id: 'activity:' + c.id, label: c.label })) }
+    ? {
+        phases: graphPhases(graph),
+        operations: graphPorts(graph).map(c => ({ id: 'activity:' + c.id, label: c.label })),
+      }
     : withDraftActivities(root, await packActivityCatalog(root), project).get(key)
   if (!menu) throw new TypeError('找不到当前活动')
   const fields: PageFieldChoice[] = [

@@ -3,6 +3,9 @@ import { activityReferences } from './activity-references.ts'
 import { itemUses } from './item-uses.ts'
 import {
   interactionScript,
+  interactionsDraft,
+  saveInteractionsDraft,
+  ejectInteractions,
   saveInteractionScript,
   assistInteractionScript,
   draftInteraction,
@@ -39,14 +42,22 @@ import { playPresets } from './preset-play.ts'
 import { knowledgeBook, knowledgeCandidates, knowledgeReferences, saveKnowledge, assistKnowledge } from './knowledge.ts'
 import { playKnowledge } from './knowledge-play.ts'
 import { ruleCandidates, ruleReferences, saveRule, assistRule } from './rules.ts'
-import { parseGraph } from './activity-graph.ts'
+import { graphPorts, parseGraph } from './activity-graph.ts'
 import { exportProject, playActivity, playRules } from './export.ts'
 import { manifest, readProject, saveGraph } from './project.ts'
 import { assistActivity, applyAssistantChanges } from './assistant.ts'
-import { worldRecords, queryRecords, saveRecord, saveLocationOpening } from './world-records.ts'
+import {
+  worldRecords,
+  queryRecords,
+  saveRecord,
+  saveLocationOpening,
+  placeCharacter,
+  setLocationOpeningActive,
+} from './world-records.ts'
 import { assistRecord, previewOpening } from './workspace.ts'
 import { fields } from '@perspectra/world-pack/editor-fields'
 import { encounterTables, saveTables, previewTable, tableReferences } from './encounter-tables.ts'
+import { testsBook, saveTest, deleteTest, runTests, exportTests } from './tests.ts'
 
 /** The browser and agent CLI both call these operations. */
 export async function editorCommand(
@@ -56,12 +67,28 @@ export async function editorCommand(
   signal?: AbortSignal,
 ) {
   switch (body.operation) {
+    case 'tests-book':
+      return testsBook(root)
+    case 'tests-save':
+      return saveTest(root, body)
+    case 'tests-delete':
+      return deleteTest(root, body)
+    case 'tests-run':
+      return runTests(root, body.ids, signal)
+    case 'tests-export':
+      return exportTests(root, destination)
     case 'tables':
       return encounterTables(root)
     case 'tables-save':
       return saveTables(root, body)
     case 'tables-preview':
       return previewTable(root, body)
+    case 'interactions-draft':
+      return interactionsDraft(root)
+    case 'interactions-draft-save':
+      return saveInteractionsDraft(root, body, signal)
+    case 'interactions-eject':
+      return ejectInteractions(root, body, signal)
     case 'interaction-script':
       return interactionScript(root)
     case 'interaction-script-save':
@@ -211,6 +238,10 @@ export async function editorCommand(
       return queryRecords(root, body)
     case 'record-save':
       return saveRecord(root, body)
+    case 'place-character':
+      return placeCharacter(root, body)
+    case 'location-opening-active':
+      return setLocationOpeningActive(root, body)
     case 'location-opening-save':
       return saveLocationOpening(root, body)
     case 'record-assist':
@@ -222,7 +253,7 @@ export async function editorCommand(
       const m = manifest(root)
       return {
         version: m.packVersion,
-        activities: project.graphs.map(({ key, title, choices }) => ({ key, title, count: choices.length })),
+        activities: project.graphs.map(g => ({ key: g.key, title: g.title, count: graphPorts(g).length })),
         scripts: project.scripts,
         cover: assetTarget('cover', '', stageArtFiles(root)).path,
       }
@@ -262,7 +293,7 @@ export async function editorCommand(
         scenes as Record<string, string>,
         body.choice,
         body.expected === undefined ? undefined : parseGraph(body.expected),
-        { take: body.take, world: body.world },
+        { take: body.take, world: body.world, operations: body.operations },
       )
     }
     default:

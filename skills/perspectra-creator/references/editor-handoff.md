@@ -15,6 +15,10 @@
 
 下列命令前缀为 `worldpack.cmd editor`。每个请求都是 UTF-8 JSON 文件。先查 `overview <作品>`、`records <作品>`、`open <作品>`。角色、地点等候选用 `candidates`，基础引用用 `references`，活动条件和结果的引用用 `activity-references`。这些查询和编辑器使用相同的稳定 ID。
 
+开局地图先查 `records`，仅在 `sceneMode=managed` 时将 `sceneBase` 作为 `base` 传给 `place-character`（characterId、locationId）或 `location-opening-active`（locationId、active）。用返回的新版本继续编辑。多阶段图使用 `graphVersion: 2`，保留 nodes、edges 和 entryStageId，使用 `play` 的 `operations` 逐步推演。日常交互与通行锁先读 `interactions-draft`，以 `{base,draft}` 调用 `interactions-draft-save`，经 `export` 编译。遇到 handwritten 保留作者脚本。仅在作者要求转为手写时用 `interactions-eject`，该操作会迁移所用的托管变量声明并移除交互草稿。
+
+v2 图可设 `"autoStart":{"condition":{"kind":"held","ref":"entity:note"},"once":true}`。入口条件禁用 local，默认只在没有开始记录时触发，手动开始也要满足。接力先保存包内另一个 v2 图，再在来源 end 节点写 `"nextActivity":"目标键"`。每次新接力可以独立启动目标。未设自动条件的目标可用 `"handoffOnly":true` 限制手动入口。用 `activity-references` 按 `kind: "activity"` 查询来源，用自动化用例在来源结束步断言 `expect.started` 等于目标键，再追加目标操作。
+
 新建图用 `save <作品> <请求文件>`。下面这份请求可以原样运行，再改成作者的故事。
 
 ```json

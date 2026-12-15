@@ -888,6 +888,7 @@
         "referencesTo",
         "rulingTargets",
         "sceneBindingIssues",
+        "sceneManagementStatus",
         "sections",
         "variableCandidates",
         "variableKey"
@@ -912,6 +913,7 @@
         "referencesTo",
         "rulingTargets",
         "sceneBindingIssues",
+        "sceneManagementStatus",
         "sections",
         "variableCandidates",
         "variableKey"

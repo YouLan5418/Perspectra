@@ -1,0 +1,703 @@
+/* Loaded exclusively by the world-pack workbench, separate from the playtest console. */
+.workbook {
+  --work-ink: #e3e3e3;
+  --work-muted: #acacac;
+  --work-line: #414141;
+  --work-mono: Consolas, monospace;
+  --panel: #2b2b2b;
+  --bar: #232323;
+  --gutter: #171717;
+  --selection: #2c5d87;
+  background: var(--gutter);
+  color: var(--work-ink);
+  color-scheme: dark;
+  font:
+    12px/1.45 'Microsoft YaHei UI',
+    'PingFang SC',
+    'Segoe UI',
+    sans-serif;
+  height: 100dvh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  accent-color: #5192cf;
+  scrollbar-color: #555 transparent;
+  scrollbar-width: thin;
+}
+.workbook :is(button, input, select, textarea) {
+  font: inherit;
+}
+.workbook button:not(.port),
+.workbook :is(input:not([type='checkbox'], [type='radio']), select, textarea) {
+  border: 1px solid #454545 !important;
+  border-radius: 2px !important;
+  color: #e5e5e5 !important;
+  box-shadow: none !important;
+  min-width: 0;
+  max-width: 100%;
+  background: #202020 !important;
+  padding: 3px 7px !important;
+  line-height: 1.45;
+}
+.workbook input:is([type='checkbox'], [type='radio']) {
+  accent-color: #5797d1 !important;
+  width: 14px !important;
+  height: 14px;
+  vertical-align: middle;
+}
+.workbook select,
+.workbook input:not([type='checkbox'], [type='radio'], [type='file']) {
+  min-height: 24px;
+}
+.workbook button:not(.port) {
+  background: #363636 !important;
+  cursor: pointer;
+}
+.workbook button:not(.port):enabled:hover {
+  background: #464646 !important;
+  color: white !important;
+}
+.workbook button:is(.primary, [aria-pressed='true'], [aria-current='page']):not(.port) {
+  background: var(--selection) !important;
+  border-color: #3978ac !important;
+  color: white !important;
+}
+.workbook button:disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+.workbook :focus-visible {
+  outline: 1px solid #7bb6ea;
+  outline-offset: 1px;
+}
+.workbook small,
+.workbook em {
+  font-size: 11px;
+  color: var(--work-muted) !important;
+}
+.workbook [role='alert'],
+.workbook .warning,
+.workbook .invalid,
+.workbook .location-warning {
+  color: #ffac92 !important;
+}
+.workbook [aria-invalid='true'] {
+  outline: 1px solid #cd775c;
+}
+.workbook a {
+  color: #92cafa !important;
+  text-decoration: underline;
+}
+.workbook .lucide {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  vertical-align: -2px;
+  flex-shrink: 0;
+  stroke-width: 1.65;
+}
+.workbook button:not([aria-label]) > .lucide,
+.workbook summary > .lucide {
+  margin-right: 5px;
+}
+.workbook summary {
+  cursor: pointer;
+}
+.workbook .line,
+.studio-top,
+.studio-tabs,
+.studio-status,
+.strip {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 5px;
+}
+.studio-top,
+.strip,
+.studio-tabs,
+.studio-status {
+  white-space: nowrap;
+  flex: none;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.studio-top {
+  min-height: 38px;
+  padding: 5px 8px;
+  background: var(--bar);
+  border-bottom: 1px solid var(--gutter);
+}
+.studio-top > .line:not(.play-controls) {
+  flex: 1;
+}
+.studio-top .top-actions {
+  justify-content: flex-end;
+}
+.studio-top .play-controls {
+  gap: 1px;
+}
+.studio-top button,
+.strip > * {
+  flex-shrink: 0;
+}
+.workbook .studio-top .project {
+  background: transparent !important;
+  border-color: transparent !important;
+  font-weight: 600;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.studio-body,
+.studio-viewport,
+.canvas-column,
+.outliner {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.studio-body,
+.studio-split {
+  gap: 3px;
+}
+.studio-split {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  position: relative;
+}
+.studio-viewport,
+.outliner,
+.studio-dock,
+.studio-content,
+.workbook .dialog,
+.workbook .home {
+  background: var(--panel);
+}
+.studio-tabs {
+  background: var(--bar);
+  gap: 0;
+  border-bottom: 1px solid var(--gutter);
+}
+.workbook .studio-tabs button:not(.port) {
+  background: transparent !important;
+  border: 0 !important;
+  border-right: 1px solid #151515 !important;
+  border-radius: 0 !important;
+  min-height: 30px;
+  padding: 5px 13px !important;
+  flex: none;
+  color: #bbb !important;
+}
+.workbook .studio-tabs button[aria-current='page']:not(.port) {
+  background: var(--panel) !important;
+  box-shadow: inset 0 2px #669ed1 !important;
+  color: #fff !important;
+}
+.workbook .strip {
+  background: #303030;
+  border-bottom: 1px solid #191919;
+  padding: 4px 7px;
+  min-height: 32px;
+}
+.workbook .strip select {
+  width: auto;
+  max-width: 200px;
+}
+.workbook :is(.subviews, .tree) button:not(.port):not([aria-current='page'], [aria-pressed='true']):not(:hover) {
+  background: transparent !important;
+  border-color: transparent !important;
+}
+.outliner {
+  flex: 0 0 clamp(184px, 16vw, 250px);
+}
+.outliner h3,
+.studio-inspector h3:first-child {
+  padding: 6px 10px;
+  font-weight: 600;
+  background: #303030;
+  border-bottom: 1px solid var(--gutter);
+  margin: 0;
+}
+.workbook .outliner label {
+  display: flex;
+  margin: 6px;
+  gap: 5px;
+}
+.workbook .outliner label input {
+  width: 100%;
+}
+.tree {
+  overflow: auto;
+  padding-bottom: 20px;
+}
+.workbook .tree details {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.tree summary {
+  padding: 5px 8px;
+  font-weight: 500;
+  background: #303030;
+  border-top: 1px solid #393939;
+}
+.tree summary small {
+  float: right;
+}
+.workbook .tree button:not(.port) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  text-align: left;
+  border-radius: 0 !important;
+  padding: 3px 10px 3px 33px !important;
+  gap: 8px;
+}
+.tree button span,
+.studio-status span,
+.canvas-node :is(span, b, .meta) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.studio-content {
+  flex: 1;
+  overflow: auto;
+  min-height: 0;
+}
+.studio-content > .activities {
+  height: 100%;
+  min-width: 0;
+}
+.studio-content.records {
+  display: grid;
+  grid-template-columns: minmax(215px, 24%) 1fr;
+}
+.records > .register,
+.records > .inspector {
+  overflow: auto;
+  min-height: 0;
+}
+.workbook .studio-content.records .register {
+  padding: 12px 9px;
+}
+.workbook .studio-content.records .inspector {
+  padding: 16px;
+}
+.workbook .studio-content.records h2 {
+  font-size: 14px;
+}
+.studio-dock {
+  flex: none;
+}
+.studio-dock .collapse-dock {
+  margin-left: auto;
+}
+.dock-scroll {
+  height: clamp(88px, 19vh, 250px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 5px 12px;
+  user-select: text;
+}
+.dock-scroll p {
+  white-space: pre-wrap;
+  padding: 3px 0;
+  border-bottom: 1px solid #383838;
+}
+.dock-scroll .row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 5px 0;
+  border-color: #444;
+}
+#studio-refs label {
+  display: inline-flex;
+  align-items: center;
+  margin: 3px 10px 3px 0;
+  gap: 6px;
+}
+#studio-refs input[type='search'] {
+  width: 210px;
+}
+.workbook .studio-status {
+  justify-content: space-between;
+  background: var(--bar);
+  height: 22px;
+  padding: 0 10px;
+  color: #bfbfbf;
+  font-size: 11px;
+}
+.workbook :is(.home, .dialog) {
+  width: min(620px, 95vw);
+  overflow: auto;
+}
+.workbook .entry button:not(.port) {
+  padding: 20px !important;
+}
+.workbook .dialog input {
+  display: block;
+  width: 100%;
+}
+.workbook .dialog .transcript {
+  white-space: pre-wrap;
+}
+/* Older form editors have local light palettes. Preserve their layouts and media previews. */
+.workbook
+  :is(.legacy, .interactions, .workspace > aside, .studio-inspector)
+  :is(
+    section,
+    div,
+    aside,
+    article,
+    main,
+    details,
+    summary,
+    header,
+    nav,
+    fieldset,
+    label,
+    form,
+    pre,
+    code,
+    table,
+    td,
+    th,
+    footer,
+    li
+  ),
+.workbook
+  :is(
+    .legacy,
+    .interactions,
+    .activity-editor,
+    .workspace > aside,
+    .studio-inspector,
+    .legacy > .register,
+    .legacy > .inspector,
+    .workspace > .sheet,
+    .sheet > .path
+  ) {
+  background-color: var(--panel) !important;
+  border-color: var(--work-line) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  color: var(--work-ink) !important;
+}
+.workbook
+  :is(.legacy, .interactions, .workspace > aside, .studio-inspector, .sheet)
+  :is(span, b, strong, h1, h2, h3, h4, p:not([role='alert']), legend, dt, dd) {
+  color: inherit;
+  border-color: var(--work-line);
+}
+.workbook :is(.legacy, .interactions, .workspace > aside, .studio-inspector) :is(h2, h3) {
+  font-size: 14px;
+}
+.workbook .workspace > .sheet .viewport {
+  background-image: radial-gradient(#444 1px, transparent 1px);
+}
+.workbook .workspace > .sheet .node {
+  padding: 8px 12px !important;
+}
+.workbook .activity-editor {
+  font: inherit;
+}
+.workbook .workspace {
+  overflow: hidden;
+  position: relative;
+}
+.workspace > .canvas-layout {
+  position: absolute;
+  inset: 0;
+}
+.canvas-layout {
+  display: flex;
+  flex: 1;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--gutter);
+  gap: 3px;
+}
+.canvas-column {
+  background: var(--panel);
+}
+.workbook .studio-inspector {
+  flex: 0 0 clamp(280px, 23vw, 360px);
+  min-width: 0;
+  overflow: auto;
+  padding: 0 10px 24px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.workbook .studio-inspector h3:first-child {
+  margin: 0 -10px 6px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+}
+.workbook .studio-inspector details {
+  margin: 5px 0;
+  padding: 0;
+  border: 0;
+}
+.workbook .studio-inspector summary {
+  background: #353535 !important;
+  border-block: 1px solid #424242 !important;
+  margin: 4px -10px;
+  padding: 5px 10px;
+  font-weight: 600;
+}
+.workbook .studio-inspector details details summary {
+  background: #303030 !important;
+  font-weight: 400;
+}
+.workbook .studio-inspector label {
+  display: grid;
+  grid-template-columns: minmax(77px, 32%) minmax(0, 1fr);
+  gap: 6px;
+  align-items: center;
+  margin: 6px 0;
+  font-size: 12px;
+}
+.workbook .studio-inspector :is(input:not([type='checkbox']), select, textarea) {
+  width: 100%;
+}
+.workbook .studio-inspector :is(.line, button) {
+  margin: 3px 1px;
+}
+.workbook .studio-inspector .line > :is(button, input[type='checkbox']) {
+  flex-shrink: 0;
+}
+.workbook .studio-inspector .line > :is(input, select) {
+  flex: 1;
+}
+.workbook .studio-inspector :is(.ruling, .stage-editor, .placed) {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: block;
+}
+.workbook .studio-inspector .stage-editor label {
+  display: block;
+}
+.workbook .studio-inspector .stage-editor img {
+  max-width: 100%;
+}
+.wires {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+  fill: none;
+}
+.wires path {
+  stroke: #929292;
+  stroke-width: 2;
+  fill: none;
+}
+.wires .picked path,
+.wires .pending {
+  stroke: #7cb9f0;
+  stroke-width: 3;
+}
+.wires .lit path {
+  stroke: #74dc9e;
+  stroke-width: 3;
+}
+.wires path.hit {
+  stroke: transparent;
+  stroke-width: 16;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+.wires g:hover path:not(.hit) {
+  stroke: #add6ff;
+}
+.wires.map-wires path {
+  stroke: #c39a57;
+  stroke-dasharray: 5 3;
+}
+.canvas-node {
+  position: absolute;
+  background: #303030;
+  border-top: 2px solid var(--kind);
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px #111;
+  cursor: default;
+}
+.canvas-node[data-kind='stage'] {
+  --kind: #4caf7c;
+}
+.canvas-node[data-kind='ruling'] {
+  --kind: #d99b38;
+}
+.canvas-node[data-kind='effect'] {
+  --kind: #5596d6;
+}
+.canvas-node[data-kind='auto'] {
+  --kind: #a77ad6;
+}
+.canvas-node[data-kind='end'] {
+  --kind: #cf5b5b;
+}
+.canvas-node.picked {
+  outline: 1px solid #8abcff;
+  z-index: 1;
+}
+.canvas-node.current {
+  outline: 2px solid #74dc9e;
+  z-index: 1;
+}
+.canvas-node header,
+.canvas-node .meta,
+.canvas-node button.port {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  height: 30px;
+  gap: 7px;
+}
+.canvas-node header {
+  background: #393939;
+  cursor: move;
+}
+.workbook .canvas-node header small {
+  color: var(--kind) !important;
+  flex-shrink: 0;
+}
+.canvas-node .meta {
+  display: block;
+  color: #adadad;
+  font-size: 11px;
+  line-height: 30px;
+}
+.canvas-node button.port {
+  width: 100%;
+  justify-content: flex-end;
+  height: 28px;
+  border: 0;
+  border-top: 1px solid #474747;
+  background: #303030;
+  color: #ddd;
+  cursor: pointer;
+}
+.canvas-node button.port:enabled:hover {
+  background: #414141;
+}
+.pin {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  border: 2px solid #252525;
+  border-radius: 50%;
+  width: 13px;
+  height: 13px;
+  background: var(--kind);
+  cursor: crosshair;
+}
+.pin:after {
+  content: '';
+  position: absolute;
+  inset: -6px;
+}
+.pin.input {
+  left: -7px;
+}
+.pin.output {
+  right: -7px;
+}
+.workbook .canvas-node .port.lit {
+  color: #9aefbb;
+  background: #284b37;
+}
+.port.lit .pin {
+  background: #74dc9e;
+  cursor: pointer;
+}
+.workbook .dim {
+  opacity: 0.32;
+}
+@media (max-width: 900px) {
+  .outliner {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 218px;
+    z-index: 6;
+    border-right: 3px solid var(--gutter);
+  }
+  .studio-top > .line:not(.play-controls) {
+    flex: 1 0 auto;
+  }
+  .studio-top .project {
+    max-width: 130px;
+  }
+  .workbook .studio-tabs button:not(.port) {
+    padding-inline: 8px !important;
+  }
+}
+@media (max-width: 700px) {
+  .canvas-layout {
+    flex-direction: column;
+    overflow: auto;
+  }
+  .canvas-column {
+    min-height: 295px;
+  }
+  .workbook .studio-inspector {
+    flex: 1 0 245px;
+  }
+  .studio-content.records {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(135px, 30%) 1fr;
+  }
+  .studio-status small {
+    display: none;
+  }
+  .studio-top .project {
+    max-width: 88px;
+  }
+}
+.workbook .studio-inspector h3:first-child {
+  white-space: nowrap;
+  gap: 12px;
+}
+.workbook .studio-inspector h3:first-child small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.workbook .legacy h1 {
+  font-size: 22px;
+}
+.workbook .legacy .work-identity h1 {
+  font-size: 28px;
+}
+.workbook .studio-dock .location-issues {
+  color: #ffb499;
+  background: transparent;
+}
+.workbook .studio-inspector .stage-editor fieldset {
+  min-width: 0;
+}
+.workbook .studio-inspector .stage-editor label input[type='file'] {
+  max-width: 100%;
+}
+.workbook .canvas-node .port:not(:disabled):focus-visible {
+  outline-color: #8abcff;
+}
+.workbook .studio-content .activity-editor .workspace > .rpg-map {
+  height: 100%;
+  overflow: auto;
+}

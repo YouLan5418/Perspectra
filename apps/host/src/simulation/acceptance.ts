@@ -14,7 +14,7 @@ import {
 import { LensSimulation } from './simulation.ts'
 import { digest, engineIdentity, exportDigest } from './acceptance-identity.ts'
 
-interface AcceptanceCase {
+export interface AcceptanceCase {
   id: string
   scenario: string
   required: string[]
@@ -29,6 +29,7 @@ interface Check {
 }
 interface CaseReport {
   id: string
+  blockedAt?: number
   status: Outcome
   reason?: string
   scenarioDigest?: string
@@ -79,7 +80,7 @@ function plan(row: AcceptanceCase, reason: string): CaseReport {
   return { id: row.id, status: 'not-run', reason, checks: ids.map(id => ({ id, status: 'not-run', reason })) }
 }
 
-function summarize(row: AcceptanceCase, scenario: LensScenario, result: LensScenarioResult): CaseReport {
+export function summarizeCase(row: AcceptanceCase, scenario: LensScenario, result: LensScenarioResult): CaseReport {
   const checks: Check[] = row.required.map(id => {
     const index = scenario.steps.findIndex(s => s.id === id)
     const step = result.steps[index]
@@ -100,8 +101,9 @@ function summarize(row: AcceptanceCase, scenario: LensScenario, result: LensScen
     else checks.push({ id, status: 'passed' })
   }
   const unexpected = result.steps.findIndex((step, i) => unexpectedStepError(step, scenario.steps[i]?.expect))
-  const status =
-    unexpected >= 0 || checks.some(c => c.status === 'failed')
+  const status = !row.required.length
+    ? 'insufficient'
+    : unexpected >= 0 || checks.some(c => c.status === 'failed')
       ? 'failed'
       : checks.some(c => c.status !== 'passed')
         ? 'insufficient'
@@ -109,6 +111,7 @@ function summarize(row: AcceptanceCase, scenario: LensScenario, result: LensScen
   return {
     id: row.id,
     status,
+    ...(!row.required.length ? { reason: 'no-assertions' } : {}),
     ...(unexpected >= 0 ? { reason: 'unexpected-step-error', blockedAt: unexpected } : {}),
     plannedSteps: scenario.steps.length,
     executedSteps: result.steps.length,
@@ -137,7 +140,7 @@ async function runCase(row: AcceptanceCase, directory: string, pack: string) {
     try {
       stage = 'runner-error'
       const result = await applyScenario(sim, scenario)
-      return { report: { ...summarize(row, scenario, result), scenarioDigest }, invalid: false }
+      return { report: { ...summarizeCase(row, scenario, result), scenarioDigest }, invalid: false }
     } finally {
       await sim.close()
     }

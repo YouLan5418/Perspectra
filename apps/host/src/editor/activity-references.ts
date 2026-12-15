@@ -6,7 +6,44 @@ import {
   variableCandidates,
 } from '@perspectra/world-pack/editor-fields'
 import type { EditorProject } from './project.ts'
-import type { EditorGraph } from './activity-graph.ts'
+import type { EditorGraph, EditorGraphV2, StagePort } from './activity-graph.ts'
+import type { VariableUse } from '@perspectra/world-pack/editor-fields'
+import type { ChoiceRuling } from './adjudication.ts'
+
+// Shared with the browser. Keep Node-only graph parsing and compilation out of this entry.
+interface ReferenceOwner extends StagePort {
+  autoStart?: boolean
+  nextActivity?: string
+  ruling?: ChoiceRuling
+  effect?: VariableUse
+  effectIndex?: number
+}
+export function graphReferences(graph: EditorGraph | EditorGraphV2): ReferenceOwner[] {
+  if (!('graphVersion' in graph)) return graph.choices
+  const owners = graph.nodes.flatMap<ReferenceOwner>(n => {
+    const base = { id: n.id, label: n.title, condition: { kind: 'always' } as const }
+    if (n.kind === 'stage') return n.ports
+    if (n.kind === 'ruling') return [{ ...base, ruling: n.ruling }]
+    if (n.kind === 'end') return n.nextActivity ? [{ ...base, nextActivity: n.nextActivity }] : []
+    return (n.effects ?? []).map((effect, effectIndex) => ({ ...base, effect, effectIndex }))
+  })
+  if (graph.autoStart)
+    owners.push({ id: graph.entryStageId, label: '入口', autoStart: true, condition: graph.autoStart.condition })
+  return owners
+}
+export function handoffTargets(
+  project: EditorProject,
+  key: string,
+  graphs: (EditorGraph | EditorGraphV2)[] = project.graphs,
+) {
+  return graphs.filter(
+    (g): g is EditorGraphV2 =>
+      'graphVersion' in g && g.graphVersion === 2 && g.key !== key && !project.scripts.includes(g.key),
+  )
+}
+export function effectField(owner: ReferenceOwner) {
+  return owner.effectIndex === undefined ? 'effect' : 'effects/' + owner.effectIndex
+}
 
 export interface ActivityReference {
   activity: string
@@ -14,7 +51,7 @@ export interface ActivityReference {
   source: string
   field: string
   fieldLabel: string
-  kind: 'present' | 'location' | 'held' | 'world' | 'local' | 'script'
+  kind: 'present' | 'location' | 'held' | 'world' | 'local' | 'script' | 'activity'
   id: string
   scope: string
   target: string
@@ -22,14 +59,14 @@ export interface ActivityReference {
 }
 
 /** Addresses identify the owner of a local variable and the exact member of a compound condition. */
-export function activityReferences(project: EditorProject, graphs: EditorGraph[] = project.graphs) {
+export function activityReferences(project: EditorProject, graphs: (EditorGraph | EditorGraphV2)[] = project.graphs) {
   const result: ActivityReference[] = []
   for (const graph of graphs) {
     const locals = graph.variables ?? []
     const readers = variableCandidates(project.rules.variables, locals, graph.key, 'condition')
     const writers = variableCandidates(project.rules.variables, locals, graph.key, 'effect')
     const targets = rulingTargets(project.rules.variables, locals, graph.key)
-    for (const choice of graph.choices) {
+    for (const choice of graphReferences(graph)) {
       function add(
         field: string,
         fieldLabel: string,
@@ -51,11 +88,15 @@ export function activityReferences(project: EditorProject, graphs: EditorGraph[]
           valid,
         })
       }
+      if (choice.nextActivity) {
+        const target = handoffTargets(project, graph.key, graphs).find(g => g.key === choice.nextActivity)
+        add('nextActivity', '结束后接力到活动', 'activity', choice.nextActivity, target?.title)
+      }
       for (const [i, leaf] of conditionLeaves(choice.condition).entries()) {
         if (leaf.kind === 'always') continue
         const group = 'conditions' in choice.condition
-        const field = group ? 'condition/' + i : 'condition'
-        const label = group ? '出现条件 ' + (i + 1) : '出现条件'
+        const field = (choice.autoStart ? 'autoStart' : 'condition') + (group ? '/' + i : '')
+        const label = (choice.autoStart ? '自动开始条件' : '出现条件') + (group ? ' ' + (i + 1) : '')
         if (leaf.kind === 'present' || leaf.kind === 'held' || leaf.kind === 'location' || leaf.kind === 'party') {
           const records = project[conditionCatalog[leaf.kind]]
           add(
@@ -73,7 +114,7 @@ export function activityReferences(project: EditorProject, graphs: EditorGraph[]
       if (choice.effect) {
         const e = choice.effect
         const def = writers.find(v => v.kind === e.kind && v.key === e.ref)
-        add('effect', '结果赋值', e.kind, e.ref, def?.label, !!def && acceptsVariableValue(def, e.value))
+        add(effectField(choice), '结果赋值', e.kind, e.ref, def?.label, !!def && acceptsVariableValue(def, e.value))
       }
       if (choice.ruling) {
         const r = choice.ruling

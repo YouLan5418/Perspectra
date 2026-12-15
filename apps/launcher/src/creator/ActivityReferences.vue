@@ -10,7 +10,8 @@ const filtered = computed(() =>
   props.rows.filter(r => {
     const t = target.value
     if (t && (r.kind !== t.kind || r.scope !== t.scope || r.id !== t.id)) return false
-    if (!t && !all.value && r.activity !== props.activity) return false
+    if (!t && !all.value && r.activity !== props.activity && !(r.kind === 'activity' && r.id === props.activity))
+      return false
     return [r.source, r.fieldLabel, r.target, r.id, r.activity, r.choice]
       .join(' ')
       .toLowerCase()

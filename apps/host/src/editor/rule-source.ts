@@ -94,7 +94,7 @@ function selected(root: string, file: string, plugin: string) {
   return m.assetFiles.includes(file) && m.plugins?.[plugin] ? readFileSync(packPath(root, file), 'utf8') : ''
 }
 export function ruleSources(root: string, edits = ruleEdits(root)) {
-  const status = split<EditorVariable>(statusFile, selected(root, statusFile, 'pack-scripts'))
+  const status = split<EditorVariable & { handoff?: true }>(statusFile, selected(root, statusFile, 'pack-scripts'))
   const pace = split<PaceRow>(paceFile, selected(root, paceFile, 'official-pacing'))
   const eventText = selected(root, eventFile, 'official-world-events')
   const eventBook = (eventText ? JSON.parse(eventText) : { rules: [] }) as { rules: RuleRow[]; grants?: EventGrant[] }
@@ -122,7 +122,12 @@ export function ruleSources(root: string, edits = ruleEdits(root)) {
       },
     ]
   })
-  const managed = byKey(status.rows, edits.variables, v => v.key).map(parseWorldVariable)
+  // Only an intact generated suffix can own a relay slot. Keep it out of author-editable variables.
+  const managed = byKey(
+    status.rows.filter(v => !v.handoff),
+    edits.variables,
+    v => v.key,
+  ).map(parseWorldVariable)
   if (managed.length + definitions.length > 64) throw new TypeError('基础状态声明最多 64 项')
   if (managed.some(v => definitions.some(d => d.key === v.key))) throw new TypeError('变量键已由原脚本声明')
   const variables: WorldVariable[] = [
@@ -133,7 +138,7 @@ export function ruleSources(root: string, edits = ruleEdits(root)) {
   const managedPacing = byKey(pace.rows, edits.pacing, v => v.id)
   const pacing = byKey(originalPacing, managedPacing, v => v.id)
   const events = byKey(eventBook.rules, edits.events, v => v.id)
-  return { variables, events, pacing, managed, managedPacing, status, pace, eventBook, eventText }
+  return { variables, events, pacing, managed, managedPacing, status, pace, eventBook, eventText, definitions }
 }
 export function ruleCatalog(root: string, edits = ruleEdits(root)) {
   const { variables, events, pacing } = ruleSources(root, edits)
@@ -145,8 +150,9 @@ export function materializeRules(
   assets: Set<string>,
   raw: { plugins?: Record<string, unknown> },
   edits: RuleEdits,
+  claimed = new Set<string>(),
+  handoff = false,
 ) {
-  if (!(edits.variables.length || edits.pacing.length || edits.events.length || edits.grants)) return
   const s = ruleSources(root, edits)
   function write(file: string, plugin: string, source: string) {
     const path = packPath(root, file)
@@ -164,10 +170,33 @@ export function materializeRules(
     writeFileSync(out, source)
     assets.add(file)
   }
-  if (edits.variables.length)
-    write(statusFile, 'pack-scripts', (s.status.original || defaultStatus) + suffix(statusFile, s.managed))
+  const managed = s.managed.filter(v => !claimed.has(v.key))
+  let handoffKey: string | undefined
+  if (handoff) {
+    if (managed.length + s.definitions.length >= 64)
+      throw new TypeError('活动接力需要预留 1 项基础状态声明，最多 64 项')
+    const used = new Set([...s.definitions, ...s.managed].map(v => v.key))
+    handoffKey = 'activity-handoff'
+    for (let i = 2; used.has(handoffKey) || claimed.has(handoffKey); i++) handoffKey = 'activity-handoff-' + i
+    const slot = {
+      key: handoffKey,
+      label: '活动接力',
+      type: 'string',
+      initial: '',
+      alwaysKnown: false,
+      handoff: true,
+    } as const
+    managed.push(slot)
+  }
+  if (handoff || (edits.variables.length && managed.length) || s.status.rows.some(v => v.handoff || claimed.has(v.key)))
+    write(
+      statusFile,
+      'pack-scripts',
+      (s.status.original || defaultStatus) + (managed.length ? suffix(statusFile, managed) : ''),
+    )
   if (edits.pacing.length)
     write(paceFile, 'official-pacing', (s.pace.original || defaultPace) + suffix(paceFile, s.managedPacing))
   if (edits.events.length || edits.grants)
     write(eventFile, 'official-world-events', JSON.stringify({ ...s.eventBook, rules: s.events }, null, 2) + '\n')
+  return handoffKey
 }

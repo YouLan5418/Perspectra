@@ -3,6 +3,20 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { editorRequest } from './editor-api.ts'
 import type { interactionScript } from '../../../host/src/editor/interaction-script.ts'
 
+import ManagedInteractions from './ManagedInteractions.vue'
+import type { interactionsDraft } from '../../../host/src/editor/interaction-script.ts'
+import type { EditorProject } from '../../../host/src/editor/project.ts'
+type Document = ReturnType<typeof interactionsDraft>
+const managed = ref<Document>(),
+  project = ref<EditorProject>(),
+  baseline = ref('')
+const emit = defineEmits<{ status: [text: string, failed: boolean] }>()
+function useDraft(data: Document) {
+  managed.value = data
+  baseline.value = JSON.stringify(data.draft)
+  conflict.value = false
+}
+const modified = computed(() => !!managed.value && baseline.value !== JSON.stringify(managed.value.draft))
 type Book = ReturnType<typeof interactionScript>
 const book = ref<Book>(),
   source = ref(''),
@@ -57,7 +71,37 @@ function load(b: Book) {
   error.value = b.error
 }
 async function reload() {
-  load(await editorRequest<Book>('interaction-script'))
+  const data = await editorRequest<Document>('interactions-draft')
+  preview.value = ''
+  if (data.mode === 'managed') {
+    project.value = await editorRequest<EditorProject>('open')
+    book.value = undefined
+    useDraft(data)
+  } else {
+    load(await editorRequest<Book>('interaction-script'))
+    managed.value = undefined
+  }
+}
+watch(error, text => {
+  if (text) emit('status', text, true)
+})
+watch(message, text => {
+  if (text) emit('status', text, false)
+})
+watch(
+  () => managed.value?.draft,
+  () => {
+    preview.value = ''
+    message.value = ''
+  },
+  { deep: true, flush: 'sync' },
+)
+async function eject() {
+  if (!window.confirm('保存并转换为手写源码后，无代码表格将停止托管，通行锁也不再显示在地图上。确认转换？')) return
+  await save(true)
+  await editorRequest('interactions-eject', { base: managed.value!.base })
+  await reload()
+  message.value = '已切换为手写脚本保护模式'
 }
 async function work(action: () => Promise<void>) {
   if (busy.value) return
@@ -67,12 +111,30 @@ async function work(action: () => Promise<void>) {
   try {
     await action()
   } catch (e) {
+    if ((e as { status?: number }).status === 409) conflict.value = true
     error.value = (e as Error).message
   } finally {
     busy.value = false
   }
 }
 async function save(explicit = false) {
+  if (managed.value) {
+    if (conflict.value) throw Error('交互草稿已变更，请先重新载入')
+    if (!modified.value && !explicit) return
+    try {
+      useDraft(
+        await editorRequest<Document>('interactions-draft-save', {
+          base: managed.value.base,
+          draft: managed.value.draft,
+        }),
+      )
+      message.value = '日常交互已通过预检并保存'
+    } catch (e) {
+      if ((e as { status?: number }).status === 409) conflict.value = true
+      throw e
+    }
+    return
+  }
   if (!book.value) throw Error('日常交互尚未载入')
   if (conflict.value) throw Error('源包已变化，请先重新载入')
   if (choosing.value.some(id => !responders.value[id]?.length)) throw Error('请为指定回应的操作选择至少一位角色')
@@ -114,14 +176,26 @@ onMounted(() => work(reload))
 defineExpose({
   async flush() {
     if (busy.value) throw Error('日常交互正在处理')
-    if (book.value) await save()
+    if (book.value || managed.value) await save()
   },
 })
 </script>
 <template>
-  <section class="interactions">
+  <section v-if="managed && project" class="managed-view" :inert="busy">
+    <div class="strip">
+      <small>{{ busy ? '正在处理…' : conflict ? '草稿冲突' : modified ? '未保存' : '表格托管' }}</small>
+      <button class="primary" :disabled="conflict" @click="work(() => save(true))">保存并预检</button>
+      <button :disabled="conflict" @click="work(play)">预览日常交互</button>
+      <a v-if="preview" :href="preview" target="_blank" rel="noreferrer">打开试玩窗口</a>
+      <button v-if="modified || conflict" @click="work(reload)">放弃草稿并重新载入</button>
+      <button :disabled="conflict" @click="work(eject)">转为手写源码</button>
+    </div>
+    <ManagedInteractions :draft="managed.draft" :project="project" />
+  </section>
+  <section v-else class="interactions">
     <header>
       <h2>日常交互</h2>
+      <b v-if="book">手写脚本保护模式 · 仅通过源码编辑</b>
       <span v-if="book">{{ dirty ? '有未保存修改' : book.base.enabled ? '已启用包内脚本' : '尚未启用包内脚本' }}</span>
     </header>
     <p v-if="error" role="alert">{{ error }}</p>
@@ -185,6 +259,11 @@ defineExpose({
   </section>
 </template>
 <style scoped>
+.managed-view {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
 .interactions {
   max-width: 1200px;
   padding: 18px 24px;

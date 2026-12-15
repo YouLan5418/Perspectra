@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { parseGraph, type EditorGraph } from './activity-graph.ts'
+import { isFlow, parseGraph, type EditorGraph } from './activity-graph.ts'
 import { readProject, writeGraph } from './project.ts'
 
 export type EditorAgent = 'codex' | 'claude' | 'dsh'
@@ -164,6 +164,7 @@ export async function assistActivity(
   const project = readProject(source)
   const base = project.graphs.find(g => g.key === body.key)
   if (!base) throw new TypeError('请先保存所选活动')
+  if (isFlow(base)) throw new TypeError('多阶段活动请使用节点编辑器修改')
   if (body.expected !== undefined && JSON.stringify(parseGraph(body.expected)) !== JSON.stringify(base))
     throw new TypeError('所选活动已变化，请重新读取')
   const selected = typeof body.selected === 'string' ? body.selected : ''
@@ -198,9 +199,11 @@ export async function assistActivity(
 export function applyAssistantChanges(source: string, base: EditorGraph, proposal: EditorGraph) {
   const { previous, saved } = writeGraph(source, base, proposal)
   if (!previous) throw new TypeError('原活动已不存在')
-  const changed = saved.choices
-    .filter(c => JSON.stringify(c) !== JSON.stringify(previous.choices.find(b => b.id === c.id)))
+  const after = isFlow(saved) ? [...saved.nodes, ...saved.edges] : saved.choices
+  const before = isFlow(previous) ? [...previous.nodes, ...previous.edges] : previous.choices
+  const changed = after
+    .filter(c => JSON.stringify(c) !== JSON.stringify(before.find(b => b.id === c.id)))
     .map(c => c.id)
-  const removed = previous.choices.filter(c => !saved.choices.some(p => p.id === c.id)).map(c => c.id)
+  const removed = before.filter(c => !after.some(p => p.id === c.id)).map(c => c.id)
   return { saved, changed, removed, undo: { base: saved, graph: previous } }
 }

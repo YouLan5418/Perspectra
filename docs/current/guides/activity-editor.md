@@ -82,6 +82,97 @@ export default function adjudicate(value, parameters) {
 
 ## 外部 Agent CLI
 
+### 开局地图、多阶段活动和日常交互
+
+以下接口可通过 CLI 或编辑服务调用。图形工作台的旧版单层选项表不能编辑 v2 图。命令前缀是 `corepack pnpm@11.7.0 worldpack editor`，读取用 `<命令> <源包>`，写入与试玩用 `<命令> <源包> <请求.json>`。草稿要经 `export <源包> <新目录>` 编译后才能作为 World Pack v5 运行。
+
+**开局地图**先读 `records`。仅在 `sceneMode` 为 `managed` 时将返回的 `sceneBase` 作为下次写入的 `base`。每次成功都用结果中的新值替换它，遇到冲突重新读取。自定义多场景保留原来的 `record-save`、`location-opening-save`。
+
+- `place-character` 接收 `{ "characterId": "character:companion", "locationId": "location:library", "base": "读取的 sceneBase" }`，空字符串清除初始地点。角色离开后空场景会停用，抵达已激活的地点会自动入场。
+- `location-opening-active` 接收 `{ "locationId": "location:library", "active": true, "base": "读取的 sceneBase" }`。激活时收集该处所有角色，停用时保留初始地点。
+
+**多阶段活动**沿用 `open` 和 `save`，以整张图进行并发检查。示例请求如下。
+
+```json
+{
+  "base": null,
+  "graph": {
+    "graphVersion": 2, "key": "letter", "title": "门廊来信", "entryStageId": "porch",
+    "nodes": [
+      {"kind":"stage","id":"porch","title":"门廊","description":"窗台上有封信。","ports":[{"id":"open","label":"拆信","condition":{"kind":"always"}}]},
+      {"kind":"auto","id":"unseal","title":"展开","description":"一张票根掉了出来。"},
+      {"kind":"stage","id":"ticket","title":"票根","description":"票上写着昨天的日期。","freeTalk":false,"ports":[{"id":"leave","label":"收起","condition":{"kind":"always"}}]},
+      {"kind":"end","id":"done","title":"结束"}
+    ],
+    "edges": [
+      {"id":"a","fromNode":"porch","fromPort":"open","toNode":"unseal"},
+      {"id":"b","fromNode":"unseal","fromPort":"next","toNode":"ticket"},
+      {"id":"c","fromNode":"ticket","fromPort":"leave","toNode":"done"}
+    ]
+  }
+}
+```
+
+- `stage` 的端口 ID 在全图唯一，最多共 16 个，默认允许自由发言。端口和 `effect` 可填玩家 `speech`，禁止发言或自动执行的路径不能提交玩家发言。
+- `ruling` 节点的 `ruling` 沿用选项裁定，连接 `pass` 和可选的 `reject`。拒绝未连线或直接回当前阶段会撤销这次操作的全部拟议变更。自动步骤后的裁定须接好退路。
+- `effect` 和 `auto` 都用 `next`，带 `description`、可选的 `effects` 赋值数组和 `audience`。默认 `self`，`scene` 在活动内限于活动参与者。自动步骤独立提交，最多声明 32 个。循环必须经过可交互阶段。
+- `play` 可传 `{"key":"letter","operations":["open","leave"]}`。自动步骤由 Host 推进。读取 `steps`、`phase`、`currentChecks`，拒绝时检查该步的 `rejectReason`。单步仍可使用 `choice`。
+
+#### 自动开始和跨活动接力
+
+在 v2 画布的检查器展开「自动开始条件（autoStart）」。例如希望玩家在门廊拿起开信刀时进入「门廊来信」，启用自动开始，选「持有开信刀」，再添加「位于门廊」，匹配方式选「全部满足」。对应的图字段如下。
+
+```json
+{
+  "autoStart": {
+    "condition": {
+      "kind": "all",
+      "conditions": [
+        { "kind": "location", "ref": "location:start" },
+        { "kind": "held", "ref": "entity:opener" }
+      ]
+    },
+    "once": true
+  }
+}
+```
+
+Host 在回合结算时检查入口。也可以使用始终满足、可读的公共变量、在场、独处、随队或「任意满足」。入口还没有活动局部变量。手动开始同样要满足条件。「仅自动触发一次」默认勾选，手动进入、接力进入和中途退出都会留下开始记录。取消勾选后，只要条件仍成立，结束当轮就可能再次开始。需要间隔时，可在结束前通过提交节点改变触发变量。
+
+先保存另一个 v2 活动，例如 `station`「去车站」。在「门廊来信」的结束节点选择「结束后接力到活动 → 去车站」，该节点会保存 `"nextActivity":"station"`。点击节点上的「接力 → 去车站」或检查器的「打开目标活动」即可切换画布。「引用」可反查来源，失效时回到结束节点修复，选「无」即可移除接力。不能选择自身、单阶段旧图或手写脚本。
+
+接力会结束前一活动，目标从自己的入口开始。默认允许手动打开没有独立自动条件的目标，勾选目标检查器的「仅由接力开始」可关闭手动入口（`handoffOnly: true`）。有独立自动条件时，新接力和独立条件都能启动目标，前者不受 `once` 限制。一次交接只接收一次，即使刚进入就逃离或暂停后放弃，也不会重放。再次走到来源活动的接力结局会生成新交接。
+
+含接力的包会占用一项托管公共状态，键名自动避让已有变量。默认调度下可在同一轮进入目标，已有暂停进度、手写活动竞争或作者的节奏管理仍可能推迟开始。路径推演会显示实际启动的目标。将路径存为自动化用例后，检查结束操作的 `expect.started` 并直接追加目标操作。若拿取物品时已启动，开始断言会记在拿取步骤上。用 `activity-references` 查询 `{"kind":"activity","id":"station"}` 可列出接力来源。
+
+#### 日常交互和通行锁
+
+先读 `interactions-draft`。在 `managed` 模式下以 `{ "base": "读取的 base", "draft": ... }` 调用 `interactions-draft-save`。下面是 `draft` 内容，适用于门廊便笺示例包。
+
+```json
+{
+  "version": 1,
+  "variables": [{"key":"checked","label":"查验过","type":"boolean","initial":false}],
+  "interactions": [{
+    "id":"porch:check","label":"查验门锁","targetKind":"self","allowNpc":false,
+    "when":{"kind":"location","ref":"location:start"},
+    "effects":[{"kind":"set-world-var","ref":"checked","value":true},{"kind":"emit-observation","audience":"self","text":"锁口很窄。"}],
+    "responders":"none"
+  }],
+  "travelLocks": [{
+    "id":"porch:lock","toLocationId":"location:library","showBlocked":true,
+    "condition":{"kind":"held","ref":"entity:opener"},"rejectMessage":"先拿起开信刀。"
+  }]
+}
+```
+
+可选 `group`、`npcHint`。选择 `scene-character` 可对同场角色执行 `{"kind":"transfer-item","entityId":"entity:opener","to":"target"}`，`self` 从脚下拿取，`ground` 放下。观察受众用 `self` 或 `scene`，回应机会另用 `responders` 选 `scene`、`none` 或 NPC ID 列表。通行锁可指定 `fromLocationId`，默认保留被锁目的地以便尝试并看到提示。条件支持公开变量、地点、在场、独处、持有及平铺组合，不读取活动局部状态或 RPG 队伍。
+
+变量可在草稿内声明，也可引用仅供该玩法使用的编辑器公共变量。玩法模块独立拥有这些键，不能接管隐藏变量、手写状态或与活动和事件共用的键。保存会预检临时副本。转为手写时调用 `interactions-eject`，请求只传 `base`。操作会将所用的托管变量声明移入脚本，登记清单并移除交互草稿。手改过的脚本返回 `handwritten`，继续用 `interaction-script` 编辑。
+
+### 现有命令
+
+
 以下子命令都接在 `node --import tsx apps/host/src/cli/worldpack.ts editor` 后。浏览器和命令行共用相同的读取、引用检查、保存、试玩和导出逻辑。JSON 文件使用 UTF-8。修改现有选项时保留 ID，移除后另建的选项使用新 ID，以便仍在运行的助手能识别原节点已经删除。
 
 | 命令 | 输入与结果 |

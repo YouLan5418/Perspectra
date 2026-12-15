@@ -9,7 +9,107 @@ import { runEditorAgent } from './assistant.ts'
 import { buildSource } from './export.ts'
 import { manifest, manifestFile, packPath, EditConflict } from './project.ts'
 import { acquireSourceLock, writeAtomic } from './source-files.ts'
+import { createHash } from 'node:crypto'
+import {
+  gameplayFile,
+  interactionSource,
+  interactionsFile,
+  parseInteractionsDraft,
+  responders,
+  isGeneratedGameplayScript,
+  type InteractionsDraft,
+} from './interaction-compiler.ts'
+import { ruleEdits, rulesFile, ruleSources } from './rule-source.ts'
 import { presetCandidates } from './presets.ts'
+
+export function interactionsDraft(source: string) {
+  const root = realpathSync(source)
+  const { mode, source: script, draft } = interactionSource(root)
+  const status = packPath(root, 'scripts/status.js')
+  const base = createHash('sha256')
+    .update(JSON.stringify([draft, script, manifest(root).scripts, ruleEdits(root).variables]))
+    .update(existsSync(status) ? readFileSync(status) : '')
+    .digest('hex')
+  return { mode, base, draft: draft ?? ({ version: 1, interactions: [], travelLocks: [] } as InteractionsDraft) }
+}
+
+function commitEjection(root: string, stage: string, draft: InteractionsDraft) {
+  const source = readFileSync(packPath(stage, gameplayFile), 'utf8')
+  const compiled = interactionSource(stage).generated
+  if (!compiled) throw new TypeError('预检脚本缺少生成签名')
+  const keys = new Set(compiled.draft.variables?.map(v => v.key))
+  const edits = ruleEdits(root)
+  const rules = ruleSources(root, edits)
+  const originals = new Map<string, Buffer | null>()
+  function backup(file: string) {
+    const path = packPath(root, file)
+    originals.set(file, existsSync(path) ? readFileSync(path) : null)
+  }
+  try {
+    // Move only generated declarations owned by the ejected module. Leave hand-authored status code intact.
+    if (edits.variables.some(v => keys.has(v.key))) {
+      backup(rulesFile)
+      writeAtomic(
+        root,
+        rulesFile,
+        JSON.stringify({ ...edits, variables: edits.variables.filter(v => !keys.has(v.key)) }, null, 2) + '\n',
+      )
+    }
+    if (rules.status.rows.some(v => keys.has(v.key))) {
+      backup('scripts/status.js')
+      writeAtomic(root, 'scripts/status.js', readFileSync(packPath(stage, 'scripts/status.js')))
+    }
+    backup(gameplayFile)
+    writeAtomic(root, gameplayFile, source.slice(source.indexOf('\n') + 1, source.lastIndexOf('// sha256 ')))
+    backup(manifestFile)
+    register(root, gameplayFile, {}, responders(draft))
+    backup(interactionsFile)
+    rmSync(packPath(root, interactionsFile), { force: true })
+  } catch (error) {
+    for (const [file, previous] of [...originals].reverse()) {
+      if (previous === null) rmSync(packPath(root, file), { force: true })
+      else writeAtomic(root, file, previous)
+    }
+    throw error
+  }
+}
+async function updateDraft(source: string, body: Record<string, unknown>, eject: boolean, signal?: AbortSignal) {
+  const root = realpathSync(source)
+  const release = acquireSourceLock(root)
+  try {
+    const check = () => {
+      const current = interactionsDraft(root)
+      if (current.mode === 'handwritten') throw new TypeError('已有手写玩法脚本，不能覆盖')
+      if (body.base !== current.base) throw new EditConflict(interactionsFile, body.base, current.base, body.draft)
+      return current
+    }
+    const current = check()
+    if (eject && !interactionSource(root).draft) throw new TypeError('请先保存日常交互草稿')
+    const draft = eject ? current.draft : parseInteractionsDraft(body.draft)
+    const stage = mkdtempSync(join(tmpdir(), 'perspectra-interaction-draft-'))
+    try {
+      await buildSource(root, stage, undefined, undefined, draft)
+      signal?.throwIfAborted()
+      const sim = await LensSimulation.open(stage)
+      await sim.close()
+      signal?.throwIfAborted()
+      check()
+      if (eject) commitEjection(root, stage, draft)
+      else writeAtomic(root, interactionsFile, JSON.stringify(draft, null, 2) + '\n')
+      return interactionsDraft(root)
+    } finally {
+      rmSync(stage, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })
+    }
+  } finally {
+    release()
+  }
+}
+export function saveInteractionsDraft(source: string, body: Record<string, unknown>, signal?: AbortSignal) {
+  return updateDraft(source, body, false, signal)
+}
+export function ejectInteractions(source: string, body: Record<string, unknown>, signal?: AbortSignal) {
+  return updateDraft(source, body, true, signal)
+}
 
 const blank = `module.exports = {
   id: 'pack-interactions',
@@ -108,6 +208,11 @@ export async function saveInteractionScript(sourceRoot: string, body: Record<str
   const release = acquireSourceLock(root)
   try {
     const before = current(root)
+    if (
+      existsSync(packPath(root, interactionsFile)) ||
+      (before.source !== null && isGeneratedGameplayScript(before.source))
+    )
+      throw new TypeError('请先将图形化日常交互转为手写脚本')
     const responders = body.responders === undefined ? before.responders : body.responders
     if (!responders || typeof responders !== 'object' || Array.isArray(responders))
       throw new TypeError('回应配置需要按操作 ID 填写')

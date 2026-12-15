@@ -1,5 +1,5 @@
 import { realpathSync } from 'node:fs'
-import { conditionReferences } from './activity-graph.ts'
+import { graphPorts, conditionReferences } from './activity-graph.ts'
 import { readProject } from './project.ts'
 import { knowledgeReferences } from './knowledge.ts'
 import { pageBindings } from './activity-pages.ts'
@@ -50,7 +50,7 @@ export function itemUses(source: string, id: unknown) {
     if (Object.hasOwn(config?.[kind] ?? {}, item.id))
       uses.push({ section: 'item', id: item.id, field: kind, label: 'RPG · ' + label })
   for (const g of project.graphs)
-    for (const choice of g.choices)
+    for (const choice of graphPorts(g))
       for (const { use, field, label } of conditionReferences(choice.condition))
         if (use.kind === 'held' && use.ref === item.id)
           uses.push({

@@ -97,6 +97,10 @@ export async function startEditorServer(packPath: string, options: EditorServerO
             ? previewRpg
             : previewActivityPage
       const preview = await open(path, body, signal)
+      if (signal.aborted) {
+        await preview.close()
+        signal.throwIfAborted()
+      }
       const previous = previews.get(path)
       previews.set(path, preview)
       await previous?.close()

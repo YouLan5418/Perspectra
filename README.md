@@ -89,7 +89,7 @@ corepack pnpm@11.7.0 experience:web `
 
 ## 创作自己的世界
 
-创作者通过 **World Pack v5** 编写角色、地点、物品、初始认知、规则脚本、活动和舞台前端，无需修改引擎源码。除了手写配置或借助 AI Skill，现在也可以直接从 Launcher 点“包编辑”（或运行 `corepack pnpm@11.7.0 worldpack editor serve`）进入**可视化创作工作台**，创建人物与开局认知、配置角色通讯录、编排活动流程、绑定活动专属页面并直接试玩第一句对白。
+创作者通过 **World Pack v5** 编写角色、地点、物品、初始认知、规则脚本、活动和舞台前端，无需修改引擎源码。除了手写配置或借助 AI Skill，现在也可以直接从 Launcher 点“包编辑”（或运行 `corepack pnpm@11.7.0 worldpack editor serve`）进入**可视化创作工作台**，在空间沙盘拖放开局、用无代码表格配置日常交互与通行锁、用多阶段节点画布编排活动与跨活动接力，并用桩模型自由试玩或一键跑完自动化验收断言。
 
 可以直接参考仓库内自带的示例世界包：
 
@@ -112,7 +112,7 @@ corepack pnpm@11.7.0 worldpack preset validate 'D:\我的游戏\model-preset.jso
 
 > `worldpack test` 仅验证编译与静态适配（`assertionsExecuted: 0`），通过后仍需在 Launcher 中新建实例并用真实模型试玩验收。
 
-参考：[整包创作工作台](docs/current/guides/world-workbench.md) · [活动编辑器](docs/current/guides/activity-editor.md) · [World Pack v5 创作指南](docs/current/guides/world-pack-authoring.md) · [活动与状态](docs/current/guides/activity-and-variables.md) · [剧情节奏](docs/current/guides/story-pacing.md) · [自定义前端](docs/current/guides/web-ui.md) · [插件接口](docs/current/guides/plugin-seams.md)
+参考：[整包创作工作台](docs/current/guides/world-workbench.md) · [活动编辑器、地图与日常交互](docs/current/guides/activity-editor.md) · [World Pack v5 创作指南](docs/current/guides/world-pack-authoring.md) · [活动与状态](docs/current/guides/activity-and-variables.md) · [剧情节奏](docs/current/guides/story-pacing.md) · [自定义前端](docs/current/guides/web-ui.md) · [插件接口](docs/current/guides/plugin-seams.md)
 
 ## 开发、文档与反馈
 

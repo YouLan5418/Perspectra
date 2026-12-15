@@ -1,4 +1,5 @@
 import { projectPlayerView } from '../runtime/frontend-adapter.ts'
+import { setImmediate as yieldToRequests } from 'node:timers/promises'
 import { simulationSource } from './source.ts'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import type { HostState } from '../runtime/http-server.ts'
@@ -52,8 +53,29 @@ export interface LensScenario {
 }
 export interface LensExpectation {
   readonly text: string
-  readonly missing?: 'panel-not-captured' | 'no-request' | 'no-resolution' | 'no-offer-snapshot' | 'no-event-snapshot'
+  readonly missing?:
+    | 'panel-not-captured'
+    | 'no-request'
+    | 'no-resolution'
+    | 'no-offer-snapshot'
+    | 'no-event-snapshot'
+    | 'no-character'
   readonly ok: boolean
+}
+export interface StructuredAssertionDetail {
+  stepId?: string
+  stepIndex: number
+  assertionIndex: number
+  kind: keyof LensScenarioExpect
+  expected?: unknown
+  actual?: unknown
+  ok: boolean
+  missing?: LensExpectation['missing']
+  message: string
+}
+interface ScenarioOptions {
+  signal?: AbortSignal
+  onAssertion?: (detail: StructuredAssertionDetail) => void
 }
 export interface LensScenarioResult {
   readonly timings?: LensSimulation['timings']
@@ -329,11 +351,28 @@ async function check(
   expect: LensScenarioExpect,
   trace: LensStepTrace,
   before: HostState,
+  stepIndex: number,
+  stepId?: string,
+  observe?: ScenarioOptions['onAssertion'],
 ): Promise<LensExpectation[]> {
   const startedKeys = new Set(
     trace.lines.filter(l => l.kind === 'activity' && l.operation === 'start').map(l => l.activityKey),
   )
   const results: LensExpectation[] = []
+  function record(kind: keyof LensScenarioExpect, expected: unknown, actual: unknown, result: LensExpectation) {
+    observe?.({
+      stepIndex,
+      ...(stepId ? { stepId } : {}),
+      assertionIndex: results.length,
+      kind,
+      expected,
+      actual,
+      message: result.text,
+      ok: result.ok,
+      ...(result.missing ? { missing: result.missing } : {}),
+    })
+    results.push(result)
+  }
   if (expect.offers) {
     const after =
       expect.offers.some(o => o.at === 'after') && trace.resolutions !== undefined ? await sim.state() : undefined
@@ -348,7 +387,7 @@ async function check(
             (offer.target === undefined || option.target?.id === offer.target)
           )
         })
-      results.push({
+      record('offers', offer, present, {
         text: `玩家候选 ${show(offer)}`,
         ok: present === offer.present,
         ...(snapshot ? {} : { missing: 'no-offer-snapshot' as const }),
@@ -362,54 +401,71 @@ async function check(
       wanted.operation === undefined ? player : player.filter(result => result.operation === wanted.operation)
     const actual = candidates[0]
     const missing = !player.length || (!actual && player.some(result => result.operation === undefined))
-    results.push({
-      text: `正式裁定 ${show(wanted)}`,
-      ...(missing ? { missing: 'no-resolution' as const } : {}),
-      ok:
-        actual !== undefined &&
-        (wanted.operation === undefined || candidates.length === 1) &&
-        actual.accepted === (wanted.status === 'accepted') &&
-        (wanted.code === undefined || (actual.rejection as WorldJsonObject | undefined)?.code === wanted.code),
+    const describe = (r: WorldJsonObject) => ({
+      operation: r.operation,
+      status: r.accepted ? 'accepted' : 'rejected',
+      code: (r.rejection as WorldJsonObject | undefined)?.code,
     })
+    record(
+      'resolution',
+      wanted,
+      actual && (wanted.operation === undefined || candidates.length === 1) ? describe(actual) : player.map(describe),
+      {
+        text: `正式裁定 ${show(wanted)}`,
+        ...(missing ? { missing: 'no-resolution' as const } : {}),
+        ok:
+          actual !== undefined &&
+          (wanted.operation === undefined || candidates.length === 1) &&
+          actual.accepted === (wanted.status === 'accepted') &&
+          (wanted.code === undefined || (actual.rejection as WorldJsonObject | undefined)?.code === wanted.code),
+      },
+    )
   }
   if (expect.fault !== undefined)
-    results.push({
+    record('fault', expect.fault, trace.fault, {
       text: `插件故障 ${show(expect.fault)}`,
       ok: matchesFault(expect.fault, trace.fault),
     })
   if (expect.error !== undefined)
-    results.push({ text: `故障包含 ${expect.error}`, ok: trace.error?.includes(expect.error) === true })
+    record('error', expect.error, trace.error?.includes(expect.error) === true, {
+      text: `故障包含 ${expect.error}`,
+      ok: trace.error?.includes(expect.error) === true,
+    })
   for (const [key, contains] of [
     ['panelsContain', true],
     ['panelsExclude', false],
   ] as const)
-    for (const phrase of expect[key] ?? [])
-      results.push({
+    for (const phrase of expect[key] ?? []) {
+      const hit = trace.gameplay === undefined ? undefined : JSON.stringify(trace.gameplay).includes(phrase)
+      record(key, phrase, hit, {
         text: `玩家面板${contains ? '包含' : '不含'} ${phrase}`,
-        ok: trace.gameplay !== undefined && JSON.stringify(trace.gameplay).includes(phrase) === contains,
+        ok: hit === contains,
         ...(trace.gameplay === undefined ? { missing: 'panel-not-captured' as const } : {}),
       })
+    }
   for (const [key, contains] of [
     ['contextContains', true],
     ['contextExcludes', false],
   ] as const)
     for (const [id, phrases] of Object.entries(expect[key] ?? {})) {
       const inputs = trace.modelInputs?.filter(entry => entry.characterId === id) ?? []
-      for (const phrase of typeof phrases === 'string' ? [phrases] : phrases)
-        results.push({
+      for (const phrase of typeof phrases === 'string' ? [phrases] : phrases) {
+        const hit = inputs.length ? inputs.some(entry => JSON.stringify(entry.input).includes(phrase)) : undefined
+        record(key, { characterId: id, phrase }, hit, {
           text: `${id} 实际模型请求${contains ? '包含' : '不含'} ${phrase}`,
           ...(inputs.length ? {} : { missing: 'no-request' as const }),
-          ok: inputs.length > 0 && inputs.some(entry => JSON.stringify(entry.input).includes(phrase)) === contains,
+          ok: hit === contains,
         })
+      }
     }
   if (expect.started !== undefined)
-    results.push({
+    record('started', expect.started, startedKeys.has(expect.started), {
       text: `活动 ${expect.started} 开始了`,
       ok: startedKeys.has(expect.started),
       ...(trace.resolutions === undefined ? { missing: 'no-event-snapshot' as const } : {}),
     })
   if (expect.notStarted !== undefined)
-    results.push({
+    record('notStarted', expect.notStarted, startedKeys.has(expect.notStarted), {
       text: `活动 ${expect.notStarted} 没有开始`,
       ok: trace.resolutions !== undefined && !startedKeys.has(expect.notStarted),
       ...(trace.resolutions === undefined ? { missing: 'no-event-snapshot' as const } : {}),
@@ -419,7 +475,10 @@ async function check(
     for (const [key, wanted] of Object.entries(expect.status)) {
       const actual = statusValue(truth, key)
       const ok = show(actual) === show(wanted)
-      results.push({ text: `状态 ${key} 为 ${show(wanted)}${ok ? '' : `（实际 ${show(actual ?? '（无）')}）`}`, ok })
+      record('status', { key, value: wanted }, actual, {
+        text: `状态 ${key} 为 ${show(wanted)}${ok ? '' : `（实际 ${show(actual ?? '（无）')}）`}`,
+        ok,
+      })
     }
   }
   if (expect.knows !== undefined || expect.doesNotKnow !== undefined) {
@@ -427,27 +486,33 @@ async function check(
     const views = sim.perceived()
     const phrases = (value: string | readonly string[]) => (typeof value === 'string' ? [value] : value)
     const known = (id: string, phrase: string) => (views[id] ?? []).some(text => text.includes(phrase))
-    for (const [id, value] of Object.entries(expect.knows ?? {}))
-      for (const phrase of phrases(value)) {
-        if (views[id] === undefined) results.push({ text: `${id} 知道“${phrase}”（没有这个角色）`, ok: false })
-        else results.push({ text: `${id} 知道“${phrase}”`, ok: known(id, phrase) })
-      }
-    for (const [id, value] of Object.entries(expect.doesNotKnow ?? {}))
-      for (const phrase of phrases(value)) {
-        if (views[id] === undefined) results.push({ text: `${id} 不知道“${phrase}”（没有这个角色）`, ok: false })
-        else results.push({ text: `${id} 不知道“${phrase}”`, ok: !known(id, phrase) })
-      }
+    for (const key of ['knows', 'doesNotKnow'] as const)
+      for (const [id, value] of Object.entries(expect[key] ?? {}))
+        for (const phrase of phrases(value)) {
+          const hit = Object.hasOwn(views, id) ? known(id, phrase) : undefined
+          record(key, { characterId: id, phrase }, hit, {
+            text: `${id} ${key === 'knows' ? '知道' : '不知道'}“${phrase}”${hit === undefined ? '（没有这个角色）' : ''}`,
+            ok: hit === (key === 'knows'),
+            ...(hit === undefined ? { missing: 'no-character' as const } : {}),
+          })
+        }
   }
   return results
 }
 
 /** Runs plans and assertions on an open simulation; an unexpected step error stops the scenario. */
-export async function applyScenario(sim: LensSimulation, scenario: LensScenario): Promise<LensScenarioResult> {
+export async function applyScenario(
+  sim: LensSimulation,
+  scenario: LensScenario,
+  options: ScenarioOptions = {},
+): Promise<LensScenarioResult> {
   const started = performance.now()
   const previousExecutionMs = sim.timings.executionMs
   if (scenario.npcPlans) sim.setNpcPlans(scenario.npcPlans)
   const steps: LensScenarioResult['steps'][number][] = []
   for (const [position, scenarioStep] of scenario.steps.entries()) {
+    if (options.signal && position) await yieldToRequests()
+    options.signal?.throwIfAborted()
     const before = await sim.state()
     let trace: LensStepTrace
     try {
@@ -464,7 +529,10 @@ export async function applyScenario(sim: LensSimulation, scenario: LensScenario)
         error: cause.message,
       }
     }
-    const expectations = scenarioStep.expect ? await check(sim, scenarioStep.expect, trace, before) : undefined
+    const expectations = scenarioStep.expect
+      ? await check(sim, scenarioStep.expect, trace, before, position, scenarioStep.id, options.onAssertion)
+      : undefined
+    options.signal?.throwIfAborted()
     steps.push(expectations ? { ...trace, expectations } : trace)
     if (
       trace.error !== undefined &&
