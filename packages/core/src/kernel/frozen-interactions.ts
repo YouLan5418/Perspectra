@@ -469,17 +469,7 @@ export class FrozenInteractionRulebook {
       }),
       ...interactionHostSnapshot(manifest, context.events, context.characterId),
     })
-    // The move rule itself decides where this character may go - a target that is not a location, or the one
-    // it is standing in, is not a move - so the options are asked of it rather than restated here.
-    const destinations = manifest.locations
-      .filter(
-        location =>
-          this.#base.resolve(manifest, context.events, context.characterId, {
-            actionType: 'move',
-            parameters: { locationId: location.locationId },
-          }).status === 'accepted',
-      )
-      .map(location => ({ locationId: location.locationId, name: location.name }))
+    const destinations = this.#base.destinations(manifest, context.events, context.characterId)
     return [
       { actionType: 'speak', actionVersion: 1 },
       { actionType: 'move', actionVersion: 1, ...(destinations.length === 0 ? {} : { destinations }) },

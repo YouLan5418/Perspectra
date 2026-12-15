@@ -627,7 +627,12 @@ export class WorldApplication {
                 'onCycleEnd',
                 signal,
                 async hookSignal => {
-                  const effects = await hook.resolve(structuredClone(snapshot), cycleId, hookSignal)
+                  // Store prefixes are recursively frozen. Preserve isolation for all mutable fields.
+                  const { events, ...metadata } = snapshot
+                  const input = Object.isFrozen(events)
+                    ? { ...structuredClone(metadata), events }
+                    : structuredClone(snapshot)
+                  const effects = await hook.resolve(input, cycleId, hookSignal)
                   if (effects === undefined) return undefined
                   const value = structuredClone(effects)
                   canonicalizeWorldJson(value as unknown as WorldJsonValue)

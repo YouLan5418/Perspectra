@@ -282,6 +282,17 @@ function resolveSpeech(
 
 /** Shared deterministic speech and movement rules for Manifest v10. */
 export class SpeakMoveRulebook {
+  // Batch the same v10 move checks over known manifest locations, once per actor.
+  destinations(manifest: CompiledWorldManifest, events: readonly RulebookEvent[], characterId: string) {
+    if (!manifestUsesFrozenInteractions(manifest)) return []
+    const state = interactionFacts(events)
+    if (state.lifecycle(characterId) !== 'active') return []
+    const from = state.location(characterId)
+    return manifest.locations
+      .filter(location => location.locationId !== from)
+      .map(({ locationId, name }) => ({ locationId, name }))
+  }
+
   resolveSupported(
     manifest: CompiledWorldManifest,
     events: readonly RulebookEvent[],
