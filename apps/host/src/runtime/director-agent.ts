@@ -10,6 +10,10 @@ export interface DirectorAgentGrant {
   readonly token: string
   readonly brief: string
   readonly locations: readonly { id: string; name: string }[]
+  /** Same-grant objects and their own approved designs only while placed on authorized ground. */
+  readonly shareGroundItems?: boolean
+  /** Publicly eligible titles may reveal that a one-shot interaction is no longer open. */
+  readonly shareGroundActions?: boolean
 }
 
 export function takeDirectorAgentSettings(env: NodeJS.ProcessEnv) {
@@ -28,7 +32,10 @@ export function takeDirectorAgentSettings(env: NodeJS.ProcessEnv) {
   }
   if (
     !isJsonObject(scope) ||
-    Object.keys(scope).length !== 2 ||
+    Object.keys(scope).some(k => !['brief', 'locationIds', 'shareGroundItems', 'shareGroundActions'].includes(k)) ||
+    (Object.hasOwn(scope, 'shareGroundItems') && typeof scope.shareGroundItems !== 'boolean') ||
+    (Object.hasOwn(scope, 'shareGroundActions') && typeof scope.shareGroundActions !== 'boolean') ||
+    (scope.shareGroundActions === true && scope.shareGroundItems !== true) ||
     typeof scope.brief !== 'string' ||
     !scope.brief.trim() ||
     scope.brief.length > 1500 ||
@@ -38,7 +45,13 @@ export function takeDirectorAgentSettings(env: NodeJS.ProcessEnv) {
     !scope.locationIds.every((id: unknown) => typeof id === 'string' && id.startsWith('location:'))
   )
     throw invalid()
-  return { token, brief: scope.brief, locationIds: scope.locationIds as string[] }
+  return {
+    token,
+    brief: scope.brief,
+    locationIds: scope.locationIds as string[],
+    shareGroundItems: scope.shareGroundItems === true,
+    shareGroundActions: scope.shareGroundActions === true,
+  }
 }
 
 const shapes = {
@@ -58,7 +71,7 @@ const actionRules = {
   },
   item: '只引用本批更早的 append-entity 短名，take 与 put 必填。',
   focus:
-    '仅用于 observe。placed 要求物品仍放在指定地点，held 要求玩家持有（有 item 时默认）。无关物品的纯环境观察填 scene 并省略 item。',
+    '仅用于 observe。placed 要求物品仍在指定地点，held 要求玩家持有（有 item 时默认）。无关物品的纯环境观察填 scene 并省略 item。后续批次实际转移物品后，旧批次的原地观察和拿取入口失效。',
   after: '只引用本批先前的 compose-action 短名，完成该项后才出现。',
   choice: '同批同组短名互斥。每个操作至多完成一次，玩家可不参与。',
   observation: '操作中仅 observe 必填，描述可观察信息，不产生实物效果或安排人物行为。',
@@ -70,13 +83,20 @@ const exact = (row: Record<string, unknown>, fields: readonly string[]) =>
   Object.keys(row).length === fields.length && fields.every(k => Object.hasOwn(row, k))
 
 /** User-authored data only. Generate all persistent IDs here, resolving aliases in proposal order. */
-function resolveBatch(raw: unknown, places: Map<string, string>, composition: boolean) {
+function resolveBatch(
+  raw: unknown,
+  places: Map<string, string>,
+  composition: boolean,
+  visible: ReadonlyMap<string, string>,
+) {
   if (!Array.isArray(raw) || !raw.length || raw.length > definition.maxOperations)
     throw new DirectorInputError('请提交 1–8 项操作。')
   const namespace = 'a' + randomBytes(8).toString('hex') + '-'
-  const seen = new Set(places.keys())
+  const seen = new Set([...places.keys(), ...visible.keys()])
   const earlier = new Map<string, { kind: string; key: string }>()
+  for (const [alias, key] of visible) earlier.set(alias, { kind: 'append-entity', key })
   const additions: { id: string; name: string }[] = []
+  const objects: { key: string; name: string }[] = []
   const operations = raw.map((op, index) => {
     const label = '第 ' + (index + 1) + ' 项'
     if (
@@ -101,6 +121,7 @@ function resolveBatch(raw: unknown, places: Map<string, string>, composition: bo
     const locationId = typeof op.locationId === 'string' && places.get(op.locationId)
     if (!locationId) throw new DirectorInputError(label + '只允许引用公开地点别名或本批前面新增的地点短名。')
     const mapped: Record<string, unknown> = { ...op, key, locationId }
+    if (op.kind === 'append-entity' && typeof op.name === 'string') objects.push({ key, name: op.name })
     if (op.kind === 'compose-action') {
       for (const [field, kind] of [
         ['item', 'append-entity'],
@@ -108,6 +129,8 @@ function resolveBatch(raw: unknown, places: Map<string, string>, composition: bo
       ] as const) {
         if (!Object.hasOwn(op, field)) continue
         const ref = typeof op[field] === 'string' ? earlier.get(op[field]) : undefined
+        if (ref?.kind !== kind && field === 'item' && visible.size)
+          throw new DirectorInputError(label + '的 item 需要公开物品的 ref 或本批前面 append-entity 的短名。')
         if (ref?.kind !== kind)
           throw new DirectorInputError(label + '的 ' + field + ' 需要本批前面 ' + kind + ' 的短名。')
         mapped[field] = ref.key
@@ -116,7 +139,7 @@ function resolveBatch(raw: unknown, places: Map<string, string>, composition: bo
     earlier.set(op.key, { kind: op.kind, key })
     return mapped
   })
-  return { additions, proposal: checkedDirectorBatch({ version: 2, id: 'agent-' + randomUUID(), operations }) }
+  return { additions, objects, proposal: checkedDirectorBatch({ version: 2, id: 'agent-' + randomUUID(), operations }) }
 }
 
 type Draft = {
@@ -126,12 +149,16 @@ type Draft = {
   submitted: boolean
   request: string
   additions: { id: string; name: string }[]
+  objects: { key: string; name: string }[]
+  designs: { key: string; ground: boolean; item: string; title: string; locationId: string; description?: string }[]
   snapshot: string
 }
 
 /** A single grant, held only for this local review session. No review methods or ticket leave the Host. */
 export function directorAgent(runtime: TailRoundRuntime, grant: DirectorAgentGrant) {
   const locations = [...grant.locations]
+  const objects: Draft['objects'] = []
+  const designs: Draft['designs'] = []
   let revision = '',
     snapshot = ''
   let draft: Draft | undefined
@@ -148,6 +175,10 @@ export function directorAgent(runtime: TailRoundRuntime, grant: DirectorAgentGra
       if (publication) {
         if (publication.status === 'loaded') {
           locations.push(...draft.additions)
+          if (grant.shareGroundItems) {
+            objects.push(...draft.objects)
+            designs.push(...draft.designs)
+          }
           draft = undefined
           last = 'loaded'
         }
@@ -161,7 +192,14 @@ export function directorAgent(runtime: TailRoundRuntime, grant: DirectorAgentGra
     if (!runtime.carrierAvailable && action === 'status' && exact(input, [])) return { status: state() }
     if (!runtime.carrierAvailable) throw new DirectorInputError('当前世界正在重新加载。')
     state()
-    const info = runtime.director.inspect()
+    const sites = new Map(locations.map(({ id }, i) => [id, 'site' + (i + 1)]))
+    const info = grant.shareGroundItems
+      ? runtime.directorAgentInspection({
+          keys: objects.map(row => row.key),
+          locations: new Set(sites.keys()),
+          entrances: grant.shareGroundActions && action === 'inspect' ? designs.filter(d => d.ground) : [],
+        })
+      : runtime.director.inspect()
     const current = JSON.stringify([runtime.presentationGeneration, info.headSeq, info.revision])
     if (revision !== current) {
       revision = current
@@ -169,7 +207,34 @@ export function directorAgent(runtime: TailRoundRuntime, grant: DirectorAgentGra
       if (draft) discard('stale')
     }
     if (action === 'status' && exact(input, [])) return { status: state() }
+    const visible = new Map<string, string>()
+    const placed = info.placed
+    const publicItems = objects.flatMap(({ key, name }, i) => {
+      const site = isJsonObject(placed) && placed[key]
+      const locationId = typeof site === 'string' && sites.get(site)
+      if (!locationId) return []
+      const ref = 'object' + (i + 1)
+      visible.set(ref, key)
+      return [{ ref, name, locationId }]
+    })
     if (action === 'inspect' && exact(input, [])) {
+      const openKeys = new Set(Array.isArray(info.openKeys) ? info.openKeys : [])
+      const openAtItem = publicItems.flatMap(({ ref }) =>
+        designs
+          .filter(row => row.item === visible.get(ref) && openKeys.has(row.key))
+          .map(row => ({ item: ref, title: row.title })),
+      )
+      // Previously supplied authoring data only. Never attach a completion flag or a player observation.
+      const ownDesigns = publicItems.flatMap(({ ref }) =>
+        designs
+          .filter(row => row.item === visible.get(ref) && sites.has(row.locationId))
+          .map(({ title, locationId, description }) => ({
+            item: ref,
+            title,
+            locationId: sites.get(locationId),
+            ...(description ? { description } : {}),
+          })),
+      )
       return {
         snapshot,
         brief: grant.brief,
@@ -178,6 +243,28 @@ export function directorAgent(runtime: TailRoundRuntime, grant: DirectorAgentGra
         locations: locations.map(({ name }, i) => ({ ref: 'site' + (i + 1), name })),
         fields: info.composition === true ? { ...shapes, ...compositionFields } : shapes,
         ...(info.composition === true ? { actionRules } : {}),
+        ...(publicItems.length
+          ? {
+              publicItems,
+              ...(grant.shareGroundActions
+                ? {
+                    openAtItem,
+                    openNote:
+                      '同一授权的物品目前可在其所在地进行的拿取和原地观察。其他旧设计不能视为现在可用。此处不列持有者、角色或执行历史。',
+                  }
+                : {}),
+              ...(ownDesigns.length
+                ? {
+                    ownDesigns,
+                    designNote: '同一授权已经发布过的设计。尊重原有细节，避免重复相同玩法。它们不代表玩家已经执行。',
+                  }
+                : {}),
+              actionRules: {
+                ...actionRules,
+                item: '引用本批更早的 append-entity 短名，或 publicItems 中的 ref。不要重新创建已有物品。首次引用旧物必须在其当前 locationId 拿取或用 placed 观察。take 和 put 必填 item。',
+              },
+            }
+          : {}),
         maxOperations: definition.maxOperations,
         remainingBatches: definition.maxBatches - (info.savedRequests as string[]).length,
         requiresOwnerConfirmation: true,
@@ -187,10 +274,15 @@ export function directorAgent(runtime: TailRoundRuntime, grant: DirectorAgentGra
     if (action === 'prepare' && exact(input, ['snapshot', 'operations'])) {
       if (input.snapshot !== snapshot) throw new DirectorInputError('世界已改变，请重新 inspect。')
       if (draft?.submitted) throw new DirectorInputError('已有提案等待宿主审阅。')
-      const { proposal, additions } = resolveBatch(
+      const {
+        proposal,
+        additions,
+        objects: created,
+      } = resolveBatch(
         input.operations,
         new Map(locations.map(({ id }, i) => ['site' + (i + 1), id])),
         info.composition === true,
+        visible,
       )
       const service = runtime.director
       const preview = service.prepare(proposal)
@@ -203,6 +295,21 @@ export function directorAgent(runtime: TailRoundRuntime, grant: DirectorAgentGra
         request: proposal.id,
         submitted: false,
         additions,
+        objects: created,
+        designs: proposal.operations.flatMap(op =>
+          op.kind === 'compose-action' && op.item && (op.effect !== 'observe' || op.focus === 'placed')
+            ? [
+                {
+                  key: op.key,
+                  ground: op.effect === 'take' || op.focus === 'placed',
+                  item: op.item,
+                  title: op.title,
+                  locationId: op.locationId,
+                  ...(op.observation ? { description: op.observation } : {}),
+                },
+              ]
+            : [],
+        ),
         snapshot,
       }
       return { draft: draft.id, status: 'prepared', operations: input.operations }

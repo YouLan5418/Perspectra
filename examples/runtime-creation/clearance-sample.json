@@ -1,0 +1,70 @@
+{
+  "group": "J",
+  "model": "google-vertex/gemini-3.8-flash",
+  "brief": "普通现代大学校园，无奇幻设定。刚发布的校园通知：今天午后阅览室更换桌椅，桌面须提前清空。学生活动中心照常开放。",
+  "pack": "sha256:13e6fffa4d8ed85fbc5c2e1fef03d443456059ceac02bcd9ad03d8be51cf2f5f",
+  "lab": true,
+  "tag": "returned",
+  "publicItems": [
+    {
+      "ref": "object1",
+      "name": "遗落的记事本",
+      "locationId": "site2"
+    }
+  ],
+  "openAtItem": [
+    {
+      "item": "object1",
+      "title": "查看桌上的记事本"
+    }
+  ],
+  "steps": [
+    {
+      "name": "director_prepare",
+      "operations": [
+        {
+          "locationId": "site2",
+          "slot": "午后",
+          "key": "desk-replace",
+          "day": 1,
+          "observation": "阅览室内的旧桌椅已撤换完毕，新自习长桌排列整齐，过道已清理通畅。",
+          "kind": "schedule-world-event"
+        },
+        {
+          "key": "take-notebook",
+          "locationId": "site2",
+          "effect": "take",
+          "kind": "compose-action",
+          "item": "object1",
+          "title": "收起桌上的记事本"
+        },
+        {
+          "choice": "put-notebook",
+          "key": "put-to-shelf",
+          "title": "移放到阅览室窗台边",
+          "effect": "put",
+          "kind": "compose-action",
+          "after": "take-notebook",
+          "item": "object1",
+          "locationId": "site2"
+        },
+        {
+          "effect": "put",
+          "key": "put-to-hub",
+          "choice": "put-notebook",
+          "after": "take-notebook",
+          "locationId": "site1",
+          "kind": "compose-action",
+          "title": "送往学生活动中心服务台",
+          "item": "object1"
+        }
+      ],
+      "status": "prepared"
+    },
+    {
+      "name": "director_propose",
+      "status": "awaiting-owner"
+    }
+  ],
+  "outcome": "awaiting-owner"
+}

@@ -1,10 +1,51 @@
 // No credentials in command arguments, config files, or project settings. Both clients receive an ephemeral grant.
-import { spawnSync } from 'node:child_process'
+import { fork, spawnSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const bridge = fileURLToPath(new URL('../host-plugins/mcp-bridge/director.mjs', import.meta.url))
 const descriptor = { command: process.execPath, args: [bridge] }
 const envNames = ['PERSPECTRA_DIRECTOR_AGENT_ORIGIN', 'PERSPECTRA_DIRECTOR_AGENT_TOKEN']
+
+// A dedicated Node client receives the same four MCP tools as other clients. No owner variables.
+export function launchDraft(grant, snapshot, print) {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) =>
+      /^(PATH|PATHEXT|SYSTEMROOT|COMSPEC|TEMP|TMP|WINDIR|LANG)$/iu.test(key),
+    ),
+  )
+  const child = fork(new URL('./agent-draft.mjs', import.meta.url), [], {
+    execArgv: [],
+    stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+    windowsHide: true,
+    env: {
+      ...env,
+      ...grant,
+      PERSPECTRA_LAB_SNAPSHOT: snapshot,
+      PERSPECTRA_MODEL: 'google-vertex/gemini-3.8-flash',
+      PERSPECTRA_MODEL_ENDPOINT: 'http://127.0.0.1:8025/v1/chat/completions',
+    },
+  })
+  const done = new Promise(resolve => {
+    let result
+    child.once('message', value => {
+      result = value
+    })
+    child.once('error', error => print('外部起草进程未能正常运行。' + error.name))
+    child.once('close', () => {
+      if (result?.outcome === 'awaiting-owner') print('已送审。输入「预览」查看，确认前不会发布。')
+      else if (result?.outcome === 'hold') print('本次不扩展。' + result.reason)
+      else if (['cancelled', 'stale'].includes(result?.outcome)) print('本次起草已停止或世界已更新。')
+      else print('未产生可送审提案。' + (result?.outcome ?? '进程已结束'))
+      resolve()
+    })
+  })
+  return {
+    done,
+    stop() {
+      if (child.connected) child.send('stop')
+    },
+  }
+}
 
 export function clientArgs(client) {
   if (client === 'codex')
@@ -21,6 +62,26 @@ export function clientArgs(client) {
   if (client === 'claude')
     return ['--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers: { perspectra: descriptor } })]
   throw new Error('请选择 codex 或 claude。')
+}
+
+// Operator-invoked only. Use the disposable player's URL fragment, never a review credential.
+export function openPlayerPage(port, token) {
+  if (process.platform !== 'win32') return false
+  const child = spawnSync(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      '$ErrorActionPreference="Stop"; Start-Process -FilePath $env:PERSPECTRA_LAB_PAGE',
+    ],
+    {
+      env: { ...process.env, PERSPECTRA_LAB_PAGE: 'http://127.0.0.1:' + port + '/#token=' + token },
+      stdio: 'ignore',
+      windowsHide: true,
+    },
+  )
+  return !child.error && child.status === 0
 }
 
 // Only started after a local operator asks for a second interactive terminal.

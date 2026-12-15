@@ -39,6 +39,8 @@ it('consumes only a paired operator grant, even when validation fails', () => {
     scope,
     { ...scope, locationIds: ['location:x', 'location:x'] },
     { ...scope, includeHistory: true },
+    { ...scope, shareGroundItems: 'yes' },
+    { ...scope, shareGroundActions: true },
     {},
   ]) {
     const env = { PERSPECTRA_DIRECTOR_AGENT_TOKEN: token, PERSPECTRA_DIRECTOR_AGENT_SCOPE: JSON.stringify(value) }
@@ -48,7 +50,7 @@ it('consumes only a paired operator grant, even when validation fails', () => {
   }
 })
 
-async function lab(composition = false) {
+async function lab(composition = false, shareGroundItems = false) {
   const root = mkdtempSync(join(tmpdir(), 'director-agent-'))
   const packPath = join(root, 'pack'),
     dataDirectory = join(root, 'data')
@@ -65,7 +67,13 @@ async function lab(composition = false) {
   const host = await WorldHostRuntime.create(options)
   const agent = key(),
     owner = key()
-  const grant = { token: agent, brief: '普通校园', locations: composition ? sites : sites.slice(0, 1) }
+  const grant = {
+    token: agent,
+    brief: '普通校园',
+    locations: composition ? sites : sites.slice(0, 1),
+    shareGroundItems,
+    shareGroundActions: shareGroundItems,
+  }
   const review = await startDirectorReview(owner, host, grant)
   const request = async (path: string, payload: object = {}, auth = agent, origin?: string) => {
     const result = await fetch(review.origin + path, {
@@ -409,6 +417,144 @@ function player(host: WorldHostRuntime) {
   return { frontend, menu, click }
 }
 
+it('continues only the same grant’s placed item, rechecking the live location and preserving it across reload', async () => {
+  const f = await lab(true, true)
+  const { host, request, options } = f
+  try {
+    const { menu, click } = player(host)
+    const inspect = async () => (await request('/agent/inspect')).value
+    const prepare = async (steps: unknown[], snapshot: string) =>
+      request('/agent/prepare', { snapshot, operations: steps })
+    const publish = async (steps: unknown[]) => {
+      const ready = await prepare(steps, (await inspect()).snapshot)
+      expect(ready.value).toMatchObject({ status: 'prepared' })
+      expect((await request('/agent/propose', { draft: ready.value.draft })).status).toBe(200)
+      const [row] = host.directorReview().pending
+      expect((await host.confirmDirector(row!.ticket)).status).toBe('loaded')
+    }
+    expect(await inspect()).not.toHaveProperty('publicItems')
+    await publish(operations)
+    const first = await inspect()
+    expect(first.publicItems).toEqual([{ ref: 'object1', name: item.name, locationId: 'site1' }])
+    expect(first.openAtItem).toEqual([
+      { item: 'object1', title: posted.title },
+      { item: 'object1', title: take.title },
+    ])
+    expect(first.ownDesigns).toEqual([
+      { item: 'object1', title: posted.title, locationId: 'site1', description: posted.observation },
+      { item: 'object1', title: take.title, locationId: 'site1' },
+      { item: 'object1', title: put.title, locationId: 'site2' },
+    ])
+    expect(JSON.stringify(first)).not.toContain(read.observation)
+    expect(host.director.inspect()).not.toHaveProperty('placed')
+    const again = { ...take, title: '再拿起留白卡', item: 'object1' }
+    const prepared = await prepare([again], first.snapshot)
+    expect(prepared.status).toBe(200)
+    await click(take.title)
+    const hidden = await inspect()
+    expect(hidden).not.toHaveProperty('ownDesigns')
+    expect(hidden).not.toHaveProperty('openAtItem')
+    expect(JSON.stringify(hidden)).not.toMatch(/object1|留白卡|holder|character:|entity:|director-/)
+    expect((await request('/agent/propose', { draft: prepared.value.draft })).status).toBe(409)
+    expect((await prepare([again], hidden.snapshot)).status).toBe(409)
+    await click('前往 阅览室')
+    await click(read.title)
+    await click(put.title)
+    const moved = await inspect()
+    expect(moved.ownDesigns).toEqual(first.ownDesigns)
+    expect(moved.openAtItem).toEqual([])
+    expect(moved.publicItems).toEqual([{ ref: 'object1', name: item.name, locationId: 'site2' }])
+    expect((await prepare([again], moved.snapshot)).status).toBe(409)
+    expect((await prepare([{ ...read, item: 'object1', after: undefined }], moved.snapshot)).status).toBe(409)
+    const putBack = { ...put, item: 'object1', locationId: 'site1', after: 'pick', title: '把卡片送回去' }
+    const newPosition = {
+      ...posted,
+      item: 'object1',
+      after: 'put',
+      title: '查看放在窗台的留白卡',
+      observation: '窗台上有一张空白卡。',
+    }
+    await publish([{ ...again, locationId: 'site2' }, putBack, newPosition])
+    expect((await inspect()).openAtItem).toEqual([{ item: 'object1', title: again.title }])
+    expect(await menu()).toContain(again.title)
+    await click(again.title)
+    expect(await inspect()).not.toHaveProperty('publicItems')
+    await click('前往 学生活动中心')
+    await click(putBack.title)
+    expect((await inspect()).publicItems).toEqual(first.publicItems)
+    expect((await inspect()).openAtItem).toEqual([{ item: 'object1', title: newPosition.title }])
+    const saved = await menu()
+    expect(saved).not.toContain(posted.title)
+    expect(saved).toContain(newPosition.title)
+    await f.review.close()
+    await host.close()
+    const reopened = await WorldHostRuntime.create(options)
+    const otherToken = key()
+    const other = await startDirectorReview(key(), reopened, { ...f.grant, token: otherToken })
+    const store = new WorldStore(join(options.dataDirectory, 'world.sqlite'))
+    try {
+      const entities = readRuntimeManifest(store, reopened.address)!.manifest.entities
+      expect(entities).toHaveLength(1)
+      const events = store.readEvents(reopened.address)
+      expect(currentEntityState(events, String(entities[0]!.entityId))).toMatchObject({
+        holderId: null,
+        locationId: 'location:front-room',
+      })
+      expect(events.filter(e => e.eventType === 'entity.transferred')).toHaveLength(4)
+      expect(await player(reopened).menu()).toEqual(saved)
+      expect(reopened.director.inspect().savedRequests).toHaveLength(2)
+      const response = await fetch(other.origin + '/agent/inspect', {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + otherToken, 'content-type': 'application/json' },
+        body: '{}',
+      })
+      expect(response.status).toBe(200)
+      expect(await response.json()).not.toHaveProperty('publicItems')
+    } finally {
+      store.close()
+      await other.close()
+      await reopened.close()
+    }
+  } finally {
+    await f.close()
+  }
+}, 60000)
+
+it('keeps original offers until a later batch actually moves the same object within the room', async () => {
+  const f = await lab(true, true)
+  const { host, request } = f
+  try {
+    const { menu, click, frontend } = player(host)
+    const inspect = async () => (await request('/agent/inspect')).value
+    const queue = async (rows: unknown[]) => {
+      const prepared = await request('/agent/prepare', { snapshot: (await inspect()).snapshot, operations: rows })
+      expect(prepared.value.status).toBe('prepared')
+      expect((await request('/agent/propose', { draft: prepared.value.draft })).value.status).toBe('awaiting-owner')
+      return host.directorReview().pending[0]!.ticket
+    }
+    await host.confirmDirector(await queue([item, posted, take]))
+    const move = { ...take, title: '取下卡片另放', item: 'object1' }
+    const place = { ...put, title: '把卡片放上窗台', item: 'object1', locationId: 'site1', after: 'pick' }
+    const original = await menu()
+    const pending = await queue([move, place])
+    expect(await menu()).toEqual(original)
+    host.withdrawDirector(pending)
+    expect(await menu()).toEqual(original)
+    await host.confirmDirector(await queue([move, place]))
+    expect(await menu()).toEqual(expect.arrayContaining([posted.title, take.title, move.title]))
+    const stale = (await frontend.view()).actions.find(row => row.label === posted.title)!
+    await click(move.title)
+    await click(place.title)
+    expect((await inspect()).publicItems).toEqual([{ ref: 'object1', name: item.name, locationId: 'site1' }])
+    expect((await inspect()).openAtItem).toEqual([])
+    expect(await menu()).not.toContain(posted.title)
+    expect(await menu()).not.toContain(take.title)
+    await expect(host.perform(stale.action)).rejects.toThrow()
+  } finally {
+    await f.close()
+  }
+}, 60000)
+
 it('settles an agent-created object, optional actions and a forked choice against the exact event prefix', async () => {
   const f = await lab(true)
   const { host, request, options } = f
@@ -424,6 +570,7 @@ it('settles an agent-created object, optional actions and a forked choice agains
     const original = host.director.inspect()
     const approved = await request('/review/v1/confirm', { ticket: pending!.ticket }, f.owner)
     expect(approved.value).toMatchObject({ status: 'loaded' })
+    expect((await request('/agent/inspect')).value).not.toHaveProperty('publicItems')
     const store = new WorldStore(join(options.dataDirectory, 'world.sqlite'))
     try {
       const facts = () => store.readEvents(host.address)

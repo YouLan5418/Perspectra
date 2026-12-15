@@ -3,6 +3,7 @@ import type { NoticeRegistration } from './notice-registration.ts'
 import { readPacingPreference } from './pacing-preference.ts'
 import { Context } from '@deepseek-ai/cordis'
 import { RuntimeDirector, directorHash, type DirectorPublicationResult } from './runtime-director.ts'
+import type { GroundScope } from './director-actions.ts'
 import { tailRuntimeIdentity } from '../tail-runtime-identity.ts'
 import { randomUUID } from 'node:crypto'
 import { join, resolve } from 'node:path'
@@ -99,6 +100,11 @@ export class TailRoundRuntime {
       )
     }
     return this.#director
+  }
+
+  directorAgentInspection(scope: GroundScope) {
+    if (!this.options.runtimeCreation) throw new TypeError('此故事线未开启运行时创造')
+    return this.#noticeHost().directorInspection(scope)
   }
 
   directorReview() {

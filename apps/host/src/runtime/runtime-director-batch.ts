@@ -242,6 +242,7 @@ type ModuleCheck = {
   priorResults: ReadonlyMap<string, StoryResultRef>
   defaultStatus(characters: readonly string[]): WorldJsonObject | undefined
   priorLocations: ReadonlySet<string>
+  priorItems: readonly WorldJsonObject[]
   priorCharacters: ReadonlySet<string>
 }
 const ruleDraft = (eventType: string, data: WorldJsonObject): WorldEventDraft => ({ eventType, eventVersion: 1, data })
@@ -252,8 +253,11 @@ export function prepareDirectorBatch(
   snapshot: WorldRoundSnapshot,
   check: ModuleCheck,
 ): WorldRoundEffects {
-  const plan = planComposition(proposal.operations, policy.composition === true)
-  if (plan.entities.length && plan.steps.some(({ op }) => op.effect === 'observe' && !op.item && op.focus !== 'scene'))
+  const plan = planComposition(proposal.operations, policy.composition === true, check.priorItems, snapshot.events)
+  if (
+    (plan.entities.length || plan.steps.some(step => step.item)) &&
+    plan.steps.some(({ op }) => op.effect === 'observe' && !op.item && op.focus !== 'scene')
+  )
     throw new CompositionError(
       '观察物品必须绑定 item。原地查看设 focus=placed，拿起后查看设 focus=held。仅与物品无关的环境观察可写 focus=scene。',
     )

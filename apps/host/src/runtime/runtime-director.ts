@@ -1,6 +1,6 @@
 import { Context, Service } from '@deepseek-ai/cordis'
 import { randomUUID } from 'node:crypto'
-import { planComposition, mountComposedAction, type DirectorActivity } from './director-actions.ts'
+import { planComposition, mountComposedAction, linkPlacementOffers, type DirectorActivity } from './director-actions.ts'
 import { committedStatusTruth, type WorldRoundSnapshot } from '@perspectra/core'
 import type { WorldStore } from '@perspectra/core/store'
 import {
@@ -363,6 +363,8 @@ export function directorContent(
     schedules: [] as DirectorSchedule[],
   }
   const earlier = new Map<string, StoryResultRef>()
+  const priorItems: WorldJsonObject[] = []
+  const placementOffers: ReturnType<typeof planComposition>['steps'] = []
   for (const row of entries) {
     const data = checkedDirectorProposal(row.definition.proposal)
     const resolved = row.definition.resolved
@@ -380,9 +382,11 @@ export function directorContent(
       )
       result.entries.push(...mounted.entries)
       result.schedules.push(...mounted.schedules)
-      const plan = planComposition(data.operations, policy.composition === true)
+      const plan = planComposition(data.operations, policy.composition === true, priorItems)
       if (!sameDirectorData({ entities: plan.entities }, { entities: row.definition.entities ?? [] }))
         throw new TypeError('创作物品与已提交定义不符。')
+      priorItems.push(...plan.entities)
+      linkPlacementOffers(placementOffers, plan.steps)
       for (const step of plan.steps) result.entries.push(mountComposedAction(step, player))
       continue
     }

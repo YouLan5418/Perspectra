@@ -10,6 +10,8 @@ import { environmentRoleModels } from '../../apps/host/src/model-connections.ts'
 import { startDirectorReview } from '../../apps/host/src/runtime/director-review.ts'
 import { openDirectorClient } from '../host-plugins/mcp-bridge/director-client.mjs'
 import { makeEmptyCampus } from './campus.ts'
+import { playReviewedNotebook } from './agent-scenario.mjs'
+import { startStubModel } from '../../tests/support/stub-model.ts'
 import { WorldStore } from '@perspectra/core/store'
 import { currentEntityState, readRuntimeManifest } from '@perspectra/core/kernel'
 
@@ -17,13 +19,20 @@ const [file, ...play] = process.argv.slice(2)
 const selected = JSON.parse(readFileSync(file, 'utf8'))
 assert.equal(selected.outcome, 'awaiting-owner')
 const operations = selected.steps.find(row => row.status === 'prepared').operations
-const endpoint = process.env.PERSPECTRA_MODEL_ENDPOINT
+const stub = play[0] === '--stub' ? await startStubModel() : undefined
+if (stub) {
+  play.shift()
+  console.log('Role playback uses the abstaining local stub.')
+}
+const endpoint = stub?.models.default.decision.endpoint ?? process.env.PERSPECTRA_MODEL_ENDPOINT
 assert(/^http:\/\/127\.0\.0\.1:[0-9]+\/v1\/chat\/completions$/u.test(endpoint))
-const models = environmentRoleModels({
-  PERSPECTRA_MODEL_ENDPOINT: endpoint,
-  PERSPECTRA_MODEL: process.env.PERSPECTRA_MODEL,
-  PERSPECTRA_THINKING_LEVEL: 'low',
-})
+const models =
+  stub?.models ??
+  environmentRoleModels({
+    PERSPECTRA_MODEL_ENDPOINT: endpoint,
+    PERSPECTRA_MODEL: process.env.PERSPECTRA_MODEL,
+    PERSPECTRA_THINKING_LEVEL: 'low',
+  })
 const root = mkdtempSync(join(tmpdir(), 'agent-play-')),
   packPath = join(root, 'pack'),
   dataDirectory = join(root, 'save')
@@ -73,7 +82,7 @@ const options = {
   runtimeCreation: true,
   ...(selected.lab ? { directorLabPackHash: selected.pack } : {}),
   storyNodes: true,
-  ...(process.env.PERSPECTRA_LAB_JSON === '1' ? { plugins: { llmTransport: jsonTransport } } : {}),
+  ...(!stub && process.env.PERSPECTRA_LAB_JSON === '1' ? { plugins: { llmTransport: jsonTransport } } : {}),
 }
 let host, review, agent
 const owner = randomBytes(32).toString('hex'),
@@ -102,11 +111,24 @@ globalThis.fetch = async (input, init) => {
 }
 try {
   host = await WorldHostRuntime.create(options)
-  const before = host.director.inspect()
-  assert.equal(before.authoredPack, selected.pack)
-  review = await startDirectorReview(owner, host, { token, locations, brief: selected.brief })
+  assert.equal(host.director.inspect().authoredPack, selected.pack)
+  const follow = Boolean(selected.publicItems)
+  review = await startDirectorReview(owner, host, {
+    token,
+    locations,
+    brief: selected.brief,
+    shareGroundItems: follow,
+    shareGroundActions: follow,
+  })
   agent = await openDirectorClient(review.origin, token)
-  const { snapshot } = await agent.call('director_inspect')
+  if (follow) await playReviewedNotebook(host, agent, selected.tag)
+  const before = host.director.inspect()
+  const { snapshot, publicItems, openAtItem } = await agent.call('director_inspect')
+  if (follow) {
+    assert.deepEqual(publicItems, selected.publicItems)
+    if (selected.group === 'J') assert.deepEqual(openAtItem, selected.openAtItem)
+    console.log('Existing public item and open actions', publicItems, openAtItem)
+  }
   const ready = await agent.call('director_prepare', { snapshot, operations })
   assert.equal(ready.status, 'prepared', ready.error)
   assert.deepEqual(ready.operations, operations)
@@ -207,8 +229,10 @@ try {
     restored.actions.map(row => row.label),
     view.actions.map(row => row.label),
   )
-  assert.equal(host.director.inspect().savedRequests.length, 1)
-  console.log('Reopened with identical menu and one publication. Model requests', calls)
+  const batches = host.director.inspect().savedRequests.length
+  assert.equal(batches, follow ? 2 : 1)
+  if (follow) assert.equal(inventory.filter(row => row.name === selected.publicItems[0].name).length, 1)
+  console.log('Reopened with identical menu and inventory. Publications', batches, 'Model requests', calls)
   assert.equal(failed, 0, 'role model transport failure')
   if (play.some(line => line.startsWith('say/'))) assert(calls > 0)
 } finally {
@@ -217,6 +241,7 @@ try {
     await agent?.close()
     await review?.close()
     await host?.close()
+    await stub?.close()
   } finally {
     rmSync(root, { recursive: true, force: true, maxRetries: 5 })
   }

@@ -200,6 +200,7 @@ import {
   type DirectorPublicationReceipt,
 } from './runtime-director.ts'
 import { prepareDirectorBatch } from './runtime-director-batch.ts'
+import { groundProjection, type DirectorActivity, type GroundScope } from './director-actions.ts'
 import { DirectorAssets, type DirectorAssetInput, type DirectorPortraitView } from './director-assets.ts'
 import { storyItems, type StoryResultRef } from './runtime-director-templates.ts'
 import { createWorldReader } from './world-reader.ts'
@@ -809,6 +810,7 @@ export class WorldHostCore implements HostRuntime {
   readonly #dataDirectory: string
   #packHash = ''
   #directorPolicy: DirectorPolicy | undefined
+  #directorGuards: ReadonlyMap<string, DirectorActivity['admission']> | undefined
   #directorInstalled = false
   #directorAssets?: DirectorAssets
   #directorPortrait: DirectorPortraitView | undefined
@@ -843,7 +845,7 @@ export class WorldHostCore implements HostRuntime {
     return this.#directorPolicy
   }
 
-  directorInspection(): WorldJsonObject {
+  directorInspection(scope?: GroundScope): WorldJsonObject {
     const policy = this.#assertDirector()
     const store = new WorldStore(resolve(this.#dataDirectory, 'world.sqlite'))
     try {
@@ -851,9 +853,11 @@ export class WorldHostCore implements HostRuntime {
       const head = store.head(this.#address)
       const events = store.readEvents(this.#address, head.headSeq)
       const clock = committedStatusTruth(events).public
+      const receipts = store.runtimeContent(this.#address)
       return {
         title: '运行时创造',
         scope: 'selected-storyline',
+        ...(policy.composition && scope ? groundProjection(events, scope, this.#directorGuards) : {}),
         ...(policy.composition ? { composition: true } : {}),
         branchId: this.#address.branchId,
         headSeq: head.headSeq,
@@ -880,9 +884,9 @@ export class WorldHostCore implements HostRuntime {
           reward: binding.reward,
         })),
         authoredPack: this.#packHash,
-        revision: directorContentRevision(manifest.manifestHash, store.runtimeContent(this.#address)),
+        revision: directorContentRevision(manifest.manifestHash, receipts),
         externalReviewRequired: store.hasUnsettledExternalActions(this.#address),
-        savedRequests: store.runtimeContent(this.#address).map(row => row.definition.requestId),
+        savedRequests: receipts.map(row => row.definition.requestId),
       }
     } finally {
       store.close()
@@ -1057,6 +1061,7 @@ export class WorldHostCore implements HostRuntime {
           return binding
         },
         defaultStatus: ids => status?.directorDefaults(snapshot.events, ids),
+        priorItems: receipts.flatMap(row => row.definition.entities ?? []),
         priorLocations: new Set(
           receipts
             .flatMap(row => row.definition.locations.map(value => String(value.locationId)))
@@ -1532,6 +1537,7 @@ export class WorldHostCore implements HostRuntime {
         ?.version === 'player-intent/v1'
     const runtime = new WorldHostCore(options, compiled, intentEnabled)
     runtime.#directorPolicy = activePolicy
+    runtime.#directorGuards = additions.guards
     if (activePolicy) {
       runtime.#directorVisuals = directorVisualIndex(records, activePolicy)
       if (activePolicy.portraitBindings.length) {

@@ -243,6 +243,8 @@ async function main(): Promise<void> {
         ? {
             token: agent.token,
             brief: agent.brief,
+            shareGroundItems: agent.shareGroundItems,
+            shareGroundActions: agent.shareGroundActions,
             locations: agent.locationIds.map(id => {
               const place = creatorMeta.locations.find(row => row.id === id)
               if (!place) throw new TypeError('外部创作地点不属于当前世界包。')

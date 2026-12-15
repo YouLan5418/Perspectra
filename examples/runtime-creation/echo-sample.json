@@ -1,0 +1,95 @@
+{
+  "source": "Codex 会话通过 MCP 提交，独立设计对照",
+  "pack": "sha256:13e6fffa4d8ed85fbc5c2e1fef03d443456059ceac02bcd9ad03d8be51cf2f5f",
+  "brief": "普通现代大学校园，无奇幻设定。",
+  "lab": true,
+  "steps": [
+    {
+      "name": "director_prepare",
+      "operations": [
+        {
+          "kind": "append-location",
+          "key": "arch",
+          "name": "半拱廊"
+        },
+        {
+          "kind": "compose-action",
+          "key": "ear",
+          "title": "听听大厅里那场雨",
+          "locationId": "site1",
+          "effect": "observe",
+          "focus": "scene",
+          "observation": "外墙的两道听音凹槽里，一边是密密的雨，一边是过桥的脚步。槽口的小字写着「南桥，拆除前最后一晚。请选择第一遍听哪一边」。"
+        },
+        {
+          "kind": "compose-action",
+          "key": "rain",
+          "title": "第一遍，先听雨声",
+          "locationId": "site1",
+          "effect": "observe",
+          "focus": "scene",
+          "observation": "每响七八滴，就夹着一声很轻的金属碰响。凹槽下刻着半个拱，旁边标了「半拱廊」。",
+          "after": "ear",
+          "choice": "first"
+        },
+        {
+          "kind": "compose-action",
+          "key": "walk",
+          "title": "第一遍，先听脚步",
+          "locationId": "site1",
+          "effect": "observe",
+          "focus": "scene",
+          "observation": "有几步踩上去是空的，跟着就是一阵笑声。槽底一行小字指向阅览室的旧校区浮雕图。",
+          "after": "ear",
+          "choice": "first"
+        },
+        {
+          "kind": "compose-action",
+          "key": "lip",
+          "title": "找到那一声金属响",
+          "locationId": "arch",
+          "effect": "observe",
+          "focus": "scene",
+          "observation": "廊下还留着旧桥的半圈铸铁水檐。檐口缺了一枚铆钉，隔壁那枚松松垂着。壁上刻着「原位见阅览室浮雕图」。",
+          "after": "rain"
+        },
+        {
+          "kind": "compose-action",
+          "key": "map",
+          "title": "沿浮雕摸到发空的桥面",
+          "locationId": "site2",
+          "effect": "observe",
+          "focus": "scene",
+          "observation": "浮雕上，通向学校的窄桥通体都是石头，只有拱顶嵌了一小片木纹。木纹旁边刻着「移存半拱廊」。",
+          "after": "walk"
+        },
+        {
+          "kind": "compose-action",
+          "key": "listen-water",
+          "title": "在浮雕上找旧水檐",
+          "locationId": "site2",
+          "effect": "observe",
+          "focus": "scene",
+          "observation": "桥下有一行极细的字。「一九九七年夏，水檐拆下一段，挂在新校舍试听。下雨时，南桥比别处早响一拍。」",
+          "after": "lip"
+        },
+        {
+          "kind": "compose-action",
+          "key": "listen-shoes",
+          "title": "辨认拱顶的木纹",
+          "locationId": "arch",
+          "effect": "observe",
+          "focus": "scene",
+          "observation": "廊心那一小段地面拼的全是旧木板。板缝里还嵌着一颗磨平的玻璃弹珠，木纹和浮雕分毫不差。",
+          "after": "map"
+        }
+      ],
+      "status": "prepared"
+    },
+    {
+      "name": "director_propose",
+      "status": "awaiting-owner"
+    }
+  ],
+  "outcome": "awaiting-owner"
+}
