@@ -282,14 +282,33 @@ export function playerTranscript(
 
 /** The seq of the latest event that changed the player's place or who shares it. The stage shows the new
  * place and people once the reader reaches this point, not before. Only arrivals and departures count. */
-export function sceneChangedAt(
-  events: readonly { seq: number; eventType: string; data: unknown }[],
+export function sceneChangedAt(events: readonly SceneEvent[], playerId: string): number {
+  return advanceScene(events, playerId).changedAt
+}
+type SceneEvent = { seq: number; eventType: string; data: unknown }
+export class SceneClock {
+  #last: SceneEvent | undefined
+  #player?: string
+  #state?: ReturnType<typeof advanceScene>
+  read(events: readonly SceneEvent[], playerId: string) {
+    const last = this.#last
+    const reuse = last && this.#player === playerId && events[last.seq - 1] === last && Object.isFrozen(last)
+    this.#state = advanceScene(events, playerId, reuse ? this.#state : undefined, reuse ? last.seq : 0)
+    this.#last = events.at(-1)
+    this.#player = playerId
+    return this.#state.changedAt
+  }
+}
+function advanceScene(
+  events: readonly SceneEvent[],
   playerId: string,
-): number {
-  const where = new Map<string, string>()
-  let key = '',
-    changedAt = 0
-  for (const event of events) {
+  state = { where: new Map<string, string>(), key: '', changedAt: 0 },
+  start = 0,
+) {
+  const { where } = state
+  let { key, changedAt } = state
+  for (let i = start; i < events.length; i++) {
+    const event = events[i]!
     const data = object(event.data)
     const id = data?.characterId
     if (typeof id !== 'string') continue
@@ -316,7 +335,7 @@ export function sceneChangedAt(
       changedAt = event.seq
     }
   }
-  return changedAt
+  return { where, key, changedAt }
 }
 
 export function defaultGameDirectory(): string {

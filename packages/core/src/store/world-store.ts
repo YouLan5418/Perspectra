@@ -1087,11 +1087,13 @@ export class WorldStore {
   }
 
   /** Read timestamps in the effective branch prefix without loading event payloads. */
-  readEventTicks(address: WorldAddress, asOfSeq: number): Pick<StoredWorldEvent, 'seq' | 'tick'>[] {
+  readEventTicks(address: WorldAddress, asOfSeq: number, afterSeq = 0): Pick<StoredWorldEvent, 'seq' | 'tick'>[] {
     if (!Number.isSafeInteger(asOfSeq) || asOfSeq < 0 || asOfSeq > this.head(address).headSeq) {
       throw new RangeError('invalid event timestamp prefix')
     }
-    return this.#eventRangesByKey(worldAddressKey(address), 0, asOfSeq).flatMap(
+    if (!Number.isSafeInteger(afterSeq) || afterSeq < 0 || afterSeq > asOfSeq)
+      throw new RangeError('invalid timestamp range')
+    return this.#eventRangesByKey(worldAddressKey(address), afterSeq, asOfSeq).flatMap(
       range =>
         this.#db
           .prepare(
@@ -1158,7 +1160,7 @@ export class WorldStore {
         `
       SELECT job_id, transaction_id, character_id, as_of_seq, status, attempt_count, last_error, job_hash
       FROM world_cognitive_jobs
-      WHERE address_key = ? ${includeCompleted ? '' : "AND status != 'completed'"}
+      WHERE address_key = ? ${includeCompleted ? '' : "AND status IN ('pending','failed')"}
       ORDER BY as_of_seq, character_id, job_id
     `,
       )

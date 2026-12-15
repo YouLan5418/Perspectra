@@ -1,11 +1,11 @@
-import type { WorldAddress, WorldJsonObject } from '@perspectra/sdk/contracts'
+import type { CharacterId, WorldAddress, WorldJsonObject } from '@perspectra/sdk/contracts'
 import type { WorldReader } from '@perspectra/sdk'
 import { AuthorizedSourceStore } from '@perspectra/core/memory'
 import { CharacterViewBuilder, WorldStore } from '@perspectra/core/store'
 import { dirname, join } from 'node:path'
 
 /** The read access plugins get. Each call opens its own handle, so none outlives the call. */
-export function createWorldReader(worldPath: string, address: WorldAddress): WorldReader {
+export function createWorldReader(worldPath: string, address: WorldAddress) {
   const withStore = <T>(read: (store: WorldStore) => T): T => {
     const store = new WorldStore(worldPath)
     try {
@@ -14,7 +14,7 @@ export function createWorldReader(worldPath: string, address: WorldAddress): Wor
       store.close()
     }
   }
-  return {
+  const reader: WorldReader = {
     readEvents: (afterSeq, throughSeq, types) =>
       withStore(store =>
         store.readEventsRange(address, afterSeq, throughSeq, types === undefined ? undefined : [...types]),
@@ -42,4 +42,22 @@ export function createWorldReader(worldPath: string, address: WorldAddress): Wor
         }
       }),
   }
+
+  // Private Host/Core optimization. SDK readers keep their original full-prefix contract.
+  function sourceDelta(actor: CharacterId, through: number, after: number, epoch: number) {
+    return withStore(store => {
+      const memory = new AuthorizedSourceStore(join(dirname(worldPath), 'memory.sqlite'), store)
+      try {
+        memory.synchronize(address, actor, through, 'authorized-sources')
+        const current = memory.watermark(address, actor)!
+        const start = current.memoryEpoch === epoch && after <= through ? after : 0
+        const sources = memory.sources(address, actor, through, start)
+        const ticks = sources.length ? store.readEventTicks(address, through, start) : []
+        return { start, epoch: current.memoryEpoch, sources, ticks }
+      } finally {
+        memory.close()
+      }
+    })
+  }
+  return { ...reader, sourceDelta }
 }

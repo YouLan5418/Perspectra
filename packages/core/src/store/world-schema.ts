@@ -553,6 +553,11 @@ export function openWorldDatabase(path: string): DatabaseSync {
   if (Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version) > WORLD_SCHEMA_VERSION)
     db.exec(EXTERNAL_ACTION_SCHEMA)
   // Index-only optimization: retain the same archive format and upgrade existing files on open.
-  db.exec(ACTIVE_INPUT_INDEX)
+  db.exec(
+    ACTIVE_INPUT_INDEX +
+      `
+    CREATE INDEX IF NOT EXISTS round_inbox_active ON round_inbox(address_key,inbox_seq) WHERE status IN ('pending','claimed');
+  `,
+  )
   return db
 }

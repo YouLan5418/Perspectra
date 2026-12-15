@@ -258,6 +258,30 @@ describe('World schema v22', () => {
     expect(readPragmaInteger(raw, 'user_version')).toBe(WORLD_SCHEMA_VERSION)
     const names = (worldSchemaRows(raw) as Array<{ readonly name: string }>).map(row => row.name)
     expect(names).toContain('events_type_range')
+    expect(raw.prepare("SELECT sql FROM sqlite_schema WHERE name='round_inbox_active'").get()?.sql).toBe(
+      "CREATE INDEX round_inbox_active ON round_inbox(address_key,inbox_seq) WHERE status IN ('pending','claimed')",
+    )
+    for (const [sql, index] of [
+      [
+        "SELECT 1 FROM round_inbox INDEXED BY round_inbox_active WHERE address_key=? AND status IN ('pending','claimed') ORDER BY inbox_seq LIMIT 1",
+        'round_inbox_active',
+      ],
+      [
+        "SELECT 1 FROM world_cognitive_jobs WHERE address_key=? AND status IN ('pending','failed')",
+        'world_cognitive_jobs_pending',
+      ],
+      [
+        "SELECT 1 FROM outbox WHERE address_key=? AND critical=1 AND delivery_status IN ('pending','inflight','dead_letter')",
+        'outbox_retry_schedule',
+      ],
+    ] as const)
+      expect(
+        raw
+          .prepare('EXPLAIN QUERY PLAN ' + sql)
+          .all('test')
+          .map(row => row.detail)
+          .join(' '),
+      ).toContain(index)
     expect(raw.prepare("SELECT sql FROM sqlite_schema WHERE name='player_input_jobs_active'").get()?.sql).toBe(
       "CREATE INDEX player_input_jobs_active ON player_input_jobs(address_key, input_seq)\n  WHERE status IN ('received','prepared','dispatch_started','response_received','validated','round_enqueued')",
     )
@@ -268,7 +292,10 @@ describe('World schema v22', () => {
       hashWorldJson(
         'world-sqlite-schema/v21',
         (worldSchemaRows(raw) as WorldJsonObject[]).filter(
-          row => row.name !== 'player_input_jobs_active' && !String(row.name).startsWith('external_action_'),
+          row =>
+            row.name !== 'player_input_jobs_active' &&
+            row.name !== 'round_inbox_active' &&
+            !String(row.name).startsWith('external_action_'),
         ),
       ),
     ).toBe('sha256:a9ca8d882186c6f2376de3d9998435506f56c042bb772fc85dc8880d249817ec')
@@ -283,6 +310,7 @@ describe('World schema v22', () => {
     legacy.exec(`
       PRAGMA application_id = ${WORLD_APPLICATION_ID};
       PRAGMA user_version = 15;
+      CREATE TABLE round_inbox(address_key TEXT NOT NULL, inbox_seq INTEGER NOT NULL,status TEXT NOT NULL,PRIMARY KEY(address_key,inbox_seq)) STRICT;
       CREATE TABLE branches(address_key TEXT PRIMARY KEY) STRICT;
       CREATE TABLE round_commits(
         transaction_id TEXT PRIMARY KEY,

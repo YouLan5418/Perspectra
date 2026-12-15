@@ -441,6 +441,10 @@ it('feeds only changes to the player transcript, isolates listeners and stops af
     received: PlayerFeedEvent[] = []
   const delivered = () => new Promise<void>(done => setImmediate(done))
   const line = (seq: number, text: string) => ({ seq, speaker: '澄', text, player: false })
+  const clone = vi.spyOn(globalThis, 'structuredClone')
+  feed.publish([line(0, '未订阅')])
+  expect(clone).not.toHaveBeenCalled()
+  clone.mockRestore()
   feed.subscribe(() => {
     throw new Error(privateMarker)
   })

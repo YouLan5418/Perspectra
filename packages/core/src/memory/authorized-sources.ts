@@ -636,12 +636,17 @@ export class AuthorizedSourceStore {
     return rows.map(row => row.memory_id)
   }
 
-  sources(address: WorldAddress, characterId: CharacterId, throughSeq: number): readonly AuthorizedSource[] {
+  sources(
+    address: WorldAddress,
+    characterId: CharacterId,
+    throughSeq: number,
+    afterSeq = 0,
+  ): readonly AuthorizedSource[] {
     const rows = this.#db
       .prepare(
-        'SELECT source_id,source_hash,epistemic_kind,source_seq,text_value FROM cognitive_memory_v2_sources WHERE namespace_key=? AND source_seq<=? ORDER BY source_seq,source_id',
+        'SELECT source_id,source_hash,epistemic_kind,source_seq,text_value FROM cognitive_memory_v2_sources WHERE namespace_key=? AND source_seq>? AND source_seq<=? ORDER BY source_seq,source_id',
       )
-      .all(namespace(address, characterId), throughSeq) as {
+      .all(namespace(address, characterId), afterSeq, throughSeq) as {
       source_id: string
       source_hash: string
       epistemic_kind: string

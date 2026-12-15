@@ -4,8 +4,6 @@ import { randomUUID } from 'node:crypto'
 import {
   brandId,
   canonicalizeWorldJson,
-  RECALL_KEYWORD_TOKENIZER_ID,
-  worldAddressKey,
   type WorldAddress,
   type WorldJsonObject,
   type WorldJsonValue,
@@ -73,6 +71,7 @@ interface BuildJob {
 
 /** Host adapter only. The Core worker receives authorized snapshots, never world paths or other roles' views. */
 export class CoreMemoryAdapter {
+  readonly #sourcePrefixes = new Map<string, { through: number; epoch: number; rows: WorldJsonObject[] }>()
   readonly #directory: string
   readonly #aliases = new Map<string, WorldJsonObject[]>()
   readonly #pending = new Map<string, number>()
@@ -102,7 +101,19 @@ export class CoreMemoryAdapter {
   #startedAt: number | null = null
   #finishedAt: number | null = null
   constructor(
-    readonly world: WorldReader,
+    readonly world: WorldReader & {
+      sourceDelta?: (
+        actor: Parameters<WorldReader['authorizedSources']>[0],
+        through: number,
+        after: number,
+        epoch: number,
+      ) => {
+        start: number
+        epoch: number
+        sources: ReturnType<WorldReader['authorizedSources']>
+        ticks: ReturnType<WorldReader['eventTicks']>
+      }
+    },
     readonly dataDirectory: string,
     readonly address: WorldAddress,
     readonly run: CoreRunner,
@@ -193,26 +204,33 @@ export class CoreMemoryAdapter {
   #snapshot(actor: string, catchUp = true): { scope: WorldJsonObject; sources: WorldJsonObject[]; tick: number } {
     const head = this.world.head()
     const characterId = brandId(actor, 'CharacterId')
-    const sources = this.world.authorizedSources(characterId, head.headSeq, { catchUp })
+    const prior = this.#sourcePrefixes.get(actor)
+    const delta = catchUp
+      ? this.world.sourceDelta?.(characterId, head.headSeq, prior?.through ?? 0, prior?.epoch ?? 0)
+      : undefined
+    const sources = delta?.sources ?? this.world.authorizedSources(characterId, head.headSeq, { catchUp })
     // The host supplies timestamps only for the character's already authorized source rows.
-    const ticks = new Map(this.world.eventTicks(head.headSeq).map(e => [e.seq, e.tick]))
+    const ticks = new Map((delta?.ticks ?? this.world.eventTicks(head.headSeq)).map(e => [e.seq, e.tick]))
+    const added: WorldJsonObject[] = sources.map(source => {
+      const tick = ticks.get(source.sourceSeq)
+      if (tick === undefined) throw new Error('authorized source timestamp is missing')
+      return {
+        sourceId: source.sourceId,
+        sourceHash: source.sourceHash,
+        epistemicKind: source.epistemicKind,
+        worldSeq: source.sourceSeq,
+        characterId: actor,
+        worldAddress: { ...this.address },
+        text: source.text,
+        knownTick: tick,
+      }
+    })
+    const rows = delta?.start && prior ? (added.length ? [...prior.rows, ...added] : prior.rows) : added
+    if (delta) this.#sourcePrefixes.set(actor, { through: head.headSeq, epoch: delta.epoch, rows })
     return {
       scope: { worldAddress: { ...this.address }, characterId: actor, asOfWorldSeq: head.headSeq },
       tick: head.tick,
-      sources: sources.map(source => {
-        const tick = ticks.get(source.sourceSeq)
-        if (tick === undefined) throw new Error('authorized source timestamp is missing')
-        return {
-          sourceId: source.sourceId,
-          sourceHash: source.sourceHash,
-          epistemicKind: source.epistemicKind,
-          worldSeq: source.sourceSeq,
-          characterId: actor,
-          worldAddress: { ...this.address },
-          text: source.text,
-          knownTick: tick,
-        }
-      }),
+      sources: rows,
     }
   }
   #validate(
@@ -559,6 +577,7 @@ export class CoreMemoryAdapter {
     this.#pump()
   }
   async close(): Promise<void> {
+    this.#sourcePrefixes.clear()
     this.#closed = true
     this.cancelBackground()
     this.releaseInstallation()

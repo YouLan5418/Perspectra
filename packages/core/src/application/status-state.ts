@@ -1,3 +1,4 @@
+import { foldEvents, isCommittedPrefix } from '../store/event-read-scope.ts'
 import Ajv, { type ValidateFunction } from 'ajv'
 import {
   canonicalizeWorldJson,
@@ -63,6 +64,50 @@ export function committedStatusTruth(events: readonly RulebookEvent[]): StatusTr
   }
   return structuredClone(truth)
 }
+
+// Real values and private evidence have independent timestamps. A later change
+// makes a reveal stale, without granting the observer access to the replacement.
+type Evidence = { value: StatusValue; at: number }
+type Slots = Map<string, Map<string | null, Evidence>>
+const statusIndex = foldEvents<{ truth: StatusTruth; latest: Slots; reveals: Map<string, Slots> }>(
+  (previous, events, start) => {
+    let state = previous
+    for (let i = start; i < events.length; i++) {
+      const event = events[i]!
+      if (event.eventType !== 'status.updated') continue
+      const data = statusData(event)
+      if (!state || state === previous)
+        state = {
+          truth: { public: { ...previous?.truth.public }, characters: { ...previous?.truth.characters } },
+          latest: new Map(previous?.latest),
+          reveals: new Map(previous?.reveals),
+        }
+      const record = (slots: Slots, old: Slots | undefined, entry: StatusChange) => {
+        let values = slots.get(entry.key)
+        if (!values || values === old?.get(entry.key)) slots.set(entry.key, (values = new Map(values)))
+        values.set(entry.holderId, { value: entry.value, at: i })
+      }
+      for (const change of data.changes) {
+        const { key, value, holderId } = change
+        record(state.latest, previous?.latest, change)
+        if (holderId === null) state.truth.public[key] = value
+        else {
+          const rows = state.truth.characters
+          if (!rows[holderId] || rows[holderId] === previous?.truth.characters[holderId])
+            rows[holderId] = { ...rows[holderId] }
+          rows[holderId]![key] = value
+        }
+      }
+      for (const reveal of data.reveals) {
+        const old = previous?.reveals.get(reveal.observerId)
+        let slots = state.reveals.get(reveal.observerId)
+        if (!slots || slots === old) state.reveals.set(reveal.observerId, (slots = new Map(old)))
+        record(slots, old, reveal)
+      }
+    }
+    return state ?? { truth: { public: {}, characters: {} }, latest: new Map(), reveals: new Map() }
+  },
+)
 
 const object = statusObject,
   exact = statusExact,
@@ -255,7 +300,7 @@ export class StatusState {
   }
 
   truth(events: readonly RulebookEvent[]): StatusTruth {
-    return committedStatusTruth(events)
+    return isCommittedPrefix(events) ? structuredClone(statusIndex(events).truth) : committedStatusTruth(events)
   }
 
   /** Checks recovered owned values without pretending that loading a snapshot changes an activity-scoped status. */
@@ -274,6 +319,7 @@ export class StatusState {
 
   /** Current true values of statuses declared `playerTruth`, for the player's frontend only. */
   playerTruth(events: readonly RulebookEvent[]): PlayerTruthStatus[] {
+    if (!this.statuses.some(status => status.playerTruth)) return []
     const truth = this.truth(events),
       rows: PlayerTruthStatus[] = []
     for (const status of this.statuses) {
@@ -292,6 +338,28 @@ export class StatusState {
   }
 
   known(events: readonly RulebookEvent[], observerId: string): KnownStatus[] {
+    if (isCommittedPrefix(events)) {
+      const { latest, reveals } = statusIndex(events)
+      const known = reveals.get(observerId)
+      const result: KnownStatus[] = []
+      const location = this.statuses.some(s => s.locations) ? currentLocation(events, observerId) : undefined
+      for (const status of this.statuses) {
+        const values = (status.alwaysKnown ? latest : known)?.get(status.key)
+        if (!values || (status.locations && (!location || !status.locations.includes(location)))) continue
+        for (const holderId of status.owner === 'public' ? [null] : this.#characterIds) {
+          const seen = values.get(holderId)
+          if (seen)
+            result.push({
+              key: status.key,
+              label: status.label,
+              holderId,
+              value: structuredClone(seen.value),
+              current: seen.at >= (latest.get(status.key)?.get(holderId)?.at ?? -1),
+            })
+        }
+      }
+      return result
+    }
     // Keep only this observer's evidence. An unseen change makes a previous reveal stale
     // without substituting the new value. Reveals in the same event take effect last.
     const fields = new Map(

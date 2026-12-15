@@ -162,7 +162,7 @@ import {
   modelCharacters,
   playerMessages,
   playerTranscript,
-  sceneChangedAt,
+  SceneClock,
 } from './player-transcript.ts'
 import { DEFAULT_RUNTIME_TUNING, type RuntimeTuning } from './runtime-tuning.ts'
 import { eventWakeupsPerWindow, WorldEventRuntime } from './world-events.ts'
@@ -783,6 +783,8 @@ export class WorldHostCore implements HostRuntime {
   #closePromise: Promise<void> | undefined
   readonly #playSettings: PlaySettings
   readonly #tuning: RuntimeTuning
+  #sceneClock = new SceneClock()
+  #readout: { last: StoredWorldEvent; observations: CharacterView['observations'] } | undefined
   #transcript: HostState['transcript'] = []
   #messages: NonNullable<HostState['messages']> = []
   #boardChoices: NonNullable<HostState['boardChoices']> = []
@@ -2906,6 +2908,12 @@ export class WorldHostCore implements HostRuntime {
           callback(() => reader.characterObservations(characterId, throughSeq)),
         head: () => callback(() => reader.head()),
         eventTicks: throughSeq => callback(() => reader.eventTicks(throughSeq)),
+        ...(id === CORE_MEMORY_ID
+          ? {
+              sourceDelta: (...args: Parameters<typeof reader.sourceDelta>) =>
+                callback(() => reader.sourceDelta(...args)),
+            }
+          : {}),
         authorizedSources: (characterId, throughSeq, options) =>
           callback(() => reader.authorizedSources(characterId, throughSeq, structuredClone(options))),
       },
@@ -3595,20 +3603,41 @@ export class WorldHostCore implements HostRuntime {
     const items = this.#visibleItems(events, observers)
     const held = new Set(items.filter(item => item.where === 'held').map(item => item.id))
     const custody = new Map<string, { seq: number; pickup: boolean }>()
+    const prior = this.#readout
+    const last = events.at(-1)
+    const eligible = !held.size && !this.#llm.display && last && Object.isFrozen(last)
+    let append = !!(eligible && prior && events[prior.last.seq - 1] === prior.last)
+    const added: CharacterView['observations'][number][] = []
+    if (append && prior) {
+      let matched = 0
+      for (const row of view.observations) {
+        if (row.sourceSeq > prior.last.seq) added.push(row)
+        else if (prior.observations[matched++] !== row) {
+          append = false
+          break
+        }
+      }
+      if (matched !== prior.observations.length) append = false
+    }
+    const tail = append && prior ? events.slice(prior.last.seq) : events
+    const receipts = activityTransitionReceipts(tail)
+    if (receipts.size) append = false
     const transcript = playerTranscript(
-      view,
+      append ? { characterId: view.characterId, observations: added } : view,
       this.#names,
       this.#playerId,
       {
         entityNames: this.#entityNames,
         locationNames: this.#locationNames,
-        activityTransitionReceipts: activityTransitionReceipts(events),
+        activityTransitionReceipts: receipts,
       },
       (id, seq, pickup) => {
         if (held.has(id) && seq > (custody.get(id)?.seq ?? -1)) custody.set(id, { seq, pickup })
       },
     )
-    this.#transcript = this.#withPauses(transcript, events)
+    const lines = this.#withPauses(transcript, append ? tail : events)
+    if (!append || lines.length) this.#transcript = Object.freeze(append ? [...this.#transcript, ...lines] : lines)
+    this.#readout = eligible && !receipts.size ? { last, observations: view.observations } : undefined
     this.#messages = this.#gameplay.communication ? playerMessages(view, this.#names, this.#playerId, events) : []
     this.#items = items.map(item => {
       const result = custody.get(item.id)
@@ -3661,7 +3690,7 @@ export class WorldHostCore implements HostRuntime {
       )
     this.#currentScene = {
       ...(view.locationId === null ? {} : { locationId: view.locationId }),
-      changedAt: sceneChangedAt(events, this.#playerId),
+      changedAt: this.#sceneClock.read(events, this.#playerId),
       locationName:
         view.locationId === null ? '未知地点' : (this.#locationNames.get(view.locationId) ?? view.locationId),
       recipients: scene.observerIds
@@ -3732,7 +3761,7 @@ export class WorldHostCore implements HostRuntime {
     this.#projectPlayerReadout(displayView, events, scene.observerIds)
     this.#currentScene = {
       ...(view.locationId === null ? {} : { locationId: view.locationId }),
-      changedAt: sceneChangedAt(events, this.#playerId),
+      changedAt: this.#sceneClock.read(events, this.#playerId),
       locationName:
         view.locationId === null ? '未知地点' : (this.#locationNames.get(view.locationId) ?? view.locationId),
       recipients: scene.observerIds

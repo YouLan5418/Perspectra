@@ -142,14 +142,21 @@ describe('optional web Core memory', () => {
       expect(sync).toHaveBeenCalledTimes(1)
       expect(full).not.toHaveBeenCalled()
       expect(builds).not.toHaveBeenCalled()
-      expect(ticks).toHaveBeenCalledWith(f.runtime.address, before)
+      expect(ticks).toHaveBeenCalledWith(f.runtime.address, before, 0)
       expect(history).not.toHaveBeenCalled()
       expect(projected.context.memories).toEqual([])
       expect(f.head()).toBe(before)
+      await adapter.project(request, AbortSignal.timeout(5000))
+      expect(ticks).toHaveBeenCalledTimes(1)
       ticks.mockReturnValueOnce([])
-      await expect(adapter.project(request, AbortSignal.timeout(5000))).rejects.toThrow(
-        'authorized source timestamp is missing',
-      )
+      const cold = coreAdapter(f.data, f.runtime.address, async () => empty)
+      try {
+        await expect(cold.project(request, AbortSignal.timeout(5000))).rejects.toThrow(
+          'authorized source timestamp is missing',
+        )
+      } finally {
+        await cold.close()
+      }
       const failure = new Error('memory prefix verification failed')
       sync.mockImplementation(() => {
         throw failure

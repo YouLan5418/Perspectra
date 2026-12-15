@@ -202,7 +202,7 @@ export function assertSettled(directory: string, address: WorldAddress): { headS
         .prepare(
           `SELECT 1 FROM round_inbox WHERE address_key=? AND status IN ('pending','claimed')
       UNION ALL SELECT 1 FROM player_input_jobs WHERE address_key=? AND status IN ('received','prepared','dispatch_started','response_received','validated','round_enqueued')
-      UNION ALL SELECT 1 FROM outbox WHERE address_key=? AND critical=1 AND delivery_status <> 'delivered'
+      UNION ALL SELECT 1 FROM outbox WHERE address_key=? AND critical=1 AND delivery_status IN ('pending','inflight','dead_letter')
       UNION ALL SELECT 1 FROM writer_leases WHERE address_key=? AND expires_at_ms>? LIMIT 1`,
         )
         .get(key, key, key, key, Date.now())

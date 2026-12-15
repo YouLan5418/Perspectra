@@ -179,7 +179,7 @@ export class RoundInbox {
       const queued = this.#db
         .prepare(
           `
-        SELECT COUNT(*) AS count FROM round_inbox WHERE address_key = ? AND status IN ('pending', 'claimed')
+        SELECT COUNT(*) AS count FROM round_inbox INDEXED BY round_inbox_active WHERE address_key = ? AND status IN ('pending', 'claimed')
       `,
         )
         .get(key) as { count: number }
@@ -245,8 +245,8 @@ export class RoundInbox {
         .prepare(
           `
         SELECT inbox_seq, idempotency_key, principal_id, input_json, input_hash
-        FROM round_inbox
-        WHERE address_key = ? AND (
+        FROM round_inbox INDEXED BY round_inbox_active
+        WHERE address_key = ? AND status IN ('pending','claimed') AND (
           status = 'pending'
           OR (status = 'claimed' AND claim_fencing_token < ?)
           OR (status = 'claimed' AND claim_owner_id = ? AND claim_fencing_token = ?)

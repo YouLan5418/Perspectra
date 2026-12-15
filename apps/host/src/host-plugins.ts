@@ -112,13 +112,19 @@ export class PlayerFeed extends Service implements PlayerFeedApi {
   /** Called by the host after each projection; only changes reach listeners. */
   publish(transcript: readonly PlayerFeedLine[]): void {
     if (this.#closed) return
+    if (!this.#listeners.size) {
+      this.#published = undefined
+      return
+    }
     const previous = this.#published
-    this.#published = structuredClone(transcript)
+    if (previous === transcript) return
+    this.#published = Object.isFrozen(transcript) ? transcript : structuredClone(transcript)
     let event: PlayerFeedEvent
     if (
       previous &&
       previous.length <= transcript.length &&
-      JSON.stringify(previous) === JSON.stringify(transcript.slice(0, previous.length))
+      (previous.every((line, i) => line === transcript[i]) ||
+        JSON.stringify(previous) === JSON.stringify(transcript.slice(0, previous.length)))
     ) {
       if (previous.length === transcript.length) return
       event = { kind: 'append', lines: structuredClone(transcript.slice(previous.length)) }

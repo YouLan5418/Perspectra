@@ -1,3 +1,4 @@
+import { extendCommitted } from '../store/event-read-scope.ts'
 import { describe, expect, it } from 'vitest'
 import type { RulebookEvent } from '@perspectra/core/kernel'
 import { StatusState } from './status-state.ts'
@@ -105,4 +106,17 @@ describe('status locations', () => {
     )
     expect(() => new StatusState(declaration({ locations: ['location:home'] }), ids, [], locations)).not.toThrow()
   })
+})
+
+it('matches status replay after private updates and a fork', () => {
+  const state = new StatusState(declaration({ alwaysKnown: true }), ids, [])
+  const base = extendCommitted([], [initial(state)] as Parameters<typeof extendCommitted>[1])
+  for (const observerId of ids) {
+    const change = { key: 'mood', holderId: ids[1], value: observerId }
+    const branch = extendCommitted(base, [
+      { eventType: 'status.updated', data: { changes: [change], reveals: [{ ...change, observerId }] } },
+    ] as unknown as Parameters<typeof extendCommitted>[1])
+    for (const events of [base, branch, base])
+      for (const id of ids) expect(state.known(events, id)).toEqual(state.known([...events], id))
+  }
 })
