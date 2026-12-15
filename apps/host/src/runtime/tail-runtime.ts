@@ -48,6 +48,7 @@ export class TailRoundRuntime {
   #selection: TailSelection
   // A rejected input revokes replay, but a successful retry can still retire the same predecessor.
   #retryBase: TailBase | undefined
+  #retirement: { immediate: NodeJS.Immediate; run: () => void } | undefined
   #busy = false
   #interrupting = false
   #closed = false
@@ -345,8 +346,22 @@ export class TailRoundRuntime {
       (tail ? [{ id: tail.id, directory: this.#selection.directory, headSeq: tail.headSeq, tick: tail.tick }] : [])
     )
   }
+  // Hold the original selection until verification. A new operation or close drains pending work
+  // before it can invalidate the selection or release exclusive ownership.
+  #deferRetirement(run: () => void) {
+    this.#retirement = { run, immediate: setImmediate(() => this.#drainRetirement()) }
+  }
+  #drainRetirement() {
+    const pending = this.#retirement
+    if (!pending) return
+    this.#retirement = undefined
+    clearImmediate(pending.immediate)
+    pending.run()
+  }
+
   #begin(): void {
     if (this.#busy || this.#closed || this.#escaping) throw new HostBusyError('请等待当前行动完成。')
+    this.#drainRetirement()
     this.#busy = true
     this.#notice = ''
     this.#done = new Promise<void>(done => {
@@ -359,6 +374,7 @@ export class TailRoundRuntime {
     this.#finish = undefined
   }
   #write(selection: TailSelection): void {
+    this.#drainRetirement()
     durableJson(join(this.options.dataDirectory, 'current-world.json'), selection)
     this.#selection = selection
     this.#retryBase = undefined
@@ -487,16 +503,27 @@ export class TailRoundRuntime {
           previous.headSeq === before.headSeq &&
           previous.tick === before.tick
         )
-          retireTailBase(this.options.dataDirectory, previous, this.#selection, this.address)
+          this.#deferRetirement(() =>
+            retireTailBase(this.options.dataDirectory, previous, this.#selection, this.address),
+          )
+        if (!result.error && !this.#closed) this.#runtime.prepareNextRound()
       }
       return result
     } finally {
       if (unused && !this.#closed && !this.#escaping && !this.#selection.tail) {
-        const discarded = retireTailBase(this.options.dataDirectory, { ...unused, base }, this.#selection, this.address)
-        if (discarded && previous?.baseDigest && previous.headSeq === unused.headSeq && previous.tick === unused.tick) {
-          const { baseDigest, headSeq, tick } = previous
-          this.#retryBase = { base: previous.base, baseDigest, headSeq, tick }
-        }
+        const attempt = { ...unused, base }
+        this.#deferRetirement(() => {
+          const discarded = retireTailBase(this.options.dataDirectory, attempt, this.#selection, this.address)
+          if (
+            discarded &&
+            previous?.baseDigest &&
+            previous.headSeq === attempt.headSeq &&
+            previous.tick === attempt.tick
+          ) {
+            const { baseDigest, headSeq, tick } = previous
+            this.#retryBase = { base: previous.base, baseDigest, headSeq, tick }
+          }
+        })
       }
       this.#runtime.releaseCognition()
       this.#end()
@@ -915,6 +942,7 @@ export class TailRoundRuntime {
     this.#runtime.abortWork()
     this.#closePromise = (async () => {
       await this.#done
+      this.#drainRetirement()
       try {
         await this.#runtime.close()
       } finally {

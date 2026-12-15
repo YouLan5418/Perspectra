@@ -64,7 +64,9 @@ fs.renameSync = (...args: Parameters<typeof fs.renameSync>) => {
   originalRename(...args)
 }
 syncBuiltinESMExports()
-if (config.phase.startsWith('retire-')) await runtime.submit('继续下一轮青石桥。')
-else if (config.candidateId) await runtime.selectCandidate(config.tailId, config.candidateId, 'request:crash')
+if (config.phase.startsWith('retire-')) {
+  await runtime.submit('继续下一轮青石桥。')
+  await new Promise<void>(resolve => setImmediate(resolve))
+} else if (config.candidateId) await runtime.selectCandidate(config.tailId, config.candidateId, 'request:crash')
 else await runtime.regenerate(config.tailId, 'request:crash')
 throw new Error('fault point not reached')

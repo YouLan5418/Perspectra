@@ -15,6 +15,7 @@ import {
   symlinkSync,
   linkSync,
 } from 'node:fs'
+import { setImmediate as idle } from 'node:timers/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -26,7 +27,7 @@ import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { WorldHostCore, WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import type { CoreRunner } from '../../packages/memory-core/src/node/worker-client.ts'
 import { knownTime, statusMarketWithoutRoundHook } from '../fixtures/status-market-no-hook.ts'
-import { readTailSelection, restoreTail, snapshotTail } from '../../apps/host/src/tail-storage.ts'
+import { readTailSelection, restoreTail, snapshotTail, TailSnapshotCache } from '../../apps/host/src/tail-storage.ts'
 import { readStoryNodes, restoreStoryNode } from '../../apps/host/src/story-nodes.ts'
 import { preflightSave } from '../../apps/host/src/save-preflight.ts'
 import { frontendActionRequest, playerViewPatch } from '../../packages/frontend/src/player-view.ts'
@@ -160,10 +161,13 @@ it('keeps just the current managed base across turns and restarts without touchi
   const node = await f.runtime.saveNode('保留这个节点')
   const events = f.events()
   await f.runtime.submit('起点乙。')
+  expect(readdirSync(bases)).toHaveLength(2)
+  await idle()
   expect(readdirSync(bases)).toEqual([readTailSelection(f.data)!.tail!.base])
   await f.runtime.close()
   const opened = await f.create()
   await opened.submit('重开后继续。')
+  await idle()
   const third = readTailSelection(f.data)!.tail!
   expect(readdirSync(bases)).toEqual([third.base])
   await regenerate(opened)
@@ -173,6 +177,7 @@ it('keeps just the current managed base across turns and restarts without touchi
   await opened.selectCandidate(await tail(opened), third.selected!, randomUUID())
   expect(opened.dataDirectory).toBe(f.data)
   await opened.submit('继续选中的世界。')
+  await idle()
   expect(readdirSync(bases)).toEqual([readTailSelection(f.data)!.tail!.base])
   expect(existsSync(join(candidate, 'world.sqlite'))).toBe(true)
   const fork = join(f.root, 'node-restore')
@@ -209,6 +214,7 @@ it('leaves unrelated, changed, linked and unmarked bases alone, even when a new 
   const hard = current()
   linkSync(join(hard, 'world.sqlite.zst'), join(f.root, 'linked.sqlite.zst'))
   await runtime.submit('文件另有用处。')
+  await idle()
   expect(readFileSync(join(extra, 'extra.txt'), 'utf8')).toBe('勿动')
   expect(readFileSync(join(changed, 'memory-aliases.json'), 'utf8')).toBe('changed')
   for (const dir of [...keep, extra, changed, linked, other, hard])
@@ -248,6 +254,7 @@ it('drops only an unpublished attempt at an unchanged head, keeping evidence if 
     for (let i = 0; i < 2; i++) {
       await expect(f.runtime.submit('未被受理。')).rejects.toBe(failure)
       expect(readTailSelection(f.data)?.tail).toBeNull()
+      await idle()
       expect(readdirSync(bases)).toEqual([first])
       expect(f.events()).toEqual(events)
     }
@@ -283,8 +290,10 @@ it('retires a superseded base only after a rejected input is followed by a succe
   }
   await reject()
   await reject()
+  await idle()
   expect(readdirSync(bases)).toEqual([first])
   await f.runtime.submit('有效输入。')
+  await idle()
   const second = readTailSelection(f.data)!.tail!.base
   expect(second).not.toBe(first)
   expect(readdirSync(bases)).toEqual([second])
@@ -294,6 +303,71 @@ it('retires a superseded base only after a rejected input is followed by a succe
   await reopened.submit('在新实例里继续。')
   expect(existsSync(join(bases, second, 'snapshot.json'))).toBe(true)
   await regenerate(reopened)
+})
+
+it('prepares only after an idle gap, reuses unchanged files and snapshots current plugin bytes', async () => {
+  const f = await fixture()
+  const prepare = vi.spyOn(TailSnapshotCache.prototype, 'prepare')
+  try {
+    await f.runtime.submit('第一轮。')
+    expect(prepare).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1), { timeout: 5000 })
+    await prepare.mock.results[0]!.value
+    const cache = prepare.mock.contexts[0]
+    if (!(cache instanceof TailSnapshotCache)) throw new Error('missing live tail cache')
+    const before = cache.capture(f.data)
+    expect(before.get('world.sqlite')?.packed).toBeDefined()
+    const folder = join(f.data, 'plugins', 'sample')
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, 'now.txt'), 'changed during idle')
+    await f.runtime.submit('第二轮。')
+    const selected = readTailSelection(f.data)!.tail!
+    const base = join(f.data, '.tail', 'bases', selected.base)
+    expect(readFileSync(join(base, 'world.sqlite.zst'))).toEqual(before.get('world.sqlite')!.packed!.bytes)
+    expect(readFileSync(join(base, 'plugins', 'sample', 'now.txt'), 'utf8')).toBe('changed during idle')
+    expect(cache.stillSettled()).toBe(true)
+    await regenerate(f.runtime)
+  } finally {
+    prepare.mockRestore()
+  }
+})
+
+it('discards stale idle backups on same-head writes and fails closed on concurrent changes', async () => {
+  const f = await fixture()
+  await f.runtime.submit('准备回退检查。')
+  await f.runtime.close()
+  const cache = new TailSnapshotCache(f.data)
+  const writer = new DatabaseSync(join(f.data, 'world.sqlite'))
+  try {
+    const head = cache.settled(f.runtime.address)
+    await cache.prepare()
+    const first = cache.capture(f.data)
+    expect(first.get('world.sqlite')?.packed).toBeDefined()
+    writer.exec('CREATE TABLE fixture_revision (n INTEGER) STRICT; INSERT INTO fixture_revision VALUES (1)')
+    expect(cache.stillSettled()).toBe(false)
+    const next = cache.capture(f.data)
+    expect(next.get('world.sqlite')).not.toBe(first.get('world.sqlite'))
+    expect(next.get('session.sqlite')).toBe(first.get('session.sqlite'))
+    expect(cache.settled(f.runtime.address)).toEqual(head)
+    const base = join(f.root, 'new-base')
+    const result = await snapshotTail(f.data, base, f.runtime.address, { fresh: true }, cache)
+    const restored = join(f.root, 'recovered')
+    await restoreTail(base, restored, result.baseDigest)
+    const read = new DatabaseSync(join(restored, 'world.sqlite'), { readOnly: true })
+    try {
+      expect(read.prepare('SELECT n FROM fixture_revision').get()?.n).toBe(1)
+    } finally {
+      read.close()
+    }
+    const unstable = join(f.root, 'unstable')
+    const pending = snapshotTail(f.data, unstable, f.runtime.address, {}, cache)
+    writer.exec('UPDATE fixture_revision SET n=2')
+    await expect(pending).rejects.toThrow('数据库发生变化')
+    expect(existsSync(join(unstable, 'snapshot.json'))).toBe(false)
+  } finally {
+    writer.close()
+    cache.close()
+  }
 })
 
 it('settles once on each side of an input and never publishes a partial multi-database snapshot', async () => {
@@ -352,6 +426,7 @@ it('compresses character archives across batches and preserves tiny files and li
   const read = (path: string) => names.map(name => readFileSync(join(path, name), 'utf8'))
   expect(read(join(restored, 'memory-core'))).toEqual(records)
   await f.runtime.submit('更新起点后回收旧副本。')
+  await idle()
   expect(existsSync(base)).toBe(false)
   expect(read(core)).toEqual(records)
   expect(readFileSync(join(core, 'not-installed.json.tmp'), 'utf8')).toBe('pending')
@@ -417,6 +492,7 @@ it('restores compressed databases byte for byte and refuses damaged or incorrect
   writeFileSync(stored, bytes)
   await regenerate(f.runtime)
   await f.runtime.submit('继续。')
+  await idle()
   expect(existsSync(base)).toBe(false)
 }, 30_000)
 

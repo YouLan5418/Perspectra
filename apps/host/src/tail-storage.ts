@@ -4,6 +4,7 @@ import {
   createWriteStream,
   statSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readSync,
   openSync,
@@ -18,6 +19,7 @@ import {
   copyFileSync,
   realpathSync,
 } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
 import { backup, DatabaseSync } from 'node:sqlite'
@@ -243,7 +245,12 @@ function storedName(file: SnapshotFile) {
 }
 
 /** Read a settled file or an isolated SQLite backup. Never modify the source. */
-async function compressBackup(source: string, target: string, name: string): Promise<SnapshotFile | undefined> {
+async function compressBackup(
+  source: string,
+  target: string,
+  name: string,
+  revision?: DatabaseRevision,
+): Promise<SnapshotFile | undefined> {
   const path = join(source, name)
   const bytes = statSync(path).size
   if (!bytes) return
@@ -256,21 +263,29 @@ async function compressBackup(source: string, target: string, name: string): Pro
     read += chunk.length
     raw.update(chunk)
   })
-  await pipeline(
-    input,
-    createZstdCompress({
-      chunkSize,
-      params: { [constants.ZSTD_c_compressionLevel]: 1, [constants.ZSTD_c_checksumFlag]: 1 },
-    }),
-    createWriteStream(packed, { flags: 'wx', flush: true }),
-  )
+  const encoded = createHash('sha256')
+  const compressor = createZstdCompress({
+    chunkSize,
+    params: { [constants.ZSTD_c_compressionLevel]: 1, [constants.ZSTD_c_checksumFlag]: 1 },
+  })
+  let chunks: Buffer[] | undefined = revision ? [] : undefined
+  let length = 0
+  compressor.on('data', (chunk: Buffer) => {
+    encoded.update(chunk)
+    length += chunk.length
+    if (length > 8 * 1024 * 1024) chunks = undefined
+    chunks?.push(chunk)
+  })
+  await pipeline(input, compressor, createWriteStream(packed, { flags: 'wx', flush: true }))
   if (read !== bytes) throw new Error('回合起点备份长度已改变。')
-  if (statSync(packed).size >= bytes) {
+  if (length !== statSync(packed).size) throw new Error('回合起点压缩长度已改变。')
+  if (length >= bytes) {
     unlinkSync(packed)
     return
   }
-  const digest = fileDigest(packed, Buffer.allocUnsafe(chunkSize))
-  return { name, digest: raw.digest('hex'), zstd: { bytes, digest } }
+  const file = { name, digest: raw.digest('hex'), zstd: { bytes, digest: encoded.digest('hex') } }
+  if (revision && chunks) revision.packed = { file, bytes: Buffer.concat(chunks, length) }
+  return file
 }
 
 function baseDigest(base: string, raw: string | Buffer) {
@@ -307,8 +322,114 @@ function snapshotFiles(base: string, expected?: string): SnapshotFile[] {
   return files
 }
 
+const databases = ['world.sqlite', 'session.sqlite', 'memory.sqlite', 'context.sqlite']
+interface DatabaseRevision {
+  version: number
+  packed?: { file: SnapshotFile; bytes: Buffer }
+}
+
+/** One read-only observer per live file. A version is meaningful only on that very connection. */
+export class TailSnapshotCache {
+  readonly #files = new Map<string, { db: DatabaseSync; identity: string; revision: DatabaseRevision }>()
+  #settled: DatabaseRevision | undefined
+
+  constructor(readonly directory: string) {}
+
+  #observe(name: string): DatabaseRevision | undefined {
+    const path = join(this.directory, name)
+    const info = statSync(path, { bigint: true, throwIfNoEntry: false })
+    const identity = info && String(info.dev) + '/' + String(info.ino)
+    let entry = this.#files.get(name)
+    if (entry && entry.identity !== identity) {
+      entry.db.close()
+      this.#files.delete(name)
+      entry = undefined
+    }
+    if (!identity) return
+    if (!entry) {
+      entry = { identity, db: new DatabaseSync(path, { readOnly: true }), revision: { version: -1 } }
+      this.#files.set(name, entry)
+    }
+    const version = Number(entry.db.prepare('PRAGMA data_version').get()?.data_version)
+    if (version !== entry.revision.version) entry.revision = { version }
+    return entry.revision
+  }
+
+  capture(directory: string) {
+    if (directory !== this.directory) throw new Error('回合起点不属于当前实例。')
+    const view = new Map<string, DatabaseRevision>()
+    for (const name of databases) {
+      const current = this.#observe(name)
+      if (current) view.set(name, current)
+    }
+    return view
+  }
+
+  settled(address: WorldAddress) {
+    const world = this.#observe('world.sqlite')
+    const head = assertSettled(this.directory, address)
+    this.#settled = world
+    return head
+  }
+  stillSettled() {
+    return this.#settled !== undefined && this.#settled === this.#observe('world.sqlite')
+  }
+
+  /** Only databases are staged. The live aliases, plugins and archives are read at actual admission. */
+  async prepare() {
+    if (!this.stillSettled()) return
+    const pending = [...this.capture(this.directory)].filter(([, revision]) => !revision.packed)
+    if (!pending.length) return
+    const target = mkdtempSync(join(tmpdir(), 'perspectra-tail-'))
+    try {
+      const results = await Promise.allSettled(
+        pending.map(([name, revision]) => packDatabase(this.directory, target, name, revision)),
+      )
+      for (const result of results) if (result.status === 'rejected') throw result.reason
+    } finally {
+      for (const [name] of pending) {
+        for (const leaf of [name, name + '.zst']) {
+          const path = join(target, leaf)
+          if (existsSync(path)) unlinkSync(path)
+        }
+      }
+      rmdirSync(target)
+    }
+  }
+
+  close() {
+    this.#settled = undefined
+    for (const { db } of this.#files.values()) db.close()
+    this.#files.clear()
+  }
+}
+
+async function packDatabase(directory: string, target: string, name: string, revision?: DatabaseRevision) {
+  if (revision?.packed) {
+    const { file, bytes } = revision.packed
+    writeFileSync(join(target, storedName(file)), bytes, { flag: 'wx', flush: true })
+    return file
+  }
+  const db = new DatabaseSync(join(directory, name), { readOnly: true })
+  try {
+    await backup(db, join(target, name))
+  } finally {
+    db.close()
+  }
+  const file = await compressBackup(target, target, name, revision)
+  if (file) unlinkSync(join(target, name))
+  return file
+}
+
 /** Backups include installed cognition and plugin data, never live WAL main files or diagnostic traces. */
-export async function snapshotTail(directory: string, target: string, address: WorldAddress, aliases: unknown) {
+export async function snapshotTail(
+  directory: string,
+  target: string,
+  address: WorldAddress,
+  aliases: unknown,
+  cache?: TailSnapshotCache,
+) {
+  const revisions = cache?.capture(directory)
   const head = assertSettled(directory, address)
   // A managed base belongs to exactly one new snapshot. Never reuse a caller's directory.
   const parent = resolve(dirname(target))
@@ -317,9 +438,7 @@ export async function snapshotTail(directory: string, target: string, address: W
   if (realpathSync(existing) !== existing) throw new Error('回合起点目录不能使用链接。')
   if (existing !== parent) mkdirSync(parent, { recursive: true })
   mkdirSync(target)
-  const files = ['world.sqlite', 'session.sqlite', 'memory.sqlite', 'context.sqlite'].filter(name =>
-    existsSync(join(directory, name)),
-  )
+  const files = revisions ? [...revisions.keys()] : databases.filter(name => existsSync(join(directory, name)))
   const core = join(directory, 'memory-core')
   if (existsSync(core)) {
     const archives = readdirSync(core)
@@ -334,19 +453,11 @@ export async function snapshotTail(directory: string, target: string, address: W
   async function copyFiles() {
     for (const name of pending) {
       const sqlite = sqliteName.test(name)
-      if (sqlite) {
-        const db = new DatabaseSync(join(directory, name), { readOnly: true })
-        try {
-          await backup(db, join(target, name))
-        } finally {
-          db.close()
-        }
-      }
-      const file = await compressBackup(sqlite ? target : directory, target, name)
-      if (file) {
-        packed.set(name, file)
-        if (sqlite) unlinkSync(join(target, name))
-      } else if (!sqlite) copyFileSync(join(directory, name), join(target, name))
+      const file = sqlite
+        ? await packDatabase(directory, target, name, revisions?.get(name))
+        : await compressBackup(directory, target, name)
+      if (file) packed.set(name, file)
+      else if (!sqlite) copyFileSync(join(directory, name), join(target, name))
     }
   }
   // Even on failure, wait for all active backups before releasing the hold.
@@ -368,6 +479,11 @@ export async function snapshotTail(directory: string, target: string, address: W
       flush(path)
       return { name, digest: fileDigest(path, buffer) }
     }),
+  }
+  if (cache && revisions) {
+    const current = cache.capture(directory)
+    if (current.size !== revisions.size || [...revisions].some(([name, revision]) => current.get(name) !== revision))
+      throw new Error('快照期间数据库发生变化，请重试。')
   }
   durableJson(join(target, 'snapshot.json'), manifest)
   return { ...head, baseDigest: baseDigest(target, JSON.stringify(manifest)) }

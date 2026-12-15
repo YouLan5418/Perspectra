@@ -62,7 +62,7 @@ import {
 import type { RuntimeRoleModels } from '../model-connections.ts'
 import { readNoticeCatalog, registerNotice, type NoticeRegistration } from './notice-registration.ts'
 import { TailRoundRuntime } from './tail-runtime.ts'
-import { assertSettled, snapshotTail } from '../tail-storage.ts'
+import { assertSettled, snapshotTail, TailSnapshotCache } from '../tail-storage.ts'
 import {
   CharacterTurn,
   CharacterLoopError,
@@ -535,6 +535,9 @@ export class WorldHostCore implements HostRuntime {
   #capabilities: CapabilitySession | undefined
   #pluginsReady = false
   #roundHolds = 0
+  #tailCache: TailSnapshotCache | undefined
+  #prepareTimer: ReturnType<typeof setTimeout> | undefined
+  #preparing: Promise<void> | undefined
   /** Hand the current player transcript to subscribers; tail candidates call this once installed. */
   publishPlayerFeed(): void {
     this.#options.playerFeed?.publish(this.#transcript)
@@ -2201,6 +2204,7 @@ export class WorldHostCore implements HostRuntime {
     return this.#gameplay.activity?.roundRandom() ?? this.#gameplay.pacing?.roundRandom() ?? []
   }
   holdCognition(): void {
+    clearTimeout(this.#prepareTimer)
     this.#roundHolds++
     this.#externalIdleAbort?.abort()
     this.#memory?.holdInstallation?.()
@@ -2228,6 +2232,36 @@ export class WorldHostCore implements HostRuntime {
     this.#capabilities?.cancelPending()
     this.#continuationController?.abort()
   }
+  /** Debounce consecutive inputs. No player work, lease or selection is reserved by precomputation. */
+  prepareNextRound(): void {
+    clearTimeout(this.#prepareTimer)
+    const cache = this.#tailCache
+    if (!cache || this.#closing) return
+    this.#prepareTimer = setTimeout(() => {
+      this.#prepareTimer = undefined
+      if (
+        this.#closing ||
+        this.#busy ||
+        this.#paused ||
+        this.#escaping ||
+        this.#savingNode ||
+        this.#roundHolds ||
+        this.#externalIdleAbort ||
+        this.#preparing
+      )
+        return
+      this.#preparing = cache
+        .prepare()
+        .catch(() => {
+          process.emitWarning('未能预制回合起点，下次行动将按需备份。')
+        })
+        .finally(() => {
+          this.#preparing = undefined
+        })
+    }, 350)
+    this.#prepareTimer.unref()
+  }
+
   #requireRoundIdle(): void {
     if (this.#busy || this.#escaping || this.#paused) throw new HostBusyError('当前玩家回合尚未完成。')
   }
@@ -2236,13 +2270,20 @@ export class WorldHostCore implements HostRuntime {
   async settleRound(snapshotTarget?: string) {
     // TailRoundRuntime reserves player work before entering #turn. Let idle teardown drain here too.
     if (this.#externalIdleAbort) await this.#preemptExternalIdle()
+    clearTimeout(this.#prepareTimer)
+    if (this.#preparing) await this.#preparing
     this.#requireRoundIdle()
-    await this.#application.deliver(this.#address, 'tail-round:deliver')
-    await this.#application.yieldWriter(this.#address)
+    // Avoid a new lease transaction undoing an idle backup of the already drained World.
+    if (snapshotTarget === undefined || !this.#tailCache?.stillSettled()) {
+      await this.#application.deliver(this.#address, 'tail-round:deliver')
+      await this.#application.yieldWriter(this.#address)
+    }
     this.#requireRoundIdle()
-    if (snapshotTarget === undefined) return assertSettled(this.#dataDirectory, this.#address)
+    if (snapshotTarget === undefined)
+      return this.#tailCache?.settled(this.#address) ?? assertSettled(this.#dataDirectory, this.#address)
+    this.#tailCache ??= new TailSnapshotCache(this.#dataDirectory)
     const aliases = this.#memory?.snapshotAliases?.(this.#characterIds) ?? {}
-    const snapshot = await snapshotTail(this.#dataDirectory, snapshotTarget, this.#address, aliases)
+    const snapshot = await snapshotTail(this.#dataDirectory, snapshotTarget, this.#address, aliases, this.#tailCache)
     this.#records.snapshotBase(basename(snapshotTarget))
     return snapshot
   }
@@ -2423,6 +2464,10 @@ export class WorldHostCore implements HostRuntime {
 
   async #close(): Promise<void> {
     this.#closing = true
+    clearTimeout(this.#prepareTimer)
+    if (this.#preparing) await this.#preparing
+    this.#tailCache?.close()
+    this.#tailCache = undefined
     clearTimeout(this.#externalIdleTimer)
     this.#externalIdleAbort?.abort()
     // A board write is local and has no execution cycle to abort. Drain it before disposing the store.
