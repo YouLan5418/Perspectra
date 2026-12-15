@@ -11,6 +11,7 @@ export interface WriterLease {
 
 /** Internal coordinator heartbeat. Public renewals always extend to the requested deadline. */
 export const writerHeartbeat = Symbol('writerHeartbeat')
+export const writerLeaseRemaining = Symbol('writerLeaseRemaining')
 
 /** Durable database lease with monotonically increasing fencing tokens. */
 export class WriterLeaseService {
@@ -21,6 +22,11 @@ export class WriterLeaseService {
     private readonly now: () => number = Date.now,
   ) {
     this.#db = openWorldDatabase(path)
+  }
+
+  /** Scheduling hint only. Never use an in-memory deadline as write authorization. */
+  [writerLeaseRemaining](lease: WriterLease): number {
+    return lease.expiresAtMs - this.now()
   }
 
   acquire(address: WorldAddress, ownerId: string, ttlMs = 30_000): WriterLease {

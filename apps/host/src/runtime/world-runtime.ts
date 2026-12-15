@@ -343,6 +343,8 @@ export class WorldHostCore implements HostRuntime {
   }
   readonly #application: WorldApplication
   #scope!: WorldInstanceScope
+  #refreshStore!: WorldStore
+  #refreshAvailability!: CharacterRuntimeAvailabilityService
   readonly #callbackErrors = new HostCallbackErrors()
   readonly #address
   readonly #principalId: string
@@ -1281,6 +1283,13 @@ export class WorldHostCore implements HostRuntime {
           throw error
         }
       }
+      const refreshPath = resolve(runtime.#dataDirectory, 'world.sqlite')
+      const refreshStore = new WorldStore(refreshPath)
+      runtime.#refreshStore = runtime.#scope.own('host:refreshStore', refreshStore, () => refreshStore.close())
+      const availability = new CharacterRuntimeAvailabilityService(refreshPath)
+      runtime.#refreshAvailability = runtime.#scope.own('host:refreshAvailability', availability, () =>
+        availability.close(),
+      )
       runtime.#installCycleHooks()
       await runtime.#refresh()
       const rebuildPath = resolve(options.dataDirectory, 'rebuild-memory.json')
@@ -2222,22 +2231,23 @@ export class WorldHostCore implements HostRuntime {
   #requireRoundIdle(): void {
     if (this.#busy || this.#escaping || this.#paused) throw new HostBusyError('当前玩家回合尚未完成。')
   }
-  async settleRound() {
+  async settleRound(snapshotTarget: string): ReturnType<typeof snapshotTail>
+  async settleRound(): Promise<ReturnType<typeof assertSettled>>
+  async settleRound(snapshotTarget?: string) {
     // TailRoundRuntime reserves player work before entering #turn. Let idle teardown drain here too.
     if (this.#externalIdleAbort) await this.#preemptExternalIdle()
     this.#requireRoundIdle()
     await this.#application.deliver(this.#address, 'tail-round:deliver')
     await this.#application.yieldWriter(this.#address)
-    return assertSettled(this.#dataDirectory, this.#address)
+    this.#requireRoundIdle()
+    if (snapshotTarget === undefined) return assertSettled(this.#dataDirectory, this.#address)
+    const aliases = this.#memory?.snapshotAliases?.(this.#characterIds) ?? {}
+    const snapshot = await snapshotTail(this.#dataDirectory, snapshotTarget, this.#address, aliases)
+    this.#records.snapshotBase(basename(snapshotTarget))
+    return snapshot
   }
   async snapshotRound(target: string) {
-    const before = await this.settleRound()
-    // Delivery may have been interrupted. snapshotTail also checks the durable queues and lease.
-    this.#requireRoundIdle()
-    const aliases = this.#memory?.snapshotAliases?.(this.#characterIds) ?? {}
-    const baseDigest = await snapshotTail(this.#dataDirectory, target, this.#address, aliases)
-    this.#records.snapshotBase(basename(target))
-    return { ...before, baseDigest }
+    return this.settleRound(target)
   }
   async refreshMemory(): Promise<HostState> {
     if (this.#savingNode || this.#closing) throw new HostBusyError('正在保存节点。')
@@ -3588,46 +3598,41 @@ export class WorldHostCore implements HostRuntime {
     const head = store.head(this.#address)
     const events = store.readEvents(this.#address, head.headSeq)
     const view = new CharacterViewBuilder(store).rebuildFromEvents(this.#address, this.#playerId, head.headSeq, events)
-    const availability = new CharacterRuntimeAvailabilityService(resolve(this.#dataDirectory, 'world.sqlite'))
-    try {
-      const scene = new SceneDecisionService(store, availability).decideFromEvents(
-        this.#address,
-        this.#playerId,
-        events,
-        head.headSeq,
+    const scene = new SceneDecisionService(store, this.#refreshAvailability).decideFromEvents(
+      this.#address,
+      this.#playerId,
+      events,
+      head.headSeq,
+    )
+    this.#projectPlayerReadout(await this.#displayView(view), events, scene.observerIds)
+    if (this.#gameplay.activity)
+      this.#projectActivity(
+        activityWorldFromEvents(
+          resolve(this.#dataDirectory, 'world.sqlite'),
+          this.#address,
+          head.headSeq,
+          events,
+          this.#entities,
+        ),
       )
-      this.#projectPlayerReadout(await this.#displayView(view), events, scene.observerIds)
-      if (this.#gameplay.activity)
-        this.#projectActivity(
-          activityWorldFromEvents(
-            resolve(this.#dataDirectory, 'world.sqlite'),
-            this.#address,
-            head.headSeq,
-            events,
-            this.#entities,
-          ),
-        )
-      this.#currentScene = {
-        ...(view.locationId === null ? {} : { locationId: view.locationId }),
-        changedAt: sceneChangedAt(events, this.#playerId),
-        locationName:
-          view.locationId === null ? '未知地点' : (this.#locationNames.get(view.locationId) ?? view.locationId),
-        recipients: scene.observerIds
-          .filter(id => id !== this.#playerId)
-          .map(id => ({ id, name: this.#names.get(id) ?? id })),
-        presentNpcNames: scene.observerIds.filter(id => id !== this.#playerId).map(id => this.#names.get(id) ?? id),
-      }
-      this.#debug = {
-        ...this.#debug,
-        headSeq: head.headSeq,
-        tick: head.tick,
-        worldVersion: this.#worldVersion,
-        visibleSceneIds: view.scenes.map(scene => scene.sceneId),
-      }
-      this.publishPlayerFeed()
-    } finally {
-      availability.close()
+    this.#currentScene = {
+      ...(view.locationId === null ? {} : { locationId: view.locationId }),
+      changedAt: sceneChangedAt(events, this.#playerId),
+      locationName:
+        view.locationId === null ? '未知地点' : (this.#locationNames.get(view.locationId) ?? view.locationId),
+      recipients: scene.observerIds
+        .filter(id => id !== this.#playerId)
+        .map(id => ({ id, name: this.#names.get(id) ?? id })),
+      presentNpcNames: scene.observerIds.filter(id => id !== this.#playerId).map(id => this.#names.get(id) ?? id),
     }
+    this.#debug = {
+      ...this.#debug,
+      headSeq: head.headSeq,
+      tick: head.tick,
+      worldVersion: this.#worldVersion,
+      visibleSceneIds: view.scenes.map(scene => scene.sceneId),
+    }
+    this.publishPlayerFeed()
   }
 
   /** The activity panel follows every commit in a round, e.g. the enemy's HP right after the player's attack. */
@@ -3651,61 +3656,53 @@ export class WorldHostCore implements HostRuntime {
     )
 
     const worldPath = resolve(this.#dataDirectory, 'world.sqlite')
-    const world = new WorldStore(worldPath)
+    const world = this.#refreshStore,
+      availability = this.#refreshAvailability
     let activityWorld: ActivityWorld | undefined
-    try {
-      const availability = new CharacterRuntimeAvailabilityService(worldPath)
-      try {
-        const events = world.readEvents(this.#address, view.asOfWorldSeq)
-        if (this.#gameplay.modules?.hasContexts) this.#contextProjectionEvents = events
-        this.#boardChoices = this.#worldEvents?.boardChoices(this.#playerId, events, view.asOfWorldSeq) ?? []
-        if (this.#gameplay.activity)
-          activityWorld = activityWorldFromEvents(worldPath, this.#address, view.asOfWorldSeq, events, this.#entities)
-        const scene = new SceneDecisionService(world, availability).decideFromEvents(
-          this.#address,
-          this.#playerId,
-          events,
-          view.asOfWorldSeq,
-        )
-        if (this.#gameplay.status) {
-          const projected = projectStatus(
-            this.#gameplay.status,
-            this.#availableActions,
-            events,
-            this.#playerId,
-            this.#names,
-            new Map([...this.#locationNames, ...this.#entityNames, ...this.#names]),
-          )
-          this.#availableActions = projected.availableActions
-          this.#statusBar = projected.statusBar
-          this.#statusTruth = projected.statusTruth
-        }
-        this.#projectPlayerReadout(displayView, events, scene.observerIds)
-        this.#currentScene = {
-          ...(view.locationId === null ? {} : { locationId: view.locationId }),
-          changedAt: sceneChangedAt(events, this.#playerId),
-          locationName:
-            view.locationId === null ? '未知地点' : (this.#locationNames.get(view.locationId) ?? view.locationId),
-          recipients: scene.observerIds
-            .filter(id => id !== this.#playerId)
-            .map(id => ({ id, name: this.#names.get(id) ?? id })),
-          presentNpcNames: scene.observerIds.filter(id => id !== this.#playerId).map(id => this.#names.get(id) ?? id),
-        }
-        if (this.#gameplay.communication)
-          this.#availableActions = withMessageActions(
-            this.#gameplay.communication,
-            this.#availableActions,
-            events,
-            this.#playerId,
-            this.#playSettings.publicationCharacters,
-            this.#names,
-          )
-      } finally {
-        availability.close()
-      }
-    } finally {
-      world.close()
+    const events = world.readEvents(this.#address, view.asOfWorldSeq)
+    if (this.#gameplay.modules?.hasContexts) this.#contextProjectionEvents = events
+    this.#boardChoices = this.#worldEvents?.boardChoices(this.#playerId, events, view.asOfWorldSeq) ?? []
+    if (this.#gameplay.activity)
+      activityWorld = activityWorldFromEvents(worldPath, this.#address, view.asOfWorldSeq, events, this.#entities)
+    const scene = new SceneDecisionService(world, availability).decideFromEvents(
+      this.#address,
+      this.#playerId,
+      events,
+      view.asOfWorldSeq,
+    )
+    if (this.#gameplay.status) {
+      const projected = projectStatus(
+        this.#gameplay.status,
+        this.#availableActions,
+        events,
+        this.#playerId,
+        this.#names,
+        new Map([...this.#locationNames, ...this.#entityNames, ...this.#names]),
+      )
+      this.#availableActions = projected.availableActions
+      this.#statusBar = projected.statusBar
+      this.#statusTruth = projected.statusTruth
     }
+    this.#projectPlayerReadout(displayView, events, scene.observerIds)
+    this.#currentScene = {
+      ...(view.locationId === null ? {} : { locationId: view.locationId }),
+      changedAt: sceneChangedAt(events, this.#playerId),
+      locationName:
+        view.locationId === null ? '未知地点' : (this.#locationNames.get(view.locationId) ?? view.locationId),
+      recipients: scene.observerIds
+        .filter(id => id !== this.#playerId)
+        .map(id => ({ id, name: this.#names.get(id) ?? id })),
+      presentNpcNames: scene.observerIds.filter(id => id !== this.#playerId).map(id => this.#names.get(id) ?? id),
+    }
+    if (this.#gameplay.communication)
+      this.#availableActions = withMessageActions(
+        this.#gameplay.communication,
+        this.#availableActions,
+        events,
+        this.#playerId,
+        this.#playSettings.publicationCharacters,
+        this.#names,
+      )
     // Like transcript and affordances, serve the last refreshed committed projection.
     // Polling must not open a migrating writer while tail snapshots copy the database.
     this.#projectActivity(activityWorld)

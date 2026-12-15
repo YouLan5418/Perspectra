@@ -3,7 +3,8 @@ import { CharacterRuntimeAvailabilityService, RoundInbox, WorldStore, WriterLeas
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+import { writerHeartbeat } from '../store/writer-lease.ts'
 import { basicInteractionPackage, frozenInteractionWorld } from '../../../../tests/fixtures/frozen-interaction-world.ts'
 import { RoundCoordinator, parsePlayerRoundResult, type RoundExecutionLane } from './round-coordinator.ts'
 
@@ -13,7 +14,8 @@ it('commits a player action in a world with no NPC bindings', async () => {
   const world = frozenInteractionWorld('responsive/v1')
   const store = new WorldStore(path)
   const inbox = new RoundInbox(path)
-  const leases = new WriterLeaseService(path)
+  let now = Date.now()
+  const leases = new WriterLeaseService(path, () => now)
   const availability = new CharacterRuntimeAvailabilityService(path)
   let coordinator: RoundCoordinator | undefined
   try {
@@ -42,6 +44,25 @@ it('commits a player action in a world with no NPC bindings', async () => {
       rulebooks: createCoreRulebookRegistry({ interactionPackages: [basicInteractionPackage] }),
     })
     const initialLease = coordinator.writerLease
+    const acquire = vi.spyOn(leases, 'acquire')
+    const heartbeat = vi.spyOn(leases, writerHeartbeat)
+    now += 14_999
+    coordinator.refreshWriterLease()
+    expect(acquire).not.toHaveBeenCalled()
+    expect(heartbeat).not.toHaveBeenCalled()
+    expect(coordinator.writerLease).toEqual(initialLease)
+    now++
+    coordinator.refreshWriterLease()
+    expect(acquire).not.toHaveBeenCalled()
+    expect(heartbeat).toHaveBeenCalledTimes(1)
+    expect(coordinator.writerLease.expiresAtMs).toBe(now + 30_000)
+    now += 30_000
+    coordinator.refreshWriterLease()
+    expect(acquire).toHaveBeenCalledTimes(1)
+    expect(heartbeat).toHaveBeenCalledTimes(1)
+    expect(coordinator.writerLease.fencingToken).toBeGreaterThan(initialLease.fencingToken)
+    heartbeat.mockRestore()
+    acquire.mockRestore()
     coordinator.yieldWriter()
     const external = leases.acquire(world.manifest.address, 'temporary-external-writer')
     expect(leases.release(world.manifest.address, external.ownerId, external.fencingToken)).toBe(true)

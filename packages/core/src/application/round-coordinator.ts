@@ -47,7 +47,7 @@ import {
   type CommittedRoundRecord,
   type WriterLease,
 } from '@perspectra/core/store'
-import { writerHeartbeat } from '../store/writer-lease.ts'
+import { writerHeartbeat, writerLeaseRemaining } from '../store/writer-lease.ts'
 import { bindFrozenInteractionPerformance, resolveGroupAction, stepManifestation } from './action-groups.ts'
 import { actionObservations, movementRoute } from './action-observations.ts'
 import { actorTransfer } from './item-effects.ts'
@@ -1107,12 +1107,20 @@ export class RoundCoordinator {
   }
 
   #refreshLease(): void {
-    this.#lease = this.options.leases.acquire(this.#address, this.options.ownerId, this.#leaseTtlMs)
-    this.#writerReleased = false
-    this.#renewLease()
+    if (this.#closed) throw new Error('RoundCoordinator is closed')
+    const remaining = this.options.leases[writerLeaseRemaining](this.#lease)
+    if (this.#writerReleased || remaining <= 0) {
+      this.#lease = this.options.leases.acquire(this.#address, this.options.ownerId, this.#leaseTtlMs)
+      this.#writerReleased = false
+      return
+    }
+    this.#renewLease(remaining)
   }
 
-  #renewLease(): void {
+  #renewLease(remaining = this.options.leases[writerLeaseRemaining](this.#lease)): void {
+    // Claim/advance/commit still check the live fence under the database write lock.
+    // An in-flight operation must never acquire a new token when its original lease expires.
+    if (!this.#writerReleased && remaining > this.#leaseTtlMs / 2 && remaining <= this.#leaseTtlMs) return
     this.#lease = this.options.leases[writerHeartbeat](
       this.#address,
       this.options.ownerId,

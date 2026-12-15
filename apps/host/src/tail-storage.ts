@@ -308,13 +308,8 @@ function snapshotFiles(base: string, expected?: string): SnapshotFile[] {
 }
 
 /** Backups include installed cognition and plugin data, never live WAL main files or diagnostic traces. */
-export async function snapshotTail(
-  directory: string,
-  target: string,
-  address: WorldAddress,
-  aliases: unknown,
-): Promise<string> {
-  assertSettled(directory, address)
+export async function snapshotTail(directory: string, target: string, address: WorldAddress, aliases: unknown) {
+  const head = assertSettled(directory, address)
   // A managed base belongs to exactly one new snapshot. Never reuse a caller's directory.
   const parent = resolve(dirname(target))
   let existing = parent
@@ -375,7 +370,7 @@ export async function snapshotTail(
     }),
   }
   durableJson(join(target, 'snapshot.json'), manifest)
-  return baseDigest(target, JSON.stringify(manifest))
+  return { ...head, baseDigest: baseDigest(target, JSON.stringify(manifest)) }
 }
 export function flushTailData(directory: string): void {
   for (const name of ['world.sqlite', 'session.sqlite', 'memory.sqlite', 'context.sqlite', 'memory-aliases.json']) {
