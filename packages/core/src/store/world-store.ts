@@ -92,6 +92,11 @@ export interface CommittedRoundRecord {
   readonly events: readonly StoredWorldEvent[]
 }
 
+interface RoundDelivery {
+  readonly world_seq: number
+  readonly payload_hash: WorldHash
+}
+
 interface HeadRow {
   readonly head_seq: number
   readonly tick: number
@@ -1416,6 +1421,14 @@ export class WorldStore {
 
   /** Read the authoritative outcome of one transaction without recomputing Provider proposals. */
   committedRound(address: WorldAddress, transactionId: TransactionId): CommittedRoundRecord | undefined {
+    return this.#committedRound(address, transactionId)
+  }
+
+  #committedRound(
+    address: WorldAddress,
+    transactionId: TransactionId,
+    deliveries?: readonly RoundDelivery[],
+  ): CommittedRoundRecord | undefined {
     const addressKey = worldAddressKey(address)
     const row = this.#db
       .prepare(
@@ -1444,13 +1457,13 @@ export class WorldStore {
     `,
       )
       .all(addressKey, transactionId) as unknown as EventRow[]
-    const outbox = this.#db
-      .prepare(
-        `
-      SELECT world_seq, payload_hash FROM outbox WHERE address_key = ? AND transaction_id = ? ORDER BY rowid
-    `,
-      )
-      .all(addressKey, transactionId) as Array<{ world_seq: number; payload_hash: WorldHash }>
+    const outbox =
+      deliveries ??
+      (this.#db
+        .prepare(
+          'SELECT world_seq, payload_hash FROM outbox WHERE address_key = ? AND transaction_id = ? ORDER BY rowid',
+        )
+        .all(addressKey, transactionId) as unknown as RoundDelivery[])
     if (
       events.length === 0 ||
       events.length !== row.head_seq - row.base_head_seq ||
@@ -1586,7 +1599,14 @@ export class WorldStore {
     `,
       )
       .all(addressKey) as Array<{ transaction_id: TransactionId }>
-    for (const transaction of transactions) this.committedRound(address, transaction.transaction_id)
+    // Read only the audit columns once. Grouping preserves the delivery order used in each bundle hash.
+    const deliveries = this.#db
+      .prepare('SELECT transaction_id, world_seq, payload_hash FROM outbox WHERE address_key = ? ORDER BY rowid')
+      .all(addressKey) as unknown as Array<RoundDelivery & { transaction_id: TransactionId }>
+    const byTransaction = Map.groupBy(deliveries, item => item.transaction_id)
+    for (const { transaction_id } of transactions) {
+      this.#committedRound(address, transaction_id, byTransaction.get(transaction_id) ?? [])
+    }
     const verified = {
       address,
       headSeq: head.headSeq,

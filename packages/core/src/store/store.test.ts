@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { writerHeartbeat } from './writer-lease.ts'
 import {
   brandId,
@@ -910,6 +910,47 @@ describe('WorldStore and temporal projections', () => {
     expect(() => store.committedRound(address, request.transactionId)).toThrow(message)
     expect(() => store.verifyBranchIntegrity(address)).toThrow()
     store.close()
+  })
+
+  it('audits ordered deliveries in one branch scan, including rounds without deliveries', async () => {
+    const path = database('audit-outbox.sqlite')
+    const address = fixtureAddress()
+    const store = new WorldStore(path)
+    const base = fixtureCommitRequest(address)
+    try {
+      store.createBranch(address)
+      for (const [i, values] of [['z', 'a'], [], ['b']].entries()) {
+        await store.commitRound({
+          ...base,
+          transactionId: brandId(`transaction:audit-${i}`, 'TransactionId'),
+          roundId: brandId(`round:audit-${i}`, 'InteractionRoundId'),
+          expectedHeadSeq: i,
+          expectedTick: i,
+          nextTick: i + 1,
+          outbox: values.map(value => ({
+            ...base.outbox[0]!,
+            deliveryId: brandId(`delivery:${value}`, 'DeliveryId'),
+            payload: { value },
+          })),
+        })
+      }
+      const prepare = vi.spyOn(DatabaseSync.prototype, 'prepare')
+      try {
+        expect(store.verifyBranchIntegrity(address).roundCount).toBe(3)
+        expect(prepare.mock.calls.filter(([sql]) => /FROM outbox\b/i.test(sql))).toHaveLength(1)
+      } finally {
+        prepare.mockRestore()
+      }
+      const db = new DatabaseSync(path)
+      try {
+        db.exec("UPDATE outbox SET payload_hash = 'sha256:changed' WHERE delivery_id = 'delivery:a'")
+      } finally {
+        db.close()
+      }
+      expect(() => store.verifyBranchIntegrity(address)).toThrow('bundle hash')
+    } finally {
+      store.close()
+    }
   })
 
   it('commits Event/Tick/Head/Outbox atomically and replays idempotently', async () => {
