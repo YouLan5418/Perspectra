@@ -7,8 +7,6 @@ export interface EventReadPrefix {
   head: ReturnType<WorldStore['head']>
   throughSeq: number
   events: StoredWorldEvent[]
-  // Identity of the exact committed prefix at the start of this operation, for digest extension.
-  reused?: readonly StoredWorldEvent[]
 }
 
 export interface EventReadScope {
@@ -20,13 +18,42 @@ export interface EventReadScope {
 /** Private to Core. Only WorldStore publishes recursively frozen rows here. */
 export const eventReadScope = new AsyncLocalStorage<EventReadScope>()
 
-/** Identity of the first row locates a candidate. Callers still have to compare the entire input. */
-export function prefixStartingWith(first: RulebookEvent): EventReadPrefix | undefined {
-  const scope = eventReadScope.getStore()
-  if (!scope?.active) return
-  for (const branches of scope.prefixes.values()) {
-    for (const prefix of branches.values()) {
-      if (prefix.events[0] === first) return prefix
-    }
+// Only Store-issued immutable arrays carry checkpoints. Extending a prefix inherits
+// its values, never a reference to the previous array or to an earlier operation.
+type Checkpoints = Map<object, { length: number; value: unknown }>
+const checkpoints = new WeakMap<readonly RulebookEvent[], Checkpoints>()
+const staged = new WeakMap<readonly RulebookEvent[], readonly RulebookEvent[]>()
+
+export function extendCommitted(previous: StoredWorldEvent[], added: StoredWorldEvent[]) {
+  const rows = previous.length ? [...previous, ...added] : added
+  Object.freeze(rows)
+  checkpoints.set(rows, new Map(checkpoints.get(previous)))
+  return rows
+}
+
+export function withDrafts<T extends RulebookEvent, D extends RulebookEvent>(
+  history: readonly T[],
+  drafts: readonly D[],
+): readonly (T | D)[] {
+  if (!checkpoints.has(history)) return [...history, ...drafts]
+  if (!drafts.length) return history
+  const rows = Object.freeze([...history, ...drafts])
+  staged.set(rows, history)
+  return rows
+}
+
+/** A reducer must never mutate a prior snapshot. Draft suffixes are always recomputed. */
+export function foldEvents<T, E extends RulebookEvent = RulebookEvent>(
+  reduce: (previous: T | undefined, events: readonly E[], start: number) => T,
+) {
+  return function fold(events: readonly E[]): T {
+    const base = staged.get(events)
+    if (base) return reduce(fold(base as readonly E[]), events, base.length)
+    const cache = checkpoints.get(events)
+    const prior = cache?.get(fold)
+    if (prior?.length === events.length) return prior.value as T
+    const value = reduce(prior?.value as T | undefined, events, prior?.length ?? 0)
+    cache?.set(fold, { length: events.length, value })
+    return value
   }
 }

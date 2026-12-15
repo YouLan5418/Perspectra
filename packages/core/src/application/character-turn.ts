@@ -1,3 +1,4 @@
+import { withDrafts } from '../store/event-read-scope.ts'
 import type {
   CharacterLoopActivation,
   CharacterLoopInstance,
@@ -217,7 +218,7 @@ export class CharacterTurn {
       readonly view: ReturnType<CharacterViewBuilder['readFieldsFromEvents']>
     },
   ): string {
-    const history = prepared?.history ?? this.options.store.readEvents(this.options.address, asOfWorldSeq)
+    const history = prepared?.history ?? this.options.store.readEventPrefix(this.options.address, asOfWorldSeq)
     const { asOfWorldSeq: _viewSeq, ...view } =
       prepared?.view ?? this.#view.readFieldsFromEvents(this.options.address, characterId, asOfWorldSeq, history)
     const {
@@ -370,7 +371,7 @@ export class CharacterTurn {
     try {
       if (options.continuationOf !== undefined) {
         const prior = this.options.store
-          .readEvents(this.options.address)
+          .readEventPrefix(this.options.address)
           .findLast(
             event =>
               event.eventType === 'action.resolved' &&
@@ -399,7 +400,7 @@ export class CharacterTurn {
         const attemptId = attempt++
         let head = this.options.store.head(this.options.address)
         asOfWorldSeq = head.headSeq
-        let history = this.options.store.readEvents(this.options.address, head.headSeq)
+        let history = this.options.store.readEventPrefix(this.options.address, head.headSeq)
         const initialView = this.options.allowUnrelatedCommits
           ? this.#view.readFieldsFromEvents(this.options.address, characterId, head.headSeq, history)
           : undefined
@@ -685,7 +686,7 @@ export class CharacterTurn {
                 // Resolve and grant audiences at the latest prefix, never at a speculative model prefix.
                 const latest = this.options.store.head(this.options.address)
                 if (latest.headSeq !== head.headSeq || latest.eventHash !== head.eventHash)
-                  history = this.options.store.readEvents(this.options.address, latest.headSeq)
+                  history = this.options.store.readEventPrefix(this.options.address, latest.headSeq)
                 head = latest
                 // The head may advance between the earlier freshness check and acquiring the lease.
                 // Recheck while holding the lease before using the latest prefix to resolve this output.
@@ -773,7 +774,7 @@ export class CharacterTurn {
                       object(event.data).characterId === characterId,
                   ),
                   { events: history, asOfSeq: head.headSeq },
-                  { events: [...history, ...events], asOfSeq: head.headSeq + events.length },
+                  { events: withDrafts(history, events), asOfSeq: head.headSeq + events.length },
                 )
                 const arrived =
                   route === undefined
@@ -781,12 +782,12 @@ export class CharacterTurn {
                     : this.#scene.audienceForAction(
                         this.options.address,
                         characterId,
-                        [...history, ...events],
+                        withDrafts(history, events),
                         head.headSeq + events.length,
                       ).fullContentCharacterIds
                 const feedback = (this.options.executionResult ?? characterExecutionResult)({
                   manifest: this.#manifest,
-                  events: [...history, ...resolution.events],
+                  events: withDrafts(history, resolution.events),
                   actorId: characterId,
                   action,
                   status: resolution.status,
@@ -827,7 +828,7 @@ export class CharacterTurn {
                   actorId: ownMove ? characterId : undefined,
                   moved: moves.moved,
                   before: { events: history, asOfSeq: head.headSeq },
-                  after: { events: [...history, ...events], asOfSeq: head.headSeq + events.length },
+                  after: { events: withDrafts(history, events), asOfSeq: head.headSeq + events.length },
                   playerBindings: this.#manifest.playerBindings,
                   observationId: (moverId, observerId) =>
                     deterministicId('observation:moved-character', { roundId, actionId, moverId, observerId }),

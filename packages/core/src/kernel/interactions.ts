@@ -1,3 +1,4 @@
+import { foldEvents } from '../store/event-read-scope.ts'
 import { compareWorldText } from '@perspectra/sdk/contracts'
 import { worldJsonObject, type RulebookEvent } from './rulebook.ts'
 
@@ -11,12 +12,13 @@ export interface SceneState {
  * The frozen Scene facts of one Event prefix, read by the current interaction path.
  */
 export function currentSceneStates(events: readonly RulebookEvent[]): readonly SceneState[] {
-  return currentScenes(events)
+  return [...currentScenes(events).values()].map(scene => ({ ...scene, participantIds: [...scene.participantIds] }))
 }
 
-function currentScenes(events: readonly RulebookEvent[]): readonly SceneState[] {
-  const scenes = new Map<string, SceneState>()
-  for (const event of events) {
+const currentScenes = foldEvents<Map<string, SceneState>>((previous, events, start) => {
+  const scenes = new Map(previous)
+  for (let i = start; i < events.length; i++) {
+    const event = events[i]!
     if (event.eventType === 'scene.upsert') {
       const data = worldJsonObject(event.data)
       const value = data?.value === undefined ? undefined : worldJsonObject(data.value)
@@ -70,5 +72,5 @@ function currentScenes(events: readonly RulebookEvent[]): readonly SceneState[] 
     else members.delete(data.characterId)
     scenes.set(data.sceneId, { ...scene, participantIds: [...members].sort(compareWorldText) })
   }
-  return [...scenes.values()]
-}
+  return scenes
+})

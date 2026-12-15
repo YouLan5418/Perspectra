@@ -24,9 +24,7 @@ import { currentSceneStates } from './interactions.ts'
 import { candidatePrefixHash } from './interaction-prefix.ts'
 import {
   SpeakMoveRulebook,
-  currentCharacterLifecycle,
-  currentEntityState,
-  currentLocation,
+  interactionFacts,
   rejectRulebookResolution,
   worldJsonObject,
   type PlayerActionInput,
@@ -99,12 +97,13 @@ export function interactionHostSnapshot(
   for (const list of scenesByCharacter.values()) list.sort(compareWorldText)
 
   const targets: { ref: InteractionTargetRef; state: WorldJsonObject }[] = []
+  const facts = interactionFacts(events)
   const characterStates = new Map<string, WorldJsonObject>()
   for (const character of manifest.characters) {
     const characterId = character.characterId as string
     const state: WorldJsonObject = {
-      lifecycle: currentCharacterLifecycle(events, characterId) ?? 'missing',
-      locationId: currentLocation(events, characterId) ?? null,
+      lifecycle: facts.lifecycle(characterId) ?? 'missing',
+      locationId: facts.location(characterId) ?? null,
       sceneIds: scenesByCharacter.get(characterId) ?? [],
     }
     characterStates.set(characterId, state)
@@ -112,7 +111,7 @@ export function interactionHostSnapshot(
   }
   const entityStates = new Map<string, WorldJsonObject>()
   for (const entity of manifest.entities) {
-    const current = currentEntityState(events, entity.entityId)
+    const current = facts.entity(entity.entityId)
     const state: WorldJsonObject =
       current === undefined
         ? { locationId: null, holderId: null, kind: entity.kind }

@@ -59,7 +59,7 @@ export async function executeWorldRound(
       head,
       manifest,
       manifestHash: record.manifestHash,
-      events: store.readEvents(address, head.headSeq),
+      events: store.readEventPrefix(address, head.headSeq),
       prior: store.readRoundAuthority(address, brandId(owner, 'TransactionId')),
     }
     const effects = await store.withExternalActionFence(address, lease.fencingToken, () => adjudicate(snapshot))

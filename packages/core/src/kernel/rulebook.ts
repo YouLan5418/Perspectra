@@ -1,3 +1,4 @@
+import { foldEvents } from '../store/event-read-scope.ts'
 import { parseExpressionSegments } from '@perspectra/sdk/contracts'
 import {
   compareWorldText,
@@ -60,49 +61,101 @@ export function currentEntityState(events: readonly RulebookEvent[], entityId: s
   for (const event of events) {
     const data = worldJsonObject(event.data)
     if (data?.entityId !== entityId) continue
-    if (event.eventType === 'entity.upsert') {
-      // A held item keeps its holder when its kind changes: then the upsert names the holder and no location.
-      const held = typeof data.holderId === 'string'
-      if (typeof data.kind !== 'string' || (held ? data.locationId !== null : typeof data.locationId !== 'string')) {
-        throw new TypeError(`entity.upsert for ${entityId} is malformed`)
-      }
-      state = {
-        entityId,
-        locationId: held ? null : (data.locationId as string),
-        holderId: held ? (data.holderId as string) : null,
-        kind: data.kind,
-      }
-    }
-    if (event.eventType === 'entity.transferred') {
-      if (
-        state === undefined ||
-        state.locationId !== data.fromLocationId ||
-        state.holderId !== data.fromHolderId ||
-        typeof data.characterId !== 'string' ||
-        typeof data.interactionId !== 'string' ||
-        !(
-          (typeof data.toLocationId === 'string' && data.toHolderId === null) ||
-          (data.toLocationId === null && typeof data.toHolderId === 'string')
-        )
-      ) {
-        throw new TypeError(`entity.transferred for ${entityId} violates the entity event prefix`)
-      }
-      state = { ...state, locationId: data.toLocationId as string | null, holderId: data.toHolderId as string | null }
-    }
-    if (event.eventType === 'entity.taken') {
-      if (
-        state === undefined ||
-        typeof data.characterId !== 'string' ||
-        typeof data.fromLocationId !== 'string' ||
-        state.holderId !== null ||
-        state.locationId !== data.fromLocationId
-      ) {
-        throw new TypeError(`entity.taken for ${entityId} violates the entity event prefix`)
-      }
-      state = { ...state, locationId: null, holderId: data.characterId }
-    }
+    state = applyEntity(state, entityId, event, data)
   }
   return state
+}
+
+function applyEntity(state: EntityState | undefined, entityId: string, event: RulebookEvent, data: WorldJsonObject) {
+  if (event.eventType === 'entity.upsert') {
+    // A held item keeps its holder when its kind changes: then the upsert names the holder and no location.
+    const held = typeof data.holderId === 'string'
+    if (typeof data.kind !== 'string' || (held ? data.locationId !== null : typeof data.locationId !== 'string')) {
+      throw new TypeError(`entity.upsert for ${entityId} is malformed`)
+    }
+    state = {
+      entityId,
+      locationId: held ? null : (data.locationId as string),
+      holderId: held ? (data.holderId as string) : null,
+      kind: data.kind,
+    }
+  }
+  if (event.eventType === 'entity.transferred') {
+    if (
+      state === undefined ||
+      state.locationId !== data.fromLocationId ||
+      state.holderId !== data.fromHolderId ||
+      typeof data.characterId !== 'string' ||
+      typeof data.interactionId !== 'string' ||
+      !(
+        (typeof data.toLocationId === 'string' && data.toHolderId === null) ||
+        (data.toLocationId === null && typeof data.toHolderId === 'string')
+      )
+    ) {
+      throw new TypeError(`entity.transferred for ${entityId} violates the entity event prefix`)
+    }
+    state = { ...state, locationId: data.toLocationId as string | null, holderId: data.toHolderId as string | null }
+  }
+  if (event.eventType === 'entity.taken') {
+    if (
+      state === undefined ||
+      typeof data.characterId !== 'string' ||
+      typeof data.fromLocationId !== 'string' ||
+      state.holderId !== null ||
+      state.locationId !== data.fromLocationId
+    ) {
+      throw new TypeError(`entity.taken for ${entityId} violates the entity event prefix`)
+    }
+    state = { ...state, locationId: null, holderId: data.characterId }
+  }
+
+  return state
+}
+
+type Facts = {
+  locations: Map<string, string>
+  lifecycle: Map<string, ReturnType<typeof currentCharacterLifecycle>>
+  entities: Map<string, EntityState>
+}
+
+const facts = foldEvents<Facts>((previous, events, start) => {
+  const locations = new Map(previous?.locations),
+    lifecycle = new Map(previous?.lifecycle),
+    entities = new Map(previous?.entities)
+  for (let i = start; i < events.length; i++) {
+    const event = events[i]!
+    const data = worldJsonObject(event.data)
+    if (!data) continue
+    const id = data.characterId
+    if (typeof id === 'string') {
+      if (event.eventType === 'character.created' || event.eventType === 'character.upsert') {
+        if (!lifecycle.has(id)) lifecycle.set(id, 'active')
+        if (typeof data.locationId === 'string') locations.set(id, data.locationId)
+      } else if (event.eventType === 'character.moved' && typeof data.toLocationId === 'string')
+        locations.set(id, data.toLocationId)
+      else if (event.eventType === 'character.lifecycle-changed') {
+        const next = currentCharacterLifecycle([event], id)
+        if (next) lifecycle.set(id, next)
+      }
+    }
+    if (typeof data.entityId === 'string' && event.eventType.startsWith('entity.')) {
+      const next = applyEntity(entities.get(data.entityId), data.entityId, event, data)
+      if (next) entities.set(data.entityId, next)
+    }
+  }
+  return { locations, lifecycle, entities }
+})
+
+export function interactionFacts(events: readonly RulebookEvent[]) {
+  const state = facts(events)
+  return {
+    location: (id: string) => state.locations.get(id),
+    lifecycle: (id: string) => state.lifecycle.get(id),
+    entity: (id: string) => {
+      const value = state.entities.get(id)
+      return value && { ...value }
+    },
+  }
 }
 
 export function currentCharacterLifecycle(

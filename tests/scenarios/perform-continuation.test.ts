@@ -771,7 +771,7 @@ it('prepares and commits a dynamic decision with one history read and one author
     [],
     { allowUnrelatedCommits: true },
   )
-  const history = vi.spyOn(f.store, 'readEvents')
+  const history = vi.spyOn(f.store, 'readEventPrefix')
   const views = vi.spyOn(CharacterViewBuilder.prototype, 'readFieldsFromEvents')
   const bundles = vi.spyOn(CharacterViewBuilder.prototype, 'rebuildFromEvents')
   expect(await f.turn.run(npc)).toMatchObject({ status: 'published', calls: 1 })

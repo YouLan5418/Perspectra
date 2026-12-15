@@ -172,7 +172,7 @@ it('does not mask a context storage fault after a loop catches an earlier model 
       async run(a) {
         a.prepare({ canPerform: false, continuation: false })
         await expect(a.decide()).rejects.toThrow('model offline')
-        vi.spyOn(f.store, 'readEvents').mockImplementationOnce(() => {
+        vi.spyOn(f.store, 'readEventPrefix').mockImplementationOnce(() => {
           throw new Error('context storage failed')
         })
         a.prepare({ canPerform: false, continuation: true })

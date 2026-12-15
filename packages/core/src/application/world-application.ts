@@ -545,7 +545,7 @@ export class WorldApplication {
           head: current.store.store.head(address),
           manifest: record.manifest,
           manifestHash: record.manifestHash,
-          events: current.store.store.readEvents(address),
+          events: current.store.store.readEventPrefix(address),
           prior: undefined,
         }
       },
@@ -750,7 +750,7 @@ export class WorldApplication {
           address,
         )
         const head = store.head(address)
-        const events = store.readEvents(address, head.headSeq)
+        const events = store.readEventPrefix(address, head.headSeq)
         return new PlayerInputInterpreter().interpret(
           request.text,
           resolver.affordances({
@@ -913,7 +913,7 @@ export class WorldApplication {
           })
         }
         const current = stored.manifest
-        const history = branch.store.store.readEvents(address, job.acceptedHeadSeq)
+        const history = branch.store.store.readEventPrefix(address, job.acceptedHeadSeq)
         const acceptedHash = history.at(-1)?.eventHash
         if (history.length !== job.acceptedHeadSeq || acceptedHash !== job.acceptedHeadHash) {
           failWorld({
@@ -1137,7 +1137,7 @@ export class WorldApplication {
         )
         return resolver.affordances({
           manifest,
-          events: branch.store.store.readEvents(address, asOf),
+          events: branch.store.store.readEventPrefix(address, asOf),
           characterId,
           manifestHash: record.manifestHash,
           asOfWorldSeq: asOf,

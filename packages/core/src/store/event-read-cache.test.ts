@@ -1,3 +1,6 @@
+import type { WorldEventDraft } from '@perspectra/sdk/contracts'
+import { interactionFacts, currentCharacterLifecycle, currentEntityState, currentLocation } from '../kernel/rulebook.ts'
+import { foldEvents, withDrafts } from './event-read-scope.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -311,5 +314,86 @@ it('disables the snapshot for background work that outlives its originating oper
     expect(await background).toBe(false)
   } finally {
     f.store.close()
+  }
+})
+
+it('extends store-owned checkpoints only for appended rows and never retains a draft', async () => {
+  const { store, address } = fixture()
+  const starts: number[] = []
+  const count = foldEvents<number>((previous, events, start) => {
+    starts.push(start)
+    return (previous ?? 0) + events.length - start
+  })
+  try {
+    await append(store, address, 1, 3)
+    await WorldStore.withEventReadCache(async () => {
+      const rows = store.readEventPrefix(address)
+      expect(Object.isFrozen(rows)).toBe(true)
+      expect(count(rows)).toBe(3)
+      check(rows)
+    })
+    await append(store, address, 4)
+    await WorldStore.withEventReadCache(async () => {
+      const rows = store.readEventPrefix(address)
+      expect(count(rows)).toBe(4)
+      check(rows)
+      const draft = { eventType: 'draft', data: { value: 1 } }
+      const staged = withDrafts(rows, [draft])
+      expect(count(staged)).toBe(5)
+      const hash = check(staged)
+      draft.data.value++
+      expect(check(staged)).not.toBe(hash)
+      expect(count(rows)).toBe(4)
+      expect(starts).toEqual([0, 3, 4])
+    })
+  } finally {
+    store.close()
+  }
+})
+
+it('folds locations, lifecycle and custody like full replay across append, fork and reopen', async () => {
+  const { store, address, path } = fixture()
+  const fork = { ...address, branchId: brandId('branch:other', 'BranchId') }
+  const verify = (db: WorldStore, at: WorldAddress) =>
+    WorldStore.withEventReadCache(async () => {
+      const rows = db.readEventPrefix(at)
+      const facts = interactionFacts(rows)
+      expect(facts.location('p')).toBe(currentLocation(rows, 'p'))
+      expect(facts.lifecycle('p')).toBe(currentCharacterLifecycle(rows, 'p'))
+      expect(facts.entity('e')).toEqual(currentEntityState(rows, 'e'))
+      check(rows)
+    })
+  try {
+    for (const [i, event] of [
+      { eventType: 'character.created', data: { characterId: 'p', locationId: 'a' } },
+      { eventType: 'entity.upsert', data: { entityId: 'e', kind: 'book', locationId: 'a' } },
+      { eventType: 'entity.taken', data: { entityId: 'e', characterId: 'p', fromLocationId: 'a' } },
+      { eventType: 'character.moved', data: { characterId: 'p', toLocationId: 'b' } },
+      { eventType: 'character.lifecycle-changed', data: { characterId: 'p', lifecycleState: 'dead' } },
+    ].entries()) {
+      await store.commitRound({
+        address,
+        transactionId: brandId(`transaction:test:${i}`, 'TransactionId'),
+        roundId: brandId(`round:test:${i}`, 'InteractionRoundId'),
+        expectedHeadSeq: i,
+        expectedTick: i,
+        nextTick: i + 1,
+        events: [{ ...event, eventVersion: 1 } as unknown as WorldEventDraft],
+        outbox: [],
+        correlationId: 'test',
+      })
+      await verify(store, address)
+    }
+    store.forkBranch(address, fork, 2)
+    await verify(store, fork)
+    await verify(store, address)
+  } finally {
+    store.close()
+  }
+  const reopened = new WorldStore(path)
+  try {
+    await verify(reopened, address)
+  } finally {
+    reopened.close()
   }
 })

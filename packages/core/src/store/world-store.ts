@@ -27,7 +27,7 @@ import { readPragmaInteger, parseWorldJson, rollbackAndThrow, worldJsonText } fr
 import { jsonColumn, jsonText } from './sqlite-json.ts'
 import { verifyPlayerInputs } from './player-input-jobs.ts'
 import { OperationalAuditLog } from './operational-audit.ts'
-import { eventReadScope, type EventReadPrefix, type EventReadScope } from './event-read-scope.ts'
+import { extendCommitted, eventReadScope, type EventReadPrefix, type EventReadScope } from './event-read-scope.ts'
 import {
   NOTICE_SCHEMA_VERSION,
   POSTING_ONLY_VERSION,
@@ -985,7 +985,18 @@ export class WorldStore {
     return this.#readRange(address, 0, asOfSeq)
   }
 
-  #readRange(address: WorldAddress, afterSeq: number, asOfSeq: number, types?: readonly string[]): StoredWorldEvent[] {
+  /** Immutable exact prefix for internal reducers. Public reads still return owned arrays. */
+  readEventPrefix(address: WorldAddress, asOfSeq = Number.MAX_SAFE_INTEGER): readonly StoredWorldEvent[] {
+    return this.#readRange(address, 0, asOfSeq, undefined, true)
+  }
+
+  #readRange(
+    address: WorldAddress,
+    afterSeq: number,
+    asOfSeq: number,
+    types?: readonly string[],
+    share = false,
+  ): StoredWorldEvent[] {
     const scope = eventReadScope.getStore()
     const key = worldAddressKey(address)
     if (!scope?.active || this.#db.isTransaction) return this.#readEventsByKey(key, afterSeq, asOfSeq, types)
@@ -1000,7 +1011,6 @@ export class WorldStore {
         head: previous.head,
         events: previous.events,
         throughSeq: previous.events.length,
-        reused: previous.events,
       }
     }
     if (
@@ -1025,7 +1035,7 @@ export class WorldStore {
         // A different lineage has replaced this prefix. Discard all derived hash identities too.
         branches.delete(key)
         this.#previousRead = undefined
-        return this.#readRange(address, afterSeq, asOfSeq, types)
+        return this.#readRange(address, afterSeq, asOfSeq, types, share)
       }
       let previousHash = prefix.events.at(-1)?.eventHash ?? 'genesis'
       for (const [index, event] of added.entries()) {
@@ -1039,14 +1049,20 @@ export class WorldStore {
         (throughSeq === head.headSeq && previousHash !== head.eventHash)
       )
         this.#invalidBranchIntegrity(address, 'Branch Head does not match appended Events')
-      prefix.events = prefix.events.concat(added)
+      prefix.events = extendCommitted(prefix.events, added)
       prefix.throughSeq = throughSeq
     }
     prefix.head = head
     branches.set(key, prefix)
     scope.pendingRows.set(this, { key, prefix })
-    const rows = prefix.events.slice(afterSeq, throughSeq)
-    return types === undefined ? rows : rows.filter(row => types.includes(row.eventType))
+    if (share && throughSeq === prefix.throughSeq && throughSeq > 0) return prefix.events
+    if (!types) return prefix.events.slice(afterSeq, throughSeq)
+    const rows: StoredWorldEvent[] = []
+    for (let i = afterSeq; i < throughSeq; i++) {
+      const event = prefix.events[i]!
+      if (types.includes(event.eventType)) rows.push(event)
+    }
+    return rows
   }
 
   /** Return only store-owned, WorldJson-validated frozen rows, never a caller's draft or the cache array. */

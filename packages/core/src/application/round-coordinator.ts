@@ -1,3 +1,4 @@
+import { withDrafts } from '../store/event-read-scope.ts'
 import { isPluginFault, PluginFaultError } from '@perspectra/core/runtime'
 import { parseManifestationProposal } from '@perspectra/core/agents'
 import {
@@ -464,7 +465,7 @@ export class RoundCoordinator {
       }
     }
     const head = this.options.store.head(this.#address)
-    const history = this.options.store.readEvents(this.#address, head.headSeq)
+    const history = this.options.store.readEventPrefix(this.#address, head.headSeq)
     const sceneDecision = this.options.sceneDecision?.decideFromEvents(
       this.#address,
       binding.characterId,
@@ -569,7 +570,10 @@ export class RoundCoordinator {
     const s1History =
       provisional === undefined
         ? history
-        : [...history, ...playerSteps.flatMap(step => step.provisional!.binding.events.map(value => value.event))]
+        : withDrafts(
+            history,
+            playerSteps.flatMap(step => step.provisional!.binding.events.map(value => value.event)),
+          )
     const s1Decision =
       provisional === undefined
         ? sceneDecision
@@ -709,7 +713,7 @@ export class RoundCoordinator {
     const observedCharacters = new Set<CharacterId>()
     const stoppedGroups = new Set<string>()
     for (const [ordinal, item] of ordered.entries()) {
-      const actionPrefix = [...history, ...events]
+      const actionPrefix = withDrafts(history, events)
       const groupPerformance = item.actionGroup?.manifestations[item.proposalOrdinal] ?? null
       const rulebookAction = bindFrozenInteractionPerformance(item.action, groupPerformance)
       const actionAuthority = resolutionAuthority(
@@ -878,7 +882,7 @@ export class RoundCoordinator {
         fullContentCharacterIds: this.options.sceneDecision?.decideFromEvents(
           this.#address,
           binding.characterId,
-          [...history, ...events],
+          withDrafts(history, events),
           head.headSeq,
         ).visibleResultCharacterIds ?? [binding.characterId],
         occurrenceOnlyCharacterIds: [],
