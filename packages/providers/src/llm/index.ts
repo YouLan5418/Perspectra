@@ -118,7 +118,11 @@ export function officialLlmProvider(
           )
         },
         promptText: characterId => portrayal.presets.get(characterId)?.prompt ?? '',
-        display: async view => (await presetDisplay(view as never, portrayal.presets)) as typeof view,
+        ...([...portrayal.presets.values()].some(p =>
+          p.textRules?.some(rule => rule.enabled && rule.stage === 'display'),
+        )
+          ? { display: async <T>(view: T) => (await presetDisplay(view as never, portrayal.presets)) as T }
+          : {}),
         ...(transport
           ? { close: async () => transport.instance.close?.() }
           : {

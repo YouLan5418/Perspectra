@@ -528,3 +528,54 @@ describe('CharacterViewBuilder', () => {
     store.close()
   })
 })
+
+it('matches full replay after reassignment, removal, fork and reopen without retaining former owners', async () => {
+  const file = database('actor-fold.sqlite')
+  const parent = address(),
+    child = address('child')
+  const a = brandId('character:a', 'CharacterId'),
+    b = brandId('character:b', 'CharacterId')
+  const note = (actor: string, id: string): WorldEventDraft => ({
+    eventType: 'observation.upsert',
+    eventVersion: 1,
+    data: { id, value: { observerId: actor, content: actor } },
+  })
+  const verify = async (db: WorldStore, branch: WorldAddress) => {
+    const builder = new CharacterViewBuilder(db)
+    const seq = db.head(branch).headSeq
+    const oracle = [a, b].map(actor => builder.rebuildAt(branch, actor, seq))
+    await WorldStore.withEventReadCache(async () => {
+      for (const [i, actor] of [a, b].entries()) {
+        const { bundleHash, ...fields } = oracle[i]!
+        const actual = builder.readFieldsAt(branch, actor, seq)
+        expect(actual).toStrictEqual(fields)
+        expect(contracts.hashWorldJson('world-character-view', actual)).toEqual(bundleHash)
+      }
+    })
+  }
+  const db = new WorldStore(file)
+  try {
+    db.createBranch(parent)
+    await commit(db, parent, 'start', [
+      ...[a, b].map(characterId => ({ eventType: 'character.created', eventVersion: 1, data: { characterId } })),
+      note(a, 'z'),
+      note(a, 'a'),
+    ])
+    await verify(db, parent)
+    db.forkBranch(parent, child, 4)
+    await commit(db, parent, 'transfer', [note(b, 'a'), note(a, 'z')])
+    await verify(db, parent)
+    await commit(db, parent, 'remove', [{ eventType: 'observation.remove', eventVersion: 1, data: { id: 'a' } }])
+    await verify(db, parent)
+    await verify(db, child)
+  } finally {
+    db.close()
+  }
+  const reopened = new WorldStore(file)
+  try {
+    await verify(reopened, parent)
+    await verify(reopened, child)
+  } finally {
+    reopened.close()
+  }
+})

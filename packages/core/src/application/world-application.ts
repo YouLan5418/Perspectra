@@ -1154,6 +1154,25 @@ export class WorldApplication {
     characterId: CharacterId,
     asOfWorldSeq?: number,
   ): Promise<CharacterView> {
+    return this.#principalProjection(address, principalId, characterId, asOfWorldSeq, (builder, seq) =>
+      builder.rebuildAt(address, characterId, seq),
+    )
+  }
+
+  /** Host-only fields, with exactly the same principal and integrity guards as full views. */
+  playerFieldsForPrincipal(address: WorldAddress, principalId: string, characterId: CharacterId) {
+    return this.#principalProjection(address, principalId, characterId, undefined, (builder, seq) =>
+      builder.readFieldsAt(address, characterId, seq),
+    )
+  }
+
+  async #principalProjection<T>(
+    address: WorldAddress,
+    principalId: string,
+    characterId: CharacterId,
+    asOfWorldSeq: number | undefined,
+    read: (builder: CharacterViewBuilder, seq: number) => T,
+  ): Promise<T> {
     assertProtocolString(principalId, 'principalId')
     return this.#integrityGuard(
       address,
@@ -1176,7 +1195,7 @@ export class WorldApplication {
         }
         return this.#projectionRead(address, `view:${worldAddressKey(address)}:${characterId}`, () => {
           const asOf = asOfWorldSeq ?? branch.store.store.head(address).headSeq
-          return new CharacterViewBuilder(branch.store.store).rebuildAt(address, characterId, asOf)
+          return read(new CharacterViewBuilder(branch.store.store), asOf)
         })
       },
       false,

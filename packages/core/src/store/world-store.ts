@@ -132,7 +132,7 @@ const externalActionScope = new AsyncLocalStorage<{
   fencingToken: number
 }>()
 
-function freezeEventValue(value: unknown): void {
+export function freezeEventValue(value: unknown): void {
   if (value === null || typeof value !== 'object' || Object.isFrozen(value)) return
   for (const child of Object.values(value)) freezeEventValue(child)
   Object.freeze(value)

@@ -387,16 +387,19 @@ export class CognitionProjectionRebuilder {
     return { ...base, bundleHash: hashWorldJson('world-cognition-projection-bundle/v1', base) }
   }
 
+  characterFields(address: WorldAddress, characterId: CharacterId, asOfWorldSeq: number, heartbeat?: () => void) {
+    const values = arrays(
+      this.historyAt(address, asOfWorldSeq, heartbeat).filter(value => value.characterId === characterId),
+    )
+    return { address, characterId, asOfWorldSeq, ...values }
+  }
   rebuildCharacterAt(
     address: WorldAddress,
     characterId: CharacterId,
     asOfWorldSeq: number,
     heartbeat?: () => void,
   ): CharacterCognitionView {
-    const values = arrays(
-      this.historyAt(address, asOfWorldSeq, heartbeat).filter(value => value.characterId === characterId),
-    )
-    const base = { address, characterId, asOfWorldSeq, ...values }
+    const base = this.characterFields(address, characterId, asOfWorldSeq, heartbeat)
     return { ...base, bundleHash: hashWorldJson('world-character-cognition-view/v1', base) }
   }
 }

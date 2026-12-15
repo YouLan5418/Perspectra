@@ -221,15 +221,9 @@ export class CharacterTurn {
     const history = prepared?.history ?? this.options.store.readEventPrefix(this.options.address, asOfWorldSeq)
     const { asOfWorldSeq: _viewSeq, ...view } =
       prepared?.view ?? this.#view.readFieldsFromEvents(this.options.address, characterId, asOfWorldSeq, history)
-    const {
-      asOfWorldSeq: _cognitionSeq,
-      bundleHash: _cognitionHash,
-      ...cognition
-    } = new CognitionProjectionRebuilder(this.options.store).rebuildCharacterAt(
-      this.options.address,
-      characterId,
-      asOfWorldSeq,
-    )
+    const { asOfWorldSeq: _cognitionSeq, ...cognition } = new CognitionProjectionRebuilder(
+      this.options.store,
+    ).characterFields(this.options.address, characterId, asOfWorldSeq)
     const scene = this.#scene.decideFromEvents(this.options.address, characterId, history, asOfWorldSeq)
     const rules = this.options.rulebooks.resolve(
       this.#manifest.rulebook.rulebookId,
@@ -493,7 +487,7 @@ export class CharacterTurn {
             characterId,
           ),
           ...(focused ? { focusObservationSeq: focused.sourceSeq } : {}),
-          cognition: new CognitionProjectionRebuilder(this.options.store).rebuildCharacterAt(
+          cognition: new CognitionProjectionRebuilder(this.options.store).characterFields(
             this.options.address,
             characterId,
             head.headSeq,

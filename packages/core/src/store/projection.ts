@@ -1,3 +1,4 @@
+import { foldEvents } from './event-read-scope.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   compareWorldText,
@@ -194,5 +195,75 @@ export class ProjectionRebuilder {
       this.worldStore.readEventsRange(address, 0, forkSeq, PROJECTION_EVENT_TYPES),
       heartbeat,
     )
+  }
+}
+
+type Buckets = {
+  owners: Map<string, string>
+  byActor: Map<string, readonly ProjectionRecord[]>
+}
+type ActorIndex = Record<ProjectionKind, Buckets>
+function buckets(): Buckets {
+  return { owners: new Map(), byActor: new Map() }
+}
+function position(records: readonly ProjectionRecord[], id: string) {
+  let lo = 0,
+    hi = records.length
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2)
+    if (compareWorldText(records[mid]!.id, id) < 0) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
+// Preserve the replay order per actor. Only copy a changed bucket once per suffix.
+const actorIndex = foldEvents<ActorIndex, StoredWorldEvent>((previous, events, start) => {
+  const index: ActorIndex = previous
+    ? { ...previous }
+    : { observation: buckets(), claim: buckets(), goal: buckets(), visibility: buckets() }
+  const changed = new Map<readonly ProjectionRecord[], ProjectionRecord[]>()
+  for (let i = start; i < events.length; i++) {
+    const event = events[i]!
+    const change = projectionOperation(event)
+    if (!change) continue
+    const { kind, id } = change
+    if (index[kind] === previous?.[kind])
+      index[kind] = { owners: new Map(index[kind].owners), byActor: new Map(index[kind].byActor) }
+    const { owners, byActor } = index[kind]
+    const writable = (owner: string) => {
+      const old = byActor.get(owner)
+      const active = old && changed.get(old)
+      if (active) return active
+      const list = old ? [...old] : []
+      byActor.set(owner, list)
+      changed.set(list, list)
+      return list
+    }
+    const prior = owners.get(id)
+    if (prior !== undefined) {
+      const list = writable(prior)
+      list.splice(position(list, id), 1)
+      owners.delete(id)
+    }
+    if (change.operation === 'remove') continue
+    const value = change.value as WorldJsonObject
+    const owner = value?.[kind === 'observation' || kind === 'visibility' ? 'observerId' : 'characterId']
+    if (typeof owner !== 'string') continue
+    owners.set(id, owner)
+    const list = writable(owner)
+    list.splice(position(list, id), 0, Object.freeze({ kind, id, value, sourceSeq: event.seq }))
+  }
+  for (const list of changed.values()) Object.freeze(list)
+  return index
+})
+
+export function actorRecords(events: readonly StoredWorldEvent[], actor: string) {
+  const index = actorIndex(events)
+  return {
+    observations: index.observation.byActor.get(actor) ?? [],
+    claims: index.claim.byActor.get(actor) ?? [],
+    goals: index.goal.byActor.get(actor) ?? [],
+    visibility: index.visibility.byActor.get(actor) ?? [],
   }
 }

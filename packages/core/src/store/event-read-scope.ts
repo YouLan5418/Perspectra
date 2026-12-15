@@ -57,3 +57,7 @@ export function foldEvents<T, E extends RulebookEvent = RulebookEvent>(
     return value
   }
 }
+
+export function isCommittedPrefix(events: readonly RulebookEvent[]) {
+  return checkpoints.has(events)
+}

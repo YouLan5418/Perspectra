@@ -1,3 +1,4 @@
+import { foldEvents } from '../store/event-read-scope.ts'
 import { compareWorldText, type CharacterId, type WorldJsonValue } from '@perspectra/sdk/contracts'
 import { currentCharacterLifecycle, currentLocation, worldJsonObject, type RulebookEvent } from './rulebook.ts'
 
@@ -33,8 +34,14 @@ function sortedUniqueParticipants(value: Record<string, WorldJsonValue>): readon
 }
 
 export function currentSceneDecisionStates(events: readonly RulebookEvent[]): readonly SceneState[] {
-  const scenes = new Map<string, SceneState>()
-  for (const event of events) {
+  return [...decisionScenes(events).values()]
+    .sort((a, b) => compareText(a.sceneId, b.sceneId))
+    .map(scene => ({ ...scene, participantIds: [...scene.participantIds] }))
+}
+const decisionScenes = foldEvents<Map<string, SceneState>>((previous, events, start) => {
+  const scenes = new Map(previous)
+  for (let i = start; i < events.length; i++) {
+    const event = events[i]!
     if (event.eventType === 'scene.upsert') {
       const { sceneId, data } = sceneIdOf(event)
       if (scenes.has(sceneId)) throw new TypeError(`Scene ${sceneId} cannot be redefined in Scene Decision v2`)
@@ -91,17 +98,28 @@ export function currentSceneDecisionStates(events: readonly RulebookEvent[]): re
     }
     scenes.set(sceneId, { ...scene, participantIds: [...members].sort(compareText) })
   }
-  return [...scenes.values()].sort((left, right) => compareText(left.sceneId, right.sceneId))
-}
+  return scenes
+})
 
 export function hiddenObservers(events: readonly RulebookEvent[], sceneId: string): Set<string> {
-  const visibility = new Map<string, boolean>()
-  for (const event of events) {
+  const visibility = sceneVisibility(events).get(sceneId) ?? new Map<string, boolean>()
+  return new Set([...visibility].filter(([, visible]) => !visible).map(([observerId]) => observerId))
+}
+
+const sceneVisibility = foldEvents<Map<string, Map<string, boolean>>>((previous, events, start) => {
+  const scenes = new Map(previous)
+  function update(id: string) {
+    let values = scenes.get(id)
+    if (!values || values === previous?.get(id)) scenes.set(id, (values = new Map(values)))
+    return values
+  }
+  for (let i = start; i < events.length; i++) {
+    const event = events[i]!
     if (event.eventType !== 'visibility.upsert' && event.eventType !== 'visibility.remove') continue
     const data = worldJsonObject(event.data)
     if (typeof data?.id !== 'string') throw new TypeError(`${event.eventType} requires id`)
     if (event.eventType === 'visibility.remove') {
-      visibility.delete(data.id)
+      for (const [id, values] of scenes) if (values.has(data.id)) update(id).delete(data.id)
       continue
     }
     const value = worldJsonObject(data.value as WorldJsonValue)
@@ -112,10 +130,10 @@ export function hiddenObservers(events: readonly RulebookEvent[], sceneId: strin
     ) {
       throw new TypeError('visibility.upsert is malformed')
     }
-    if (value.sceneId === sceneId) visibility.set(value.observerId, value.visible)
+    update(value.sceneId).set(value.observerId, value.visible)
   }
-  return new Set([...visibility].filter(([, visible]) => !visible).map(([observerId]) => observerId))
-}
+  return scenes
+})
 
 /** The same current audience eligibility serves speech adjudication and observation delivery. */
 export function sceneObserverIds(events: readonly RulebookEvent[], scene: SceneState): readonly CharacterId[] {

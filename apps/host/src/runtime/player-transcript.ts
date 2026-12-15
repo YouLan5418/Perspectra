@@ -49,7 +49,7 @@ export interface PlayerTranscriptLabels {
 
 /** Outbox entries are the player's own publications. Inbox entries require actual private delivery. */
 export function playerMessages(
-  view: CharacterView,
+  view: Pick<CharacterView, 'observations' | 'characterId'>,
   names: ReadonlyMap<string, string>,
   playerId: CharacterId,
   events: readonly StoredWorldEvent[],
@@ -108,7 +108,7 @@ export function activityTransitionReceipts(
 }
 
 export function playerTranscript(
-  view: CharacterView,
+  view: Pick<CharacterView, 'observations' | 'characterId'>,
   names: ReadonlyMap<string, string>,
   playerId: CharacterId,
   labels: PlayerTranscriptLabels = {},

@@ -917,10 +917,6 @@ export class WorldHostCore implements HostRuntime {
     })
   }
 
-  #displayView(view: CharacterView): Promise<CharacterView> {
-    return this.#llm.display ? this.#llm.display(view) : Promise.resolve(view)
-  }
-
   /** One character decision: authorized context projection, preset, model call, format retry and optional audit. */
   async #decide(
     request: CharacterTurnRequest,
@@ -3592,7 +3588,7 @@ export class WorldHostCore implements HostRuntime {
   }
 
   #projectPlayerReadout(
-    view: CharacterView,
+    view: Pick<CharacterView, 'observations' | 'characterId'>,
     events: readonly StoredWorldEvent[],
     observers: readonly CharacterId[],
   ): void {
@@ -3641,15 +3637,18 @@ export class WorldHostCore implements HostRuntime {
   /** The active NPC owns the writer lease. Project its committed prefix without remounting the app. */
   async #projectCommitted(store: WorldStore): Promise<void> {
     const head = store.head(this.#address)
-    const events = store.readEvents(this.#address, head.headSeq)
-    const view = new CharacterViewBuilder(store).rebuildFromEvents(this.#address, this.#playerId, head.headSeq, events)
+    const events = store.readEventPrefix(this.#address, head.headSeq)
+    const builder = new CharacterViewBuilder(store)
+    const view = this.#llm.display
+      ? builder.rebuildFromEvents(this.#address, this.#playerId, head.headSeq, events)
+      : builder.readFieldsFromEvents(this.#address, this.#playerId, head.headSeq, events)
     const scene = new SceneDecisionService(store, this.#refreshAvailability).decideFromEvents(
       this.#address,
       this.#playerId,
       events,
       head.headSeq,
     )
-    this.#projectPlayerReadout(await this.#displayView(view), events, scene.observerIds)
+    this.#projectPlayerReadout(this.#llm.display ? await this.#llm.display(view) : view, events, scene.observerIds)
     if (this.#gameplay.activity)
       this.#projectActivity(
         activityWorldFromEvents(
@@ -3689,10 +3688,12 @@ export class WorldHostCore implements HostRuntime {
 
   async #refresh(): Promise<void> {
     const [view, head] = await Promise.all([
-      this.#application.characterViewForPrincipal(this.#address, this.#principalId, this.#playerId),
+      this.#llm.display
+        ? this.#application.characterViewForPrincipal(this.#address, this.#principalId, this.#playerId)
+        : this.#application.playerFieldsForPrincipal(this.#address, this.#principalId, this.#playerId),
       this.#application.head(this.#address),
     ])
-    const displayView = await this.#displayView(view)
+    const displayView = this.#llm.display ? await this.#llm.display(view) : view
     this.#availableActions = await this.#application.playerAffordancesForPrincipal(
       this.#address,
       this.#principalId,
@@ -3704,7 +3705,7 @@ export class WorldHostCore implements HostRuntime {
     const world = this.#refreshStore,
       availability = this.#refreshAvailability
     let activityWorld: ActivityWorld | undefined
-    const events = world.readEvents(this.#address, view.asOfWorldSeq)
+    const events = world.readEventPrefix(this.#address, view.asOfWorldSeq)
     if (this.#gameplay.modules?.hasContexts) this.#contextProjectionEvents = events
     this.#boardChoices = this.#worldEvents?.boardChoices(this.#playerId, events, view.asOfWorldSeq) ?? []
     if (this.#gameplay.activity)

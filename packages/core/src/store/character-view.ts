@@ -13,10 +13,15 @@ import {
   type WorldJsonObject,
   type WorldJsonValue,
 } from '@perspectra/sdk/contracts'
-import { PROJECTION_EVENT_TYPES, rebuildProjectionFromEvents, replayProjectionRecords } from './projection.ts'
+import {
+  actorRecords,
+  PROJECTION_EVENT_TYPES,
+  rebuildProjectionFromEvents,
+  replayProjectionRecords,
+} from './projection.ts'
 import { worldJsonText } from './sqlite.ts'
-import type { EventReadPrefix } from './event-read-scope.ts'
-import { matchProjectionRead, type WorldStore } from './world-store.ts'
+import { foldEvents, isCommittedPrefix, eventReadScope, type EventReadPrefix } from './event-read-scope.ts'
+import { freezeEventValue, matchProjectionRead, type WorldStore } from './world-store.ts'
 
 const CHARACTER_VIEW_EVENT_TYPES = [
   'action.rejected',
@@ -45,8 +50,12 @@ function owned(record: ProjectionRecord, characterId: CharacterId, ownerKey: 'ob
   return object(record.value)?.[ownerKey] === characterId
 }
 
-function sceneChanges(events: readonly StoredWorldEvent[], heartbeat?: () => void): Map<string, CharacterSceneView> {
-  const scenes = new Map<string, CharacterSceneView>()
+function sceneChanges(
+  events: readonly StoredWorldEvent[],
+  heartbeat?: () => void,
+  previous?: Map<string, CharacterSceneView>,
+): Map<string, CharacterSceneView> {
+  const scenes = new Map<string, CharacterSceneView>(previous)
   for (const [index, event] of events.entries()) {
     if (index % 128 === 0) heartbeat?.()
     if (event.eventType !== 'scene.upsert' && event.eventType !== 'scene.remove') continue
@@ -58,7 +67,7 @@ function sceneChanges(events: readonly StoredWorldEvent[], heartbeat?: () => voi
       continue
     }
     if (data.value === undefined) throw new Error('scene.upsert requires value')
-    scenes.set(sceneId, { sceneId, value: data.value, sourceSeq: event.seq })
+    scenes.set(sceneId, Object.freeze({ sceneId, value: data.value, sourceSeq: event.seq }))
   }
   return scenes
 }
@@ -81,14 +90,15 @@ function selfState(
   events: readonly StoredWorldEvent[],
   characterId: CharacterId,
   heartbeat?: () => void,
+  previous?: SelfState,
 ): {
   readonly locationId: string | null
   readonly lifecycleState: CharacterLifecycleState
   readonly observations: SelfObservationView[]
 } {
-  let locationId: string | null = null
-  let lifecycleState: CharacterLifecycleState | undefined
-  const observations: SelfObservationView[] = []
+  let locationId: string | null = previous?.locationId ?? null
+  let lifecycleState: CharacterLifecycleState | undefined = previous?.lifecycleState
+  const observations: SelfObservationView[] = previous ? [...previous.observations] : []
   for (const [index, event] of events.entries()) {
     if (index % 128 === 0) heartbeat?.()
     const data = object(event.data)
@@ -147,6 +157,69 @@ function selfState(
   if (lifecycleState === undefined)
     throw new Error(`character ${characterId} has no creation event at the requested prefix`)
   return { locationId, lifecycleState, observations }
+}
+
+type SelfState = {
+  locationId: string | null
+  lifecycleState: CharacterLifecycleState
+  observations: SelfObservationView[]
+}
+const characterState = foldEvents<
+  { scenes: Map<string, CharacterSceneView>; selves: Map<CharacterId, SelfState> },
+  StoredWorldEvent
+>((previous, events, start) => {
+  const byActor = new Map<CharacterId, StoredWorldEvent[]>()
+  const scenes: StoredWorldEvent[] = []
+  for (let i = start; i < events.length; i++) {
+    const event = events[i]!
+    if (!CHARACTER_VIEW_EVENT_TYPE_SET.has(event.eventType)) continue
+    if (event.eventType === 'scene.upsert' || event.eventType === 'scene.remove') scenes.push(event)
+    const data = object(event.data)
+    const value = data?.value === undefined ? undefined : object(data.value)
+    for (const owner of new Set([data?.characterId, value?.characterId ?? value?.observerId])) {
+      if (typeof owner !== 'string') continue
+      const id = owner as CharacterId
+      let rows = byActor.get(id)
+      if (!rows) byActor.set(id, (rows = []))
+      rows.push(event)
+    }
+  }
+  const selves = new Map(previous?.selves)
+  for (const [id, rows] of byActor) {
+    const next = selfState(rows, id, undefined, selves.get(id))
+    for (let i = selves.get(id)?.observations.length ?? 0; i < next.observations.length; i++)
+      freezeEventValue(next.observations[i])
+    Object.freeze(next.observations)
+    selves.set(id, next)
+  }
+  return {
+    scenes: scenes.length ? sceneChanges(scenes, undefined, previous?.scenes) : (previous?.scenes ?? new Map()),
+    selves,
+  }
+})
+function incrementalFields(
+  address: WorldAddress,
+  characterId: CharacterId,
+  asOfWorldSeq: number,
+  events: readonly StoredWorldEvent[],
+) {
+  const records = actorRecords(events, characterId)
+  const state = characterState(events)
+  const self = state.selves.get(characterId)
+  if (!self) throw new Error(`character ${characterId} has no creation event at the requested prefix`)
+  const scenes = [...state.scenes.values()]
+    .filter(scene => visibleScene(scene, characterId, records.visibility))
+    .sort((a, b) => compareWorldText(a.sceneId, b.sceneId))
+  return {
+    address,
+    characterId,
+    asOfWorldSeq,
+    locationId: self.locationId,
+    lifecycleState: self.lifecycleState,
+    selfObservations: self.observations,
+    scenes,
+    ...records,
+  }
 }
 
 const immutableViews = new WeakMap<EventReadPrefix, Map<string, CharacterView>>()
@@ -234,6 +307,11 @@ export class CharacterViewBuilder {
   /** Runtime fields from the store's own validated rows. Only full views need a canonical bundle. */
   readFieldsAt(address: WorldAddress, characterId: CharacterId, asOfWorldSeq: number, heartbeat?: () => void) {
     this.#validatePrefix(address, asOfWorldSeq)
+    if (eventReadScope.getStore()?.active) {
+      heartbeat?.()
+      const rows = this.worldStore.readEventPrefix(address, asOfWorldSeq)
+      if (isCommittedPrefix(rows)) return incrementalFields(address, characterId, asOfWorldSeq, rows)
+    }
     const events = this.worldStore.readEventsRange(address, 0, asOfWorldSeq, CHARACTER_VIEW_READ_EVENT_TYPES)
     return this.#fields(address, characterId, asOfWorldSeq, events, true, heartbeat)
   }
@@ -246,6 +324,8 @@ export class CharacterViewBuilder {
     events: readonly StoredWorldEvent[],
   ) {
     this.#validatePrefix(address, asOfWorldSeq)
+    if (events.length === asOfWorldSeq && isCommittedPrefix(events))
+      return incrementalFields(address, characterId, asOfWorldSeq, events)
     const relevant = events.filter(
       event => event.seq <= asOfWorldSeq && CHARACTER_VIEW_READ_EVENT_TYPE_SET.has(event.eventType),
     )
