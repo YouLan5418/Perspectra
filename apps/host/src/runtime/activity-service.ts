@@ -62,9 +62,9 @@ export function guardedActivities(
       ...(entry.canStart === undefined
         ? {}
         : {
-            canStart: (world, publicStatus) =>
+            canStart: world =>
               guard('canStart', entry.key, () => {
-                const result = entry.canStart!(structuredClone(world), structuredClone(publicStatus ?? null))
+                const result = entry.canStart!(structuredClone(world))
                 if (typeof result !== 'boolean') throw invalidPluginResult(context, providerId, 'canStart')
                 return result
               }),

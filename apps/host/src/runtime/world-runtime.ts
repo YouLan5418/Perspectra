@@ -1,6 +1,7 @@
 import { boardCommand, type BoardOperation } from './notice-commission.ts'
 import { assertServiceRequirements } from '@perspectra/world-pack'
-import { bindNativeGameplay, runtimeCreationDefinition } from '@perspectra/sdk'
+import { bindNativeGameplay } from '@perspectra/sdk'
+import { runtimeCreationDefinition } from './director-definition.ts'
 import { createWorldCast } from './world-cast.ts'
 import { preflightGameplay } from './gameplay-preflight.ts'
 import { AutonomyRuntime } from './autonomy-runtime.ts'
@@ -238,6 +239,8 @@ export interface WorldHostOptions extends Omit<ModelOptions, 'models' | 'playSet
   readonly candidate?: boolean
   /** Trusted owner opt-in. The active authored pack must also contain a locked director.json. */
   readonly runtimeCreation?: boolean
+  /** Separate experimental authorization for an exact, locally audited pack. */
+  readonly directorLabPackHash?: string
   /** Installed by trusted process composition, never read from model/plugin input or paths. */
   readonly directorAssets?: readonly DirectorAssetInput[]
   readonly models: RuntimeRoleModels
@@ -851,6 +854,7 @@ export class WorldHostCore implements HostRuntime {
       return {
         title: '运行时创造',
         scope: 'selected-storyline',
+        ...(policy.composition ? { composition: true } : {}),
         branchId: this.#address.branchId,
         headSeq: head.headSeq,
         currentTime: { day: clock[policy.dayKey] ?? null, slot: clock[policy.slotKey] ?? null },
@@ -937,6 +941,7 @@ export class WorldHostCore implements HostRuntime {
             operations: proposal.operations,
             ...(activityResults.length ? { activityResults } : {}),
             audience: 'same-scene',
+            ...(proposal.operations.some(op => op.kind === 'compose-action') ? { actionResults: 'self' } : {}),
             wake: false,
           }
         : ({
@@ -978,7 +983,18 @@ export class WorldHostCore implements HostRuntime {
       if (receipts.length >= runtimeCreationDefinition.maxBatches) throw new TypeError('已用满 8 项额度')
       const status = this.#gameplay.status
       const priorResults = new Map<string, StoryResultRef>()
+      const reservedSites = new Set<string>()
       for (const { definition } of receipts) {
+        const operations = definition.proposal.operations
+        if (Array.isArray(operations))
+          for (const op of operations) {
+            if (
+              isJsonObject(op) &&
+              (op.kind === 'compose-action' || op.kind === 'append-entity') &&
+              typeof op.locationId === 'string'
+            )
+              reservedSites.add(op.locationId)
+          }
         const activities = definition.resolved?.version === 2 ? definition.resolved.activities : undefined
         if (!Array.isArray(activities)) continue
         for (const row of activities) {
@@ -1042,7 +1058,9 @@ export class WorldHostCore implements HostRuntime {
         },
         defaultStatus: ids => status?.directorDefaults(snapshot.events, ids),
         priorLocations: new Set(
-          receipts.flatMap(row => row.definition.locations.map(value => String(value.locationId))),
+          receipts
+            .flatMap(row => row.definition.locations.map(value => String(value.locationId)))
+            .filter(id => !reservedSites.has(id)),
         ),
         priorCharacters: new Set(
           receipts.flatMap(row => row.definition.characters.map(value => String(value.characterId))),
@@ -1356,7 +1374,7 @@ export class WorldHostCore implements HostRuntime {
       generated?.compatibility ?? {},
     )
     const modules = PackModules.load(options.packPath, pack, options.capabilities, generated?.statusModules)
-    const policy = directorPolicy(options.packPath, pack)
+    const policy = directorPolicy(options.packPath, pack, options.directorLabPackHash)
     const statusSource = loadStatusSource(options.packPath, pack, modules?.sources)
     const recovered = await preflightGameplay(
       options.dataDirectory,
@@ -1504,7 +1522,7 @@ export class WorldHostCore implements HostRuntime {
           id => eventsRuntime?.hasOccurred(id) === true,
           played,
         )
-      : { entries: [], schedules: [] }
+      : { entries: [], schedules: [], guards: undefined }
     const activitySource = loadActivitySource(options.packPath, pack, [
       ...(generated?.activities ?? []),
       ...additions.entries,
@@ -1725,6 +1743,7 @@ export class WorldHostCore implements HostRuntime {
                 activitySource?.eventTables.includes(key)
                   ? (actor, through) => runtime.#worldEvents?.witnessedRules(actor, through) ?? []
                   : undefined,
+              additions.guards,
             )
       runtime.#gameplay.activity =
         activityRuntime === undefined

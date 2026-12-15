@@ -5,6 +5,7 @@ import { listenOnSafePort } from '../safe-port.ts'
 import { HostBusyError } from './http-server.ts'
 import type { TailRoundRuntime } from './tail-runtime.ts'
 import { directorAgent, DirectorInputError, type DirectorAgentGrant } from './director-agent.ts'
+import { CompositionError } from './director-actions.ts'
 
 const tokenPattern = /^[0-9a-f]{64}$/u
 const ticketPattern = /^[0-9a-f-]{36}$/u
@@ -181,7 +182,8 @@ export async function startDirectorReview(token: string, runtime: TailRoundRunti
     }
     void route().catch(error => {
       if (req.url?.startsWith('/agent/')) {
-        if (error instanceof DirectorInputError) return json(409, { error: error.message })
+        if (error instanceof DirectorInputError || error instanceof CompositionError)
+          return json(409, { error: error.message })
         if (error instanceof SyntaxError) return json(400, { error: '请求不是有效的 JSON。' })
         return json(409, { error: '预检未通过，请核对字段、未来时段及授权范围，或稍后重新检查世界。' })
       }

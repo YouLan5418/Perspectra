@@ -35,7 +35,7 @@ export class ActivityScript implements ActivityInstance {
   readonly key: string
   readonly definition: unknown
   readonly hasAutoStart: boolean
-  readonly canStart?: (world: WorldJsonObject, publicStatus?: WorldJsonObject | null) => boolean
+  readonly canStart?: (world: WorldJsonObject) => boolean
   readonly advance?: NonNullable<ActivityInstance['advance']>
   constructor(source: Extract<ActivitySourceEntry, { readonly source: string }>) {
     this.key = source.key
@@ -145,7 +145,6 @@ export class NativeActivity implements ActivityInstance {
   readonly definition: unknown
   readonly hasAutoStart: boolean
   readonly advance?: NonNullable<ActivityInstance['advance']>
-  readonly canStart?: (world: WorldJsonObject, publicStatus?: WorldJsonObject | null) => boolean
   constructor(entry: Extract<ActivitySourceEntry, { readonly activity: ActivityHooks }>) {
     this.key = entry.key
     if (entry.activity.phases !== undefined) this.phases = [...entry.activity.phases]
@@ -156,13 +155,6 @@ export class NativeActivity implements ActivityInstance {
       this.advance = (state, world, truth) => {
         const input = this.#cloneInput([state, world, truth], ACTIVITY_CALL_LIMIT)
         return this.#runNullable(() => this.#hooks.advance!(...input))
-      }
-    if (this.#hooks.canStart)
-      this.canStart = (world, publicStatus) => {
-        const [cloned, values] = this.#cloneInput([world, publicStatus ?? null], ACTIVITY_CALL_LIMIT)
-        const result = this.#run(() => this.#hooks.canStart!(cloned, values))
-        if (typeof result !== 'boolean') throw new TypeError('canStart 必须返回布尔值')
-        return result
       }
   }
   hasResume() {

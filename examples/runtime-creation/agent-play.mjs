@@ -10,6 +10,8 @@ import { environmentRoleModels } from '../../apps/host/src/model-connections.ts'
 import { startDirectorReview } from '../../apps/host/src/runtime/director-review.ts'
 import { openDirectorClient } from '../host-plugins/mcp-bridge/director-client.mjs'
 import { makeEmptyCampus } from './campus.ts'
+import { WorldStore } from '@perspectra/core/store'
+import { currentEntityState, readRuntimeManifest } from '@perspectra/core/kernel'
 
 const [file, ...play] = process.argv.slice(2)
 const selected = JSON.parse(readFileSync(file, 'utf8'))
@@ -69,6 +71,7 @@ const options = {
   packPath,
   dataDirectory,
   runtimeCreation: true,
+  ...(selected.lab ? { directorLabPackHash: selected.pack } : {}),
   storyNodes: true,
   ...(process.env.PERSPECTRA_LAB_JSON === '1' ? { plugins: { llmTransport: jsonTransport } } : {}),
 }
@@ -120,6 +123,22 @@ try {
   assert.equal((await agent.call('director_status')).status, 'loaded')
   console.log('Host approved in disposable save', before.headSeq, publication.headSeq)
   let front = new FrontendActions(host)
+  function items() {
+    const db = new WorldStore(join(dataDirectory, 'world.sqlite'))
+    try {
+      const events = db.readEvents(host.address)
+      const state = readRuntimeManifest(db, host.address).manifest.entities.map(row => {
+        const now = currentEntityState(events, row.entityId)
+        assert(now)
+        return { name: row.name, location: now.locationId, heldByPlayer: now.holderId === host.playerId }
+      })
+      if (state.length) console.log('Items', state)
+      return state
+    } finally {
+      db.close()
+    }
+  }
+  let inventory = items()
   const menu = async () => {
     const v = await front.view()
     console.log(
@@ -152,6 +171,7 @@ try {
     }
     console.log(command, Math.round(performance.now() - start), 'ms')
     view = await menu()
+    inventory = items()
     console.log(
       'Visible results',
       view.history.slice(count).map(row => row.text),
@@ -167,6 +187,7 @@ try {
   front = new FrontendActions(host)
   const restored = await menu()
   assert.equal(restored.scene.locationName, view.scene.locationName)
+  assert.deepEqual(items(), inventory)
   assert.deepEqual(
     restored.actions.map(row => row.label),
     view.actions.map(row => row.label),

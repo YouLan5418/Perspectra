@@ -1,15 +1,17 @@
 import { spawn } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
-import { readRuntimeManifest } from '@perspectra/core/kernel'
+import { currentEntityState, readRuntimeManifest } from '@perspectra/core/kernel'
+import { compileWorldPackSource } from '@perspectra/world-pack'
 import { WorldStore } from '@perspectra/core/store'
 import { takeDirectorAgentSettings } from '../../apps/host/src/runtime/director-agent.ts'
 import { startDirectorReview } from '../../apps/host/src/runtime/director-review.ts'
 import { FrontendActions } from '../../apps/host/src/runtime/frontend-adapter.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
+import { restoreStoryNode } from '../../apps/host/src/story-nodes.ts'
 import { makeEmptyCampus } from '../../examples/runtime-creation/campus.ts'
 import { startStubModel } from '../support/stub-model.ts'
 
@@ -43,17 +45,24 @@ it('consumes only a paired operator grant, even when validation fails', () => {
   }
 })
 
-async function lab() {
+async function lab(composition = false) {
   const root = mkdtempSync(join(tmpdir(), 'director-agent-'))
   const packPath = join(root, 'pack'),
     dataDirectory = join(root, 'data')
-  const [site] = makeEmptyCampus(packPath)
+  const sites = makeEmptyCampus(packPath)
   const model = await startStubModel()
-  const options = { packPath, dataDirectory, models: model.models, runtimeCreation: true }
+  const options = {
+    packPath,
+    dataDirectory,
+    models: model.models,
+    runtimeCreation: true,
+    storyNodes: composition,
+    ...(composition ? { directorLabPackHash: (await compileWorldPackSource(packPath, [])).packHash } : {}),
+  }
   const host = await WorldHostRuntime.create(options)
   const agent = key(),
     owner = key()
-  const grant = { token: agent, brief: '普通校园', locations: [site!] }
+  const grant = { token: agent, brief: '普通校园', locations: composition ? sites : sites.slice(0, 1) }
   const review = await startDirectorReview(owner, host, grant)
   const request = async (path: string, payload: object = {}, auth = agent, origin?: string) => {
     const result = await fetch(review.origin + path, {
@@ -79,6 +88,7 @@ async function lab() {
     })
   return {
     host,
+    root,
     options,
     request,
     cli,
@@ -101,6 +111,12 @@ it('lets an external CLI propose a scene, fences private data and publishes only
     const { host, request, cli, owner, agent } = f
     const before = host.director.inspect()
     const scope = await cli('inspect')
+    expect(scope).not.toHaveProperty('actionRules')
+    const extra = { kind: 'append-entity', key: 'leaf', name: '落叶', locationId: 'site1' }
+    expect((await request('/agent/prepare', { snapshot: scope.snapshot, operations: [extra] })).status).toBe(409)
+    expect(() =>
+      host.director.prepare({ id: 'off', version: 2, operations: [{ ...extra, locationId: 'location:front-room' }] }),
+    ).toThrow(/没有启用/)
     expect(scope.locations).toEqual([{ ref: 'site1', name: '学生活动中心' }])
     expect(JSON.stringify(scope)).not.toMatch(
       /阅览室|location:|character:|branchId|headSeq|resultPoints|ticket|revision|authoredPack/,
@@ -211,6 +227,209 @@ it('does not issue grants by default, or accept withdrawn, expired, stale or rev
     expect(host.directorReview().pending).toHaveLength(0)
     expect((await request('/agent/inspect')).status).toBe(410)
     expect(host.director.inspect().savedRequests).toEqual([])
+  } finally {
+    await f.close()
+  }
+}, 60000)
+
+const item = { kind: 'append-entity', key: 'card', name: '留白卡', locationId: 'site1' }
+const take = {
+  kind: 'compose-action',
+  key: 'pick',
+  title: '拿起留白卡',
+  locationId: 'site1',
+  effect: 'take',
+  item: 'card',
+}
+const read = {
+  kind: 'compose-action',
+  key: 'read',
+  title: '对着光看卡片',
+  locationId: 'site2',
+  effect: 'observe',
+  item: 'card',
+  after: 'pick',
+  observation: '透光处有一幅浅浅的山景。',
+}
+const put = {
+  kind: 'compose-action',
+  key: 'put',
+  title: '将留白卡留在阅览室',
+  locationId: 'site2',
+  effect: 'put',
+  item: 'card',
+  after: 'read',
+  choice: 'end',
+}
+const keep = {
+  kind: 'compose-action',
+  key: 'keep',
+  title: '看看卡片背面',
+  locationId: 'site2',
+  effect: 'observe',
+  item: 'card',
+  after: 'read',
+  choice: 'end',
+  observation: '背面是一行未填的日期。',
+}
+const operations = [item, take, read, put, keep]
+
+it('rejects unreachable orders, undeclared effects and hidden references without spending publication budget', async () => {
+  const f = await lab(true)
+  try {
+    const before = f.host.director.inspect()
+    const { snapshot, actionRules } = (await f.request('/agent/inspect')).value
+    expect(actionRules.effect).toHaveProperty('take')
+    for (const rows of [
+      [item, { ...take, locationId: 'site2' }],
+      [item, { ...put, after: undefined }],
+      [item, { ...take, effect: 'grant' }],
+      [item, { ...take, after: 'pick' }],
+      [item, { ...take, item: 'entity:secret' }],
+      [{ ...item, holderId: 'character:player' }],
+      [{ ...item, kind: 'append-entity', locationId: 'site3' }],
+      [item, take, { ...read, after: 'card' }],
+      [item, take, read, { ...put, choice: 'end' }, { ...keep, after: 'put' }],
+      [item, take, read, put, { ...keep, choice: undefined, after: 'put' }],
+      [item, take, { ...read, script: 'invoke' }],
+    ]) {
+      const bad = await f.request('/agent/prepare', { snapshot, operations: rows })
+      expect(bad.status, JSON.stringify(rows)).toBe(409)
+      expect(JSON.stringify(bad.value)).not.toMatch(/character:|location:|entity:|ticket|secret/)
+    }
+    expect(f.host.director.inspect()).toEqual(before)
+    expect(f.host.directorReview().pending).toHaveLength(0)
+  } finally {
+    await f.close()
+  }
+}, 60000)
+
+function player(host: WorldHostRuntime) {
+  const frontend = new FrontendActions(host)
+  const menu = async () => (await frontend.view()).actions.map(row => row.label)
+  const click = async (label: string) => {
+    const option = (await frontend.view()).actions.find(row => row.label === label)
+    expect(option, JSON.stringify(await menu())).toBeDefined()
+    await frontend.perform({
+      operation: 'perform',
+      requestId: randomUUID(),
+      actionId: randomUUID(),
+      payload: { optionId: option!.id },
+    })
+  }
+  return { frontend, menu, click }
+}
+
+it('settles an agent-created object, optional actions and a forked choice against the exact event prefix', async () => {
+  const f = await lab(true)
+  const { host, request, options } = f
+  try {
+    const before = await host.saveNode('投放之前')
+    const { snapshot } = (await request('/agent/inspect')).value
+    const ready = await request('/agent/prepare', { snapshot, operations })
+    expect(ready.value).toMatchObject({ status: 'prepared', operations })
+    await request('/agent/propose', { draft: ready.value.draft })
+    const [pending] = host.directorReview().pending
+    const { menu, click, frontend } = player(host)
+    expect(await menu()).not.toContain(take.title)
+    const original = host.director.inspect()
+    const approved = await request('/review/v1/confirm', { ticket: pending!.ticket }, f.owner)
+    expect(approved.value).toMatchObject({ status: 'loaded' })
+    const store = new WorldStore(join(options.dataDirectory, 'world.sqlite'))
+    try {
+      const facts = () => store.readEvents(host.address)
+      const initial = store.readManifest(host.address, Number(original.headSeq))!
+      expect((initial.manifest as { entities: unknown[] }).entities).toEqual([])
+      const compiled = readRuntimeManifest(store, host.address)!.manifest
+      expect(compiled.entities).toHaveLength(1)
+      const id = String(compiled.entities[0]!.entityId)
+      const owner = String(compiled.playerBindings[0]!.characterId)
+      const state = () => currentEntityState(facts(), id)
+      expect(state()).toMatchObject({ locationId: 'location:front-room', holderId: null })
+      const entry = (await frontend.view()).actions.find(row => row.label === take.title)!
+      expect(entry, JSON.stringify(await menu())).toBeDefined()
+      const activityKey = String(entry.action.parameters.activityKey)
+      await host.activityAction({
+        activityKey,
+        operation: 'start',
+        activityId: null,
+        revision: 0,
+        parameters: {},
+        requestId: randomUUID(),
+      })
+      const active = (await host.state()).activity!
+      expect(state()?.holderId).toBeNull()
+      await host.activityAction({
+        activityKey,
+        operation: 'leave',
+        activityId: String(active.id),
+        revision: Number(active.revision),
+        parameters: {},
+        requestId: randomUUID(),
+      })
+      expect(await menu()).toContain(take.title)
+      expect(state()?.holderId).toBeNull()
+      await click(take.title)
+      expect(state()?.holderId).toBe(owner)
+      expect(await menu()).not.toContain(take.title)
+      expect(await menu()).not.toContain(read.title)
+      await expect(host.perform(entry.action)).rejects.toThrow()
+      await click('前往 阅览室')
+      expect(await menu()).not.toContain(put.title)
+      await click(read.title)
+      expect((await frontend.view()).history.some(row => row.text.includes(read.observation))).toBe(true)
+      expect(await menu()).toEqual(expect.arrayContaining([put.title, keep.title]))
+      const node = await host.saveNode('选择之前')
+      await click(put.title)
+      expect(state()).toMatchObject({ holderId: null, locationId: 'location:back-room' })
+      expect(await menu()).not.toContain(keep.title)
+      const transfers = facts().filter(event => event.eventType === 'entity.transferred')
+      expect(transfers).toHaveLength(2)
+      for (const transfer of transfers)
+        expect(
+          facts().some(
+            row =>
+              row.transactionId === transfer.transactionId &&
+              row.eventType === 'activity.updated' &&
+              JSON.stringify(row.data).includes('directorResult'),
+          ),
+        ).toBe(true)
+      const saved = await menu()
+      await f.review.close()
+      await host.close()
+      const { directorLabPackHash: _hash, ...unapproved } = options
+      await expect(WorldHostRuntime.create(unapproved)).rejects.toThrow(/没有启用/)
+      const reopened = await WorldHostRuntime.create(options)
+      try {
+        expect(await player(reopened).menu()).toEqual(saved)
+        expect(reopened.director.inspect().savedRequests).toHaveLength(1)
+      } finally {
+        await reopened.close()
+      }
+      for (const point of [before, node]) {
+        const path = join(f.root, 'branch-' + point.id)
+        restoreStoryNode(options.dataDirectory, point.id, path, point.packHash)
+        const branch = await WorldHostRuntime.create({ ...options, dataDirectory: path })
+        const db = new WorldStore(join(path, 'world.sqlite'))
+        try {
+          const sibling = player(branch)
+          if (point === before) {
+            expect(currentEntityState(db.readEvents(branch.address), id)).toBeUndefined()
+            expect(await sibling.menu()).not.toContain(take.title)
+            expect(branch.director.inspect().savedRequests).toEqual([])
+          } else {
+            await sibling.click(keep.title)
+            expect(await sibling.menu()).not.toContain(put.title)
+            expect(currentEntityState(db.readEvents(branch.address), id)?.holderId).toBe(owner)
+          }
+        } finally {
+          db.close()
+          await branch.close()
+        }
+      }
+    } finally {
+      store.close()
+    }
   } finally {
     await f.close()
   }

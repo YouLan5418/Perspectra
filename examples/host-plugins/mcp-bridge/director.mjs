@@ -2,11 +2,13 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
-import { connectDirector, directorTools } from '../../runtime-creation/agent.mjs'
+import { connectDirector, toolsForScope } from '../../runtime-creation/agent.mjs'
 
 const director = connectDirector()
 const server = new Server({ name: 'perspectra-director', version: '0.1.0' }, { capabilities: { tools: {} } })
-server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: directorTools }))
+server.setRequestHandler(ListToolsRequestSchema, async () => ({
+  tools: toolsForScope(await director('director_inspect')),
+}))
 server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
   try {
     const result = await director(params.name, params.arguments)

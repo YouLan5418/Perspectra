@@ -21,6 +21,7 @@ export interface RuntimeContentAuthority extends WorldJsonObject {
   locations: WorldJsonObject[]
   characters: WorldJsonObject[]
   scenes: WorldJsonObject[]
+  entities?: WorldJsonObject[]
   memberships?: WorldJsonObject[]
   statusDefaults?: WorldJsonObject
   lifecycle?: WorldJsonObject
@@ -41,6 +42,29 @@ export function runtimeContentRecord(value: WorldJsonObject): RuntimeContentAuth
     throw new TypeError('Invalid runtime content authority')
   }
   if (row.resolved?.version === 2) {
+    // A publication may introduce ordinary, initially unheld objects. Custody thereafter is event-driven.
+    if (
+      row.entities !== undefined &&
+      (!Array.isArray(row.entities) ||
+        !row.entities.length ||
+        row.entities.length > 8 ||
+        !row.entities.every(
+          item =>
+            isJsonObject(item) &&
+            Object.keys(item).length === 4 &&
+            typeof item.entityId === 'string' &&
+            /^entity:[a-z0-9-]{1,80}$/u.test(item.entityId) &&
+            typeof item.name === 'string' &&
+            item.name.trim().length > 0 &&
+            item.name.length <= 80 &&
+            typeof item.kind === 'string' &&
+            item.kind.trim().length > 0 &&
+            item.kind.length <= 80 &&
+            typeof item.locationId === 'string' &&
+            item.locationId.startsWith('location:'),
+        ))
+    )
+      throw new TypeError('Invalid runtime entity declaration')
     if (
       !Array.isArray(row.memberships) ||
       !row.memberships.every(isJsonObject) ||
@@ -64,13 +88,18 @@ export function runtimeContentRecord(value: WorldJsonObject): RuntimeContentAuth
       )
         throw new TypeError('Invalid runtime content lifecycle')
     }
-  } else if (row.memberships !== undefined || row.statusDefaults !== undefined || row.lifecycle !== undefined) {
+  } else if (
+    row.memberships !== undefined ||
+    row.statusDefaults !== undefined ||
+    row.lifecycle !== undefined ||
+    row.entities !== undefined
+  ) {
     throw new TypeError('Extended initializers require runtime content format 2')
   }
   return row
 }
 
-/** Only the three append-only manifest lists may be overlaid. Base activation and registry hashes remain frozen. */
+/** Only append-only content lists may be overlaid. Base activation and registry hashes remain frozen. */
 export function appendRuntimeContent(
   manifest: WorldJsonObject,
   revision: WorldHash,
@@ -82,17 +111,25 @@ export function appendRuntimeContent(
     ['locations', 'locationId'],
     ['characters', 'characterId'],
     ['scenes', 'sceneId'],
+    ['entities', 'entityId'],
   ] as const) {
+    const rows = addition[key]
+    if (rows === undefined) continue
     const prior = manifest[key]
     if (!Array.isArray(prior)) throw new TypeError('Runtime content requires an authored manifest')
     const ids = new Set(prior.map(row => (row as WorldJsonObject)[id]))
-    for (const row of addition[key]) {
+    for (const row of rows) {
       const name = row[id]
       if (typeof name !== 'string' || ids.has(name))
         throw new TypeError('Runtime content cannot replace an existing ID')
       ids.add(name)
     }
-    next[key] = [...prior, ...addition[key]]
+    next[key] = [...prior, ...rows]
+  }
+  if (addition.entities) {
+    const available = new Set((next.locations as WorldJsonObject[]).map(location => location.locationId))
+    if (addition.entities.some(row => !available.has(row.locationId)))
+      throw new TypeError('Runtime entity requires an existing or newly declared location')
   }
   if (addition.resolved?.version === 2) {
     const priorScenes = new Map((manifest.scenes as WorldJsonObject[]).map(scene => [scene.sceneId, scene.locationId]))
@@ -159,6 +196,7 @@ export function checkRuntimeInitializers(events: readonly WorldEventDraft[], rec
       ...(activate ? [['scene.activated', { sceneId: sceneId! }] as const] : []),
       ['scene.member_joined', { sceneId: sceneId!, characterId: characterId! }] as const,
     ]),
+    ...(record.entities ?? []).map(data => ['entity.upsert', data] as const),
     ...(record.statusDefaults ? [['status.updated', record.statusDefaults] as const] : []),
     ...((record.lifecycle?.closedLocations ?? []) as string[]).map(
       locationId => ['location.upsert', { locationId, directorAccess: 'closed' }] as const,

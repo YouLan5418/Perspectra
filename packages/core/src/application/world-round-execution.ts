@@ -10,6 +10,7 @@ import {
 import { runtimeManifestFromStored, type CompiledWorldManifest } from '@perspectra/core/kernel'
 import { type ExternalSettlementCommit, type WorldStore, type WriterLeaseService } from '@perspectra/core/store'
 import { assertPhysicalEffects } from './item-effects.ts'
+import { appendRuntimeContent, runtimeContentRecord, runtimeContentTransaction } from '../store/runtime-content.ts'
 
 /** A committed prefix supplied to host adjudication, with no database or write capability. */
 export interface WorldRoundSnapshot {
@@ -65,7 +66,22 @@ export async function executeWorldRound(
     const effects = await store.withExternalActionFence(address, lease.fencingToken, () => adjudicate(snapshot))
     input.signal?.throwIfAborted()
     if (effects === undefined) return undefined
-    validateWorldRoundEffects(snapshot, effects, input.actorId)
+    // Only initialization of newly declared runtime objects needs the candidate manifest.
+    // The store rechecks the same revision and the exact initialization events on commit.
+    let validation = snapshot
+    if (
+      input.actorId === undefined &&
+      owner.startsWith(runtimeContentTransaction) &&
+      effects.authority?.entities !== undefined
+    ) {
+      const candidate = appendRuntimeContent(
+        record.manifest as WorldJsonObject,
+        record.manifestHash,
+        runtimeContentRecord(effects.authority),
+      )
+      validation = { ...snapshot, manifest: runtimeManifestFromStored(candidate.manifest) }
+    }
+    validateWorldRoundEffects(validation, effects, input.actorId)
     const roundId = brandId(owner, 'InteractionRoundId')
     await store.commitRound(
       {

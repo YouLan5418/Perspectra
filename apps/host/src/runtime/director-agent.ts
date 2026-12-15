@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { runtimeCreationDefinition as definition } from '@perspectra/sdk'
+import { runtimeCreationDefinition as definition } from './director-definition.ts'
 import { isJsonObject, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { batchIds, checkedDirectorBatch } from './runtime-director-batch.ts'
 import { RuntimeDirector } from './runtime-director.ts'
@@ -46,25 +46,44 @@ const shapes = {
   'append-character': ['key', 'locationId', 'name', 'portrayal'],
   'schedule-world-event': ['key', 'locationId', 'day', 'slot', 'observation'],
 }
+const compositionFields = {
+  'append-entity': ['key', 'name', 'locationId'],
+  'compose-action': ['key', 'title', 'locationId', 'effect', 'item?', 'after?', 'choice?', 'observation?'],
+}
+const actionRules = {
+  effect: {
+    take: '在 item 所在地拿起它。',
+    put: '在此地放下当前持有的 item。',
+    observe: '显示 observation；如指定 item 则必须持有。',
+  },
+  item: '只引用本批更早的 append-entity 短名，take 与 put 必填。',
+  after: '只引用本批先前的 compose-action 短名，完成该项后才出现。',
+  choice: '同批同组短名互斥。每个操作至多完成一次，玩家可不参与。',
+  observation: '操作中仅 observe 必填，描述可观察信息，不产生实物效果或安排人物行为。',
+  timing: '所有操作发布后立即按地点和条件开放。预约的公告不会给其他操作加时间锁。',
+}
 /** Only validation errors about the incoming request can be returned to the external client. */
 export class DirectorInputError extends TypeError {}
 const exact = (row: Record<string, unknown>, fields: readonly string[]) =>
   Object.keys(row).length === fields.length && fields.every(k => Object.hasOwn(row, k))
 
 /** User-authored data only. Generate all persistent IDs here, resolving aliases in proposal order. */
-function resolveBatch(raw: unknown, places: Map<string, string>) {
+function resolveBatch(raw: unknown, places: Map<string, string>, composition: boolean) {
   if (!Array.isArray(raw) || !raw.length || raw.length > definition.maxOperations)
     throw new DirectorInputError('请提交 1–8 项操作。')
   const namespace = 'a' + randomBytes(8).toString('hex') + '-'
   const seen = new Set(places.keys())
+  const earlier = new Map<string, { kind: string; key: string }>()
   const additions: { id: string; name: string }[] = []
   const operations = raw.map((op, index) => {
     const label = '第 ' + (index + 1) + ' 项'
     if (
       !isJsonObject(op) ||
       typeof op.kind !== 'string' ||
-      !Object.hasOwn(shapes, op.kind) ||
-      !exact(op, ['kind', ...shapes[op.kind as keyof typeof shapes]])
+      !(
+        (Object.hasOwn(shapes, op.kind) && exact(op, ['kind', ...shapes[op.kind as keyof typeof shapes]])) ||
+        (composition && Object.hasOwn(compositionFields, op.kind))
+      )
     )
       throw new DirectorInputError(label + '种类或字段不在授权范围，请对照 inspect 返回的 fields。')
     if (typeof op.key !== 'string' || !/^[a-z][a-z0-9-]{0,22}$/u.test(op.key) || seen.has(op.key))
@@ -79,7 +98,21 @@ function resolveBatch(raw: unknown, places: Map<string, string>) {
     }
     const locationId = typeof op.locationId === 'string' && places.get(op.locationId)
     if (!locationId) throw new DirectorInputError(label + '只允许引用公开地点别名或本批前面新增的地点短名。')
-    return { ...op, key, locationId }
+    const mapped: Record<string, unknown> = { ...op, key, locationId }
+    if (op.kind === 'compose-action') {
+      for (const [field, kind] of [
+        ['item', 'append-entity'],
+        ['after', 'compose-action'],
+      ] as const) {
+        if (!Object.hasOwn(op, field)) continue
+        const ref = typeof op[field] === 'string' ? earlier.get(op[field]) : undefined
+        if (ref?.kind !== kind)
+          throw new DirectorInputError(label + '的 ' + field + ' 需要本批前面 ' + kind + ' 的短名。')
+        mapped[field] = ref.key
+      }
+    }
+    earlier.set(op.key, { kind: op.kind, key })
+    return mapped
   })
   return { additions, proposal: checkedDirectorBatch({ version: 2, id: 'agent-' + randomUUID(), operations }) }
 }
@@ -141,7 +174,8 @@ export function directorAgent(runtime: TailRoundRuntime, grant: DirectorAgentGra
         currentTime: info.currentTime,
         slots: (info.calendar as WorldJsonObject).slots,
         locations: locations.map(({ name }, i) => ({ ref: 'site' + (i + 1), name })),
-        fields: shapes,
+        fields: info.composition === true ? { ...shapes, ...compositionFields } : shapes,
+        ...(info.composition === true ? { actionRules } : {}),
         maxOperations: definition.maxOperations,
         remainingBatches: definition.maxBatches - (info.savedRequests as string[]).length,
         requiresOwnerConfirmation: true,
@@ -154,6 +188,7 @@ export function directorAgent(runtime: TailRoundRuntime, grant: DirectorAgentGra
       const { proposal, additions } = resolveBatch(
         input.operations,
         new Map(locations.map(({ id }, i) => ['site' + (i + 1), id])),
+        info.composition === true,
       )
       const service = runtime.director
       const preview = service.prepare(proposal)

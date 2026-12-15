@@ -72,13 +72,16 @@ export class ActivitiesRuntime {
     isCoreError: (error: unknown) => boolean = () => false,
     native?: import('@perspectra/core').GameplayRuntime,
     eventReader?: (key: string) => ((actor: string, through: number) => string[]) | undefined,
+    guards?: ReadonlyMap<string, import('./director-actions.ts').DirectorActivity['admission']>,
   ): ActivitiesRuntime | undefined {
     if (!mechanism.entries.length) return undefined
     const catalog = new ActivitiesRuntime(worldPath, address, playerId, coreRules, mechanism, ownerId, isCoreError)
     for (const entry of mechanism.entries) {
       if (catalog.#entries.has(entry.key)) throw new TypeError('重复的活动标识：' + entry.key)
       const witnessed = eventReader?.(entry.key)
+      const admission = guards?.get(entry.key)
       const activity = new ActivityRuntime(entry, worldPath, address, playerId, entry.key, status, coreRules, {
+        ...(admission ? { admission } : {}),
         ...(witnessed ? { witnessed } : {}),
         ...(native ? { native } : {}),
         randomSource: () => catalog.#nextRandom(),

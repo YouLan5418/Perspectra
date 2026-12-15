@@ -42,6 +42,8 @@ async function main(): Promise<void> {
   const carrierSettings = takeCarrierSettings(process.env)
   const diagnosticsToken = takeExternalDiagnosticsToken(process.env)
   const directorOwnerToken = takeDirectorOwnerToken(process.env)
+  const directorLabPackHash = process.env.PERSPECTRA_DIRECTOR_LAB_PACK_HASH
+  delete process.env.PERSPECTRA_DIRECTOR_LAB_PACK_HASH
   const agent = takeDirectorAgentSettings(process.env)
   if (
     agent &&
@@ -99,6 +101,8 @@ async function main(): Promise<void> {
   }
   const packWeb = await loadPackWeb(packPath)
   const compiled = (await compileWorldPackSource(packPath, [])) as CompiledWorldPackV5
+  if (directorLabPackHash !== undefined && (!directorOwnerToken || directorLabPackHash !== compiled.packHash))
+    throw new TypeError('实验授权需要独立宿主和匹配的世界包哈希。')
   const playerId = compiled.content.playerSlots[0]?.characterId
   const creatorMeta = {
     title: compiled.content.world.title,
@@ -164,6 +168,7 @@ async function main(): Promise<void> {
     packPath,
     storyNodes: !!process.send,
     ...(directorOwnerToken ? { runtimeCreation: true } : {}),
+    ...(directorLabPackHash ? { directorLabPackHash } : {}),
     ...(launch.playSettings === undefined ? {} : { playSettings: launch.playSettings }),
     ...(process.env.PERSPECTRA_READING === undefined
       ? {}

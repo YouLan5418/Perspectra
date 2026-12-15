@@ -1,8 +1,10 @@
 import { committedStatusTruth, type WorldRoundEffects, type WorldRoundSnapshot } from '@perspectra/core'
 import { closedDirectorLocations, currentCharacterLifecycle, currentSceneDecisionStates } from '@perspectra/core/kernel'
 import { hashWorldJson, isJsonObject, type WorldEventDraft, type WorldJsonObject } from '@perspectra/sdk/contracts'
-import { runtimeCreationDefinition, type GeneratedActivity } from '@perspectra/sdk'
+import { runtimeCreationDefinition } from './director-definition.ts'
+import type { DirectorActivity } from './director-actions.ts'
 import { tableActivity } from './encounter-tables.ts'
+import { checkComposition, planComposition, type CompositionOperation } from './director-actions.ts'
 import type { DirectorPolicy, DirectorSchedule, DirectorVisual } from './runtime-director.ts'
 import {
   describeStoryOperation,
@@ -54,7 +56,15 @@ type Commission = WorldJsonObject & {
 }
 type Close = WorldJsonObject & { kind: 'update-location-access'; key: string; locationId: string; access: 'closed' }
 type Retire = WorldJsonObject & { kind: 'retire-entity'; key: string; characterId: string }
-export type DirectorOperation = Location | Character | Schedule | Commission | StoryOperation | Close | Retire
+export type DirectorOperation =
+  | Location
+  | Character
+  | Schedule
+  | Commission
+  | StoryOperation
+  | Close
+  | Retire
+  | CompositionOperation
 export type DirectorBatch = WorldJsonObject & { version: 2; id: string; operations: DirectorOperation[] }
 export type DirectorQuestBinding = WorldJsonObject & {
   id: string
@@ -106,10 +116,12 @@ export function questBindings(value: unknown): readonly DirectorQuestBinding[] {
 }
 
 function checkedOperation(value: unknown): DirectorOperation {
+  if (isJsonObject(value) && (value.kind === 'append-entity' || value.kind === 'compose-action'))
+    return checkComposition(value)
   if (
     !isJsonObject(value) ||
     !test(value.key, shortId) ||
-    !operationKinds.includes(value.kind as DirectorOperation['kind'])
+    !operationKinds.includes(value.kind as (typeof operationKinds)[number])
   )
     throw new TypeError('导演操作或标识无效')
   const visualField = Object.hasOwn(value, 'visualArchetypeId') ? ['visualArchetypeId'] : []
@@ -240,6 +252,9 @@ export function prepareDirectorBatch(
   snapshot: WorldRoundSnapshot,
   check: ModuleCheck,
 ): WorldRoundEffects {
+  const plan = planComposition(proposal.operations, policy.composition === true)
+  if (plan.entities.some(item => snapshot.manifest.entities.some(entity => entity.entityId === item.entityId)))
+    throw new TypeError('物品标识已被占用。')
   const locations: WorldJsonObject[] = [],
     characters: WorldJsonObject[] = [],
     scenes: Scene[] = []
@@ -311,6 +326,11 @@ export function prepareDirectorBatch(
     if (closed.has(operation.locationId)) throw new TypeError('已关闭的地点不能接收新的导演内容')
     if (!locationIds.has(operation.locationId))
       throw new TypeError('地点引用不存在或不是前置操作：' + operation.locationId)
+    if (operation.kind === 'append-entity') continue
+    if (operation.kind === 'compose-action') {
+      if (check.activityExists(refs.activity)) throw new TypeError('操作标识已被占用。')
+      continue
+    }
     if (operation.kind === 'append-character') {
       if (characterIds.has(refs.character)) throw new TypeError('导演角色标识已存在')
       const newScene = scenes.find(row => row.locationId === operation.locationId)
@@ -418,6 +438,7 @@ export function prepareDirectorBatch(
       ...(activate ? [ruleDraft('scene.activated', { sceneId: sceneId! })] : []),
       ruleDraft('scene.member_joined', { sceneId: sceneId!, characterId: characterId! }),
     ]),
+    ...plan.entities.map(row => ruleDraft('entity.upsert', row)),
     ...(statusDefaults ? [ruleDraft('status.updated', statusDefaults)] : []),
     ...[...closedHere].map(locationId => ruleDraft('location.upsert', { locationId, directorAccess: 'closed' })),
     ...[...departedHere].map(characterId =>
@@ -439,6 +460,7 @@ export function prepareDirectorBatch(
       characters,
       scenes,
       memberships,
+      ...(plan.entities.length ? { entities: plan.entities } : {}),
       ...(statusDefaults ? { statusDefaults } : {}),
       ...(lifecycle ? { lifecycle } : {}),
     },
@@ -452,11 +474,7 @@ function heldItem(world: WorldJsonObject, item: string, actor: string) {
     inventory.some(row => isJsonObject(row) && row.entityId === item && row.holderId === actor)
   )
 }
-function commissionEntry(
-  quest: ResolvedQuest,
-  player: string,
-  occurred: (id: string) => boolean,
-): GeneratedActivity & { readonly generator: string } {
+function commissionEntry(quest: ResolvedQuest, player: string, occurred: (id: string) => boolean): DirectorActivity {
   const activity = tableActivity(
     {
       key: quest.activityKey,
@@ -476,10 +494,10 @@ function commissionEntry(
   return {
     key: quest.activityKey,
     generator: 'runtime-director',
+    admission: { canStart: allowed },
     activity: {
       ...activity,
       definition: { ...(activity.definition as WorldJsonObject), points: [quest.result.id] },
-      canStart: allowed,
       resolve(state, actor, operation, parameters, world, truth, roll) {
         if (operation === 'claim' && (actor !== player || !allowed(world, truth?.public ?? null)))
           return { rejectReason: '交付须仍持有水阀钥匙、在委托地点，且结果尚未结算。' }
@@ -520,7 +538,7 @@ export function mountDirectorBatch(
   occurred: (id: string) => boolean,
   earlier: Map<string, StoryResultRef>,
   played: (ref: StoryResultRef) => boolean,
-): { entries: (GeneratedActivity & { readonly generator: string })[]; schedules: DirectorSchedule[] } {
+): { entries: DirectorActivity[]; schedules: DirectorSchedule[] } {
   if (
     !exact(raw, ['version', 'activities', 'schedules', ...(Object.hasOwn(raw, 'visuals') ? ['visuals'] : [])]) ||
     raw.version !== 2 ||

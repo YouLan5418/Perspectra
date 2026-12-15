@@ -92,6 +92,8 @@ function gameplayMovers(events: readonly WorldEventDraft[]): string[] {
 /** What the catalog lends each activity: one round's random sequence, the live committed prefix, its lifetime, and
  * the dice that roll from that sequence while resolve runs. */
 export interface ActivityBindings {
+  /** Trusted Host-only check on the exact prefix used for this start or settlement. */
+  readonly admission?: import('./director-actions.ts').DirectorActivity['admission']
   readonly witnessed?: (actor: string, through: number) => string[]
   readonly native?: import('@perspectra/core').GameplayRuntime
   readonly randomSource: () => number
@@ -304,7 +306,7 @@ export class ActivityRuntime {
       actorId === this.playerId &&
       !state?.game.active &&
       state?.suspendedTurn === undefined &&
-      (this.#mechanism.canStart !== undefined || this.hasAutoStart) &&
+      (this.#bindings.admission !== undefined || this.#mechanism.canStart !== undefined || this.hasAutoStart) &&
       !this.#manualStartAllowed(read())
         ? { manualStart: false }
         : {}),
@@ -467,6 +469,8 @@ export class ActivityRuntime {
         )
       if (!op || !policy.operations.includes(operation) || (op.requiresTurn && state.game.turn !== actor))
         throw new TypeError('尚未轮到你或操作未被允许')
+      if (operation !== 'leave' && this.#bindings.admission?.progressAllowed?.(context.events) === false)
+        throw new TypeError('活动前置条件或选择已改变。')
       const { activityId: _id, revision: _revision, ...parameters } = args
       if (!this.#rules.validArguments(operation, parameters)) throw new TypeError('游戏操作参数无效')
       const world = this.#worldView(context.manifest, context.events, actor, context.asOfWorldSeq)
@@ -938,7 +942,7 @@ export class ActivityRuntime {
     if (current?.game.active || current?.suspendedTurn !== undefined) return undefined
     const truth = snapshot.truth(this.status) ?? this.#bindings.native?.truth(snapshot.events) ?? null
     const world = snapshot.worldView(this.playerId)
-    if (this.#mechanism.canStart && !this.#mechanism.canStart(world, this.#startPublic(snapshot.events)))
+    if (!this.#admitted(snapshot, world) || (this.#mechanism.canStart && !this.#mechanism.canStart(world)))
       return undefined
     const previous = current ? this.scoped(structuredClone(current), this.playerId) : null
     const output = this.#mechanism.autoStart(truth, world, previous)
@@ -1239,9 +1243,17 @@ export class ActivityRuntime {
         )
       : null
   }
+  #admitted(snapshot: ActivityWorld, world?: WorldJsonObject): boolean {
+    const gate = this.#bindings.admission
+    return (
+      !gate ||
+      (gate.progressAllowed?.(snapshot.events) !== false &&
+        gate.canStart(world ?? snapshot.worldView(this.playerId), this.#startPublic(snapshot.events)))
+    )
+  }
   #startAllowed(snapshot: ActivityWorld, manual: boolean): boolean {
-    if (this.#mechanism.canStart)
-      return this.#mechanism.canStart(snapshot.worldView(this.playerId), this.#startPublic(snapshot.events))
+    if (!this.#admitted(snapshot)) return false
+    if (this.#mechanism.canStart) return this.#mechanism.canStart(snapshot.worldView(this.playerId))
     // Older scripts used the nomination conditions for manual starts too.
     return !manual || this.autoStartCandidate(snapshot)?.met !== false
   }

@@ -1,5 +1,7 @@
 import { hashWorldJson, isJsonObject, type WorldJsonObject } from '@perspectra/sdk/contracts'
-import { runtimeCreationDefinition, type ActivityHooks, type GeneratedActivity } from '@perspectra/sdk'
+import type { ActivityHooks } from '@perspectra/sdk'
+import type { DirectorActivity } from './director-actions.ts'
+import { runtimeCreationDefinition } from './director-definition.ts'
 
 const templates = runtimeCreationDefinition.storyTemplates
 export type StoryTemplate = (typeof templates)[number]
@@ -188,7 +190,7 @@ export function storyEntry(
   story: ResolvedStory,
   player: string,
   played: (ref: StoryResultRef) => boolean,
-): GeneratedActivity & { readonly generator: string } {
+): DirectorActivity {
   const binding = story.result
   const present = (world: WorldJsonObject) =>
     world.locationId === story.locationId &&
@@ -231,7 +233,6 @@ export function storyEntry(
         { id: 'leave', label: '离开（不结算）', requiresTurn: true, schema: empty },
       ],
     },
-    canStart: eligible,
     initialize() {
       return {
         active: true,
@@ -285,5 +286,5 @@ export function storyEntry(
     schedule: () => ({ kind: 'wait' }),
     onOutcome: () => ({ kind: 'wait' }),
   }
-  return { key: story.activityKey, generator: 'runtime-director', activity }
+  return { key: story.activityKey, generator: 'runtime-director', activity, admission: { canStart: eligible } }
 }

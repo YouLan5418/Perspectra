@@ -1,4 +1,4 @@
-/** Installed definitions only. This is not authorization to inspect or change a saved world. */
+/** Experimental Host catalog. No permission to inspect or change a save is implied. */
 export const runtimeCreationDefinition = {
   version: 1,
   operationVersion: 2,

@@ -45,6 +45,23 @@ export const directorTools = [
   },
 ]
 
+export function toolsForScope(scope) {
+  if (!scope.actionRules) return directorTools
+  const tools = structuredClone(directorTools)
+  const prepare = tools.find(tool => tool.name === 'director_prepare')
+  const properties = prepare.inputSchema.properties.operations.items.properties
+  properties.kind.enum.push('append-entity', 'compose-action')
+  Object.assign(properties, {
+    title: text,
+    effect: { type: 'string', enum: ['take', 'put', 'observe'] },
+    item: text,
+    after: text,
+    choice: text,
+  })
+  prepare.description += '标 ? 的字段可选，字段名不要含问号。遵守 actionRules。'
+  return tools
+}
+
 export function connectDirector(env = process.env) {
   const token = env.PERSPECTRA_DIRECTOR_AGENT_TOKEN
   const origin = env.PERSPECTRA_DIRECTOR_AGENT_ORIGIN
@@ -70,7 +87,14 @@ export function connectDirector(env = process.env) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const operation = process.argv[2]
-    if (operation === 'tools') console.log(JSON.stringify(directorTools))
+    if (operation === 'tools')
+      console.log(
+        JSON.stringify(
+          process.env.PERSPECTRA_DIRECTOR_AGENT_ORIGIN
+            ? toolsForScope(await connectDirector()('director_inspect'))
+            : directorTools,
+        ),
+      )
     else {
       let input = ''
       if (operation === 'prepare' || operation === 'propose') {

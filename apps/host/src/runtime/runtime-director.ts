@@ -1,5 +1,6 @@
 import { Context, Service } from '@deepseek-ai/cordis'
 import { randomUUID } from 'node:crypto'
+import { planComposition, mountComposedAction, type DirectorActivity } from './director-actions.ts'
 import { committedStatusTruth, type WorldRoundSnapshot } from '@perspectra/core'
 import type { WorldStore } from '@perspectra/core/store'
 import {
@@ -9,7 +10,8 @@ import {
   type WorldAddress,
   type WorldJsonObject,
 } from '@perspectra/sdk/contracts'
-import { runtimeCreationDefinition, type PackTimeThreshold, type GeneratedActivity } from '@perspectra/sdk'
+import type { PackTimeThreshold } from '@perspectra/sdk'
+import { runtimeCreationDefinition } from './director-definition.ts'
 import type { CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { tableActivity } from './encounter-tables.ts'
 import { lockedPackAsset } from './pack-modules.ts'
@@ -53,6 +55,7 @@ function archetypes(value: unknown): readonly DirectorVisualArchetype[] {
 }
 
 export interface DirectorPolicy {
+  readonly composition?: boolean
   readonly dayKey: string
   readonly slotKey: string
   readonly slots: readonly string[]
@@ -140,7 +143,11 @@ type StoredDefinition = ReturnType<WorldStore['runtimeContent']>[number]
 function wording(value: unknown, max: number): value is string {
   return typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= max
 }
-export function directorPolicy(packPath: string, pack: CompiledWorldPackV5): DirectorPolicy | undefined {
+export function directorPolicy(
+  packPath: string,
+  pack: CompiledWorldPackV5,
+  labPackHash?: string,
+): DirectorPolicy | undefined {
   if (!pack.assets.some(asset => asset.path === policyAsset)) return undefined
   const p: unknown = JSON.parse(lockedPackAsset(packPath, pack, policyAsset))
   if (
@@ -182,6 +189,7 @@ export function directorPolicy(packPath: string, pack: CompiledWorldPackV5): Dir
     throw new TypeError('导演模板的结果点与完成标志不得重复，前置结果必须在基础包声明')
   return {
     dayKey: p.dayKey,
+    ...(labPackHash && labPackHash === pack.packHash ? { composition: true } : {}),
     slotKey: p.slotKey,
     slots: p.slots as string[],
     allowPrivateDefaults: p.allowPrivateDefaults === true,
@@ -349,10 +357,10 @@ export function directorContent(
   player: string,
   occurred: (id: string) => boolean,
   played: (ref: StoryResultRef) => boolean,
-): { entries: (GeneratedActivity & { readonly generator: string })[]; schedules: DirectorSchedule[] } {
-  const result: { entries: (GeneratedActivity & { readonly generator: string })[]; schedules: DirectorSchedule[] } = {
-    entries: [],
-    schedules: [],
+) {
+  const result = {
+    entries: [] as DirectorActivity[],
+    schedules: [] as DirectorSchedule[],
   }
   const earlier = new Map<string, StoryResultRef>()
   for (const row of entries) {
@@ -372,6 +380,10 @@ export function directorContent(
       )
       result.entries.push(...mounted.entries)
       result.schedules.push(...mounted.schedules)
+      const plan = planComposition(data.operations, policy.composition === true)
+      if (!sameDirectorData({ entities: plan.entities }, { entities: row.definition.entities ?? [] }))
+        throw new TypeError('创作物品与已提交定义不符。')
+      for (const step of plan.steps) result.entries.push(mountComposedAction(step, player))
       continue
     }
     const ids = directorIds(data.key)
@@ -421,8 +433,8 @@ export function directorContent(
     result.entries.push({
       key: ids.activity,
       generator: 'runtime-director',
-      activity: {
-        ...activity,
+      activity,
+      admission: {
         canStart: (world: WorldJsonObject) =>
           world.locationId === ids.location &&
           world.directorLocationClosed !== true &&
@@ -432,7 +444,11 @@ export function directorContent(
       },
     })
   }
-  return result
+  return {
+    schedules: result.schedules,
+    entries: result.entries.map(({ key, generator, activity }) => ({ key, generator, activity })),
+    guards: new Map(result.entries.map(entry => [entry.key, entry.admission])),
+  }
 }
 
 type Preview = {

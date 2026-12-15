@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { brandId, type FaultInjector, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { brandId, hashWorldJson, type FaultInjector, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { FrozenInteractionRulebook, WorldBootstrap } from '@perspectra/core/kernel'
 import { WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import { basicInteractionPackage, frozenInteractionWorld } from '../../../../tests/fixtures/frozen-interaction-world.ts'
@@ -71,6 +71,70 @@ it('commits facts, observations and authority together, and gives a retry its ex
     }),
   ).toBeUndefined()
   expect(f.store.head(f.address)).toEqual(after)
+})
+
+it('only initializes new entities in an exact atomic system publication, never in an ordinary round', async () => {
+  const f = fixture()
+  const before = f.store.readManifest(f.address)!
+  const item = { entityId: 'entity:director-note', locationId: 'location:room', kind: '普通物品', name: '留言纸' }
+  const proposal = {
+    version: 2,
+    id: 'fixture',
+    operations: [{ kind: 'append-entity', key: 'note', name: item.name, locationId: item.locationId }],
+  }
+  const authority = {
+    source: 'runtime-content/v1',
+    requestId: proposal.id,
+    previousRevision: before.manifestHash,
+    proposal,
+    proposalHash: hashWorldJson('runtime-content/v1', proposal),
+    resolved: { version: 2, activities: [], schedules: [] },
+    activation: {},
+    characters: [],
+    locations: [],
+    scenes: [],
+    memberships: [],
+    entities: [item],
+  }
+  const events = [{ eventType: 'entity.upsert', eventVersion: 1, data: item }]
+  const system = { ...f.input, actorId: undefined, owner: 'runtime-content:fixture' }
+  for (const player of [f.input, { ...f.input, owner: system.owner }]) {
+    await expect(
+      executeWorldRound(player, () => ({ events, authority: { ...authority, actorId: f.actorId } })),
+    ).rejects.toThrow('not declared')
+  }
+  await expect(executeWorldRound({ ...f.input, actorId: undefined }, () => ({ events, authority }))).rejects.toThrow(
+    'not declared',
+  )
+  for (const entities of [
+    [],
+    [item, item],
+    [{ ...item, entityId: 'entity:cup' }],
+    [{ ...item, holderId: f.actorId }],
+    [{ ...item, locationId: 'location:missing' }],
+    [{ ...item, name: '另一件物品' }],
+  ]) {
+    await expect(executeWorldRound(system, () => ({ events, authority: { ...authority, entities } }))).rejects.toThrow(
+      /runtime entity|existing ID|initialization/i,
+    )
+  }
+  for (const drafts of [[], [...events, ...events], [...events, f.effects.events[1]!]]) {
+    await expect(executeWorldRound(system, () => ({ events: drafts, authority }))).rejects.toThrow(/initialization/)
+  }
+  expect(f.store.head(f.address)).toEqual(f.before)
+  expect(f.store.readManifest(f.address)).toEqual(before)
+  expect(f.store.runtimeContent(f.address)).toEqual([])
+  await executeWorldRound(system, () => ({ events, authority }))
+  expect(f.store.readManifest(f.address, f.before.headSeq)).toEqual(before)
+  expect(f.store.runtimeContent(f.address)).toHaveLength(1)
+  const after = f.store.readManifest(f.address)!
+  expect((after.manifest as WorldJsonObject).entities).toContainEqual(item)
+  await expect(
+    executeWorldRound({ ...system, owner: 'runtime-content:second' }, () => ({
+      events,
+      authority: { ...authority, previousRevision: after.manifestHash },
+    })),
+  ).rejects.toThrow('existing ID')
 })
 
 it('rejects an unbound player, forged actor or unknown observation recipient without changing facts', async () => {
