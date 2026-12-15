@@ -4,6 +4,7 @@ import { isJsonObject, worldAddressKey } from '@perspectra/sdk/contracts'
 import { listenOnSafePort } from '../safe-port.ts'
 import { HostBusyError } from './http-server.ts'
 import type { TailRoundRuntime } from './tail-runtime.ts'
+import { directorAgent, DirectorInputError, type DirectorAgentGrant } from './director-agent.ts'
 
 const tokenPattern = /^[0-9a-f]{64}$/u
 const ticketPattern = /^[0-9a-f-]{36}$/u
@@ -70,14 +71,21 @@ function security(res: ServerResponse, status: number, type: string) {
 }
 
 /** Opt-in and separate from the player HTTP server. The shell is static; every world read and write requires the owner grant. */
-export async function startDirectorReview(token: string, runtime: TailRoundRuntime) {
+export async function startDirectorReview(token: string, runtime: TailRoundRuntime, grant?: DirectorAgentGrant) {
   if (!tokenPattern.test(token)) throw new TypeError('无效的本机宿主凭证')
+  if (grant && (!tokenPattern.test(grant.token) || grant.token === token)) throw new TypeError('外部创作需要独立授权。')
+  const agent = grant && directorAgent(runtime, grant)
+  const agentKey = grant && Buffer.from(grant.token, 'hex')
   runtime.directorReview()
   const bound = worldAddressKey(runtime.address) + ':' + runtime.worldVersion
   const key = Buffer.from(token, 'hex')
   let origin = ''
   let ended = false
   let closing = false
+  const revoke = () => {
+    ended = true
+    agent?.close()
+  }
   const stillBound = () => !ended && worldAddressKey(runtime.address) + ':' + runtime.worldVersion === bound
   let inFlight = false
 
@@ -110,15 +118,27 @@ export async function startDirectorReview(token: string, runtime: TailRoundRunti
         }
       }
       const auth = req.headers.authorization
+      const agentRequest = req.url?.startsWith('/agent/') === true
+      const expected = agentRequest ? agentKey : key
       if (
+        !expected ||
         typeof auth !== 'string' ||
         !/^Bearer [0-9a-f]{64}$/u.test(auth) ||
-        !timingSafeEqual(key, Buffer.from(auth.slice(7), 'hex'))
+        !timingSafeEqual(expected, Buffer.from(auth.slice(7), 'hex'))
       )
-        return json(401, { error: '需要独立的宿主审阅授权。' })
+        return json(401, { error: '当前请求没有相应授权。' })
       if (!stillBound()) {
-        ended = true
+        revoke()
         return json(410, { error: '审阅会话已结束或故事线已切换。' })
+      }
+      if (agentRequest) {
+        const operation = /^\/agent\/(inspect|prepare|propose|status)$/u.exec(req.url!)?.[1]
+        if (!agent || !operation || req.method !== 'POST' || req.headers.origin !== undefined)
+          return json(403, { error: '外部创作操作未开放。' })
+        const payload = await bodyOf(req)
+        if (!stillBound()) return json(410, { error: '创作会话已结束。' })
+        if (inFlight) return json(409, { error: '请等待宿主完成审阅操作。' })
+        return json(200, agent.call(operation, payload))
       }
       if (req.method === 'GET' && req.url === '/review/v1/inspect') {
         const review = runtime.directorReview()
@@ -136,7 +156,7 @@ export async function startDirectorReview(token: string, runtime: TailRoundRunti
         return json(200, { publication: runtime.directorPublicationStatus(payload.requestId) ?? null })
       if (inFlight) return json(409, { error: '正处理另一项宿主操作，请先查询发布状态。' })
       if (req.url === '/review/v1/revoke' && !Object.keys(payload).length) {
-        ended = true
+        revoke()
         return json(200, { revoked: true })
       }
       if (req.url === '/review/v1/prepare' && Object.keys(payload).length === 1 && Object.hasOwn(payload, 'proposal')) {
@@ -160,6 +180,11 @@ export async function startDirectorReview(token: string, runtime: TailRoundRunti
       return json(400, { error: '无效的审阅操作。' })
     }
     void route().catch(error => {
+      if (req.url?.startsWith('/agent/')) {
+        if (error instanceof DirectorInputError) return json(409, { error: error.message })
+        if (error instanceof SyntaxError) return json(400, { error: '请求不是有效的 JSON。' })
+        return json(409, { error: '预检未通过，请核对字段、未来时段及授权范围，或稍后重新检查世界。' })
+      }
       if (error instanceof HostBusyError || error instanceof TypeError) return json(409, { error: error.message })
       if (error instanceof SyntaxError) return json(400, { error: '请求不是有效的 JSON。' })
       return json(503, { error: '未完成，先查询落盘结果，再决定是否重新预检。' })
@@ -174,7 +199,7 @@ export async function startDirectorReview(token: string, runtime: TailRoundRunti
     async close() {
       if (closing) return
       closing = true
-      ended = true
+      revoke()
       await new Promise<void>(resolve => {
         server.close(() => resolve())
         server.closeAllConnections()

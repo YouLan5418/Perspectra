@@ -3,7 +3,7 @@ import { closedDirectorLocations, currentCharacterLifecycle, currentSceneDecisio
 import { hashWorldJson, isJsonObject, type WorldEventDraft, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { runtimeCreationDefinition, type GeneratedActivity } from '@perspectra/sdk'
 import { tableActivity } from './encounter-tables.ts'
-import { archetypeId, type DirectorPolicy, type DirectorSchedule, type DirectorVisual } from './runtime-director.ts'
+import type { DirectorPolicy, DirectorSchedule, DirectorVisual } from './runtime-director.ts'
 import {
   describeStoryOperation,
   storyEntry,
@@ -18,6 +18,7 @@ import {
 
 const { operationKinds, operationVersion, maxOperations, template, textLimits } = runtimeCreationDefinition
 const shortId = /^[a-z][a-z0-9-]{0,22}$/u
+export const archetypeId = /^[a-z][a-z0-9.-]{0,39}$/u
 const resultId = /^[a-z][a-z0-9-]{0,63}$/u
 const ref = /^[A-Za-z0-9_.:/-]{1,128}$/u
 const requestId = /^[A-Za-z0-9_:-]{1,100}$/u

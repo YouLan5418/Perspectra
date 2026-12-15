@@ -17,6 +17,7 @@ import { directorAssetBindings, type DirectorAssetBinding } from './director-ass
 import { storyBindings, type DirectorStoryBinding, type StoryResultRef } from './runtime-director-templates.ts'
 import {
   batchIds,
+  archetypeId,
   checkedDirectorBatch,
   mountDirectorBatch,
   questBindings,
@@ -28,7 +29,7 @@ const limitedId = /^[a-z][a-z0-9-]{0,22}$/u
 const requestId = /^[A-Za-z0-9_:-]{1,100}$/u
 const { template, policyAsset, maxBatches, textLimits } = runtimeCreationDefinition
 const source = 'runtime-content/v1'
-export const archetypeId = /^[a-z][a-z0-9.-]{0,39}$/u
+export { archetypeId }
 export type DirectorVisualArchetype = { id: string; kind: 'location' | 'character' }
 export type DirectorVisual = { entityId: string; kind: DirectorVisualArchetype['kind']; visualArchetypeId: string }
 
@@ -491,6 +492,14 @@ export class RuntimeDirector extends Service {
     return { ticket, status: 'awaiting-player-confirmation' as const }
   }
   /** Only available through the native Host owner, not to the proposing Cordis service. */
+  static hasDraft(service: RuntimeDirector, ticket: string) {
+    const plan = service.#plans.get(ticket)
+    if (!plan || Date.now() >= plan.expires) {
+      service.#plans.delete(ticket)
+      return false
+    }
+    return true
+  }
   static reviews(service: RuntimeDirector) {
     const now = Date.now()
     for (const [ticket, plan] of service.#plans) if (plan.expires <= now) service.#plans.delete(ticket)

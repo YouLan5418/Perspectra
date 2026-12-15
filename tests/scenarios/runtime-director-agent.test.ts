@@ -1,0 +1,217 @@
+import { spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it, vi } from 'vitest'
+import { readRuntimeManifest } from '@perspectra/core/kernel'
+import { WorldStore } from '@perspectra/core/store'
+import { takeDirectorAgentSettings } from '../../apps/host/src/runtime/director-agent.ts'
+import { startDirectorReview } from '../../apps/host/src/runtime/director-review.ts'
+import { FrontendActions } from '../../apps/host/src/runtime/frontend-adapter.ts'
+import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
+import { makeEmptyCampus } from '../../examples/runtime-creation/campus.ts'
+import { startStubModel } from '../support/stub-model.ts'
+
+const key = () => randomBytes(32).toString('hex')
+const actions = [
+  { kind: 'append-location', key: 'room', name: '木工体验室' },
+  { kind: 'append-character', key: 'zhou', name: '周遥', locationId: 'room', portrayal: '喜欢木工的学生。' },
+  {
+    kind: 'schedule-world-event',
+    key: 'poster',
+    locationId: 'site1',
+    day: 1,
+    slot: '午后',
+    observation: '入口贴上了工坊开放时间。',
+  },
+]
+
+it('consumes only a paired operator grant, even when validation fails', () => {
+  const token = key()
+  const scope = { brief: '普通校园', locationIds: ['location:front-room'] }
+  for (const value of [
+    scope,
+    { ...scope, locationIds: ['location:x', 'location:x'] },
+    { ...scope, includeHistory: true },
+    {},
+  ]) {
+    const env = { PERSPECTRA_DIRECTOR_AGENT_TOKEN: token, PERSPECTRA_DIRECTOR_AGENT_SCOPE: JSON.stringify(value) }
+    if (value === scope) expect(takeDirectorAgentSettings(env)?.brief).toBe(scope.brief)
+    else expect(() => takeDirectorAgentSettings(env)).toThrow(/独立凭证/)
+    expect(env).toEqual({})
+  }
+})
+
+async function lab() {
+  const root = mkdtempSync(join(tmpdir(), 'director-agent-'))
+  const packPath = join(root, 'pack'),
+    dataDirectory = join(root, 'data')
+  const [site] = makeEmptyCampus(packPath)
+  const model = await startStubModel()
+  const options = { packPath, dataDirectory, models: model.models, runtimeCreation: true }
+  const host = await WorldHostRuntime.create(options)
+  const agent = key(),
+    owner = key()
+  const grant = { token: agent, brief: '普通校园', locations: [site!] }
+  const review = await startDirectorReview(owner, host, grant)
+  const request = async (path: string, payload: object = {}, auth = agent, origin?: string) => {
+    const result = await fetch(review.origin + path, {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + auth, 'content-type': 'application/json', ...(origin ? { origin } : {}) },
+      body: JSON.stringify(payload),
+    })
+    return { status: result.status, value: await result.json() }
+  }
+  const cli = (operation: string, input: object = {}) =>
+    new Promise<Record<string, unknown>>((done, reject) => {
+      const child = spawn(process.execPath, ['examples/runtime-creation/agent.mjs', operation], {
+        windowsHide: true,
+        env: { PERSPECTRA_DIRECTOR_AGENT_TOKEN: agent, PERSPECTRA_DIRECTOR_AGENT_ORIGIN: review.origin },
+      })
+      let output = '',
+        error = ''
+      child.stdout.on('data', chunk => (output += chunk))
+      child.stderr.on('data', chunk => (error += chunk))
+      child.once('error', reject)
+      child.once('close', code => (code === 0 ? done(JSON.parse(output)) : reject(new Error(error))))
+      child.stdin.end(JSON.stringify(input))
+    })
+  return {
+    host,
+    options,
+    request,
+    cli,
+    agent,
+    owner,
+    grant,
+    review,
+    async close() {
+      await review.close()
+      await host.close()
+      await model.close()
+      rmSync(root, { recursive: true, force: true, maxRetries: 5 })
+    },
+  }
+}
+
+it('lets an external CLI propose a scene, fences private data and publishes only via the owner', async () => {
+  const f = await lab()
+  try {
+    const { host, request, cli, owner, agent } = f
+    const before = host.director.inspect()
+    const scope = await cli('inspect')
+    expect(scope.locations).toEqual([{ ref: 'site1', name: '学生活动中心' }])
+    expect(JSON.stringify(scope)).not.toMatch(
+      /阅览室|location:|character:|branchId|headSeq|resultPoints|ticket|revision|authoredPack/,
+    )
+    for (const token of [agent, owner]) expect(JSON.stringify(scope).includes(token)).toBe(false)
+    expect((await request('/review/v1/confirm', {})).status).toBe(401)
+    expect((await request('/agent/inspect', {}, owner)).status).toBe(401)
+    expect((await request('/agent/inspect', {}, agent, f.review.origin)).status).toBe(403)
+    expect((await request('/agent/confirm')).status).toBe(403)
+    await expect(startDirectorReview(owner, host, { ...f.grant, token: owner })).rejects.toThrow(/独立授权/)
+    const payload = { snapshot: scope.snapshot, operations: actions }
+    for (const operations of [
+      [{ ...actions[1], locationId: 'location:back-room' }],
+      [{ ...actions[1], locationId: 'site2' }],
+      [{ ...actions[0], plugin: 'extra' }],
+      [{ kind: 'retire-entity', key: 'gone', characterId: 'character:friend' }],
+      [actions[1], actions[0]],
+      [actions[0], actions[0]],
+    ])
+      expect((await request('/agent/prepare', { ...payload, operations })).status).toBe(409)
+    const prepared = await cli('prepare', payload)
+    expect(host.directorReview().pending).toHaveLength(0)
+    expect(prepared).not.toHaveProperty('ticket')
+    const proposed = await cli('propose', { draft: prepared.draft })
+    expect(proposed).toEqual({ status: 'awaiting-owner' })
+    expect(await cli('propose', { draft: prepared.draft })).toEqual(proposed)
+    expect(host.directorReview().pending).toHaveLength(1)
+    const ticket = host.directorReview().pending[0]!.ticket
+    expect(ticket === prepared.draft).toBe(false)
+    expect((await request('/review/v1/confirm', { ticket }, agent)).status).toBe(401)
+    expect(host.director.inspect()).toEqual(before)
+    expect((await request('/review/v1/confirm', { ticket }, owner)).value.status).toBe('loaded')
+    expect(await cli('status')).toEqual({ status: 'loaded' })
+    expect((await cli('inspect')).locations).toContainEqual({ ref: 'site2', name: '木工体验室' })
+    expect((await request('/agent/prepare', payload)).status).toBe(409)
+    const frontend = new FrontendActions(host)
+    const move = (await frontend.view()).actions.find(row => row.label === '前往 木工体验室')!
+    await host.perform(move.action)
+    expect((await frontend.view()).scene?.recipients?.map(row => row.name)).toContain('周遥')
+    const store = new WorldStore(join(f.options.dataDirectory, 'world.sqlite'))
+    try {
+      const fresh = readRuntimeManifest(store, host.address)!
+      expect(fresh.manifest.locations.some(row => row.name === '木工体验室')).toBe(true)
+      expect(fresh).toEqual(store.readManifest(host.address))
+      expect(JSON.stringify(store.readManifest(host.address, Number(before.headSeq)))).not.toContain('木工体验室')
+    } finally {
+      store.close()
+    }
+    await f.review.close()
+    await host.close()
+    const reopened = await WorldHostRuntime.create(f.options)
+    try {
+      expect((await new FrontendActions(reopened).view()).scene?.locationName).toBe('木工体验室')
+      expect(reopened.director.inspect().savedRequests).toHaveLength(1)
+    } finally {
+      await reopened.close()
+    }
+  } finally {
+    await f.close()
+  }
+}, 60000)
+
+it('does not issue grants by default, or accept withdrawn, expired, stale or revoked drafts', async () => {
+  const f = await lab()
+  try {
+    const { host, request, owner } = f
+    const noAgent = await startDirectorReview(key(), host)
+    try {
+      expect(
+        (
+          await fetch(noAgent.origin + '/agent/inspect', {
+            method: 'POST',
+            headers: { authorization: 'Bearer ' + f.agent },
+          })
+        ).status,
+      ).toBe(401)
+    } finally {
+      await noAgent.close()
+    }
+    const scope = (await request('/agent/inspect')).value
+    const prepare = async () => ({
+      draft: (await request('/agent/prepare', { snapshot: scope.snapshot, operations: actions })).value.draft,
+    })
+    const first = await prepare()
+    expect((await request('/agent/propose', first)).status).toBe(200)
+    const ticket = host.directorReview().pending[0]!.ticket
+    await request('/review/v1/withdraw', { ticket }, owner)
+    expect((await request('/agent/status')).value.status).toBe('closed')
+    expect((await request('/agent/propose', first)).status).toBe(409)
+    const old = await prepare()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000)
+    try {
+      expect((await request('/agent/status')).value.status).toBe('closed')
+      expect((await request('/agent/propose', old)).status).toBe(409)
+    } finally {
+      clock.mockRestore()
+    }
+    const fresh = await prepare()
+    const move = (await new FrontendActions(host).view()).actions.find(row => row.label === '前往 阅览室')!
+    await host.perform(move.action)
+    expect((await request('/agent/status')).value.status).toBe('stale')
+    expect((await request('/agent/propose', fresh)).status).toBe(409)
+    expect(host.directorReview().pending).toHaveLength(0)
+    scope.snapshot = (await request('/agent/inspect')).value.snapshot
+    expect((await request('/agent/propose', await prepare())).status).toBe(200)
+    expect(host.directorReview().pending).toHaveLength(1)
+    await request('/review/v1/revoke', {}, owner)
+    expect(host.directorReview().pending).toHaveLength(0)
+    expect((await request('/agent/inspect')).status).toBe(410)
+    expect(host.director.inspect().savedRequests).toEqual([])
+  } finally {
+    await f.close()
+  }
+}, 60000)

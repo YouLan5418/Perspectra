@@ -27,6 +27,7 @@ import { MissingCapabilityError } from '../host-capabilities.ts'
 import { startExternalInterface, takeExternalInterfaceSettings } from './external-interface.ts'
 import { startExternalDiagnostics, takeExternalDiagnosticsToken } from './external-diagnostics.ts'
 import { startDirectorReview, takeDirectorOwnerToken } from './director-review.ts'
+import { takeDirectorAgentSettings } from './director-agent.ts'
 
 let hostPlugins: HostPlugins | undefined
 let startupRuntime: WorldHostRuntime | undefined
@@ -41,6 +42,13 @@ async function main(): Promise<void> {
   const carrierSettings = takeCarrierSettings(process.env)
   const diagnosticsToken = takeExternalDiagnosticsToken(process.env)
   const directorOwnerToken = takeDirectorOwnerToken(process.env)
+  const agent = takeDirectorAgentSettings(process.env)
+  if (
+    agent &&
+    (!directorOwnerToken ||
+      [directorOwnerToken, diagnosticsToken, externalSettings?.token, carrierSettings?.token].includes(agent.token))
+  )
+    throw new TypeError('外部创作须先开启宿主审阅，并使用独立授权。')
   if (
     directorOwnerToken &&
     [diagnosticsToken, externalSettings?.token, carrierSettings?.token].includes(directorOwnerToken)
@@ -222,7 +230,22 @@ async function main(): Promise<void> {
       runtime.externalDiagnosticsControl(() => hostPlugins!.capabilities.list()),
     )
   }
-  if (directorOwnerToken) directorReview = await startDirectorReview(directorOwnerToken, runtime)
+  if (directorOwnerToken)
+    directorReview = await startDirectorReview(
+      directorOwnerToken,
+      runtime,
+      agent
+        ? {
+            token: agent.token,
+            brief: agent.brief,
+            locations: agent.locationIds.map(id => {
+              const place = creatorMeta.locations.find(row => row.id === id)
+              if (!place) throw new TypeError('外部创作地点不属于当前世界包。')
+              return place
+            }),
+          }
+        : undefined,
+    )
   const frontendActions = new FrontendActions(runtime)
   if (carrierSettings)
     carrier = await startCarrierGateway(
