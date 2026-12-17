@@ -102,7 +102,7 @@ export function characterTurnCall(
     (request.toolProtocolMode === 'native_multi' || request.toolProtocolMode === 'batch_single')
   const instructions = multi
     ? (request.toolProtocolMode === 'native_multi'
-        ? '按意图顺序调用工具。publish 对应 express，perform 对应 move 或 interact。沉默时仅返回 abstain。'
+        ? '按意图顺序通过工具调用（tool_calls）执行：表达用 express，移动用 move，交互用 interact，不要直接输出普通对话文本。沉默时不调用工具，仅返回 abstain。'
         : '使用 {ops:[...]} 依次提交，或 {abstain:true}。kind 为 express（segments、scope、addresseeIds）、world_action（actionType、parameters）' +
           (canRetire ? '、mind_op（op 为 retire_habit，填写 habitId）' : '') +
           '。') +
@@ -203,9 +203,22 @@ export function characterTurnCall(
                 required: ['decision', 'habitId'],
                 properties: {
                   decision: { const: 'retire_habit' },
-                  habitId: { type: 'string', minLength: 1 },
-                  expectedVersion: { type: 'integer', minimum: 1 },
-                  reason: { type: 'string', minLength: 1, maxLength: 240 },
+                  habitId: {
+                    type: 'string',
+                    minLength: 1,
+                    description: '仅 decision=retire_habit 时填写；publish/perform/abstain 严禁填写。',
+                  },
+                  expectedVersion: {
+                    type: 'integer',
+                    minimum: 1,
+                    description: '仅 decision=retire_habit 时可选填写；其他决策严禁填写。',
+                  },
+                  reason: {
+                    type: 'string',
+                    minLength: 1,
+                    maxLength: 240,
+                    description: '仅 decision=retire_habit 时可选填写；publish/perform/abstain 严禁填写。',
+                  },
                 },
               },
             ]

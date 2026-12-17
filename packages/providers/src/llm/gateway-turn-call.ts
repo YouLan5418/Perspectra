@@ -103,7 +103,11 @@ export function gatewayTurnCall(request: Parameters<typeof characterTurnCall>[0]
         decision: {
           type: 'string',
           enum: ['abstain', ...(publish ? ['publish'] : []), 'perform', ...(retire ? ['retire_habit'] : [])],
-          description: 'publish 需要有序 segments；perform 需要 actionType 和 parameters。',
+          description:
+            'publish 只填 decision 和 segments（可选 scope/addresseeIds）；perform 只填 decision、actionType 和 parameters；abstain 只填 decision。' +
+            (retire
+              ? 'retire_habit 只填 decision 和 habitId（可选 expectedVersion/reason）；其他决策严禁填写 habitId/expectedVersion/reason。'
+              : ''),
         },
         ...(publish
           ? {
