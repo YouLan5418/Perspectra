@@ -123,7 +123,7 @@ function onceAsync(work: () => void | Promise<void>): () => Promise<void> {
   return () => (result ??= Promise.resolve().then(work))
 }
 
-function waitForAbort<T>(promise: Promise<T>, signal: AbortSignal, onAbort?: () => void): Promise<T> {
+export function waitForAbort<T>(promise: Promise<T>, signal: AbortSignal, onAbort?: () => void): Promise<T> {
   if (signal.aborted) {
     void promise.catch(() => undefined)
     onAbort?.()

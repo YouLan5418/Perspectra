@@ -196,6 +196,9 @@ const sourceEvents = [
 export const branchScope = Symbol('branchScope')
 export const clockCommit = Symbol('clockCommit')
 export const clockEvent = 'world.logical-time-advanced'
+export const deferredEvent = 'world.deferred-work'
+export const deferredCommit = Symbol('deferredCommit')
+export const deferredHistory = Symbol('deferredHistory')
 
 /** Internal read provenance, not exported by the store entry point. */
 export const matchProjectionRead = Symbol('matchProjectionRead')
@@ -314,6 +317,12 @@ export class WorldStore {
     let scope = branches.get(key)
     if (!scope) branches.set(key, (scope = {}))
     return scope
+  }
+
+  // Use events_type_range even in a cold request scope. Checking an empty schedule
+  // before observation must not populate the full event-prefix cache.
+  [deferredHistory](address: WorldAddress, through: number) {
+    return this.#readEventsByKey(worldAddressKey(address), 0, through, [deferredEvent])
   }
 
   /** One reverse events_type_range seek per lineage segment, including historical fork cutoffs. */
@@ -529,6 +538,8 @@ export class WorldStore {
     assertManifestEvents(request.manifest, request.genesisEvents)
     if (request.genesisEvents.some(event => event.eventType === clockEvent))
       throw new TypeError('Genesis starts at logical time zero')
+    if (request.genesisEvents.some(event => event.eventType === deferredEvent))
+      throw new TypeError('deferred work is owned by the core')
     const cognitiveJobs = [...(request.cognitiveJobs ?? [])].sort((left, right) =>
       compareWorldText(left.characterId, right.characterId),
     )
@@ -904,7 +915,7 @@ export class WorldStore {
   async commitRound(
     request: CommitRoundRequest,
     externalSettlement?: ExternalSettlementCommit,
-    clock?: typeof clockCommit,
+    internal?: typeof clockCommit | typeof deferredCommit,
   ): Promise<CommitRoundResult> {
     if (request.events.length === 0) throw new TypeError('a committed round requires at least one event')
     if (request.nextTick !== request.expectedTick + 1)
@@ -919,8 +930,14 @@ export class WorldStore {
     const activeManifest = this.#readManifestByKey(addressKey)
     if (activeManifest !== undefined) assertManifestEvents(activeManifest.manifest, request.events)
     const checkpoints = request.events.filter(event => event.eventType === clockEvent)
-    if (checkpoints.length && (clock !== clockCommit || checkpoints.length !== 1))
+    if (checkpoints.length && (internal !== clockCommit || checkpoints.length !== 1))
       throw new TypeError('logical time is owned by the core')
+    if (
+      internal !== clockCommit &&
+      internal !== deferredCommit &&
+      request.events.some(event => event.eventType === deferredEvent)
+    )
+      throw new TypeError('deferred work is owned by the core')
     const authorityText =
       request.authority === undefined
         ? null

@@ -10,7 +10,8 @@ import {
 } from '@perspectra/sdk/contracts'
 import { readRuntimeManifest, type CompiledWorldManifest } from '@perspectra/core/kernel'
 import { type ExternalSettlementCommit, type WorldStore, type WriterLeaseService } from '@perspectra/core/store'
-import { branchScope, clockCommit, clockEvent } from '../store/world-store.ts'
+import { branchScope, clockCommit, clockEvent, deferredCommit, deferredEvent } from '../store/world-store.ts'
+import { deferredDraft, deferredState, dueWork, type DeferredChange, type DeferredDue } from './deferred-state.ts'
 import { inOrder, mountedWriter, type BranchInput } from './logical-order.ts'
 import { assertPhysicalEffects } from './item-effects.ts'
 
@@ -30,7 +31,7 @@ export interface WorldRoundEffects {
   readonly externalSettlement?: ExternalSettlementCommit
 }
 
-interface ClockInput extends BranchInput {
+export interface ClockInput extends BranchInput {
   readonly leases: WriterLeaseService
   readonly signal?: AbortSignal | undefined
 }
@@ -46,16 +47,18 @@ export function registerDueEffect({ store, address }: BranchInput, effect: DueEf
   const scope = store[branchScope](address)
   let effects = pending.get(scope)
   if (!effects) pending.set(scope, (effects = new Set()))
-  const entry = { ...effect }
+  const entry = { dueAt: effect.dueAt, resolve: effect.resolve }
   effects.add(entry)
   return () => effects.delete(entry)
 }
 
 export function hasDueEffects({ store, address }: BranchInput): boolean {
   const effects = pending.get(store[branchScope](address))
-  if (!effects?.size) return false
-  const now = store.logicalTime(address)
-  return [...effects].some(effect => effect.dueAt <= now)
+  const through = store.head(address).headSeq
+  const work = deferredState({ store, address }, through)
+  if (!effects?.size && !work.actions.size && !work.wakes.size) return false
+  const now = store.logicalTime(address, through)
+  return !!dueWork(work, now).length || [...(effects ?? [])].some(effect => effect.dueAt <= now)
 }
 
 /** Called inside the caller's ordered slot. A checkpoint and all effects through it form one Round.
@@ -64,16 +67,18 @@ export async function settleDueEffects(input: ClockInput, target?: number): Prom
   const { store, address } = input
   const scope = store[branchScope](address)
   const effects = pending.get(scope)
-  const now = store.logicalTime(address)
+  const head = store.head(address)
+  const now = store.logicalTime(address, head.headSeq)
   const time = target ?? now
   if (!Number.isSafeInteger(time) || time < now) throw new RangeError('logical time must be monotonic')
-  const due = [...(effects ?? [])].filter(effect => effect.dueAt <= time).sort((a, b) => a.dueAt - b.dueAt)
+  const local = [...(effects ?? [])].filter(effect => effect.dueAt <= time)
+  // Durable ties follow creation seq, then transient proposals in registration order.
+  const due = [...dueWork(deferredState(input, head.headSeq), time), ...local].sort((a, b) => a.dueAt - b.dueAt)
   if (time === now && !due.length) return
   mountedWriter.get(scope)?.yieldWriter()
-  const head = store.head(address)
   const owner = deterministicId('clock', { address, previousHash: head.eventHash, time })
   const forget = () => {
-    for (const effect of due) effects?.delete(effect)
+    for (const effect of local) effects?.delete(effect)
   }
   try {
     await commitWorldRound(
@@ -115,7 +120,32 @@ interface ClockBatch {
   readonly time: number
   readonly previousHash: string
   readonly advance: boolean
-  readonly due: readonly DueEffect[]
+  readonly due: readonly (DueEffect | DeferredDue)[]
+}
+
+/** Internal commands use the same ordered, fenced prefix as immediate rounds. */
+export function executeDeferredRound(
+  input: ClockInput,
+  decide: (snapshot: WorldRoundSnapshot) => DeferredChange | undefined,
+) {
+  return inOrder(input, async () => {
+    if (hasDueEffects(input)) await settleDueEffects(input)
+    const { store, address, leases, signal } = input
+    const owner = deterministicId('deferred', { address, previousHash: store.head(address).eventHash })
+    return commitWorldRound(
+      { store, address, leases, signal, owner },
+      snapshot => {
+        const change = decide(snapshot)
+        return (
+          change && {
+            events: [deferredDraft(change)],
+            authority: { source: 'deferred-work', op: change.op, id: change.id },
+          }
+        )
+      },
+      deferredCommit,
+    )
+  })
 }
 
 /** Host-only execution for immediate rounds. Async preparation holds a fenced lease,
@@ -134,6 +164,7 @@ export async function executeWorldRound(
 async function commitWorldRound(
   input: WorldRoundInput,
   adjudicate: Adjudicate | ClockBatch,
+  internal?: typeof deferredCommit,
 ): Promise<{ readonly afterSeq: number } | undefined> {
   input.signal?.throwIfAborted()
   const { store, leases, address, owner } = input
@@ -170,7 +201,26 @@ async function commitWorldRound(
       if (due.length) {
         const prefix: RulebookEvent[] = [...snapshot.events]
         for (const effect of due) {
+          if ('change' in effect) {
+            // A preceding proposal in this very batch can replace or remove a grant.
+            if (
+              effect.sources.some(source =>
+                events.some(
+                  row =>
+                    (row.eventType === 'observation.remove' || row.eventType === 'observation.upsert') &&
+                    (row.data as WorldJsonObject).id === source.sourceId,
+                ),
+              )
+            )
+              continue
+            const draft = deferredDraft(effect.change)
+            events.push(draft)
+            prefix.push(draft)
+            continue
+          }
           const drafts = effect.resolve(prefix)
+          if (drafts.some(draft => draft.eventType === deferredEvent))
+            throw new TypeError('deferred work is owned by the core')
           events.push(...drafts)
           prefix.push(...drafts)
         }
@@ -219,7 +269,7 @@ async function commitWorldRound(
         authority: effects.authority,
       },
       effects.externalSettlement,
-      clock?.advance ? clockCommit : undefined,
+      clock ? clockCommit : internal,
     )
     return { afterSeq: head.headSeq }
   } finally {

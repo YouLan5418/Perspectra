@@ -438,6 +438,7 @@ export function characterInteractionManifestRegistries(): ManifestRegistries {
       'world.lifecycle-changed',
       'world.manifest-locked',
       'world.logical-time-advanced',
+      'world.deferred-work',
       'world.tick-advanced',
       'entity.taken',
       // Character cognition and Scene lifecycle.

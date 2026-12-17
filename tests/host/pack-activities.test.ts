@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
 import { WorldStore } from '@perspectra/core/store'
+import { actionHandles } from '../../packages/core/src/application/deferred-work.ts'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { brandId, resolutionAuthority } from '@perspectra/sdk/contracts'
 import { WorldBranchComponentFactory } from '@perspectra/core'
@@ -150,6 +151,14 @@ async function fixture(
     }
   }
   return { runtime, root, pack, data, inputs, hooks, create, events }
+}
+function activityHandles(runtime: WorldHostRuntime) {
+  const store = new WorldStore(join(runtime.dataDirectory, 'world.sqlite'))
+  try {
+    return actionHandles({ store, address: runtime.address })
+  } finally {
+    store.close()
+  }
 }
 function progress(state: HostState, key: string): WorldJsonObject {
   return state.activities!.find(activity => activity.activityKey === key)!
@@ -623,6 +632,22 @@ it('plays a nested scene from the player menu, then returns once to the saved re
   let state = await choose(f.runtime, '听林遥试奏')
   const parent = progress(state, 'other')
   expect(parent).toMatchObject({ id: progress(before, 'other').id, suspended: true, waitingForChild: true })
+  const nested = activityHandles(f.runtime)
+  expect(nested).toMatchObject([
+    {
+      activityKey: 'other',
+      instanceId: parent.id,
+      revision: parent.revision,
+      status: 'waiting',
+      waitingFor: { key: 'guess', id: state.activity!.id },
+    },
+    {
+      activityKey: 'guess',
+      instanceId: state.activity!.id,
+      status: 'running',
+      parent: { key: 'other', id: parent.id },
+    },
+  ])
   expect(parent.game).toMatchObject({ phase: 'after-solo', active: false, round: 2 })
   expect(state.activity).toMatchObject({ activityKey: 'guess', game: { active: true } })
   await expect(f.runtime.activityAction(enter)).rejects.toThrow()
@@ -630,6 +655,7 @@ it('plays a nested scene from the player menu, then returns once to the saved re
   const runtime = await f.create()
   state = await runtime.state()
   expect(state.activity?.activityKey).toBe('guess')
+  expect(activityHandles(runtime)).toEqual(nested)
   const finish = request(state, 'guess', 'guess', { value: 73 })
   state = await runtime.activityAction(finish)
   expect(state.activity).toMatchObject({
@@ -639,6 +665,13 @@ it('plays a nested scene from the player menu, then returns once to the saved re
     game: { active: true, phase: 'after-solo', turn: 'character:player', round: 2 },
   })
   expect(progress(state, 'guess').game).toMatchObject({ active: false, phase: 'finished' })
+  const resumed = activityHandles(runtime)
+  expect(resumed).toMatchObject([
+    { id: nested[0]!.id, status: 'running', revision: state.activity!.revision },
+    { id: nested[1]!.id, status: 'completed', revision: progress(state, 'guess').revision },
+  ])
+  expect(resumed[0]).not.toHaveProperty('waitingFor')
+  expect(resumed[1]).not.toHaveProperty('parent')
   expect((await runtime.activityAction(finish)).activity).toEqual(state.activity)
   const transitions = f.events().filter(e => e.eventType === 'activity.updated')
   expect(transitions.slice(-2).map(e => (e.data as WorldJsonObject).operation)).toEqual(['guess', 'resume'])
@@ -787,11 +820,16 @@ it('keeps a paused child resumable and leaves its parent paused after a host esc
   await choose(f.runtime, '开始 other')
   const child = await choose(f.runtime, '听林遥试奏')
   const paused = await f.runtime.activityAction(request(child, 'guess', 'suspend'))
+  expect(activityHandles(f.runtime)).toMatchObject([{ status: 'waiting' }, { status: 'suspended' }])
   expect(projectPlayerView(paused).actions.some(a => a.label === '继续 other')).toBe(false)
   for (const op of ['resume', 'abandon'])
     await expect(f.runtime.activityAction(request(paused, 'other', op))).rejects.toThrow('请先结束子活动')
   await choose(f.runtime, '继续 guess')
   const escaped = await f.runtime.escape()
+  expect(activityHandles(f.runtime)).toMatchObject([
+    { activityKey: 'other', status: 'suspended', revision: progress(escaped, 'other').revision },
+    { activityKey: 'guess', status: 'cancelled', revision: progress(escaped, 'guess').revision },
+  ])
   expect(progress(escaped, 'other')).toMatchObject({ suspended: true, game: { active: false } })
   expect((await choose(f.runtime, '继续 other')).activity?.game).toMatchObject({ active: true, phase: 'after-solo' })
 })
