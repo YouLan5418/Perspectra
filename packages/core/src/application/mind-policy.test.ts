@@ -1,3 +1,4 @@
+import { evaluateHabit, reflectionPolicy } from '@perspectra/providers/mind'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -120,7 +121,7 @@ async function fixture() {
       pending: new Map([[actorId, { triggerSeq: seq, afterSeq, anchors: [seq] }]]),
       lastAttempted: new Map(),
       remainingActivations: 1,
-      config: { triggers: [], maxCallsPerCycle: 1 },
+      policy: reflectionPolicy({ triggers: [], maxCallsPerCycle: 1 }),
       control: {
         cycleId: 'test',
         signal: new AbortController().signal,
@@ -589,11 +590,31 @@ async function local() {
   const options = { ...f.input, availability: f.availability, rulebooks: rules, lowRiskInteractions: [grant] }
   const install = (actionTemplate: WorldJsonObject, trigger: WorldJsonObject = period) =>
     upsertHabit(f.input, { ...f.habit, trigger, actionTemplate })
-  const settle = (extra: Partial<Parameters<typeof settleHabits>[0]> = {}) => settleHabits({ ...options, ...extra })
+  const settle = (extra: Partial<Parameters<typeof settleHabits>[0]> = {}) =>
+    settleHabits({ evaluateHabit, ...options, ...extra })
   const events = () => f.store.readEvents(f.address)
   const position = () => currentLocation(events(), actorId)
   return { ...f, settle, install, events, position, rules }
 }
+
+it('checks the trusted binding and rejects arguments even for an injected habit plan', async () => {
+  const { install, settle, events } = await local()
+  await install(take)
+  const before = events().length
+  await settle({
+    evaluateHabit: () => ({
+      period: 10,
+      maxPerCycle: 1,
+      delay: 0,
+      applicable: true,
+      interaction: { ...grant, arguments: { extra: true } },
+    }),
+  })
+  expect(events().slice(before)).toMatchObject([
+    { eventType: 'character.mind-policy', data: { op: 'habit_result', outcome: 'blocked' } },
+    { eventType: 'world.tick-advanced' },
+  ])
+})
 
 it.each([walk, take, avoid])('executes L3 $kind in one same-time L0 round without model work', async actionTemplate => {
   const { reflect, proposal, settle, store, address, events, position, publish, input } = await local()

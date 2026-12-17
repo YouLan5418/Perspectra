@@ -1,3 +1,4 @@
+import { reflectionPolicy } from '@perspectra/providers/mind'
 import type { ExecutionSchedulerRound } from './scheduler-round.ts'
 import type { SchedulerRound, SchedulerResult } from '@perspectra/sdk'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -941,7 +942,10 @@ it.each(['before', 'activate', 'reply', 'takeover', 'committed'] as const)(
       pending,
       lastAttempted: new Map(),
       remainingActivations: 1,
-      config: { triggers: [{ kind: 'conversation', actors: [npc], minimumObservations: 1 }], maxCallsPerCycle: 1 },
+      policy: reflectionPolicy({
+        triggers: [{ kind: 'conversation', actors: [npc], minimumObservations: 1 }],
+        maxCallsPerCycle: 1,
+      }),
       send,
       control: {
         cycleId: control.cycleId,

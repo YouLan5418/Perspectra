@@ -1,7 +1,8 @@
+import { executionInstruction } from '@perspectra/providers/chat'
+import { characterExecutionResult } from './execution-feedback.ts'
 import { isMessageAction, mergeKnownStatus, type RulebookEvent } from '@perspectra/sdk/contracts'
 import type { MemoryRequest } from '@perspectra/sdk'
 import type { CharacterTurnRequest } from '@perspectra/core'
-import { characterExecutionResult } from '@perspectra/core'
 import type { CharacterId, WorldAddress, WorldJsonObject } from '@perspectra/sdk/contracts'
 import { RulebookRegistry, type RulebookResolution, type RulebookResolutionContext } from '@perspectra/core/kernel'
 import { WorldStore } from '@perspectra/core/store'
@@ -147,15 +148,12 @@ export class WorldAdapters {
             validateDecision: (decision: WorldJsonObject, request: CharacterTurnRequest) =>
               this.activity!.validateDecision(decision, request),
           }),
-      ...(this.activity === undefined && this.status === undefined && this.communication === undefined
-        ? {}
-        : {
-            executionResult: (input: Parameters<typeof characterExecutionResult>[0]) =>
-              isMessageAction(input.action.parameters) && this.communication !== undefined
-                ? this.communication!.executionResult(input)
-                : (this.status?.executionResult(input) ??
-                  (this.activity?.executionResult ?? characterExecutionResult)(input)),
-          }),
+      executionInstruction,
+      executionResult: (input: Parameters<typeof characterExecutionResult>[0]) =>
+        isMessageAction(input.action.parameters) && this.communication !== undefined
+          ? this.communication!.executionResult(input)
+          : (this.status?.executionResult(input) ??
+            (this.activity?.executionResult ?? characterExecutionResult)(input)),
     }
   }
 }

@@ -1,3 +1,4 @@
+import { gameplayPresentation } from '@perspectra/providers/presentation'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
@@ -810,7 +811,7 @@ function archiveWorld(observerBinding = false): CompiledWorldSpec {
     genesisHash: hashWorldJson('world-genesis-plan', genesisEvents),
   }
 }
-async function fixture(observerBinding = false, world = archiveWorld(observerBinding)) {
+async function fixture(observerBinding = false, world = archiveWorld(observerBinding), validate = true) {
   const root = mkdtempSync(join(tmpdir(), 'native-gameplay-'))
   const path = join(root, 'world.sqlite')
   const app = new WorldApplication({
@@ -828,6 +829,7 @@ async function fixture(observerBinding = false, world = archiveWorld(observerBin
     scope = await app.createInstanceScope()
   const engine = await app.createExecutionEngine({ scope, address })
   const gameplay = await app.createGameplayRuntime({
+    ...(validate ? { validatePresentation: gameplayPresentation } : {}),
     scope,
     address,
     engine,
@@ -1591,6 +1593,7 @@ it('checks recovered status schemas instead of reinitializing incompatible commi
   const scope = await f.app.createInstanceScope(),
     engine = await f.app.createExecutionEngine({ scope, address: f.address })
   const next = await f.app.createGameplayRuntime({
+    validatePresentation: gameplayPresentation,
     scope,
     engine,
     address: f.address,
@@ -2087,6 +2090,19 @@ it('B8 isolates one invalid presentation and a control attempting another module
   expect(view.find(row => row.moduleId === 'bad:view')?.view).toEqual({})
   expect(faults).toHaveLength(1)
   expect(JSON.stringify(view)).not.toContain('clue:archive-letter')
+})
+
+it('withholds the player document when the host supplies no presentation validator', async () => {
+  const f = await fixture(false, archiveWorld(false), false)
+  f.gameplay.register(investigationGameplay, config)
+  await f.gameplay.initialize()
+  const before = await f.app.head(f.address)
+  const faults: unknown[] = []
+  expect(await f.gameplay.playerView('principal:player', fault => faults.push(fault))).toEqual([
+    { moduleId: investigationGameplay.id, view: {} },
+  ])
+  expect(faults).toHaveLength(1)
+  expect(await f.app.head(f.address)).toEqual(before)
 })
 
 it('activity stages reuse B8 ownership, participant scoping, fault isolation and module disposal', async () => {

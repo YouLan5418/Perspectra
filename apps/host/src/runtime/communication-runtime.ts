@@ -1,3 +1,4 @@
+import { characterExecutionResult } from './execution-feedback.ts'
 import {
   brandId,
   canonicalizeWorldJson,
@@ -15,7 +16,7 @@ import {
   type RulebookResolution,
 } from '@perspectra/core/kernel'
 import { WorldStore, WriterLeaseService } from '@perspectra/core/store'
-import { actionObservations, CommunicationRules, characterExecutionResult, executeWorldRound } from '@perspectra/core'
+import { actionObservations, CommunicationRules, executeWorldRound } from '@perspectra/core'
 import type { CommunicationInstance } from '@perspectra/sdk'
 /** Bind computed message proposals to real contacts and the core execution path. */
 export class CommunicationRuntime {

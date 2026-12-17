@@ -112,7 +112,7 @@
 | `controls` | 最多 256 项、ID 不重复。共同字段 `{id, label, operation: {id, argument}, disabled?, description?}`；布尔控件再写 `{kind: 'boolean', value: 布尔}`；选择控件写 `{kind: 'select', value: 字符串, options: [{value, label}]}`，选项非空、值不重复且含当前值 |
 | `stage` | `{renderer, activityKey, activityId, revision, payload}`；`renderer` 为已由可信宿主注册的渲染器 ID，`revision` 为正安全整数，`payload` 为最多 65,536 字符的有限对象，活动身份须匹配当前玩家活动。包不能上传新的执行代码来注册舞台 |
 
-面板／控件文本上限各 16,384 字符，整个展示上限 262,144 字符；面板和控件 ID 非空。控件的 `operation.id` 须属于本模块、`argument` 须是操作参数属性，且当前有唯一可执行候选，其他必填参数已经固定。展示无效时该模块展示被隔离，不改变已提交状态。[展示校验](../../../packages/core/src/application/gameplay-presentation.ts) · [舞台边界](activity-stages.md)
+面板／控件文本上限各 16,384 字符，整个展示上限 262,144 字符；面板和控件 ID 非空。控件的 `operation.id` 须属于本模块、`argument` 须是操作参数属性，且当前有唯一可执行候选，其他必填参数已经固定。展示无效时该模块展示被隔离，不改变已提交状态。[展示校验](../../../packages/providers/src/presentation/gameplay-presentation.ts) · [舞台边界](activity-stages.md)
 
 当前展示校验并非对每一层都统一拒绝未知属性；上表列出有定义的字段，不应依靠额外字段产生行为。参数和值内部是否允许扩展键则以作者自己的 JSON Schema 为准。
 

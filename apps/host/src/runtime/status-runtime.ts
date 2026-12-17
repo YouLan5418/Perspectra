@@ -1,3 +1,4 @@
+import { characterExecutionResult } from './execution-feedback.ts'
 import { randomUUID } from 'node:crypto'
 import {
   brandId,
@@ -37,7 +38,6 @@ import {
   statusObservationScope,
   statusOperationChoices,
   type StatusOffers,
-  characterExecutionResult,
   executeWorldRound,
   itemIsReachable,
   adjudicateItemChanges,

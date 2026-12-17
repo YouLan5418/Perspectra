@@ -10,7 +10,6 @@
     "./runtime": "./src/runtime/index.ts",
     "./memory": "./src/memory/index.ts",
     "./interactions": "./src/interactions/index.ts",
-    "./presentation": "./src/presentation/index.ts",
     "./agents": "./src/agents/index.ts"
   },
   "dependencies": {

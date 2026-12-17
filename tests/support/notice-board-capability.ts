@@ -10,7 +10,7 @@ import {
   type WorldJsonObject,
 } from '@perspectra/sdk/contracts'
 import { interactionPackageHash } from '@perspectra/core/interactions'
-import { characterExecutionResult } from '../../packages/core/src/application/character-execution-result.ts'
+import { characterExecutionResult } from '../../apps/host/src/runtime/execution-feedback.ts'
 
 export const inspectId = 'experiment:inspect-notice-board'
 export const boardText = '登记处：二楼203'

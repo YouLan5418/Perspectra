@@ -23,8 +23,26 @@ import { deferredState } from './deferred-state.ts'
 import { activeHabits, type Habit } from './mind-policy.ts'
 import { SceneDecisionService } from './scene-decision.ts'
 import { commitHabitRound, type ClockInput, type WorldRoundSnapshot } from './world-round-execution.ts'
+import type { ExecutionResult } from './execution-facts.ts'
+
+type Plan = {
+  period: number
+  maxPerCycle: number
+  delay: number
+  applicable: boolean
+  destination?: string
+  interaction?: WorldJsonObject
+}
 
 type Input = ClockInput & {
+  executionResult?: ExecutionResult
+  evaluateHabit: (input: {
+    habit: Habit
+    habits: readonly Habit[]
+    now: number
+    location: string | undefined
+    knownStatus: () => readonly KnownStatusEntry[]
+  }) => Plan | undefined
   availability: CharacterRuntimeAvailabilityService
   rulebooks: RulebookRegistry
   knownStatus?: (events: readonly RulebookEvent[], actorId: CharacterId) => readonly KnownStatusEntry[]
@@ -33,77 +51,20 @@ type Input = ClockInput & {
   externalOperation?: (id: string) => boolean
 }
 
-const only = (row: object, ...keys: string[]) => Object.keys(row).every(key => keys.includes(key))
 const natural = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
-const text = (value: unknown): value is string => typeof value === 'string' && !!value.trim()
 
-// Windows use logical checkpoint units, independent of storage tick and wall time.
-function windowFor({ trigger }: Habit, now: number) {
-  const { period = 1, maxPerCycle = 1, from = 0, until = period, locationId, knownStatus } = trigger
+function interaction(input: Input, request: unknown) {
   if (
-    !Object.keys(trigger).length ||
-    !only(trigger, 'period', 'maxPerCycle', 'from', 'until', 'locationId', 'knownStatus') ||
-    !natural(period) ||
-    !period ||
-    !natural(maxPerCycle) ||
-    !maxPerCycle ||
-    !natural(from) ||
-    !natural(until) ||
-    until > period ||
-    from >= until ||
-    (locationId !== undefined && !text(locationId)) ||
-    (knownStatus !== undefined &&
-      (!isJsonObject(knownStatus) ||
-        !only(knownStatus, 'key', 'value') ||
-        !text(knownStatus.key) ||
-        knownStatus.value === undefined))
-  )
-    return
-  return {
-    period,
-    maxPerCycle,
-    cycle: Math.floor(now / period),
-    open: now % period >= from && now % period < until,
-    locationId,
-    knownStatus,
-  }
-}
-
-function triggered(
-  input: Input,
-  snapshot: WorldRoundSnapshot,
-  habit: Habit,
-  window: NonNullable<ReturnType<typeof windowFor>>,
-) {
-  const { actorId } = habit
-  const { open, locationId, knownStatus } = window
-  if (!open || (locationId !== undefined && locationId !== currentLocation(snapshot.events, actorId))) return false
-  return (
-    !knownStatus ||
-    !!input
-      .knownStatus?.(snapshot.events, actorId)
-      .some(
-        row =>
-          row.holderId === actorId &&
-          row.key === knownStatus.key &&
-          hashWorldJson('status', row.value) === hashWorldJson('status', knownStatus.value!),
-      )
-  )
-}
-
-function interaction(input: Input, template: unknown) {
-  if (
-    !isJsonObject(template) ||
-    template.kind !== 'interact' ||
-    !only(template, 'kind', 'bindingId', 'definitionId', 'version', 'entityId', 'delay')
+    !isJsonObject(request) ||
+    Object.keys(request).some(key => !['bindingId', 'definitionId', 'version', 'entityId'].includes(key))
   )
     return
   const grant = input.lowRiskInteractions?.find(
     row =>
-      row.bindingId === template.bindingId &&
-      row.definitionId === template.definitionId &&
-      row.version === template.version &&
-      row.entityId === template.entityId,
+      row.bindingId === request.bindingId &&
+      row.definitionId === request.definitionId &&
+      row.version === request.version &&
+      row.entityId === request.entityId,
   )
   if (!grant) return
   const { definitionId: id, version, entityId, bindingId } = grant
@@ -131,8 +92,7 @@ function move(locationId: string) {
   return { actionType: 'move', parameters: { locationId } } as const
 }
 
-function adjudicate(input: Input, snapshot: WorldRoundSnapshot, owner: string, habit: Habit) {
-  const { actorId, actionTemplate: template } = habit
+function adjudicate(input: Input, snapshot: WorldRoundSnapshot, owner: string, actorId: CharacterId, plan: Plan) {
   const { manifest, manifestHash, head } = snapshot
   const { address } = input
   const rules = input.rulebooks.resolve(manifest.rulebook.rulebookId, manifest.rulebook.version, owner, address)
@@ -231,6 +191,7 @@ function adjudicate(input: Input, snapshot: WorldRoundSnapshot, owner: string, h
       participantId,
       action,
       resolution,
+      executionResult: input.executionResult,
       order,
     })
     events.push(...effects.events)
@@ -238,21 +199,10 @@ function adjudicate(input: Input, snapshot: WorldRoundSnapshot, owner: string, h
     actions.push({ actionId, action })
     return true
   }
-  let completed = false
-  if (template.kind === 'move' && only(template, 'kind', 'locationId', 'delay') && text(template.locationId))
-    completed = perform(move(template.locationId))
-  else if (
-    template.kind === 'avoid_place_fallback' &&
-    only(template, 'kind', 'avoidLocationId', 'fallbackLocationId', 'interaction', 'delay') &&
-    text(template.avoidLocationId) &&
-    text(template.fallbackLocationId) &&
-    template.avoidLocationId !== template.fallbackLocationId
-  ) {
-    completed = perform(move(template.fallbackLocationId))
-    // Arrival is the completion, including when the optional follow-up is unavailable.
-    if (completed && isJsonObject(template.interaction) && template.interaction.delay === undefined)
-      perform(interaction(input, template.interaction))
-  } else completed = perform(interaction(input, template))
+  const completed =
+    plan.destination === undefined ? perform(interaction(input, plan.interaction)) : perform(move(plan.destination))
+  // Arrival completes the plan even if its optional follow-up is unavailable.
+  if (completed && plan.destination !== undefined && plan.interaction) perform(interaction(input, plan.interaction))
   return { completed, events, outbox, authority: { source: 'habit', actorId, actions, resolutionAuthority: authority } }
 }
 
@@ -270,13 +220,27 @@ export async function settleHabits(input: Input) {
       const habits = activeHabits(input, snapshot.events)
       const habit = habits.find(row => row.sourceSeq === candidate.sourceSeq && row.version === candidate.version)
       if (!habit) return
-      const { actorId, habitId, version, sourceSeq, actionTemplate, progress } = habit
+      const { actorId, habitId, version, sourceSeq, progress } = habit
       const now = store.logicalTime(address, snapshot.head.headSeq)
-      const window = windowFor(habit, now)
-      if (!window) return
-      const { cycle, period, maxPerCycle } = window
-      const { delay = 0 } = actionTemplate
-      if (!natural(delay) || !natural(now + delay)) return
+      const plan = input.evaluateHabit({
+        habit,
+        habits: habits.filter(other => other.actorId === actorId),
+        now,
+        location: currentLocation(snapshot.events, actorId),
+        knownStatus: () => input.knownStatus?.(snapshot.events, actorId) ?? [],
+      })
+      if (!plan) return
+      const { period, maxPerCycle, delay, applicable } = plan
+      if (
+        !natural(period) ||
+        !period ||
+        !natural(maxPerCycle) ||
+        !maxPerCycle ||
+        !natural(delay) ||
+        !natural(now + delay)
+      )
+        return
+      const cycle = Math.floor(now / period)
       let count = progress?.cycle === cycle ? progress.completed : 0
       if (progress?.cycle === cycle && progress.blocked) return
       const handles = delay
@@ -289,28 +253,6 @@ export async function settleHabits(input: Input) {
         count++
       }
       if (count >= maxPerCycle) return
-      const location = currentLocation(snapshot.events, actorId)
-      const matches = (other: Habit) => {
-        const w = windowFor(other, now)
-        return other.actorId === actorId && w && triggered(input, snapshot, other, w)
-      }
-      const applicable =
-        triggered(input, snapshot, habit, window) &&
-        (actionTemplate.kind !== 'avoid_place_fallback' ||
-          location === actionTemplate.avoidLocationId ||
-          habits.some(
-            other =>
-              other.actionTemplate.kind === 'move' &&
-              other.actionTemplate.locationId === actionTemplate.avoidLocationId &&
-              matches(other),
-          )) &&
-        (actionTemplate.kind !== 'move' ||
-          !habits.some(
-            other =>
-              other.actionTemplate.kind === 'avoid_place_fallback' &&
-              other.actionTemplate.avoidLocationId === actionTemplate.locationId &&
-              matches(other),
-          ))
       if (!applicable && !running) return
       const allowed =
         applicable &&
@@ -318,7 +260,7 @@ export async function settleHabits(input: Input) {
         ![...activityProgress(snapshot.events).values()].some(state => state.game.active)
       if (allowed && running && running.dueAt > now) return
       const effects = allowed
-        ? adjudicate(input, snapshot, owner, habit)
+        ? adjudicate(input, snapshot, owner, actorId, plan)
         : { completed: false, events: [], outbox: [], authority: { source: 'habit', actorId } }
       if (delay && !running && effects.completed) {
         const dueAt = now + delay

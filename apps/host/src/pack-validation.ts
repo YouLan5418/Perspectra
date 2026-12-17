@@ -1,3 +1,4 @@
+import { parseReflectionConfig } from '@perspectra/providers/mind'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -29,7 +30,7 @@ export function authoringValidators(packPath: string) {
     validateScript: validatePackScript,
     validateStatus(pack: CompiledWorldPackV5, read: (file: string) => string) {
       loadTables(pack, read)
-      loadReflectionConfig(packPath, pack)
+      loadReflectionConfig(packPath, pack, parseReflectionConfig)
       if (pack.services?.status && pack.services.status !== 'official-status') return
       const modules = PackModules.authoringSources(packPath, pack, authoringRpgModules(pack, read))
       validateStatusSource(loadStatusSource(packPath, pack, modules), pack)

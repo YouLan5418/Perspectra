@@ -1,3 +1,5 @@
+import { executionInstruction } from '@perspectra/providers/chat'
+import { characterExecutionResult } from '../../apps/host/src/runtime/execution-feedback.ts'
 import { officialCharacterLoop } from '@perspectra/providers/character-loop'
 import { coreAdapter } from '../support/core-adapter.ts'
 import Ajv from 'ajv'
@@ -11,7 +13,7 @@ import {
   parseExpressionSegments,
   type ExpressionSegment,
 } from '@perspectra/sdk/contracts'
-import { DeterministicPresenter } from '@perspectra/core/presentation'
+import { DeterministicPresenter } from '@perspectra/providers/presentation'
 import { playerTranscript } from '../../apps/host/src/runtime/player-transcript.ts'
 import { projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
 import type { HostState } from '../../apps/host/src/runtime/http-server.ts'
@@ -227,6 +229,8 @@ function fixture(
     correlationId: 'test',
   })
   const turn = new CharacterTurn({
+    executionInstruction,
+    executionResult: characterExecutionResult,
     loop: officialCharacterLoop,
     ...limits,
     address,

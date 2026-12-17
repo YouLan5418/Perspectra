@@ -1,3 +1,5 @@
+import { evaluateHabit, reflectionPolicy, parseReflectionConfig } from '@perspectra/providers/mind'
+import { gameplayPresentation } from '@perspectra/providers/presentation'
 import { officialCardsContent, officialCardsStageRenderer } from '@perspectra/plugins/cards'
 import { officialRpgStageRenderer } from '@perspectra/plugins/rpg'
 import type { ActivityStageRenderer } from '@perspectra/sdk/contracts'
@@ -79,8 +81,11 @@ export interface HostSeams {
 /** Installed content generators; the pack selects their IDs in its plugins manifest. */
 export { officialRpgContent, officialTrpgContent, officialCardsContent }
 
+export const officialPolicies = { evaluateHabit, reflectionPolicy, parseReflectionConfig, gameplayPresentation }
+
 /** Explicit entry composition. An omitted optional mechanism stays absent in this selection. */
 export interface WorldComposition {
+  readonly policies?: typeof officialPolicies
   readonly interactionPackages: readonly InteractionPackageImplementation[]
   readonly mechanisms: HostSeams
   readonly modelChannel?: typeof composeModelChannel
@@ -89,6 +94,7 @@ export interface WorldComposition {
 /** The standard RP install chosen by game and simulation entry points, never by WorldHostCore. */
 export function assembleRoleplay(plugins: Partial<HostSeams> = {}): WorldComposition {
   return {
+    policies: officialPolicies,
     interactionPackages: defaultInteractionPackages(),
     mechanisms: composeWorldSeams(plugins),
     modelChannel: composeModelChannel,

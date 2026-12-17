@@ -1,13 +1,12 @@
-import { extendSources } from '../store/projection.ts'
 import {
   hashWorldJson,
   type CharacterId,
+  type CompiledWorldManifest,
   type KnownStatus,
   type StoredWorldEvent,
   type WorldJsonObject,
   type WorldJsonValue,
 } from '@perspectra/sdk/contracts'
-import { currentSceneDecisionStates, sceneObserverIds, type CompiledWorldManifest } from '@perspectra/core/kernel'
 
 export const REFLECTION_TRIGGER_KINDS = ['beat', 'status', 'world-event', 'activity-end', 'conversation'] as const
 export const REFLECTION_CONVERSATION_CHANNELS = ['speech', 'message'] as const
@@ -82,6 +81,8 @@ function observation(event: StoredWorldEvent) {
 export function nominateReflections(input: {
   readonly events: readonly StoredWorldEvent[]
   readonly afterSeq: number
+  readonly revoked: ReadonlySet<number>
+  readonly presentActors: (seq: number) => readonly CharacterId[]
   readonly manifest: CompiledWorldManifest
   readonly config: ReflectionConfig
   readonly knownStatus?: ReflectionStatus
@@ -92,7 +93,7 @@ export function nominateReflections(input: {
   const { events, manifest, pending, afterSeq } = input
   const players = new Set(manifest.playerBindings.map(row => row.characterId))
   const npcs = manifest.characters.filter(row => !players.has(row.characterId)).map(row => row.characterId)
-  const revoked = extendSources(events).revoked
+  const { revoked } = input
   for (const [id, trigger] of pending)
     if (revoked.has(trigger.triggerSeq) || trigger.anchors.some(seq => revoked.has(seq))) pending.delete(id)
   const recent = events.filter(event => event.seq > afterSeq && !revoked.has(event.seq))
@@ -137,12 +138,7 @@ export function nominateReflections(input: {
   const candidates = (rule: ReflectionTrigger, seq: number, witnesses: readonly { id: string; seq: number }[]) => {
     if (Array.isArray(rule.actors)) return rule.actors as readonly CharacterId[]
     if (rule.actors === 'witnesses') return npcs.filter(id => witnesses.some(row => row.id === id))
-    const prefix = seq === events.at(-1)?.seq ? events : events.filter(event => event.seq <= seq)
-    const present = new Set(
-      currentSceneDecisionStates(prefix)
-        .filter(scene => scene.lifecycle === 'active' && scene.participantIds.some(id => players.has(id)))
-        .flatMap(scene => sceneObserverIds(prefix, scene)),
-    )
+    const present = new Set(input.presentActors(seq))
     return npcs.filter(id => present.has(id))
   }
   for (const rule of input.config.triggers) {

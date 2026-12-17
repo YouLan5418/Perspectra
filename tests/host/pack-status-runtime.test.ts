@@ -11,7 +11,7 @@ import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/wo
 import { CharacterRuntimeAvailabilityService, WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import { createCoreRulebookRegistry, currentEntityState, RulebookRegistry } from '@perspectra/core/kernel'
 import { CharacterTurn, type CharacterTurnResult } from '../../packages/core/src/application/character-turn.ts'
-import { characterExecutionResult } from '../../packages/core/src/application/character-execution-result.ts'
+import { characterExecutionResult } from '../../apps/host/src/runtime/execution-feedback.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { loadStatus, type KnownStatus } from '../support/status-runtime.ts'
 import type { CoreRunner } from '../../packages/memory-core/src/node/worker-client.ts'

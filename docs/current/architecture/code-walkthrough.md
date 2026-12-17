@@ -39,7 +39,7 @@ package.json 的 experience:web 指向 [web-entry.ts](../../../apps/host/src/run
 
 宿主组合 WorldApplication、模型适配、预设及可选 Core 桥。设定里的初始位置用于启动；之后的位置从当前事件前缀的视图读取。“前缀”就是截至某条已提交事件的世界记录，避免混用不同时间的状态。
 
-WorldApplication 负责玩家提交和授权记忆来源捕获；RoundCoordinator 是玩家行动的提交入口，负责排队、裁定、生成观察与 Authority 并提交。2026-10-18 已切除旧 NPC participant、Reaction Worker、Context Pipeline、Reflection、Checkpoint 和 NPC Provider Call／Quality；NPC 统一由下述单角色路径处理。玩家输入解释自己的调用记录仍按需使用 context.sqlite，保留原有库结构和历史事件读取，不能仅凭文件或旧表存在判断旧管线仍在运行。Cordis 的展示服务名已改为 worldPresentation，组件只持有确定性的 Presenter，不调用 Director 模型。
+WorldApplication 负责玩家提交和授权记忆来源捕获；RoundCoordinator 是玩家行动的提交入口，负责排队、裁定、生成观察与 Authority 并提交。2026-10-18 已切除旧 NPC participant、Reaction Worker、Context Pipeline、Reflection、Checkpoint 和 NPC Provider Call／Quality；NPC 统一由下述单角色路径处理。玩家输入解释自己的调用记录仍按需使用 context.sqlite，保留原有库结构和历史事件读取，不能仅凭文件或旧表存在判断旧管线仍在运行。分支只挂载 kernel、store 和 agents。调用方可将已授权的观察交给[确定性展示器](../../../packages/providers/src/presentation/presenter.ts)渲染。
 
 ## 3. 输入如何到达提交路径
 
@@ -102,7 +102,7 @@ NPC 处理途中玩家也可以插话，规则见下一节末尾。
 
 ## 6. 结果如何回到角色和页面
 
-perform 请求经过 Rulebook；[character-execution-result.ts](../../../packages/core/src/application/character-execution-result.ts)把实际结果给角色，供它继续表达，不能用请求文本代替执行结果。
+perform 请求经过 Rulebook；[Core](../../../packages/core/src/application/execution-facts.ts) 核对持有者知情范围，[chat](../../../packages/providers/src/chat/character-execution-result.ts) 将可见结果表述给角色，供它继续表达，不能用请求文本代替执行结果。
 
 提交完成后，宿主 onCommitted 更新玩家授权投影。[player-transcript.ts](../../../apps/host/src/runtime/player-transcript.ts)整理转录；[PlayerView](../../../packages/frontend/src/player-view.ts)定义公共数据。页面轮询已提交内容，当前没有逐 token 草稿流。新观察可能引发下一波。
 

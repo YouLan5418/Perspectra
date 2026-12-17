@@ -1,12 +1,7 @@
 import type { WorldAddress } from '@perspectra/sdk/contracts'
 import type { BranchRuntimeLease } from '@perspectra/core/runtime'
 import type { RoundCoordinator } from './round-coordinator.ts'
-import type {
-  BranchAgentComponent,
-  BranchPresentationComponent,
-  BranchStoreComponent,
-  WorldApplicationOptions,
-} from './world-application.ts'
+import type { BranchAgentComponent, BranchStoreComponent, WorldApplicationOptions } from './world-application.ts'
 
 /** The components one mounted branch exposes to the application. */
 export interface MountedBranch {
@@ -15,7 +10,6 @@ export interface MountedBranch {
   readonly kernel: RoundCoordinator
   readonly store: BranchStoreComponent
   readonly agents: BranchAgentComponent
-  readonly presentation: BranchPresentationComponent
 }
 
 /**

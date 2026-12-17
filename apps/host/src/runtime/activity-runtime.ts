@@ -1,3 +1,5 @@
+import { rejectionReasonText } from '@perspectra/providers/chat'
+import { characterExecutionResult } from './execution-feedback.ts'
 import { receiptActivityRevision } from './external-action-receipts.ts'
 import { randomUUID } from 'node:crypto'
 import {
@@ -21,10 +23,8 @@ import { WorldStore, WriterLeaseService, CharacterRuntimeAvailabilityService } f
 import {
   SceneDecisionService,
   executeWorldRound,
-  characterExecutionResult,
   type CharacterTurnRequest,
   type WorldRoundSnapshot,
-  rejectionReasonText,
   ActivityStateRules,
   type ActivityDerivation,
   activityProgress,

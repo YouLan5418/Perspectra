@@ -1,3 +1,5 @@
+import type { ReflectionConfig } from '@perspectra/providers/mind'
+import { characterExecutionResult } from './execution-feedback.ts'
 import { boardCommand, type BoardOperation } from './notice-commission.ts'
 import { assertServiceRequirements } from '@perspectra/world-pack'
 import { bindNativeGameplay } from '@perspectra/sdk'
@@ -39,7 +41,7 @@ import { PacingRuntime } from './pacing-runtime.ts'
 import { readPacingPreference, writePacingPreference } from './pacing-preference.ts'
 import { StatusRuntime } from './status-runtime.ts'
 import { loadKnowledgeSource } from './knowledge-source.ts'
-import { assembleRoleplay, officialWorldOrder, type WorldComposition } from '../official-bundle.ts'
+import { assembleRoleplay, officialPolicies, officialWorldOrder, type WorldComposition } from '../official-bundle.ts'
 import {
   completeTurnTools,
   RequestInspector,
@@ -90,7 +92,6 @@ import {
   type ExecutionCycleControl,
   type ExecutionSchedulerRound,
   type ExecutionRoundRunner,
-  type ReflectionConfig,
   type ReflectionCandidate,
   type WorldExecutionResources,
   executeSchedulerRound,
@@ -396,6 +397,7 @@ export class WorldHostCore implements HostRuntime {
   #pacing: PacingInstance | undefined
   #dice: DiceInstance | undefined
   #pacingSource: PacingSource | undefined
+  readonly #policies: typeof officialPolicies
   #reflectionConfig: ReflectionConfig = { triggers: [], maxCallsPerCycle: 4 }
   readonly #pendingReflections = new Map<CharacterId, ReflectionCandidate>()
   readonly #lastReflectionAttempts = new Map<CharacterId, number>()
@@ -861,6 +863,7 @@ export class WorldHostCore implements HostRuntime {
     compiled: ReturnType<typeof adaptCompiledWorldPack>,
     intentEnabled: boolean,
   ) {
+    this.#policies = options.composition.policies ?? officialPolicies
     this.#options = { ...options, plugins: options.composition.mechanisms }
     this.#coreRegistry = layeredCoreRules(() => this.#ruleLayers, options.composition.interactionPackages)
     this.#worldVersion = options.worldVersion ?? randomUUID()
@@ -1080,7 +1083,7 @@ export class WorldHostCore implements HostRuntime {
       runtime.#knowledgeSource = loadKnowledgeSource(options.packPath, pack)
       runtime.#statusSource = statusSource
       runtime.#pacingSource = loadPacingSource(options.packPath, pack)
-      runtime.#reflectionConfig = loadReflectionConfig(options.packPath, pack)
+      runtime.#reflectionConfig = loadReflectionConfig(options.packPath, pack, runtime.#policies.parseReflectionConfig)
       const open = {
         knowledge: () => runtime.#openKnowledge(),
         status: () => runtime.#openStatus(),
@@ -1195,6 +1198,7 @@ export class WorldHostCore implements HostRuntime {
       if (generated?.gameplay.length) {
         const communication = runtime.#gameplay.communication
         const native = await runtime.#application.createGameplayRuntime({
+          validatePresentation: runtime.#policies.gameplayPresentation,
           scope: runtime.#scope,
           address: runtime.#address,
           engine: runtime.#execution,
@@ -1848,6 +1852,8 @@ export class WorldHostCore implements HostRuntime {
               if (habits && this.#runtimeCurrent() && !control.signal.aborted) {
                 const committed = await this.#application.settleHabits({
                   ...habits,
+                  evaluateHabit: this.#policies.evaluateHabit,
+                  executionResult: characterExecutionResult,
                   address: this.#address,
                   signal: control.signal,
                   rulebooks: this.#gameplay.rulebooks(resolve(this.#dataDirectory, 'world.sqlite')),
@@ -1860,7 +1866,7 @@ export class WorldHostCore implements HostRuntime {
               const through = await this.#application.settleReflections({
                 address: this.#address,
                 afterSeq: reflectionStart,
-                config: this.#reflectionConfig,
+                policy: this.#policies.reflectionPolicy(this.#reflectionConfig),
                 automaticHabits: this.#options.habitExecution !== undefined,
                 pending: this.#pendingReflections,
                 lastAttempted: this.#lastReflectionAttempts,

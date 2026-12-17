@@ -33,7 +33,6 @@ import {
 } from '@perspectra/core/kernel'
 import { RulebookRegistry as BaseRulebookRegistry, type RulebookResolver } from '@perspectra/core/kernel'
 import { AuthorizedSourceStore } from '@perspectra/core/memory'
-import { DeterministicPresenter } from '@perspectra/core/presentation'
 import {
   PluginFaultError,
   createPluginCallContext,
@@ -303,11 +302,6 @@ export class BranchAgentComponent {
   }
 }
 
-/** Deterministic presentation for the session-rendering API. */
-export class BranchPresentationComponent {
-  readonly presenter = new DeterministicPresenter()
-}
-
 /** Application-owned factory that mounts real stateful components into each Cordis Branch Slot. */
 export class WorldBranchComponentFactory implements BranchComponentFactory {
   readonly #runtimeOwnerId: string
@@ -348,7 +342,6 @@ export class WorldBranchComponentFactory implements BranchComponentFactory {
         for (const { characterId } of manifest.characters) cognitiveMemory.verifyIntegrity(scope.address, characterId)
       }
       const agents = new BranchAgentComponent(cognitiveMemory)
-      const presentation = new BranchPresentationComponent()
       const players = new Set(manifest.playerBindings.map(value => value.characterId))
       store.availability.initialize(
         scope.address,
@@ -381,7 +374,7 @@ export class WorldBranchComponentFactory implements BranchComponentFactory {
         kernel.close()
         throw error
       }
-      return { kernel, store, agents, presentation }
+      return { kernel, store, agents }
     } catch (error: unknown) {
       cognitiveMemory?.close()
       store.close()
@@ -511,6 +504,7 @@ export class WorldApplication {
     readonly address: WorldAddress
     readonly engine: WorldExecutionEngine
     readonly availableServices: readonly (keyof HostServices)[]
+    readonly validatePresentation?: import('./gameplay-runtime.ts').GameplayRuntimeOptions['validatePresentation']
     readonly projectWorld?: import('./gameplay-runtime.ts').GameplayRuntimeOptions['projectWorld']
     readonly projectKnownStatus?: import('./gameplay-runtime.ts').GameplayRuntimeOptions['projectKnownStatus']
     readonly messageChannel?: import('./gameplay-runtime.ts').GameplayRuntimeOptions['messageChannel']
@@ -532,6 +526,7 @@ export class WorldApplication {
       manifest,
       engine: options.engine,
       availableServices: options.availableServices,
+      ...(options.validatePresentation ? { validatePresentation: options.validatePresentation } : {}),
       projectWorld:
         options.projectWorld ??
         ((events, actorId) => gameplayWorldView(this.options.worldPath, address, manifest, events, actorId)),
@@ -1407,8 +1402,7 @@ export class WorldApplication {
     if (
       !(components.kernel instanceof RoundCoordinator) ||
       !(components.store instanceof BranchStoreComponent) ||
-      !(components.agents instanceof BranchAgentComponent) ||
-      !(components.presentation instanceof BranchPresentationComponent)
+      !(components.agents instanceof BranchAgentComponent)
     ) {
       await lease.dispose()
       throw new Error('Branch Component Factory returned an incompatible component set')
@@ -1419,7 +1413,6 @@ export class WorldApplication {
       kernel: components.kernel,
       store: components.store,
       agents: components.agents,
-      presentation: components.presentation,
     }
   }
 

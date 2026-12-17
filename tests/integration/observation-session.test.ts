@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { brandId, type WorldAddress } from '@perspectra/sdk/contracts'
-import { DeterministicPresenter } from '@perspectra/core/presentation'
+import { DeterministicPresenter } from '@perspectra/providers/presentation'
 import {
   CharacterViewBuilder,
   SessionDeliveryAdapter,

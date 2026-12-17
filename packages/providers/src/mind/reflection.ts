@@ -1,0 +1,266 @@
+import {
+  hashCognitionRecordState,
+  hashWorldJson,
+  type CharacterId,
+  type CharacterView,
+  type CompiledWorldManifest,
+  type KnownStatus,
+  type CognitionProjectionRecord,
+  type ContextSourceRef,
+  type ReflectionOperation,
+  type WorldJsonObject,
+  type WorldJsonValue,
+} from '@perspectra/sdk/contracts'
+import { nominateReflections, reflectionObject as object, type ReflectionConfig } from './reflection-triggers.ts'
+import { parseReflection, reflectionCall, statuses, type Proposal } from './reflection-proposal.ts'
+
+function state(
+  proposal: Proposal,
+  basisRefs: readonly ContextSourceRef[],
+  previous?: WorldJsonObject,
+): WorldJsonObject | undefined {
+  const text = proposal.text.trim()
+  const status = proposal.status
+  const awareness = 'conscious'
+  const strength = (key: string) => proposal.strengthPermille ?? previous?.[key] ?? 500
+  if (!text || !(statuses[proposal.kind] as readonly string[]).includes(status)) return
+  switch (proposal.kind) {
+    case 'character-goal': {
+      const objective = object(previous?.objective)
+      return {
+        objective: objective?.kind === 'registered' ? objective : { kind: 'narrative', value: text },
+        priorityPermille: strength('priorityPermille'),
+        awareness,
+        status,
+        parentGoalKey: previous?.parentGoalKey ?? null,
+        targetKeys: previous?.targetKeys ?? [],
+        blockerKeys: previous?.blockerKeys ?? [],
+      }
+    }
+    case 'relationship-attitude':
+      if (proposal.attitude && proposal.target)
+        return {
+          target: proposal.target,
+          type: proposal.attitude,
+          facet: text,
+          intensityPermille: strength('intensityPermille'),
+          confidencePermille: proposal.confidencePermille ?? previous?.confidencePermille ?? 500,
+          awareness,
+          status,
+        }
+      return
+    case 'commitment':
+      return {
+        content: text,
+        origin: previous?.origin ?? 'self_commitment',
+        saliencePermille: strength('saliencePermille'),
+        awareness,
+        status,
+      }
+    case 'inner-tension':
+      if (!proposal.counterpoint?.trim()) return
+      return {
+        title: text,
+        pressurePermille: strength('pressurePermille'),
+        awareness,
+        status,
+        poles: [
+          {
+            key: 'pursue',
+            tendency: 'pursue',
+            impulseText: text,
+            strengthPermille: strength('pressurePermille'),
+            awareness,
+            basisRefs,
+          },
+          {
+            key: 'avoid',
+            tendency: 'avoid',
+            impulseText: proposal.counterpoint.trim(),
+            strengthPermille: strength('pressurePermille'),
+            awareness,
+            basisRefs,
+          },
+        ],
+      }
+    case 'open-loop':
+      return {
+        kind: previous?.kind ?? 'follow_up',
+        summary: text,
+        saliencePermille: strength('saliencePermille'),
+        status,
+      }
+  }
+}
+
+interface Evidence {
+  readonly seq: number
+  readonly id: string
+  readonly kind: string
+  readonly value: WorldJsonValue
+}
+
+function selectEvidence(rows: readonly Evidence[], anchors: readonly number[]) {
+  let remaining = 8_000
+  const selected = new Map<number, { seq: number; id: string; kind: string; excerpt: string }>()
+  for (const row of [
+    ...rows.filter(row => anchors.includes(row.seq)),
+    ...rows.slice(0, 6),
+    ...rows.slice(-14).reverse(),
+    ...rows,
+  ]) {
+    if (selected.has(row.seq)) continue
+    const excerpt = [...JSON.stringify(row.value)].slice(0, Math.min(900, remaining)).join('')
+    remaining -= excerpt.length
+    selected.set(row.seq, { seq: row.seq, id: row.id, kind: row.kind, excerpt })
+    if (remaining < 60 || selected.size >= 28) break
+  }
+  return [...selected.values()].sort((a, b) => a.seq - b.seq)
+}
+
+function prepare(input: {
+  id: CharacterId
+  characters: CompiledWorldManifest['characters']
+  name: string
+  locationId: CharacterView['locationId']
+  knownStatus: readonly KnownStatus[]
+  rows: readonly Evidence[]
+  anchors: readonly number[]
+  records: readonly CognitionProjectionRecord[]
+  activeHabits: readonly { habitId: string; version: number; summary: string }[]
+  retiredHabitIds: readonly string[]
+  automaticHabits: boolean
+}) {
+  const { id, characters, name, locationId, knownStatus, rows, anchors, records, activeHabits, retiredHabitIds } = input
+  const evidence = selectEvidence(rows, anchors)
+  if (!evidence.length) return
+  const truncate = (value: WorldJsonValue, length: number) => [...JSON.stringify(value)].slice(0, length).join('')
+  const current = records
+    .filter(record => Object.hasOwn(statuses, record.kind))
+    .sort((a, b) => b.validFromSeq - a.validFromSeq)
+    .slice(0, 20)
+  const targetsByEvidence = new Map(
+    evidence.map(row => [
+      row.seq,
+      characters
+        .filter(
+          target =>
+            target.characterId !== id &&
+            (row.excerpt.includes(JSON.stringify(target.characterId)) ||
+              (target.name.length >= 2 &&
+                row.excerpt.includes(target.name) &&
+                characters.every(
+                  other => other === target || !other.name.includes(target.name) || !row.excerpt.includes(other.name),
+                ))),
+        )
+        .map(target => ({ id: target.characterId, name: target.name })),
+    ]),
+  )
+  const context = {
+    activeHabits,
+    retiredHabitIds,
+    character: name,
+    locationId,
+    knownStatus: knownStatus
+      .filter(row => row.holderId === null || row.holderId === id)
+      .slice(0, 16)
+      .map(row =>
+        JSON.stringify(row.value).length <= 150
+          ? { ...row }
+          : { ...row, value: truncate(row.value, 150), truncated: true },
+      ),
+    evidence: evidence.map(row => ({ ...row, people: targetsByEvidence.get(row.seq) ?? [] })),
+    cognition: current.map(record => ({
+      id: record.id,
+      kind: record.kind,
+      value: truncate(record.value, 350),
+    })),
+  }
+  const basis = (seq: number): ContextSourceRef | undefined => {
+    const row = evidence.find(entry => entry.seq === seq)
+    return (
+      row && {
+        sourceKind: row.kind,
+        sourceId: row.id,
+        sourceSeq: seq,
+        sourceHash: hashWorldJson('reflection-evidence', row),
+      }
+    )
+  }
+
+  return {
+    context,
+    call: reflectionCall(context, input.automaticHabits),
+    evidence: evidence.map(row => basis(row.seq)!),
+    cognitionSources: current.map(row => row.sourceRef),
+    propose(output: unknown) {
+      function cognitionOperations(updates: Proposal[]) {
+        const operations: ReflectionOperation[] = []
+        for (const proposal of updates) {
+          const ref = basis(proposal.evidenceSeq)
+          const previous = current.find(row => row.id === proposal.recordId && row.kind === proposal.kind)
+          if (!ref || (proposal.recordId !== undefined && !previous)) return []
+          if (
+            proposal.kind === 'relationship-attitude' &&
+            !(
+              characters.some(row => row.characterId === proposal.target && row.characterId !== id) &&
+              (previous
+                ? object(previous.value)?.target === proposal.target
+                : targetsByEvidence.get(proposal.evidenceSeq)?.some(target => target.id === proposal.target))
+            )
+          )
+            return []
+          const value = state(proposal, [ref], object(previous?.value))
+          if (!value) return []
+          const recordId =
+            previous?.id ??
+            'reflection:' +
+              hashWorldJson('reflection-record', {
+                id,
+                kind: proposal.kind,
+                text: proposal.text.trim(),
+                target: proposal.target ?? null,
+              }).slice(7)
+          if (operations.some(row => row.kind === proposal.kind && row.recordId === recordId)) return []
+          operations.push({
+            operationId: 'operation:' + operations.length,
+            kind: proposal.kind,
+            recordId,
+            expectedStateHash: previous
+              ? hashCognitionRecordState(previous.kind, previous.id, id, previous.value)
+              : null,
+            basisRefs: [ref],
+            value,
+          })
+        }
+        return operations
+      }
+      const proposals = parseReflection(output)
+      if (!proposals) return
+      const operations = cognitionOperations(proposals.updates)
+      const habits = proposals.habits.flatMap(({ evidenceSeq, ...proposal }) => {
+        const row = evidence.find(entry => entry.seq === evidenceSeq && entry.kind === 'observation')
+        const prior = activeHabits.find(entry => entry.habitId === proposal.habitId)
+        if (
+          !row ||
+          !proposal.summary.trim() ||
+          !proposal.habitId.trim() ||
+          retiredHabitIds.includes(proposal.habitId) ||
+          proposal.version !== (prior?.version ?? 0) + 1
+        )
+          return []
+        return [{ ...proposal, evidenceSeq }]
+      })
+      return { operations, habits }
+    },
+  }
+}
+
+export function reflectionPolicy(config: ReflectionConfig) {
+  return {
+    maxCallsPerCycle: config.maxCallsPerCycle,
+    nominate: (input: Omit<Parameters<typeof nominateReflections>[0], 'config'>) =>
+      nominateReflections({ ...input, config }),
+    prepare,
+  }
+}

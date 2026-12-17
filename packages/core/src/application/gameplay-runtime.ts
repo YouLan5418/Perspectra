@@ -1,4 +1,4 @@
-import { gameplayPresentation } from './gameplay-presentation.ts'
+import type { GameplayPlayerView } from '@perspectra/sdk'
 import Ajv, { type ValidateFunction } from 'ajv'
 import { Context } from '@deepseek-ai/cordis'
 import { randomUUID } from 'node:crypto'
@@ -134,6 +134,7 @@ export interface ActivityDerivation {
 }
 
 export interface GameplayRuntimeOptions {
+  readonly validatePresentation?: (view: GameplayPlayerView) => GameplayPlayerView
   readonly messageChannel?: {
     readonly contacts: (events: readonly RulebookEvent[], actorId: string) => readonly string[]
     readonly resolve: RulebookResolver['resolve']
@@ -1193,7 +1194,8 @@ export class GameplayRuntime {
               },
             ]
           })
-          const projected = gameplayPresentation(
+          if (!this.options.validatePresentation) throw new TypeError('GAMEPLAY_PRESENTATION_UNAVAILABLE')
+          const projected = this.options.validatePresentation(
             module.definition.playerView?.({
               playerId,
               activities: readonlyData(activities),

@@ -1,3 +1,4 @@
+import { characterExecutionResult } from './execution-feedback.ts'
 import type {
   StoredWorldEvent,
   WorldAddress,
@@ -13,7 +14,6 @@ import type { ActivitiesInstance, DiceInstance } from '@perspectra/sdk'
 import { WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import { RulebookRegistry, type RulebookEvent, type RulebookResolver } from '@perspectra/core/kernel'
 import {
-  characterExecutionResult,
   activityProgress,
   pendingActivityReturn,
   waitingForLiveChild,

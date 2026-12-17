@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { brandId } from '@perspectra/sdk/contracts'
-import { characterExecutionResult } from '../../packages/core/src/application/character-execution-result.ts'
+import { characterExecutionResult } from '../../apps/host/src/runtime/execution-feedback.ts'
 import { frozenInteractionWorld } from '../fixtures/frozen-interaction-world.ts'
 
 const world = frozenInteractionWorld()
@@ -54,6 +54,16 @@ it('names the known holder without exposing the diagnostic code', () => {
 it('does not reveal an unobserved holder or invent a refusal of consent', () => {
   const result = characterExecutionResult({ ...input, events: [...input.events, transfer] })
   expect(result.description).not.toMatch(/Player|同意|权限/)
+})
+
+it('ignores another observer and an own observation that predates the latest transfer', () => {
+  const observed = (observerId: string) => ({
+    eventType: 'observation.upsert',
+    eventVersion: 1,
+    data: { id: 'seen:' + observerId, value: { observerId, content: { interaction: transfer.data } } },
+  })
+  const events = [...input.events, observed(actorId), transfer, observed('character:bob')]
+  expect(characterExecutionResult({ ...input, events }).description).not.toContain('Player')
 })
 
 it.each([

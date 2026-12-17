@@ -44,7 +44,7 @@ import {
   WriterLeaseService,
 } from '@perspectra/core/store'
 import { SceneDecisionService } from './scene-decision.ts'
-import { characterExecutionResult, expressionAfterExecution } from './character-execution-result.ts'
+import { statusOnly, type ExecutionResult } from './execution-facts.ts'
 
 /** A returned payload failed format validation, rather than a transport failure. */
 export class InvalidCharacterOutputError extends TypeError {}
@@ -155,9 +155,8 @@ export class CharacterTurn {
         resolve: () => RulebookResolution,
       ) => Promise<RulebookResolution>
       readonly validateDecision?: (decision: WorldJsonObject, request: CharacterTurnRequest) => void
-      readonly executionResult?: (
-        input: Parameters<typeof characterExecutionResult>[0],
-      ) => ReturnType<typeof characterExecutionResult> & { readonly observationMetadata?: WorldJsonObject }
+      readonly executionResult?: ExecutionResult
+      readonly executionInstruction?: (publicationFailed: boolean, canPerform: boolean) => string
       readonly onTrace?: (
         kind: 'action' | 'turn',
         characterId: string,
@@ -555,7 +554,7 @@ export class CharacterTurn {
             const content = object(value.content)
             if (typeof content.reason !== 'string') return record
             const { reason, ...rest } = content
-            const feedback = (this.options.executionResult ?? characterExecutionResult)({
+            const feedback = (this.options.executionResult ?? statusOnly)({
               manifest: this.#manifest,
               events: authorizedHistory,
               actorId: characterId,
@@ -563,7 +562,16 @@ export class CharacterTurn {
               status: String(content.status),
               reason,
             })
-            return { ...record, value: { ...value, content: { ...rest, resultDescription: feedback.description! } } }
+            return {
+              ...record,
+              value: {
+                ...value,
+                content: {
+                  ...rest,
+                  ...(feedback.description === undefined ? {} : { resultDescription: feedback.description }),
+                },
+              },
+            }
           }),
           selfObservations: recentSelfObservations,
           claims: view.claims,
@@ -617,7 +625,7 @@ export class CharacterTurn {
         const visibleResult =
           latestResult === undefined
             ? undefined
-            : (this.options.executionResult ?? characterExecutionResult)({
+            : (this.options.executionResult ?? statusOnly)({
                 manifest: this.#manifest,
                 events:
                   typeof resultSeq === 'number'
@@ -644,12 +652,9 @@ export class CharacterTurn {
             : {
                 result: {
                   ...visibleResult,
-                  instruction:
-                    publicationFailure !== undefined
-                      ? '上次表达没有传达给收件人。请依据当前授权场景重新决定；只能选择本次提供的行动、表达或 abstain。'
-                      : canPerform
-                        ? '你已看到上次执行的真实结果。还可以申请一次受控交互，或直接表达或 abstain；未执行的后续状态变化不能写成既成事实。'
-                        : expressionAfterExecution,
+                  ...(this.options.executionInstruction
+                    ? { instruction: this.options.executionInstruction(publicationFailure !== undefined, canPerform) }
+                    : {}),
                   action: latestResult!.action!,
                 },
               }),

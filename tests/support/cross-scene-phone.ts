@@ -9,7 +9,7 @@ import {
   type RulebookResolution,
 } from '@perspectra/core/kernel'
 import { CrossSceneCommunication } from './cross-scene-communication.ts'
-import { characterExecutionResult } from '../../packages/core/src/application/character-execution-result.ts'
+import { characterExecutionResult } from '../../apps/host/src/runtime/execution-feedback.ts'
 
 const object = (value: WorldJsonValue | undefined): WorldJsonObject | undefined =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as WorldJsonObject) : undefined

@@ -1,17 +1,13 @@
 import {
-  WorldError,
-  failWorld,
   worldAddressKey,
   type CharacterId,
   type CharacterView,
-  type SessionId,
   type StoredRoundAuthority,
   type StoredWorldEvent,
   type TransactionId,
   type WorldAddress,
 } from '@perspectra/sdk/contracts'
 import { readRuntimeManifest } from '@perspectra/core/kernel'
-import type { PresentationResult, PresenterOptions } from '@perspectra/core/presentation'
 import {
   BranchAdministration,
   BranchQuarantineService,
@@ -119,32 +115,6 @@ export class WorldReadQueries {
 
   async characterAvailability(address: WorldAddress, characterId: CharacterId) {
     return (await this.#access.branch(address)).store.availability.get(address, characterId)
-  }
-
-  async renderSession(
-    address: WorldAddress,
-    sessionId: SessionId,
-    sessionEventSeq: number,
-    presenterOptions?: PresenterOptions,
-  ): Promise<PresentationResult> {
-    return this.#access.integrityGuard(address, 'session.render', branch => {
-      try {
-        const event = branch.store.session.readEvent(sessionId, sessionEventSeq)
-        if (event === undefined) throw new Error(`Session event ${sessionEventSeq} is missing`)
-        return branch.presentation.presenter.render(event.payload, presenterOptions)
-      } catch (error: unknown) {
-        if (error instanceof WorldError || (error instanceof Error && error.message.includes(' is missing')))
-          throw error
-        failWorld({
-          errorCode: 'SESSION_DELIVERY_DIVERGED',
-          category: 'integrity',
-          message: `Session presentation source failed validation: ${String(error)}`,
-          retryable: false,
-          correlationId: `session-render:${sessionId}:${sessionEventSeq}`,
-          address,
-        })
-      }
-    })
   }
 
   latestSnapshot(address: WorldAddress, snapshotPath: string) {

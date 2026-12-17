@@ -1,3 +1,4 @@
+import { reflectionPolicy } from '@perspectra/providers/mind'
 import { randomUUID } from 'node:crypto'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -373,7 +374,10 @@ it('rejects a suspended second L3 installation at the actual tail seal without l
     settleReflections({
       ...input,
       afterSeq: 0,
-      config: { triggers: [{ kind: 'conversation', minimumObservations: 2, actors: [actor] }], maxCallsPerCycle: 1 },
+      policy: reflectionPolicy({
+        triggers: [{ kind: 'conversation', minimumObservations: 2, actors: [actor] }],
+        maxCallsPerCycle: 1,
+      }),
       lastAttempted: new Map(),
       pending: new Map(),
       remainingActivations: 1,

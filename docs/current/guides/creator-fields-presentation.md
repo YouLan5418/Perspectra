@@ -33,7 +33,7 @@
 | `locale` | 选填 | `"en"` 或 `"zh-CN"`；缺省 `"en"`。编译后保存为展示配置，不是角色文风预设；不能据此断言默认舞台语言会切换。 |
 | `style` | 选填 | 目前只能为 `"plain"`；缺省 `"plain"`。 |
 
-不接受其他字段。确定性展示器本身接受独立的 `locale` / `style` 选项；当前核对的会话渲染调用传入的是调用方选项，未发现自动从该包字段取值的接线。见[解析实现](../../../packages/world-pack/src/schema.ts)、[展示器](../../../packages/core/src/presentation/presenter.ts)、[会话渲染调用](../../../packages/core/src/application/world-read-queries.ts)及[示例](../../../examples/world-packs/launcher-demo/presentation.json)。
+不接受其他字段。确定性展示器本身接受独立的 `locale` / `style` 选项，由调用方显式传入，不自动读取该包字段。见[解析实现](../../../packages/world-pack/src/schema.ts)、[展示器](../../../packages/providers/src/presentation/presenter.ts)、[会话观察示例](../../../tests/integration/observation-session.test.ts)及[示例](../../../examples/world-packs/launcher-demo/presentation.json)。
 
 ## 官方舞台：素材与 `stage.json`
 

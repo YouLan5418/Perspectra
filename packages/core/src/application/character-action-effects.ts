@@ -14,7 +14,7 @@ import { actionObservations, movementRoute } from './action-observations.ts'
 import { actorTransfer } from './item-effects.ts'
 import { moveEffects, otherMoverObservations } from './move-effects.ts'
 import type { SceneDecisionService } from './scene-decision.ts'
-import { characterExecutionResult } from './character-execution-result.ts'
+import { statusOnly, type ExecutionResult } from './execution-facts.ts'
 
 /** Both deliberate and habitual actions use the same scene transitions, witnesses and deliveries. */
 export function characterActionEffects({
@@ -43,11 +43,7 @@ export function characterActionEffects({
   participantId: string
   action: PlayerActionInput
   resolution: RulebookResolution
-  executionResult?:
-    | ((
-        input: Parameters<typeof characterExecutionResult>[0],
-      ) => ReturnType<typeof characterExecutionResult> & { readonly observationMetadata?: WorldJsonObject })
-    | undefined
+  executionResult?: ExecutionResult | undefined
   order?: number
 }) {
   const events: WorldEventDraft[] = [...resolution.events]
@@ -109,7 +105,7 @@ export function characterActionEffects({
       ? []
       : scene.audienceForAction(address, characterId, withDrafts(history, events), headSeq + events.length)
           .fullContentCharacterIds
-  const feedback = (executionResult ?? characterExecutionResult)({
+  const feedback = (executionResult ?? statusOnly)({
     manifest,
     events: withDrafts(history, resolution.events),
     actorId: characterId,
@@ -135,9 +131,15 @@ export function characterActionEffects({
       ...(speech === undefined ? {} : { speech: speech.data }),
       ...(transfer === undefined ? {} : { interaction: transfer.data }),
     },
-    perObserver: observerId => ({
-      resultDescription: String(feedback.description).replaceAll('你', observerId === characterId ? '你' : '行动者'),
-    }),
+    perObserver: observerId =>
+      feedback.description === undefined
+        ? {}
+        : {
+            resultDescription: String(feedback.description).replaceAll(
+              '你',
+              observerId === characterId ? '你' : '行动者',
+            ),
+          },
     playerBindings: manifest.playerBindings,
   })
   // Those a rule moved along with the actor, such as a follower, are seen going and coming too.

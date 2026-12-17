@@ -60,6 +60,12 @@
         "./packages/memory-core/src/index.ts"
       ],
       "@perspectra/providers/attention": ["./packages/providers/src/attention/index.ts"],
+      "@perspectra/providers/mind": [
+        "./packages/providers/src/mind/index.ts"
+      ],
+      "@perspectra/providers/presentation": [
+        "./packages/providers/src/presentation/index.ts"
+      ],
       "@perspectra/providers/activities": [
         "./packages/providers/src/activities/index.ts"
       ],
@@ -125,9 +131,6 @@
       ],
       "@perspectra/core/interactions": [
         "./packages/core/src/interactions/index.ts"
-      ],
-      "@perspectra/core/presentation": [
-        "./packages/core/src/presentation/index.ts"
       ],
       "@perspectra/core/agents": [
         "./packages/core/src/agents/index.ts"

@@ -1,4 +1,4 @@
-import { rejectionReasonText } from '@perspectra/core'
+import { rejectionReasonText } from '@perspectra/providers/chat'
 import { PlayerInputJobs } from '@perspectra/core/store'
 import type { WorldAddress, WorldJsonObject } from '@perspectra/sdk/contracts'
 import type { SchedulerResult } from '@perspectra/sdk'
