@@ -29,7 +29,7 @@ export interface ExecutionCycleBudget {
 export type ExecutionCycleTerminal = 'completed' | 'budget_exhausted' | 'interrupted' | 'failed'
 
 export type LastDecisionOutcome =
-  | { readonly decision: 'abstain' }
+  | { readonly decision: 'abstain'; readonly mindOpsCommitted?: number }
   | ({ readonly decision: 'perform' | 'publish' } & ControlledCommitResult)
 
 export interface ExecutionCycleActivationResult extends SchedulerTurnResult {

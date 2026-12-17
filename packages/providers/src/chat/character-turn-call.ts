@@ -25,6 +25,7 @@ export function characterTurnCall(request: {
   readonly context: WorldJsonObject
   readonly continuation: boolean
   readonly canPerform?: boolean
+  readonly expressionOnly?: boolean
   readonly result?: WorldJsonObject
   readonly canContinueAfterPublish?: boolean
   readonly afterPublication?: boolean
@@ -62,6 +63,9 @@ export function characterTurnCall(request: {
     : []
   // Rules that change between the steps of one activation or between rounds stay out of the opening contract,
   // so the contract, tools and authorized history form a prefix a provider can reuse; they follow the context.
+  const habits = (request.context.mindPolicies as WorldJsonObject | undefined)?.activeHabits
+  const canRetire =
+    !request.expressionOnly && request.context.activity === undefined && Array.isArray(habits) && habits.length > 0
   const beforeAction = canPerform && request.canExpressBeforeAction === true && (speechAllowed || narrationAllowed)
   const turnInstructions =
     (request.context.recentExecutionEvidence === undefined
@@ -84,6 +88,9 @@ export function characterTurnCall(request: {
     (beforeAction
       ? '本次 perform 可以附可选 before:{segments,scope,addresseeIds}，表达你行动前要说或表现的内容；表达先裁定提交，再按最新状态裁定一次 actionType/parameters 中的行动。无需先单独 publish 再等待下一机会。' +
         'before 不得提前声称行动成功，也不得包含行动后表达。行动后会另给真实结果与授权场景，再由你决定表达或沉默。只有表达而没有行动时仍用 publish；两者都不需要时用 abstain。'
+      : '') +
+    (canRetire
+      ? 'context.mindPolicies.activeHabits 是你自己的习惯。若想停用其中一项，可选择 retire_habit，填写 habitId，可附当前版本 expectedVersion 和私下的理由 reason。停用后本次结束，不公开发言。'
       : '')
   const prepared: ChatCall = {
     schema: {
@@ -166,6 +173,21 @@ export function characterTurnCall(request: {
             ]
           : []),
         ...perform,
+        ...(canRetire
+          ? [
+              {
+                type: 'object',
+                additionalProperties: false,
+                required: ['decision', 'habitId'],
+                properties: {
+                  decision: { const: 'retire_habit' },
+                  habitId: { type: 'string', minLength: 1 },
+                  expectedVersion: { type: 'integer', minimum: 1 },
+                  reason: { type: 'string', minLength: 1, maxLength: 240 },
+                },
+              },
+            ]
+          : []),
       ],
     },
     description: '选择表达、不补充内容，或在剩余预算内执行一次声明交互；执行提交后才会收到真实结果。',
@@ -193,7 +215,9 @@ export function characterTurnCall(request: {
           '记忆的 sourceAgeTicks 是其最新来源距当前的轮次差，不是现实时间；听到转述的轮次也不证明转述之事发生于那时，旧记录不自动代表现状。' +
           '他人说过的话只证明对方说过，不能因此断定所说之事发生。即使没找到记忆，也不能断定事情没发生。' +
           'perform 的参数来自可尝试选项，结果由世界裁定。执行后会给你真实成功或失败结果与刷新后的场景。' +
-          '一次激活最多尝试两次重要交互；turnInstructions 说明本步不能 perform 时，只能 publish 或 abstain。' +
+          (canRetire
+            ? '一次激活最多尝试两次重要交互；本步许可见 turnInstructions。'
+            : '一次激活最多尝试两次重要交互；turnInstructions 说明本步不能 perform 时，只能 publish 或 abstain。') +
           'perform 只能选 context.affordances 列出的目的地和交互，其他值会被规则拒绝。表达不能改变受控状态或替别人决定反应。',
       },
       { role: 'user', content: characterRequestText(request, turnInstructions) },

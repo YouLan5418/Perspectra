@@ -66,6 +66,28 @@ export function observationSource(event: StoredWorldEvent): ContextSourceRef {
   return { sourceKind: 'observation', sourceId: id, sourceSeq: event.seq, sourceHash: event.eventHash }
 }
 
+export function assertObservationSources(
+  events: readonly StoredWorldEvent[],
+  revoked: ReadonlySet<number>,
+  characterId: string,
+  sources: readonly ContextSourceRef[],
+) {
+  for (const ref of sources) {
+    const row = events[ref.sourceSeq - 1]
+    if (
+      !row ||
+      ref.sourceSeq !== row.seq ||
+      row.eventType !== 'observation.upsert' ||
+      ref.sourceKind !== 'observation' ||
+      ref.sourceHash !== row.eventHash ||
+      ref.sourceId !== observationSource(row).sourceId ||
+      ((row.data as WorldJsonObject).value as WorldJsonObject).observerId !== characterId ||
+      revoked.has(row.seq)
+    )
+      throw new Error('unauthorized observation source')
+  }
+}
+
 type Request = { readonly key: string; readonly characterId: string; readonly dueAt: number }
 type Schedule = Request & { readonly matches?: readonly WakeMatch[]; readonly expiresAt?: number }
 type Start = Request & { readonly sources?: readonly ContextSourceRef[] }
@@ -111,20 +133,7 @@ async function reserve(input: ClockInput, request: (Schedule & { op: 'schedule' 
     if (!manifest.characters.some(row => row.characterId === characterId)) throw new TypeError('unknown recipient')
     if (matches.some(match => !match.ruleId.trim())) throw new TypeError('missing wake rule')
     const revoked = input.store.revokedSources(input.address, head.headSeq)
-    for (const ref of sources) {
-      const row = events[ref.sourceSeq - 1]
-      if (
-        !row ||
-        ref.sourceSeq !== row.seq ||
-        row.eventType !== 'observation.upsert' ||
-        ref.sourceKind !== 'observation' ||
-        ref.sourceHash !== row.eventHash ||
-        ref.sourceId !== observationSource(row).sourceId ||
-        ((row.data as WorldJsonObject).value as WorldJsonObject).observerId !== characterId ||
-        revoked.has(row.seq)
-      )
-        throw new Error('unauthorized observation source')
-    }
+    assertObservationSources(events, revoked, characterId, sources)
     const base = { id, characterId, dueAt, fingerprint }
     return op === 'start' ? { ...base, op, sources } : { ...base, op, matches, expiresAt }
   })

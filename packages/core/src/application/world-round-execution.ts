@@ -10,7 +10,16 @@ import {
 } from '@perspectra/sdk/contracts'
 import { readRuntimeManifest, type CompiledWorldManifest } from '@perspectra/core/kernel'
 import { type ExternalSettlementCommit, type WorldStore, type WriterLeaseService } from '@perspectra/core/store'
-import { branchScope, clockCommit, clockEvent, deferredCommit, deferredEvent } from '../store/world-store.ts'
+import {
+  branchScope,
+  clockCommit,
+  clockEvent,
+  deferredCommit,
+  deferredEvent,
+  mindPolicyCommit,
+  mindPolicyEvent,
+} from '../store/world-store.ts'
+import type { MindPolicyChange } from './mind-policy.ts'
 import { deferredDraft, deferredState, dueWork, type DeferredChange, type DeferredDue } from './deferred-state.ts'
 import { inOrder, mountedWriter, type BranchInput } from './logical-order.ts'
 import { assertPhysicalEffects } from './item-effects.ts'
@@ -148,6 +157,24 @@ export function executeDeferredRound(
   })
 }
 
+// Already inside the proposal's ordered slot (including a CharacterTurn's reserved decision).
+export async function commitMindPolicy(input: ClockInput, decide: (snapshot: WorldRoundSnapshot) => MindPolicyChange) {
+  if (hasDueEffects(input)) await settleDueEffects(input)
+  const { store, address, leases, signal } = input
+  const owner = deterministicId('mind-policy', { address, previousHash: store.head(address).eventHash })
+  return commitWorldRound(
+    { store, address, leases, signal, owner },
+    snapshot => {
+      const data = decide(snapshot)
+      return {
+        events: [{ eventType: mindPolicyEvent, eventVersion: 1, data }],
+        authority: { source: 'mind-policy', actorId: data.actorId, op: data.op },
+      }
+    },
+    mindPolicyCommit,
+  )
+}
+
 /** Host-only execution for immediate rounds. Async preparation holds a fenced lease,
  * but no SQLite transaction. Commit rechecks both prefix and fencing. */
 export async function executeWorldRound(
@@ -164,7 +191,7 @@ export async function executeWorldRound(
 async function commitWorldRound(
   input: WorldRoundInput,
   adjudicate: Adjudicate | ClockBatch,
-  internal?: typeof deferredCommit,
+  internal?: typeof deferredCommit | typeof mindPolicyCommit,
 ): Promise<{ readonly afterSeq: number } | undefined> {
   input.signal?.throwIfAborted()
   const { store, leases, address, owner } = input

@@ -44,7 +44,11 @@ function activityArguments(context: WorldJsonObject): WorldJsonObject | undefine
  */
 export function gatewayTurnCall(request: Parameters<typeof characterTurnCall>[0]) {
   const prepared = characterTurnCall(request)
-  const publish = (prepared.schema.oneOf as WorldJsonObject[]).find(
+  const branches = prepared.schema.oneOf as WorldJsonObject[]
+  const retire = branches.find(
+    branch => ((branch.properties as WorldJsonObject).decision as WorldJsonObject).const === 'retire_habit',
+  )
+  const publish = branches.find(
     branch => ((branch.properties as WorldJsonObject).decision as WorldJsonObject | undefined)?.const === 'publish',
   )
   // Offered whenever the host allows it at all, not only on steps that may still perform: the host refuses a
@@ -85,15 +89,19 @@ export function gatewayTurnCall(request: Parameters<typeof characterTurnCall>[0]
             ],
           },
         },
+        ...(retire
+          ? [{ if: { properties: { decision: { const: 'retire_habit' } } }, then: { required: ['habitId'] } }]
+          : []),
         ...(beforeSchema === undefined
           ? []
           : [{ if: { required: ['before'] }, then: { properties: { decision: { const: 'perform' } } } }]),
       ],
       properties: {
         ...(beforeSchema === undefined ? {} : { before: beforeSchema }),
+        ...(retire ? (retire.properties as WorldJsonObject) : {}),
         decision: {
           type: 'string',
-          enum: ['abstain', ...(publish ? ['publish'] : []), 'perform'],
+          enum: ['abstain', ...(publish ? ['publish'] : []), 'perform', ...(retire ? ['retire_habit'] : [])],
           description: 'publish 需要有序 segments；perform 需要 actionType 和 parameters。',
         },
         ...(publish

@@ -107,6 +107,8 @@ export async function decideWithFormatRetry(
       error => error.keyword !== 'if' && !/\/oneOf\/\d+\//.test(error.schemaPath),
     )
     guidance = '修正下列字段，其余合法内容可以保留。' + [...new Set(issues.map(fieldDiagnostic))].join('')
+    if (chosen.decision === 'retire_habit' && selected.length === 1)
+      guidance += 'habitId 请填写 context.mindPolicies.activeHabits 中的标识，expectedVersion 和 reason 可省略。'
   }
   // Some local gateways stringify numeric const values. Equal numeric bounds express the same
   // constraint without converting any model output; the original schema remains the validator.

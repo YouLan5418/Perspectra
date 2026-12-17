@@ -1,6 +1,7 @@
 import { branchScope } from '../store/world-store.ts'
 import { reserveOrder } from './logical-order.ts'
-import { beforeObservation, hasDueEffects, settleDueEffects } from './world-round-execution.ts'
+import { mindContext, retirement } from './mind-policy.ts'
+import { commitMindPolicy, beforeObservation, hasDueEffects, settleDueEffects } from './world-round-execution.ts'
 import { withDrafts } from '../store/event-read-scope.ts'
 import { recordExecutionModelObservation } from './execution-observation.ts'
 import type {
@@ -68,6 +69,7 @@ export interface CharacterTurnRequest {
 
 /** Optional experiment observation; never becomes part of the Character request or World Event. */
 export interface CharacterTurnResult {
+  readonly mindOpsCommitted?: number
   readonly status: 'published' | 'abstained' | 'budget_exhausted' | 'interrupted' | 'inactive' | 'stale' | 'failed'
   readonly calls: number
   readonly controlledCommitted: boolean
@@ -243,6 +245,7 @@ export class CharacterTurn {
       canonicalizeWorldJson({
         view,
         cognition,
+        ...mindContext(this.options, history, characterId),
         people: scene.observerIds,
         affordances,
         items: characterVisibleItems(this.#manifest, this.#authorizedHistory(history), characterId, scene.observerIds),
@@ -306,6 +309,7 @@ export class CharacterTurn {
     const decisionOrder = () => (order ??= reserveOrder(this.options, signal))
     let calls = 0
     let performResult: WorldJsonObject | undefined
+    let mindOpsCommitted = 0
     let controlledCommittedEver = false
     let publicationCommittedEver = false
     let lastDecision: LastDecisionOutcome | undefined
@@ -331,6 +335,7 @@ export class CharacterTurn {
       return {
         status,
         calls,
+        ...(mindOpsCommitted ? { mindOpsCommitted } : {}),
         controlledCommitted: controlledCommittedEver,
         publicationCommitted: publicationCommittedEver,
         ...(status !== 'failed' || modelFailure === undefined ? {} : { failure: modelFailure }),
@@ -563,6 +568,8 @@ export class CharacterTurn {
         context = this.options.projectContext?.(context, canPerform) ?? context
         if (this.options.projectGameplayContext)
           context = { ...context, ...this.options.projectGameplayContext(history, characterId) }
+        const policies = mindContext(this.options, history, characterId)
+        if (policies.mindPolicies) context = { ...context, ...policies }
         const latestResult = publicationFailure ?? performResult
         const resultEventRefs = latestResult?.eventRefs
         const resultSeq = Array.isArray(resultEventRefs) ? resultEventRefs.at(-1) : undefined
@@ -625,6 +632,33 @@ export class CharacterTurn {
           try {
             decision = object(structuredClone(raw))
             this.options.validateDecision?.(decision, request)
+            if (decision.decision === 'retire_habit') {
+              keys(decision, ['decision', 'habitId', 'expectedVersion', 'reason'])
+              if (expressionOnly || context.activity !== undefined) throw new TypeError('habit retirement unavailable')
+              const change = retirement(characterId, policies, decision)
+              modelFailure = undefined
+              return decisionOrder().run(async () => {
+                const { store, address, leases } = this.options
+                await commitMindPolicy({ store, address, leases, signal }, ({ head }) => {
+                  // Revalidate the offered version and its grants under the writer lease.
+                  checkPrepared()
+                  return { ...change, retiredAtLogicalTime: store.logicalTime(address, head.headSeq) }
+                })
+                mindOpsCommitted++
+                lastDecision = { decision: 'abstain', mindOpsCommitted: 1 }
+                progress()
+                const ownPrefix = store.head(address).headSeq
+                await this.options.onCommitted?.()
+                options.onCommitted?.(asOfWorldSeq!, ownPrefix)
+                return {
+                  decision: 'abstain',
+                  status: 'accepted',
+                  controlledCommitted: false,
+                  publicationRejected: false,
+                  mindOpsCommitted: 1,
+                } as const
+              })
+            }
             if (decision.decision === 'abstain') {
               keys(decision, ['decision'])
               lastDecision = { decision: 'abstain' }

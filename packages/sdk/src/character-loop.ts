@@ -22,6 +22,7 @@ export interface CharacterLoopPreparation {
 }
 
 export interface CharacterLoopSubmission {
+  readonly mindOpsCommitted?: number
   readonly decision: 'publish' | 'perform' | 'abstain'
   readonly status: 'accepted' | 'rejected'
   readonly controlledCommitted: boolean

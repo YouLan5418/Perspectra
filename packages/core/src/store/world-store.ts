@@ -188,7 +188,10 @@ function assertManifestEvents(manifest: WorldJsonValue, events: readonly WorldEv
 const databases = new Map<string | DatabaseSync, { handles: number; branches: Map<string, object> }>()
 const anchored = new WeakSet<object>()
 const withdrawals = new WeakMap<object, { headSeq: number; hash: string; index: ReturnType<typeof extendSources> }>()
+export const mindPolicyEvent = 'character.mind-policy'
+export const mindPolicyCommit = Symbol('mindPolicyCommit')
 const sourceEvents = [
+  mindPolicyEvent,
   'observation.upsert',
   'observation.remove',
   'character.reflect',
@@ -551,6 +554,8 @@ export class WorldStore {
     assertManifestEvents(request.manifest, request.genesisEvents)
     if (request.genesisEvents.some(event => event.eventType === clockEvent))
       throw new TypeError('Genesis starts at logical time zero')
+    if (request.genesisEvents.some(event => event.eventType === mindPolicyEvent))
+      throw new TypeError('mind policy is owned by the core')
     if (request.genesisEvents.some(event => event.eventType === deferredEvent))
       throw new TypeError('deferred work is owned by the core')
     const cognitiveJobs = [...(request.cognitiveJobs ?? [])].sort((left, right) =>
@@ -928,7 +933,7 @@ export class WorldStore {
   async commitRound(
     request: CommitRoundRequest,
     externalSettlement?: ExternalSettlementCommit,
-    internal?: typeof clockCommit | typeof deferredCommit,
+    internal?: typeof clockCommit | typeof deferredCommit | typeof mindPolicyCommit,
   ): Promise<CommitRoundResult> {
     if (request.events.length === 0) throw new TypeError('a committed round requires at least one event')
     if (request.nextTick !== request.expectedTick + 1)
@@ -942,6 +947,8 @@ export class WorldStore {
     }
     const activeManifest = this.#readManifestByKey(addressKey)
     if (activeManifest !== undefined) assertManifestEvents(activeManifest.manifest, request.events)
+    if (internal !== mindPolicyCommit && request.events.some(event => event.eventType === mindPolicyEvent))
+      throw new TypeError('mind policy is owned by the core')
     const checkpoints = request.events.filter(event => event.eventType === clockEvent)
     if (checkpoints.length && (internal !== clockCommit || checkpoints.length !== 1))
       throw new TypeError('logical time is owned by the core')

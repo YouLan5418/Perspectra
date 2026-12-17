@@ -295,7 +295,9 @@ export function extendSources(
     const refs =
       event.eventType === 'character.reflect'
         ? data.contextSources
-        : (data?.value as WorldJsonObject | undefined)?.basisRefs
+        : event.eventType === 'character.mind-policy'
+          ? data.sourceRefs
+          : (data?.value as WorldJsonObject | undefined)?.basisRefs
     if (Array.isArray(refs))
       dependencies.set(
         event.seq,
