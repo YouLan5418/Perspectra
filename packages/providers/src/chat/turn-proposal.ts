@@ -157,13 +157,27 @@ export function turnTranscript(signal: AbortSignal, owner: string, call: ChatCal
     ? call.messages.at(-1)
     : (call.messages.find((_, i) => call.inspection?.sources[i]?.source === 'context') ??
       call.messages.findLast(m => m.role === 'user'))
+  // A frozen repair re-renders the original user block against the complete
+  // retry payload; the correction and all opaque tool traffic stay in order.
+  const repairIndex = call.historySeqs && call.formatRepair ? state.messages.findLastIndex(m => m.role === 'user') : -1
+  const original = call.messages.find((_, i) => call.inspection?.sources[i]?.source === 'context')
   return {
-    history: state.messages,
+    history:
+      repairIndex >= 0 && original
+        ? state.messages.with(repairIndex, { role: 'user', content: original.content, timestamp: 0 })
+        : state.messages,
     check: activation?.check,
-    append(message: AssistantMessage) {
+    append(message: AssistantMessage, frozenContent?: string) {
       signal.throwIfAborted()
       state.pending = message.content.filter(block => block.type === 'toolCall')
-      if (user) state.messages.push({ role: 'user', content: user.content, timestamp: 0 })
+      if (repairIndex >= 0 && frozenContent)
+        state.messages[repairIndex] = { role: 'user', content: frozenContent, timestamp: 0 }
+      if (user)
+        state.messages.push({
+          role: 'user',
+          content: call.formatRepair ? user.content : (frozenContent ?? user.content),
+          timestamp: 0,
+        })
       state.messages.push(message)
     },
   }

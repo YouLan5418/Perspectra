@@ -233,12 +233,16 @@ export async function decideWithFormatRetry(
   }
   const revised: ChatCall = {
     ...call,
-    schema: numericBounds(retrySchema) as WorldJsonObject,
+    schema: call.historySeqs ? call.schema : (numericBounds(retrySchema) as WorldJsonObject),
     messages: [
       ...call.messages,
       {
         role: 'system',
-        content: '上一次返回不符合本次工具 JSON schema。' + guidance + '上次输出没有执行或发表。',
+        content:
+          '上一次返回不符合本次工具 JSON schema。' +
+          guidance +
+          '上次输出没有执行或发表。' +
+          (call.historySeqs && retrySchema !== call.schema ? '本步修正格式：' + JSON.stringify(retrySchema) : ''),
       },
     ],
   }

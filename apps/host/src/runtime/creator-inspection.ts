@@ -5,7 +5,7 @@ import type {
   WorldAddress,
   WorldJsonObject,
 } from '@perspectra/sdk/contracts'
-import type { EventRule, PacingCandidate, PacingChoice } from '@perspectra/sdk'
+import type { CycleModelUsage, EventRule, PacingCandidate, PacingChoice } from '@perspectra/sdk'
 import type { InspectedRequest } from '@perspectra/providers/chat'
 
 /** Host-only read API. No paths, provider configuration or arbitrary commands accepted. */
@@ -48,6 +48,30 @@ export interface InspectedPacingDecision {
   lastFired?: PacingCandidate & { round: number }
   lastProgressRound?: number
   error?: string
+}
+interface HabitSummary {
+  habitId: string
+  summary: string
+  version: number
+}
+interface CreatorMind {
+  activeHabits: HabitSummary[]
+  retiredHabits: HabitSummary[]
+  sentinels: {
+    sentinelId: string
+    version: number
+    summary: string
+    keywords: readonly string[]
+    queryText: string
+    retired: boolean
+  }[]
+  attention: Record<'checkpoints' | 'cursor' | 'pending' | 'l0' | 'l1a' | 'l1b' | 'input_rejected' | 'retries', number>
+  decision: DecisionMetrics | null
+}
+export interface DecisionMetrics {
+  usage: CycleModelUsage
+  segments?: InspectedRequest['segments']
+  cacheMode?: InspectedRequest['cacheMode']
 }
 export interface CreatorInspectionSnapshot {
   capturedAt: string
@@ -94,6 +118,7 @@ export interface CreatorInspectionSnapshot {
   events: { items: StoredWorldEvent[]; nextAfterSeq: number; hasMore: boolean }
   character?: {
     id: string
+    mind: CreatorMind
     currentView: CharacterView
     latestRequest: InspectedRequest | null
     contextNotice: string

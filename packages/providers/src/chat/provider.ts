@@ -15,7 +15,8 @@ import { randomUUID } from 'node:crypto'
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
 import { piModel, usesDeepSeekThinking, type ModelTarget } from './pi-model.ts'
 import { providerProtocol, type ProviderProtocol } from './protocol.ts'
-import type { InspectedUsage, PresetOrigin, RequestInspector } from './request-inspector.ts'
+import { FrozenContext, type EpochOptions } from '../contexts/frozen.ts'
+import type { ContextSegments, InspectedUsage, PresetOrigin, RequestInspector } from './request-inspector.ts'
 import {
   effectivePromptCacheMode,
   promptCacheMode,
@@ -32,6 +33,7 @@ import { attentionGrants, intentCall, type ChatCall, type ChatMessage } from './
 
 /** What one call did, for a caller that shows or budgets its own provider traffic. Never content. */
 export interface ChatCallObservation {
+  readonly segments?: ContextSegments
   readonly usage?: InspectedUsage
   readonly cacheMode?: EffectivePromptCacheMode
   readonly httpAttempts?: number
@@ -57,6 +59,7 @@ export interface ChatCallProfile {
 }
 
 export interface ChatProviderOptions {
+  readonly epoch?: EpochOptions
   readonly cacheMode?: PromptCacheMode
   /** Defaults to OpenAI-compatible, the protocol most gateways speak. */
   readonly protocol?: ProviderProtocol
@@ -500,6 +503,7 @@ export interface ChatProvider {
  * an answer with no payload, a truncated or aborted call - throw.
  */
 export function createChatProvider(options: ChatProviderOptions): ChatProvider {
+  const frozen = options.epoch && new FrozenContext(options.epoch)
   const preset = rolePreset(options.preset ?? {})
   const protocol = providerProtocol(options.protocol)
   const cacheMode = effectivePromptCacheMode(protocol, options.endpoint, promptCacheMode(options.cacheMode))
@@ -535,6 +539,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
       (generation.frequencyPenalty !== undefined || generation.presencePenalty !== undefined)
     )
       throw new TypeError('Anthropic 不支持 frequencyPenalty / presencePenalty；请清空这些预设参数。')
+    let segments: ContextSegments | undefined
     const messages =
       kind === 'character' && generation.prompt?.trim()
         ? [
@@ -542,7 +547,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
             { role: 'system', content: '角色表现预设：' + generation.prompt },
             ...prepared.messages.slice(1),
           ]
-        : prepared.messages
+        : [...prepared.messages]
     if (kind === 'character' && generation.maxOutputTokens !== undefined) maximum = generation.maxOutputTokens
     if (prepared.maxOutputTokens !== undefined) maximum = Math.min(maximum, prepared.maxOutputTokens)
     const level = kind === 'character' && !privateCall ? options.thinkingLevel : undefined
@@ -559,6 +564,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
     const sources = [...(prepared.inspection?.sources ?? [])]
     if (kind === 'character' && generation.prompt?.trim())
       sources.splice(1, 0, { source: 'preset', name: '附加角色提示', original: generation.prompt })
+    const contextIndex = sources.findIndex(source => source.source === 'context')
     const inspection =
       kind === 'character' && prepared.inspection
         ? {
@@ -628,11 +634,22 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
             kind === 'character' ? cacheMode : 'passive',
             cacheKey,
           )
+          if (frozen && prepared.historySeqs && inspection) {
+            if (inspection.asOfWorldSeq === undefined) throw new TypeError('Missing decision cutoff')
+            segments = frozen.render(
+              payload,
+              messages,
+              contextIndex,
+              inspection.characterId,
+              inspection.asOfWorldSeq,
+              prepared.historySeqs,
+            )
+          }
           // The wire history contains opaque signatures and private reasoning. Inspect only the logical request.
           if (!privateCall)
             inspectionId = options.inspector?.begin(
               transcript ? { model: modelId, messages, tools: payload.tools ?? prepared.tools } : payload,
-              inspection,
+              segments && inspection ? { ...inspection, segments } : inspection,
               messages,
               modelId,
             )
@@ -656,7 +673,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
                   },
                 ],
             transcript?.history,
-            sources.findIndex(source => source.source === 'context'),
+            contextIndex,
             prepared.formatRepair,
           ),
           streamOptions,
@@ -664,7 +681,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
         .result())
       if (message.stopReason === 'error' || message.stopReason === 'aborted') throw failure(message, exchange)
       if (message.stopReason === 'length') throw new ChatTransportError('模型输出超过 token 上限。')
-      transcript?.append(message)
+      transcript?.append(message, segments ? messages[contextIndex]?.content : undefined)
       const payload = payloadOf(message, toolName, prepared)
       const usage = sdkUsage(message, exchange)
       options.inspector?.finish(inspectionId, 'ok', elapsed(), inspected(message, !!transcript), {
@@ -673,6 +690,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
       })
       options.onCall?.({
         ...(exchange.httpAttempts === undefined ? {} : { httpAttempts: exchange.httpAttempts }),
+        ...(segments ? { segments } : {}),
         usageReported: exchange.usageObserved === true || (protocol === 'google' && message.usage.totalTokens > 0),
         kind,
         model: modelId,
@@ -704,6 +722,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
       )
       options.onCall?.({
         ...(exchange.httpAttempts === undefined ? {} : { httpAttempts: exchange.httpAttempts }),
+        ...(segments ? { segments } : {}),
         usageReported:
           exchange.usageObserved === true || (protocol === 'google' && (assembled?.usage.totalTokens ?? 0) > 0),
         ...(usage ? { usage } : answered || exchange.invalidUsage ? { invalidUsage: true } : {}),

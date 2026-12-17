@@ -179,7 +179,7 @@ function googleStream(answer: FakeAnswer): string {
 /** A local endpoint that speaks each protocol's streaming wire format and records what it was asked. */
 export async function startFakeProvider(
   protocol: ProviderProtocol,
-  answer: (call: FakeProviderCall) => FakeAnswer | Promise<FakeAnswer>,
+  answer: (call: FakeProviderCall, raw: string) => FakeAnswer | Promise<FakeAnswer>,
 ): Promise<{ endpoint: string; calls: FakeProviderCall[]; close(): Promise<void> }> {
   const calls: FakeProviderCall[] = []
   const server = createServer((request: IncomingMessage, response: ServerResponse) => {
@@ -200,7 +200,7 @@ export async function startFakeProvider(
             userText: userText(protocol, body),
           }
           calls.push(call)
-          const result = await answer(call)
+          const result = await answer(call, raw)
           if (response.destroyed) return
           if (result.dropReply) {
             response.destroy()

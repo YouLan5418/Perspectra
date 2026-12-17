@@ -48,7 +48,11 @@ import {
 } from '@perspectra/providers/chat'
 import { CreatorRecords, type CreatorRecordsQuery } from './creator-records.ts'
 import { type CreatorHistoryQuery } from './creator-history.ts'
-import { type CreatorInspectionQuery, type CreatorInspectionSnapshot } from './creator-inspection.ts'
+import {
+  type DecisionMetrics,
+  type CreatorInspectionQuery,
+  type CreatorInspectionSnapshot,
+} from './creator-inspection.ts'
 import {
   currentLocation,
   currentCharacterLifecycle,
@@ -70,6 +74,9 @@ import { TailRoundRuntime } from './tail-runtime.ts'
 import { assertSettled, snapshotTail, TailSnapshotCache } from '../tail-storage.ts'
 import {
   CharacterTurn,
+  ExecutionModelAccount,
+  withDecisionObservation,
+  mindProjection,
   CharacterLoopError,
   characterVisibleItems,
   recentExecutionContext,
@@ -243,6 +250,8 @@ export interface WorldHostOptions extends Omit<ModelOptions, 'models' | 'playSet
   readonly providerCleanupTimeoutMs?: number
   /** Measurement control: ordinary work stays dynamic, autonomy waits for it to finish. */
   readonly stagedAutonomy?: boolean
+  /** Official chat only. Unset keeps the original window and wire contract. */
+  readonly frozenContext?: { readonly softLimitTokens: number }
   /** Private, explicitly selected reviewer. Independent of the long-term memory provider. */
   readonly attention?: import('../memory-composition.ts').AttentionConfig
   /** Opt in to the local settlement pass. No interaction is implicitly trusted. */
@@ -324,6 +333,7 @@ export class WorldHostCore implements HostRuntime {
       address: this.#address,
       locationNames: this.#locationNames,
       inspector: this.#inspector,
+      decisions: this.#decisionMetrics,
       activationCycle: this.#activationCycle,
       executionResult: this.#lastExecutionResult,
       statusOperations: () => this.#gameplay.status?.inspectOperations(this.#availableActions) ?? null,
@@ -822,6 +832,7 @@ export class WorldHostCore implements HostRuntime {
   #error = false
   #phaseLabel = '可以输入'
   #providerCalls = 0
+  readonly #decisionMetrics = new Map<string, DecisionMetrics>()
   #lastCall: ChatCallObservation | null = null
   readonly #roleCalls = new Map<string, ChatCallObservation>()
   /** Which plugin failed each character's latest decision, for the player's notice. */
@@ -975,7 +986,17 @@ export class WorldHostCore implements HostRuntime {
       if (this.#closing || this.#abortedWork) throw new Error('角色任务世界版本已失效。')
       return raw
     }
-    return wrapDecision(this.#decisions, inner, signal)(request)
+    const account = new ExecutionModelAccount()
+    try {
+      return await withDecisionObservation(account, () => wrapDecision(this.#decisions, inner, signal)(request))
+    } finally {
+      const call = this.#roleCalls.get(characterId)
+      this.#decisionMetrics.set(characterId, {
+        usage: account.snapshot(),
+        segments: call?.segments,
+        cacheMode: call?.cacheMode,
+      })
+    }
   }
 
   static async create(options: WorldHostCoreOptions): Promise<WorldHostCore> {
@@ -2880,6 +2901,11 @@ export class WorldHostCore implements HostRuntime {
           this.#gameplay.projectContext(context, canPerform),
         ...this.#gameplay.turnOptions(path),
         ...(contextWindow === undefined ? {} : { shortTermAfterSeq: contextWindow }),
+        ...(this.#options.frozenContext
+          ? {
+              appendAfterSeq: id => this.#decisionMetrics.get(id)?.segments?.throughSeq,
+            }
+          : {}),
         recentObservations: this.#tuning.recentObservations,
         recentSelfObservations: this.#tuning.recentSelfObservations,
       })
@@ -3096,6 +3122,32 @@ export class WorldHostCore implements HostRuntime {
         ...this.#options,
         settings: this.#playSettings,
         inspector: this.#inspector,
+        ...(this.#options.frozenContext
+          ? {
+              epoch: {
+                ...this.#options.frozenContext,
+                read: (id, through, after) => {
+                  if (!this.#runtimeCurrent()) throw new Error('branch runtime expired')
+                  const store = this.#refreshStore,
+                    address = this.#address
+                  const actor = brandId(id, 'CharacterId')
+                  const events = store.readEventPrefix(address, through)
+                  const view = new CharacterViewBuilder(store).contextSources(address, actor, events)
+                  const mind = mindProjection({ store, address }, events, actor, after)
+                  const revoked = store.revokedSources(address)
+                  return {
+                    ...mind,
+                    scope: JSON.stringify([this.#worldVersion, address, actor]),
+                    sources: [...view.sources, ...mind.sources],
+                    valid: refs =>
+                      refs.every(
+                        ref => !revoked.has(ref.sourceSeq) && events[ref.sourceSeq - 1]?.eventHash === ref.sourceHash,
+                      ),
+                  }
+                },
+              },
+            }
+          : {}),
         ...(adapter && transport
           ? {
               transport: {
@@ -3116,7 +3168,8 @@ export class WorldHostCore implements HostRuntime {
             ...(observation.usageReported && observation.usage ? { usage: observation.usage } : {}),
           })
           this.#providerCalls++
-          this.#lastCall = observation
+          const { segments: _private, ...publicCall } = observation
+          this.#lastCall = publicCall
         },
         onRoleCall: (characterId, observation) => {
           this.#roleCalls.set(characterId, observation)

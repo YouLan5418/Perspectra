@@ -21,17 +21,21 @@ export const characterDecisionPrinciples =
   '行动、表达和沉默都是正常选择，没有固定优先级。依据角色当下的意图作出选择，只使用自己的授权信息；具体选择仍受本次工具契约、预算和规则裁定约束。'
 
 /** Reuse the existing definition-derived parameter schemas; only the decision shape changes. */
-export function characterTurnCall(request: {
-  readonly context: WorldJsonObject
-  readonly toolProtocolMode?: import('./turn-proposal.ts').ToolProtocolMode
-  readonly continuation: boolean
-  readonly canPerform?: boolean
-  readonly expressionOnly?: boolean
-  readonly result?: WorldJsonObject
-  readonly canContinueAfterPublish?: boolean
-  readonly afterPublication?: boolean
-  readonly canExpressBeforeAction?: boolean
-}): ChatCall {
+export function characterTurnCall(
+  request: {
+    readonly context: WorldJsonObject
+    readonly toolProtocolMode?: import('./turn-proposal.ts').ToolProtocolMode
+    readonly continuation: boolean
+    readonly canPerform?: boolean
+    readonly expressionOnly?: boolean
+    readonly result?: WorldJsonObject
+    readonly canContinueAfterPublish?: boolean
+    readonly afterPublication?: boolean
+    readonly canExpressBeforeAction?: boolean
+  },
+  frozen = false,
+): ChatCall {
+  const historySeqs = frozen ? ([] as number[]) : undefined
   const maximum = Number(request.context.publicationCharacters ?? 2000)
   if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 16000)
     throw new TypeError('invalid publication character limit')
@@ -110,6 +114,7 @@ export function characterTurnCall(request: {
       (request.canContinueAfterPublish ? '发表后仍可重新决定。' : '')
     : turnInstructions
   const prepared: ChatCall = {
+    ...(historySeqs ? { historySeqs } : {}),
     schema: {
       type: 'object',
       oneOf: [
@@ -190,7 +195,7 @@ export function characterTurnCall(request: {
             ]
           : []),
         ...perform,
-        ...(canRetire
+        ...(canRetire || frozen
           ? [
               {
                 type: 'object',
@@ -214,6 +219,9 @@ export function characterTurnCall(request: {
         content:
           characterDecisionPrinciples +
           characterContextNote +
+          (frozen
+            ? 'context.criticalHistory 是有配额的早期通知摘录。history、cognition 和 mindPolicies 是基线，按顺序追加 context.deltas 中的经历与变更。replaceState 覆盖旧认知，upsert 按标识替换，retire 后对应习惯或哨兵不再生效。当前许可只看最新一步。'
+            : '') +
           `publish 提交 segments，可选 scope 和 addresseeIds。scope 可选 scene_public（公开）、direct（仅指定对象，旁观者无观察）、private（指定对象获得内容，旁观者只知道发生交流）、self（仅自己）。direct/private 必须指定当前可见的其他角色；scene_public/self 不指定接收对象。省略 scope 时，有接收对象为 direct，否则为 scene_public。segments 是有序的 {type: speech 或 narration, text} 数组，可按本步许可交替使用；所有片段共用受众，一次原子发布，文本合计最多 ${maximum} 字符。` +
           (expressions.length
             ? `片段可附 expression，表示这一段时你的表情，从 ${expressions.join('、')} 中选；不写则保持上一次的表情。表情只是外显表现，不改变任何状态。`
@@ -232,12 +240,19 @@ export function characterTurnCall(request: {
           '记忆的 sourceAgeTicks 是其最新来源距当前的轮次差，不是现实时间；听到转述的轮次也不证明转述之事发生于那时，旧记录不自动代表现状。' +
           '他人说过的话只证明对方说过，不能因此断定所说之事发生。即使没找到记忆，也不能断定事情没发生。' +
           'perform 的参数来自可尝试选项，结果由世界裁定。执行后会给你真实成功或失败结果与刷新后的场景。' +
-          (canRetire
+          (canRetire || frozen
             ? '一次激活最多尝试两次重要交互；本步许可见 turnInstructions。'
             : '一次激活最多尝试两次重要交互；turnInstructions 说明本步不能 perform 时，只能 publish 或 abstain。') +
           'perform 只能选 context.affordances 列出的目的地和交互，其他值会被规则拒绝。表达不能改变受控状态或替别人决定反应。',
       },
-      { role: 'user', content: characterRequestText(request, instructions) },
+      {
+        role: 'user',
+        content: characterRequestText(
+          request,
+          instructions + (frozen && !canRetire ? '当前不可使用 retire_habit。' : ''),
+          historySeqs,
+        ),
+      },
     ],
   }
   if (beforeAction) {

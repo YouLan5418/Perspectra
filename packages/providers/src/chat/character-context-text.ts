@@ -137,6 +137,7 @@ export function characterRequestText(
     readonly continuation?: boolean
   },
   turnInstructions?: string,
+  historySeqs?: number[],
 ): string {
   const { character, observations, selfObservations, cognition, memories, focusObservationSeq, ...dynamic } =
     request.context
@@ -163,6 +164,7 @@ export function characterRequestText(
   append(observations, 'observed')
   append(selfObservations, 'self')
   history.sort((left, right) => left.seq - right.seq || left.index - right.index)
+  if (historySeqs) historySeqs.push(...history.map(row => row.seq))
   // Resolve only a complete event notice in this actor's final sorted history. Summaries and
   // identical words at a different sequence cannot stand in for the selected observation.
   const stimulus = dynamic.stimulus
@@ -172,6 +174,7 @@ export function characterRequestText(
         const full = evidence(item)
         const notice = plainEventNotice(full)
         if (
+          historySeqs ||
           notice === undefined ||
           dynamic.history !== undefined ||
           !isObject(item) ||

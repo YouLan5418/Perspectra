@@ -963,6 +963,22 @@ export function mockDebug(characterId?: string): CreatorInspectionSnapshot {
               visibility: [],
               bundleHash: hash,
             } as never,
+            mind: {
+              activeHabits: [],
+              retiredHabits: [],
+              sentinels: [],
+              decision: null,
+              attention: {
+                checkpoints: 0,
+                l0: 0,
+                l1a: 0,
+                l1b: 0,
+                input_rejected: 0,
+                retries: 0,
+                cursor: 0,
+                pending: 0,
+              },
+            },
             latestRequest:
               (MOCK_RECORDS.find(item => item.kind === 'request' && item.characterId === selected.id)
                 ?.data as InspectedRequest) ?? null,

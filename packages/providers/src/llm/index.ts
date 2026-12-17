@@ -55,6 +55,7 @@ export function officialLlmProvider(
             options.onCall,
             options.onRoleCall,
             options.onAttempt,
+            options.epoch,
           )
       const portrayal =
         models ??
@@ -91,15 +92,16 @@ export function officialLlmProvider(
             projected.context.activity !== undefined || transport?.id === 'lens-scripted-transport'
               ? 'legacy_single'
               : toolProtocolMode(connection.toolProtocolMode)
+          const freeze = !!options.epoch && !transport && projected.context.activity === undefined
           const prepared = presetCall(
             mode !== 'legacy_single' && (!transport || mode === 'batch_single')
-              ? gatewayTurnCall({ ...projected, toolProtocolMode: mode })
+              ? gatewayTurnCall({ ...projected, toolProtocolMode: mode }, freeze)
               : (
                     transport
                       ? transport.instance.schemaMode === 'gateway'
-                      : models!.protocols.get(characterId) !== 'google'
+                      : freeze || models!.protocols.get(characterId) !== 'google'
                   )
-                ? gatewayTurnCall(projected)
+                ? gatewayTurnCall(projected, freeze)
                 : characterTurnCall(projected),
             preset,
             projected,

@@ -169,6 +169,8 @@ export class CharacterTurn {
       readonly onActionFailure?: () => void
       /** With Core, preserve the authorized tail after its successfully archived prefix. */
       readonly shortTermAfterSeq?: (characterId: CharacterId) => number | undefined
+      /** Keep unreported evidence even when a burst exceeds the ordinary recent window. */
+      readonly appendAfterSeq?: (characterId: CharacterId) => number | undefined
       readonly publicationCharacters?: number
       readonly activationTimeoutMs?: number
       readonly recentObservations?: number
@@ -477,7 +479,14 @@ export class CharacterTurn {
             : []
         const canPerform = !options.publicationOnly && mayPerform && (!expressionOnly || conversationChoices.length > 0)
         const character = this.#manifest.characters.find(value => value.characterId === characterId)!
-        const afterSeq = this.options.shortTermAfterSeq?.(characterId)
+        const archive = this.options.shortTermAfterSeq?.(characterId)
+        const cursor = this.options.appendAfterSeq?.(characterId)
+        const afterSeq = archive === undefined || cursor === undefined ? archive : Math.min(archive, cursor)
+        const recent = <T extends { sourceSeq: number }>(rows: readonly T[], limit: number) => {
+          if (afterSeq !== undefined) return rows.filter(record => record.sourceSeq > afterSeq)
+          if (cursor === undefined) return limit ? rows.slice(-limit) : []
+          return rows.filter((row, index) => index >= rows.length - limit || row.sourceSeq > cursor)
+        }
         // An accepted speech of one's own already appears in selfObservations; the actor's copy of its action
         // result would repeat the same words and crowd others' events out of the recent window.
         const ordered = view.observations
@@ -491,10 +500,7 @@ export class CharacterTurn {
             )
           })
           .toSorted((left, right) => left.sourceSeq - right.sourceSeq)
-        const recentObservations =
-          afterSeq === undefined
-            ? ordered.slice(-(this.options.recentObservations ?? 16))
-            : ordered.filter(record => record.sourceSeq > afterSeq)
+        const recentObservations = recent(ordered, this.options.recentObservations ?? 16)
         const focused =
           options.focusObservationSeq === undefined
             ? undefined
@@ -514,12 +520,7 @@ export class CharacterTurn {
             throw new ActivationStopped('stale')
         }
         const authorizedHistory = this.#authorizedHistory(history)
-        const recentSelfObservations =
-          afterSeq === undefined
-            ? (this.options.recentSelfObservations ?? 8) === 0
-              ? []
-              : view.selfObservations.slice(-(this.options.recentSelfObservations ?? 8))
-            : view.selfObservations.filter(record => record.sourceSeq > afterSeq)
+        const recentSelfObservations = recent(view.selfObservations, this.options.recentSelfObservations ?? 8)
         // Do not copy scene member records or other characters' anchors into a model request.
         let context: WorldJsonObject = {
           publicationCharacters: this.options.publicationCharacters ?? 2000,

@@ -64,7 +64,7 @@
 
 ### 方式一：启动桌面 Launcher（推荐）
 
-桌面 Launcher 提供世界包管理、独立存档实例、多模型连接与按角色选模型，以及只读的创作者调试页面。
+桌面 Launcher 提供世界包管理、独立存档实例、多模型连接与按角色选模型。只读的创作者调试页面可按角色查看私有策略、注意力计数和最近决策的模型用量。
 
 ```powershell
 corepack pnpm@11.7.0 install --frozen-lockfile

@@ -3,6 +3,7 @@ import {
   compareWorldText,
   hashWorldJson,
   type CharacterId,
+  type ContextSourceRef,
   type CharacterLifecycleState,
   type CharacterSceneView,
   type CharacterView,
@@ -314,6 +315,21 @@ export class CharacterViewBuilder {
     }
     const events = this.worldStore.readEventsRange(address, 0, asOfWorldSeq, CHARACTER_VIEW_READ_EVENT_TYPES)
     return this.#fields(address, characterId, asOfWorldSeq, events, true, heartbeat)
+  }
+
+  /** Bind the decision window to this actor's live rows, including same-id replacements. */
+  contextSources(address: WorldAddress, actor: CharacterId, events: readonly StoredWorldEvent[]) {
+    const asOfWorldSeq = events.at(-1)!.seq
+    const view = this.readFieldsFromEvents(address, actor, asOfWorldSeq, events)
+    const sources = [...view.observations, ...view.selfObservations].map(
+      (row): ContextSourceRef => ({
+        sourceKind: 'id' in row ? 'observation' : 'world_event',
+        sourceId: typeof row.id === 'string' ? row.id : 'event:' + row.sourceSeq,
+        sourceSeq: row.sourceSeq,
+        sourceHash: events[row.sourceSeq - 1]!.eventHash,
+      }),
+    )
+    return { asOfWorldSeq, sources }
   }
 
   /** Internal character decisions already hold this exact validated history. */

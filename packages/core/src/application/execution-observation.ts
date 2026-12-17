@@ -93,18 +93,24 @@ export class ExecutionModelAccount {
   }
 }
 
-const observation = new AsyncLocalStorage<ExecutionModelAccount>()
+const observation = new AsyncLocalStorage<readonly ExecutionModelAccount[]>()
 
 export function withExecutionObservation<T>(account: ExecutionModelAccount, work: () => T): T {
-  return observation.run(account, work)
+  return observation.run([account], work)
+}
+
+/** Mirror the same sends, attempts and usage into the selected decision, including repairs. */
+export function withDecisionObservation<T>(account: ExecutionModelAccount, work: () => T): T {
+  account.report({ logicalDecision: true })
+  return observation.run([...(observation.getStore() ?? []), account], work)
 }
 
 export function recordExecutionModelSend(): void {
-  observation.getStore()?.send()
+  observation.getStore()?.forEach(account => account.send())
 }
 
 export function recordExecutionModelObservation(value: ModelExecutionObservation): void {
-  observation.getStore()?.report(value)
+  observation.getStore()?.forEach(account => account.report(value))
 }
 
 /** Background memory work belongs to the instance, outside any player request. */
@@ -113,5 +119,5 @@ export function withoutExecutionObservation<T>(work: () => T): T {
 }
 
 export function recordExecutionModelAttempt(ordinal: number): void {
-  observation.getStore()?.attempt(ordinal)
+  observation.getStore()?.forEach(account => account.attempt(ordinal))
 }

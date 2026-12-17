@@ -64,7 +64,7 @@ No up-to-date prebuilt binary is published right now—please run from source.
 
 ### Option 1: Launch the desktop Launcher (recommended)
 
-The desktop Launcher manages world packs, isolated save instances, multiple model connections, per-character model selection, and a read-only creator debug page.
+The desktop Launcher manages world packs, isolated save instances, multiple model connections and per-character model selection. The read-only creator page shows each character’s private policies, attention counts and model usage for their latest decision.
 
 ```powershell
 corepack pnpm@11.7.0 install --frozen-lockfile

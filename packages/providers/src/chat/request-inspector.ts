@@ -31,7 +31,18 @@ export interface MessageSource {
   nodeId?: string
   position?: 'beforeContext' | 'afterContext'
 }
+export interface ContextSegments {
+  readonly epoch: number
+  readonly rotation: 'initial' | 'append' | 'budget' | 'invalidated' | 'contract'
+  readonly baselineSeq: number
+  readonly throughSeq: number
+  readonly deltaCount: number
+  readonly estimatedTokens: Record<'S0' | 'S1' | 'S2' | 'S3' | 'S4', number>
+  readonly requestTokens: number
+  readonly softLimitTokens: number
+}
 export interface CallInspection {
+  segments?: ContextSegments
   cacheMode?: EffectivePromptCacheMode
   characterId: string
   continuation: boolean
@@ -41,6 +52,7 @@ export interface CallInspection {
   preset?: { origin: PresetOrigin; value: RolePreset }
 }
 export interface InspectedRequest {
+  segments?: ContextSegments
   cacheMode?: EffectivePromptCacheMode
   id: number
   recordId: string
@@ -118,6 +130,7 @@ export class RequestInspector {
       id,
       recordId: randomUUID(),
       characterId: info.characterId,
+      ...(info.segments ? { segments: structuredClone(info.segments) } : {}),
       ...(info.cacheMode === undefined ? {} : { cacheMode: info.cacheMode }),
       continuation: info.continuation,
       ...(info.decisionId === undefined ? {} : { decisionId: info.decisionId }),

@@ -41,7 +41,20 @@ const character = computed<CharacterDetail | null>(() =>
   selection.value?.kind === 'character' ? store.characterDetail(selection.value.id) : null,
 )
 
+const mind = computed(() => character.value?.mind)
+const metrics = computed(() => mind.value?.decision)
+const epoch = computed(() => metrics.value?.segments)
+const rotations = {
+  initial: '初始',
+  append: '追加',
+  budget: '预算轮换',
+  invalidated: '授权失效重建',
+  contract: '契约变化重建',
+}
 const PART_NAMES: Record<string, string> = {
+  criticalHistory: '关键通知摘录',
+  mindPolicies: '私有策略基线',
+  deltas: '经历与认知增量',
   character: '当前角色',
   stimulus: '本次刺激',
   memories: '记忆',
@@ -77,7 +90,7 @@ function tabsFor(): string[] {
   }
   if (current.kind === 'event') return ['正文', '链路', '受众', '来源', '关联记录', '原始 JSON']
   if (current.kind === 'entity') return ['当前状态', '流转历史', '角色观察', '原始 JSON']
-  if (current.kind === 'character') return ['概览', '授权观察', '最近请求', '记忆分层', '原始 JSON']
+  if (current.kind === 'character') return ['概览', '授权观察', '心智', '最近请求', '记忆分层', '原始 JSON']
   if (current.kind === 'activity') return ['活动状态']
   if (current.kind === 'status') return ['状态值']
   return ['概览', '原始数据']
@@ -869,6 +882,74 @@ function toneOf(value: boolean): string {
             >
               当前视图没有可显示的授权内容。
             </p>
+          </section>
+
+          <section v-else-if="tab === '心智' && mind">
+            <h2>私有策略</h2>
+            <div class="cr-kv">
+              <dt>活跃习惯 · {{ mind.activeHabits.length }}</dt>
+              <dd>
+                <div v-for="row in mind.activeHabits" :key="row.habitId">
+                  {{ row.habitId }} v{{ row.version }} · {{ row.summary }}
+                </div>
+              </dd>
+              <dt>停用习惯 · {{ mind.retiredHabits.length }}</dt>
+              <dd>
+                <div v-for="row in mind.retiredHabits" :key="row.habitId">{{ row.habitId }} · {{ row.summary }}</div>
+              </dd>
+              <dt>哨兵 · {{ mind.sentinels.length }}</dt>
+              <dd>
+                <details v-for="rule in mind.sentinels" :key="rule.sentinelId">
+                  <summary>{{ rule.retired ? '已停用' : '活跃' }} · {{ rule.summary }}</summary>
+                  {{ rule.sentinelId }} v{{ rule.version }} · {{ rule.keywords.join('、') }} · {{ rule.queryText }}
+                </details>
+              </dd>
+            </div>
+            <h2>注意力累计</h2>
+            <div class="cr-kv">
+              <dt>检查点</dt>
+              <dd>{{ mind.attention.checkpoints }} 次 · 游标 #{{ mind.attention.cursor }}</dd>
+              <dt>命中与候选</dt>
+              <dd>L0 {{ mind.attention.l0 }} · L1a 候选 {{ mind.attention.l1a }} · L1b {{ mind.attention.l1b }}</dd>
+              <dt>输入与重试</dt>
+              <dd>
+                拒绝 {{ mind.attention.input_rejected }} · 重试 {{ mind.attention.retries }} · 待重试
+                {{ mind.attention.pending }}
+              </dd>
+            </div>
+            <h2>本实例最近决策</h2>
+            <div v-if="metrics" class="cr-kv">
+              <dt>决策 / 发送 / HTTP</dt>
+              <dd>
+                {{ metrics.usage.logicalDecisions }} / {{ metrics.usage.sends }} /
+                {{ metrics.usage.observedHttpAttempts }}
+              </dd>
+              <dt>缓存读 / 写</dt>
+              <dd>
+                {{ metrics.usage.cacheReadTokens ?? '—' }} / {{ metrics.usage.cacheWriteTokens ?? '—' }} tokens ·
+                {{ metrics.cacheMode ?? '—' }}
+              </dd>
+              <dt>未缓存输入</dt>
+              <dd>{{ metrics.usage.uncachedInputTokens ?? '—' }} tokens</dd>
+              <template v-if="epoch">
+                <dt>Epoch {{ epoch.epoch }}</dt>
+                <dd>
+                  {{ rotations[epoch.rotation] }} · #{{ epoch.baselineSeq }} → #{{ epoch.throughSeq }} ·
+                  {{ epoch.deltaCount }} 条增量
+                </dd>
+                <dt>整包估算 / 软上限</dt>
+                <dd>{{ epoch.requestTokens }} / {{ epoch.softLimitTokens }} tokens</dd>
+                <dt>各段估算</dt>
+                <dd>
+                  {{
+                    Object.entries(epoch.estimatedTokens)
+                      .map(([name, n]) => name + ' ' + n)
+                      .join(' · ')
+                  }}
+                </dd>
+              </template>
+            </div>
+            <p v-else class="cr-muted">本实例暂无决策记录。</p>
           </section>
 
           <section v-else-if="tab === '最近请求'">

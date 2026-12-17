@@ -36,6 +36,8 @@ corepack pnpm@11.7.0 experience:web --pack examples/world-packs/launcher-demo --
 
 源码网页默认使用 Core 记忆，与 Launcher 一致；先按 [记忆实验说明](../../../experiments/activity-memory/README.md) 准备 Python/E5，缺少时启动直接报错。离线开发可加 `--memory-none`。此时角色没有长期记忆，只有最近 16 条观察的滑动窗口，结果不代表玩家体验，不把不同模型和记忆路径混为同一验收结果。
 
+选中角色后打开「心智」，可查看当前私有策略、累计注意力计数和本实例最近决策的用量。启用冻结上下文时还会显示 Epoch 和各段估算。这些计数无需开启正文采集。需要核对原文时，先开启采集，再到「最近请求」查看。
+
 ### 物品规则调试（2026-10-22，当前源码）
 
 例如在有钥匙和同伴的包里，先拿起钥匙，再选“把钥匙交给”，通过“交给谁”填写接收者；创作者页面应看到对应转移，授权目击者也应知道新持有人。拿／放／给使用各包 `scripts/status.js` 中的[作者模板](../../../examples/templates/item-rules.js)，不再是宿主内置规则。复制样例后先核对顶部 `ITEM_RULES`、操作的 targets、policy 和 resolve，以及活动／自主许可是否引用 `status:take`／`status:drop`／`status:give`。

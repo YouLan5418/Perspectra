@@ -1,4 +1,5 @@
 // The creator's read-only queries over one world instance. Nothing here reaches a character or the player.
+import { inspectMind } from '@perspectra/core'
 import { brandId, type WorldAddress, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import {
   currentCharacterLifecycle,
@@ -36,6 +37,7 @@ export interface CreatorQueryHost {
   readonly activationCycle: SchedulerResult | undefined
   readonly executionResult?: ExecutionCycleResult | undefined
   readonly inspector: RequestInspector
+  readonly decisions: ReadonlyMap<string, import('./creator-inspection.ts').DecisionMetrics>
   readonly records: CreatorRecords
   readonly hasRpgParty: boolean
   statusOperations(): CreatorInspectionSnapshot['statusOperations']
@@ -182,6 +184,10 @@ export function creatorInspectionSnapshot(
       const archive = host.memory?.inspect?.(id, query.memoryOffset ?? 0, limit)
       result.character = {
         id,
+        mind: {
+          ...inspectMind({ store, address: host.address }, events, brandId(id, 'CharacterId')),
+          decision: structuredClone(host.decisions.get(id) ?? null),
+        },
         currentView: new CharacterViewBuilder(store).rebuildAt(host.address, brandId(id, 'CharacterId'), head.headSeq),
         latestRequest: host.inspector.latest(id),
         contextNotice:

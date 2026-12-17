@@ -31,7 +31,7 @@ Perspectra 是以角色为中心的 AI 原生游戏引擎，核心能力与可�
 | 各协议与数据库当前是哪个版本、旧值怎么处理 | [协议与存储版本](versions.md) |
 | 创作者怎样定义世界与活动 | [创作者运行时](creator-runtime.md) |
 | 如何按权限交付设定、区分角色态度与客观变量 | [世界设定](../guides/world-knowledge.md) |
-| 创作者怎样检查位置、物品、私有上下文与记忆 | [创作者调试接口](../creator-debug-api.md)（浏览器里的只读创作者页面） |
+| 创作者怎样检查位置、物品、私有策略、注意力、上下文分段与记忆 | [创作者调试接口](../creator-debug-api.md)（浏览器里的只读创作者页面） |
 | 怎样重新生成最近一回合 | [末端回合重新生成](../tail-round-regeneration.md) |
 | 节点、分叉和分享怎样工作 | [故事线](../storylines.md) |
 | 游戏页面怎样获授权 | [前端授权](../frontend-authorization.md) |

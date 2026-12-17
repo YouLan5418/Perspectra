@@ -37,6 +37,7 @@ export interface LlmSettings {
 }
 /** How the host learns about calls for its debug state and failure notices. */
 export interface ChatObservers {
+  readonly epoch?: ChatProviderOptions['epoch']
   readonly onAttempt?: (ordinal: number) => void
   readonly onCall: (observation: ChatCallObservation) => void
   readonly onRoleCall: (characterId: string, observation: ChatCallObservation) => void
@@ -118,6 +119,7 @@ export function createRoleProviders(
   onCall: (observation: ChatCallObservation) => void,
   onRoleCall: (characterId: string, observation: ChatCallObservation) => void,
   onAttempt?: (ordinal: number) => void,
+  epoch?: ChatProviderOptions['epoch'],
 ): RoleProviders {
   const timeoutMs = llmTimeoutMs(options, settings)
   const base = options.models.default.decision
@@ -149,6 +151,7 @@ export function createRoleProviders(
       String(c.actorId),
       createChatProvider({
         ...decisionTarget(String(c.actorId)),
+        ...(epoch ? { epoch } : {}),
         inspector,
         timeoutMs,
         ...(onAttempt ? { onAttempt } : {}),

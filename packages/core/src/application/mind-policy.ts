@@ -243,6 +243,93 @@ export const sentinelPolicies = foldEvents<Map<CharacterId, SentinelState>, Stor
   },
 )
 
+/** Actor-only read model. Tombstones remain in the fold, never in the live grant set. */
+export function inspectMind(input: BranchInput, events: readonly StoredWorldEvent[], actorId: CharacterId) {
+  const habits = visiblePolicies(input, events, actorId)
+  const state = sentinelPolicies(events).get(actorId)
+  const revoked = input.store.revokedSources(input.address, events.at(-1)!.seq)
+  const rules = [...(state?.rules.values() ?? [])].filter(rule => !revoked.has(rule.sourceSeq))
+  const attention = { checkpoints: 0, l0: 0, l1a: 0, l1b: 0, retries: 0, input_rejected: 0 }
+  for (const event of events) {
+    if (event.eventType !== mindPolicyEvent) continue
+    const change = event.data as MindPolicyChange
+    if (change.actorId !== actorId || change.op !== 'attention') continue
+    attention.checkpoints++
+    for (const key of ['l0', 'l1a', 'l1b', 'retries'] as const) attention[key] += change.counts[key]
+    attention.input_rejected += change.input_rejected.length
+  }
+  return {
+    activeHabits: activeSummaries(habits),
+    retiredHabits: habits.flatMap(([habitId, { version, summary, status }]) =>
+      status === 'retired' ? [{ habitId, version, summary }] : [],
+    ),
+    sentinels: rules.map(({ sentinelId, version, summary, retired, keywords, queryText }) => ({
+      sentinelId,
+      version,
+      summary,
+      retired,
+      keywords,
+      queryText,
+    })),
+    attention: { ...attention, cursor: state?.checkpoint?.cursor ?? 0, pending: state?.checkpoint?.retry.length ?? 0 },
+  }
+}
+
+/** Replay the actual suffix, including edits and retirements between two decisions.
+ * Revoked rows invalidate their old prefix instead of replaying a now-private id. */
+export function mindProjection(
+  input: BranchInput,
+  events: readonly StoredWorldEvent[],
+  actorId: CharacterId,
+  afterSeq: number,
+) {
+  const habits = new Map(visiblePolicies(input, events, actorId))
+  const revoked = input.store.revokedSources(input.address, events.at(-1)!.seq)
+  const rules = new Map(
+    [...(sentinelPolicies(events).get(actorId)?.rules ?? [])].filter(([, rule]) => !revoked.has(rule.sourceSeq)),
+  )
+  const changes: { sourceSeq: number; value: WorldJsonObject }[] = []
+  let invalidated = false
+  for (let i = afterSeq; i < events.length; i++) {
+    const row = events[i]!
+    if (row.eventType !== mindPolicyEvent) continue
+    const change = row.data as MindPolicyChange
+    if (change.actorId !== actorId || change.op === 'attention' || change.op === 'habit_result') continue
+    // A revision may have been written and withdrawn entirely between sends.
+    // Its superseded predecessor must not stay active in the frozen baseline.
+    if (revoked.has(row.seq)) {
+      invalidated = true
+      continue
+    }
+    const id = 'habitId' in change ? { habitId: change.habitId } : { sentinelId: change.sentinelId }
+    if ('habitId' in change ? !habits.has(change.habitId) : !rules.has(change.sentinelId)) continue
+    changes.push({
+      sourceSeq: row.seq,
+      value: {
+        op: change.op,
+        ...id,
+        ...('summary' in change ? { version: change.version, summary: change.summary } : {}),
+      },
+    })
+  }
+  return {
+    activeHabits: activeSummaries([...habits]),
+    activeSentinels: [...rules.values()].flatMap(({ sentinelId, version, summary, retired }) =>
+      retired ? [] : [{ sentinelId, version, summary }],
+    ),
+    changes,
+    invalidated,
+    sources: [...habits.values(), ...rules.values()].map(
+      ({ sourceSeq }): ContextSourceRef => ({
+        sourceKind: 'world_event',
+        sourceId: 'event:' + sourceSeq,
+        sourceSeq,
+        sourceHash: events[sourceSeq - 1]!.eventHash,
+      }),
+    ),
+  }
+}
+
 export function upsertSentinel(input: ClockInput, proposal: Sentinel) {
   canonicalizeWorldJson(proposal)
   const { actorId, sentinelId, version, summary, keywords, queryText, sourceRefs } = structuredClone(proposal)
