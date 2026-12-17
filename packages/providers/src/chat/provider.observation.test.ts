@@ -86,6 +86,46 @@ it.each([
   expect(observations[0]).not.toHaveProperty('usage')
 })
 
+it('does not misflag partial frames without prompt_tokens as invalid usage', async () => {
+  const observations: ChatCallObservation[] = []
+  const provider = createChatProvider({
+    endpoint: new URL('http://localhost/v1/chat/completions'),
+    model: 'fixture',
+    fetch: async () =>
+      new Response(
+        'data: ' +
+          JSON.stringify({ choices: [{ delta: { content: '{"decision":"abstain"}' } }] }) +
+          '\n\n' +
+          'data: ' +
+          JSON.stringify({
+            choices: [],
+            usage: { prompt_tokens_details: { cached_tokens: 2 }, completion_tokens: 0 },
+          }) +
+          '\n\n' +
+          'data: ' +
+          JSON.stringify({
+            choices: [{ delta: {}, finish_reason: 'stop' }],
+            usage: {
+              prompt_tokens: 4,
+              prompt_tokens_details: { cached_tokens: 2 },
+              completion_tokens: 2,
+              total_tokens: 6,
+            },
+          }) +
+          '\n\ndata: [DONE]\n\n',
+        { status: 200, headers: { 'content-type': 'text/event-stream' } },
+      ),
+    onCall: value => observations.push(value),
+  })
+  expect(await provider.decide(call, new AbortController().signal)).toEqual({ decision: 'abstain' })
+  expect(observations[0]).toMatchObject({
+    status: 'ok',
+    usageReported: true,
+    usage: { inputTokens: 4, uncachedInputTokens: 2, cacheReadTokens: 2, cacheWriteTokens: 0, outputTokens: 2 },
+  })
+  expect(observations[0]?.invalidUsage).toBeUndefined()
+})
+
 it('counts a failing fetch attempt and leaves usage missing', async () => {
   const observations: ChatCallObservation[] = []
   const provider = createChatProvider({

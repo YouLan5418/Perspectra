@@ -307,8 +307,8 @@ function validFrameUsage(usage: WorldJsonObject): boolean {
   const read = details?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? usage.cached_tokens ?? 0
   const write = details?.cache_write_tokens ?? 0
   if (!validCount(read) || !validCount(write)) return false
-  const prompt = usage.prompt_tokens ?? 0
-  if (!validCount(prompt) || read + write > prompt) return false
+  const prompt = usage.prompt_tokens
+  if (prompt !== undefined && (!validCount(prompt) || read + write > prompt)) return false
   return [
     usage.completion_tokens,
     usage.total_tokens,
@@ -328,6 +328,9 @@ function observingFetch(
   return (async (input, init) => {
     // A redirect could carry the key to another host; the old adapter refused them and so does this one.
     exchange.httpAttempts = (exchange.httpAttempts ?? 0) + 1
+    exchange.usageObserved = false
+    exchange.invalidUsage = false
+    exchange.notStreamed = false
     onAttempt?.(exchange.httpAttempts)
     const response = await base(input, { ...init, redirect: 'error' })
     exchange.httpStatus = response.status
