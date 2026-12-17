@@ -137,6 +137,7 @@ async function commitWorldRound(
 ): Promise<{ readonly afterSeq: number } | undefined> {
   input.signal?.throwIfAborted()
   const { store, leases, address, owner } = input
+  const current = store.runtimeGuard(address, input.signal)
   const lease = leases.acquire(address, owner, input.leaseTtlMs ?? 180_000)
   try {
     const head = store.head(address),
@@ -177,6 +178,7 @@ async function commitWorldRound(
       effects = { events, authority: { source: 'logical-time', time, dueAt: due.map(effect => effect.dueAt) } }
     }
     input.signal?.throwIfAborted()
+    if (!current(head)) throw new Error('branch runtime expired')
     if (effects === undefined) {
       store.assertRoundFence(address, lease.fencingToken, owner)
       return undefined

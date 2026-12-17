@@ -10,6 +10,7 @@ import type {
 
 /** The components one mounted branch exposes to the application. */
 export interface MountedBranch {
+  writable: boolean
   readonly lease: BranchRuntimeLease
   readonly kernel: RoundCoordinator
   readonly store: BranchStoreComponent

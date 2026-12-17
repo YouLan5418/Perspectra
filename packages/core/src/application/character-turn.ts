@@ -13,6 +13,7 @@ import type {
 import { characterVisibleItems } from './character-visible-items.ts'
 import { randomUUID } from 'node:crypto'
 import {
+  hashWorldJson,
   brandId,
   canonicalizeWorldJson,
   deterministicId,
@@ -119,6 +120,7 @@ function keys(value: WorldJsonObject, allowed: readonly string[]): void {
  * Intermediate model work is ephemeral; a committed operation is never rolled back for a failed reply.
  */
 export class CharacterTurn {
+  readonly #current: ReturnType<WorldStore['runtimeGuard']>
   readonly #manifest: CompiledWorldManifest
   readonly #manifestHash
   readonly #scene: SceneDecisionService
@@ -126,6 +128,7 @@ export class CharacterTurn {
 
   constructor(
     private readonly options: {
+      readonly instanceSignal?: AbortSignal
       readonly loop: CharacterLoopInstance
       readonly onLoopFailure?: (characterId: CharacterId, error: unknown) => void
       readonly address: WorldAddress
@@ -138,6 +141,7 @@ export class CharacterTurn {
         signal: AbortSignal,
         reserveFormatRetry?: () => boolean,
         beforeModelCall?: () => void,
+        checkPrepared?: () => void,
       ) => Promise<unknown>
       /** Preserve a failure from a Host-owned dependency while the decision account is active. */
       readonly propagateDecisionError?: (error: unknown) => boolean
@@ -188,10 +192,18 @@ export class CharacterTurn {
     if (stored === undefined || (stored.manifest as WorldJsonObject).schemaVersion !== 10) {
       throw new TypeError('a single-turn activation requires an activated v10 world')
     }
+    this.#current = options.store.runtimeGuard(options.address, options.instanceSignal)
     this.#manifest = stored.manifest as CompiledWorldManifest
     this.#manifestHash = stored.manifestHash
     this.#scene = new SceneDecisionService(options.store, options.availability)
     this.#view = new CharacterViewBuilder(options.store)
+  }
+
+  // Keep the authoritative log intact. Feedback and inventory projections also
+  // inspect transfers inside observations, including on result continuations.
+  #authorizedHistory(history: readonly StoredWorldEvent[]) {
+    const revoked = this.options.store.revokedSources(this.options.address)
+    return revoked.size ? history.filter(event => !revoked.has(event.seq)) : history
   }
 
   #visibleState(
@@ -233,7 +245,7 @@ export class CharacterTurn {
         cognition,
         people: scene.observerIds,
         affordances,
-        items: characterVisibleItems(this.#manifest, history, characterId, scene.observerIds),
+        items: characterVisibleItems(this.#manifest, this.#authorizedHistory(history), characterId, scene.observerIds),
         gameplayContext: this.options.projectGameplayContext?.(history, characterId) ?? null,
       } as unknown as WorldJsonObject),
     ).toString('utf8')
@@ -260,6 +272,7 @@ export class CharacterTurn {
       ) => void
       /** Focus one committed observation from this actor's own view, even outside the recent window. */
       readonly focusObservationSeq?: number
+      readonly stimulusSeqs?: readonly number[]
       readonly stimulus?: readonly WorldJsonObject[]
       readonly continuationOf?: {
         readonly actionId: string
@@ -268,6 +281,7 @@ export class CharacterTurn {
       }
     } = {},
   ): Promise<CharacterTurnResult> {
+    if (!this.#current()) return { status: 'stale', calls: 0, controlledCommitted: false, publicationCommitted: false }
     const scope = this.options.store[branchScope](this.options.address)
     const active = activeCharacters.get(scope) ?? new Set<CharacterId>()
     activeCharacters.set(scope, active)
@@ -328,12 +342,14 @@ export class CharacterTurn {
     let closed = false
     let busy = false
     let pendingOperation: Promise<unknown> | undefined
+    let checkPrepared: () => void
     let pendingRequest: CharacterTurnRequest | undefined
     let pendingSubmit: ((raw: unknown) => Promise<CharacterLoopSubmission>) | undefined
     let published = false
     const assertLive = () => {
       signal.throwIfAborted()
       if (closed) throw new Error('character activation has ended')
+      if (!this.#current()) throw new ActivationStopped('stale')
     }
     const exclusive = <T>(work: () => Promise<T>): Promise<T> => {
       assertLive()
@@ -393,10 +409,12 @@ export class CharacterTurn {
           initialView === undefined
             ? undefined
             : this.#visibleState(characterId, head.headSeq, mayPerform, { history, view: initialView })
+        const prefix = head
         const isCurrent = () => {
+          if (!this.#current(prefix)) return false
           const current = this.options.store.head(this.options.address).headSeq
           return (
-            current === asOfWorldSeq ||
+            current === prefix.headSeq ||
             (state !== undefined && state === this.#visibleState(characterId, current, mayPerform))
           )
         }
@@ -459,8 +477,21 @@ export class CharacterTurn {
           options.focusObservationSeq === undefined
             ? undefined
             : view.observations.find(record => record.sourceSeq === options.focusObservationSeq)
-        if (options.focusObservationSeq !== undefined && !focused)
-          throw new Error('focused observation is not in this character view')
+        if (options.focusObservationSeq !== undefined && !focused) throw new ActivationStopped('stale')
+        // Bind scheduler values back to this actor's live grant, including passive
+        // notices outside the recent window. Direct callers may omit the sequence.
+        for (const [index, stimulus] of (options.stimulus ?? []).entries()) {
+          const { sourceSeq, ...value } = stimulus
+          const seq = options.stimulusSeqs?.[index] ?? sourceSeq
+          const hash = hashWorldJson('turn-stimulus', value)
+          if (
+            !view.observations.some(
+              row => (seq === undefined || seq === row.sourceSeq) && hashWorldJson('turn-stimulus', row.value) === hash,
+            )
+          )
+            throw new ActivationStopped('stale')
+        }
+        const authorizedHistory = this.#authorizedHistory(history)
         const recentSelfObservations =
           afterSeq === undefined
             ? (this.options.recentSelfObservations ?? 8) === 0
@@ -503,7 +534,7 @@ export class CharacterTurn {
             const { reason, ...rest } = content
             const feedback = (this.options.executionResult ?? characterExecutionResult)({
               manifest: this.#manifest,
-              events: history,
+              events: authorizedHistory,
               actorId: characterId,
               action: { actionType: String(content.actionType), parameters: {} },
               status: String(content.status),
@@ -514,7 +545,7 @@ export class CharacterTurn {
           selfObservations: recentSelfObservations,
           claims: view.claims,
           goals: view.goals,
-          items: characterVisibleItems(this.#manifest, history, characterId, scene.observerIds),
+          items: characterVisibleItems(this.#manifest, authorizedHistory, characterId, scene.observerIds),
           affordances: (expressionOnly
             ? [
                 ...offered.filter(value => value.actionType === 'speak'),
@@ -542,7 +573,10 @@ export class CharacterTurn {
             ? undefined
             : (this.options.executionResult ?? characterExecutionResult)({
                 manifest: this.#manifest,
-                events: typeof resultSeq === 'number' ? history.filter(event => event.seq <= resultSeq) : history,
+                events:
+                  typeof resultSeq === 'number'
+                    ? authorizedHistory.filter(event => event.seq <= resultSeq)
+                    : authorizedHistory,
                 actorId: characterId,
                 action: object(latestResult.action) as { actionType: string; parameters: WorldJsonValue },
                 status: String(latestResult.status),
@@ -573,6 +607,10 @@ export class CharacterTurn {
                   action: latestResult!.action!,
                 },
               }),
+        }
+        checkPrepared = () => {
+          assertLive()
+          if (!isCurrent()) throw new ActivationStopped('stale')
         }
         pendingRequest = request
         pendingSubmit = async (raw: unknown): Promise<CharacterLoopSubmission> => {
@@ -842,6 +880,7 @@ export class CharacterTurn {
                   eventVersion: 1,
                   data: { tick: head.tick + 1, roundId },
                 })
+                assertLive()
                 await this.options.store.commitRound({
                   address: this.options.address,
                   transactionId: brandId(`${roundId}:commit`, 'TransactionId'),
@@ -938,6 +977,7 @@ export class CharacterTurn {
         decide: reserveFormatRetry =>
           exclusive(async () => {
             if (!pendingRequest) throw new Error('prepare a character request before deciding')
+            checkPrepared()
             const request = structuredClone(pendingRequest)
             decisionOrder()
             decisionId = randomUUID()
@@ -946,6 +986,7 @@ export class CharacterTurn {
             calls += 1
             progress()
             modelFailure = 'provider_failed'
+            checkPrepared()
             const raw = await this.options.decide(
               { ...request, decisionId },
               signal,
@@ -957,10 +998,15 @@ export class CharacterTurn {
                 progress()
                 return true
               },
-              options.beforeModelCall,
+              () => {
+                checkPrepared()
+                options.beforeModelCall?.()
+                checkPrepared()
+              },
+              checkPrepared,
             )
             modelFailure = undefined
-            assertLive()
+            checkPrepared()
             return raw
           }),
         submit: raw =>

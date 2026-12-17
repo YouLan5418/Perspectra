@@ -54,7 +54,13 @@ export interface MemoryBuildOptions {
   readonly worldVersion?: string
   readonly versionValid?: () => boolean
 }
+interface SourceStatus {
+  readonly epoch: number | undefined
+  readonly hash: string | undefined
+  readonly revoked: readonly number[]
+}
 interface BuildJob {
+  readonly checkSources: () => void
   readonly id: string
   readonly actor: string
   readonly prefix: number
@@ -102,6 +108,7 @@ export class CoreMemoryAdapter {
   #finishedAt: number | null = null
   constructor(
     readonly world: WorldReader & {
+      sourceStatus?: (through?: number) => SourceStatus
       sourceDelta?: (
         actor: Parameters<WorldReader['authorizedSources']>[0],
         through: number,
@@ -159,7 +166,30 @@ export class CoreMemoryAdapter {
     const path = this.#path(actor)
     if (!existsSync(path)) return undefined
     const cached = JSON.parse(readFileSync(path, 'utf8')) as WorldJsonObject
+    // An archive and its index are indivisible. Fall back to the raw authorized
+    // tail until the next build rather than delivering a partial summary.
+    const status = this.world.sourceStatus?.()
+    if (status?.revoked.length) {
+      const revoked = new Set(status.revoked)
+      if ((object(cached.archive).sources as WorldJsonObject[]).some(row => revoked.has(Number(row.worldSeq))))
+        return undefined
+    }
     return cached
+  }
+
+  #guard(snapshot: Snapshot) {
+    const through = Number(snapshot.scope.asOfWorldSeq)
+    const initial = this.world.sourceStatus?.(through)
+    return () => {
+      if (this.#closed || !this.#versionValid()) throw new Error('memory task world version expired')
+      if (!initial) return
+      const status = this.world.sourceStatus!(through)
+      if (status.epoch === undefined || status.epoch !== initial.epoch || !status.hash || status.hash !== initial.hash)
+        throw new Error('memory task world version expired')
+      const revoked = new Set(status.revoked)
+      if (revoked.size && snapshot.sources.some(row => revoked.has(Number(row.worldSeq))))
+        throw new Error('memory source revoked')
+    }
   }
   #restoreAliases(actor: string, scope: WorldJsonObject, cached: WorldJsonObject | undefined): WorldJsonObject[] {
     const prior = this.#aliases.get(actor)
@@ -355,6 +385,8 @@ export class CoreMemoryAdapter {
     const snapshot = this.#snapshot(actor),
       cached = this.#load(actor)
     if (cached) this.#validate(cached, snapshot)
+    const checkSources = this.#guard(snapshot)
+    checkSources()
     const aliases = this.#restoreAliases(actor, snapshot.scope, cached)
     const identity = identityEntry(request.context, snapshot.scope, Number(snapshot.scope.asOfWorldSeq))
     if (!aliases.some(a => same(a.people!, identity.people!))) aliases.push(identity)
@@ -386,6 +418,7 @@ export class CoreMemoryAdapter {
         },
         signal,
       )
+      checkSources()
       memories = result.delivery as WorldJsonObject[]
       if (
         !Array.isArray(memories) ||
@@ -647,6 +680,7 @@ export class CoreMemoryAdapter {
       actor,
       prefix,
       snapshot,
+      checkSources: this.#guard(snapshot),
       input,
       worldVersion: this.#worldVersion,
       frozenAt,
@@ -694,12 +728,16 @@ export class CoreMemoryAdapter {
       })
       const signal = AbortSignal.any([job.controller.signal, AbortSignal.timeout(600_000)])
       void Promise.resolve()
-        .then(() => (this.#runFor?.(job.actor)?.build ?? this.#buildRun)(job.input, signal))
+        .then(() => {
+          signal.throwIfAborted()
+          job.checkSources()
+          return (this.#runFor?.(job.actor)?.build ?? this.#buildRun)(job.input, signal)
+        })
         .then(async result => {
           if (this.#installationGate) await this.#installationGate
           signal.throwIfAborted()
-          if (this.#closed || !this.#versionValid() || job.worldVersion !== this.#worldVersion)
-            throw new Error('memory task world version expired')
+          job.checkSources()
+          if (job.worldVersion !== this.#worldVersion) throw new Error('memory task world version expired')
           this.#validate(result, job.snapshot)
           if (!same(object(result.archive).scope!, job.snapshot.scope))
             throw new Error('memory build did not cover the requested prefix')

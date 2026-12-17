@@ -213,6 +213,7 @@ export class AuthorizedSourceStore {
         current?.capturedThroughSeq !== previous?.capturedThroughSeq
       )
         this.#unverifiedV2(address, correlationId, 'Cognitive Memory watermark changed during capture')
+      this.#prune(key, address, throughSeq)
       this.#captureV2Candidates(key, address, captures, correlationId)
       if (emptyHash !== undefined) {
         this.#db
@@ -295,7 +296,7 @@ export class AuthorizedSourceStore {
       if (current?.verified_through_seq === requiredAsOfSeq && current.source_map_hash !== sourceMapHash) {
         this.#unverifiedV2(address, correlationId, 'Cognitive Memory source map diverged at one watermark')
       }
-      const memoryEpoch = current?.memory_epoch ?? 1
+      const memoryEpoch = (current?.memory_epoch ?? 1) + Number(this.#prune(key, address, requiredAsOfSeq))
       this.#captureV2Candidates(key, address, captures, correlationId)
       const capturedMemoryIds = this.#readV2Ids(key, requiredAsOfSeq)
       const watermark: CognitiveMemoryWatermark = {
@@ -471,6 +472,22 @@ export class AuthorizedSourceStore {
     return { candidates, cognitionHistory }
   }
 
+  // Invalidate Host delta caches in the same transaction that drops the rows.
+  #prune(key: string, address: WorldAddress, through: number) {
+    const revoked = this.#worldStore.revokedSources(address, through)
+    if (!revoked.size) return false
+    const result = this.#db
+      .prepare(
+        'DELETE FROM cognitive_memory_v2_sources WHERE namespace_key=? AND source_seq IN (SELECT value FROM json_each(?))',
+      )
+      .run(key, JSON.stringify([...revoked]))
+    if (!result.changes) return false
+    this.#db
+      .prepare('UPDATE cognitive_memory_v2_namespaces SET memory_epoch=memory_epoch+1 WHERE namespace_key=?')
+      .run(key)
+    return true
+  }
+
   #observationCandidates(
     address: WorldAddress,
     characterId: CharacterId,
@@ -480,10 +497,12 @@ export class AuthorizedSourceStore {
     heartbeat?: () => void,
   ): CognitiveSourceCandidate[] {
     const candidates: CognitiveSourceCandidate[] = []
+    const revoked = this.#worldStore.revokedSources(address, asOfWorldSeq)
     for (const [index, event] of this.#worldStore
       .readEventsRange(address, afterSeq, asOfWorldSeq, ['observation.upsert'])
       .entries()) {
       if (index % 128 === 0) heartbeat?.()
+      if (revoked.has(event.seq)) continue
       try {
         const data = objectValue(event.data, `observation.upsert@${event.seq}`)
         if (typeof data.id !== 'string' || data.id.length === 0)
@@ -653,13 +672,16 @@ export class AuthorizedSourceStore {
       source_seq: number
       text_value: string
     }[]
-    return rows.map(row => ({
-      sourceId: row.source_id,
-      sourceHash: row.source_hash,
-      epistemicKind: row.epistemic_kind,
-      sourceSeq: row.source_seq,
-      text: row.text_value,
-    }))
+    const revoked = this.#worldStore.revokedSources(address)
+    return rows
+      .filter(row => !revoked.has(row.source_seq))
+      .map(row => ({
+        sourceId: row.source_id,
+        sourceHash: row.source_hash,
+        epistemicKind: row.epistemic_kind,
+        sourceSeq: row.source_seq,
+        text: row.text_value,
+      }))
   }
 
   /** Consume World-transaction jobs idempotently; a crash before the receipt simply repeats derived work. */

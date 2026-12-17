@@ -528,7 +528,7 @@ it('bounds repeated stale replanning for one character', async () => {
   const event = {
     seq: 1,
     eventType: 'observation.upsert',
-    data: { value: { observerId: actorId, content: { actorId: 'character:other', status: 'accepted' } } },
+    data: { id: 'stale', value: { observerId: actorId, content: { actorId: 'character:other', status: 'accepted' } } },
   }
   const store = {
     head: () => ({ headSeq: 1 }),
@@ -566,7 +566,7 @@ it('keeps the deepest causal depth when observations for one actor arrive at dif
   const event = (seq: number, observerId: string) => ({
     seq,
     eventType: 'observation.upsert',
-    data: { value: { observerId, content: { actorId: 'character:source', status: 'accepted' } } },
+    data: { id: String(seq), value: { observerId, content: { actorId: 'character:source', status: 'accepted' } } },
   })
   const events = [event(1, deepRoot), event(2, shallowRoot)]
   const store = {
@@ -655,7 +655,10 @@ it('charges new autonomous observations to their reaction budget after older ord
   const event = (seq: number, observerId: string) => ({
     seq,
     eventType: 'observation.upsert',
-    data: { value: { observerId, content: { actorId: 'character:source', status: 'accepted', marker: seq } } },
+    data: {
+      id: String(seq),
+      value: { observerId, content: { actorId: 'character:source', status: 'accepted', marker: seq } },
+    },
   })
   const events = [event(1, foreground), event(2, other)]
   const store = {
@@ -732,7 +735,10 @@ it.each(['ordinary', 'autonomous'])(
       {
         seq: 1,
         eventType: 'observation.upsert',
-        data: { value: { observerId: foreground, content: { actorId: 'character:player', status: 'accepted' } } },
+        data: {
+          id: 'foreground',
+          value: { observerId: foreground, content: { actorId: 'character:player', status: 'accepted' } },
+        },
       },
     ]
     const store = {

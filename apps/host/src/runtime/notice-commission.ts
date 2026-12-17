@@ -90,7 +90,7 @@ export class NoticeCommissions {
       typeof actorId !== 'string' ||
       typeof occurrenceId !== 'string' ||
       typeof evidenceSeq !== 'number' ||
-      this.board.signupEvidence(actorId, occurrenceId, seq - 1) !== evidenceSeq
+      this.board.signupEvidence(actorId, occurrenceId, seq - 1, true) !== evidenceSeq
     )
       throw new Error('告示委托缺少本分支中在先的个人观察。')
     const sheet = this.entries.get(occurrenceId) ?? new Map<string, Enrollment>()

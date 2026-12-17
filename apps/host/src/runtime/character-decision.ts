@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { recordExecutionModelSend } from '@perspectra/core'
 import type { CharacterTurnRequest } from '@perspectra/core'
 import { isJsonObject } from '@perspectra/sdk/contracts'
@@ -22,6 +23,10 @@ import {
   type PluginCallContext,
 } from './plugin-runtime.ts'
 
+// The channel may await preset work or retry a transport. Carry only the
+// freshness check, never the private request, through to each HTTP attempt.
+export const dispatchGuard = new AsyncLocalStorage<() => void>()
+
 export interface DecisionParts {
   readonly llm: LlmInstance
   readonly memory?: MemoryInstance | undefined
@@ -30,6 +35,7 @@ export interface DecisionParts {
   /** An author's scripted line for this request, which takes the place of a model call. */
   readonly simulate: (request: CharacterTurnRequest) => unknown
   /** Called before each model call; throws when the round has no calls left. */
+  readonly checkPrepared?: () => void
   readonly spendCall: () => void
   readonly trace: (characterId: string, request: CharacterTurnRequest, source: 'model' | 'script', raw: unknown) => void
 }
@@ -53,6 +59,7 @@ export async function runDecision(
     if (!parts.presetsPrepare) throw error
     throw new CharacterPresetError('角色预设准备失败。', { cause: error })
   }
+  parts.checkPrepared?.()
   memory?.observeContext?.(
     request,
     prepared.messages.map(message => message.content).join('\n') +
@@ -77,6 +84,7 @@ export async function runDecision(
       ? (reserveFormatRetry ?? (() => false))
       : undefined,
   )
+  parts.checkPrepared?.()
   parts.trace(characterId, request, simulated === undefined ? 'model' : 'script', raw)
   memory?.recordDecision?.(request, raw)
   signal.throwIfAborted()
@@ -288,6 +296,7 @@ export function guardedLlm(
   return {
     send: (characterId, call, request, signal) =>
       guarded('send', characterId, signal, operationSignal => {
+        dispatchGuard.getStore()?.()
         recordExecutionModelSend()
         return instance.send(characterId, structuredClone(call), structuredClone(request), operationSignal)
       }),
@@ -338,6 +347,7 @@ export function guardedLlmTransport(
     send: async (characterId, call, signal) => {
       try {
         return await callPluginForValueAsync(context, id, 'send', signal, async operationSignal => {
+          dispatchGuard.getStore()?.()
           const response = await instance.send(characterId, structuredClone(call), operationSignal)
           if (!isTransportResponse(response)) throw invalidPluginResult(context, id, 'send')
           return {

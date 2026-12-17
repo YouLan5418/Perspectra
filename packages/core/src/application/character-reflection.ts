@@ -8,6 +8,7 @@ import {
   RELATIONSHIP_TYPES,
   TENSION_STATUSES,
   WorldError,
+  brandId,
   canonicalizeWorldJson,
   hashCognitionRecordState,
   hashWorldJson,
@@ -86,7 +87,12 @@ const schema: WorldJsonObject = {
   },
 }
 const validate = new Ajv({ strict: true }).compile<{ updates: Proposal[] }>(schema)
-type Send = (id: CharacterId, call: LlmCall & { description: string }, signal: AbortSignal) => Promise<unknown>
+type Send = (
+  id: CharacterId,
+  call: LlmCall & { description: string },
+  signal: AbortSignal,
+  check: () => void,
+) => Promise<unknown>
 
 function state(
   proposal: Proposal,
@@ -208,9 +214,13 @@ export async function settleReflections(input: {
   readonly send: Send
 }): Promise<number> {
   const { store, address, control } = input
+  const currentRuntime = store.runtimeGuard(address, control.signal)
+  if (!currentRuntime()) return input.afterSeq
   const settlement = beforeObservation(input)
   if (settlement) await settlement
-  const initialHead = store.head(address).headSeq
+  if (!currentRuntime()) return input.afterSeq
+  const prefix = store.head(address)
+  const initialHead = prefix.headSeq
   const manifest = requireRuntimeManifest(store, address).manifest
   const events = store.readEvents(address, initialHead)
   const existing = store.readEventsRange(address, 0, initialHead, ['character.reflect'])
@@ -231,9 +241,9 @@ export async function settleReflections(input: {
   const known = (before: readonly StoredWorldEvent[], id: CharacterId) => input.knownStatus?.(before, id) ?? []
   let sent = 0
   let expectedHead = initialHead
+  const fresh = () => currentRuntime(prefix) && store.head(address).headSeq === expectedHead
   for (const [id, trigger] of input.pending) {
-    if (sent >= maximumCalls || control.signal.aborted || store.head(address).headSeq !== expectedHead)
-      return initialHead
+    if (sent >= maximumCalls || !fresh()) return initialHead
     const character = manifest.characters.find(row => row.characterId === id)
     const reflections = existing.filter(event => object(event.data)?.actorId === id)
     if (
@@ -354,10 +364,12 @@ export async function settleReflections(input: {
         }
       )
     }
+    const contextSources = [...evidence.map(row => basis(row.seq)!), ...current.map(row => row.sourceRef)]
     const result = await control.activate(id, async signal => {
       const skipped = { status: 'abstained', controlledCommitted: false, publicationCommitted: false } as const
       let output: unknown
       const limited = AbortSignal.any([signal, AbortSignal.timeout(25_000)])
+      if (limited.aborted || !fresh()) return { ...skipped, calls: 0 }
       try {
         sent++
         output = await input.send(
@@ -379,11 +391,15 @@ export async function settleReflections(input: {
             schema,
           },
           limited,
+          () => {
+            limited.throwIfAborted()
+            if (!fresh()) throw new Error('reflection context expired')
+          },
         )
       } catch {
         return { ...skipped, calls: 1 }
       }
-      if (limited.aborted || !validate(output) || !output.updates.length) return { ...skipped, calls: 1 }
+      if (limited.aborted || !fresh() || !validate(output) || !output.updates.length) return { ...skipped, calls: 1 }
       try {
         canonicalizeWorldJson(output)
       } catch {
@@ -455,7 +471,7 @@ export async function settleReflections(input: {
             signal: limited,
           },
           snapshot =>
-            snapshot.head.headSeq !== expectedHead
+            !fresh() || snapshot.head.headSeq !== expectedHead
               ? undefined
               : {
                   events: [
@@ -468,6 +484,7 @@ export async function settleReflections(input: {
                         policyReceiptHash,
                         triggerSeq: trigger.triggerSeq,
                         contextThroughSeq: initialHead,
+                        contextSources,
                         operations,
                       },
                     },
@@ -484,7 +501,11 @@ export async function settleReflections(input: {
                   },
                 },
         )
-        if (committed) expectedHead = committed.afterSeq + 2 // Reflection event and the core's storage tick.
+        if (committed && currentRuntime())
+          expectedHead = store.committedRound(
+            address,
+            brandId('reflection:' + receiptHash.slice(7), 'TransactionId'),
+          )!.headSeq
       } catch (error) {
         if (
           error !== limited.reason &&
@@ -494,7 +515,7 @@ export async function settleReflections(input: {
       }
       return { ...skipped, calls: 1 }
     })
-    if (!result.calls || store.head(address).headSeq !== expectedHead) return initialHead
+    if (!result.calls || !fresh()) return initialHead
     input.pending.delete(id)
     input.lastAttempted.set(id, initialHead)
   }

@@ -166,7 +166,7 @@ export interface WorldExecutionResources {
   createTurn(
     options: Omit<
       ConstructorParameters<typeof CharacterTurn>[0],
-      'address' | 'store' | 'leases' | 'availability' | 'projectGameplayContext'
+      'address' | 'store' | 'leases' | 'availability' | 'projectGameplayContext' | 'instanceSignal'
     >,
   ): CharacterTurn
 }
@@ -490,6 +490,7 @@ export class WorldApplication {
         input.scope.assertActive(input.signal)
         return new CharacterTurn({
           ...options,
+          instanceSignal: input.scope.signal,
           rulebooks: this.#gameplayRules(options.rulebooks),
           projectGameplayContext: (events, actorId) =>
             this.#gameplay.get(worldAddressKey(address))?.projectContext(events, actorId, {}) ?? {},
@@ -702,7 +703,7 @@ export class WorldApplication {
       })
     }
     // Resume inside the ordered slot, after any earlier fenced adjudication has released its lease.
-    return this.#integrityGuard(address, 'round.submit', branch => branch.kernel.submit(request), false)
+    return this.#integrityGuard(address, 'round.submit', branch => branch.kernel.submit(request), 'ordered')
   }
 
   async submitText(address: WorldAddress, request: SubmitTextRequest): Promise<SubmitTextResult> {
@@ -1237,6 +1238,7 @@ export class WorldApplication {
     if (pending === undefined) return
     this.#branches.delete(key)
     const branch = await pending
+    branch.store.store.retireRuntime()
     await branch.lease.dispose()
   }
 
@@ -1286,7 +1288,7 @@ export class WorldApplication {
     address: WorldAddress,
     source: string,
     operation: (branch: MountedBranch) => T | Promise<T>,
-    resumeWriter = true,
+    resumeWriter: boolean | 'ordered' = true,
   ): Promise<T> {
     const branch = await this.#branch(address, resumeWriter)
     try {
@@ -1334,28 +1336,37 @@ export class WorldApplication {
     }
   }
 
-  async #branch(address: WorldAddress, resumeWriter = true): Promise<MountedBranch> {
+  async #branch(address: WorldAddress, resumeWriter: boolean | 'ordered' = true): Promise<MountedBranch> {
     this.#assertOpen()
     const key = worldAddressKey(address)
-    const current = this.#branches.get(key)
-    if (current !== undefined) {
-      const branch = await current
-      try {
-        if (resumeWriter) branch.kernel.resumeWriter()
-        return branch
-      } catch (error) {
-        await this.release(address)
-        throw error
-      }
+    const existing = this.#branches.get(key)
+    const pending = existing ?? this.#mount(address)
+    if (!existing) this.#branches.set(key, pending)
+    const branch = await pending.catch(error => {
+      if (this.#branches.get(key) === pending) this.#branches.delete(key)
+      throw error
+    })
+    this.#assertOpen()
+    if (this.#branches.get(key) !== pending) throw new Error('branch runtime released')
+    if (!resumeWriter) {
+      if (!existing) branch.kernel.yieldWriter()
+      return branch
     }
-    const pending = this.#mount(address)
-    this.#branches.set(key, pending)
+    // First writable attachment only. Yield/resume is a lease handoff within
+    // this generation, including a player submission waiting in logical order.
+    if (branch.writable && !branch.store.store.runtimeGuard(address)()) throw new Error('branch runtime expired')
     try {
-      return await pending
-    } catch (error: unknown) {
-      this.#branches.delete(key)
+      if (!branch.writable) {
+        branch.kernel.resumeWriter()
+        branch.kernel.takeControl()
+        branch.writable = true
+      }
+      if (resumeWriter === true) branch.kernel.resumeWriter()
+    } catch (error) {
+      await this.release(address)
       throw error
     }
+    return branch
   }
 
   async #mount(address: WorldAddress): Promise<MountedBranch> {
@@ -1385,6 +1396,7 @@ export class WorldApplication {
     }
     return {
       lease,
+      writable: false,
       kernel: components.kernel,
       store: components.store,
       agents: components.agents,

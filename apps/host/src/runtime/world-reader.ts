@@ -20,11 +20,13 @@ export function createWorldReader(worldPath: string, address: WorldAddress) {
         store.readEventsRange(address, afterSeq, throughSeq, types === undefined ? undefined : [...types]),
       ) as unknown as readonly WorldJsonObject[],
     characterObservations: (characterId, throughSeq) =>
-      withStore(store =>
-        new CharacterViewBuilder(store)
+      withStore(store => {
+        const revoked = store.revokedSources(address)
+        return new CharacterViewBuilder(store)
           .readFieldsAt(address, characterId, throughSeq)
-          .observations.map(observation => observation.value as WorldJsonObject),
-      ),
+          .observations.filter(observation => !revoked.has(observation.sourceSeq))
+          .map(observation => observation.value as WorldJsonObject)
+      }),
     head: () =>
       withStore(store => {
         const { headSeq, tick } = store.head(address)
@@ -59,5 +61,18 @@ export function createWorldReader(worldPath: string, address: WorldAddress) {
       }
     })
   }
-  return { ...reader, sourceDelta }
+  function sourceStatus(through?: number) {
+    return withStore(store => {
+      const head = store.head(address)
+      const epoch = store.runtimeEpoch(address)
+      const hash =
+        through === undefined || through === head.headSeq
+          ? head.eventHash
+          : through === 0
+            ? 'genesis'
+            : store.readEventsRange(address, through - 1, through)[0]?.eventHash
+      return { epoch, hash, revoked: [...store.revokedSources(address)] }
+    })
+  }
+  return { ...reader, sourceDelta, sourceStatus }
 }

@@ -1,3 +1,4 @@
+import { projectionOperation } from '../store/projection.ts'
 import { publicationSegments } from '@perspectra/sdk/contracts'
 import { brandId, type CharacterId, type WorldAddress, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import type {
@@ -11,7 +12,7 @@ import type {
   WakeupCandidate,
   PluginFault,
 } from '@perspectra/sdk'
-import { CharacterViewBuilder, type WorldStore } from '@perspectra/core/store'
+import type { WorldStore } from '@perspectra/core/store'
 import type { CharacterTurn, CharacterTurnResult } from './character-turn.ts'
 import { isPluginFault, PluginFaultError } from '@perspectra/core/runtime'
 
@@ -58,22 +59,44 @@ export function createSchedulerRound(input: SchedulerRoundInput): ExecutionSched
   const sourceIds = (input.wakeupSources ?? []).map(source => source.id)
   if (sourceIds.some(id => !id.trim()) || new Set(sourceIds).size !== sourceIds.length)
     throw new TypeError('WAKEUP_SOURCE_ID_INVALID')
-  const read = (afterSeq: number, throughSeq: number) =>
-    store.readEventsRange(address, afterSeq, throughSeq, ['observation.upsert']).map(event => {
-      const data = event.data as WorldJsonObject
-      return { seq: event.seq, value: data.value as WorldJsonObject, sceneReaction: data.sceneReaction !== false }
-    })
-  // One reference per observer: a turn hands the model the very values this round read.
-  const seen = new Map<string, WorldJsonObject>()
+  let floor = input.afterSeq
+  let indexed = floor
   let wakeupCandidates: readonly WakeupCandidate[] | undefined
-  const key = (seq: number, observerId: unknown) => `${seq}\u001f${String(observerId)}`
+  const seen = new Map<string, { seq: number; value: WorldJsonObject; sceneReaction: boolean }>()
+  const refresh = (afterSeq = floor) => {
+    if (afterSeq < floor) {
+      seen.clear()
+      floor = indexed = afterSeq
+    }
+    const head = store.head(address).headSeq
+    if (indexed === head) return head
+    const events = store.readEventsRange(address, indexed, head, ['observation.upsert', 'observation.remove'])
+    for (const event of events) {
+      const { id, operation } = projectionOperation(event)!
+      seen.delete(id)
+      if (operation === 'remove') continue
+      const data = event.data as WorldJsonObject
+      seen.set(id, {
+        seq: event.seq,
+        value: data.value as WorldJsonObject,
+        sceneReaction: data.sceneReaction !== false,
+      })
+    }
+    indexed = head
+    wakeupCandidates = undefined
+    return head
+  }
+  const read = (afterSeq: number, throughSeq: number) => {
+    refresh(afterSeq)
+    return [...seen.values()].filter(row => row.seq > afterSeq && row.seq <= throughSeq)
+  }
   const stimulusFor = (id: CharacterId, options: SchedulerTurnOptions) =>
     options.stimulusSeqs.map(seq => {
       if (!Number.isSafeInteger(seq) || seq < 1)
         throw new TypeError('observation reference must be a positive safe integer')
-      const value =
-        seen.get(key(seq, id)) ?? read(seq - 1, seq).find(entry => String(entry.value.observerId) === String(id))?.value
-      if (value === undefined) throw new TypeError(`observation ${seq} does not belong to ${id}`)
+      refresh(seq - 1)
+      const value = [...seen.values()].find(row => row.seq === seq && row.value.observerId === id)?.value
+      if (value?.observerId !== id) throw new TypeError(`observation ${seq} does not belong to ${id}`)
       // An activity can receive an event as background. Retain the identity of the authorized
       // observation until the model renderer knows which history rows it will actually send.
       return input.phase === 'activity' &&
@@ -106,8 +129,8 @@ export function createSchedulerRound(input: SchedulerRoundInput): ExecutionSched
     world: input.world,
     wakeups: () => {
       input.signal.throwIfAborted()
+      const throughSeq = refresh()
       if (wakeupCandidates !== undefined) return structuredClone(wakeupCandidates)
-      const throughSeq = store.head(address).headSeq
       const observations = read(input.afterSeq, throughSeq).map(({ seq, value }) => ({
         seq,
         characterId: brandId(String(value.observerId), 'CharacterId'),
@@ -179,7 +202,6 @@ export function createSchedulerRound(input: SchedulerRoundInput): ExecutionSched
     observationsSince: (afterSeq, throughSeq) => {
       const observations: SchedulerObservation[] = []
       for (const { seq, value, sceneReaction } of read(afterSeq, throughSeq)) {
-        seen.set(key(seq, value.observerId), value)
         const content = value.content as WorldJsonObject | undefined
         if (
           !sceneReaction ||
@@ -203,19 +225,14 @@ export function createSchedulerRound(input: SchedulerRoundInput): ExecutionSched
     },
     presentCharacterIds: () => input.presentCharacterIds?.() ?? input.characterIds,
     observationSeqs: (characterId, afterSeq, throughSeq) => {
-      const observations = new CharacterViewBuilder(store).rebuildAt(address, characterId, throughSeq).observations
-      for (const observation of observations)
-        seen.set(key(observation.sourceSeq, characterId), observation.value as WorldJsonObject)
-      return observations
-        .filter(observation => observation.sourceSeq > afterSeq)
-        .map(observation => observation.sourceSeq)
+      return read(afterSeq, throughSeq)
+        .filter(row => row.value.observerId === characterId)
+        .map(row => row.seq)
     },
     locationOf: id => input.locationId?.(id) ?? null,
     turn: async (id, options) => {
-      validateTurn(id, options)
-      const stimulus = stimulusFor(id, options)
-      const { stimulusSeqs: _stimulusSeqs, ...forwarded } = options
-      return input.turn.run(id, { ...forwarded, stimulus })
+      input.validateTurn?.(id, options)
+      return input.turn.run(id, { ...options, stimulus: stimulusFor(id, options) })
     },
   }
 }

@@ -6,8 +6,9 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { WorldJsonObject } from '@perspectra/sdk/contracts'
-import { CharacterViewBuilder, WorldStore } from '@perspectra/core/store'
+import { createWorldReader } from '../../apps/host/src/runtime/world-reader.ts'
+import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { CharacterViewBuilder, WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import { AuthorizedSourceStore } from '@perspectra/core/memory'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import {
@@ -44,6 +45,7 @@ async function fixture(
 ) {
   const data = mkdtempSync(join(tmpdir(), 'memory-web-test-'))
   roots.push(data)
+  const bodies: string[] = []
   const requests: WorldJsonObject[] = []
   const provider = createChatServer((req, res) => {
     let body = ''
@@ -51,6 +53,7 @@ async function fixture(
       body += String(c)
     })
     req.on('end', () => {
+      bodies.push(body)
       const wire = JSON.parse(body)
       requests.push(JSON.parse(wire.messages.at(-1).content))
       res.writeHead(200, { 'content-type': 'application/json' })
@@ -99,7 +102,7 @@ async function fixture(
       store.close()
     }
   }
-  return { data, runtime, requests, head }
+  return { data, runtime, requests, head, bodies }
 }
 function built(input: WorldJsonObject): WorldJsonObject {
   return {
@@ -936,4 +939,137 @@ it('starts one Core runner per distinct memory model and never writes a key to t
       e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)],
     )
   for (const file of files(data)) expect(readFileSync(file).toString('latin1')).not.toMatch(/MEMORY_KEY_/)
+})
+
+const actor = brandId('character:claude', 'CharacterId')
+async function changeObservation(f: Awaited<ReturnType<typeof fixture>>, remove: boolean) {
+  const path = join(f.data, 'world.sqlite')
+  const store = new WorldStore(path),
+    leases = new WriterLeaseService(path)
+  const address = f.runtime.address
+  const head = store.head(address)
+  const owner = 'test:' + head.headSeq
+  const lease = leases.acquire(address, owner)
+  try {
+    const value = {
+      observerId: actor,
+      content: {
+        status: 'accepted',
+        actorId: 'character:player',
+        actionType: 'speak',
+        speech: { characterId: 'character:player', text: 'PRIVATE_HTTP_MARKER' },
+      },
+    }
+    await store.commitRound({
+      address,
+      transactionId: brandId(owner, 'TransactionId'),
+      roundId: brandId(owner, 'InteractionRoundId'),
+      correlationId: owner,
+      expectedHeadSeq: head.headSeq,
+      expectedTick: head.tick,
+      nextTick: head.tick + 1,
+      writerFencingToken: lease.fencingToken,
+      outbox: [],
+      events: [
+        {
+          eventType: remove ? 'observation.remove' : 'observation.upsert',
+          eventVersion: 1,
+          data: { id: 'test:private', ...(remove ? {} : { value }) },
+        },
+        { eventType: 'world.tick-advanced', eventVersion: 1, data: { tick: head.tick + 1 } },
+      ],
+    })
+    return head.headSeq + 1
+  } finally {
+    leases.release(address, owner, lease.fencingToken)
+    leases.close()
+    store.close()
+  }
+}
+
+it('withdraws a cached source from the archive, incremental reader and entire HTTP body', async () => {
+  const run: CoreRunner = async input => (input.operation === 'build' ? built(input) : empty)
+  const f = await fixture(run)
+  const reader = createWorldReader(join(f.data, 'world.sqlite'), f.runtime.address)
+  const seq = await changeObservation(f, false)
+  const epoch = reader.sourceStatus().epoch
+  await f.runtime.submit('Before')
+  expect(f.bodies.join('')).toContain('PRIVATE_HTTP_MARKER')
+  await f.runtime.refreshMemory()
+  await f.runtime.waitForMemory()
+  const adapter = coreAdapter(f.data, f.runtime.address, run)
+  try {
+    expect(adapter.archivePrefix(actor)).toBeGreaterThanOrEqual(seq)
+    const prior = reader.sourceDelta(actor, f.head(), 0, 0)
+    const through = f.head()
+    const history = reader.readEvents(0, through, ['action.resolved', 'character.moved', 'status.updated'])
+    expect(history.length).toBeGreaterThan(0)
+    await changeObservation(f, true)
+    expect(reader.readEvents(0, f.head(), ['action.resolved', 'character.moved', 'status.updated'])).toEqual(history)
+    expect(adapter.archivePrefix(actor)).toBe(0)
+    expect(JSON.stringify(reader.characterObservations(actor, seq))).not.toContain('PRIVATE_HTTP_MARKER')
+    const current = reader.sourceDelta(actor, f.head(), through, prior.epoch)
+    expect(current.start).toBe(0)
+    expect(JSON.stringify(current.sources)).not.toContain('PRIVATE_HTTP_MARKER')
+    expect(reader.sourceStatus().epoch).toBe(epoch)
+    f.bodies.length = 0
+    await f.runtime.submit('After')
+    expect(f.bodies.some(body => body.includes(actor))).toBe(true)
+    expect(f.bodies.join('')).not.toContain('PRIVATE_HTTP_MARKER')
+  } finally {
+    await adapter.close()
+  }
+})
+
+it.each(['takeover', 'withdrawal'])('blocks a late archive install after %s', async mode => {
+  const f = await fixture(async () => empty)
+  await changeObservation(f, false)
+  const gate = Promise.withResolvers<void>(),
+    started = Promise.withResolvers<void>()
+  const adapter = coreAdapter(f.data, f.runtime.address, async input => {
+    started.resolve()
+    await gate.promise
+    return built(input)
+  })
+  try {
+    adapter.startRefresh([actor])
+    await started.promise
+    if (mode === 'withdrawal') await changeObservation(f, true)
+    else {
+      const store = new WorldStore(join(f.data, 'world.sqlite'))
+      try {
+        store.takeControl(f.runtime.address)
+      } finally {
+        store.close()
+      }
+    }
+    gate.resolve()
+    await adapter.waitForBackground()
+    expect(adapter.backgroundState().completed).toBe(0)
+    expect(
+      readdirSync(join(f.data, 'memory-core')).filter(file => file.endsWith('.json') || file.endsWith('.tmp')),
+    ).toEqual([])
+  } finally {
+    gate.resolve()
+    await adapter.close()
+  }
+})
+
+it('does not send the pending HTTP request when the grant expires during recall', async () => {
+  let withdrawn = false
+  const run: CoreRunner = async input => {
+    if (input.operation === 'build') return built(input)
+    if (!withdrawn && JSON.stringify(input).includes('PRIVATE_HTTP_MARKER')) {
+      await changeObservation(f, true)
+      withdrawn = true
+    }
+    return empty
+  }
+  const f = await fixture(run)
+  await changeObservation(f, false)
+  await f.runtime.refreshMemory()
+  await f.runtime.waitForMemory()
+  await f.runtime.submit('Recall')
+  expect(withdrawn).toBe(true)
+  expect(f.bodies.join('')).not.toContain('PRIVATE_HTTP_MARKER')
 })

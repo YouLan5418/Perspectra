@@ -103,6 +103,7 @@ function savedClock(receipt: NoticeReceipt, book: EventBook, snapshot: WorldRoun
 
 /** A derived index for one effective branch. Posting belongs to settlement; reading is actor-scoped. */
 export class NoticeBoard {
+  constructor(private readonly revoked: () => ReadonlySet<number> = () => new Set()) {}
   private readonly posts = new Map<string, Posted>()
   private readonly postedRegistrations = new Set<string>()
 
@@ -183,38 +184,41 @@ export class NoticeBoard {
   }
 
   /** Only index a commission against a prior personal observation of that exact posting. */
-  signupEvidence(actor: string, occurrenceId: string, through: number): number | undefined {
+  signupEvidence(actor: string, occurrenceId: string, through: number, historical = false): number | undefined {
     const post = this.posts.get(occurrenceId)
     if (!post?.signup || post.postedAt > through) return
     const witness = post.witnesses.get(actor)
-    if (witness !== undefined) return witness
+    const revoked = historical ? undefined : this.revoked()
+    if (witness !== undefined && !revoked?.has(witness)) return witness
     const read = post.readers.get(actor)
-    return read && read.committedAt <= through ? read.seq : undefined
+    return read && read.committedAt <= through && !revoked?.has(read.seq) ? read.seq : undefined
   }
   localNotices(actor: string, events: WorldRoundSnapshot['events'], through: number) {
     const access = new Map<string, boolean>()
+    const known = new Set(this.known(actor, through).map(post => post.occurrenceId))
     return [...this.posts.values()]
       .filter(({ postedAt, fact }) => {
         if (postedAt > through) return false
         if (!access.has(fact.location)) access.set(fact.location, localWitnesses(events, fact.location).has(actor))
         return access.get(fact.location)
       })
-      .map(({ fact, witnesses, readers }) => ({
+      .map(({ fact }) => ({
         occurrenceId: fact.occurrenceId,
         text: fact.text,
-        known: witnesses.has(actor) || (readers.get(actor)?.committedAt ?? Infinity) <= through,
+        known: known.has(fact.occurrenceId),
       }))
   }
   available(actor: string, events: WorldRoundSnapshot['events']) {
     return this.localNotices(actor, events, events.at(-1)?.seq ?? 0).map(post => post.occurrenceId)
   }
   known(actor: string, through: number) {
+    const revoked = this.revoked()
     return [...this.posts.values()].flatMap(({ fact, postedAt, witnesses, readers }) => {
       if (postedAt > through) return []
       const witness = witnesses.get(actor),
         read = readers.get(actor)
-      const witnessedAt = witness !== undefined && witness <= through ? witness : null
-      const readAt = read !== undefined && read.committedAt <= through ? read.seq : null
+      const witnessedAt = witness !== undefined && witness <= through && !revoked.has(witness) ? witness : null
+      const readAt = read !== undefined && read.committedAt <= through && !revoked.has(read.seq) ? read.seq : null
       return witnessedAt === null && readAt === null
         ? []
         : [{ occurrenceId: fact.occurrenceId, text: fact.text, witnessedAt, readAt }]

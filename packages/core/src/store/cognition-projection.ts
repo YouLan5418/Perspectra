@@ -378,7 +378,9 @@ export class CognitionProjectionRebuilder {
     heartbeat?.()
     const history = orderedHistory(state)
     assertUniqueClaims(history)
-    return history
+    if (!history.length) return history
+    const revoked = this.worldStore.revokedSources(address, asOfWorldSeq)
+    return history.filter(record => !revoked.has(record.sourceRef.sourceSeq))
   }
 
   rebuildAt(address: WorldAddress, asOfWorldSeq: number, heartbeat?: () => void): CognitionProjectionBundle {

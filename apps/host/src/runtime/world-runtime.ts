@@ -98,6 +98,7 @@ import {
   guardedLlmTransport,
   guardedKnowledge,
   guardedMemory,
+  dispatchGuard,
   runDecision,
   wrapDecision,
   type DecisionParts,
@@ -343,6 +344,7 @@ export class WorldHostCore implements HostRuntime {
   }
   readonly #application: WorldApplication
   #scope!: WorldInstanceScope
+  #runtimeCurrent!: () => boolean
   #refreshStore!: WorldStore
   #refreshAvailability!: CharacterRuntimeAvailabilityService
   readonly #callbackErrors = new HostCallbackErrors()
@@ -925,18 +927,25 @@ export class WorldHostCore implements HostRuntime {
     signal: AbortSignal,
     reserveFormatRetry?: () => boolean,
     beforeModelCall?: () => void,
+    checkPrepared?: () => void,
   ): Promise<unknown> {
     const characterId = String((request.context.character as WorldJsonObject).characterId)
     const useActivitySimulation = !request.expressionOnly
     this.#roleCalls.delete(characterId)
     this.#pluginFailures.delete(characterId)
     this.#pluginFailureCauses.delete(characterId)
-    for (const decision of this.#decisions) if (decision.context) request = await decision.context(request, signal)
+    for (const decision of this.#decisions)
+      if (decision.context) {
+        checkPrepared?.()
+        request = await decision.context(request, signal)
+      }
+    checkPrepared?.()
     const parts: DecisionParts = {
       llm: this.#llm,
       memory: this.#memory,
       presetsPrepare: this.#options.plugins?.llm === undefined,
       simulate: visible => (useActivitySimulation ? this.#gameplay.activity?.simulate(visible) : undefined),
+      ...(checkPrepared ? { checkPrepared } : {}),
       spendCall: beforeModelCall ?? (() => {}),
       trace: (id, visible, source, raw) => {
         if (this.#inspector.enabled)
@@ -944,7 +953,9 @@ export class WorldHostCore implements HostRuntime {
       },
     }
     const inner = async (visible: CharacterTurnRequest) => {
-      const raw = await runDecision(parts, visible, signal, reserveFormatRetry)
+      const raw = await dispatchGuard.run(checkPrepared ?? (() => signal.throwIfAborted()), () =>
+        runDecision(parts, visible, signal, reserveFormatRetry),
+      )
       if (this.#closing || this.#abortedWork) throw new Error('角色任务世界版本已失效。')
       return raw
     }
@@ -1105,6 +1116,10 @@ export class WorldHostCore implements HostRuntime {
         address: runtime.#address,
         callbacks: runtime.#callbackErrors,
       })
+      runtime.#runtimeCurrent = await runtime.#application.withExecutionResources(
+        { scope: runtime.#scope, address: runtime.#address },
+        async ({ store }) => store.runtimeGuard(runtime.#address, runtime.#scope.signal),
+      )
       runtime.#gameplay.modules = modules
       if (modules) {
         const scope: CapabilityHostWorld = {
@@ -1248,6 +1263,7 @@ export class WorldHostCore implements HostRuntime {
       if (generated?.worldEvents || modules?.requirements.length) {
         const store = new WorldStore(resolve(runtime.#dataDirectory, 'world.sqlite'))
         try {
+          store.bindRuntime(runtime.#runtimeCurrent)
           const excluded = new Set((generated?.gameplay ?? []).flatMap(g => g.states?.map(s => s.key) ?? []))
           for (const module of status?.moduleDefinitions ?? [])
             for (const row of (module.definition.statuses ?? []) as WorldJsonObject[]) excluded.add(String(row.key))
@@ -1304,7 +1320,7 @@ export class WorldHostCore implements HostRuntime {
         const head = await runtime.#application.head(runtime.#address)
         if (head.headSeq !== rebuild.headSeq) throw new Error('故事节点的世界前缀不一致。')
         // Restoring derived archives must not hold a world writer across file installation.
-        await runtime.#application.release(runtime.#address)
+        await runtime.#application.yieldWriter(runtime.#address)
         if (runtime.#memory?.restoreArchives) {
           const memoryPath = resolve(options.dataDirectory, 'core-memory.json')
           // Archives only mean something to the memory that wrote them; another one starts without them.
@@ -1798,7 +1814,8 @@ export class WorldHostCore implements HostRuntime {
                   ? { occurrences: through => this.#worldEvents!.reflectionOccurrences(through) }
                   : {}),
                 control,
-                send: (id, call, signal) => this.#llm.send(id, call, { context: {} }, signal),
+                send: (id, call, signal, check) =>
+                  dispatchGuard.run(check, () => this.#llm.send(id, call, { context: {} }, signal)),
               })
             }
           : undefined,
@@ -2054,7 +2071,7 @@ export class WorldHostCore implements HostRuntime {
       this.#memory?.cancelBackground?.()
       await this.#memory?.waitForBackground?.()
       await this.#application.deliver(this.#address, 'story-node:deliver')
-      await this.#application.release(this.#address)
+      await this.#application.yieldWriter(this.#address)
       const aliases = this.#memory?.snapshotAliases?.(this.#characterIds) ?? {}
       return await saveStoryNode(
         this.#dataDirectory,
@@ -2313,7 +2330,7 @@ export class WorldHostCore implements HostRuntime {
     this.#continuationController?.abort()
     this.#escaping = (async () => {
       await this.#workDone
-      await this.#application.release(this.#address)
+      await this.#application.yieldWriter(this.#address)
       await this.#gameplay.activity?.escape()
       this.#paused = false
       this.#error = false
@@ -2704,7 +2721,10 @@ export class WorldHostCore implements HostRuntime {
     const rows = store.readEventsRange(this.#address, this.#rootBeforeSeq, store.head(this.#address).headSeq, [
       'observation.upsert',
     ])
-    return rows.length > 0 && rows.every(row => (row.data as WorldJsonObject).sceneReaction === false)
+    if (!rows.length) return false
+    const revoked = store.revokedSources(this.#address)
+    const active = rows.filter(row => !revoked.has(row.seq))
+    return active.length > 0 && active.every(row => (row.data as WorldJsonObject).sceneReaction === false)
   }
 
   /** A separate bounded allowance in the same execution cycle. Pending promises come only
@@ -2780,8 +2800,8 @@ export class WorldHostCore implements HostRuntime {
         publicationCharacters: this.#playSettings.publicationCharacters,
         activationTimeoutMs: this.#playSettings.activationTimeoutSeconds * 1000,
         rulebooks: base,
-        decide: (request, signal, reserveFormatRetry, beforeModelCall) =>
-          this.#decide(request, signal, reserveFormatRetry, beforeModelCall),
+        decide: (request, signal, reserveFormatRetry, beforeModelCall, checkPrepared) =>
+          this.#decide(request, signal, reserveFormatRetry, beforeModelCall, checkPrepared),
         propagateDecisionError: error => !isPluginFault(error) && this.#callbackErrors.has(error),
         onTrace: (kind, characterId, decisionId, data) => {
           if (this.#inspector.enabled) this.#records.trace(kind, characterId, decisionId, data)
@@ -2910,6 +2930,11 @@ export class WorldHostCore implements HostRuntime {
         eventTicks: throughSeq => callback(() => reader.eventTicks(throughSeq)),
         ...(id === CORE_MEMORY_ID
           ? {
+              sourceStatus: (through?: number) =>
+                callback(() => {
+                  if (!this.#runtimeCurrent()) throw new Error('branch runtime expired')
+                  return reader.sourceStatus(through)
+                }),
               sourceDelta: (...args: Parameters<typeof reader.sourceDelta>) =>
                 callback(() => reader.sourceDelta(...args)),
             }
@@ -3025,7 +3050,10 @@ export class WorldHostCore implements HostRuntime {
               },
             }
           : {}),
-        onAttempt: recordExecutionModelAttempt,
+        onAttempt: ordinal => {
+          dispatchGuard.getStore()?.()
+          recordExecutionModelAttempt(ordinal)
+        },
         onCall: observation => {
           recordExecutionModelObservation({
             ...(observation.invalidUsage ? { invalidUsage: true } : {}),

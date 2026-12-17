@@ -1,8 +1,10 @@
+import { extendSources } from './projection.ts'
 import { packRecord, unpackRecord } from './sqlite.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { realpathSync } from 'node:fs'
 import {
+  COGNITION_PROJECTION_KINDS,
   brandId,
   compareWorldText,
   deterministicId,
@@ -184,6 +186,13 @@ function assertManifestEvents(manifest: WorldJsonValue, events: readonly WorldEv
 
 // Transient coordination is shared only by live handles to the same file in this runtime.
 const databases = new Map<string | DatabaseSync, { handles: number; branches: Map<string, object> }>()
+const withdrawals = new WeakMap<object, { headSeq: number; hash: string; index: ReturnType<typeof extendSources> }>()
+const sourceEvents = [
+  'observation.upsert',
+  'observation.remove',
+  'character.reflect',
+  ...COGNITION_PROJECTION_KINDS.map(kind => kind + '.upsert'),
+]
 export const branchScope = Symbol('branchScope')
 export const clockCommit = Symbol('clockCommit')
 export const clockEvent = 'world.logical-time-advanced'
@@ -208,6 +217,94 @@ export class WorldStore {
     const database = databases.get(this.#eventCacheKey) ?? { handles: 0, branches: new Map() }
     database.handles++
     databases.set(this.#eventCacheKey, database)
+  }
+
+  // A mount owns one generation. Independent readers never claim it. A closed
+  // or superseded handle cannot silently bind its outstanding work to a successor.
+  readonly #epochs = new Map<string, number>()
+  #retired = false
+  #ownerCurrent: (() => boolean) | undefined
+
+  /** Bind a secondary Host handle to the same live writable mount. */
+  bindRuntime(current: () => boolean) {
+    if (this.#ownerCurrent || !current()) throw new Error('branch runtime expired')
+    this.#ownerCurrent = current
+  }
+
+  #activeEpoch(key: string) {
+    const row = this.#db
+      .prepare("SELECT runtime_epoch FROM branch_controls WHERE address_key=? AND runtime_phase='active'")
+      .get(key)
+    return row?.runtime_epoch as number | undefined
+  }
+
+  runtimeEpoch(address: WorldAddress) {
+    return this.#activeEpoch(worldAddressKey(address))
+  }
+
+  revokedSources(address: WorldAddress, through = this.head(address).headSeq): ReadonlySet<number> {
+    const head = this.head(address)
+    const scope = this[branchScope](address)
+    const cached = withdrawals.get(scope)
+    if (head.headSeq === through && cached?.hash === head.eventHash) return cached.index.revoked
+    // A live branch only appends. Historical cutoffs never replace its cache.
+    const prior = cached && cached.headSeq < through ? cached : undefined
+    const events = this.readEventsRange(address, prior?.headSeq ?? 0, through, sourceEvents)
+    const index = extendSources(events, prior?.index)
+    if (head.headSeq === through) withdrawals.set(scope, { headSeq: through, hash: head.eventHash, index })
+    return index.revoked
+  }
+
+  takeControl(address: WorldAddress) {
+    const key = worldAddressKey(address)
+    if (this.#epochs.has(key)) {
+      this.#assertRuntime(key)
+      return
+    }
+    const row = this.#db
+      .prepare(
+        "UPDATE branch_controls SET runtime_epoch=runtime_epoch+1 WHERE address_key=? AND runtime_phase='active' RETURNING runtime_epoch",
+      )
+      .get(key)
+    if (!row) throw new Error('branch runtime inactive')
+    this.#epochs.set(key, row.runtime_epoch as number)
+    // Retire pending Phase 1A ordering slots and due proposals with their owner.
+    databases.get(this.#eventCacheKey)!.branches.delete(key)
+  }
+
+  retireRuntime() {
+    this.#retired = true
+  }
+
+  #assertRuntime(key: string) {
+    const epoch = this.#epochs.get(key)
+    if (this.#retired || this.#ownerCurrent?.() === false || (epoch !== undefined && epoch !== this.#activeEpoch(key)))
+      throw new Error('branch runtime expired')
+  }
+
+  runtimeGuard(address: WorldAddress, signal?: AbortSignal) {
+    const key = worldAddressKey(address)
+    const epoch = this.#epochs.get(key) ?? this.#activeEpoch(key)
+    return (prefix?: ReturnType<WorldStore['head']>) => {
+      if (
+        signal?.aborted ||
+        this.#retired ||
+        this.#ownerCurrent?.() === false ||
+        !this.#db.isOpen ||
+        worldAddressKey(address) !== key ||
+        epoch === undefined ||
+        epoch !== this.#activeEpoch(key)
+      )
+        return false
+      if (!prefix) return true
+      const current = this.head(address)
+      if (current.headSeq === prefix.headSeq) return current.eventHash === prefix.eventHash
+      return (
+        current.headSeq > prefix.headSeq &&
+        (prefix.headSeq === 0 ||
+          this.readEventsRange(address, prefix.headSeq - 1, prefix.headSeq)[0]?.eventHash === prefix.eventHash)
+      )
+    }
   }
 
   [branchScope](address: WorldAddress): object {
@@ -326,6 +423,7 @@ export class WorldStore {
       throw new TypeError('EXTERNAL_ACTION_REQUIRES_FENCED_ROUND')
     this.#db.exec('BEGIN IMMEDIATE')
     try {
+      this.#assertRuntime(key)
       const lease = this.#db
         .prepare('SELECT fencing_token,expires_at_ms FROM writer_leases WHERE address_key=?')
         .get(key) as { fencing_token: number; expires_at_ms: number } | undefined
@@ -848,6 +946,7 @@ export class WorldStore {
     this.#db.exec('BEGIN IMMEDIATE')
     let result: CommitRoundResult
     try {
+      this.#assertRuntime(addressKey)
       const replay = this.#db
         .prepare(
           `

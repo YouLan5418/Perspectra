@@ -21,7 +21,10 @@ describe('prototype reaction tuning', () => {
           {
             seq: 2,
             eventType: 'observation.upsert',
-            data: { value: { observerId: characterId, content: { status: 'accepted', actorId: 'character:other' } } },
+            data: {
+              id: characterId,
+              value: { observerId: characterId, content: { status: 'accepted', actorId: 'character:other' } },
+            },
           },
         ].filter(event => event.seq > after && event.seq <= head),
       head: () => ({ headSeq: 2 }),
@@ -66,7 +69,10 @@ it('shuffles present observers before off-scene observers and refreshes groups e
     ids.slice(0, 4).map(id => ({
       seq: headSeq,
       eventType: 'observation.upsert',
-      data: { value: { observerId: id, content: { status: 'accepted', actorId: 'character:other' } } },
+      data: {
+        id: id + headSeq,
+        value: { observerId: id, content: { status: 'accepted', actorId: 'character:other' } },
+      },
     }))
   const store = {
     readEventsRange: (_address: unknown, after: number, head: number) =>
@@ -115,7 +121,7 @@ it('allows a later-listed observer to receive the first bounded activation', asy
         .map(id => ({
           seq: 2,
           eventType: 'observation.upsert',
-          data: { value: { observerId: id, content: { status: 'accepted', actorId: 'character:other' } } },
+          data: { id, value: { observerId: id, content: { status: 'accepted', actorId: 'character:other' } } },
         }))
         .filter(event => event.seq > after && event.seq <= head),
   }
@@ -155,7 +161,7 @@ it.each(['serial', 'dynamic'] as const)('collects only unconsumed branch observa
     const observation = (observerId: string, marker: string): WorldEventDraft => ({
       eventType: 'observation.upsert',
       eventVersion: 1,
-      data: { value: { observerId, content: { actorId: 'character:other', status: 'accepted', marker } } },
+      data: { id: marker, value: { observerId, content: { actorId: 'character:other', status: 'accepted', marker } } },
     })
     let commits = 0
     const append = async (address: WorldAddress, events: readonly WorldEventDraft[]) => {

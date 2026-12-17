@@ -314,6 +314,11 @@ export class RoundCoordinator {
     this.#writerReleased = true
   }
 
+  takeControl() {
+    this.options.store.takeControl(this.#address)
+    mountedWriter.set(this.options.store[branchScope](this.#address), this)
+  }
+
   /** Restore the writer/Memory synchronization boundary previously provided by a fresh mount. */
   resumeWriter(): void {
     if (this.#closed) throw new Error('RoundCoordinator is closed')

@@ -48,7 +48,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS projection_records_one_current
   ON projection_records(address_key, kind, record_id) WHERE valid_to_seq IS NULL;
 `
 
-function projectionOperation(
+export function projectionOperation(
   event: StoredWorldEvent,
 ): { kind: ProjectionKind; operation: 'upsert' | 'remove'; id: string; value?: WorldJsonValue } | undefined {
   const match = /^(observation|claim|goal|visibility)\.(upsert|remove)$/.exec(event.eventType)
@@ -266,4 +266,44 @@ export function actorRecords(events: readonly StoredWorldEvent[], actor: string)
     goals: index.goal.byActor.get(actor) ?? [],
     visibility: index.visibility.byActor.get(actor) ?? [],
   }
+}
+
+// Sequence numbers are unique on an effective branch prefix. Replacing an id also
+// withdraws the previous grant, including when ownership changes.
+export function extendSources(
+  events: readonly StoredWorldEvent[],
+  previous?: {
+    latest: Map<string, number>
+    revoked: ReadonlySet<number>
+    dependencies: Map<number, number[]>
+  },
+) {
+  const latest = new Map(previous?.latest)
+  const revoked = new Set(previous?.revoked)
+  const dependencies = new Map(previous?.dependencies)
+  for (const event of events) {
+    if (event.eventType === 'observation.upsert' || event.eventType === 'observation.remove') {
+      const { id, operation } = projectionOperation(event)!
+      const prior = latest.get(id)
+      if (prior !== undefined) revoked.add(prior)
+      if (operation === 'remove') latest.delete(id)
+      else latest.set(id, event.seq)
+      continue
+    }
+    // A reflection consumes its whole evidence window and prior private records.
+    const data = event.data as WorldJsonObject
+    const refs =
+      event.eventType === 'character.reflect'
+        ? data.contextSources
+        : (data?.value as WorldJsonObject | undefined)?.basisRefs
+    if (Array.isArray(refs))
+      dependencies.set(
+        event.seq,
+        refs.map(ref => (ref as WorldJsonObject).sourceSeq as number),
+      )
+  }
+  // The log orders each dependency before its consumers.
+  if (revoked.size)
+    for (const [seq, sources] of dependencies) if (sources.some(source => revoked.has(source))) revoked.add(seq)
+  return { latest, revoked, dependencies }
 }

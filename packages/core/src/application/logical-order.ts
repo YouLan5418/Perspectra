@@ -15,6 +15,7 @@ export const mountedWriter = new WeakMap<object, { yieldWriter(): void }>()
  * slot must neither unblock its successor early nor leave it chained to an abandoned model. */
 export function reserveOrder({ store, address }: BranchInput, signal?: AbortSignal, coordinator?: object) {
   signal?.throwIfAborted()
+  const current = store.runtimeGuard(address, signal)
   const scope = store[branchScope](address)
   let queue = orders.get(scope)
   if (!queue) orders.set(scope, (queue = { next: 0, waiting: new Map() }))
@@ -44,6 +45,7 @@ export function reserveOrder({ store, address }: BranchInput, signal?: AbortSign
       if (!waiting.has(logicalOrder)) throw new Error('logical order already released')
       running = true
       try {
+        if (!current()) throw new Error('branch runtime expired')
         handoff()
         return await work()
       } finally {

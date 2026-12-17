@@ -1,3 +1,4 @@
+import { extendSources } from '../store/projection.ts'
 import {
   hashWorldJson,
   type CharacterId,
@@ -91,7 +92,10 @@ export function nominateReflections(input: {
   const { events, manifest, pending, afterSeq } = input
   const players = new Set(manifest.playerBindings.map(row => row.characterId))
   const npcs = manifest.characters.filter(row => !players.has(row.characterId)).map(row => row.characterId)
-  const recent = events.filter(event => event.seq > afterSeq)
+  const revoked = extendSources(events).revoked
+  for (const [id, trigger] of pending)
+    if (revoked.has(trigger.triggerSeq) || trigger.anchors.some(seq => revoked.has(seq))) pending.delete(id)
+  const recent = events.filter(event => event.seq > afterSeq && !revoked.has(event.seq))
   const byTransaction = new Map<string, typeof recent>()
   for (const event of recent) {
     const rows = byTransaction.get(event.transactionId) ?? []
@@ -146,7 +150,7 @@ export function nominateReflections(input: {
       for (const occurrence of input.occurrences) {
         if (occurrence.key !== rule.key || occurrence.seq <= afterSeq) continue
         for (const id of candidates(rule, occurrence.seq, occurrence.witnesses)) {
-          const own = occurrence.witnesses.filter(row => row.id === id)
+          const own = occurrence.witnesses.filter(row => row.id === id && !revoked.has(row.seq))
           if (own.length)
             nominate(
               id,
@@ -163,7 +167,7 @@ export function nominateReflections(input: {
       const channels = rule.channels ?? ['speech']
       const messagesByObserver = new Map<string, Set<string>>()
       const conversation = events
-        .filter(event => event.seq > window)
+        .filter(event => event.seq > window && !revoked.has(event.seq))
         .flatMap(event => {
           const row = observation(event)
           if (!row?.channel || !channels.includes(row.channel)) return []

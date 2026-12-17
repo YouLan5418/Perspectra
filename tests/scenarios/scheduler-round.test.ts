@@ -24,7 +24,7 @@ const passive = { ...plain, sceneReaction: false }
 const events = [spoken, silent, addressed, plain, rejected, own, passive].map((data, index) => ({
   seq: index + 1,
   eventType: 'observation.upsert',
-  data,
+  data: { ...data, id: String(index) },
 }))
 
 function speech(text: string) {

@@ -10,7 +10,7 @@ import { WorldApplication } from './world-application.ts'
 import { brandId } from '@perspectra/sdk/contracts'
 import { AuthorizedSourceStore } from '@perspectra/core/memory'
 import { createSchedulerRound } from './scheduler-round.ts'
-import { WorldStore, WriterLeaseService } from '@perspectra/core/store'
+import { CharacterViewBuilder, WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import { executeWorldRound, advanceLogicalTime, registerDueEffect } from './world-round-execution.ts'
 import { frozenInteractionWorld, basicInteractionPackage } from '../../../../tests/fixtures/frozen-interaction-world.ts'
 
@@ -728,4 +728,293 @@ it('settles the current instant before NPC context and before player adjudicatio
     leases.close()
     store.close()
   }
+})
+
+const npc = brandId('character:npc', 'CharacterId')
+async function observationFixture() {
+  const world = await fixture()
+  const { root, address } = world
+  const path = join(root, 'world.sqlite')
+  const store = new WorldStore(path),
+    leases = new WriterLeaseService(path)
+  const memory = new AuthorizedSourceStore(join(root, 'memory.sqlite'), store)
+  cleanup.push(async () => {
+    memory.close()
+    leases.close()
+    store.close()
+  })
+  const value = {
+    observerId: npc,
+    content: {
+      actorId: 'character:player',
+      status: 'accepted',
+      actionType: 'speak',
+      speech: { characterId: 'character:player', text: 'REVOKED_PRIVATE' },
+    },
+  }
+  const commit = async (remove: boolean) => {
+    const head = store.head(address)
+    const owner = 'observation:' + head.headSeq
+    const lease = leases.acquire(address, owner, 10000)
+    try {
+      await store.commitRound({
+        address,
+        transactionId: brandId(owner, 'TransactionId'),
+        roundId: brandId(owner, 'InteractionRoundId'),
+        expectedHeadSeq: head.headSeq,
+        expectedTick: head.tick,
+        nextTick: head.tick + 1,
+        outbox: [],
+        writerFencingToken: lease.fencingToken,
+        correlationId: owner,
+        events: [
+          {
+            eventType: remove ? 'observation.remove' : 'observation.upsert',
+            eventVersion: 1,
+            data: { id: 'private', ...(remove ? {} : { value }) },
+          },
+        ],
+      })
+      return head.headSeq + 1
+    } finally {
+      leases.release(address, owner, lease.fencingToken)
+    }
+  }
+  const seq = await commit(false)
+  return { ...world, store, leases, seq, value, memory, revoke: () => commit(true) }
+}
+
+it('keeps the resolved action, new location and status when withdrawing a prior observation', async () => {
+  const { app, store, leases, address, revoke } = await observationFixture()
+  const player = brandId('character:player', 'CharacterId')
+  const result = await app.submit(address, {
+    principalId: 'principal:player',
+    idempotencyKey: 'prior:move',
+    correlationId: 'prior:move',
+    action: { actionType: 'move', parameters: { locationId: 'location:next' } },
+  })
+  expect(result.status).toBe('accepted')
+  await app.yieldWriter(address)
+  await executeWorldRound({ store, address, leases, owner: 'prior:status' }, () => ({
+    authority: { source: 'system' },
+    events: [
+      {
+        eventType: 'status.updated',
+        eventVersion: 1,
+        data: { changes: [{ holderId: player, key: 'energy', value: 7 }], reveals: [], source: { kind: 'initial' } },
+      },
+    ],
+  }))
+  const facts = () =>
+    store.readEventsRange(address, 0, store.head(address).headSeq, [
+      'action.resolved',
+      'character.moved',
+      'status.updated',
+    ])
+  const before = facts()
+  expect(new Set(before.map(row => row.eventType))).toEqual(
+    new Set(['action.resolved', 'character.moved', 'status.updated']),
+  )
+  const head = await revoke()
+  expect(facts()).toEqual(before)
+  expect(new CharacterViewBuilder(store).rebuildAt(address, player, head).locationId).toBe('location:next')
+})
+
+it('invalidates cached nominations, stimulus and captured sources even for a stale read cutoff', async () => {
+  const { store, seq, address, memory, revoke, request } = await observationFixture()
+  const run = vi.fn()
+  const round = createSchedulerRound({
+    store,
+    address,
+    afterSeq: 0,
+    characterIds: [npc],
+    turn: { run },
+    signal: request.signal,
+    limits: { maximumWaves: 2, maximumNpcCalls: 4, maximumCallsPerCharacter: 2 },
+    allowConcurrent: true,
+    world: {} as never,
+    wakeupSources: [
+      {
+        id: 'observed',
+        nominate: ({ observations }) =>
+          observations.map(row => ({ characterId: row.characterId, stimulusSeqs: [row.seq] })),
+      },
+    ],
+  })
+  memory.synchronize(address, npc, seq, 'capture')
+  expect(memory.sources(address, npc, seq)).toHaveLength(1)
+  expect(round.observationsSince(0, seq)).toHaveLength(1)
+  expect(round.wakeups!()).toHaveLength(1)
+  const head = await revoke()
+  expect(round.observationsSince(0, seq)).toEqual([])
+  expect(round.observationSeqs(npc, 0, seq)).toEqual([])
+  expect(round.wakeups!()).toEqual([])
+  await expect(round.turn(npc, { stimulusSeqs: [seq], signal: request.signal, maxCalls: 1 })).rejects.toThrow()
+  expect(run).not.toHaveBeenCalled()
+  expect(memory.sources(address, npc, seq)).toEqual([])
+  memory.synchronize(address, npc, head, 'revoke')
+  expect(memory.sources(address, npc, head)).toEqual([])
+  expect(store.readEvents(address).find(e => e.seq === seq)?.eventType).toBe('observation.upsert')
+})
+
+async function takeOver(world: Awaited<ReturnType<typeof fixture>>) {
+  const { root, address } = world
+  const next = new WorldApplication({
+    worldPath: join(root, 'world.sqlite'),
+    sessionPath: join(root, 'session.sqlite'),
+    memoryPath: join(root, 'memory.sqlite'),
+    interactionPackages: [basicInteractionPackage],
+  })
+  cleanup.push(() => next.close())
+  const scope = await next.createInstanceScope()
+  await next.createExecutionEngine({ scope, address })
+  return next
+}
+
+it.each(['prepare', 'dispatch', 'submit', 'takeover', 'late', 'release', 'scope'] as const)(
+  'rejects a stale decision at %s',
+  async stage => {
+    const world = await observationFixture()
+    const { app, scope, address, store, seq, value, revoke } = world
+    const send = vi.fn(() => ({ decision: 'publish', segments: [{ type: 'speech', text: 'LATE' }] }))
+    const before = store.head(address)
+    const epoch = store.runtimeEpoch(address)!
+    await app.withExecutionResources({ scope, address }, async ({ createTurn }) => {
+      const turn = createTurn({
+        allowUnrelatedCommits: true,
+        loop: {
+          async run(activation) {
+            activation.prepare({ canPerform: false, continuation: false })
+            if (stage === 'prepare') await revoke()
+            if (stage === 'release') await app.release(address)
+            if (stage === 'scope') await scope.close()
+            if (stage === 'takeover') await takeOver(world)
+            const raw = await activation.decide()
+            if (stage === 'late') await takeOver(world)
+            if (stage === 'submit') await revoke()
+            await activation.submit(raw)
+            return 'published'
+          },
+        },
+        decide: async (_request, _signal, _retry, beforeCall) => {
+          if (stage === 'dispatch') await revoke()
+          beforeCall!()
+          return send()
+        },
+        rulebooks: (await import('@perspectra/core/kernel')).createCoreRulebookRegistry({
+          interactionPackages: [basicInteractionPackage],
+        }),
+      })
+      expect(await turn.run(npc, { stimulus: [value], stimulusSeqs: [seq] })).toMatchObject({
+        status: 'stale',
+        publicationCommitted: false,
+      })
+      if (stage === 'prepare') {
+        expect((await turn.run(npc, { focusObservationSeq: seq })).status).toBe('stale')
+        expect((await turn.run(npc, { stimulus: [value] })).status).toBe('stale')
+      }
+    })
+    expect(send).toHaveBeenCalledTimes(stage === 'submit' || stage === 'late' ? 1 : 0)
+    expect(store.head(address).headSeq).toBe(before.headSeq + Number(['prepare', 'dispatch', 'submit'].includes(stage)))
+    expect(store.runtimeEpoch(address)).toBe(epoch + Number(stage === 'takeover' || stage === 'late'))
+  },
+)
+
+it.each(['before', 'activate', 'reply', 'takeover', 'committed'] as const)(
+  'checks reflection evidence at %s',
+  async stage => {
+    const world = await observationFixture()
+    const { app, request, address, store, seq, memory, revoke } = world
+    const cycle = request.openCycle()
+    const control = cycle.control
+    const send = vi.fn(async () => {
+      if (stage === 'reply') await revoke()
+      if (stage === 'takeover') await takeOver(world)
+      return { updates: [{ kind: 'character-goal', status: 'active', evidenceSeq: seq, text: 'PRIVATE_GOAL' }] }
+    })
+    if (stage === 'before') await revoke()
+    const pending = new Map()
+    if (stage === 'before') pending.set(npc, { triggerSeq: seq, afterSeq: 0, anchors: [seq] })
+    await app.settleReflections({
+      address,
+      afterSeq: 0,
+      pending,
+      lastAttempted: new Map(),
+      remainingActivations: 1,
+      config: { triggers: [{ kind: 'conversation', actors: [npc], minimumObservations: 1 }], maxCallsPerCycle: 1 },
+      send,
+      control: {
+        cycleId: control.cycleId,
+        signal: control.signal,
+        observe: reason => control.observe(reason),
+        activate: async (id, run) => {
+          if (stage === 'activate') await revoke()
+          return control.activate(id, run)
+        },
+      },
+    })
+    expect(send).toHaveBeenCalledTimes(['before', 'activate'].includes(stage) ? 0 : 1)
+    const events = store.readEvents(address)
+    expect(events.filter(row => row.eventType === 'character.reflect')).toHaveLength(stage === 'committed' ? 1 : 0)
+    if (stage === 'committed') {
+      memory.synchronize(address, npc, store.head(address).headSeq, 'capture')
+      expect(JSON.stringify(memory.sources(address, npc, store.head(address).headSeq))).toContain('PRIVATE_GOAL')
+      const end = await revoke()
+      expect(memory.sources(address, npc, end)).toEqual([])
+      const { CognitionProjectionRebuilder } = await import('@perspectra/core/store')
+      expect(new CognitionProjectionRebuilder(store).characterFields(address, npc, end).goals).toEqual([])
+    }
+    request.close()
+  },
+)
+
+it('keeps independent fork and reader lifetimes, and fences a stale store even with a fresh lease', async () => {
+  const world = await observationFixture()
+  const { store, app, address, scope, root } = world
+  const child = { ...address, branchId: brandId('branch:independent', 'BranchId') }
+  const head = store.head(address)
+  const epoch = store.runtimeEpoch(address)!
+  store.forkBranch(address, child, head.headSeq)
+  const childScope = await app.createInstanceScope()
+  await app.createExecutionEngine({ scope: childScope, address: child })
+  expect(store.runtimeEpoch(address)).toBe(epoch)
+  const other = new WorldApplication({
+    worldPath: join(root, 'world.sqlite'),
+    memoryPath: join(root, 'memory.sqlite'),
+    sessionPath: join(root, 'session.sqlite'),
+    interactionPackages: [basicInteractionPackage],
+  })
+  cleanup.push(() => other.close())
+  expect(await other.head(address)).toEqual(head)
+  expect(store.runtimeEpoch(address)).toBe(epoch)
+  const old = await app.withExecutionResources({ scope, address }, async ({ store }) => store)
+  await other.createExecutionEngine({ scope: await other.createInstanceScope(), address })
+  expect(store.runtimeEpoch(address)).toBe(epoch + 1)
+  const leases = new WriterLeaseService(join(root, 'world.sqlite'))
+  const lease = leases.acquire(address, 'late')
+  try {
+    await expect(
+      old.commitRound({
+        address,
+        transactionId: brandId('late', 'TransactionId'),
+        roundId: brandId('late', 'InteractionRoundId'),
+        expectedHeadSeq: head.headSeq,
+        expectedTick: head.tick,
+        nextTick: head.tick + 1,
+        events: [{ eventType: 'observation.remove', eventVersion: 1, data: { id: 'private' } }],
+        outbox: [],
+        writerFencingToken: lease.fencingToken,
+        correlationId: 'late',
+      }),
+    ).rejects.toThrow('runtime expired')
+  } finally {
+    leases.release(address, 'late', lease.fencingToken)
+    leases.close()
+  }
+  expect(store.head(address)).toEqual(head)
+  expect(
+    await app.withExecutionResources({ scope: childScope, address: child }, async ({ store }) =>
+      store.runtimeGuard(child)(),
+    ),
+  ).toBe(true)
 })

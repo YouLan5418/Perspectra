@@ -149,7 +149,7 @@ export class WorldEventRuntime {
       policy: AsyncReceiptPolicy,
     ): Pick<WorldRoundEffects, 'events' | 'allowedMovers'>
   }
-  private readonly board = new NoticeBoard()
+  private readonly board = new NoticeBoard(() => this.store.revokedSources(this.address))
   private readonly commissions = new NoticeCommissions(this.board)
   private readonly occurrences = new Map<string, IndexedOccurrence>()
   private readonly checks = new Map<string, EventRuleCheck>()
@@ -710,7 +710,8 @@ export class WorldEventRuntime {
   pendingWakes(): EventWake[] {
     if (!this.hasWakeRules) return []
     this.index(this.store.head(this.address).headSeq)
-    return [...this.wakes.values()].filter(wake => wake.status === 'pending')
+    const revoked = this.store.revokedSources(this.address)
+    return [...this.wakes.values()].filter(wake => wake.status === 'pending' && !revoked.has(wake.observationSeq))
   }
   eligibleIdleWakes(): EventWake[] {
     const pending = this.pendingWakes().filter(wake => wake.idle)
@@ -754,8 +755,9 @@ export class WorldEventRuntime {
   }
   witnessedRules(actor: string, through: number): string[] {
     if (through > this.indexed) this.index(through)
+    const revoked = this.store.revokedSources(this.address)
     return [...this.occurrences.values()]
-      .filter(e => e.seq <= through && e.witnesses.some(w => w.id === actor))
+      .filter(e => e.seq <= through && e.witnesses.some(w => w.id === actor && !revoked.has(w.seq)))
       .map(e => e.ruleId)
   }
   reflectionOccurrences(through: number) {
@@ -834,7 +836,12 @@ export class WorldEventRuntime {
         snapshot => {
           this.index(snapshot.head.headSeq)
           const wake = this.wakes.get(key)
-          if (!wake || wake.status !== from) return undefined
+          if (
+            !wake ||
+            wake.status !== from ||
+            (to === 'claimed' && this.store.revokedSources(this.address).has(wake.observationSeq))
+          )
+            return undefined
           if (
             to === 'claimed' &&
             (currentCharacterLifecycle(snapshot.events, wake.recipient) !== 'active' ||
