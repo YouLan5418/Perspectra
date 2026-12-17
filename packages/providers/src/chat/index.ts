@@ -1,3 +1,4 @@
+export { withTurnDispatch, completeTurnTools, toolProtocolMode, type ToolProtocolMode } from './turn-proposal.ts'
 export { chatMessages, intentCall, operationSchemas, type ChatCall, type ChatMessage } from './wire.ts'
 export {
   ChatTransportError,

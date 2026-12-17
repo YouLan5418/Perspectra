@@ -1,3 +1,4 @@
+import { toolProtocolMode } from '../chat/turn-proposal.ts'
 import { transportSend } from './transport.ts'
 import {
   characterTurnCall,
@@ -85,10 +86,21 @@ export function officialLlmProvider(
           if (!preset) throw new TypeError('当前角色没有可调用的预设配置。')
           const projected = await presetContext(request as TurnRequest, preset, cast.playerId, signal)
           const locationId = (projected.context.scene as WorldJsonObject | undefined)?.locationId
+          const connection = options.models.characters[characterId]?.decision ?? options.models.default.decision
+          const mode =
+            projected.context.activity !== undefined || transport?.id === 'lens-scripted-transport'
+              ? 'legacy_single'
+              : toolProtocolMode(connection.toolProtocolMode)
           const prepared = presetCall(
-            (transport ? transport.instance.schemaMode === 'gateway' : models!.protocols.get(characterId) !== 'google')
-              ? gatewayTurnCall(projected)
-              : characterTurnCall(projected),
+            mode !== 'legacy_single' && (!transport || mode === 'batch_single')
+              ? gatewayTurnCall({ ...projected, toolProtocolMode: mode })
+              : (
+                    transport
+                      ? transport.instance.schemaMode === 'gateway'
+                      : models!.protocols.get(characterId) !== 'google'
+                  )
+                ? gatewayTurnCall(projected)
+                : characterTurnCall(projected),
             preset,
             projected,
             cast.playerName,

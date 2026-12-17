@@ -1,5 +1,6 @@
 import Ajv, { type ErrorObject } from 'ajv'
-import type { ChatCall } from '@perspectra/providers/chat'
+import { completeTurnTools, objectValue, type ChatCall } from '@perspectra/providers/chat'
+import { parseExpressionSegments } from '@perspectra/sdk/contracts'
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
 import { InvalidCharacterOutputError } from '@perspectra/core'
 
@@ -28,6 +29,93 @@ function fieldDiagnostic(error: ErrorObject): string {
   }
 }
 
+// Validate against the strict, current single-decision branches, never the flat gateway approximation.
+function proposalIssue(ajv: Ajv, call: ChatCall, schema: WorldJsonObject, raw: WorldJsonValue): string | undefined {
+  const value = objectValue(raw)
+  if (!value) return '请使用本步工具或显式 abstain。'
+  if (call.toolProtocolMode === 'batch_single' && value.decision !== undefined) {
+    const check = ajv.compile(schema)
+    if (check(value)) return
+    return 'decision 与字段不匹配。' + fieldDiagnostic(check.errors![0]!)
+  }
+  if (Object.keys(value).some(key => key !== 'ops' && key !== 'abstain')) return '只接受 abstain 或 ops。'
+  if (value.abstain === true) {
+    if (value.ops === undefined || (Array.isArray(value.ops) && !value.ops.length)) return
+    return 'abstain 与非空 ops 互斥。'
+  }
+  if (
+    (value.abstain !== false && value.abstain !== undefined) ||
+    !Array.isArray(value.ops) ||
+    !value.ops.length ||
+    value.ops.length > 16
+  )
+    return 'ops 应为 1 至 16 项的数组。'
+  const ids = new Set<string>()
+  let reading: boolean | undefined
+  let expressed = false
+  for (const [index, item] of value.ops.entries()) {
+    const op = objectValue(item)
+    const path = 'ops[' + index + ']' + (typeof op?.callId === 'string' ? ' callId=' + JSON.stringify(op.callId) : '')
+    if (!op) return path + ' 应为对象。'
+    const { kind, callId, ...fields } = op
+    if (callId !== undefined) {
+      if (typeof callId !== 'string' || !callId.trim() || ids.has(callId)) return path + '/callId 缺失或重复。'
+      ids.add(callId)
+    }
+    reading ??= kind === 'query'
+    if (reading !== (kind === 'query')) return path + '/kind 查询必须独立成批。'
+    if (kind === 'query') {
+      const query = call.tools?.find(
+        t => t.name === fields.tool && !['express', 'interact', 'move', 'retire_habit'].includes(t.name),
+      )
+      if (!query || Object.keys(fields).some(k => k !== 'tool' && k !== 'args') || !objectValue(fields.args))
+        return path + '/tool 或 args 无效。'
+      const check = ajv.compile(query.schema)
+      if (!check(fields.args)) return path + '/args' + fieldDiagnostic(check.errors![0]!)
+      continue
+    }
+    const decision =
+      kind === 'express'
+        ? 'publish'
+        : kind === 'world_action'
+          ? 'perform'
+          : kind === 'mind_op'
+            ? 'retire_habit'
+            : undefined
+    if (!decision || Object.hasOwn(fields, 'decision') || Object.hasOwn(fields, 'before'))
+      return path + '/kind 或工具参数无效。'
+    if (kind === 'mind_op' && fields.op !== 'retire_habit') return path + '/op 应为 retire_habit。'
+    const branch = (schema.oneOf as WorldJsonObject[]).find(b => {
+      const props = b.properties as WorldJsonObject
+      return (
+        objectValue(props.decision)?.const === decision &&
+        (decision !== 'perform' || objectValue(props.actionType)?.const === fields.actionType)
+      )
+    })
+    if (!branch) return path + '/kind 或 actionType 本步不可用。'
+    if (kind === 'express') expressed = true
+    if (kind === 'world_action' && expressed && !objectValue(branch.properties)?.before)
+      return path + '/kind 本步不允许行动前表达。'
+    const { op: _op, ...mind } = fields
+    const strict = ajv.compile(branch)
+    if (!strict({ decision, ...(kind === 'mind_op' ? mind : fields) })) {
+      const issues = strict.errors!.filter(e => e.keyword !== 'if' && e.keyword !== 'oneOf')
+      return path + ' ' + fieldDiagnostic(issues.find(e => e.keyword !== 'const') ?? strict.errors![0]!)
+    }
+    if (kind === 'express') {
+      try {
+        parseExpressionSegments(
+          fields.segments,
+          Number(objectValue(objectValue(branch.properties)?.segments)?.maxItems ?? 2000),
+        )
+      } catch (error) {
+        if (error instanceof TypeError) return path + '/segments ' + error.message
+        throw error
+      }
+    }
+  }
+}
+
 /** Shared schema-only retry; ordinary turns reserve its call, activities retain their existing handling.
  * Execution and permissions are still validated by the turn. */
 export async function decideWithFormatRetry(
@@ -39,6 +127,25 @@ export async function decideWithFormatRetry(
 ): Promise<WorldJsonValue> {
   const ajv = new Ajv({ strict: false, allErrors: true })
   const validate = ajv.compile(schema)
+  if (call.toolProtocolMode) {
+    for (let attempt = 0; ; attempt++) {
+      signal.throwIfAborted()
+      const raw = await decide(call)
+      signal.throwIfAborted()
+      const issue = proposalIssue(ajv, call, schema, raw)
+      if (!issue) {
+        const value = objectValue(raw)!
+        return value.decision !== undefined ? value : { abstain: value.abstain === true, ops: value.ops ?? [] }
+      }
+      completeTurnTools(signal, [], false, true)
+      if (attempt || !reserveRetry?.()) throw new InvalidCharacterOutputError('角色输出无效。' + issue)
+      call = {
+        ...call,
+        formatRepair: true,
+        messages: [...call.messages, { role: 'user', content: '上次整批未执行，请修正后重新提交。' + issue }],
+      }
+    }
+  }
   signal.throwIfAborted()
   const first = await decide(call)
   signal.throwIfAborted()

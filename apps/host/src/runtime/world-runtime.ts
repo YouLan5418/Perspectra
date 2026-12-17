@@ -40,7 +40,12 @@ import { readPacingPreference, writePacingPreference } from './pacing-preference
 import { StatusRuntime } from './status-runtime.ts'
 import { loadKnowledgeSource } from './knowledge-source.ts'
 import { assembleRoleplay, officialWorldOrder, type WorldComposition } from '../official-bundle.ts'
-import { RequestInspector, type ChatCallObservation, type ChatProvider } from '@perspectra/providers/chat'
+import {
+  completeTurnTools,
+  RequestInspector,
+  type ChatCallObservation,
+  type ChatProvider,
+} from '@perspectra/providers/chat'
 import { CreatorRecords, type CreatorRecordsQuery } from './creator-records.ts'
 import { type CreatorHistoryQuery } from './creator-history.ts'
 import { type CreatorInspectionQuery, type CreatorInspectionSnapshot } from './creator-inspection.ts'
@@ -2807,6 +2812,12 @@ export class WorldHostCore implements HostRuntime {
       const base = this.#gameplay.rulebooks(path)
       return bindTurn({
         loop: this.#characterLoop,
+        onReceipts: completeTurnTools,
+        batchEnabled: id => {
+          const { models } = this.#options
+          const mode = (models.characters[id] ?? models.default).decision.toolProtocolMode
+          return mode === 'batch_single' || mode === 'native_multi'
+        },
         onLoopFailure: (characterId, error) =>
           this.#reportPlugin(this.#options.plugins!.characterLoop!.id, characterId, error),
         publicationCharacters: this.#playSettings.publicationCharacters,

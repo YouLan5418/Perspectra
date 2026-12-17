@@ -12,7 +12,7 @@ import type {
   MemoryRequest,
 } from '@perspectra/sdk'
 import { CharacterPresetError } from '@perspectra/core'
-import { characterTurnCall, type ChatCall } from '@perspectra/providers/chat'
+import { withTurnDispatch, characterTurnCall, type ChatCall } from '@perspectra/providers/chat'
 import { decideWithFormatRetry } from './decision-format.ts'
 import {
   callPluginForValue,
@@ -73,10 +73,13 @@ export async function runDecision(
     if (simulated !== undefined) return simulated as WorldJsonValue
     signal.throwIfAborted()
     parts.spendCall()
-    return (await llm.send(characterId, call, request, signal)) as WorldJsonValue
+    const send = () => llm.send(characterId, call, request, signal)
+    return (await (call.toolProtocolMode
+      ? withTurnDispatch(signal, parts.checkPrepared, send)
+      : send())) as WorldJsonValue
   }
   const raw = await decideWithFormatRetry(
-    prepared,
+    simulated !== undefined && prepared.toolProtocolMode ? characterTurnCall(request) : prepared,
     decide,
     signal,
     characterTurnCall(request).schema,

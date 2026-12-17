@@ -27,6 +27,7 @@ import {
 import { rolePreset, type RolePreset } from './preset.ts'
 import type { ThinkingLevel } from './thinking.ts'
 import { objectValue, textValue } from './value.ts'
+import { nativeProposal, turnTranscript } from './turn-proposal.ts'
 import { intentCall, type ChatCall, type ChatMessage } from './wire.ts'
 
 /** What one call did, for a caller that shows or budgets its own provider traffic. Never content. */
@@ -129,7 +130,15 @@ interface DecisionTool {
   readonly schema: ChatCall['schema']
 }
 
-function context(messages: readonly ChatMessage[], protocol: ProviderProtocol, model: string, tool?: DecisionTool) {
+function context(
+  messages: readonly ChatMessage[],
+  protocol: ProviderProtocol,
+  model: string,
+  tools?: readonly DecisionTool[],
+  history: readonly Message[] = [],
+  contextIndex = -1,
+  repair = false,
+) {
   if (
     protocol !== 'openai' &&
     messages.filter(m => m.role === 'user' || m.role === 'assistant').at(-1)?.role !== 'user'
@@ -159,11 +168,28 @@ function context(messages: readonly ChatMessage[], protocol: ProviderProtocol, m
       } as AssistantMessage
     throw new TypeError('此协议不支持消息身份：' + message.role)
   })
+  // A repair already has the current user request in the transcript. Only append the correction.
+  if (history.length) {
+    const position =
+      contextIndex >= 0
+        ? contextIndex
+        : Math.max(
+            0,
+            converted.findLastIndex(m => m.role === 'user'),
+          )
+    converted.splice(position, repair && contextIndex >= 0 ? 1 : 0, ...history)
+  }
   return normalizeContext({
     messages: converted,
-    ...(tool === undefined
-      ? {}
-      : { tools: [{ name: tool.name, description: tool.description, parameters: tool.schema as never }] }),
+    ...(tools
+      ? {
+          tools: tools.map(tool => ({
+            name: tool.name,
+            description: tool.description,
+            parameters: tool.schema as never,
+          })),
+        }
+      : {}),
   })
 }
 
@@ -200,17 +226,19 @@ function decisionPayload(
   toolName: string,
   enabled: boolean,
   generation: RolePreset,
+  multi: boolean,
 ): Record<string, unknown> {
   const next = { ...payload }
   if (protocol === 'openai') {
     next.tool_choice =
-      enabled && usesDeepSeekThinking(model) ? 'auto' : { type: 'function', function: { name: toolName } }
+      multi || (enabled && usesDeepSeekThinking(model)) ? 'auto' : { type: 'function', function: { name: toolName } }
   } else if (protocol === 'anthropic') {
-    next.tool_choice = { type: 'auto', disable_parallel_tool_use: true }
+    next.tool_choice = multi ? { type: 'auto' } : { type: 'auto', disable_parallel_tool_use: true }
     const instruction = '\n请使用 ' + toolName + ' 工具返回本次决策；不要执行其他工具。'
-    next.system = Array.isArray(next.system)
-      ? [...next.system, { type: 'text', text: instruction }]
-      : String(next.system ?? '') + instruction
+    if (!multi)
+      next.system = Array.isArray(next.system)
+        ? [...next.system, { type: 'text', text: instruction }]
+        : String(next.system ?? '') + instruction
     if (generation.topP !== undefined) next.top_p = generation.topP
     if (generation.stop?.length) next.stop_sequences = generation.stop
     if (enabled) {
@@ -220,7 +248,9 @@ function decisionPayload(
   } else {
     next.config = {
       ...(next.config as Record<string, unknown>),
-      toolConfig: { functionCallingConfig: { mode: 'ANY', allowedFunctionNames: [toolName] } },
+      toolConfig: {
+        functionCallingConfig: multi ? { mode: 'AUTO' } : { mode: 'ANY', allowedFunctionNames: [toolName] },
+      },
       ...(generation.topP === undefined ? {} : { topP: generation.topP }),
       ...(generation.frequencyPenalty === undefined ? {} : { frequencyPenalty: generation.frequencyPenalty }),
       ...(generation.presencePenalty === undefined ? {} : { presencePenalty: generation.presencePenalty }),
@@ -257,14 +287,14 @@ function sdkUsage(message: AssistantMessage, exchange: Exchange): InspectedUsage
   }
 }
 /** Shapes the assembled answer as content blocks the request inspector already reads; signatures are not kept. */
-function inspected(message: AssistantMessage): Record<string, unknown> {
+function inspected(message: AssistantMessage, privateTranscript: boolean): Record<string, unknown> {
   return {
     content: message.content.flatMap((block): Record<string, unknown>[] =>
       block.type === 'text'
         ? [{ type: 'text', text: block.text }]
         : block.type === 'toolCall'
           ? [{ type: 'tool_use', id: block.id, name: block.name, input: toolArguments(block) }]
-          : block.redacted
+          : privateTranscript || block.redacted
             ? []
             : [{ type: 'thinking', thinking: block.thinking }],
     ),
@@ -272,9 +302,24 @@ function inspected(message: AssistantMessage): Record<string, unknown> {
   }
 }
 
-function payloadOf(message: AssistantMessage, toolName: string): WorldJsonValue {
+function payloadOf(message: AssistantMessage, toolName: string, prepared: ChatCall): WorldJsonValue {
   const calls = message.content.filter(block => block.type === 'toolCall')
+  if (prepared.toolProtocolMode === 'native_multi') {
+    if (calls.length)
+      return nativeProposal(
+        calls.map(call => ({ id: call.id, name: call.name, arguments: toolArguments(call) })),
+        prepared.tools ?? [],
+      )
+    const text = message.content
+      .map(block => (block.type === 'text' ? block.text : ''))
+      .join('')
+      .trim()
+    return !text || text === 'abstain' || text === '"abstain"' || /^\{\s*"abstain"\s*:\s*true\s*\}$/.test(text)
+      ? { abstain: true, ops: [] }
+      : text
+  }
   if (calls.length) {
+    if (prepared.toolProtocolMode && (calls.length !== 1 || calls[0]!.name !== toolName)) return null
     if (calls.length !== 1 || calls[0]!.name !== toolName) throw new ChatTransportError('模型须返回一次指定工具调用。')
     return toolArguments(calls[0]!)
   }
@@ -468,6 +513,15 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
     kind: ChatCallObservation['kind'],
     signal?: AbortSignal,
   ): Promise<WorldJsonValue> {
+    const multi = prepared.toolProtocolMode === 'native_multi'
+    const transcript =
+      prepared.toolProtocolMode && signal
+        ? turnTranscript(
+            signal,
+            cacheKey + ':' + prepared.inspection?.characterId + ':' + prepared.toolProtocolMode,
+            prepared,
+          )
+        : undefined
     const reflection = prepared.purpose === 'reflection'
     const generation = kind === 'character' && !reflection ? preset : {}
     if (
@@ -545,6 +599,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
           ? {}
           : { fetch: observingFetch(options.fetch ?? globalThis.fetch, exchange, options.onAttempt) }),
         onPayload: raw => {
+          transcript?.check?.()
           const payload = promptCachePayload(
             decisionPayload(
               model,
@@ -553,31 +608,52 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
               toolName,
               enabled,
               generation,
+              multi,
             ),
             protocol,
             kind === 'character' ? cacheMode : 'passive',
             cacheKey,
           )
-          if (!reflection) inspectionId = options.inspector?.begin(payload, inspection, messages, modelId)
+          // The wire history contains opaque signatures and private reasoning. Inspect only the logical request.
+          if (!reflection)
+            inspectionId = options.inspector?.begin(
+              transcript ? { model: modelId, messages, tools: payload.tools ?? prepared.tools } : payload,
+              inspection,
+              messages,
+              modelId,
+            )
           return payload
         },
       }
       const message = (assembled = await APIS[protocol]()
         .streamSimple(
           model,
-          context(messages, protocol, modelId, {
-            name: toolName,
-            description: prepared.description,
-            schema: prepared.schema,
-          }),
+          context(
+            messages,
+            protocol,
+            modelId,
+            multi
+              ? prepared.tools
+              : [
+                  {
+                    name: toolName,
+                    description: prepared.description,
+                    schema: prepared.schema,
+                  },
+                ],
+            transcript?.history,
+            sources.findIndex(source => source.source === 'context'),
+            prepared.formatRepair,
+          ),
           streamOptions,
         )
         .result())
       if (message.stopReason === 'error' || message.stopReason === 'aborted') throw failure(message, exchange)
       if (message.stopReason === 'length') throw new ChatTransportError('模型输出超过 token 上限。')
-      const payload = payloadOf(message, toolName)
+      transcript?.append(message)
+      const payload = payloadOf(message, toolName, prepared)
       const usage = sdkUsage(message, exchange)
-      options.inspector?.finish(inspectionId, 'ok', elapsed(), inspected(message), {
+      options.inspector?.finish(inspectionId, 'ok', elapsed(), inspected(message, !!transcript), {
         httpStatus: exchange.httpStatus ?? 200,
         ...(usage ? { usage } : {}),
       })
@@ -595,17 +671,23 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
     } catch (error: unknown) {
       const answered = assembled !== undefined && assembled.stopReason !== 'error' && assembled.stopReason !== 'aborted'
       const usage = answered ? sdkUsage(assembled!, exchange) : undefined
-      options.inspector?.finish(inspectionId, 'failed', elapsed(), answered ? inspected(assembled!) : undefined, {
-        ...(usage ? { usage } : {}),
-        ...(exchange.httpStatus === undefined ? {} : { httpStatus: exchange.httpStatus }),
-        failure: signal?.aborted
-          ? 'cancelled'
-          : exchange.httpStatus !== undefined && exchange.httpStatus >= 400
-            ? 'http'
-            : answered
-              ? 'invalid_envelope'
-              : 'transport',
-      })
+      options.inspector?.finish(
+        inspectionId,
+        'failed',
+        elapsed(),
+        answered ? inspected(assembled!, !!transcript) : undefined,
+        {
+          ...(usage ? { usage } : {}),
+          ...(exchange.httpStatus === undefined ? {} : { httpStatus: exchange.httpStatus }),
+          failure: signal?.aborted
+            ? 'cancelled'
+            : exchange.httpStatus !== undefined && exchange.httpStatus >= 400
+              ? 'http'
+              : answered
+                ? 'invalid_envelope'
+                : 'transport',
+        },
+      )
       options.onCall?.({
         ...(exchange.httpAttempts === undefined ? {} : { httpAttempts: exchange.httpAttempts }),
         usageReported:

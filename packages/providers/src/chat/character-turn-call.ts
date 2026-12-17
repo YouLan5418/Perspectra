@@ -23,6 +23,7 @@ export const characterDecisionPrinciples =
 /** Reuse the existing definition-derived parameter schemas; only the decision shape changes. */
 export function characterTurnCall(request: {
   readonly context: WorldJsonObject
+  readonly toolProtocolMode?: import('./turn-proposal.ts').ToolProtocolMode
   readonly continuation: boolean
   readonly canPerform?: boolean
   readonly expressionOnly?: boolean
@@ -92,6 +93,22 @@ export function characterTurnCall(request: {
     (canRetire
       ? 'context.mindPolicies.activeHabits 是你自己的习惯。若想停用其中一项，可选择 retire_habit，填写 habitId，可附当前版本 expectedVersion 和私下的理由 reason。停用后本次结束，不公开发言。'
       : '')
+  const multi =
+    request.context.activity === undefined &&
+    (request.toolProtocolMode === 'native_multi' || request.toolProtocolMode === 'batch_single')
+  const instructions = multi
+    ? (request.toolProtocolMode === 'native_multi'
+        ? '按意图顺序调用工具。publish 对应 express，perform 对应 move 或 interact。沉默时仅返回 abstain。'
+        : '使用 {ops:[...]} 依次提交，或 {abstain:true}。kind 为 express（segments、scope、addresseeIds）、world_action（actionType、parameters）' +
+          (canRetire ? '、mind_op（op 为 retire_habit，填写 habitId）' : '') +
+          '。') +
+      '最多 16 项。被拒绝、移动或活动改变时停止余项。' +
+      (request.context.turnLimits ? '本步剩余次数见 context.turnLimits。' : '') +
+      (request.canExpressBeforeAction ? '行动前可以先表达。' : '同批不能在受控行动前表达。') +
+      (canPerform ? '受控行动只可从 context.affordances 选择。' : '当前不能移动或执行交互。') +
+      (request.context.turnQueries ? '只读查询单独成批，等待结果再决定。batch 模式使用 kind=query、tool、args。' : '') +
+      (request.canContinueAfterPublish ? '发表后仍可重新决定。' : '')
+    : turnInstructions
   const prepared: ChatCall = {
     schema: {
       type: 'object',
@@ -220,7 +237,7 @@ export function characterTurnCall(request: {
             : '一次激活最多尝试两次重要交互；turnInstructions 说明本步不能 perform 时，只能 publish 或 abstain。') +
           'perform 只能选 context.affordances 列出的目的地和交互，其他值会被规则拒绝。表达不能改变受控状态或替别人决定反应。',
       },
-      { role: 'user', content: characterRequestText(request, turnInstructions) },
+      { role: 'user', content: characterRequestText(request, instructions) },
     ],
   }
   if (beforeAction) {

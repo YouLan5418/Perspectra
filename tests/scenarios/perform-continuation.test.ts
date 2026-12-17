@@ -22,7 +22,10 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { brandId, hashWorldJson, type WorldEventDraft, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { createCoreRulebookRegistry, currentEntityState, currentLocation } from '@perspectra/core/kernel'
 import { CharacterRuntimeAvailabilityService, WorldStore, WriterLeaseService } from '@perspectra/core/store'
-import { characterTurnCall } from '@perspectra/providers/chat'
+import { startFakeProvider } from '../support/fake-provider.ts'
+import { executeWorldRound } from '../../packages/core/src/application/world-round-execution.ts'
+import { observationSource } from '../../packages/core/src/application/deferred-work.ts'
+import { characterTurnCall, completeTurnTools, createChatProvider } from '@perspectra/providers/chat'
 import { CharacterTurn, type CharacterTurnRequest } from '../../packages/core/src/application/character-turn.ts'
 import { frozenInteractionWorld, basicInteractionPackage } from '../fixtures/frozen-interaction-world.ts'
 import { decideWithFormatRetry } from '../../apps/host/src/runtime/decision-format.ts'
@@ -194,6 +197,10 @@ function fixture(
     beforeActionExpression?: boolean
     allowUnrelatedCommits?: boolean
     onCommitted?: () => Promise<void>
+    loop?: ConstructorParameters<typeof CharacterTurn>[0]['loop']
+    queries?: NonNullable<ConstructorParameters<typeof CharacterTurn>[0]['queries']>
+    onReceipts?: NonNullable<ConstructorParameters<typeof CharacterTurn>[0]['onReceipts']>
+    resolveAction?: NonNullable<ConstructorParameters<typeof CharacterTurn>[0]['resolveAction']>
   } = {},
 ) {
   const directory = mkdtempSync(join(tmpdir(), 'perform-prototype-'))
@@ -1330,3 +1337,153 @@ it('keeps local interaction versions numeric, and leaves a wrong version to the 
   expect(await stale.turn.run(npc)).toMatchObject({ performResult: { status: 'rejected' } })
   expect(currentEntityState(stale.store.readEvents(stale.address), 'entity:cup')?.holderId).not.toBe(npc)
 })
+
+const sayOp = { kind: 'express', segments: repairedSpeech.segments }
+const takeOp = { kind: 'world_action', actionType: 'interact', parameters: take.parameters }
+const moveOp = { kind: 'world_action', actionType: 'move', parameters: { locationId: 'location:next' } }
+
+it.each([
+  { ops: [sayOp, { ...sayOp, segments: [] }] },
+  { ops: [sayOp], abstain: true },
+  { ops: [sayOp, { kind: 'query', tool: 'look', args: {} }] },
+])('preflights the whole batch before any write', async batch => {
+  const f = fixture(async () => batch)
+  const head = f.store.head(f.address)
+  expect(await f.turn.run(npc)).toMatchObject({ status: 'failed', failure: 'invalid_output' })
+  expect(f.store.head(f.address)).toEqual(head)
+})
+
+it.each([
+  { ops: [moveOp, moveOp], ticks: 0, statuses: ['rejected', 'rejected'], reason: 'conflicting_moves' },
+  { ops: [takeOp, takeOp], ticks: 1, statuses: ['accepted', 'rejected'], reason: 'budget_exceeded' },
+  { ops: [sayOp, moveOp, sayOp], ticks: 2, statuses: ['accepted', 'accepted', 'skipped'], reason: 'scene_changed' },
+  {
+    ops: [sayOp, { ...takeOp, parameters: { ...take.parameters, bindingId: 'missing' } }, sayOp],
+    ticks: 2,
+    statuses: ['accepted', 'rejected', 'skipped'],
+    reason: undefined,
+  },
+  {
+    ops: [{ ...sayOp, scope: 'private', addresseeIds: ['character:player'] }, sayOp],
+    ticks: 1,
+    statuses: ['rejected', 'skipped'],
+    reason: 'SPEECH_RECIPIENT_UNREACHABLE',
+  },
+])(
+  'adjudicates a batch in order with $ticks committed rounds and $reason',
+  async ({ ops, ticks, statuses, reason }) => {
+    const receipts: WorldJsonObject[] = []
+    const f = fixture(async r => (r.continuation ? { decision: 'abstain' } : { ops }), playerElsewhere, {
+      beforeActionExpression: true,
+      onReceipts: (_, rows) => receipts.push(...rows),
+    })
+    const head = f.store.head(f.address)
+    const result = await f.turn.run(npc, { maxModelCalls: 2 })
+    expect(result).toMatchObject({ calls: 2, status: 'abstained' })
+    expect(result.asOfWorldSeq).toBe(f.store.head(f.address).headSeq)
+    expect(receipts.map(r => r.status)).toEqual(statuses)
+    if (reason) expect(receipts.at(-1)?.reason).toBe(reason)
+    expect(f.store.head(f.address).tick - head.tick).toBe(ticks)
+    expect(f.store.readEvents(f.address).filter(e => e.eventType === 'action.resolved')).toHaveLength(ticks)
+  },
+)
+
+it('stops after a publication commits an activity revision, without rolling back the publication', async () => {
+  const receipts: WorldJsonObject[] = []
+  const f = fixture(async r => (r.continuation ? { decision: 'abstain' } : { ops: [sayOp, sayOp] }), [], {
+    onReceipts: (_, rows) => receipts.push(...rows),
+    resolveAction: async ({ actionId }, _, resolve) => {
+      const accepted = resolve()
+      return {
+        ...accepted,
+        events: [
+          ...accepted.events,
+          {
+            eventType: 'activity.updated',
+            eventVersion: 1,
+            data: {
+              activityKey: 'test',
+              operation: 'onPublished',
+              actionId: actionId!,
+              actorId: npc,
+              state: { id: 'instance', revision: 2, game: { active: true } },
+            },
+          },
+        ],
+      }
+    },
+  })
+  const head = f.store.head(f.address)
+  await f.turn.run(npc)
+  expect(receipts).toMatchObject([{ status: 'accepted' }, { status: 'skipped', reason: 'context_changed' }])
+  expect(f.store.head(f.address).tick).toBe(head.tick + 1)
+  expect(f.store.readEvents(f.address).filter(e => e.eventType === 'character.speak')).toHaveLength(1)
+})
+
+it.each([true, false])(
+  'revalidates query sources before sending the next native step (withdrawn=%s)',
+  async withdraw => {
+    const source = {
+      eventType: 'observation.upsert',
+      eventVersion: 1,
+      data: { id: 'query-input', value: { observerId: npc, content: { text: 'AUTHORIZED_SOURCE' } } },
+    }
+    let first = true
+    const server = await startFakeProvider('openai', () => {
+      if (!first) return { text: 'abstain' }
+      first = false
+      return { thinking: 'PRIVATE_CHAIN', calls: [{ name: 'look', args: {} }] }
+    })
+    const chat = createChatProvider({ protocol: 'openai', endpoint: new URL(server.endpoint), model: 'fixture' })
+    const f = fixture(
+      async (request, signal) => chat.decide(gatewayTurnCall({ ...request, toolProtocolMode: 'native_multi' }), signal),
+      [source],
+      {
+        onReceipts: completeTurnTools,
+        queries: new Map([
+          [
+            'look',
+            {
+              schema: { type: 'object' },
+              description: 'look',
+              async read() {
+                return { value: 'QUERY_DATA', sourceRefs: [observationSource(f.store.readEvents(f.address).at(-1)!)] }
+              },
+            },
+          ],
+        ]),
+        loop: {
+          async run(a) {
+            a.prepare({ continuation: false, canPerform: false })
+            await a.submit(await a.decide())
+            await executeWorldRound({ ...f, owner: 'between-steps' }, () => ({
+              authority: { source: 'test' },
+              events: withdraw
+                ? [{ eventType: 'observation.remove', eventVersion: 1, data: { id: 'query-input' } }]
+                : [
+                    {
+                      ...source,
+                      data: { id: 'later', value: { observerId: npc, content: { text: 'NEW_OBSERVATION' } } },
+                    },
+                  ],
+            }))
+            a.prepare({ continuation: true, canPerform: false })
+            await a.submit(await a.decide())
+            return 'abstained'
+          },
+        },
+      },
+    )
+    try {
+      const result = await f.turn.run(npc, { maxModelCalls: 2 })
+      expect(result).toMatchObject({ calls: 2, status: 'abstained' })
+      const body = JSON.stringify(server.calls[1]!.body)
+      if (withdraw) expect(body).not.toMatch(/PRIVATE_CHAIN|QUERY_DATA|AUTHORIZED_SOURCE|tool_call_id/)
+      else
+        for (const text of ['PRIVATE_CHAIN', 'QUERY_DATA', 'AUTHORIZED_SOURCE', 'NEW_OBSERVATION', 'tool_call_id'])
+          expect(body).toContain(text)
+    } finally {
+      await server.close()
+    }
+  },
+)

@@ -210,6 +210,30 @@ export async function presetOutput(
   maximumCharacters = 2000,
 ): Promise<WorldJsonValue> {
   const decision = object(raw)
+  if (Array.isArray(decision?.ops)) {
+    const ops: WorldJsonValue[] = []
+    for (const item of decision.ops) {
+      const op = object(item)
+      if (op?.kind !== 'express') {
+        ops.push(item)
+        continue
+      }
+      const { kind: _kind, callId: _callId, ...fields } = op
+      if (Object.keys(fields).some(key => !['segments', 'scope', 'addresseeIds'].includes(key))) return raw
+      // Invalid originals go to the whole-proposal validator, never through a text rewrite.
+      try {
+        parseExpressionSegments(fields.segments, maximumCharacters)
+      } catch (error) {
+        if (error instanceof TypeError) return raw
+        throw error
+      }
+      const cleaned = object(
+        await presetOutput({ decision: 'publish', ...fields }, preset, signal, expression, maximumCharacters),
+      )!
+      ops.push({ ...op, segments: cleaned.segments! })
+    }
+    return { ...decision, ops }
+  }
   if (decision?.decision === 'perform' && decision.before !== undefined) {
     const before = object(decision.before)
     if (!before || Object.keys(before).some(key => !['segments', 'scope', 'addresseeIds'].includes(key)))

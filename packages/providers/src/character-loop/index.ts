@@ -9,12 +9,14 @@ export const officialCharacterLoop: CharacterLoopInstance = {
     let modelCallLimit = activation.maxModelCalls
     let performedAttempts = 0
     let afterPublication = false
+    let queried = false
     let retriedPublication = false
     for (let step = activation.continuation ? 1 : 0; step < maximumSteps; step += 1) {
       activation.signal.throwIfAborted()
       if (activation.calls >= modelCallLimit) return 'budget_exhausted'
       const remaining = modelCallLimit - activation.calls
       const canPerform =
+        performedAttempts < Math.max(1, maxCalls - 1) &&
         remaining >= 2 &&
         !activation.continuation &&
         (continuing
@@ -22,7 +24,7 @@ export const officialCharacterLoop: CharacterLoopInstance = {
           : step === 0 || (step === 1 && maxCalls === 3))
       const canContinueAfterPublish = continuing && step === 0 && remaining >= 3
       activation.prepare({
-        continuation: step !== 0 || retriedPublication,
+        continuation: step !== 0 || retriedPublication || queried,
         canPerform,
         ...(continuing ? { canContinueAfterPublish, ...(afterPublication ? { afterPublication: true } : {}) } : {}),
       })
@@ -33,7 +35,23 @@ export const officialCharacterLoop: CharacterLoopInstance = {
         activation.calls + 1 > modelCallLimit
       )
         return 'budget_exhausted'
-      const submitted = await activation.submit(raw)
+      const submitted = (await activation.submit(raw)) as Awaited<ReturnType<typeof activation.submit>> & {
+        readStep?: boolean
+        exhausted?: boolean
+        controlledAttempts?: number
+        needsDecision?: boolean
+      }
+      if (submitted.readStep) {
+        if (submitted.exhausted) return 'budget_exhausted'
+        queried = true
+        step--
+        continue
+      }
+      if (submitted.needsDecision && step + 1 < maximumSteps && activation.calls < modelCallLimit) {
+        performedAttempts += submitted.controlledAttempts ?? 0
+        afterPublication = false
+        continue
+      }
       if (submitted.decision === 'abstain') return 'abstained'
       const publicationLimit = activation.maxModelCalls === Infinity ? maxCalls : activation.maxModelCalls
       if (submitted.publicationRejected && !retriedPublication && activation.calls < publicationLimit) {
@@ -50,7 +68,7 @@ export const officialCharacterLoop: CharacterLoopInstance = {
         }
         return submitted.status === 'accepted' ? 'published' : 'failed'
       }
-      performedAttempts += 1
+      performedAttempts += submitted.controlledAttempts ?? 1
       afterPublication = false
     }
     return 'budget_exhausted'

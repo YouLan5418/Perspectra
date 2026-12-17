@@ -11,12 +11,14 @@ import {
   type RolePreset,
   type RolePresetMapping,
   type ThinkingLevel,
+  type ToolProtocolMode,
   type PromptCacheMode,
 } from '@perspectra/providers/chat'
 import type { CharacterId } from '@perspectra/sdk/contracts'
 
 /** One resolved call target. The key is the only credential, and it stays inside this package's providers. */
 export interface LlmModel {
+  readonly toolProtocolMode?: ToolProtocolMode
   readonly cacheMode?: PromptCacheMode
   readonly protocol: ProviderProtocol
   readonly endpoint: string

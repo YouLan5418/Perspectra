@@ -1,3 +1,5 @@
+import { keys, turnProposal, refusals, queryStep, type Receipt, type TurnQuery } from './turn-proposal.ts'
+import { assertObservationSources } from './deferred-work.ts'
 import { branchScope } from '../store/world-store.ts'
 import { reserveOrder } from './logical-order.ts'
 import { mindContext, retirement } from './mind-policy.ts'
@@ -113,10 +115,6 @@ function withAudienceHints(stimulus: readonly WorldJsonObject[], characterId: Ch
   })
 }
 
-function keys(value: WorldJsonObject, allowed: readonly string[]): void {
-  if (Object.keys(value).some(key => !allowed.includes(key))) throw new TypeError('unexpected decision field')
-}
-
 /** One isolated activation, not a scheduler.
  * Uses the existing Rulebook, atomic WorldStore commit, scene audiences and character observations.
  * Intermediate model work is ephemeral; a committed operation is never rolled back for a failed reply.
@@ -130,6 +128,10 @@ export class CharacterTurn {
 
   constructor(
     private readonly options: {
+      readonly batchEnabled?: (characterId: CharacterId) => boolean
+      readonly queries?: ReadonlyMap<string, TurnQuery>
+      readonly maxReadSteps?: number
+      readonly onReceipts?: (signal: AbortSignal, receipts: readonly WorldJsonObject[], invalidate: boolean) => void
       readonly instanceSignal?: AbortSignal
       readonly loop: CharacterLoopInstance
       readonly onLoopFailure?: (characterId: CharacterId, error: unknown) => void
@@ -189,6 +191,14 @@ export class CharacterTurn {
         options.activationTimeoutMs > 600000)
     )
       throw new RangeError('invalid activation timeout')
+    if (options.maxReadSteps !== undefined && (!Number.isSafeInteger(options.maxReadSteps) || options.maxReadSteps < 0))
+      throw new RangeError('invalid read step limit')
+    for (const name of options.queries?.keys() ?? [])
+      if (
+        !/^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$/.test(name) ||
+        ['express', 'move', 'interact', 'retire_habit'].includes(name)
+      )
+        throw new TypeError('invalid query name')
     parseExpressionSegments([{ type: 'speech', text: 'x' }], options.publicationCharacters ?? 2000)
     const stored = options.store.readManifest(options.address)
     if (stored === undefined || (stored.manifest as WorldJsonObject).schemaVersion !== 10) {
@@ -310,6 +320,11 @@ export class CharacterTurn {
     let calls = 0
     let performResult: WorldJsonObject | undefined
     let mindOpsCommitted = 0
+    let controlledAttempts = 0,
+      readSteps = 0
+    const maxReadSteps = this.options.maxReadSteps ?? 2
+    let previousReceipts: readonly WorldJsonObject[] | undefined
+    let checkContinuation: (() => boolean) | undefined
     let controlledCommittedEver = false
     let publicationCommittedEver = false
     let lastDecision: LastDecisionOutcome | undefined
@@ -442,6 +457,12 @@ export class CharacterTurn {
         const view =
           initialView ?? this.#view.readFieldsFromEvents(this.options.address, characterId, head.headSeq, history)
         let scene = this.#scene.decideFromEvents(this.options.address, characterId, history, head.headSeq)
+        const { store, address } = this.options
+        if (checkContinuation && !checkContinuation()) {
+          previousReceipts = undefined
+          checkContinuation = undefined
+          this.options.onReceipts?.(signal, [], true)
+        }
         const offered = rules.affordances(ruleContext)
         const expressionOnly = options.expressionOnly || options.publicationOnly
         const conversationChoices =
@@ -570,6 +591,27 @@ export class CharacterTurn {
           context = { ...context, ...this.options.projectGameplayContext(history, characterId) }
         const policies = mindContext(this.options, history, characterId)
         if (policies.mindPolicies) context = { ...context, ...policies }
+        const batchEnabled = context.activity === undefined && this.options.batchEnabled?.(characterId) === true
+        const remainingActions = Math.max(1, (options.maxCalls ?? 2) - 1) - controlledAttempts
+        if (batchEnabled) {
+          context = {
+            ...context,
+            turnLimits: {
+              worldActions: canPerform ? remainingActions : 0,
+              mindOps: 4 - mindOpsCommitted,
+              readSteps: Math.max(0, maxReadSteps - readSteps),
+            },
+          }
+        }
+        const queries = this.options.queries
+        if (queries?.size && context.activity === undefined) {
+          context = {
+            ...context,
+            turnQueries: [...queries].map(([name, { description, schema }]) => ({ name, description, schema })),
+            remainingReadSteps: Math.max(0, maxReadSteps - readSteps),
+          }
+        }
+        if (previousReceipts) context = { ...context, operationReceipts: previousReceipts }
         const latestResult = publicationFailure ?? performResult
         const resultEventRefs = latestResult?.eventRefs
         const resultSeq = Array.isArray(resultEventRefs) ? resultEventRefs.at(-1) : undefined
@@ -617,54 +659,119 @@ export class CharacterTurn {
         }
         checkPrepared = () => {
           assertLive()
-          if (!isCurrent()) throw new ActivationStopped('stale')
+          if (!isCurrent() || (checkContinuation && !checkContinuation())) throw new ActivationStopped('stale')
         }
         pendingRequest = request
         pendingSubmit = async (raw: unknown): Promise<CharacterLoopSubmission> => {
-          let controlledCommitted = false
-          assertLive()
-          if (!isCurrent()) throw new ActivationStopped('stale')
+          checkPrepared()
           modelFailure = 'invalid_output'
-          let decision: WorldJsonObject
-          let action: { actionType: string; parameters: WorldJsonValue }
-          let beforeAction: { actionType: string; parameters: WorldJsonValue } | undefined
+          let controlledCommitted = false
           let rejectedPublication: WorldJsonObject | undefined
+          let decision: WorldJsonObject
+          let proposal: ReturnType<typeof turnProposal>
+          type Action = { actionType: string; parameters: WorldJsonValue }
+          type Write = { action: Action } | { change: ReturnType<typeof retirement> }
+          let writes: Write[]
+          const silent = {
+            decision: 'abstain',
+            status: 'accepted',
+            controlledCommitted: false,
+            publicationRejected: false,
+          } as const
+          const priorMind = mindOpsCommitted
+          const priorAttempts = controlledAttempts
+          let reset = false
+          const receipts: Receipt[] = []
+          const audience = JSON.stringify([scene.sceneId, scene.observerIds])
+          const authorizedSources = view.observations.map(row => row.sourceSeq)
+          const stillAuthorized = () => {
+            if (!this.#current(prefix)) return false
+            const seq = store.head(address).headSeq
+            const events = store.readEventPrefix(address, seq)
+            const revoked = store.revokedSources(address)
+            const now = this.#scene.decideFromEvents(address, characterId, events, seq)
+            return (
+              currentCharacterLifecycle(events, characterId) === 'active' &&
+              !authorizedSources.some(seq => revoked.has(seq)) &&
+              audience === JSON.stringify([now.sceneId, now.observerIds]) &&
+              !events.slice(prefix.headSeq).some(event => event.eventType === 'activity.updated')
+            )
+          }
+          const finish = (summary: CharacterLoopSubmission, extra: WorldJsonObject = {}): CharacterLoopSubmission => {
+            const results = receipts.map((receipt, i) => ({
+              ...receipt,
+              ...(proposal.ops[i]?.callId ? { callId: proposal.ops[i]!.callId } : {}),
+            }))
+            const batch = decision.decision === undefined
+            const tracked = batch || batchEnabled
+            if (tracked && !reset && !stillAuthorized()) reset = true
+            previousReceipts = tracked
+              ? reset
+                ? receipts.map(({ status }) => ({ status }))
+                : structuredClone(results)
+              : undefined
+            checkContinuation = tracked && !reset ? stillAuthorized : undefined
+            this.options.onReceipts?.(signal, results, reset)
+            return {
+              ...summary,
+              ...(mindOpsCommitted > priorMind ? { mindOpsCommitted: mindOpsCommitted - priorMind } : {}),
+              ...(batch ? { receipts: results, controlledAttempts: controlledAttempts - priorAttempts, ...extra } : {}),
+            }
+          }
           try {
             decision = object(structuredClone(raw))
+            const batch = decision.decision === undefined
+            if (batch && context.activity !== undefined) throw new TypeError('activity requires a single decision')
+            proposal = turnProposal(decision, request.canExpressBeforeAction === true)
             this.options.validateDecision?.(decision, request)
-            if (decision.decision === 'retire_habit') {
-              keys(decision, ['decision', 'habitId', 'expectedVersion', 'reason'])
-              if (expressionOnly || context.activity !== undefined) throw new TypeError('habit retirement unavailable')
-              const change = retirement(characterId, policies, decision)
-              modelFailure = undefined
-              return decisionOrder().run(async () => {
-                const { store, address, leases } = this.options
-                await commitMindPolicy({ store, address, leases, signal }, ({ head }) => {
-                  // Revalidate the offered version and its grants under the writer lease.
-                  checkPrepared()
-                  return { ...change, retiredAtLogicalTime: store.logicalTime(address, head.headSeq) }
-                })
-                mindOpsCommitted++
-                lastDecision = { decision: 'abstain', mindOpsCommitted: 1 }
-                progress()
-                const ownPrefix = store.head(address).headSeq
-                await this.options.onCommitted?.()
-                options.onCommitted?.(asOfWorldSeq!, ownPrefix)
-                return {
-                  decision: 'abstain',
-                  status: 'accepted',
-                  controlledCommitted: false,
-                  publicationRejected: false,
-                  mindOpsCommitted: 1,
-                } as const
-              })
-            }
-            if (decision.decision === 'abstain') {
-              keys(decision, ['decision'])
+            if (proposal.abstain) {
               lastDecision = { decision: 'abstain' }
               progress()
               modelFailure = undefined
-              return { decision: 'abstain', status: 'accepted', controlledCommitted: false, publicationRejected: false }
+              return finish(silent)
+            }
+            if (proposal.ops[0]?.kind === 'query') {
+              const epoch = store.runtimeEpoch(address)
+              const readSignal = AbortSignal.any([
+                signal,
+                ...(this.options.instanceSignal ? [this.options.instanceSignal] : []),
+              ])
+              const reads = proposal.ops.map(op => {
+                const handler = queries?.get(String(op.tool))
+                if (!handler || epoch === undefined) throw new TypeError('query unavailable')
+                return async () => {
+                  const answer = await handler.read({
+                    actorId: characterId,
+                    branchId: address.branchId,
+                    asOfWorldSeq: prefix.headSeq,
+                    runtimeEpoch: epoch,
+                    args: object(op.args),
+                    signal: readSignal,
+                  })
+                  assertLive()
+                  if (!answer.sourceRefs.length) throw new Error('query requires authorized sources')
+                  assertObservationSources(history, store.revokedSources(address), characterId, answer.sourceRefs)
+                  canonicalizeWorldJson(answer.value)
+                  return structuredClone(answer.value)
+                }
+              })
+              modelFailure = undefined
+              order?.release()
+              order = undefined
+              const exhausted = readSteps >= maxReadSteps || calls >= (options.maxModelCalls ?? Infinity)
+              if (exhausted) for (const _op of reads) receipts.push({ status: 'rejected', reason: 'budget_exceeded' })
+              else {
+                readSteps++
+                try {
+                  receipts.push(...(await queryStep(reads, readSignal)))
+                } catch (error) {
+                  if (readSignal.aborted && error === readSignal.reason) assertLive()
+                  throw error
+                }
+                assertLive()
+                if (!stillAuthorized()) throw new ActivationStopped('stale')
+              }
+              return finish(silent, { readStep: true, exhausted })
             }
             const publication = (expression: WorldJsonObject) => {
               keys(expression, ['segments', 'scope', 'addresseeIds'])
@@ -692,18 +799,20 @@ export class CharacterTurn {
               }
               return { actionType: 'speak', parameters: { segments, scope, addresseeIds } }
             }
-            if (decision.decision === 'publish') {
-              keys(decision, ['decision', 'segments', 'scope', 'addresseeIds'])
-              const { decision: _decision, ...expression } = decision
-              action = publication(expression)
-            } else if (decision.decision === 'perform' && canPerform) {
-              keys(decision, ['decision', 'actionType', 'parameters', 'before'])
-              if (decision.actionType !== 'move' && decision.actionType !== 'interact')
-                throw new TypeError('unsupported operation')
-              const parameters = object(decision.parameters)
+            writes = proposal.ops.map((op): Write => {
+              const { kind, callId: _id, ...fields } = op
+              if (kind === 'mind_op') {
+                if (expressionOnly || context.activity !== undefined)
+                  throw new TypeError('habit retirement unavailable')
+                return { change: retirement(characterId, policies, fields) }
+              }
+              if (kind === 'express') return { action: publication(fields) }
+              if (op.kind !== 'world_action' || !canPerform)
+                throw new TypeError('operation budget exhausted; publish or abstain only')
+              const { parameters, actionType } = op
               if (
                 expressionOnly &&
-                (decision.actionType !== 'interact' ||
+                (actionType !== 'interact' ||
                   !conversationChoices.some(
                     choice =>
                       choice.bindingId === parameters.bindingId &&
@@ -714,282 +823,323 @@ export class CharacterTurn {
                 throw new TypeError('operation not offered in this conversation')
               keys(
                 parameters,
-                decision.actionType === 'move'
-                  ? ['locationId']
-                  : ['targetRef', 'bindingId', 'definitionRef', 'arguments'],
+                actionType === 'move' ? ['locationId'] : ['targetRef', 'bindingId', 'definitionRef', 'arguments'],
               )
-              action = { actionType: decision.actionType, parameters }
-              if (decision.before !== undefined) {
-                if (!request.canExpressBeforeAction) throw new TypeError('pre-action expression unavailable')
-                beforeAction = publication(object(decision.before))
-              }
-            } else throw new TypeError('operation budget exhausted; publish or abstain only')
+              return { action: { actionType, parameters } }
+            })
           } catch (error) {
             if (error instanceof TypeError || (error instanceof DOMException && error.name === 'DataCloneError'))
               throw new InvalidCharacterOutputError('invalid character decision', { cause: error })
             throw error
           }
           modelFailure = undefined
-          const committed = await decisionOrder().run(async () => {
-            if (hasDueEffects(this.options)) await settleDueEffects({ ...this.options, signal })
-            assertLive()
-            if (!isCurrent()) return false
-            lease = this.options.leases.acquire(this.options.address, ownerId, 30_000)
+          // A repair can spend the last model call after canPerform was prepared.
+          const canObserveResult = calls < (options.maxModelCalls ?? Infinity)
+          const denied = refusals(
+            proposal,
+            canObserveResult || decision.decision !== undefined ? remainingActions : 0,
+            4 - mindOpsCommitted,
+          )
+          let ownPrefix: number | undefined
+          const currentWrite = () =>
+            ownPrefix === undefined ? isCurrent() : this.#current(prefix) && store.head(address).headSeq === ownPrefix
+          const commitAction = async (action: Action, index: number) => {
+            lease = this.options.leases.acquire(address, ownerId, 30_000)
             try {
-              let ownPrefix: number | undefined
-              let lastStatus: 'accepted' | 'rejected' = 'rejected'
-              const actions = beforeAction === undefined ? [action] : [beforeAction, action]
-              for (const [index, action] of actions.entries()) {
-                assertLive()
-                // Resolve and grant audiences at the latest prefix, never at a speculative model prefix.
-                const latest = this.options.store.head(this.options.address)
-                if (latest.headSeq !== head.headSeq || latest.eventHash !== head.eventHash)
-                  history = this.options.store.readEventPrefix(this.options.address, latest.headSeq)
-                head = latest
-                // The head may advance between the earlier freshness check and acquiring the lease.
-                // Recheck while holding the lease before using the latest prefix to resolve this output.
-                if (ownPrefix === undefined ? !isCurrent() : head.headSeq !== ownPrefix) return false
-                ruleContext = { ...ruleContext, events: history, asOfWorldSeq: head.headSeq }
-                scene = this.#scene.decideFromEvents(this.options.address, characterId, history, head.headSeq)
-                this.options.validateDecision?.(decision, request)
-                // The next event position is unique within a branch. A public action ID must
-                // not fingerprint private arguments, a hidden actor or the hash of a private prefix.
-                const participantId = deterministicId('character-turn', {
-                  address: this.options.address,
-                  nextSeq: head.headSeq + 1,
-                })
-                const roundId = brandId(
-                  `${participantId}:${attemptId}${beforeAction !== undefined && index === 0 ? ':before' : ''}`,
-                  'InteractionRoundId',
-                )
-                // An interrupted external dispatch can leave an intent without advancing the head.
-                // Never associate a new resolution at that position with the old receipt.
-                let actionId = `${roundId}:action`
-                if (action.actionType === 'interact') {
-                  let dispatch = 0
-                  while (this.options.store.externalAction(this.options.address, actionId))
-                    actionId = `${roundId}:action:${++dispatch}`
-                }
-                const actionStartedAt = new Date().toISOString(),
-                  actionStarted = performance.now()
-                const actionContext = { ...ruleContext, action, roundId, actionId }
-                const resolve = () => rules.resolve(actionContext)
-                const resolution = this.options.resolveAction
-                  ? await this.options.store.withExternalActionFence(
-                      this.options.address,
-                      lease.fencingToken,
-                      () => this.options.resolveAction!(actionContext, signal, resolve),
-                      signal,
-                    )
-                  : resolve()
-                assertLive()
-                if (this.options.store.head(this.options.address).headSeq !== head.headSeq)
-                  throw new Error('World changed while awaiting an external action; do not repeat the external effect')
-                if (action.actionType === 'speak' && resolution.reason === 'SPEECH_RECIPIENT_UNREACHABLE') {
-                  rejectedPublication = { action, status: resolution.status, reason: resolution.reason }
-                }
-                const events: WorldEventDraft[] = [...resolution.events]
-                const moves =
-                  resolution.status === 'accepted'
-                    ? moveEffects({
-                        scene: this.#scene,
-                        address: this.options.address,
-                        events: history,
-                        headSeq: head.headSeq,
-                        drafts: resolution.events,
-                      })
-                    : { transitions: [], moved: [] }
-                events.push(...moves.transitions)
-                events.push({
-                  eventType: 'action.resolved',
-                  eventVersion: 1,
-                  data: {
-                    roundId,
-                    actionId,
-                    participantId,
-                    actorId: characterId,
-                    actionType: action.actionType,
-                    sourceRole: 'agent',
-                    order: 0,
-                    accepted: resolution.status === 'accepted',
-                    reason: resolution.reason ?? null,
-                    ...(resolution.rejection === undefined ? {} : { rejection: resolution.rejection }),
-                  },
-                })
-                const audience = this.#scene.audienceForAction(
-                  this.options.address,
-                  characterId,
-                  history,
-                  head.headSeq,
-                  {
-                    scope: resolution.observationScope?.scope ?? 'scene_public',
-                    ...(resolution.observationScope?.recipientIds === undefined
-                      ? {}
-                      : {
-                          recipientIds: resolution.observationScope.recipientIds.map(id => brandId(id, 'CharacterId')),
-                        }),
-                  },
-                )
-                const speech = resolution.events.find(event => event.eventType === 'character.speak')
-                const transfer = actorTransfer(actionId, resolution.events)
-
-                // The same move reaches both scenes, but neither scene alone grants the whole route.
-                // Only her own move action carries her route: when another action's result moved her, such as an
-                // activity operation that sends the party home, those she arrives among see her come, never the
-                // action itself, so her move is recorded like any other mover's below.
-                const ownMove = action.actionType === 'move'
-                const route = movementRoute(
-                  this.#scene,
-                  this.options.address,
-                  resolution.events.find(
-                    event =>
-                      ownMove &&
-                      event.eventType === 'character.moved' &&
-                      object(event.data).characterId === characterId,
-                  ),
-                  { events: history, asOfSeq: head.headSeq },
-                  { events: withDrafts(history, events), asOfSeq: head.headSeq + events.length },
-                )
-                const arrived =
-                  route === undefined
-                    ? []
-                    : this.#scene.audienceForAction(
-                        this.options.address,
-                        characterId,
-                        withDrafts(history, events),
-                        head.headSeq + events.length,
-                      ).fullContentCharacterIds
-                const feedback = (this.options.executionResult ?? characterExecutionResult)({
-                  manifest: this.#manifest,
-                  events: withDrafts(history, resolution.events),
+              assertLive()
+              // Resolve and grant audiences at the latest prefix, never at a speculative model prefix.
+              const latest = this.options.store.head(this.options.address)
+              if (latest.headSeq !== head.headSeq || latest.eventHash !== head.eventHash)
+                history = this.options.store.readEventPrefix(this.options.address, latest.headSeq)
+              head = latest
+              // The head may advance between the earlier freshness check and acquiring the lease.
+              // Recheck while holding the lease before using the latest prefix to resolve this output.
+              if (!currentWrite()) throw new ActivationStopped('stale')
+              ruleContext = { ...ruleContext, events: history, asOfWorldSeq: head.headSeq }
+              scene = this.#scene.decideFromEvents(this.options.address, characterId, history, head.headSeq)
+              this.options.validateDecision?.(decision, request)
+              // The next event position is unique within a branch. A public action ID must
+              // not fingerprint private arguments, a hidden actor or the hash of a private prefix.
+              const participantId = deterministicId('character-turn', {
+                address: this.options.address,
+                nextSeq: head.headSeq + 1,
+              })
+              const roundId = brandId(
+                `${participantId}:${attemptId}${decision.before !== undefined && index === 0 ? ':before' : ''}`,
+                'InteractionRoundId',
+              )
+              // An interrupted external dispatch can leave an intent without advancing the head.
+              // Never associate a new resolution at that position with the old receipt.
+              let actionId = `${roundId}:action`
+              if (action.actionType === 'interact') {
+                let dispatch = 0
+                while (this.options.store.externalAction(this.options.address, actionId))
+                  actionId = `${roundId}:action:${++dispatch}`
+              }
+              const actionStartedAt = new Date().toISOString(),
+                actionStarted = performance.now()
+              const actionContext = { ...ruleContext, action, roundId, actionId }
+              const resolve = () => rules.resolve(actionContext)
+              const resolution = this.options.resolveAction
+                ? await this.options.store.withExternalActionFence(
+                    this.options.address,
+                    lease.fencingToken,
+                    () => this.options.resolveAction!(actionContext, signal, resolve),
+                    signal,
+                  )
+                : resolve()
+              assertLive()
+              if (this.options.store.head(this.options.address).headSeq !== head.headSeq)
+                throw new Error('World changed while awaiting an external action; do not repeat the external effect')
+              if (action.actionType === 'speak' && resolution.reason === 'SPEECH_RECIPIENT_UNREACHABLE') {
+                rejectedPublication = { action, status: resolution.status, reason: resolution.reason }
+              }
+              const events: WorldEventDraft[] = [...resolution.events]
+              const moves =
+                resolution.status === 'accepted'
+                  ? moveEffects({
+                      scene: this.#scene,
+                      address: this.options.address,
+                      events: history,
+                      headSeq: head.headSeq,
+                      drafts: resolution.events,
+                    })
+                  : { transitions: [], moved: [] }
+              events.push(...moves.transitions)
+              events.push({
+                eventType: 'action.resolved',
+                eventVersion: 1,
+                data: {
+                  roundId,
+                  actionId,
+                  participantId,
                   actorId: characterId,
+                  actionType: action.actionType,
+                  sourceRole: 'agent',
+                  order: 0,
+                  accepted: resolution.status === 'accepted',
+                  reason: resolution.reason ?? null,
+                  ...(resolution.rejection === undefined ? {} : { rejection: resolution.rejection }),
+                },
+              })
+              const audience = this.#scene.audienceForAction(this.options.address, characterId, history, head.headSeq, {
+                scope: resolution.observationScope?.scope ?? 'scene_public',
+                ...(resolution.observationScope?.recipientIds === undefined
+                  ? {}
+                  : {
+                      recipientIds: resolution.observationScope.recipientIds.map(id => brandId(id, 'CharacterId')),
+                    }),
+              })
+              const speech = resolution.events.find(event => event.eventType === 'character.speak')
+              const transfer = actorTransfer(actionId, resolution.events)
+
+              // The same move reaches both scenes, but neither scene alone grants the whole route.
+              // Only her own move action carries her route: when another action's result moved her, such as an
+              // activity operation that sends the party home, those she arrives among see her come, never the
+              // action itself, so her move is recorded like any other mover's below.
+              const ownMove = action.actionType === 'move'
+              const route = movementRoute(
+                this.#scene,
+                this.options.address,
+                resolution.events.find(
+                  event =>
+                    ownMove && event.eventType === 'character.moved' && object(event.data).characterId === characterId,
+                ),
+                { events: history, asOfSeq: head.headSeq },
+                { events: withDrafts(history, events), asOfSeq: head.headSeq + events.length },
+              )
+              const arrived =
+                route === undefined
+                  ? []
+                  : this.#scene.audienceForAction(
+                      this.options.address,
+                      characterId,
+                      withDrafts(history, events),
+                      head.headSeq + events.length,
+                    ).fullContentCharacterIds
+              const feedback = (this.options.executionResult ?? characterExecutionResult)({
+                manifest: this.#manifest,
+                events: withDrafts(history, resolution.events),
+                actorId: characterId,
+                action,
+                status: resolution.status,
+                reason: resolution.reason ?? null,
+              })
+              const observed = actionObservations({
+                roundId,
+                actionId,
+                actorId: characterId,
+                actionType: action.actionType,
+                status: resolution.status,
+                audience: {
+                  fullContentCharacterIds: [...audience.fullContentCharacterIds, ...arrived, characterId],
+                  occurrenceOnlyCharacterIds: audience.occurrenceOnlyCharacterIds,
+                },
+                ...(route === undefined ? {} : { route }),
+                shared: {
+                  ...('observationMetadata' in feedback && feedback.observationMetadata !== undefined
+                    ? { resultMetadata: feedback.observationMetadata }
+                    : {}),
+                  ...(speech === undefined ? {} : { speech: speech.data }),
+                  ...(transfer === undefined ? {} : { interaction: transfer.data }),
+                },
+                perObserver: observerId => ({
+                  resultDescription: String(feedback.description).replaceAll(
+                    '你',
+                    observerId === characterId ? '你' : '行动者',
+                  ),
+                }),
+                playerBindings: this.#manifest.playerBindings,
+              })
+              // Those a rule moved along with the actor, such as a follower, are seen going and coming too.
+              const others = otherMoverObservations({
+                scene: this.#scene,
+                address: this.options.address,
+                roundId,
+                actionId,
+                actorId: ownMove ? characterId : undefined,
+                moved: moves.moved,
+                before: { events: history, asOfSeq: head.headSeq },
+                after: { events: withDrafts(history, events), asOfSeq: head.headSeq + events.length },
+                playerBindings: this.#manifest.playerBindings,
+                observationId: (moverId, observerId) =>
+                  deterministicId('observation:moved-character', { roundId, actionId, moverId, observerId }),
+              })
+              events.push(...observed.events, ...others.events)
+              const outbox = [...observed.outbox, ...others.outbox]
+              events.push({
+                eventType: 'world.tick-advanced',
+                eventVersion: 1,
+                data: { tick: head.tick + 1, roundId },
+              })
+              assertLive()
+              await this.options.store.commitRound({
+                address: this.options.address,
+                transactionId: brandId(`${roundId}:commit`, 'TransactionId'),
+                roundId,
+                expectedHeadSeq: head.headSeq,
+                expectedTick: head.tick,
+                nextTick: head.tick + 1,
+                events,
+                outbox,
+                writerFencingToken: lease.fencingToken,
+                correlationId: ownerId,
+                // This experiment does not fabricate a legacy batch Authority or provider-replay receipt.
+                authority: {
+                  actorId: characterId,
+                  actionId,
                   action,
                   status: resolution.status,
                   reason: resolution.reason ?? null,
-                })
-                const observed = actionObservations({
-                  roundId,
-                  actionId,
-                  actorId: characterId,
-                  actionType: action.actionType,
-                  status: resolution.status,
-                  audience: {
-                    fullContentCharacterIds: [...audience.fullContentCharacterIds, ...arrived, characterId],
-                    occurrenceOnlyCharacterIds: audience.occurrenceOnlyCharacterIds,
-                  },
-                  ...(route === undefined ? {} : { route }),
-                  shared: {
-                    ...('observationMetadata' in feedback && feedback.observationMetadata !== undefined
-                      ? { resultMetadata: feedback.observationMetadata }
-                      : {}),
-                    ...(speech === undefined ? {} : { speech: speech.data }),
-                    ...(transfer === undefined ? {} : { interaction: transfer.data }),
-                  },
-                  perObserver: observerId => ({
-                    resultDescription: String(feedback.description).replaceAll(
-                      '你',
-                      observerId === characterId ? '你' : '行动者',
-                    ),
-                  }),
-                  playerBindings: this.#manifest.playerBindings,
-                })
-                // Those a rule moved along with the actor, such as a follower, are seen going and coming too.
-                const others = otherMoverObservations({
-                  scene: this.#scene,
-                  address: this.options.address,
-                  roundId,
-                  actionId,
-                  actorId: ownMove ? characterId : undefined,
-                  moved: moves.moved,
-                  before: { events: history, asOfSeq: head.headSeq },
-                  after: { events: withDrafts(history, events), asOfSeq: head.headSeq + events.length },
-                  playerBindings: this.#manifest.playerBindings,
-                  observationId: (moverId, observerId) =>
-                    deterministicId('observation:moved-character', { roundId, actionId, moverId, observerId }),
-                })
-                events.push(...observed.events, ...others.events)
-                const outbox = [...observed.outbox, ...others.outbox]
-                events.push({
-                  eventType: 'world.tick-advanced',
-                  eventVersion: 1,
-                  data: { tick: head.tick + 1, roundId },
-                })
-                assertLive()
-                await this.options.store.commitRound({
-                  address: this.options.address,
-                  transactionId: brandId(`${roundId}:commit`, 'TransactionId'),
-                  roundId,
-                  expectedHeadSeq: head.headSeq,
-                  expectedTick: head.tick,
-                  nextTick: head.tick + 1,
-                  events,
-                  outbox,
-                  writerFencingToken: lease.fencingToken,
-                  correlationId: ownerId,
-                  // This experiment does not fabricate a legacy batch Authority or provider-replay receipt.
-                  authority: {
-                    actorId: characterId,
-                    actionId,
-                    action,
-                    status: resolution.status,
-                    reason: resolution.reason ?? null,
-                    resolutionAuthority: ruleContext.resolutionAuthority,
-                  },
-                })
-                if (action.actionType !== 'speak') {
-                  controlledCommitted = true
-                  controlledCommittedEver = true
-                  performResult = {
-                    operationId: actionId,
-                    action,
-                    status: resolution.status,
-                    reason: resolution.reason ?? null,
-                    eventRefs: resolution.events.map((_, index) => head.headSeq + index + 1),
-                    ...(resolution.rejection === undefined ? {} : { rejection: resolution.rejection }),
-                  }
-                }
-                if (action.actionType === 'speak' && resolution.status === 'accepted') publicationCommittedEver = true
-                lastDecision = {
-                  decision: action.actionType === 'speak' ? 'publish' : 'perform',
-                  status: resolution.status,
-                  controlledCommitted,
-                  publicationRejected: rejectedPublication !== undefined,
-                }
-                progress()
-                ownPrefix = this.options.store.head(this.options.address).headSeq
-                this.options.onTrace?.('action', characterId, decisionId, {
-                  actionId,
-                  action: action as unknown as WorldJsonObject,
+                  resolutionAuthority: ruleContext.resolutionAuthority,
+                },
+              })
+              if (action.actionType !== 'speak') {
+                controlledAttempts++
+                controlledCommitted = true
+                controlledCommittedEver = true
+                performResult = {
+                  operationId: actionId,
+                  action,
                   status: resolution.status,
                   reason: resolution.reason ?? null,
-                  afterSeq: head.headSeq,
+                  eventRefs: resolution.events.map((_, index) => head.headSeq + index + 1),
                   ...(resolution.rejection === undefined ? {} : { rejection: resolution.rejection }),
-                  headSeq: ownPrefix,
-                  startedAt: actionStartedAt,
-                  durationMs: Math.round(performance.now() - actionStarted),
-                  eventRefs: events.map((_, index) => head.headSeq + index + 1),
-                })
-                await this.options.onCommitted?.()
-                options.onCommitted?.(asOfWorldSeq!, ownPrefix)
-                lastStatus = resolution.status
-                if (resolution.status !== 'accepted' && action.actionType === 'speak') return resolution.status
+                }
               }
-              return lastStatus
+              if (action.actionType === 'speak' && resolution.status === 'accepted') publicationCommittedEver = true
+              lastDecision = {
+                decision: action.actionType === 'speak' ? 'publish' : 'perform',
+                status: resolution.status,
+                controlledCommitted,
+                publicationRejected: rejectedPublication !== undefined,
+              }
+              progress()
+              ownPrefix = this.options.store.head(this.options.address).headSeq
+              this.options.onTrace?.('action', characterId, decisionId, {
+                actionId,
+                action: action as unknown as WorldJsonObject,
+                status: resolution.status,
+                reason: resolution.reason ?? null,
+                afterSeq: head.headSeq,
+                ...(resolution.rejection === undefined ? {} : { rejection: resolution.rejection }),
+                headSeq: ownPrefix,
+                startedAt: actionStartedAt,
+                durationMs: Math.round(performance.now() - actionStarted),
+                eventRefs: events.map((_, index) => head.headSeq + index + 1),
+              })
+              await this.options.onCommitted?.()
+              options.onCommitted?.(asOfWorldSeq!, ownPrefix)
+              if (action.actionType === 'speak' && resolution.status === 'accepted') published = true
+              return {
+                status: resolution.status,
+                ...(resolution.reason ? { reason: resolution.reason } : {}),
+              } satisfies Receipt
             } finally {
-              this.options.leases.release(this.options.address, ownerId, lease.fencingToken)
+              this.options.leases.release(address, ownerId, lease.fencingToken)
               lease = undefined
             }
-          })
-          if (committed === false) throw new ActivationStopped('stale')
-          publicationFailure = rejectedPublication
-          if (controlledCommitted) publicationFailure = undefined
-          if (action.actionType === 'speak' && committed === 'accepted') published = true
-          return {
-            decision: action.actionType === 'speak' ? 'publish' : 'perform',
-            status: committed,
+          }
+          let stop: string | undefined
+          const apply = async () => {
+            if (hasDueEffects(this.options)) await settleDueEffects({ ...this.options, signal })
+            for (const [index, write] of writes.entries()) {
+              if (stop) {
+                receipts.push({ status: 'skipped', reason: stop })
+                continue
+              }
+              if (denied[index]) {
+                receipts.push({ status: 'rejected', reason: denied[index]! })
+                continue
+              }
+              assertLive()
+              if (!currentWrite()) throw new ActivationStopped('stale')
+              if ('change' in write) {
+                await commitMindPolicy({ store, address, leases: this.options.leases, signal }, snapshot => {
+                  assertLive()
+                  if (!currentWrite()) throw new ActivationStopped('stale')
+                  const change = retirement(
+                    characterId,
+                    mindContext(this.options, snapshot.events, characterId),
+                    write.change,
+                  )
+                  return { ...change, retiredAtLogicalTime: store.logicalTime(address, snapshot.head.headSeq) }
+                })
+                mindOpsCommitted++
+                ownPrefix = store.head(address).headSeq
+                if (!controlledCommitted && !receipts.some(row => row.status === 'accepted' && row.kind === 'express'))
+                  lastDecision = { decision: 'abstain', mindOpsCommitted: mindOpsCommitted - priorMind }
+                progress()
+                await this.options.onCommitted?.()
+                options.onCommitted?.(asOfWorldSeq!, ownPrefix)
+                receipts.push({ status: 'accepted', kind: 'mind_op' })
+              } else {
+                const receipt = await commitAction(write.action, index)
+                receipts.push({ ...receipt, kind: proposal.ops[index]!.kind })
+                if (receipt.status === 'rejected') stop = receipt.reason ?? 'prior_rejected'
+                else if (write.action.actionType === 'move') stop = 'scene_changed'
+              }
+              if (index + 1 < writes.length && !stillAuthorized()) {
+                reset = true
+                stop ??= 'context_changed'
+              }
+            }
+          }
+          if (denied.every(Boolean)) for (const reason of denied) receipts.push({ status: 'rejected', reason: reason! })
+          else await decisionOrder().run(apply)
+          publicationFailure = controlledCommitted ? undefined : rejectedPublication
+          const last = receipts.findLast(row => row.status !== 'skipped' && row.kind !== 'mind_op')
+          const summary: CharacterLoopSubmission = {
+            decision: controlledCommitted
+              ? 'perform'
+              : receipts.some(row => row.kind === 'express')
+                ? 'publish'
+                : 'abstain',
+            status: last?.status === 'rejected' ? 'rejected' : 'accepted',
             controlledCommitted,
             publicationRejected: rejectedPublication !== undefined,
           }
+          return finish(summary, { needsDecision: !!stop || denied.some(Boolean) })
         }
         return structuredClone(request)
       }
@@ -1012,6 +1162,7 @@ export class CharacterTurn {
           exclusive(async () => {
             if (!pendingRequest) throw new Error('prepare a character request before deciding')
             checkPrepared()
+            if (calls >= (options.maxModelCalls ?? Infinity)) throw new CharacterLoopError('model budget exhausted')
             const request = structuredClone(pendingRequest)
             decisionOrder()
             decisionId = randomUUID()
@@ -1026,7 +1177,8 @@ export class CharacterTurn {
               signal,
               () => {
                 assertLive()
-                if (repaired || reserveFormatRetry?.() === false) return false
+                if (repaired || calls >= (options.maxModelCalls ?? Infinity) || reserveFormatRetry?.() === false)
+                  return false
                 repaired = true
                 calls += 1
                 progress()

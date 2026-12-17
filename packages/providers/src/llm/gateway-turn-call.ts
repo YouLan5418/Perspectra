@@ -1,7 +1,8 @@
 // JSON Schema conditionals use a data property named `then`, not a Promise method.
 /* oxlint-disable unicorn/no-thenable */
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
-import { characterTurnCall } from '@perspectra/providers/chat'
+import { proposalCall } from '../chat/turn-proposal.ts'
+import { characterTurnCall, type ChatCall } from '@perspectra/providers/chat'
 
 /** Equal bounds avoid this gateway returning a single numeric const or enum as a string. Host validation stays strict. */
 function equalBounds(value: WorldJsonValue): WorldJsonValue {
@@ -60,7 +61,7 @@ export function gatewayTurnCall(request: Parameters<typeof characterTurnCall>[0]
           return { ...publish, required: ['segments'], properties }
         })()
       : undefined
-  return {
+  const flat: ChatCall = {
     ...prepared,
     schema: {
       type: 'object',
@@ -155,4 +156,8 @@ export function gatewayTurnCall(request: Parameters<typeof characterTurnCall>[0]
       },
     },
   }
+  const mode = request.toolProtocolMode
+  if (request.context.activity !== undefined || !mode || mode === 'legacy_single') return flat
+  const proposal = proposalCall(flat, mode, request.context)
+  return { ...proposal, schema: equalBounds(proposal.schema) as WorldJsonObject }
 }

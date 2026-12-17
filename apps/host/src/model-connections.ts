@@ -1,5 +1,7 @@
 import {
   providerHeaders,
+  toolProtocolMode,
+  type ToolProtocolMode,
   providerProtocol,
   supportedThinkingLevels,
   type ProviderProtocol,
@@ -13,6 +15,7 @@ import { randomUUID } from 'node:crypto'
 
 /** One remembered provider address. Its key lives in the OS credential store, never here. */
 export interface ModelConnection {
+  toolProtocolMode?: ToolProtocolMode
   cacheMode?: PromptCacheMode
   id: string
   name: string
@@ -57,7 +60,11 @@ export function modelEndpoint(endpoint: string, protocol: ProviderProtocol): URL
 
 export function modelConnection(value: unknown): ModelConnection {
   const data = record(value, '连接无效。')
-  if (Object.keys(data).some(key => !['id', 'name', 'protocol', 'endpoint', 'cacheMode'].includes(key)))
+  if (
+    Object.keys(data).some(
+      key => !['id', 'name', 'protocol', 'endpoint', 'cacheMode', 'toolProtocolMode'].includes(key),
+    )
+  )
     throw new Error('连接包含不支持的字段。')
   if (typeof data.id !== 'string' || !/^[a-f0-9-]{36}$/.test(data.id)) throw new Error('连接标识无效。')
   if (typeof data.name !== 'string' || !data.name.trim() || data.name.trim().length > 80)
@@ -72,6 +79,7 @@ export function modelConnection(value: unknown): ModelConnection {
     name: data.name.trim(),
     protocol,
     endpoint: endpoint.href,
+    ...(data.toolProtocolMode === undefined ? {} : { toolProtocolMode: toolProtocolMode(data.toolProtocolMode) }),
     ...(data.cacheMode === undefined ? {} : { cacheMode }),
   }
 }
@@ -242,6 +250,7 @@ export function brokenModels(models: InstanceModels, connections: readonly Model
 }
 
 export interface ResolvedModel {
+  toolProtocolMode?: ToolProtocolMode
   cacheMode?: PromptCacheMode
   connectionId: string
   protocol: ProviderProtocol
@@ -266,6 +275,7 @@ function resolved(
     protocol: connection.protocol,
     endpoint: connection.endpoint,
     model: target.model,
+    ...(withThinking && connection.toolProtocolMode ? { toolProtocolMode: connection.toolProtocolMode } : {}),
     ...(withThinking && connection.cacheMode !== undefined ? { cacheMode: connection.cacheMode } : {}),
     ...(withThinking && target.thinkingLevel !== undefined ? { thinkingLevel: target.thinkingLevel } : {}),
   }
@@ -312,6 +322,7 @@ export function modelEnvironment(
 
 /** One fully resolved call target as the game process uses it; the key is only ever held in memory. */
 export interface RuntimeModel {
+  readonly toolProtocolMode?: ToolProtocolMode
   readonly cacheMode?: PromptCacheMode
   readonly protocol: ProviderProtocol
   readonly endpoint: string
@@ -343,6 +354,9 @@ export function runtimeRoleModels(roles: unknown, apiKeys: unknown): RuntimeRole
       protocol,
       endpoint: endpoint.href,
       model: modelId(data.model),
+      ...(withThinking && data.toolProtocolMode !== undefined
+        ? { toolProtocolMode: toolProtocolMode(data.toolProtocolMode) }
+        : {}),
       ...(withThinking && data.cacheMode !== undefined ? { cacheMode } : {}),
       ...(withThinking && data.thinkingLevel !== undefined ? { thinkingLevel: thinkingLevel(data.thinkingLevel) } : {}),
       ...(typeof key === 'string' && key ? { apiKey: key } : {}),

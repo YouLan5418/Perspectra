@@ -88,7 +88,7 @@ async function fixture() {
     const result = await turn.run(options.actor ?? actorId, { expressionOnly: !!options.expressionOnly })
     return { result, submission, context }
   }
-  return { ...input, input, habit, source, publish, run }
+  return { ...input, input, habit, source, publish, run, availability }
 }
 
 it('locks v1 in v10 and denies Genesis, direct and due-effect forgeries', async () => {
@@ -239,3 +239,96 @@ it('refuses pending proposals after runtime retirement', async () => {
   slot.release()
   await expect(pending).rejects.toThrow('branch runtime expired')
 })
+
+it('rejects conflicting retirements, then accepts four independent ones alongside a publication', async () => {
+  const { input, habit, run, store, address } = await fixture()
+  const ops = Array.from({ length: 5 }, (_, i) => ({ kind: 'mind_op', op: 'retire_habit', habitId: 'walk' + i }))
+  for (const op of ops) await upsertHabit(input, { ...habit, habitId: op.habitId })
+  const head = store.head(address)
+  expect((await run({ ops: [ops[0]!, ops[0]!] })).submission).toMatchObject({
+    receipts: [{ reason: 'conflicting_habit' }, { reason: 'conflicting_habit' }],
+  })
+  expect(store.head(address)).toEqual(head)
+  const speech = { kind: 'express', segments: [{ type: 'speech', text: '早。' }] }
+  const { result, submission } = await run({ ops: [ops[0]!, speech, ...ops.slice(1)] })
+  expect(submission).toMatchObject({
+    decision: 'publish',
+    mindOpsCommitted: 4,
+    receipts: expect.arrayContaining([{ status: 'rejected', reason: 'budget_exceeded' }]),
+  })
+  expect(result).toMatchObject({ mindOpsCommitted: 4, publicationCommitted: true })
+  expect(store.head(address).tick - head.tick).toBe(5)
+})
+
+it.each(['read', 'withdraw', 'budget'] as const)(
+  'runs ordered concurrent queries outside the writer and rechecks grants (%s)',
+  async mode => {
+    const { input, availability, source, publish, store, address } = await fixture()
+    const head = store.head(address)
+    const started = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const calls: number[] = []
+    const receipts: WorldJsonObject[] = []
+    const ops = [1, 2, 3].map(i => ({ kind: 'query', tool: 'look', args: { i }, callId: 'id' + i }))
+    const turn = new CharacterTurn({
+      ...input,
+      availability,
+      rulebooks: createCoreRulebookRegistry({ interactionPackages: [basicInteractionPackage] }),
+      queries: new Map([
+        [
+          'look',
+          {
+            schema: { type: 'object' },
+            description: 'look',
+            async read({ args, asOfWorldSeq, branchId, runtimeEpoch }) {
+              expect([branchId, asOfWorldSeq, runtimeEpoch]).toEqual([
+                address.branchId,
+                head.headSeq,
+                store.runtimeEpoch(address),
+              ])
+              calls.push(Number(args.i))
+              if (args.i === 1) await finish.promise
+              if (args.i === 2) throw new Error('private handler failure')
+              if (args.i === 3) started.resolve()
+              return { value: args.i!, sourceRefs: [source] }
+            },
+          },
+        ],
+      ]),
+      onReceipts: (_, rows) => receipts.push(...rows),
+      decide: async () => ({ ops }),
+      loop: {
+        async run(a) {
+          for (let i = 0; i < (mode === 'budget' ? 1 : 3); i++) {
+            a.prepare({ canPerform: false, continuation: i > 0 })
+            await a.submit(await a.decide())
+          }
+          return 'abstained'
+        },
+      },
+    })
+    const pending = turn.run(actorId, { maxModelCalls: mode === 'budget' ? 1 : 4 })
+    if (mode !== 'budget') {
+      await started.promise
+      const held = input.leases.acquire(address, 'probe', 1000)
+      input.leases.release(address, 'probe', held.fencingToken)
+      if (mode === 'withdraw') await publish(remove)
+      finish.resolve()
+    }
+    const result = await pending
+    if (mode === 'withdraw') {
+      expect(result).toMatchObject({ status: 'stale', calls: 1 })
+      expect(receipts).toEqual([])
+      return
+    }
+    expect(store.head(address)).toEqual(head)
+    expect(calls).toEqual(mode === 'budget' ? [] : [1, 2, 3, 1, 2, 3])
+    expect(receipts.slice(-3).map(row => row.reason)).toEqual(Array(3).fill('budget_exceeded'))
+    if (mode === 'read')
+      expect(receipts.slice(0, 3)).toMatchObject([
+        { callId: 'id1', value: 1 },
+        { callId: 'id2', reason: 'query_failed' },
+        { callId: 'id3', value: 3 },
+      ])
+  },
+)

@@ -15,6 +15,9 @@ export interface ChatMessage {
 
 /** One prepared call: the messages to send, the JSON Schema the answer is bound to, and what to ask for. */
 export interface ChatCall {
+  readonly formatRepair?: boolean
+  readonly toolProtocolMode?: 'native_multi' | 'batch_single'
+  readonly tools?: readonly import('./turn-proposal.ts').ToolSpec[]
   readonly inspection?: CallInspection
   readonly messages: readonly ChatMessage[]
   readonly schema: WorldJsonObject

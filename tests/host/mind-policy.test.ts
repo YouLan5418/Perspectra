@@ -181,3 +181,54 @@ it('repairs a missing habitId once through the strict native branch on a gateway
   expect(JSON.stringify(requests[1]!.body)).toContain('habitId 请填写')
   expect(read().policies).toMatchObject([{ op: 'upsert_habit' }, { op: 'retire_habit', reason }])
 })
+
+it('keeps native tool receipts across guarded sends and isolates creator records and later activations', async () => {
+  const dataDirectory = mkdtempSync(join(tmpdir(), 'native-activation-'))
+  let first = true
+  const provider = await startFakeProvider('openai', call => {
+    if (
+      first &&
+      call.userText.includes(actorId) &&
+      JSON.parse(call.userText).context.character.characterId === actorId
+    ) {
+      first = false
+      return {
+        thinking: 'PRIVATE_THINKING',
+        calls: ['先坐吧。', '想喝点什么？'].map(text => ({
+          name: 'express',
+          args: { segments: [{ type: 'speech', text }] },
+        })),
+      }
+    }
+    return { text: 'abstain' }
+  })
+  const models = fakeModels(provider.endpoint)
+  const host = await WorldHostRuntime.create({
+    dataDirectory,
+    packPath: resolve('examples/world-packs/prototype-g1'),
+    continueAfterPublish: true,
+    models: {
+      default: { ...models.default, decision: { ...models.default.decision, toolProtocolMode: 'native_multi' } },
+      characters: {},
+    },
+  })
+  onTestFinished(async () => {
+    await host.close()
+    await provider.close()
+    rmSync(dataDirectory, { recursive: true, force: true })
+  })
+  host.requestInspection(true)
+  const result = await host.submit('你好。')
+  expect(JSON.stringify(result.transcript)).toContain('先坐吧。')
+  expect(JSON.stringify(result.transcript)).toContain('想喝点什么？')
+  const resumed = provider.calls.filter(c => JSON.stringify(c.body).includes('PRIVATE_THINKING'))
+  expect(resumed).toHaveLength(1)
+  expect(JSON.parse(resumed[0]!.userText).context.character.characterId).toBe(actorId)
+  const results = (resumed[0]!.body.messages as { role: string; content: string }[]).filter(m => m.role === 'tool')
+  expect(results.map(m => JSON.parse(m.content).status)).toEqual(['accepted', 'accepted'])
+  for (const row of host.creatorRecords({ kind: 'request', limit: 100 }).items)
+    expect(JSON.stringify(host.creatorRecords({ recordId: row.id }))).not.toContain('PRIVATE_THINKING')
+  const before = provider.calls.length
+  await host.submit('谢谢。')
+  expect(JSON.stringify(provider.calls.slice(before))).not.toContain('PRIVATE_THINKING')
+})

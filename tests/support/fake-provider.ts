@@ -11,6 +11,7 @@ export interface FakeProviderCall {
 }
 export interface FakeAnswer {
   readonly tool?: unknown
+  readonly calls?: readonly { name: string; args: unknown; signature?: string }[]
   readonly text?: string
   /** OpenAI only: returned as `reasoning_content`. */
   readonly thinking?: string
@@ -60,8 +61,18 @@ function writeSse(response: ServerResponse, body: string) {
 
 function openaiStream(answer: FakeAnswer): string {
   const base = { id: 'chatcmpl-fake', object: 'chat.completion.chunk', created: 0, model: 'fixture' }
-  const delta =
-    answer.tool === undefined
+  const delta = answer.calls
+    ? {
+        role: 'assistant',
+        reasoning_content: answer.thinking,
+        tool_calls: answer.calls.map(({ name, args }, index) => ({
+          index,
+          id: 'call_' + index,
+          type: 'function',
+          function: { name, arguments: JSON.stringify(args) },
+        })),
+      }
+    : answer.tool === undefined
       ? {
           role: 'assistant',
           content: answer.text ?? '',
@@ -80,7 +91,8 @@ function openaiStream(answer: FakeAnswer): string {
             },
           ],
         }
-  const finish = answer.stop === 'length' ? 'length' : answer.tool === undefined ? 'stop' : 'tool_calls'
+  const finish =
+    answer.stop === 'length' ? 'length' : !answer.calls && answer.tool === undefined ? 'stop' : 'tool_calls'
   return sse(
     [
       [undefined, { ...base, choices: [{ index: 0, delta, finish_reason: null }] }],
@@ -100,7 +112,8 @@ function anthropicStream(answer: FakeAnswer): string {
     answer.tool === undefined
       ? { type: 'text_delta', text: answer.text ?? '' }
       : { type: 'input_json_delta', partial_json: JSON.stringify(answer.tool) }
-  const stop = answer.stop === 'length' ? 'max_tokens' : answer.tool === undefined ? 'end_turn' : 'tool_use'
+  const stop =
+    answer.stop === 'length' ? 'max_tokens' : !answer.calls && answer.tool === undefined ? 'end_turn' : 'tool_use'
   return sse([
     [
       'message_start',
@@ -118,9 +131,16 @@ function anthropicStream(answer: FakeAnswer): string {
         },
       },
     ],
-    ['content_block_start', { type: 'content_block_start', index: 0, content_block: block }],
-    ['content_block_delta', { type: 'content_block_delta', index: 0, delta }],
-    ['content_block_stop', { type: 'content_block_stop', index: 0 }],
+    ...(
+      answer.calls?.map(({ name, args }, index) => ({
+        block: { type: 'tool_use', id: 'toolu_' + index, name, input: {} },
+        delta: { type: 'input_json_delta', partial_json: JSON.stringify(args) },
+      })) ?? [{ block, delta }]
+    ).flatMap(({ block, delta }, index) => [
+      ['content_block_start', { type: 'content_block_start', index, content_block: block }] as const,
+      ['content_block_delta', { type: 'content_block_delta', index, delta }] as const,
+      ['content_block_stop', { type: 'content_block_stop', index }] as const,
+    ]),
     [
       'message_delta',
       { type: 'message_delta', delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 7 } },
@@ -139,7 +159,16 @@ function googleStream(answer: FakeAnswer): string {
       undefined,
       {
         candidates: [
-          { content: { role: 'model', parts: [part] }, finishReason: answer.stop === 'length' ? 'MAX_TOKENS' : 'STOP' },
+          {
+            content: {
+              role: 'model',
+              parts: answer.calls?.map(({ name, args, signature }) => ({
+                functionCall: { name, args },
+                thoughtSignature: signature,
+              })) ?? [part],
+            },
+            finishReason: answer.stop === 'length' ? 'MAX_TOKENS' : 'STOP',
+          },
         ],
         usageMetadata: { promptTokenCount: 11, candidatesTokenCount: 7, totalTokenCount: 18 },
       },

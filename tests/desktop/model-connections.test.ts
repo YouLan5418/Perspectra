@@ -345,3 +345,14 @@ describe('instance model choices', () => {
     expect(() => runtimeRoleModels({ default: { decision: {}, memory: {} }, characters: {} }, {})).toThrow()
   })
 })
+
+it('enables the tool protocol for the chosen connection only', () => {
+  const configured = modelConnection({ ...openai, toolProtocolMode: 'native_multi' })
+  const choices = { decision: { connectionId: id, model: 'fixture' } }
+  const env = modelEnvironment(choices, [configured], {})
+  const runtime = runtimeRoleModels(JSON.parse(env.PERSPECTRA_ROLE_MODELS), {})
+  expect(runtime.default.decision.toolProtocolMode).toBe('native_multi')
+  expect(runtime.default.memory).not.toHaveProperty('toolProtocolMode')
+  expect(modelConnection(openai)).not.toHaveProperty('toolProtocolMode')
+  expect(() => modelConnection({ ...openai, toolProtocolMode: 'gateway' })).toThrow('工具协议')
+})

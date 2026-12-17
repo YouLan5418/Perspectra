@@ -479,3 +479,14 @@ it.each(['scene_public', 'direct', 'private', 'self'])(
     expect(output).toEqual({ decision: 'publish', scope, addresseeIds, segments: [{ type: 'speech', text: '你好' }] })
   },
 )
+
+it('cleans each expression in order without rewriting action arguments or fixed dialogue', async () => {
+  const preset = { textRules: [rule('output')] }
+  const say = (text: string) => ({ kind: 'express', segments: [{ type: 'speech', text }] })
+  const action = { kind: 'world_action', actionType: 'move', parameters: { locationId: '<draft>房间</draft>' } }
+  const raw = { ops: [say('<draft>甲</draft>早。'), action, say('<draft>乙</draft>走吧。')] }
+  expect(await presetOutput(raw, preset)).toEqual({ ops: [say('早。'), action, say('走吧。')] })
+  await expect(
+    presetOutput(raw, preset, undefined, { speech: 'choices', speechChoices: ['<draft>甲</draft>早。'] }),
+  ).rejects.toThrow('不能改写')
+})
