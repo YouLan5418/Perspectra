@@ -48,6 +48,8 @@ Perspectra 是以角色为中心的 AI 原生游戏引擎，核心能力与可�
 
 两个容易混的“Core”：源码网页和 Launcher 启动的游戏默认使用 Node 长期记忆（Core 记忆，`packages/memory-core`，基于 Node worker + `onnxruntime-node` + 本地 E5 资产，无需 Python），缺少本地 E5 资产时直接报错；只有显式加 `--memory-none` 才禁用长期记忆（仅用于离线开发）。“Launcher Core”则是桌面管理后端，与记忆无关。
 
+Host 内部可通过 `WorldHostOptions.attention` 显式选择独立复核模型，默认关闭。Core 对私有哨兵和逐角色观察游标执行授权检查，Providers 在调度前筛选并合并复核，当前请求只向调度器提名角色与观察序号。Memory Core 的 L1 编码子进程按需启动，与长期记忆开关和索引无关，缺少资产时仅做硬匹配与词法筛选。
+
 专题页里的实测数字只代表当时的配置和日期。源码是否接通、自动测试覆盖什么、真实试玩是否通过，要分开看；文档中提到的提交号也不能代替实时 Git 状态。历史状态快照见 [PROJECT-STATE](../../archive/snapshots/PROJECT-STATE.md)。
 
 代码变化时同步更新受影响章节，并运行：

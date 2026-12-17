@@ -84,6 +84,7 @@ import { CycleHookFault, WorldExecutionEngine } from './execution-engine.ts'
 import { GameplayRuntime } from './gameplay-runtime.ts'
 import { gameplayWorldView } from './world-view.ts'
 import { beforeObservation, executeWorldRound, validateWorldRoundEffects } from './world-round-execution.ts'
+import { settleAttention } from './attention.ts'
 import { settleHabits } from './habit-execution.ts'
 import { settleReflections } from './character-reflection.ts'
 import type { ExecutionCycleBudget, HostServices } from '@perspectra/sdk'
@@ -1220,6 +1221,11 @@ export class WorldApplication {
       this.runtimeMetrics.recordSessionDeliveryFailure()
       throw error
     }
+  }
+
+  async settleAttention(input: Omit<Parameters<typeof settleAttention>[0], 'store' | 'leases'>) {
+    const branch = await this.#branch(input.address, 'ordered')
+    return settleAttention({ ...input, store: branch.store.store, leases: branch.store.leases })
   }
 
   /** Optional background pass, after ordinary opportunities and before the tail anchor. */

@@ -125,7 +125,7 @@ export function deferredState({ store, address }: BranchInput, through = store.h
     const latest = new Map<string, number>()
     for (const row of store.readEventsRange(address, 0, through, [mindPolicyEvent])) {
       const change = row.data as MindPolicyChange
-      if (change.op === 'habit_result') continue
+      if (!('habitId' in change) || change.op === 'habit_result') continue
       const key = JSON.stringify([change.actorId, change.habitId])
       const previous = latest.get(key)
       if (previous) superseded.add(previous)

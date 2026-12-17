@@ -59,6 +59,7 @@
       "@perspectra/memory-core": [
         "./packages/memory-core/src/index.ts"
       ],
+      "@perspectra/providers/attention": ["./packages/providers/src/attention/index.ts"],
       "@perspectra/providers/activities": [
         "./packages/providers/src/activities/index.ts"
       ],

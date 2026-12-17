@@ -12,7 +12,7 @@ import {
   type CompiledWorldManifest,
 } from '@perspectra/core/kernel'
 import { observationSource } from '../../packages/core/src/application/deferred-work.ts'
-import { upsertHabit } from '../../packages/core/src/application/mind-policy.ts'
+import { upsertHabit, upsertSentinel } from '../../packages/core/src/application/mind-policy.ts'
 import { executeWorldRound } from '../../packages/core/src/application/world-round-execution.ts'
 import { WriterLeaseService, WorldStore } from '@perspectra/core/store'
 import { compileWorldPackSource } from '@perspectra/world-pack'
@@ -68,7 +68,10 @@ async function fixture(
     config: { characters: WorldJsonObject[] },
   ) => void,
   settings: Partial<PlaySettings> = {},
-  controls: Pick<WorldHostOptions, 'stagedAutonomy' | 'serialScheduling' | 'stageExpressions' | 'habitExecution'> = {},
+  controls: Pick<
+    WorldHostOptions,
+    'stagedAutonomy' | 'serialScheduling' | 'stageExpressions' | 'habitExecution' | 'attention'
+  > = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), 'character-autonomy-'))
   roots.push(root)
@@ -146,6 +149,68 @@ async function fixture(
   }
 }
 const autonomous = (requests: WorldJsonObject[]) => requests.filter(input => context(input).autonomy !== undefined)
+
+it('offers a private attention stimulus before scheduling and isolates the tail replay without long-term memory', async () => {
+  const decide = vi.fn(async () => ({ ruleIds: ['PRIVATE_RULE'] }))
+  const f = await fixture(
+    role => {
+      role.everyPlayerTurns = 10
+    },
+    {},
+    { attention: { reviewer: { decide }, e5Directory: join(tmpdir(), randomUUID()) } },
+  )
+  const { address, dataDirectory } = f.runtime
+  const path = join(dataDirectory, 'world.sqlite')
+  const store = new WorldStore(path),
+    leases = new WriterLeaseService(path)
+  const actorId = brandId('character:friend', 'CharacterId')
+  try {
+    const input = { store, address, leases }
+    const observe = (id: string, text: string) =>
+      executeWorldRound({ ...input, owner: id }, () => ({
+        events: [
+          {
+            eventType: 'observation.upsert',
+            eventVersion: 1,
+            data: { id, value: { observerId: actorId, content: { text } } },
+          },
+        ],
+        authority: { source: 'test' },
+      }))
+    await observe('basis', 'PRIVATE_BASIS')
+    await upsertSentinel(input, {
+      actorId,
+      sentinelId: 'PRIVATE_RULE',
+      version: 1,
+      summary: 'PRIVATE_SUMMARY',
+      keywords: [],
+      queryText: 'weather',
+      sourceRefs: [observationSource(store.readEvents(address).at(-2)!)],
+    })
+    await observe('new', 'weather PRIVATE_OBSERVATION')
+    const state = await f.runtime.submit('大家好。')
+    expect(state.error, JSON.stringify(state.notice)).toBe(false)
+    expect(state.debug.memoryMode).toBe('none')
+    expect(decide).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(state.transcript)).not.toContain('PRIVATE_')
+    expect(JSON.stringify(f.requests)).not.toMatch(/PRIVATE_RULE|PRIVATE_SUMMARY/)
+    const owner = f.requests.filter(r => actor(r) === actorId)
+    expect(owner).toHaveLength(1)
+    expect(JSON.stringify(context(owner[0]!).stimulus)).toContain('PRIVATE_OBSERVATION')
+    expect(JSON.stringify(f.requests.filter(r => actor(r) !== actorId))).not.toContain('PRIVATE_')
+    expect(state.tailRound?.id).toBeTruthy()
+    const replay = await f.runtime.regenerate(state.tailRound!.id!, randomUUID())
+    expect(replay.tailRound?.candidateIds).toHaveLength(2)
+    expect(decide).toHaveBeenCalledTimes(2)
+    expect(f.events().filter(row => row.eventType === 'character.mind-policy')).toMatchObject([
+      { data: { op: 'upsert_sentinel' } },
+      { data: { op: 'attention' } },
+    ])
+  } finally {
+    leases.close()
+    store.close()
+  }
+})
 
 it('wakes an off-scene role with its own goal and no private player stimulus, then commits movement and reacts locally', async () => {
   const f = await fixture()

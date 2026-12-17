@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./attention": "./src/attention/index.ts",
     "./activities": "./src/activities/index.ts",
     "./character-loop": "./src/character-loop/index.ts",
     "./communication": "./src/communication/index.ts",

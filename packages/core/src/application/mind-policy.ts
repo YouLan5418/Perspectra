@@ -21,7 +21,29 @@ export type Habit = {
   readonly actionTemplate: WorldJsonObject
   readonly sourceRefs: readonly ContextSourceRef[]
 }
+export type Sentinel = Pick<Habit, 'actorId' | 'version' | 'summary' | 'sourceRefs'> & {
+  readonly sentinelId: string
+  readonly keywords: readonly string[]
+  readonly queryText: string
+}
+export type AttentionCheckpoint = {
+  readonly op: 'attention'
+  readonly actorId: CharacterId
+  readonly cursor: number
+  readonly retry: readonly number[]
+  readonly input_rejected: readonly number[]
+  readonly counts: { l0: number; l1a: number; l1b: number; retries: number }
+}
 export type MindPolicyChange =
+  | AttentionCheckpoint
+  | (Sentinel & { readonly op: 'upsert_sentinel' })
+  | {
+      readonly op: 'retire_sentinel'
+      readonly actorId: CharacterId
+      readonly sentinelId: string
+      readonly expectedVersion: number
+      readonly retiredAtLogicalTime: number
+    }
   | {
       readonly op: 'habit_result'
       readonly actorId: CharacterId
@@ -52,6 +74,7 @@ const policies = foldEvents<Map<CharacterId, Map<string, Policy>>, StoredWorldEv
     const event = events[i]!
     if (event.eventType !== mindPolicyEvent) continue
     const change = event.data as MindPolicyChange
+    if (!('habitId' in change)) continue
     const { actorId, habitId } = change
     let habits = actors.get(actorId)
     if (!habits || habits === previous?.get(actorId)) {
@@ -187,4 +210,95 @@ export function retirement(actorId: CharacterId, context: ReturnType<typeof mind
     ...(expectedVersion === undefined ? {} : { expectedVersion }),
     ...(reason === undefined ? {} : { reason }),
   }
+}
+
+type SentinelState = {
+  rules: Map<string, Sentinel & { sourceSeq: number; retired: boolean }>
+  checkpoint?: AttentionCheckpoint & { seq: number }
+}
+
+export const sentinelPolicies = foldEvents<Map<CharacterId, SentinelState>, StoredWorldEvent>(
+  (prior, events, start) => {
+    const actors = new Map(prior)
+    for (let i = start; i < events.length; i++) {
+      const event = events[i]!
+      if (event.eventType !== mindPolicyEvent) continue
+      const change = event.data as MindPolicyChange
+      if ('habitId' in change) continue
+      const { actorId } = change
+      let state = actors.get(actorId)
+      if (!state || state === prior?.get(actorId)) {
+        state = { ...state, rules: new Map(state?.rules) }
+        actors.set(actorId, state)
+      }
+      if (change.op === 'attention') state.checkpoint = { ...change, seq: event.seq }
+      else if (change.op === 'upsert_sentinel')
+        state.rules.set(change.sentinelId, { ...change, sourceSeq: event.seq, retired: false })
+      else {
+        const rule = state.rules.get(change.sentinelId)!
+        state.rules.set(change.sentinelId, { ...rule, retired: true })
+      }
+    }
+    return actors
+  },
+)
+
+export function upsertSentinel(input: ClockInput, proposal: Sentinel) {
+  canonicalizeWorldJson(proposal)
+  const { actorId, sentinelId, version, summary, keywords, queryText, sourceRefs } = structuredClone(proposal)
+  if (
+    !validText(sentinelId) ||
+    !validText(summary) ||
+    !validText(queryText) ||
+    !Array.isArray(keywords) ||
+    !keywords.every(validText) ||
+    !Array.isArray(sourceRefs) ||
+    !sourceRefs.length
+  )
+    throw new TypeError('invalid sentinel proposal')
+  return inOrder(input, () =>
+    commitMindPolicy(input, ({ manifest, events, head }) => {
+      if (
+        !manifest.characters.some(row => row.characterId === actorId) ||
+        manifest.playerBindings.some(row => row.characterId === actorId)
+      )
+        throw new TypeError('sentinel requires a declared NPC')
+      const prior = sentinelPolicies(events).get(actorId)?.rules.get(sentinelId)
+      if (prior?.retired || version !== (prior?.version ?? 0) + 1)
+        throw new TypeError('retired sentinel or invalid version')
+      assertObservationSources(events, input.store.revokedSources(input.address, head.headSeq), actorId, sourceRefs)
+      return {
+        op: 'upsert_sentinel',
+        actorId,
+        sentinelId,
+        version,
+        summary,
+        keywords,
+        queryText,
+        sourceRefs: sourceRefs.map(({ sourceKind, sourceId, sourceSeq, sourceHash }) => ({
+          sourceKind,
+          sourceId,
+          sourceSeq,
+          sourceHash,
+        })),
+      }
+    }),
+  )
+}
+
+export function retireSentinel(input: ClockInput, actorId: CharacterId, sentinelId: string, expectedVersion: number) {
+  return inOrder(input, () =>
+    commitMindPolicy(input, ({ events, head }) => {
+      const prior = sentinelPolicies(events).get(actorId)?.rules.get(sentinelId)
+      if (!prior || prior.retired || prior.version !== expectedVersion)
+        throw new TypeError('sentinel unavailable or version mismatch')
+      return {
+        op: 'retire_sentinel',
+        actorId,
+        sentinelId,
+        expectedVersion,
+        retiredAtLogicalTime: input.store.logicalTime(input.address, head.headSeq),
+      }
+    }),
+  )
 }

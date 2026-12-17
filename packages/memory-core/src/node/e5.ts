@@ -97,9 +97,16 @@ export class NodeE5 {
   }
 
   async encode(texts: readonly string[], query = false): Promise<number[][]> {
+    return this.encodeTokens(
+      texts,
+      texts.map(text => this.tokens(text, query)),
+    )
+  }
+
+  async encodeTokens(texts: readonly string[], tokens: readonly number[][]): Promise<number[][]> {
     const vectors: number[][] = Array.from({ length: texts.length }, () => [])
     for (const order of e5Batches(texts)) {
-      const ids = order.map(i => this.tokens(texts[i]!, query))
+      const ids = order.map(i => tokens[i]!)
       const length = Math.max(...ids.map(row => row.length))
       const padded = ids.map(row => [...row, ...Array<number>(length - row.length).fill(1)])
       const masks = ids.map(row => [...row.map(() => 1), ...Array<number>(length - row.length).fill(0)])

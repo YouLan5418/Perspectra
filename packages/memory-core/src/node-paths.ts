@@ -33,7 +33,7 @@ export function coreAssetDirectory(sourceRoot = resolve('.')): string {
     : resolve(sourceRoot, '.tmp/hindsight-e5-small')
 }
 
-export function assertCoreAssets(directory = coreAssetDirectory()): void {
+function missingAssets(directory: string) {
   const required = [
     'config.json',
     'sentencepiece.bpe.model',
@@ -42,7 +42,15 @@ export function assertCoreAssets(directory = coreAssetDirectory()): void {
     'tokenizer_config.json',
     'onnx/model_quantized.onnx',
   ]
-  const missing = required.filter(file => !existsSync(join(directory, file)))
+  return required.filter(file => !existsSync(join(directory, file)))
+}
+
+export function hasCoreAssets(directory = coreAssetDirectory()) {
+  return !missingAssets(directory).length
+}
+
+export function assertCoreAssets(directory = coreAssetDirectory()): void {
+  const missing = missingAssets(directory)
   if (missing.length)
     throw new Error(
       `Core 记忆所需的 E5 资产不完整：${join(directory, missing[0]!)}。请准备固定的 E5 资产，或设置 HCW_HINDSIGHT_ONNX_DIR。`,

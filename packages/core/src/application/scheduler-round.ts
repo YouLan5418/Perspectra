@@ -1,3 +1,4 @@
+import { retryStimuli } from './attention.ts'
 import { projectionOperation } from '../store/projection.ts'
 import { publicationSegments } from '@perspectra/sdk/contracts'
 import { brandId, type CharacterId, type WorldAddress, type WorldJsonObject } from '@perspectra/sdk/contracts'
@@ -59,6 +60,7 @@ export function createSchedulerRound(input: SchedulerRoundInput): ExecutionSched
   const sourceIds = (input.wakeupSources ?? []).map(source => source.id)
   if (sourceIds.some(id => !id.trim()) || new Set(sourceIds).size !== sourceIds.length)
     throw new TypeError('WAKEUP_SOURCE_ID_INVALID')
+  const delivered = new Set<CharacterId>()
   let floor = input.afterSeq
   let indexed = floor
   let wakeupCandidates: readonly WakeupCandidate[] | undefined
@@ -232,7 +234,13 @@ export function createSchedulerRound(input: SchedulerRoundInput): ExecutionSched
     locationOf: id => input.locationId?.(id) ?? null,
     turn: async (id, options) => {
       input.validateTurn?.(id, options)
-      return input.turn.run(id, { ...options, stimulus: stimulusFor(id, options) })
+      const earlier = delivered.has(id) ? [] : retryStimuli(input.wakeupSources ?? [], id, input.afterSeq)
+      const bound = earlier.length
+        ? { ...options, stimulusSeqs: [...new Set([...earlier, ...options.stimulusSeqs])] }
+        : options
+      const stimulus = stimulusFor(id, bound)
+      if (earlier.length) delivered.add(id)
+      return input.turn.run(id, { ...bound, stimulus })
     },
   }
 }

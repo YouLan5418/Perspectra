@@ -243,6 +243,8 @@ export interface WorldHostOptions extends Omit<ModelOptions, 'models' | 'playSet
   readonly providerCleanupTimeoutMs?: number
   /** Measurement control: ordinary work stays dynamic, autonomy waits for it to finish. */
   readonly stagedAutonomy?: boolean
+  /** Private, explicitly selected reviewer. Independent of the long-term memory provider. */
+  readonly attention?: import('../memory-composition.ts').AttentionConfig
   /** Opt in to the local settlement pass. No interaction is implicitly trusted. */
   readonly habitExecution?: Pick<Parameters<WorldApplication['settleHabits']>[0], 'lowRiskInteractions'>
   /** Experiment only: one bounded decision after a pre-action publication; default off. */
@@ -759,6 +761,7 @@ export class WorldHostCore implements HostRuntime {
   #autonomyCycle: Record<string, unknown> | undefined
   #autonomyStartedAt: number | undefined
   #statusAutonomyWindow = false
+  #attention?: ReturnType<typeof import('../memory-composition.ts').assembleAttention>
   #wakeupWarnings: string[] = []
   #cyclePlayerTurn = false
   #statusSettledBeforeReactions = false
@@ -1275,6 +1278,11 @@ export class WorldHostCore implements HostRuntime {
       if (runtime.#gameplay.pacing)
         runtime.#pacingEnabled =
           options.pacingEnabled ?? readPacingPreference(options.logicalDirectory ?? options.dataDirectory)
+      if (options.attention) {
+        const { assembleAttention } = await import('../memory-composition.ts')
+        const attention = assembleAttention(options.attention)
+        runtime.#attention = runtime.#scope.own('host:attention', attention, () => attention.close())
+      }
       await runtime.#openWakeups()
       if (generated?.worldEvents || modules?.requirements.length) {
         const store = new WorldStore(resolve(runtime.#dataDirectory, 'world.sqlite'))
@@ -2695,7 +2703,16 @@ export class WorldHostCore implements HostRuntime {
                 )
           this.#allowInterruption =
             !this.#gameplay.activity?.current()?.game.active && !due.some(role => role.waitForDecision)
-          const extraWakeups = settlementReactions ? [] : this.#execution.wakeupSources()
+          const extraWakeups = settlementReactions ? [] : [...this.#execution.wakeupSources()]
+          if (!settlementReactions && this.#attention && this.#cycleSettlementEnabled) {
+            const attention = await this.#application.settleAttention({
+              address: this.#address,
+              signal: AbortSignal.any([controller.signal, request.signal, this.#scope.signal]),
+              characterIds: this.#characterIds.filter(id => !active?.game.active || !active.participants.includes(id)),
+              evaluate: this.#attention.evaluate,
+            })
+            if (attention) extraWakeups.push(attention.source)
+          }
           if (source !== 'scene' || (!settlementReactions && due.length > 0 && this.#onlyPassiveResults(store))) {
             const counts = new Map<CharacterId, number>()
             const beforeReactions = store.head(this.#address).headSeq

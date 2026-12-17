@@ -28,7 +28,7 @@ import { rolePreset, type RolePreset } from './preset.ts'
 import type { ThinkingLevel } from './thinking.ts'
 import { objectValue, textValue } from './value.ts'
 import { nativeProposal, turnTranscript } from './turn-proposal.ts'
-import { intentCall, type ChatCall, type ChatMessage } from './wire.ts'
+import { attentionGrants, intentCall, type ChatCall, type ChatMessage } from './wire.ts'
 
 /** What one call did, for a caller that shows or budgets its own provider traffic. Never content. */
 export interface ChatCallObservation {
@@ -369,6 +369,7 @@ function observingFetch(
   base: typeof globalThis.fetch,
   exchange: Exchange,
   onAttempt?: (ordinal: number) => void,
+  check?: () => void,
 ): typeof globalThis.fetch {
   return (async (input, init) => {
     // A redirect could carry the key to another host; the old adapter refused them and so does this one.
@@ -377,6 +378,7 @@ function observingFetch(
     exchange.invalidUsage = false
     exchange.notStreamed = false
     onAttempt?.(exchange.httpAttempts)
+    check?.()
     const response = await base(input, { ...init, redirect: 'error' })
     exchange.httpStatus = response.status
     if (!response.ok) exchange.detail = (await response.clone().text()).slice(0, 512)
@@ -522,8 +524,12 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
             prepared,
           )
         : undefined
-    const reflection = prepared.purpose === 'reflection'
-    const generation = kind === 'character' && !reflection ? preset : {}
+    const authorized = attentionGrants.get(prepared)
+    const privateCall = prepared.purpose === 'reflection' || authorized !== undefined
+    const checkAttention = () => {
+      if (authorized && (!authorized() || signal?.aborted)) throw new ChatTransportError('Attention grant expired')
+    }
+    const generation = kind === 'character' && !privateCall ? preset : {}
     if (
       protocol === 'anthropic' &&
       (generation.frequencyPenalty !== undefined || generation.presencePenalty !== undefined)
@@ -539,7 +545,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
         : prepared.messages
     if (kind === 'character' && generation.maxOutputTokens !== undefined) maximum = generation.maxOutputTokens
     if (prepared.maxOutputTokens !== undefined) maximum = Math.min(maximum, prepared.maxOutputTokens)
-    const level = kind === 'character' && !reflection ? options.thinkingLevel : undefined
+    const level = kind === 'character' && !privateCall ? options.thinkingLevel : undefined
     const enabled = level !== undefined && level !== 'off'
     if (enabled) maximum = Math.max(maximum, THINKING_FLOOR[level])
     const model = callModel({ protocol, endpoint: options.endpoint, model: modelId })
@@ -589,7 +595,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
         ...(cacheHeaders ? { headers: { ...authentication.headers, ...cacheHeaders } } : {}),
         signal: combined,
         timeoutMs,
-        maxRetries: reflection ? 0 : (options.maxRetries ?? 0),
+        maxRetries: privateCall ? 0 : (options.maxRetries ?? 0),
         maxTokens: maximum,
         cacheRetention: 'none',
         ...(temperature === undefined ? {} : { temperature }),
@@ -597,8 +603,16 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
         ...(protocol === 'openai' && Object.keys(sampling).length ? { samplingParams: sampling } : {}),
         ...(protocol === 'google'
           ? {}
-          : { fetch: observingFetch(options.fetch ?? globalThis.fetch, exchange, options.onAttempt) }),
+          : {
+              fetch: observingFetch(
+                options.fetch ?? globalThis.fetch,
+                exchange,
+                options.onAttempt,
+                authorized && checkAttention,
+              ),
+            }),
         onPayload: raw => {
+          checkAttention()
           transcript?.check?.()
           const payload = promptCachePayload(
             decisionPayload(
@@ -615,7 +629,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
             cacheKey,
           )
           // The wire history contains opaque signatures and private reasoning. Inspect only the logical request.
-          if (!reflection)
+          if (!privateCall)
             inspectionId = options.inspector?.begin(
               transcript ? { model: modelId, messages, tools: payload.tools ?? prepared.tools } : payload,
               inspection,

@@ -1,0 +1,295 @@
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it, onTestFinished, vi } from 'vitest'
+import { brandId, type WorldEventDraft } from '@perspectra/sdk/contracts'
+import { FrozenInteractionRulebook, WorldBootstrap } from '@perspectra/core/kernel'
+import { CharacterViewBuilder, WorldStore, WriterLeaseService } from '@perspectra/core/store'
+import { upsertSentinel, retireSentinel, createSchedulerRound } from '@perspectra/core'
+import { createChatProvider, RequestInspector } from '@perspectra/providers/chat'
+import { startFakeProvider } from '../support/fake-provider.ts'
+import { createAttention, type AttentionOptions } from '@perspectra/providers/attention'
+import { coreAssetDirectory, createAttentionEmbedding, E5InputTooLongError } from '@perspectra/memory-core'
+import { createE5Worker } from '../../packages/memory-core/src/node/e5-client.ts'
+import { assembleAttention } from '../../apps/host/src/memory-composition.ts'
+import { settleAttention } from '../../packages/core/src/application/attention.ts'
+import { observationSource } from '../../packages/core/src/application/deferred-work.ts'
+import { sentinelPolicies } from '../../packages/core/src/application/mind-policy.ts'
+import { advanceLogicalTime, executeWorldRound } from '../../packages/core/src/application/world-round-execution.ts'
+import { basicInteractionPackage, frozenInteractionWorld } from '../fixtures/frozen-interaction-world.ts'
+
+const a = brandId('character:npc', 'CharacterId'),
+  b = brandId('character:bob', 'CharacterId')
+const signal = new AbortController().signal
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), 'attention-'))
+  const path = join(root, 'world.sqlite')
+  const store = new WorldStore(path),
+    leases = new WriterLeaseService(path)
+  const world = frozenInteractionWorld()
+  new WorldBootstrap(store, false, new FrozenInteractionRulebook([basicInteractionPackage])).activate(world)
+  const address = world.manifest.address
+  store.takeControl(address)
+  const second = new WorldStore(path)
+  onTestFinished(() => {
+    second.close()
+    leases.close()
+    store.close()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const input = { store, address, leases, signal, characterIds: [a, b] }
+  const head = () => store.head(address).headSeq
+  const publish = (event: WorldEventDraft) =>
+    executeWorldRound({ ...input, owner: 'test:' + head() }, () => ({ events: [event], authority: { source: 'test' } }))
+  const observe = async (id: string, text = 'weather', observerId = a) => {
+    await publish({
+      eventType: 'observation.upsert',
+      eventVersion: 1,
+      data: { id, value: { observerId, content: { speech: { segments: [{ type: 'speech', text }] } } } },
+    })
+    return observationSource(store.readEvents(address).at(-2)!)
+  }
+  const remove = (id: string) => publish({ eventType: 'observation.remove', eventVersion: 1, data: { id } })
+  const seed = async (actorId = a, sentinelId = 'rain') => {
+    const source = await observe(actorId + sentinelId, 'basis', actorId)
+    const rule = {
+      actorId,
+      sentinelId,
+      summary: 'PRIVATE_' + actorId,
+      keywords: ['storm'],
+      queryText: 'weather',
+      sourceRefs: [source],
+      version: 1,
+    }
+    await upsertSentinel(input, rule)
+    return rule
+  }
+  const scan = (options: AttentionOptions) => settleAttention({ ...input, evaluate: createAttention(options) })
+  const checkpoint = (id = a) => sentinelPolicies(store.readEvents(address)).get(id)?.checkpoint
+  return { input, head, observe, remove, seed, scan, checkpoint, takeover: () => second.takeControl(address) }
+}
+
+it('keeps policies private, enforces actor, version and tombstone, and never evaluates inactive worlds', async () => {
+  const { input, seed, scan, observe, remove, head } = fixture()
+  const { store, address } = input
+  const reviewer = { decide: vi.fn() },
+    embedding = { encode: vi.fn() }
+  const before = head()
+  await scan({ reviewer, embedding })
+  expect(head()).toBe(before)
+  const rule = await seed()
+  await expect(upsertSentinel(input, { ...rule, actorId: b })).rejects.toThrow('unauthorized')
+  await expect(upsertSentinel(input, rule)).rejects.toThrow('version')
+  await upsertSentinel(input, { ...rule, version: 2 })
+  for (const id of [b, brandId('character:player', 'CharacterId')]) {
+    const view = new CharacterViewBuilder(store).readFieldsFromEvents(address, id, head(), store.readEvents(address))
+    expect(JSON.stringify(view)).not.toContain('PRIVATE_')
+  }
+  await expect(retireSentinel(input, a, 'rain', 1)).rejects.toThrow('version')
+  await retireSentinel(input, a, 'rain', 2)
+  await expect(upsertSentinel(input, { ...rule, version: 3 })).rejects.toThrow('retired')
+  const second = await seed(a, 'wind')
+  await remove(second.sourceRefs[0]!.sourceId)
+  await observe('next')
+  const last = head()
+  expect(await scan({ reviewer, embedding })).toBeUndefined()
+  expect(head()).toBe(last)
+  expect(embedding.encode).not.toHaveBeenCalled()
+  expect(reviewer.decide).not.toHaveBeenCalled()
+})
+
+it('reviews three candidates once and removes only revoked source/rule pairs, including after nomination', async () => {
+  const { input, seed, scan, observe, remove, head, checkpoint } = fixture()
+  const first = await seed()
+  for (const sentinelId of ['wind', 'snow']) await upsertSentinel(input, { ...first, sentinelId })
+  const message = await observe('one')
+  const hard = await observe('two', 'storm')
+  const decide = vi.fn(async () => ({ ruleIds: ['wind', 'snow'] }))
+  const result = await scan({ reviewer: { decide } })
+  expect(decide).toHaveBeenCalledTimes(1)
+  expect(checkpoint()?.counts).toMatchObject({ l0: 3, l1a: 3, l1b: 2 })
+  expect(result?.read(a)).toEqual([
+    ...['wind', 'snow'].map(ruleId => ({ ruleId, source: message })),
+    ...['rain', 'wind', 'snow'].map(ruleId => ({ ruleId, source: hard })),
+  ])
+  expect(result?.read(b)).toEqual([])
+  await remove('two')
+  await retireSentinel(input, a, 'wind', 1)
+  expect(result?.read(a)).toEqual([{ source: message, ruleId: 'snow' }])
+  const nominate = () =>
+    result!.source.nominate({ characterIds: [a, b], afterSeq: 0, throughSeq: head(), observations: [] })
+  expect(nominate()).toEqual([{ characterId: a, stimulusSeqs: [message.sourceSeq] }])
+  await remove('one')
+  expect(nominate()).toEqual([])
+})
+
+it('bounds a stalled review without holding the clock, persists retries and delivers older grants once', async () => {
+  const { input, seed, scan, observe, checkpoint, head } = fixture()
+  await seed()
+  await seed(b)
+  const timeout = await observe('timeout', 'weather timeout')
+  const failure = await observe('fault', 'weather fault')
+  const ok = await observe('ok')
+  const other = await observe('other', 'weather', b)
+  const started = Promise.withResolvers<AbortSignal>()
+  const result = scan({
+    reviewMs: 50,
+    reviewer: {
+      decide: async (request, stage) => {
+        const data = request.messages[1]!.content
+        if (data.includes('timeout')) {
+          started.resolve(stage)
+          return new Promise<never>(() => {})
+        }
+        if (data.includes('fault')) throw new Error('private fault')
+        return { ruleIds: ['rain'] }
+      },
+    },
+  })
+  const stage = await started.promise
+  await advanceLogicalTime(input, 9)
+  expect(input.store.logicalTime(input.address)).toBe(9)
+  const pass = await result
+  expect(stage.aborted).toBe(true)
+  expect(pass?.read(a)).toEqual([{ source: ok, ruleId: 'rain' }])
+  expect(pass?.read(b)).toEqual([{ source: other, ruleId: 'rain' }])
+  expect(checkpoint()).toMatchObject({ cursor: ok.sourceSeq, retry: [timeout.sourceSeq, failure.sourceSeq] })
+  expect(JSON.stringify(checkpoint())).not.toMatch(/weather|private|PRIVATE/)
+  const afterSeq = head()
+  const decide = vi.fn(async () => ({ ruleIds: ['rain'] }))
+  const next = await scan({ reviewer: { decide } })
+  expect(decide).toHaveBeenCalledTimes(2)
+  expect(checkpoint()).toMatchObject({ retry: [], counts: { retries: 2 } })
+  const fresh = await observe('current', 'new signal')
+  const run = vi.fn(async () => ({
+    status: 'abstained' as const,
+    calls: 1,
+    controlledCommitted: false,
+    publicationCommitted: false,
+  }))
+  const round = createSchedulerRound({
+    ...input,
+    afterSeq,
+    wakeupSources: [next!.source],
+    allowConcurrent: false,
+    world: {} as never,
+    limits: { maximumWaves: 1, maximumNpcCalls: 2, maximumCallsPerCharacter: 1 },
+    turn: { run },
+  })
+  expect(round.wakeups!()).toMatchObject([{ characterId: a, stimulusSeqs: [] }])
+  await round.turn(a, { stimulusSeqs: [fresh.sourceSeq], signal, maxCalls: 1 })
+  expect(run).toHaveBeenCalledWith(
+    a,
+    expect.objectContaining({
+      stimulusSeqs: [timeout.sourceSeq, failure.sourceSeq, fresh.sourceSeq],
+      stimulus: [expect.anything(), expect.anything(), expect.anything()],
+    }),
+  )
+  await round.turn(a, { stimulusSeqs: [], signal, maxCalls: 1 })
+  expect(run).toHaveBeenLastCalledWith(a, expect.objectContaining({ stimulus: [] }))
+  expect(await scan({ reviewer: { decide } })).toBeUndefined()
+  expect(decide).toHaveBeenCalledTimes(2)
+})
+
+it.each(['remove', 'takeover', 'retire', 'replace'] as const)(
+  'blocks dispatch after vector stage and discards late reviews on %s',
+  async mode => {
+    for (const late of [false, true]) {
+      const { input, seed, observe, scan, takeover, remove, checkpoint } = fixture()
+      const rule = await seed()
+      await observe('message')
+      const interrupt = async () => {
+        if (mode === 'takeover') takeover()
+        if (mode === 'remove') await remove('message')
+        if (mode === 'retire') await retireSentinel(input, a, 'rain', 1)
+        if (mode === 'replace') await upsertSentinel(input, { ...rule, version: 2 })
+      }
+      const decide = vi.fn(async () => {
+        if (late) await interrupt()
+        return { ruleIds: ['rain'] }
+      })
+      const pass = await scan({
+        embedding: {
+          async encode(_, query) {
+            if (query && !late) await interrupt()
+            return [[1]]
+          },
+        },
+        reviewer: { decide },
+      })
+      expect(decide).toHaveBeenCalledTimes(Number(late))
+      expect(pass).toBeUndefined()
+      expect(checkpoint()?.counts.l1b ?? 0).toBe(0)
+      if (mode === 'takeover') expect(checkpoint()).toBeUndefined()
+    }
+  },
+)
+
+it.skipIf(!existsSync(join(coreAssetDirectory(), 'onnx/model_quantized.onnx')))(
+  'uses verified E5, rejects a long private message, advances the cursor and isolates retrieval during cancellation',
+  async () => {
+    const { input, observe, seed, checkpoint } = fixture()
+    await seed()
+    const text = '明天我们还要一起去图书馆吗？'.repeat(82)
+    expect(text.length).toBeGreaterThanOrEqual(1140)
+    const long = await observe('private', text)
+    const short = await observe('short')
+    const decide = vi.fn(async () => ({ ruleIds: ['rain'] }))
+    const attention = assembleAttention({ reviewer: { decide }, embeddingMs: 30000 })
+    const retrieval = createE5Worker(coreAssetDirectory())
+    const local = createAttentionEmbedding()!
+    try {
+      const pending = retrieval.encode(['archive'], false, signal)
+      const pass = await settleAttention({ ...input, evaluate: attention.evaluate })
+      expect(checkpoint()).toMatchObject({ cursor: short.sourceSeq, input_rejected: [long.sourceSeq], retry: [] })
+      expect(pass?.read(a)).toEqual([{ source: short, ruleId: 'rain' }])
+      expect(decide).toHaveBeenCalledTimes(1)
+      await attention.close()
+      const before = await pending
+      expect(before.vectors[0]).toHaveLength(384)
+      await expect(local.encode([text], true, signal)).rejects.toBeInstanceOf(E5InputTooLongError)
+      for (let i = 0; i < 2; i++) {
+        const concurrent = retrieval.encode(['archive'], false, signal)
+        const stage = AbortSignal.timeout(1)
+        await expect(local.encode(Array(8).fill('weather '.repeat(90)), false, stage)).rejects.toThrow('worker stopped')
+        expect(stage.aborted).toBe(true)
+        expect((await concurrent).vectors).toEqual(before.vectors)
+        expect((await retrieval.encode(['archive'], false, signal)).vectors).toEqual(before.vectors)
+        expect((await local.encode(['weather'], true, signal))[0]).toHaveLength(384)
+      }
+      await advanceLogicalTime(input, 10)
+      expect(input.store.logicalTime(input.address)).toBe(10)
+    } finally {
+      await Promise.all([local.close(), retrieval.close(), attention.close()])
+    }
+  },
+  90000,
+)
+
+it('keeps private L1b HTTP calls out of inspection and checks the mount at transport dispatch', async () => {
+  const { seed, observe, scan, takeover } = fixture()
+  await seed()
+  const first = await observe('first')
+  const backend = await startFakeProvider('openai', () => ({ tool: { ruleIds: ['rain'] } }))
+  onTestFinished(() => backend.close())
+  const inspector = new RequestInspector()
+  inspector.configure(true)
+  let revoked = false
+  const reviewer = createChatProvider({
+    endpoint: new URL(backend.endpoint),
+    model: 'fixture',
+    inspector,
+    maxRetries: 2,
+    onAttempt: () => {
+      if (revoked) takeover()
+    },
+  })
+  expect((await scan({ reviewer }))?.read(a)).toEqual([{ ruleId: 'rain', source: first }])
+  expect(backend.calls).toHaveLength(1)
+  expect(backend.calls[0]!.userText).toContain('PRIVATE_' + a)
+  expect(inspector.snapshot().requests).toEqual([])
+  await observe('second')
+  revoked = true
+  expect(await scan({ reviewer })).toBeUndefined()
+  expect(backend.calls).toHaveLength(1)
+})

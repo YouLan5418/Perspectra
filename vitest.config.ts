@@ -42,6 +42,7 @@ export default defineConfig({
         find: /^@perspectra\/providers\/character-loop$/,
         replacement: `${root}packages/providers/src/character-loop/index.ts`,
       },
+      { find: /^@perspectra\/providers\/attention$/, replacement: `${root}packages/providers/src/attention/index.ts` },
       { find: /^@perspectra\/providers\/chat$/, replacement: `${root}packages/providers/src/chat/index.ts` },
       { find: /^@perspectra\/providers\/chat\/preset$/, replacement: `${root}packages/providers/src/chat/preset.ts` },
       {

@@ -159,7 +159,10 @@ export function executeDeferredRound(
 }
 
 // Already inside the proposal's ordered slot (including a CharacterTurn's reserved decision).
-export async function commitMindPolicy(input: ClockInput, decide: (snapshot: WorldRoundSnapshot) => MindPolicyChange) {
+export async function commitMindPolicy(
+  input: ClockInput,
+  decide: (snapshot: WorldRoundSnapshot) => MindPolicyChange | undefined,
+) {
   if (hasDueEffects(input)) await settleDueEffects(input)
   const { store, address, leases, signal } = input
   const owner = deterministicId('mind-policy', { address, previousHash: store.head(address).eventHash })
@@ -167,6 +170,7 @@ export async function commitMindPolicy(input: ClockInput, decide: (snapshot: Wor
     { store, address, leases, signal, owner },
     snapshot => {
       const data = decide(snapshot)
+      if (!data) return
       return {
         events: [{ eventType: mindPolicyEvent, eventVersion: 1, data }],
         authority: { source: 'mind-policy', actorId: data.actorId, op: data.op },

@@ -13,6 +13,9 @@ export interface ChatMessage {
   readonly content: string
 }
 
+// Private review grants stay local and never become part of the serialized call.
+export const attentionGrants = new WeakMap<ChatCall, () => boolean>()
+
 /** One prepared call: the messages to send, the JSON Schema the answer is bound to, and what to ask for. */
 export interface ChatCall {
   readonly formatRepair?: boolean

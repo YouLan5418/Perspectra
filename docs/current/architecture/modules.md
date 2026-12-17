@@ -27,9 +27,9 @@
 | --- | --- | --- |
 | [sdk](../../../packages/sdk) | `@perspectra/sdk` 的强类型作者与能力契约；`/contracts` 的 ID、事件、规则、JSON 和展示数据 | 不依赖实现；[玩法定义](../../../packages/sdk/src/gameplay.ts)、[基础契约](../../../packages/sdk/src/contracts/index.ts) |
 | [core](../../../packages/core) | 根入口 WorldApplication；`/kernel`、`/store`、`/runtime`、`/memory`、`/interactions`、`/presentation`、`/agents` | 权威事实、授权投影、原子提交、分支、资源、受控执行；不导入具体能力或玩法。[执行](../../../packages/core/src/application/execution-engine.ts)、[玩法裁定](../../../packages/core/src/application/gameplay-runtime.ts)、[提交协调](../../../packages/core/src/application/round-coordinator.ts) |
-| [providers](../../../packages/providers) | `/activities`、`/status`、`/knowledge`、`/communication`、`/contexts`、`/character-loop`、`/scheduler`、`/llm`、`/memory-none`、`/scripted-model`、`/chat` | 默认可替换实现；脚本模型只替代调用传输，保留正式 DecisionService 授权组装。浏览器使用 `/chat/preset` 等纯子入口，不加载模型适配 |
+| [providers](../../../packages/providers) | `/attention`、`/activities`、`/status`、`/knowledge`、`/communication`、`/contexts`、`/character-loop`、`/scheduler`、`/llm`、`/memory-none`、`/scripted-model`、`/chat` | 默认可替换实现，含可选的授权观察筛选与合并复核。脚本模型只替代调用传输，保留正式 DecisionService 授权组装。浏览器使用 `/chat/preset` 等纯子入口，不加载模型适配 |
 | [plugins](../../../packages/plugins) | `/rpg`、`/trpg`、`/cards`、`/dice`、`/pacing` | 原生玩法；牵手／松手已迁入世界包脚本，不再提供基础交互包导出。自主机会策略与调度共享实现，实际保留在 providers/scheduler |
-| [memory-core](../../../packages/memory-core) | Node 长期记忆、worker 与资源；`/paths` 只含路径和持久 ID | Host 按需加载 [memory-composition](../../../apps/host/src/memory-composition.ts)，静态校验不加载记忆 worker |
+| [memory-core](../../../packages/memory-core) | Node 长期记忆、独立 L1 编码进程与资源；`/paths` 只含路径和持久 ID | Host 按需加载 [memory-composition](../../../apps/host/src/memory-composition.ts)，静态校验不加载记忆 worker |
 | [world-pack](../../../packages/world-pack) | 格式、编译、校验、工作台和 CLI 共用的 [字段与引用选择](../../../packages/world-pack/src/editor-fields.ts) | 动态推演与断言由 Host 执行 |
 | [frontend](../../../packages/frontend) | 公共客户端、默认舞台、参数表单、控件与授权只读面板 | 不依赖 Node Host；[默认模板](../../../packages/frontend/src/default-template.ts)、[通用展示](../../../packages/frontend/src/gameplay-widgets.ts) |
 | [jev-audit](../../../packages/jev-audit) | 独立实验审计与可选插件 | 仅显式实验启动参数触发动态导入，不进入默认 RP 组合 |
