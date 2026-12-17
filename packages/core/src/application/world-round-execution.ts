@@ -1,14 +1,17 @@
 import {
   brandId,
+  deterministicId,
+  type RulebookEvent,
   type StoredRoundAuthority,
   type StoredWorldEvent,
-  type WorldAddress,
   type WorldEventDraft,
   type WorldHash,
   type WorldJsonObject,
 } from '@perspectra/sdk/contracts'
 import { readRuntimeManifest, type CompiledWorldManifest } from '@perspectra/core/kernel'
 import { type ExternalSettlementCommit, type WorldStore, type WriterLeaseService } from '@perspectra/core/store'
+import { branchScope, clockCommit, clockEvent } from '../store/world-store.ts'
+import { inOrder, mountedWriter, type BranchInput } from './logical-order.ts'
 import { assertPhysicalEffects } from './item-effects.ts'
 
 /** A committed prefix supplied to host adjudication, with no database or write capability. */
@@ -27,23 +30,110 @@ export interface WorldRoundEffects {
   readonly externalSettlement?: ExternalSettlementCommit
 }
 
-/** Host-only execution for immediate rounds. Mechanisms return data; this is never a plugin service.
- * Business rules and audience construction remain in the calling host adapter, not in an arbitrary plugin callback.
- * Async preparation holds a fenced lease, but no SQLite transaction; commit rechecks both prefix and fencing. */
+interface ClockInput extends BranchInput {
+  readonly leases: WriterLeaseService
+  readonly signal?: AbortSignal | undefined
+}
+interface DueEffect {
+  readonly dueAt: number
+  readonly resolve: (prefix: readonly RulebookEvent[]) => readonly WorldEventDraft[]
+}
+
+// A runtime-local source of pure proposals. Only the resulting committed events are durable.
+const pending = new WeakMap<object, Set<DueEffect>>()
+export function registerDueEffect({ store, address }: BranchInput, effect: DueEffect) {
+  if (!Number.isSafeInteger(effect.dueAt) || effect.dueAt < 0) throw new RangeError('invalid due time')
+  const scope = store[branchScope](address)
+  let effects = pending.get(scope)
+  if (!effects) pending.set(scope, (effects = new Set()))
+  const entry = { ...effect }
+  effects.add(entry)
+  return () => effects.delete(entry)
+}
+
+export function hasDueEffects({ store, address }: BranchInput): boolean {
+  const effects = pending.get(store[branchScope](address))
+  if (!effects?.size) return false
+  const now = store.logicalTime(address)
+  return [...effects].some(effect => effect.dueAt <= now)
+}
+
+/** Called inside the caller's ordered slot. A checkpoint and all effects through it form one Round.
+ * Set iteration plus stable sort preserves registration order for ties. */
+export async function settleDueEffects(input: ClockInput, target?: number): Promise<void> {
+  const { store, address } = input
+  const scope = store[branchScope](address)
+  const effects = pending.get(scope)
+  const now = store.logicalTime(address)
+  const time = target ?? now
+  if (!Number.isSafeInteger(time) || time < now) throw new RangeError('logical time must be monotonic')
+  const due = [...(effects ?? [])].filter(effect => effect.dueAt <= time).sort((a, b) => a.dueAt - b.dueAt)
+  if (time === now && !due.length) return
+  mountedWriter.get(scope)?.yieldWriter()
+  const head = store.head(address)
+  const owner = deterministicId('clock', { address, previousHash: head.eventHash, time })
+  const forget = () => {
+    for (const effect of due) effects?.delete(effect)
+  }
+  try {
+    await commitWorldRound(
+      { store, address, leases: input.leases, signal: input.signal, owner },
+      { due, time, previousHash: head.eventHash, advance: time > now },
+    )
+    forget()
+  } catch (error) {
+    // A post-COMMIT fault must not reapply an already durable batch.
+    if (store.committedRound(address, brandId(owner, 'TransactionId'))) forget()
+    throw error
+  }
+}
+
+export function advanceLogicalTime(input: ClockInput, target: number): Promise<void> {
+  return inOrder(input, () => settleDueEffects(input, target))
+}
+
+/** Avoid queueing speculative reads behind other models when the clock has no outstanding work. */
+export function beforeObservation(input: ClockInput): Promise<void> | undefined {
+  if (hasDueEffects(input)) return inOrder(input, () => settleDueEffects(input))
+}
+
+interface WorldRoundInput extends ClockInput {
+  readonly owner: string
+  /** Omitted only for host system work such as the end-of-round hook. */
+  readonly actorId?: string | undefined
+  /** Core plugin dispatch already bounds cancellation and drains observed callback faults. */
+  readonly adjudicatorHandlesAbort?: true
+  readonly leaseTtlMs?: number
+  readonly captureCognition?: boolean
+  readonly tickRoundId?: boolean
+}
+
+type Adjudicate = (
+  snapshot: WorldRoundSnapshot,
+) => WorldRoundEffects | undefined | Promise<WorldRoundEffects | undefined>
+interface ClockBatch {
+  readonly time: number
+  readonly previousHash: string
+  readonly advance: boolean
+  readonly due: readonly DueEffect[]
+}
+
+/** Host-only execution for immediate rounds. Async preparation holds a fenced lease,
+ * but no SQLite transaction. Commit rechecks both prefix and fencing. */
 export async function executeWorldRound(
-  input: {
-    readonly store: WorldStore
-    readonly leases: WriterLeaseService
-    readonly address: WorldAddress
-    readonly owner: string
-    /** Omitted only for host system work such as the end-of-round hook. */
-    readonly actorId?: string | undefined
-    readonly signal?: AbortSignal | undefined
-    readonly leaseTtlMs?: number
-    readonly captureCognition?: boolean
-    readonly tickRoundId?: boolean
-  },
-  adjudicate: (snapshot: WorldRoundSnapshot) => WorldRoundEffects | undefined | Promise<WorldRoundEffects | undefined>,
+  input: WorldRoundInput,
+  adjudicate: Adjudicate,
+): Promise<{ readonly afterSeq: number } | undefined> {
+  return inOrder(input, async () => {
+    if (typeof adjudicate !== 'function') throw new TypeError('world round requires an adjudicator')
+    if (hasDueEffects(input)) await settleDueEffects(input)
+    return commitWorldRound(input, adjudicate)
+  })
+}
+
+async function commitWorldRound(
+  input: WorldRoundInput,
+  adjudicate: Adjudicate | ClockBatch,
 ): Promise<{ readonly afterSeq: number } | undefined> {
   input.signal?.throwIfAborted()
   const { store, leases, address, owner } = input
@@ -55,16 +145,42 @@ export async function executeWorldRound(
     const manifest = record.manifest
     if (input.actorId !== undefined && !manifest.playerBindings.some(row => row.characterId === input.actorId))
       throw new TypeError('immediate player round requires a bound player')
+    const clock = typeof adjudicate === 'function' ? undefined : adjudicate
+    // A bare checkpoint needs no projection or event scan.
     const snapshot: WorldRoundSnapshot = {
       head,
       manifest,
       manifestHash: record.manifestHash,
-      events: store.readEventPrefix(address, head.headSeq),
-      prior: store.readRoundAuthority(address, brandId(owner, 'TransactionId')),
+      events: clock?.due.length === 0 ? [] : store.readEventPrefix(address, head.headSeq),
+      prior: clock ? undefined : store.readRoundAuthority(address, brandId(owner, 'TransactionId')),
     }
-    const effects = await store.withExternalActionFence(address, lease.fencingToken, () => adjudicate(snapshot))
+    let effects: WorldRoundEffects | undefined
+    if (typeof adjudicate === 'function') {
+      effects = await store.withExternalActionFence(
+        address,
+        lease.fencingToken,
+        () => adjudicate(snapshot),
+        input.adjudicatorHandlesAbort ? undefined : input.signal,
+      )
+    } else {
+      if (head.eventHash !== adjudicate.previousHash) throw new Error('clock prefix changed before settlement')
+      const { due, time } = adjudicate
+      const events: WorldEventDraft[] = []
+      if (due.length) {
+        const prefix: RulebookEvent[] = [...snapshot.events]
+        for (const effect of due) {
+          const drafts = effect.resolve(prefix)
+          events.push(...drafts)
+          prefix.push(...drafts)
+        }
+      }
+      effects = { events, authority: { source: 'logical-time', time, dueAt: due.map(effect => effect.dueAt) } }
+    }
     input.signal?.throwIfAborted()
-    if (effects === undefined) return undefined
+    if (effects === undefined) {
+      store.assertRoundFence(address, lease.fencingToken, owner)
+      return undefined
+    }
     validateWorldRoundEffects(snapshot, effects, input.actorId)
     const roundId = brandId(owner, 'InteractionRoundId')
     await store.commitRound(
@@ -77,6 +193,7 @@ export async function executeWorldRound(
         nextTick: head.tick + 1,
         events: [
           ...effects.events,
+          ...(clock?.advance ? [{ eventType: clockEvent, eventVersion: 1, data: { time: clock.time } }] : []),
           {
             eventType: 'world.tick-advanced',
             eventVersion: 1,
@@ -100,6 +217,7 @@ export async function executeWorldRound(
         authority: effects.authority,
       },
       effects.externalSettlement,
+      clock?.advance ? clockCommit : undefined,
     )
     return { afterSeq: head.headSeq }
   } finally {
@@ -135,6 +253,7 @@ export function validateWorldRoundEffects(
     allowedMovers: effects.allowedMovers,
   })
   for (const event of effects.events) {
+    if (event.eventType === clockEvent) throw new TypeError('logical time is owned by the core')
     if (event.eventType === 'world.tick-advanced') throw new TypeError('round tick is owned by the core')
     if (
       event.eventType === 'action.resolved' &&

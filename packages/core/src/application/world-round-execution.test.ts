@@ -2,11 +2,16 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { brandId, type FaultInjector, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { brandId, playerRoundNumber, type FaultInjector, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { FrozenInteractionRulebook, WorldBootstrap } from '@perspectra/core/kernel'
 import { WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import { basicInteractionPackage, frozenInteractionWorld } from '../../../../tests/fixtures/frozen-interaction-world.ts'
-import { executeWorldRound, type WorldRoundEffects } from './world-round-execution.ts'
+import {
+  advanceLogicalTime,
+  registerDueEffect,
+  executeWorldRound,
+  type WorldRoundEffects,
+} from './world-round-execution.ts'
 
 const roots: { root: string; store: WorldStore; leases: WriterLeaseService }[] = []
 afterEach(() => {
@@ -45,7 +50,7 @@ function fixture(faultInjector?: FaultInjector) {
       },
     ],
   }
-  return { ...input, input, before, effects }
+  return { path, ...input, input, before, effects }
 }
 
 it('commits facts, observations and authority together, and gives a retry its existing authority', async () => {
@@ -157,4 +162,152 @@ it('rolls back all effects and authority on a storage fault and allows a clean r
   expect(f.store.readRoundAuthority(f.address, brandId(f.owner, 'TransactionId'))).toBeUndefined()
   armed = false
   await expect(executeWorldRound(f.input, () => f.effects)).resolves.toEqual({ afterSeq: f.before.headSeq })
+})
+
+it('seeks checkpoints through fork cutoffs and reopens with independent player, storage and logical clocks', async () => {
+  const f = fixture()
+  const child = { ...f.address, branchId: brandId('branch:past', 'BranchId') }
+  expect(f.store.logicalTime(f.address)).toBe(0)
+  await WorldStore.withEventReadCache(async () => {
+    const prefix = vi.spyOn(f.store, 'readEventPrefix')
+    await advanceLogicalTime(f, 10)
+    expect(prefix).not.toHaveBeenCalled()
+    const cut = f.store.head(f.address)
+    await advanceLogicalTime(f, 10)
+    expect(f.store.head(f.address)).toEqual(cut)
+    await advanceLogicalTime(f, 30)
+    for (const invalid of [29, -1, 30.5, Infinity, Number.MAX_SAFE_INTEGER + 1])
+      await expect(advanceLogicalTime(f, invalid)).rejects.toThrow('monotonic')
+    expect(f.store.logicalTime(f.address, cut.headSeq)).toBe(10)
+    f.store.forkBranch(f.address, child, cut.headSeq)
+    expect(f.store.logicalTime(child)).toBe(10)
+    await advanceLogicalTime({ ...f, address: child }, 11)
+    expect(f.store.head(f.address).tick).toBe(2)
+    expect(playerRoundNumber(f.store.readEvents(f.address), 0, false).round).toBe(0)
+  })
+  f.store.close()
+  const reopened = new WorldStore(f.path)
+  roots.at(-1)!.store = reopened
+  expect(reopened.logicalTime(f.address)).toBe(30)
+  expect(reopened.logicalTime(child)).toBe(11)
+  for (const address of [f.address, child]) {
+    reopened.verifyBranchIntegrity(address)
+    await expect(
+      executeWorldRound({ ...f.input, store: reopened, address }, () => ({
+        ...f.effects,
+        events: [{ eventType: 'world.logical-time-advanced', eventVersion: 1, data: { time: 100 } }],
+      })),
+    ).rejects.toThrow('owned by the core')
+  }
+})
+
+it('settles overdue and tied proposals in one atomic prefix before observing T across stores', async () => {
+  const f = fixture()
+  const peer = new WorldStore(f.path)
+  try {
+    const calls: string[] = []
+    const add = (dueAt: number, id: string) =>
+      registerDueEffect(f, {
+        dueAt,
+        resolve: prefix => {
+          const prior = prefix
+            .filter(row => row.eventType === 'observation.upsert')
+            .map(row => (row.data as WorldJsonObject).id)
+          expect(prior).toEqual(calls)
+          calls.push(id)
+          return [
+            {
+              eventType: 'observation.upsert',
+              eventVersion: 1,
+              data: { id, value: { observerId: f.actorId, content: { text: id } } },
+            },
+          ]
+        },
+      })
+    add(5, 'first')
+    add(6, 'future')
+    add(3, 'early')
+    add(5, 'second')
+    await advanceLogicalTime({ ...f, store: peer }, 5)
+    expect(calls).toEqual(['early', 'first', 'second'])
+    const batch = f.store.readEvents(f.address).slice(f.before.headSeq)
+    expect(new Set(batch.map(row => row.transactionId)).size).toBe(1)
+    expect(batch.map(row => row.eventType)).toEqual([
+      'observation.upsert',
+      'observation.upsert',
+      'observation.upsert',
+      'world.logical-time-advanced',
+      'world.tick-advanced',
+    ])
+    add(4, 'late')
+    await executeWorldRound({ ...f.input, store: peer }, snapshot => {
+      expect(calls).toEqual(['early', 'first', 'second', 'late'])
+      expect(snapshot.events.at(-2)?.data).toMatchObject({ id: 'late' })
+      return undefined
+    })
+    expect(peer.logicalTime(f.address)).toBe(5)
+    await advanceLogicalTime(f, 6)
+    expect(calls).toEqual(['early', 'first', 'second', 'late', 'future'])
+  } finally {
+    peer.close()
+  }
+})
+
+it.each(['store.before-commit', 'store.after-commit'])('never loses or repeats a due batch on %s', async point => {
+  let armed = false
+  const f = fixture({
+    hit: where => {
+      if (armed && where === point) throw new Error('fault')
+    },
+  })
+  registerDueEffect(f, { dueAt: 2, resolve: () => f.effects.events })
+  armed = true
+  await expect(advanceLogicalTime(f, 2)).rejects.toThrow('fault')
+  expect(f.store.logicalTime(f.address)).toBe(point === 'store.before-commit' ? 0 : 2)
+  armed = false
+  await advanceLogicalTime(f, 2)
+  expect(f.store.head(f.address).tick).toBe(1)
+  expect(f.store.readEvents(f.address).filter(row => row.eventType === 'observation.upsert')).toHaveLength(1)
+})
+
+it('fences even an empty asynchronous result and never releases the replacement owner', async () => {
+  const f = fixture()
+  const peer = new WriterLeaseService(f.path)
+  try {
+    const done = Promise.withResolvers<void>()
+    const pending = executeWorldRound(f.input, async () => {
+      expect(WorldStore.externalActionWriter(f.address)).toBe(f.store)
+      await done.promise
+      return undefined
+    })
+    const lease = peer.acquire(f.address, f.owner)
+    peer.release(f.address, f.owner, lease.fencingToken)
+    const next = peer.acquire(f.address, 'next')
+    done.resolve()
+    await expect(pending).rejects.toThrow('missing, expired, or fenced')
+    expect(peer.release(f.address, 'next', next.fencingToken)).toBe(true)
+    expect(f.store.head(f.address)).toEqual(f.before)
+  } finally {
+    peer.close()
+  }
+})
+
+it('releases an aborted async preparation before its callback returns and revokes its external fence', async () => {
+  const f = fixture()
+  const cancel = new AbortController()
+  const finish = Promise.withResolvers<void>()
+  const late = Promise.withResolvers<void>()
+  const first = executeWorldRound({ ...f.input, signal: cancel.signal }, async () => {
+    await finish.promise
+    expect(() => WorldStore.externalActionWriter(f.address)).toThrow('EXTERNAL_ACTION_REQUIRES_FENCED_ROUND')
+    late.resolve()
+    return f.effects
+  })
+  const second = executeWorldRound({ ...f.input, owner: 'world:second' }, () => f.effects)
+  cancel.abort(new Error('cancelled'))
+  await expect(first).rejects.toThrow('cancelled')
+  await second
+  finish.resolve()
+  await late.promise
+  expect(f.store.head(f.address).tick).toBe(1)
 })

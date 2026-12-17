@@ -586,6 +586,7 @@ it('shares dynamic slots with a foreground response, isolates private stimuli, a
     { maximumNpcCalls: 2, autonomyNpcCalls: 2, autonomyReactionWaves: 0 },
   )
   const foreground = deferred(),
+    autonomousStarted = deferred(),
     autonomousContinuation = deferred(),
     releaseForeground = deferred(),
     releaseAutonomous = deferred()
@@ -600,13 +601,23 @@ it('shares dynamic slots with a foreground response, isolates private stimuli, a
       await releaseAutonomous.promise
       return { decision: 'abstain' }
     }
+    autonomousStarted.resolve()
     return take()
   })
   const pending = f.runtime.submit(
     '/act speak {"text":"私语暗号霜叶","scope":"private","addresseeIds":["character:companion"]}',
   )
-  await Promise.all([foreground.promise, autonomousContinuation.promise])
+  // Both calls must start together. The later controlled action cannot commit ahead of the
+  // foreground decision, so its result-aware continuation is only possible after that reply.
+  await Promise.all([foreground.promise, autonomousStarted.promise])
+  expect(currentEntityState(f.events(), 'entity:brass-key')?.holderId).not.toBe('character:friend')
   releaseForeground.resolve()
+  await autonomousContinuation.promise
+  const commits = f.events().filter(event => event.eventType === 'action.resolved')
+  expect(commits.slice(-2).map(event => object(event.data).actorId)).toEqual([
+    'character:companion',
+    'character:friend',
+  ])
   await vi.waitFor(async () => {
     const state = await f.runtime.state()
     expect(state.canInterrupt).toBe(true)
@@ -718,6 +729,19 @@ it('replans an autonomous move after an ordinary actor arrives, without duplicat
 it('cancels both in-flight modes on player interruption and keeps the committed autonomous action', async () => {
   const f = await fixture(
     (role, pack) => {
+      // The first foreground decision precedes the autonomous action. A second foreground
+      // participant can be in flight alongside its continuation without waiting for a timeout.
+      const cast = JSON.parse(readFileSync(join(pack, 'characters.json'), 'utf8'))
+      cast.characters.push({
+        ...cast.characters[1],
+        characterId: 'character:witness',
+        displayName: '目击者',
+        interactionBindings: [],
+      })
+      writeFileSync(join(pack, 'characters.json'), JSON.stringify(cast))
+      const scenes = JSON.parse(readFileSync(join(pack, 'scenes.json'), 'utf8'))
+      scenes.scenes[0].participantIds.push('character:witness')
+      writeFileSync(join(pack, 'scenes.json'), JSON.stringify(scenes))
       role.interactions = ['status:take']
       role.targetIds = ['entity:brass-key']
       const entities = JSON.parse(readFileSync(join(pack, 'entities.json'), 'utf8'))
@@ -726,11 +750,16 @@ it('cancels both in-flight modes on player interruption and keeps the committed 
     },
     { autonomyReactionWaves: 0 },
   )
+  let first = true
   const foreground = deferred(),
     autonomousContinuation = deferred(),
     releaseOld = deferred()
   f.setDecision(async input => {
     if (!context(input).autonomy) {
+      if (first) {
+        first = false
+        return { decision: 'abstain' }
+      }
       foreground.resolve()
       await releaseOld.promise
       return publish('迟到回复不得提交')

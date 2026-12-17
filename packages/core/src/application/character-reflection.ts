@@ -27,7 +27,7 @@ import {
   type WriterLeaseService,
 } from '@perspectra/core/store'
 import type { ExecutionCycleControl } from './execution-engine.ts'
-import { executeWorldRound } from './world-round-execution.ts'
+import { beforeObservation, executeWorldRound } from './world-round-execution.ts'
 import {
   nominateReflections,
   reflectionObject as object,
@@ -208,6 +208,8 @@ export async function settleReflections(input: {
   readonly send: Send
 }): Promise<number> {
   const { store, address, control } = input
+  const settlement = beforeObservation(input)
+  if (settlement) await settlement
   const initialHead = store.head(address).headSeq
   const manifest = requireRuntimeManifest(store, address).manifest
   const events = store.readEvents(address, initialHead)

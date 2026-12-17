@@ -11,7 +11,12 @@ export * from './scheduler-round.ts'
 export * from './character-execution-result.ts'
 export * from './character-visible-items.ts'
 export * from './recent-execution-context.ts'
-export * from './world-round-execution.ts'
+export {
+  executeWorldRound,
+  validateWorldRoundEffects,
+  type WorldRoundSnapshot,
+  type WorldRoundEffects,
+} from './world-round-execution.ts'
 export * from './item-effects.ts'
 export * from './world-view.ts'
 export * from './immediate-action.ts'

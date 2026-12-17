@@ -166,7 +166,7 @@
 
 ### Phase 0：基线采集、可观测性补齐与契约前置确认
 - **核心交付**：
-  1. **新存档 Schema / Manifest 演进基线（已确认不兼容旧存档）**：明确本轮演进不负担升级前旧存档兼容与副本迁移，直接按新 Schema（基于现行 v21 演进）与 Manifest 事件注册表推进；但**严格保留 `assertManifestEvents()` 与新世界内部的一致性校验**，确保全新世界及演进后新存档的激活、重开、分叉与重演 100% 确定性一致；
+  1. **新存档 Schema / Manifest 演进基线（已确认不兼容旧存档）**：明确本轮演进不负担升级前旧存档兼容与副本迁移，直接按新 Schema（基于现行 `world-schema.ts` v22 演进，已含 Tier 3 `external-action-ledger.ts`）与 Manifest 事件注册表推进；但**严格保留 `assertManifestEvents()` 与新世界内部的一致性校验**，确保全新世界及演进后新存档的激活、重开、分叉与重演 100% 确定性一致；
   2. **可观测性补齐与清理**：在 `execution-observation.ts` 补齐逻辑决策、实际模型发送、HTTP 尝试、缓存命中与成本分项计量字段（含 `0 <= cached <= prompt` 合法性守卫）；清理 `character-context-text.ts` 将诊断字段 `decisionId` 展开进模型上下文的现行缺陷；
   3. **真实基线采集**：在现行主干采集并区分**模型首 Token、完整决策返回、玩家首个可见反馈**（现 `chat/provider.ts` 为 `.streamSimple(...).result()`）、单回合耗时、无效重试率、缓存命中、SQLite 单步写入耗时及 50+ 回合上下文增长曲线；
   4. 确认 Phase 1 涉及的最小跨包契约变更（如有）。

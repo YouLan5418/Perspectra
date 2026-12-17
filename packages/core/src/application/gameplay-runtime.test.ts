@@ -16,7 +16,7 @@ import {
   type WorldJsonObject,
   type WorldJsonValue,
 } from '@perspectra/sdk/contracts'
-import { createCoreRulebookRegistry, type CompiledWorldSpec } from '@perspectra/core/kernel'
+import { currentEntityState, createCoreRulebookRegistry, type CompiledWorldSpec } from '@perspectra/core/kernel'
 import { WorldStore } from '@perspectra/core/store'
 import {
   defineGameplay,
@@ -810,7 +810,7 @@ function archiveWorld(observerBinding = false): CompiledWorldSpec {
     genesisHash: hashWorldJson('world-genesis-plan', genesisEvents),
   }
 }
-async function fixture(observerBinding = false) {
+async function fixture(observerBinding = false, world = archiveWorld(observerBinding)) {
   const root = mkdtempSync(join(tmpdir(), 'native-gameplay-'))
   const path = join(root, 'world.sqlite')
   const app = new WorldApplication({
@@ -823,7 +823,6 @@ async function fixture(observerBinding = false) {
     await app.close()
     rmSync(root, { recursive: true, force: true })
   })
-  const world = archiveWorld(observerBinding)
   app.activate(world)
   const address = world.manifest.address,
     scope = await app.createInstanceScope()
@@ -2232,4 +2231,114 @@ it('passes only authorized module state into decision projections and copies der
   expect(JSON.stringify(npcView)).toContain('NPC_SECRET')
   expect(JSON.stringify(npcView)).not.toContain('PLAYER_SECRET')
   expect(JSON.stringify(f.events())).toBe(before)
+})
+
+it('keeps the complete event chain identical for all six reply orders with custody competition and an afterAction observation', async () => {
+  const bob = brandId('character:bob', 'CharacterId')
+  const rival = brandId('character:rival', 'CharacterId')
+  const world = archiveWorld()
+  const character = {
+    ...world.manifest.characters.find(row => row.characterId === npc)!,
+    characterId: rival,
+    name: 'Rival',
+  }
+  const manifest = { ...world.manifest, characters: [...world.manifest.characters, character] }
+  const manifestHash = hashWorldJson('compiled-world-manifest', manifest)
+  const genesisEvents = [
+    ...world.genesisEvents.map(row =>
+      row.eventType === 'world.manifest-locked' ? { ...row, data: { ...statusObject(row.data), manifestHash } } : row,
+    ),
+    {
+      eventType: 'character.created',
+      eventVersion: 1,
+      data: { characterId: rival, name: 'Rival', locationId: character.locationId, lifecycleState: 'active' },
+    },
+  ]
+  const spec = {
+    ...world,
+    manifest,
+    manifestHash,
+    genesisEvents,
+    genesisHash: hashWorldJson('world-genesis-plan', genesisEvents),
+  }
+  let baseline: ReturnType<WorldStore['readEvents']> | undefined
+  for (const order of ['012', '021', '102', '120', '201', '210']) {
+    const f = await fixture(false, spec)
+    f.gameplay.register(
+      {
+        ...empty('publication:echo'),
+        afterAction: ({ operationId }): readonly GameplayEffect[] =>
+          operationId === 'speak'
+            ? [
+                {
+                  kind: 'event',
+                  event: {
+                    eventType: 'observation.upsert',
+                    eventVersion: 1,
+                    data: { id: 'echo', value: { observerId: bob, content: { text: 'publication echo' } } },
+                  },
+                },
+              ]
+            : [],
+      },
+      {},
+    )
+    await f.gameplay.initialize()
+    const actors = [npc, rival, bob]
+    const replies = actors.map(() => Promise.withResolvers<void>())
+    const started: string[] = []
+    const results = await f.app.withExecutionResources({ scope: f.scope, address: f.address }, async resources => {
+      const work = actors.map((id, index) =>
+        resources
+          .createTurn({
+            rulebooks: createCoreRulebookRegistry({ interactionPackages: [basicInteractionPackage] }),
+            allowUnrelatedCommits: true,
+            loop: {
+              async run(a) {
+                a.prepare({ canPerform: true, continuation: false })
+                const submission = await a.submit(await a.decide())
+                return submission.decision === 'publish' ? 'published' : 'abstained'
+              },
+            },
+            decide: async () => {
+              started.push(id)
+              await replies[index]!.promise
+              return id === bob
+                ? { decision: 'publish', segments: [{ type: 'speech', text: 'echo' }] }
+                : {
+                    decision: 'perform',
+                    actionType: 'interact',
+                    parameters: {
+                      targetRef: { kind: 'entity', id: 'entity:cup' },
+                      bindingId: 'binding:entity:cup:base:take',
+                      definitionRef: { id: 'base:take', version: 1 },
+                      arguments: {},
+                    },
+                  }
+            },
+          })
+          .run(id),
+      )
+      expect(started).toEqual(actors)
+      for (const index of order) {
+        replies[Number(index)]!.resolve()
+        await new Promise<void>(done => setImmediate(done))
+      }
+      return Promise.all(work)
+    })
+    expect(results).toMatchObject([
+      { performResult: { status: 'accepted' } },
+      { status: 'stale' },
+      { status: 'published' },
+    ])
+    const events = f.events()
+    expect(currentEntityState(events, 'entity:cup')?.holderId).toBe(npc)
+    expect(
+      events.filter(
+        row => row.eventType === 'observation.upsert' && JSON.stringify(row.data).includes('publication echo'),
+      ),
+    ).toHaveLength(1)
+    baseline ??= events
+    expect(events, order).toEqual(baseline)
+  }
 })

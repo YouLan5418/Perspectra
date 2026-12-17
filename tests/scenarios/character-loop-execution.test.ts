@@ -4,8 +4,8 @@ import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { brandId, hashWorldJson, type WorldEventDraft, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { createCoreRulebookRegistry, currentEntityState } from '@perspectra/core/kernel'
-import { CharacterRuntimeAvailabilityService, WorldStore, WriterLeaseService } from '@perspectra/core/store'
-import { CharacterTurn, type CharacterTurnRequest } from '@perspectra/core'
+import { RoundInbox, CharacterRuntimeAvailabilityService, WorldStore, WriterLeaseService } from '@perspectra/core/store'
+import { executeWorldRound, RoundCoordinator, CharacterTurn, type CharacterTurnRequest } from '@perspectra/core'
 import { officialCharacterLoop } from '@perspectra/providers/character-loop'
 import type { CharacterLoopActivation, CharacterLoopInstance } from '@perspectra/sdk'
 import { frozenInteractionWorld, basicInteractionPackage } from '../fixtures/frozen-interaction-world.ts'
@@ -65,7 +65,7 @@ function fixture(
     rulebooks: createCoreRulebookRegistry({ interactionPackages: [basicInteractionPackage] }),
     decide,
   }
-  return { store, address, options, turn: new CharacterTurn({ ...options, loop }) }
+  return { path, world, store, address, options, turn: new CharacterTurn({ ...options, loop }) }
 }
 
 it('keeps actor, request and result authority inside the activation', async () => {
@@ -417,4 +417,92 @@ it('does not record an invalid abstain as a legal last decision', async () => {
   expect(result.lastDecision).toBeUndefined()
   expect(result.controlledCommitted).toBe(false)
   expect(result.publicationCommitted).toBe(false)
+})
+
+it.each(['abstain', 'failed', 'cancelled', 'timeout', 'invalid'])(
+  'releases the next connection on %s even if an aborted provider ignores cancellation',
+  async outcome => {
+    const response = Promise.withResolvers<unknown>()
+    const f = fixture(officialCharacterLoop, () => response.promise)
+    const other = new WorldStore(f.path)
+    cleanup.push(() => other.close())
+    const controller = new AbortController()
+    const first = f.turn.run(npc, { signal: outcome === 'timeout' ? AbortSignal.timeout(100) : controller.signal })
+    const second = new CharacterTurn({
+      ...f.options,
+      store: other,
+      loop: officialCharacterLoop,
+      decide: async () => speech,
+    }).run(bob)
+    await new Promise<void>(done => setImmediate(done))
+    expect(f.store.head(f.address).tick).toBe(0)
+    const probe = f.options.leases.acquire(f.address, 'no-inference-lease')
+    f.options.leases.release(f.address, probe.ownerId, probe.fencingToken)
+    if (outcome === 'abstain') response.resolve({ decision: 'abstain' })
+    if (outcome === 'failed') response.reject(new Error('offline'))
+    if (outcome === 'invalid') response.resolve({ decision: 'invalid' })
+    if (outcome === 'cancelled') controller.abort()
+    expect(await second).toMatchObject({ status: 'published' })
+    response.resolve(speech)
+    const result = await first
+    expect(result.status).toBe(
+      outcome === 'abstain' ? 'abstained' : outcome === 'failed' || outcome === 'invalid' ? 'failed' : 'interrupted',
+    )
+    expect(other.head(f.address).tick).toBe(1)
+    expect(other.logicalTime(f.address)).toBe(0)
+  },
+)
+
+it('orders NPC, player inbox and async world work across two connections before taking any write lease', async () => {
+  const response = Promise.withResolvers<unknown>()
+  const f = fixture(officialCharacterLoop, () => response.promise)
+  const other = new WorldStore(f.path)
+  const leases = new WriterLeaseService(f.path)
+  const inbox = new RoundInbox(f.path)
+  const { address } = f
+  f.options.availability.initialize(
+    address,
+    f.world.manifest.characters.map(row => ({ characterId: row.characterId, state: 'ready' })),
+  )
+  const coordinator = new RoundCoordinator({
+    ...f.options,
+    store: other,
+    leases,
+    inbox,
+    ownerId: 'player:inbox',
+    runtimeLane: { address, manifestHash: f.world.manifestHash, enqueueRound: async work => work() },
+  })
+  cleanup.push(() => {
+    coordinator.close()
+    inbox.close()
+    leases.close()
+    other.close()
+  })
+  const npcWork = f.turn.run(npc)
+  const probe = leases.acquire(address, 'model-probe')
+  leases.release(address, probe.ownerId, probe.fencingToken)
+  const player = coordinator.submit({
+    idempotencyKey: 'player:line',
+    principalId: 'principal:player',
+    correlationId: 'player:line',
+    action: { actionType: 'speak', parameters: { text: 'hello' } },
+  })
+  const world = executeWorldRound({ ...f.options, owner: 'system:one' }, snapshot => {
+    expect(snapshot.head.tick).toBe(2)
+    return { events: [], authority: { source: 'system' } }
+  })
+  await new Promise<void>(done => setImmediate(done))
+  expect(other.head(address).tick).toBe(0)
+  response.resolve(speech)
+  await expect(npcWork).resolves.toMatchObject({ status: 'published' })
+  await expect(player).resolves.toMatchObject({ tick: 2 })
+  await world
+  expect(other.head(address).tick).toBe(3)
+  expect(
+    other
+      .readEvents(address)
+      .filter(row => row.eventType === 'action.resolved')
+      .map(row => (row.data as WorldJsonObject).actorId),
+  ).toEqual([npc, 'character:player'])
+  expect(other.logicalTime(address)).toBe(0)
 })

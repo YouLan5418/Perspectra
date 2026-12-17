@@ -616,6 +616,7 @@ export class WorldApplication {
             leases: current.store.leases,
             address,
             owner: `cycle:${cycleId}:${randomUUID()}`,
+            adjudicatorHandlesAbort: true,
             signal,
             captureCognition: current.agents.cognitiveMemory !== undefined,
           },
@@ -700,9 +701,8 @@ export class WorldApplication {
         message: outcome.reason,
       })
     }
-    return this.#integrityGuard(address, 'round.submit', async branch => {
-      return branch.kernel.submit(request)
-    })
+    // Resume inside the ordered slot, after any earlier fenced adjudication has released its lease.
+    return this.#integrityGuard(address, 'round.submit', branch => branch.kernel.submit(request), false)
   }
 
   async submitText(address: WorldAddress, request: SubmitTextRequest): Promise<SubmitTextResult> {

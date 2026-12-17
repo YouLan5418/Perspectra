@@ -1,7 +1,7 @@
 import { packRecord, unpackRecord } from './sqlite.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { resolve } from 'node:path'
+import { realpathSync } from 'node:fs'
 import {
   brandId,
   compareWorldText,
@@ -182,6 +182,12 @@ function assertManifestEvents(manifest: WorldJsonValue, events: readonly WorldEv
   }
 }
 
+// Transient coordination is shared only by live handles to the same file in this runtime.
+const databases = new Map<string | DatabaseSync, { handles: number; branches: Map<string, object> }>()
+export const branchScope = Symbol('branchScope')
+export const clockCommit = Symbol('clockCommit')
+export const clockEvent = 'world.logical-time-advanced'
+
 /** Internal read provenance, not exported by the store entry point. */
 export const matchProjectionRead = Symbol('matchProjectionRead')
 
@@ -198,7 +204,41 @@ export class WorldStore {
     private readonly operationalNow: () => number = Date.now,
   ) {
     this.#db = openWorldDatabase(path)
-    this.#eventCacheKey = path === ':memory:' ? this.#db : resolve(path)
+    this.#eventCacheKey = path === ':memory:' ? this.#db : realpathSync.native(path)
+    const database = databases.get(this.#eventCacheKey) ?? { handles: 0, branches: new Map() }
+    database.handles++
+    databases.set(this.#eventCacheKey, database)
+  }
+
+  [branchScope](address: WorldAddress): object {
+    if (!this.#db.isOpen) throw new Error('world store is closed')
+    const branches = databases.get(this.#eventCacheKey)!.branches
+    const key = worldAddressKey(address)
+    let scope = branches.get(key)
+    if (!scope) branches.set(key, (scope = {}))
+    return scope
+  }
+
+  /** One reverse events_type_range seek per lineage segment, including historical fork cutoffs. */
+  logicalTime(address: WorldAddress, throughSeq = Number.MAX_SAFE_INTEGER): number {
+    if (!Number.isSafeInteger(throughSeq) || throughSeq < 0) throw new RangeError('invalid logical time prefix')
+    const ranges = this.#eventRangesByKey(worldAddressKey(address), 0, throughSeq)
+    const latest = this.#db.prepare(
+      `SELECT ${jsonColumn(this.#db, 'data_json')} FROM events
+       WHERE address_key = ? AND event_type = ? AND seq > ? AND seq <= ? ORDER BY seq DESC LIMIT 1`,
+    )
+    for (const range of ranges.reverse()) {
+      const row = latest.get(range.addressKey, clockEvent, range.afterSeq, range.asOfSeq) as
+        | Pick<RawEvent, 'data_json'>
+        | undefined
+      if (row) {
+        const time = (parseWorldJson(jsonText(row.data_json)) as WorldJsonObject).time
+        if (typeof time !== 'number' || !Number.isSafeInteger(time) || time < 0)
+          throw new Error('invalid logical time checkpoint')
+        return time
+      }
+    }
+    return 0
   }
 
   /** Publish only the last successful immutable event prefix per open store. Projections stay operation-local. */
@@ -228,17 +268,44 @@ export class WorldStore {
     return (this.#audit ??= new OperationalAuditLog(`${this.path}.audit.sqlite`, this.operationalNow))
   }
 
+  /** Recheck even an empty async adjudication, which bypasses commitRound. */
+  assertRoundFence(address: WorldAddress, token: number, owner: string): void {
+    this.#assertWriterLease(worldAddressKey(address), {
+      address,
+      writerFencingToken: token,
+      correlationId: owner,
+      roundId: brandId(owner, 'InteractionRoundId'),
+    })
+  }
+
   /** Internal Core execution context. The store rechecks the current fence inside each write. */
   async withExternalActionFence<T>(
     address: WorldAddress,
     fencingToken: number,
     write: () => Promise<T> | T,
+    signal?: AbortSignal,
   ): Promise<T> {
     const scope = { active: true, store: this, addressKey: worldAddressKey(address), fencingToken }
     return externalActionScope.run(scope, async () => {
+      let stop: (() => void) | undefined
+      let drain: NodeJS.Immediate | undefined
       try {
-        return await write()
+        if (!signal) return await write()
+        signal.throwIfAborted()
+        return await new Promise<T>((resolve, reject) => {
+          stop = () => {
+            // A late callback inherits this scope but can no longer write to the ledger.
+            scope.active = false
+            // Drain this turn's cancellation callbacks first. An external dispatch may
+            // already have failed with an unknown outcome, which must reach the caller.
+            drain = setImmediate(() => reject(signal.reason))
+          }
+          signal.addEventListener('abort', stop, { once: true })
+          Promise.resolve(write()).then(resolve, reject)
+        })
       } finally {
+        if (drain) clearImmediate(drain)
+        if (stop) signal?.removeEventListener('abort', stop)
         scope.active = false
       }
     })
@@ -362,6 +429,8 @@ export class WorldStore {
       throw new TypeError('genesisHash does not match Genesis events')
     }
     assertManifestEvents(request.manifest, request.genesisEvents)
+    if (request.genesisEvents.some(event => event.eventType === clockEvent))
+      throw new TypeError('Genesis starts at logical time zero')
     const cognitiveJobs = [...(request.cognitiveJobs ?? [])].sort((left, right) =>
       compareWorldText(left.characterId, right.characterId),
     )
@@ -737,6 +806,7 @@ export class WorldStore {
   async commitRound(
     request: CommitRoundRequest,
     externalSettlement?: ExternalSettlementCommit,
+    clock?: typeof clockCommit,
   ): Promise<CommitRoundResult> {
     if (request.events.length === 0) throw new TypeError('a committed round requires at least one event')
     if (request.nextTick !== request.expectedTick + 1)
@@ -750,6 +820,9 @@ export class WorldStore {
     }
     const activeManifest = this.#readManifestByKey(addressKey)
     if (activeManifest !== undefined) assertManifestEvents(activeManifest.manifest, request.events)
+    const checkpoints = request.events.filter(event => event.eventType === clockEvent)
+    if (checkpoints.length && (clock !== clockCommit || checkpoints.length !== 1))
+      throw new TypeError('logical time is owned by the core')
     const authorityText =
       request.authority === undefined
         ? null
@@ -823,6 +896,11 @@ export class WorldStore {
         })
       }
 
+      if (checkpoints.length) {
+        const time = (checkpoints[0]!.data as WorldJsonObject).time
+        if (typeof time !== 'number' || !Number.isSafeInteger(time) || time <= this.logicalTime(request.address))
+          throw new RangeError('logical time must advance')
+      }
       let previousHash = head.event_hash
       const eventHashes: WorldHash[] = []
       for (const [eventOrdinal, draft] of request.events.entries()) {
@@ -1659,6 +1737,7 @@ export class WorldStore {
     this.#previousRead = undefined
     this.#audit?.close()
     this.#db.close()
+    if (--databases.get(this.#eventCacheKey)!.handles === 0) databases.delete(this.#eventCacheKey)
   }
 
   #headRow(addressKey: string): HeadRow {
@@ -1737,7 +1816,10 @@ export class WorldStore {
     return depth
   }
 
-  #assertWriterLease(addressKey: string, request: CommitRoundRequest): void {
+  #assertWriterLease(
+    addressKey: string,
+    request: Pick<CommitRoundRequest, 'address' | 'writerFencingToken' | 'correlationId' | 'roundId'>,
+  ): void {
     const counter = this.#db
       .prepare(`SELECT 1 AS present FROM writer_lease_counters WHERE address_key = ?`)
       .get(addressKey)

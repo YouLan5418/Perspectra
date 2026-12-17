@@ -1,3 +1,6 @@
+import { branchScope } from '../store/world-store.ts'
+import { inOrder, mountedWriter } from './logical-order.ts'
+import { hasDueEffects, settleDueEffects } from './world-round-execution.ts'
 import { withDrafts } from '../store/event-read-scope.ts'
 import { isPluginFault, PluginFaultError } from '@perspectra/core/runtime'
 import { parseManifestationProposal } from '@perspectra/core/agents'
@@ -229,6 +232,21 @@ export class RoundCoordinator {
       throw new RangeError('leaseTtlMs must be a positive safe integer')
     }
     this.#lease = options.leases.acquire(this.#address, options.ownerId, this.#leaseTtlMs)
+    mountedWriter.set(options.store[branchScope](this.#address), this)
+  }
+
+  #orderedRound<T>(work: () => Promise<T>): Promise<T> {
+    const input = { store: this.options.store, address: this.#address, leases: this.options.leases }
+    return inOrder(
+      input,
+      () =>
+        this.options.runtimeLane.enqueueRound(async () => {
+          if (hasDueEffects(input)) await settleDueEffects(input)
+          this.resumeWriter()
+          return work()
+        }),
+      this,
+    )
   }
 
   /** Drain durable post-commit cognitive work under the current database Writer Lease. */
@@ -255,7 +273,7 @@ export class RoundCoordinator {
   submit(request: SubmitCoordinatedRoundRequest): Promise<PlayerRoundResult> {
     if (this.#closed) return Promise.reject(new Error('RoundCoordinator is closed'))
     const queued = this.#enqueue(request)
-    return this.options.runtimeLane.enqueueRound(async () => {
+    return this.#orderedRound(async () => {
       const prior = this.options.inbox.readStatus(this.#address, { idempotencyKey: request.idempotencyKey })
       if (prior?.status === 'failed') {
         const fault = prior.result as WorldJsonObject
@@ -291,6 +309,8 @@ export class RoundCoordinator {
   yieldWriter(): void {
     if (this.#closed || this.#writerReleased) return
     this.options.leases.release(this.#address, this.options.ownerId, this.#lease.fencingToken)
+    const scope = this.options.store[branchScope](this.#address)
+    if (mountedWriter.get(scope) === this) mountedWriter.delete(scope)
     this.#writerReleased = true
   }
 
@@ -300,6 +320,7 @@ export class RoundCoordinator {
     if (!this.#writerReleased) return
     this.#lease = this.options.leases.acquire(this.#address, this.options.ownerId, this.#leaseTtlMs)
     this.#writerReleased = false
+    mountedWriter.set(this.options.store[branchScope](this.#address), this)
     this.processCognitiveJobs()
   }
 
@@ -321,7 +342,7 @@ export class RoundCoordinator {
   /** Finish every Round admitted before an administrative draining barrier. */
   drainAccepted(correlationId: string): Promise<number> {
     if (this.#closed) return Promise.reject(new Error('RoundCoordinator is closed'))
-    return this.options.runtimeLane.enqueueRound(async () => {
+    return this.#orderedRound(async () => {
       let drained = 0
       while (true) {
         this.#refreshLease()
@@ -336,7 +357,7 @@ export class RoundCoordinator {
   /** Commit exactly one durable player Inbox item. */
   processNextAccepted(correlationId: string): Promise<void> {
     if (this.#closed) return Promise.reject(new Error('RoundCoordinator is closed'))
-    return this.options.runtimeLane.enqueueRound(async () => {
+    return this.#orderedRound(async () => {
       if ((await this.#runAcceptedStep(correlationId)) === undefined) {
         throw new Error('Round Inbox lost an admitted player item')
       }
@@ -346,7 +367,7 @@ export class RoundCoordinator {
   /** Commit at most one accepted player Round and report the durable step for Host scheduling. */
   processNextAcceptedStep(correlationId: string): Promise<AcceptedRoundStep | undefined> {
     if (this.#closed) return Promise.reject(new Error('RoundCoordinator is closed'))
-    return this.options.runtimeLane.enqueueRound(() => this.#runAcceptedStep(correlationId))
+    return this.#orderedRound(() => this.#runAcceptedStep(correlationId))
   }
 
   async #runAcceptedStep(correlationId: string): Promise<AcceptedRoundStep | undefined> {
@@ -1116,6 +1137,7 @@ export class RoundCoordinator {
     if (this.#writerReleased || remaining <= 0) {
       this.#lease = this.options.leases.acquire(this.#address, this.options.ownerId, this.#leaseTtlMs)
       this.#writerReleased = false
+      mountedWriter.set(this.options.store[branchScope](this.#address), this)
       return
     }
     this.#renewLease(remaining)

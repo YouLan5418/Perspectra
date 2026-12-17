@@ -1,3 +1,6 @@
+import { branchScope } from '../store/world-store.ts'
+import { reserveOrder } from './logical-order.ts'
+import { beforeObservation, hasDueEffects, settleDueEffects } from './world-round-execution.ts'
 import { withDrafts } from '../store/event-read-scope.ts'
 import { recordExecutionModelObservation } from './execution-observation.ts'
 import type {
@@ -75,30 +78,11 @@ export interface CharacterTurnResult {
   readonly failure?: 'provider_failed' | 'invalid_output' | 'preset_failed'
 }
 
-// Turns sharing one store may compute independently, but serialize their complete commit/projection.
-// Nothing here survives a process or becomes part of the world's durable protocol.
-const activeCharacters = new WeakMap<WorldStore, Set<CharacterId>>()
+const activeCharacters = new WeakMap<object, Set<CharacterId>>()
 
 class ActivationStopped extends Error {
   constructor(readonly status: 'stale' | 'inactive') {
     super(status)
-  }
-}
-
-const commits = new WeakMap<WorldStore, Promise<void>>()
-async function commitInOrder<T>(store: WorldStore, work: () => Promise<T>): Promise<T> {
-  const previous = commits.get(store) ?? Promise.resolve()
-  let release!: () => void
-  const current = new Promise<void>(done => {
-    release = done
-  })
-  commits.set(store, current)
-  await previous
-  try {
-    return await work()
-  } finally {
-    release()
-    if (commits.get(store) === current) commits.delete(store)
   }
 }
 
@@ -284,8 +268,9 @@ export class CharacterTurn {
       }
     } = {},
   ): Promise<CharacterTurnResult> {
-    const active = activeCharacters.get(this.options.store) ?? new Set<CharacterId>()
-    activeCharacters.set(this.options.store, active)
+    const scope = this.options.store[branchScope](this.options.address)
+    const active = activeCharacters.get(scope) ?? new Set<CharacterId>()
+    activeCharacters.set(scope, active)
     if (active.has(characterId)) throw new Error('character turn is busy')
     if (
       !this.#manifest.characters.some(character => character.characterId === characterId) ||
@@ -302,6 +287,9 @@ export class CharacterTurn {
       ...(options.signal ? [options.signal] : []),
     ])
     let lease: ReturnType<WriterLeaseService['acquire']> | undefined
+    // Keep continuations of the same activation together. No lease is held during a model call.
+    let order: ReturnType<typeof reserveOrder> | undefined
+    const decisionOrder = () => (order ??= reserveOrder(this.options, signal))
     let calls = 0
     let performResult: WorldJsonObject | undefined
     let controlledCommittedEver = false
@@ -364,6 +352,8 @@ export class CharacterTurn {
       return pending
     }
     try {
+      const settlement = beforeObservation({ ...this.options, signal })
+      if (settlement) await settlement
       if (options.continuationOf !== undefined) {
         const prior = this.options.store
           .readEventPrefix(this.options.address)
@@ -668,7 +658,8 @@ export class CharacterTurn {
             throw error
           }
           modelFailure = undefined
-          const committed = await commitInOrder(this.options.store, async () => {
+          const committed = await decisionOrder().run(async () => {
+            if (hasDueEffects(this.options)) await settleDueEffects({ ...this.options, signal })
             assertLive()
             if (!isCurrent()) return false
             lease = this.options.leases.acquire(this.options.address, ownerId, 30_000)
@@ -689,18 +680,34 @@ export class CharacterTurn {
                 ruleContext = { ...ruleContext, events: history, asOfWorldSeq: head.headSeq }
                 scene = this.#scene.decideFromEvents(this.options.address, characterId, history, head.headSeq)
                 this.options.validateDecision?.(decision, request)
+                // The next event position is unique within a branch. A public action ID must
+                // not fingerprint private arguments, a hidden actor or the hash of a private prefix.
+                const participantId = deterministicId('character-turn', {
+                  address: this.options.address,
+                  nextSeq: head.headSeq + 1,
+                })
                 const roundId = brandId(
-                  `${ownerId}:${attemptId}${beforeAction !== undefined && index === 0 ? ':before' : ''}`,
+                  `${participantId}:${attemptId}${beforeAction !== undefined && index === 0 ? ':before' : ''}`,
                   'InteractionRoundId',
                 )
-                const actionId = `${roundId}:action`
+                // An interrupted external dispatch can leave an intent without advancing the head.
+                // Never associate a new resolution at that position with the old receipt.
+                let actionId = `${roundId}:action`
+                if (action.actionType === 'interact') {
+                  let dispatch = 0
+                  while (this.options.store.externalAction(this.options.address, actionId))
+                    actionId = `${roundId}:action:${++dispatch}`
+                }
                 const actionStartedAt = new Date().toISOString(),
                   actionStarted = performance.now()
                 const actionContext = { ...ruleContext, action, roundId, actionId }
                 const resolve = () => rules.resolve(actionContext)
                 const resolution = this.options.resolveAction
-                  ? await this.options.store.withExternalActionFence(this.options.address, lease.fencingToken, () =>
-                      this.options.resolveAction!(actionContext, signal, resolve),
+                  ? await this.options.store.withExternalActionFence(
+                      this.options.address,
+                      lease.fencingToken,
+                      () => this.options.resolveAction!(actionContext, signal, resolve),
+                      signal,
                     )
                   : resolve()
                 assertLive()
@@ -727,7 +734,7 @@ export class CharacterTurn {
                   data: {
                     roundId,
                     actionId,
-                    participantId: ownerId,
+                    participantId,
                     actorId: characterId,
                     actionType: action.actionType,
                     sourceRole: 'agent',
@@ -932,6 +939,7 @@ export class CharacterTurn {
           exclusive(async () => {
             if (!pendingRequest) throw new Error('prepare a character request before deciding')
             const request = structuredClone(pendingRequest)
+            decisionOrder()
             decisionId = randomUUID()
             recordExecutionModelObservation({ logicalDecision: true })
             let repaired = false
@@ -1002,12 +1010,13 @@ export class CharacterTurn {
       if (modelFailure === undefined) throw error
       return { ...done('failed'), failure: modelFailure }
     } finally {
+      order?.release()
       closed = true
       lifetime.abort(new Error('character activation has ended'))
       await pendingOperation?.catch(() => undefined)
       if (lease !== undefined) this.options.leases.release(this.options.address, ownerId, lease.fencingToken)
       active.delete(characterId)
-      if (active.size === 0) activeCharacters.delete(this.options.store)
+      if (active.size === 0) activeCharacters.delete(scope)
     }
   }
 }

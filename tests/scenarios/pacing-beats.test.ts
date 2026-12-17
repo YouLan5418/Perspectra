@@ -176,6 +176,7 @@ it('reflects only at the authored sleep beat and reuses private cognition on the
   const f = await world({ sleep: `${always}, apply: () => ({ ${stimuli} })` }, {})
   const initial = f.events().at(-1)!.seq
   await f.round([0, 0, 0])
+  expect(f.store.logicalTime(f.runtime.address)).toBe(0)
   expect(f.reflections).toHaveLength(2)
   expect(f.reflections.filter(call => call.text.includes(SEEN))).toHaveLength(1)
   expect(f.reflections.map(call => call.maximum)).toEqual([2_048, 2_048])

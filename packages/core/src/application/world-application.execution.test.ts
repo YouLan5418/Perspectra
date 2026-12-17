@@ -10,7 +10,8 @@ import { WorldApplication } from './world-application.ts'
 import { brandId } from '@perspectra/sdk/contracts'
 import { AuthorizedSourceStore } from '@perspectra/core/memory'
 import { createSchedulerRound } from './scheduler-round.ts'
-import { WorldStore } from '@perspectra/core/store'
+import { WorldStore, WriterLeaseService } from '@perspectra/core/store'
+import { executeWorldRound, advanceLogicalTime, registerDueEffect } from './world-round-execution.ts'
 import { frozenInteractionWorld, basicInteractionPackage } from '../../../../tests/fixtures/frozen-interaction-world.ts'
 
 const cleanup: (() => Promise<void>)[] = []
@@ -644,4 +645,87 @@ it('keeps concurrent player-view reads from taking the writer lease before an NP
     expect(result.publicationCommitted).toBe(true)
     expect(resources.store.head(address).headSeq).toBeGreaterThan(before)
   })
+})
+
+it('queues a mounted player submission behind an asynchronous world round on another connection', async () => {
+  const { root, app, address } = await fixture()
+  const path = join(root, 'world.sqlite')
+  const store = new WorldStore(path),
+    leases = new WriterLeaseService(path)
+  const gate = Promise.withResolvers<void>()
+  const world = executeWorldRound({ store, address, leases, owner: 'async:world' }, async () => {
+    await gate.promise
+    return { events: [], authority: { source: 'system' } }
+  })
+  try {
+    const submitted = app.submit(address, {
+      principalId: 'principal:player',
+      idempotencyKey: 'queued:player',
+      correlationId: 'queued:player',
+      action: { actionType: 'speak', parameters: { text: 'hello' } },
+    })
+    const checked = expect(submitted).resolves.toMatchObject({ status: 'accepted', tick: 2 })
+    gate.resolve()
+    await world
+    await checked
+    expect(app.activeBranchCount).toBe(1)
+  } finally {
+    leases.close()
+    store.close()
+  }
+})
+
+it('settles the current instant before NPC context and before player adjudication without advancing it', async () => {
+  const { root, app, address, scope } = await fixture()
+  const path = join(root, 'world.sqlite')
+  const store = new WorldStore(path),
+    leases = new WriterLeaseService(path)
+  const npc = brandId('character:npc', 'CharacterId')
+  try {
+    const clock = { store, address, leases }
+    await advanceLogicalTime(clock, 12)
+    const add = (text: string) =>
+      registerDueEffect(clock, {
+        dueAt: 12,
+        resolve: () => [
+          {
+            eventType: 'observation.upsert',
+            eventVersion: 1,
+            data: { id: text, value: { observerId: npc, content: { text } } },
+          },
+        ],
+      })
+    add('due-before-npc')
+    await app.withExecutionResources({ scope, address }, async resources => {
+      const turn = resources.createTurn({
+        loop: {
+          async run(a) {
+            const request = a.prepare({ canPerform: false, continuation: false })
+            expect(JSON.stringify(request.context.observations)).toContain('due-before-npc')
+            await a.submit(await a.decide())
+            return 'published'
+          },
+        },
+        decide: async () => ({ decision: 'publish', segments: [{ type: 'speech', text: 'hello' }] }),
+        rulebooks: (await import('@perspectra/core/kernel')).createCoreRulebookRegistry({
+          interactionPackages: [basicInteractionPackage],
+        }),
+      })
+      expect((await turn.run(npc)).status).toBe('published')
+    })
+    add('due-before-player')
+    await app.submit(address, {
+      principalId: 'principal:player',
+      idempotencyKey: 'player:now',
+      correlationId: 'player:now',
+      action: { actionType: 'speak', parameters: { text: 'hello' } },
+    })
+    expect(store.logicalTime(address)).toBe(12)
+    const events = store.readEvents(address)
+    expect(events.filter(row => row.eventType === 'action.resolved').map(row => row.tick)).toEqual([3, 5])
+    expect(events.find(row => JSON.stringify(row.data).includes('due-before-player'))?.tick).toBe(4)
+  } finally {
+    leases.close()
+    store.close()
+  }
 })

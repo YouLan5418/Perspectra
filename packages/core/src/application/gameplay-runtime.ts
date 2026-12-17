@@ -1707,7 +1707,9 @@ export class GameplayRuntime {
               eventType: event.eventType,
               eventVersion: 1,
               data: {
-                id: computation.actionId + ':' + module.definition.id + ':' + randomUUID(),
+                // The candidate prefix includes the main effects when deriving afterAction.
+                id:
+                  computation.actionId + ':' + module.definition.id + ':' + (computation.events.length + events.length),
                 value: {
                   observerId,
                   content: {
