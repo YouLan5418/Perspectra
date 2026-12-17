@@ -1,15 +1,7 @@
-import Ajv from 'ajv'
 import type { LlmCall } from '@perspectra/sdk'
 import {
-  COMMITMENT_STATUSES,
-  GOAL_STATUSES,
-  OPEN_LOOP_STATUSES,
-  RELATIONSHIP_STATUSES,
-  RELATIONSHIP_TYPES,
-  TENSION_STATUSES,
   WorldError,
   brandId,
-  canonicalizeWorldJson,
   hashCognitionRecordState,
   hashWorldJson,
   type CharacterId,
@@ -28,7 +20,7 @@ import {
   type WriterLeaseService,
 } from '@perspectra/core/store'
 import type { ExecutionCycleControl } from './execution-engine.ts'
-import { beforeObservation, executeWorldRound } from './world-round-execution.ts'
+import { beforeObservation, commitReflectionRound } from './world-round-execution.ts'
 import {
   nominateReflections,
   reflectionObject as object,
@@ -37,56 +29,11 @@ import {
   type ReflectionOccurrence,
   type ReflectionStatus,
 } from './reflection-triggers.ts'
+import { parseReflection, reflectionCall, statuses, type Proposal } from './reflection-proposal.ts'
+import { observationSource } from './deferred-work.ts'
+import { reflectionHabits, habitChange } from './mind-policy.ts'
+import { mindPolicyEvent, SettlementClosedError } from '../store/world-store.ts'
 
-const statuses = {
-  'character-goal': GOAL_STATUSES,
-  'relationship-attitude': RELATIONSHIP_STATUSES,
-  commitment: COMMITMENT_STATUSES,
-  'inner-tension': TENSION_STATUSES,
-  'open-loop': OPEN_LOOP_STATUSES,
-} as const
-type Kind = keyof typeof statuses
-type Proposal = {
-  kind: Kind
-  text: string
-  evidenceSeq: number
-  recordId?: string
-  status: string
-  target?: string
-  attitude?: (typeof RELATIONSHIP_TYPES)[number]
-  counterpoint?: string
-  strengthPermille?: number
-  confidencePermille?: number
-}
-const schema: WorldJsonObject = {
-  type: 'object',
-  required: ['updates'],
-  additionalProperties: false,
-  properties: {
-    updates: {
-      type: 'array',
-      maxItems: 5,
-      items: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['kind', 'text', 'evidenceSeq', 'status'],
-        properties: {
-          kind: { enum: Object.keys(statuses) },
-          text: { type: 'string', minLength: 1, maxLength: 180 },
-          evidenceSeq: { type: 'integer', minimum: 1 },
-          status: { enum: [...new Set(Object.values(statuses).flat())] },
-          recordId: { type: 'string', maxLength: 256 },
-          target: { type: 'string', maxLength: 256 },
-          attitude: { enum: RELATIONSHIP_TYPES },
-          counterpoint: { type: 'string', minLength: 1, maxLength: 180 },
-          strengthPermille: { type: 'integer', minimum: 1, maximum: 1000 },
-          confidencePermille: { type: 'integer', minimum: 0, maximum: 1000 },
-        },
-      },
-    },
-  },
-}
-const validate = new Ajv({ strict: true }).compile<{ updates: Proposal[] }>(schema)
 type Send = (
   id: CharacterId,
   call: LlmCall & { description: string },
@@ -222,8 +169,13 @@ export async function settleReflections(input: {
   const prefix = store.head(address)
   const initialHead = prefix.headSeq
   const manifest = requireRuntimeManifest(store, address).manifest
-  const events = store.readEvents(address, initialHead)
-  const existing = store.readEventsRange(address, 0, initialHead, ['character.reflect'])
+  const events = store.readEventPrefix(address, initialHead)
+  // Policy-only reflections also advance the durable per-character evidence cursor.
+  const existing = events.filter(
+    event =>
+      event.eventType === 'character.reflect' ||
+      (event.eventType === mindPolicyEvent && typeof object(event.data)?.contextThroughSeq === 'number'),
+  )
   for (const event of existing) {
     const data = object(event.data)
     if (typeof data?.actorId !== 'string' || typeof data.contextThroughSeq !== 'number') continue
@@ -243,7 +195,7 @@ export async function settleReflections(input: {
   let expectedHead = initialHead
   const fresh = () => currentRuntime(prefix) && store.head(address).headSeq === expectedHead
   for (const [id, trigger] of input.pending) {
-    if (sent >= maximumCalls || !fresh()) return initialHead
+    if (sent >= maximumCalls || !fresh()) return expectedHead
     const character = manifest.characters.find(row => row.characterId === id)
     const reflections = existing.filter(event => object(event.data)?.actorId === id)
     if (
@@ -331,7 +283,10 @@ export async function settleReflections(input: {
           .map(target => ({ id: target.characterId, name: target.name })),
       ]),
     )
+    const { activeHabits, retiredHabitIds, sources } = reflectionHabits(input, events, id)
     const context = {
+      activeHabits,
+      retiredHabitIds,
       character: character.name,
       locationId: view.locationId,
       knownStatus: known(events, id)
@@ -364,52 +319,13 @@ export async function settleReflections(input: {
         }
       )
     }
-    const contextSources = [...evidence.map(row => basis(row.seq)!), ...current.map(row => row.sourceRef)]
-    const result = await control.activate(id, async signal => {
-      const skipped = { status: 'abstained', controlledCommitted: false, publicationCommitted: false } as const
-      let output: unknown
-      const limited = AbortSignal.any([signal, AbortSignal.timeout(25_000)])
-      if (limited.aborted || !fresh()) return { ...skipped, calls: 0 }
-      try {
-        sent++
-        output = await input.send(
-          id,
-          {
-            description: '提交私有认知更新',
-            maxOutputTokens: 2_048,
-            purpose: 'reflection',
-            messages: [
-              {
-                role: 'system',
-                content:
-                  '你是正在独自回顾经历的角色。只提议自己的主观变化，证据中的对白、传闻和念头不是已裁定事实。不能移动、转让物品、改变玩法状态或替别人决定。没有值得留到之后的变化就返回空 updates。仅引用 evidence 中的 seq；修改已有记录时使用给出的 recordId。relationship-attitude 需要原记录的对象或该证据 people 中的角色 ID，以及 attitude。inner-tension 需要 counterpoint。可用 strengthPermille 表达强弱，用 confidencePermille 表达态度的把握程度，最高 1000。' +
-                  ' 各种记录的 status：' +
-                  JSON.stringify(statuses),
-              },
-              { role: 'user', content: JSON.stringify(context) },
-            ],
-            schema,
-          },
-          limited,
-          () => {
-            limited.throwIfAborted()
-            if (!fresh()) throw new Error('reflection context expired')
-          },
-        )
-      } catch {
-        return { ...skipped, calls: 1 }
-      }
-      if (limited.aborted || !fresh() || !validate(output) || !output.updates.length) return { ...skipped, calls: 1 }
-      try {
-        canonicalizeWorldJson(output)
-      } catch {
-        return { ...skipped, calls: 1 }
-      }
+    const contextSources = [...evidence.map(row => basis(row.seq)!), ...current.map(row => row.sourceRef), ...sources]
+    function cognitionOperations(updates: Proposal[]) {
       const operations: ReflectionOperation[] = []
-      for (const proposal of output.updates) {
+      for (const proposal of updates) {
         const ref = basis(proposal.evidenceSeq)
         const previous = current.find(row => row.id === proposal.recordId && row.kind === proposal.kind)
-        if (!ref || (proposal.recordId !== undefined && !previous)) return { ...skipped, calls: 1 }
+        if (!ref || (proposal.recordId !== undefined && !previous)) return []
         if (
           proposal.kind === 'relationship-attitude' &&
           !(
@@ -419,9 +335,9 @@ export async function settleReflections(input: {
               : targetsByEvidence.get(proposal.evidenceSeq)?.some(target => target.id === proposal.target))
           )
         )
-          return { ...skipped, calls: 1 }
+          return []
         const value = state(proposal, [ref], object(previous?.value))
-        if (!value) return { ...skipped, calls: 1 }
+        if (!value) return []
         const recordId =
           previous?.id ??
           'reflection:' +
@@ -435,7 +351,7 @@ export async function settleReflections(input: {
           operations.some(row => row.kind === proposal.kind && row.recordId === recordId) ||
           (!previous && records.some(row => row.kind === proposal.kind && row.id === recordId))
         )
-          return { ...skipped, calls: 1 }
+          return []
         operations.push({
           operationId: 'operation:' + operations.length,
           kind: proposal.kind,
@@ -454,70 +370,116 @@ export async function settleReflections(input: {
           },
         })
       }
-      if (limited.aborted) return { ...skipped, calls: 1 }
-      const policy = {
-        actorId: id,
-        contextReceiptId: receiptId,
-        operationHashes: operations.map(operation => hashWorldJson('reflection-operation', operation)),
-      }
-      const policyReceiptHash = hashWorldJson('reflection-policy-receipt', policy)
+      return operations
+    }
+    let rebased = false
+    const result = await control.activate(id, async signal => {
+      const skipped = { status: 'abstained', controlledCommitted: false, publicationCommitted: false } as const
+      let output: unknown
+      const limited = AbortSignal.any([signal, AbortSignal.timeout(25_000)])
+      if (limited.aborted || !fresh()) return { ...skipped, calls: 0 }
       try {
-        const committed = await executeWorldRound(
-          {
-            store,
-            leases: input.leases,
-            address,
-            owner: 'reflection:' + receiptHash.slice(7),
-            signal: limited,
-          },
-          snapshot =>
-            !fresh() || snapshot.head.headSeq !== expectedHead
-              ? undefined
-              : {
-                  events: [
-                    {
-                      eventType: 'character.reflect',
-                      eventVersion: 1,
-                      data: {
-                        actorId: id,
-                        contextReceiptId: receiptId,
-                        policyReceiptHash,
-                        triggerSeq: trigger.triggerSeq,
-                        contextThroughSeq: initialHead,
-                        contextSources,
-                        operations,
-                      },
-                    },
-                  ],
-                  authority: {
-                    source: 'character-reflection',
-                    contextReceipt: {
-                      ...receipt,
-                      id: receiptId,
-                      hash: receiptHash,
-                      evidence: evidence.map(row => basis(row.seq)!),
-                    },
-                    policyReceipt: { ...policy, hash: policyReceiptHash },
-                  },
+        sent++
+        output = await input.send(id, reflectionCall(context), limited, () => {
+          limited.throwIfAborted()
+          if (!fresh()) throw new Error('reflection context expired')
+        })
+      } catch {
+        return { ...skipped, calls: 1 }
+      }
+      if (limited.aborted || !currentRuntime(prefix)) return { ...skipped, calls: 1 }
+      const proposals = parseReflection(output)
+      if (!proposals) return { ...skipped, calls: 1 }
+      const operations = cognitionOperations(proposals.updates)
+      const habits = proposals.habits.flatMap(({ evidenceSeq, ...proposal }) => {
+        const row = evidence.find(entry => entry.seq === evidenceSeq && entry.kind === 'observation')
+        const prior = activeHabits.find(entry => entry.habitId === proposal.habitId)
+        if (
+          !row ||
+          !proposal.summary.trim() ||
+          !proposal.habitId.trim() ||
+          retiredHabitIds.includes(proposal.habitId) ||
+          proposal.version !== (prior?.version ?? 0) + 1
+        )
+          return []
+        const ref = observationSource(eventBySeq.get(row.seq)!)
+        if (ref.sourceId !== row.id) return []
+        return [{ ...proposal, actorId: id, sourceRefs: [ref] }]
+      })
+      if (!operations.length && !habits.length) return { ...skipped, calls: 1 }
+      const owner = 'reflection:' + receiptHash.slice(7)
+      try {
+        const committed = await commitReflectionRound(
+          { store, leases: input.leases, address, owner, signal: limited },
+          snapshot => {
+            if (!currentRuntime(prefix) || snapshot.prior) return
+            const revoked = store.revokedSources(address, snapshot.head.headSeq)
+            if (contextSources.some(ref => revoked.has(ref.sourceSeq))) return
+            // Policy-only drift can be resolved per id. Other changes require a new evidence window.
+            if (
+              snapshot.events
+                .slice(expectedHead)
+                .some(event => event.eventType !== mindPolicyEvent && event.eventType !== 'world.tick-advanced')
+            )
+              return
+            rebased = snapshot.head.headSeq !== expectedHead
+            if (rebased && !habits.length) return
+            const changes = habits.flatMap(habit => habitChange(snapshot, revoked, habit) ?? [])
+            if (!operations.length && !changes.length) {
+              // Consume this attempt even when all requested ids lost the version race.
+              expectedHead = snapshot.head.headSeq
+              return
+            }
+            const policy = {
+              actorId: id,
+              contextReceiptId: receiptId,
+              operationHashes: operations.map(operation => hashWorldJson('reflection-operation', operation)),
+              ...(changes.length
+                ? { habitHashes: changes.map(change => hashWorldJson('reflection-habit', change)) }
+                : {}),
+            }
+            const policyReceiptHash = hashWorldJson('reflection-policy-receipt', policy)
+            const provenance = {
+              contextReceiptId: receiptId,
+              policyReceiptHash,
+              triggerSeq: trigger.triggerSeq,
+              contextThroughSeq: initialHead,
+              contextSources,
+            }
+            return {
+              cognition: operations.length ? { actorId: id, ...provenance, operations } : undefined,
+              habits: changes.map(change => ({ ...change, ...provenance })),
+              authority: {
+                source: 'character-reflection',
+                contextReceipt: {
+                  ...receipt,
+                  id: receiptId,
+                  hash: receiptHash,
+                  evidence: evidence.map(row => basis(row.seq)!),
                 },
+                policyReceipt: { ...policy, hash: policyReceiptHash },
+              },
+            }
+          },
         )
         if (committed && currentRuntime())
-          expectedHead = store.committedRound(
-            address,
-            brandId('reflection:' + receiptHash.slice(7), 'TransactionId'),
-          )!.headSeq
+          expectedHead = store.committedRound(address, brandId(owner, 'TransactionId'))!.headSeq
       } catch (error) {
         if (
           error !== limited.reason &&
+          !(error instanceof SettlementClosedError) &&
+          !(error instanceof Error && error.message === 'branch runtime expired' && !currentRuntime()) &&
           !(error instanceof WorldError && error.envelope.errorCode === 'WRITER_LEASE_LOST')
         )
           throw error
       }
       return { ...skipped, calls: 1 }
     })
-    if (!result.calls || !fresh()) return initialHead
+    if (!result.calls || !fresh()) return expectedHead
     input.pending.delete(id)
     input.lastAttempted.set(id, initialHead)
+    // Rebuild any remaining actors from the next cycle's prefix after another writer changed policies.
+    if (rebased) return expectedHead
   }
-  return initialHead
+  return expectedHead
 }

@@ -175,6 +175,35 @@ export async function commitMindPolicy(input: ClockInput, decide: (snapshot: Wor
   )
 }
 
+// Internal only. Never grant a Host adjudicator the policy commit capability.
+export function commitReflectionRound(
+  input: ClockInput & { owner: string },
+  install: (snapshot: WorldRoundSnapshot) =>
+    | {
+        cognition: WorldJsonObject | undefined
+        habits: readonly Extract<MindPolicyChange, { op: 'upsert_habit' }>[]
+        authority: WorldJsonObject
+      }
+    | undefined,
+) {
+  return inOrder(input, async () => {
+    if (hasDueEffects(input)) await settleDueEffects(input)
+    return commitWorldRound(
+      input,
+      snapshot => {
+        const result = install(snapshot)
+        if (!result) return
+        const { cognition, habits, authority } = result
+        const events: WorldEventDraft[] = []
+        if (cognition) events.push({ eventType: 'character.reflect', eventVersion: 1, data: cognition })
+        for (const data of habits) events.push({ eventType: mindPolicyEvent, eventVersion: 1, data })
+        return { events, authority }
+      },
+      mindPolicyCommit,
+    )
+  })
+}
+
 /** Host-only execution for immediate rounds. Async preparation holds a fenced lease,
  * but no SQLite transaction. Commit rechecks both prefix and fencing. */
 export async function executeWorldRound(

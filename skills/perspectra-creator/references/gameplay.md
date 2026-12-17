@@ -150,6 +150,8 @@ changes 是 `{ holderId, key, value }`，整体替换该键（公共状态 holde
 
 stimuli 每条 `{ characterId, kind: 'perception' | 'thought', text }`，最多 8 条，每条 1–500 字，对象不能是玩家。只写她察觉到什么、想起什么，不写她该怎么做：“你看见门缝里那张催租单”，不要写“请主动向屋主提起房租”。程序不判断文字是不是指令，写成指令角色就会照本宣科。文字不证明状态变化，要改数值写进 changes。察觉要和她的位置相符，用 world.places 判断她在不在场，否则她会记住没发生过的事。
 
+在 `assetFiles` 登记 `cognition-reflection.json` 后，NPC 可以在指定触发点回顾自己的经历，也可以根据本人观察提出或修订私有习惯。角色能自行停用习惯，草案不会自动执行。作者只配置触发机会，不替角色指定习惯。
+
 推演结果每步带 `pacing`，`reason.why` 说明这轮为什么发生或没发生。完整说明见当前源码的 docs/current/guides/story-pacing.md。
 
 ## 角色自主与短信

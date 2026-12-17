@@ -6,6 +6,7 @@ import { brandId, hashWorldJson, type WorldEventDraft, type WorldJsonObject } fr
 import { createCoreRulebookRegistry, FrozenInteractionRulebook, WorldBootstrap } from '@perspectra/core/kernel'
 import { CharacterRuntimeAvailabilityService, WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import { basicInteractionPackage, frozenInteractionWorld } from '../../../../tests/fixtures/frozen-interaction-world.ts'
+import { settleReflections } from './character-reflection.ts'
 import { CharacterTurn } from './character-turn.ts'
 import { observationSource } from './deferred-work.ts'
 import { reserveOrder } from './logical-order.ts'
@@ -88,7 +89,32 @@ async function fixture() {
     const result = await turn.run(options.actor ?? actorId, { expressionOnly: !!options.expressionOnly })
     return { result, submission, context }
   }
-  return { ...input, input, habit, source, publish, run, availability }
+  const proposal = {
+    habitId: habit.habitId,
+    version: 1,
+    summary: habit.summary,
+    trigger: habit.trigger,
+    actionTemplate: habit.actionTemplate,
+    evidenceSeq: source.sourceSeq,
+  }
+  const updates = [{ kind: 'open-loop', text: 'check rain', status: 'open', evidenceSeq: source.sourceSeq }]
+  const reflect = (send: Parameters<typeof settleReflections>[0]['send'], seq = source.sourceSeq, afterSeq = 0) =>
+    settleReflections({
+      ...input,
+      afterSeq,
+      pending: new Map([[actorId, { triggerSeq: seq, afterSeq, anchors: [seq] }]]),
+      lastAttempted: new Map(),
+      remainingActivations: 1,
+      config: { triggers: [], maxCallsPerCycle: 1 },
+      control: {
+        cycleId: 'test',
+        signal: new AbortController().signal,
+        observe: () => {},
+        activate: async (characterId, fn) => ({ characterId, ...(await fn(new AbortController().signal, () => {})) }),
+      },
+      send,
+    })
+  return { ...input, input, habit, source, publish, run, availability, reflect, proposal, updates, path }
 }
 
 it('locks v1 in v10 and denies Genesis, direct and due-effect forgeries', async () => {
@@ -121,17 +147,19 @@ it('locks v1 in v10 and denies Genesis, direct and due-effect forgeries', async 
     }),
   ).toThrow('owned by the core')
   await expect(publish(forged)).rejects.toThrow('owned by the core')
-  await expect(
+  const direct = (eventVersion: number) =>
     store.commitRound({
       ...ids,
       address,
-      events: [{ ...forged, eventVersion: 2 }],
+      events: [{ ...forged, eventVersion }],
       outbox: [],
       expectedTick: head.tick,
       nextTick: head.tick + 1,
       expectedHeadSeq: head.headSeq,
-    }),
-  ).rejects.toThrow('is not locked')
+      authority: { source: 'character-reflection' },
+    })
+  await expect(direct(1)).rejects.toThrow('owned by the core')
+  await expect(direct(2)).rejects.toThrow('is not locked')
   registerDueEffect(input, { dueAt: 1, resolve: () => [forged] })
   await expect(advanceLogicalTime(input, 1)).rejects.toThrow('owned by the core')
   expect(store.head(address)).toEqual(head)
@@ -332,3 +360,200 @@ it.each(['read', 'withdraw', 'budget'] as const)(
       ])
   },
 )
+
+it.each(['legacy', 'habit', 'mixed'] as const)(
+  'installs %s reflection in one round and returns its actual head',
+  async mode => {
+    const { input, store, address, reflect, proposal, updates, source } = await fixture()
+    await advanceLogicalTime(input, 7)
+    const before = store.head(address)
+    const through = await reflect(async () => ({
+      ...(mode === 'habit' ? {} : { updates }),
+      ...(mode === 'legacy' ? {} : { habitProposals: [proposal] }),
+    }))
+    const events = store.readEvents(address).slice(before.headSeq)
+    expect(events.map(e => e.eventType)).toEqual([
+      ...(mode === 'habit' ? [] : ['character.reflect']),
+      ...(mode === 'legacy' ? [] : ['character.mind-policy']),
+      'world.tick-advanced',
+    ])
+    expect(new Set(events.map(e => e.transactionId)).size).toBe(1)
+    expect(store.head(address)).toMatchObject({ headSeq: through, tick: before.tick + 1 })
+    expect(store.logicalTime(address)).toBe(7)
+    const authority = store.readRoundAuthority(address, events[0]!.transactionId)!
+    expect(JSON.stringify(authority)).not.toContain(proposal.summary)
+    if (mode !== 'legacy') {
+      expect(events.at(-2)!.data).toMatchObject({
+        actorId,
+        sourceRefs: [source],
+        op: 'upsert_habit',
+        contextThroughSeq: before.headSeq,
+      })
+      expect(JSON.stringify(authority)).toContain('habitHashes')
+      expect(mindContext(input, store.readEvents(address), actorId)).toHaveProperty('mindPolicies')
+    }
+    let duplicate = false
+    await reflect(async () => {
+      duplicate = true
+      return { updates: [] }
+    })
+    expect(duplicate).toBe(false)
+  },
+)
+
+it.each(['retire', 'revise'] as const)('keeps independent L3 edits across a concurrent %s', async mode => {
+  const { input, store, address, habit, reflect, run, proposal, updates } = await fixture()
+  await upsertHabit(input, habit)
+  const started = Promise.withResolvers<string>()
+  const resume = Promise.withResolvers<void>()
+  const pending = reflect(async (_, call) => {
+    started.resolve(call.messages[1]!.content)
+    await resume.promise
+    return {
+      updates,
+      habitProposals: [
+        { ...proposal, version: 2, summary: 'stale' },
+        { ...proposal, habitId: 'new' },
+      ],
+    }
+  })
+  const context = JSON.parse(await started.promise)
+  expect(context.activeHabits).toEqual([{ habitId: 'walk', version: 1, summary: habit.summary }])
+  const probe = input.leases.acquire(address, 'probe', 1000)
+  input.leases.release(address, 'probe', probe.fencingToken)
+  if (mode === 'retire') expect((await run(retire)).result.mindOpsCommitted).toBe(1)
+  else await upsertHabit(input, { ...habit, version: 2, summary: 'revision' })
+  const before = store.head(address)
+  resume.resolve()
+  const through = await pending
+  expect(through).toBe(store.head(address).headSeq)
+  const history = store.readEvents(address)
+  expect(history.slice(before.headSeq)).toMatchObject([
+    { eventType: 'character.reflect' },
+    { eventType: 'character.mind-policy', data: { habitId: 'new' } },
+    { eventType: 'world.tick-advanced' },
+  ])
+  expect(mindContext(input, history, actorId).mindPolicies?.activeHabits).toEqual([
+    ...(mode === 'retire' ? [] : [{ habitId: 'walk', version: 2, summary: 'revision' }]),
+    { habitId: 'new', version: 1, summary: habit.summary },
+  ])
+})
+
+it.each(['remove', 'replace', 'takeover', 'seal'] as const)('drops the entire pending L3 result on %s', async mode => {
+  const { store, address, path, publish, reflect, proposal, updates } = await fixture()
+  const started = Promise.withResolvers<void>(),
+    resume = Promise.withResolvers<void>()
+  const pending = reflect(async () => {
+    started.resolve()
+    await resume.promise
+    return { updates, habitProposals: [proposal] }
+  })
+  await started.promise
+  const otherStore = new WorldStore(path)
+  try {
+    if (mode === 'takeover') {
+      const epoch = store.runtimeEpoch(address)!
+      otherStore.takeControl(address)
+      expect(store.runtimeEpoch(address)).toBe(epoch + 1)
+    } else if (mode === 'seal') otherStore.settlementBoundary(address)(true)
+    else await publish(mode === 'remove' ? remove : observation)
+    const head = store.head(address)
+    resume.resolve()
+    await pending
+    expect(store.head(address)).toEqual(head)
+  } finally {
+    otherStore.close()
+  }
+})
+
+it('rejects foreign, revoked and omitted evidence, forged identity and malformed habits independently', async () => {
+  const { store, address, publish, reflect, proposal, updates } = await fixture()
+  await publish(
+    remove,
+    { ...observation, data: { id: 'foreign', value: { observerId: other, content: { text: 'SECRET' } } } },
+    { ...observation, data: { ...observation.data, id: 'earlier' } },
+    { ...observation, data: { ...observation.data, id: 'current' } },
+  )
+  const before = store.head(address)
+  const seq = before.headSeq - 1
+  const valid = { ...proposal, evidenceSeq: seq }
+  const seen: string[] = []
+  for (const row of [
+    proposal,
+    { ...valid, evidenceSeq: seq - 2 },
+    { ...valid, evidenceSeq: seq - 1 },
+    { ...valid, actorId: other },
+    { ...valid, sourceRefs: [] },
+    { ...valid, version: 2 },
+    { ...valid, summary: ' ' },
+    { ...valid, habitId: '' },
+    { ...valid, actionTemplate: [] },
+    { ...valid, trigger: {} },
+  ]) {
+    await reflect(
+      async (_, call) => {
+        seen.push(call.messages[1]!.content)
+        return { habitProposals: [row] }
+      },
+      seq,
+      seq - 1,
+    )
+  }
+  expect(seen).toHaveLength(10)
+  for (const text of seen) expect(JSON.parse(text).evidence.map((row: { seq: number }) => row.seq)).toEqual([seq])
+  expect(store.head(address)).toEqual(before)
+  await reflect(
+    async () => ({ updates, habitProposals: [valid, { ...valid, habitId: 'forged', actorId: other }] }),
+    seq,
+    seq - 1,
+  )
+  expect(store.readEvents(address).slice(before.headSeq)).toMatchObject([
+    { eventType: 'character.mind-policy', data: { habitId: 'walk', actorId } },
+    { eventType: 'world.tick-advanced' },
+  ])
+})
+
+it('revises from fresh evidence and withdraws the derived window when an earlier grant is lost', async () => {
+  const { reflect, proposal, store, address, input, publish } = await fixture()
+  await reflect(async () => ({ habitProposals: [proposal] }))
+  await publish({ ...observation, data: { ...observation.data, id: 'fresh' } })
+  const seq = store.head(address).headSeq - 1
+  const changed = { ...proposal, summary: 'PRIVATE_REVISION', version: 2, evidenceSeq: seq }
+  let window
+  await reflect(async (_, call) => {
+    window = JSON.parse(call.messages[1]!.content)
+    return {
+      updates: [{ kind: 'open-loop', text: 'PRIVATE_LOOP', status: 'open', evidenceSeq: seq }],
+      habitProposals: [changed, { ...proposal, habitId: 'invalid', trigger: { amount: 0.5 } }],
+    }
+  }, seq)
+  expect(window).toMatchObject({ evidence: [{ seq }], activeHabits: [{ habitId: 'walk', version: 1 }] })
+  expect(mindContext(input, store.readEvents(address), actorId).mindPolicies?.activeHabits).toEqual([
+    { habitId: 'walk', version: 2, summary: 'PRIVATE_REVISION' },
+  ])
+  await publish(remove, { ...observation, data: { ...observation.data, id: 'latest' } })
+  expect(mindContext(input, store.readEvents(address), actorId)).toEqual({})
+  const before = store.head(address)
+  let next
+  await reflect(async (_, call) => {
+    next = JSON.parse(call.messages[1]!.content)
+    return { updates: [], habitProposals: [] }
+  }, before.headSeq - 1)
+  expect(next).toMatchObject({ activeHabits: [], cognition: [], retiredHabitIds: [] })
+  expect(store.head(address)).toEqual(before)
+})
+
+it('consumes a stale habit-only answer without committing an extra tick', async () => {
+  const { input, store, address, habit, reflect, run, proposal } = await fixture()
+  await upsertHabit(input, habit)
+  const before = store.head(address)
+  const through = await reflect(async () => {
+    await run(retire)
+    return { habitProposals: [{ ...proposal, version: 2 }] }
+  })
+  expect(store.readEvents(address).slice(before.headSeq)).toMatchObject([
+    { eventType: 'character.mind-policy', data: { op: 'retire_habit' } },
+    { eventType: 'world.tick-advanced' },
+  ])
+  expect(through).toBe(store.head(address).headSeq)
+})

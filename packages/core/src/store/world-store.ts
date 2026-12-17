@@ -186,6 +186,7 @@ function assertManifestEvents(manifest: WorldJsonValue, events: readonly WorldEv
 
 // Transient coordination is shared only by live handles to the same file in this runtime.
 const databases = new Map<string | DatabaseSync, { handles: number; branches: Map<string, object> }>()
+export class SettlementClosedError extends Error {}
 const anchored = new WeakSet<object>()
 const withdrawals = new WeakMap<object, { headSeq: number; hash: string; index: ReturnType<typeof extendSources> }>()
 export const mindPolicyEvent = 'character.mind-policy'
@@ -1019,7 +1020,7 @@ export class WorldStore {
         (internal || request.events.some(event => event.eventType === 'character.reflect')) &&
         anchored.has(this[branchScope](request.address))
       )
-        throw new Error('outside the active settlement window')
+        throw new SettlementClosedError('outside the active settlement window')
       this.#assertCommitAdmission(addressKey, request)
 
       this.#assertWriterLease(addressKey, request)

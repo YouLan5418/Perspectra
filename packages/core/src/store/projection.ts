@@ -301,7 +301,12 @@ export function extendSources(
     if (Array.isArray(refs))
       dependencies.set(
         event.seq,
-        refs.map(ref => (ref as WorldJsonObject).sourceSeq as number),
+        [
+          ...refs,
+          ...(event.eventType === 'character.mind-policy' && Array.isArray(data.contextSources)
+            ? data.contextSources
+            : []),
+        ].map(ref => (ref as WorldJsonObject).sourceSeq as number),
       )
   }
   // The log orders each dependency before its consumers.

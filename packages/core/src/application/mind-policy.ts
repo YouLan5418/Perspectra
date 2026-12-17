@@ -10,7 +10,7 @@ import { foldEvents } from '../store/event-read-scope.ts'
 import { mindPolicyEvent } from '../store/world-store.ts'
 import { assertObservationSources } from './deferred-work.ts'
 import { inOrder, type BranchInput } from './logical-order.ts'
-import { commitMindPolicy, type ClockInput } from './world-round-execution.ts'
+import { commitMindPolicy, type ClockInput, type WorldRoundSnapshot } from './world-round-execution.ts'
 
 type Habit = {
   readonly actorId: CharacterId
@@ -33,7 +33,7 @@ export type MindPolicyChange =
     }
 
 // Keep the latest version even after revocation. A retired id is a permanent tombstone.
-type Policy = { status: 'active' | 'retired'; version: number; summary: string; seq: number }
+type Policy = { status: 'active' | 'retired'; version: number; summary: string; sourceSeq: number }
 const policies = foldEvents<Map<CharacterId, Map<string, Policy>>, StoredWorldEvent>((previous, events, start) => {
   const actors = new Map(previous)
   for (let i = start; i < events.length; i++) {
@@ -47,26 +47,32 @@ const policies = foldEvents<Map<CharacterId, Map<string, Policy>>, StoredWorldEv
       actors.set(actorId, habits)
     }
     if (change.op === 'upsert_habit') {
-      habits.set(habitId, { status: 'active', version: change.version, summary: change.summary, seq: event.seq })
+      habits.set(habitId, { status: 'active', version: change.version, summary: change.summary, sourceSeq: event.seq })
     } else {
       const prior = habits.get(habitId)!
-      habits.set(habitId, { ...prior, status: 'retired', version: prior.version + 1, seq: event.seq })
+      habits.set(habitId, { ...prior, status: 'retired', version: prior.version + 1 })
     }
   }
   return actors
 })
 
-export function mindContext(
-  { store, address }: BranchInput,
-  events: readonly StoredWorldEvent[],
-  actorId: CharacterId,
-) {
+// The grant follows the original upsert even after retirement. Revoking it hides the id
+// from future prompts without removing the permanent tombstone from the policy fold.
+function visiblePolicies({ store, address }: BranchInput, events: readonly StoredWorldEvent[], actorId: CharacterId) {
   const habits = policies(events).get(actorId)
-  if (!habits) return {}
+  if (!habits) return []
   const revoked = store.revokedSources(address, events.at(-1)!.seq)
-  const activeHabits = [...habits].flatMap(([habitId, { status, version, summary, seq }]) =>
-    status === 'active' && !revoked.has(seq) ? [{ habitId, version, summary }] : [],
+  return [...habits].filter(([, policy]) => !revoked.has(policy.sourceSeq))
+}
+
+function activeSummaries(habits: ReturnType<typeof visiblePolicies>) {
+  return habits.flatMap(([habitId, { status, version, summary }]) =>
+    status === 'active' ? [{ habitId, version, summary }] : [],
   )
+}
+
+export function mindContext(input: BranchInput, events: readonly StoredWorldEvent[], actorId: CharacterId) {
+  const activeHabits = activeSummaries(visiblePolicies(input, events, actorId))
   return activeHabits.length ? { mindPolicies: { activeHabits } } : {}
 }
 
@@ -74,9 +80,54 @@ function validText(value: unknown): value is string {
   return typeof value === 'string' && !!value.trim() && value.isWellFormed() && [...value].length <= 240
 }
 
+export function reflectionHabits(input: BranchInput, events: readonly StoredWorldEvent[], actorId: CharacterId) {
+  const visible = visiblePolicies(input, events, actorId)
+  return {
+    activeHabits: activeSummaries(visible),
+    retiredHabitIds: visible.flatMap(([habitId, policy]) => (policy.status === 'retired' ? [habitId] : [])),
+    sources: visible.map(
+      ([, { sourceSeq }]): ContextSourceRef => ({
+        sourceKind: 'world_event',
+        sourceId: 'event:' + sourceSeq,
+        sourceSeq,
+        sourceHash: events[sourceSeq - 1]!.eventHash,
+      }),
+    ),
+  }
+}
+
+// A stale version is local to one proposal. Source or ownership failures are never rebased.
+export function habitChange({ manifest, events }: WorldRoundSnapshot, revoked: ReadonlySet<number>, proposal: Habit) {
+  const { actorId, habitId, version, summary, trigger, actionTemplate, sourceRefs } = proposal
+  if (
+    !manifest.characters.some(row => row.characterId === actorId) ||
+    manifest.playerBindings.some(row => row.characterId === actorId)
+  )
+    throw new TypeError('habit requires a declared NPC')
+  const prior = policies(events).get(actorId)?.get(habitId)
+  if (prior?.status === 'retired' || version !== (prior?.version ?? 0) + 1) return
+  assertObservationSources(events, revoked, actorId, sourceRefs)
+  return {
+    op: 'upsert_habit' as const,
+    actorId,
+    habitId,
+    version,
+    summary,
+    trigger,
+    actionTemplate,
+    sourceRefs: sourceRefs.map(({ sourceKind, sourceId, sourceSeq, sourceHash }) => ({
+      sourceKind,
+      sourceId,
+      sourceSeq,
+      sourceHash,
+    })),
+  }
+}
+
 export async function upsertHabit(input: ClockInput, proposal: Habit) {
   canonicalizeWorldJson(proposal)
-  const { actorId, habitId, version, summary, trigger, actionTemplate, sourceRefs } = structuredClone(proposal)
+  const copy = structuredClone(proposal)
+  const { habitId, summary, trigger, actionTemplate, sourceRefs } = copy
   if (
     typeof habitId !== 'string' ||
     !habitId.trim() ||
@@ -88,31 +139,10 @@ export async function upsertHabit(input: ClockInput, proposal: Habit) {
   )
     throw new TypeError('invalid habit proposal')
   return inOrder(input, () =>
-    commitMindPolicy(input, ({ manifest, events, head }) => {
-      if (
-        !manifest.characters.some(row => row.characterId === actorId) ||
-        manifest.playerBindings.some(row => row.characterId === actorId)
-      )
-        throw new TypeError('habit requires a declared NPC')
-      const prior = policies(events).get(actorId)?.get(habitId)
-      if (prior?.status === 'retired' || version !== (prior?.version ?? 0) + 1)
-        throw new TypeError('retired habit or invalid habit version')
-      assertObservationSources(events, input.store.revokedSources(input.address, head.headSeq), actorId, sourceRefs)
-      return {
-        op: 'upsert_habit',
-        actorId,
-        habitId,
-        version,
-        summary,
-        trigger,
-        actionTemplate,
-        sourceRefs: sourceRefs.map(({ sourceKind, sourceId, sourceSeq, sourceHash }) => ({
-          sourceKind,
-          sourceId,
-          sourceSeq,
-          sourceHash,
-        })),
-      }
+    commitMindPolicy(input, snapshot => {
+      const change = habitChange(snapshot, input.store.revokedSources(input.address, snapshot.head.headSeq), copy)
+      if (!change) throw new TypeError('retired habit or invalid habit version')
+      return change
     }),
   )
 }

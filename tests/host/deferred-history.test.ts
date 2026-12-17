@@ -3,6 +3,8 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import { brandId } from '@perspectra/sdk/contracts'
+import { settleReflections } from '../../packages/core/src/application/character-reflection.ts'
 import { WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import { WorldHostCore, WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { readStoryNodes, restoreStoryNode } from '../../apps/host/src/story-nodes.ts'
@@ -19,7 +21,7 @@ import { fakeModels, startFakeProvider } from '../support/fake-provider.ts'
 
 const reservation = (key: string, dueAt: number) => ({ key, dueAt, characterId: 'character:companion' })
 
-async function fixture(reflect?: () => Promise<void>) {
+async function fixture(reflect?: (seq: number) => Promise<unknown>) {
   const root = mkdtempSync(join(tmpdir(), 'deferred-host-'))
   let packPath = resolve('examples/world-packs/prototype-g1')
   if (reflect) {
@@ -38,9 +40,12 @@ async function fixture(reflect?: () => Promise<void>) {
     )
   }
   const provider = await startFakeProvider('openai', async call => {
-    const { evidence } = JSON.parse(call.userText)
+    const { evidence, context } = JSON.parse(call.userText)
+    const habit = context?.mindPolicies?.activeHabits[0]
+    if (habit) return { tool: { decision: 'retire_habit', habitId: habit.habitId, expectedVersion: habit.version } }
     if (!evidence) return { tool: { decision: 'abstain' } }
-    await reflect?.()
+    const proposal = await reflect?.(evidence.find((row: { kind: string }) => row.kind === 'observation')?.seq)
+    if (proposal) return { tool: proposal }
     return {
       tool: { updates: [{ kind: 'open-loop', status: 'open', text: '明天去问问。', evidenceSeq: evidence[0].seq }] },
     }
@@ -301,4 +306,108 @@ it('rejects a late deferred installation after the tail is anchored, including o
   await expect(usingClock(root, input => advanceLogicalTime(input, 9))).rejects.toThrow('settlement')
   expect(inspect(root).head).toMatchObject({ headSeq: anchor.headSeq, tick: anchor.tick })
   expect((await reopened.regenerate(anchor.id, randomUUID())).tailRound?.canRegenerate).toBe(true)
+})
+
+const privateHabit = (evidenceSeq: number) => ({
+  habitId: 'private-check',
+  version: 1,
+  summary: 'PRIVATE_HABIT',
+  trigger: { condition: 'PRIVATE_TRIGGER' },
+  actionTemplate: { name: 'PRIVATE_TEMPLATE' },
+  evidenceSeq,
+})
+
+it('delivers L3 habits to the next owner L2 only and records a silent veto before the next reflection', async () => {
+  const { host, root, usingClock, calls } = await fixture(async seq => ({ habitProposals: [privateHabit(seq)] }))
+  await host.submit('第一条消息。')
+  const generated = await host.submit('第二条消息。')
+  const policies = () =>
+    usingClock(root, async ({ store, address }) =>
+      store
+        .readEvents(address)
+        .filter(e => e.eventType === 'character.mind-policy')
+        .map(e => e.data),
+    )
+  expect(await policies()).toMatchObject([
+    { op: 'upsert_habit', actorId: 'character:companion', summary: 'PRIVATE_HABIT' },
+  ])
+  const before = calls.length
+  const next = await host.submit('今天还去吗？')
+  const activations = calls.slice(before)
+  const owner = activations.filter(
+    call => JSON.parse(call.userText).context?.character.characterId === 'character:companion',
+  )
+  expect(JSON.parse(owner[0]!.userText).context.mindPolicies.activeHabits).toEqual([
+    { habitId: 'private-check', version: 1, summary: 'PRIVATE_HABIT' },
+  ])
+  const others = activations.filter(
+    call => JSON.parse(call.userText).context?.character.characterId === 'character:friend',
+  )
+  expect(others.length).toBeGreaterThan(0)
+  expect(JSON.stringify(others)).not.toMatch(/PRIVATE_|private-check|mindPolicies/)
+  expect(JSON.stringify(activations)).not.toMatch(/PRIVATE_TRIGGER|PRIVATE_TEMPLATE/)
+  expect(JSON.stringify([generated, next])).not.toMatch(/PRIVATE_|private-check|mindPolicies/)
+  expect(await policies()).toMatchObject([{ op: 'upsert_habit' }, { op: 'retire_habit', habitId: 'private-check' }])
+  await host.submit('明天再去。')
+  const reflection = calls.filter(call => JSON.parse(call.userText).evidence).at(-1)!
+  expect(JSON.parse(reflection.userText)).toMatchObject({ activeHabits: [], retiredHabitIds: ['private-check'] })
+  expect(reflection.userText).not.toContain('PRIVATE_HABIT')
+  expect(await policies()).toHaveLength(2)
+})
+
+it('rejects a suspended second L3 installation at the actual tail seal without losing replay', async () => {
+  const entered = Promise.withResolvers<void>(),
+    resume = Promise.withResolvers<void>()
+  const { host, root, usingClock, address } = await fixture(async () => {
+    entered.resolve()
+    await resume.promise
+    return { updates: [] }
+  })
+  await host.submit('第一条消息。')
+  const turn = host.submit('第二条消息。')
+  await entered.promise
+  const actor = brandId('character:companion', 'CharacterId')
+  const finish = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  const late = usingClock(root, async input =>
+    settleReflections({
+      ...input,
+      afterSeq: 0,
+      config: { triggers: [{ kind: 'conversation', minimumObservations: 2, actors: [actor] }], maxCallsPerCycle: 1 },
+      lastAttempted: new Map(),
+      pending: new Map(),
+      remainingActivations: 1,
+      control: {
+        cycleId: 'late',
+        signal: new AbortController().signal,
+        observe: () => {},
+        activate: async (characterId, fn) => ({ characterId, ...(await fn(new AbortController().signal, () => {})) }),
+      },
+      send: async (_, call) => {
+        const { seq } = JSON.parse(call.messages[1]!.content).evidence.find(
+          (row: { kind: string }) => row.kind === 'observation',
+        )
+        started.resolve()
+        await finish.promise
+        return { habitProposals: [privateHabit(seq)] }
+      },
+    }),
+  )
+  try {
+    await Promise.race([
+      started.promise,
+      late.then(() => {
+        throw new Error('second reflection did not dispatch')
+      }),
+    ])
+  } finally {
+    resume.resolve()
+  }
+  const result = await turn
+  const anchor = readTailSelection(root)!.tail!
+  finish.resolve()
+  expect(await late).toBe(anchor.headSeq)
+  expect(assertSettled(root, address)).toMatchObject({ headSeq: anchor.headSeq, tick: anchor.tick })
+  expect(result.tailRound?.canRegenerate).toBe(true)
+  expect((await host.regenerate(anchor.id, randomUUID())).tailRound?.candidateIds).toHaveLength(2)
 })
