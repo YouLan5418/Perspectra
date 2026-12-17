@@ -611,41 +611,26 @@ it.each([
   expect(settle).not.toHaveBeenCalled()
 })
 
-it('keeps concurrent player-view reads from taking the writer lease before an NPC publishes', async () => {
+it('only constructs one gameplay binding for concurrent mounts and releases it with the owning scope', async () => {
   const { app, scope, engine, address } = await fixture()
-  const gameplay = await app.createGameplayRuntime({ scope, address, engine, availableServices: [] })
-  await gameplay.initialize()
-  await app.withExecutionResources({ scope, address }, async resources => {
-    const before = resources.store.head(address).headSeq
-    const turn = resources.createTurn({
-      loop: {
-        async run(activation) {
-          activation.prepare({ canPerform: false, continuation: false })
-          // The browser refreshes PlayerView while an asynchronous model request is in flight.
-          await gameplay.playerView('principal:player')
-          const player = brandId('character:player', 'CharacterId')
-          await app.head(address)
-          await app.playerAffordancesForPrincipal(address, 'principal:player', player)
-          await app.characterViewForPrincipal(address, 'principal:player', player)
-          await app.read.eventHistory(address)
-          await app.read.characterView(address, player)
-          await app.read.characterAvailability(address, player)
-          await app.admin.deadLetters(address)
-          await activation.submit({ decision: 'publish', segments: [{ type: 'speech', text: '看到了。' }] })
-          return 'published'
-        },
-      },
-      decide: async () => {
-        throw new Error('no model expected')
-      },
-      rulebooks: (await import('@perspectra/core/kernel')).createCoreRulebookRegistry({
-        interactionPackages: [basicInteractionPackage],
-      }),
-    })
-    const result = await turn.run(brandId('character:npc', 'CharacterId'))
-    expect(result.publicationCommitted).toBe(true)
-    expect(resources.store.head(address).headSeq).toBeGreaterThan(before)
+  const otherScope = await app.createInstanceScope()
+  const otherEngine = await app.createExecutionEngine({ scope: otherScope, address })
+  const close = vi.fn()
+  const create = vi.fn(() => ({ resolver: vi.fn(), projectContext: vi.fn(), close }))
+  const first = { scope, engine, address, create }
+  const second = { scope: otherScope, engine: otherEngine, address, create }
+  await expect(app.attachGameplay({ ...first, engine: otherEngine })).rejects.toThrow('this branch execution engine')
+  const results = await Promise.allSettled([app.attachGameplay(first), app.attachGameplay(second)])
+  expect(results.map(result => result.status).sort()).toEqual(['fulfilled', 'rejected'])
+  expect(results.find(result => result.status === 'rejected')?.reason).toMatchObject({
+    message: 'this branch already has a gameplay runtime',
   })
+  expect(create).toHaveBeenCalledOnce()
+  const [owner, next] = results[0].status === 'fulfilled' ? [first, second] : [second, first]
+  await owner.scope.close()
+  expect(close).toHaveBeenCalledOnce()
+  await app.attachGameplay(next)
+  expect(create).toHaveBeenCalledTimes(2)
 })
 
 it('queues a mounted player submission behind an asynchronous world round on another connection', async () => {

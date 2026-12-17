@@ -4,13 +4,8 @@ import { join } from 'node:path'
 import { build } from 'esbuild'
 import { afterEach, expect, it } from 'vitest'
 import { brandId, hashWorldJson, type WorldAddress, type WorldEventDraft } from '@perspectra/sdk/contracts'
-import {
-  StatusState,
-  WorldApplication,
-  adjudicateItemChanges,
-  executeWorldRound,
-  type WorldRoundEffects,
-} from '@perspectra/core'
+import { StatusState } from '../../apps/host/src/gameplay/status-state.ts'
+import { WorldApplication, adjudicateItemChanges, executeWorldRound, type WorldRoundEffects } from '@perspectra/core'
 import { currentEntityState, currentLocation } from '@perspectra/core/kernel'
 import { WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import { frozenInteractionWorld } from '../fixtures/frozen-interaction-world.ts'

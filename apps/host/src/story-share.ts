@@ -20,7 +20,7 @@ import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/wo
 import { interactionPackageDescription } from '@perspectra/sdk/contracts'
 import { CORE_MEMORY_ID } from './official-bundle.ts'
 import { createWorldReader } from './runtime/world-reader.ts'
-import { ActivityStateRules } from '@perspectra/core'
+import { ActivityStateRules } from './gameplay/activity-state.ts'
 import { loadStatusSource } from './runtime/status-source.ts'
 import { preflightGameplay, preflightStatus } from './runtime/gameplay-preflight.ts'
 import { assertSavedPackContent, generatedStatusModuleSources, loadPackContent } from './runtime/pack-content.ts'

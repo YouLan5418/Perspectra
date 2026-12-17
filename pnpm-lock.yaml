@@ -48,9 +48,9 @@ importers:
 
   apps/host:
     dependencies:
-      '@vue/compiler-dom':
-        specifier: 3.5.43
-        version: 3.5.43
+      '@deepseek-ai/cordis':
+        specifier: 4.0.1
+        version: 4.0.1
       '@perspectra/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -75,6 +75,12 @@ importers:
       '@perspectra/world-pack':
         specifier: workspace:*
         version: link:../../packages/world-pack
+      '@vue/compiler-dom':
+        specifier: 3.5.43
+        version: 3.5.43
+      ajv:
+        specifier: 8.17.1
+        version: 8.17.1
       ws:
         specifier: 8.22.0
         version: 8.22.0
@@ -164,6 +170,7 @@ importers:
       '@perspectra/sdk':
         specifier: workspace:*
         version: link:../sdk
+    devDependencies:
       ajv:
         specifier: 8.17.1
         version: 8.17.1

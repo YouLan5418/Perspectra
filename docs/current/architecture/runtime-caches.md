@@ -83,7 +83,7 @@ Store 只保留上次成功读取的分支键、世界头和冻结事件数组�
 
 首次缓存与命中都返回 `structuredClone` 副本，调用者修改自己的视图不会污染缓存。观察、认识、目标、场景可见性及删除事件沿用原过滤逻辑。WorldApplication 的 principal 与角色绑定检查仍在构建视图之前执行，不能用缓存绕过授权，也不能把原始全局历史直接放进模型上下文。
 
-查询校园地图上的可用操作时，移动目的地和多个互动可以共用同一份玩法状态投影。[GameplayRuntime](../../../packages/core/src/application/gameplay-runtime.ts) 在一次查询中为同一观察者和事件快照复用场景视图与各模块的已知状态投影，各规则和候选回调仍收到独立的只读副本。真正执行操作时按裁定快照重新读取权威状态。
+查询校园地图上的可用操作时，移动目的地和多个互动可以共用同一份玩法状态投影。[GameplayRuntime](../../../apps/host/src/gameplay/gameplay-runtime.ts) 在一次查询中为同一观察者和事件快照复用场景视图与各模块的已知状态投影，各规则和候选回调仍收到独立的只读副本。真正执行操作时按裁定快照重新读取权威状态。
 
 [授权记忆](../../../packages/core/src/memory/authorized-sources.ts)按分支与观察者的 capturedThroughSeq 追赶。新增认知操作需要复查前置认知状态。verifiedThroughSeq 和对应摘要只随完整 catchUp 更新，完整回执保留原有哈希及有序 ID。运行时不逐轮持久化这些列表。
 

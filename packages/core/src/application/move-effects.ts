@@ -9,7 +9,7 @@ import type {
 import type { RulebookEvent } from '@perspectra/core/kernel'
 import { actionObservations, type MovementRoute } from './action-observations.ts'
 import type { SceneDecisionService } from './scene-decision.ts'
-import { activityObject as object } from './activity-state.ts'
+import { activityObject as object } from './activity-progress.ts'
 
 export interface MovedCharacter {
   readonly characterId: CharacterId

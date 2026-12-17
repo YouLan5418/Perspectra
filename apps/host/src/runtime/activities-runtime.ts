@@ -13,16 +13,9 @@ import { isPluginFault, PluginFaultError } from './plugin-runtime.ts'
 import type { ActivitiesInstance, DiceInstance } from '@perspectra/sdk'
 import { WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import { RulebookRegistry, type RulebookEvent, type RulebookResolver } from '@perspectra/core/kernel'
-import {
-  activityProgress,
-  pendingActivityReturn,
-  waitingForLiveChild,
-  activityWorldFromEvents,
-  executeWorldRound,
-  readActivityWorld,
-  type ActivityWorld,
-  type WorldRoundSnapshot,
-} from '@perspectra/core'
+import { activityProgress, waitingForLiveChild, executeWorldRound, type WorldRoundSnapshot } from '@perspectra/core'
+import { pendingActivityReturn } from '../gameplay/activity-state.ts'
+import { activityWorldFromEvents, readActivityWorld, type ActivityWorld } from '../gameplay/world-view.ts'
 import { ActivityRuntime } from './activity-runtime.ts'
 import type { StatusRuntime } from './status-runtime.ts'
 
@@ -70,7 +63,7 @@ export class ActivitiesRuntime {
     dice?: DiceInstance,
     ownerId = 'official-activities',
     isCoreError: (error: unknown) => boolean = () => false,
-    native?: import('@perspectra/core').GameplayRuntime,
+    native?: import('../gameplay/gameplay-runtime.ts').GameplayRuntime,
     eventReader?: (key: string) => ((actor: string, through: number) => string[]) | undefined,
   ): ActivitiesRuntime | undefined {
     if (!mechanism.entries.length) return undefined

@@ -1,7 +1,7 @@
-import { extendCommitted } from '../store/event-read-scope.ts'
+import { extendCommitted } from '../../../packages/core/src/store/event-read-scope.ts'
 import { describe, expect, it } from 'vitest'
 import type { RulebookEvent } from '@perspectra/core/kernel'
-import { StatusState } from './status-state.ts'
+import { StatusState } from '../../../apps/host/src/gameplay/status-state.ts'
 
 const ids = ['character:player', 'character:friend']
 const spawn = (characterId: string, locationId: string): RulebookEvent => ({

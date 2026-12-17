@@ -14,7 +14,9 @@
   },
   "dependencies": {
     "@deepseek-ai/cordis": "4.0.1",
-    "ajv": "8.17.1",
     "@perspectra/sdk": "workspace:*"
+  },
+  "devDependencies": {
+    "ajv": "8.17.1"
   }
 }

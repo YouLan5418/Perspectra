@@ -7,10 +7,7 @@ import {
   type CompiledWorldManifest,
   type RulebookEvent,
 } from '@perspectra/core/kernel'
-import { activityProgress } from './activity-state.ts'
-import { itemIsReachable } from './item-effects.ts'
-import { characterVisibleItems } from './character-visible-items.ts'
-import { SceneDecisionService } from './scene-decision.ts'
+import { activityProgress, itemIsReachable, characterVisibleItems, SceneDecisionService } from '@perspectra/core'
 import { WorldStore, CharacterRuntimeAvailabilityService } from '@perspectra/core/store'
 
 /** Anything that can fold status truth from a prefix. */

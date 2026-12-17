@@ -8,8 +8,7 @@ import {
   type WorldJsonObject,
 } from '@perspectra/sdk/contracts'
 import type { ActivityPoint } from '@perspectra/sdk'
-import { actionObservations } from './action-observations.ts'
-import { activityObject, activityProgress } from './activity-state.ts'
+import { actionObservations, activityObject, activityProgress } from '@perspectra/core'
 
 const pointEmissions = new WeakMap<WorldEventDraft, readonly ActivityPointEmission[]>()
 

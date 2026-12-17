@@ -16,7 +16,8 @@ import {
   type ActionAffordance,
   type RulebookResolver,
 } from '@perspectra/core/kernel'
-import { autonomousActionAllowed, statusData, validateAutonomyRoles } from '@perspectra/core'
+import { autonomousActionAllowed, validateAutonomyRoles } from '../gameplay/autonomy-state.ts'
+import { statusData } from '../gameplay/status-state.ts'
 import type { WorldStore } from '@perspectra/core/store'
 import {
   matchesAutonomyStatus,

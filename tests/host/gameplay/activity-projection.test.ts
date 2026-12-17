@@ -8,8 +8,8 @@ import {
   parseActivityOperationResult,
   parseActivityPlan,
   validateActivityDecision,
-} from './activity-projection.ts'
-import { ActivityStateRules } from './activity-state.ts'
+} from '../../../apps/host/src/gameplay/activity-projection.ts'
+import { ActivityStateRules } from '../../../apps/host/src/gameplay/activity-state.ts'
 
 const PLAYER = 'character:player',
   NPC = 'character:npc'

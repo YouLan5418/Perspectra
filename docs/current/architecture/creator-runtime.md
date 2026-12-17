@@ -4,7 +4,7 @@
 
 ## 1. 原生玩法与包内规则接入
 
-- **统一裁定入口**：世界包作者可通过轻脚本（`scripts/status.js`、`scripts/gameplay.cjs`）或官方/第三方原生玩法插件定义操作；[nativeGameplay](../../../packages/sdk/src/native-gameplay.ts) 将动态配置展开为共同 `GameplayDefinition`、参数 Schema 与操作，由 [GameplayRuntime](../../../packages/core/src/application/gameplay-runtime.ts) 在所属实例分支中执行。
+- **统一裁定入口**：世界包作者可通过轻脚本（`scripts/status.js`、`scripts/gameplay.cjs`）或官方/第三方原生玩法插件定义操作；[nativeGameplay](../../../packages/sdk/src/native-gameplay.ts) 将动态配置展开为共同 `GameplayDefinition`、参数 Schema 与操作，由 [GameplayRuntime](../../../apps/host/src/gameplay/gameplay-runtime.ts) 在所属实例分支中执行。
 - **物品与状态链路**：[StatusRuntime](../../../apps/host/src/runtime/status-runtime.ts) 在候选阶段用授权 `knownStatus`（`{ public, self, characters }`）和 `policy(known, actorId, place)` 过滤目标；提交前重查许可、可达性与目标身份，再由 `resolve` 返回效果；宿主校验后生成 `entity.upsert` / `entity.transferred` / `status.updated` 等事件原子提交。状态操作组合上限（128 项）由 [pack-validation.ts](../../../apps/host/src/pack-validation.ts) 在 `worldpack validate/compile/test` 与编辑器保存时统一校验。
 - **日常交互与回应范围**：作者可在 `scripts.gameplay.responders` 按操作配置场景回应、仅给回执或指定可回应 NPC；共同玩法脚本按观察者投影结果，同回合发言仍与受控动作按顺序分别提交。
 - **单层 `afterAction` 与 `onCycleEnd`**：主操作产生候选后触发一次单层 `afterAction`（例如 RPG 队伍跟随移动、私密约定同场判定），读取同一主结果快照并统一校验；派生失败则整步不留半成品。组合包内两套独立定义不得占用同一状态键。

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { StatusState } from '@perspectra/core'
+import { StatusState } from '../../apps/host/src/gameplay/status-state.ts'
 import { StatusScripts } from '@perspectra/providers/status'
 
 const moduleSource = `globalThis.packPlugin = {

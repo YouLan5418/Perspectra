@@ -4,8 +4,8 @@ import {
   inspectOperation,
   searchOperation,
   type InvestigationState,
-} from '../../../sdk/src/gameplay.example.ts'
-import { compileOperationContract, GameplayContractError } from './gameplay-contract.ts'
+} from '../../../packages/sdk/src/gameplay.example.ts'
+import { compileOperationContract, GameplayContractError } from '../../../apps/host/src/gameplay/gameplay-contract.ts'
 
 const state: InvestigationState = { energy: 2, clues: ['clue:archive-letter'] }
 

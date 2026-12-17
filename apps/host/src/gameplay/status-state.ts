@@ -1,4 +1,4 @@
-import { foldEvents, isCommittedPrefix } from '../store/event-read-scope.ts'
+import { foldEvents, isCommittedPrefix } from '@perspectra/core/store'
 import Ajv, { type ValidateFunction } from 'ajv'
 import {
   canonicalizeWorldJson,

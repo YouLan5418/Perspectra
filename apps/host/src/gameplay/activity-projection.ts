@@ -8,12 +8,8 @@ import {
   type WorldJsonObject,
 } from '@perspectra/sdk/contracts'
 import type { ActionAffordance } from '@perspectra/core/kernel'
-import {
-  activityExact as exact,
-  activityObject as object,
-  activityPointEmissions,
-  type ActivityStateRules,
-} from './activity-state.ts'
+import { activityObject as object } from '@perspectra/core'
+import { activityExact as exact, activityPointEmissions, type ActivityStateRules } from './activity-state.ts'
 
 /** Choices bound to the exact activity and revision they were offered from, so a late answer cannot act on newer state. */
 export function activityOperationOptions(

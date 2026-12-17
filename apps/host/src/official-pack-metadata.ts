@@ -3,7 +3,8 @@ export { mapActivityKey } from '@perspectra/plugins/rpg'
 export { KnowledgeSelection } from '@perspectra/providers/knowledge'
 import { StatusScripts } from '@perspectra/providers/status'
 import { PacingScript } from '@perspectra/plugins/pacing'
-import { CommunicationRules, StatusState } from '@perspectra/core'
+import { CommunicationRules } from './gameplay/communication-state.ts'
+import { StatusState } from './gameplay/status-state.ts'
 import type { StatusDefinition } from '@perspectra/sdk/contracts'
 export function baseStatusFields(script: string) {
   const rules = new StatusScripts({ script, modules: [] })

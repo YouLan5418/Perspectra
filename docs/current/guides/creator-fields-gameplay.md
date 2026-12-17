@@ -21,7 +21,7 @@
 
 ## 状态脚本 `scripts/status.js`
 
-入口对象需要 `definition`、`initialize` 和 `resolve`；`policy`、`onRoundEnd` 可省略。运行时在独立调用上下文执行它们，不应靠全局变量保存进度。[示例](../../../examples/world-packs/status-market/scripts/status.js) · [状态校验](../../../packages/core/src/application/status-state.ts)
+入口对象需要 `definition`、`initialize` 和 `resolve`；`policy`、`onRoundEnd` 可省略。运行时在独立调用上下文执行它们，不应靠全局变量保存进度。[示例](../../../examples/world-packs/status-market/scripts/status.js) · [状态校验](../../../apps/host/src/gameplay/status-state.ts)
 
 ### `definition`
 
@@ -74,7 +74,7 @@
 | `items` | 否 | 物品变化数组，见下一节 |
 | `sceneReaction` | 否 | 仅玩家状态操作可写 `false`，抑制仅由此结果引发的即时同场反应 |
 
-`world` 的 `locationId`、`arrivedAtSeq`、`characterIds`、`items.current`／`items.lastObserved` 是运行时输入；`lastObserved` 不保证是当前持有事实。状态操作结果及告知不合法时整次候选不提交。[运行时视图](../../../packages/core/src/application/world-view.ts) · [操作校验](../../../packages/core/src/application/status-operations.ts)
+`world` 的 `locationId`、`arrivedAtSeq`、`characterIds`、`items.current`／`items.lastObserved` 是运行时输入；`lastObserved` 不保证是当前持有事实。状态操作结果及告知不合法时整次候选不提交。[运行时视图](../../../apps/host/src/gameplay/world-view.ts) · [操作校验](../../../apps/host/src/gameplay/status-operations.ts)
 
 ### `items` 物品变化
 
@@ -93,7 +93,7 @@
 
 试玩请求的 `take` 和 `world` 都是选填。省略时按包内开局进入活动。见[编辑和试玩步骤](activity-editor.md#让展开便笺同时检查物品和灯光)。
 
-`globalThis.activityScript` 的基本钩子为 `definition`、`initialize`、`policy`、`resolve`、`schedule`、`onOutcome`。可选钩子为 `canStart`、`autoStart`、`resume`、`simulate`、`onPublished`、`advance`。模拟脚本可按需选用。[示例](../../../examples/world-packs/launcher-demo/scripts/activity.js) · [活动字段校验](../../../packages/core/src/application/activity-state.ts) · [返回校验](../../../packages/core/src/application/activity-projection.ts)
+`globalThis.activityScript` 的基本钩子为 `definition`、`initialize`、`policy`、`resolve`、`schedule`、`onOutcome`。可选钩子为 `canStart`、`autoStart`、`resume`、`simulate`、`onPublished`、`advance`。模拟脚本可按需选用。[示例](../../../examples/world-packs/launcher-demo/scripts/activity.js) · [活动字段校验](../../../apps/host/src/gameplay/activity-state.ts) · [返回校验](../../../apps/host/src/gameplay/activity-projection.ts)
 
 ### `definition`
 

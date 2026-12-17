@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import { committedStatusTruth } from '@perspectra/core'
+import { committedStatusTruth } from '../gameplay/status-state.ts'
 import {
   type NoticeReceipt,
   type NoticeProposal,

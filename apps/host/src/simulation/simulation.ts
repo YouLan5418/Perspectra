@@ -19,7 +19,7 @@ import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/wo
 import { actionText, WAIT_ACTION, type HostAction, type HostState } from '../runtime/http-server.ts'
 import type { ActivityRequest } from '@perspectra/sdk/contracts'
 import type { AutoStartEvaluation } from '@perspectra/sdk/contracts'
-import { StatusState, committedStatusTruth } from '@perspectra/core'
+import { StatusState, committedStatusTruth } from '../gameplay/status-state.ts'
 import { assembleRoleplay, type WorldComposition } from '../official-bundle.ts'
 import { WorldHostRuntime } from '../runtime/world-runtime.ts'
 import { loadPackContent } from '../runtime/pack-content.ts'

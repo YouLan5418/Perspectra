@@ -58,7 +58,7 @@ B2 用户架构复核后的故障收口：规则异常和非法效果报告 Plug
 | [memory](../../../packages/sdk/src/memory.ts) | 授权角色请求，返回记忆投影；可声明实际记忆窗口 | 角色经验来源与结果投影；文件快照沿已有记忆协议 |
 | [llm](../../../packages/sdk/src/llm.ts) | 最终授权请求与模型调用；完整通道或发送适配二选一 | 凭证由入口配置；输出仍经格式、许可与规则检查，失败不改投其他模型 |
 | [rules](../../../packages/sdk/src/rules.ts) | 基础规则层的前缀、行动与 next | 提案只能含核心认识的事实，与已提交托管或位置矛盾的效果按插件出错拒绝；真实提交仍由核心负责 |
-| [gameplay](../../../packages/sdk/src/gameplay.ts) | 强类型操作／公开方法、限制、所属状态与活动、可选 `wakeupSources`、结果投影、afterAction 与 onCycleEnd | B4/B5 的 application/gameplay-runtime 已接通原生注册、结构化拒绝和执行；共同脚本与包清单 B7、通用 UI 和作者配置 B8 已接通 |
+| [gameplay](../../../packages/sdk/src/gameplay.ts) | 强类型操作／公开方法、限制、所属状态与活动、可选 `wakeupSources`、结果投影、afterAction 与 onCycleEnd | Host 的 [GameplayRuntime](../../../apps/host/src/gameplay/gameplay-runtime.ts) 负责原生注册、结构化拒绝和玩法裁定。Core 校验所属分支并原子提交 |
 | [decisions](../../../packages/sdk/src/decisions.ts) | 授权上下文扩充或决策包装 | 最终角色输出和行动照常复核；公开 ContextSources 调用所选机制 |
 | [knowledge](../../../packages/sdk/src/knowledge.ts) | 当前角色授权 Context，选择作者材料 | 官方保持文档受众与条件范围；缺席时不扩充，不用全量真值代替 |
 | [status](../../../packages/sdk/src/status.ts) | policy／prepareModule 只见已知值；可信 resolve／轮末可见 truth，返回候选 | 声明、Schema、归属、告知、物品与真实执行者；异步原生执行和结果未知留宿主 |
@@ -70,7 +70,7 @@ B2 用户架构复核后的故障收口：规则异常和非法效果报告 Plug
 
 计算接口的同步／异步性质保持各自契约，不强行统一 hook。知识、状态、活动、通信和自主的只读查询／候选计算不获得数据库提交回调。异步模型、记忆、角色能力和原生会话仍走对应接口。新增效果必须由核心认识并裁定，不能任意新增事件绕过提交。
 
-B1 的最小 Schema 边界见 [gameplay-contract](../../../packages/core/src/application/gameplay-contract.ts)。它只返回未知外部数据的参数／结果解析结果，不调用作者 resolve，也不授予角色资格。最小搜证定义见 [gameplay.example](../../../packages/sdk/src/gameplay.example.ts)，验证范围与未接通批次见 [B1 记录](../../superpowers/plans/2026-11-12-composable-engine-b1-contract.md)。
+B1 的最小 Schema 边界见 [gameplay-contract](../../../apps/host/src/gameplay/gameplay-contract.ts)。它只返回未知外部数据的参数／结果解析结果，不调用作者 resolve，也不授予角色资格。最小搜证定义见 [gameplay.example](../../../packages/sdk/src/gameplay.example.ts)，验证范围与未接通批次见 [B1 记录](../../superpowers/plans/2026-11-12-composable-engine-b1-contract.md)。
 
 ## 4. 当前外部作者格式
 
@@ -108,7 +108,7 @@ WorldAdapters 只提供既有执行适配器上的规则和上下文投影，不
 
 无头推演可接收所选的世界组合。初始状态覆盖在该 Provider 的初始化结果上施加，并由 StatusState 校验。
 
-故事分享 API 可接收相同 composition，声明预检通过所选状态 Provider.open／close 和核心 StatusState；Launcher 未另传时明确使用默认 RP。预检在一次性快照副本上进行，不改发送者节点。它不执行初始化，不宣称通用插件文件、外部副作用或第三方算法快照均已支持。
+故事分享 API 可接收相同 composition，声明预检通过所选状态 Provider.open／close 和宿主的 [StatusState](../../../apps/host/src/gameplay/status-state.ts)；Launcher 未另传时明确使用默认 RP。预检在一次性快照副本上进行，不改发送者节点。它不执行初始化，不宣称通用插件文件、外部副作用或第三方算法快照均已支持。
 
 world-pack 库仍接收公开安装目录；CLI 进程不再预装基础交互包，并只做结构验证，不执行游戏 hook。发布脚本打包同一 worldpack CLI 入口，未复制一份状态或活动规则。源码静态检查阻止核心依赖宿主、SDK 导入运行实现、作者脚本导入原生 SDK，也保留官方机制不能依赖宿主／存储实现的边界。
 

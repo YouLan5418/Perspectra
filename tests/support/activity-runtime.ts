@@ -8,7 +8,7 @@ import { ActivitiesRuntime } from '../../apps/host/src/runtime/activities-runtim
 import { loadActivitySource } from '../../apps/host/src/runtime/activity-source.ts'
 import type { StatusRuntime } from '../../apps/host/src/runtime/status-runtime.ts'
 export { ActivityRuntime, ActivitiesRuntime }
-export { readActivityWorld } from '@perspectra/core'
+export { readActivityWorld } from '../../apps/host/src/gameplay/world-view.ts'
 export function activityFromSource(
   source: string,
   worldPath: string,

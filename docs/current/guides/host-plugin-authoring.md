@@ -104,7 +104,7 @@ export default function (ctx) {
 
 所有计算方法同步返回数据。宿主复制输入和返回值，计算不拿到活动宿主对象、缓存、事务、原生会话或数据库写入句柄。初始化与候选选择所用 random 属于现有回合记录，调用返回后失效；不要用自己的随机源取代它，否则重生无法保持一致。官方默认仍采用最多条件优先、平局随机，并保留当前前台／最近／首项的选择顺序。
 
-活动启动、暂停、继续、放弃、逃生、操作 Schema、真实参与者和前缀复核仍沿核心执行；活动提出的状态变化复用 M3 StatusRuntime 与 StatusState，不维护第二份 truth。非法提案不提交；开始已提交后调度失败，保留合法开始。TypeError／RangeError 在自动开场逐项检查中作为原有可报告错误，其他机制故障沿异常路径中止；诊断带 Provider ID 和活动 key。每世界与候选独立 open／close，ID、version、公开 identity 参与环境比较。
+宿主检查活动启动、暂停、继续、放弃、逃生、操作 Schema 和真实参与者。Core 复核事件前缀并原子提交。活动提出的状态变化复用 StatusRuntime 与 StatusState，共享同一份状态真值。非法提案不提交；开始已提交后调度失败，保留合法开始。TypeError／RangeError 在自动开场逐项检查中作为原有可报告错误，其他机制故障沿异常路径中止；诊断带 Provider ID 和活动 key。每世界与候选独立 open／close，ID、version、公开 identity 参与环境比较。
 
 这不提供通用外部插件持久状态，也不引入剧情导演。实现与自动验证范围见[M4 记录](../../archive/studies/2026-11-core-migration-m4.md)。
 

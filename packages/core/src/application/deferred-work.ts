@@ -6,7 +6,7 @@ import {
   type WorldJsonObject,
 } from '@perspectra/sdk/contracts'
 import { waitForAbort } from '../runtime/instance-scope.ts'
-import { activityProgress, waitingForLiveChild } from './activity-state.ts'
+import { activityProgress, waitingForLiveChild } from './activity-progress.ts'
 import { deferredState, type IndependentAction, type WakeEnvelope, type WakeMatch } from './deferred-state.ts'
 import type { BranchInput } from './logical-order.ts'
 import { beforeObservation, executeDeferredRound, type ClockInput } from './world-round-execution.ts'

@@ -11,14 +11,14 @@ import { AutonomyRuntime } from './autonomy-runtime.ts'
 import { CommunicationRuntime } from './communication-runtime.ts'
 import type { PackModules } from './pack-modules.ts'
 import type { StatusRuntime } from './status-runtime.ts'
-import { KNOWN_STATUS_NOTE, publicStatusChanges } from '@perspectra/core'
+import { KNOWN_STATUS_NOTE, publicStatusChanges } from '../gameplay/status-state.ts'
 
 /** The events that place a character, which `StatusState.known` reads for statuses limited to locations. */
 const LOCATION_EVENTS: readonly string[] = ['character.created', 'character.upsert', 'character.moved']
 
 /** Host rule and context projections over already assembled execution adapters. No mechanism selection. */
 export class WorldAdapters {
-  native: import('@perspectra/core').GameplayRuntime | undefined
+  native: import('../gameplay/gameplay-runtime.ts').GameplayRuntime | undefined
   activity: ActivitiesRuntime | undefined
   modules: PackModules | undefined
   autonomy: AutonomyRuntime | undefined

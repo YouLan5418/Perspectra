@@ -10,10 +10,8 @@ import {
   type AutoStartCheck,
 } from '@perspectra/sdk/contracts'
 import type { RulebookEvent } from '@perspectra/core/kernel'
-export function activityObject(value: unknown): WorldJsonObject {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('活动数据必须是对象')
-  return value as WorldJsonObject
-}
+import { activityObject } from '@perspectra/core'
+
 export function activityExact(value: WorldJsonObject, keys: string[]): void {
   if (Object.keys(value).sort().join(',') !== keys.sort().join(',')) throw new TypeError('活动字段不合法')
 }
@@ -71,27 +69,6 @@ export function activityPointEmissions(value: unknown, declared: readonly string
   if (new Set(points.map(point => point.id)).size !== points.length) throw new TypeError('活动挂载点重复触发')
   return points
 }
-/** Latest committed progress for each script; paused activities do not occupy the foreground. */
-export function activityProgress(events: readonly RulebookEvent[]): Map<string, ActivityState> {
-  const progress = new Map<string, ActivityState>()
-  for (const event of events)
-    if (event.eventType === 'activity.updated') {
-      const data = object(event.data),
-        key = data.activityKey ?? 'default'
-      if (typeof key !== 'string') throw new TypeError('活动标识损坏')
-      progress.set(key, object(data.state) as ActivityState)
-    }
-  if ([...progress.values()].filter(state => object(state.game).active === true).length > 1)
-    throw new TypeError('不能同时运行多个活动')
-  return progress
-}
-
-export function waitingForLiveChild(state: ActivityState, progress: ReadonlyMap<string, ActivityState>): boolean {
-  if (!state.waitingFor) return false
-  const child = progress.get(state.waitingFor.key)
-  return child?.id === state.waitingFor.id && (child.game.active || child.suspendedTurn !== undefined)
-}
-
 /** The saved instance id distinguishes this visit from a later run of the same child script. */
 export function pendingActivityReturn(
   progress: ReadonlyMap<string, ActivityState>,

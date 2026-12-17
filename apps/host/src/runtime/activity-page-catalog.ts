@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { ActivityStateRules } from '@perspectra/core'
+import { ActivityStateRules } from '../gameplay/activity-state.ts'
 import type { PackContent } from './pack-content.ts'
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { officialPackContent, officialPackPlugins, readActivityDefinition } from '../official-pack-metadata.ts'

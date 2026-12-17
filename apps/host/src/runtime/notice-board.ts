@@ -1,4 +1,5 @@
-import { committedStatusTruth, type WorldRoundSnapshot } from '@perspectra/core'
+import { committedStatusTruth } from '../gameplay/status-state.ts'
+import { type WorldRoundSnapshot } from '@perspectra/core'
 import { currentSceneDecisionStates, sceneObserverIds } from '@perspectra/core/kernel'
 import type { NoticeReceipt, WorldStore } from '@perspectra/core/store'
 import type { EventBook } from '@perspectra/sdk'

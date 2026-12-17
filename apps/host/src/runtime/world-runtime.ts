@@ -1,3 +1,4 @@
+import { createGameplayRuntime } from '../gameplay/index.ts'
 import type { ReflectionConfig } from '@perspectra/providers/mind'
 import { characterExecutionResult } from './execution-feedback.ts'
 import { boardCommand, type BoardOperation } from './notice-commission.ts'
@@ -103,7 +104,7 @@ import {
 } from '@perspectra/core'
 import { saveStoryNode, readStoryNodes } from '../story-nodes.ts'
 import { existsSync, unlinkSync } from 'node:fs'
-import { activityWorldFromEvents, type ActivityWorld } from '@perspectra/core'
+import { activityWorldFromEvents, type ActivityWorld } from '../gameplay/world-view.ts'
 import type { ActivityRequest } from '@perspectra/sdk/contracts'
 import {
   guardedDecision,
@@ -135,7 +136,7 @@ import {
 export { providerFailureNotice } from './round-notices.ts'
 import { ActivitiesRuntime } from './activities-runtime.ts'
 import type { ActivityDefinitionView, AutoStartEvaluation } from '@perspectra/sdk/contracts'
-import { pauseRounds } from '@perspectra/core'
+import { pauseRounds } from '../gameplay/status-state.ts'
 import type { StatusDefinition, StatusOperation } from '@perspectra/sdk/contracts'
 import type { AutonomousRole } from '@perspectra/sdk/contracts'
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
@@ -1197,7 +1198,7 @@ export class WorldHostCore implements HostRuntime {
       }
       if (generated?.gameplay.length) {
         const communication = runtime.#gameplay.communication
-        const native = await runtime.#application.createGameplayRuntime({
+        const native = await createGameplayRuntime(runtime.#application, {
           validatePresentation: runtime.#policies.gameplayPresentation,
           scope: runtime.#scope,
           address: runtime.#address,

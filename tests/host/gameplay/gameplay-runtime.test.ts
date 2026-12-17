@@ -1,3 +1,4 @@
+import { createGameplayRuntime } from '../../../apps/host/src/gameplay/index.ts'
 import { gameplayPresentation } from '@perspectra/providers/presentation'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
@@ -38,13 +39,11 @@ import {
   inspectOperation,
   type SearchOutcome,
   type InvestigationState,
-} from '../../../sdk/src/gameplay.example.ts'
-import { characterActionExplanations } from '../../../providers/src/chat/character-action-explanations.ts'
-import { WorldApplication } from './world-application.ts'
-import { createSchedulerRound } from './scheduler-round.ts'
-import { statusObject, StatusState } from './status-state.ts'
-import { activityProgress } from './activity-state.ts'
-import { frozenInteractionWorld, basicInteractionPackage } from '../../../../tests/fixtures/frozen-interaction-world.ts'
+} from '../../../packages/sdk/src/gameplay.example.ts'
+import { characterActionExplanations } from '../../../packages/providers/src/chat/character-action-explanations.ts'
+import { WorldApplication, createSchedulerRound, activityProgress } from '@perspectra/core'
+import { statusObject, StatusState } from '../../../apps/host/src/gameplay/status-state.ts'
+import { frozenInteractionWorld, basicInteractionPackage } from '../../fixtures/frozen-interaction-world.ts'
 
 const npc = brandId('character:npc', 'CharacterId'),
   player = brandId('character:player', 'CharacterId')
@@ -811,7 +810,7 @@ function archiveWorld(observerBinding = false): CompiledWorldSpec {
     genesisHash: hashWorldJson('world-genesis-plan', genesisEvents),
   }
 }
-async function fixture(observerBinding = false, world = archiveWorld(observerBinding), validate = true) {
+async function executionFixture(world: CompiledWorldSpec) {
   const root = mkdtempSync(join(tmpdir(), 'native-gameplay-'))
   const path = join(root, 'world.sqlite')
   const app = new WorldApplication({
@@ -828,7 +827,12 @@ async function fixture(observerBinding = false, world = archiveWorld(observerBin
   const address = world.manifest.address,
     scope = await app.createInstanceScope()
   const engine = await app.createExecutionEngine({ scope, address })
-  const gameplay = await app.createGameplayRuntime({
+  return { app, scope, engine, address, path }
+}
+
+async function fixture(observerBinding = false, world = archiveWorld(observerBinding), validate = true) {
+  const { app, scope, engine, address, path } = await executionFixture(world)
+  const gameplay = await createGameplayRuntime(app, {
     ...(validate ? { validatePresentation: gameplayPresentation } : {}),
     scope,
     address,
@@ -845,6 +849,44 @@ async function fixture(observerBinding = false, world = archiveWorld(observerBin
   }
   return { app, scope, engine, gameplay, address, events, manifest: world.manifest, manifestHash: world.manifestHash }
 }
+
+it('keeps concurrent player-view reads from taking the writer lease before an NPC publishes', async () => {
+  const { app, scope, engine, address } = await executionFixture(frozenInteractionWorld())
+  engine.beginRequest()
+  const gameplay = await createGameplayRuntime(app, { scope, address, engine, availableServices: [] })
+  await gameplay.initialize()
+  await app.withExecutionResources({ scope, address }, async resources => {
+    const before = resources.store.head(address).headSeq
+    const turn = resources.createTurn({
+      loop: {
+        async run(activation) {
+          activation.prepare({ canPerform: false, continuation: false })
+          // The browser refreshes PlayerView while an asynchronous model request is in flight.
+          await gameplay.playerView('principal:player')
+          const player = brandId('character:player', 'CharacterId')
+          await app.head(address)
+          await app.playerAffordancesForPrincipal(address, 'principal:player', player)
+          await app.characterViewForPrincipal(address, 'principal:player', player)
+          await app.read.eventHistory(address)
+          await app.read.characterView(address, player)
+          await app.read.characterAvailability(address, player)
+          await app.admin.deadLetters(address)
+          await activation.submit({ decision: 'publish', segments: [{ type: 'speech', text: '看到了。' }] })
+          return 'published'
+        },
+      },
+      decide: async () => {
+        throw new Error('no model expected')
+      },
+      rulebooks: (await import('@perspectra/core/kernel')).createCoreRulebookRegistry({
+        interactionPackages: [basicInteractionPackage],
+      }),
+    })
+    const result = await turn.run(brandId('character:npc', 'CharacterId'))
+    expect(result.publicationCommitted).toBe(true)
+    expect(resources.store.head(address).headSeq).toBeGreaterThan(before)
+  })
+})
 
 it('runs the native search through the public engine and gives only the actor its private clue', async () => {
   const f = await fixture()
@@ -1592,7 +1634,7 @@ it('checks recovered status schemas instead of reinitializing incompatible commi
   await f.scope.close()
   const scope = await f.app.createInstanceScope(),
     engine = await f.app.createExecutionEngine({ scope, address: f.address })
-  const next = await f.app.createGameplayRuntime({
+  const next = await createGameplayRuntime(f.app, {
     validatePresentation: gameplayPresentation,
     scope,
     engine,
@@ -1959,7 +2001,7 @@ it.each(['accepted', 'rejected'] as const)('checks target eligibility before a %
   expect(JSON.stringify(result)).not.toContain('private target detail')
 })
 it.each(['native', 'script'] as const)('B7 common definition search parity through the core (%s)', async mode => {
-  const path = new URL('../../../../examples/gameplay/investigation.cjs', import.meta.url)
+  const path = new URL('../../../examples/gameplay/investigation.cjs', import.meta.url)
   const script = mode === 'script' ? new GameplayScript(readFileSync(path, 'utf8')) : undefined
   const definition = script?.definition ?? (createRequire(import.meta.url)(fileURLToPath(path)) as ContentGameplay)
   if (script) cleanup.push(async () => script.close())

@@ -17,7 +17,7 @@ import { currentCharacterLifecycle, currentLocation, type RulebookRegistry } fro
 import type { CharacterRuntimeAvailabilityService } from '@perspectra/core/store'
 import { mindPolicyEvent } from '../store/world-store.ts'
 import { withDrafts } from '../store/event-read-scope.ts'
-import { activityProgress } from './activity-state.ts'
+import { activityProgress } from './activity-progress.ts'
 import { characterActionEffects } from './character-action-effects.ts'
 import { deferredState } from './deferred-state.ts'
 import { activeHabits, type Habit } from './mind-policy.ts'

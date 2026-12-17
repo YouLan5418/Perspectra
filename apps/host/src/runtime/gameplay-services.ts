@@ -11,7 +11,7 @@ import {
   validateCommunicationCandidate,
   validateCommunicationOption,
   parseCommunicationRequest,
-} from '@perspectra/core'
+} from '../gameplay/communication-state.ts'
 import {
   callPluginForValue,
   hostCapability,

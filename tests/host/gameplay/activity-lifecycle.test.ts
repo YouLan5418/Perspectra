@@ -10,7 +10,7 @@ import {
   resumedActivity,
   startedActivity,
   suspendedActivity,
-} from './activity-lifecycle.ts'
+} from '../../../apps/host/src/gameplay/activity-lifecycle.ts'
 
 const PLAYER = 'character:player',
   NPC = 'character:npc'

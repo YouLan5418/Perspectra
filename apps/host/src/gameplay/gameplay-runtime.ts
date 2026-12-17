@@ -41,22 +41,29 @@ import {
 } from '@perspectra/core/runtime'
 import {
   currentLocation,
-  type CompiledWorldManifest,
   type RulebookEvent,
   type RulebookResolution,
   type RulebookResolver,
 } from '@perspectra/core/kernel'
 import { StatusState, statusObject, statusExact, statusData } from './status-state.ts'
 import { statusPlaceView } from './world-view.ts'
-import { sceneTransitionsForMove } from './scene-decision.ts'
+import {
+  sceneTransitionsForMove,
+  activityProgress,
+  waitingForLiveChild,
+  assertPhysicalEffects,
+  itemIsReachable,
+  adjudicateItemChanges,
+  ruledItemChanges,
+  type WorldExecutionEngine,
+  type GameplayAccess,
+} from '@perspectra/core'
 import {
   ActivityStateRules,
   activityPointEmissions,
   activityPointIds,
-  activityProgress,
   isActivityPointId,
   parseActivityAutoStart,
-  waitingForLiveChild,
 } from './activity-state.ts'
 import {
   activityUpdatedEvent,
@@ -69,7 +76,6 @@ import {
   escapedActivity,
   activityNoteObservations,
 } from './activity-lifecycle.ts'
-import { assertPhysicalEffects, itemIsReachable, adjudicateItemChanges, ruledItemChanges } from './item-effects.ts'
 import { parseActivityOperationResult, checkActivityExpression } from './activity-projection.ts'
 import {
   admitStatusOperation,
@@ -78,8 +84,6 @@ import {
   statusObservationScope,
 } from './status-operations.ts'
 import { compileOperationContract, GameplayContractError } from './gameplay-contract.ts'
-import type { WorldExecutionEngine } from './execution-engine.ts'
-import type { WorldRoundEffects, WorldRoundSnapshot } from './world-round-execution.ts'
 
 type RuntimeOperation = OperationDefinition<WorldJsonObject, WorldJsonObject, WorldJsonValue>
 type RuntimeDefinition = GameplayDefinition<
@@ -133,27 +137,19 @@ export interface ActivityDerivation {
   readonly cycleMoves?: boolean
 }
 
-export interface GameplayRuntimeOptions {
+export interface GameplayRuntimeOptions extends GameplayAccess {
   readonly validatePresentation?: (view: GameplayPlayerView) => GameplayPlayerView
   readonly messageChannel?: {
     readonly contacts: (events: readonly RulebookEvent[], actorId: string) => readonly string[]
     readonly resolve: RulebookResolver['resolve']
   }
   readonly scope: WorldInstanceScope
-  readonly manifest: CompiledWorldManifest
   readonly engine: WorldExecutionEngine
   readonly availableServices: readonly (keyof HostServices)[]
   readonly projectWorld?: (events: readonly RulebookEvent[], actorId: string) => WorldJsonObject
   /** Full actor-authorized status for a shared status provider; authored state projections remain owned. */
   readonly projectKnownStatus?: (events: readonly RulebookEvent[], actorId: string) => WorldJsonObject
   readonly rollDice?: (expression: string) => DiceRoll
-  /** Application-owned access; no author callback receives either capability. */
-  readonly read: () => Promise<WorldRoundSnapshot>
-  readonly execute: (
-    owner: string,
-    actorId: string | undefined,
-    work: (snapshot: WorldRoundSnapshot) => WorldRoundEffects | undefined,
-  ) => Promise<{ readonly afterSeq: number } | undefined>
 }
 
 function copy<T>(value: T): T {

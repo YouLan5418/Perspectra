@@ -4,7 +4,7 @@ import type { ActivityHooks, ContentPackFacts, DiceRoll } from '@perspectra/sdk'
 import { TRPG_ACTIVITY_PHASES } from './activity.ts'
 import { officialTrpgContent } from './content.ts'
 import { NativeActivity } from '@perspectra/providers/activities'
-import { ActivityStateRules } from '@perspectra/core'
+import { ActivityStateRules } from '../../../../apps/host/src/gameplay/activity-state.ts'
 
 type ActivityState = Parameters<ActivityHooks['resolve']>[0]
 

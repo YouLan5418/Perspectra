@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { StatusState, adjudicateItemChanges, parseStatusOperationResult } from '@perspectra/core'
+import { adjudicateItemChanges } from '@perspectra/core'
+import { StatusState } from '../../../../apps/host/src/gameplay/status-state.ts'
+import { parseStatusOperationResult } from '../../../../apps/host/src/gameplay/status-operations.ts'
 import { StatusScripts } from '@perspectra/providers/status'
 import type { StatusTruth, WorldJsonObject } from '@perspectra/sdk/contracts'
 import { parseRpgConfig } from './config.ts'

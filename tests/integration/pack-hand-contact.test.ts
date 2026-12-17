@@ -1,3 +1,4 @@
+import { createGameplayRuntime } from '../../apps/host/src/gameplay/index.ts'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -40,7 +41,7 @@ async function fixture(source?: string, root = mkdtempSync(join(tmpdir(), 'pack-
   app.activate(compiled)
   const scope = await app.createInstanceScope()
   const engine = await app.createExecutionEngine({ scope, address: compiled.manifest.address })
-  const gameplay = await app.createGameplayRuntime({
+  const gameplay = await createGameplayRuntime(app, {
     scope,
     engine,
     address: compiled.manifest.address,

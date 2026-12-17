@@ -12,7 +12,7 @@ import {
 } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { variableKey } from '@perspectra/world-pack/editor-fields'
-import { ActivityStateRules } from '@perspectra/core'
+import { ActivityStateRules } from '../gameplay/activity-state.ts'
 import { Script } from 'node:vm'
 import { SCRIPT_SOURCE_LIMIT } from '@perspectra/sdk/contracts'
 import { readActivityDefinition } from '../official-pack-metadata.ts'

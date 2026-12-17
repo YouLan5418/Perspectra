@@ -32,22 +32,24 @@ import {
   statusObject as object,
   statusExact as exact,
   statusData,
+} from '../gameplay/status-state.ts'
+import {
   admitStatusOperation,
   parseStatusOffers,
   parseStatusOperationResult,
   statusObservationScope,
   statusOperationChoices,
   type StatusOffers,
+} from '../gameplay/status-operations.ts'
+import {
   executeWorldRound,
   itemIsReachable,
   adjudicateItemChanges,
-  actorWorldView,
-  statusPlaceView,
   immediateActionDrafts,
-  withSceneDecisions,
   type WorldRoundSnapshot,
   type WorldRoundEffects,
 } from '@perspectra/core'
+import { actorWorldView, statusPlaceView, withSceneDecisions } from '../gameplay/world-view.ts'
 import { activityProgress } from '@perspectra/core'
 import { CAPABILITY_PENDING } from '../host-capabilities.ts'
 import type { ExternalStatusInput, ModuleContext, StagedCapabilityOutcome } from './pack-modules.ts'
@@ -73,7 +75,7 @@ export type Adjudication =
 
 /** Host adapter for state facts, authorized operation inputs and execution; never a script interpreter. */
 export class StatusRuntime {
-  native: import('@perspectra/core').GameplayRuntime | undefined
+  native: import('../gameplay/gameplay-runtime.ts').GameplayRuntime | undefined
   validateRecovered(events: readonly RulebookEvent[]): void {
     this.#state.validateSnapshot(events)
   }

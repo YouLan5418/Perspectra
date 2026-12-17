@@ -6,7 +6,7 @@ import {
   parseStatusOperationResult,
   statusObservationScope,
   statusOperationChoices,
-} from './status-operations.ts'
+} from '../../../apps/host/src/gameplay/status-operations.ts'
 
 const schema = { type: 'object', additionalProperties: false, properties: {} } as WorldJsonObject
 const op = (id: string, extra: Partial<StatusOperation> = {}): StatusOperation => ({

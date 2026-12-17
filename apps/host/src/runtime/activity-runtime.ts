@@ -25,23 +25,26 @@ import {
   executeWorldRound,
   type CharacterTurnRequest,
   type WorldRoundSnapshot,
-  ActivityStateRules,
-  type ActivityDerivation,
   activityProgress,
-  attachActivityPoints,
   waitingForLiveChild,
-  pendingActivityReturn,
   activityObject as object,
+  immediateActionDrafts,
+  ruledItemChanges,
+  moveEffects,
+  movedAlongWith,
+  otherMoverObservations,
+} from '@perspectra/core'
+import {
+  ActivityStateRules,
+  pendingActivityReturn,
   activityExact as exact,
   activityStrings as strings,
   activityJson as json,
   parseActivityAutoStart,
-  activityOperationOptions,
-  checkActivityExpression,
-  filterActivityAffordances,
-  parseActivityOperationResult,
-  parseActivityPlan,
-  validateActivityDecision,
+} from '../gameplay/activity-state.ts'
+import { type ActivityDerivation } from '../gameplay/gameplay-runtime.ts'
+import {
+  attachActivityPoints,
   abandonedActivity,
   activityOutcomeObservations,
   activityNoteObservations,
@@ -53,16 +56,21 @@ import {
   resumedActivity,
   startedActivity,
   suspendedActivity,
+} from '../gameplay/activity-lifecycle.ts'
+import {
+  activityOperationOptions,
+  checkActivityExpression,
+  filterActivityAffordances,
+  parseActivityOperationResult,
+  parseActivityPlan,
+  validateActivityDecision,
+} from '../gameplay/activity-projection.ts'
+import {
   actorWorldView,
-  immediateActionDrafts,
   readActivityWorld,
   activityWorldFromEvents,
-  ruledItemChanges,
-  moveEffects,
-  movedAlongWith,
-  otherMoverObservations,
   type ActivityWorld,
-} from '@perspectra/core'
+} from '../gameplay/world-view.ts'
 import {
   RulebookRegistry,
   currentEntityState,
@@ -93,7 +101,7 @@ function gameplayMovers(events: readonly WorldEventDraft[]): string[] {
  * the dice that roll from that sequence while resolve runs. */
 export interface ActivityBindings {
   readonly witnessed?: (actor: string, through: number) => string[]
-  readonly native?: import('@perspectra/core').GameplayRuntime
+  readonly native?: import('../gameplay/gameplay-runtime.ts').GameplayRuntime
   readonly randomSource: () => number
   readonly dice?: DiceInstance
   readonly lookup?: (key: string) => ActivityRuntime | undefined

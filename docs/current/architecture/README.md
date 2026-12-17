@@ -15,7 +15,7 @@ Perspectra 是以角色为中心的 AI 原生游戏引擎，核心能力与可�
 | 3 | 从玩家输入一路找到模型调用、规则、提交和显示 | [一次输入的代码路线](code-walkthrough.md) |
 | 4 | 修改代码时怎样保持解释同步 | [文档维护规则](maintenance.md) |
 
-读前三篇即可建立代码全貌，不必先读完 ADR。[Host 装配入口](../../../apps/host/src/official-bundle.ts)选择反思与习惯策略、玩家展示文档校验器。Core 按角色授权读取证据，复核撤权和动作副作用后原子提交。具体分工见[目录与模块地图](modules.md)。
+读前三篇即可建立代码全貌，不必先读完 ADR。[Host 装配入口](../../../apps/host/src/official-bundle.ts)选择反思与习惯策略、玩家展示文档校验器。Host 通过[玩法工厂](../../../apps/host/src/gameplay/index.ts)将规则解析和角色上下文投影挂到所属分支。Core 按角色授权读取证据，复核撤权和动作副作用后原子提交。具体分工见[目录与模块地图](modules.md)。
 
 ## 按问题深入
 

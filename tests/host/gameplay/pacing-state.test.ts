@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import type { RoundCountEvent, WorldJsonObject } from '@perspectra/sdk/contracts'
 import type { CompiledWorldManifest, RulebookEvent } from '@perspectra/core/kernel'
-import { beatStimulusTargets, pacingHistory, parseBeatResult } from './pacing-state.ts'
+import { beatStimulusTargets, pacingHistory, parseBeatResult } from '../../../apps/host/src/gameplay/pacing-state.ts'
 
 let seq = 0
 const event = (eventType: string, data: WorldJsonObject, transactionId = 'tx:' + seq): RoundCountEvent => ({

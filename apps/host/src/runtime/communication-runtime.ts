@@ -16,7 +16,8 @@ import {
   type RulebookResolution,
 } from '@perspectra/core/kernel'
 import { WorldStore, WriterLeaseService } from '@perspectra/core/store'
-import { actionObservations, CommunicationRules, executeWorldRound } from '@perspectra/core'
+import { actionObservations, executeWorldRound } from '@perspectra/core'
+import { CommunicationRules } from '../gameplay/communication-state.ts'
 import type { CommunicationInstance } from '@perspectra/sdk'
 /** Bind computed message proposals to real contacts and the core execution path. */
 export class CommunicationRuntime {

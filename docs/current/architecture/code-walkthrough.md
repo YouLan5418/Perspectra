@@ -3,14 +3,15 @@
 2026-11-17 核对：以重构后的 main `97d4dcde` 为基线，普通观察与通用唤醒机会合并时优先普通预算；后台竞争时减少可选调用预留，最后一次普通调用仅允许表达。玩家操作提交通过请求自身的回调确认，前端按 actionId 解除提交锁，复用统一视图字段清单；核心硬预算、权限和周期结算判定保留。例子、测试与真实模型短测见[主干调度优化](../../archive/studies/2026-11-17-main-scheduling-responsiveness.md)。
 
 
-2026-11-15 B10：包职责与应用目录已收敛，完整图见 [迁移记录](../../superpowers/plans/2026-11-15-composable-engine-b10-packages.md)。对照 B9 提交 `76d818dc` 阅读时，旧 `desktop/` 对应 `apps/host/src/`，旧 Launcher 管理文件对应 `apps/launcher/backend/`，旧 application 对应 `packages/core/src/application/`。
+2026-11-15 B10：包职责与应用目录已收敛，完整图见 [迁移记录](../../superpowers/plans/2026-11-15-composable-engine-b10-packages.md)。对照 B9 提交 `76d818dc` 阅读时，旧 `desktop/` 对应 `apps/host/src/`，旧 Launcher 管理文件对应 `apps/launcher/backend/`，旧 application 的权威执行逻辑在 `packages/core/src/application/`，玩法编排在 `apps/host/src/gameplay/`。
 
 搜证的最短阅读路线：
 
 1. [worldpack CLI](../../../apps/host/src/cli/worldpack.ts) 的 `simulate` 分支解析场景并调用 [runScenario](../../../apps/host/src/simulation/scenario.ts)。
 2. [LensSimulation](../../../apps/host/src/simulation/simulation.ts) 创建隔离目录和 SQLite，经 [WorldHostRuntime](../../../apps/host/src/runtime/world-runtime.ts) 装配正式引擎；[ScriptedModel](../../../packages/providers/src/scripted-model/index.ts) 只替换发送，授权组装仍由正式 DecisionService 完成。
-3. [execution-engine](../../../packages/core/src/application/execution-engine.ts) 执行周期，[gameplay-runtime](../../../packages/core/src/application/gameplay-runtime.ts) 合取限制、选择处理器，[RoundCoordinator](../../../packages/core/src/application/round-coordinator.ts) 经 Store 原子提交事实。
-4. 回到推演结果的 `events`、`perceived`、`modelInputs` 和玩家 `gameplay`，再读 `scenario.check` 与 [搜证回归](../../../tests/host/pack-simulation.test.ts)，区分事实、角色授权观察和玩家面板。
+3. Host 的 [createGameplayRuntime](../../../apps/host/src/gameplay/index.ts) 经 [WorldApplication.attachGameplay](../../../packages/core/src/application/world-application.ts) 挂载分支规则和角色上下文投影。Core 提供只读快照与原子提交入口。
+4. [execution-engine](../../../packages/core/src/application/execution-engine.ts) 执行周期，[gameplay-runtime](../../../apps/host/src/gameplay/gameplay-runtime.ts) 合取限制、选择处理器，[RoundCoordinator](../../../packages/core/src/application/round-coordinator.ts) 经 Store 原子提交事实。
+5. 回到推演结果的 `events`、`perceived`、`modelInputs` 和玩家 `gameplay`，再读 `scenario.check` 与 [搜证回归](../../../tests/host/pack-simulation.test.ts)，区分事实、角色授权观察和玩家面板。
 
 作者查看角色或地点时，工作台和 `worldpack editor records` 都读取同一份[源包记录](../../../apps/host/src/editor/world-records.ts)。
 

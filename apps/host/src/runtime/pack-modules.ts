@@ -19,7 +19,8 @@ import {
   type CapabilitySession,
   type InboundObservationPolicy,
 } from '../host-capabilities.ts'
-import { activityProgress, actorWorldView } from '@perspectra/core'
+import { activityProgress } from '@perspectra/core'
+import { actorWorldView } from '../gameplay/world-view.ts'
 import type { ActivitiesRuntime } from './activities-runtime.ts'
 import type { CapabilityContextPolicy, CapabilityContextProof } from '@perspectra/sdk'
 import type { WorldRoundSnapshot } from '@perspectra/core'

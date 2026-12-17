@@ -1,18 +1,10 @@
 import { playerRoundNumber, type StatusTruth, type WorldAddress, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { currentLocation } from '@perspectra/core/kernel'
 import type { PacingBeatInput, PacingCandidate, PacingChoice, PacingHistory, PacingInstance } from '@perspectra/sdk'
-import {
-  activityWorldFromEvents,
-  beatDrafts,
-  beatStimulusTargets,
-  pacingHistory,
-  parseAutoStartConditions,
-  parseBeatResult,
-  activityProgress,
-  type ActivityWorld,
-  type WorldRoundSnapshot,
-  type WorldRoundEffects,
-} from '@perspectra/core'
+import { activityWorldFromEvents, type ActivityWorld } from '../gameplay/world-view.ts'
+import { beatDrafts, beatStimulusTargets, pacingHistory, parseBeatResult } from '../gameplay/pacing-state.ts'
+import { parseAutoStartConditions } from '../gameplay/activity-state.ts'
+import { activityProgress, type WorldRoundSnapshot, type WorldRoundEffects } from '@perspectra/core'
 import type { WorldEventRuntime } from './world-events.ts'
 import type { ActivitiesRuntime } from './activities-runtime.ts'
 import { isPluginFault } from './plugin-runtime.ts'

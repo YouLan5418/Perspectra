@@ -29,6 +29,7 @@ import {
   type CompiledWorldManifest,
   type CompiledWorldSpec,
   type PlayerActionInput,
+  type RulebookEvent,
   type RulebookRegistry,
 } from '@perspectra/core/kernel'
 import { RulebookRegistry as BaseRulebookRegistry, type RulebookResolver } from '@perspectra/core/kernel'
@@ -80,20 +81,41 @@ import { WorldAdministration } from './world-administration.ts'
 import type { MountedBranch, WorldBranchAccess } from './world-branch-access.ts'
 import { WorldReadQueries } from './world-read-queries.ts'
 import { CycleHookFault, WorldExecutionEngine } from './execution-engine.ts'
-import { GameplayRuntime } from './gameplay-runtime.ts'
-import { gameplayWorldView } from './world-view.ts'
-import { beforeObservation, executeWorldRound, validateWorldRoundEffects } from './world-round-execution.ts'
+import {
+  beforeObservation,
+  executeWorldRound,
+  validateWorldRoundEffects,
+  type WorldRoundSnapshot,
+  type WorldRoundEffects,
+} from './world-round-execution.ts'
 import { settleAttention } from './attention.ts'
 import { settleHabits } from './habit-execution.ts'
 import { settleReflections } from './character-reflection.ts'
-import type { ExecutionCycleBudget, HostServices } from '@perspectra/sdk'
+import type { ExecutionCycleBudget } from '@perspectra/sdk'
+
+/** Authoritative branch access for the Host factory only. */
+export interface GameplayAccess {
+  readonly manifest: CompiledWorldManifest
+  readonly read: () => Promise<WorldRoundSnapshot>
+  readonly execute: (
+    owner: string,
+    actorId: string | undefined,
+    adjudicate: (snapshot: WorldRoundSnapshot) => WorldRoundEffects | undefined,
+  ) => Promise<{ readonly afterSeq: number } | undefined>
+}
+
+interface GameplayHandle {
+  resolver(base: RulebookResolver): RulebookResolver
+  projectContext(events: readonly RulebookEvent[], actorId: CharacterId, context: WorldJsonObject): WorldJsonObject
+  close(): void
+}
 
 /** Every application entrance rechecks the active branch's registered gameplay, including existing player APIs. */
 class GameplayRulebooks extends BaseRulebookRegistry {
   constructor(
     readonly owner: object,
     private readonly base: RulebookRegistry,
-    private readonly gameplay: (address: WorldAddress) => GameplayRuntime | undefined,
+    private readonly gameplay: (address: WorldAddress) => GameplayHandle | undefined,
   ) {
     super()
   }
@@ -401,7 +423,7 @@ export class WorldApplication {
   readonly #branches = new Map<string, Promise<MountedBranch>>()
   readonly #instanceScopes = new Set<WorldInstanceScope>()
   readonly #rulebooks: RulebookRegistry
-  readonly #gameplay = new Map<string, GameplayRuntime>()
+  readonly #gameplay = new Map<string, GameplayHandle>()
   readonly runtimeRegistry: WorldRuntimeRegistry
   readonly runtimeMetrics = new ApplicationRuntimeMetrics()
   #closed = false
@@ -498,44 +520,33 @@ export class WorldApplication {
     })
   }
 
-  /** Binds the public execution entry to an existing application scope and authoritative branch. */
-  async createGameplayRuntime(options: {
+  /** Mount one synchronous gameplay binding per branch, owned by its execution scope. */
+  async attachGameplay<T extends GameplayHandle>(options: {
     readonly scope: WorldInstanceScope
     readonly address: WorldAddress
     readonly engine: WorldExecutionEngine
-    readonly availableServices: readonly (keyof HostServices)[]
-    readonly validatePresentation?: import('./gameplay-runtime.ts').GameplayRuntimeOptions['validatePresentation']
-    readonly projectWorld?: import('./gameplay-runtime.ts').GameplayRuntimeOptions['projectWorld']
-    readonly projectKnownStatus?: import('./gameplay-runtime.ts').GameplayRuntimeOptions['projectKnownStatus']
-    readonly messageChannel?: import('./gameplay-runtime.ts').GameplayRuntimeOptions['messageChannel']
-    readonly rollDice?: import('./gameplay-runtime.ts').GameplayRuntimeOptions['rollDice']
-  }): Promise<GameplayRuntime> {
+    readonly create: (access: GameplayAccess, worldPath: string) => T
+  }): Promise<T> {
+    const { scope, engine, create } = options
     this.#assertOpen()
-    if (!this.#instanceScopes.has(options.scope)) throw new TypeError('scope belongs to another application')
-    options.scope.assertActive()
+    if (!this.#instanceScopes.has(scope)) throw new TypeError('scope belongs to another application')
+    scope.assertActive()
     const address = structuredClone(options.address)
     const key = worldAddressKey(address)
     if (this.#gameplay.has(key)) throw new TypeError('this branch already has a gameplay runtime')
-    if (options.scope.resolve(`execution:${worldAddressKey(address)}`) !== options.engine)
+    if (scope.resolve(`execution:${key}`) !== engine)
       throw new TypeError('gameplay requires this branch execution engine')
     const branch = await this.#branch(address)
     const manifest = requireRuntimeManifest(branch.store.store, address).manifest
     branch.kernel.yieldWriter()
-    const runtime = new GameplayRuntime({
-      scope: options.scope,
+    // Another scope may have finished mounting while this one awaited the branch.
+    scope.assertActive()
+    if (this.#gameplay.has(key)) throw new TypeError('this branch already has a gameplay runtime')
+    const access: GameplayAccess = {
       manifest,
-      engine: options.engine,
-      availableServices: options.availableServices,
-      ...(options.validatePresentation ? { validatePresentation: options.validatePresentation } : {}),
-      projectWorld:
-        options.projectWorld ??
-        ((events, actorId) => gameplayWorldView(this.options.worldPath, address, manifest, events, actorId)),
-      ...(options.projectKnownStatus ? { projectKnownStatus: options.projectKnownStatus } : {}),
-      ...(options.messageChannel ? { messageChannel: options.messageChannel } : {}),
-      ...(options.rollDice ? { rollDice: options.rollDice } : {}),
       read: async () => {
         this.#assertOpen()
-        options.scope.assertActive()
+        scope.assertActive()
         // Snapshot reads can run while an NPC is awaiting its model. They must not reclaim its writer lease.
         const current = await this.#branch(address, false)
         const record = requireRuntimeManifest(current.store.store, address)
@@ -549,7 +560,7 @@ export class WorldApplication {
       },
       execute: async (owner, actorId, adjudicate) => {
         this.#assertOpen()
-        options.scope.assertActive()
+        scope.assertActive()
         const current = await this.#branch(address)
         current.kernel.yieldWriter()
         const committed = await executeWorldRound(
@@ -559,7 +570,7 @@ export class WorldApplication {
             address,
             owner,
             actorId,
-            signal: options.scope.signal,
+            signal: scope.signal,
             captureCognition: current.agents.cognitiveMemory !== undefined,
           },
           adjudicate,
@@ -573,8 +584,9 @@ export class WorldApplication {
         }
         return committed
       },
-    })
-    const owned = options.scope.own(`gameplay:${key}`, runtime, () => {
+    }
+    const runtime = create(access, this.options.worldPath)
+    const owned = scope.own(`gameplay:${key}`, runtime, () => {
       runtime.close()
       if (this.#gameplay.get(key) === runtime) this.#gameplay.delete(key)
     })

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { StatusScripts } from '@perspectra/providers/status'
-import { parseStatusOffers, statusOperationChoices } from '@perspectra/core'
+import { parseStatusOffers, statusOperationChoices } from '../../apps/host/src/gameplay/status-operations.ts'
 import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import type { CapabilityContextActivity, CapabilityWorld } from '@perspectra/sdk'
 import { CarrierContext } from '../../apps/host/src/runtime/carrier-context.ts'

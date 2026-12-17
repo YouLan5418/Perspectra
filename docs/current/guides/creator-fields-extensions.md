@@ -6,7 +6,7 @@
 
 在创作工作台的「角色通讯录」选择角色即可设置收信和发信方向。启用时自动登记配置文件，以后也可以在角色记录直接打开自己的联系人。[设置单向或双向通讯录](world-workbench.md#设置单向或双向通讯录)
 
-选择 `plugins.official-communication`，将 `communication.json` 或该选择的 `config` 路径列入 `assetFiles`。文件本身对普通世界选填，启用该玩法时必填。[配置入口](../../../apps/host/src/runtime/gameplay-source.ts) · [格式校验](../../../packages/sdk/src/contracts/gameplay.ts) · [角色引用校验](../../../packages/core/src/application/communication-state.ts)
+选择 `plugins.official-communication`，将 `communication.json` 或该选择的 `config` 路径列入 `assetFiles`。文件本身对普通世界选填，启用该玩法时必填。[配置入口](../../../apps/host/src/runtime/gameplay-source.ts) · [格式校验](../../../packages/sdk/src/contracts/gameplay.ts) · [角色引用校验](../../../apps/host/src/gameplay/communication-state.ts)
 
 | 字段 | 要求 | 填什么 |
 | --- | --- | --- |
