@@ -345,6 +345,12 @@ export class WorldHostCore implements HostRuntime {
   readonly #application: WorldApplication
   #scope!: WorldInstanceScope
   #runtimeCurrent!: () => boolean
+  #settlementBoundary!: (sealed: boolean) => void
+
+  /** The durable tail owner opens the next settlement window only after invalidating replay. */
+  setTailAnchored(anchored: boolean): void {
+    this.#settlementBoundary(anchored)
+  }
   #refreshStore!: WorldStore
   #refreshAvailability!: CharacterRuntimeAvailabilityService
   readonly #callbackErrors = new HostCallbackErrors()
@@ -1118,7 +1124,10 @@ export class WorldHostCore implements HostRuntime {
       })
       runtime.#runtimeCurrent = await runtime.#application.withExecutionResources(
         { scope: runtime.#scope, address: runtime.#address },
-        async ({ store }) => store.runtimeGuard(runtime.#address, runtime.#scope.signal),
+        async ({ store }) => {
+          runtime.#settlementBoundary = store.settlementBoundary(runtime.#address)
+          return store.runtimeGuard(runtime.#address, runtime.#scope.signal)
+        },
       )
       runtime.#gameplay.modules = modules
       if (modules) {
@@ -1800,7 +1809,7 @@ export class WorldHostCore implements HostRuntime {
               if (wakeEvents) await this.#deliverWorldEventWakes(control)
               if (statusAutonomy) await this.#runStatusAutonomy(statusAutonomyStart, control)
               if (reflectionStart === undefined || !this.#cycleSettlementEnabled) return
-              this.#reflectionThrough = await this.#application.settleReflections({
+              const through = await this.#application.settleReflections({
                 address: this.#address,
                 afterSeq: reflectionStart,
                 config: this.#reflectionConfig,
@@ -1817,6 +1826,8 @@ export class WorldHostCore implements HostRuntime {
                 send: (id, call, signal, check) =>
                   dispatchGuard.run(check, () => this.#llm.send(id, call, { context: {} }, signal)),
               })
+              if (cycle === this.#executionCycle && !control.signal.aborted && this.#runtimeCurrent())
+                this.#reflectionThrough = through
             }
           : undefined,
       )
@@ -2279,6 +2290,7 @@ export class WorldHostCore implements HostRuntime {
 
   #requireRoundIdle(): void {
     if (this.#busy || this.#escaping || this.#paused) throw new HostBusyError('当前玩家回合尚未完成。')
+    if (!this.#runtimeCurrent()) throw new Error('branch runtime expired')
   }
   async settleRound(snapshotTarget: string): ReturnType<typeof snapshotTail>
   async settleRound(): Promise<ReturnType<typeof assertSettled>>

@@ -5,7 +5,7 @@ import {
   type WorldEventDraft,
   type WorldHash,
 } from '@perspectra/sdk/contracts'
-import { deferredEvent, deferredHistory } from '../store/world-store.ts'
+import { deferredEvent, deferredHistory, WorldStore } from '../store/world-store.ts'
 import type { BranchInput } from './logical-order.ts'
 
 export type WakeMatch = { readonly source: ContextSourceRef; readonly ruleId: string }
@@ -127,6 +127,17 @@ export function deferredState({ store, address }: BranchInput, through = store.h
     })
   }
   return { actions, wakes }
+}
+
+/** Host snapshots preserve replayable work but cannot carry an active local delivery. */
+export function hasActiveDeferredClaim(path: string, address: BranchInput['address']) {
+  const store = new WorldStore({ readOnly: path })
+  try {
+    for (const wake of deferredState({ store, address }).wakes.values()) if (wake.status === 'claimed') return true
+    return false
+  } finally {
+    store.close()
+  }
 }
 
 export type DeferredDue = {

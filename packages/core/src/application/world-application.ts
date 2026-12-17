@@ -83,7 +83,7 @@ import { WorldReadQueries } from './world-read-queries.ts'
 import { CycleHookFault, WorldExecutionEngine } from './execution-engine.ts'
 import { GameplayRuntime } from './gameplay-runtime.ts'
 import { gameplayWorldView } from './world-view.ts'
-import { executeWorldRound, validateWorldRoundEffects } from './world-round-execution.ts'
+import { beforeObservation, executeWorldRound, validateWorldRoundEffects } from './world-round-execution.ts'
 import { settleReflections } from './character-reflection.ts'
 import type { ExecutionCycleBudget, HostServices } from '@perspectra/sdk'
 
@@ -885,9 +885,13 @@ export class WorldApplication {
     const run = previous
       .catch(() => undefined)
       .then(() =>
-        this.#integrityGuard(address, 'player-input.process', branch =>
-          this.#playerIntentWorker(branch, address, correlationId).processNext(),
-        ),
+        this.#integrityGuard(address, 'player-input.process', async branch => {
+          // A due clock batch hands off the coordinator lease. Drain before the FIFO
+          // worker claims an input so completion still uses its original fencing token.
+          const pending = beforeObservation({ address, store: branch.store.store, leases: branch.store.leases })
+          if (pending) await pending
+          return this.#playerIntentWorker(branch, address, correlationId).processNext()
+        }),
       )
     this.#inputTails.set(key, run)
     return run.finally(() => {

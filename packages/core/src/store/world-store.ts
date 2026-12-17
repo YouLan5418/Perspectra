@@ -1,6 +1,6 @@
 import { extendSources } from './projection.ts'
 import { packRecord, unpackRecord } from './sqlite.ts'
-import type { DatabaseSync } from 'node:sqlite'
+import { DatabaseSync } from 'node:sqlite'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { realpathSync } from 'node:fs'
 import {
@@ -186,6 +186,7 @@ function assertManifestEvents(manifest: WorldJsonValue, events: readonly WorldEv
 
 // Transient coordination is shared only by live handles to the same file in this runtime.
 const databases = new Map<string | DatabaseSync, { handles: number; branches: Map<string, object> }>()
+const anchored = new WeakSet<object>()
 const withdrawals = new WeakMap<object, { headSeq: number; hash: string; index: ReturnType<typeof extendSources> }>()
 const sourceEvents = [
   'observation.upsert',
@@ -205,17 +206,20 @@ export const matchProjectionRead = Symbol('matchProjectionRead')
 
 /** Authoritative World Event, Head, Tick, and Outbox store. */
 export class WorldStore {
+  private readonly path: string
   readonly #db: DatabaseSync
   readonly #eventCacheKey: string | DatabaseSync
   #previousRead: { key: string; head: EventReadPrefix['head']; events: StoredWorldEvent[] } | undefined
   #audit: OperationalAuditLog | undefined
 
   constructor(
-    private readonly path: string,
+    source: string | { readonly readOnly: string },
     private readonly faultInjector?: FaultInjector,
     private readonly operationalNow: () => number = Date.now,
   ) {
-    this.#db = openWorldDatabase(path)
+    const path = typeof source === 'string' ? source : source.readOnly
+    this.path = path
+    this.#db = typeof source === 'string' ? openWorldDatabase(path) : new DatabaseSync(path, { readOnly: true })
     this.#eventCacheKey = path === ':memory:' ? this.#db : realpathSync.native(path)
     const database = databases.get(this.#eventCacheKey) ?? { handles: 0, branches: new Map() }
     database.handles++
@@ -243,6 +247,15 @@ export class WorldStore {
 
   runtimeEpoch(address: WorldAddress) {
     return this.#activeEpoch(worldAddressKey(address))
+  }
+
+  /** Capture this mount only. A retired Host cannot unlock its successor or a candidate copy. */
+  settlementBoundary(address: WorldAddress) {
+    const scope = this[branchScope](address)
+    return (sealed: boolean) => {
+      if (sealed) anchored.add(scope)
+      else anchored.delete(scope)
+    }
   }
 
   revokedSources(address: WorldAddress, through = this.head(address).headSeq): ReadonlySet<number> {
@@ -994,6 +1007,12 @@ export class WorldStore {
         }
       }
 
+      // A pending computation may outlive its request, even on another local connection.
+      if (
+        (internal || request.events.some(event => event.eventType === 'character.reflect')) &&
+        anchored.has(this[branchScope](request.address))
+      )
+        throw new Error('outside the active settlement window')
       this.#assertCommitAdmission(addressKey, request)
 
       this.#assertWriterLease(addressKey, request)

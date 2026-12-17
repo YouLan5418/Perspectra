@@ -70,6 +70,7 @@ export class TailRoundRuntime {
   ) {
     this.#runtime = runtime
     this.#selection = selection
+    runtime.setTailAnchored(!!selection.tail)
   }
   static async open(options: WorldHostOptions, factory: Factory): Promise<TailRoundRuntime> {
     const root = resolve(options.dataDirectory),
@@ -376,8 +377,20 @@ export class TailRoundRuntime {
   #write(selection: TailSelection): void {
     this.#drainRetirement()
     durableJson(join(this.options.dataDirectory, 'current-world.json'), selection)
+    // A candidate is already sealed before validation. Only a durable invalidation
+    // may admit new clock, reservation or reflection commits to the live line.
+    if (!this.#candidate) this.#runtime.setTailAnchored(!!selection.tail)
     this.#selection = selection
     this.#retryBase = undefined
+  }
+  async #reopenPrevious(previous: TailSelection) {
+    this.#runtime = await this.factory({
+      ...this.options,
+      dataDirectory: resolve(this.options.dataDirectory, previous.directory),
+      logicalDirectory: this.options.dataDirectory,
+      worldVersion: previous.version,
+    })
+    this.#runtime.setTailAnchored(!!previous.tail)
   }
   async #environment(): Promise<string> {
     const pack = await compileWorldPackSource(
@@ -477,6 +490,8 @@ export class TailRoundRuntime {
         unused = undefined
         return result
       }
+      // Seal before sampling the final head, including the await before publishing it.
+      if (snapshot) this.#runtime.setTailAnchored(true)
       const head = await this.#runtime.settleRound()
       if (snapshot && this.supportsHistoryRestore() && (head.headSeq > before.headSeq || 'activity' in input)) {
         this.#write({
@@ -510,6 +525,7 @@ export class TailRoundRuntime {
       }
       return result
     } finally {
+      if (!this.#selection.tail) this.#runtime.setTailAnchored(false)
       if (unused && !this.#closed && !this.#escaping && !this.#selection.tail) {
         const attempt = { ...unused, base }
         this.#deferRetirement(() => {
@@ -733,6 +749,7 @@ export class TailRoundRuntime {
             : await this.#candidate.activityAction(tail.input.activity as ActivityRequest)
       if (this.#cancelled || this.#closed) throw new TypeError('重新生成已取消，原结果保留。')
       if (result.error) throw new TypeError('候选角色处理未完成，原结果保留。')
+      this.#candidate.setTailAnchored(true)
       const end = await this.#candidate.settleRound()
       // The candidate replayed the record as its prefix; keep any fresh draws after it, so a later regeneration
       // replays them instead of re-rolling.
@@ -744,9 +761,12 @@ export class TailRoundRuntime {
       this.#candidate = undefined
       this.#candidate = await this.factory(candidateOptions)
       this.#candidate.holdCognition()
+      this.#candidate.setTailAnchored(true)
       await this.#candidate.settleRound()
       this.#candidate.validateCognition()
-      assertSettled(resolve(this.options.dataDirectory, directory), this.address)
+      const restored = assertSettled(resolve(this.options.dataDirectory, directory), this.address)
+      if (restored.headSeq !== end.headSeq || restored.tick !== end.tick)
+        throw new TypeError('候选恢复改变了世界，拒绝重新生成。')
       flushTailData(resolve(this.options.dataDirectory, directory))
       if (this.#cancelled || this.#closed) throw new TypeError('重新生成已取消，原结果保留。')
       await this.#runtime.close()
@@ -776,13 +796,7 @@ export class TailRoundRuntime {
       this.#runtime.releaseCognition()
       this.#notice = '已生成新候选，原结果仍可切换。'
     } catch (error) {
-      if (!selected && oldClosed && !this.#closed)
-        this.#runtime = await this.factory({
-          ...this.options,
-          dataDirectory: resolve(this.options.dataDirectory, previous.directory),
-          logicalDirectory: this.options.dataDirectory,
-          worldVersion: previous.version,
-        })
+      if (!selected && oldClosed && !this.#closed) await this.#reopenPrevious(previous)
       this.#notice = error instanceof Error ? error.message : '重新生成失败，原结果保留。'
       throw error
     } finally {
@@ -834,15 +848,16 @@ export class TailRoundRuntime {
       flushTailData(this.dataDirectory)
       const feed = this.#candidateFeed()
       this.#candidate = await this.factory({
-        candidate: true,
         ...this.options,
         ...feed.options,
+        candidate: true,
         dataDirectory: path,
         logicalDirectory: this.options.dataDirectory,
         worldVersion: version,
         storyNodes: false,
       })
       this.#candidate.holdCognition()
+      this.#candidate.setTailAnchored(true)
       const opened = await this.#candidate.settleRound()
       if (opened.headSeq !== head.headSeq || opened.tick !== head.tick)
         throw new TypeError('候选恢复改变了世界，拒绝切换。')
@@ -863,13 +878,7 @@ export class TailRoundRuntime {
       this.#regenerating = false
       this.#notice = '已切换回合候选。'
     } catch (error) {
-      if (oldClosed && !this.#closed)
-        this.#runtime = await this.factory({
-          ...this.options,
-          dataDirectory: resolve(this.options.dataDirectory, previous.directory),
-          logicalDirectory: this.options.dataDirectory,
-          worldVersion: previous.version,
-        })
+      if (oldClosed && !this.#closed) await this.#reopenPrevious(previous)
       this.#notice = error instanceof Error ? error.message : '候选切换失败，原结果保留。'
       throw error
     } finally {

@@ -26,6 +26,7 @@ import { backup, DatabaseSync } from 'node:sqlite'
 import { pipeline } from 'node:stream/promises'
 import { constants, createZstdCompress, createZstdDecompress } from 'node:zlib'
 import { worldAddressKey, type WorldAddress } from '@perspectra/sdk/contracts'
+import { hasActiveDeferredClaim } from '@perspectra/core'
 
 export interface TailSelection {
   directory: string
@@ -193,8 +194,13 @@ export function ownStoryline(root: string): () => void {
   }
 }
 
-export function assertSettled(directory: string, address: WorldAddress): { headSeq: number; tick: number } {
-  const db = new DatabaseSync(join(directory, 'world.sqlite'), { readOnly: true })
+export function assertSettled(
+  directory: string,
+  address: WorldAddress,
+  message = '角色处理、必要投递或提交尚未完成。',
+): { headSeq: number; tick: number } {
+  const path = join(directory, 'world.sqlite')
+  const db = new DatabaseSync(path, { readOnly: true })
   try {
     const key = worldAddressKey(address)
     if (
@@ -202,12 +208,13 @@ export function assertSettled(directory: string, address: WorldAddress): { headS
         .prepare(
           `SELECT 1 FROM round_inbox WHERE address_key=? AND status IN ('pending','claimed')
       UNION ALL SELECT 1 FROM player_input_jobs WHERE address_key=? AND status IN ('received','prepared','dispatch_started','response_received','validated','round_enqueued')
-      UNION ALL SELECT 1 FROM outbox WHERE address_key=? AND critical=1 AND delivery_status IN ('pending','inflight','dead_letter')
+      UNION ALL SELECT 1 FROM outbox WHERE address_key=? AND critical=1 AND delivery_status <> 'delivered'
       UNION ALL SELECT 1 FROM writer_leases WHERE address_key=? AND expires_at_ms>? LIMIT 1`,
         )
-        .get(key, key, key, key, Date.now())
+        .get(key, key, key, key, Date.now()) ||
+      hasActiveDeferredClaim(path, address)
     )
-      throw new Error('角色处理、必要投递或提交尚未完成。')
+      throw new Error(message)
     const head = db.prepare('SELECT head_seq,tick FROM heads WHERE address_key=?').get(key) as {
       head_seq: number
       tick: number

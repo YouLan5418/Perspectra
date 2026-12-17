@@ -1,4 +1,5 @@
 import { assertStoryPosition, readStoryPosition } from './story-position.ts'
+import { assertSettled } from './tail-storage.ts'
 import type { NoticeCursor } from '@perspectra/core/store'
 import { randomUUID } from 'node:crypto'
 import {
@@ -98,16 +99,10 @@ export async function saveStoryNode(
   let node: StoryNode
   try {
     const key = worldAddressKey(address)
-    const unfinished = world
-      .prepare(
-        `SELECT 1 FROM round_inbox WHERE address_key=? AND status IN ('pending','claimed')
-      UNION ALL SELECT 1 FROM player_input_jobs WHERE address_key=? AND status IN ('received','prepared','dispatch_started','response_received','validated','round_enqueued')
-      UNION ALL SELECT 1 FROM outbox WHERE address_key=? AND critical=1 AND delivery_status <> 'delivered'
-      UNION ALL SELECT 1 FROM writer_leases WHERE address_key=? AND expires_at_ms>? LIMIT 1`,
-      )
-      .get(key, key, key, key, Date.now())
-    if (unfinished) throw new Error('世界尚未静止，请完成当前输入与角色反应后保存。')
+    const message = '世界尚未静止，请完成当前输入与角色反应后保存。'
+    assertSettled(directory, address, message)
     await backup(world, join(temporary, 'world.sqlite'))
+    assertSettled(temporary, address, message)
     const previous = readStoryNodes(logicalDirectory).at(-1)
     const position = readStoryPosition(temporary, key, previous, previous && join(root, previous.id))
     node = {
