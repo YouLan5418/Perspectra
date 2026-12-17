@@ -4,7 +4,7 @@ import { branchScope } from '../store/world-store.ts'
 import { reserveOrder } from './logical-order.ts'
 import { mindContext, retirement } from './mind-policy.ts'
 import { commitMindPolicy, beforeObservation, hasDueEffects, settleDueEffects } from './world-round-execution.ts'
-import { withDrafts } from '../store/event-read-scope.ts'
+import { characterActionEffects } from './character-action-effects.ts'
 import { recordExecutionModelObservation } from './execution-observation.ts'
 import type {
   CharacterLoopActivation,
@@ -25,7 +25,6 @@ import {
   type CharacterId,
   type StoredWorldEvent,
   type WorldAddress,
-  type WorldEventDraft,
   type WorldJsonObject,
   type WorldJsonValue,
 } from '@perspectra/sdk/contracts'
@@ -44,9 +43,6 @@ import {
   WorldStore,
   WriterLeaseService,
 } from '@perspectra/core/store'
-import { actionObservations, movementRoute } from './action-observations.ts'
-import { actorTransfer } from './item-effects.ts'
-import { moveEffects, otherMoverObservations } from './move-effects.ts'
 import { SceneDecisionService } from './scene-decision.ts'
 import { characterExecutionResult, expressionAfterExecution } from './character-execution-result.ts'
 
@@ -894,119 +890,20 @@ export class CharacterTurn {
               if (action.actionType === 'speak' && resolution.reason === 'SPEECH_RECIPIENT_UNREACHABLE') {
                 rejectedPublication = { action, status: resolution.status, reason: resolution.reason }
               }
-              const events: WorldEventDraft[] = [...resolution.events]
-              const moves =
-                resolution.status === 'accepted'
-                  ? moveEffects({
-                      scene: this.#scene,
-                      address: this.options.address,
-                      events: history,
-                      headSeq: head.headSeq,
-                      drafts: resolution.events,
-                    })
-                  : { transitions: [], moved: [] }
-              events.push(...moves.transitions)
-              events.push({
-                eventType: 'action.resolved',
-                eventVersion: 1,
-                data: {
-                  roundId,
-                  actionId,
-                  participantId,
-                  actorId: characterId,
-                  actionType: action.actionType,
-                  sourceRole: 'agent',
-                  order: 0,
-                  accepted: resolution.status === 'accepted',
-                  reason: resolution.reason ?? null,
-                  ...(resolution.rejection === undefined ? {} : { rejection: resolution.rejection }),
-                },
-              })
-              const audience = this.#scene.audienceForAction(this.options.address, characterId, history, head.headSeq, {
-                scope: resolution.observationScope?.scope ?? 'scene_public',
-                ...(resolution.observationScope?.recipientIds === undefined
-                  ? {}
-                  : {
-                      recipientIds: resolution.observationScope.recipientIds.map(id => brandId(id, 'CharacterId')),
-                    }),
-              })
-              const speech = resolution.events.find(event => event.eventType === 'character.speak')
-              const transfer = actorTransfer(actionId, resolution.events)
-
-              // The same move reaches both scenes, but neither scene alone grants the whole route.
-              // Only her own move action carries her route: when another action's result moved her, such as an
-              // activity operation that sends the party home, those she arrives among see her come, never the
-              // action itself, so her move is recorded like any other mover's below.
-              const ownMove = action.actionType === 'move'
-              const route = movementRoute(
-                this.#scene,
-                this.options.address,
-                resolution.events.find(
-                  event =>
-                    ownMove && event.eventType === 'character.moved' && object(event.data).characterId === characterId,
-                ),
-                { events: history, asOfSeq: head.headSeq },
-                { events: withDrafts(history, events), asOfSeq: head.headSeq + events.length },
-              )
-              const arrived =
-                route === undefined
-                  ? []
-                  : this.#scene.audienceForAction(
-                      this.options.address,
-                      characterId,
-                      withDrafts(history, events),
-                      head.headSeq + events.length,
-                    ).fullContentCharacterIds
-              const feedback = (this.options.executionResult ?? characterExecutionResult)({
-                manifest: this.#manifest,
-                events: withDrafts(history, resolution.events),
-                actorId: characterId,
-                action,
-                status: resolution.status,
-                reason: resolution.reason ?? null,
-              })
-              const observed = actionObservations({
-                roundId,
-                actionId,
-                actorId: characterId,
-                actionType: action.actionType,
-                status: resolution.status,
-                audience: {
-                  fullContentCharacterIds: [...audience.fullContentCharacterIds, ...arrived, characterId],
-                  occurrenceOnlyCharacterIds: audience.occurrenceOnlyCharacterIds,
-                },
-                ...(route === undefined ? {} : { route }),
-                shared: {
-                  ...('observationMetadata' in feedback && feedback.observationMetadata !== undefined
-                    ? { resultMetadata: feedback.observationMetadata }
-                    : {}),
-                  ...(speech === undefined ? {} : { speech: speech.data }),
-                  ...(transfer === undefined ? {} : { interaction: transfer.data }),
-                },
-                perObserver: observerId => ({
-                  resultDescription: String(feedback.description).replaceAll(
-                    '你',
-                    observerId === characterId ? '你' : '行动者',
-                  ),
-                }),
-                playerBindings: this.#manifest.playerBindings,
-              })
-              // Those a rule moved along with the actor, such as a follower, are seen going and coming too.
-              const others = otherMoverObservations({
+              const { events, outbox } = characterActionEffects({
                 scene: this.#scene,
-                address: this.options.address,
+                address,
+                manifest: this.#manifest,
+                history,
+                headSeq: head.headSeq,
+                characterId,
                 roundId,
                 actionId,
-                actorId: ownMove ? characterId : undefined,
-                moved: moves.moved,
-                before: { events: history, asOfSeq: head.headSeq },
-                after: { events: withDrafts(history, events), asOfSeq: head.headSeq + events.length },
-                playerBindings: this.#manifest.playerBindings,
-                observationId: (moverId, observerId) =>
-                  deterministicId('observation:moved-character', { roundId, actionId, moverId, observerId }),
+                participantId,
+                action,
+                resolution,
+                executionResult: this.options.executionResult,
               })
-              events.push(...observed.events, ...others.events)
-              const outbox = [...observed.outbox, ...others.outbox]
               events.push({
                 eventType: 'world.tick-advanced',
                 eventVersion: 1,

@@ -4,14 +4,17 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
-import { type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import {
   currentEntityState,
   currentLocation,
   createCoreRulebookRegistry,
   type CompiledWorldManifest,
 } from '@perspectra/core/kernel'
-import { WorldStore } from '@perspectra/core/store'
+import { observationSource } from '../../packages/core/src/application/deferred-work.ts'
+import { upsertHabit } from '../../packages/core/src/application/mind-policy.ts'
+import { executeWorldRound } from '../../packages/core/src/application/world-round-execution.ts'
+import { WriterLeaseService, WorldStore } from '@perspectra/core/store'
 import { compileWorldPackSource } from '@perspectra/world-pack'
 import { playSettings } from '../../apps/host/src/play-settings.ts'
 import { loadAutonomy, parseAutonomy } from '../support/autonomy-runtime.ts'
@@ -65,7 +68,7 @@ async function fixture(
     config: { characters: WorldJsonObject[] },
   ) => void,
   settings: Partial<PlaySettings> = {},
-  controls: Pick<WorldHostOptions, 'stagedAutonomy' | 'serialScheduling' | 'stageExpressions'> = {},
+  controls: Pick<WorldHostOptions, 'stagedAutonomy' | 'serialScheduling' | 'stageExpressions' | 'habitExecution'> = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), 'character-autonomy-'))
   roots.push(root)
@@ -828,3 +831,74 @@ it('rejects invalid creator declarations and ignores an unregistered local auton
   }
   expect(loadAutonomy(packPath, { ...pack, assets: [] }, 'character:player')).toBeUndefined()
 })
+
+it.each(['allowed', 'blocked', 'fallback'])(
+  'settles L0 after normal L2 opportunities with autonomous permissions: %s',
+  async mode => {
+    const allowed = mode !== 'blocked'
+    const grant = { bindingId: 'status', definitionId: 'status:take', version: 1, entityId: 'entity:thermos' }
+    const f = await fixture(
+      role => {
+        if (!allowed) role.locationIds = ['location:back-room']
+        if (mode === 'fallback') role.interactions = ['status:take']
+      },
+      {},
+      { habitExecution: { lowRiskInteractions: [grant] } },
+    )
+    const { address, dataDirectory } = f.runtime
+    const path = join(dataDirectory, 'world.sqlite')
+    const store = new WorldStore(path),
+      leases = new WriterLeaseService(path)
+    const actorId = brandId('character:friend', 'CharacterId')
+    try {
+      const input = { store, address, leases }
+      await executeWorldRound({ ...input, owner: 'evidence' }, () => ({
+        events: [
+          {
+            eventType: 'observation.upsert',
+            eventVersion: 1,
+            data: { id: 'walk', value: { observerId: actorId, content: { text: 'PRIVATE_WALK' } } },
+          },
+        ],
+        authority: { source: 'test' },
+      }))
+      await upsertHabit(input, {
+        actorId,
+        habitId: 'walk',
+        version: 1,
+        summary: 'PRIVATE_ROUTINE',
+        trigger: { period: 1 },
+        actionTemplate:
+          mode === 'fallback'
+            ? {
+                kind: 'avoid_place_fallback',
+                avoidLocationId: 'location:back-room',
+                fallbackLocationId: 'location:front-room',
+                interaction: { kind: 'interact', ...grant },
+              }
+            : { kind: 'move', locationId: 'location:front-room' },
+        sourceRefs: [observationSource(store.readEvents(address).at(-2)!)],
+      })
+      const state = await f.runtime.submit('大家好。')
+      expect(state.error, JSON.stringify(state.notice)).toBe(false)
+      expect(state.tailRound?.id).toBeTruthy()
+      expect(JSON.stringify(state.transcript)).not.toContain('PRIVATE_')
+      expect(autonomous(f.requests).length).toBeGreaterThan(0)
+      if (mode === 'fallback') expect(currentEntityState(f.events(), grant.entityId)?.holderId).toBe(actorId)
+      expect(currentLocation(f.events(), actorId)).toBe(allowed ? 'location:front-room' : 'location:back-room')
+      expect(f.events().filter(row => row.eventType === 'character.mind-policy')).toMatchObject([
+        { data: { op: 'upsert_habit' } },
+        { data: { op: 'habit_result', outcome: allowed ? 'completed' : 'blocked' } },
+      ])
+      if (mode === 'fallback') {
+        const replay = await f.runtime.regenerate(state.tailRound!.id!, randomUUID())
+        expect(replay.tailRound?.candidateIds).toHaveLength(2)
+        expect(currentEntityState(f.events(), grant.entityId)?.holderId).toBe(actorId)
+        expect(f.events().filter(row => row.eventType === 'entity.transferred')).toHaveLength(1)
+      }
+    } finally {
+      leases.close()
+      store.close()
+    }
+  },
+)

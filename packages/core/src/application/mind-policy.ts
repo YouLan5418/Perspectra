@@ -12,7 +12,7 @@ import { assertObservationSources } from './deferred-work.ts'
 import { inOrder, type BranchInput } from './logical-order.ts'
 import { commitMindPolicy, type ClockInput, type WorldRoundSnapshot } from './world-round-execution.ts'
 
-type Habit = {
+export type Habit = {
   readonly actorId: CharacterId
   readonly habitId: string
   readonly version: number
@@ -22,6 +22,14 @@ type Habit = {
   readonly sourceRefs: readonly ContextSourceRef[]
 }
 export type MindPolicyChange =
+  | {
+      readonly op: 'habit_result'
+      readonly actorId: CharacterId
+      readonly habitId: string
+      readonly version: number
+      readonly cycle: number
+      readonly outcome: 'completed' | 'blocked'
+    }
   | (Habit & { readonly op: 'upsert_habit' })
   | {
       readonly op: 'retire_habit'
@@ -33,7 +41,11 @@ export type MindPolicyChange =
     }
 
 // Keep the latest version even after revocation. A retired id is a permanent tombstone.
-type Policy = { status: 'active' | 'retired'; version: number; summary: string; sourceSeq: number }
+type Policy = Habit & {
+  status: 'active' | 'retired'
+  sourceSeq: number
+  progress?: { cycle: number; completed: number; blocked: boolean }
+}
 const policies = foldEvents<Map<CharacterId, Map<string, Policy>>, StoredWorldEvent>((previous, events, start) => {
   const actors = new Map(previous)
   for (let i = start; i < events.length; i++) {
@@ -47,7 +59,15 @@ const policies = foldEvents<Map<CharacterId, Map<string, Policy>>, StoredWorldEv
       actors.set(actorId, habits)
     }
     if (change.op === 'upsert_habit') {
-      habits.set(habitId, { status: 'active', version: change.version, summary: change.summary, sourceSeq: event.seq })
+      habits.set(habitId, { ...change, status: 'active', sourceSeq: event.seq })
+    } else if (change.op === 'habit_result') {
+      const prior = habits.get(habitId)!
+      const { cycle, outcome } = change
+      const completed = prior.progress?.cycle === cycle ? prior.progress.completed : 0
+      habits.set(habitId, {
+        ...prior,
+        progress: { cycle, completed: completed + Number(outcome === 'completed'), blocked: outcome === 'blocked' },
+      })
     } else {
       const prior = habits.get(habitId)!
       habits.set(habitId, { ...prior, status: 'retired', version: prior.version + 1 })
@@ -63,6 +83,13 @@ function visiblePolicies({ store, address }: BranchInput, events: readonly Store
   if (!habits) return []
   const revoked = store.revokedSources(address, events.at(-1)!.seq)
   return [...habits].filter(([, policy]) => !revoked.has(policy.sourceSeq))
+}
+
+export function activeHabits(input: BranchInput, events: readonly StoredWorldEvent[]) {
+  const revoked = input.store.revokedSources(input.address)
+  return [...policies(events).values()].flatMap(rows =>
+    [...rows.values()].filter(policy => policy.status === 'active' && !revoked.has(policy.sourceSeq)),
+  )
 }
 
 function activeSummaries(habits: ReturnType<typeof visiblePolicies>) {

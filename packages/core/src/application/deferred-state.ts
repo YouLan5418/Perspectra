@@ -5,7 +5,8 @@ import {
   type WorldEventDraft,
   type WorldHash,
 } from '@perspectra/sdk/contracts'
-import { deferredEvent, deferredHistory, WorldStore } from '../store/world-store.ts'
+import { deferredEvent, deferredHistory, WorldStore, mindPolicyEvent } from '../store/world-store.ts'
+import type { MindPolicyChange } from './mind-policy.ts'
 import type { BranchInput } from './logical-order.ts'
 
 export type WakeMatch = { readonly source: ContextSourceRef; readonly ruleId: string }
@@ -17,7 +18,7 @@ type Reservation = {
 }
 type Outcome = 'completed' | 'cancelled' | 'failed'
 export type DeferredChange =
-  | (Reservation & { readonly op: 'start'; readonly sources: readonly ContextSourceRef[] })
+  | (Reservation & { readonly op: 'start'; readonly habitSeq?: number; readonly sources: readonly ContextSourceRef[] })
   | (Reservation & {
       readonly op: 'schedule'
       readonly matches: readonly WakeMatch[]
@@ -32,6 +33,8 @@ export function deferredDraft(data: DeferredChange): WorldEventDraft {
 }
 
 export type IndependentAction = Reservation & {
+  readonly habitSeq?: number
+  readonly finishedAt?: number
   readonly kind: 'independent'
   readonly seq: number
   readonly status: 'running' | Outcome
@@ -63,7 +66,14 @@ export function deferredState({ store, address }: BranchInput, through = store.h
     if (op === 'start' || op === 'schedule') {
       const { characterId, dueAt, fingerprint } = change
       const base = { id, characterId, dueAt, fingerprint, seq }
-      if (op === 'start') actions.set(id, { ...base, kind: 'independent', status: 'running', sources: change.sources })
+      if (op === 'start')
+        actions.set(id, {
+          ...base,
+          kind: 'independent',
+          status: 'running',
+          sources: change.sources,
+          ...(change.habitSeq && { habitSeq: change.habitSeq }),
+        })
       else
         wakes.set(id, {
           ...base,
@@ -75,9 +85,9 @@ export function deferredState({ store, address }: BranchInput, through = store.h
         })
     } else if (op === 'finish') {
       const action = actions.get(id)!
-      actions.set(id, { ...action, status: change.outcome })
+      actions.set(id, { ...action, status: change.outcome, ...(action.habitSeq && { finishedAt: change.at }) })
       // The receipt and its callback share one log position, even at a historical cutoff.
-      if (change.outcome !== 'cancelled') {
+      if (!action.habitSeq && change.outcome !== 'cancelled') {
         const callback = deterministicId('callback', id)
         wakes.set(callback, {
           id: callback,
@@ -109,8 +119,26 @@ export function deferredState({ store, address }: BranchInput, through = store.h
   // Removal (including replacement under the same id) is itself the durable
   // cancellation. Never write a second round or reverse a committed outcome.
   const revoked = store.revokedSources(address, through)
+  // A replacement or veto cancels the outstanding handle at the policy event itself.
+  const superseded = new Set<number>()
+  if ([...actions.values()].some(action => action.habitSeq && action.status === 'running')) {
+    const latest = new Map<string, number>()
+    for (const row of store.readEventsRange(address, 0, through, [mindPolicyEvent])) {
+      const change = row.data as MindPolicyChange
+      if (change.op === 'habit_result') continue
+      const key = JSON.stringify([change.actorId, change.habitId])
+      const previous = latest.get(key)
+      if (previous) superseded.add(previous)
+      latest.set(key, row.seq)
+    }
+  }
   for (const [id, action] of actions) {
-    if (action.sources.some(source => revoked.has(source.sourceSeq)))
+    if (action.habitSeq && superseded.has(action.habitSeq) && action.status === 'running')
+      actions.set(id, { ...action, status: 'cancelled' })
+    if (
+      (action.habitSeq && revoked.has(action.habitSeq)) ||
+      action.sources.some(source => revoked.has(source.sourceSeq))
+    )
       actions.set(id, { ...action, sources: [], status: action.status === 'running' ? 'cancelled' : action.status })
   }
   for (const [id, wake] of wakes) {
@@ -149,8 +177,9 @@ export type DeferredDue = {
 
 export function dueWork({ actions, wakes }: ReturnType<typeof deferredState>, time: number) {
   const due: DeferredDue[] = []
-  for (const { id, status, dueAt, seq, sources } of actions.values())
-    if (status === 'running' && dueAt <= time)
+  // L0 handles require live adjudication at the next settlement, never a clock-only success.
+  for (const { id, status, dueAt, seq, sources, habitSeq } of actions.values())
+    if (!habitSeq && status === 'running' && dueAt <= time)
       due.push({ dueAt, seq, change: { op: 'finish', id, outcome: 'completed', at: dueAt }, sources })
   for (const { id, status, dueAt, seq, expiresAt } of wakes.values()) {
     if (status !== 'scheduled' && status !== 'claimed' && status !== 'pending') continue

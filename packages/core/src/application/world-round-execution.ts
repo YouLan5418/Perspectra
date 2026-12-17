@@ -1,6 +1,7 @@
 import {
   brandId,
   deterministicId,
+  type OutboxDraft,
   type RulebookEvent,
   type StoredRoundAuthority,
   type StoredWorldEvent,
@@ -204,6 +205,53 @@ export function commitReflectionRound(
   })
 }
 
+type HabitCommit = {
+  permission: typeof mindPolicyCommit | typeof deferredCommit
+  outbox: readonly OutboxDraft[]
+}
+
+// L0 writes exactly one private receipt alongside the ordinary action effects.
+// Rulebook drafts never inherit the permission to create policy or deferred events.
+export function commitHabitRound(
+  input: ClockInput,
+  decide: (
+    snapshot: WorldRoundSnapshot,
+    owner: string,
+  ) =>
+    | {
+        receipt: Extract<MindPolicyChange, { op: 'habit_result' }> | Extract<DeferredChange, { op: 'start' | 'finish' }>
+        events: readonly WorldEventDraft[]
+        outbox: readonly OutboxDraft[]
+        authority: WorldJsonObject
+      }
+    | undefined,
+) {
+  return inOrder(input, async () => {
+    if (hasDueEffects(input)) await settleDueEffects(input)
+    const { store, address, leases, signal } = input
+    const commit: HabitCommit = { permission: mindPolicyCommit, outbox: [] }
+    const owner = deterministicId('habit-round', { address, nextSeq: store.head(address).headSeq + 1 })
+    return commitWorldRound(
+      { store, address, leases, signal, owner, tickRoundId: true },
+      snapshot => {
+        const result = decide(snapshot, owner)
+        if (!result) return
+        const { receipt, events, outbox, authority } = result
+        if (events.some(row => row.eventType === mindPolicyEvent || row.eventType === deferredEvent))
+          throw new TypeError('private receipts are owned by the core')
+        const draft =
+          receipt.op === 'habit_result'
+            ? { eventType: mindPolicyEvent, eventVersion: 1, data: receipt }
+            : deferredDraft(receipt)
+        commit.permission = receipt.op === 'habit_result' ? mindPolicyCommit : deferredCommit
+        commit.outbox = outbox
+        return { events: [...events, draft], authority }
+      },
+      commit,
+    )
+  })
+}
+
 /** Host-only execution for immediate rounds. Async preparation holds a fenced lease,
  * but no SQLite transaction. Commit rechecks both prefix and fencing. */
 export async function executeWorldRound(
@@ -220,7 +268,7 @@ export async function executeWorldRound(
 async function commitWorldRound(
   input: WorldRoundInput,
   adjudicate: Adjudicate | ClockBatch,
-  internal?: typeof deferredCommit | typeof mindPolicyCommit,
+  internal?: typeof deferredCommit | typeof mindPolicyCommit | HabitCommit,
 ): Promise<{ readonly afterSeq: number } | undefined> {
   input.signal?.throwIfAborted()
   const { store, leases, address, owner } = input
@@ -308,7 +356,7 @@ async function commitWorldRound(
             data: { tick: head.tick + 1, ...(input.tickRoundId ? { roundId } : {}) },
           },
         ],
-        outbox: [],
+        outbox: typeof internal === 'object' ? internal.outbox : [],
         ...(input.captureCognition
           ? {
               cognitiveJobs: [
@@ -325,7 +373,7 @@ async function commitWorldRound(
         authority: effects.authority,
       },
       effects.externalSettlement,
-      clock ? clockCommit : internal,
+      clock ? clockCommit : typeof internal === 'object' ? internal.permission : internal,
     )
     return { afterSeq: head.headSeq }
   } finally {

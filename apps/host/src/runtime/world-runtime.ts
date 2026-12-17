@@ -243,6 +243,8 @@ export interface WorldHostOptions extends Omit<ModelOptions, 'models' | 'playSet
   readonly providerCleanupTimeoutMs?: number
   /** Measurement control: ordinary work stays dynamic, autonomy waits for it to finish. */
   readonly stagedAutonomy?: boolean
+  /** Opt in to the local settlement pass. No interaction is implicitly trusted. */
+  readonly habitExecution?: Pick<Parameters<WorldApplication['settleHabits']>[0], 'lowRiskInteractions'>
   /** Experiment only: one bounded decision after a pre-action publication; default off. */
   readonly continueAfterPublish?: boolean
   readonly beforeActionExpression?: boolean
@@ -1784,6 +1786,7 @@ export class WorldHostCore implements HostRuntime {
       if (this.#savingNode) this.#executionControl?.observe('interrupted')
       const cycle = this.#executionCycle
       const reflectionStart = this.#reflectionThrough
+      const habits = this.#cycleSettlementEnabled && !this.#activityStepLimit && this.#options.habitExecution
       const statusAutonomyStart = this.#rootBeforeSeq
       const statusAutonomy = this.#statusAutonomyWindow && (this.#cycleSettlementEnabled || this.#retryClockOnly)
       const wakeEvents =
@@ -1809,15 +1812,27 @@ export class WorldHostCore implements HostRuntime {
           this.#notice = [...new Set([priorNotice, this.#notice].filter(Boolean))].join(' ')
           this.#autonomyCycle = priorAutonomy
         },
-        wakeEvents || statusAutonomy || (reflectionStart !== undefined && this.#cycleSettlementEnabled)
+        wakeEvents || statusAutonomy || habits || (reflectionStart !== undefined && this.#cycleSettlementEnabled)
           ? async control => {
               if (wakeEvents) await this.#deliverWorldEventWakes(control)
               if (statusAutonomy) await this.#runStatusAutonomy(statusAutonomyStart, control)
+              if (habits && this.#runtimeCurrent() && !control.signal.aborted) {
+                const committed = await this.#application.settleHabits({
+                  ...habits,
+                  address: this.#address,
+                  signal: control.signal,
+                  rulebooks: this.#gameplay.rulebooks(resolve(this.#dataDirectory, 'world.sqlite')),
+                  knownStatus: (events, id) => this.#gameplay.known(events, id),
+                  externalOperation: id => this.#gameplay.modules?.has(id) ?? false,
+                })
+                if (committed) await this.#refresh()
+              }
               if (reflectionStart === undefined || !this.#cycleSettlementEnabled) return
               const through = await this.#application.settleReflections({
                 address: this.#address,
                 afterSeq: reflectionStart,
                 config: this.#reflectionConfig,
+                automaticHabits: this.#options.habitExecution !== undefined,
                 pending: this.#pendingReflections,
                 lastAttempted: this.#lastReflectionAttempts,
                 remainingActivations: !this.#activityStepLimit

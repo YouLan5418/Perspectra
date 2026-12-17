@@ -433,6 +433,7 @@ export class TailRoundRuntime {
       presetMapping: this.options.presetMapping ?? {},
       serialScheduling: !!this.options.serialScheduling,
       stagedAutonomy: !!this.options.stagedAutonomy,
+      ...(this.options.habitExecution ? { habitExecution: this.options.habitExecution.lowRiskInteractions ?? [] } : {}),
       continueAfterPublish: !!this.options.continueAfterPublish,
       beforeActionExpression: !!this.options.beforeActionExpression,
       ...(this.options.recentExecutionEvidence ? { recentExecutionEvidence: true } : {}),

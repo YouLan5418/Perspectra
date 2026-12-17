@@ -142,7 +142,8 @@ async function reserve(input: ClockInput, request: (Schedule & { op: 'schedule' 
 
 export async function finishAction(input: ClockInput, id: string, outcome: 'completed' | 'cancelled' | 'failed') {
   return !!(await executeDeferredRound(input, ({ head }) => {
-    if (deferredState(input, head.headSeq).actions.get(id)?.status !== 'running') return
+    const action = deferredState(input, head.headSeq).actions.get(id)
+    if (action?.status !== 'running' || (action.habitSeq && outcome === 'completed')) return
     return { op: 'finish', id, outcome, at: input.store.logicalTime(input.address, head.headSeq) }
   }))
 }

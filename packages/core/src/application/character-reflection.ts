@@ -155,6 +155,7 @@ export async function settleReflections(input: {
   readonly pending: Map<CharacterId, ReflectionCandidate>
   readonly lastAttempted: Map<CharacterId, number>
   readonly remainingActivations: number
+  readonly automaticHabits?: boolean
   readonly knownStatus?: ReflectionStatus
   readonly occurrences?: (through: number) => readonly ReflectionOccurrence[]
   readonly control: ExecutionCycleControl
@@ -380,7 +381,7 @@ export async function settleReflections(input: {
       if (limited.aborted || !fresh()) return { ...skipped, calls: 0 }
       try {
         sent++
-        output = await input.send(id, reflectionCall(context), limited, () => {
+        output = await input.send(id, reflectionCall(context, input.automaticHabits), limited, () => {
           limited.throwIfAborted()
           if (!fresh()) throw new Error('reflection context expired')
         })

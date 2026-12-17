@@ -3,12 +3,21 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
 import { brandId, hashWorldJson, type WorldEventDraft, type WorldJsonObject } from '@perspectra/sdk/contracts'
-import { createCoreRulebookRegistry, FrozenInteractionRulebook, WorldBootstrap } from '@perspectra/core/kernel'
+import {
+  currentLocation,
+  currentEntityState,
+  RulebookRegistry,
+  createCoreRulebookRegistry,
+  FrozenInteractionRulebook,
+  WorldBootstrap,
+} from '@perspectra/core/kernel'
 import { CharacterRuntimeAvailabilityService, WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import { basicInteractionPackage, frozenInteractionWorld } from '../../../../tests/fixtures/frozen-interaction-world.ts'
 import { settleReflections } from './character-reflection.ts'
 import { CharacterTurn } from './character-turn.ts'
-import { observationSource } from './deferred-work.ts'
+import { settleHabits } from './habit-execution.ts'
+import { ExecutionModelAccount, withExecutionObservation } from './execution-observation.ts'
+import { actionHandles, finishAction, wakeEnvelopes, observationSource } from './deferred-work.ts'
 import { reserveOrder } from './logical-order.ts'
 import { mindContext, upsertHabit } from './mind-policy.ts'
 import { advanceLogicalTime, executeWorldRound, registerDueEffect } from './world-round-execution.ts'
@@ -98,10 +107,16 @@ async function fixture() {
     evidenceSeq: source.sourceSeq,
   }
   const updates = [{ kind: 'open-loop', text: 'check rain', status: 'open', evidenceSeq: source.sourceSeq }]
-  const reflect = (send: Parameters<typeof settleReflections>[0]['send'], seq = source.sourceSeq, afterSeq = 0) =>
+  const reflect = (
+    send: Parameters<typeof settleReflections>[0]['send'],
+    seq = source.sourceSeq,
+    afterSeq = 0,
+    automaticHabits = false,
+  ) =>
     settleReflections({
       ...input,
       afterSeq,
+      automaticHabits,
       pending: new Map([[actorId, { triggerSeq: seq, afterSeq, anchors: [seq] }]]),
       lastAttempted: new Map(),
       remainingActivations: 1,
@@ -556,4 +571,303 @@ it('consumes a stale habit-only answer without committing an extra tick', async 
     { eventType: 'world.tick-advanced' },
   ])
   expect(through).toBe(store.head(address).headSeq)
+})
+
+const grant = {
+  bindingId: 'binding:entity:cup:base:take',
+  definitionId: 'base:take',
+  version: 1,
+  entityId: 'entity:cup',
+}
+const take = { kind: 'interact', ...grant }
+const walk = { kind: 'move', locationId: 'location:next' }
+const avoid = { kind: 'avoid_place_fallback', avoidLocationId: 'location:room', fallbackLocationId: 'location:next' }
+const period = { period: 10 }
+async function local() {
+  const f = await fixture()
+  const rules = createCoreRulebookRegistry({ interactionPackages: [basicInteractionPackage] })
+  const options = { ...f.input, availability: f.availability, rulebooks: rules, lowRiskInteractions: [grant] }
+  const install = (actionTemplate: WorldJsonObject, trigger: WorldJsonObject = period) =>
+    upsertHabit(f.input, { ...f.habit, trigger, actionTemplate })
+  const settle = (extra: Partial<Parameters<typeof settleHabits>[0]> = {}) => settleHabits({ ...options, ...extra })
+  const events = () => f.store.readEvents(f.address)
+  const position = () => currentLocation(events(), actorId)
+  return { ...f, settle, install, events, position, rules }
+}
+
+it.each([walk, take, avoid])('executes L3 $kind in one same-time L0 round without model work', async actionTemplate => {
+  const { reflect, proposal, settle, store, address, events, position, publish, input } = await local()
+  expect(await settle()).toBe(0)
+  await reflect(
+    async (_id, call) => {
+      expect(JSON.stringify(call.messages)).toContain('avoid_place_fallback')
+      return { habitProposals: [{ ...proposal, trigger: { ...period, from: 2, until: 6 }, actionTemplate }] }
+    },
+    proposal.evidenceSeq,
+    0,
+    true,
+  )
+  expect(await settle()).toBe(0)
+  await advanceLogicalTime(input, 2)
+  const head = store.head(address)
+  const account = new ExecutionModelAccount()
+  expect(await withExecutionObservation(account, () => settle())).toBe(1)
+  expect(account.snapshot()).toMatchObject({ logicalDecisions: 0, sends: 0 })
+  expect(store.logicalTime(address)).toBe(2)
+  const rows = events().slice(head.headSeq)
+  expect(new Set(rows.map(row => row.transactionId)).size).toBe(1)
+  expect(rows).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        eventType: 'action.resolved',
+        data: expect.objectContaining({ actorId, accepted: true }),
+      }),
+      expect.objectContaining({
+        eventType: 'observation.upsert',
+        data: expect.objectContaining({ value: expect.objectContaining({ observerId: actorId }) }),
+      }),
+    ]),
+  )
+  expect(rows.at(-2)).toMatchObject({
+    eventType: 'character.mind-policy',
+    data: { op: 'habit_result', outcome: 'completed', cycle: 0 },
+  })
+  expect(JSON.stringify(rows.filter(row => row.eventType === 'observation.upsert'))).not.toContain(proposal.summary)
+  if (actionTemplate.kind === 'interact') expect(currentEntityState(events(), grant.entityId)?.holderId).toBe(actorId)
+  else {
+    expect(position()).toBe('location:next')
+    await publish({
+      eventType: 'character.moved',
+      eventVersion: 1,
+      data: { characterId: actorId, fromLocationId: 'location:next', toLocationId: 'location:room' },
+    })
+  }
+  expect(await settle()).toBe(0)
+  await publish(remove)
+  expect(await settle()).toBe(0)
+  expect(events().filter(row => row.eventType === 'action.resolved')).toHaveLength(1)
+  expect(wakeEnvelopes(input)).toEqual([])
+})
+
+it('rechecks versions, L2 veto and removed grants after earlier ordered writes', async () => {
+  const { install, input, habit, settle, run, publish, events } = await local()
+  await install(walk)
+  const slot = reserveOrder(input)
+  const revise = upsertHabit(input, { ...habit, version: 2, trigger: period, actionTemplate: take })
+  const stale = settle()
+  slot.release()
+  await revise
+  expect(await stale).toBe(0)
+  expect((await run(retire)).result.mindOpsCommitted).toBe(1)
+  expect(await settle()).toBe(0)
+  await upsertHabit(input, { ...habit, habitId: 'new', trigger: period, actionTemplate: walk })
+  const gate = reserveOrder(input)
+  const withdrawal = publish(remove)
+  const pending = settle()
+  gate.release()
+  await withdrawal
+  expect(await pending).toBe(0)
+  expect(events().at(-2)?.eventType).toBe('observation.remove')
+})
+
+it('checks only self-known status, foreground activity and cooldown across reopen and fork', async () => {
+  const { install, settle, publish, store, address, path, events } = await local()
+  await install(walk, { ...period, locationId: 'location:room', knownStatus: { key: 'ready', value: true } })
+  const knownStatus = () => [{ holderId: actorId, key: 'ready', value: true }]
+  expect(await settle({ knownStatus: () => [{ ...knownStatus()[0]!, holderId: other }] })).toBe(0)
+  const activity = (active: boolean) =>
+    publish({ eventType: 'activity.updated', eventVersion: 1, data: { state: { game: { active } } } })
+  await activity(true)
+  expect(await settle({ knownStatus })).toBe(1)
+  expect(events().at(-2)?.data).toMatchObject({ outcome: 'blocked' })
+  await activity(false)
+  const child = { ...address, branchId: brandId('branch:blocked', 'BranchId') }
+  store.forkBranch(address, child, store.head(address).headSeq)
+  const reopened = new WorldStore(path)
+  try {
+    reopened.takeControl(address)
+    for (const branch of [address, child]) {
+      const clock = { store: reopened, address: branch, leases: new WriterLeaseService(path) }
+      try {
+        expect(await settle({ ...clock, knownStatus })).toBe(0)
+        await advanceLogicalTime(clock, 10)
+        expect(await settle({ ...clock, knownStatus })).toBe(1)
+        expect(currentLocation(reopened.readEvents(branch), actorId)).toBe('location:next')
+      } finally {
+        clock.leases.close()
+      }
+    }
+  } finally {
+    reopened.close()
+  }
+})
+
+it.each(['unauthorized', 'external', 'not offered', 'management', 'rule denial', 'speech', 'forged effects'])(
+  'cools down %s without committing action effects',
+  async mode => {
+    const { install, settle, store, address, rules, events } = await local()
+    await install(
+      mode === 'speech'
+        ? { kind: 'speak', text: 'scripted' }
+        : mode === 'management'
+          ? { ...take, definitionId: 'activity:start' }
+          : take,
+    )
+    const base = rules.resolve('builtin:speak-move', 2, 'probe', address)
+    const rulebooks = new RulebookRegistry()
+    let calls = 0
+    rulebooks.register('builtin:speak-move', 2, {
+      affordances: ctx => (mode === 'not offered' ? [] : base.affordances(ctx)),
+      resolve: () => {
+        calls++
+        return mode === 'rule denial'
+          ? { status: 'rejected', events: [] }
+          : { status: 'accepted', events: [{ eventType: 'character.speak', eventVersion: 1, data: {} }] }
+      },
+    })
+    const before = store.head(address)
+    expect(
+      await settle({
+        rulebooks,
+        externalOperation: () => mode === 'external',
+        lowRiskInteractions:
+          mode === 'unauthorized' ? [] : [mode === 'management' ? { ...grant, definitionId: 'activity:start' } : grant],
+      }),
+    ).toBe(1)
+    expect(calls).toBe(['rule denial', 'forged effects'].includes(mode) ? 1 : 0)
+    expect(await settle()).toBe(0)
+    expect(events().slice(before.headSeq)).toMatchObject([
+      { eventType: 'character.mind-policy', data: { outcome: 'blocked' } },
+      { eventType: 'world.tick-advanced' },
+    ])
+  },
+)
+
+it('cancels a delayed action once, resumes next period, and replays completion from the branch prefix', async () => {
+  const { install, settle, store, address, input, source, position, path } = await local()
+  await install({ ...walk, delay: 2 })
+  expect(await settle()).toBe(1)
+  const [handle] = actionHandles(input)
+  expect(handle).toMatchObject({ status: 'running', sources: [source] })
+  expect(await finishAction(input, handle!.id, 'completed')).toBe(false)
+  expect(await finishAction(input, handle!.id, 'cancelled')).toBe(true)
+  expect(await settle()).toBe(0)
+  await advanceLogicalTime(input, 10)
+  expect(await settle()).toBe(1)
+  await advanceLogicalTime(input, 12)
+  expect(position()).toBe('location:room')
+  expect(await settle()).toBe(1)
+  expect(position()).toBe('location:next')
+  expect(actionHandles(input).map(row => row.status)).toEqual(['cancelled', 'completed'])
+  expect(wakeEnvelopes(input)).toEqual([])
+  const child = { ...address, branchId: brandId('branch:done', 'BranchId') }
+  store.forkBranch(address, child, store.head(address).headSeq)
+  const reopened = new WorldStore(path)
+  try {
+    reopened.takeControl(address)
+    for (const branch of [address, child]) expect(await settle({ store: reopened, address: branch })).toBe(0)
+  } finally {
+    reopened.close()
+  }
+})
+
+it.each(['withdraw', 'retire'])('silently cancels outstanding L0 handles on %s', async mode => {
+  const { install, settle, publish, run, input, store, address, position } = await local()
+  await install({ ...walk, delay: 2 })
+  await settle()
+  if (mode === 'withdraw') await publish(remove)
+  else expect((await run(retire)).result.mindOpsCommitted).toBe(1)
+  const head = store.head(address)
+  expect(actionHandles(input)).toMatchObject([{ status: 'cancelled' }])
+  expect(await settle()).toBe(0)
+  expect(store.head(address)).toEqual(head)
+  await advanceLogicalTime(input, 2)
+  expect(wakeEnvelopes(input)).toEqual([])
+  expect(await settle()).toBe(0)
+  expect(position()).toBe('location:room')
+})
+
+it('fences a sealed tail and a queued pass after writable takeover', async () => {
+  const { install, store, address, settle, input, path } = await local()
+  await install(walk)
+  const head = store.head(address)
+  const seal = store.settlementBoundary(address)
+  seal(true)
+  await expect(settle()).rejects.toThrow('outside the active settlement window')
+  seal(false)
+  const slot = reserveOrder(input)
+  const pending = settle()
+  const peer = new WorldStore(path)
+  try {
+    peer.takeControl(address)
+    slot.release()
+    await expect(pending).rejects.toThrow('branch runtime expired')
+    expect(peer.head(address)).toEqual(head)
+  } finally {
+    peer.close()
+  }
+})
+
+it('preserves immediate completion limits across concurrent passes, reopen and logical forks', async () => {
+  const { install, settle, input, store, address, path, publish, position } = await local()
+  await install(avoid, { period: 10, maxPerCycle: 2 })
+  const back = () =>
+    publish({
+      eventType: 'character.moved',
+      eventVersion: 1,
+      data: { characterId: actorId, fromLocationId: 'location:next', toLocationId: 'location:room' },
+    })
+  expect(await settle()).toBe(1)
+  await back()
+  const before = { ...address, branchId: brandId('branch:before-limit', 'BranchId') }
+  store.forkBranch(address, before, store.head(address).headSeq)
+  expect(await Promise.all([settle(), settle()])).toEqual([1, 0])
+  expect(position()).toBe('location:next')
+  await back()
+  const after = { ...address, branchId: brandId('branch:at-limit', 'BranchId') }
+  store.forkBranch(address, after, store.head(address).headSeq)
+  const reopened = new WorldStore(path)
+  try {
+    reopened.takeControl(address)
+    for (const branch of [address, after, before]) {
+      expect(await settle({ store: reopened, address: branch })).toBe(branch === before ? 1 : 0)
+    }
+    await advanceLogicalTime({ ...input, store: reopened }, 10)
+    expect(await settle({ store: reopened })).toBe(1)
+  } finally {
+    reopened.close()
+  }
+})
+
+it('does not act for inactive characters or treat unknown private conditions as unconditional', async () => {
+  const { install, settle, habit, input, publish, events, position } = await local()
+  await install(walk, { otherCharacterId: other })
+  expect(await settle()).toBe(0)
+  await upsertHabit(input, { ...habit, version: 2, trigger: period, actionTemplate: walk })
+  await publish({
+    eventType: 'character.lifecycle-changed',
+    eventVersion: 1,
+    data: { characterId: actorId, lifecycleState: 'departed' },
+  })
+  expect(await settle()).toBe(1)
+  expect(events().at(-2)?.data).toMatchObject({ outcome: 'blocked' })
+  expect(await settle()).toBe(0)
+  expect(position()).toBe('location:room')
+})
+
+it('withdraws an outstanding grant without cooling its replacement under the same name', async () => {
+  const { install, settle, habit, input, publish, events, position } = await local()
+  await install({ ...walk, delay: 3 })
+  await settle()
+  await publish(observation)
+  const next = observationSource(events().at(-2)!)
+  expect(await settle()).toBe(0)
+  expect(actionHandles(input)).toMatchObject([{ status: 'cancelled', sources: [] }])
+  await upsertHabit(input, { ...habit, version: 2, trigger: period, actionTemplate: walk, sourceRefs: [next] })
+  expect(await settle()).toBe(1)
+  expect(position()).toBe('location:next')
+  await publish(remove)
+  expect(await settle()).toBe(0)
+  expect(position()).toBe('location:next')
+  expect(wakeEnvelopes(input)).toEqual([])
 })

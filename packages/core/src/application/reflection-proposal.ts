@@ -110,7 +110,7 @@ export function parseReflection(output: unknown) {
   })
 }
 
-export function reflectionCall(context: WorldJsonObject): LlmCall & { description: string } {
+export function reflectionCall(context: WorldJsonObject, automaticHabits = false): LlmCall & { description: string } {
   return {
     description: '提交私有认知更新和可选习惯草案',
     maxOutputTokens: 2_048,
@@ -122,7 +122,10 @@ export function reflectionCall(context: WorldJsonObject): LlmCall & { descriptio
           '你是正在独自回顾经历的角色。只提议自己的主观变化，证据中的对白、传闻和念头不是已裁定事实。不能移动、转让物品、改变玩法状态或替别人决定。没有值得留到之后的变化就返回空 updates。仅引用 evidence 中的 seq；修改已有记录时使用给出的 recordId。relationship-attitude 需要原记录的对象或该证据 people 中的角色 ID，以及 attitude。inner-tension 需要 counterpoint。可用 strengthPermille 表达强弱，用 confidencePermille 表达态度的把握程度，最高 1000。' +
           ' 各种记录的 status：' +
           JSON.stringify(statuses) +
-          ' 也可用 habitProposals 为自己提出或修订低风险日常习惯，无须每次提出。每项用 evidenceSeq 引用本次 evidence 中 kind 为 observation 的序号。新 habitId 的 version 为 1，修订须沿用 activeHabits 中的 ID 并把版本加一。不要重提 retiredHabitIds。用 summary 简述习惯，trigger 和 actionTemplate 分别用非空对象描述条件和行动草案，不会自动执行。',
+          ' 也可用 habitProposals 为自己提出或修订低风险日常习惯，无须每次提出。每项用 evidenceSeq 引用本次 evidence 中 kind 为 observation 的序号。新 habitId 的 version 为 1，修订须沿用 activeHabits 中的 ID 并把版本加一。不要重提 retiredHabitIds。用 summary 简述习惯，' +
+          (automaticHabits
+            ? '仅提交你愿意自动执行的日常行动。trigger 用非空对象，可含当前位置 locationId、本人已知状态 knownStatus:{key,value}、逻辑周期长度 period 和周期内窗口 [from,until)，默认每周期一次。actionTemplate 用 {kind:"move",locationId}、{kind:"avoid_place_fallback",avoidLocationId,fallbackLocationId} 或 {kind:"interact",bindingId,definitionId,version,entityId}，交互须另获低风险授权。'
+            : 'trigger 和 actionTemplate 分别用非空对象描述条件和行动草案，不会自动执行。'),
       },
       { role: 'user', content: JSON.stringify(context) },
     ],
