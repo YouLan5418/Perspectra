@@ -99,6 +99,16 @@ it('wraps the decision and can decide again with a revised request', async () =>
   const state = await runtime.submit('你好')
   expect(contexts.length).toBeGreaterThan(1)
   expect(contexts[1]).toMatchObject({ revised: true })
+  expect(state.debug.execution).toMatchObject({
+    usage: {
+      logicalDecisions: contexts.length / 2,
+      sends: contexts.length,
+      observedHttpAttempts: contexts.length,
+      uncachedInputTokens: 11 * contexts.length,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    },
+  })
   expect(state.transcript.some(line => line.text.includes('模型说的'))).toBe(true)
 })
 

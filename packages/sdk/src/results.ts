@@ -40,14 +40,21 @@ export interface ExecutionCycleActivationResult extends SchedulerTurnResult {
 }
 
 export interface CycleModelUsage {
+  /** Character decisions started, including scripted ones, before middleware and format repair. */
+  readonly logicalDecisions?: number
   readonly sends: number
   readonly observedHttpAttempts: number
   readonly observedHttpRetries: number
   readonly opaqueTransportCalls: number
   readonly usageReported: number
   readonly usageMissing: number
+  /** Malformed reports excluded from token sums and counted in usageMissing. */
+  readonly invalidUsageReports?: number
   /** Sums of reported usage only; missing reports are never replaced by zero. */
   readonly inputTokens?: number
+  readonly uncachedInputTokens?: number
+  readonly cacheReadTokens?: number
+  readonly cacheWriteTokens?: number
   readonly outputTokens?: number
   readonly totalTokens?: number
 }

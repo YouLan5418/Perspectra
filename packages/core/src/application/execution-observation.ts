@@ -1,52 +1,87 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { CycleModelUsage } from '@perspectra/sdk'
 
-export interface ModelExecutionObservation {
-  readonly httpAttempts?: number
-  readonly usage?: {
-    readonly inputTokens?: number
-    readonly outputTokens?: number
-    readonly totalTokens?: number
+const tokenKeys = [
+  'inputTokens',
+  'uncachedInputTokens',
+  'cacheReadTokens',
+  'cacheWriteTokens',
+  'outputTokens',
+  'totalTokens',
+] as const
+type Tokens = Partial<Record<(typeof tokenKeys)[number], number>>
+
+function validUsage(usage: Tokens): boolean {
+  const { inputTokens, uncachedInputTokens, cacheReadTokens, cacheWriteTokens } = usage
+  if (!tokenKeys.some(key => usage[key] !== undefined)) return false
+  for (const key of tokenKeys) {
+    const value = usage[key]
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) return false
   }
+  const parts = (uncachedInputTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0)
+  if (inputTokens === undefined) return parts === 0
+  if (uncachedInputTokens !== undefined && cacheReadTokens !== undefined && cacheWriteTokens !== undefined)
+    return parts === inputTokens
+  return parts <= inputTokens
+}
+
+export interface ModelExecutionObservation {
+  readonly logicalDecision?: boolean
+  readonly invalidUsage?: boolean
+  readonly httpAttempts?: number
+  readonly usage?: Tokens
 }
 
 /** Numeric observations only; model messages, credentials and endpoint details never enter this account. */
 export class ExecutionModelAccount {
+  #logicalDecisions = 0
+  #invalidUsageReports = 0
   #sends = 0
   #transparent = 0
   #attempts = 0
   #retries = 0
   #usageReported = 0
-  readonly #tokens: { inputTokens?: number; outputTokens?: number; totalTokens?: number } = {}
+  readonly #tokens: Tokens = {}
 
   send(): void {
     this.#sends++
   }
 
   attempt(ordinal: number): void {
+    if (!Number.isSafeInteger(ordinal) || ordinal < 1) return
     if (ordinal === 1) this.#transparent++
     this.#attempts++
     if (ordinal > 1) this.#retries++
   }
 
   report(observation: ModelExecutionObservation): void {
-    if (observation.httpAttempts !== undefined) {
+    if (observation.logicalDecision) this.#logicalDecisions++
+    if (
+      observation.httpAttempts !== undefined &&
+      Number.isSafeInteger(observation.httpAttempts) &&
+      observation.httpAttempts >= 0
+    ) {
       this.#transparent++
       this.#attempts += observation.httpAttempts
       this.#retries += Math.max(0, observation.httpAttempts - 1)
     }
+    if (observation.invalidUsage || (observation.usage !== undefined && !validUsage(observation.usage))) {
+      this.#invalidUsageReports++
+      return
+    }
     if (observation.usage !== undefined) {
       this.#usageReported++
-      for (const key of ['inputTokens', 'outputTokens', 'totalTokens'] as const) {
+      for (const key of tokenKeys) {
         const value = observation.usage[key]
-        if (typeof value === 'number' && Number.isFinite(value) && value >= 0)
-          this.#tokens[key] = (this.#tokens[key] ?? 0) + value
+        if (value !== undefined) this.#tokens[key] = (this.#tokens[key] ?? 0) + value
       }
     }
   }
 
   snapshot(): CycleModelUsage {
     return {
+      logicalDecisions: this.#logicalDecisions,
+      invalidUsageReports: this.#invalidUsageReports,
       sends: this.#sends,
       observedHttpAttempts: this.#attempts,
       observedHttpRetries: this.#retries,

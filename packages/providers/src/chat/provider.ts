@@ -12,7 +12,7 @@ import { googleGenerativeAIApi } from '@earendil-works/pi-ai/api/google-generati
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy'
 import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
 import { randomUUID } from 'node:crypto'
-import type { WorldJsonValue } from '@perspectra/sdk/contracts'
+import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
 import { piModel, usesDeepSeekThinking, type ModelTarget } from './pi-model.ts'
 import { providerProtocol, type ProviderProtocol } from './protocol.ts'
 import type { InspectedUsage, PresetOrigin, RequestInspector } from './request-inspector.ts'
@@ -35,6 +35,7 @@ export interface ChatCallObservation {
   readonly cacheMode?: EffectivePromptCacheMode
   readonly httpAttempts?: number
   readonly usageReported?: boolean
+  readonly invalidUsage?: boolean
   readonly kind: 'character' | 'intent'
   readonly model: string
   readonly durationMs: number
@@ -238,9 +239,13 @@ function toolArguments(call: ToolCall): WorldJsonValue {
   return start < 0 ? broken : broken.slice(start + marker.length)
 }
 
-/** Shapes the assembled answer as content blocks the request inspector already reads; signatures are not kept. */
-function sdkUsage(message: AssistantMessage): InspectedUsage {
+function sdkUsage(message: AssistantMessage, exchange: Exchange): InspectedUsage | undefined {
   const usage = message.usage
+  if (
+    exchange.invalidUsage ||
+    ![usage.input, usage.cacheRead, usage.cacheWrite, usage.output, usage.totalTokens].every(validCount)
+  )
+    return undefined
   return {
     inputTokens: usage.input + usage.cacheRead + usage.cacheWrite,
     uncachedInputTokens: usage.input,
@@ -251,6 +256,7 @@ function sdkUsage(message: AssistantMessage): InspectedUsage {
     source: 'sdk',
   }
 }
+/** Shapes the assembled answer as content blocks the request inspector already reads; signatures are not kept. */
 function inspected(message: AssistantMessage): Record<string, unknown> {
   return {
     content: message.content.flatMap((block): Record<string, unknown>[] =>
@@ -263,13 +269,6 @@ function inspected(message: AssistantMessage): Record<string, unknown> {
             : [{ type: 'thinking', thinking: block.thinking }],
     ),
     stop_reason: message.rawStopReason ?? message.stopReason,
-    usage: {
-      input_tokens: message.usage.input + message.usage.cacheRead + message.usage.cacheWrite,
-      cache_read_input_tokens: message.usage.cacheRead,
-      cache_creation_input_tokens: message.usage.cacheWrite,
-      output_tokens: message.usage.output,
-      total_tokens: message.usage.totalTokens,
-    },
   }
 }
 
@@ -290,11 +289,34 @@ function payloadOf(message: AssistantMessage, toolName: string): WorldJsonValue 
 }
 
 interface Exchange {
+  invalidUsage?: boolean
   httpAttempts?: number
   usageObserved?: boolean
   httpStatus?: number
   detail?: string
   notStreamed?: boolean
+}
+
+function validCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+/** pi-ai clamps negative OpenAI cache misses to zero and recomputes totals. Check the original frame first. */
+function validFrameUsage(usage: WorldJsonObject): boolean {
+  const details = objectValue(usage.prompt_tokens_details)
+  const read = details?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? usage.cached_tokens ?? 0
+  const write = details?.cache_write_tokens ?? 0
+  if (!validCount(read) || !validCount(write)) return false
+  const prompt = usage.prompt_tokens ?? 0
+  if (!validCount(prompt) || read + write > prompt) return false
+  return [
+    usage.completion_tokens,
+    usage.total_tokens,
+    usage.input_tokens,
+    usage.output_tokens,
+    usage.cache_read_input_tokens,
+    usage.cache_creation_input_tokens,
+  ].every(value => value === undefined || validCount(value))
 }
 
 /** Wraps the transport so the HTTP status and the endpoint's own words survive pi-ai's error normalisation. */
@@ -323,7 +345,10 @@ function observingFetch(
       try {
         const frame = JSON.parse(line.slice(5))
         const usage = frame.usage ?? frame.message?.usage ?? frame.usageMetadata
-        if (usage && Object.values(usage).some(value => typeof value === 'number')) exchange.usageObserved = true
+        if (usage && Object.values(usage).some(value => typeof value === 'number')) {
+          exchange.usageObserved = true
+          if (!validFrameUsage(usage)) exchange.invalidUsage = true
+        }
       } catch {
         /* Non-JSON SSE control frames carry no usage. */
       }
@@ -548,9 +573,10 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
       if (message.stopReason === 'error' || message.stopReason === 'aborted') throw failure(message, exchange)
       if (message.stopReason === 'length') throw new ChatTransportError('模型输出超过 token 上限。')
       const payload = payloadOf(message, toolName)
+      const usage = sdkUsage(message, exchange)
       options.inspector?.finish(inspectionId, 'ok', elapsed(), inspected(message), {
         httpStatus: exchange.httpStatus ?? 200,
-        usage: sdkUsage(message),
+        ...(usage ? { usage } : {}),
       })
       options.onCall?.({
         ...(exchange.httpAttempts === undefined ? {} : { httpAttempts: exchange.httpAttempts }),
@@ -559,14 +585,15 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
         model: modelId,
         durationMs: elapsed(),
         status: 'ok',
-        usage: sdkUsage(message),
+        ...(usage ? { usage } : { invalidUsage: true }),
         cacheMode: kind === 'character' ? cacheMode : 'passive',
       })
       return payload
     } catch (error: unknown) {
       const answered = assembled !== undefined && assembled.stopReason !== 'error' && assembled.stopReason !== 'aborted'
+      const usage = answered ? sdkUsage(assembled!, exchange) : undefined
       options.inspector?.finish(inspectionId, 'failed', elapsed(), answered ? inspected(assembled!) : undefined, {
-        ...(answered ? { usage: sdkUsage(assembled!) } : {}),
+        ...(usage ? { usage } : {}),
         ...(exchange.httpStatus === undefined ? {} : { httpStatus: exchange.httpStatus }),
         failure: signal?.aborted
           ? 'cancelled'
@@ -580,7 +607,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
         ...(exchange.httpAttempts === undefined ? {} : { httpAttempts: exchange.httpAttempts }),
         usageReported:
           exchange.usageObserved === true || (protocol === 'google' && (assembled?.usage.totalTokens ?? 0) > 0),
-        ...(answered ? { usage: sdkUsage(assembled!) } : {}),
+        ...(usage ? { usage } : answered || exchange.invalidUsage ? { invalidUsage: true } : {}),
         cacheMode: kind === 'character' ? cacheMode : 'passive',
         kind,
         model: modelId,

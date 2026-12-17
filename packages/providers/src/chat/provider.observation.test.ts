@@ -42,7 +42,12 @@ it('counts each visible HTTP retry without inventing another business decision c
     fetch: async () =>
       ++attempts === 1
         ? new Response('retry', { status: 429, headers: { 'retry-after-ms': '1' } })
-        : response({ prompt_tokens: 4, completion_tokens: 2, total_tokens: 6 }),
+        : response({
+            prompt_tokens: 4,
+            prompt_tokens_details: { cached_tokens: 2, cache_write_tokens: 1 },
+            completion_tokens: 2,
+            total_tokens: 6,
+          }),
     onCall: value => observations.push(value),
   })
   await provider.decide(call, new AbortController().signal)
@@ -51,8 +56,34 @@ it('counts each visible HTTP retry without inventing another business decision c
   expect(observations[0]).toMatchObject({
     httpAttempts: 2,
     usageReported: true,
-    usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 },
+    usage: {
+      inputTokens: 4,
+      uncachedInputTokens: 1,
+      cacheReadTokens: 2,
+      cacheWriteTokens: 1,
+      outputTokens: 2,
+      totalTokens: 6,
+    },
   })
+})
+
+it.each([
+  { prompt_cache_hit_tokens: 5 },
+  { cached_tokens: -1 },
+  { prompt_tokens_details: { cached_tokens: 3, cache_write_tokens: 2 } },
+  { prompt_tokens_details: { cache_write_tokens: 5 } },
+  { total_tokens: -1 },
+])('flags malformed wire counts before SDK normalization without losing the decision: %j', async fields => {
+  const observations: ChatCallObservation[] = []
+  const provider = createChatProvider({
+    endpoint: new URL('http://localhost/v1/chat/completions'),
+    model: 'fixture',
+    fetch: async () => response({ prompt_tokens: 4, completion_tokens: 2, total_tokens: 6, ...fields }),
+    onCall: value => observations.push(value),
+  })
+  expect(await provider.decide(call, new AbortController().signal)).toEqual({ decision: 'abstain' })
+  expect(observations).toMatchObject([{ usageReported: true, invalidUsage: true, status: 'ok' }])
+  expect(observations[0]).not.toHaveProperty('usage')
 })
 
 it('counts a failing fetch attempt and leaves usage missing', async () => {

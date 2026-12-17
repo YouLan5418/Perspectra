@@ -1,4 +1,5 @@
 import { withDrafts } from '../store/event-read-scope.ts'
+import { recordExecutionModelObservation } from './execution-observation.ts'
 import type {
   CharacterLoopActivation,
   CharacterLoopInstance,
@@ -932,6 +933,7 @@ export class CharacterTurn {
             if (!pendingRequest) throw new Error('prepare a character request before deciding')
             const request = structuredClone(pendingRequest)
             decisionId = randomUUID()
+            recordExecutionModelObservation({ logicalDecision: true })
             let repaired = false
             calls += 1
             progress()

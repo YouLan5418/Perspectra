@@ -242,6 +242,8 @@ it('counts real sends separately from decisions, retries, opaque calls and unkno
   })
   expect(result.calls).toBe(4)
   expect(result.usage).toEqual({
+    logicalDecisions: 0,
+    invalidUsageReports: 0,
     sends: 3,
     observedHttpAttempts: 3,
     observedHttpRetries: 1,

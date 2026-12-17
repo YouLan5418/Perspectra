@@ -629,6 +629,13 @@ it('reports an opaque transport format repair as two sends with unknown HTTP and
   const state = await runtime.submit(MOVE)
   expect(sends).toBe(2)
   expect(state.debug.execution).toMatchObject({
-    usage: { sends: 2, observedHttpAttempts: 0, opaqueTransportCalls: 2, usageReported: 0, usageMissing: 2 },
+    usage: {
+      logicalDecisions: 1,
+      sends: 2,
+      observedHttpAttempts: 0,
+      opaqueTransportCalls: 2,
+      usageReported: 0,
+      usageMissing: 2,
+    },
   })
 })

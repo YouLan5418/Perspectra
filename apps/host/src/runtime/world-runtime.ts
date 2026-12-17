@@ -3028,6 +3028,7 @@ export class WorldHostCore implements HostRuntime {
         onAttempt: recordExecutionModelAttempt,
         onCall: observation => {
           recordExecutionModelObservation({
+            ...(observation.invalidUsage ? { invalidUsage: true } : {}),
             ...(observation.httpAttempts === 0 ? { httpAttempts: 0 } : {}),
             ...(observation.usageReported && observation.usage ? { usage: observation.usage } : {}),
           })
