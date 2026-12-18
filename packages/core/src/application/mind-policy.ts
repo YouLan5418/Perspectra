@@ -58,6 +58,7 @@ export type MindPolicyChange =
       readonly version: number
       readonly cycle: number
       readonly outcome: 'completed' | 'blocked'
+      readonly note?: string
     }
   | (Habit & { readonly op: 'upsert_habit' })
   | {
@@ -74,7 +75,7 @@ type Policy = Habit & {
   status: 'active' | 'retired'
   sourceSeq: number
   suspension?: { seq: number; since: number; waitingFor?: string } | undefined
-  progress?: { cycle: number; completed: number; blocked: boolean }
+  progress?: { cycle: number; completed: number; blocked: boolean; note?: string }
 }
 const policies = foldEvents<Map<CharacterId, Map<string, Policy>>, StoredWorldEvent>((previous, events, start) => {
   const actors = new Map(previous)
@@ -102,12 +103,17 @@ const policies = foldEvents<Map<CharacterId, Map<string, Policy>>, StoredWorldEv
       })
     } else if (change.op === 'habit_result') {
       const prior = habits.get(habitId)!
-      const { cycle, outcome } = change
+      const { cycle, outcome, note } = change
       const completed = prior.progress?.cycle === cycle ? prior.progress.completed : 0
       habits.set(habitId, {
         ...prior,
         suspension: undefined,
-        progress: { cycle, completed: completed + Number(outcome === 'completed'), blocked: outcome === 'blocked' },
+        progress: {
+          cycle,
+          completed: completed + Number(outcome === 'completed'),
+          blocked: outcome === 'blocked',
+          ...(outcome === 'blocked' && note ? { note } : {}),
+        },
       })
     } else {
       const prior = habits.get(habitId)!
@@ -139,8 +145,25 @@ function activeSummaries(habits: ReturnType<typeof visiblePolicies>) {
   )
 }
 
+function decisionSummaries(habits: ReturnType<typeof visiblePolicies>) {
+  return habits.flatMap(([habitId, { status, version, summary, progress }]) =>
+    status === 'active'
+      ? [
+          {
+            habitId,
+            version,
+            summary,
+            ...(progress?.blocked
+              ? { lastBlocked: { cycle: progress.cycle, ...(progress.note ? { note: progress.note } : {}) } }
+              : {}),
+          },
+        ]
+      : [],
+  )
+}
+
 export function mindContext(input: BranchInput, events: readonly StoredWorldEvent[], actorId: CharacterId) {
-  const activeHabits = activeSummaries(visiblePolicies(input, events, actorId))
+  const activeHabits = decisionSummaries(visiblePolicies(input, events, actorId))
   return activeHabits.length ? { mindPolicies: { activeHabits } } : {}
 }
 

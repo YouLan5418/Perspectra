@@ -1,5 +1,6 @@
 import { createGameplayRuntime } from '../gameplay/index.ts'
 import type { ReflectionConfig } from '@perspectra/providers/mind'
+import { createCharacterRecallQueries } from './character-recall-queries.ts'
 import { characterExecutionResult } from './execution-feedback.ts'
 import { boardCommand, type BoardOperation } from './notice-commission.ts'
 import { assertServiceRequirements } from '@perspectra/world-pack'
@@ -101,6 +102,7 @@ import {
   withoutExecutionObservation,
   type CharacterTurnRequest,
   type CharacterTurnResult,
+  type TurnQuery,
 } from '@perspectra/core'
 import { saveStoryNode, readStoryNodes } from '../story-nodes.ts'
 import { existsSync, unlinkSync } from 'node:fs'
@@ -263,6 +265,10 @@ export interface WorldHostOptions extends Omit<ModelOptions, 'models' | 'playSet
   readonly beforeActionExpression?: boolean
   /** Read-only recent execution presentation; no planning calls or persistent strategy. */
   readonly recentExecutionEvidence?: boolean
+  /** Optional read-only queries merged with the built-in self-recall queries for batch/native_multi turns. */
+  readonly queries?: ReadonlyMap<string, TurnQuery>
+  /** Maximum concurrent read steps per activation (defaults to CharacterTurn's limit). */
+  readonly maxReadSteps?: number
 }
 
 export type WorldHostCoreOptions = WorldHostOptions & { readonly composition: WorldComposition }
@@ -2868,11 +2874,18 @@ export class WorldHostCore implements HostRuntime {
     idle = false,
   ): () => CharacterTurn {
     const contextWindow = this.#decisions.find(decision => decision.shortTermAfterSeq)?.shortTermAfterSeq
+    const mergedQueries = (() => {
+      const defaults = createCharacterRecallQueries(store, this.#address)
+      if (!this.#options.queries?.size) return defaults
+      return new Map<string, TurnQuery>([...defaults, ...this.#options.queries])
+    })()
     return () => {
       const base = this.#gameplay.rulebooks(path)
       return bindTurn({
         loop: this.#characterLoop,
         onReceipts: completeTurnTools,
+        queries: mergedQueries,
+        ...(this.#options.maxReadSteps === undefined ? {} : { maxReadSteps: this.#options.maxReadSteps }),
         batchEnabled: id => {
           const { models } = this.#options
           const mode = (models.characters[id] ?? models.default).decision.toolProtocolMode

@@ -232,3 +232,256 @@ it('keeps native tool receipts across guarded sends and isolates creator records
   await host.submit('谢谢。')
   expect(JSON.stringify(provider.calls.slice(before))).not.toContain('PRIVATE_THINKING')
 })
+
+it('reports a private blocked habit note only to its owner and clears it on withdrawal', async () => {
+  const dataDirectory = mkdtempSync(join(tmpdir(), 'habit-blocked-host-'))
+  const provider = await startFakeProvider('openai', () => ({ tool: { decision: 'abstain' } }))
+  const host = await WorldHostRuntime.create({
+    dataDirectory,
+    packPath: resolve('examples/world-packs/prototype-g1'),
+    models: fakeModels(provider.endpoint),
+    habitExecution: {},
+    plugins: {
+      rules: [
+        {
+          id: 'test:locked-back-room',
+          version: '1.0.0',
+          open: async () => ({
+            resolve: (ctx, next) => {
+              if (
+                ctx.action.actionType === 'move' &&
+                (ctx.action.parameters as { locationId?: string }).locationId === 'location:back-room'
+              ) {
+                return { status: 'rejected', reason: 'plugin:后室门反锁了，推不开。', events: [] }
+              }
+              return next(ctx)
+            },
+          }),
+        },
+      ],
+    },
+  })
+  onTestFinished(async () => {
+    await host.close()
+    await provider.close()
+    rmSync(dataDirectory, { recursive: true, force: true })
+  })
+  const dbPath = join(dataDirectory, 'world.sqlite')
+  const store = new WorldStore(dbPath)
+  const leases = new WriterLeaseService(dbPath)
+  try {
+    await executeWorldRound({ store, address: host.address, leases, owner: 'blocked-seed' }, () => ({
+      authority: { source: 'test' },
+      events: [
+        {
+          eventType: 'observation.upsert',
+          eventVersion: 1,
+          data: { id: 'obs:locked-duty', value: { observerId: actorId, content: { text: '每天巡查后室。' } } },
+        },
+      ],
+    }))
+    const src = observationSource(store.readEvents(host.address).at(-2)!)
+    await upsertHabit(
+      { store, address: host.address, leases },
+      {
+        actorId,
+        habitId: 'habit:locked-patrol',
+        version: 1,
+        summary: '每天巡查后室',
+        trigger: { period: 24, from: 0, until: 24 },
+        actionTemplate: { kind: 'move', locationId: 'location:back-room' },
+        sourceRefs: [src],
+      },
+    )
+  } finally {
+    leases.close()
+    store.close()
+  }
+
+  // 第一轮触发 L0 习惯撞锁门；玩家聊天框不得泄漏私有受阻习惯
+  const round1 = await host.submit('你在前室吗？')
+  expect(JSON.stringify(round1.transcript)).not.toContain('后室门反锁了')
+
+  // 第二轮行动者本人看到 lastBlocked，旁人（friend）完全看不到
+  const before2 = provider.calls.length
+  await host.submit('刚才去后室了吗？')
+  const round2Calls = provider.calls.slice(before2)
+  const ownerCall = round2Calls.find(c => JSON.parse(c.userText).context.character.characterId === actorId)
+  const friendCalls = round2Calls.filter(c => JSON.parse(c.userText).context.character.characterId === friend)
+  expect(ownerCall).toBeDefined()
+  expect(JSON.parse(ownerCall!.userText).context.mindPolicies.activeHabits[0]).toMatchObject({
+    habitId: 'habit:locked-patrol',
+    lastBlocked: { cycle: 0, note: expect.stringContaining('后室门反锁了，推不开。') },
+  })
+  for (const call of friendCalls) expect(JSON.stringify(call.body)).not.toContain('后室门反锁了')
+
+  // 撤回原始来源后，受阻提示一并消失
+  const store2 = new WorldStore(dbPath)
+  const leases2 = new WriterLeaseService(dbPath)
+  try {
+    await executeWorldRound({ store: store2, address: host.address, leases: leases2, owner: 'revoke-locked' }, () => ({
+      authority: { source: 'test' },
+      events: [{ eventType: 'observation.remove', eventVersion: 1, data: { id: 'obs:locked-duty' } }],
+    }))
+  } finally {
+    leases2.close()
+    store2.close()
+  }
+  const before3 = provider.calls.length
+  await host.submit('现在呢？')
+  for (const call of provider.calls.slice(before3)) expect(JSON.stringify(call.body)).not.toContain('后室门反锁了')
+})
+
+it('exposes built-in self-recall concurrent queries on default WorldHostRuntime, respects isolation and revocation, and allows empty hits', async () => {
+  const dataDirectory = mkdtempSync(join(tmpdir(), 'host-recall-queries-'))
+  let step = 0
+  let receiptsSeen: { id: string; content: Record<string, unknown> }[] = []
+  let toolsSeen: string[] = []
+  const provider = await startFakeProvider('openai', call => {
+    const ctx = JSON.parse(call.userText).context
+    if (ctx.character.characterId === actorId) {
+      step++
+      if (step === 1) {
+        toolsSeen = ((call.body.tools as { function?: { name?: string } }[]) ?? []).map(t => t.function?.name ?? '')
+        return {
+          calls: [
+            { name: 'recall_observations', args: { keyword: '营业时间' } },
+            { name: 'recall_messages', args: { keyword: '排练邀约' } },
+            { name: 'recall_messages', args: { keyword: '不存在的暗号' } },
+          ],
+        }
+      }
+      if (step === 2) {
+        const msgs = (call.body.messages as { role: string; tool_call_id?: string; content: string }[]).filter(
+          m => m.role === 'tool',
+        )
+        receiptsSeen = msgs.map(m => ({ id: m.tool_call_id ?? '', content: JSON.parse(m.content) }))
+        return { calls: [{ name: 'move', args: { locationId: 'location:back-room' } }] }
+      }
+    }
+    return { text: 'abstain' }
+  })
+  const baseModels = fakeModels(provider.endpoint)
+  const host = await WorldHostRuntime.create({
+    dataDirectory,
+    packPath: resolve('examples/world-packs/prototype-g1'),
+    serialScheduling: true,
+    models: {
+      default: {
+        ...baseModels.default,
+        decision: { ...baseModels.default.decision, toolProtocolMode: 'native_multi' },
+      },
+      characters: {},
+    },
+  })
+  onTestFinished(async () => {
+    await host.close()
+    await provider.close()
+    rmSync(dataDirectory, { recursive: true, force: true })
+  })
+
+  const dbPath = join(dataDirectory, 'world.sqlite')
+  const store = new WorldStore(dbPath)
+  const leases = new WriterLeaseService(dbPath)
+  try {
+    await executeWorldRound({ store, address: host.address, leases, owner: 'recall-seed' }, () => ({
+      authority: { source: 'test' },
+      events: [
+        {
+          eventType: 'observation.upsert',
+          eventVersion: 1,
+          data: {
+            id: 'obs:hours-own',
+            value: { observerId: actorId, content: { text: '后室营业时间是 09:00-22:00。' } },
+          },
+        },
+        {
+          eventType: 'observation.upsert',
+          eventVersion: 1,
+          data: {
+            id: 'obs:dm-own',
+            value: {
+              observerId: actorId,
+              content: {
+                actionType: 'speak',
+                status: 'accepted',
+                speech: {
+                  characterId: 'character:player',
+                  scope: 'private',
+                  addresseeIds: [actorId],
+                  text: '排练邀约：今晚去后室排练。',
+                },
+              },
+            },
+          },
+        },
+        {
+          eventType: 'observation.upsert',
+          eventVersion: 1,
+          data: {
+            id: 'obs:dm-other',
+            value: {
+              observerId: friend,
+              content: {
+                actionType: 'speak',
+                status: 'accepted',
+                speech: {
+                  characterId: 'character:player',
+                  scope: 'private',
+                  addresseeIds: [friend],
+                  text: '排练邀约：这是只发给留守者的绝密私信 OTHER_SECRET_77。',
+                },
+              },
+            },
+          },
+        },
+      ],
+    }))
+  } finally {
+    leases.close()
+    store.close()
+  }
+
+  await host.submit('帮我回忆一下营业时间和你收到的排练邀约，再决定去不去后室。')
+  expect(toolsSeen).toContain('recall_observations')
+  expect(toolsSeen).toContain('recall_messages')
+  expect(receiptsSeen).toHaveLength(3)
+  expect(receiptsSeen[0]!.content).toMatchObject({
+    status: 'accepted',
+    value: {
+      items: expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining('09:00-22:00') })]),
+    },
+  })
+  expect(receiptsSeen[1]!.content).toMatchObject({
+    status: 'accepted',
+    value: {
+      items: expect.arrayContaining([
+        expect.objectContaining({ scope: 'private', text: expect.stringContaining('今晚去后室排练') }),
+      ]),
+    },
+  })
+  // 绝不能查到他人私信
+  expect(JSON.stringify(receiptsSeen)).not.toContain('OTHER_SECRET_77')
+  // 空命中正常返回 accepted + items: [] 而不是 query_failed
+  expect(receiptsSeen[2]!.content).toEqual({
+    status: 'accepted',
+    callId: receiptsSeen[2]!.id,
+    value: { items: [] },
+  })
+  // 查完后根据结果真实移动到了后室
+  const dbRead = new WorldStore({ readOnly: dbPath })
+  try {
+    expect(
+      dbRead
+        .readEvents(host.address)
+        .some(
+          e =>
+            e.eventType === 'character.moved' &&
+            (e.data as { characterId?: string; toLocationId?: string }).characterId === actorId &&
+            (e.data as { toLocationId?: string }).toLocationId === 'location:back-room',
+        ),
+    ).toBe(true)
+  } finally {
+    dbRead.close()
+  }
+})

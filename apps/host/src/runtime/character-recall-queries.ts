@@ -1,0 +1,174 @@
+import { observationSource, type TurnQuery } from '@perspectra/core'
+import { CharacterViewBuilder, type WorldStore } from '@perspectra/core/store'
+import {
+  isJsonObject,
+  type ContextSourceRef,
+  type WorldAddress,
+  type WorldJsonObject,
+  type WorldJsonValue,
+} from '@perspectra/sdk/contracts'
+
+const MAX_LIMIT = 10
+const DEFAULT_LIMIT = 5
+
+function clampLimit(value: WorldJsonValue | undefined): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) return DEFAULT_LIMIT
+  return Math.min(value, MAX_LIMIT)
+}
+
+function cleanQuery(value: WorldJsonValue | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed.length ? trimmed : undefined
+}
+
+function extractText(value: WorldJsonValue): string {
+  if (typeof value === 'string') return value
+  if (Array.isArray(value)) return value.map(extractText).filter(Boolean).join(' ')
+  if (!isJsonObject(value)) return ''
+  const speech = isJsonObject(value.speech) ? value.speech : undefined
+  if (speech) {
+    if (typeof speech.text === 'string' && speech.text.trim()) return speech.text.trim()
+    if (Array.isArray(speech.segments)) {
+      return speech.segments
+        .map(seg => (isJsonObject(seg) && typeof seg.text === 'string' ? seg.text.trim() : ''))
+        .filter(Boolean)
+        .join(' ')
+    }
+  }
+  if (typeof value.text === 'string' && value.text.trim()) return value.text.trim()
+  if (typeof value.eventNotice === 'string' && value.eventNotice.trim()) return value.eventNotice.trim()
+  if (typeof value.resultDescription === 'string' && value.resultDescription.trim())
+    return value.resultDescription.trim()
+  if (value.content !== undefined) return extractText(value.content)
+  return ''
+}
+
+/**
+ * 仅限角色自身未撤权历史观察与私信的只读并发查询工具。
+ * 绝不跨角色读取，也绝不读取未锚定到角色本人 observation.upsert 的外部事实。
+ */
+export function createCharacterRecallQueries(store: WorldStore, address: WorldAddress): ReadonlyMap<string, TurnQuery> {
+  const viewBuilder = new CharacterViewBuilder(store)
+
+  const recallObservations: TurnQuery = {
+    description: '回溯自己过去亲历或听到的历史观察记录（仅限本人授权记忆，按时间倒序）。',
+    schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        keyword: { type: 'string', minLength: 1, maxLength: 80, description: '可选：按关键词筛选历史观察' },
+        fromCharacterId: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 120,
+          description: '可选：仅看涉及该角色 ID 的观察',
+        },
+        limit: { type: 'integer', minimum: 1, maximum: MAX_LIMIT, description: '返回条数上限（1–10，默认 5）' },
+      },
+    },
+    async read({ actorId, asOfWorldSeq, args, signal }) {
+      signal.throwIfAborted()
+      const keyword = cleanQuery(args.keyword)?.toLowerCase()
+      const fromId = cleanQuery(args.fromCharacterId)
+      const limit = clampLimit(args.limit)
+      const history = store.readEventPrefix(address, asOfWorldSeq)
+      const view = viewBuilder.readFieldsFromEvents(address, actorId, asOfWorldSeq, history)
+      const items: WorldJsonObject[] = []
+      const sourceRefs: ContextSourceRef[] = []
+
+      for (let i = view.observations.length - 1; i >= 0 && items.length < limit; i--) {
+        const record = view.observations[i]!
+        const value = isJsonObject(record.value) ? record.value : undefined
+        const content = value && isJsonObject(value.content) ? value.content : undefined
+        if (content?.contentVisibility === 'occurrence_only') continue
+        const speech = content && isJsonObject(content.speech) ? content.speech : undefined
+        const speakerId =
+          typeof speech?.characterId === 'string'
+            ? speech.characterId
+            : typeof content?.actorId === 'string'
+              ? content.actorId
+              : undefined
+        if (fromId && speakerId !== fromId && !JSON.stringify(record.value).includes(fromId)) continue
+        const text = extractText(record.value)
+        if (!text) continue
+        if (keyword && !text.toLowerCase().includes(keyword)) continue
+        const event = history[record.sourceSeq - 1]
+        if (!event || event.eventType !== 'observation.upsert') continue
+        sourceRefs.push(observationSource(event))
+        items.push({
+          seq: record.sourceSeq,
+          ...(speakerId ? { actorId: speakerId } : {}),
+          ...(typeof speech?.scope === 'string' ? { scope: speech.scope } : {}),
+          text: text.length <= 240 ? text : text.slice(0, 239) + '…',
+        })
+      }
+
+      return { value: { items }, sourceRefs }
+    },
+  }
+
+  const recallMessages: TurnQuery = {
+    description: '回溯自己收发过的私信或私密/直发对话记录（仅限本人参与的私密消息，按时间倒序）。',
+    schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        withCharacterId: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 120,
+          description: '可选：仅看与该角色 ID 之间的私信',
+        },
+        keyword: { type: 'string', minLength: 1, maxLength: 80, description: '可选：按关键词筛选私信正文' },
+        limit: { type: 'integer', minimum: 1, maximum: MAX_LIMIT, description: '返回条数上限（1–10，默认 5）' },
+      },
+    },
+    async read({ actorId, asOfWorldSeq, args, signal }) {
+      signal.throwIfAborted()
+      const withId = cleanQuery(args.withCharacterId)
+      const keyword = cleanQuery(args.keyword)?.toLowerCase()
+      const limit = clampLimit(args.limit)
+      const history = store.readEventPrefix(address, asOfWorldSeq)
+      const view = viewBuilder.readFieldsFromEvents(address, actorId, asOfWorldSeq, history)
+      const items: WorldJsonObject[] = []
+      const sourceRefs: ContextSourceRef[] = []
+
+      for (let i = view.observations.length - 1; i >= 0 && items.length < limit; i--) {
+        const record = view.observations[i]!
+        const value = isJsonObject(record.value) ? record.value : undefined
+        const content = value && isJsonObject(value.content) ? value.content : undefined
+        if (content?.contentVisibility === 'occurrence_only') continue
+        const speech = content && isJsonObject(content.speech) ? content.speech : undefined
+        const scope = typeof speech?.scope === 'string' ? speech.scope : undefined
+        if (scope !== 'private' && scope !== 'direct') continue
+        const senderId = typeof speech?.characterId === 'string' ? speech.characterId : undefined
+        const recipients = Array.isArray(speech?.addresseeIds)
+          ? speech.addresseeIds.filter((id): id is string => typeof id === 'string')
+          : []
+        if (withId && senderId !== withId && !recipients.includes(withId)) continue
+        const text = extractText(record.value)
+        if (!text) continue
+        if (keyword && !text.toLowerCase().includes(keyword)) continue
+        const event = history[record.sourceSeq - 1]
+        if (!event || event.eventType !== 'observation.upsert') continue
+        sourceRefs.push(observationSource(event))
+        items.push({
+          seq: record.sourceSeq,
+          scope,
+          ...(typeof speech?.medium === 'string' ? { medium: speech.medium } : {}),
+          ...(senderId ? { from: senderId } : {}),
+          to: recipients,
+          text: text.length <= 240 ? text : text.slice(0, 239) + '…',
+        })
+      }
+
+      return { value: { items }, sourceRefs }
+    },
+  }
+
+  return new Map<string, TurnQuery>([
+    ['recall_observations', recallObservations],
+    ['recall_messages', recallMessages],
+  ])
+}

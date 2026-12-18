@@ -26,7 +26,7 @@ import { deferredState, type IndependentAction } from './deferred-state.ts'
 import { activeHabits, type Habit } from './mind-policy.ts'
 import { SceneDecisionService } from './scene-decision.ts'
 import { commitHabitRound, type ClockInput, type WorldRoundSnapshot } from './world-round-execution.ts'
-import type { ExecutionResult } from './execution-facts.ts'
+import { statusOnly, type ExecutionResult } from './execution-facts.ts'
 
 type Plan = {
   period: number
@@ -111,6 +111,15 @@ function adjudicate(input: Input, snapshot: WorldRoundSnapshot, owner: string, a
   const events: WorldEventDraft[] = []
   const outbox: OutboxDraft[] = []
   const actions: WorldJsonObject[] = []
+  let blockedNote: string | undefined
+  const trimNote = (text: string) => {
+    const clean = text.trim()
+    if (!clean) return undefined
+    const chars = [...clean]
+    return chars.length <= 240 ? clean : chars.slice(0, 239).join('') + '…'
+  }
+  const locationLabel = (locationId: string) =>
+    manifest.locations.find(loc => loc.locationId === locationId)?.name ?? locationId
   function perform(action: ReturnType<typeof move> | ReturnType<typeof interaction>) {
     if (!action) return false
     const history = withDrafts(snapshot.events, events)
@@ -139,11 +148,46 @@ function adjudicate(input: Input, snapshot: WorldRoundSnapshot, owner: string, a
           row.definitionRef.version === definitionRef.version,
       )
     })
-    if (!offered) return false
+    if (!offered) {
+      blockedNote = trimNote(
+        action.actionType === 'move'
+          ? `试图按习惯前往${locationLabel(action.parameters.locationId)}，但当前无法通行。`
+          : '试图按习惯执行日常操作，但当前场景条件不满足。',
+      )
+      return false
+    }
     const order = actions.length
     const actionId = owner + ':action:' + order
     const resolution = rules.resolve({ ...context, action, roundId, actionId })
-    if (resolution.status !== 'accepted' || resolution.manifestation) return false
+    if (resolution.status !== 'accepted' || resolution.manifestation) {
+      // 仅提取行动者本人可读的受阻说明，绝不写入公开观察或泄露隐藏真值。
+      const rejectedEventDesc = resolution.events
+        .map(row => (row.eventType === 'action.rejected' && isJsonObject(row.data) ? row.data.description : undefined))
+        .find((value): value is string => typeof value === 'string' && value.trim().length > 0)
+      const feedback = (input.executionResult ?? statusOnly)({
+        manifest,
+        events: withDrafts(history, resolution.events),
+        actorId,
+        action,
+        status: resolution.status,
+        reason: resolution.reason ?? null,
+      })
+      const detail =
+        rejectedEventDesc ??
+        (typeof resolution.rejection?.message === 'string' && resolution.rejection.message.trim()
+          ? resolution.rejection.message
+          : typeof feedback.description === 'string' && feedback.description.trim()
+            ? feedback.description
+            : undefined)
+      blockedNote = trimNote(
+        action.actionType === 'move'
+          ? detail
+            ? `试图按习惯前往${locationLabel(action.parameters.locationId)}，但未能成行：${detail}`
+            : `试图按习惯前往${locationLabel(action.parameters.locationId)}，但未能成行。`
+          : (detail ?? '试图按习惯执行日常操作，但未能完成。'),
+      )
+      return false
+    }
     // A trusted binding may only affect the named object, never a second role, speech or an activity.
     if (action.actionType === 'move') {
       if (
@@ -211,7 +255,13 @@ function adjudicate(input: Input, snapshot: WorldRoundSnapshot, owner: string, a
     plan.destination === undefined ? perform(interaction(input, plan.interaction)) : perform(move(plan.destination))
   // Arrival completes the plan even if its optional follow-up is unavailable.
   if (completed && plan.destination !== undefined && plan.interaction) perform(interaction(input, plan.interaction))
-  return { completed, events, outbox, authority: { source: 'habit', actorId, actions, resolutionAuthority: authority } }
+  return {
+    completed,
+    ...(completed || !blockedNote ? {} : { blockedNote }),
+    events,
+    outbox,
+    authority: { source: 'habit', actorId, actions, resolutionAuthority: authority },
+  }
 }
 
 // Only a reference to the active policy is queued. A retry must still pass the
@@ -317,7 +367,13 @@ export async function settleHabits(input: Input, commit = commitHabitRound) {
         }
         const effects = allowed
           ? adjudicate(input, snapshot, owner, actorId, plan)
-          : { completed: false, events: [], outbox: [], authority: { source: 'habit', actorId } }
+          : {
+              completed: false,
+              blockedNote: undefined,
+              events: [],
+              outbox: [],
+              authority: { source: 'habit', actorId },
+            }
         if (delay && !running && effects.completed) {
           const dueAt = now + delay
           const id = deterministicId('habit-handle', { owner, sourceSeq })
@@ -337,14 +393,22 @@ export async function settleHabits(input: Input, commit = commitHabitRound) {
             },
           }
         }
-        const { completed, events, outbox, authority } = effects
+        const { completed, blockedNote, events, outbox, authority } = effects
         return {
           events,
           outbox,
           authority,
           receipt: running
             ? { op: 'finish', id: running.id, outcome: completed ? 'completed' : 'failed', at: now }
-            : { op: 'habit_result', actorId, habitId, version, cycle, outcome: completed ? 'completed' : 'blocked' },
+            : {
+                op: 'habit_result',
+                actorId,
+                habitId,
+                version,
+                cycle,
+                outcome: completed ? 'completed' : 'blocked',
+                ...(!completed && blockedNote ? { note: blockedNote } : {}),
+              },
         }
       }
     })

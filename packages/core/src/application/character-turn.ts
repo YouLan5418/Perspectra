@@ -1,4 +1,5 @@
 import { keys, turnProposal, refusals, queryStep, type Receipt, type TurnQuery } from './turn-proposal.ts'
+export type { TurnQuery } from './turn-proposal.ts'
 import { assertObservationSources } from './deferred-work.ts'
 import { branchScope } from '../store/world-store.ts'
 import { reserveOrder } from './logical-order.ts'
@@ -609,7 +610,11 @@ export class CharacterTurn {
           }
         }
         const queries = this.options.queries
-        if (queries?.size && context.activity === undefined) {
+        if (
+          queries?.size &&
+          context.activity === undefined &&
+          (this.options.batchEnabled === undefined || batchEnabled)
+        ) {
           context = {
             ...context,
             turnQueries: [...queries].map(([name, { description, schema }]) => ({ name, description, schema })),
@@ -751,8 +756,25 @@ export class CharacterTurn {
                     signal: readSignal,
                   })
                   assertLive()
-                  if (!answer.sourceRefs.length) throw new Error('query requires authorized sources')
-                  assertObservationSources(history, store.revokedSources(address), characterId, answer.sourceRefs)
+                  const isEmptyHit = (value: WorldJsonValue) => {
+                    if (value === null) return true
+                    if (Array.isArray(value)) return value.length === 0
+                    if (typeof value === 'object') {
+                      const entries = Object.entries(value)
+                      return (
+                        entries.length === 1 &&
+                        entries[0]![0] === 'items' &&
+                        Array.isArray(entries[0]![1]) &&
+                        entries[0]![1].length === 0
+                      )
+                    }
+                    return false
+                  }
+                  if (!answer.sourceRefs.length) {
+                    if (!isEmptyHit(answer.value)) throw new Error('query requires authorized sources')
+                  } else {
+                    assertObservationSources(history, store.revokedSources(address), characterId, answer.sourceRefs)
+                  }
                   canonicalizeWorldJson(answer.value)
                   return structuredClone(answer.value)
                 }
