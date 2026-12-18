@@ -4,6 +4,8 @@
 
 例如玩家搜查房间，Host 选择游戏包声明的搜证实现；核心合取限制、检查授权并提交事实；同房角色得到外显结果，私密线索只进入玩家面板。沿下面的入口可以跟踪这个过程，不能把“包导出了函数”当成入口已调用它的证据。
 
+2026-12-18 核对了角色执行路径。[分支排序](../../../packages/core/src/application/logical-order.ts)协调提案、时钟与观察，[回合提交](../../../packages/core/src/application/world-round-execution.ts)管理写租约和原子提交。[Host 运行时](../../../apps/host/src/runtime/world-runtime.ts)分别装配冻结上下文、注意力与习惯执行。[因果投影](../../../packages/core/src/application/causal-lod.ts)仍由 Core 调用方单独启用，未作为世界包配置或默认调度器发布。
+
 ## 应用与工具入口
 
 | 目录 | 当前职责 | 阅读起点 |

@@ -597,6 +597,39 @@ async function local() {
   return { ...f, settle, install, events, position, rules }
 }
 
+it('skips idle leases but checks the ordered clock and fences an eligible move', async () => {
+  const { install, settle, input, leases, address, position } = await local()
+  await install(walk, { period: 10, from: 2, until: 5 })
+  const held = leases.acquire(address, 'other-writer')
+  try {
+    expect(await settle()).toBe(0)
+  } finally {
+    leases.release(address, held.ownerId, held.fencingToken)
+  }
+
+  const gate = reserveOrder(input)
+  const advance = advanceLogicalTime(input, 2)
+  const opening = settle()
+  gate.release()
+  await advance
+  expect(await opening).toBe(1)
+  expect(position()).toBe('location:next')
+
+  const otherWriter = leases.acquire(address, 'other-writer')
+  try {
+    expect(await settle()).toBe(0) // already completed this cycle
+  } finally {
+    leases.release(address, otherWriter.ownerId, otherWriter.fencingToken)
+  }
+  await advanceLogicalTime(input, 12)
+  const blocker = leases.acquire(address, 'other-writer')
+  try {
+    await expect(settle()).rejects.toMatchObject({ envelope: { errorCode: 'WORLDSTORE_BUSY' } })
+  } finally {
+    leases.release(address, blocker.ownerId, blocker.fencingToken)
+  }
+})
+
 it('checks the trusted binding and rejects arguments even for an injected habit plan', async () => {
   const { install, settle, events } = await local()
   await install(take)

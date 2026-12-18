@@ -16,7 +16,7 @@ corepack pnpm@11.7.0 worldpack test examples/world-packs/launcher-demo
 
 ## 2. 用 Launcher 测试
 
-按 [玩家指南](player-playtest.md) 配置模型、加载源目录、创建实例并启动。Launcher 使用 Core 记忆，游戏在系统浏览器打开，便携候选包已包含运行依赖。源码 Launcher 的 Python/E5 与构建准备见 [本机运行](local-runbook.md)。
+按 [玩家指南](player-playtest.md) 配置模型、加载源目录、创建实例并启动。Launcher 使用 Core 记忆，游戏在系统浏览器打开，便携候选包已包含运行依赖。源码 Launcher 的 Node/E5 与构建准备见 [本机运行](local-runbook.md)。
 
 优先验证官方界面，再测试社区前端和授权；修改包内容后重新校验并创建新实例，不复用不匹配的旧数据。验证角色/组预设、活动和故事线时按玩家指南操作，不把后台日志接口当成社区可用 API。
 
@@ -34,9 +34,11 @@ corepack pnpm@11.7.0 experience:web --pack examples/world-packs/launcher-demo --
 
 需要认证时仅在当前进程设置 `PERSPECTRA_MODEL_API_KEY`；非 OpenAI 兼容协议另设 `PERSPECTRA_MODEL_PROTOCOL`。打开终端打印的完整回环地址；其中 token 不对外分享。源码网页没有内置默认地址，Launcher 的模型连接是另一处配置来源。
 
-源码网页默认使用 Core 记忆，与 Launcher 一致；先按 [记忆实验说明](../../../experiments/activity-memory/README.md) 准备 Python/E5，缺少时启动直接报错。离线开发可加 `--memory-none`。此时角色没有长期记忆，只有最近 16 条观察的滑动窗口，结果不代表玩家体验，不把不同模型和记忆路径混为同一验收结果。
+源码网页默认使用 Core 记忆，与 Launcher 一致；先按 [记忆准备说明](../../../packages/memory-core/README.md) 准备 Node/E5，缺少时启动直接报错。离线开发可加 `--memory-none`。此时角色没有长期记忆，只有最近 16 条观察的滑动窗口，结果不代表玩家体验，不把不同模型和记忆路径混为同一验收结果。
 
 选中角色后打开「心智」，可查看当前私有策略、累计注意力计数和本实例最近决策的用量。启用冻结上下文时还会显示 Epoch 和各段估算。这些计数无需开启正文采集。需要核对原文时，先开启采集，再到「最近请求」查看。
+
+2026-12-18 核对。试玩时分别记录目标宿主是否启用了习惯执行、注意力复核和冻结上下文。三者由源码宿主独立选择，不要把它们写进 v5 清单。查看角色是否真的按习惯移动时，核对行动结果和地点变化。远场因果投影需要 Core 单独启用，普通 Launcher 试玩无法验证它。详见[角色心智](../creator-debug-api.md#角色心智)。
 
 ### 物品规则调试（2026-10-22，当前源码）
 

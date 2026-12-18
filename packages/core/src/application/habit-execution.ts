@@ -244,20 +244,20 @@ export async function settleHabits(input: Input, commit = commitHabitRound) {
   let commits = 0
   for (const candidate of candidates) {
     if (!current(head)) throw new Error('branch runtime expired')
-    const result = await commit(input, (snapshot, owner) => {
-      const habits = activeHabits(input, snapshot.events)
+    const result = await commit(input, prefix => {
+      const habits = activeHabits(input, prefix.events)
       const habit = habits.find(row => row.sourceSeq === candidate.sourceSeq && row.version === candidate.version)
       if (!habit) return
       const { actorId, habitId, version, sourceSeq, progress } = habit
-      const now = store.logicalTime(address, snapshot.head.headSeq)
-      const location = currentLocation(snapshot.events, actorId)
+      const now = store.logicalTime(address, prefix.head.headSeq)
+      const location = currentLocation(prefix.events, actorId)
       const plan = input.evaluateHabit({
         periodicWindow,
         habit,
         habits: habits.filter(other => other.actorId === actorId),
         now,
         location,
-        knownStatus: () => input.knownStatus?.(snapshot.events, actorId) ?? [],
+        knownStatus: () => input.knownStatus?.(prefix.events, actorId) ?? [],
       })
       if (!plan) return
       const { period, maxPerCycle, delay } = plan
@@ -278,7 +278,7 @@ export async function settleHabits(input: Input, commit = commitHabitRound) {
       let count = progress?.cycle === cycle ? progress.completed : 0
       if (progress?.cycle === cycle && progress.blocked) return
       const handles = delay
-        ? [...deferredState(input, snapshot.head.headSeq).actions.values()].filter(row => row.habitSeq === sourceSeq)
+        ? [...deferredState(input, prefix.head.headSeq).actions.values()].filter(row => row.habitSeq === sourceSeq)
         : []
       const running = handles.find(row => row.status === 'running')
       for (const handle of handles) {
@@ -288,56 +288,64 @@ export async function settleHabits(input: Input, commit = commitHabitRound) {
       }
       if (count >= maxPerCycle) return
       if (!applicable && !running) return
-      const allowed =
-        applicable &&
-        currentCharacterLifecycle(snapshot.events, actorId) === 'active' &&
-        ![...activityProgress(snapshot.events).values()].some(state => state.game.active)
-      if (allowed && running && running.dueAt > now) return
-      const pending = suspension(habit, handles)
-      if (
-        (pending ||
-          plan.requiresSubjectiveDecision ||
-          input.footprint?.(habit, location)?.requiresSubjectiveDecision) &&
-        !admitDecision(input.budget)
-      ) {
-        if (pending) return
-        return {
-          events: [],
-          outbox: [],
-          authority: { source: 'habit', actorId },
-          receipt: { op: 'habit_suspended', actorId, habitId, since: now, ...(running && { waitingFor: running.id }) },
+      return (snapshot, owner) => {
+        const allowed =
+          applicable &&
+          currentCharacterLifecycle(snapshot.events, actorId) === 'active' &&
+          ![...activityProgress(snapshot.events).values()].some(state => state.game.active)
+        if (allowed && running && running.dueAt > now) return
+        const pending = suspension(habit, handles)
+        if (
+          (pending ||
+            plan.requiresSubjectiveDecision ||
+            input.footprint?.(habit, location)?.requiresSubjectiveDecision) &&
+          !admitDecision(input.budget)
+        ) {
+          if (pending) return
+          return {
+            events: [],
+            outbox: [],
+            authority: { source: 'habit', actorId },
+            receipt: {
+              op: 'habit_suspended',
+              actorId,
+              habitId,
+              since: now,
+              ...(running && { waitingFor: running.id }),
+            },
+          }
         }
-      }
-      const effects = allowed
-        ? adjudicate(input, snapshot, owner, actorId, plan)
-        : { completed: false, events: [], outbox: [], authority: { source: 'habit', actorId } }
-      if (delay && !running && effects.completed) {
-        const dueAt = now + delay
-        const id = deterministicId('habit-handle', { owner, sourceSeq })
-        const sources = habit.sourceRefs
-        return {
-          events: [],
-          outbox: [],
-          authority: { source: 'habit', actorId },
-          receipt: {
-            op: 'start',
-            id,
-            characterId: actorId,
-            habitSeq: sourceSeq,
-            dueAt,
-            sources,
-            fingerprint: hashWorldJson('reservation', { dueAt, sources }),
-          },
+        const effects = allowed
+          ? adjudicate(input, snapshot, owner, actorId, plan)
+          : { completed: false, events: [], outbox: [], authority: { source: 'habit', actorId } }
+        if (delay && !running && effects.completed) {
+          const dueAt = now + delay
+          const id = deterministicId('habit-handle', { owner, sourceSeq })
+          const sources = habit.sourceRefs
+          return {
+            events: [],
+            outbox: [],
+            authority: { source: 'habit', actorId },
+            receipt: {
+              op: 'start',
+              id,
+              characterId: actorId,
+              habitSeq: sourceSeq,
+              dueAt,
+              sources,
+              fingerprint: hashWorldJson('reservation', { dueAt, sources }),
+            },
+          }
         }
-      }
-      const { completed, events, outbox, authority } = effects
-      return {
-        events,
-        outbox,
-        authority,
-        receipt: running
-          ? { op: 'finish', id: running.id, outcome: completed ? 'completed' : 'failed', at: now }
-          : { op: 'habit_result', actorId, habitId, version, cycle, outcome: completed ? 'completed' : 'blocked' },
+        const { completed, events, outbox, authority } = effects
+        return {
+          events,
+          outbox,
+          authority,
+          receipt: running
+            ? { op: 'finish', id: running.id, outcome: completed ? 'completed' : 'failed', at: now }
+            : { op: 'habit_result', actorId, habitId, version, cycle, outcome: completed ? 'completed' : 'blocked' },
+        }
       }
     })
     if (result) commits++

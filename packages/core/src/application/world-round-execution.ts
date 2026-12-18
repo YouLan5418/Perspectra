@@ -217,34 +217,44 @@ type HabitCommit = {
 
 // L0 writes exactly one private receipt alongside the ordinary action effects.
 // Rulebook drafts never inherit the permission to create policy or deferred events.
-export function commitHabitRound(input: ClockInput, decide: Parameters<typeof commitHabitInOrder>[1]) {
-  return inOrder(input, () => commitHabitInOrder(input, decide))
+export function commitHabitRound(input: ClockInput, prepare: Parameters<typeof commitHabitInOrder>[1]) {
+  return inOrder(input, () => commitHabitInOrder(input, prepare))
 }
+
+type DecideHabit = (
+  snapshot: WorldRoundSnapshot,
+  owner: string,
+) =>
+  | {
+      receipt:
+        | Extract<MindPolicyChange, { op: 'habit_result' | 'habit_suspended' }>
+        | Extract<DeferredChange, { op: 'start' | 'finish' }>
+      events: readonly WorldEventDraft[]
+      outbox: readonly OutboxDraft[]
+      authority: WorldJsonObject
+    }
+  | undefined
 
 /** The projection already holds a single ordered slot across clock and habit rounds. */
 export async function commitHabitInOrder(
   input: ClockInput,
-  decide: (
-    snapshot: WorldRoundSnapshot,
-    owner: string,
-  ) =>
-    | {
-        receipt:
-          | Extract<MindPolicyChange, { op: 'habit_result' | 'habit_suspended' }>
-          | Extract<DeferredChange, { op: 'start' | 'finish' }>
-        events: readonly WorldEventDraft[]
-        outbox: readonly OutboxDraft[]
-        authority: WorldJsonObject
-      }
-    | undefined,
+  prepare: (prefix: Pick<WorldRoundSnapshot, 'head' | 'events'>) => DecideHabit | undefined,
 ) {
   if (hasDueEffects(input)) await settleDueEffects(input)
   const { store, address, leases, signal } = input
+  // Read eligibility in order, after due effects. Idle candidates need no SQLite writer.
+  // Never spend budget or apply a plan against a different prefix under the lease.
+  const head = store.head(address)
+  const decide = prepare({ head, events: store.readEventPrefix(address, head.headSeq) })
+  signal?.throwIfAborted()
+  if (!decide) return
   const commit: HabitCommit = { permission: mindPolicyCommit, outbox: [] }
-  const owner = deterministicId('habit-round', { address, nextSeq: store.head(address).headSeq + 1 })
+  const owner = deterministicId('habit-round', { address, nextSeq: head.headSeq + 1 })
   return commitWorldRound(
     { store, address, leases, signal, owner, tickRoundId: true },
     snapshot => {
+      if (snapshot.head.eventHash !== head.eventHash || snapshot.head.headSeq !== head.headSeq)
+        throw new Error('habit prefix changed before settlement')
       const result = decide(snapshot, owner)
       if (!result) return
       const { receipt, events, outbox, authority } = result
