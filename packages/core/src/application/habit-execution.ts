@@ -16,10 +16,13 @@ import {
 import { currentCharacterLifecycle, currentLocation, type RulebookRegistry } from '@perspectra/core/kernel'
 import type { CharacterRuntimeAvailabilityService } from '@perspectra/core/store'
 import { mindPolicyEvent } from '../store/world-store.ts'
+import type { ActionFootprint } from './action-footprint.ts'
+import { admitDecision, type DecisionBudget } from './decision-budget.ts'
+import { periodicWindow } from './periodic-window.ts'
 import { withDrafts } from '../store/event-read-scope.ts'
 import { activityProgress } from './activity-progress.ts'
 import { characterActionEffects } from './character-action-effects.ts'
-import { deferredState } from './deferred-state.ts'
+import { deferredState, type IndependentAction } from './deferred-state.ts'
 import { activeHabits, type Habit } from './mind-policy.ts'
 import { SceneDecisionService } from './scene-decision.ts'
 import { commitHabitRound, type ClockInput, type WorldRoundSnapshot } from './world-round-execution.ts'
@@ -30,13 +33,18 @@ type Plan = {
   maxPerCycle: number
   delay: number
   applicable: boolean
+  periodicMove?: boolean
+  requiresSubjectiveDecision?: boolean
   destination?: string
   interaction?: WorldJsonObject
 }
 
 type Input = ClockInput & {
+  footprint?: (habit: Habit, origin: string | undefined) => ActionFootprint | undefined
+  budget?: DecisionBudget
   executionResult?: ExecutionResult
   evaluateHabit: (input: {
+    periodicWindow: typeof periodicWindow
     habit: Habit
     habits: readonly Habit[]
     now: number
@@ -206,7 +214,27 @@ function adjudicate(input: Input, snapshot: WorldRoundSnapshot, owner: string, a
   return { completed, events, outbox, authority: { source: 'habit', actorId, actions, resolutionAuthority: authority } }
 }
 
-export async function settleHabits(input: Input) {
+// Only a reference to the active policy is queued. A retry must still pass the
+// current trigger, authority and offer checks; withdrawal removes it from view.
+function suspension(habit: ReturnType<typeof activeHabits>[number], handles: readonly IndependentAction[]) {
+  const pending = habit.suspension
+  if (!pending) return
+  // A delayed habit resumes with a start/finish receipt instead of habit_result.
+  if (pending.waitingFor)
+    return handles.some(h => h.id === pending.waitingFor && h.status === 'running') ? pending : undefined
+  return handles.some(h => h.habitSeq === habit.sourceSeq && h.seq > pending.seq) ? undefined : pending
+}
+
+export function suspendedHabits(input: ClockInput) {
+  const { store, address } = input
+  const handles = [...deferredState(input).actions.values()]
+  return activeHabits(input, store.readEventPrefix(address)).flatMap(habit => {
+    const pending = suspension(habit, handles)
+    return pending ? [{ sourceSeq: habit.sourceSeq, since: pending.since, status: 'suspended' as const }] : []
+  })
+}
+
+export async function settleHabits(input: Input, commit = commitHabitRound) {
   const { store, address } = input
   const head = store.head(address)
   const changes = store.readEventsRange(address, 0, head.headSeq, [mindPolicyEvent])
@@ -216,21 +244,23 @@ export async function settleHabits(input: Input) {
   let commits = 0
   for (const candidate of candidates) {
     if (!current(head)) throw new Error('branch runtime expired')
-    const result = await commitHabitRound(input, (snapshot, owner) => {
+    const result = await commit(input, (snapshot, owner) => {
       const habits = activeHabits(input, snapshot.events)
       const habit = habits.find(row => row.sourceSeq === candidate.sourceSeq && row.version === candidate.version)
       if (!habit) return
       const { actorId, habitId, version, sourceSeq, progress } = habit
       const now = store.logicalTime(address, snapshot.head.headSeq)
+      const location = currentLocation(snapshot.events, actorId)
       const plan = input.evaluateHabit({
+        periodicWindow,
         habit,
         habits: habits.filter(other => other.actorId === actorId),
         now,
-        location: currentLocation(snapshot.events, actorId),
+        location,
         knownStatus: () => input.knownStatus?.(snapshot.events, actorId) ?? [],
       })
       if (!plan) return
-      const { period, maxPerCycle, delay, applicable } = plan
+      const { period, maxPerCycle, delay } = plan
       if (
         !natural(period) ||
         !period ||
@@ -240,7 +270,11 @@ export async function settleHabits(input: Input) {
         !natural(now + delay)
       )
         return
-      const cycle = Math.floor(now / period)
+      const spec = { ...habit.trigger, period }
+      const window = periodicWindow(spec, now)
+      if (!window) return
+      const { cycle } = window
+      const applicable = plan.applicable && window.open
       let count = progress?.cycle === cycle ? progress.completed : 0
       if (progress?.cycle === cycle && progress.blocked) return
       const handles = delay
@@ -248,7 +282,7 @@ export async function settleHabits(input: Input) {
         : []
       const running = handles.find(row => row.status === 'running')
       for (const handle of handles) {
-        if (handle.finishedAt === undefined || Math.floor(handle.finishedAt / period) !== cycle) continue
+        if (handle.finishedAt === undefined || periodicWindow(spec, handle.finishedAt)?.cycle !== cycle) continue
         if (handle.status !== 'completed') return
         count++
       }
@@ -259,6 +293,21 @@ export async function settleHabits(input: Input) {
         currentCharacterLifecycle(snapshot.events, actorId) === 'active' &&
         ![...activityProgress(snapshot.events).values()].some(state => state.game.active)
       if (allowed && running && running.dueAt > now) return
+      const pending = suspension(habit, handles)
+      if (
+        (pending ||
+          plan.requiresSubjectiveDecision ||
+          input.footprint?.(habit, location)?.requiresSubjectiveDecision) &&
+        !admitDecision(input.budget)
+      ) {
+        if (pending) return
+        return {
+          events: [],
+          outbox: [],
+          authority: { source: 'habit', actorId },
+          receipt: { op: 'habit_suspended', actorId, habitId, since: now, ...(running && { waitingFor: running.id }) },
+        }
+      }
       const effects = allowed
         ? adjudicate(input, snapshot, owner, actorId, plan)
         : { completed: false, events: [], outbox: [], authority: { source: 'habit', actorId } }

@@ -1,4 +1,6 @@
-import { reflectionPolicy } from '@perspectra/providers/mind'
+import { evaluateHabit, moveFootprint, reflectionPolicy } from '@perspectra/providers/mind'
+import { createCausalLod } from '@perspectra/core'
+import { createCoreRulebookRegistry } from '@perspectra/core/kernel'
 import { randomUUID } from 'node:crypto'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -6,7 +8,7 @@ import { join, resolve } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { brandId } from '@perspectra/sdk/contracts'
 import { settleReflections } from '../../packages/core/src/application/character-reflection.ts'
-import { WorldStore, WriterLeaseService } from '@perspectra/core/store'
+import { CharacterRuntimeAvailabilityService, WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import { WorldHostCore, WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { readStoryNodes, restoreStoryNode } from '../../apps/host/src/story-nodes.ts'
 import { assertSettled, readTailSelection } from '../../apps/host/src/tail-storage.ts'
@@ -171,6 +173,39 @@ it('restores the logical checkpoint, alarm and independent handle without advanc
   await usingClock(root, input => advanceLogicalTime(input, 5))
   expect(inspect(root)).toMatchObject({ time: 5, actions: [{ status: 'running' }], wakes: [{ status: 'pending' }] })
   expect(inspect(fork)).toEqual(future)
+})
+
+it('replays a materialized sparse clock at the same prefix with its pending wake', async () => {
+  const { root, host, address, usingClock, inspect } = await fixture()
+  await usingClock(root, async input => {
+    const availability = new CharacterRuntimeAvailabilityService(join(root, 'world.sqlite'))
+    try {
+      await scheduleWake(input, reservation('midnight', 24))
+      const lod = createCausalLod({
+        ...input,
+        availability,
+        enabled: true,
+        rulebooks: createCoreRulebookRegistry(),
+        evaluateHabit,
+        footprint: moveFootprint,
+      })
+      await lod.advanceTo(23)
+      expect(() => assertSettled(root, address)).toThrow('尚未完成')
+      await lod.materializeAt(23)
+      expect(lod.stats.commits).toBe(1)
+      await lod.advanceTo(24)
+      expect(inspect(root)).toMatchObject({ time: 24, wakes: [{ status: 'pending' }] })
+    } finally {
+      availability.close()
+    }
+  })
+  const first = await host.submit('继续。')
+  const original = inspect(root)
+  await host.regenerate(first.tailRound!.id!, randomUUID())
+  expect(host.dataDirectory).not.toBe(root)
+  expect(inspect(host.dataDirectory)).toMatchObject({ time: 24, wakes: original.wakes })
+  expect(inspect(root)).toEqual(original)
+  assertSettled(host.dataDirectory, address)
 })
 
 it('settles due work independently on replay and resumes only the selected logical future', async () => {

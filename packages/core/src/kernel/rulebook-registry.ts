@@ -88,6 +88,11 @@ class CoreRulebookResolver implements RulebookResolver {
   }
 }
 
+/** Custom resolvers may derive arbitrary effects even for an ordinary move. */
+export function usesCoreMovement(resolver: RulebookResolver) {
+  return resolver instanceof CoreRulebookResolver
+}
+
 export interface CoreRulebookOptions {
   /**
    * The trusted interaction packages the Host installs. A world selects among them and can never add

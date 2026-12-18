@@ -5,9 +5,9 @@ import {
   type WorldEventDraft,
   type WorldHash,
 } from '@perspectra/sdk/contracts'
-import { deferredEvent, deferredHistory, WorldStore, mindPolicyEvent } from '../store/world-store.ts'
+import { branchScope, deferredEvent, deferredHistory, WorldStore, mindPolicyEvent } from '../store/world-store.ts'
 import type { MindPolicyChange } from './mind-policy.ts'
-import type { BranchInput } from './logical-order.ts'
+import { hasProjection, type BranchInput } from './logical-order.ts'
 
 export type WakeMatch = { readonly source: ContextSourceRef; readonly ruleId: string }
 type Reservation = {
@@ -125,7 +125,7 @@ export function deferredState({ store, address }: BranchInput, through = store.h
     const latest = new Map<string, number>()
     for (const row of store.readEventsRange(address, 0, through, [mindPolicyEvent])) {
       const change = row.data as MindPolicyChange
-      if (!('habitId' in change) || change.op === 'habit_result') continue
+      if (!('habitId' in change) || change.op === 'habit_result' || change.op === 'habit_suspended') continue
       const key = JSON.stringify([change.actorId, change.habitId])
       const previous = latest.get(key)
       if (previous) superseded.add(previous)
@@ -161,6 +161,7 @@ export function deferredState({ store, address }: BranchInput, through = store.h
 export function hasActiveDeferredClaim(path: string, address: BranchInput['address']) {
   const store = new WorldStore({ readOnly: path })
   try {
+    if (hasProjection(store[branchScope](address))) return true
     for (const wake of deferredState({ store, address }).wakes.values()) if (wake.status === 'claimed') return true
     return false
   } finally {

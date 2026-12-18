@@ -22,7 +22,7 @@ import {
 } from '../store/world-store.ts'
 import type { MindPolicyChange } from './mind-policy.ts'
 import { deferredDraft, deferredState, dueWork, type DeferredChange, type DeferredDue } from './deferred-state.ts'
-import { inOrder, mountedWriter, type BranchInput } from './logical-order.ts'
+import { hasProjection, inOrder, mountedWriter, type BranchInput } from './logical-order.ts'
 import { assertPhysicalEffects } from './item-effects.ts'
 
 /** A committed prefix supplied to host adjudication, with no database or write capability. */
@@ -62,12 +62,12 @@ export function registerDueEffect({ store, address }: BranchInput, effect: DueEf
   return () => effects.delete(entry)
 }
 
-export function hasDueEffects({ store, address }: BranchInput): boolean {
+export function hasDueEffects({ store, address }: BranchInput, target?: number): boolean {
   const effects = pending.get(store[branchScope](address))
   const through = store.head(address).headSeq
   const work = deferredState({ store, address }, through)
   if (!effects?.size && !work.actions.size && !work.wakes.size) return false
-  const now = store.logicalTime(address, through)
+  const now = target ?? store.logicalTime(address, through)
   return !!dueWork(work, now).length || [...(effects ?? [])].some(effect => effect.dueAt <= now)
 }
 
@@ -109,7 +109,8 @@ export function advanceLogicalTime(input: ClockInput, target: number): Promise<v
 
 /** Avoid queueing speculative reads behind other models when the clock has no outstanding work. */
 export function beforeObservation(input: ClockInput): Promise<void> | undefined {
-  if (hasDueEffects(input)) return inOrder(input, () => settleDueEffects(input))
+  if (hasProjection(input.store[branchScope](input.address)) || hasDueEffects(input))
+    return inOrder(input, () => settleDueEffects(input))
 }
 
 interface WorldRoundInput extends ClockInput {
@@ -216,44 +217,47 @@ type HabitCommit = {
 
 // L0 writes exactly one private receipt alongside the ordinary action effects.
 // Rulebook drafts never inherit the permission to create policy or deferred events.
-export function commitHabitRound(
+export function commitHabitRound(input: ClockInput, decide: Parameters<typeof commitHabitInOrder>[1]) {
+  return inOrder(input, () => commitHabitInOrder(input, decide))
+}
+
+/** The projection already holds a single ordered slot across clock and habit rounds. */
+export async function commitHabitInOrder(
   input: ClockInput,
   decide: (
     snapshot: WorldRoundSnapshot,
     owner: string,
   ) =>
     | {
-        receipt: Extract<MindPolicyChange, { op: 'habit_result' }> | Extract<DeferredChange, { op: 'start' | 'finish' }>
+        receipt:
+          | Extract<MindPolicyChange, { op: 'habit_result' | 'habit_suspended' }>
+          | Extract<DeferredChange, { op: 'start' | 'finish' }>
         events: readonly WorldEventDraft[]
         outbox: readonly OutboxDraft[]
         authority: WorldJsonObject
       }
     | undefined,
 ) {
-  return inOrder(input, async () => {
-    if (hasDueEffects(input)) await settleDueEffects(input)
-    const { store, address, leases, signal } = input
-    const commit: HabitCommit = { permission: mindPolicyCommit, outbox: [] }
-    const owner = deterministicId('habit-round', { address, nextSeq: store.head(address).headSeq + 1 })
-    return commitWorldRound(
-      { store, address, leases, signal, owner, tickRoundId: true },
-      snapshot => {
-        const result = decide(snapshot, owner)
-        if (!result) return
-        const { receipt, events, outbox, authority } = result
-        if (events.some(row => row.eventType === mindPolicyEvent || row.eventType === deferredEvent))
-          throw new TypeError('private receipts are owned by the core')
-        const draft =
-          receipt.op === 'habit_result'
-            ? { eventType: mindPolicyEvent, eventVersion: 1, data: receipt }
-            : deferredDraft(receipt)
-        commit.permission = receipt.op === 'habit_result' ? mindPolicyCommit : deferredCommit
-        commit.outbox = outbox
-        return { events: [...events, draft], authority }
-      },
-      commit,
-    )
-  })
+  if (hasDueEffects(input)) await settleDueEffects(input)
+  const { store, address, leases, signal } = input
+  const commit: HabitCommit = { permission: mindPolicyCommit, outbox: [] }
+  const owner = deterministicId('habit-round', { address, nextSeq: store.head(address).headSeq + 1 })
+  return commitWorldRound(
+    { store, address, leases, signal, owner, tickRoundId: true },
+    snapshot => {
+      const result = decide(snapshot, owner)
+      if (!result) return
+      const { receipt, events, outbox, authority } = result
+      if (events.some(row => row.eventType === mindPolicyEvent || row.eventType === deferredEvent))
+        throw new TypeError('private receipts are owned by the core')
+      const policy = receipt.op === 'habit_result' || receipt.op === 'habit_suspended'
+      const draft = policy ? { eventType: mindPolicyEvent, eventVersion: 1, data: receipt } : deferredDraft(receipt)
+      commit.permission = policy ? mindPolicyCommit : deferredCommit
+      commit.outbox = outbox
+      return { events: [...events, draft], authority }
+    },
+    commit,
+  )
 }
 
 /** Host-only execution for immediate rounds. Async preparation holds a fenced lease,

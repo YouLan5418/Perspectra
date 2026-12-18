@@ -10,6 +10,7 @@ type Habit = { actorId: CharacterId; trigger: WorldJsonObject; actionTemplate: W
 type Input = {
   habit: Habit
   habits: readonly Habit[]
+  periodicWindow: (trigger: WorldJsonObject, now: number) => { period: number; open: boolean } | undefined
   now: number
   location: string | undefined
   knownStatus: () => readonly KnownStatusEntry[]
@@ -20,19 +21,15 @@ const natural = (n: unknown): n is number => typeof n === 'number' && Number.isS
 const text = (value: unknown): value is string => typeof value === 'string' && !!value.trim()
 
 // Windows use logical checkpoint units, independent of storage tick and wall time.
-function windowFor({ trigger }: Habit, now: number) {
-  const { period = 1, maxPerCycle = 1, from = 0, until = period, locationId, knownStatus } = trigger
+function windowFor({ trigger }: Habit, { now, periodicWindow }: Input) {
+  const window = periodicWindow(trigger, now)
+  const { maxPerCycle = 1, locationId, knownStatus } = trigger
   if (
     !Object.keys(trigger).length ||
     !only(trigger, 'period', 'maxPerCycle', 'from', 'until', 'locationId', 'knownStatus') ||
-    !natural(period) ||
-    !period ||
+    !window ||
     !natural(maxPerCycle) ||
     !maxPerCycle ||
-    !natural(from) ||
-    !natural(until) ||
-    until > period ||
-    from >= until ||
     (locationId !== undefined && !text(locationId)) ||
     (knownStatus !== undefined &&
       (!isJsonObject(knownStatus) ||
@@ -42,9 +39,9 @@ function windowFor({ trigger }: Habit, now: number) {
   )
     return
   return {
-    period,
+    period: window.period,
     maxPerCycle,
-    open: now % period >= from && now % period < until,
+    open: window.open,
     locationId,
     knownStatus,
   }
@@ -98,15 +95,32 @@ function expand(template: WorldJsonObject) {
   return interaction(template)
 }
 
+/** Opt-in declaration for the built-in move only. Core must still exclude
+ * witnesses, competing routes, active scenes and custom rulebooks. */
+export function moveFootprint({ actorId, actionTemplate }: Habit, origin: string | undefined) {
+  if (!origin || actionTemplate.kind !== 'move' || !text(actionTemplate.locationId)) return
+  const route = [origin, actionTemplate.locationId]
+  return {
+    reads: [actorId],
+    writes: [actorId],
+    publicPresence: route,
+    observableFeeds: route,
+    emitsCrossActorSignal: false,
+    physicalEffects: true,
+    requiresSubjectiveDecision: false,
+    unknownDerivedEffects: false,
+  }
+}
+
 export function evaluateHabit(input: Input) {
-  const { habit, habits, now, location } = input
+  const { habit, habits, location } = input
   const { actionTemplate } = habit
-  const window = windowFor(habit, now)
+  const window = windowFor(habit, input)
   if (!window) return
   const { delay = 0 } = actionTemplate
   if (!natural(delay)) return
   const matches = (other: Habit) => {
-    const w = windowFor(other, now)
+    const w = windowFor(other, input)
     return w && triggered(input, other, w)
   }
   const applicable =
@@ -127,5 +141,18 @@ export function evaluateHabit(input: Input) {
           matches(other),
       ))
 
-  return { period: window.period, maxPerCycle: window.maxPerCycle, delay, applicable, ...expand(actionTemplate) }
+  // This proof applies only to a move whose trigger depends on time alone.
+  const periodicMove =
+    actionTemplate.kind === 'move' &&
+    !window.locationId &&
+    !window.knownStatus &&
+    !habits.some(other => other.actionTemplate.kind === 'avoid_place_fallback')
+  return {
+    period: window.period,
+    maxPerCycle: window.maxPerCycle,
+    delay,
+    applicable,
+    periodicMove,
+    ...expand(actionTemplate),
+  }
 }

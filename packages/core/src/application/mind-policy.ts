@@ -45,6 +45,13 @@ export type MindPolicyChange =
       readonly retiredAtLogicalTime: number
     }
   | {
+      readonly op: 'habit_suspended'
+      readonly actorId: CharacterId
+      readonly habitId: string
+      readonly since: number
+      readonly waitingFor?: string
+    }
+  | {
       readonly op: 'habit_result'
       readonly actorId: CharacterId
       readonly habitId: string
@@ -66,6 +73,7 @@ export type MindPolicyChange =
 type Policy = Habit & {
   status: 'active' | 'retired'
   sourceSeq: number
+  suspension?: { seq: number; since: number; waitingFor?: string } | undefined
   progress?: { cycle: number; completed: number; blocked: boolean }
 }
 const policies = foldEvents<Map<CharacterId, Map<string, Policy>>, StoredWorldEvent>((previous, events, start) => {
@@ -83,12 +91,22 @@ const policies = foldEvents<Map<CharacterId, Map<string, Policy>>, StoredWorldEv
     }
     if (change.op === 'upsert_habit') {
       habits.set(habitId, { ...change, status: 'active', sourceSeq: event.seq })
+    } else if (change.op === 'habit_suspended') {
+      habits.set(habitId, {
+        ...habits.get(habitId)!,
+        suspension: {
+          seq: event.seq,
+          since: change.since,
+          ...(change.waitingFor && { waitingFor: change.waitingFor }),
+        },
+      })
     } else if (change.op === 'habit_result') {
       const prior = habits.get(habitId)!
       const { cycle, outcome } = change
       const completed = prior.progress?.cycle === cycle ? prior.progress.completed : 0
       habits.set(habitId, {
         ...prior,
+        suspension: undefined,
         progress: { cycle, completed: completed + Number(outcome === 'completed'), blocked: outcome === 'blocked' },
       })
     } else {
@@ -294,7 +312,13 @@ export function mindProjection(
     const row = events[i]!
     if (row.eventType !== mindPolicyEvent) continue
     const change = row.data as MindPolicyChange
-    if (change.actorId !== actorId || change.op === 'attention' || change.op === 'habit_result') continue
+    if (
+      change.actorId !== actorId ||
+      change.op === 'attention' ||
+      change.op === 'habit_result' ||
+      change.op === 'habit_suspended'
+    )
+      continue
     // A revision may have been written and withdrawn entirely between sends.
     // Its superseded predecessor must not stay active in the frozen baseline.
     if (revoked.has(row.seq)) {

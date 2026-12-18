@@ -10,6 +10,40 @@ export interface BranchInput {
 const orders = new WeakMap<object, { next: number; waiting: Map<number, () => void> }>()
 // Only mounted coordinators participate in handoff. Never evict an arbitrary database writer.
 export const mountedWriter = new WeakMap<object, { yieldWriter(): void }>()
+// A speculative horizon belongs to this mount. Every other ordered user sees
+// the caught-up prefix, including rules that read absence without naming a place.
+type Projection = { current(): boolean; flush(): Promise<void> }
+export const pendingProjection = new WeakMap<object, Projection>()
+const dispatched = new WeakMap<object, number>()
+
+function liveProjection(scope: object) {
+  const projection = pendingProjection.get(scope)
+  if (!projection || projection.current()) return projection
+  // A cancelled speculative pass owns no durable future or writer lease.
+  pendingProjection.delete(scope)
+}
+
+export function hasProjection(scope: object) {
+  return dispatched.has(scope) || !!liveProjection(scope)
+}
+
+// Announce queued work synchronously, but only install the horizon in its own
+// slot. Earlier writers must never materialize a future dispatch.
+export async function orderProjection<T>(
+  input: BranchInput & { readonly signal?: AbortSignal | undefined },
+  owner: Projection,
+  work: () => Promise<T>,
+) {
+  const scope = input.store[branchScope](input.address)
+  dispatched.set(scope, (dispatched.get(scope) ?? 0) + 1)
+  try {
+    return await inOrder(input, work, owner)
+  } finally {
+    const remaining = dispatched.get(scope)! - 1
+    if (remaining) dispatched.set(scope, remaining)
+    else dispatched.delete(scope)
+  }
+}
 
 /** Reserve synchronously at dispatch. Only adjudication waits. Removing a cancelled middle
  * slot must neither unblock its successor early nor leave it chained to an abandoned model. */
@@ -47,6 +81,11 @@ export function reserveOrder({ store, address }: BranchInput, signal?: AbortSign
       try {
         if (!current()) throw new Error('branch runtime expired')
         handoff()
+        const projection = liveProjection(scope)
+        if (projection && projection !== coordinator) {
+          await projection.flush()
+          if (!current()) throw new Error('branch runtime expired')
+        }
         return await work()
       } finally {
         running = false

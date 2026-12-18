@@ -17,6 +17,7 @@ import type {
 import type { WorldInstanceScope } from '@perspectra/core/runtime'
 import type { CharacterTurnResult } from './character-turn.ts'
 import type { WorldRoundEffects, WorldRoundSnapshot } from './world-round-execution.ts'
+import { admitDecision, type DecisionBudget } from './decision-budget.ts'
 import { ExecutionModelAccount, withExecutionObservation } from './execution-observation.ts'
 
 export const DEFAULT_EXECUTION_BUDGET: Readonly<Required<ExecutionCycleBudget>> = Object.freeze({
@@ -224,7 +225,7 @@ export class WorldExecutionRequest {
   readonly #timer: ReturnType<typeof setTimeout>
   #deadlineExpired = false
   #closed = false
-  #used = 0
+  readonly #decisions: DecisionBudget
   #running = 0
   #cycle: WorldExecutionCycle | undefined
 
@@ -233,6 +234,7 @@ export class WorldExecutionRequest {
     readonly limits: Required<ExecutionCycleBudget>,
     signal?: AbortSignal,
   ) {
+    this.#decisions = { remainingBudget: limits.maxActivations }
     this.#deadlineAt = performance.now() + limits.deadlineMs
     this.signal = AbortSignal.any([
       engine.options.scope.signal,
@@ -254,9 +256,8 @@ export class WorldExecutionRequest {
     this.engine.assertActive()
     const stopped = this.stopped()
     if (stopped) return stopped
-    if (this.#used >= this.limits.maxActivations || this.#running >= this.limits.maxConcurrentActivations)
+    if (this.#running >= this.limits.maxConcurrentActivations || !admitDecision(this.#decisions))
       return 'budget_exhausted'
-    this.#used++
     this.#running++
     return undefined
   }
@@ -337,9 +338,9 @@ export class WorldExecutionRequest {
 
   snapshot() {
     return {
-      usedActivations: this.#used,
+      usedActivations: this.limits.maxActivations - this.#decisions.remainingBudget,
       runningActivations: this.#running,
-      remainingActivations: this.limits.maxActivations - this.#used,
+      remainingActivations: this.#decisions.remainingBudget,
     }
   }
 
