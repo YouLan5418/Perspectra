@@ -3,6 +3,7 @@ export type { TurnQuery } from './turn-proposal.ts'
 import { assertObservationSources } from './deferred-work.ts'
 import { branchScope } from '../store/world-store.ts'
 import { reserveOrder } from './logical-order.ts'
+import { sceneAccess } from './scene-access.ts'
 import { mindContext, retirement } from './mind-policy.ts'
 import { commitMindPolicy, beforeObservation, hasDueEffects, settleDueEffects } from './world-round-execution.ts'
 import { characterActionEffects } from './character-action-effects.ts'
@@ -97,7 +98,11 @@ const privateAudienceHint =
   '这句话是只对你说的（不是公开发言）。若你决定回应，受众由你选择：想只让对方听到，publish 时设 scope 为 private 或 direct，并把对方放进 addresseeIds；省略 scope 且不填 addresseeIds 时，你的回应全场可闻。同一次 publish 的所有片段共用一个受众，叙述里写“压低声音”不会改变实际受众。'
 
 /** Marks speech addressed only to this character, so the reply audience is a conscious choice; never chooses it. */
-function withAudienceHints(stimulus: readonly WorldJsonObject[], characterId: CharacterId): WorldJsonObject[] {
+function withAudienceHints(
+  stimulus: readonly WorldJsonObject[],
+  characterId: CharacterId,
+  compact: boolean,
+): WorldJsonObject[] {
   const asObject = (value: WorldJsonValue | undefined): WorldJsonObject | undefined =>
     value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as WorldJsonObject) : undefined
   return stimulus.map(item => {
@@ -108,7 +113,13 @@ function withAudienceHints(stimulus: readonly WorldJsonObject[], characterId: Ch
       speech.characterId !== characterId &&
       Array.isArray(speech.addresseeIds) &&
       speech.addresseeIds.includes(characterId)
-    return addressed ? { ...item, audienceHint: privateAudienceHint } : item
+    if (!addressed) return item
+    return {
+      ...item,
+      audienceHint: compact
+        ? '这句话只对你说。回应受众自选。私下回复用 direct/private 并填 addresseeIds。两项都省略会公开，写低声无效。'
+        : privateAudienceHint,
+    }
   })
 }
 
@@ -143,6 +154,8 @@ export class CharacterTurn {
         reserveFormatRetry?: () => boolean,
         beforeModelCall?: () => void,
         checkPrepared?: () => void,
+        /** Private equality token, never part of the model request. */
+        authorizedView?: string,
       ) => Promise<unknown>
       /** Preserve a failure from a Host-owned dependency while the decision account is active. */
       readonly propagateDecisionError?: (error: unknown) => boolean
@@ -177,6 +190,8 @@ export class CharacterTurn {
       readonly recentSelfObservations?: number
       /** Only the ordinary, locally adjudicated path permits reusing an unchanged authorized view. */
       readonly allowUnrelatedCommits?: boolean
+      /** Supplied only when the Host can bound the resolver's dependencies to the scene. */
+      readonly localItemOffer?: (bindingId: string, definitionId: string) => boolean
       /** Experimental, bounded extra decision after the first pre-action publication. */
       readonly continueAfterPublish?: boolean
       readonly beforeActionExpression?: boolean
@@ -249,17 +264,16 @@ export class CharacterTurn {
         resolutionAuthority: resolutionAuthority('agent', 'standard'),
       })
       .filter(value => canPerform || value.actionType === 'speak')
-    return Buffer.from(
-      canonicalizeWorldJson({
-        view,
-        cognition,
-        ...mindContext(this.options, history, characterId),
-        people: scene.observerIds,
-        affordances,
-        items: characterVisibleItems(this.#manifest, this.#authorizedHistory(history), characterId, scene.observerIds),
-        gameplayContext: this.options.projectGameplayContext?.(history, characterId) ?? null,
-      } as unknown as WorldJsonObject),
-    ).toString('utf8')
+    return hashWorldJson('turn-visible-state', {
+      logicalTime: this.options.store.logicalTime(this.options.address, asOfWorldSeq),
+      view,
+      cognition,
+      ...mindContext(this.options, history, characterId),
+      people: scene.observerIds,
+      affordances,
+      items: characterVisibleItems(this.#manifest, this.#authorizedHistory(history), characterId, scene.observerIds),
+      gameplayContext: this.options.projectGameplayContext?.(history, characterId) ?? null,
+    } as unknown as WorldJsonObject)
   }
 
   async run(
@@ -361,6 +375,8 @@ export class CharacterTurn {
     let busy = false
     let pendingOperation: Promise<unknown> | undefined
     let checkPrepared: () => void
+    let local: ReturnType<typeof sceneAccess>
+    let authorizedView: string | undefined
     let pendingRequest: CharacterTurnRequest | undefined
     let pendingSubmit: ((raw: unknown) => Promise<CharacterLoopSubmission>) | undefined
     let published = false
@@ -528,8 +544,14 @@ export class CharacterTurn {
           stimulus: withAudienceHints(
             focused
               ? [{ ...(focused.value as WorldJsonObject), sourceSeq: focused.sourceSeq }]
-              : (options.stimulus ?? []),
+              : (options.stimulus ?? []).map((item, index) => {
+                  // The scheduler sequence was checked against this actor's grant above. Keep it
+                  // through preset processing so the frozen renderer can refer to the exact event.
+                  const seq = this.options.appendAfterSeq && options.stimulusSeqs?.[index]
+                  return seq === undefined ? item : { ...item, sourceSeq: seq }
+                }),
             characterId,
+            !!this.options.appendAfterSeq,
           ),
           ...(focused ? { focusObservationSeq: focused.sourceSeq } : {}),
           cognition: new CognitionProjectionRebuilder(this.options.store).characterFields(
@@ -664,6 +686,11 @@ export class CharacterTurn {
                 },
               }),
         }
+        authorizedView = !batchEnabled && !this.options.resolveAction ? state : undefined
+        local =
+          authorizedView !== undefined && this.options.localItemOffer
+            ? sceneAccess(this, characterId, view.locationId, scene.observerIds, context, this.options.localItemOffer)
+            : undefined
         checkPrepared = () => {
           assertLive()
           if (!isCurrent() || (checkContinuation && !checkContinuation())) throw new ActivationStopped('stale')
@@ -721,6 +748,14 @@ export class CharacterTurn {
             this.options.onReceipts?.(signal, results, reset)
             return {
               ...summary,
+              // Only a successful publication can waive a discretionary follow-up.
+              // Never put this private choice into speech, observations or receipts.
+              ...(summary.decision === 'publish' &&
+              summary.status === 'accepted' &&
+              receipts.at(-1)?.status === 'accepted' &&
+              proposal.ops.at(-1)?.endTurn === true
+                ? { endTurn: true }
+                : {}),
               ...(mindOpsCommitted > priorMind ? { mindOpsCommitted: mindOpsCommitted - priorMind } : {}),
               ...(batch ? { receipts: results, controlledAttempts: controlledAttempts - priorAttempts, ...extra } : {}),
             }
@@ -830,7 +865,10 @@ export class CharacterTurn {
                   throw new TypeError('habit retirement unavailable')
                 return { change: retirement(characterId, policies, fields) }
               }
-              if (kind === 'express') return { action: publication(fields) }
+              if (kind === 'express') {
+                const { endTurn: _end, ...expression } = fields
+                return { action: publication(expression) }
+              }
               if (op.kind !== 'world_action' || !canPerform)
                 throw new TypeError('operation budget exhausted; publish or abstain only')
               const { parameters, actionType } = op
@@ -867,7 +905,7 @@ export class CharacterTurn {
           let ownPrefix: number | undefined
           const currentWrite = () =>
             ownPrefix === undefined ? isCurrent() : this.#current(prefix) && store.head(address).headSeq === ownPrefix
-          const commitAction = async (action: Action, index: number) => {
+          const commitAction = async (action: Action, index: number, early: boolean) => {
             lease = this.options.leases.acquire(address, ownerId, 30_000)
             try {
               assertLive()
@@ -915,6 +953,7 @@ export class CharacterTurn {
               assertLive()
               if (this.options.store.head(this.options.address).headSeq !== head.headSeq)
                 throw new Error('World changed while awaiting an external action; do not repeat the external effect')
+              if (early && !local?.contains(resolution)) return undefined
               if (action.actionType === 'speak' && resolution.reason === 'SPEECH_RECIPIENT_UNREACHABLE') {
                 rejectedPublication = { action, status: resolution.status, reason: resolution.reason }
               }
@@ -1006,8 +1045,11 @@ export class CharacterTurn {
             }
           }
           let stop: string | undefined
-          const apply = async () => {
-            if (hasDueEffects(this.options)) await settleDueEffects({ ...this.options, signal })
+          const apply = async (early: boolean) => {
+            if (hasDueEffects(this.options)) {
+              if (early) return false
+              await settleDueEffects({ ...this.options, signal })
+            }
             for (const [index, write] of writes.entries()) {
               if (stop) {
                 receipts.push({ status: 'skipped', reason: stop })
@@ -1039,7 +1081,8 @@ export class CharacterTurn {
                 options.onCommitted?.(asOfWorldSeq!, ownPrefix)
                 receipts.push({ status: 'accepted', kind: 'mind_op' })
               } else {
-                const receipt = await commitAction(write.action, index)
+                const receipt = await commitAction(write.action, index, early)
+                if (!receipt) return false
                 receipts.push({ ...receipt, kind: proposal.ops[index]!.kind })
                 if (receipt.status === 'rejected') stop = receipt.reason ?? 'prior_rejected'
                 else if (write.action.actionType === 'move') stop = 'scene_changed'
@@ -1049,9 +1092,15 @@ export class CharacterTurn {
                 stop ??= 'context_changed'
               }
             }
+            return true
           }
           if (denied.every(Boolean)) for (const reason of denied) receipts.push({ status: 'rejected', reason: reason! })
-          else await decisionOrder().run(apply)
+          else {
+            const write = writes.length === 1 ? writes[0] : undefined
+            const access = write && 'action' in write && local?.permits(write.action) ? local.access : undefined
+            // A wider-than-advertised proposal has not committed anything. Retry under its original priority.
+            if (!(await decisionOrder().run(apply, access))) await decisionOrder().run(apply)
+          }
           publicationFailure = controlledCommitted ? undefined : rejectedPublication
           const last = receipts.findLast(row => row.status !== 'skipped' && row.kind !== 'mind_op')
           const summary: CharacterLoopSubmission = {
@@ -1089,7 +1138,7 @@ export class CharacterTurn {
             checkPrepared()
             if (calls >= (options.maxModelCalls ?? Infinity)) throw new CharacterLoopError('model budget exhausted')
             const request = structuredClone(pendingRequest)
-            decisionOrder()
+            const reserved = decisionOrder()
             decisionId = randomUUID()
             recordExecutionModelObservation({ logicalDecision: true })
             let repaired = false
@@ -1097,25 +1146,29 @@ export class CharacterTurn {
             progress()
             modelFailure = 'provider_failed'
             checkPrepared()
-            const raw = await this.options.decide(
-              { ...request, decisionId },
-              signal,
-              () => {
-                assertLive()
-                if (repaired || calls >= (options.maxModelCalls ?? Infinity) || reserveFormatRetry?.() === false)
-                  return false
-                repaired = true
-                calls += 1
-                progress()
-                return true
-              },
-              () => {
-                checkPrepared()
-                options.beforeModelCall?.()
-                checkPrepared()
-              },
-              checkPrepared,
-            )
+            reserved.thinking(local?.thinking)
+            const raw = await this.options
+              .decide(
+                { ...request, decisionId },
+                signal,
+                () => {
+                  assertLive()
+                  if (repaired || calls >= (options.maxModelCalls ?? Infinity) || reserveFormatRetry?.() === false)
+                    return false
+                  repaired = true
+                  calls += 1
+                  progress()
+                  return true
+                },
+                () => {
+                  checkPrepared()
+                  options.beforeModelCall?.()
+                  checkPrepared()
+                },
+                checkPrepared,
+                authorizedView,
+              )
+              .finally(() => reserved.thinking(undefined))
             modelFailure = undefined
             checkPrepared()
             return raw

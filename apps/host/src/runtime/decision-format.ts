@@ -94,11 +94,18 @@ function proposalIssue(ajv: Ajv, call: ChatCall, schema: WorldJsonObject, raw: W
     })
     if (!branch) return path + '/kind 或 actionType 本步不可用。'
     if (kind === 'express') expressed = true
+    if (kind === 'express' && fields.endTurn === true && index !== value.ops.length - 1)
+      return path + '/endTurn 为 true 时，表达必须是本批最后一项。'
     if (kind === 'world_action' && expressed && !objectValue(branch.properties)?.before)
       return path + '/kind 本步不允许行动前表达。'
     const { op: _op, ...mind } = fields
     const strict = ajv.compile(branch)
     if (!strict({ decision, ...(kind === 'mind_op' ? mind : fields) })) {
+      if (call.actionBindings && kind === 'world_action')
+        return (
+          path +
+          ' 请核对当前行动编号 choice 和对应的参数规则。移动只填 choice，交互须填 choice 和 arguments，禁止修改固定值。'
+        )
       const issues = strict.errors!.filter(e => e.keyword !== 'if' && e.keyword !== 'oneOf')
       return path + ' ' + fieldDiagnostic(issues.find(e => e.keyword !== 'const') ?? strict.errors![0]!)
     }
@@ -231,6 +238,9 @@ export async function decideWithFormatRetry(
     }
     return result
   }
+  if (call.actionBindings && chosen.decision === 'perform')
+    guidance =
+      '请核对 actionType 和当前行动编号。parameters 里移动只填 choice，交互须填 choice 和 arguments，禁止修改固定值。'
   const revised: ChatCall = {
     ...call,
     schema: call.historySeqs ? call.schema : (numericBounds(retrySchema) as WorldJsonObject),
@@ -242,7 +252,9 @@ export async function decideWithFormatRetry(
           '上一次返回不符合本次工具 JSON schema。' +
           guidance +
           '上次输出没有执行或发表。' +
-          (call.historySeqs && retrySchema !== call.schema ? '本步修正格式：' + JSON.stringify(retrySchema) : ''),
+          (call.historySeqs && !call.actionBindings && retrySchema !== call.schema
+            ? '本步修正格式：' + JSON.stringify(retrySchema)
+            : ''),
       },
     ],
   }

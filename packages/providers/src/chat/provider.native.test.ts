@@ -1,0 +1,87 @@
+import { expect, it } from 'vitest'
+import { gatewayTurnCall } from '../llm/gateway-turn-call.ts'
+import { ActionMenu } from './action-menu.ts'
+import { createChatProvider, type ChatProviderOptions } from './provider.ts'
+
+async function decide(
+  calls: Array<[string, string]>,
+  options: Partial<ChatProviderOptions> = {},
+  numbered = true,
+  custom = false,
+) {
+  const bodies: Array<{ tool_choice: string; thinking?: object; tools: { function: { name: string } }[] }> = []
+  const provider = createChatProvider({
+    endpoint: new URL('https://api.deepseek.com/chat/completions'),
+    model: 'deepseek-flash',
+    apiKey: 'fixture',
+    ...options,
+    fetch: async (_, init) => {
+      bodies.push(JSON.parse(String(init?.body)))
+      const tool_calls = calls.map(([name, args], index) => ({
+        index,
+        id: 'call_' + index,
+        type: 'function',
+        function: { name, arguments: args },
+      }))
+      const chunk = {
+        id: 'fixture',
+        choices: [{ index: 0, delta: { role: 'assistant', tool_calls }, finish_reason: 'tool_calls' }],
+      }
+      return new Response('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n', {
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    },
+  })
+  const context = {
+    character: { characterId: 'actor' },
+    affordances: [],
+    ...(custom
+      ? { turnQueries: [{ name: 'abstain', schema: { type: 'object', properties: {} }, description: 'custom' }] }
+      : {}),
+  }
+  const call = gatewayTurnCall(
+    { continuation: false, toolProtocolMode: 'native_multi', context },
+    numbered ? new ActionMenu() : undefined,
+  )
+  const payload = await provider.decide(call, new AbortController().signal)
+  expect(bodies).toHaveLength(1)
+  const body = bodies[0]!
+  return { body, names: body.tools.map(t => t.function.name), payload }
+}
+
+it('allows an official non-thinking DeepSeek decision to stay silent with a required native tool', async () => {
+  for (const thinkingLevel of [undefined, 'off'] as const) {
+    const { body, names, payload } = await decide([['abstain', '{}']], thinkingLevel ? { thinkingLevel } : {})
+    expect(body).toMatchObject({ tool_choice: 'required', thinking: { type: 'disabled' } })
+    expect(names).toContain('express')
+    expect(names).toContain('abstain')
+    expect(payload).toEqual({ abstain: true, ops: [] })
+  }
+})
+
+it('declines the whole proposal if silence includes data or is mixed with other calls', async () => {
+  expect((await decide([['abstain', '{"text":"hi"}']])).payload).toBeNull()
+  expect(
+    (
+      await decide([
+        ['express', '{}'],
+        ['abstain', '{}'],
+      ])
+    ).payload,
+  ).toBeNull()
+})
+
+it('keeps auto choice for other endpoints, thinking, ordinary requests and custom queries named abstain', async () => {
+  for (const result of [
+    await decide([['move', '{}']], { endpoint: new URL('https://example.invalid/v1/chat/completions') }),
+    await decide([['move', '{}']], { thinkingLevel: 'high' }),
+    await decide([['move', '{}']], {}, false),
+  ]) {
+    expect(result.body.tool_choice).toBe('auto')
+    expect(result.names).not.toContain('abstain')
+  }
+  const custom = await decide([['abstain', '{}']], {}, true, true)
+  expect(custom.body.tool_choice).toBe('auto')
+  expect(custom.names.filter(n => n === 'abstain')).toHaveLength(1)
+  expect(custom.payload).not.toEqual({ abstain: true, ops: [] })
+})

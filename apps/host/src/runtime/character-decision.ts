@@ -36,6 +36,10 @@ export interface DecisionParts {
   readonly simulate: (request: CharacterTurnRequest) => unknown
   /** Called before each model call; throws when the round has no calls left. */
   readonly checkPrepared?: () => void
+  readonly offsceneSend?: (
+    call: ChatCall,
+    dispatch: (signal: AbortSignal) => Promise<WorldJsonValue>,
+  ) => Promise<WorldJsonValue>
   readonly spendCall: () => void
   readonly trace: (characterId: string, request: CharacterTurnRequest, source: 'model' | 'script', raw: unknown) => void
 }
@@ -73,7 +77,8 @@ export async function runDecision(
     if (simulated !== undefined) return simulated as WorldJsonValue
     signal.throwIfAborted()
     parts.spendCall()
-    const send = () => llm.send(characterId, call, request, signal)
+    const dispatch = async (owner: AbortSignal) => (await llm.send(characterId, call, request, owner)) as WorldJsonValue
+    const send = () => (parts.offsceneSend ? parts.offsceneSend(call, dispatch) : dispatch(signal))
     return (await (call.toolProtocolMode
       ? withTurnDispatch(signal, parts.checkPrepared, send)
       : send())) as WorldJsonValue

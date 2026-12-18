@@ -5,6 +5,8 @@ import { objectValue } from './value.ts'
 import type { ChatCall } from './wire.ts'
 
 export type ToolProtocolMode = 'legacy_single' | 'batch_single' | 'native_multi'
+export const nativeReminder =
+  '只用原生工具，正文不写对白或工具。direct/private 限当前 scene.people 中的他人。沉默单独用 abstain 工具，若无则只回复 abstain。'
 export function toolProtocolMode(value: unknown): ToolProtocolMode {
   if (value === undefined) return 'legacy_single'
   if (value === 'legacy_single' || value === 'batch_single' || value === 'native_multi') return value
@@ -39,9 +41,14 @@ export function proposalCall(
   })
   const queries = (context.turnQueries ?? []) as ToolSpec[]
   const tools = [
-    tool('express', '按顺序表达，共用同一受众。', properties, ['segments'], ['scope', 'addresseeIds']),
-    tool('move', '请求移动到可达的地点。', parameters, ['locationId']),
-    tool('interact', '请求执行一个可用交互。', parameters, ['targetRef', 'bindingId', 'definitionRef', 'arguments']),
+    tool('express', '按顺序表达，共用同一受众。', properties, ['segments'], ['scope', 'addresseeIds', 'endTurn']),
+    tool('move', '请求移动到可达的地点。', parameters, [flat.actionBindings ? 'choice' : 'locationId']),
+    tool(
+      'interact',
+      '请求执行一个可用交互。',
+      parameters,
+      flat.actionBindings ? ['choice', 'arguments'] : ['targetRef', 'bindingId', 'definitionRef', 'arguments'],
+    ),
     ...(properties.habitId
       ? [tool('retire_habit', '私下停用自己的习惯。', properties, ['habitId'], ['expectedVersion', 'reason'])]
       : []),
@@ -157,25 +164,18 @@ export function turnTranscript(signal: AbortSignal, owner: string, call: ChatCal
     ? call.messages.at(-1)
     : (call.messages.find((_, i) => call.inspection?.sources[i]?.source === 'context') ??
       call.messages.findLast(m => m.role === 'user'))
-  // A frozen repair re-renders the original user block against the complete
-  // retry payload; the correction and all opaque tool traffic stay in order.
-  const repairIndex = call.historySeqs && call.formatRepair ? state.messages.findLastIndex(m => m.role === 'user') : -1
-  const original = call.messages.find((_, i) => call.inspection?.sources[i]?.source === 'context')
   return {
-    history:
-      repairIndex >= 0 && original
-        ? state.messages.with(repairIndex, { role: 'user', content: original.content, timestamp: 0 })
-        : state.messages,
+    history: state.messages,
     check: activation?.check,
-    append(message: AssistantMessage, frozenContent?: string) {
+    append(message: AssistantMessage) {
       signal.throwIfAborted()
       state.pending = message.content.filter(block => block.type === 'toolCall')
-      if (repairIndex >= 0 && frozenContent)
-        state.messages[repairIndex] = { role: 'user', content: frozenContent, timestamp: 0 }
-      if (user)
+      // Frozen turns always supply the complete authorized window on the next step.
+      // Retain signed assistant traffic and tool receipts, never superseded user snapshots.
+      if (user && !call.historySeqs)
         state.messages.push({
           role: 'user',
-          content: call.formatRepair ? user.content : (frozenContent ?? user.content),
+          content: user.content,
           timestamp: 0,
         })
       state.messages.push(message)

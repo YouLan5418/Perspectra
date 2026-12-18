@@ -82,7 +82,7 @@ it.each(['dynamic-scheduling', 'autonomy-scheduling', 'scripted-performance'])(
             parameters: {},
             requestId: 'loop-activity',
           })
-        : await runtime.submit(pack === 'dynamic-scheduling' ? MOVE : '你好')
+        : await runtime.submit('你好')
     expect(state.error).toBeFalsy()
     expect(actors.length).toBeGreaterThan(0)
     if (pack === 'autonomy-scheduling') expect(actors).toContain('character:friend')
@@ -136,7 +136,7 @@ it('attributes a loop bug to the selected plugin and keeps the player input', as
       },
     }),
   })
-  const state = await runtime.submit(MOVE)
+  const state = await runtime.submit('有人在吗？')
   expect(state.error).toBe(true)
   expect(state.notice).toContain('broken-loop')
   expect(state.transcript.some(line => line.player)).toBe(true)
@@ -172,7 +172,7 @@ it('attributes a format retry callback failure to its loop without leaking priva
       llm: { id: 'invalid-answer', version: '1.0.0', open: async () => ({ send: async () => ({}) }) },
     },
   })
-  const state = await runtime.submit(MOVE)
+  const state = await runtime.submit('有人在吗？')
   expect(failures.length).toBeGreaterThan(0)
   for (const failure of failures) {
     expect(failure).toBeInstanceOf(PluginFaultError)

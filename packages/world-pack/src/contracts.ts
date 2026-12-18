@@ -332,7 +332,8 @@ export interface WorldPackOpenLoopSourceV2 extends WorldPackCognitionBasisSource
   readonly saliencePermille: number
   readonly status: OpenLoopStatus
 }
-export interface WorldPackCharacterCognitionSourceV2 extends WorldJsonObject {
+export type WorldPackCharacterCognitionSourceV2 = WorldJsonObject & {
+  readonly initialAttention?: readonly string[]
   readonly characterId: CharacterId
   readonly observations: readonly WorldPackInitialObservationSourceV2[]
   readonly claims: readonly WorldPackClaimSourceV2[]

@@ -65,6 +65,19 @@ async function setup(protocol: ProviderProtocol, mode: ToolProtocolMode, answer:
   }
 }
 
+it('repairs a premature endTurn before any operation and preserves a valid choice', async () => {
+  let first = true
+  const f = await setup('openai', 'native_multi', () => {
+    const calls = [{ name: 'express', args: { ...expression, endTurn: true } }]
+    if (!first) return { calls }
+    first = false
+    return { calls: [...calls, { name: 'move', args: { locationId: 'room' } }] }
+  })
+  expect(await f.decide()).toMatchObject({ ops: [{ kind: 'express', endTurn: true }] })
+  expect(f.calls).toHaveLength(2)
+  expect(JSON.stringify(f.calls[1]!.body.messages)).toContain('最后一项')
+})
+
 it.each(['openai', 'anthropic', 'google'] as const)(
   'closes every native call and keeps %s transcript private',
   async protocol => {

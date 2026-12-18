@@ -1,4 +1,5 @@
 import { toolProtocolMode } from '../chat/turn-proposal.ts'
+import { ActionMenu, expandActionChoices } from '../chat/action-menu.ts'
 import { transportSend } from './transport.ts'
 import {
   characterTurnCall,
@@ -44,6 +45,7 @@ export function officialLlmProvider(
     version: '1.0.0',
     open: async world => {
       const { cast } = world
+      const menus = new Map<string, ActionMenu>()
       const transport = options.transport
       const models = transport
         ? undefined
@@ -92,16 +94,20 @@ export function officialLlmProvider(
             projected.context.activity !== undefined || transport?.id === 'lens-scripted-transport'
               ? 'legacy_single'
               : toolProtocolMode(connection.toolProtocolMode)
-          const freeze = !!options.epoch && !transport && projected.context.activity === undefined
+          let menu: ActionMenu | undefined
+          if (options.epoch && !transport && projected.context.activity === undefined) {
+            menu = menus.get(characterId) ?? new ActionMenu()
+            menus.set(characterId, menu)
+          }
           const prepared = presetCall(
             mode !== 'legacy_single' && (!transport || mode === 'batch_single')
-              ? gatewayTurnCall({ ...projected, toolProtocolMode: mode }, freeze)
+              ? gatewayTurnCall({ ...projected, toolProtocolMode: mode }, menu)
               : (
                     transport
                       ? transport.instance.schemaMode === 'gateway'
-                      : freeze || models!.protocols.get(characterId) !== 'google'
+                      : menu || models!.protocols.get(characterId) !== 'google'
                   )
-                ? gatewayTurnCall(projected, freeze)
+                ? gatewayTurnCall(projected, menu)
                 : characterTurnCall(projected),
             preset,
             projected,
@@ -123,8 +129,9 @@ export function officialLlmProvider(
             ? await sendFor(characterId)!(characterId, call as ChatCall, portrayal.presets.get(characterId)!, signal)
             : await providerFor(characterId).decide(call as ChatCall, signal)
           if (call.purpose === 'reflection') return raw
+          const bindings = (call as ChatCall).actionBindings
           return presetOutput(
-            raw as WorldJsonValue,
+            bindings ? expandActionChoices(raw as WorldJsonValue, bindings) : (raw as WorldJsonValue),
             portrayal.presets.get(characterId)!,
             signal,
             request.context.expressionPolicy as WorldJsonObject | undefined,

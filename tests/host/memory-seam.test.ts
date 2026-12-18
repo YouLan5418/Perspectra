@@ -69,7 +69,7 @@ it('calls the configured memory provider around each decision and closes it', as
       close: () => void closed++,
     }),
   )
-  await runtime.submit(MOVE)
+  await runtime.submit('有人在吗？')
   expect(contexts.length).toBeGreaterThan(0)
   expect(JSON.stringify(contexts[0])).toContain('记得雨天')
   await runtime.close()
@@ -108,7 +108,7 @@ it('keeps player input and continues the next round when project throws', async 
       },
     }),
   )
-  const failed = await runtime.submit(MOVE)
+  const failed = await runtime.submit('有人在吗？')
   expect(failed.error).toBe(true)
   expect(failed.notice).toContain('插件 test-memory 出错')
   expect(failed.notice).not.toContain('official-context-memory')
@@ -347,7 +347,7 @@ it('attributes a new wrapper failure to the wrapper after it catches a memory fa
       ],
     },
   })
-  const state = await runtime.submit(MOVE)
+  const state = await runtime.submit('有人在吗？')
   expect(state.notice).toContain('插件 official-context-memory 出错')
 })
 

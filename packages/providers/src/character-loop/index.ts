@@ -40,6 +40,7 @@ export const officialCharacterLoop: CharacterLoopInstance = {
         exhausted?: boolean
         controlledAttempts?: number
         needsDecision?: boolean
+        endTurn?: boolean
       }
       if (submitted.readStep) {
         if (submitted.exhausted) return 'budget_exhausted'
@@ -62,7 +63,12 @@ export const officialCharacterLoop: CharacterLoopInstance = {
       }
       if (submitted.decision === 'perform' && !submitted.controlledCommitted) return 'failed'
       if (submitted.decision === 'publish') {
-        if (submitted.status === 'accepted' && canContinueAfterPublish && modelCallLimit - activation.calls >= 2) {
+        if (
+          submitted.status === 'accepted' &&
+          !submitted.endTurn &&
+          canContinueAfterPublish &&
+          modelCallLimit - activation.calls >= 2
+        ) {
           afterPublication = true
           continue
         }

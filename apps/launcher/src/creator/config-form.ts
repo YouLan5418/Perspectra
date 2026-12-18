@@ -162,6 +162,7 @@ const setupLabels: Record<string, string> = {
   compact: '精简',
   standard: '标准',
   deep: '深入',
+  initialAttention: '初始关注（仅 NPC，每条写一件值得留意的事）',
   observations: '观察',
   claims: '判断',
   goals: '目标',

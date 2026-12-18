@@ -9,6 +9,7 @@ import { WorldStore } from '@perspectra/core/store'
 import { afterEach, expect, it, vi } from 'vitest'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
+import { movementAttention, watchMovement } from '../support/watch-movement.ts'
 
 const roots: string[] = [],
   servers: Server[] = [],
@@ -79,7 +80,7 @@ it('adds to the context a character decides on, in load order', async () => {
       'b',
     ),
   ])
-  await runtime.submit(MOVE)
+  await runtime.submit('有人在吗？')
   expect(seen).toBe('下雨')
   expect(contexts[0]).toMatchObject({ weather: '下雨', mood: '安静' })
 })
@@ -150,7 +151,7 @@ it('fails the round when a decision implementation throws, and keeps the input',
       },
     }),
   ])
-  const failed = await runtime.submit(MOVE)
+  const failed = await runtime.submit('有人在吗？')
   expect(failed.error).toBe(true)
   expect(failed.transcript.some(line => line.player)).toBe(true)
   fail = false
@@ -197,10 +198,12 @@ it('opens and closes implementations for each regeneration candidate', async () 
 })
 
 it('schedules serially while an implementation declares serial', async () => {
-  const free = await start([provider({})])
+  const free = await start([provider({})], { attention: movementAttention })
+  await watchMovement(free.runtime, ['character:companion', 'character:friend'])
   await free.runtime.submit(MOVE)
   expect(free.timing.peak).toBeGreaterThan(1)
-  const serial = await start([provider({ serial: true })])
+  const serial = await start([provider({ serial: true })], { attention: movementAttention })
+  await watchMovement(serial.runtime, ['character:companion', 'character:friend'])
   await serial.runtime.submit(MOVE)
   expect(serial.timing.peak).toBe(1)
 })

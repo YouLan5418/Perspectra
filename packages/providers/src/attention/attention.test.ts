@@ -12,6 +12,23 @@ const input = {
   current: () => true,
 }
 
+it('matches an authored phrase or two distinct terms locally without a reviewer', async () => {
+  const embedding = { encode: vi.fn() }
+  const scan = createAttention({ embedding })
+  const check = (text: string) =>
+    scan({
+      ...input,
+      text,
+      rules: [{ sentinelId: 'plant', keywords: [], queryText: '幼苗缺水，需要照看', summary: '植物' }],
+    })
+  expect((await check('有人进了教室')).ruleIds).toEqual([])
+  expect((await check('幼苗，幼苗')).ruleIds).toEqual([])
+  expect((await check('幼苗，缺。水。')).ruleIds).toEqual([])
+  expect((await check('窗台的幼苗好像缺水了')).ruleIds).toEqual(['plant'])
+  expect((await check('幼苗缺水，需要照看')).ruleIds).toEqual(['plant'])
+  expect(embedding.encode).not.toHaveBeenCalled()
+})
+
 it('short circuits hard matches before both stages', async () => {
   const reviewer = { decide: vi.fn() },
     embedding = { encode: vi.fn() }

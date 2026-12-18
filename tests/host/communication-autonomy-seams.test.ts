@@ -8,8 +8,11 @@ import { AutonomyPolicy } from '@perspectra/providers/scheduler'
 import { officialStatusProvider } from '@perspectra/providers/status'
 import type { AutonomySource, AutonomyInstance, CommunicationInstance, SeamProvider } from '@perspectra/sdk'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
+import { movementAttention, watchMovement } from '../support/watch-movement.ts'
 import { currentLocation, type RulebookResolver, type CompiledWorldManifest } from '@perspectra/core/kernel'
-import { WorldStore } from '@perspectra/core/store'
+import { WorldStore, WriterLeaseService } from '@perspectra/core/store'
+import { inspectMind, retireSentinel } from '@perspectra/core'
+import { brandId, hashWorldJson } from '@perspectra/sdk/contracts'
 import type { HostSeams } from '../../apps/host/src/official-bundle.ts'
 import { loadHostPlugins, type HostPlugins } from '../../apps/host/src/host-plugins.ts'
 import { PluginFaultError } from '../../apps/host/src/runtime/plugin-runtime.ts'
@@ -284,7 +287,7 @@ function conversationPack(channels?: readonly string[]) {
 async function start(
   plugins: Partial<HostSeams> = {},
   packPath = pack(),
-  options: Pick<Parameters<typeof WorldHostRuntime.create>[0], 'serialScheduling' | 'playSettings'> = {},
+  options: Pick<Parameters<typeof WorldHostRuntime.create>[0], 'serialScheduling' | 'playSettings' | 'attention'> = {},
   decide: (input: WorldJsonObject) => unknown = input =>
     Array.isArray(input.evidence) ? { updates: [] } : { decision: 'abstain' },
 ) {
@@ -320,6 +323,149 @@ async function start(
       runtime.submit('/message ' + JSON.stringify({ recipientId: 'character:friend', text: '门外的传闻' })),
   }
 }
+
+function initialAttentionPack(id: string, interests: string[]) {
+  const path = pack(false)
+  const file = join(path, 'cognition.json')
+  const data = JSON.parse(readFileSync(file, 'utf8'))
+  data.characters.find((c: { characterId: string }) => c.characterId === id).initialAttention = interests
+  writeFileSync(file, JSON.stringify(data))
+  return path
+}
+
+it('rejects player attention before starting a world', async () => {
+  await expect(start({}, initialAttentionPack('character:player', ['不应安装']))).rejects.toThrow(/NPC/)
+})
+
+it('starts with private attention, preserves ordinary movement and never reseeds a retired interest', async () => {
+  const actor = brandId('character:companion', 'CharacterId')
+  const summary = '私人关注：location:front-room'
+  const packPath = initialAttentionPack(actor, [summary, '保密暗号白芍'])
+  const f = await start({}, packPath)
+  const file = join(f.runtime.dataDirectory, 'world.sqlite')
+  const store = new WorldStore(file)
+  const leases = new WriterLeaseService(file)
+  const input = { store, leases, address: f.runtime.address }
+  const read = () => inspectMind(input, store.readEvents(input.address), actor)
+  try {
+    const rules = read().sentinels
+    expect(rules.map(r => r.summary)).toEqual([summary, '保密暗号白芍'])
+    expect(
+      f
+        .events()
+        .filter(e => e.eventType === 'character.mind-policy')
+        .map(e => e.tick),
+    ).toEqual([0, 0])
+    const locked = store.readManifest(input.address)!
+    const forged = store
+      .readEvents(input.address)
+      .filter(e => e.eventType === 'character.mind-policy')
+      .map(({ eventType, eventVersion, data }) => ({
+        eventType,
+        eventVersion,
+        data: { ...(data as WorldJsonObject), summary: '替换后的内容' },
+      }))
+    expect(() =>
+      store.activateBranch({
+        ...locked,
+        address: input.address,
+        transactionId: brandId('tampered', 'TransactionId'),
+        roundId: brandId('tampered', 'InteractionRoundId'),
+        correlationId: 'tampered',
+        genesisEvents: forged,
+        genesisHash: hashWorldJson('world-genesis-plan', forged),
+      }),
+    ).toThrow('owned by the core')
+    await retireSentinel(input, actor, rules[1]!.sentinelId, 1)
+    await f.runtime.close()
+    const server = await startFakeProvider('openai', input => {
+      f.requests.push(JSON.parse(input.userText))
+      return { tool: { decision: 'abstain' } }
+    })
+    servers.push(server)
+    const runtime = await WorldHostRuntime.create({
+      dataDirectory: f.runtime.dataDirectory,
+      packPath,
+      models: fakeModels(server.endpoint),
+    })
+    runtimes.push(runtime)
+    expect(read().sentinels.map(r => r.retired)).toEqual([false, true])
+    expect(f.events().filter(e => e.eventType === 'character.mind-policy')).toHaveLength(3)
+    const result = await runtime.submit('/act move {"locationId":"location:back-room"}')
+    expect(result.error).toBe(false)
+    expect(f.requests).toHaveLength(1)
+    expect(f.requests[0]?.context).toMatchObject({
+      character: { characterId: actor },
+      mindPolicies: { activeSentinels: [{ summary }] },
+    })
+    expect(JSON.stringify(f.requests)).not.toContain('保密暗号白芍')
+    expect(JSON.stringify(result.transcript)).not.toContain('私人关注')
+    await runtime.submit('有人吗？')
+    expect(f.requests.at(-1)?.context).toMatchObject({ character: { characterId: 'character:friend' } })
+    expect(JSON.stringify(f.requests.at(-1))).not.toContain('私人关注')
+    store.verifyBranchIntegrity(input.address)
+  } finally {
+    leases.close()
+    store.close()
+  }
+})
+
+it('records both sides of a player move without a scene-wide reaction', async () => {
+  const f = await start({}, pack(false))
+  expect((await f.runtime.submit('/act move {"locationId":"location:back-room"}')).error).toBe(false)
+  expect(f.requests).toHaveLength(0)
+  const movement = (id: string) => {
+    const event = f
+      .events()
+      .findLast(
+        e =>
+          e.eventType === 'observation.upsert' &&
+          ((e.data as WorldJsonObject).value as WorldJsonObject).observerId === id,
+      )!
+    const data = event.data as WorldJsonObject
+    expect(data.sceneReaction).toBe(false)
+    return ((data.value as WorldJsonObject).content as WorldJsonObject).movement
+  }
+  expect(movement('character:companion')).toEqual({
+    characterId: 'character:player',
+    fromLocationId: 'location:front-room',
+  })
+  expect(movement('character:friend')).toEqual({ characterId: 'character:player', toLocationId: 'location:back-room' })
+  await f.runtime.submit('刚才看见我了吗？')
+  expect(f.requests[0]?.context).toMatchObject({ character: { characterId: 'character:friend' } })
+})
+
+it.each([true, false])(
+  'keeps player moves observable and wakes only matching watchers (serial=%s)',
+  async serialScheduling => {
+    const f = await start({}, pack(false), {
+      serialScheduling,
+      attention: movementAttention,
+    })
+    const move = (id: string) => f.runtime.submit('/act move ' + JSON.stringify({ locationId: id }))
+    const companion = 'character:companion'
+    // Both watch the front room. Only the witness there can see that endpoint.
+    await watchMovement(f.runtime, [companion, 'character:friend'], 'location:front-room')
+    for (const [dest, endpoint] of [
+      ['location:back-room', 'fromLocationId'],
+      ['location:front-room', 'toLocationId'],
+    ] as const) {
+      const count = f.requests.length
+      expect((await move(dest)).error).toBe(false)
+      expect(f.requests).toHaveLength(count + 1)
+      expect(f.requests.at(-1)?.context).toMatchObject({
+        character: { characterId: companion },
+        stimulus: [
+          expect.objectContaining({
+            content: expect.objectContaining({
+              movement: { characterId: 'character:player', [endpoint]: 'location:front-room' },
+            }),
+          }),
+        ],
+      })
+    }
+  },
+)
 
 it.each([false, true])('counts committed player messages only when enabled (enabled=%s)', async enabled => {
   const f = await start({}, conversationPack(enabled ? ['message'] : undefined), {}, request => {

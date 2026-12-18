@@ -778,7 +778,17 @@ function parseCharacterCognition(value: unknown, file: string, at: string): Worl
   exactKeys(
     record,
     ['characterId'],
-    ['observations', 'claims', 'goals', 'relationships', 'affects', 'innerTensions', 'commitments', 'openLoops'],
+    [
+      'observations',
+      'claims',
+      'goals',
+      'relationships',
+      'affects',
+      'innerTensions',
+      'commitments',
+      'openLoops',
+      'initialAttention',
+    ],
     file,
     at,
   )
@@ -791,6 +801,15 @@ function parseCharacterCognition(value: unknown, file: string, at: string): Worl
       parse(entry, file, pointer(fieldAt, index)),
     )
   }
+  const attentionAt = pointer(at, 'initialAttention')
+  const initialAttention = optionalArrayAt(record.initialAttention, file, attentionAt).map((item, index) => {
+    const path = pointer(attentionAt, index)
+    const text = textAt(item, file, path)
+    if (!text || [...text].length > 240)
+      failWorldPackContract('PACK_SOURCE_INVALID', file, path, 'initial attention must be 1-240 characters')
+    return text
+  })
+  unique(initialAttention, file, attentionAt)
   const observations = parseRecords('observations', parseCognitionObservation)
   const claims = parseRecords('claims', parseCognitionClaim)
   const goals = parseRecords('goals', parseCognitionGoal)
@@ -808,6 +827,7 @@ function parseCharacterCognition(value: unknown, file: string, at: string): Worl
   )
   return {
     characterId: idAt(record.characterId, file, pointer(at, 'characterId'), 'CharacterId'),
+    ...(initialAttention.length ? { initialAttention } : {}),
     observations,
     claims,
     goals,

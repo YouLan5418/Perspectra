@@ -50,6 +50,26 @@ const take = {
   },
 }
 
+it.each([true, false])('uses the publication choice for this activation only (batch=%s)', async batch => {
+  let calls = 0
+  const f = fixture(
+    async request => {
+      calls++
+      if (request.afterPublication) return { decision: 'abstain' }
+      const endTurn = calls === 1
+      return batch
+        ? { ops: [{ kind: 'express', segments: repairedSpeech.segments, endTurn }] }
+        : { ...repairedSpeech, endTurn }
+    },
+    [],
+    { continueAfterPublish: true },
+  )
+  expect(await f.turn.run(npc, { maxModelCalls: 3 })).toMatchObject({ status: 'published', calls: 1 })
+  expect(JSON.stringify(f.store.readEvents(f.address))).not.toContain('endTurn')
+  expect(await f.turn.run(npc, { maxModelCalls: 3 })).toMatchObject({ status: 'abstained', calls: 2 })
+  expect(calls).toBe(3)
+})
+
 it('continues from a committed expression to one action and its result within three calls', async () => {
   let calls = 0
   const f = fixture(

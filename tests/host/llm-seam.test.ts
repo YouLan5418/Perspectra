@@ -73,7 +73,7 @@ it('sends the default call through a third-party model channel', async () => {
       },
     }),
   )
-  const state = await runtime.submit(MOVE)
+  const state = await runtime.submit('有人在吗？')
   expect(calls.length).toBeGreaterThan(0)
   expect(calls[0]!.characterId).toMatch(/^character:/)
   expect(calls[0]!.call.messages.length).toBeGreaterThan(0)
@@ -92,7 +92,7 @@ it('keeps player input when send throws and continues the next round', async () 
       },
     }),
   )
-  const failed = await runtime.submit(MOVE)
+  const failed = await runtime.submit('有人在吗？')
   expect(failed.error).toBe(true)
   fail = false
   const next = await runtime.submit('你好')
@@ -142,7 +142,7 @@ it('uses prepare when the channel provides it', async () => {
       },
     }),
   )
-  await runtime.submit(MOVE)
+  await runtime.submit('有人在吗？')
   expect(sent[0]!.messages).toEqual([{ role: 'user', content: '自己的提示 true' }])
 })
 
@@ -626,7 +626,7 @@ it('reports an opaque transport format repair as two sends with unknown HTTP and
     serialScheduling: true,
     executionBudget: { maxActivations: 1 },
   })
-  const state = await runtime.submit(MOVE)
+  const state = await runtime.submit('有人在吗？')
   expect(sends).toBe(2)
   expect(state.debug.execution).toMatchObject({
     usage: {

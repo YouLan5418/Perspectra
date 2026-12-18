@@ -1,3 +1,4 @@
+import { movementAttention, watchMovement } from '../support/watch-movement.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -110,10 +111,12 @@ it('closes the frozen G1 combination: hand contact, shared key, two NPCs and two
     await new Promise<void>(ready => server.listen(0, '127.0.0.1', () => ready()))
     const port = (server.address() as { port: number }).port
     runtime = await WorldHostRuntime.create({
+      attention: movementAttention,
       dataDirectory: root,
       packPath: resolve('examples/world-packs/prototype-g1'),
       models: fakeModels(`http://127.0.0.1:${port}/api/chat`, 'openai', 'fixture'),
     })
+    await watchMovement(runtime, ['character:companion', 'character:friend'])
     const submit = async (next: string, text: string) => {
       stage = next
       const state = await runtime!.submit(text)

@@ -1,3 +1,4 @@
+import { movementAttention, watchMovement } from '../support/watch-movement.ts'
 import { officialCharacterLoop } from '@perspectra/providers/character-loop'
 import { createRuntimeWithCore } from '../support/core-memory-options.ts'
 import type { Server } from 'node:http'
@@ -226,6 +227,7 @@ async function fixture(
   await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
   const options = {
     packPath,
+    ...(script === 'noHook' ? { attention: movementAttention } : {}),
     dataDirectory: data,
     models: fakeModels('http://127.0.0.1:' + (server.address() as { port: number }).port + '/v1/chat/completions'),
     timeoutMs: 5000,
@@ -478,6 +480,7 @@ for (const provider of ['ollama', 'local'] as const) {
   for (const c of rejections) {
     it(`${c.name} is rejected back to the thief without any status commit (${provider})`, async () => {
       const f = await fixture(provider, 'noHook')
+      if (c.move) await watchMovement(f.runtime, [THIEF])
       let headAtRequest: number | undefined,
         attempted = false
       const continuations: WorldJsonObject[] = []

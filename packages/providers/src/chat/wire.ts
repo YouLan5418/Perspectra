@@ -18,7 +18,10 @@ export const attentionGrants = new WeakMap<ChatCall, () => boolean>()
 
 /** One prepared call: the messages to send, the JSON Schema the answer is bound to, and what to ask for. */
 export interface ChatCall {
+  /** Private to one prepared decision, including its format retry. Never transmitted. */
+  readonly actionBindings?: import('./action-menu.ts').ActionBindings
   readonly historySeqs?: readonly number[]
+  readonly stimulusSeqs?: readonly (number | null)[]
   readonly formatRepair?: boolean
   readonly toolProtocolMode?: 'native_multi' | 'batch_single'
   readonly tools?: readonly import('./turn-proposal.ts').ToolSpec[]

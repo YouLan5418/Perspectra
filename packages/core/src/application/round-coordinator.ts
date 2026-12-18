@@ -919,7 +919,9 @@ export class RoundCoordinator {
         actorId: item.action.actorId,
         actionType: item.action.actionType,
         status: resolution.status,
-        ...(item.sourceRole === 'player' && item.action.actionType === 'interact' && resolution.sceneReaction === false
+        // Suppress only the automatic scene reaction. Attention and explicit triggers still see the move.
+        ...(item.sourceRole === 'player' &&
+        (ownMove || (item.action.actionType === 'interact' && resolution.sceneReaction === false))
           ? { sceneReaction: false }
           : {}),
         skipped,

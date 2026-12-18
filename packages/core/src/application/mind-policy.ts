@@ -164,6 +164,16 @@ function decisionSummaries(habits: ReturnType<typeof visiblePolicies>) {
 
 export function mindContext(input: BranchInput, events: readonly StoredWorldEvent[], actorId: CharacterId) {
   const activeHabits = decisionSummaries(visiblePolicies(input, events, actorId))
+  const rules = sentinelPolicies(events).get(actorId)?.rules
+  // Observation-derived rules belong to the scanner. Only authored defaults are also character context.
+  const defaults = rules ? [...rules.values()].filter(rule => !rule.sourceRefs.length && !rule.retired) : []
+  if (defaults.length) {
+    const revoked = input.store.revokedSources(input.address, events.at(-1)!.seq)
+    const activeSentinels = defaults.flatMap(({ sourceSeq, sentinelId, version, summary }) =>
+      revoked.has(sourceSeq) ? [] : [{ sentinelId, version, summary }],
+    )
+    if (activeSentinels.length) return { mindPolicies: { activeHabits, activeSentinels } }
+  }
   return activeHabits.length ? { mindPolicies: { activeHabits } } : {}
 }
 

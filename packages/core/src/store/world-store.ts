@@ -1,3 +1,4 @@
+import { initialAttentionEvents } from './initial-attention.ts'
 import { extendSources } from './projection.ts'
 import { packRecord, unpackRecord } from './sqlite.ts'
 import { DatabaseSync } from 'node:sqlite'
@@ -555,7 +556,13 @@ export class WorldStore {
     assertManifestEvents(request.manifest, request.genesisEvents)
     if (request.genesisEvents.some(event => event.eventType === clockEvent))
       throw new TypeError('Genesis starts at logical time zero')
-    if (request.genesisEvents.some(event => event.eventType === mindPolicyEvent))
+    // Only the exact defaults reconstructed by Core from the locked pack can enter Genesis.
+    const policies = request.genesisEvents.filter(event => event.eventType === mindPolicyEvent)
+    const initial = initialAttentionEvents(request.manifest)
+    if (
+      policies.length !== initial.length ||
+      (initial.length && hashWorldJson('initial-attention', policies) !== hashWorldJson('initial-attention', initial))
+    )
       throw new TypeError('mind policy is owned by the core')
     if (request.genesisEvents.some(event => event.eventType === deferredEvent))
       throw new TypeError('deferred work is owned by the core')

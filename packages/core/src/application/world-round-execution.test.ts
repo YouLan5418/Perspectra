@@ -6,6 +6,7 @@ import { brandId, playerRoundNumber, type FaultInjector, type WorldJsonObject } 
 import { FrozenInteractionRulebook, WorldBootstrap } from '@perspectra/core/kernel'
 import { WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import { basicInteractionPackage, frozenInteractionWorld } from '../../../../tests/fixtures/frozen-interaction-world.ts'
+import { inOrder, orderProjection, reserveOrder } from './logical-order.ts'
 import {
   advanceLogicalTime,
   registerDueEffect,
@@ -52,6 +53,96 @@ function fixture(faultInjector?: FaultInjector) {
   }
   return { path, ...input, input, before, effects }
 }
+
+it('keeps one writer through an async local commit, including when the committing actor is cancelled', async () => {
+  const { input } = fixture()
+  const turn = {}
+  const stop = new AbortController()
+  const first = reserveOrder(input)
+  first.thinking({ turn, resources: new Set(['place:front']) })
+  const second = reserveOrder(input, stop.signal)
+  const finish = Promise.withResolvers<void>()
+  const order: string[] = []
+  const writing = second.run(
+    async early => {
+      order.push(early ? 'early' : 'late')
+      await finish.promise
+      order.push('committed')
+    },
+    { turn, resources: new Set(['place:back']) },
+  )
+  expect(order).toEqual(['early'])
+  stop.abort()
+  const resumed = first.run(async () => {
+    order.push('first')
+  })
+  const clock = inOrder(input, async () => {
+    order.push('clock')
+  })
+  await Promise.resolve()
+  expect(order).toEqual(['early'])
+  finish.resolve()
+  await writing
+  await resumed
+  first.release()
+  await clock
+  expect(order).toEqual(['early', 'committed', 'first', 'clock'])
+})
+
+it.each(['place:hall', 'person:witness', 'item:key', 'another turn', 'system', 'projection'])(
+  'preserves dispatch priority at a %s boundary',
+  async boundary => {
+    const { input } = fixture()
+    const turn = {}
+    const first = reserveOrder(input)
+    const resources = new Set(['place:hall', 'person:witness', 'item:key'])
+    if (boundary !== 'system') first.thinking({ turn, resources })
+    const second = reserveOrder(input)
+    const steps: string[] = []
+    const projection =
+      boundary === 'projection'
+        ? orderProjection(input, { current: () => true, flush: async () => {} }, async () => {
+            steps.push('projection')
+          })
+        : undefined
+    const pending = second.run(
+      async early => {
+        steps.push(early ? 'early' : 'second')
+      },
+      { turn: boundary === 'another turn' ? {} : turn, resources: new Set([boundary]) },
+    )
+    await Promise.resolve()
+    expect(steps).toEqual([])
+    await first.run(async () => {
+      steps.push('first')
+    })
+    first.release()
+    await pending
+    second.release()
+    await projection
+    expect(steps).toEqual(boundary === 'projection' ? ['first', 'second', 'projection'] : ['first', 'second'])
+  },
+)
+
+it('wakes the next independent proposal when an older conflicting waiter is cancelled', async () => {
+  const { input } = fixture()
+  const turn = {}
+  const busy = { turn, resources: new Set(['place:busy']) }
+  const first = reserveOrder(input)
+  first.thinking(busy)
+  const stop = new AbortController()
+  const blocked = reserveOrder(input, stop.signal)
+  const pending = blocked.run(async () => {
+    throw new Error('must not write')
+  }, busy)
+  const free = reserveOrder(input)
+  const local = free.run(async early => early, { turn, resources: new Set(['place:quiet']) })
+  stop.abort()
+  await expect(pending).rejects.toBe(stop.signal.reason)
+  await expect(local).resolves.toBe(true)
+  free.release()
+  first.release()
+})
 
 it('commits facts, observations and authority together, and gives a retry its existing authority', async () => {
   const f = fixture()

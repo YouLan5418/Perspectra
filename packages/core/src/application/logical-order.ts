@@ -7,7 +7,16 @@ export interface BranchInput {
   readonly address: WorldAddress
 }
 
-const orders = new WeakMap<object, { next: number; waiting: Map<number, () => void> }>()
+/** Core-owned observations for a single dynamic turn. Undefined means a strict barrier. */
+export interface SceneAccess {
+  readonly turn: object
+  readonly resources: ReadonlySet<string>
+}
+interface Slot {
+  thinking?: SceneAccess | undefined
+  wake?: (() => void) | undefined
+}
+const orders = new WeakMap<object, { waiting: Set<Slot>; writing: boolean }>()
 // Only mounted coordinators participate in handoff. Never evict an arbitrary database writer.
 export const mountedWriter = new WeakMap<object, { yieldWriter(): void }>()
 // A speculative horizon belongs to this mount. Every other ordered user sees
@@ -45,39 +54,67 @@ export async function orderProjection<T>(
   }
 }
 
-/** Reserve synchronously at dispatch. Only adjudication waits. Removing a cancelled middle
- * slot must neither unblock its successor early nor leave it chained to an abandoned model. */
+/** Only a proven local proposal can pass a model still thinking in a disjoint scene.
+ * Every actual writer (including its asynchronous callbacks) remains exclusive. */
 export function reserveOrder({ store, address }: BranchInput, signal?: AbortSignal, coordinator?: object) {
   signal?.throwIfAborted()
   const current = store.runtimeGuard(address, signal)
   const scope = store[branchScope](address)
-  let queue = orders.get(scope)
-  if (!queue) orders.set(scope, (queue = { next: 0, waiting: new Map() }))
+  const queue = orders.get(scope) ?? { waiting: new Set<Slot>(), writing: false }
+  orders.set(scope, queue)
   const { waiting } = queue
+  const slot: Slot = {}
+  function notify() {
+    if (queue.writing) return
+    // A ready waiter is itself a barrier. Only the first one can make progress.
+    for (const other of waiting) {
+      if (other.thinking) continue
+      other.wake?.()
+      return
+    }
+  }
+  function admitted(local: SceneAccess | undefined) {
+    if (queue.writing) return false
+    for (const prior of waiting) {
+      if (prior === slot) return true
+      if (!local || prior.thinking?.turn !== local.turn || hasProjection(scope)) return false
+      for (const resource of local.resources) if (prior.thinking.resources.has(resource)) return false
+    }
+    return false
+  }
   function handoff() {
     const writer = mountedWriter.get(scope)
     if (writer !== coordinator) writer?.yieldWriter()
   }
   // An idle coordinator may still own the lease when a model starts.
   if (!waiting.size) handoff()
-  const logicalOrder = queue.next++
-  const ready = Promise.withResolvers<void>()
-  waiting.set(logicalOrder, ready.resolve)
+  waiting.add(slot)
   let running = false
   function release() {
-    if (running || !waiting.delete(logicalOrder)) return
+    if (running || !waiting.delete(slot)) return
     signal?.removeEventListener('abort', release)
-    ready.resolve()
-    waiting.values().next().value?.()
+    slot.wake?.()
+    notify()
   }
   signal?.addEventListener('abort', release, { once: true })
   return {
     release,
-    async run<T>(work: () => Promise<T>): Promise<T> {
-      if (waiting.keys().next().value !== logicalOrder) await ready.promise
+    thinking(access: SceneAccess | undefined) {
+      slot.thinking = access
+      if (access) notify()
+    },
+    async run<T>(work: (early: boolean) => Promise<T>, local?: SceneAccess): Promise<T> {
+      slot.thinking = undefined
+      while (waiting.has(slot) && !admitted(local)) {
+        await new Promise<void>(wake => {
+          slot.wake = wake
+        })
+        slot.wake = undefined
+      }
       signal?.throwIfAborted()
-      if (!waiting.has(logicalOrder)) throw new Error('logical order already released')
-      running = true
+      if (!waiting.has(slot)) throw new Error('logical order already released')
+      const early = waiting.values().next().value !== slot
+      running = queue.writing = true
       try {
         if (!current()) throw new Error('branch runtime expired')
         handoff()
@@ -86,10 +123,11 @@ export function reserveOrder({ store, address }: BranchInput, signal?: AbortSign
           await projection.flush()
           if (!current()) throw new Error('branch runtime expired')
         }
-        return await work()
+        return await work(early)
       } finally {
-        running = false
+        running = queue.writing = false
         if (signal?.aborted) release()
+        else notify()
       }
     },
   }

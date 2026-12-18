@@ -128,6 +128,7 @@ export class AutonomyRuntime {
     playerId: string,
     afterSeq: number,
     beforeSeq: number,
+    resume?: (id: string) => boolean,
   ): AutonomousRole[] {
     if (!this.roles.some(role => role.triggers.some(trigger => !('statusKey' in trigger)))) return []
     const events = store.readEvents(address, beforeSeq)
@@ -212,12 +213,19 @@ export class AutonomyRuntime {
       selected.some(id => !this.roles.some(role => role.characterId === id))
     )
       throw new TypeError('自主机制选择了未声明角色')
-    return this.roles.filter(
-      role =>
-        selected.includes(role.characterId) &&
-        currentCharacterLifecycle(events, role.characterId) === 'active' &&
-        role.locationIds.includes(currentLocation(events, role.characterId) ?? ''),
-    )
+    // An interrupted opportunity may resume once. Fresh nominations subsume it,
+    // and both paths must still pass the same lifecycle and location gates.
+    return this.roles.flatMap(role => {
+      const id = role.characterId
+      const due = selected.includes(id)
+      if (!due && !resume?.(id)) return []
+      if (
+        currentCharacterLifecycle(events, id) !== 'active' ||
+        !role.locationIds.includes(currentLocation(events, id) ?? '')
+      )
+        return []
+      return [due ? role : { ...role, opportunities: 1 }]
+    })
   }
   /** A role restriction applies independently of why the scheduler offered an opportunity. */
   rulebooks(base: RulebookResolver): RulebookRegistry {

@@ -11,6 +11,7 @@ import {
 type TurnOperation = WorldJsonObject & { readonly callId?: string } & (
     | {
         readonly kind: 'express'
+        readonly endTurn?: boolean
         readonly segments: readonly ExpressionSegment[]
         readonly scope?: 'scene_public' | 'direct' | 'private' | 'self'
         readonly addresseeIds?: readonly string[]
@@ -75,7 +76,8 @@ function operation(value: WorldJsonValue, batch = true): TurnOperation {
       if (typeof fields.tool !== 'string' || !isJsonObject(fields.args)) throw new TypeError('invalid query')
       break
     case 'express':
-      keys(fields, ['segments', 'scope', 'addresseeIds'])
+      keys(fields, ['segments', 'scope', 'addresseeIds', 'endTurn'])
+      if (fields.endTurn !== undefined && typeof fields.endTurn !== 'boolean') throw new TypeError('invalid endTurn')
       break
     case 'world_action':
       keys(fields, ['actionType', 'parameters'])
@@ -101,7 +103,7 @@ export function turnProposal(raw: WorldJsonObject, beforeAllowed: boolean): Turn
       keys(fields, [])
       return { abstain: true, ops: [] }
     case 'publish':
-      keys(fields, ['segments', 'scope', 'addresseeIds'])
+      keys(fields, ['segments', 'scope', 'addresseeIds', 'endTurn'])
       return { abstain: false, ops: [operation({ kind: 'express', ...fields })] }
     case 'retire_habit':
       keys(fields, ['habitId', 'expectedVersion', 'reason'])
@@ -130,6 +132,8 @@ export function turnProposal(raw: WorldJsonObject, beforeAllowed: boolean): Turn
       )
         throw new TypeError('invalid proposal')
       const ops = raw.ops.map(item => operation(item))
+      if (ops.slice(0, -1).some(op => op.kind === 'express' && op.endTurn === true))
+        throw new TypeError('endTurn must be last')
       if (
         !beforeAllowed &&
         ops.some((op, index) => op.kind === 'world_action' && ops.slice(0, index).some(row => row.kind === 'express'))

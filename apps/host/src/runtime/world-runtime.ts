@@ -120,6 +120,7 @@ import {
   type DecisionParts,
   type ReportPluginFailure,
 } from './character-decision.ts'
+import { OffsceneInference } from './offscene-inference.ts'
 import { guardedRules, layeredCoreRules } from './rule-layers.ts'
 import { WorldAdapters } from './world-adapters.ts'
 import { pluginSetChanges, readPluginSet, writePluginSet } from './plugin-set.ts'
@@ -816,7 +817,8 @@ export class WorldHostCore implements HostRuntime {
   #storyParentNodeId: string | null = null
   #savingNode = false
   #closing = false
-  #abortedWork = false
+  #abortedWork: 'nextInput' | 'stop' | undefined
+  readonly #offscene = new OffsceneInference()
   #closePromise: Promise<void> | undefined
   readonly #playSettings: PlaySettings
   readonly #tuning: RuntimeTuning
@@ -965,8 +967,31 @@ export class WorldHostCore implements HostRuntime {
     reserveFormatRetry?: () => boolean,
     beforeModelCall?: () => void,
     checkPrepared?: () => void,
+    authorizedView?: string,
   ): Promise<unknown> {
     const characterId = String((request.context.character as WorldJsonObject).characterId)
+    const location = (request.context.scene as WorldJsonObject | undefined)?.locationId
+    const present = this.#currentScene?.recipients?.some(person => person.id === characterId)
+    const independent =
+      authorizedView !== undefined &&
+      checkPrepared &&
+      typeof location === 'string' &&
+      this.#currentScene?.locationId !== undefined &&
+      location !== this.#currentScene.locationId &&
+      !this.#options.plugins?.llm &&
+      !this.#options.plugins?.llmTransport &&
+      !this.#options.frozenContext &&
+      !this.#options.stagedAutonomy &&
+      this.#allowInterruption &&
+      !request.continuation &&
+      !request.afterPublication &&
+      !request.expressionOnly &&
+      request.context.activity === undefined &&
+      Array.isArray(request.context.stimulus) &&
+      !request.context.stimulus.length &&
+      present === false &&
+      this.#gameplay.autonomy?.roles.some(role => role.characterId === characterId && !role.waitForDecision)
+    this.#offscene.select(characterId, present === true, !!independent)
     const useActivitySimulation = !request.expressionOnly
     this.#roleCalls.delete(characterId)
     this.#pluginFailures.delete(characterId)
@@ -983,6 +1008,21 @@ export class WorldHostCore implements HostRuntime {
       presetsPrepare: this.#options.plugins?.llm === undefined,
       simulate: visible => (useActivitySimulation ? this.#gameplay.activity?.simulate(visible) : undefined),
       ...(checkPrepared ? { checkPrepared } : {}),
+      ...(independent
+        ? {
+            offsceneSend: (call, dispatch) =>
+              this.#offscene.send(
+                characterId,
+                authorizedView,
+                call,
+                signal,
+                Math.min(this.#playSettings.activationTimeoutSeconds, this.#playSettings.autonomyDeadlineSeconds) *
+                  1000,
+                checkPrepared,
+                dispatch,
+              ),
+          }
+        : {}),
       spendCall: beforeModelCall ?? (() => {}),
       trace: (id, visible, source, raw) => {
         if (this.#inspector.enabled)
@@ -1310,9 +1350,9 @@ export class WorldHostCore implements HostRuntime {
       if (runtime.#gameplay.pacing)
         runtime.#pacingEnabled =
           options.pacingEnabled ?? readPacingPreference(options.logicalDirectory ?? options.dataDirectory)
-      if (options.attention) {
+      if (options.attention || pack.content.cognition.some(row => row.initialAttention?.length)) {
         const { assembleAttention } = await import('../memory-composition.ts')
-        const attention = assembleAttention(options.attention)
+        const attention = assembleAttention(options.attention ?? { e5Directory: false })
         runtime.#attention = runtime.#scope.own('host:attention', attention, () => attention.close())
       }
       await runtime.#openWakeups()
@@ -1773,7 +1813,7 @@ export class WorldHostCore implements HostRuntime {
     this.#activityStepLimit = false
     this.#clockWindowStart = undefined
     this.#cycleSettlementEnabled = kind === 'character'
-    this.#abortedWork = false
+    this.#abortedWork = undefined
     const controller = (this.#continuationController = new AbortController())
     this.#eventWakeWindow = kind === 'interaction' && this.#worldEvents?.hasWakeRules === true
     const autonomous =
@@ -2304,19 +2344,35 @@ export class WorldHostCore implements HostRuntime {
   }
   #track(turn: ActivationTurn): ActivationTurn {
     return {
-      run: (characterId, options) => {
+      run: async (characterId, options) => {
         const id = String(characterId)
         this.#running.set(id, (this.#running.get(id) ?? 0) + 1)
-        return turn.run(characterId, options).finally(() => {
+        const complete = this.#offscene.track(id)
+        let interruptedBeforeWrite = false
+        try {
+          const result = await turn.run(characterId, options)
+          interruptedBeforeWrite =
+            result.status === 'interrupted' &&
+            !result.controlledCommitted &&
+            !result.publicationCommitted &&
+            !result.mindOpsCommitted
+          return result
+        } finally {
+          complete(interruptedBeforeWrite)
           const left = (this.#running.get(id) ?? 1) - 1
           if (left > 0) this.#running.set(id, left)
           else this.#running.delete(id)
-        })
+        }
       },
     }
   }
-  abortWork(): void {
-    this.#abortedWork = true
+  beginPlayerInput() {
+    return this.#offscene.beginInput()
+  }
+  abortWork(nextPlayerInput = false): void {
+    if (nextPlayerInput) this.#offscene.interrupt()
+    else this.#offscene.clear()
+    this.#abortedWork = nextPlayerInput ? 'nextInput' : 'stop'
     this.#capabilities?.cancelPending()
     this.#continuationController?.abort()
   }
@@ -2399,6 +2455,7 @@ export class WorldHostCore implements HostRuntime {
     if (this.#escaping) return this.#escaping
     // Set the override before awaiting anything. Late model outputs are cancelled,
     // and the host waits for the in-flight writer to release its lease.
+    this.#offscene.clear()
     this.#externalIdleAbort?.abort()
     this.#capabilities?.cancelPending()
     this.#continuationController?.abort()
@@ -2531,6 +2588,7 @@ export class WorldHostCore implements HostRuntime {
 
   async pause(): Promise<HostState> {
     this.#paused = true
+    this.#offscene.clear()
     this.#externalIdleAbort?.abort()
     this.#capabilities?.cancelPending()
     this.#continuationController?.abort()
@@ -2553,6 +2611,7 @@ export class WorldHostCore implements HostRuntime {
 
   async #close(): Promise<void> {
     this.#closing = true
+    this.#offscene.clear()
     clearTimeout(this.#prepareTimer)
     if (this.#preparing) await this.#preparing
     this.#tailCache?.close()
@@ -2610,6 +2669,8 @@ export class WorldHostCore implements HostRuntime {
           this.#playerId,
           this.#rootBeforeSeq,
           store.head(this.#address).headSeq,
+          id =>
+            this.#offscene.pending(id) && this.#currentScene?.recipients?.some(person => person.id === id) === false,
         ) ?? []
       )
     } catch (error) {
@@ -2881,6 +2942,23 @@ export class WorldHostCore implements HostRuntime {
     })()
     return () => {
       const base = this.#gameplay.rulebooks(path)
+      const dynamic =
+        !this.#options.serialScheduling && !this.#gameplay.activity?.current()?.game.active && !this.#serialDecisions
+      const local =
+        dynamic &&
+        !idle &&
+        !this.#ruleLayers.length &&
+        !this.#worldEvents &&
+        !this.#gameplay.pacing &&
+        !this.#gameplay.modules &&
+        !this.#gameplay.status?.hasRoundHook &&
+        !this.#gameplay.status?.statuses.length &&
+        !this.#generated?.gameplay.some(
+          definition =>
+            definition.onCycleEnd ||
+            definition.physicalEffects ||
+            definition.states?.some(state => state.owner === 'public'),
+        )
       return bindTurn({
         loop: this.#characterLoop,
         onReceipts: completeTurnTools,
@@ -2896,8 +2974,8 @@ export class WorldHostCore implements HostRuntime {
         publicationCharacters: this.#playSettings.publicationCharacters,
         activationTimeoutMs: this.#playSettings.activationTimeoutSeconds * 1000,
         rulebooks: base,
-        decide: (request, signal, reserveFormatRetry, beforeModelCall, checkPrepared) =>
-          this.#decide(request, signal, reserveFormatRetry, beforeModelCall, checkPrepared),
+        decide: (request, signal, reserveFormatRetry, beforeModelCall, checkPrepared, authorizedView) =>
+          this.#decide(request, signal, reserveFormatRetry, beforeModelCall, checkPrepared, authorizedView),
         propagateDecisionError: error => !isPluginFault(error) && this.#callbackErrors.has(error),
         onTrace: (kind, characterId, decisionId, data) => {
           if (this.#inspector.enabled) this.#records.trace(kind, characterId, decisionId, data)
@@ -2915,8 +2993,16 @@ export class WorldHostCore implements HostRuntime {
         onCommitted: async () => {
           await this.#projectCommitted(store)
         },
-        allowUnrelatedCommits:
-          !this.#options.serialScheduling && !this.#gameplay.activity?.current()?.game.active && !this.#serialDecisions,
+        allowUnrelatedCommits: dynamic,
+        ...(local
+          ? {
+              localItemOffer: (bindingId: string, id: string) =>
+                bindingId === 'status' &&
+                id.startsWith('status:') &&
+                !this.#gameplay.native?.ownsOperation(id) &&
+                this.#gameplay.status?.operations.some(operation => 'status:' + operation.id === id) === true,
+            }
+          : {}),
         projectContext: (context: WorldJsonObject, canPerform: boolean) =>
           this.#gameplay.projectContext(context, canPerform),
         ...this.#gameplay.turnOptions(path),
@@ -3001,9 +3087,19 @@ export class WorldHostCore implements HostRuntime {
     this.#activationCycle = cycle
     this.#autonomyCycle = autonomy
     if (autonomy?.autonomousCalls) this.#autonomyStartedAt ??= started
-    reactionNotice(this.#roundStatus, cycle, this.#roleCalls, this.#pluginFailures)
-    if (autonomy) autonomyNotice(this.#roundStatus, autonomy.terminalReason)
+    if (!this.#superseded(cycle.terminalReason)) {
+      reactionNotice(this.#roundStatus, cycle, this.#roleCalls, this.#pluginFailures)
+      if (autonomy) autonomyNotice(this.#roundStatus, autonomy.terminalReason)
+    }
     return cycle.activations
+  }
+
+  // Preserve the interruption in execution diagnostics, but a new player input
+  // is an ordinary transition. Keep real failures and deadline errors visible.
+  #superseded(reason: string): boolean {
+    if (reason !== 'interrupted' || this.#abortedWork !== 'nextInput') return false
+    if (!this.#error) this.#notice = '已收到新输入，本轮已提交的行动和对白保留。'
+    return true
   }
 
   #services(id: string, pluginContext: PluginCallContext): WorldServices {
@@ -3724,7 +3820,7 @@ export class WorldHostCore implements HostRuntime {
       }),
     )
     this.#autonomyCycle = result.autonomy ?? { ...result }
-    autonomyNotice(this.#roundStatus, result.terminalReason)
+    if (!this.#superseded(result.terminalReason)) autonomyNotice(this.#roundStatus, result.terminalReason)
   }
 
   /** What the player can see of the items now, as a character would: in hand, on the ground here, or in the

@@ -10,7 +10,7 @@
 
 | 目录 | 当前职责 | 阅读起点 |
 | --- | --- | --- |
-| [apps/host](../../../apps/host) | Node／CLI 装配、HTTP、角色执行适配、玩法裁定与活动、状态、节奏、通信、自主行为编排、端侧资源和授权接入 | [正式 CLI](../../../apps/host/src/cli/worldpack.ts)、[Web 入口](../../../apps/host/src/runtime/web-entry.ts)、[WorldHostRuntime](../../../apps/host/src/runtime/world-runtime.ts)、[玩法挂载](../../../apps/host/src/gameplay/index.ts)、[玩法裁定](../../../apps/host/src/gameplay/gameplay-runtime.ts)、[默认组合](../../../apps/host/src/official-bundle.ts) |
+| [apps/host](../../../apps/host) | Node／CLI 装配、HTTP、角色执行适配、玩法裁定与活动、状态、节奏、通信、自主行为编排、端侧资源和授权接入 | [正式 CLI](../../../apps/host/src/cli/worldpack.ts)、[Web 入口](../../../apps/host/src/runtime/web-entry.ts)、[WorldHostRuntime](../../../apps/host/src/runtime/world-runtime.ts)、[场外请求](../../../apps/host/src/runtime/offscene-inference.ts)、[玩法挂载](../../../apps/host/src/gameplay/index.ts)、[玩法裁定](../../../apps/host/src/gameplay/gameplay-runtime.ts)、[默认组合](../../../apps/host/src/official-bundle.ts) |
 | [apps/launcher](../../../apps/launcher) | Vue 管理界面、Tauri 桥、本地管理进程、创作者控制台和包编辑器 | [Node 入口](../../../apps/launcher/backend/entry.ts)、[LauncherCore](../../../apps/launcher/backend/core.ts)、[界面状态](../../../apps/launcher/src/stores/launcher.ts)、[创作者](../../../apps/launcher/src/creator/main.ts) |
 | [Host 推演](../../../apps/host/src/simulation) | 临时 SQLite、正式引擎装配、剧本执行与断言 | [simulation](../../../apps/host/src/simulation/simulation.ts)、[scenario](../../../apps/host/src/simulation/scenario.ts) |
 | [tests/support](../../../tests/support) | 回归测试共享装配与夹具 | [说明](../../../tests/support/README.md) |
@@ -28,7 +28,7 @@
 | 包 | 职责与入口 | 边界 |
 | --- | --- | --- |
 | [sdk](../../../packages/sdk) | `@perspectra/sdk` 的强类型作者与能力契约；`/contracts` 的 ID、事件、规则、JSON 和展示数据 | 不依赖实现；[玩法定义](../../../packages/sdk/src/gameplay.ts)、[基础契约](../../../packages/sdk/src/contracts/index.ts) |
-| [core](../../../packages/core) | 根入口 WorldApplication；`/kernel`、`/store`、`/runtime`、`/memory`、`/interactions`、`/agents` | 权威事实、授权投影、原子提交、分支、资源、受控执行；不导入具体能力或玩法。[执行](../../../packages/core/src/application/execution-engine.ts)、[活动进度折算](../../../packages/core/src/application/activity-progress.ts)、[提交协调](../../../packages/core/src/application/round-coordinator.ts)。[因果投影](../../../packages/core/src/application/causal-lod.ts) 由 Core 显式启用，仅对已证明封闭的周期移动合并空检查点。规则读取与负占位查询先按逻辑序追平，共用[习惯裁定](../../../packages/core/src/application/habit-execution.ts)和预算准入。挂起记录随事件前缀重放，未具化的计划不进入存档。 |
+| [core](../../../packages/core) | 根入口 WorldApplication；`/kernel`、`/store`、`/runtime`、`/memory`、`/interactions`、`/agents` | 权威事实、授权投影、原子提交、分支、资源、受控执行；不导入具体能力或玩法。[执行](../../../packages/core/src/application/execution-engine.ts)、[活动进度折算](../../../packages/core/src/application/activity-progress.ts)、[分支顺序](../../../packages/core/src/application/logical-order.ts)、[场景范围](../../../packages/core/src/application/scene-access.ts)、[提交协调](../../../packages/core/src/application/round-coordinator.ts)。[因果投影](../../../packages/core/src/application/causal-lod.ts) 由 Core 显式启用，仅对已证明封闭的周期移动合并空检查点。规则读取与负占位查询先按逻辑序追平，共用[习惯裁定](../../../packages/core/src/application/habit-execution.ts)和预算准入。挂起记录随事件前缀重放，未具化的计划不进入存档。 |
 | [providers](../../../packages/providers) | `/attention`、`/activities`、`/status`、`/knowledge`、`/communication`、`/contexts`、`/character-loop`、`/scheduler`、`/llm`、`/memory-none`、`/scripted-model`、`/chat`、`/mind`、`/presentation` | 默认可替换实现，含可选的授权观察筛选与合并复核。Host 装配 [mind](../../../packages/providers/src/mind/index.ts) 的反思配置、提名、提示词与习惯计划，[presentation](../../../packages/providers/src/presentation/index.ts) 渲染已授权观察并校验玩家展示文档，chat 提供执行反馈话术。Core 保留授权、预算、低风险裁决、撤权复核与原子提交。启用冻结上下文时，contexts 组织分段，chat 在适配供应商请求后按整包预算轮换。脚本模型只替代调用传输，保留正式 DecisionService 授权组装。浏览器使用 `/chat/preset` 等纯子入口，不加载模型适配 |
 | [plugins](../../../packages/plugins) | `/rpg`、`/trpg`、`/cards`、`/dice`、`/pacing` | 原生玩法；牵手／松手已迁入世界包脚本，不再提供基础交互包导出。自主机会策略与调度共享实现，实际保留在 providers/scheduler |
 | [memory-core](../../../packages/memory-core) | Node 长期记忆、独立 L1 编码进程与资源；`/paths` 只含路径和持久 ID | Host 按需加载 [memory-composition](../../../apps/host/src/memory-composition.ts)，静态校验不加载记忆 worker |
@@ -40,6 +40,8 @@
 旧 npm 名称不设置兼容壳，维护中的消费者共同迁移；持久插件 ID 仍为 `official-*`。`desktop:build`、`worldpack`、`experience:web`、`launcher:*` 命令名与便携产物文件名保留，以免改变用户操作入口。历史分批职责与判断保存在原实施记录中。
 
 ## 从行为回到代码
+
+NPC 初始关注由 [World Pack 编译器](../../../packages/world-pack/src/compiler.ts)写入清单。[Core](../../../packages/core/src/store/initial-attention.ts) 从清单派生开局私有策略，存储层校验策略内容。[观察扫描](../../../packages/core/src/application/attention.ts)限定角色可见范围，[Providers](../../../packages/providers/src/attention/index.ts) 负责本地匹配或调用显式配置的复核模型。
 
 搜证：CLI → Host 推演 `runScenario`／`LensSimulation` → WorldApplication 公共执行周期 → `gameplay-runtime`／`round-coordinator` → SQLite → 推演核对正式裁定、角色观察和玩家面板断言。详见[代码路线](code-walkthrough.md)。
 

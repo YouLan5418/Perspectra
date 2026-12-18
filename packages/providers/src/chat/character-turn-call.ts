@@ -1,8 +1,15 @@
 // JSON Schema conditionals use a data property named `then`, not a Promise method.
 /* oxlint-disable unicorn/no-thenable */
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
-import { characterContextNote, characterRequestText } from './character-context-text.ts'
+import { characterContextGuide, characterContextNote, characterRequestText } from './character-context-text.ts'
+import { menuNote } from './action-menu.ts'
+import { nativeReminder } from './turn-proposal.ts'
+import { gameplayNote } from '../contexts/gameplay-text.ts'
+import { objectValue } from './value.ts'
 import { operationSchemas, type ChatCall } from './wire.ts'
+
+const publicationChoice =
+  '先决定自己此刻要做什么。若已决定现在移动或交互，可直接用行动工具，无需先说话。如果要先说再做，表达填 endTurn=false，下一步再实际执行。说完就结束或想等回应，填 endTurn=true。'
 
 export const characterActionIntentPrinciples =
   '当你已经决定立即采取某项行动，且当前存在可执行的对应操作时，应直接选择该操作，而不是仅仅表达自己即将行动。' +
@@ -36,6 +43,7 @@ export function characterTurnCall(
   frozen = false,
 ): ChatCall {
   const historySeqs = frozen ? ([] as number[]) : undefined
+  const numbered = frozen && Array.isArray(request.context.actionRules)
   const maximum = Number(request.context.publicationCharacters ?? 2000)
   if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 16000)
     throw new TypeError('invalid publication character limit')
@@ -50,7 +58,7 @@ export function characterTurnCall(
     : []
   const expressionSchema = expressions.length ? { expression: { type: 'string', enum: expressions } } : {}
   const speechChoices = fixedSpeech && speechAllowed ? { enum: choices } : undefined
-  const variants = operationSchemas(request.context.affordances)
+  const variants = numbered ? [] : operationSchemas(request.context.affordances)
   const canPerform = request.canPerform ?? !request.continuation
   const perform = canPerform
     ? variants.map(variant => {
@@ -68,6 +76,7 @@ export function characterTurnCall(
     : []
   // Rules that change between the steps of one activation or between rounds stay out of the opening contract,
   // so the contract, tools and authorized history form a prefix a provider can reuse; they follow the context.
+  const interests = (request.context.mindPolicies as WorldJsonObject | undefined)?.activeSentinels
   const habits = (request.context.mindPolicies as WorldJsonObject | undefined)?.activeHabits
   const canRetire =
     !request.expressionOnly && request.context.activity === undefined && Array.isArray(habits) && habits.length > 0
@@ -85,7 +94,9 @@ export function characterTurnCall(
     (!canPerform
       ? '本步不能 perform。可以按当前许可表达或选择 abstain。'
       : request.canContinueAfterPublish
-        ? '本次首次 publish 后，在预算允许时还会获得一次决策机会。发表计划不等于执行；后续可以 perform、表达或 abstain。你无需先发言，可以直接行动或结束。'
+        ? '本次首次 publish 后是否继续，由你在发表时决定。' +
+          publicationChoice +
+          '发表计划不等于执行，你也可以直接行动。'
         : 'publish 会结束本次处理机会，发表行动计划不会自动执行计划。如果决定在本次机会实际行动，请选择 perform；收到真实结果后再表达。你仍可犹豫、拒绝或结束处理。') +
     (request.afterPublication
       ? '你刚才已经正式发表了表达，最新历史包含该内容。现在重新依据当前授权场景决定是否实际行动；无需重复刚才的对白。可以改变主意或 abstain，宿主不会从你的台词推导行动。'
@@ -94,27 +105,52 @@ export function characterTurnCall(
       ? '本次 perform 可以附可选 before:{segments,scope,addresseeIds}，表达你行动前要说或表现的内容；表达先裁定提交，再按最新状态裁定一次 actionType/parameters 中的行动。无需先单独 publish 再等待下一机会。' +
         'before 不得提前声称行动成功，也不得包含行动后表达。行动后会另给真实结果与授权场景，再由你决定表达或沉默。只有表达而没有行动时仍用 publish；两者都不需要时用 abstain。'
       : '') +
+    (Array.isArray(interests) && interests.length
+      ? 'context.mindPolicies.activeSentinels 是你私下在意的事。仅凭关注不能认定事情已经发生。根据自己实际观察到的情况决定是否回应，也可以继续做自己的事。'
+      : '') +
     (canRetire
       ? 'context.mindPolicies.activeHabits 是你自己的习惯。若想停用其中一项，可选择 retire_habit，填写 habitId，可附当前版本 expectedVersion 和私下的理由 reason。停用后本次结束，不公开发言。'
       : '')
   const multi =
     request.context.activity === undefined &&
     (request.toolProtocolMode === 'native_multi' || request.toolProtocolMode === 'batch_single')
-  const instructions = multi
+  const protocolGuide = multi
     ? (request.toolProtocolMode === 'native_multi'
-        ? '按意图顺序通过工具调用（tool_calls）执行：表达用 express，移动用 move，交互用 interact，不要直接输出普通对话文本。沉默时不调用工具，仅返回 abstain。'
+        ? numbered
+          ? '下文的 publish 对应 express，perform 对应 move 或 interact。使用原生工具，按意图顺序提交。只读查询单独成批，等待结果再决定。'
+          : '按意图顺序通过工具调用（tool_calls）执行：表达用 express，移动用 move，交互用 interact，不要直接输出普通对话文本。沉默时不调用工具，仅返回 abstain。'
         : '使用 {ops:[...]} 依次提交，或 {abstain:true}。kind 为 express（segments、scope、addresseeIds）、world_action（actionType、parameters）' +
-          (canRetire ? '、mind_op（op 为 retire_habit，填写 habitId）' : '') +
-          '。') +
-      '最多 16 项。被拒绝、移动或活动改变时停止余项。' +
-      (request.context.turnLimits ? '本步剩余次数见 context.turnLimits。' : '') +
+          (canRetire || frozen ? '、mind_op（op 为 retire_habit，填写 habitId）' : '') +
+          '。') + '最多 16 项。被拒绝、移动或活动改变时停止余项。'
+    : ''
+  const instructions = multi
+    ? (numbered ? '' : protocolGuide) +
+      (request.context.turnLimits && !numbered ? '本步剩余次数见 context.turnLimits。' : '') +
       (request.canExpressBeforeAction ? '行动前可以先表达。' : '同批不能在受控行动前表达。') +
-      (canPerform ? '受控行动只可从 context.affordances 选择。' : '当前不能移动或执行交互。') +
-      (request.context.turnQueries ? '只读查询单独成批，等待结果再决定。batch 模式使用 kind=query、tool、args。' : '') +
-      (request.canContinueAfterPublish ? '发表后仍可重新决定。' : '')
+      (canPerform ? (numbered ? '' : '受控行动只可从 context.affordances 选择。') : '当前不能移动或执行交互。') +
+      (request.context.turnQueries && !(numbered && request.toolProtocolMode === 'native_multi')
+        ? '只读查询单独成批，等待结果再决定。batch 模式使用 kind=query、tool、args。'
+        : '') +
+      (request.canContinueAfterPublish
+        ? publicationChoice
+        : request.afterPublication
+          ? '你已发表过表达。本步若仍决定马上行动，请直接选行动工具。可以改主意或沉默，再次表达后本次唤醒结束。'
+          : '') +
+      (numbered && request.toolProtocolMode === 'native_multi' ? nativeReminder : '')
     : turnInstructions
   const prepared: ChatCall = {
     ...(historySeqs ? { historySeqs } : {}),
+    ...(frozen && Array.isArray(request.context.stimulus)
+      ? {
+          stimulusSeqs: request.context.stimulus.map(value => {
+            const item = objectValue(value)
+            return typeof item?.sourceSeq === 'number' &&
+              item.observerId === objectValue(request.context.character)?.characterId
+              ? item.sourceSeq
+              : null
+          }),
+        }
+      : {}),
     schema: {
       type: 'object',
       oneOf: [
@@ -132,6 +168,10 @@ export function characterTurnCall(
                 required: ['decision', 'segments'],
                 properties: {
                   decision: { const: 'publish' },
+                  endTurn: {
+                    type: 'boolean',
+                    description: '本次表达后结束本次唤醒填 true。还要主动行动填 false。仅最后一项表达可结束。',
+                  },
                   // The same choices whoever is present: the people a character can address are in
                   // context.scene, and the host delivers only to those present, so the tools stay a stable prefix.
                   scope: {
@@ -231,9 +271,9 @@ export function characterTurnCall(
         role: 'system',
         content:
           characterDecisionPrinciples +
-          characterContextNote +
+          (numbered ? characterContextGuide + menuNote + gameplayNote + protocolGuide : characterContextNote) +
           (frozen
-            ? 'context.criticalHistory 是有配额的早期通知摘录。history、cognition 和 mindPolicies 是基线，按顺序追加 context.deltas 中的经历与变更。replaceState 覆盖旧认知，upsert 按标识替换，retire 后对应习惯或哨兵不再生效。当前许可只看最新一步。'
+            ? 'context.criticalHistory 是早期通知摘录。history、cognition 和 mindPolicies 是基线，先读 priorDeltas 再读 deltas，按序追加经历与变更。刺激可引用这两个数组的索引。replaceState 覆盖旧认知，upsert 按标识替换，retire 后对应习惯或哨兵不再生效。actionIndex 为本步索引，具体目标看 affordances。当前许可只看最新一步。'
             : '') +
           `publish 提交 segments，可选 scope 和 addresseeIds。scope 可选 scene_public（公开）、direct（仅指定对象，旁观者无观察）、private（指定对象获得内容，旁观者只知道发生交流）、self（仅自己）。direct/private 必须指定当前可见的其他角色；scene_public/self 不指定接收对象。省略 scope 时，有接收对象为 direct，否则为 scene_public。segments 是有序的 {type: speech 或 narration, text} 数组，可按本步许可交替使用；所有片段共用受众，一次原子发布，文本合计最多 ${maximum} 字符。` +
           (expressions.length
@@ -253,9 +293,11 @@ export function characterTurnCall(
           '记忆的 sourceAgeTicks 是其最新来源距当前的轮次差，不是现实时间；听到转述的轮次也不证明转述之事发生于那时，旧记录不自动代表现状。' +
           '他人说过的话只证明对方说过，不能因此断定所说之事发生。即使没找到记忆，也不能断定事情没发生。' +
           'perform 的参数来自可尝试选项，结果由世界裁定。执行后会给你真实成功或失败结果与刷新后的场景。' +
-          (canRetire || frozen
-            ? '一次激活最多尝试两次重要交互；本步许可见 turnInstructions。'
-            : '一次激活最多尝试两次重要交互；turnInstructions 说明本步不能 perform 时，只能 publish 或 abstain。') +
+          (multi && frozen
+            ? '本步额度以 turnLimits 为准。受控行动用对应工具提交，表达无需声明操作成功。'
+            : canRetire || frozen
+              ? '一次激活最多尝试两次重要交互；本步许可见 turnInstructions。'
+              : '一次激活最多尝试两次重要交互；turnInstructions 说明本步不能 perform 时，只能 publish 或 abstain。') +
           'perform 只能选 context.affordances 列出的目的地和交互，其他值会被规则拒绝。表达不能改变受控状态或替别人决定反应。',
       },
       {
@@ -274,7 +316,7 @@ export function characterTurnCall(
       branch => ((branch.properties as WorldJsonObject).decision as WorldJsonObject).const === 'publish',
     )
     if (publish) {
-      const { decision: _decision, ...properties } = publish.properties as WorldJsonObject
+      const { decision: _decision, endTurn: _end, ...properties } = publish.properties as WorldJsonObject
       const before = { ...publish, required: ['segments'], properties }
       const revised = branches.map(branch =>
         ((branch.properties as WorldJsonObject).decision as WorldJsonObject).const === 'perform'

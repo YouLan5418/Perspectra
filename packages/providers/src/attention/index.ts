@@ -13,7 +13,7 @@ export interface EmbeddingProvider {
 }
 export interface AttentionOptions {
   readonly embedding?: EmbeddingProvider
-  readonly reviewer: Pick<ChatProvider, 'decide'>
+  readonly reviewer?: Pick<ChatProvider, 'decide'>
   readonly embeddingMs?: number
   readonly reviewMs?: number
   readonly threshold?: number
@@ -57,6 +57,20 @@ function terms(text: string) {
     .map(t => t.segment)
 }
 
+// ICU sometimes splits short Chinese words like 缺水 into two one-character segments.
+// Preserve adjacent pairs for local matching without counting isolated characters.
+function localTerms(text: string) {
+  const tokens = new Set<string>()
+  let previous = ''
+  for (const { isWordLike, segment } of words.segment(text.toLowerCase())) {
+    if (isWordLike && segment.length > 1) tokens.add(segment)
+    const single = isWordLike && /^\p{Script=Han}$/u.test(segment) ? segment : ''
+    if (single && previous) tokens.add(previous + single)
+    previous = single
+  }
+  return tokens
+}
+
 export function createAttention({
   embedding,
   reviewer,
@@ -70,6 +84,19 @@ export function createAttention({
     const normalized = text.toLowerCase()
     const hard = rules.filter(rule => rule.keywords.some(word => normalized.includes(word.toLowerCase())))
     if (hard.length) return { status: 'hard' as const, ruleIds: hard.map(rule => rule.sentinelId), candidates: 0 }
+    // An authored interest never selects a network provider on the player's behalf.
+    if (!reviewer) {
+      const tokens = localTerms(text)
+      const hits = rules.filter(rule => {
+        const query = localTerms(rule.queryText)
+        return (
+          normalized.includes(rule.queryText.toLowerCase()) || [...query].filter(word => tokens.has(word)).length >= 2
+        )
+      })
+      return hits.length
+        ? { status: 'hard' as const, ruleIds: hits.map(rule => rule.sentinelId), candidates: 0 }
+        : { ...empty, status: 'miss' as const }
+    }
     const tokens = new Set(terms(text))
     const lexical = rules.map(rule => terms(rule.queryText).some(word => tokens.has(word)))
     let candidates: readonly Rule[]

@@ -28,7 +28,7 @@ import {
 import { rolePreset, type RolePreset } from './preset.ts'
 import type { ThinkingLevel } from './thinking.ts'
 import { objectValue, textValue } from './value.ts'
-import { nativeProposal, turnTranscript } from './turn-proposal.ts'
+import { nativeProposal, nativeReminder, turnTranscript } from './turn-proposal.ts'
 import { attentionGrants, intentCall, type ChatCall, type ChatMessage } from './wire.ts'
 
 /** What one call did, for a caller that shows or budgets its own provider traffic. Never content. */
@@ -133,6 +133,14 @@ interface DecisionTool {
   readonly schema: ChatCall['schema']
 }
 
+// A required tool is only a format constraint. The role must be able to decline the
+// opportunity without a visible expression, a world operation, or even a query.
+const abstainTool: DecisionTool = {
+  name: 'abstain',
+  description: '沉默、等待或结束本次处理。只可单独调用。不发言，不行动。',
+  schema: { type: 'object', additionalProperties: false, properties: {} },
+}
+
 function context(
   messages: readonly ChatMessage[],
   protocol: ProviderProtocol,
@@ -141,6 +149,7 @@ function context(
   history: readonly Message[] = [],
   contextIndex = -1,
   repair = false,
+  frozen?: ChatCall['toolProtocolMode'],
 ) {
   if (
     protocol !== 'openai' &&
@@ -180,7 +189,20 @@ function context(
             0,
             converted.findLastIndex(m => m.role === 'user'),
           )
-    converted.splice(position, repair && contextIndex >= 0 ? 1 : 0, ...history)
+    if (frozen && contextIndex >= 0) {
+      const resume: Message[] = repair
+        ? []
+        : [
+            {
+              role: 'user',
+              content:
+                '以上是本次唤醒中已经处理的工具调用与回执。按最新场景和剩余额度继续决定，无需重复操作或发言。' +
+                (frozen === 'native_multi' ? nativeReminder : ''),
+              timestamp: 0,
+            },
+          ]
+      converted.splice(position + 1, 0, ...history, ...resume)
+    } else converted.splice(position, repair && contextIndex >= 0 ? 1 : 0, ...history)
   }
   return normalizeContext({
     messages: converted,
@@ -230,11 +252,16 @@ function decisionPayload(
   enabled: boolean,
   generation: RolePreset,
   multi: boolean,
+  requireNative: boolean,
 ): Record<string, unknown> {
   const next = { ...payload }
   if (protocol === 'openai') {
-    next.tool_choice =
-      multi || (enabled && usesDeepSeekThinking(model)) ? 'auto' : { type: 'function', function: { name: toolName } }
+    if (requireNative) {
+      next.thinking = { type: 'disabled' }
+      next.tool_choice = 'required'
+    } else
+      next.tool_choice =
+        multi || (enabled && usesDeepSeekThinking(model)) ? 'auto' : { type: 'function', function: { name: toolName } }
   } else if (protocol === 'anthropic') {
     next.tool_choice = multi ? { type: 'auto' } : { type: 'auto', disable_parallel_tool_use: true }
     const instruction = '\n请使用 ' + toolName + ' 工具返回本次决策；不要执行其他工具。'
@@ -305,9 +332,18 @@ function inspected(message: AssistantMessage, privateTranscript: boolean): Recor
   }
 }
 
-function payloadOf(message: AssistantMessage, toolName: string, prepared: ChatCall): WorldJsonValue {
+function payloadOf(
+  message: AssistantMessage,
+  toolName: string,
+  prepared: ChatCall,
+  requireNative: boolean,
+): WorldJsonValue {
   const calls = message.content.filter(block => block.type === 'toolCall')
   if (prepared.toolProtocolMode === 'native_multi') {
+    if (requireNative && calls.some(call => call.name === abstainTool.name)) {
+      const args = objectValue(toolArguments(calls[0]!))
+      return calls.length === 1 && args && !Object.keys(args).length ? { abstain: true, ops: [] } : null
+    }
     if (calls.length)
       return nativeProposal(
         calls.map(call => ({ id: call.id, name: call.name, arguments: toolArguments(call) })),
@@ -554,6 +590,15 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
     const enabled = level !== undefined && level !== 'off'
     if (enabled) maximum = Math.max(maximum, THINKING_FLOOR[level])
     const model = callModel({ protocol, endpoint: options.endpoint, model: modelId })
+    // Only the non-thinking official DeepSeek endpoint supports this policy here.
+    // A custom query using the same name must keep its own semantics.
+    const requireNative =
+      multi &&
+      !!prepared.actionBindings &&
+      protocol === 'openai' &&
+      options.endpoint.hostname === 'api.deepseek.com' &&
+      !enabled &&
+      !prepared.tools?.some(t => t.name === abstainTool.name)
     const temperature = generation.temperature ?? options.temperature ?? (protocol === 'anthropic' ? undefined : 0.3)
     const sampling = {
       ...(generation.topP === undefined ? {} : { top_p: generation.topP }),
@@ -629,6 +674,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
               enabled,
               generation,
               multi,
+              requireNative,
             ),
             protocol,
             kind === 'character' ? cacheMode : 'passive',
@@ -643,6 +689,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
               inspection.characterId,
               inspection.asOfWorldSeq,
               prepared.historySeqs,
+              prepared.stimulusSeqs,
             )
           }
           // The wire history contains opaque signatures and private reasoning. Inspect only the logical request.
@@ -664,7 +711,9 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
             protocol,
             modelId,
             multi
-              ? prepared.tools
+              ? requireNative
+                ? [...(prepared.tools ?? []), abstainTool]
+                : prepared.tools
               : [
                   {
                     name: toolName,
@@ -675,14 +724,18 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
             transcript?.history,
             contextIndex,
             prepared.formatRepair,
+            prepared.historySeqs ? prepared.toolProtocolMode : undefined,
           ),
           streamOptions,
         )
         .result())
+      // Preserve the caller's cancellation identity across the streaming adapter.
+      // A provider timeout or an independent failure still uses the transport error.
+      if (message.stopReason === 'aborted') signal?.throwIfAborted()
       if (message.stopReason === 'error' || message.stopReason === 'aborted') throw failure(message, exchange)
       if (message.stopReason === 'length') throw new ChatTransportError('模型输出超过 token 上限。')
-      transcript?.append(message, segments ? messages[contextIndex]?.content : undefined)
-      const payload = payloadOf(message, toolName, prepared)
+      transcript?.append(message)
+      const payload = payloadOf(message, toolName, prepared, requireNative)
       const usage = sdkUsage(message, exchange)
       options.inspector?.finish(inspectionId, 'ok', elapsed(), inspected(message, !!transcript), {
         httpStatus: exchange.httpStatus ?? 200,

@@ -197,6 +197,8 @@
 
 ## 自主 `autonomy.json`
 
+玩家普通移动时，出发地的目击者只看到离开，目的地的目击者只看到抵达。引擎保留这些观察，默认不为目击者安排即时回应。启用注意力后，命中本人关注条件的角色仍可获得行动机会。显式移动触发器、活动和剧情节拍独立生效。
+
 「角色自主机会」工作台可在新包启用并填写以下各项，也会按已有包所选的配置路径回写。触发活动、操作、角色、地点和物品都有候选。[设置自主机会](world-workbench.md#给角色设置主动行动的机会)
 
 根对象封闭且必填 `characters` 数组，最多 8 个角色，角色不能重复。每项封闭：
@@ -205,22 +207,28 @@
 | --- | --- | --- |
 | `characterId` | 是 | 已声明的 NPC，不能是玩家 |
 | `triggers` | 是 | 1–32 项，格式见下表 |
-| `everyPlayerTurns` | 是 | 1–100 整数；没有单项频率的触发共享此频率 |
+| `everyPlayerTurns` | 有普通行动或活动触发时必填 | 1–100 整数。没有单项频率的触发共享此频率 |
 | `opportunities` | 是 | 1–100 整数；给角色的机会数仍受核心实际预算约束 |
 | `interactions` | 是 | 不重复的交互 ID 列表，可为空；自主时允许尝试的交互。可引用已安装交互定义、`experiment:message`，或符合机制命名格式的 `activity:<操作>`／`status:<操作>` |
 | `locationIds` | 是 | 非空、不重复的包内地点 ID 列表；自主移动的起点和目的地均须在列表内 |
 | `targetIds` | 否 | 不重复的包内角色或物品 ID 列表；省略时不额外限制目标，空列表则不允许任何目标交互 |
+| `waitForDecision` | 否 | 设为 `true` 后，本次到期自主机会处理期间暂停玩家插话，预算和时限照常生效 |
 
-触发项二选一且均为封闭对象：
+触发项有三种形式，每项仅接受表中的字段。
 
 | 形式 | 必填 | 可选与条件 |
 | --- | --- | --- |
 | 普通行动 | `{actionType}` | `actionType` 为 `speak`／`move`／`interact`；仅 `interact` 可写 `definitionId`，须为已安装交互定义、`experiment:message` 或符合 `activity:<操作>`／`status:<操作>` 命名格式；`everyPlayerTurns` 可覆盖单项频率，1–100 |
 | 活动操作 | `{activityKey, operation}` | key 与操作名须为小写格式；操作不能是 `start`、`retry`、`suspend`、`resume`、`abandon`；可写单项 `everyPlayerTurns` |
+| 已知状态变化 | `{statusKey}` | 可用 `from`、`to` 指定变化前后的值。角色必须获准知道相应变化 |
 
 配置解析时对 `activity:`／`status:` 和短信 ID 的检查不证明相应操作已安装，实际可用性仍取决于当前包和运行时。单项写了频率的触发分别计数；其余触发及玩家静观共享角色级频率，同一玩家事务只计一次。
 
 自主机会只让角色依据自身认知决定行动或弃权，不预写台词；行动仍需通过正常权限和场景规则。角色的普通 `speak` 不受 `locationIds` 限制；`interact` 受 `interactions` 和可选 `targetIds` 限制。[解析器](../../../packages/providers/src/scheduler/autonomy-policy.ts) · [示例](../../../examples/world-packs/character-autonomy/autonomy.json)
+
+例如玩家在前室聊天，同伴本次只能在前室答话，后室的朋友就可以先拿起自己够得着的钥匙。如果同伴也能走进后室，朋友要等同伴作出决定，避免漏掉目击者。若两人争最后一张票，在规则中检查同一份余票，以实际裁定回执决定谁拿到票。模型先答完不会取得优先权。
+
+允许插话时，玩家继续发言可能让场外角色沿用一次未完成的思考。宿主会重查它知道什么、能做什么，并合并同轮的新机会。角色仍可选择沉默。保存节点会结束未完成的计算。详见[场外行动与插话](../architecture/runtime.md#场外行动与插话)。
 
 ## 世界事件 `world-events.json`
 

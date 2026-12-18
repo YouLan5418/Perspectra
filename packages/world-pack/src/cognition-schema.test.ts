@@ -157,6 +157,28 @@ function mutate(change: (character: Record<string, any>) => void): unknown {
 }
 
 describe('World Pack v2 cognition source', () => {
+  it('accepts optional private initial interests without changing old or empty entries', () => {
+    const parse = (initialAttention: unknown) =>
+      parseWorldPackCognitionSourceV2(
+        mutate(c => {
+          c.initialAttention = initialAttention
+        }),
+      )
+    expect(parse([])).toEqual(parseWorldPackCognitionSourceV2(minimalCognition()))
+    expect(parse(['门口的幼苗缺水']).characters[0]?.initialAttention).toEqual(['门口的幼苗缺水'])
+    for (const invalid of [
+      null,
+      'rain',
+      [null],
+      ['  '],
+      ['rain', 'rain'],
+      [' rain '],
+      ['雨'.repeat(241)],
+      [{ summary: '雨' }],
+    ])
+      expect(() => parse(invalid)).toThrow(WorldPackContractError)
+  })
+
   it('materializes every safe default without inventing omitted cognition', () => {
     const parsed = parseWorldPackCognitionSourceV2(minimalCognition())
     expect(parsed.characters[0]).toMatchObject({

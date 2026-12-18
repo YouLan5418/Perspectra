@@ -2,6 +2,7 @@ import { brandId, deterministicId, failWorld } from '@perspectra/sdk/contracts'
 import { WorldStore, type ActivateBranchResult } from '@perspectra/core/store'
 import type { FrozenInteractionRulebook } from './frozen-interactions.ts'
 import type { CompiledWorldSpec } from './world-spec.ts'
+export { initialAttentionEvents } from '../store/initial-attention.ts'
 
 /** Activates a compiled world through the Store's Tick 0 administrative transaction. */
 export class WorldBootstrap {

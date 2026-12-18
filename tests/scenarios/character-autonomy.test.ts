@@ -402,6 +402,20 @@ it('wakes an off-scene NPC at an authorized clock crossing, while chat and pause
   expect(resolved).toHaveLength(1)
 })
 
+function dayToEvening(pack: string, alwaysKnown = false) {
+  writeFileSync(
+    join(pack, 'scripts/status.js'),
+    `
+      globalThis.statusScript = {
+        definition: {statuses:[{key:'slot',label:'时段',type:'string',owner:'public',alwaysKnown:${alwaysKnown}}],
+          operations:[{id:'set-slot',label:'进到傍晚',schema:{type:'object',additionalProperties:false}}]},
+        initialize: ids => ({public:{slot:'白天'},characters:Object.fromEntries(ids.map(id=>[id,{}]))}),
+        resolve: () => ({changes:[{holderId:null,key:'slot',value:'傍晚'}],reveals:[],description:'进到傍晚了。',audience:'self'}),
+      }
+    `,
+  )
+}
+
 it('shares one autonomous call budget between player-action and late status triggers', async () => {
   const f = await fixture(
     (role, pack) => {
@@ -410,17 +424,7 @@ it('shares one autonomous call budget between player-action and late status trig
         { statusKey: 'slot', to: '傍晚' },
       ]
       role.opportunities = 2
-      writeFileSync(
-        join(pack, 'scripts/status.js'),
-        `
-      globalThis.statusScript = {
-        definition: {statuses:[{key:'slot',label:'时段',type:'string',owner:'public'}],
-          operations:[{id:'set-slot',label:'进到傍晚',schema:{type:'object',additionalProperties:false}}]},
-        initialize: ids => ({public:{slot:'白天'},characters:Object.fromEntries(ids.map(id=>[id,{}]))}),
-        resolve: () => ({changes:[{holderId:null,key:'slot',value:'傍晚'}],reveals:[],description:'进到傍晚了。',audience:'self'}),
-      }
-    `,
-      )
+      dayToEvening(pack)
     },
     { autonomyOpportunities: 2, autonomyNpcCalls: 2 },
   )
@@ -641,6 +645,478 @@ it('keeps autonomous opportunity independent when an ordinary observer provider 
   expect(autonomous(f.requests)).toHaveLength(1)
   expect(state.debug.autonomy).toMatchObject({ autonomousCalls: 1 })
 }, 60_000)
+
+const privateGreeting = '/act speak {"text":"前室私语青岚","scope":"private","addresseeIds":["character:companion"]}'
+const independentSettings = { maximumNpcCalls: 2, autonomyNpcCalls: 2, autonomyReactionWaves: 0 }
+
+function backRoomKey(role: Record<string, unknown>, pack: string) {
+  role.interactions = ['status:take']
+  role.targetIds = ['entity:brass-key']
+  const entities = JSON.parse(readFileSync(join(pack, 'entities.json'), 'utf8'))
+  entities.entities[0].locationId = 'location:back-room'
+  writeFileSync(join(pack, 'entities.json'), JSON.stringify(entities))
+}
+
+function keepCompanionInFront(config: { characters: WorldJsonObject[] }) {
+  // The companion is free to reply or stay silent but cannot enter the back room.
+  config.characters.push({
+    ...config.characters[0],
+    characterId: 'character:companion',
+    locationIds: ['location:front-room'],
+    triggers: [{ actionType: 'move' }],
+  })
+}
+
+it('settles an independent local transfer before a slow foreground reply and preserves it across interruption', async () => {
+  const f = await fixture((role, pack, config) => {
+    keepCompanionInFront(config)
+    backRoomKey(role, pack)
+  }, independentSettings)
+  const front = deferred(),
+    release = deferred()
+  f.setDecision(async input => {
+    if (actor(input) === 'character:friend') return input.continuation ? { decision: 'abstain' } : take()
+    front.resolve()
+    await release.promise
+    return publish('被打断的前室回应')
+  })
+  const first = f.runtime.submit(privateGreeting)
+  await front.promise
+  await vi.waitFor(
+    () => {
+      expect(currentEntityState(f.events(), 'entity:brass-key')?.holderId).toBe('character:friend')
+      expect(f.requests.filter(input => actor(input) === 'character:friend')).toHaveLength(2)
+    },
+    { timeout: 2500 },
+  )
+  expect(JSON.stringify(f.requests.filter(input => actor(input) === 'character:friend'))).not.toContain('青岚')
+  f.setDecision(() => ({ decision: 'abstain' }))
+  const next = await f.runtime.submit('我换个问题。')
+  release.resolve()
+  const interrupted = await first
+  expect(interrupted.error).toBe(false)
+  expect(interrupted.notice).not.toMatch(/失败|超时/)
+  expect(next.error).toBe(false)
+  expect(JSON.stringify(f.events())).not.toContain('被打断的前室回应')
+  expect(f.events().filter(e => e.eventType === 'entity.transferred')).toHaveLength(1)
+  expect(currentEntityState(f.events(), 'entity:brass-key')?.holderId).toBe('character:friend')
+}, 60000)
+
+it('returns a transfer with an extra author effect to its original order without any partial writes', async () => {
+  const f = await fixture((role, pack, config) => {
+    keepCompanionInFront(config)
+    backRoomKey(role, pack)
+    const script = join(pack, 'scripts/status.js')
+    const source = readFileSync(script, 'utf8')
+    writeFileSync(script, source.replace('entityId: targetId, to', "entityId: targetId, kind: 'marked-key', to"))
+  }, independentSettings)
+  const release = deferred()
+  f.setDecision(async input => {
+    if (actor(input) === 'character:friend') return input.continuation ? { decision: 'abstain' } : take()
+    await release.promise
+    return publish('前室先答复')
+  })
+  const pending = f.runtime.submit(privateGreeting)
+  try {
+    await vi.waitFor(async () => expect((await f.runtime.state()).debug.providerCalls).toBeGreaterThan(0), {
+      timeout: 3000,
+    })
+    expect(currentEntityState(f.events(), 'entity:brass-key')).toMatchObject({ holderId: null, kind: 'key' })
+    expect(
+      f
+        .events()
+        .filter(e => e.eventType === 'status.updated')
+        .map(e => object(object(e.data).source).kind),
+    ).toEqual(['initial'])
+  } finally {
+    release.resolve()
+    await pending
+  }
+  const events = f.events()
+  const speech = events.find(
+    e => e.eventType === 'character.speak' && object(e.data).characterId === 'character:companion',
+  )
+  const marking = events.filter(e => e.eventType === 'entity.upsert' && object(e.data).kind === 'marked-key')
+  const transfers = events.filter(e => e.eventType === 'entity.transferred')
+  const operations = events.filter(
+    e => e.eventType === 'status.updated' && object(object(e.data).source).kind === 'operation',
+  )
+  expect(speech).toBeDefined()
+  expect(marking).toHaveLength(1)
+  expect(transfers).toHaveLength(1)
+  expect(operations).toHaveLength(1)
+  expect(operations[0]!.transactionId).toBe(marking[0]!.transactionId)
+  expect(marking[0]!.seq).toBeGreaterThan(speech!.seq)
+  expect(transfers[0]!.transactionId).toBe(marking[0]!.transactionId)
+  expect(currentEntityState(events, 'entity:brass-key')?.holderId).toBe('character:friend')
+  expect(f.requests.filter(input => actor(input) === 'character:friend' && !input.continuation)).toHaveLength(1)
+}, 60000)
+
+it('keeps one autonomous inference across unrelated inputs even without a new trigger', async () => {
+  const f = await fixture((role, pack) => {
+    backRoomKey(role, pack)
+    role.triggers = [{ actionType: 'speak' }]
+    role.everyPlayerTurns = 2
+  }, independentSettings)
+  const started = deferred(),
+    finish = deferred()
+  let calls = 0
+  f.setDecision(async input => {
+    if (!context(input).autonomy || input.continuation) return { decision: 'abstain' }
+    calls++
+    started.resolve()
+    await finish.promise
+    return take()
+  })
+  await f.runtime.submit('第一次。')
+  const first = f.runtime.submit(privateGreeting)
+  await started.promise
+  const next = f.runtime.submit('再说一句。')
+  await vi.waitFor(
+    async () => {
+      expect((await f.runtime.state()).transcript.some(line => line.player && line.text.includes('再说一句'))).toBe(
+        true,
+      )
+    },
+    { timeout: 2500 },
+  )
+  const interrupted = await first
+  finish.resolve()
+  const state = await next
+  expect(interrupted.error).toBe(false)
+  expect(state.error).toBe(false)
+  expect(currentEntityState(f.events(), 'entity:brass-key')?.holderId).toBe('character:friend')
+  expect(f.events().filter(e => e.eventType === 'entity.transferred')).toHaveLength(1)
+  expect(calls).toBe(1)
+  expect(JSON.stringify(autonomous(f.requests))).not.toMatch(/青岚|再说一句/)
+  expect(state.debug.autonomy).toMatchObject({ autonomousCalls: 2 })
+}, 60000)
+
+it('preserves one inference across repeated interruptions, merging fresh opportunities', async () => {
+  const f = await fixture(backRoomKey, independentSettings)
+  const started = deferred(),
+    release = deferred()
+  f.setDecision(async input => {
+    if (!context(input).autonomy || input.continuation) return { decision: 'abstain' }
+    started.resolve()
+    await release.promise
+    return take()
+  })
+  let previous = f.runtime.submit(privateGreeting)
+  await started.promise
+  for (const line of ['插话甲', '插话乙', '插话丙']) {
+    const next = f.runtime.submit(line)
+    await previous
+    previous = next
+    await vi.waitFor(
+      async () => {
+        const state = await f.runtime.state()
+        expect(state.transcript.some(row => row.player && row.text.includes(line))).toBe(true)
+        expect(state.background).toBe(true)
+      },
+      { timeout: 2500 },
+    )
+  }
+  release.resolve()
+  const state = await previous
+  expect(state.error).toBe(false)
+  expect(autonomous(f.requests).filter(turn => !turn.continuation)).toHaveLength(1)
+  expect(autonomous(f.requests).filter(turn => turn.continuation)).toHaveLength(1)
+  expect(f.events().filter(e => e.eventType === 'entity.transferred')).toHaveLength(1)
+  expect(currentEntityState(f.events(), 'entity:brass-key')?.holderId).toBe('character:friend')
+  expect(f.events().some(e => e.eventType === 'world.logical-time-advanced')).toBe(false)
+  expect(state.debug.autonomy).toMatchObject({ autonomousCalls: 2 })
+  expect(state.debug.execution).toMatchObject({ usage: { sends: 2 } })
+}, 60000)
+
+it.each([true, false])(
+  'rechecks a pending decision when the time of day changes off-scene (known to actor: %s)',
+  async known => {
+    const f = await fixture((role, pack) => {
+      dayToEvening(pack, known)
+      role.triggers = [{ actionType: 'speak' }, { actionType: 'interact', definitionId: 'status:set-slot' }]
+    }, independentSettings)
+    const started = deferred(),
+      finish = deferred()
+    f.setDecision(async input => {
+      if (!context(input).autonomy) return { decision: 'abstain' }
+      if (JSON.stringify(context(input).knownStatus).includes('傍晚')) return publish('天色暗了。')
+      started.resolve()
+      await finish.promise
+      return publish('再看一页。')
+    })
+    const first = f.runtime.submit(privateGreeting)
+    await started.promise
+    const next = f.runtime.submit('/status set-slot {}')
+    try {
+      await vi.waitFor(
+        () =>
+          expect(
+            f.events().some(e => e.eventType === 'status.updated' && JSON.stringify(e.data).includes('傍晚')),
+          ).toBe(true),
+        { timeout: 2500 },
+      )
+    } finally {
+      finish.resolve()
+    }
+    await first
+    expect((await next).error).toBe(false)
+    const remote = autonomous(f.requests)
+    expect(JSON.stringify(remote)).not.toContain('青岚')
+    if (!known) {
+      expect(remote).toHaveLength(1)
+      expect(JSON.stringify(remote)).not.toMatch(/白天|傍晚/)
+      expect(JSON.stringify(f.events())).toContain('再看一页')
+      return
+    }
+    expect(remote).toHaveLength(2)
+    expect(JSON.stringify(context(remote[0]!).knownStatus)).toContain('白天')
+    expect(JSON.stringify(context(remote[1]!).knownStatus)).toContain('傍晚')
+    expect(JSON.stringify(f.events())).toContain('天色暗了')
+    expect(JSON.stringify(f.events())).not.toContain('再看一页')
+  },
+  60000,
+)
+
+it.each(['pause', 'save'])(
+  'cancels off-scene inference on %s and starts afresh on the next input',
+  async boundary => {
+    const f = await fixture(backRoomKey, independentSettings)
+    const started = deferred(),
+      finish = deferred()
+    f.setDecision(async input => {
+      if (!context(input).autonomy) return { decision: 'abstain' }
+      started.resolve()
+      await finish.promise
+      return take()
+    })
+    const first = f.runtime.submit(privateGreeting)
+    await started.promise
+    await vi.waitFor(async () => expect((await f.runtime.state()).background).toBe(true), { timeout: 2500 })
+    if (boundary === 'pause') await f.runtime.pause()
+    else await f.runtime.saveNode('未取钥匙')
+    await first
+    finish.resolve()
+    if (boundary === 'pause') await f.runtime.resume()
+    f.setDecision(() => ({ decision: 'abstain' }))
+    const result = await f.runtime.submit('再聊聊。')
+    expect(result.error).toBe(false)
+    expect(autonomous(f.requests)).toHaveLength(2)
+    expect(currentEntityState(f.events(), 'entity:brass-key')?.holderId).toBeNull()
+  },
+  60000,
+)
+
+it('revokes the pending solo decision when the player enters the room, including on regeneration', async () => {
+  const f = await fixture(backRoomKey, independentSettings)
+  const started = deferred(),
+    finish = deferred()
+  f.setDecision(async input => {
+    if (!context(input).autonomy) return { decision: 'abstain' }
+    started.resolve()
+    await finish.promise
+    return take()
+  })
+  const first = f.runtime.submit(privateGreeting)
+  await started.promise
+  f.setDecision(() => ({ decision: 'abstain' }))
+  const next = await f.runtime.submit('/act move {"locationId":"location:back-room"}')
+  finish.resolve()
+  await first
+  expect(next.error).toBe(false)
+  expect(autonomous(f.requests).length).toBeGreaterThan(1)
+  expect(JSON.stringify(context(autonomous(f.requests)[1]!).scene)).toContain('character:player')
+  expect(currentEntityState(f.events(), 'entity:brass-key')?.holderId).toBeNull()
+  const replay = await f.runtime.regenerate(next.tailRound!.id!, randomUUID())
+  expect(replay.tailRound?.candidateIds).toHaveLength(2)
+  expect(currentEntityState(f.events(), 'entity:brass-key')?.holderId).toBeNull()
+  expect(JSON.stringify(autonomous(f.requests))).not.toContain('青岚')
+}, 60000)
+
+it.each(['character:companion', 'character:friend'])(
+  'preserves arrival and witness order when %s is slower',
+  async slow => {
+    const f = await fixture(undefined, { ...independentSettings, autonomyNpcCalls: 4 })
+    const started = deferred(),
+      release = deferred()
+    f.setDecision(async input => {
+      if (input.continuation) return { decision: 'abstain' }
+      if (actor(input) === slow) {
+        started.resolve()
+        await release.promise
+      } else await started.promise
+      if (!context(input).autonomy) return move('location:back-room')
+      const company = JSON.stringify(object(context(input).scene).people).includes('character:companion')
+      return publish(company ? '欢迎进来。' : '独处才说的话')
+    })
+    const pending = f.runtime.submit(privateGreeting)
+    try {
+      await started.promise
+      await vi.waitFor(async () => expect((await f.runtime.state()).debug.providerCalls).toBeGreaterThan(0), {
+        timeout: 3000,
+      })
+    } finally {
+      release.resolve()
+      await pending
+    }
+    const facts = f.events()
+    expect(currentLocation(facts, 'character:companion')).toBe('location:back-room')
+    expect(JSON.stringify(facts)).not.toContain('独处才说的话')
+    expect(JSON.stringify(facts)).toContain('欢迎进来')
+    expect(autonomous(f.requests).filter(input => !input.continuation)).toHaveLength(2)
+    expect(JSON.stringify(autonomous(f.requests))).not.toContain('青岚')
+  },
+  60000,
+)
+
+it('rechecks a returned answer interrupted behind a possible arrival, without another initial send', async () => {
+  const f = await fixture((role, pack) => {
+    backRoomKey(role, pack)
+    role.everyPlayerTurns = 2
+  }, independentSettings)
+  await f.runtime.submit('第一句。')
+  const calls = (await f.runtime.state()).debug.providerCalls
+  if (typeof calls !== 'number') throw new TypeError('expected a numeric provider call count')
+  const waiting = deferred(),
+    finish = deferred()
+  f.setDecision(async input => {
+    if (context(input).autonomy) return input.continuation ? { decision: 'abstain' } : take()
+    waiting.resolve()
+    await finish.promise
+    return move('location:back-room')
+  })
+  const first = f.runtime.submit(privateGreeting)
+  try {
+    await waiting.promise
+    await vi.waitFor(async () => expect((await f.runtime.state()).debug.providerCalls).toBeGreaterThan(calls), {
+      timeout: 3000,
+    })
+    expect(currentEntityState(f.events(), 'entity:brass-key')?.holderId).toBeNull()
+    f.setDecision(() => ({ decision: 'abstain' }))
+    const next = await f.runtime.submit('继续在前室等。')
+    expect(next.error).toBe(false)
+  } finally {
+    finish.resolve()
+    await first
+  }
+  expect(currentLocation(f.events(), 'character:companion')).toBe('location:front-room')
+  expect(currentEntityState(f.events(), 'entity:brass-key')?.holderId).toBe('character:friend')
+  expect(autonomous(f.requests).filter(input => !input.continuation)).toHaveLength(1)
+  expect(f.events().filter(e => e.eventType === 'entity.transferred')).toHaveLength(1)
+}, 60000)
+
+it('publishes a second foreground reaction before a still thinking remote character', async () => {
+  const f = await fixture(
+    (role, pack) => {
+      role.locationIds = ['location:back-room']
+      const cast = JSON.parse(readFileSync(join(pack, 'characters.json'), 'utf8'))
+      cast.characters.push({
+        ...cast.characters[1],
+        characterId: 'character:witness',
+        displayName: '目击者',
+        interactionBindings: [],
+      })
+      writeFileSync(join(pack, 'characters.json'), JSON.stringify(cast))
+      const scenes = JSON.parse(readFileSync(join(pack, 'scenes.json'), 'utf8'))
+      scenes.scenes[0].participantIds.push('character:witness')
+      writeFileSync(join(pack, 'scenes.json'), JSON.stringify(scenes))
+    },
+    { ...independentSettings, maximumNpcCalls: 5 },
+  )
+  const started = deferred(),
+    finish = deferred()
+  let count = 0
+  f.setDecision(async input => {
+    if (context(input).autonomy) {
+      started.resolve()
+      await finish.promise
+      return publish('后室私密内容')
+    }
+    await started.promise
+    return ++count <= 2 ? publish('前台第' + count + '句') : { decision: 'abstain' }
+  })
+  const pending = f.runtime.submit('前室的大家好。')
+  try {
+    await vi.waitFor(
+      async () => {
+        const interim = await f.runtime.state()
+        expect(interim.transcript.some(row => row.text.includes('前台第2句'))).toBe(true)
+      },
+      { timeout: 2500 },
+    )
+  } finally {
+    finish.resolve()
+    await pending
+  }
+  expect(JSON.stringify((await f.runtime.state()).transcript)).not.toContain('后室私密内容')
+}, 60000)
+
+it.each(['character:companion', 'character:friend'])(
+  'keeps dispatch priority for the last shared ticket when %s is slower',
+  async slow => {
+    const f = await fixture((role, pack) => {
+      role.interactions = ['status:claim']
+      writeFileSync(
+        join(pack, 'scripts/status.js'),
+        `
+      globalThis.statusScript = {
+        definition:{statuses:[{key:'owner',label:'票主',owner:'public',type:'string'}],
+          operations:[{id:'claim',label:'领取最后一张票',schema:{type:'object',properties:{},additionalProperties:false}}]},
+        initialize: ids => ({public:{owner:'none'},characters:Object.fromEntries(ids.map(id=>[id,{}]))}),
+        resolve: (truth,id) => truth.public.owner === 'none'
+          ? {changes:[{holderId:null,key:'owner',value:id}],reveals:[],description:'已领票',audience:'self'}
+          : {rejectReason:'票已领完'}
+      }
+    `,
+      )
+    }, independentSettings)
+    const started = deferred(),
+      fast = deferred(),
+      finish = deferred()
+    f.setDecision(async input => {
+      if (input.continuation) return { decision: 'abstain' }
+      const id = actor(input)
+      if (id === slow) {
+        started.resolve()
+        await finish.promise
+      } else {
+        await started.promise
+        fast.resolve()
+      }
+      return {
+        decision: 'perform',
+        actionType: 'interact',
+        parameters: {
+          bindingId: 'status',
+          targetRef: { kind: 'character', id },
+          definitionRef: { id: 'status:claim', version: 1 },
+          arguments: {},
+        },
+      }
+    })
+    const pending = f.runtime.submit(privateGreeting)
+    await fast.promise
+    if (slow === 'character:friend')
+      await vi.waitFor(() =>
+        expect(
+          f.events().some(e => e.eventType === 'action.resolved' && object(e.data).actorId === 'character:companion'),
+        ).toBe(true),
+      )
+    finish.resolve()
+    const result = await pending
+    expect(result.error).toBe(false)
+    const claims = f
+      .events()
+      .filter(e => e.eventType === 'action.resolved' && object(e.data).actionType === 'interact')
+      .map(e => object(e.data))
+    expect(claims).toMatchObject([
+      { actorId: 'character:companion', accepted: true },
+      { actorId: 'character:friend', accepted: false },
+    ])
+    expect(autonomous(f.requests).some(input => object(input.result ?? {}).status === 'rejected')).toBe(true)
+  },
+  60000,
+)
 
 it('shares dynamic slots with a foreground response, isolates private stimuli, and charges perform/continuation only to autonomy', async () => {
   const f = await fixture(

@@ -43,6 +43,8 @@
 
 用 `worldpack editor autonomy <pack>` 读取当前配置、字段声明和活动操作目录，用 `autonomy-enable` 启用空角色列表。添加 NPC 后，用 `mode-candidates` 携带 `{"mode":"autonomy","path":["characters","0","triggers","0","operation"],"config":...}` 获取所选活动的操作。用 `autonomy-save` 带回 `file`、原 `base`、完整新 `config`。活动触发同时引用活动键和操作键。列出角色可尝试的交互和地点，台词和行动由角色决定。
 
+同一张票、同一件物品等共享资源应由规则检查并裁定，按回执写后续反应。允许插话时，场外角色可能在下一轮继续未完成的思考，不必为此额外加一次触发。只有确实需要玩家等角色决定时才设 `waitForDecision: true`。
+
 ## 用编辑器 CLI 配置联系人
 
 用 `worldpack editor communication <pack>` 读取名单与媒介，`communication-enable <pack> <request.json>`（请求为 `{}`）启用空名单或接入已有文件。`mode-candidates` 的请求如 `{"mode":"communication","path":["contacts","character:player"]}`。`communication-save` 提交读取时的 `file`、原配置 `base` 和新 `config`。在 `contacts` 中将玩家映射到阿林只授权玩家联系阿林。两人都能主动联系时分别填写两个方向。
@@ -171,6 +173,8 @@ stimuli 每条 `{ characterId, kind: 'perception' | 'thought', text }`，最多 
   }]
 }
 ```
+
+玩家普通移动时，出发地的目击者只看到离开，目的地的目击者只看到抵达。引擎保留这些观察，默认不为目击者安排即时回应。启用注意力后，命中本人关注条件的角色仍可获得行动机会。显式移动触发器、活动和剧情节拍独立生效。
 
 频率决定何时给角色额外处理机会。列入配置的 NPC 在普通对话触发的反应中也使用这些移动、交互和目标范围；说话仍可由她自己决定。
 

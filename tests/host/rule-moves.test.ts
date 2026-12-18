@@ -211,6 +211,7 @@ it('does the same when a character, not the player, leads', async () => {
     [COMPANION]: { decision: 'perform', actionType: 'move', parameters: { locationId: BACK } },
   })
   await runtime.submit(act(FRONT))
+  await runtime.submit('现在可以带路了。')
   read(store => {
     const address = runtime.address
     expect(sceneChanges(store, address, WITNESS)).toEqual([

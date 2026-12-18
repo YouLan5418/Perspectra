@@ -32,6 +32,25 @@ it('distinguishes absent usage from an endpoint explicitly reporting zero tokens
   }
 })
 
+it('passes the interrupting caller’s own reason back through a cancelled model stream', async () => {
+  const controller = new AbortController()
+  const sent = Promise.withResolvers<void>()
+  const provider = createChatProvider({
+    endpoint: new URL('http://localhost/v1/chat/completions'),
+    model: 'fixture',
+    fetch: async () => {
+      sent.resolve()
+      return new Promise<Response>((_, reject) =>
+        controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true }),
+      )
+    },
+  })
+  const pending = provider.decide(call, controller.signal)
+  await sent.promise
+  controller.abort()
+  await expect(pending).rejects.toBe(controller.signal.reason)
+})
+
 it('counts each visible HTTP retry without inventing another business decision call', async () => {
   const observations: ChatCallObservation[] = []
   let attempts = 0

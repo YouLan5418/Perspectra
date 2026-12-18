@@ -57,6 +57,7 @@ export const setupSchemas = {
   portrayal: object({ summary: text, speakingStyle: text, backgroundTextRef: text, drives: terms, principles: terms }),
   memory: object({ profile: choices(WORLD_PACK_MEMORY_PROFILES_V2), attentionTopics: texts }, ['profile']),
   cognition: object({
+    initialAttention: texts,
     observations: list(
       object(
         {

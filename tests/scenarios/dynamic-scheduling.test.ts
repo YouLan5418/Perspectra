@@ -1,3 +1,4 @@
+import { movementAttention, watchMovement } from '../support/watch-movement.ts'
 import { type Server } from 'node:http'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -55,13 +56,29 @@ async function fixture(
   for (const character of characters.characters)
     character.initialLocationId =
       character.characterId === 'character:companion' ? 'location:front-room' : 'location:back-room'
-  if (witness)
+  if (witness) {
+    const file = join(pack, 'cognition.json')
+    const cognition = JSON.parse(readFileSync(file, 'utf8'))
+    cognition.characters.push({
+      characterId: 'character:witness',
+      observations: [
+        {
+          key: 'observation:witness-door',
+          content: '我在前室门口。',
+          epistemicKind: 'direct_observation',
+          saliencePermille: 400,
+        },
+      ],
+      goals: [],
+    })
+    writeFileSync(file, JSON.stringify(cognition))
     characters.characters.push({
       ...characters.characters[1],
       characterId: 'character:witness',
       displayName: '目击者',
       interactionBindings: [],
     })
+  }
   writeFileSync(join(pack, 'characters.json'), JSON.stringify(characters))
   const scenes = JSON.parse(readFileSync(join(pack, 'scenes.json'), 'utf8'))
   scenes.scenes[0].participantIds = ['character:companion', ...(witness ? ['character:witness'] : [])]
@@ -108,15 +125,20 @@ async function fixture(
   servers.push(server)
   await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
   const runtime = await WorldHostRuntime.create({
+    attention: movementAttention,
     dataDirectory: data,
     packPath: pack,
     models: fakeModels(`http://127.0.0.1:${(server.address() as { port: number }).port}/api/chat`, 'openai', 'fixture'),
     timeoutMs: 10000,
     serialScheduling,
     // The Launcher turns it on through the player's play settings; experiments pass the host option.
-    ...(continueAfterPublish === 'play setting'
-      ? { playSettings: { ...DEFAULT_PLAY_SETTINGS, continueAfterPublish: 1 } }
-      : { continueAfterPublish }),
+    playSettings: {
+      ...DEFAULT_PLAY_SETTINGS,
+      // Door watchers share the autonomous budget, including simultaneous decisions in both rooms.
+      autonomyNpcCalls: 12,
+      ...(continueAfterPublish === 'play setting' ? { continueAfterPublish: 1 } : {}),
+    },
+    ...(continueAfterPublish === 'play setting' ? {} : { continueAfterPublish }),
     tuning: {
       maximumWaves: 3,
       maximumNpcCalls: 12,
@@ -127,6 +149,7 @@ async function fixture(
     },
   })
   runtimes.push(runtime)
+  await watchMovement(runtime, ['character:companion', 'character:friend', ...(witness ? ['character:witness'] : [])])
   const events = () => {
     const store = new WorldStore(join(runtime.dataDirectory, 'world.sqlite'))
     try {
@@ -166,8 +189,10 @@ it.each([true, 'play setting'] as const)(
     expect(state.error).toBe(false)
     expect(currentLocation(f.events(), 'character:companion')).toBe('location:back-room')
     expect(f.requests.some(input => input.afterPublication === true)).toBe(true)
-    expect(object(state.debug.activationCycle).calls).toBe(f.requests.length)
-    expect(Number(object(state.debug.activationCycle).calls)).toBeLessThanOrEqual(12)
+    expect(object(state.debug.activationCycle).calls).toBe(0)
+    const cycle = object(state.debug.autonomy)
+    expect(Number(cycle.autonomousCalls) + Number(cycle.reactionCalls)).toBe(f.requests.length)
+    expect(f.requests.length).toBeLessThanOrEqual(12)
   },
 )
 
@@ -203,9 +228,10 @@ it.each([false, true])('repairs a normal role through the host with counted call
   expect(state.error).toBe(false)
   expect(state.transcript.some(line => line.text.includes('正常修正的回复'))).toBe(true)
   expect(state.transcript.some(line => line.text.includes('非法受众不应发表'))).toBe(false)
-  const cycle = object(state.debug.activationCycle)
-  expect(cycle.calls).toBe(f.requests.length)
-  expect(Number(cycle.calls)).toBeLessThanOrEqual(12)
+  expect(object(state.debug.activationCycle).calls).toBe(0)
+  const cycle = object(state.debug.autonomy)
+  expect(Number(cycle.autonomousCalls) + Number(cycle.reactionCalls)).toBe(f.requests.length)
+  expect(f.requests.length).toBeLessThanOrEqual(12)
 })
 
 it('dispatches a new foreground reaction before a slow off-scene decision finishes, without exposing its reply', async () => {
@@ -619,7 +645,7 @@ it('keeps the deepest causal depth when observations for one actor arrive at dif
   expect(result.terminalReason).toBe('wave_limit')
 }, 10000)
 
-it('continues a foreground response after an independent character fails', async () => {
+it('continues a foreground response after an independent door watcher fails', async () => {
   const f = await fixture(),
     failed = deferred()
   f.setDecision(async input => {
@@ -645,7 +671,7 @@ it('continues a foreground response after an independent character fails', async
       ),
   ).toBe(true)
   expect(result.error).toBe(true)
-  expect(result.notice).toContain('角色模型服务未完成请求')
+  expect(result.notice).toContain('自主处理失败或超时，未完成的机会已丢弃')
 }, 60000)
 
 it('charges new autonomous observations to their reaction budget after older ordinary observations are consumed', async () => {

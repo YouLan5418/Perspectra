@@ -18,6 +18,7 @@ import {
 } from '@perspectra/sdk/contracts'
 import {
   characterInteractionManifestRegistries,
+  initialAttentionEvents,
   type CompiledWorldManifestV10,
   type CompiledWorldSpec,
   type ContentPackCharacterSpecV2,
@@ -486,6 +487,13 @@ function validateV2References(content: WorldPackCompiledContentV2): void {
     const memory = memoryByCharacter.get(cognition.characterId)
     if (character === undefined || memory === undefined)
       failWorldPackContract('PACK_REFERENCE_INVALID', 'cognition', '', `unknown Character ${cognition.characterId}`)
+    if (cognition.initialAttention?.length && cognition.characterId === player.characterId)
+      failWorldPackContract(
+        'PACK_REFERENCE_INVALID',
+        'cognition',
+        '/initialAttention',
+        'initial attention is for NPCs only',
+      )
     validateCognitionGraph(cognition, character)
     validateCognitionCapacity(cognition, memory)
     const localKeys = new Set(cognitionDependencies(cognition).keys())
@@ -662,6 +670,7 @@ function cognitionSeeds(entry: WorldPackCharacterCognitionSourceV2): readonly Co
 }
 
 function contentPackBindingV2(pack: CompiledWorldPackV5): ContentPackManifestBindingV2 {
+  const attention = new Map(pack.content.cognition.map(row => [row.characterId, row.initialAttention]))
   return {
     schemaVersion: 2,
     packId: pack.packId,
@@ -680,7 +689,10 @@ function contentPackBindingV2(pack: CompiledWorldPackV5): ContentPackManifestBin
     },
     presentation: pack.content.presentation,
     initialFacts: pack.content.world.initialFacts,
-    memory: pack.content.memory,
+    memory: pack.content.memory.map(row => {
+      const initialAttention = attention.get(row.characterId)
+      return initialAttention?.length ? { ...row, initialAttention } : row
+    }),
     documents: pack.content.documents,
     markdown: pack.content.markdown,
   }
@@ -1171,6 +1183,7 @@ export class WorldPackCompilerV5 {
         },
       })),
       ...genesisCognitionEvents(pack),
+      ...initialAttentionEvents(manifest),
       { eventType: 'player.binding.upsert', eventVersion: 1, data: normalizedRuntime.playerBindings[0]! },
       { eventType: 'world.lifecycle-changed', eventVersion: 1, data: { lifecycleState: 'active' } },
     ]

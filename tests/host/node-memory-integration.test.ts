@@ -21,9 +21,9 @@ function removeTemporary(root: string) {
 }
 
 // Opt-in real native inference: ordinary CI need not download model assets.
-it.skipIf(!existsSync(join(assets, 'onnx/model_quantized.onnx')))(
-  'default Node Host builds and recalls real E5 archives and restores a story node without a utility call',
-  async () => {
+it.skipIf(!existsSync(join(assets, 'onnx/model_quantized.onnx'))).each([false, true])(
+  'Node Host builds and recalls real E5 archives and restores a story node without a utility call (frozen: %s)',
+  async frozen => {
     const root = mkdtempSync(join(tmpdir(), 'node-memory-host-'))
     const data = join(root, 'origin'),
       restored = join(root, 'restored')
@@ -100,6 +100,7 @@ it.skipIf(!existsSync(join(assets, 'onnx/model_quantized.onnx')))(
       models: fakeModels(`http://127.0.0.1:${address.port}/v1/chat/completions`),
       memoryCore: true,
       storyNodes: true,
+      ...(frozen ? { frozenContext: { softLimitTokens: 30000 } } : {}),
     }
     let runtime: Awaited<ReturnType<typeof createRuntimeWithCore>> | undefined
     try {
@@ -131,7 +132,16 @@ it.skipIf(!existsSync(join(assets, 'onnx/model_quantized.onnx')))(
       const before = utilityCalls
       contexts.length = 0
       expect((await runtime.submit('还记得我喜欢什么茶吗？')).error).toBe(false)
-      expect(contexts.some(c => JSON.stringify(c.memories).includes('桂花热茶'))).toBe(true)
+      const recalled = contexts.find(c => JSON.stringify(c.memories)?.includes('桂花热茶'))
+      expect(recalled).toBeDefined()
+      if (frozen) {
+        // Archive advancement must not delete an already delivered observation or append
+        // the retrieval result itself to the permanent history.
+        expect(JSON.stringify(recalled!.history)).toContain('我喜欢桂花热茶')
+        const additions = [...rows(recalled!.priorDeltas), ...rows(recalled!.deltas)]
+        expect(additions.filter(row => JSON.stringify(row).includes('还记得我喜欢什么茶吗'))).toHaveLength(1)
+        expect(JSON.stringify(additions)).not.toContain('桂花热茶')
+      }
       expect(utilityCalls).toBe(before)
       const tokenizer = new Tokenizer(
         JSON.parse(readFileSync(join(assets, 'tokenizer.json'), 'utf8')),
@@ -162,6 +172,7 @@ it.skipIf(!existsSync(join(assets, 'onnx/model_quantized.onnx')))(
       contexts.length = 0
       expect((await runtime.submit('明天喝什么茶？')).error).toBe(false)
       expect(contexts.some(c => JSON.stringify(c.memories).includes('桂花热茶'))).toBe(true)
+      if (frozen) expect(contexts[0]).toMatchObject({ priorDeltas: [], deltas: [] })
       expect(utilityCalls).toBe(before)
     } finally {
       await runtime?.close()

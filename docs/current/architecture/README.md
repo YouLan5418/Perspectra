@@ -24,6 +24,7 @@ Perspectra 是以角色为中心的 AI 原生游戏引擎，核心能力与可�
 | 可组合引擎采用什么边界、插件规范怎么写 | [核心与插件规范](plugin-standard.md)、[完整架构说明](composable-engine.md)、[开发边界](../../../AGENTS.md) |
 | 独立世界事件怎样声明、观察与恢复 | [世界事件](world-events.md) |
 | 一次输入怎样运行、什么时候停止 | [运行时](runtime.md) |
+| 场外角色何时能先行动，玩家插话会保留什么 | [场外行动与插话](runtime.md#场外行动与插话) |
 | 分支组件和历史怎样复用，缓存何时失效、维护时注意什么 | [运行时缓存设计](runtime-caches.md) |
 | 自由表达与重要状态如何共存 | [Interaction](interaction.md) |
 | 角色怎样记住经历、长期记忆怎样替换 | [认知与记忆](cognition-memory.md) |
@@ -56,7 +57,7 @@ Perspectra 是以角色为中心的 AI 原生游戏引擎，核心能力与可�
 - `habitExecution` 允许在结算阶段执行有证据的低风险习惯。Providers 解释触发条件，Core 复核来源、当前许可和规则，动作效果与私有回执原子提交。角色仍可停用习惯。
 - [因果投影](../../../packages/core/src/application/causal-lod.ts) 需要调用方显式创建并启用。普通 Host 开启习惯执行不会自动启用它。只有能证明不会影响其他角色和已观察地点的周期移动才可延后。查询某地无人也要先结算到查询时刻。
 
-Host 内部可通过 `WorldHostOptions.attention` 显式选择独立复核模型，默认关闭。Core 对私有哨兵和逐角色观察游标执行授权检查，Providers 在调度前筛选并合并复核，当前请求只向调度器提名角色与观察序号。Memory Core 的 L1 编码子进程按需启动，与长期记忆开关和索引无关，缺少资产时仅做硬匹配与词法筛选。
+World Pack 可在认知文件里为 NPC 声明 `initialAttention`。Core 根据锁定的清单验证开局关注，读档沿用事件记录。带有初始关注的包默认由 Host 启用本地词法匹配。Host 内部可通过 `WorldHostOptions.attention` 显式选择独立复核模型，默认关闭。Core 对私有哨兵和逐角色观察游标执行授权检查，Providers 在调度前筛选并合并复核，当前请求只向调度器提名角色与观察序号。Memory Core 的 L1 编码子进程按需启动，与长期记忆开关和索引无关，缺少资产时仅做硬匹配与词法筛选。
 
 专题页里的实测数字只代表当时的配置和日期。源码是否接通、自动测试覆盖什么、真实试玩是否通过，要分开看；文档中提到的提交号也不能代替实时 Git 状态。历史状态快照见 [PROJECT-STATE](../../archive/snapshots/PROJECT-STATE.md)。
 

@@ -364,7 +364,8 @@ async function loadExample(priority: string) {
 
 it('lets the example plugin put impatient characters first', async () => {
   const { runtime, actors } = await start(await loadExample(WITNESS))
-  const state = await runtime.submit(MOVE)
+  await runtime.submit(MOVE)
+  const state = await runtime.submit('大家好。')
   expect(state.error).toBeFalsy()
   expect(actors[0]).toBe(WITNESS)
   expect(new Set(actors).size).toBeGreaterThan(1)

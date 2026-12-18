@@ -460,6 +460,7 @@ export class TailRoundRuntime {
   async #run(input: TailRecord['input'], idempotencyKey?: string, onCommitted?: () => void): Promise<HostState> {
     this.#begin()
     this.#runtime.holdCognition()
+    const finishInput = this.#runtime.beginPlayerInput()
     const roundId = randomUUID(),
       base = randomUUID()
     const previous = this.#selection.tail ?? this.#retryBase
@@ -542,12 +543,13 @@ export class TailRoundRuntime {
           }
         })
       }
+      finishInput()
       this.#runtime.releaseCognition()
       this.#end()
     }
   }
-  /** A new player input or action cancels unfinished NPC work; committed results stay. */
-  async #interruptIfBusy(): Promise<void> {
+  /** Always revoke the old turn. Only a new input can inherit an off-scene inference. */
+  async #interruptIfBusy(nextPlayerInput = false): Promise<void> {
     if (this.#interrupting) throw new HostBusyError('正在受理新的输入，请稍候。')
     if (!this.#busy) return
     this.#interrupting = true
@@ -555,7 +557,7 @@ export class TailRoundRuntime {
       const state = await this.#runtime.state()
       if (!state.canInterrupt || this.#regenerating || this.#closed || this.#escaping)
         throw new HostBusyError('请等待当前操作完成。')
-      this.#runtime.abortWork()
+      this.#runtime.abortWork(nextPlayerInput)
       await this.#done
     } finally {
       this.#interrupting = false
@@ -579,7 +581,7 @@ export class TailRoundRuntime {
   }
 
   async submit(text: string, idempotencyKey?: string, onCommitted?: () => void): Promise<HostState> {
-    if (this.#busy || this.#interrupting) await this.#interruptIfBusy()
+    if (this.#busy || this.#interrupting) await this.#interruptIfBusy(true)
     await this.#run({ text }, idempotencyKey, onCommitted)
     return this.state()
   }
@@ -603,15 +605,15 @@ export class TailRoundRuntime {
     if (line !== undefined) {
       const id = String((action.parameters.definitionRef as WorldJsonObject | undefined)?.id ?? '')
       if (id.startsWith('host:')) throw new TypeError('活动管理操作不能附带发言')
-      if (this.#busy || this.#interrupting) await this.#interruptIfBusy()
       const say = '/act speak ' + JSON.stringify(line.speech),
         act = actionText(action)
+      if (this.#busy || this.#interrupting) await this.#interruptIfBusy(true)
       await this.#run({ texts: line.order === 'after' ? [act, say] : [say, act] }, idempotencyKey, onCommitted)
       return this.state()
     }
-    if (this.#busy || this.#interrupting) await this.#interruptIfBusy()
     // Waiting is a turn without input, recorded and regenerated like any other.
     if (isWait(action)) {
+      if (this.#busy || this.#interrupting) await this.#interruptIfBusy(true)
       await this.#run({ texts: [] }, idempotencyKey, onCommitted)
       return this.state()
     }
@@ -619,6 +621,7 @@ export class TailRoundRuntime {
       action.actionType === 'interact' &&
       (action.parameters.definitionRef as WorldJsonObject | undefined)?.id === 'host:activity-quick'
     ) {
+      if (this.#busy || this.#interrupting) await this.#interruptIfBusy()
       const operation = String(action.parameters.operation)
       const current = (await this.state()).activities?.find(view => view.activityKey === action.parameters.activityKey)
       if (!current || !(current.quickOperations as WorldJsonObject[] | undefined)?.some(op => op.id === operation))
@@ -645,6 +648,7 @@ export class TailRoundRuntime {
         'host:activity-abandon',
       ].includes(String((action.parameters.definitionRef as WorldJsonObject | undefined)?.id))
     ) {
+      if (this.#busy || this.#interrupting) await this.#interruptIfBusy()
       const state = await this.state()
       const current =
         action.parameters.activityKey === undefined

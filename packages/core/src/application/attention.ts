@@ -1,5 +1,5 @@
 import type { WakeupSource } from '@perspectra/sdk'
-import type { CharacterId, WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
+import { isJsonObject, type CharacterId, type WorldJsonObject, type WorldJsonValue } from '@perspectra/sdk/contracts'
 import { mindPolicyEvent } from '../store/world-store.ts'
 import type { WakeMatch } from './deferred-state.ts'
 import { observationSource } from './deferred-work.ts'
@@ -104,7 +104,12 @@ export async function settleAttention(input: AttentionInput) {
       if (!mounted(prefix)) return
       refresh()
       const source = observationSource(event)
-      const eligible = rules.filter(r => r.sourceSeq < event.seq && active(actorId, r.sentinelId, r.sourceSeq))
+      const value = (event.data as WorldJsonObject).value as WorldJsonObject
+      // Only Genesis defaults have no observation sources. Do not wake on the NPC's own output.
+      const own = isJsonObject(value.content) && value.content.actorId === actorId
+      const eligible = rules.filter(
+        r => (!own || r.sourceRefs.length > 0) && r.sourceSeq < event.seq && active(actorId, r.sentinelId, r.sourceSeq),
+      )
       const current = () => {
         if (!mounted(prefix)) return false
         refresh()
@@ -114,7 +119,6 @@ export async function settleAttention(input: AttentionInput) {
         )
       }
       if (!eligible.length || !current()) continue
-      const value = (event.data as WorldJsonObject).value as WorldJsonObject
       const result = await input.evaluate({
         text: contentText(value.content ?? null),
         rules: eligible.map(({ sentinelId, keywords, summary, queryText }) => ({

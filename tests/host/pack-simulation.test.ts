@@ -461,7 +461,8 @@ it('B9 searches through committed facts, authorized requests, duplicate cost and
   const later = await applyScenario(lens, {
     title: '房外隔离',
     steps: [
-      { move: 'location:bedroom', expect: { contextExcludes: { 'character:aru': ['clue:letter', '在房间里翻找'] } } },
+      { move: 'location:bedroom' },
+      { say: '有人在吗？', expect: { contextExcludes: { 'character:aru': ['clue:letter', '在房间里翻找'] } } },
     ],
   })
   expect(later.passed, JSON.stringify(later.steps)).toBe(true)

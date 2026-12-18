@@ -219,7 +219,7 @@ export async function presetOutput(
         continue
       }
       const { kind: _kind, callId: _callId, ...fields } = op
-      if (Object.keys(fields).some(key => !['segments', 'scope', 'addresseeIds'].includes(key))) return raw
+      if (Object.keys(fields).some(key => !['segments', 'scope', 'addresseeIds', 'endTurn'].includes(key))) return raw
       // Invalid originals go to the whole-proposal validator, never through a text rewrite.
       try {
         parseExpressionSegments(fields.segments, maximumCharacters)
@@ -246,7 +246,7 @@ export async function presetOutput(
   }
   if (decision?.decision !== 'publish' || !preset.textRules?.some(rule => rule.enabled && rule.stage === 'output'))
     return raw
-  if (Object.keys(decision).some(key => !['decision', 'segments', 'scope', 'addresseeIds'].includes(key)))
+  if (Object.keys(decision).some(key => !['decision', 'segments', 'scope', 'addresseeIds', 'endTurn'].includes(key)))
     throw new TypeError('表达包含不支持的字段。')
   const segments = parseExpressionSegments(decision.segments, maximumCharacters)
   checkExpressionPolicy(segments, expression ?? {})
