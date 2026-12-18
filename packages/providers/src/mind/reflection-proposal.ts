@@ -75,12 +75,75 @@ const habit: WorldJsonObject = {
     evidenceSeq: { type: 'integer', minimum: 1 },
   },
 }
-const maxHabits = 4
-const schema: WorldJsonObject = {
-  type: 'object',
-  additionalProperties: false,
-  properties: { updates, habitProposals: { type: 'array', maxItems: maxHabits, items: habit } },
+const identity = (description: string): WorldJsonObject => ({ type: 'string', minLength: 1, description })
+const positive = (description: string): WorldJsonObject => ({ type: 'integer', minimum: 1, description })
+const nonnegative = (description: string): WorldJsonObject => ({ type: 'integer', minimum: 0, description })
+const interactionFields = {
+  bindingId: identity('从角色当前可用交互中选择的绑定 ID'),
+  definitionId: identity('交互定义 ID'),
+  version: nonnegative('交互定义版本'),
+  entityId: identity('交互对象 ID'),
 }
+const interactionKeys = ['kind', 'bindingId', 'definitionId', 'version', 'entityId']
+// OpenAPI-compatible gateways can drop fields from an unnamed object. Keep the active
+// protocol explicit and flat; Core still checks authorization, supported plans and time windows.
+const automaticHabit: WorldJsonObject = {
+  ...habit,
+  properties: {
+    ...(habit.properties as WorldJsonObject),
+    trigger: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['period', 'from', 'until'],
+      properties: {
+        period: positive('逻辑时间周期长度'),
+        from: nonnegative('周期内窗口起点，含本刻；整周期填 0'),
+        until: positive('周期内窗口终点，不含本刻；整周期填 period'),
+        maxPerCycle: positive('每周期最多执行次数，省略为 1'),
+        locationId: identity('仅在此地点触发；无须地点限制可省略'),
+        knownStatus: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['key', 'value'],
+          properties: {
+            key: identity('本人已知的状态键'),
+            value: { description: '该状态的实际 JSON 值，保留原类型' },
+          },
+        },
+      },
+    },
+    actionTemplate: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['kind'],
+      properties: {
+        kind: { type: 'string', enum: ['move', 'interact', 'avoid_place_fallback'] },
+        locationId: identity('仅 move：目的地 ID，必填'),
+        avoidLocationId: identity('仅 avoid_place_fallback：避开的地点 ID，必填'),
+        fallbackLocationId: identity('仅 avoid_place_fallback：替代地点 ID，必填'),
+        delay: nonnegative('可选执行延迟，单位为逻辑时间'),
+        ...interactionFields,
+        interaction: {
+          type: 'object',
+          additionalProperties: false,
+          required: interactionKeys,
+          properties: { kind: { type: 'string', enum: ['interact'] }, ...interactionFields },
+          description: '仅 avoid_place_fallback：可选的替代地点交互，必须已获低风险授权',
+        },
+      },
+    },
+  },
+}
+const maxHabits = 4
+function reflectionSchema(habitItem: WorldJsonObject): WorldJsonObject {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    properties: { updates, habitProposals: { type: 'array', maxItems: maxHabits, items: habitItem } },
+  }
+}
+const draftSchema = reflectionSchema(habit)
+const automaticSchema = reflectionSchema(automaticHabit)
 const ajv = new Ajv({ strict: true })
 const validUpdates = ajv.compile<Proposal[]>(updates)
 const validHabit = ajv.compile<HabitProposal>(habit)
@@ -124,11 +187,11 @@ export function reflectionCall(context: WorldJsonObject, automaticHabits = false
           JSON.stringify(statuses) +
           ' 也可用 habitProposals 为自己提出或修订低风险日常习惯，无须每次提出。每项用 evidenceSeq 引用本次 evidence 中 kind 为 observation 的序号。新 habitId 的 version 为 1，修订须沿用 activeHabits 中的 ID 并把版本加一。不要重提 retiredHabitIds。用 summary 简述习惯，' +
           (automaticHabits
-            ? '仅提交你愿意自动执行的日常行动。trigger 用非空对象，可含当前位置 locationId、本人已知状态 knownStatus:{key,value}、逻辑周期长度 period 和周期内窗口 [from,until)，默认每周期一次。actionTemplate 用 {kind:"move",locationId}、{kind:"avoid_place_fallback",avoidLocationId,fallbackLocationId} 或 {kind:"interact",bindingId,definitionId,version,entityId}，交互须另获低风险授权。'
+            ? '仅提交你愿意自动执行的日常行动。trigger 明确填写逻辑周期 period、窗口起点 from 和终点 until；整周期用 from=0、until=period。可选填当前位置 locationId、本人已知状态 knownStatus:{key,value}，默认每周期一次。actionTemplate 用 {kind:"move",locationId}、{kind:"avoid_place_fallback",avoidLocationId,fallbackLocationId} 或 {kind:"interact",bindingId,definitionId,version,entityId}，交互须另获低风险授权。'
             : 'trigger 和 actionTemplate 分别用非空对象描述条件和行动草案，不会自动执行。'),
       },
       { role: 'user', content: JSON.stringify(context) },
     ],
-    schema,
+    schema: automaticHabits ? automaticSchema : draftSchema,
   }
 }
