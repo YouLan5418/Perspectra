@@ -782,7 +782,7 @@ export class WorldHostCore implements HostRuntime {
   #autonomyStartedAt: number | undefined
   #statusAutonomyWindow = false
   #attention?: ReturnType<typeof import('../memory-composition.ts').assembleAttention>
-  #wakeupWarnings: string[] = []
+  #roundWarnings: string[] = []
   #cyclePlayerTurn = false
   #statusSettledBeforeReactions = false
   #retryClockOnly = false
@@ -1805,7 +1805,7 @@ export class WorldHostCore implements HostRuntime {
     this.#allowInterruption = false
     this.#autonomyCycle = undefined
     this.#autonomyStartedAt = undefined
-    this.#wakeupWarnings = []
+    this.#roundWarnings = []
     this.#cyclePlayerTurn = false
     this.#statusSettledBeforeReactions = false
     this.#statusRoundError = undefined
@@ -1959,8 +1959,8 @@ export class WorldHostCore implements HostRuntime {
           usage: result.usage,
           ...this.#executionRequest?.snapshot(),
         }
-      if (this.#wakeupWarnings.length)
-        this.#notice = [this.#notice, ...new Set(this.#wakeupWarnings)].filter(Boolean).join(' ')
+      if (this.#roundWarnings.length)
+        this.#notice = [this.#notice, ...new Set(this.#roundWarnings)].filter(Boolean).join(' ')
     } finally {
       try {
         this.#worldEvents?.flushLive()
@@ -2657,7 +2657,7 @@ export class WorldHostCore implements HostRuntime {
 
   #reportWakeupWarning(fault: { readonly pluginId: string; readonly message: string }): void {
     console.error(`[插件 ${fault.pluginId}] ${fault.message}`)
-    this.#wakeupWarnings.push(`插件 ${fault.pluginId} 本次未能提供额外处理机会，其他处理继续。`)
+    this.#roundWarnings.push(`插件 ${fault.pluginId} 本次未能提供额外处理机会，其他处理继续。`)
   }
 
   #dueCandidates(store: WorldStore): AutonomousRole[] {
@@ -3568,7 +3568,18 @@ export class WorldHostCore implements HostRuntime {
       AbortSignal.timeout(30_000),
     )
     requirePluginObject(context, provider.id, 'open', opened)
-    this.#memory = guardedMemory(opened, provider.id, context, this.#reportPlugin)
+    this.#memory = guardedMemory(
+      opened,
+      provider.id,
+      context,
+      this.#reportPlugin,
+      this.#memoryIsCore
+        ? () =>
+            this.#roundWarnings.push(
+              '本轮长期记忆召回超时或服务中断，角色将根据近期经历继续。若反复出现，请重启游戏或在设置中开启轻量模式。',
+            )
+        : undefined,
+    )
     this.#modulesInForce.memory = [{ id: provider.id, version: provider.version }]
   }
 

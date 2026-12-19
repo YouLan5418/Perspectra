@@ -16,11 +16,16 @@ import {
   readable,
   timeLabel,
   tokenLabel,
+  requestStatus,
+  text,
+  turnStatus,
   truncate,
 } from './format.ts'
 import ChainSection from './ChainSection.vue'
+import CharacterObservations from './CharacterObservations.vue'
 import { useCreatorStore } from './store.ts'
 import type { TraceNode } from './types.ts'
+import { entityChangeSummary, observationSummary } from './model.ts'
 
 type CharacterDetail = NonNullable<CreatorInspectionSnapshot['character']>
 
@@ -41,6 +46,17 @@ const character = computed<CharacterDetail | null>(() =>
   selection.value?.kind === 'character' ? store.characterDetail(selection.value.id) : null,
 )
 
+// 切换候选会清空临时列表。只提供当前候选已载入的记录，不能把它当作本次新调用。
+const savedRequest = computed(() => {
+  const current = character.value
+  if (!current || current.latestRequest) return
+  return store.records.findLast(r => r.kind === 'request' && r.characterId === current.id)
+})
+function openRequest(id: string) {
+  const model = store.trace.find(n => n.kind === 'model' && n.recordId === id)
+  if (model) store.selectNode(model)
+  else store.select({ kind: 'record', id, label: '模型调用 · ' + store.label(character.value?.id) })
+}
 const mind = computed(() => character.value?.mind)
 const metrics = computed(() => mind.value?.decision)
 const epoch = computed(() => metrics.value?.segments)
@@ -208,24 +224,50 @@ async function copy(value: unknown) {
 }
 
 function jump(key: string) {
-  if (key) store.focus(key)
+  if (key) store.reveal(store.view === 'timeline' ? 'timeline' : 'trace', key)
+}
+
+const closeButton = ref<HTMLButtonElement>()
+defineExpose({ focusClose: () => closeButton.value?.focus() })
+const readError = ref('')
+const reading = ref(false)
+const profile = computed(() => store.characters.find(c => c.id === character.value?.id))
+const last = computed(() => asRecord(profile.value?.processing.lastActivation))
+
+async function readSelected() {
+  const current = selection.value
+  readError.value = ''
+  if (!current) return
+  reading.value = true
+  try {
+    if (current.kind === 'record') await store.ensureDetail(current.id)
+    if (current.kind === 'entity') await store.loadEntityHistory(current.id)
+    if (current.kind === 'character') await store.loadCharacterDetail(current.id)
+    if (selection.value === current && !tabsFor().includes(tab.value)) tab.value = tabsFor()[0] ?? ''
+  } catch (cause) {
+    if (selection.value === current) readError.value = cause instanceof Error ? cause.message : '详情读取失败。'
+  } finally {
+    if (selection.value === current) reading.value = false
+  }
 }
 
 watch(
-  () => selection.value?.id,
-  async () => {
-    const next = tabsFor()
-    tab.value = next[0] ?? ''
+  selection,
+  current => {
+    tab.value = current?.section ?? tabsFor()[0] ?? ''
     notice.value = ''
-    const current = selection.value
-    if (!current) return
-    if (current.kind === 'record') await store.ensureDetail(current.id).catch(() => undefined)
-    if (current.kind === 'entity') await store.loadEntityHistory(current.id).catch(() => undefined)
-    if (current.kind === 'character') await store.loadCharacterDetail(current.id).catch(() => undefined)
-    tab.value = tabsFor()[0] ?? ''
+    void readSelected()
   },
   { immediate: true },
 )
+watch(character, value => {
+  if (value) readError.value = ''
+})
+function showConversation(id: string) {
+  store.view = 'conversation'
+  store.setLocal({ kinds: [], tones: [] })
+  void store.applyServer({ characterId: id, entityId: '', search: '' })
+}
 
 function toneOf(value: boolean): string {
   return value ? 'ok' : 'danger'
@@ -233,14 +275,22 @@ function toneOf(value: boolean): string {
 </script>
 
 <template>
-  <aside class="cr-detail" :style="{ width: `${store.detailWidth}px` }" aria-label="选中内容详情">
+  <aside class="cr-detail" aria-label="选中内容详情">
     <div class="cr-detail-head">
       <button v-if="store.canGoBack" class="cr-icon-button" aria-label="返回上一条" @click="store.back()">
         <ArrowLeft :size="15" />
       </button>
       <strong>{{ selection?.label ?? '未选中内容' }}</strong>
       <span class="cr-spacer" />
-      <button class="cr-icon-button" aria-label="关闭详情" @click="store.closeDetail()"><X :size="15" /></button>
+      <button
+        ref="closeButton"
+        class="cr-icon-button"
+        aria-label="关闭详情"
+        title="关闭详情 · Esc"
+        @click="store.closeDetail()"
+      >
+        <X :size="15" />
+      </button>
     </div>
 
     <div v-if="selection" class="cr-detail-tabs">
@@ -249,6 +299,7 @@ function toneOf(value: boolean): string {
         :key="name"
         class="cr-tab"
         :class="{ active: tab === name }"
+        :aria-pressed="tab === name"
         @click="tab = name"
       >
         {{ name }}
@@ -264,7 +315,14 @@ function toneOf(value: boolean): string {
       </button>
     </div>
 
-    <div class="cr-detail-body">
+    <div v-if="selection?.kind === 'character'" class="cr-detail-links">
+      <button class="cr-button tiny" @click="showConversation(selection.id)">只看此角色的对话</button>
+      <button class="cr-button tiny" @click="store.timelineForCharacter(selection.id)">只看此角色的时间线</button>
+    </div>
+    <div v-if="readError" class="cr-banner danger" role="alert">
+      {{ readError }}<button class="cr-button tiny" @click="readSelected">重试</button>
+    </div>
+    <div v-if="!readError" :key="selection?.id + '-' + tab" class="cr-detail-body" :aria-busy="reading">
       <p v-if="notice" class="cr-tag ok" style="height: auto">{{ notice }}</p>
       <p v-if="!selection" class="cr-muted">在中间列表或对话中点击条目，这里显示可读信息；原始数据在最后一级。</p>
 
@@ -763,8 +821,11 @@ function toneOf(value: boolean): string {
             <dt>最近变更</dt>
             <dd>#{{ entity?.lastChangeSeq ?? '—' }}</dd>
           </div>
-          <p class="cr-muted">holderId 表示保管或携带，未单独追踪法律所有权；不能据此宣称精确姿态或桌面位置。</p>
-          <pre class="cr-pre">{{ JSON.stringify(entity?.state ?? {}, null, 2) }}</pre>
+          <p class="cr-muted">保管只表示谁在保管或携带物品，所有权和具体摆放方式需要另行核对。</p>
+          <details>
+            <summary>原始状态</summary>
+            <pre class="cr-pre">{{ JSON.stringify(entity?.state ?? {}, null, 2) }}</pre>
+          </details>
         </section>
 
         <section v-else-if="tab === '流转历史'" class="cr-timeline">
@@ -774,14 +835,15 @@ function toneOf(value: boolean): string {
             class="cr-timeline-item"
             :class="item.entityChange?.followsHolder ? 'warn' : 'ok'"
           >
-            <div class="cr-tl-main">#{{ item.event.seq }} · {{ item.event.eventType }}</div>
-            <div class="cr-tl-sub">
-              {{ store.label(asRecord(item.entityChange?.before).holderId as string) || '无人保管' }} →
-              {{ store.label(asRecord(item.entityChange?.after).holderId as string) || '无人保管' }}
-              <span v-if="item.entityChange?.followsHolder"> · 随保管者移动，不是独立转移</span>
+            <div class="cr-tl-main">
+              #{{ item.event.seq }} · {{ entityChangeSummary(item, store.names) || item.event.eventType }}
             </div>
-            <button class="cr-button tiny" @click="store.reveal('trace', `e${item.event.seq}`)">在轨迹中查看</button>
-            <button class="cr-button tiny" @click="store.reveal('timeline', `e${item.event.seq}`)">在时间线查看</button>
+            <button class="cr-button tiny" @click="store.revealEntity('trace', selection.id, item.event.seq)">
+              在轨迹中查看
+            </button>
+            <button class="cr-button tiny" @click="store.revealEntity('timeline', selection.id, item.event.seq)">
+              在时间线查看
+            </button>
           </div>
           <p v-if="!entityChanges.length" class="cr-muted">
             没有结构化追踪的流转记录。查询只按结构化实体目标建立关联，不从对白关键词推测物品已转移。
@@ -795,7 +857,9 @@ function toneOf(value: boolean): string {
               ><span>#{{ item.event.seq }}</span>
             </header>
             <div>
-              <pre>{{ readable(asRecord(asRecord(item.event.data).value).content) }}</pre>
+              <pre>{{
+                observationSummary(asRecord(asRecord(asRecord(item.event.data).value).content), store.names)
+              }}</pre>
             </div>
           </div>
           <p v-if="!entityObservations.length" class="cr-muted">没有记录到与这个物品相关的观察。</p>
@@ -820,69 +884,69 @@ function toneOf(value: boolean): string {
       <template v-else-if="selection.kind === 'character'">
         <template v-if="!character"><p class="cr-muted">正在读取角色档案…</p></template>
         <template v-else>
-          <section v-if="tab === '概览'" class="cr-kv">
-            <dt>角色</dt>
-            <dd>{{ store.label(character.id) }}</dd>
-            <dt>认知前缀</dt>
-            <dd class="cr-mono">asOfWorldSeq {{ character.currentView.asOfWorldSeq }}</dd>
-            <dt>位置</dt>
-            <dd>{{ store.label(character.currentView.locationId, 'locations') || '未知' }}</dd>
-            <dt>生命周期</dt>
-            <dd>{{ character.currentView.lifecycleState }}</dd>
-            <dt>场景</dt>
-            <dd>{{ character.currentView.scenes.map(scene => scene.sceneId).join('、') || '无' }}</dd>
-            <dt>整理边界</dt>
-            <dd>{{ character.memory.archivePrefix ?? '—' }}</dd>
-            <dt>维护</dt>
-            <dd>{{ character.memory.maintenance ? inlineJson(character.memory.maintenance, 80) : '无' }}</dd>
-            <dt>时间线</dt>
-            <dd>
-              <button class="cr-button tiny" @click="store.timelineForCharacter(character.id)">
-                只看此角色的时间线
-              </button>
-            </dd>
+          <section v-if="tab === '概览'">
+            <div class="cr-kv">
+              <dt>所在地点</dt>
+              <dd>{{ store.label(character.currentView.locationId, 'locations') || '位置未知' }}</dd>
+              <dt>当前状态</dt>
+              <dd>
+                {{
+                  { active: '正常', incapacitated: '无法行动', dead: '已死亡', departed: '已离开' }[
+                    character.currentView.lifecycleState
+                  ]
+                }}
+              </dd>
+              <dt>当前场景</dt>
+              <dd>{{ character.currentView.scenes.map(scene => scene.sceneId).join('、') || '无场景' }}</dd>
+              <dt>上次移动</dt>
+              <dd>{{ profile?.lastMovementSeq ? '#' + profile.lastMovementSeq : '暂无记录' }}</dd>
+              <dt>观察更新至</dt>
+              <dd>#{{ character.currentView.asOfWorldSeq }}</dd>
+            </div>
+            <h2>最近一次反应</h2>
+            <div v-if="last.status" class="cr-kv">
+              <dt>结果</dt>
+              <dd>
+                {{ turnStatus(text(last.status))[0]
+                }}<template v-if="last.calls !== undefined"> · {{ last.calls }} 次调用</template>
+              </dd>
+              <template v-if="last.asOfWorldSeq"
+                ><dt>依据的视图</dt>
+                <dd>#{{ last.asOfWorldSeq }}</dd></template
+              >
+              <template v-if="typeof last.controlledCommitted === 'boolean'"
+                ><dt>受控行动</dt>
+                <dd>{{ last.controlledCommitted ? '已提交' : '未提交' }}</dd></template
+              >
+              <template v-if="typeof last.publicationCommitted === 'boolean'"
+                ><dt>表达</dt>
+                <dd>{{ last.publicationCommitted ? '已发表' : '未发表' }}</dd></template
+              >
+              <template v-if="last.failure"
+                ><dt>失败原因</dt>
+                <dd>{{ readable(last.failure) }}</dd></template
+              >
+            </div>
+            <p v-else class="cr-muted">当前没有反应记录。</p>
+            <details v-if="last.status">
+              <summary class="cr-muted">反应原始记录</summary>
+              <pre class="cr-json">{{ JSON.stringify(last, null, 2) }}</pre>
+            </details>
+            <h2>记忆维护</h2>
+            <div class="cr-kv">
+              <dt>整理边界</dt>
+              <dd>{{ character.memory.archivePrefix ?? '—' }}</dd>
+              <dt>维护</dt>
+              <dd>{{ character.memory.maintenance ? inlineJson(character.memory.maintenance, 80) : '无' }}</dd>
+            </div>
           </section>
-
-          <section v-else-if="tab === '授权观察'">
-            <p class="cr-muted">{{ character.contextNotice }}</p>
-            <div v-for="(observation, index) in character.currentView.observations" :key="index" class="cr-block">
-              <header>
-                <strong>观察 {{ index + 1 }}</strong>
-              </header>
-              <div>
-                <pre>{{ readable(asRecord(observation).value ?? observation) }}</pre>
-              </div>
-            </div>
-            <h2 style="margin-top: 10px">目标与认识</h2>
-            <div v-for="(goal, index) in character.currentView.goals" :key="`g${index}`" class="cr-block">
-              <header>
-                <strong>目标 {{ index + 1 }}</strong>
-              </header>
-              <div>
-                <pre>{{ readable(asRecord(goal).value ?? goal) }}</pre>
-              </div>
-            </div>
-            <div v-for="(claim, index) in character.currentView.claims" :key="`c${index}`" class="cr-block">
-              <header>
-                <strong>认识 {{ index + 1 }}</strong>
-              </header>
-              <div>
-                <pre>{{ readable(asRecord(claim).value ?? claim) }}</pre>
-              </div>
-            </div>
-            <p
-              v-if="
-                !(
-                  character.currentView.observations.length ||
-                  character.currentView.goals.length ||
-                  character.currentView.claims.length
-                )
-              "
-              class="cr-muted"
-            >
-              当前视图没有可显示的授权内容。
-            </p>
-          </section>
+          <CharacterObservations
+            v-else-if="tab === '授权观察'"
+            :key="character.id"
+            :character="character"
+            :has-saved-request="!!savedRequest"
+            @request="tab = '最近请求'"
+          />
 
           <section v-else-if="tab === '心智' && mind">
             <h2>私有策略</h2>
@@ -959,7 +1023,7 @@ function toneOf(value: boolean): string {
                 <dd class="cr-mono">{{ character.latestRequest.model }}</dd>
                 <dt>状态</dt>
                 <dd>
-                  {{ character.latestRequest.status }} ·
+                  {{ requestStatus(character.latestRequest.status)[0] }} ·
                   {{ durationLabel(character.latestRequest.durationMs) || '未记录' }}
                 </dd>
                 <dt>开始</dt>
@@ -967,20 +1031,29 @@ function toneOf(value: boolean): string {
                 <dt>视图序号</dt>
                 <dd>{{ character.latestRequest.asOfWorldSeq ?? '—' }}</dd>
               </div>
-              <button
-                class="cr-button tiny"
-                @click="
-                  store.select({
-                    kind: 'record',
-                    id: character.latestRequest.recordId,
-                    label: `模型调用 · ${store.label(character.id)}`,
-                  })
-                "
-              >
+              <button class="cr-button tiny" @click="openRequest(character.latestRequest.recordId)">
                 <ExternalLink :size="12" />打开完整记录
               </button>
             </template>
-            <p v-else class="cr-muted">没有采集记录，或已被容量淘汰。需要先开启采集。</p>
+            <template v-else-if="savedRequest">
+              <p>临时列表里没有这个角色的请求。以下是当前已载入范围内最近的已保存请求。</p>
+              <div class="cr-kv">
+                <dt>模型</dt>
+                <dd>{{ savedRequest.summary.model || '未记录' }}</dd>
+                <dt>状态</dt>
+                <dd>{{ requestStatus(savedRequest.summary.status ?? '')[0] }}</dd>
+                <dt>采集时间</dt>
+                <dd>{{ dateTimeLabel(savedRequest.capturedAt) }}</dd>
+              </div>
+              <button class="cr-button tiny" @click="openRequest(savedRequest.id)">
+                <ExternalLink :size="12" />打开已保存记录
+              </button>
+            </template>
+            <p v-else class="cr-muted">
+              当前范围内没有这个角色的请求。{{
+                store.captureEnabled ? '可清除筛选或载入更早记录。' : '先启用采集，再触发一次互动。'
+              }}
+            </p>
           </section>
 
           <section v-else-if="tab === '记忆分层'">

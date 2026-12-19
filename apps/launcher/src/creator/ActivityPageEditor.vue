@@ -100,7 +100,7 @@ async function flush() {
     busy.value = false
   }
 }
-defineExpose({ flush })
+defineExpose({ dirty, flush })
 async function choose(id: string) {
   await save()
   pick(id)

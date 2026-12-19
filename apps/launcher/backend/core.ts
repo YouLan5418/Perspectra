@@ -1,3 +1,4 @@
+import { extractPack } from './zip-pack.ts'
 import { validateInstalledPack } from '../../host/src/pack-validation.ts'
 import {
   playSettings,
@@ -50,6 +51,7 @@ import {
   instanceModels,
   listModels,
   migrateModels,
+  modelEndpoint,
   modelConnection,
   modelEnvironment,
   storedModels,
@@ -60,7 +62,7 @@ import { FrontendAuthorizations, type FrontendIdentity } from '../../host/src/fr
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile, copyFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { readPackConfiguration, savePackConfiguration } from '../../host/src/pack-config.ts'
 import { preflightSave } from '../../host/src/save-preflight.ts'
@@ -102,6 +104,7 @@ interface Index {
   connections: ModelConnection[]
   lastModels?: InstanceModels
   preferences: {
+    memoryNone?: boolean
     largeText: boolean
     theme?: 'system' | 'light' | 'dark'
     reading?: ReadingPreferences
@@ -173,8 +176,26 @@ function skippedPlugins(value: unknown): SkippedPlugin[] {
       ...(typeof item.detail === 'string' && item.detail.length <= 300 ? { detail: item.detail } : {}),
     }))
 }
-/** A pack whose required capability is missing names it, so the player knows which plugin to fix. */
-function startupFailure(data: Record<string, unknown>): string {
+class NewerConfigError extends Error {}
+export function launcherError(error: unknown): string {
+  if (!(error instanceof Error)) return 'Launcher 本机操作失败。'
+  if (!('code' in error)) return error instanceof SyntaxError ? '文件格式无效，请检查所选文件。' : error.message
+  switch (error.code) {
+    case 'ENOSPC':
+      return '磁盘空间不足，请释放空间后重试。'
+    case 'EBUSY':
+    case 'EEXIST':
+      return '文件被占用或已存在，请关闭占用程序或更换位置后重试。'
+    case 'EPERM':
+    case 'EACCES':
+      return '没有文件访问权限，请检查目录权限或选择可写位置。'
+    case 'ENOENT':
+      return '文件或目录不存在，请检查位置，重新选择文件。'
+    default:
+      return 'Launcher 本机操作失败，请检查文件和目录后重试。'
+  }
+}
+export function startupFailure(data: Record<string, unknown>, stderr = ''): string {
   const skipped = skippedPlugins(data.skippedPlugins).map(plugin => plugin.id)
   const pluginFailure = isSafeHostPluginFailureMessage(data.message) ? data.message : undefined
   const missing =
@@ -187,6 +208,18 @@ function startupFailure(data: Record<string, unknown>): string {
   if (pluginFailure) return `${pluginFailure}${skippedNote}`
   if (missing)
     return `世界包需要宿主能力 ${missing}，但没有已启用的插件提供它。${skippedNote}请在设置中启用或修复对应插件后重试。`
+  const details = [typeof data.message === 'string' ? data.message : '', stderr].join('\n')
+  if (/\bE5\b|multilingual-e5|onnxruntime|记忆资产/i.test(details))
+    return '本地 E5 记忆资源缺失或加载失败，请补齐资源，或在设置中开启轻量模式后重试。'
+  if (/user_version|版本过高|更新版本|schema version/i.test(details))
+    return '存档版本不兼容，请升级 Perspectra 后再打开。'
+  if (/退役/.test(details)) return '存档包含已退役的数据，请使用原版本打开。'
+  if (/packHash|pack hash|世界包.*(?:不匹配|不一致|改变)/i.test(details))
+    return '世界包与存档不匹配，请重新载入原版本世界包。'
+  if (/EADDRINUSE|EADDRNOTAVAIL|端口占用/i.test(details)) return '本地端口不可用，请关闭占用端口的程序后重试。'
+  if (/SQLITE_BUSY|database is locked|已有可写运行实例/i.test(details)) return '存档正在使用，请先关闭其他游戏实例。'
+  if (/SQLITE_CORRUPT|SQLITE_NOTADB|application_id|database disk image|not a database|数据库损坏/i.test(details))
+    return '存档数据库损坏或格式不符，请核对存档或从备份恢复。'
   if (skipped.length) return `Core 初始化失败。${skippedNote}请检查包、存档、本机记忆依赖与这些插件文件。`
   return 'Core 初始化失败；请检查包、存档及本机记忆依赖。'
 }
@@ -374,27 +407,60 @@ export class LauncherCore {
   ) {
     this.#presets = new ModelPresets(root)
   }
+  // 只保留磁盘上的扩展字段，独立于运行数据，避免进入快照、插件参数或模型请求。
+  #extensions = new Map<string, Record<string, unknown>>()
+  #corrupt: string | undefined
+  #configBlocked = false
   async initialize(): Promise<void> {
+    this.#configBlocked = true
+    this.#corrupt = undefined
+    let original: string | undefined
     await mkdir(this.root, { recursive: true })
     let migrated = false
     try {
-      const parsed = object(JSON.parse(await readFile(join(this.root, 'launcher.json'), 'utf8')))
+      original = await readFile(join(this.root, 'launcher.json'), 'utf8')
+      const parsed = object(JSON.parse(original))
+      if (typeof parsed.schemaVersion === 'number' && parsed.schemaVersion > 1)
+        throw new NewerConfigError('该配置由更新版本的 Perspectra 生成，请升级后再试。')
+      if (parsed.schemaVersion !== undefined && parsed.schemaVersion !== 1) throw new Error('schemaVersion')
       if (!Array.isArray(parsed.packs) || !Array.isArray(parsed.instances)) throw new Error('index')
+      this.#extensions.clear()
+      const retain = (key: string, source: Record<string, unknown>, known: string[]) => {
+        const extra = Object.entries(source).filter(
+          ([field]) => !known.includes(field) && !/^(?:apiKeys?|token|password|secret|authorization)$/i.test(field),
+        )
+        if (extra.length) this.#extensions.set(key, Object.fromEntries(extra))
+      }
       migrated = parsed.connections === undefined && parsed.defaults !== undefined
       const migration = migrated ? migrateModels(parsed) : undefined
       const connections = migration
         ? migration.connections
-        : (Array.isArray(parsed.connections) ? parsed.connections : []).map(modelConnection)
+        : (Array.isArray(parsed.connections) ? parsed.connections : []).map(value => {
+            const source = object(value)
+            const { id, name, protocol, endpoint, cacheMode, toolProtocolMode } = source
+            const connection = modelConnection({ id, name, protocol, endpoint, cacheMode, toolProtocolMode })
+            retain('connection:' + connection.id, source, [
+              'id',
+              'name',
+              'protocol',
+              'endpoint',
+              'cacheMode',
+              'toolProtocolMode',
+            ])
+            return connection
+          })
       if (new Set(connections.map(c => c.id)).size !== connections.length) throw new Error('connections')
       const packs = parsed.packs.map(value => {
         const p = object(value)
-        return {
+        const pack = {
           id: text(p.id, '包 ID'),
           version: text(p.version, '包版本'),
           title: text(p.title, '包名称'),
           path: text(p.path, '包路径'),
           hash: text(p.hash, '包 Hash'),
         }
+        retain('pack:' + pack.id, p, Object.keys(pack))
+        return pack
       })
       const instances = parsed.instances.map(value => {
         const i = object(value)
@@ -407,6 +473,7 @@ export class LauncherCore {
             : (Array.isArray(i.storylines) ? i.storylines : []).map(value => {
                 const line = object(value),
                   lineId = line.id === 'main' ? 'main' : storyId(line.id)
+                retain('line:' + id + ':' + lineId, line, ['id', 'name', 'parentStorylineId', 'parentNodeId'])
                 return {
                   id: lineId,
                   name: text(line.name, '故事线名称', 80),
@@ -438,6 +505,7 @@ export class LauncherCore {
           name: text(i.name, '实例名称', 80),
           lastPlayedAt: i.lastPlayedAt as string | null,
         }
+        retain('instance:' + id, i, [...Object.keys(instance), 'models', 'model'])
         const models = migration
           ? migration.instanceModels[id]
           : i.models === undefined
@@ -472,6 +540,27 @@ export class LauncherCore {
                 return [id, playSettings(value)]
               }),
             )
+      if (preferences.memoryNone !== undefined && typeof preferences.memoryNone !== 'boolean')
+        throw new Error('memoryNone')
+      retain('root', parsed, [
+        'schemaVersion',
+        'defaults',
+        'packs',
+        'instances',
+        'connections',
+        'lastModels',
+        'playSettings',
+        'preferences',
+      ])
+      retain('preferences', preferences, [
+        'theme',
+        'largeText',
+        'reading',
+        'audio',
+        'hostPlugins',
+        'memoryNone',
+        'palette',
+      ])
       this.#index = {
         playSettings: settings,
         packs,
@@ -479,6 +568,7 @@ export class LauncherCore {
         connections,
         ...(lastModels === undefined ? {} : { lastModels }),
         preferences: {
+          ...(preferences.memoryNone === undefined ? {} : { memoryNone: preferences.memoryNone }),
           largeText: preferences.largeText,
           ...(preferences.theme === undefined ? {} : { theme: preferences.theme as 'system' | 'light' | 'dark' }),
           ...(preferences.reading === undefined ? {} : { reading: readingPreferences(preferences.reading) }),
@@ -489,10 +579,15 @@ export class LauncherCore {
         },
       }
     } catch (error: unknown) {
-      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT'))
-        throw new Error('Launcher 配置损坏；请检查 launcher.json，未覆盖已有数据。')
+      if (error instanceof NewerConfigError) throw error
+      if (original !== undefined) {
+        this.#corrupt = original
+        throw new Error('Launcher 配置损坏；可备份并重置配置，存档文件保留，需重新载入世界包并配置连接。')
+      }
+      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
       migrated = false
     }
+    this.#configBlocked = false
     if (migrated) {
       // One-time move to model connections; the untouched original stays beside the new index.
       await copyFile(
@@ -543,9 +638,43 @@ export class LauncherCore {
       throw new Error('预设引用了此包之外或不可调用的角色。')
   }
   async #save(next: Index): Promise<void> {
+    if (this.#configBlocked) throw new Error('配置尚未成功读取，拒绝覆盖。')
+    const retained = new Map<string, Record<string, unknown>>()
+    const extensions = (key: string) => {
+      const value = this.#extensions.get(key)
+      if (value) retained.set(key, value)
+      return value
+    }
     const temporary = join(this.root, 'launcher.' + randomUUID() + '.tmp')
-    await writeFile(temporary, JSON.stringify(next, null, 2) + '\n', 'utf8')
+    await writeFile(
+      temporary,
+      JSON.stringify(
+        {
+          ...extensions('root'),
+          ...next,
+          schemaVersion: 1,
+          preferences: { ...extensions('preferences'), ...next.preferences },
+          packs: next.packs.map(pack => ({ ...extensions('pack:' + pack.id), ...pack })),
+          connections: next.connections.map(connection => ({
+            ...extensions('connection:' + connection.id),
+            ...connection,
+          })),
+          instances: next.instances.map(instance => ({
+            ...extensions('instance:' + instance.id),
+            ...instance,
+            storylines: instance.storylines.map(line => ({
+              ...extensions('line:' + instance.id + ':' + line.id),
+              ...line,
+            })),
+          })),
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    )
     await rename(temporary, join(this.root, 'launcher.json'))
+    this.#extensions = retained
     this.#index = next
   }
   #instance(id: unknown): Instance {
@@ -614,11 +743,14 @@ export class LauncherCore {
   #storySnapshot(instance: Instance) {
     try {
       return { ...this.#storyHistory(instance), storyError: undefined }
-    } catch {
+    } catch (error) {
       return {
         currentStorylineId: instance.currentStorylineId,
         nodes: [],
-        storyError: '此实例的故事节点无法读取，可能已损坏。历史恢复与分叉已禁用；原文件未修改。',
+        storyError:
+          error instanceof Error && error.message.startsWith('故事节点版本过高')
+            ? '故事节点版本过高，请升级 Perspectra 后再打开。'
+            : '此实例的故事节点无法读取，可能已损坏。历史恢复与分叉已禁用；原文件未修改。',
         storylines: instance.storylines.map(line => ({
           ...line,
           currentNodeId: '',
@@ -683,6 +815,21 @@ export class LauncherCore {
 
   async handle(value: unknown): Promise<unknown> {
     const request = object(value)
+    if (request.operation === 'reset-corrupt-config') {
+      this.#idle()
+      const file = join(this.root, 'launcher.json')
+      if (this.#corrupt === undefined || (await readFile(file, 'utf8')) !== this.#corrupt)
+        throw new Error('未确认配置损坏或文件已改变，请重试初始化。')
+      await rename(file, join(this.root, 'launcher.corrupt-' + Date.now() + '-' + randomUUID() + '.json'))
+      this.#corrupt = undefined
+      this.#extensions.clear()
+      this.#configBlocked = false
+      const empty: Index = { packs: [], instances: [], connections: [], preferences: { largeText: false } }
+      await writeFile(file, JSON.stringify({ ...empty, schemaVersion: 1 }), { flag: 'wx', flush: true })
+      this.#index = empty
+      await this.initialize()
+      return this.snapshot()
+    }
     if (request.operation !== 'start') return this.#dispatch(request)
     if (this.#startingGame) throw new Error('游戏正在启动。')
     this.#startingGame = true
@@ -694,6 +841,28 @@ export class LauncherCore {
     }
   }
 
+  async #loadDirectory(path: string) {
+    const compiled = (await compileWorldPackSource(path, [])) as CompiledWorldPackV5
+    await loadPackWeb(path)
+    const recommended = await packPreset(path)
+    const characters = packCharacters(compiled)
+    const bundled = await packRolePresets(path)
+    if (bundled) checkBundled(characters, bundled)
+    const pack: Pack = {
+      id: compiled.packId,
+      version: compiled.packVersion,
+      title: compiled.content.world.title,
+      path,
+      hash: compiled.packHash,
+    }
+    // Reloading an edited pack replaces its record; instances keep the hash they were played on.
+    await this.#save({ ...this.#index, packs: [...this.#index.packs.filter(p => p.id !== pack.id), pack] })
+    this.#recommended[pack.id] = recommended
+    this.#characters[pack.id] = characters
+    this.#setBundled(pack.id, bundled)
+    await this.#describe(pack, compiled)
+    return this.snapshot()
+  }
   async #dispatch(request: ReturnType<typeof object>): Promise<unknown> {
     switch (request.operation) {
       case 'snapshot':
@@ -735,7 +904,11 @@ export class LauncherCore {
         const model = text(request.model, '模型标识', 120)
         try {
           await testTextCall(
-            { protocol: connection.protocol, endpoint: new URL(connection.endpoint), model },
+            {
+              protocol: connection.protocol,
+              endpoint: modelEndpoint(connection.endpoint, connection.protocol, model),
+              model,
+            },
             apiKeys(request.apiKeys)[connection.id],
             AbortSignal.timeout(15000),
           )
@@ -872,26 +1045,20 @@ export class LauncherCore {
       case 'load': {
         this.#idle()
         const path = resolve(text(request.path, '世界包目录'))
-        const compiled = (await compileWorldPackSource(path, [])) as CompiledWorldPackV5
-        await loadPackWeb(path)
-        const recommended = await packPreset(path)
-        const characters = packCharacters(compiled)
-        const bundled = await packRolePresets(path)
-        if (bundled) checkBundled(characters, bundled)
-        const pack: Pack = {
-          id: compiled.packId,
-          version: compiled.packVersion,
-          title: compiled.content.world.title,
-          path,
-          hash: compiled.packHash,
+        if (path.toLowerCase().endsWith('.zip')) {
+          const target = join(this.root, 'imported-packs', randomUUID())
+          await mkdir(join(this.root, 'imported-packs'), { recursive: true })
+          await mkdir(target)
+          try {
+            const directory = await extractPack(path, target)
+            return await this.#loadDirectory(directory)
+          } catch (error) {
+            if (!this.#index.packs.some(p => p.path === target || dirname(p.path) === target))
+              await rm(target, { recursive: true, force: true })
+            throw error
+          }
         }
-        // Reloading an edited pack replaces its record; instances keep the hash they were played on.
-        await this.#save({ ...this.#index, packs: [...this.#index.packs.filter(p => p.id !== pack.id), pack] })
-        this.#recommended[pack.id] = recommended
-        this.#characters[pack.id] = characters
-        this.#setBundled(pack.id, bundled)
-        await this.#describe(pack, compiled)
-        return this.snapshot()
+        return this.#loadDirectory(path)
       }
       case 'tree-backup': {
         const instance = this.#instance(request.instanceId)
@@ -1092,6 +1259,8 @@ export class LauncherCore {
         return this.snapshot()
       }
       case 'preferences': {
+        if (request.memoryNone !== undefined && typeof request.memoryNone !== 'boolean')
+          throw new TypeError('记忆选项无效。')
         if (
           typeof request.theme !== 'string' ||
           !['system', 'light', 'dark'].includes(request.theme) ||
@@ -1112,6 +1281,7 @@ export class LauncherCore {
           preferences: {
             ...this.#index.preferences,
             theme: request.theme as 'system' | 'light' | 'dark',
+            ...(request.memoryNone === undefined ? {} : { memoryNone: request.memoryNone }),
             largeText: request.largeText,
             ...(request.reading === undefined ? {} : { reading: readingPreferences(request.reading) }),
             ...(request.audio === undefined ? {} : { audio: audioPreferences(request.audio) }),
@@ -1217,7 +1387,7 @@ export class LauncherCore {
             pack.path,
             '--data-dir',
             directory,
-            '--memory-core',
+            this.#index.preferences.memoryNone ? '--memory-none' : '--memory-core',
             '--play-settings',
             JSON.stringify(this.#index.playSettings?.[pack.id] ?? playSettings({})),
           ],
@@ -1258,7 +1428,11 @@ export class LauncherCore {
         )
         this.#child = child
         child.stdout?.resume()
-        child.stderr?.resume()
+        let stderr = Buffer.alloc(0)
+        const captureStderr = (chunk: Buffer) => {
+          stderr = Buffer.from(Buffer.concat([stderr, chunk.subarray(-4096)]).subarray(-4096))
+        }
+        child.stderr?.on('data', captureStderr)
         child.once('exit', () => {
           if (this.#child !== child) return
           this.#child = undefined
@@ -1275,18 +1449,21 @@ export class LauncherCore {
               ) => {
                 clearTimeout(timer)
                 child.off('message', message)
-                child.off('exit', exit)
+                child.off('close', exit)
+                child.stderr?.off('data', captureStderr)
+                child.stderr?.resume()
+                stderr = Buffer.alloc(0)
                 child.off('error', failed)
                 if (error) reject(error)
                 else done(result!)
               }
-              const exit = () => finish(new Error('Core 在就绪前退出；请检查包和本机记忆依赖。'))
+              const exit = () => finish(new Error(startupFailure({}, stderr.toString())))
               const failed = () => finish(new Error('无法启动本机 Node/Core 进程。'))
               const message = (value: unknown) => {
                 const data = object(value)
                 if (data.type === 'startup-error') {
                   this.#skippedPlugins = skippedPlugins(data.skippedPlugins)
-                  finish(new Error(startupFailure(data)))
+                  finish(new Error(startupFailure(data, stderr.toString())))
                 }
                 if (
                   data.type === 'ready' &&
@@ -1305,7 +1482,7 @@ export class LauncherCore {
                 }
               }
               child.on('message', message)
-              child.once('exit', exit)
+              child.once('close', exit)
               child.once('error', failed)
             },
           )
@@ -1338,15 +1515,20 @@ export class LauncherCore {
         return { url: this.#active.url }
       }
       case 'editor-open': {
+        // Only an explicit Studio home request may select another directory. A pack window stays scoped.
+        const home = request.home === true && request.packageId === undefined
         const pack = this.#index.packs.find(p => p.id === request.packageId)
-        if (!pack) throw new Error('世界包不存在。')
+        if (!home && !pack) throw new Error('世界包不存在。')
         // A pack that fails validation still opens: the page shows why, which is when the author needs it most.
         if (this.#child || this.#startingGame) throw new Error('请结束游戏后再打开包编辑器。')
-        const key = pack.id
+        const key = pack?.id ?? ''
+        const directory = pack?.path ?? this.root
         const known = this.#editorServers.get(key)
-        if (known?.packPath === resolve(pack.path)) return { url: known.url }
+        if (known?.packPath === resolve(directory)) return { url: known.url }
         await known?.close()
-        const server = await startEditorServer(pack.path, {
+        const server = await startEditorServer(directory, {
+          home,
+          picker: home,
           editingAllowed: () => !this.#child && !this.#startingGame,
         })
         this.#editorServers.set(key, server)

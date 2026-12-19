@@ -2,7 +2,14 @@ import { describe, expect, it } from 'vitest'
 import type { StoredWorldEvent, WorldAddress } from '@perspectra/sdk/contracts'
 import type { CreatorHistoryItem } from '../../../host/src/runtime/creator-history.ts'
 import type { CreatorRecord } from '../../../host/src/runtime/creator-records.ts'
-import { buildConversation, buildTrace, type RecordSummary } from './model.ts'
+import {
+  buildConversation,
+  buildTrace,
+  openingLength,
+  observationSummary,
+  entityChangeSummary,
+  type RecordSummary,
+} from './model.ts'
 import type { NameTables } from './types.ts'
 
 const address = { tenantId: 't', worldId: 'w', branchId: 'b' } as unknown as WorldAddress
@@ -133,6 +140,25 @@ describe('轨迹合并', () => {
     expect(order.indexOf('r-turn')).toBeGreaterThan(order.indexOf('e4'))
   })
 
+  it('把物品初始登记、保管转移与随人移动分开描述', () => {
+    const start = { entityId: 'entity:key', locationId: 'location:room', holderId: null, kind: 'key' }
+    const held = { ...start, locationId: null, holderId: 'character:lin' }
+    const init = history({
+      event: event(1, 'entity.upsert', start),
+      entityChange: { before: null, after: start, followsHolder: false },
+    })
+    const take = history({
+      event: event(2, 'entity.transferred', held),
+      entityChange: { before: start, after: held, followsHolder: false },
+    })
+    const moved = history({
+      event: event(3, 'character.moved', { toLocationId: 'location:room' }),
+      entityChange: { before: held, after: held, followsHolder: true },
+    })
+    expect(entityChangeSummary(init, names)).toBe('初始登记 · 前室')
+    expect(entityChangeSummary(take, names)).toBe('前室 → 由林澄保管')
+    expect(entityChangeSummary(moved, names)).toBe('随林澄移动到前室')
+  })
   it('未知正文的记录不把状态显示成未命中或失败', () => {
     const bare = [summary('r-recall', 'recall', 'character:lin', 'decision-1', '2026-01-01T00:00:04.000Z')]
     const nodes = buildTrace({ history: [], records: bare, details: {}, names })
@@ -229,6 +255,49 @@ describe('对话排版', () => {
     const node = buildTrace({ history: [npc], records: [], details: {}, names })[0]
     expect(node?.summary).toBe('（放下筷子） 我先说。')
     expect(node?.segments?.map(segment => segment.type)).toEqual(['narration', 'speech'])
+  })
+
+  it('同一次移动的出发、到达和本人观察各自显示，不补上未知的另一端', () => {
+    const from = { fromLocationId: 'location:room' },
+      to = { toLocationId: 'location:yard' }
+    const nodes = buildTrace({
+      history: [from, to, to, { ...from, ...to }].map((movement, i) =>
+        history({
+          event: event(i + 1, 'observation.upsert', {
+            value: { observerId: 'character:' + i, content: { actorId: 'character:lin', movement } },
+          }),
+          actionId: 'action:move',
+        }),
+      ),
+      names: { ...names, locations: { ...names.locations, 'location:yard': '院子' } },
+      records: [],
+      details: {},
+    })
+    const rows = buildConversation(nodes)
+    expect(rows.map(row => row.node?.summary)).toEqual(['林澄 离开前室', '林澄 到达院子', '林澄 从前室移动到院子'])
+    expect(rows.map(row => row.members?.length)).toEqual([1, 2, 1])
+    expect(
+      observationSummary({ contentVisibility: 'occurrence_only', speech: { text: '不能显示' }, movement: from }, names),
+    ).toBe('只知道发生了一次互动，看不到内容')
+    expect(observationSummary({ actionType: 'interact', text: '票已售罄。' }, names)).toBe('票已售罄。')
+    expect(observationSummary({ actionType: 'speak', segments: [{ type: 'speech', text: '等我。' }] }, names)).toBe(
+      '等我。',
+    )
+  })
+  it('只折叠从头连续的开局记录，搜索命中和中途创建角色仍可查看', () => {
+    const events = ['world.created', 'character.created', 'world.lifecycle-changed', 'character.created']
+    const entries = buildConversation(
+      buildTrace({
+        history: events.map((type, i) => history({ event: event(i + 1, type, {}) })),
+        records: [],
+        details: {},
+        names,
+      }),
+    )
+    expect(openingLength(entries)).toBe(3)
+    expect(openingLength([entries[0]!, entries[2]!])).toBe(0)
+    expect(openingLength(entries.slice(1))).toBe(0)
+    expect(openingLength(entries.slice(0, 2))).toBe(0)
   })
 
   it('观察摘要取人读内容，同一行动的多条观察合并为一行', () => {

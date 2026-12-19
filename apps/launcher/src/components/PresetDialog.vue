@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, computed, nextTick, inject, onBeforeUnmount } from 'vue'
+import { ref, watch, computed, nextTick } from 'vue'
 import { assignPackRolePresets, characterPreset, rolePreset, type RolePreset } from '@perspectra/providers/chat/preset'
 import type { PresetChoice } from '../core-types.ts'
 import { useLauncherStore } from '../stores/launcher.ts'
@@ -14,8 +14,7 @@ const store = useLauncherStore()
 const loading = ref(true),
   globalDraft = ref<RolePreset>({}),
   initial = ref(''),
-  editorRevision = ref(0),
-  discard = ref(false)
+  editorRevision = ref(0)
 const scope = ref('instance'),
   characterId = ref(''),
   groupId = ref('')
@@ -124,7 +123,6 @@ watch(
     }
     if (!props.open) return
     globalDraft.value = clone(store.presets.global)
-    discard.value = false
     choice.value = clone(store.presets.instances[store.selectedInstanceId] ?? { mode: 'auto', override: {} })
     scope.value = 'instance'
     characterId.value = store.presetCharacters[0]?.id ?? ''
@@ -215,26 +213,14 @@ function applyLibrary(preset: RolePreset) {
   if (scope.value === 'group' && selectedGroup.value) selectedGroup.value.preset = clone(preset)
   setDraft(preset)
 }
-const dirtyCheck = inject<{ current: null | (() => boolean) } | null>('launcher-dirty', null)
-watch(
-  () => props.open,
-  open => {
-    if (dirtyCheck) dirtyCheck.current = open ? () => dirty.value : null
-  },
-  { immediate: true },
-)
-onBeforeUnmount(() => {
-  if (dirtyCheck) dirtyCheck.current = null
-})
-function requestClose() {
-  if (dirty.value) discard.value = true
-  else emit('close')
-}
+defineExpose({ dirty })
 async function save() {
   try {
     const values = collected()
-    if (await store.savePresetDrafts(rolePreset(values.global), values.choice)) emit('close')
-    else error.value = store.notice
+    if (await store.savePresetDrafts(rolePreset(values.global), values.choice)) {
+      initial.value = JSON.stringify(values)
+      emit('close')
+    } else error.value = store.notice
   } catch (e) {
     error.value = e instanceof Error ? e.message : '预设无效。'
   }
@@ -246,7 +232,7 @@ async function save() {
     :open="open"
     title="角色预设"
     description="调整角色的表达风格与生成参数。保存后在下次启动时生效。"
-    @close="requestClose"
+    @close="emit('close')"
   >
     <template v-if="!loading">
       <div class="preset-workspace">
@@ -364,12 +350,8 @@ async function save() {
       <p v-if="error" role="alert">{{ error }}</p>
       <div class="dialog-actions preset-savebar">
         <span>{{ dirty ? '有未保存修改' : '配置已保存' }}</span
-        ><Button variant="outline" @click="requestClose">取消</Button
+        ><Button variant="outline" @click="emit('close')">取消</Button
         ><Button :disabled="store.busy" @click="save">保存全部配置</Button>
-      </div>
-      <div v-if="discard" class="dialog-actions">
-        <span>还有未保存的配置。</span><Button variant="outline" @click="discard = false">继续编辑</Button
-        ><Button variant="outline" @click="emit('close')">放弃修改</Button>
       </div> </template
     ><template v-else
       ><p>{{ error || '正在读取包角色与预设…' }}</p>

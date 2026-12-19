@@ -1,7 +1,8 @@
 import { validateInstalledPack } from '../pack-validation.ts'
 import { rolePreset, rolePresetMapping } from '@perspectra/providers/chat'
 import { listenOnSafePort } from '../safe-port.ts'
-import { loadHostPlugins, type HostPlugins } from '../host-plugins.ts'
+import { HostPluginLoadError, loadHostPlugins, type HostPlugins } from '../host-plugins.ts'
+import { CORE_MEMORY_ID, hasCoreAssets } from '@perspectra/memory-core/paths'
 import type { ShadowOptions } from '@perspectra/jev-audit'
 import type { DecisionInstance, SeamProvider } from '@perspectra/sdk'
 import { hostPluginSettings, pluginSecretValues } from '../host-plugin-settings.ts'
@@ -116,11 +117,23 @@ async function main(): Promise<void> {
     pluginSecrets,
     launch.memoryCore
       ? {
-          memory: () =>
-            memoryComposition!.assembleCoreMemory({
-              models,
-              ...(launch.playSettings === undefined ? {} : { playSettings: launch.playSettings }),
-            }),
+          memory: () => {
+            // Check only when the built-in provider is actually requested. Do not expose local paths over IPC.
+            try {
+              return memoryComposition!.assembleCoreMemory({
+                models,
+                ...(launch.playSettings === undefined ? {} : { playSettings: launch.playSettings }),
+              })
+            } catch (error) {
+              if (!hasCoreAssets())
+                throw new HostPluginLoadError(
+                  CORE_MEMORY_ID,
+                  'apply',
+                  '本地 E5 记忆资源不完整，请补齐资源或在全局设置的「阅读、声音与记忆」中开启轻量模式',
+                )
+              throw error
+            }
+          },
         }
       : {},
     {

@@ -45,16 +45,34 @@ function record(value: unknown, message: string): Record<string, unknown> {
 }
 
 /** Full request address; key material never belongs in it. */
-export function modelEndpoint(endpoint: string, protocol: ProviderProtocol): URL {
+export function modelEndpoint(endpoint: string, protocol: ProviderProtocol, model?: string): URL {
   const url = new URL(endpoint)
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash)
     throw new Error('请使用不含认证参数的 HTTP/HTTPS 地址。')
-  if (protocol === 'openai' && !url.pathname.endsWith('/chat/completions'))
-    throw new Error('接口地址须包含 /chat/completions。')
-  if (protocol === 'anthropic' && !url.pathname.endsWith('/v1/messages'))
-    throw new Error('Anthropic 接口须以 /v1/messages 结尾。')
-  if (protocol === 'google' && !/\/models\/[^/]+:generateContent$/.test(url.pathname))
-    throw new Error('Google 接口须为 /models/模型:generateContent。')
+  const path = url.pathname.replace(/\/+$/, '')
+  if (protocol === 'google') {
+    if (/\/models\/[^/]+:(?:streamGenerateContent|generateContent)$/.test(path)) {
+      url.pathname = path.replace(/:streamGenerateContent$/, ':generateContent')
+    } else {
+      const base = path || '/v1beta'
+      if (!/\/v\d+(?:beta\d*|alpha\d*)?(?:\/models)?$/.test(base))
+        throw new Error('Google 接口须为版本基址或 /models/模型:generateContent。')
+      url.pathname = base.endsWith('/models') ? base : base + '/models'
+      if (model !== undefined) {
+        const name = modelId(model).replace(/^models\//, '')
+        if (!/^[A-Za-z0-9._-]+$/.test(name)) throw new Error('Google 模型标识无效。')
+        url.pathname += '/' + name + ':generateContent'
+      }
+    }
+  } else if (protocol === 'anthropic') {
+    if (!path || path.endsWith('/anthropic')) url.pathname = path + '/v1/messages'
+    else if (path.endsWith('/v1')) url.pathname = path + '/messages'
+    else if (path.endsWith('/v1/messages')) url.pathname = path
+    else throw new Error('Anthropic 接口须为基址或以 /v1/messages 结尾。')
+  } else if (!path) url.pathname = '/v1/chat/completions'
+  else if (/\/v\d+$/.test(path)) url.pathname = path + '/chat/completions'
+  else if (path.endsWith('/chat/completions')) url.pathname = path
+  else throw new Error('接口地址须为基址或包含 /chat/completions。')
   return url
 }
 
@@ -273,7 +291,7 @@ function resolved(
   return {
     connectionId: connection.id,
     protocol: connection.protocol,
-    endpoint: connection.endpoint,
+    endpoint: modelEndpoint(connection.endpoint, connection.protocol, target.model).href,
     model: target.model,
     ...(withThinking && connection.toolProtocolMode ? { toolProtocolMode: connection.toolProtocolMode } : {}),
     ...(withThinking && connection.cacheMode !== undefined ? { cacheMode: connection.cacheMode } : {}),
@@ -347,7 +365,7 @@ export function runtimeRoleModels(roles: unknown, apiKeys: unknown): RuntimeRole
     const data = record(value, '角色模型配置无效。')
     const protocol = providerProtocol(data.protocol),
       key = typeof data.connectionId === 'string' ? keys[data.connectionId] : undefined
-    const endpoint = modelEndpoint(String(data.endpoint), protocol)
+    const endpoint = modelEndpoint(String(data.endpoint), protocol, modelId(data.model))
     const cacheMode = promptCacheMode(data.cacheMode)
     effectivePromptCacheMode(protocol, endpoint, cacheMode)
     return {
@@ -385,7 +403,7 @@ export function environmentRoleModels(env: Readonly<Record<string, string | unde
   const apiKey = env.PERSPECTRA_MODEL_API_KEY?.trim()
   const memory: RuntimeModel = {
     protocol,
-    endpoint: modelEndpoint(endpoint, protocol).href,
+    endpoint: modelEndpoint(endpoint, protocol, model).href,
     model: modelId(model),
     ...(apiKey ? { apiKey } : {}),
   }

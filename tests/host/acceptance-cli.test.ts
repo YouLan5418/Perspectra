@@ -167,6 +167,10 @@ it('gates only named checkpoints and plans, and separates invalid input and Host
   const mixed = await accept(investigation, plan)
   expect(mixed.exitCode).toBe(1)
   expect(mixed.report.cases.map(r => r.reason ?? r.status)).toEqual(['passed', 'invalid-scenario', 'host-start-failed'])
+  expect(mixed.report.cases[1]?.detail).toContain('ENOENT')
+  expect(mixed.report.cases[2]?.detail).toContain('start')
+  expect(JSON.stringify(mixed.report)).not.toContain('character:invalid')
+  expect(JSON.stringify(mixed.report)).not.toContain('missing.json')
   const invalid = cli('accept', investigation, plan, '--only', 'private-invalid-case')
   expect(invalid.status).toBe(1)
   expect(invalid.stderr).not.toContain(root)
@@ -180,3 +184,26 @@ it('gates only named checkpoints and plans, and separates invalid input and Host
     ),
   ).toMatchObject({ errorCode: 'INVALID_REQUEST' })
 }, 60000)
+
+it.each(['creator-interactions.json', 'creator-tables.json'])('只有 %s 草稿也物化临时源包', async name => {
+  const { simulationSource } = await import('../../apps/host/src/simulation/source.ts')
+  const source = join(root, 'draft')
+  cpSync(investigation, source, { recursive: true })
+  const baseline = await simulationSource(source)
+  try {
+    expect(baseline.path).toBe(source)
+  } finally {
+    baseline.close()
+  }
+  writeFileSync(join(source, name), '{')
+  await expect(simulationSource(source)).rejects.toThrow()
+})
+
+it('剧本诊断保留步骤位置，丢弃未知键、路径及正文', async () => {
+  const path = file('bad.json', { title: '例', steps: [{ say: 'private-body', [root + 'private-key']: true }] })
+  const result = cli('simulate', investigation, path)
+  expect(result.status).toBe(1)
+  expect(result.stderr).toContain('steps[0]')
+  expect(result.stderr).not.toContain('private-')
+  expect(result.stderr).not.toContain('delivery-test-')
+})

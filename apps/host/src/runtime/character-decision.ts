@@ -135,6 +135,7 @@ export function guardedMemory(
   id: string,
   context: PluginCallContext,
   report: ReportPluginFailure,
+  onRecallUnavailable?: () => void,
 ): MemoryInstance {
   const asyncGuard = async <T>(
     operation: string,
@@ -175,7 +176,24 @@ export function guardedMemory(
         'project',
         String((request.context.character as WorldJsonObject).characterId),
         signal,
-        operationSignal => instance.project(structuredClone(request), operationSignal),
+        async operationSignal => {
+          try {
+            return await instance.project(structuredClone(request), operationSignal)
+          } catch (error) {
+            // 在插件边界脱敏前仅识别官方 worker 中断，取消与权限校验错误仍向上传递。
+            if (
+              !onRecallUnavailable ||
+              operationSignal.aborted ||
+              !(error instanceof Error) ||
+              !/^(?:Core 记忆(?: worker (?:失败|意外退出（-?\d+）)|处理超时)。|Local E5 worker failed)$/.test(
+                error.message,
+              )
+            )
+              throw error
+            onRecallUnavailable()
+            return { ...request, context: { ...request.context, memories: [] } }
+          }
+        },
       ),
     ...(observeContext
       ? {

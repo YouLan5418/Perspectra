@@ -892,7 +892,7 @@ export function createHostServer(
       const validation = error instanceof SyntaxError || error instanceof TypeError || error instanceof RangeError
       const busy = error instanceof HostBusyError
       json(response, validation ? 400 : busy ? 409 : 500, {
-        error: validation || busy ? error.message : '试玩请求失败，请查看本机终端日志。',
+        error: validation || busy ? error.message : '本次请求失败，请重新加载界面，核对已提交的进度后再试。',
       })
     }
   })

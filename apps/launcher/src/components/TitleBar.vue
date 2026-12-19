@@ -14,12 +14,10 @@ async function windowAction(action: 'minimize' | 'toggleMaximize' | 'close') {
 
 <template>
   <header class="title-bar" data-tauri-drag-region>
-    <span class="title-mark" data-tauri-drag-region
-      ><span class="title-icon" aria-hidden="true">P</span>Perspectra</span
-    >
+    <span class="title-mark" data-tauri-drag-region>Perspectra</span>
     <div class="title-actions">
       <button class="title-button" aria-label="全局设置" title="全局设置" @click="$emit('openSettings')">
-        <Settings :size="16" />
+        <Settings :size="20" />
       </button>
       <span class="title-divider" aria-hidden="true"></span>
       <button class="title-button" aria-label="最小化" @click="windowAction('minimize')"><Minus :size="16" /></button>
@@ -34,34 +32,22 @@ async function windowAction(action: 'minimize' | 'toggleMaximize' | 'close') {
 <style scoped>
 .title-bar {
   position: absolute;
-  inset: 0 0 auto 0;
-  height: 40px;
+  inset: 0 0 auto var(--rail-width);
+  height: 64px;
   z-index: 30;
   display: flex;
   align-items: center;
-  padding: 0 6px 0 16px;
+  padding: 0 14px 0 clamp(24px, 3.3vw, 58px);
   color: var(--stage-text);
-  background: linear-gradient(180deg, rgba(10, 8, 9, 0.55), transparent);
+  background: linear-gradient(180deg, rgba(6, 9, 19, 0.69), transparent);
   user-select: none;
 }
 .title-mark {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-family: var(--font-display);
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  font-size: 14px;
-}
-.title-icon {
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
-  display: grid;
-  place-items: center;
-  font-size: 12px;
-  background: var(--lamp);
-  color: var(--lamp-ink);
+  font-family: Georgia, var(--font-display);
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  font-size: 21px;
+  text-shadow: 0 2px 9px #0207119e;
 }
 .title-actions {
   margin-left: auto;
@@ -70,8 +56,8 @@ async function windowAction(action: 'minimize' | 'toggleMaximize' | 'close') {
   gap: 2px;
 }
 .title-button {
-  width: 38px;
-  height: 30px;
+  width: 42px;
+  height: 36px;
   border: 0;
   border-radius: 6px;
   display: grid;
@@ -93,5 +79,16 @@ async function windowAction(action: 'minimize' | 'toggleMaximize' | 'close') {
   height: 16px;
   margin: 0 6px;
   background: rgba(255, 255, 255, 0.25);
+}
+@media (max-width: 540px) {
+  .title-mark {
+    display: none;
+  }
+  .title-bar {
+    padding: 0 8px;
+  }
+  .title-button {
+    width: 36px;
+  }
 }
 </style>

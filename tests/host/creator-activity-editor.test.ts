@@ -237,6 +237,7 @@ it('merges independently edited fields, protects divergent edits, and reopens ge
 it('runs the exported option in the official host, showing it only in the authorized scene', async () => {
   const near = await playActivity(source, 'read-note', {}, 'ask-alin')
   expect(near.checks.find(c => c.id === 'ask-alin')?.available).toBe(true)
+  expect(near.scene).toEqual({ locationName: '门廊', visibleCharacters: ['阿林'] })
   expect(
     near.lines?.some(
       line => line.kind === 'speech' && line.actorId === 'character:player' && line.text.includes('能帮我'),
@@ -244,6 +245,7 @@ it('runs the exported option in the official host, showing it only in the author
   ).toBe(true)
   const far = await playActivity(source, 'read-note', { 'character:companion': 'scene:library' })
   expect(far.checks.find(c => c.id === 'ask-alin')?.available).toBe(false)
+  expect(far.scene).toEqual({ locationName: '门廊', visibleCharacters: [] })
   await expect(
     playActivity(source, 'read-note', { 'character:companion': 'scene:library' }, 'ask-alin'),
   ).rejects.toThrow()

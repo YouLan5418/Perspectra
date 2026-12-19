@@ -5,6 +5,7 @@ import { scriptEntries } from './adjudication-files.ts'
 import { rulingTargets } from '@perspectra/world-pack/editor-fields'
 import { validateRuling } from './adjudication.ts'
 import { ruleCatalog } from './rule-source.ts'
+import { handoffTargets } from './activity-references.ts'
 import { officialPackPlugins } from '../official-pack-metadata.ts'
 import { variableCandidates, acceptsVariableValue, conditionCatalog } from '@perspectra/world-pack/editor-fields'
 import { randomUUID } from 'node:crypto'
@@ -31,7 +32,16 @@ import {
   parseWorldPackSourceManifestV5,
 } from '@perspectra/world-pack'
 import { activityScriptPath } from '../runtime/activity-source.ts'
-import { conditionReferences, editorKey, generatedActivity, parseGraph, type EditorGraph } from './activity-graph.ts'
+import {
+  graphReferences,
+  isFlow,
+  conditionReferences,
+  editorKey,
+  generatedActivity,
+  parseGraph,
+  type ParsedGraph as EditorGraph,
+  type EditorGraphV2,
+} from './activity-graph.ts'
 
 export const layoutFolder = 'creator-layouts'
 export const draftFolder = 'creator-activities'
@@ -139,11 +149,15 @@ export function readProject(source: string) {
   }
 }
 export type EditorProject = ReturnType<typeof readProject>
-export function validateReferences(graph: EditorGraph, project: EditorProject) {
+export function validateReferences(graph: EditorGraph | EditorGraphV2, project: EditorProject) {
   if (project.scripts.includes(graph.key)) throw new TypeError('该活动已有手写脚本，请为新活动另取标识：' + graph.key)
-  for (const choice of graph.choices) {
+  for (const choice of graphReferences(graph)) {
+    if (choice.nextActivity && !handoffTargets(project, graph.key).some(g => g.key === choice.nextActivity))
+      throw new TypeError(
+        [graph.key, choice.id, '接力目标不存在或不是可编辑的 v2 活动 ' + choice.nextActivity].join(' › '),
+      )
     for (const { use, label, field } of [
-      ...conditionReferences(choice.condition),
+      ...conditionReferences(choice.condition, choice.autoStart),
       { use: choice.effect, field: 'effect', label: '结果赋值' },
     ]) {
       if (use && (use.kind === 'present' || use.kind === 'held' || use.kind === 'party' || use.kind === 'location')) {
@@ -179,7 +193,7 @@ function merged<T>(base: T, local: T, remote: T, field: string): T {
   throw new EditConflict(field, base, remote, local)
 }
 function mergeGraph(base: EditorGraph | null, local: EditorGraph, remote: EditorGraph | null): EditorGraph {
-  if (!base || !remote) {
+  if (!base || !remote || isFlow(local) || isFlow(base) || isFlow(remote)) {
     const result = merged(base, local, remote, local.key)
     if (!result) throw new EditConflict(local.key, base, remote, local)
     return result

@@ -1073,3 +1073,63 @@ it('does not send the pending HTTP request when the grant expires during recall'
   expect(withdrawn).toBe(true)
   expect(f.bodies.join('')).not.toContain('PRIVATE_HTTP_MARKER')
 })
+
+it.each(['Core 记忆处理超时。', 'Core 记忆 worker 意外退出（1）。'])(
+  '召回中断时继续当前回合并提示降级 %s',
+  async message => {
+    const f = await fixture(async input => {
+      if (input.operation === 'build') return built(input)
+      throw new Error(message)
+    })
+    await f.runtime.refreshMemory()
+    await f.runtime.waitForMemory()
+    const before = f.head()
+    const state = await f.runtime.submit('还在吗？')
+    expect(f.head()).toBeGreaterThan(before)
+    expect(f.requests.length).toBeGreaterThan(0)
+    expect(state.playerFeedback?.message).toContain('本轮长期记忆召回')
+    expect(state.playerFeedback?.message).not.toContain('worker')
+  },
+)
+it('首次回填别名后不再解析旧日志，轮转保留上一份，角色档案显式校验版本', async () => {
+  const f = await fixture(async input => (input.operation === 'build' ? built(input) : empty))
+  const actor = 'character:claude',
+    dir = join(f.data, 'memory-core'),
+    trace = join(dir, 'recall-trace.jsonl')
+  const request = {
+    context: {
+      character: { characterId: actor, name: 'Claude' },
+      scene: { people: [] },
+      stimulus: [],
+      observations: [],
+      selfObservations: [],
+    },
+    continuation: false,
+  }
+  const open = () => coreAdapter(f.data, f.runtime.address, async () => empty)
+  const first = open()
+  await first.project(request, AbortSignal.timeout(5000))
+  await first.close()
+  const index = join(dir, 'aliases.index')
+  expect(JSON.parse(readFileSync(index, 'utf8'))[actor]).toHaveLength(1)
+  rmSync(index)
+  const second = open()
+  expect(JSON.stringify(second.snapshotAliases([actor]))).toContain('Claude')
+  await second.close()
+  writeFileSync(trace, 'x'.repeat(4 * 1024 * 1024))
+  const third = open()
+  await third.project(request, AbortSignal.timeout(5000))
+  expect(readFileSync(join(dir, 'recall-trace.prev.jsonl')).length).toBe(4 * 1024 * 1024)
+  expect(JSON.parse(readFileSync(trace, 'utf8')).actor).toBe(actor)
+  await f.runtime.refreshMemory()
+  await f.runtime.waitForMemory()
+  const path = join(dir, Buffer.from(actor).toString('base64url') + '.json')
+  const cache = JSON.parse(readFileSync(path, 'utf8'))
+  expect(cache.schemaVersion).toBe(1)
+  delete cache.schemaVersion
+  writeFileSync(path, JSON.stringify(cache))
+  expect(third.archivePrefix(actor)).toBeGreaterThan(0)
+  writeFileSync(path, JSON.stringify({ ...cache, schemaVersion: 99 }))
+  expect(() => third.archivePrefix(actor)).toThrow('版本过高')
+  await third.close()
+})

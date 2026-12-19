@@ -14,7 +14,7 @@ import {
 import { LensSimulation } from './simulation.ts'
 import { digest, engineIdentity, exportDigest } from './acceptance-identity.ts'
 
-interface AcceptanceCase {
+export interface AcceptanceCase {
   id: string
   scenario: string
   required: string[]
@@ -29,6 +29,8 @@ interface Check {
 }
 interface CaseReport {
   id: string
+  detail?: string
+  blockedAt?: number
   status: Outcome
   reason?: string
   scenarioDigest?: string
@@ -79,7 +81,7 @@ function plan(row: AcceptanceCase, reason: string): CaseReport {
   return { id: row.id, status: 'not-run', reason, checks: ids.map(id => ({ id, status: 'not-run', reason })) }
 }
 
-function summarize(row: AcceptanceCase, scenario: LensScenario, result: LensScenarioResult): CaseReport {
+export function summarizeCase(row: AcceptanceCase, scenario: LensScenario, result: LensScenarioResult): CaseReport {
   const checks: Check[] = row.required.map(id => {
     const index = scenario.steps.findIndex(s => s.id === id)
     const step = result.steps[index]
@@ -100,8 +102,9 @@ function summarize(row: AcceptanceCase, scenario: LensScenario, result: LensScen
     else checks.push({ id, status: 'passed' })
   }
   const unexpected = result.steps.findIndex((step, i) => unexpectedStepError(step, scenario.steps[i]?.expect))
-  const status =
-    unexpected >= 0 || checks.some(c => c.status === 'failed')
+  const status = !row.required.length
+    ? 'insufficient'
+    : unexpected >= 0 || checks.some(c => c.status === 'failed')
       ? 'failed'
       : checks.some(c => c.status !== 'passed')
         ? 'insufficient'
@@ -109,11 +112,33 @@ function summarize(row: AcceptanceCase, scenario: LensScenario, result: LensScen
   return {
     id: row.id,
     status,
+    ...(!row.required.length ? { reason: 'no-assertions' } : {}),
     ...(unexpected >= 0 ? { reason: 'unexpected-step-error', blockedAt: unexpected } : {}),
     plannedSteps: scenario.steps.length,
     executedSteps: result.steps.length,
     checks,
   }
+}
+
+// 只公开固定诊断和允许的字段名，绝不转发异常原文、路径、角色标识或脚本正文。
+export function acceptanceDetail(error: unknown, stage: string): string {
+  if (error instanceof SyntaxError) return 'JSON 语法无效，请检查引号、括号和逗号。'
+  if (error instanceof Error) {
+    if ('code' in error && ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ENOSPC'].includes(String(error.code)))
+      return String(error.code) + '，请检查文件位置、权限和磁盘空间。'
+    if (['invalid-filter', 'invalid-manifest', 'invalid-case', 'required-check-missing'].includes(error.message))
+      return error.message
+    const field =
+      /^(steps(?:\[\d{1,5}\])?(?:\.(?:expect|id|move|say|wait|action|activity|operation|interact|target|arguments|parameters))?|start(?:\.(?:scenes|status|skipAutoStart))?|npcPlans)(?=[.：[])/.exec(
+        error.message,
+      )
+    if (field) return field[1] + ' 字段无效，请核对类型和必填项。'
+  }
+  return stage === 'host-start-failed'
+    ? '请检查 start 中的场景、初始状态及世界包依赖。'
+    : stage === 'invalid-export'
+      ? '请检查导出包清单与前端资源。'
+      : '请检查清单中的剧本路径、步骤和必验项。'
 }
 
 async function runCase(row: AcceptanceCase, directory: string, pack: string) {
@@ -130,19 +155,26 @@ async function runCase(row: AcceptanceCase, directory: string, pack: string) {
       row.required.some(id => !scenario.steps.some(s => s.id === id)) ||
       row.requiredPlans?.some(id => !scenario.npcPlans?.[id]?.length)
     )
-      throw new Error()
+      throw new Error('required-check-missing')
     stage = 'host-start-failed'
     // Delivery runs the supplied export directly; only exploratory simulate materializes editor drafts.
     const sim = await LensSimulation.open(pack, scenario.start)
     try {
       stage = 'runner-error'
       const result = await applyScenario(sim, scenario)
-      return { report: { ...summarize(row, scenario, result), scenarioDigest }, invalid: false }
+      return { report: { ...summarizeCase(row, scenario, result), scenarioDigest }, invalid: false }
     } finally {
       await sim.close()
     }
-  } catch {
-    return { report: { ...plan(row, stage), ...(scenarioDigest ? { scenarioDigest } : {}) }, invalid: true }
+  } catch (error) {
+    return {
+      report: {
+        ...plan(row, stage),
+        detail: acceptanceDetail(error, stage),
+        ...(scenarioDigest ? { scenarioDigest } : {}),
+      },
+      invalid: true,
+    }
   }
 }
 
@@ -173,10 +205,11 @@ export async function runAcceptance(pack: string, file: string, filter: readonly
       if (invalid) exitCode = 1
       else if (report.status !== 'passed' && !exitCode) exitCode = 2
     }
-  } catch {
+  } catch (error) {
     exitCode = 1
     for (const [i, row] of cases.entries())
-      if (!filter.length || filter.includes(row.id)) reports[i] = plan(row, 'invalid-export')
+      if (!filter.length || filter.includes(row.id))
+        reports[i] = { ...plan(row, 'invalid-export'), detail: acceptanceDetail(error, 'invalid-export') }
   } finally {
     await rm(root, { recursive: true, force: true })
   }

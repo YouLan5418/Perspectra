@@ -217,7 +217,7 @@ async function flush() {
   if (busy.value) throw new Error('知识库正在处理，请稍后再切换')
   await save()
 }
-defineExpose({ flush, reload: () => run(() => refresh(row.value?.documentId)) })
+defineExpose({ dirty, flush, reload: () => run(() => refresh(row.value?.documentId)) })
 function select(id?: string) {
   void run(async () => {
     await save()
@@ -628,7 +628,7 @@ onMounted(() => void run(() => refresh(props.initialId)))
 }
 .flow {
   background: #edf2eb;
-  border-left: 3px solid #739482;
+  border-block: 1px solid var(--work-line, #c4d0c8);
   padding: 10px 14px;
   margin: 14px 0;
 }

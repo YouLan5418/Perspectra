@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
+import ConfirmAction from './ConfirmAction.vue'
+import { computed, onMounted, ref } from 'vue'
 import type { PackConfigDocument } from '../../../host/src/pack-config.ts'
 import { useLauncherStore } from '../stores/launcher.ts'
 const store = useLauncherStore()
+const confirmation = ref<InstanceType<typeof ConfirmAction>>()
 const document = ref<PackConfigDocument>()
 const selected = ref('')
 const text = ref('')
@@ -62,7 +64,6 @@ function update(key: string, spec: Record<string, unknown>, value: string) {
   }
 }
 function choose(id: string) {
-  if (dirty.value && !confirm('放弃当前未保存的配置修改？')) return false
   fieldDrafts.value = {}
   fieldErrors.value = {}
   selected.value = id
@@ -70,11 +71,15 @@ function choose(id: string) {
   saved.value = text.value
   mode.value = parsed.value ? 'form' : 'json'
   error.value = ''
-  return true
 }
-function selectEntry(event: Event) {
+async function canDiscard() {
+  return !dirty.value || (await confirmation.value?.ask('当前玩法配置尚未保存，重新读取会丢失本次修改。'))
+}
+async function selectEntry(event: Event) {
   const select = event.target as HTMLSelectElement
-  if (!choose(select.value)) select.value = selected.value
+  const id = select.value
+  select.value = selected.value
+  if (await canDiscard()) choose(id)
 }
 async function load() {
   loading.value = true
@@ -95,8 +100,8 @@ async function load() {
     loading.value = false
   }
 }
-function reload() {
-  if (!dirty.value || confirm('放弃当前未保存的配置修改？')) void load()
+async function reload() {
+  if (await canDiscard()) await load()
 }
 async function save() {
   if (invalidFields.value) return
@@ -122,19 +127,15 @@ async function save() {
     loading.value = false
   }
 }
-const dirtyCheck = inject<{ current: null | (() => boolean) }>('launcher-dirty')
-const check = () => dirty.value
+defineExpose({ dirty })
 onMounted(() => {
-  if (dirtyCheck) dirtyCheck.current = check
   void load()
-})
-onBeforeUnmount(() => {
-  if (dirtyCheck?.current === check) dirtyCheck.current = null
 })
 </script>
 
 <template>
   <section class="pack-config-editor" aria-label="玩法配置">
+    <ConfirmAction ref="confirmation" />
     <header>
       <h3>玩法配置</h3>
       <p>修改当前源包的规则与内容。保存会先检查字段和引用；已有存档不随配置改写。</p>

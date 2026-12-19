@@ -252,7 +252,7 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
        let notice=requestIssue?requestCopy(requestIssue).join('。'):node('notice').textContent||node('host-notice').textContent;
        if(battleReading?.battle(latest)){
          // The ordinary stage's last host notice has no request identity. Keep actionable issues and real errors.
-         notice=requestIssue?requestCopy(requestIssue).join('。'):latest.status==='error'?'处理未完成，请查看已读记录和当前可用操作。':'';
+         notice=requestIssue?requestCopy(requestIssue).join('。'):latest.status==='error'?latest.feedback?.message?.trim()||'处理未完成，请查看已读记录和当前可用操作。':'';
          const cast=pending?.battleSkill,stage=latest.activityStage;
          if(posting&&cast?.id===stage.activityId&&cast.revision===stage.revision&&['submitting','processing'].includes(phase))notice='正在结算'+cast.name;
        }else if(stagePresentation){
@@ -1111,7 +1111,7 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
      if(generic){
        const receipt=successFeedback.read(view,playback.pending()||sceneArtLoading);
        if(receipt){text=receipt.text;receiptId=receipt.id}
-     }else if(view.status==='error')text='处理未完成，请查看已读记录和当前可用操作。';
+     }else if(view.status==='error')text=view.feedback?.message?.trim()||'处理未完成，请查看已读记录和当前可用操作。';
      else if(view.canInterrupt)text='可以继续输入。这会打断当前处理，已发生的行动保留。';
      else if(view.status==='busy')text='';
      else if(view.status==='paused')text='当前已暂停。';

@@ -33,10 +33,35 @@ watch([kind, owners], () => {
   if (!owners.value?.some(o => o.id === owner.value)) owner.value = owners.value?.[0]?.id ?? ''
 })
 function clearFile() {
+  error.value = ''
   file.value = undefined
   if (picker.value) picker.value.value = ''
 }
-watch([kind, owner], clearFile)
+const pendingImage = ref('')
+function readImage(selected: File) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result))
+    reader.onerror = () => reject(new Error('无法读取所选图片'))
+    reader.readAsDataURL(selected)
+  })
+}
+watch(file, async selected => {
+  pendingImage.value = ''
+  if (
+    !selected ||
+    selected.size > 4 * 1024 * 1024 ||
+    !['image/png', 'image/webp', 'image/jpeg'].includes(selected.type)
+  )
+    return
+  try {
+    const data = await readImage(selected)
+    if (selected === file.value) pendingImage.value = data
+  } catch (e) {
+    if (selected === file.value) error.value = (e as Error).message
+  }
+})
+const pendingHint = '有图片待导入，请按 Ctrl+S 保存或取消选图。'
 async function show(selected: string | null | undefined) {
   preview.value = undefined
   if (!selected) return
@@ -76,11 +101,14 @@ async function save() {
 }
 async function choose(next: typeof tab.value) {
   if (next === tab.value) return
+  if (file.value) throw Error(pendingHint)
   await save()
   await reload(next)
   tab.value = next
 }
 function select(e: Event) {
+  error.value = ''
+  notice.value = ''
   file.value = (e.target as HTMLInputElement).files?.[0]
   if (kind.value === 'layer' && !layer.value && file.value) layer.value = file.value.name
 }
@@ -88,19 +116,14 @@ async function upload() {
   const selected = file.value
   if (!selected || !book.value) return
   if (selected.size > 4 * 1024 * 1024) throw new Error('每次可导入最多 4 MiB 的图片')
-  const data = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result).split(',')[1]!)
-    reader.onerror = () => reject(new Error('无法读取所选图片'))
-    reader.readAsDataURL(selected)
-  })
+  const data = pendingImage.value || (await readImage(selected))
   if (path.value && preview.value?.path !== path.value) throw new Error('请等待当前图片预览载入')
   const result = await editorRequest<{ path: string }>('stage-art-import', {
     kind: kind.value,
     id: owner.value,
     name: layer.value,
     base: preview.value?.base ?? null,
-    base64: data,
+    base64: data.split(',')[1]!,
   })
   await reload()
   await show(result.path)
@@ -108,9 +131,13 @@ async function upload() {
   notice.value = '图片已保存到 ' + result.path
 }
 defineExpose({
-  async flush() {
+  dirty: computed(() => dirty.value || !!file.value),
+  async flush(explicitSave = false) {
+    // The initial read has no draft to flush and must not block navigation.
+    if (!book.value) return
     if (busy.value) throw new Error('请等舞台操作完成')
-    if (props.asset && file.value) await upload()
+    if (file.value && !explicitSave) throw Error(pendingHint)
+    if (file.value) await upload()
     await save()
   },
 })
@@ -135,7 +162,7 @@ onMounted(() => run(() => reload()))
       <p v-if="!asset && book?.customPage">此包有自定义首页。立绘取景和组件布局用于官方默认舞台。</p>
       <template v-if="book && tab === 'art'">
         <label v-if="!asset"
-          >素材用途<select v-model="kind" aria-label="素材用途">
+          >素材用途<select v-model="kind" aria-label="素材用途" :disabled="!!file">
             <option value="portrait">角色底图</option>
             <option value="background">地点背景</option>
             <option value="layer">表情、拼合图与姿势</option>
@@ -144,20 +171,30 @@ onMounted(() => run(() => reload()))
         >
         <label v-if="!asset && (kind === 'portrait' || kind === 'background')"
           >{{ kind === 'portrait' ? '角色' : '地点'
-          }}<select v-model="owner" :aria-label="kind === 'portrait' ? '角色' : '地点'">
+          }}<select v-model="owner" :disabled="!!file" :aria-label="kind === 'portrait' ? '角色' : '地点'">
             <option v-for="o in owners" :key="o.id" :value="o.id">{{ o.name }} · {{ o.id }}</option>
           </select></label
         >
         <template v-if="kind === 'layer'">
           <label
-            >已有图层<select :value="layer" @change="layer = ($event.target as HTMLSelectElement).value">
+            >已有图层<select
+              :value="layer"
+              :disabled="!!file"
+              @change="layer = ($event.target as HTMLSelectElement).value"
+            >
               <option value="">新增图层</option>
               <option v-for="im in book.images" :key="im" :value="im.slice(10)">{{ im.slice(10) }}</option>
             </select></label
           >
           <label>图层文件名<input v-model="layer" placeholder="例如 alin/smile.png" /></label>
         </template>
-        <figure v-if="preview && path === preview.path">
+        <figure v-if="file">
+          <img v-if="pendingImage" :src="pendingImage" alt="待导入图片预览" />
+          <figcaption>
+            {{ file.name }} · {{ file.size > 4 * 1024 * 1024 ? '超过 4 MiB，请重新选择' : '待导入 · Ctrl+S 保存' }}
+          </figcaption>
+        </figure>
+        <figure v-else-if="preview && path === preview.path">
           <img :src="preview.data" alt="当前舞台素材预览" />
           <figcaption>{{ preview.path }}</figcaption>
         </figure>
@@ -173,7 +210,7 @@ onMounted(() => run(() => reload()))
         <button :disabled="!file || (!!path && !preview)" @click="run(upload)">
           {{ path ? '替换当前图片' : '导入图片' }}
         </button>
-        <button v-if="asset && file" @click="clearFile">取消选图</button>
+        <button v-if="file" @click="clearFile">取消选图</button>
       </template>
       <template v-else-if="book && draft">
         <p v-for="w in book.warnings" :key="w">{{ w }}</p>

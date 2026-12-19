@@ -150,7 +150,7 @@ async function flush() {
     busy.value = false
   }
 }
-defineExpose({ flush, reload: () => run(() => reload(key(row.value))) })
+defineExpose({ dirty, flush, reload: () => run(() => reload(key(row.value))) })
 function select(id: string | undefined, scope: PresetScope = 'pack') {
   void run(async () => {
     await save()
@@ -478,7 +478,7 @@ summary {
   margin: 4px 0;
 }
 .report {
-  border-left: 3px solid #6b8974;
+  border-block: 1px solid var(--work-line, #c4d0c8);
   background: #f2f5f0;
   padding: 9px 14px;
 }

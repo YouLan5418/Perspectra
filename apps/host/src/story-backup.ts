@@ -25,7 +25,7 @@ import {
   type WorldComposition,
 } from './official-bundle.ts'
 import { readPluginSet } from './runtime/plugin-set.ts'
-import { readStoryNodes, restoreStoryNode, storyId, type StoryNode } from './story-nodes.ts'
+import { checkStoryVersion, readStoryNodes, restoreStoryNode, storyId, type StoryNode } from './story-nodes.ts'
 import { validateStorySnapshot } from './story-share.ts'
 
 export interface BackupLine {
@@ -145,7 +145,9 @@ function validateManifest(raw: unknown): Backup {
       n = record(entry.node),
       refs = record(entry.objects)
     keys(entry, ['lineId', 'node', 'objects'])
+    checkStoryVersion(n.schemaVersion)
     keys(n, [
+      ...(n.schemaVersion === undefined ? [] : ['schemaVersion']),
       'id',
       'title',
       'createdAt',
@@ -395,7 +397,7 @@ export async function importStoryTree(
       const nodeRoot = join(backupLineDirectory(temporary, entry.lineId), 'story-nodes', entry.node.id)
       mkdirSync(nodeRoot, { recursive: true })
       for (const file of FILES) writeFileSync(join(nodeRoot, file), objects.get(entry.objects[file]!)!)
-      writeFileSync(join(nodeRoot, 'node.json'), JSON.stringify(entry.node))
+      writeFileSync(join(nodeRoot, 'node.json'), JSON.stringify({ ...entry.node, schemaVersion: 1 }))
     }
     for (const line of b.tree.storylines) {
       const lineRoot = backupLineDirectory(temporary, line.id)

@@ -1,13 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import { X } from '@lucide/vue'
-import { PLUGIN_SKIP_REASON, useLauncherStore, type DrawerSection } from '../stores/launcher.ts'
+import { PLUGIN_SKIP_REASON, useLauncherStore, type SessionSection } from '../stores/launcher.ts'
 import TitleBar from './TitleBar.vue'
 import PackRail from './PackRail.vue'
 import HomeStage from './HomeStage.vue'
 import ImportDialog from './ImportDialog.vue'
 import BundlePresetDialog from './BundlePresetDialog.vue'
-import SessionDrawer from './SessionDrawer.vue'
 import SettingsWindow from './SettingsWindow.vue'
 
 const store = useLauncherStore()
@@ -19,23 +18,6 @@ watch(
   { immediate: true },
 )
 
-let noticeTimer: ReturnType<typeof setTimeout> | undefined
-watch(
-  () => store.notice,
-  text => {
-    if (noticeTimer) {
-      clearTimeout(noticeTimer)
-      noticeTimer = undefined
-    }
-    if (text) {
-      noticeTimer = setTimeout(() => {
-        store.notice = ''
-        noticeTimer = undefined
-      }, 3200)
-    }
-  },
-)
-
 let poll: ReturnType<typeof setInterval> | undefined
 onMounted(async () => {
   await store.initialize()
@@ -45,7 +27,6 @@ onMounted(async () => {
 })
 onUnmounted(() => {
   clearInterval(poll)
-  if (noticeTimer) clearTimeout(noticeTimer)
 })
 /** A running game with skipped plugins stays playable; the notice stays until dismissed or the list changes. */
 const skippedNotice = computed(() => {
@@ -60,37 +41,57 @@ const skippedNotice = computed(() => {
     : ''
   return [skipped, optional].filter(Boolean).join(' ')
 })
+const dismissedCore = ref('')
+watch(
+  () => store.core.state,
+  () => {
+    dismissedCore.value = ''
+  },
+)
 const dismissedSkipped = ref('')
 const panel = ref<'settings' | 'package' | null>(null)
-/** 主屏状态标签直达对应行；“⋯”打开抽屉首页。 */
-const drawer = ref<{ open: boolean; section: DrawerSection | null }>({ open: false, section: null })
-function openDrawer(section?: DrawerSection) {
-  drawer.value = { open: true, section: section ?? null }
+const initial = ref<SessionSection | 'connections'>('connections')
+function settings(section?: SessionSection | 'connections') {
+  initial.value = section ?? (store.selectedPackage ? 'instances' : 'connections')
+  panel.value = 'settings'
 }
 </script>
 
 <template>
   <div class="launcher" :class="{ 'large-text': store.largeText }">
-    <HomeStage @open-drawer="openDrawer" @load="panel = 'package'" />
+    <HomeStage @settings="settings" @load="panel = 'package'" />
     <PackRail @load="panel = 'package'" />
-    <TitleBar @open-settings="panel = 'settings'" />
+    <TitleBar @open-settings="settings()" />
     <Transition name="notice-fade">
-      <div v-if="store.notice" class="notice" role="status">
+      <div v-if="store.notice" class="notice" :role="store.noticeError ? 'alert' : 'status'">
         <span>{{ store.notice }}</span>
         <button class="icon-button" aria-label="关闭提示" @click="store.notice = ''"><X :size="15" /></button>
       </div>
     </Transition>
-    <p v-if="store.core.state === 'error'" class="notice" role="alert">{{ store.core.message }}</p>
+    <div
+      v-if="!store.notice && store.core.state === 'error' && dismissedCore !== store.core.message"
+      class="notice"
+      role="alert"
+    >
+      {{ store.core.message
+      }}<button class="icon-button" aria-label="关闭错误" @click="dismissedCore = store.core.message ?? ''">
+        <X :size="15" />
+      </button>
+    </div>
     <!-- Hidden under open settings, which mark the skipped plugins themselves and would otherwise be covered. -->
-    <div v-else-if="skippedNotice && skippedNotice !== dismissedSkipped && !panel" class="notice" role="status">
+    <div
+      v-else-if="!store.notice && skippedNotice && skippedNotice !== dismissedSkipped && !panel"
+      class="notice"
+      role="status"
+    >
       <span>{{ skippedNotice }}</span>
       <button class="icon-button" aria-label="关闭插件提示" @click="dismissedSkipped = skippedNotice">
         <X :size="15" />
       </button>
     </div>
-    <SessionDrawer :open="drawer.open" :section="drawer.section" @close="drawer.open = false" />
+
     <ImportDialog :open="panel === 'package'" mode="package" @close="panel = null" />
     <BundlePresetDialog />
-    <SettingsWindow v-if="panel === 'settings'" @close="panel = null" />
+    <SettingsWindow v-if="panel === 'settings'" :initial="initial" @close="panel = null" />
   </div>
 </template>

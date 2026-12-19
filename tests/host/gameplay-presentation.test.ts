@@ -201,3 +201,31 @@ it('B9 standalone search pack runs through the normal stage action adapter witho
   expect(model.inputs.some(entry => entry.characterId === 'character:cheng')).toBe(true)
   expect(JSON.stringify(model.inputs)).not.toContain('clue:letter')
 })
+
+it('默认与战斗舞台优先使用公开诊断，外壳仅隐藏空告警', () => {
+  const source = DEFAULT_SCRIPT.slice(
+    DEFAULT_SCRIPT.indexOf(' function renderHostNotice()'),
+    DEFAULT_SCRIPT.indexOf(' function requestCopy(issue)'),
+  )
+  const battle = DEFAULT_SCRIPT.slice(
+    DEFAULT_SCRIPT.indexOf('notice=requestIssue?', DEFAULT_SCRIPT.indexOf('if(battleReading?.battle(latest)){')),
+    DEFAULT_SCRIPT.indexOf('const cast=pending?.battleSkill'),
+  )
+  for (const message of ['接口拒绝认证，请检查 API Key。', '   ']) {
+    const latest = { status: 'error', feedback: { message } }
+    const notice = { textContent: '', dataset: {}, getAttribute: () => '', setAttribute: () => {} }
+    const ctx = {
+      latest,
+      node: () => notice,
+      successFeedback: { isRoutineCompletion: () => false, announce: () => false },
+      requestIssue: null,
+      pending: null,
+    }
+    const expected = message.trim() || '处理未完成，请查看已读记录和当前可用操作。'
+    runInNewContext(source + ';renderHostNotice()', ctx)
+    expect(notice.textContent).toBe(expected)
+    expect(runInNewContext('let notice;' + battle + ';notice', ctx)).toBe(expected)
+  }
+  expect(HOST_ACTIVITY_PAGE).toContain('#frontend-status:empty{display:none}')
+  expect(HOST_ACTIVITY_PAGE).not.toContain('#frontend-status{display:none}')
+})

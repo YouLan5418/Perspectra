@@ -2,7 +2,7 @@ import { checkKnowledgeVariable } from './knowledge.ts'
 import { validateTableReferences } from './encounter-tables.ts'
 import { writeAtomic } from './source-files.ts'
 import { eventOptions, checkNoticeOperations } from './event-options.ts'
-import { conditionReferences } from './activity-graph.ts'
+import { graphReferences, effectField, conditionReferences } from './activity-graph.ts'
 import { randomUUID } from 'node:crypto'
 import { closeSync, openSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
@@ -44,10 +44,10 @@ export function ruleReferences(project: EditorProject, kind: unknown, id: unknow
   if (kind === 'local' || kind === 'world') {
     for (const g of project.graphs) {
       if (kind === 'local' && g.key !== activity) continue
-      for (const c of g.choices)
+      for (const c of graphReferences(g))
         for (const { use, field, label } of [
-          ...conditionReferences(c.condition),
-          { use: c.effect, field: 'effect', label: '结果赋值' },
+          ...conditionReferences(c.condition, c.autoStart),
+          { use: c.effect, field: effectField(c), label: '结果赋值' },
           { use: c.ruling?.target, field: 'ruling', label: '操作裁定' },
         ]) {
           if (use?.kind === kind && use.ref === id)

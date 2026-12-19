@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { PLAY_SETTING_FIELDS, DEFAULT_PLAY_SETTINGS, playSettings } from '@perspectra/host/play-settings'
 import { useLauncherStore } from '../stores/launcher.ts'
 import DialogFrame from './DialogFrame.vue'
@@ -21,11 +21,14 @@ const notes: Record<string, string> = {
   'Core 记忆':
     'Token 为本地估算。整理目标和近期保留量必须小于触发阈值；保留量是近期原文目标，召回预算只限制长期记忆交付。',
 }
+const baseline = ref('')
+defineExpose({ dirty: computed(() => JSON.stringify(draft) !== baseline.value) })
 watch(
   () => props.open,
   open => {
     if (open) {
       Object.assign(draft, store.currentPlaySettings)
+      baseline.value = JSON.stringify(draft)
       error.value = ''
     }
   },
@@ -34,7 +37,10 @@ watch(
 async function save() {
   try {
     error.value = ''
-    if (await store.savePlaySettings(playSettings(draft))) emit('close')
+    if (await store.savePlaySettings(playSettings(draft))) {
+      baseline.value = JSON.stringify(draft)
+      emit('close')
+    }
   } catch (e) {
     error.value = e instanceof Error ? e.message : '游玩参数无效。'
   }

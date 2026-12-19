@@ -8,11 +8,12 @@ const props = defineProps<{ modelValue: ModelTarget | undefined; label: string; 
 const emit = defineEmits<{ 'update:modelValue': [ModelTarget] }>()
 const store = useLauncherStore()
 const connectionId = computed(() => props.modelValue?.connectionId ?? store.connections[0]?.id ?? '')
+const missing = computed(() => !!connectionId.value && !store.connections.some(c => c.id === connectionId.value))
 const list = computed(() => store.modelLists[connectionId.value])
 watch(
   connectionId,
   id => {
-    if (id && !store.modelLists[id]) void store.refreshModels(id)
+    if (id && !missing.value && !store.modelLists[id]) void store.refreshModels(id)
   },
   { immediate: true },
 )
@@ -29,6 +30,7 @@ function update(next: Partial<ModelTarget>) {
         :value="connectionId"
         @change="update({ connectionId: ($event.target as HTMLSelectElement).value, model: '' })"
       >
+        <option v-if="missing" disabled :value="connectionId">连接已移除，请重新选择</option>
         <option v-for="connection in store.connections" :key="connection.id" :value="connection.id">
           {{ connection.name }}
         </option>
@@ -49,7 +51,7 @@ function update(next: Partial<ModelTarget>) {
         <button
           type="button"
           class="icon-button"
-          :disabled="!connectionId || list?.loading"
+          :disabled="!connectionId || missing || list?.loading"
           aria-label="刷新模型列表"
           title="刷新模型列表"
           @click="store.refreshModels(connectionId)"

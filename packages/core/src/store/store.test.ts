@@ -339,6 +339,13 @@ describe('World schema v22', () => {
     legacy.close()
 
     const migrated = openWorldDatabase(path)
+    const backup = new DatabaseSync(path + '.pre-v' + WORLD_SCHEMA_VERSION + '.bak', { readOnly: true })
+    try {
+      expect(readPragmaInteger(backup, 'user_version')).toBe(15)
+      expect(backup.prepare('SELECT * FROM events').all()).toEqual(before.events)
+    } finally {
+      backup.close()
+    }
     expect(readPragmaInteger(migrated, 'user_version')).toBe(WORLD_SCHEMA_VERSION)
     expect({
       branches: migrated.prepare('SELECT * FROM branches').all(),
@@ -1608,4 +1615,27 @@ describe('WorldStore and temporal projections', () => {
     badValueStore.close()
     world.close()
   })
+})
+
+it('待迁移数据库连同 WAL 备份，退役历史拒绝删除且重试不覆盖已有备份', () => {
+  const path = database('reaction.sqlite')
+  const legacy = new DatabaseSync(path)
+  legacy.exec(`PRAGMA journal_mode=WAL;PRAGMA application_id=${WORLD_APPLICATION_ID};PRAGMA user_version=19;
+ CREATE TABLE world_reaction_cycles(id INTEGER);INSERT INTO world_reaction_cycles VALUES (1)`)
+  const copy = path + '.pre-v' + WORLD_SCHEMA_VERSION + '.bak'
+  try {
+    expect(() => openWorldDatabase(path)).toThrow('已退役')
+    expect(readPragmaInteger(legacy, 'user_version')).toBe(19)
+    legacy.exec('INSERT INTO world_reaction_cycles VALUES (2)')
+    expect(() => openWorldDatabase(path)).toThrow('已退役')
+    const backup = new DatabaseSync(copy, { readOnly: true })
+    try {
+      expect(backup.prepare('SELECT id FROM world_reaction_cycles').all()).toEqual([{ id: 1 }])
+    } finally {
+      backup.close()
+    }
+    expect(legacy.prepare('SELECT id FROM world_reaction_cycles').all()).toHaveLength(2)
+  } finally {
+    legacy.close()
+  }
 })

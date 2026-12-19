@@ -34,7 +34,7 @@ export type WorldPackCliInvocation =
   | { readonly command: 'activate'; readonly compiledPackPath: string; readonly dataDirectory: string }
 
 const USAGE =
-  'usage: worldpack --help | --version | validate <dir> | compile <dir> --out <worldpack.json> | inspect <worldpack.json> | test <dir> | activate <worldpack.json> --data-dir <dir> | preset validate <file> [--pack]'
+  'usage: worldpack --help | --version | validate <dir> | compile <dir> --out <worldpack.json> | inspect <worldpack.json> | test <dir> | activate <worldpack.json> --data-dir <dir> | preset validate <file> [--pack] | editor <command> | simulate <dir> <scenario.json> | accept <export-dir> <manifest.json> [--only <case-id> ...] | catalog | excerpt'
 
 function value(value: string | undefined, name: string): string {
   if (value === undefined || value.length === 0) throw new TypeError(`${name} is required; ${USAGE}`)

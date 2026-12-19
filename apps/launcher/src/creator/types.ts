@@ -65,6 +65,7 @@ export interface Selection {
   kind: SelectionKind
   id: string
   label: string
+  section?: '授权观察' | '心智' | '最近请求'
   node?: TraceNode | undefined
 }
 

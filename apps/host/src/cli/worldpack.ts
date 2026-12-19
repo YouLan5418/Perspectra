@@ -107,23 +107,30 @@ try {
   } else if (args[0] === 'accept') {
     if (!args[1] || !args[2] || (args.length > 3 && (args[3] !== '--only' || args.length === 4)))
       throw new TypeError('usage: worldpack accept <export-dir> <manifest.json> [--only <case-id> ...]')
-    const { runAcceptance } = await import('../simulation/acceptance.ts')
+    const { runAcceptance, acceptanceDetail } = await import('../simulation/acceptance.ts')
     try {
       const { report, exitCode } = await runAcceptance(args[1], args[2], args.slice(4))
       process.stdout.write(JSON.stringify(report) + '\n')
       process.exitCode = exitCode
-    } catch {
+    } catch (error) {
       // Filesystem and parser errors may contain local paths or the contents of author inputs.
-      throw new TypeError('验收清单、筛选或临时目录无效。请在本机核对输入。')
+      throw new TypeError('验收清单、筛选或临时目录无效。请在本机核对输入。' + acceptanceDetail(error, 'manifest'))
     }
   } else if (args[0] === 'simulate') {
     if (args.length !== 3) throw new TypeError('usage: worldpack simulate <source> <scenario.json>')
     const { parseScenario, runScenario } = await import('../simulation/scenario.ts')
-    const scenario = parseScenario(JSON.parse(await readFile(args[2]!, 'utf8')))
-    const startupMs = process.uptime() * 1000
-    const result = await runScenario(args[1]!, scenario)
-    process.stdout.write(JSON.stringify({ ...result, timings: { startupMs, ...result.timings } }) + '\n')
-    if (!result.passed) process.exitCode = 2
+    const { acceptanceDetail } = await import('../simulation/acceptance.ts')
+    let stage = 'invalid-scenario'
+    try {
+      const scenario = parseScenario(JSON.parse(await readFile(args[2]!, 'utf8')))
+      stage = 'host-start-failed'
+      const startupMs = process.uptime() * 1000
+      const result = await runScenario(args[1]!, scenario)
+      process.stdout.write(JSON.stringify({ ...result, timings: { startupMs, ...result.timings } }) + '\n')
+      if (!result.passed) process.exitCode = 2
+    } catch (error) {
+      throw new TypeError(stage + ' ' + acceptanceDetail(error, stage))
+    }
   } else if (args[0] === 'preset') {
     if (args[1] !== 'validate' || !args[2] || (args.length !== 3 && !(args.length === 4 && args[3] === '--pack'))) {
       throw new TypeError('usage: worldpack preset validate <file> [--pack]')

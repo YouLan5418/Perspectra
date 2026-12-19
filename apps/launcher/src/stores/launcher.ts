@@ -45,6 +45,7 @@ import { availableModel, historyTo } from '../domain.ts'
 import type { CoreStatus, GamePackage } from '../types.ts'
 
 export type DrawerSection = 'story' | 'model' | 'preset' | 'frontend' | 'play' | 'editor' | 'pack-config'
+export type SessionSection = 'instances' | Exclude<DrawerSection, 'editor'>
 export interface DrawerRow {
   id: DrawerSection
   group: '游玩' | '进阶'
@@ -104,7 +105,32 @@ export const useLauncherStore = defineStore('launcher', () => {
     () => packagePlaySettings.value[selectedPackageId.value] ?? DEFAULT_PLAY_SETTINGS,
   )
   const theme = ref<'system' | 'light' | 'dark'>('system')
-  const notice = ref('')
+  const noticeText = ref(''),
+    noticeError = ref(false),
+    canResetConfig = ref(false),
+    memoryNone = ref(false)
+  const notice = computed({
+    get: () => noticeText.value,
+    set: (value: string) => {
+      noticeText.value = value
+      noticeError.value = false
+    },
+  })
+  watch(
+    [noticeText, noticeError],
+    ([text, error], _, onCleanup) => {
+      if (!text || error) return
+      const timer = setTimeout(() => {
+        notice.value = ''
+      }, 3200)
+      onCleanup(() => clearTimeout(timer))
+    },
+    { flush: 'sync' },
+  )
+  function showError(message: string) {
+    noticeText.value = message
+    noticeError.value = true
+  }
   const selectedPackage = computed(() => packages.value.find(pack => pack.id === selectedPackageId.value))
   const currentInstance = computed(() => instances.value.find(instance => instance.id === selectedInstanceId.value))
   const currentStoryline = computed(() =>
@@ -124,12 +150,30 @@ export const useLauncherStore = defineStore('launcher', () => {
   const gameInstances = computed(() =>
     instances.value.filter(instance => instance.packageId === selectedPackageId.value),
   )
+  // 包之间来回切换时保留本次打开的实例，无需写入新的配置字段。
+  const choices = new Map<string, string>()
+  function preferredInstance() {
+    const saved = choices.get(selectedPackageId.value)
+    return (
+      gameInstances.value.find(i => i.id === saved) ??
+      gameInstances.value.reduce<typeof currentInstance.value>(
+        (recent, i) => (!recent || (i.lastPlayedAt ?? '') > (recent.lastPlayedAt ?? '') ? i : recent),
+        undefined,
+      )
+    )
+  }
   function selectPackage(id: string) {
-    if (core.value.state === 'running' || busy.value) return
+    if (running.value || busy.value || !packages.value.some(pack => pack.id === id)) return
+    choices.set(selectedPackageId.value, selectedInstanceId.value)
     selectedPackageId.value = id
-    selectedInstanceId.value = instances.value.find(instance => instance.packageId === id)?.id ?? ''
+    selectedInstanceId.value = preferredInstance()?.id ?? ''
+  }
+  function selectInstance(id: string) {
+    if (running.value || busy.value || !gameInstances.value.some(i => i.id === id)) return
+    selectedInstanceId.value = id
   }
   async function newInstance(name: string) {
+    if (busy.value || running.value || !selectedPackage.value || !name.trim()) return
     if (real) {
       let models: InstanceModels | undefined
       const first = connections.value[0]
@@ -139,12 +183,17 @@ export const useLauncherStore = defineStore('launcher', () => {
         connections.value.some(c => c.id === lastModels.value!.decision.connectionId) &&
         (!lastModels.value.memory || connections.value.some(c => c.id === lastModels.value!.memory!.connectionId))
       if (!remembered && first) {
-        await refreshModels(first.id)
+        busy.value = true
+        try {
+          await refreshModels(first.id)
+        } finally {
+          busy.value = false
+        }
         const model = modelLists.value[first.id]?.models[0]
         if (model) models = { decision: { connectionId: first.id, model } }
       }
       if (await action('create', { packageId: selectedPackageId.value, name, ...(models ? { models } : {}) })) {
-        selectedInstanceId.value = instances.value.at(-1)?.id ?? ''
+        selectedInstanceId.value = gameInstances.value.at(-1)?.id ?? ''
         notice.value = connections.value.length
           ? '已创建独立实例。'
           : '已创建独立实例；请先在模型设置添加连接，再到模型配置选择模型。'
@@ -162,6 +211,7 @@ export const useLauncherStore = defineStore('launcher', () => {
   }
   /** Deletes an instance together with its saves and storylines; the caller has already asked the player. */
   async function removeInstance(id: string) {
+    if (busy.value || running.value || id !== currentInstance.value?.id) return
     const name = instances.value.find(instance => instance.id === id)?.name ?? ''
     if (real) {
       if (!(await action('instance-remove', { instanceId: id, confirmed: true }))) return
@@ -312,7 +362,7 @@ export const useLauncherStore = defineStore('launcher', () => {
   const frontends = ref<CoreSnapshot['frontends']>({})
   const currentFrontend = computed(() => frontends.value[selectedInstanceId.value])
   const running = computed(() => core.value.state === 'running')
-  /** 主屏与抽屉共用的一行摘要：包名、故事线、模型、前端权限，以及开始按钮为什么不可用。 */
+  /** 首页与设置共用游戏状态。 */
   const stageSummary = computed(() => {
     const broken = real && currentRealInstance.value?.brokenConnection === true
     const models = currentModels.value
@@ -349,7 +399,7 @@ export const useLauncherStore = defineStore('launcher', () => {
       blockedReason,
     }
   })
-  /** 本局抽屉的行：顺序即界面顺序；摘要只用已有状态，不额外请求。 */
+  /** 本局设置的导航和摘要，直接读取快照。 */
   const drawerRows = computed((): DrawerRow[] => {
     const summary = stageSummary.value,
       play = currentPlaySettings.value
@@ -436,6 +486,7 @@ export const useLauncherStore = defineStore('launcher', () => {
     return action('pack-config-save', { packageId: selectedPackageId.value, configId, packHash, value })
   }
   async function inspectFrontend() {
+    if (!real) return true
     return action('frontend-inspect', { instanceId: selectedInstanceId.value })
   }
   /** 前端权限只在检查后才知道；选中一个还没检查过的实例时补查一次，主屏的沙箱状态才可信。 */
@@ -481,6 +532,7 @@ export const useLauncherStore = defineStore('launcher', () => {
     realInstances.value = snapshot.instances
     connections.value = snapshot.connections ?? []
     lastModels.value = snapshot.lastModels
+    memoryNone.value = snapshot.preferences?.memoryNone ?? false
     largeText.value = snapshot.preferences?.largeText ?? false
     theme.value = snapshot.preferences?.theme ?? 'system'
     reading.value = snapshot.preferences?.reading ?? { ...DEFAULT_READING }
@@ -555,28 +607,48 @@ export const useLauncherStore = defineStore('launcher', () => {
     core.value = snapshot.core
     for (const [id, detail] of Object.entries(snapshot.packDetails ?? {}))
       if (detail.hasCover && !(id in covers.value)) void loadCover(id)
+    // 重新打开窗口时，显示运行中的实例，避免将其他存档标成“正在游玩”。
+    const activeId = snapshot.core.state === 'running' ? snapshot.core.instanceId : undefined
+    const active = activeId && instances.value.find(i => i.id === activeId)
+    if (active) {
+      selectedPackageId.value = active.packageId
+      selectedInstanceId.value = active.id
+      return
+    }
     if (!packages.value.some(p => p.id === selectedPackageId.value))
       selectedPackageId.value = packages.value[0]?.id ?? ''
-    if (!instances.value.some(i => i.id === selectedInstanceId.value && i.packageId === selectedPackageId.value))
-      selectedInstanceId.value = instances.value.find(i => i.packageId === selectedPackageId.value)?.id ?? ''
+    if (!gameInstances.value.some(i => i.id === selectedInstanceId.value))
+      selectedInstanceId.value = preferredInstance()?.id ?? ''
   }
+  let revision = 0
   async function action(operation: string, data: Record<string, unknown> = {}): Promise<boolean> {
     if (busy.value) return false
+    revision++
     busy.value = true
     try {
       applySnapshot(await coreRequest(operation, data))
       return true
     } catch (error) {
-      notice.value =
-        typeof error === 'string' ? error : error instanceof Error ? error.message : '本机操作失败，请重试。'
+      showError(typeof error === 'string' ? error : error instanceof Error ? error.message : '本机操作失败，请重试。')
+      if (!initialized.value) canResetConfig.value = notice.value.startsWith('Launcher 配置损坏')
       return false
     } finally {
       busy.value = false
     }
   }
+  async function resetCorruptConfig() {
+    if (canResetConfig.value && (await action('reset-corrupt-config'))) {
+      initialized.value = true
+      canResetConfig.value = false
+      notice.value = '已备份损坏配置并重置。原存档文件保留，请重新添加模型连接和世界包。'
+      await refreshKeyStatus()
+    }
+  }
   async function initialize() {
     if (!real) return
     if (await action('snapshot')) {
+      canResetConfig.value = false
+      notice.value = ''
       initialized.value = true
       await refreshKeyStatus()
     }
@@ -613,7 +685,7 @@ export const useLauncherStore = defineStore('launcher', () => {
         else if (apiKey) mockKeys.set(connection.id, apiKey)
         else mockKeys.delete(connection.id)
       } catch (error) {
-        notice.value = typeof error === 'string' ? error : '连接已保存，但 API Key 保存失败。'
+        showError(typeof error === 'string' ? error : '连接已保存，但 API Key 保存失败。')
         return false
       }
       const next = new Set(storedKeys.value)
@@ -661,9 +733,11 @@ export const useLauncherStore = defineStore('launcher', () => {
   }
   async function loadRealPackage(path: string) {
     if (!(await action('load', { path }))) return false
-    selectedPackageId.value = packages.value.at(-1)?.id ?? ''
-    selectedInstanceId.value = instances.value.find(i => i.packageId === selectedPackageId.value)?.id ?? ''
-    if (!selectedInstanceId.value) await newInstance('第一次游玩')
+    selectPackage(packages.value.at(-1)?.id ?? '')
+    if (!selectedInstanceId.value) {
+      await newInstance('第一次游玩')
+      if (!selectedInstanceId.value) return false
+    }
     notice.value = '世界包已校验；实例数据将写入独立目录。'
     return true
   }
@@ -673,6 +747,7 @@ export const useLauncherStore = defineStore('launcher', () => {
     nextReading?: ReadingPreferences,
     nextAudio?: AudioPreferences,
     nextPlugins?: HostPluginSettings[],
+    nextMemoryNone?: boolean,
   ) {
     const plugins = nextPlugins === undefined ? undefined : hostPluginSettings(nextPlugins)
     if (
@@ -680,6 +755,7 @@ export const useLauncherStore = defineStore('launcher', () => {
       !(await action('preferences', {
         theme: nextTheme,
         largeText: nextLargeText,
+        ...(nextMemoryNone === undefined ? {} : { memoryNone: nextMemoryNone }),
         ...(nextReading === undefined ? {} : { reading: nextReading }),
         ...(nextAudio === undefined ? {} : { audio: nextAudio }),
         ...(plugins === undefined ? {} : { hostPlugins: plugins }),
@@ -687,6 +763,7 @@ export const useLauncherStore = defineStore('launcher', () => {
     )
       return false
     theme.value = nextTheme
+    if (nextMemoryNone !== undefined) memoryNone.value = nextMemoryNone
     largeText.value = nextLargeText
     if (nextReading) reading.value = { ...nextReading }
     if (nextAudio) audio.value = { ...nextAudio }
@@ -698,6 +775,7 @@ export const useLauncherStore = defineStore('launcher', () => {
   const appliedPreferences = () => ({
     theme: theme.value,
     largeText: largeText.value,
+    memoryNone: memoryNone.value,
     reading: { ...reading.value },
     audio: { ...audio.value },
     hostPlugins: hostPlugins.value.map(plugin => ({ ...plugin })),
@@ -743,6 +821,7 @@ export const useLauncherStore = defineStore('launcher', () => {
         readingPreferences(draft.reading),
         audioPreferences(draft.audio),
         draft.hostPlugins,
+        draft.memoryNone,
       ))
     )
       return false
@@ -753,7 +832,7 @@ export const useLauncherStore = defineStore('launcher', () => {
         try {
           await setPluginSecret(pluginId, field, value)
         } catch (error) {
-          notice.value = typeof error === 'string' ? error : '无法保存插件密钥。'
+          showError(typeof error === 'string' ? error : '无法保存插件密钥。')
           return false
         }
       }
@@ -781,9 +860,11 @@ export const useLauncherStore = defineStore('launcher', () => {
   async function reopenGame() {
     try {
       await openGame()
-      notice.value = '游戏已在系统浏览器打开，Core 记忆已开启。'
+      notice.value = memoryNone.value
+        ? '游戏已在系统浏览器打开，当前为轻量模式。'
+        : '游戏已在系统浏览器打开，Core 记忆已开启。'
     } catch {
-      notice.value = 'Core 已启动，浏览器打开失败；可点击重新打开。'
+      showError('Core 已启动，浏览器打开失败；可点击重新打开。')
     }
   }
   async function stopGame() {
@@ -794,6 +875,7 @@ export const useLauncherStore = defineStore('launcher', () => {
     if (await action('stop')) notice.value = '游戏已结束；已提交进度保留，可继续游玩。'
   }
   async function selectStoryline(id: string): Promise<boolean> {
+    if (running.value || busy.value || !currentInstance.value?.storylines.some(line => line.id === id)) return false
     if (!real) {
       if (currentInstance.value) currentInstance.value.currentStorylineId = id
       return true
@@ -801,12 +883,61 @@ export const useLauncherStore = defineStore('launcher', () => {
     return action('story-select', { instanceId: selectedInstanceId.value, storylineId: id })
   }
   async function forkStory(nodeId: string, name: string): Promise<boolean> {
+    if (
+      running.value ||
+      busy.value ||
+      !name.trim() ||
+      currentInstance.value?.storyError ||
+      !currentHistory.value.some(node => node.id === nodeId)
+    )
+      return false
     if (!real) {
       forkAt(nodeId, name)
       return true
     }
     if (!(await action('story-fork', { instanceId: selectedInstanceId.value, nodeId, name }))) return false
     notice.value = '新故事线已创建；首次开始恢复节点当时的角色记忆。原线保留。'
+    return true
+  }
+  // 线路最新的已提交进度可能已超过最后一个保存点。精确载入一律走节点恢复，不回写原线。
+  async function loadPoint(lineId: string, nodeId: string): Promise<boolean> {
+    const instance = currentInstance.value
+    const previous = currentStoryline.value
+    const line = instance?.storylines.find(l => l.id === lineId)
+    if (
+      !instance ||
+      !previous ||
+      !line ||
+      instance.storyError ||
+      running.value ||
+      busy.value ||
+      stageSummary.value.blockedReason
+    )
+      return false
+    const node = historyTo(instance.nodes, line.currentNodeId).find(n => n.id === nodeId)
+    if (!node) return false
+    const switchLine = !currentHistory.value.some(n => n.id === nodeId)
+    if (switchLine && !(await selectStoryline(lineId))) return false
+    const name = '载入 ' + (instance.storylines.length + 1) + ' · ' + Array.from(node.title).slice(0, 30).join('')
+    if (!(await forkStory(nodeId, name))) {
+      if (switchLine && selectedInstanceId.value === instance.id && currentStoryline.value?.id === lineId)
+        await selectStoryline(previous.id)
+      return false
+    }
+    if (
+      selectedInstanceId.value !== instance.id ||
+      currentStoryline.value?.parentNodeId !== node.id ||
+      currentStoryline.value.currentNodeId !== node.id ||
+      currentStoryline.value.id === previous.id
+    ) {
+      showError('未能确认恢复的保存点，请核对当前故事线。')
+      return false
+    }
+    await startGame()
+    if (!running.value) {
+      showError('已保留新故事线「' + name + '」。修正问题后可从主页继续游戏。' + notice.value)
+      return false
+    }
     return true
   }
   async function openCreator() {
@@ -818,19 +949,23 @@ export const useLauncherStore = defineStore('launcher', () => {
       await openCreatorPage()
       notice.value = '创作者页面已在系统浏览器打开。'
     } catch (error) {
-      notice.value = error instanceof Error ? error.message : '创作者页面打开失败。'
+      showError(error instanceof Error ? error.message : '创作者页面打开失败。')
     }
   }
-  async function openEditor(packageId: string) {
+  async function openEditor(packageId?: string) {
+    if (busy.value || running.value || !initialized.value) return
     if (!real) {
       notice.value = '请通过启动器或 worldpack editor serve 打开包编辑器。'
       return
     }
+    busy.value = true
     try {
       await openEditorPage(packageId)
       notice.value = '创作工作台已在系统浏览器打开。'
     } catch (error) {
-      notice.value = error instanceof Error ? error.message : '包编辑器打开失败。'
+      showError(typeof error === 'string' ? error : error instanceof Error ? error.message : '包编辑器打开失败。')
+    } finally {
+      busy.value = false
     }
   }
   async function backupTree(path: string): Promise<boolean> {
@@ -874,14 +1009,22 @@ export const useLauncherStore = defineStore('launcher', () => {
     notice.value = '已导入为独立实例；首次开始恢复存档中的角色记忆。已有实例保留。'
     return true
   }
+  let polling = false
   async function refresh() {
-    if (real && initialized.value && !busy.value) {
-      try {
-        const snapshot = await coreRequest('snapshot')
-        if (!busy.value) applySnapshot(snapshot)
-      } catch {
-        notice.value = 'Core 连接已关闭，请重启 Launcher。'
+    if (!real || !initialized.value || busy.value || polling) return
+    polling = true
+    // 轮询发出后如果已切线、创建或删除实例，旧响应不能复原过期的选择。
+    const request = revision
+    try {
+      const snapshot = await coreRequest('snapshot')
+      if (!busy.value && request === revision) {
+        applySnapshot(snapshot)
+        if (notice.value.startsWith('后台连接中断')) notice.value = ''
       }
+    } catch {
+      if (request === revision) showError('后台连接中断，正在重连。请核对当前进度后再操作。')
+    } finally {
+      polling = false
     }
   }
 
@@ -900,6 +1043,7 @@ export const useLauncherStore = defineStore('launcher', () => {
     importStory,
     selectStoryline,
     forkStory,
+    loadPoint,
     openCreator,
     openEditor,
     savePresetDrafts,
@@ -962,6 +1106,9 @@ export const useLauncherStore = defineStore('launcher', () => {
     savePlaySettings,
     savePreferences,
     notice,
+    noticeError,
+    canResetConfig,
+    resetCorruptConfig,
     selectedPackageId,
     selectedInstanceId,
     core,
@@ -973,6 +1120,7 @@ export const useLauncherStore = defineStore('launcher', () => {
     currentHistory,
     gameInstances,
     selectPackage,
+    selectInstance,
     newInstance,
     removeInstance,
     loadMockPackage,

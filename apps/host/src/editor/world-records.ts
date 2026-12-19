@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, realpathSync, rmSync } from 'node:fs'
 import {
   parseWorldPackCharactersSourceV3,
@@ -16,6 +16,7 @@ import {
   openingLocationIssues,
   openScenesByLocation,
   sceneBindingIssues,
+  sceneManagementStatus,
   recordKind,
   referenceCandidates,
   referencesTo,
@@ -73,6 +74,19 @@ export function worldRecords(source: string) {
     title: String(read(root, m.worldFile).title),
     enabledPlugins: Object.keys(m.plugins ?? {}),
     records,
+    sceneMode: sceneManagementStatus(records),
+    sceneBase: createHash('sha256')
+      .update(
+        JSON.stringify(
+          records.flatMap(r => {
+            if (r.kind === 'character') return [[r.id, r.values.initialLocationId]]
+            if (r.kind === 'location') return [[r.id]]
+            if (r.kind === 'scene') return [[r.id, r.values.locationId, r.values.lifecycle, r.values.participantIds]]
+            return []
+          }),
+        ),
+      )
+      .digest('hex'),
     openingLocationIssues: openingLocationIssues(records),
     sceneBindingIssues: sceneBindingIssues(records),
   }
@@ -203,6 +217,71 @@ export function saveLocationOpening(source: string, body: Record<string, unknown
     })
     return { scene: result.saved }
   })
+}
+// The optimistic token covers both ends of a drag and the complete set of opening participants.
+function editOpening(source: string, body: Row, place: boolean) {
+  const root = realpathSync(source)
+  return locked(root, () => {
+    const { records, sceneMode, sceneBase } = worldRecords(root)
+    if (sceneMode !== 'managed')
+      throw new TypeError('当前为自定义场景，请先修复多场景绑定、开局地点或重复参与角色后再托管')
+    if (body.base !== sceneBase) throw new EditConflict('开局地图', body.base, sceneBase, body)
+    const { locationId, characterId, active } = body
+    if (
+      typeof locationId !== 'string' ||
+      (!(place && locationId === '') && !records.some(r => r.kind === 'location' && r.id === locationId))
+    )
+      throw new TypeError('请选择已有地点')
+    const scenes = openScenesByLocation(records)
+    const target = scenes.get(locationId)?.[0]
+    const originals = new Map<string, Buffer>()
+    function save(kind: 'scene' | 'character', record: WorldRecord | undefined, values: Values) {
+      const file = record?.file ?? manifest(root).sceneFiles[0]
+      if (!file) throw new TypeError('源清单没有场景文档')
+      if (!originals.has(file)) originals.set(file, readFileSync(packPath(root, file)))
+      saveRecordLocked(root, { kind, id: record?.id, base: record?.values ?? null, values })
+    }
+    try {
+      if (place) {
+        const actor = records.find(r => r.kind === 'character' && r.id === characterId)
+        if (!actor) throw new TypeError('请选择已有角色')
+        const old = scenes.get(String(actor.values.initialLocationId))?.[0]
+        if (old && old !== target && old.values.participantIds!.includes(actor.id)) {
+          const ids = (old.values.participantIds as string[]).filter(id => id !== actor.id)
+          save('scene', old, {
+            participantIds: ids,
+            ...(!ids.length && old.values.lifecycle === 'active' ? { lifecycle: 'created' } : {}),
+          })
+        }
+        if (actor.values.initialLocationId !== locationId) save('character', actor, { initialLocationId: locationId })
+        if (target?.values.lifecycle === 'active' && !target.values.participantIds!.includes(actor.id))
+          save('scene', target, { participantIds: [...(target.values.participantIds as string[]), actor.id] })
+      } else {
+        if (typeof active !== 'boolean') throw new TypeError('请选择是否激活开局场景')
+        if (active) {
+          const ids = records
+            .filter(r => r.kind === 'character' && r.values.initialLocationId === locationId)
+            .map(r => r.id)
+          if (!ids.length) throw new TypeError('请先向该地点放置至少一名角色再激活开局场景')
+          save('scene', target, { locationId, lifecycle: 'active', participantIds: ids })
+        } else if (target?.values.lifecycle === 'active')
+          save('scene', target, { lifecycle: 'created', participantIds: [] })
+      }
+      const result = worldRecords(root)
+      if (result.sceneMode !== 'managed') throw new TypeError('开局地点与场景不一致')
+      return result
+    } catch (error) {
+      for (const [file, previous] of [...originals].reverse())
+        if (!readFileSync(packPath(root, file)).equals(previous)) writeAtomic(root, file, previous)
+      throw error
+    }
+  })
+}
+export function placeCharacter(source: string, body: Row) {
+  return editOpening(source, body, true)
+}
+export function setLocationOpeningActive(source: string, body: Row) {
+  return editOpening(source, body, false)
 }
 function saveRecordLocked(root: string, body: Record<string, unknown>) {
   const kind = recordKind(body.kind),

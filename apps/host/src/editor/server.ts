@@ -70,6 +70,13 @@ export async function startEditorServer(packPath: string, options: EditorServerO
   const workspaces = new Map<string, string>()
   if (!options.home) workspaces.set('', root)
   async function workbench(body: Record<string, unknown>, signal: AbortSignal) {
+    if (
+      options.editingAllowed &&
+      !options.editingAllowed() &&
+      body.operation !== 'records' &&
+      body.operation !== 'workspace-status'
+    )
+      throw new Error('游戏正在启动或运行，请结束游戏后再编辑。')
     if (body.operation === 'workspace-select' && options.picker) {
       if (typeof body.directory !== 'string' || !body.directory.trim()) throw new TypeError('请输入源包目录')
       if (body.create === true) await createWorld(body.directory, body)
@@ -83,8 +90,7 @@ export async function startEditorServer(packPath: string, options: EditorServerO
     const path = workspaces.get(String(body.workspace ?? ''))
     if (body.operation === 'workspace-status') return { opened: !!path, picker: !!options.picker }
     if (!path) throw new TypeError('请先打开作品')
-    if (options.editingAllowed && !options.editingAllowed() && body.operation !== 'records')
-      throw new Error('游戏正在启动或运行，请结束游戏后再编辑。')
+
     if (
       body.operation === 'activity-page-preview' ||
       body.operation === 'rpg-preview' ||
@@ -97,6 +103,10 @@ export async function startEditorServer(packPath: string, options: EditorServerO
             ? previewRpg
             : previewActivityPage
       const preview = await open(path, body, signal)
+      if (signal.aborted) {
+        await preview.close()
+        signal.throwIfAborted()
+      }
       const previous = previews.get(path)
       previews.set(path, preview)
       await previous?.close()

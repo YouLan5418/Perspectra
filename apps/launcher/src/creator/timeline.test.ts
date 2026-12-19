@@ -220,6 +220,34 @@ describe('时间线排列', () => {
     expect(model.items.filter(entry => entry.node.kind === 'observation')).toHaveLength(1)
   })
 
+  it('同一行动按实际可见内容拆分投递块，保留每个观察者的定位', () => {
+    const rows = [
+      { fromLocationId: 'location:kitchen' },
+      { toLocationId: 'location:aquarium' },
+      { toLocationId: 'location:aquarium' },
+    ].map((movement, i) =>
+      item(
+        event(
+          10 + i,
+          1,
+          'observation.upsert',
+          {
+            value: {
+              actionId: 'act',
+              observerId: characters[i]!.id,
+              content: { actionType: 'move', actorId: 'character:player', movement },
+            },
+          },
+          'tx',
+        ),
+      ),
+    )
+    const timeline = buildTimeline(nodesOf(rows), characters)
+    expect(timeline.index.get('e10')?.label).toBe('玩家 离开厨房')
+    expect(timeline.index.get('e11')).toBe(timeline.index.get('e12'))
+    expect(timeline.index.get('e11')?.members.map(m => m.seq)).toEqual([11, 12])
+    expect(timeline.index.get('e11')?.label).toContain('玩家 到达城市水族馆')
+  })
   it('已通过的裁定并入同一行动的发言块；被拒绝的裁定单独成块', () => {
     const speak = model.index.get('e1023')!
     expect(speak.members.map(member => member.key)).toEqual(['e1023', 'e1024'])

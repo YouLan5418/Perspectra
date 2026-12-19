@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import ConfirmAction from './ConfirmAction.vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useLauncherStore } from '../stores/launcher.ts'
 import { testModelConnection } from '../services/desktop.ts'
 import type { ModelConnection } from '../core-types.ts'
@@ -13,7 +14,14 @@ import DialogFrame from './DialogFrame.vue'
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 const store = useLauncherStore()
+const confirmation = ref<InstanceType<typeof ConfirmAction>>()
 const protocolLabel = { openai: 'OpenAI 兼容', anthropic: 'Anthropic', google: 'Google Gemini' } as const
+const quickConnections = [
+  { name: 'DeepSeek', protocol: 'openai', endpoint: 'https://api.deepseek.com' },
+  { name: 'OpenAI', protocol: 'openai', endpoint: 'https://api.openai.com/v1' },
+  { name: 'Anthropic', protocol: 'anthropic', endpoint: 'https://api.anthropic.com' },
+  { name: 'Google Gemini', protocol: 'google', endpoint: 'https://generativelanguage.googleapis.com/v1beta' },
+] as const
 const placeholder = {
   openai: 'http://127.0.0.1:8046/v1/chat/completions',
   anthropic: 'https://api.anthropic.com/v1/messages',
@@ -30,8 +38,27 @@ const draft = reactive({
   clearKey: false,
   cacheMode: 'auto' as PromptCacheMode,
 })
+const nameField = ref<HTMLInputElement>()
+const keyField = ref<HTMLInputElement>()
+const saved = computed(() => store.connections.find(c => c.id === editing.value))
+const dirty = computed(
+  () =>
+    !!editing.value &&
+    (draft.name !== (saved.value?.name ?? '') ||
+      draft.endpoint !== (saved.value?.endpoint ?? '') ||
+      draft.protocol !== (saved.value?.protocol ?? 'openai') ||
+      draft.cacheMode !== (saved.value?.cacheMode ?? 'auto') ||
+      draft.apiKey.length > 0 ||
+      draft.clearKey),
+)
+async function cancelEdit() {
+  if (dirty.value && !(await confirmation.value?.ask('这条连接尚未保存，放弃后会清空本次填写的内容。'))) return
+  editing.value = null
+  draft.apiKey = ''
+  draft.clearKey = false
+}
+defineExpose({ editing, dirty, cancelEdit })
 const expanded = ref<string | null>(null)
-const pendingRemove = ref<string | null>(null)
 const testModel = ref(''),
   testing = ref(false),
   testNotice = ref('')
@@ -51,7 +78,6 @@ watch(
     if (!open) {
       editing.value = null
       draft.apiKey = ''
-      pendingRemove.value = null
       testNotice.value = ''
     }
   },
@@ -66,7 +92,6 @@ const users = (id: string) =>
       ].some(t => t?.connectionId === id),
     )
     .map(i => i.name)
-const removing = computed(() => (pendingRemove.value ? users(pendingRemove.value) : []))
 const origin = (endpoint: string) => {
   try {
     return new URL(endpoint).origin
@@ -87,15 +112,26 @@ function startEdit(connection?: ModelConnection) {
       : { id: crypto.randomUUID(), name: '', protocol: 'openai', endpoint: '', apiKey: '', clearKey: false },
   )
   editing.value = draft.id
+  expanded.value = null
+  void nextTick(() => (draft.name && !connection ? keyField.value : nameField.value)?.focus())
   testNotice.value = ''
   testModel.value = ''
 }
+function startPreset(item: (typeof quickConnections)[number]) {
+  startEdit()
+  Object.assign(draft, item)
+}
 async function save() {
+  if (store.busy || !draft.name.trim() || !draft.endpoint.trim()) return
+  const previous = store.connections.find(c => c.id === draft.id)
   const connection: ModelConnection = {
     id: draft.id,
     name: draft.name.trim(),
     protocol: draft.protocol,
     endpoint: draft.endpoint.trim(),
+    ...(previous?.protocol === draft.protocol && previous.toolProtocolMode
+      ? { toolProtocolMode: previous.toolProtocolMode }
+      : {}),
     ...(draft.cacheMode === 'auto' ? {} : { cacheMode: draft.cacheMode }),
   }
   const key = draft.clearKey ? '' : draft.apiKey ? draft.apiKey : undefined
@@ -114,14 +150,16 @@ function cacheLabel(connection: Pick<ModelConnection, 'protocol' | 'endpoint' | 
   }
 }
 async function remove(id: string) {
-  if (pendingRemove.value !== id && users(id).length) {
-    pendingRemove.value = id
-    return
-  }
-  pendingRemove.value = null
-  await store.removeConnection(id)
+  const connection = store.connections.find(c => c.id === id)
+  if (!connection || store.busy) return
+  const affected = users(id)
+  const impact = affected.length ? '以下实例需要重新选择模型。' + affected.join('、') : ''
+  if (await confirmation.value?.ask('将移除「' + connection.name + '」和已保存的密钥。' + impact, '删除连接'))
+    await store.removeConnection(id)
 }
 function toggle(id: string) {
+  testModel.value = ''
+  testNotice.value = ''
   expanded.value = expanded.value === id ? null : id
   if (expanded.value && !store.modelLists[id]) void store.refreshModels(id)
 }
@@ -134,9 +172,10 @@ async function test(id: string) {
   testing.value = true
   testNotice.value = ''
   try {
-    testNotice.value = await testModelConnection(id, model)
+    const result = await testModelConnection(id, model)
+    if (expanded.value === id) testNotice.value = result
   } catch (error) {
-    testNotice.value = typeof error === 'string' ? error : '模型连接测试失败。'
+    if (expanded.value === id) testNotice.value = typeof error === 'string' ? error : '模型连接测试失败。'
   } finally {
     testing.value = false
   }
@@ -146,11 +185,14 @@ async function test(id: string) {
   <DialogFrame
     :open="open"
     wide
-    title="模型设置"
-    description="管理可用的模型连接。每条连接记住协议和接口地址，API Key 加密保存在 Windows 凭据管理器中；具体用哪个模型在各实例的“模型”里选择。"
+    :title="editing ? (saved ? '编辑模型连接' : '添加模型连接') : '模型接口'"
+    :description="
+      editing ? '连接单独保存。API Key 由 Windows 凭据管理器保管。' : '在这里管理接口，再到每个游玩实例中选择模型。'
+    "
     @close="emit('close')"
   >
-    <ul v-if="store.connections.length" class="connection-list">
+    <ConfirmAction ref="confirmation" />
+    <ul v-if="!editing && store.connections.length" class="connection-list">
       <li v-for="connection in store.connections" :key="connection.id" class="connection-item">
         <div class="connection-head">
           <div class="connection-copy">
@@ -164,14 +206,9 @@ async function test(id: string) {
               expanded === connection.id ? '收起模型' : '查看模型'
             }}</Button>
             <Button variant="outline" size="sm" :disabled="store.busy" @click="startEdit(connection)">编辑</Button>
-            <Button variant="outline" size="sm" :disabled="store.busy" @click="remove(connection.id)">{{
-              pendingRemove === connection.id ? '确认删除' : '删除'
-            }}</Button>
+            <Button variant="outline" size="sm" :disabled="store.busy" @click="remove(connection.id)">删除</Button>
           </div>
         </div>
-        <p v-if="pendingRemove === connection.id" class="inline-info">
-          以下实例正在使用这条连接：{{ removing.join('、') }}。删除后需要在这些实例里重新选择模型。
-        </p>
         <div v-if="expanded === connection.id" class="connection-models">
           <div class="connection-models-head">
             <small v-if="store.modelLists[connection.id]?.loading" class="muted">正在获取模型列表…</small>
@@ -213,12 +250,14 @@ async function test(id: string) {
         </div>
       </li>
     </ul>
-    <p v-else class="inline-info">还没有模型连接。添加一条后，就能在实例里直接从列表选择模型。</p>
+    <p v-else-if="!editing" class="muted">选择服务商可以自动填好协议和接口地址。本地网关请用“添加连接”。</p>
 
     <form v-if="editing" class="connection-form" @submit.prevent="save">
       <div class="form-field">
         <label for="connection-name">名称</label
         ><input
+          ref="nameField"
+          required
           id="connection-name"
           v-model="draft.name"
           placeholder="例如：本地 8046 网关、DeepSeek 官方"
@@ -237,6 +276,7 @@ async function test(id: string) {
       <div class="form-field">
         <label for="connection-endpoint">接口地址</label
         ><input
+          required
           id="connection-endpoint"
           v-model="draft.endpoint"
           :placeholder="placeholder[draft.protocol]"
@@ -244,13 +284,11 @@ async function test(id: string) {
           autocomplete="off"
         />
       </div>
-      <p class="muted">
-        填写完整请求地址：OpenAI 为 /v1/chat/completions；Anthropic 为 /v1/messages；Google 为
-        /v1beta/models/模型:generateContent。API Key 不放入地址。
-      </p>
+      <p class="muted">可填写厂商基址或完整请求地址。使用 Google 基址时按所选模型自动补全。请单独填写 API Key。</p>
       <div class="form-field">
         <label for="connection-key">API Key</label>
         <input
+          ref="keyField"
           id="connection-key"
           v-model="draft.apiKey"
           type="password"
@@ -289,18 +327,32 @@ async function test(id: string) {
         </div>
       </details>
       <div class="dialog-actions">
-        <Button type="button" variant="outline" @click="editing = null">取消</Button
+        <Button type="button" variant="outline" :disabled="store.busy" @click="cancelEdit">取消编辑</Button
         ><Button type="submit" :disabled="store.busy || !draft.name.trim() || !draft.endpoint.trim()">保存连接</Button>
       </div>
     </form>
     <div v-else class="dialog-actions">
-      <Button variant="outline" @click="emit('close')">关闭</Button
-      ><Button :disabled="store.busy" @click="startEdit()">添加连接</Button>
+      <Button
+        v-for="item in quickConnections"
+        :key="item.name"
+        variant="outline"
+        :disabled="store.busy"
+        @click="startPreset(item)"
+        >{{ item.name }}</Button
+      >
+      <Button :disabled="store.busy" @click="startEdit()">添加连接</Button>
     </div>
   </DialogFrame>
 </template>
 
 <style scoped>
+.connection-form .dialog-actions {
+  position: sticky;
+  bottom: 0;
+  background: var(--background);
+  padding-block: 10px;
+  z-index: 1;
+}
 .connection-list {
   list-style: none;
   margin: 0;

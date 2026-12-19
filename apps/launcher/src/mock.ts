@@ -39,7 +39,7 @@ export const packages: GamePackage[] = [
       '山路被一场突如其来的暴雪封住。你和几位陌生人留在同一家旅店，壁炉仍燃着，窗外的脚步声却越来越近。接下来的故事，由你们一起写下。',
     genre: '悬疑 · 群像 · 自由扮演',
     artwork: 'inn',
-    cover: '/mock-covers/snow-inn.svg',
+    cover: '/mock-covers/snow-lodge.webp',
     recommendation: { capability: 'balanced', contextTokens: 131072, toolCalling: true },
     validation: { status: 'ready', issues: [], simulated: true },
   },
@@ -82,7 +82,7 @@ export function createMockInstance(packageId = 'snow-inn', version = '1.2.0', na
   })
   const opening = node('-opening', 0, '抵达旅店', '你推开木门，壁炉的暖意迎面而来。', null)
   const crossroads = node('-crossroads', 80, '一封迟到的信', '她递来信封，等待你的回答。', opening.id)
-  const truth = node('-truth', 173, '告诉她真相', '你们决定去地下设施寻找答案。', crossroads.id)
+  const truth = node('-truth', 173, '地下室的入口', '你们决定去地下设施寻找答案。', crossroads.id)
   const current = node('-current', 284, '壁炉旁的约定', '夜色渐深，旅店里的人围坐在炉火旁。', truth.id)
   const leave = node('-leave', 96, '离开小镇', '你收起信件，走向清晨的站台。', crossroads.id)
   const mainId = seed + '-main'
@@ -109,9 +109,9 @@ export function createMockInstance(packageId = 'snow-inn', version = '1.2.0', na
         id: seed + '-truth-line',
         name: '告诉她真相',
         parentStorylineId: mainId,
-        parentNodeId: crossroads.id,
+        parentNodeId: truth.id,
         currentNodeId: truth.id,
-        source: { kind: 'local', label: '主故事线', storylineId: mainId, nodeId: crossroads.id, turn: 80 },
+        source: { kind: 'local', label: '主故事线', storylineId: mainId, nodeId: truth.id, turn: 173 },
       },
       {
         id: seed + '-leave-line',
@@ -126,9 +126,8 @@ export function createMockInstance(packageId = 'snow-inn', version = '1.2.0', na
 }
 export function createFreshInstance(packageId: string, version: string, name: string): GameInstance {
   const instance = createMockInstance(packageId, version, name)
-  const opening = instance.nodes[0]!
   const main = instance.storylines[0]!
-  return { ...instance, lastPlayedAt: null, nodes: [opening], storylines: [{ ...main, currentNodeId: opening.id }] }
+  return { ...instance, lastPlayedAt: null, nodes: [], storylines: [{ ...main, currentNodeId: '' }] }
 }
 
 /** Callable characters shown by the model and preset dialogs in browser mock mode. */

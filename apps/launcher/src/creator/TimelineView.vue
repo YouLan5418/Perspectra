@@ -12,6 +12,7 @@ import {
   filterNodes,
   RELATION_META,
   STATUS_META,
+  statusOf,
   SYSTEM_COLLAPSED,
   SYSTEM_LANES,
   type ClockItem,
@@ -255,7 +256,7 @@ const overview = computed(() => {
     for (const item of clock.value.items) {
       const bucket = buckets[Math.min(BUCKETS - 1, Math.floor(((item.start - clock.value.min) / span) * BUCKETS))]!
       bucket.count += 1
-      const status = clockStatus(item)
+      const status = statusOf(item.node)
       if (STATUS_RANK[status] > STATUS_RANK[bucket.status]) bucket.status = status
     }
   } else
@@ -543,15 +544,18 @@ const CATEGORY: Record<TraceKind, string> = {
 }
 function itemText(item: TimelineItem) {
   const node = item.node
+  if (node.kind === 'observation' && item.members.length > 1) return item.label
   const actor = node.characterId ? store.label(node.characterId) : ''
   const label = node.kind === 'speak' ? `说：${node.summary}` : item.label
   return item.lane.startsWith('sys') && actor ? `${actor}：${label}` : label
 }
 function itemTitle(node: TraceNode, item?: TimelineItem) {
-  const status = item ? STATUS_META[item.status] : STATUS_META.neutral
+  const status = STATUS_META[item?.status ?? statusOf(node)]
   return [
     `${KIND_LABEL[node.kind]} · ${node.summary}`,
-    `角色：${store.label(node.characterId) || '世界'}`,
+    node.kind === 'observation' && item
+      ? '接收者 ' + item.members.map(n => store.label(n.characterId) || '未知').join('、')
+      : `角色：${store.label(node.characterId) || '世界'}`,
     `世界刻：${node.tick ?? (item?.tick === null || item?.tick === undefined ? '无' : `${item.tick}（沿用落位处）`)}`,
     `序号：${node.seq === undefined ? '无（私有记录）' : `#${node.seq}`}`,
     `结果：${status.icon} ${node.statusLabel}`,
@@ -560,19 +564,7 @@ function itemTitle(node: TraceNode, item?: TimelineItem) {
     .filter(Boolean)
     .join('\n')
 }
-function clockStatus(item: ClockItem): TimelineStatus {
-  const node = item.node
-  if (node.kind === 'action')
-    return node.statusKey === 'accepted' ? 'ok' : node.statusKey === 'rejected' ? 'rejected' : 'neutral'
-  if (node.kind === 'model') return node.statusKey === 'ok' ? 'ok' : node.statusKey === 'failed' ? 'failed' : 'pending'
-  if (node.kind === 'turn')
-    return node.statusKey === 'failed'
-      ? 'failed'
-      : ['budget_exhausted', 'expired', 'stale', 'cancelled'].includes(node.statusKey)
-        ? 'interrupted'
-        : 'neutral'
-  return 'neutral'
-}
+
 function itemStyle(item: TimelineItem) {
   const width = Math.max(8, Math.min(scale.value - 4, 260))
   return {
@@ -860,9 +852,7 @@ const captureNote = computed(() => {
       实际耗时：只显示带墙钟时间的采集记录（{{ clock.items.length }} 条），已提交事件没有墙钟时间，未显示
       {{ clock.omittedEvents }} 条。条形只画记录了耗时的调用，其余为瞬时标记。
     </p>
-    <p v-if="store.pollError" class="cr-banner danger" role="alert">
-      {{ store.pollError }}已载入内容保留。<button class="cr-button tiny" @click="store.poll()">重试</button>
-    </p>
+
     <p v-if="notice" class="cr-banner">
       {{ notice }}<button class="cr-icon-button" aria-label="关闭提示" @click="notice = ''"><X :size="12" /></button>
     </p>
@@ -1010,7 +1000,7 @@ const captureNote = computed(() => {
               class="tl-item"
               :class="[
                 `c-${CATEGORY[item.node.kind]}`,
-                `s-${clockStatus(item)}`,
+                `s-${statusOf(item.node)}`,
                 item.end === null ? 'tl-instant' : 'tl-bar',
                 { selected: item.key === store.selectedKey },
               ]"

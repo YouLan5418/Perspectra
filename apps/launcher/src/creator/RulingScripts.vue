@@ -105,6 +105,7 @@ onMounted(() =>
   }),
 )
 defineExpose({
+  dirty,
   async flush() {
     if (busy.value) throw Error('脚本正在处理')
     await save()

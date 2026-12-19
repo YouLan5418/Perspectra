@@ -82,7 +82,7 @@ const gearToggle = ref<HTMLInputElement>(),
 function focusField(kind: string) {
   ;(kind === 'equipment' ? gearToggle : potionToggle).value?.focus()
 }
-defineExpose({ flush, focusField })
+defineExpose({ dirty, flush, focusField })
 function enableGear(checked: boolean) {
   if (!cfg.value || !book.value) return
   if (checked && book.value.slots[0]) (cfg.value.equipment ??= {})[props.id] = { slot: book.value.slots[0] }

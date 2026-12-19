@@ -92,7 +92,7 @@ async function flush() {
   if (busy.value) throw Error('玩法配置正在处理')
   await save()
 }
-defineExpose({ flush })
+defineExpose({ dirty, flush })
 async function enable() {
   readBook(await editorRequest<Book>('rpg-enable', { location: entry.value }))
   notice.value = 'RPG 已启用'

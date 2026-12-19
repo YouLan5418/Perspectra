@@ -1,19 +1,60 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watchEffect } from 'vue'
+import { computed, shallowRef, nextTick, onMounted, onBeforeUnmount, ref, watch, watchEffect } from 'vue'
 import {
-  BookOpen,
+  Box,
+  PanelsTopLeft,
+  Save,
+  Copy,
+  CopyPlus,
+  SquareTerminal,
+  Link2,
+  ChevronUp,
+  ChevronDown,
+  ChevronsDownUp,
+  Layers,
+  Clapperboard,
+  UserRound,
+  FlaskConical,
+  AlertTriangle,
+  Check,
+  CornerDownLeft,
+  FolderOpen,
+  FilePlus,
+  PanelLeft,
+  MessagesSquare,
+  Image,
+  ListChecks,
+  Undo2,
+  Redo2,
+  RotateCcw,
+  StepForward,
   MapPin,
   Users,
   Workflow,
   SlidersHorizontal,
-  ChevronDown,
-  Menu,
   Play,
   FileBox,
   Search,
   Plus,
 } from '@lucide/vue'
-import { editorRequest, selectEditorWorkspace } from './editor-api.ts'
+import { editorRequest, selectEditorWorkspace, editorChanges } from './editor-api.ts'
+import StudioSplitter from './StudioSplitter.vue'
+import { unquotePath } from '../import-path.ts'
+import {
+  openingCast,
+  namedOptions,
+  recordHistory,
+  type RecordStep,
+  describeAssertion,
+  type TestAssertion,
+  copyBasicFields,
+  linkedRecords,
+  validationLabel,
+} from './workbench-model.ts'
+import ScenarioEditor from './ScenarioEditor.vue'
+import { outcomes, type TestReport } from './scenario-model.ts'
+import WorldMapCanvas from './WorldMapCanvas.vue'
+import type { EditorProject } from '../../../host/src/editor/project.ts'
 import InteractionScript from './InteractionScript.vue'
 import EncounterTables from './EncounterTables.vue'
 import RulingScripts from './RulingScripts.vue'
@@ -37,7 +78,6 @@ import ActivityEditor from './ActivityEditor.vue'
 import {
   sections,
   fields,
-  kinds,
   choiceNames,
   initialValues,
   openingLocationIssues,
@@ -62,7 +102,9 @@ const book = ref<Book>(),
   notice = ref('')
 type WorkSection =
   | RecordKind
+  | 'map'
   | 'overview'
+  | 'tests'
   | 'activity'
   | 'rules'
   | 'knowledge'
@@ -79,41 +121,230 @@ type WorkSection =
   | 'setup'
 const sectionLabels: Record<WorkSection, string> = {
   ...sections,
+  map: '空间沙盘',
   overview: '作品总览',
+  tests: '自动化测试',
   setup: '世界与角色开局',
   communication: '角色通讯录',
   autonomy: '角色自主机会',
-  activity: '活动流程图',
+  activity: '活动画布',
   rules: '变量与世界事件',
   interactions: '日常交互',
   tables: '遭遇与委托表',
   scripts: '规则脚本',
   knowledge: '知识库',
   presets: '文风与模型预设',
-  gameplay: '玩法配置',
-  trpg: '跑团玩法',
+  gameplay: 'RPG 玩法',
+  trpg: 'TRPG 跑团',
   stage: '舞台与美术',
   pages: '活动专属页面',
 }
-const categories = [
-  { title: '作品总览', main: 'overview', icon: BookOpen, entries: ['slot', 'setup'] },
-  { title: '地点与舞台', main: 'location', icon: MapPin, entries: ['scene', 'item', 'stage'] },
-  { title: '角色', main: 'character', icon: Users, entries: ['knowledge'] },
+const tabs = [
+  { title: '作品总览', main: 'overview', icon: PanelsTopLeft, entries: ['overview'] },
+  { title: '世界地图', main: 'map', icon: MapPin, entries: ['map', 'location', 'scene', 'item'] },
   {
-    title: '活动与规则',
-    main: 'activity',
-    icon: Workflow,
-    entries: ['rules', 'tables', 'interactions', 'scripts', 'pages'],
+    title: '角色与认知',
+    main: 'character',
+    icon: Users,
+    entries: ['character', 'slot', 'setup', 'knowledge', 'communication', 'autonomy'],
   },
+  { title: '日常交互', main: 'interactions', icon: MessagesSquare, entries: ['interactions'] },
+  { title: '活动画布', main: 'activity', icon: Workflow, entries: ['activity'] },
+  { title: '舞台与美术', main: 'stage', icon: Image, entries: ['stage', 'pages'] },
   {
-    title: '玩法与设置',
-    main: 'gameplay',
+    title: '规则与玩法',
+    main: 'rules',
     icon: SlidersHorizontal,
-    entries: ['trpg', 'communication', 'autonomy', 'presets'],
+    entries: ['rules', 'tables', 'gameplay', 'trpg', 'presets', 'scripts'],
   },
-] satisfies { title: string; main: WorkSection; icon: typeof BookOpen; entries: WorkSection[] }[]
-const expandedGroup = ref<WorkSection | null>('overview'),
-  mobileDirectory = ref(false)
+  { title: '测试', main: 'tests', icon: FlaskConical, entries: ['tests'] },
+] satisfies { title: string; main: WorkSection; icon: typeof Workflow; entries: WorkSection[] }[]
+const activeTab = computed(() => tabs.find(t => (t.entries as WorkSection[]).includes(section.value))!)
+const map = ref<InstanceType<typeof WorldMapCanvas>>(),
+  mapId = ref('')
+const narrow = window.matchMedia('(max-width: 900px)')
+const outline = ref(!narrow.matches),
+  query = ref('')
+function resizeOutline() {
+  outline.value = !narrow.matches
+}
+onMounted(() => narrow.addEventListener('change', resizeOutline))
+onBeforeUnmount(() => narrow.removeEventListener('change', resizeOutline))
+const treeRoot = ref<HTMLElement>()
+const outlineSearch = ref<HTMLInputElement>()
+const inspector = ref<HTMLElement>()
+const collapsed = ref(new Set(['规则与模块', '场景', '玩家开局']))
+const catalog = ref<EditorProject>()
+const dock = ref<'console' | 'refs' | 'validation'>('console'),
+  expanded = ref(false)
+const historyLines = ref<{ text: string; failed: boolean }[]>([]),
+  simulation = ref<string[]>([])
+const problems = computed(() => locationIssues.value.length + bindingIssues.value.length)
+const checkingSingle = ref(false)
+const validation = computed(() =>
+  validationLabel({
+    conflicts: problems.value,
+    running: testing.value,
+    stale: stale.value,
+    single: checkingSingle.value,
+    report: testReport.value,
+  }),
+)
+function showDock(tab: typeof dock.value) {
+  dock.value = tab
+  expanded.value = true
+  if (tab === 'refs' && section.value !== 'activity') void loadReaderRefs()
+}
+function showSimulation(lines: string[]) {
+  simulation.value = lines
+  if (lines.length) showDock('console')
+}
+function status(text: string, failed = false) {
+  if (!text) return
+  historyLines.value = [{ text, failed }, ...historyLines.value].slice(0, 30)
+  if (failed) showDock('console')
+}
+watch(error, text => status(text, true))
+watch(notice, text => status(text))
+const groups = computed(() => {
+  const q = query.value.toLowerCase().trim()
+  type Entry = { title: string; kind: WorkSection; id?: string; tag?: string; warning?: string }
+  type Group = { name: string; icon: typeof Workflow; entries: Entry[]; create?: RecordKind }
+  const result: Group[] = []
+  function add(name: string, icon: typeof Workflow, entries: Entry[], create?: RecordKind) {
+    const matches = entries.filter(r => [name, r.title, r.id, r.tag].join(' ').toLowerCase().includes(q))
+    if (matches.length || !q) result.push({ name, icon, entries: matches, ...(create ? { create } : {}) })
+  }
+  for (const [kind, icon] of [
+    ['location', MapPin],
+    ['character', Users],
+    ['item', Box],
+    ['scene', Clapperboard],
+    ['slot', UserRound],
+  ] as const) {
+    add(
+      sections[kind],
+      icon,
+      (book.value?.records ?? [])
+        .filter(r => r.kind === kind)
+        .map(r => ({
+          title: r.name,
+          id: r.id,
+          kind,
+          ...(r.kind === 'character' && r.id === playerId.value ? { tag: '玩家' } : {}),
+          ...(issuesFor(kind, r.id).length
+            ? { warning: '开局地点冲突' }
+            : bindingsFor(kind, r.id).length
+              ? { warning: '场景绑定冲突' }
+              : {}),
+        })),
+      kind === 'slot' ? undefined : kind,
+    )
+  }
+  const editing = section.value === 'activity' ? activity.value?.current : undefined
+  const graphs = [...(editing ? [editing] : []), ...(catalog.value?.graphs ?? []).filter(g => g.key !== editing?.key)]
+  add('活动', Workflow, [
+    ...graphs.map(g => ({
+      kind: 'activity' as const,
+      id: g.key,
+      title: g.title,
+      tag: 'graphVersion' in g ? 'v2' : 'v1',
+    })),
+    ...(catalog.value?.scripts ?? []).map(key => ({
+      kind: 'scripts' as const,
+      id: 'activity/' + key,
+      title: key,
+      tag: '手写',
+    })),
+  ])
+  add(
+    '规则与模块',
+    SlidersHorizontal,
+    tabs.flatMap(t => t.entries.map(kind => ({ kind, title: sectionLabels[kind] }))),
+  )
+  return result
+})
+function toggleGroup(name: string) {
+  if (query.value.trim()) {
+    query.value = ''
+    collapsed.value.add(name)
+    return
+  }
+  if (collapsed.value.has(name)) collapsed.value.delete(name)
+  else collapsed.value.add(name)
+}
+function treeNavigate(event: KeyboardEvent) {
+  if (event.isComposing) return
+  const entries = Array.from(treeRoot.value?.querySelectorAll<HTMLButtonElement>('.tree-entry, .tree-heading') ?? [])
+  const active = entries.indexOf(document.activeElement as HTMLButtonElement)
+  if (event.key === 'Enter' && active === -1 && query.value.trim()) {
+    event.preventDefault()
+    const first = entries.find(el => el.classList.contains('tree-entry'))
+    first?.click()
+    return
+  }
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+  event.preventDefault()
+  const next = event.key === 'ArrowDown' ? active + 1 : active - 1
+  if (next < 0) outlineSearch.value?.focus()
+  else entries[next]?.focus()
+}
+function treeSection(kind: WorkSection, id?: string) {
+  return kind === 'location' && id && section.value !== 'location' ? 'map' : kind
+}
+function highlighted(kind: WorkSection, id?: string) {
+  if (section.value !== treeSection(kind, id)) return false
+  if (!id) return !isRecord(kind) && kind !== 'map' && kind !== 'activity'
+  if (section.value === 'activity') return activity.value?.current?.key === id
+  if (section.value === 'map') return map.value?.selected?.id === id
+  if (section.value === 'scripts') return scriptKey.value === id
+  return record.value?.id === id
+}
+async function readCatalog() {
+  const version = workspaceVersion.value
+  try {
+    const p = await editorRequest<EditorProject>('open')
+    if (version === workspaceVersion.value) catalog.value = p
+  } catch (e) {
+    if (version === workspaceVersion.value) status('活动目录读取失败 · ' + (e as Error).message, true)
+  }
+}
+async function playOpening() {
+  const result = await editorRequest<Awaited<ReturnType<typeof previewOpening>>>('opening', { text: line.value })
+  trial.value = result
+  notice.value = '试玩开局 · ' + (result.notice || result.transcript.at(-1)?.text || '已完成')
+}
+async function simulate() {
+  if (section.value !== 'activity') {
+    await choose('activity')
+    if (error.value || !activity.value) return
+  }
+  error.value = ''
+  await activity.value?.toggleTrial()
+}
+const exportedDirectory = ref('')
+const exportPathInput = ref<HTMLInputElement>()
+async function copyExportPath() {
+  try {
+    await navigator.clipboard.writeText(exportedDirectory.value)
+    notice.value = '已复制导出路径，可在启动器的「导入世界包」中粘贴'
+  } catch {
+    exportPathInput.value?.select()
+    notice.value = '请按 Ctrl+C 复制已选中的导出路径'
+  }
+}
+async function reopenExport() {
+  if (busy.value || !picker.value || !exportedDirectory.value) return
+  await openModal('open')
+  if (modal.value === 'open') folder.value = exportedDirectory.value
+}
+async function exportPack() {
+  await save()
+  const out = await editorRequest<{ directory: string }>('export')
+  exportedDirectory.value = out.directory
+  notice.value = '导出完成，可从控制台复制路径'
+  showDock('console')
+}
 const facetNames = {
   basic: '基本资料',
   setup: '设定与认知',
@@ -125,7 +356,7 @@ const facetNames = {
 }
 type Facet = keyof typeof facetNames
 const facet = ref<Facet>('basic')
-const facetEditor = ref<{ flush: () => Promise<void> }>()
+const facetEditor = ref<{ flush: (explicitSave?: boolean) => Promise<void>; dirty?: boolean | undefined }>()
 const facets = computed<Facet[]>(() => {
   if (record.value?.kind === 'location') return ['basic', 'items', 'background']
   if (record.value?.kind !== 'character') return []
@@ -146,17 +377,13 @@ async function changeFacet(next: Facet) {
   })
 }
 const returnRef = ref<ActivityReference>()
-const recordCounts = computed(
-  () => new Map(kinds.map(k => [k as WorkSection, book.value?.records.filter(r => r.kind === k).length ?? 0])),
-)
 watchEffect(() => {
-  document.title = [book.value?.title, '包编辑', 'Perspectra'].filter(Boolean).join(' · ')
+  document.title = [book.value?.title, 'Perspectra Studio'].filter(Boolean).join(' · ')
 })
 const section = ref<WorkSection>('overview'),
   record = ref<WorldRecord>(),
   form = ref<Values>({}),
   draftNew = ref(false),
-  search = ref(''),
   refSearch = ref<Record<string, string>>({})
 const overview = ref<InstanceType<typeof WorkOverview>>()
 const locationOpening = ref<InstanceType<typeof LocationOpening>>()
@@ -170,6 +397,79 @@ const gameplayEditor = ref<InstanceType<typeof GameplayEditor>>()
 const rpgRecord = ref<InstanceType<typeof RpgRecordFields>>(),
   itemUseVersion = ref(0)
 const workspaceVersion = ref(0)
+const scenarioEditor = ref<InstanceType<typeof ScenarioEditor>>()
+const testing = ref(false),
+  stale = ref(false),
+  testReport = ref<TestReport>(),
+  testMessage = ref(''),
+  previewUrl = ref('')
+let cancellation: AbortController | undefined
+function invalidate() {
+  if (testReport.value || testing.value) stale.value = true
+}
+onMounted(() => editorChanges.addEventListener('change', invalidate))
+onBeforeUnmount(() => {
+  editorChanges.removeEventListener('change', invalidate)
+  cancellation?.abort()
+})
+async function verify(id?: string) {
+  if (testing.value || busy.value) return
+  const controller = new AbortController()
+  cancellation = controller
+  testing.value = true
+  testMessage.value = '正在保存当前编辑…'
+  showDock('validation')
+  try {
+    await run(save)
+    if (error.value) throw Error(error.value)
+    controller.signal.throwIfAborted()
+    showDock('validation')
+    testReport.value = undefined
+    stale.value = false
+    checkingSingle.value = !!id
+    testMessage.value = id ? '正在验证当前用例…' : '正在构建并运行全部校验…'
+    const report = await editorRequest<TestReport>('tests-run', id ? { ids: [id] } : {}, undefined, controller.signal)
+    if (cancellation !== controller) return
+    testReport.value = report
+    testMessage.value = (id ? '当前用例' : '全部校验') + ' · ' + report.durationMs + ' ms'
+  } catch (e) {
+    if (cancellation === controller)
+      testMessage.value = controller.signal.aborted ? '已取消本次校验' : '校验未完成 · ' + (e as Error).message
+  } finally {
+    if (cancellation === controller) {
+      testing.value = false
+      cancellation = undefined
+    }
+  }
+}
+const testCharacters = computed(() => book.value?.records.filter(r => r.kind === 'character') ?? [])
+async function locateTest(id: string, position: number, issue?: TestAssertion) {
+  await choose('tests')
+  if (!error.value && section.value === 'tests') await scenarioEditor.value?.locate(id, position, issue)
+}
+const stubHint = '桩模型 · 未配置计划的角色默认沉默 · 临时存档'
+function previewStub(fromCase = false) {
+  if (busy.value) return
+  const popup = window.open('about:blank', '_blank')
+  if (popup) popup.opener = null
+  void run(async () => {
+    try {
+      await save()
+      const scenario = fromCase ? scenarioEditor.value?.scenario : undefined
+      const data = await editorRequest<{ url: string }>('interaction-preview', {
+        ...scenario?.start,
+        npcPlans: scenario?.npcPlans,
+      })
+      previewUrl.value = data.url
+      if (popup && !popup.closed) popup.location.replace(data.url)
+      notice.value = stubHint + ' · 零费用，无需 API Key'
+      showDock('console')
+    } catch (e) {
+      popup?.close()
+      throw e
+    }
+  })
+}
 const gameplayLocation = ref<string>()
 const initialField = ref<string>(),
   initialEvent = ref<string>()
@@ -187,10 +487,10 @@ const knowledgeId = ref<string>()
 type AuthorReference = { section: 'knowledge' | 'presets' | 'pages' | 'rules'; id: string; label: string }
 const actorUses = ref<ActivityReference[]>([])
 const readerRefs = ref<AuthorReference[]>([])
-async function loadReaderRefs(e: Event) {
+async function loadReaderRefs(e?: Event) {
   const id = record.value?.id
   const kind = record.value?.kind
-  if (!(e.target as HTMLDetailsElement).open || (kind !== 'character' && kind !== 'location')) return
+  if ((e && !(e.target as HTMLDetailsElement).open) || (kind !== 'character' && kind !== 'location')) return
   try {
     const results = await Promise.all(
       (kind === 'character'
@@ -202,7 +502,7 @@ async function loadReaderRefs(e: Event) {
       kind: kind === 'character' ? 'present' : 'location',
       id,
     })
-    if (record.value?.id === id) {
+    if (record.value?.id === id && record.value?.kind === kind) {
       readerRefs.value = results.flat()
       actorUses.value = uses
     }
@@ -212,7 +512,7 @@ async function loadReaderRefs(e: Event) {
 }
 const ruleEditor = ref<InstanceType<typeof RuleEditor>>()
 const activityOpened = ref(false)
-const origin = ref<{ kind: RecordKind; id: string; search: string; facet: Facet }>()
+const origin = ref<{ kind: RecordKind; id: string; facet: Facet }>()
 const quick = ref(''),
   quickName = ref(''),
   modal = ref<'' | 'open' | 'new' | 'play'>(''),
@@ -222,34 +522,101 @@ const opening = ref({ title: '', player: '玩家', companion: '', location: '' }
   trial = ref<Awaited<ReturnType<typeof previewOpening>>>()
 const conflict = ref<{ key: string; current: string | string[]; proposed: string | string[] }>()
 const lastSave = ref<Receipt>()
-const rows = computed(
-  () =>
-    book.value?.records.filter(
-      r => r.kind === section.value && (r.name + ' ' + r.id).toLowerCase().includes(search.value.toLowerCase()),
-    ) ?? [],
+const steps = shallowRef<RecordStep[]>([])
+const recordSteps = computed(() =>
+  steps.value.filter(s => s.edit.id === record.value?.id && s.edit.kind === record.value?.kind),
 )
-const currentFields = computed(() =>
-  section.value === 'overview' ||
-  section.value === 'activity' ||
-  section.value === 'rules' ||
-  section.value === 'knowledge' ||
-  section.value === 'presets' ||
-  section.value === 'pages' ||
-  section.value === 'gameplay' ||
-  section.value === 'stage' ||
-  section.value === 'setup' ||
-  section.value === 'autonomy' ||
-  section.value === 'communication' ||
-  section.value === 'trpg' ||
-  section.value === 'interactions' ||
-  section.value === 'tables' ||
-  section.value === 'scripts'
-    ? []
-    : fields[section.value],
-)
+const undoStep = computed(() => recordSteps.value.findLast(s => s.direction === 'undo'))
+const redoStep = computed(() => recordSteps.value.findLast(s => s.direction === 'redo'))
+function replay(step?: RecordStep) {
+  if (
+    !step ||
+    busy.value ||
+    modal.value ||
+    testing.value ||
+    pending.value ||
+    facet.value !== 'basic' ||
+    !recordSteps.value.includes(step)
+  )
+    return
+  const action = step.direction === 'undo' ? '撤销' : '重做'
+  void run(async () => {
+    try {
+      // The host compares only the affected fields against the original receipt.
+      const out = await editorRequest<Receipt>('record-save', { ...step.edit, withUndo: true })
+      steps.value = recordHistory(steps.value, out.undo, step)
+      lastSave.value = out
+      await refresh()
+      pick(book.value?.records.find(r => r.kind === step.edit.kind && r.id === step.edit.id))
+      notice.value = '已' + action + ' · ' + out.saved.name
+    } catch (e) {
+      if ((e as { status?: number }).status !== 409) throw e
+      steps.value = steps.value.filter(s => !recordSteps.value.includes(s))
+      lastSave.value = undefined
+      await refresh()
+      pick(book.value?.records.find(r => r.kind === step.edit.kind && r.id === step.edit.id))
+      throw Error('其他窗口更改了同一字段，未' + action + '。已读取最新记录并清除此对象的编辑历史。')
+    }
+  })
+}
+const rows = computed(() => book.value?.records.filter(r => r.kind === section.value) ?? [])
+function isRecord(kind: WorkSection): kind is RecordKind {
+  return Object.hasOwn(fields, kind)
+}
+const currentFields = computed(() => (isRecord(section.value) ? fields[section.value] : []))
 const dirty = computed(
   () => draftNew.value || (!!record.value && JSON.stringify(form.value) !== JSON.stringify(record.value.values)),
 )
+const missingField = computed(() =>
+  currentFields.value.find(f => {
+    if (!f.required || (f.key === 'participantIds' && form.value.lifecycle !== 'active')) return false
+    const value = form.value[f.key]
+    return !(Array.isArray(value) ? value.length : value?.trim())
+  }),
+)
+const validateRequired = ref(false)
+const sectionEditors = {
+  tests: scenarioEditor,
+  map,
+  overview,
+  stage: stageEditor,
+  setup: setupEditor,
+  trpg: pluginEditor,
+  communication: pluginEditor,
+  autonomy: pluginEditor,
+  gameplay: gameplayEditor,
+  interactions: interactionsEditor,
+  tables: tablesEditor,
+  scripts: scriptsEditor,
+  pages: pageEditor,
+  presets: presetEditor,
+  knowledge: knowledgeEditor,
+  rules: ruleEditor,
+  activity,
+} satisfies Record<Exclude<WorkSection, RecordKind>, unknown>
+const activeEditor = computed(() => (isRecord(section.value) ? undefined : sectionEditors[section.value].value))
+const pendingPlace = computed(() => !!quick.value && !!quickName.value.trim())
+const pending = computed(() => {
+  const editor = activeEditor.value
+  return !!(
+    dirty.value ||
+    pendingPlace.value ||
+    facetEditor.value?.dirty ||
+    locationOpening.value?.dirty ||
+    rpgRecord.value?.dirty ||
+    (editor && 'dirty' in editor && editor.dirty)
+  )
+})
+watch(pending, changed => {
+  if (changed) invalidate()
+})
+const changedFields = computed(() =>
+  currentFields.value.filter(f => JSON.stringify(form.value[f.key]) !== JSON.stringify(record.value?.values[f.key])),
+)
+const linked = computed(() =>
+  book.value && isRecord(section.value) ? linkedRecords(book.value.records, section.value, form.value) : [],
+)
+const cast = computed(() => openingCast(book.value?.records ?? []))
 const playerId = computed(() => book.value?.records.find(r => r.kind === 'slot')?.values.characterId)
 const previewRecords = computed(() => {
   const records = book.value?.records ?? []
@@ -303,9 +670,12 @@ const inbound = computed(() =>
 )
 const copy = <T,>(v: T): T => JSON.parse(JSON.stringify(v))
 function pick(r?: WorldRecord) {
-  if (r?.id !== record.value?.id || r?.kind !== record.value?.kind) facet.value = 'basic'
-  readerRefs.value = []
-  actorUses.value = []
+  if (r?.id !== record.value?.id || r?.kind !== record.value?.kind) {
+    facet.value = 'basic'
+    readerRefs.value = []
+    actorUses.value = []
+  }
+  validateRequired.value = false
   record.value = r
   form.value = r ? copy(r.values) : {}
   draftNew.value = false
@@ -331,9 +701,13 @@ async function refresh() {
 }
 function view(kind: WorkSection, id?: string, field?: string) {
   facet.value = 'basic'
-  expandedGroup.value =
-    categories.find(g => g.main === kind || (g.entries as WorkSection[]).includes(kind))?.main ?? null
-  mobileDirectory.value = false
+  if (narrow.matches) outline.value = false
+  if (isRecord(kind)) collapsed.value.delete(sections[kind])
+  if (kind === 'map') {
+    mapId.value = id ?? ''
+    collapsed.value.delete('地点')
+  }
+  simulation.value = []
   initialField.value = field
   if (kind === 'rules') initialEvent.value = id
   if (kind === 'tables') tableKey.value = id
@@ -346,71 +720,34 @@ function view(kind: WorkSection, id?: string, field?: string) {
   if (kind === 'knowledge') knowledgeId.value = id
   if (kind === 'presets') presetKey.value = id
   section.value = kind
-  search.value = ''
   pick(kind === 'activity' ? undefined : book.value?.records.find(r => r.kind === kind && (!id || r.id === id)))
 }
-async function save() {
-  if (section.value === 'overview') return overview.value?.flush()
-  if (section.value === 'stage') {
-    await stageEditor.value?.flush()
-    return
-  }
-  if (section.value === 'setup') {
-    await setupEditor.value?.flush()
-    return
-  }
-  if (section.value === 'trpg' || section.value === 'communication' || section.value === 'autonomy') {
-    await pluginEditor.value?.flush()
-    return
-  }
-  if (section.value === 'gameplay') {
-    await gameplayEditor.value?.flush()
-    return
-  }
-  if (section.value === 'interactions') {
-    await interactionsEditor.value?.flush()
-    return
-  }
-  if (section.value === 'tables') return tablesEditor.value?.flush()
-  if (section.value === 'scripts') {
-    await scriptsEditor.value?.flush()
-    return
-  }
-  if (section.value === 'pages') {
-    await pageEditor.value?.flush()
-    return
-  }
-  if (section.value === 'presets') {
-    await presetEditor.value?.flush()
-    return
-  }
-  if (section.value === 'knowledge') {
-    await knowledgeEditor.value?.flush()
-    return
-  }
-  if (section.value === 'rules') {
-    await ruleEditor.value?.flush()
-    return
-  }
-  if (section.value === 'activity') {
-    await activity.value?.flush()
-    return
-  }
-  await facetEditor.value?.flush()
+async function save(explicitSave = false) {
+  if (!isRecord(section.value)) return activeEditor.value?.flush(explicitSave)
+  if (pendingPlace.value) throw Error('请先创建地点或取消新地点输入。')
+  await facetEditor.value?.flush(explicitSave)
   await rpgRecord.value?.flush()
   await locationOpening.value?.flush()
   await saveWorldRecord()
 }
 async function saveWorldRecord() {
   if (!dirty.value) return
+  if (missingField.value) {
+    validateRequired.value = true
+    const field = missingField.value
+    requestAnimationFrame(() => document.getElementById('field-' + field.key)?.focus())
+    throw Error('请' + (field.reference || field.choices ? '选择' : '填写') + field.label + '，已保留当前输入。')
+  }
   const values = form.value
   try {
     const out = await editorRequest<Receipt>('record-save', {
       kind: section.value,
       id: record.value?.id,
       base: record.value?.values ?? null,
+      withUndo: true,
       values,
     })
+    steps.value = recordHistory(steps.value, out.undo)
     lastSave.value = out
     await refresh()
     pick(book.value?.records.find(r => r.kind === section.value && r.id === out.saved.id))
@@ -437,8 +774,10 @@ async function choose(kind: WorkSection, id?: string, field?: string, targetFace
     await refresh()
     if (kind === 'presets' && section.value === 'presets') await presetEditor.value?.reload()
     if (kind === 'knowledge' && section.value === 'knowledge') await knowledgeEditor.value?.reload()
+    if (kind === 'map' && section.value === 'map' && id) await map.value?.focus(id)
     view(kind, id, field)
     if (targetFacet && facets.value.includes(targetFacet)) facet.value = targetFacet
+    if (isRecord(kind)) await revealRecord()
     if (kind === 'activity') {
       await nextTick()
       await activity.value?.openActivity(id)
@@ -486,52 +825,58 @@ function openItemUse(use: ItemUse) {
     return focusActivity(use.id, use.choice, use.field, 'held/' + record.value?.id)
   return choose(use.section, use.id, use.field)
 }
-function begin() {
-  if (
-    section.value === 'overview' ||
-    section.value === 'activity' ||
-    section.value === 'rules' ||
-    section.value === 'knowledge' ||
-    section.value === 'presets' ||
-    section.value === 'pages' ||
-    section.value === 'gameplay' ||
-    section.value === 'stage' ||
-    section.value === 'setup' ||
-    section.value === 'autonomy' ||
-    section.value === 'communication' ||
-    section.value === 'trpg' ||
-    section.value === 'interactions' ||
-    section.value === 'tables' ||
-    section.value === 'scripts'
-  )
+async function createActivity() {
+  if (section.value !== 'activity') await choose('activity')
+  if (!error.value && section.value === 'activity') {
+    if (narrow.matches) outline.value = false
+    activity.value?.beginCreate()
+  }
+}
+async function createRecord(kind: RecordKind, locationId?: string, duplicate = false) {
+  if (kind === 'slot') return
+  if (kind === 'location' && section.value === 'map') {
+    if (narrow.matches) outline.value = false
+    await map.value?.newPlace()
     return
-  pick()
-  draftNew.value = true
-  form.value = initialValues(section.value)
+  }
+  await run(async () => {
+    await save()
+    await refresh()
+    const values = duplicate && record.value?.kind === kind ? copyBasicFields(record.value) : initialValues(kind)
+    if (locationId && kind === 'character') values.initialLocationId = locationId
+    view(kind)
+    pick()
+    origin.value = undefined
+    returnRef.value = undefined
+    draftNew.value = true
+    form.value = values
+    query.value = ''
+  })
+  if (draftNew.value) {
+    await nextTick()
+    const input = document.getElementById('field-' + currentFields.value[0]?.key)
+    input?.focus()
+    if (input instanceof HTMLInputElement) input.select()
+  }
+}
+function revertField(key: string) {
+  const value = record.value?.values[key]
+  if (value !== undefined) form.value[key] = copy(value)
+}
+async function copyId() {
+  if (!record.value) return
+  try {
+    await navigator.clipboard.writeText(record.value.id)
+    notice.value = '已复制对象 ID'
+  } catch {
+    error.value = '无法访问剪贴板，请选中检查器里的 ID 复制。'
+  }
 }
 function options(f: WorldField) {
-  if (
-    !book.value ||
-    section.value === 'overview' ||
-    section.value === 'activity' ||
-    section.value === 'rules' ||
-    section.value === 'knowledge' ||
-    section.value === 'presets' ||
-    section.value === 'pages' ||
-    section.value === 'gameplay' ||
-    section.value === 'stage' ||
-    section.value === 'setup' ||
-    section.value === 'autonomy' ||
-    section.value === 'communication' ||
-    section.value === 'trpg' ||
-    section.value === 'interactions' ||
-    section.value === 'tables' ||
-    section.value === 'scripts'
-  )
-    return []
+  if (!book.value || !isRecord(section.value)) return []
   const q = (refSearch.value[f.key] ?? '').toLowerCase(),
     v = form.value[f.key]
-  return referenceCandidates(book.value.records, section.value, f.key).filter(
+  return namedOptions(referenceCandidates(book.value.records, section.value, f.key)).filter(
     r => r.id === v || (Array.isArray(v) && v.includes(r.id)) || (r.name + ' ' + r.id).toLowerCase().includes(q),
   )
 }
@@ -556,7 +901,7 @@ async function addPlace(f: WorldField) {
 async function enter() {
   await run(async () => {
     const res = await editorRequest<{ workspace: string }>('workspace-select', {
-      directory: folder.value,
+      directory: unquotePath(folder.value),
       create: modal.value === 'new',
       ...opening.value,
     })
@@ -566,6 +911,19 @@ async function enter() {
     history.replaceState(null, '', url)
     selectEditorWorkspace(res.workspace)
     workspaceVersion.value++
+    cancellation?.abort()
+    cancellation = undefined
+    testing.value = false
+    testReport.value = undefined
+    testMessage.value = ''
+    previewUrl.value = ''
+    exportedDirectory.value = ''
+    stale.value = false
+    catalog.value = undefined
+    historyLines.value = []
+    query.value = ''
+    expanded.value = false
+    void readCatalog()
     book.value = nextBook
     returnRef.value = undefined
     activityOpened.value = false
@@ -574,6 +932,7 @@ async function enter() {
     modal.value = ''
     origin.value = undefined
     lastSave.value = undefined
+    steps.value = []
     trial.value = undefined
     line.value = ''
     folder.value = ''
@@ -586,6 +945,7 @@ async function initialize() {
   home.value = !s.opened
   if (s.opened) {
     await refresh()
+    void readCatalog()
     view('overview')
   } else {
     book.value = undefined
@@ -597,32 +957,33 @@ async function openModal(m: 'open' | 'new' | 'play') {
     await save()
     modal.value = m
     trial.value = undefined
+    await nextTick()
+    document.querySelector<HTMLInputElement>('.dialog input')?.focus()
   })
 }
 async function follow(kind: RecordKind, id: string, key?: string) {
   await run(async () => {
     await save()
     const r = record.value
-    if (r) origin.value = { kind: r.kind, id: r.id, search: search.value, facet: facet.value }
+    if (r) origin.value = { kind: r.kind, id: r.id, facet: facet.value }
     view(kind, id)
     if (key) requestAnimationFrame(() => document.getElementById('field-' + key)?.focus())
   })
 }
-async function selectRecord(r: WorldRecord) {
-  await run(async () => {
-    await save()
-    await refresh()
-    facet.value = 'basic'
-    pick(book.value?.records.find(x => x.kind === r.kind && x.id === r.id))
-    if (recordBindings.value.length) {
-      requestAnimationFrame(() =>
-        document.getElementById(r.kind === 'scene' ? 'field-locationId' : 'scene-binding-problems')?.focus(),
-      )
-    } else if (recordIssues.value.length) {
-      const field = r.kind === 'character' ? 'initialLocationId' : 'participantIds'
-      requestAnimationFrame(() => document.getElementById('field-' + field)?.focus())
-    }
-  })
+async function revealRecord() {
+  await nextTick()
+  if (inspector.value) inspector.value.scrollTop = 0
+  const kind = record.value?.kind
+  if (recordBindings.value.length || recordIssues.value.length) {
+    const id = recordBindings.value.length
+      ? kind === 'scene'
+        ? 'field-locationId'
+        : 'scene-binding-problems'
+      : kind === 'character'
+        ? 'field-initialLocationId'
+        : 'field-participantIds'
+    requestAnimationFrame(() => document.getElementById(id)?.focus())
+  }
 }
 async function back() {
   const last = origin.value
@@ -631,7 +992,6 @@ async function back() {
     await save()
     view(last.kind, last.id)
     if (facets.value.includes(last.facet)) facet.value = last.facet
-    search.value = last.search
     origin.value = undefined
   })
 }
@@ -650,67 +1010,184 @@ async function discardInput() {
     pick(book.value?.records.find(r => r.kind === section.value && r.id === id) ?? rows.value[0])
   })
 }
+async function saveCurrent() {
+  if (!book.value || modal.value || busy.value || testing.value) return
+  if (!pending.value) {
+    error.value = ''
+    notice.value = '当前没有未保存的修改'
+    return
+  }
+  await run(async () => {
+    await save(true)
+    if (!pending.value) notice.value = '已保存 · ' + sectionLabels[section.value]
+  })
+}
+function closeModal() {
+  modal.value = ''
+  error.value = ''
+}
+function collapseOutline() {
+  query.value = ''
+  collapsed.value = new Set(groups.value.map(g => g.name))
+}
+async function shortcut(event: KeyboardEvent) {
+  if (event.isComposing || event.defaultPrevented) return
+  if (event.key === 'Escape' && !busy.value) {
+    if (modal.value) closeModal()
+    else if (query.value && document.activeElement === outlineSearch.value) query.value = ''
+    else if (narrow.matches && outline.value) outline.value = false
+    else if (expanded.value) expanded.value = false
+    return
+  }
+  if ((!event.ctrlKey && !event.metaKey) || event.altKey || !book.value || modal.value) return
+  const key = event.key.toLowerCase()
+  if (key === 'z' || key === 'y') {
+    if (event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable]')) return
+    const redo = key === 'y' || event.shiftKey
+    if (section.value === 'activity') {
+      event.preventDefault()
+      if (!event.repeat && !busy.value && !testing.value) activity.value?.replay(redo)
+      return
+    }
+    const step = redo ? redoStep.value : undoStep.value
+    if (!step || facet.value !== 'basic' || pending.value) return
+    event.preventDefault()
+    if (!event.repeat) replay(step)
+    return
+  }
+  if (event.shiftKey) return
+  if (key !== 's' && key !== 'k') return
+  event.preventDefault()
+  if (event.repeat || busy.value) return
+  if (key === 's') return saveCurrent()
+  outline.value = true
+  await nextTick()
+  outlineSearch.value?.focus()
+  outlineSearch.value?.select()
+}
+function beforeUnload(event: BeforeUnloadEvent) {
+  if (!pending.value) return
+  event.preventDefault()
+  event.returnValue = true
+}
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', shortcut)
+  window.removeEventListener('beforeunload', beforeUnload)
+})
 onMounted(() => {
+  window.addEventListener('keydown', shortcut)
+  window.addEventListener('beforeunload', beforeUnload)
   void run(initialize)
 })
 </script>
 <template>
   <main class="workbook">
-    <header v-if="section !== 'activity' || modal" class="mast">
-      <div class="brand"><b>Perspectra</b><span>创作工作台</span></div>
-      <button v-if="book && !modal" class="project-name" :title="book.title" @click="choose('overview')">
-        {{ book.title }}
-      </button>
-      <div v-if="book" class="tools">
+    <header class="studio-top">
+      <div class="line">
         <button
-          v-if="returnRef"
-          @click="
-            focusActivity(returnRef.activity, returnRef.choice, returnRef.field, returnRef.kind + '/' + returnRef.id)
-          "
+          v-if="book && !modal"
+          title="切换层级大纲"
+          aria-label="切换层级大纲"
+          :aria-expanded="outline"
+          @click="outline = !outline"
         >
-          ← 返回引用字段
+          <PanelLeft />
         </button>
-        <button v-if="picker" :disabled="busy" @click="openModal('open')">打开作品</button
-        ><button v-if="picker" :disabled="busy" @click="openModal('new')">新建作品</button
-        ><button
-          :disabled="busy"
-          @click="
-            run(async () => {
-              await save()
-              const out = await editorRequest<{ directory: string }>('export')
-              notice = '已导出到 ' + out.directory
-            })
-          "
+        <b v-else class="studio-brand"><Layers />Perspectra Studio</b>
+        <button v-if="book && !modal" class="project" :title="book.title" @click="choose('overview')">
+          {{ book.title }}
+        </button>
+        <template v-if="picker && book && !modal">
+          <button aria-label="打开作品" title="打开作品" :disabled="busy" @click="openModal('open')">
+            <FolderOpen />
+          </button>
+          <button aria-label="新建作品" title="新建作品" :disabled="busy" @click="openModal('new')">
+            <FilePlus />
+          </button>
+        </template>
+        <button
+          v-if="book && !modal"
+          class="save-command"
+          :class="{ changed: pending }"
+          :disabled="busy || testing"
+          title="保存当前编辑 (Ctrl+S)"
+          aria-keyshortcuts="Control+s Meta+s"
+          @click="saveCurrent"
         >
-          <FileBox :size="15" aria-hidden="true" />导出源包</button
-        ><button class="primary" :disabled="busy" @click="openModal('play')">
-          <Play :size="14" aria-hidden="true" />试玩开局
+          <Save />保存<span v-if="pending" class="dirty-mark" aria-label="有未保存修改"></span>
         </button>
       </div>
+      <template v-if="book && !modal">
+        <div class="line play-controls">
+          <button
+            class="play-offline"
+            :disabled="busy"
+            :title="stubHint + ' · 零费用，无需 API Key'"
+            @click="previewStub()"
+          >
+            <Play />离线试玩
+          </button>
+          <button :disabled="busy" title="用宿主配置的真实模型测试开局，发送后可能产生费用" @click="openModal('play')">
+            模型试玩
+          </button>
+          <button :aria-pressed="!!activity?.simulating" :disabled="busy || activity?.busy" @click="simulate">
+            <StepForward />{{ activity?.simulating ? '退出推演' : '活动推演' }}
+          </button>
+        </div>
+        <div class="line top-actions">
+          <button v-if="testing" @click="cancellation?.abort()">取消校验</button>
+          <button
+            v-else
+            class="check-command"
+            title="保存当前编辑，运行静态校验和自动化用例"
+            @click="verify()"
+            :disabled="busy"
+          >
+            <ListChecks />运行校验
+          </button>
+          <button
+            class="primary"
+            title="导出可交付的世界包，测试用例保留在原工程"
+            :disabled="busy"
+            @click="run(exportPack)"
+          >
+            <FileBox />导出世界包
+          </button>
+        </div>
+      </template>
     </header>
-    <p v-if="error" role="alert" class="alert">{{ error }}</p>
-    <p v-if="notice || busy" role="status" class="save-status">{{ busy ? '正在处理…' : notice }}</p>
+    <p v-if="error && (!book || modal)" role="alert">{{ error }}</p>
     <section v-if="home && !modal" class="home">
       <h1>我的作品</h1>
       <div class="entry">
+        <button :disabled="busy" @click="openModal('new')">
+          <FilePlus /><span><b>新建作品</b>从开局地点、玩家和同行角色开始</span>
+        </button>
         <button :disabled="busy" @click="openModal('open')">
-          <b>打开已有包</b><span>继续编辑本机的世界源包 →</span></button
-        ><button :disabled="busy" @click="openModal('new')"><b>新建作品</b><span>从角色和开局地点开始 →</span></button>
+          <FolderOpen /><span><b>打开已有包</b>继续编辑本机的世界源包</span>
+        </button>
       </div>
     </section>
     <section
       v-if="modal"
       class="dialog"
       role="dialog"
-      :aria-label="modal === 'play' ? '试玩开局' : modal === 'new' ? '新建作品' : '打开已有包'"
+      :aria-label="modal === 'play' ? '真模型试玩开局' : modal === 'new' ? '新建作品' : '打开已有包'"
     >
-      <button class="close" :disabled="busy" @click="modal = ''">返回</button>
-      <h1>{{ modal === 'play' ? '试玩开局' : modal === 'new' ? '新建作品' : '打开已有包' }}</h1>
+      <button class="close" :disabled="busy" @click="closeModal">返回</button>
+      <h1>{{ modal === 'play' ? '真模型试玩开局' : modal === 'new' ? '新建作品' : '打开已有包' }}</h1>
       <form v-if="modal !== 'play'" @submit.prevent="enter">
         <label
           >{{ modal === 'new' ? '新作品目录' : '已有源包目录' }} <em>必填</em
-          ><input v-model="folder" required placeholder="输入本机目录路径"
+          ><input v-model="folder" required placeholder="粘贴本机目录路径" aria-describedby="folder-hint"
         /></label>
+        <p id="folder-hint">
+          {{
+            modal === 'new'
+              ? '请指定一个新目录，创建后可随时添加其他角色与地点。'
+              : '请选择包含 worldpack.source.json 的源包目录，压缩包需先解压。'
+          }}
+        </p>
         <template v-if="modal === 'new'"
           ><label
             v-for="(label, key) in {
@@ -724,14 +1201,7 @@ onMounted(() => {
         ></template>
         <button class="primary" :disabled="busy">{{ modal === 'new' ? '创建并打开' : '打开世界包' }}</button>
       </form>
-      <form
-        v-else
-        @submit.prevent="
-          run(async () => {
-            trial = await editorRequest('opening', { text: line })
-          })
-        "
-      >
+      <form v-else @submit.prevent="run(playOpening)">
         <label
           >玩家的第一句话<input
             required
@@ -739,7 +1209,7 @@ onMounted(() => {
             v-model="line"
             placeholder="阿林，今天怎么这么安静？" /></label
         ><button class="primary" :disabled="busy">开新档并发言</button>
-        <p>每次使用独立新档和宿主配置的游戏模型。</p>
+        <p>发言会调用宿主配置的真实模型，可能产生费用。每次使用独立新档。</p>
         <div v-if="trial" class="transcript">
           <p v-for="(r, i) in trial.transcript" :key="i">
             <b>{{ r.speaker }}</b> {{ r.text }}
@@ -748,645 +1218,828 @@ onMounted(() => {
         </div>
       </form>
     </section>
-    <div
-      v-if="book"
-      :key="workspaceVersion"
-      v-show="!modal"
-      :inert="busy"
-      class="desk"
-      :class="{ flow: section === 'activity' }"
-    >
-      <nav v-if="section !== 'activity'" class="directory" aria-label="作品目录" :class="{ expanded: mobileDirectory }">
-        <div class="directory-head">
-          <span>作品目录</span
-          ><button
-            type="button"
-            class="mobile-toggle"
-            :aria-label="mobileDirectory ? '收起作品目录' : '展开作品目录'"
-            :aria-expanded="mobileDirectory"
-            aria-controls="work-groups"
-            @click="mobileDirectory = !mobileDirectory"
-          >
-            <Menu :size="15" /> {{ sectionLabels[section] }}
-          </button>
-        </div>
-        <div id="work-groups" class="work-groups">
-          <div v-for="category in categories" :key="category.main" class="nav-group">
-            <div class="group-heading">
-              <button
-                :aria-current="section === category.main ? 'page' : undefined"
-                :disabled="busy"
-                @click="choose(category.main)"
-              >
-                <component :is="category.icon" :size="17" aria-hidden="true" />{{ category.title }}
-              </button>
-              <button
-                class="disclosure"
-                :aria-label="category.title + '子目录'"
-                :aria-controls="'children-' + category.main"
-                :aria-expanded="expandedGroup === category.main"
-                @click="expandedGroup = expandedGroup === category.main ? null : category.main"
-              >
-                <ChevronDown :size="14" aria-hidden="true" />
-              </button>
-            </div>
-            <div v-show="expandedGroup === category.main" class="child-links" :id="'children-' + category.main">
-              <button
-                v-for="entry in category.entries"
-                :key="entry"
-                :aria-current="section === entry ? 'page' : undefined"
-                :disabled="busy"
-                @click="choose(entry)"
-              >
-                {{ sectionLabels[entry] }}<span v-if="recordCounts.has(entry)">{{ recordCounts.get(entry) }}</span>
-              </button>
-            </div>
+    <div v-if="book" :key="workspaceVersion" v-show="!modal" class="studio-body">
+      <div class="studio-split" :inert="busy">
+        <nav v-if="outline" class="outliner" aria-label="层级大纲" @keydown="treeNavigate">
+          <div class="tree-title">
+            <h3><Layers />层级大纲</h3>
+            <button aria-label="折叠全部" title="折叠全部" @click="collapseOutline">
+              <ChevronsDownUp />
+            </button>
           </div>
-          <button
-            v-if="locationIssues.length + bindingIssues.length"
-            class="directory-problems"
-            @click="showOpeningIssues"
-          >
-            开局问题 <b>{{ locationIssues.length + bindingIssues.length }}</b>
-          </button>
-        </div>
-      </nav>
-      <WorkOverview
-        ref="overview"
-        v-if="section === 'overview'"
-        :book="book"
-        @activity="id => choose('activity', id)"
-        @opening="openModal('play')"
-        @slot="id => choose('slot', id)"
-        @records="kind => choose(kind)"
-        @script="id => choose('scripts', 'activity/' + id)"
-        ><div v-if="locationIssues.length + bindingIssues.length" id="opening-diagnostics" tabindex="-1">
-          <OpeningLocationIssues :issues="locationIssues" :bindings="bindingIssues" @locate="locateOpeningField" /></div
-      ></WorkOverview>
-      <div v-if="section === 'stage'" class="activities"><StageEditor ref="stageEditor" /></div>
-      <div v-if="section === 'setup'" class="activities">
-        <WorldSetupEditor
-          :key="(setupCharacter ?? '') + '/' + (initialField ?? '')"
-          ref="setupEditor"
-          :initial-kind="initialField"
-          :initial-character="setupCharacter"
-        />
-      </div>
-      <div v-if="section === 'trpg' || section === 'communication' || section === 'autonomy'" class="activities">
-        <PluginConfigEditor ref="pluginEditor" :key="section" :mode="section" :initial-character="contactCharacter" />
-      </div>
-      <div v-else-if="section === 'gameplay'" class="activities">
-        <GameplayEditor
-          :key="gameplayLocation ?? ''"
-          ref="gameplayEditor"
-          :initial="gameplayLocation"
-          :initial-field="initialField"
-          @page="id => choose('pages', id)"
-          @item="id => choose('item', id)"
-        />
-      </div>
-      <div v-if="section === 'interactions'" class="activities"><InteractionScript ref="interactionsEditor" /></div>
-      <div v-if="section === 'tables'" class="activities">
-        <EncounterTables ref="tablesEditor" :initial="tableKey" :field="initialField" />
-      </div>
-      <div v-if="section === 'scripts'" class="activities">
-        <RulingScripts :key="scriptKey ?? ''" ref="scriptsEditor" :initial="scriptKey" @activity="focusActivity" />
-      </div>
-      <div v-if="section === 'pages'" class="activities">
-        <ActivityPageEditor ref="pageEditor" :initial="pageKey" :initial-element="initialField" />
-      </div>
-      <div v-if="section === 'presets'" class="activities">
-        <PresetEditor :key="presetKey ?? ''" ref="presetEditor" :initial-key="presetKey" />
-      </div>
-      <div v-if="section === 'knowledge'" class="activities">
-        <KnowledgeEditor ref="knowledgeEditor" :initial-id="knowledgeId" />
-      </div>
-      <div v-if="section === 'rules'" class="activities">
-        <RuleEditor
-          ref="ruleEditor"
-          :initial-event="initialField === 'variable' ? undefined : initialEvent"
-          :initial-variable="initialField === 'variable' ? initialEvent : undefined"
-          :records="book.records"
-          @activity="focusActivity"
-          @tables="(id, field) => choose('tables', id, field)"
-          @knowledge="id => choose('knowledge', id)"
-        />
-      </div>
-      <div v-show="section === 'activity'" class="activities">
-        <ActivityEditor
-          v-if="activityOpened"
-          ref="activity"
-          :active="section === 'activity' && !modal"
-          @overview="choose('overview')"
-          @definition="openDefinition"
-          @gameplay="(id, field) => choose('gameplay', id, field)"
-          @page="id => choose('pages', id)"
-          @script="id => choose('scripts', id)"
-          @knowledge="id => choose('knowledge', id)"
-        />
-      </div>
-      <template
-        v-if="
-          section !== 'overview' &&
-          section !== 'activity' &&
-          section !== 'rules' &&
-          section !== 'knowledge' &&
-          section !== 'presets' &&
-          section !== 'pages' &&
-          section !== 'gameplay' &&
-          section !== 'stage' &&
-          section !== 'setup' &&
-          section !== 'trpg' &&
-          section !== 'autonomy' &&
-          section !== 'communication' &&
-          section !== 'interactions' &&
-          section !== 'tables' &&
-          section !== 'scripts'
-        "
-        ><section class="register">
-          <div class="register-heading">
-            <h2>
-              {{ sections[section] }} <small>{{ recordCounts.get(section) }}</small>
-            </h2>
+          <label class="line">
+            <Search /><input
+              ref="outlineSearch"
+              type="search"
+              v-model="query"
+              placeholder="搜索名称、ID 或模块"
+              aria-label="搜索大纲"
+              aria-keyshortcuts="Control+k Meta+k"
+            />
+            <kbd v-if="!query">Ctrl K</kbd>
+          </label>
+          <div ref="treeRoot" class="tree">
+            <section v-for="group in groups" :key="group.name" class="tree-group">
+              <div class="tree-group-header">
+                <button
+                  class="tree-heading"
+                  :aria-expanded="!!query.trim() || !collapsed.has(group.name)"
+                  @click="toggleGroup(group.name)"
+                >
+                  <ChevronDown class="tree-arrow" /><component :is="group.icon" />{{ group.name }}
+                  <small>{{ group.entries.length }}</small>
+                </button>
+                <button
+                  v-if="group.name === '活动'"
+                  class="tree-add"
+                  aria-label="新建活动"
+                  title="新建活动"
+                  @click="createActivity"
+                >
+                  <Plus />
+                </button>
+                <button
+                  v-if="group.create"
+                  class="tree-add"
+                  :aria-label="'新建' + group.name"
+                  :title="'新建' + group.name"
+                  @click="createRecord(group.create)"
+                >
+                  <Plus />
+                </button>
+              </div>
+              <template v-if="!!query.trim() || !collapsed.has(group.name)">
+                <button
+                  v-for="row in group.entries"
+                  :key="row.kind + row.id"
+                  class="tree-entry"
+                  :title="[row.title, row.id, row.warning].filter(Boolean).join(' · ')"
+                  :aria-current="highlighted(row.kind, row.id) ? 'page' : undefined"
+                  @click="choose(treeSection(row.kind, row.id), row.id)"
+                >
+                  <span>{{ row.title }}</span>
+                  <small v-if="row.tag">{{ row.tag }}</small>
+                  <AlertTriangle v-if="row.warning" class="warning" :aria-label="row.warning" />
+                </button>
+                <small v-if="!group.entries.length" class="empty-branch">暂无{{ group.name }}</small>
+              </template>
+            </section>
+            <p v-if="!groups.length">无匹配对象</p>
+          </div>
+        </nav>
+        <StudioSplitter v-if="outline" panel="outline" label="调整层级大纲宽度" />
+        <div class="studio-viewport">
+          <nav class="studio-tabs" aria-label="工作区">
             <button
-              v-if="section !== 'slot'"
-              :disabled="busy"
+              v-for="tab in tabs"
+              :key="tab.main"
+              :aria-current="tab === activeTab ? 'page' : undefined"
+              @click="choose(tab.main)"
+            >
+              <component :is="tab.icon" />{{ tab.title }}
+            </button>
+          </nav>
+          <nav class="strip subviews" v-if="activeTab.entries.length > 1 || returnRef">
+            <button
+              v-if="returnRef"
               @click="
-                run(async () => {
-                  await save()
-                  begin()
-                })
+                focusActivity(
+                  returnRef.activity,
+                  returnRef.choice,
+                  returnRef.field,
+                  returnRef.kind + '/' + returnRef.id,
+                )
               "
             >
-              <Plus :size="14" aria-hidden="true" />新建{{ sections[section] }}
+              返回引用字段
             </button>
-          </div>
-          <label class="record-search"
-            ><Search :size="15" aria-hidden="true" /><input
-              aria-label="查找记录"
-              v-model="search"
-              type="search"
-              placeholder="按名称或 ID 查找"
-          /></label>
-          <div class="rows">
-            <button
-              v-for="r in rows"
-              :key="r.id"
-              :disabled="busy"
-              :aria-pressed="record?.id === r.id"
-              @click="selectRecord(r)"
-            >
-              <b
-                >{{ r.name }}
-                <span v-if="r.kind === 'character' && r.id === playerId" class="player-role">玩家角色</span></b
-              >
-              <small>{{ r.id }}</small>
-              <span v-if="issuesFor(r.kind, r.id).length" class="location-warning">开局地点冲突</span>
-              <span v-if="bindingsFor(r.kind, r.id).length" class="location-warning">场景绑定冲突</span>
+            <button v-for="key in activeTab.entries" :key="key" :aria-pressed="section === key" @click="choose(key)">
+              {{ sectionLabels[key] }}
             </button>
-            <p v-if="!rows.length">没有匹配的{{ sections[section] }}。</p>
-          </div>
-        </section>
-        <section class="inspector" v-if="record || draftNew">
-          <div class="title">
-            <div>
-              <h1>{{ draftNew ? '新建' + sections[section] : record?.name }}</h1>
-              <small v-if="record">{{ record.id }}</small>
-            </div>
-            <button v-if="origin" @click="back">返回原记录</button>
-          </div>
-          <div v-if="facets.length" class="facet-nav" role="group" aria-label="详情分区">
-            <button v-for="f in facets" :key="f" :aria-pressed="facet === f" @click="changeFacet(f)">
-              {{ f === 'basic' && section === 'location' ? '地点与开局' : facetNames[f] }}
-            </button>
-          </div>
-          <OpeningLocationIssues :issues="recordIssues" :bindings="recordBindings" @locate="locateOpeningField" />
-          <form v-if="facet === 'basic'" @submit.prevent="run(save)">
-            <fieldset :disabled="busy">
-              <div v-for="f in currentFields" :key="f.key" class="field">
-                <label :for="'field-' + f.key"
-                  >{{ f.label }}
-                  <em
-                    :class="{ required: f.required && (f.key !== 'participantIds' || form.lifecycle === 'active') }"
-                    >{{
-                      f.key === 'participantIds'
-                        ? form.lifecycle === 'active'
-                          ? '必填 · 至少一人'
-                          : '可为空'
-                        : f.required
-                          ? '必填'
-                          : '选填'
-                    }}</em
-                  ></label
-                >
-                <div class="field-control">
-                  <template v-if="f.reference"
-                    ><input
-                      type="search"
-                      :aria-label="'搜索' + f.label"
-                      v-model="refSearch[f.key]"
-                      placeholder="查找名称或 ID"
-                    /><select
-                      :id="'field-' + f.key"
-                      v-model="form[f.key]"
-                      :aria-invalid="invalidLocationField(f.key) || undefined"
-                      :multiple="f.many"
-                      :required="f.required && (!f.many || form.lifecycle === 'active')"
-                    >
-                      <option v-if="!f.many" value="">{{ f.required ? '请选择' : '未指定' }}</option>
-                      <option v-for="o in options(f)" :key="o.id" :value="o.id">{{ o.name }} · {{ o.id }}</option>
-                    </select>
-                    <button v-if="f.reference === 'location' && quick !== f.key" type="button" @click="beginPlace(f)">
-                      就地新建地点
-                    </button>
-                    <div v-if="quick === f.key" class="tools">
-                      <input aria-label="新地点名称" v-model="quickName" @keydown.enter.prevent="addPlace(f)" /><button
-                        type="button"
-                        :disabled="!quickName.trim()"
-                        @click="addPlace(f)"
-                      >
-                        创建并选用</button
-                      ><button type="button" @click="quick = ''">取消</button>
-                    </div></template
-                  >
-                  <select
-                    v-else-if="f.choices"
-                    :id="'field-' + f.key"
-                    :aria-invalid="invalidLocationField(f.key) || undefined"
-                    v-model="form[f.key]"
-                  >
-                    <option v-for="c in f.choices" :key="c" :value="c">{{ choiceNames[c] ?? c }}</option>
-                  </select>
-                  <textarea v-else-if="f.long" :id="'field-' + f.key" v-model="form[f.key]" rows="3"></textarea
-                  ><input v-else :id="'field-' + f.key" :required="f.required" v-model="form[f.key]" />
-                </div>
-              </div>
-              <div class="tools record-actions">
-                <button class="primary" :disabled="!dirty">保存记录</button
-                ><button v-if="dirty" type="button" @click="discardInput">放弃本次输入</button>
-              </div>
-            </fieldset>
-          </form>
-          <LocationOpening
-            v-if="facet === 'basic' && record?.kind === 'location'"
-            :key="record.id"
-            ref="locationOpening"
-            :location-id="record.id"
-            :records="book.records"
-            :refresh="refresh"
-            @save="run(save)"
-            @scene="id => locateOpeningField('scene', id, 'participantIds')"
-            @actor="id => locateOpeningField('character', id, 'initialLocationId')"
-          />
-          <p v-if="draftNew && section === 'location'">保存地点后可选择开局参与互动的角色。</p>
-          <div v-if="conflict" class="alert">
-            <b>字段发生冲突 · {{ currentFields.find(f => f.key === conflict?.key)?.label }}</b>
-            <p>已保存 {{ conflict.current }}　当前输入 {{ conflict.proposed }}</p>
-            <button @click="resolveConflict(true)">保留当前输入</button
-            ><button @click="resolveConflict(false)">采用已保存值</button>
-          </div>
-          <WorldSetupEditor
-            v-if="record && facet === 'setup'"
-            :key="record.id"
-            ref="facetEditor"
-            scoped-actor
-            :initial-character="record.id"
-            initial-kind="portrayal"
-          />
-          <StageEditor
-            v-if="record && (facet === 'portrait' || facet === 'background')"
-            :key="record.id"
-            ref="facetEditor"
-            :asset="{ kind: facet, id: record.id }"
-          />
-          <PluginConfigEditor
-            v-if="record && facet === 'contacts'"
-            :key="record.id"
-            ref="facetEditor"
-            mode="communication"
-            scoped-actor
-            :initial-character="record.id"
-          />
-          <LocationItems
-            v-if="record && facet === 'items'"
-            :key="record.id"
-            ref="facetEditor"
-            :location-id="record.id"
-            :records="book.records"
-            :refresh="refresh"
-            @open="id => follow('item', id)"
-          />
-          <ItemUses
-            v-if="record?.kind === 'item'"
-            :key="record.id + '|' + record.values.locationId + '|' + itemUseVersion"
-            :id="record.id"
-            @open="openItemUse"
-          />
-          <RpgRecordFields
-            v-if="record?.kind === 'item' || (record?.kind === 'character' && facet === 'rpg')"
-            ref="rpgRecord"
-            :key="record.id"
-            :id="record.id"
-            :kind="record.kind"
-            :save-record="saveRecordForTrial"
-            @character="id => choose('character', id, undefined, 'rpg')"
-            @saved="itemUseVersion++"
-          />
-          <details
-            v-if="record && (record.kind !== 'item' || inbound.length)"
-            :key="record.id"
-            @toggle="loadReaderRefs"
+          </nav>
+          <div
+            class="studio-content"
+            :class="{
+              records: currentFields.length,
+              legacy: !['activity', 'map', 'interactions', 'tests', 'overview'].includes(section),
+            }"
           >
-            <summary>查看引用（{{ inbound.length + readerRefs.length + actorUses.length }}）</summary>
-            <button v-for="r in readerRefs" :key="r.section + r.id" @click="choose(r.section, r.id)">
-              {{ r.section === 'rules' ? '世界事件' : r.section === 'presets' ? '文风预设' : '知识库' }} › {{ r.label }}
-            </button>
-            <button
-              v-for="r in actorUses"
-              :key="[r.activity, r.choice, r.field].join('/')"
-              @click="focusActivity(r.activity, r.choice, r.field, r.kind + '/' + r.id)"
-            >
-              {{ r.source }} › {{ r.fieldLabel }}
-            </button>
-            <p v-if="!inbound.length && !readerRefs.length && !actorUses.length">暂无引用。</p>
-            <button v-for="r in inbound" :key="r.kind + r.id + r.field" @click="follow(r.kind, r.id, r.field)">
-              {{ sections[r.kind] }} › {{ r.name }} › {{ r.label }}
-            </button>
-          </details>
-          <details v-if="lastSave?.changes.length">
-            <summary>上次保存 · {{ lastSave.saved.name }}（{{ lastSave.changes.length }}）</summary>
-            <p v-for="c in lastSave.changes" :key="c.field">
-              {{ fields[lastSave.saved.kind].find(f => f.key === c.field)?.label }} · {{ c.before || '空' }} →
-              {{ c.after || '空' }}
+            <ScenarioEditor
+              v-if="section === 'tests'"
+              ref="scenarioEditor"
+              :report="testReport"
+              :testing="testing"
+              :stale="stale"
+              @run="verify"
+              @preview="previewStub(true)"
+              @notice="
+                text => {
+                  notice = text
+                  if (!testing) showDock('console')
+                }
+              "
+              @changed="invalidate"
+            />
+            <WorldMapCanvas
+              v-if="section === 'map'"
+              ref="map"
+              :book="book"
+              :initial="mapId"
+              :refresh="refresh"
+              @open="choose"
+              @create-actor="id => createRecord('character', id)"
+              @update="book = $event"
+              @status="status"
+            />
+            <WorkOverview
+              ref="overview"
+              v-if="section === 'overview'"
+              :book="book"
+              @activity="id => choose('activity', id)"
+              @opening="previewStub()"
+              @open="choose"
+              @check="verify()"
+              :validation="validation"
+              :testing="testing"
+              @slot="id => choose('slot', id)"
+              @records="kind => choose(kind)"
+              @script="id => choose('scripts', 'activity/' + id)"
+              ><div v-if="locationIssues.length + bindingIssues.length" id="opening-diagnostics" tabindex="-1">
+                <OpeningLocationIssues
+                  :issues="locationIssues"
+                  :bindings="bindingIssues"
+                  @locate="locateOpeningField"
+                /></div
+            ></WorkOverview>
+            <div v-if="section === 'stage'" class="activities"><StageEditor ref="stageEditor" /></div>
+            <div v-if="section === 'setup'" class="activities">
+              <WorldSetupEditor
+                :key="(setupCharacter ?? '') + '/' + (initialField ?? '')"
+                ref="setupEditor"
+                :initial-kind="initialField"
+                :initial-character="setupCharacter"
+              />
+            </div>
+            <div v-if="section === 'trpg' || section === 'communication' || section === 'autonomy'" class="activities">
+              <PluginConfigEditor
+                ref="pluginEditor"
+                :key="section"
+                :mode="section"
+                :initial-character="contactCharacter"
+              />
+            </div>
+            <div v-else-if="section === 'gameplay'" class="activities">
+              <GameplayEditor
+                :key="gameplayLocation ?? ''"
+                ref="gameplayEditor"
+                :initial="gameplayLocation"
+                :initial-field="initialField"
+                @page="id => choose('pages', id)"
+                @item="id => choose('item', id)"
+              />
+            </div>
+            <div v-if="section === 'interactions'" class="activities">
+              <InteractionScript ref="interactionsEditor" @status="status" />
+            </div>
+            <div v-if="section === 'tables'" class="activities">
+              <EncounterTables ref="tablesEditor" :initial="tableKey" :field="initialField" />
+            </div>
+            <div v-if="section === 'scripts'" class="activities">
+              <RulingScripts
+                :key="scriptKey ?? ''"
+                ref="scriptsEditor"
+                :initial="scriptKey"
+                @activity="focusActivity"
+              />
+            </div>
+            <div v-if="section === 'pages'" class="activities">
+              <ActivityPageEditor ref="pageEditor" :initial="pageKey" :initial-element="initialField" />
+            </div>
+            <div v-if="section === 'presets'" class="activities">
+              <PresetEditor :key="presetKey ?? ''" ref="presetEditor" :initial-key="presetKey" />
+            </div>
+            <div v-if="section === 'knowledge'" class="activities">
+              <KnowledgeEditor ref="knowledgeEditor" :initial-id="knowledgeId" />
+            </div>
+            <div v-if="section === 'rules'" class="activities">
+              <RuleEditor
+                ref="ruleEditor"
+                :initial-event="initialField === 'variable' ? undefined : initialEvent"
+                :initial-variable="initialField === 'variable' ? initialEvent : undefined"
+                :records="book.records"
+                @activity="focusActivity"
+                @tables="(id, field) => choose('tables', id, field)"
+                @knowledge="id => choose('knowledge', id)"
+              />
+            </div>
+            <div v-show="section === 'activity'" class="activities">
+              <ActivityEditor
+                v-if="activityOpened"
+                ref="activity"
+                @status="status"
+                @project="catalog = $event"
+                @dock="showDock"
+                @log="showSimulation"
+                @test="id => locateTest(id, 0)"
+                :active="section === 'activity' && !modal"
+                @definition="openDefinition"
+                @gameplay="(id, field) => choose('gameplay', id, field)"
+                @page="id => choose('pages', id)"
+                @script="id => choose('scripts', id)"
+                @knowledge="id => choose('knowledge', id)"
+              />
+            </div>
+            <template v-if="isRecord(section)">
+              <section class="inspector" ref="inspector" v-if="record || draftNew">
+                <div class="title">
+                  <div>
+                    <h1>{{ draftNew ? '新建' + sections[section] : record?.name }}</h1>
+                    <small v-if="record"
+                      >{{ sections[section] }} · {{ record.id }}
+                      <button title="复制对象 ID" aria-label="复制对象 ID" @click="copyId"><Copy /></button>
+                    </small>
+                  </div>
+                  <div class="tools">
+                    <button v-if="origin" @click="back"><CornerDownLeft />返回原记录</button>
+                    <select
+                      v-if="!outline && rows.length > 1"
+                      aria-label="切换记录"
+                      :value="record?.id ?? ''"
+                      @change="choose(section, ($event.target as HTMLSelectElement).value)"
+                    >
+                      <option v-if="!record" value="" disabled>切换记录</option>
+                      <option v-for="r in namedOptions(rows)" :value="r.id" :key="r.id" :title="r.id">
+                        {{ r.label }}
+                      </option>
+                    </select>
+                    <button
+                      v-if="record && (section === 'character' || section === 'item')"
+                      title="用当前基本资料创建副本，独立设定和素材不会复制"
+                      @click="createRecord(section, undefined, true)"
+                    >
+                      <CopyPlus />复制基本资料
+                    </button>
+                    <button v-if="section !== 'slot' && !draftNew" @click="createRecord(section)">
+                      <Plus />新建{{ sections[section] }}
+                    </button>
+                  </div>
+                </div>
+                <div v-if="facets.length" class="facet-nav" role="group" aria-label="详情分区">
+                  <button v-for="f in facets" :key="f" :aria-pressed="facet === f" @click="changeFacet(f)">
+                    {{ f === 'basic' && section === 'location' ? '地点与开局' : facetNames[f] }}
+                  </button>
+                </div>
+                <OpeningLocationIssues :issues="recordIssues" :bindings="recordBindings" @locate="locateOpeningField" />
+                <form v-if="facet === 'basic'" @submit.prevent="run(save)">
+                  <fieldset :disabled="busy">
+                    <div v-for="f in currentFields" :key="f.key" class="field">
+                      <label :for="'field-' + f.key"
+                        >{{ f.label }}
+                        <em
+                          :class="{
+                            required: f.required && (f.key !== 'participantIds' || form.lifecycle === 'active'),
+                          }"
+                          >{{
+                            f.key === 'participantIds'
+                              ? form.lifecycle === 'active'
+                                ? '必填 · 至少一人'
+                                : '可为空'
+                              : f.required
+                                ? '必填'
+                                : '选填'
+                          }}</em
+                        ></label
+                      >
+                      <div class="field-control">
+                        <template v-if="f.reference"
+                          ><input
+                            v-if="(book?.records.filter(r => r.kind === f.reference).length ?? 0) > 8"
+                            type="search"
+                            :aria-label="'搜索' + f.label"
+                            v-model="refSearch[f.key]"
+                            placeholder="查找名称或 ID"
+                          /><select
+                            :id="'field-' + f.key"
+                            v-model="form[f.key]"
+                            :aria-invalid="
+                              invalidLocationField(f.key) ||
+                              (validateRequired && missingField?.key === f.key) ||
+                              undefined
+                            "
+                            :multiple="f.many"
+                            :required="f.required && (!f.many || form.lifecycle === 'active')"
+                          >
+                            <option v-if="!f.many" value="">{{ f.required ? '请选择' : '未指定' }}</option>
+                            <option v-for="o in options(f)" :key="o.id" :value="o.id" :title="o.id">
+                              {{ o.label }}
+                            </option>
+                          </select>
+                          <button
+                            v-if="f.reference === 'location' && quick !== f.key"
+                            type="button"
+                            @click="beginPlace(f)"
+                          >
+                            就地新建地点
+                          </button>
+                          <div v-if="quick === f.key" class="tools">
+                            <input
+                              aria-label="新地点名称"
+                              v-model="quickName"
+                              @keydown.enter.prevent="addPlace(f)"
+                            /><button type="button" :disabled="!quickName.trim()" @click="addPlace(f)">
+                              创建并选用</button
+                            ><button type="button" @click="quick = ''">取消</button>
+                          </div></template
+                        >
+                        <select
+                          v-else-if="f.choices"
+                          :id="'field-' + f.key"
+                          :aria-invalid="invalidLocationField(f.key) || undefined"
+                          v-model="form[f.key]"
+                        >
+                          <option v-for="c in f.choices" :key="c" :value="c">{{ choiceNames[c] ?? c }}</option>
+                        </select>
+                        <textarea v-else-if="f.long" :id="'field-' + f.key" v-model="form[f.key]" rows="3"></textarea
+                        ><input
+                          v-else
+                          :id="'field-' + f.key"
+                          :required="f.required"
+                          :aria-invalid="(validateRequired && missingField?.key === f.key) || undefined"
+                          v-model="form[f.key]"
+                        />
+                        <p v-if="validateRequired && missingField?.key === f.key" class="warning">
+                          {{ f.label }}不能为空
+                        </p>
+                      </div>
+                    </div>
+                    <div class="tools record-actions">
+                      <button class="primary" :disabled="!dirty">保存记录</button
+                      ><button v-if="dirty" type="button" @click="discardInput">放弃本次输入</button>
+                      <template v-else-if="record">
+                        <button
+                          type="button"
+                          :disabled="!undoStep || testing || pending"
+                          aria-keyshortcuts="Control+z Meta+z"
+                          title="撤销此对象已保存的基本资料修改 (Ctrl+Z)"
+                          @click="replay(undoStep)"
+                        >
+                          <Undo2 />撤销
+                        </button>
+                        <button
+                          type="button"
+                          :disabled="!redoStep || testing || pending"
+                          aria-keyshortcuts="Control+y Control+Shift+z Meta+Shift+z"
+                          title="重做此对象的基本资料修改 (Ctrl+Y)"
+                          @click="replay(redoStep)"
+                        >
+                          <Redo2 />重做
+                        </button>
+                      </template>
+                    </div>
+                  </fieldset>
+                </form>
+                <LocationOpening
+                  v-if="facet === 'basic' && record?.kind === 'location'"
+                  :key="record.id"
+                  ref="locationOpening"
+                  :location-id="record.id"
+                  :records="book.records"
+                  :refresh="refresh"
+                  @save="run(save)"
+                  @scene="id => locateOpeningField('scene', id, 'participantIds')"
+                  @actor="id => locateOpeningField('character', id, 'initialLocationId')"
+                />
+                <p v-if="draftNew && section === 'location'">保存地点后可选择开局参与互动的角色。</p>
+
+                <WorldSetupEditor
+                  v-if="record && facet === 'setup'"
+                  :key="record.id"
+                  ref="facetEditor"
+                  scoped-actor
+                  :initial-character="record.id"
+                  initial-kind="portrayal"
+                />
+                <StageEditor
+                  v-if="record && (facet === 'portrait' || facet === 'background')"
+                  :key="record.id"
+                  ref="facetEditor"
+                  :asset="{ kind: facet, id: record.id }"
+                />
+                <PluginConfigEditor
+                  v-if="record && facet === 'contacts'"
+                  :key="record.id"
+                  ref="facetEditor"
+                  mode="communication"
+                  scoped-actor
+                  :initial-character="record.id"
+                />
+                <LocationItems
+                  v-if="record && facet === 'items'"
+                  :key="record.id"
+                  ref="facetEditor"
+                  :location-id="record.id"
+                  :records="book.records"
+                  :refresh="refresh"
+                  @open="id => follow('item', id)"
+                />
+                <ItemUses
+                  v-if="record?.kind === 'item'"
+                  :key="record.id + '|' + record.values.locationId + '|' + itemUseVersion"
+                  :id="record.id"
+                  @open="openItemUse"
+                />
+                <RpgRecordFields
+                  v-if="record?.kind === 'item' || (record?.kind === 'character' && facet === 'rpg')"
+                  ref="rpgRecord"
+                  :key="record.id"
+                  :id="record.id"
+                  :kind="record.kind"
+                  :save-record="saveRecordForTrial"
+                  @character="id => choose('character', id, undefined, 'rpg')"
+                  @saved="itemUseVersion++"
+                />
+              </section>
+              <section v-else class="empty-record">
+                <component :is="activeTab.icon" />
+                <h2>还没有{{ sections[section] }}</h2>
+                <button class="primary" v-if="section !== 'slot'" @click="createRecord(section)">
+                  <Plus />新建{{ sections[section] }}
+                </button>
+              </section>
+              <StudioSplitter v-if="record || draftNew" panel="inspector" label="调整对象检查器宽度" />
+              <aside class="studio-inspector object-context" v-if="record || draftNew" aria-label="对象检查器">
+                <h3>
+                  <span><SlidersHorizontal />对象检查器</span><small>{{ sections[section] }}</small>
+                </h3>
+                <details open v-if="record && !draftNew">
+                  <summary>对象信息</summary>
+                  <dl>
+                    <dt>源文件</dt>
+                    <dd>{{ record.file }}</dd>
+                    <template v-if="section === 'character'"
+                      ><dt>控制方式</dt>
+                      <dd>
+                        {{ choiceNames[String(record.values.controllerClass)] ?? record.values.controllerClass }}
+                      </dd></template
+                    >
+                    <template v-if="section === 'location'"
+                      ><dt>初始角色</dt>
+                      <dd>
+                        {{
+                          book.records.filter(r => r.kind === 'character' && r.values.initialLocationId === record?.id)
+                            .length
+                        }}
+                      </dd></template
+                    >
+                  </dl>
+                  <button v-if="section === 'location'" @click="choose('map', record.id)">
+                    <MapPin />在地图中定位
+                  </button>
+                  <p v-if="record.kind === 'character' && form.initialLocationId && !cast.present.has(record.id)">
+                    未加入开局场景。{{
+                      book.sceneMode === 'managed'
+                        ? '若希望玩家能在这里遇见该角色，请在地图上激活地点或加入场景。'
+                        : '请在场景中安排参与角色。'
+                    }}
+                  </p>
+                  <button
+                    v-if="section === 'character' && form.initialLocationId"
+                    @click="choose('map', String(form.initialLocationId))"
+                  >
+                    <MapPin />查看开局地点
+                  </button>
+                </details>
+                <details v-if="dirty" open>
+                  <summary>{{ draftNew ? '新记录' : '未保存字段 · ' + changedFields.length }}</summary>
+                  <p v-if="draftNew">保存后会生成独立的对象 ID。</p>
+                  <template v-else>
+                    <div v-for="field in changedFields" :key="field.key" class="line pending-field">
+                      {{ field.label }}
+                      <button :aria-label="'还原' + field.label" title="还原此字段" @click="revertField(field.key)">
+                        <RotateCcw />
+                      </button>
+                    </div>
+                  </template>
+                </details>
+                <details v-if="linked.length" open>
+                  <summary>关联对象 · {{ linked.length }}</summary>
+                  <button
+                    v-for="link in linked"
+                    :key="link.label + link.record.id"
+                    class="object-link"
+                    @click="follow(link.record.kind, link.record.id)"
+                  >
+                    <small>{{ link.label }}</small
+                    ><span>{{ link.record.name }}</span>
+                  </button>
+                </details>
+                <details v-if="record" :key="record.id" open @toggle="loadReaderRefs">
+                  <summary>引用此对象 · {{ inbound.length + readerRefs.length + actorUses.length }}</summary>
+                  <button
+                    v-for="r in readerRefs"
+                    :key="r.section + r.id"
+                    class="object-link"
+                    @click="choose(r.section, r.id)"
+                  >
+                    <small>{{ sectionLabels[r.section] }}</small
+                    ><span>{{ r.label }}</span>
+                  </button>
+                  <button
+                    v-for="r in actorUses"
+                    :key="[r.activity, r.choice, r.field].join('/')"
+                    class="object-link"
+                    @click="focusActivity(r.activity, r.choice, r.field, r.kind + '/' + r.id)"
+                  >
+                    <small>{{ r.fieldLabel }}</small
+                    ><span>{{ r.source }}</span>
+                  </button>
+                  <button
+                    v-for="r in inbound"
+                    :key="r.kind + r.id + r.field"
+                    class="object-link"
+                    @click="follow(r.kind, r.id, r.field)"
+                  >
+                    <small>{{ sections[r.kind] }} · {{ r.label }}</small
+                    ><span>{{ r.name }}</span>
+                  </button>
+                  <p v-if="!inbound.length && !readerRefs.length && !actorUses.length">暂无引用。</p>
+                </details>
+                <details v-if="lastSave?.changes.length && lastSave.saved.id === record?.id">
+                  <summary>上次保存 · {{ lastSave.changes.length }} 个字段</summary>
+                  <p v-for="c in lastSave.changes" :key="c.field">
+                    {{ fields[lastSave.saved.kind].find(f => f.key === c.field)?.label }} · {{ c.before || '空' }} →
+                    {{ c.after || '空' }}
+                  </p>
+                </details>
+              </aside>
+            </template>
+          </div>
+        </div>
+      </div>
+      <StudioSplitter v-if="expanded" panel="dock" label="调整底部面板高度" />
+      <section class="studio-dock">
+        <nav class="studio-tabs">
+          <button
+            v-for="(label, key) in {
+              console: '控制台与推演',
+              refs: '引用',
+              validation: validation,
+            }"
+            :key="key"
+            :aria-current="expanded && dock === key ? 'page' : undefined"
+            :aria-expanded="expanded && dock === key"
+            @click="expanded && dock === key ? (expanded = false) : showDock(key)"
+          >
+            <component :is="key === 'console' ? SquareTerminal : key === 'refs' ? Link2 : ListChecks" />{{ label }}
+          </button>
+          <button
+            class="collapse-dock"
+            :aria-expanded="expanded"
+            @click="expanded ? (expanded = false) : showDock(dock)"
+          >
+            <component :is="expanded ? ChevronDown : ChevronUp" />{{ expanded ? '收起' : '展开' }}
+          </button>
+        </nav>
+        <div class="dock-scroll" v-show="expanded">
+          <div v-show="dock === 'console'">
+            <div v-if="exportedDirectory" class="export-path">
+              <label for="exported-path">上次导出</label>
+              <input
+                id="exported-path"
+                ref="exportPathInput"
+                readonly
+                :value="exportedDirectory"
+                :title="exportedDirectory"
+                @focus="exportPathInput?.select()"
+              />
+              <button @click="copyExportPath"><Copy />复制路径</button>
+              <button v-if="picker" :disabled="busy" @click="reopenExport"><FolderOpen />打开导出包</button>
+            </div>
+            <p v-if="exportedDirectory">
+              测试用例保留在原工程。如需交付用例，请在原工程的「测试」中选择「导出验收套件」。
             </p>
-          </details>
-        </section></template
-      >
+            <p v-if="previewUrl">
+              <a :href="previewUrl" target="_blank" rel="noopener">打开试玩舞台</a>
+            </p>
+            <div id="studio-issues">
+              <div v-if="conflict">
+                <b>字段发生冲突 · {{ currentFields.find(f => f.key === conflict?.key)?.label ?? conflict.key }}</b>
+                已保存 {{ conflict.current }}　当前输入 {{ conflict.proposed }}
+                <button @click="resolveConflict(true)">保留当前输入</button
+                ><button @click="resolveConflict(false)">采用已保存值</button>
+              </div>
+            </div>
+            <p v-if="historyLines[0]?.failed" role="alert">{{ historyLines[0].text }}</p>
+            <p v-for="(text, i) in simulation" :key="i">{{ text }}</p>
+            <p
+              v-for="(entry, i) in historyLines.slice(historyLines[0]?.failed ? 1 : 0)"
+              :key="i"
+              :class="{ warning: entry.failed }"
+            >
+              {{ entry.text }}
+            </p>
+            <small v-if="!historyLines.length && !simulation.length">就绪 · 修改会在切换视图时保存。</small>
+          </div>
+          <div id="studio-refs" v-show="dock === 'refs'">
+            <template v-if="section !== 'activity'">
+              <button v-for="r in inbound" :key="r.id + r.field" @click="follow(r.kind, r.id, r.field)">
+                {{ sections[r.kind] }} › {{ r.name }} › {{ r.label }}
+              </button>
+              <button v-for="r in readerRefs" :key="r.section + r.id" @click="choose(r.section, r.id)">
+                {{ sectionLabels[r.section] }} › {{ r.label }}
+              </button>
+              <button
+                v-for="r in actorUses"
+                :key="r.activity + '/' + r.choice + '/' + r.field"
+                @click="focusActivity(r.activity, r.choice, r.field, r.kind + '/' + r.id)"
+              >
+                {{ r.source }} › {{ r.fieldLabel }}
+              </button>
+              <button @click="choose('activity')">打开活动画布</button>
+            </template>
+          </div>
+          <div v-show="dock === 'validation'">
+            <div class="line">
+              <button :disabled="busy || testing" @click="verify()">运行全部校验</button>
+              <button v-if="testing" @click="cancellation?.abort()">取消</button>
+              <button :disabled="busy" @click="choose('tests')">编辑测试用例</button>
+              <span role="status">{{ testMessage }}</span
+              ><b v-if="stale" class="warning">已过期，请重新运行</b>
+            </div>
+            <p>
+              <b>开局冲突 · {{ problems }}</b
+              >　静态校验 · {{ !testReport ? '未完成' : testReport.built ? '通过' : '失败' }} {{ testReport?.notice }}
+            </p>
+            <OpeningLocationIssues :issues="locationIssues" :bindings="bindingIssues" @locate="locateOpeningField" />
+            <button v-if="problems" @click="showOpeningIssues">定位开局问题</button>
+            <p v-for="(d, i) in testReport?.diagnostics" :key="i" class="warning">
+              {{ d.file }}{{ d.jsonPointer }} {{ d.code }} {{ d.message }} {{ d.suggestion }}
+            </p>
+            <template v-if="testReport">
+              <p v-if="testReport.built && !testReport.cases.length">
+                仅完成静态校验。还没有自动化用例，可在“测试”中添加发言、移动或交互步骤。
+              </p>
+              <p v-else>
+                <b>用例 · {{ testReport.cases.length }}</b
+                >　<span v-for="(n, key) in testReport.summary" :key="key">{{ outcomes[key] }} {{ n }}　</span>
+              </p>
+              <div v-for="row in testReport.cases" :key="row.id">
+                <p :class="{ warning: row.status !== 'passed' }">
+                  <button
+                    :title="'打开「' + row.title + '」'"
+                    :disabled="busy"
+                    @click="
+                      locateTest(
+                        row.id,
+                        row.blockedAt ?? row.assertions.find(a => !a.ok)?.stepIndex ?? 0,
+                        row.blockedAt === undefined ? row.assertions.find(a => !a.ok) : undefined,
+                      )
+                    "
+                  >
+                    查看用例
+                  </button>
+                  <span :title="row.id">{{ row.title }}</span> · {{ outcomes[row.status] }} · {{ row.executedSteps }} /
+                  {{ row.plannedSteps }} 步 · {{ row.durationMs }} ms
+                  {{
+                    row.reason === 'no-assertions'
+                      ? '没有有效断言'
+                      : row.reason === 'unexpected-step-error'
+                        ? '第 ' + ((row.blockedAt ?? 0) + 1) + ' 步意外中断'
+                        : row.reason
+                  }}
+                  {{ row.stepError }}
+                  <span v-for="(n, actor) in row.unusedNpcPlans" :key="actor">
+                    · {{ actor }} 未消费 {{ n }} 条计划</span
+                  >
+                  <span v-for="check in row.checks.filter(c => c.reason === 'plan-action-unavailable')" :key="check.id">
+                    · {{ check.id }} 行动不可用</span
+                  >
+                </p>
+                <p
+                  v-for="a in row.assertions.filter(a => !a.ok)"
+                  :key="a.stepIndex + '-' + a.assertionIndex"
+                  class="warning"
+                >
+                  <button
+                    :title="'定位到「' + row.title + '」第 ' + (a.stepIndex + 1) + ' 步'"
+                    :disabled="busy"
+                    @click="locateTest(row.id, a.stepIndex, a)"
+                  >
+                    定位
+                  </button>
+                  第 {{ a.stepIndex + 1 }} 步 · {{ describeAssertion(a, testCharacters) }}
+                </p>
+              </div>
+            </template>
+          </div>
+        </div>
+      </section>
+      <footer class="studio-status" role="status">
+        <span :class="{ warning: !!error || pending }"
+          ><AlertTriangle v-if="error" /><Check v-else-if="!pending && notice" />{{
+            busy || activity?.busy
+              ? '正在处理…'
+              : error ||
+                (pending
+                  ? '有未保存修改 · Ctrl+S 保存'
+                  : notice ||
+                    (section === 'activity' && activity?.current
+                      ? '拖动标题移动节点，从输出圆点拖到目标节点连线'
+                      : section === 'map'
+                        ? '拖动空白处平移，滚轮缩放，拖动角色可调整开局地点'
+                        : '就绪'))
+          }}</span
+        >
+        <small :title="book.packId">{{ book.title }} · {{ sectionLabels[section] }}</small>
+      </footer>
     </div>
   </main>
 </template>
 <style scoped>
-.workbook {
-  color-scheme: light;
-  --work-ink: #202020;
-  --work-muted: #626262;
-  --work-line: #dedede;
-  --work-mono: Consolas, 'SFMono-Regular', monospace;
-  --primary: var(--work-ink);
-  min-height: 100vh;
-  display: flex;
-  flex-direction: column;
-  background: #f3f3f3;
-  color: #2f2f2f;
-  font:
-    14px/1.55 'Source Sans 3',
-    'Microsoft YaHei UI',
-    sans-serif;
-}
-.mast,
-.title,
 .tools,
+.title,
 .entry {
   display: flex;
-  gap: 10px;
-  align-items: center;
-}
-.mast {
-  background: #fff;
-  border-bottom: 1px solid #ccc;
-  padding: 8px 20px;
-  gap: 18px;
-}
-.brand,
-.mast .tools button,
-.register-heading button {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-}
-.brand {
-  color: #222;
-  white-space: nowrap;
-  gap: 10px;
-}
-.brand b {
-  font:
-    700 21px Georgia,
-    serif;
-  letter-spacing: -1px;
-}
-.brand span {
-  font-size: 12px;
-  color: #5e5e5e;
-  border-left: 1px solid #ccc;
-  padding-left: 9px;
-}
-.workbook .mast .project-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: left;
-  border: 0;
-  background: transparent;
-  color: #5a5a5a;
-  font-size: 13px;
-}
-.mast .tools {
-  margin-left: auto;
-  gap: 3px;
-}
-.mast .tools button:not(.primary) {
-  background: transparent;
-  border-color: transparent;
-}
-.mast .tools button:not(.primary):hover,
-.workbook .project-name:hover {
-  background: #f2f2f2;
-  color: var(--work-ink);
-}
-.mast .tools .primary {
-  margin-left: 4px;
-  font-weight: 650;
-}
-
-.workbook button,
-.workbook input,
-.workbook select,
-.workbook textarea {
-  font: inherit;
-}
-.workbook button {
-  cursor: pointer;
-  border: 1px solid #c5c5c5;
-  border-radius: 4px;
-  padding: 7px 12px;
-  background: #fff;
-  color: #3b3b3b;
-}
-.workbook button:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-.workbook .primary {
-  background: var(--work-ink);
-  color: #fff;
-  border-color: var(--work-ink);
-}
-.workbook :focus-visible {
-  outline: 2px solid #444;
-  outline-offset: 2px;
-}
-.desk {
-  display: grid;
-  flex: 1;
-  min-height: 0;
-  grid-template-columns: clamp(162px, 16vw, 212px) clamp(208px, 20vw, 290px) minmax(0, 1fr);
-}
-.directory {
-  padding: 21px 10px;
-  border-right: 1px solid #d1d1d1;
-  background: #f3f3f3;
-  min-width: 0;
-}
-.directory-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  color: #656565;
-  font-size: 12px;
-  font-weight: 650;
-  padding: 0 8px 13px;
-}
-.directory .mobile-toggle {
-  display: none;
-}
-.workbook .directory-problems {
-  width: 100%;
-  display: flex;
-  justify-content: space-between;
-  color: #9b2020;
-  background: none;
-  border: 0;
-  border-top: 1px solid #ccc;
-  margin-top: 16px;
-  padding-top: 10px;
-}
-.nav-group {
-  margin-bottom: 4px;
-}
-.group-heading {
-  display: flex;
-  align-items: center;
-  border-radius: 4px;
-}
-.group-heading:has([aria-current='page']) {
-  background: #dfdfdf;
-  box-shadow: inset 3px 0 var(--work-ink);
-}
-.nav-group:has(.child-links [aria-current='page']) .group-heading button:first-child,
-.directory .group-heading button[aria-current='page'] {
-  color: var(--work-ink);
-  font-weight: 700;
-}
-.directory .group-heading button,
-.directory .child-links button {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  text-align: left;
-  background: transparent;
-  border: 0;
-}
-.group-heading button:first-child {
-  flex: 1;
-  font-weight: 550;
-  padding: 9px 10px;
-}
-.directory .disclosure {
-  padding: 9px 6px;
-  color: #666;
-}
-.disclosure[aria-expanded='false'] svg {
-  transform: rotate(-90deg);
-}
-.child-links {
-  margin: 4px 5px 10px 15px;
-  padding-left: 7px;
-  border-left: 1px solid #ccc;
-}
-.directory .child-links button {
-  width: 100%;
-  justify-content: space-between;
-  padding: 5px 7px;
-  font-size: 13px;
-}
-.directory .child-links button[aria-current='page'] {
-  background: #dfdfdf;
-  box-shadow: inset 2px 0 var(--work-ink);
-  font-weight: 650;
-}
-.child-links button:hover,
-.group-heading:not(:has([aria-current='page'])):hover {
-  background: #e7e7e7;
-}
-.register,
-.inspector {
-  min-width: 0;
-}
-.register {
-  border-right: 1px solid #d5d5d5;
-  padding: 22px 13px;
-  background: #fafafa;
-}
-.register-heading,
-.title {
-  display: flex;
-  justify-content: space-between;
   align-items: center;
   gap: 8px;
 }
-.register-heading h2 {
-  font-size: 18px;
-  line-height: 1.35;
-  font-weight: 700;
-  margin: 0;
+.tools select {
+  max-width: 180px;
 }
-.register-heading h2 small {
-  font-size: 12px;
-  margin-left: 3px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
+.title .tools {
+  justify-content: flex-end;
 }
-.workbook .register-heading button {
-  font-size: 12px;
-  padding: 4px 7px;
+.record-actions {
+  flex-wrap: wrap;
+}
+.export-path {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 4px 0;
+}
+.export-path input {
+  flex: 1 1 220px;
+  min-width: 0;
+  width: auto;
+  font: 12px var(--work-mono);
+}
+.title .tools button {
   white-space: nowrap;
 }
-.workbook .record-search {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  background: white;
-  border: 1px solid #ccc;
-  border-radius: 4px;
-  padding: 0 7px;
-  margin: 14px 0 5px;
-  color: #777;
+.title small button {
+  margin-inline-start: 4px;
 }
-.workbook .record-search input {
-  border: 0;
-  background: none;
-  padding: 7px 0;
-  min-width: 0;
+.empty-record {
+  width: 100%;
+  display: grid;
+  gap: 12px;
+  align-content: center;
+  justify-items: center;
+  color: var(--work-muted);
+}
+.empty-record > .lucide {
+  width: 28px;
+  height: 28px;
+}
+.object-context dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 18px;
+  margin: 10px 0;
+}
+.object-context dt,
+.object-context p {
+  color: var(--work-muted);
+  font-size: 12px;
+}
+.object-context dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.object-context .pending-field {
+  justify-content: space-between;
+}
+.workbook .object-link {
+  display: grid;
+  width: 100%;
+  grid-template-columns: minmax(60px, 38%) 1fr;
+  gap: 8px;
+  text-align: left;
+  align-items: center;
+  overflow-wrap: anywhere;
 }
 .inspector {
+  min-width: 0;
   padding: clamp(22px, 2.7vw, 44px);
-  background: white;
+  background: var(--panel);
   container-type: inline-size;
 }
 .inspector .title {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
   border-bottom: 1px solid var(--work-line);
   padding-bottom: 17px;
   margin-bottom: 18px;
@@ -1396,13 +2049,11 @@ onMounted(() => {
   padding-bottom: 0;
   margin-bottom: 14px;
 }
-.title small,
-.rows small {
+.title small {
   font: 12px/1.5 var(--work-mono);
   overflow-wrap: anywhere;
 }
-.title > div,
-.rows b {
+.title > div {
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -1411,7 +2062,7 @@ onMounted(() => {
   margin-top: 5px;
 }
 .title h1 {
-  font-size: clamp(26px, 2.5vw, 36px);
+  font-size: 20px;
   font-weight: 700;
   letter-spacing: -0.025em;
   margin: 0;
@@ -1424,66 +2075,17 @@ onMounted(() => {
   border-bottom: 1px solid #d4d4d4;
   margin: 0 0 22px;
 }
-.workbook .facet-nav button {
-  border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  background: transparent;
-  padding: 8px 10px;
-  color: #666;
-}
-.workbook .facet-nav button[aria-pressed='true'] {
-  border-color: #252525;
-  color: #222;
-  font-weight: 650;
-}
 .inspector > form,
 .inspector > .opening-members,
 .inspector > .placed {
   max-width: 52rem;
-}
-.rows {
-  margin-top: 12px;
-}
-.rows button {
-  display: grid;
-  text-align: left;
-  width: 100%;
-  border: 0;
-  border-bottom: 1px solid #dfdfdf;
-  border-radius: 0;
-  background: transparent;
-  gap: 2px;
-  padding: 10px 12px;
-}
-.rows button:hover {
-  background: #f0f0f0;
-}
-.rows button[aria-pressed='true'] {
-  background: #e6e6e6;
-  box-shadow: inset 3px 0 var(--work-ink);
-}
-.rows b {
-  font-size: 15px;
-  font-weight: 600;
-}
-.rows button[aria-pressed='true'] b {
-  font-weight: 700;
-}
-.workbook small,
-.workbook em {
-  color: #636363;
 }
 .workbook em {
   font-size: 12px;
   font-style: normal;
   margin-left: 5px;
 }
-.inspector,
-.dialog,
-.entry button {
-  background: #fff;
-}
+
 .title {
   justify-content: space-between;
 }
@@ -1516,7 +2118,7 @@ onMounted(() => {
 }
 .field em.required {
   font-weight: 600;
-  color: #404040;
+  color: var(--work-ink);
 }
 .field-control {
   min-width: 0;
@@ -1529,12 +2131,7 @@ onMounted(() => {
 .record-actions {
   margin-top: 14px;
 }
-.record-actions .primary:disabled {
-  color: #5d5d5d;
-  background: #ededed;
-  border-color: #d5d5d5;
-  opacity: 1;
-}
+
 @container (min-width: 520px) {
   .field {
     display: grid;
@@ -1547,16 +2144,8 @@ onMounted(() => {
   }
 }
 
-.workbook input,
-.workbook select,
-.workbook textarea {
-  box-sizing: border-box;
+.workbook :is(input, select, textarea) {
   width: 100%;
-  padding: 8px 10px;
-  border: 1px solid #c3c3c3;
-  border-radius: 4px;
-  background: #fff;
-  color: #2f2f2f;
 }
 .field input[type='search'] {
   margin-bottom: 4px;
@@ -1572,30 +2161,13 @@ onMounted(() => {
   min-width: 100px;
 }
 .workbook details {
-  border-top: 1px solid #dbdbdb;
+  border-top: 1px solid var(--work-line);
   margin-top: 16px;
   padding-top: 10px;
 }
 .workbook summary {
   cursor: pointer;
   font-weight: 600;
-}
-.activities {
-  grid-column: 2/-1;
-  min-width: 0;
-}
-.save-status,
-.alert {
-  padding: 10px 24px;
-  margin: 0;
-}
-.alert {
-  background: #fff5f5;
-  color: #912020;
-  border-inline-start: 3px solid #ae3030;
-}
-.save-status {
-  background: #ebebeb;
 }
 .home,
 .dialog {
@@ -1609,6 +2181,9 @@ onMounted(() => {
   margin-bottom: 24px;
 }
 .entry button {
+  display: flex;
+  align-items: center;
+  gap: 14px;
   flex: 1;
   text-align: left;
   padding: 22px;
@@ -1620,8 +2195,23 @@ onMounted(() => {
 .entry b {
   font-size: 20px;
 }
+.entry b {
+  margin-bottom: 5px;
+}
 .entry span {
-  margin-top: 10px;
+  font-size: 13px;
+}
+.entry .lucide {
+  width: 24px;
+  height: 24px;
+  color: var(--accent);
+}
+.dialog #folder-hint {
+  color: var(--work-muted);
+  font-size: 12px;
+}
+.dialog form > button {
+  margin-top: 14px;
 }
 .dialog .close {
   float: right;
@@ -1638,114 +2228,14 @@ onMounted(() => {
 .transcript b {
   margin-right: 6px;
 }
-.mast {
-  flex-wrap: wrap;
-}
-.workbook > .mast {
-  flex-shrink: 0;
-}
-@media (min-width: 861px) {
-  .workbook:has(.desk:not(.flow)):not(:has(.dialog)) {
-    height: 100dvh;
-    min-height: 0;
-  }
-  .desk:not(.flow) {
-    grid-template-rows: minmax(0, 1fr);
-  }
-  .desk:not(.flow) > * {
-    overflow: auto;
-    scrollbar-gutter: stable;
-  }
-}
-@media (max-width: 860px) {
-  .desk:not(.flow) {
-    grid-template-columns: minmax(170px, 28%) minmax(0, 1fr);
-    align-content: start;
-  }
-  .directory {
-    grid-column: 1/-1;
-    padding: 7px 14px;
-    border-bottom: 1px solid #ccc;
-  }
-  .directory-head {
-    padding: 0;
-  }
-  .directory .mobile-toggle {
-    display: inline-flex;
-    gap: 7px;
-    align-items: center;
-    background: #fff;
-  }
-  .directory:not(.expanded) .work-groups {
-    display: none;
-  }
-  .work-groups {
-    margin-top: 10px;
-  }
-  .activities {
-    grid-column: 1/-1;
-  }
-  .workbook .mast {
-    gap: 8px;
-    padding: 8px 12px;
-  }
-  .mast .project-name {
-    display: none;
-  }
-}
-@media (max-width: 570px) {
-  .desk:not(.flow) {
-    display: block;
-  }
-  .register,
-  .inspector {
-    padding: 14px;
-  }
-  .register {
-    border-right: 0;
-    border-bottom: 1px solid #ccc;
-  }
-  .rows {
-    max-height: 142px;
-    overflow: auto;
-  }
+
+@media (max-width: 680px) {
   .entry {
-    align-items: stretch;
     flex-direction: column;
+    align-items: stretch;
   }
-  .mast .tools {
-    margin-left: 0;
+  .inspector {
+    padding: 12px;
   }
-  .workbook .mast .tools button {
-    padding: 5px 7px;
-    font-size: 12px;
-  }
-}
-.desk.flow {
-  display: block;
-  min-height: 100dvh;
-}
-.flow .activities {
-  width: 100%;
-}
-.workbook .player-role {
-  display: inline-block;
-  background: #454545;
-  color: #fff;
-  border-radius: 3px;
-  padding: 1px 5px;
-  margin-inline-start: 3px;
-  vertical-align: 1px;
-  font-size: 11px;
-  font-weight: 500;
-}
-.workbook .location-warning {
-  color: #9b2020;
-  font-size: 12px;
-}
-.workbook select[aria-invalid='true'] {
-  border-color: #ae3030;
-  outline-color: #ae3030;
-  color: #9b2020;
 }
 </style>

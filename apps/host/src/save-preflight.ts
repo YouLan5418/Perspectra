@@ -1,3 +1,9 @@
+import {
+  readPragmaInteger,
+  WORLD_APPLICATION_ID,
+  WORLD_SCHEMA_VERSION,
+  supportsNoticeSchema,
+} from '@perspectra/core/store'
 import { currentWorldDirectory } from './tail-storage.ts'
 import { existsSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -22,6 +28,14 @@ export async function preflightSave(packPath: string, dataDirectory: string): Pr
   }
   const database = new DatabaseSync(databasePath, { readOnly: true })
   try {
+    if (readPragmaInteger(database, 'application_id') !== WORLD_APPLICATION_ID)
+      throw new Error('存档数据库标识不符，请选择 Perspectra 世界存档。')
+    const version = readPragmaInteger(database, 'user_version')
+    if (version < 1) throw new Error('存档数据库版本无效，请检查存档或恢复备份。')
+    if (version > WORLD_SCHEMA_VERSION && !supportsNoticeSchema(database, version))
+      throw new Error(
+        `该存档来自更新版本的 Perspectra（数据库版本 ${version}，当前支持 ${WORLD_SCHEMA_VERSION}），请升级后再打开。`,
+      )
     const branches = database.prepare('SELECT COUNT(*) AS count FROM branches').get() as { count: number }
     if (branches.count !== 1) throw new Error('当前桌面版只支持单分支存档。')
     const rows = database
@@ -33,7 +47,16 @@ export async function preflightSave(packPath: string, dataDirectory: string): Pr
       )
       .all() as Array<{ manifest_json: string }>
     if (rows.length !== 1) throw new Error('存档中缺少唯一的已激活世界。')
-    const manifest = JSON.parse(rows[0]!.manifest_json) as { contentPack?: { packHash?: string } }
+    const manifest = JSON.parse(rows[0]!.manifest_json) as {
+      schemaVersion?: number
+      contentPack?: { packHash?: string }
+    }
+    if (manifest?.schemaVersion !== 10)
+      throw new Error(
+        typeof manifest?.schemaVersion === 'number' && manifest.schemaVersion > 10
+          ? '存档世界清单版本过高，请升级 Perspectra 后再打开。'
+          : '存档世界清单版本已退役或无效，请使用原版本打开。',
+      )
     if (manifest.contentPack?.packHash !== pack.packHash) {
       throw new Error('所选世界包与存档中的世界不一致；请选回原世界包或创建新存档。')
     }

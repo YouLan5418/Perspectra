@@ -1,5 +1,6 @@
 import { zstdCompressSync, zstdDecompressSync, constants } from 'node:zlib'
-import { mkdirSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, closeSync, fsyncSync, openSync, existsSync, unlinkSync, linkSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { canonicalizeWorldJson, type WorldJsonObject, type WorldJsonValue } from '@perspectra/sdk/contracts'
@@ -40,6 +41,25 @@ export function openOwnedDatabase(path: string, applicationId: number, schema: s
   return openMigratedDatabase(path, applicationId, [{ version: SCHEMA_VERSION, sql: schema }])
 }
 
+// 在写事务前备份已提交的 WAL 和主库，取得写锁后再检查源库是否发生变化。
+function backupBeforeMigration(db: DatabaseSync, path: string, target: number) {
+  const base = path + '.pre-v' + target + '.bak'
+  const temp = base + '.' + randomUUID() + '.tmp'
+  try {
+    db.prepare('VACUUM INTO ?').run(temp)
+    const fd = openSync(temp, 'r+')
+    try {
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+    // 迁移失败后重试也不覆盖前一次备份。
+    linkSync(temp, existsSync(base) ? base + '.' + randomUUID() : base)
+  } finally {
+    if (existsSync(temp)) unlinkSync(temp)
+  }
+}
+
 /** Open an owned database and apply a contiguous, forward-only migration sequence atomically. */
 export function openMigratedDatabase(
   path: string,
@@ -75,8 +95,24 @@ export function openMigratedDatabase(
     db.exec('PRAGMA foreign_keys = ON')
     // Opening an already initialized database does not need the writer lock or a commit.
     if (existingApplicationId === applicationId && existingVersion === targetVersion) return db
+    const needsBackup = path !== ':memory:' && existingVersion > 0 && existingVersion < targetVersion
+    const sourceVersion = () => db.prepare('PRAGMA data_version').get()!.data_version
+    const before = needsBackup ? sourceVersion() : undefined
+    if (needsBackup) backupBeforeMigration(db, path, targetVersion)
     db.exec('BEGIN IMMEDIATE')
     try {
+      if (needsBackup) {
+        if (sourceVersion() !== before || readPragmaInteger(db, 'user_version') !== existingVersion)
+          throw new Error('数据库版本已变化，请重新打开。')
+        if (
+          applicationId === WORLD_APPLICATION_ID &&
+          existingVersion < 20 &&
+          targetVersion >= 20 &&
+          db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='world_reaction_cycles'").get() &&
+          db.prepare('SELECT 1 FROM world_reaction_cycles LIMIT 1').get()
+        )
+          throw new Error('存档含已退役的角色反应周期，无法安全迁移。已备份并保留原库，请使用原版本打开。')
+      }
       db.exec(`PRAGMA application_id = ${applicationId}`)
       for (const migration of migrations) {
         if (migration.version <= existingVersion) continue

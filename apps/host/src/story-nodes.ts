@@ -18,7 +18,12 @@ import type { WorldAddress } from '@perspectra/sdk/contracts'
 import { worldAddressKey } from '@perspectra/sdk/contracts'
 import { PLUGIN_SET_FILE, writePluginSet, type PluginSetRecord } from './runtime/plugin-set.ts'
 
+export function checkStoryVersion(version: unknown) {
+  if (typeof version === 'number' && version > 1) throw new Error('故事节点版本过高，请升级 Perspectra 后再打开。')
+  if (version !== undefined && version !== 1) throw new Error('故事节点版本字段损坏。')
+}
 export interface StoryNode {
+  schemaVersion?: 1
   id: string
   title: string
   createdAt: string
@@ -53,7 +58,9 @@ export function readStoryNodes(directory: string): StoryNode[] {
     .map(id => {
       storyId(id)
       const node = JSON.parse(readFileSync(join(root, id, 'node.json'), 'utf8')) as StoryNode
+      checkStoryVersion(node?.schemaVersion)
       if (
+        !node ||
         node.id !== id ||
         typeof node.title !== 'string' ||
         typeof node.createdAt !== 'string' ||
@@ -106,6 +113,7 @@ export async function saveStoryNode(
     const previous = readStoryNodes(logicalDirectory).at(-1)
     const position = readStoryPosition(temporary, key, previous, previous && join(root, previous.id))
     node = {
+      schemaVersion: 1,
       id,
       title: title.trim(),
       createdAt: new Date().toISOString(),

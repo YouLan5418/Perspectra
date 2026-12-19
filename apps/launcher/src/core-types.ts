@@ -53,6 +53,7 @@ export interface CoreSnapshot {
     bundled?: Record<string, PackRolePresets>
   }
   preferences?: {
+    memoryNone?: boolean
     largeText: boolean
     theme?: 'system' | 'light' | 'dark'
     reading?: ReadingPreferences

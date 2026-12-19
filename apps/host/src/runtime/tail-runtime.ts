@@ -12,6 +12,7 @@ import {
   ownStoryline,
   readTailSelection,
   retireTailBase,
+  retireTailResults,
   restoreTail,
   type TailBase,
   type TailRecord,
@@ -463,7 +464,8 @@ export class TailRoundRuntime {
     const finishInput = this.#runtime.beginPlayerInput()
     const roundId = randomUUID(),
       base = randomUUID()
-    const previous = this.#selection.tail ?? this.#retryBase
+    const previousTail = this.#selection.tail
+    const previous = previousTail ?? this.#retryBase
     let unused: Awaited<ReturnType<WorldHostCore['snapshotRound']>> | undefined
     try {
       if ((await this.#runtime.state()).paused) throw new HostBusyError('请先恢复 NPC。')
@@ -520,9 +522,10 @@ export class TailRoundRuntime {
           previous.headSeq === before.headSeq &&
           previous.tick === before.tick
         )
-          this.#deferRetirement(() =>
-            retireTailBase(this.options.dataDirectory, previous, this.#selection, this.address),
-          )
+          this.#deferRetirement(() => {
+            if (retireTailBase(this.options.dataDirectory, previous, this.#selection, this.address) && previousTail)
+              retireTailResults(this.options.dataDirectory, previousTail, this.#selection, this.address)
+          })
         if (!result.error && !this.#closed) this.#runtime.prepareNextRound()
       }
       return result
@@ -730,6 +733,7 @@ export class TailRoundRuntime {
         resolve(this.options.dataDirectory, directory),
         tail.baseDigest,
       )
+      durableJson(join(this.options.dataDirectory, directory, '.managed-result.json'), { version })
       this.#runtime.inheritCreatorBase(tail.base, directory)
       const feed = this.#candidateFeed()
       const candidateOptions = {

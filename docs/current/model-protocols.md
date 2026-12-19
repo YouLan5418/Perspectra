@@ -6,7 +6,9 @@
 
 例如让普通角色使用 Flash、重要角色 Claude 使用更强模型：先添加两条连接，在实例“模型 → 修改”设置默认决策模型，再在“按角色单独设置”取消 Claude 的“跟随默认”，选择另一连接和模型。记忆整理默认跟随该角色的决策模型；取消对应勾选后可单独选择。保存并重新启动生效，游戏详情显示“另有 N 个角色单独配置”。模型选择不支持角色组；角色组仍只用于预设。
 
-Launcher 设置窗口（右上角 ⚙）的“模型接口”管理多条模型连接，每条连接记住名称、协议和完整接口地址，可以“查看模型”列出该接口当前可用的模型；本局抽屉的“模型”页从这些连接里选模型，不再重填协议和地址。API Key 按连接存入 Windows 凭据管理器，重启 Launcher 后仍在；它不写入 `launcher.json`、实例配置或分享文件，只在列模型、测试连接和启动游戏时由桌面壳读取并随请求传给 Node 后端。“测试连接”与游戏走同一条 pi-ai 流式通道，所以也能发现接口不支持流式的问题。
+Launcher 设置窗口（右上角 ⚙）的“模型接口”管理多条模型连接，每条连接记住名称、协议和规范化的接口地址，可以“查看模型”列出该接口当前可用的模型；本局抽屉的“模型”页从这些连接里选模型，不再重填协议和地址。API Key 按连接存入 Windows 凭据管理器，重启 Launcher 后仍在；它不写入 `launcher.json`、实例配置或分享文件，只在列模型、测试连接和启动游戏时由桌面壳读取并随请求传给 Node 后端。“测试连接”与游戏走同一条 pi-ai 流式通道，所以也能发现接口不支持流式的问题。
+
+可以填完整地址，也可选厂商预设或填基址。OpenAI 兼容的根地址补全 `/v1/chat/completions`，已有 `/v1` 时仅补全操作路径。Anthropic 根地址补全 `/v1/messages`。Google 根地址默认使用 `/v1beta/models`，请求时按模型选择补全。
 
 列模型的地址由完整请求地址推导：OpenAI 兼容把末尾 `/chat/completions` 换成 `/models`；Anthropic 把 `/messages` 换成 `/models` 并跟随分页；Google 取 `/models/模型:generateContent` 前的 `/models` 并只保留支持 `generateContent` 的模型。网关不提供列表时会提示失败，仍可直接输入模型标识。
 
@@ -16,7 +18,7 @@ Launcher 设置窗口（右上角 ⚙）的“模型接口”管理多条模型�
 | Anthropic Messages | `https://api.anthropic.com/v1/messages` | `anthropic-messages` | x-api-key |
 | Google Gemini | `https://generativelanguage.googleapis.com/v1beta/models/模型标识:generateContent` | `google-generative-ai` | x-goog-api-key |
 
-DeepSeek 官方填 `https://api.deepseek.com/chat/completions`（OpenAI 兼容）或 `https://api.deepseek.com/anthropic/v1/messages`（Anthropic）；Ollama 填 `http://127.0.0.1:11434/v1/chat/completions`。pi-ai 需要 SDK 式的基础地址，适配层按协议去掉末尾操作路径；Anthropic 须以 `/v1/messages` 结尾，保存连接时就拒绝其他路径，避免保存成功后才在调用时失败。Google 的实际 URL 模型段以模型标识字段为准；地址中不允许 API Key 查询参数。Google 只支持 Developer API 的 API Key 认证，没有接入 Vertex AI / OAuth；Google 协议的连接必须填写 Key。
+DeepSeek 官方填 `https://api.deepseek.com/chat/completions`（OpenAI 兼容）或 `https://api.deepseek.com/anthropic/v1/messages`（Anthropic）；Ollama 填 `http://127.0.0.1:11434/v1/chat/completions`。pi-ai 需要 SDK 式的基础地址，适配层按协议去掉末尾操作路径；Anthropic 补全后须以 `/v1/messages` 结尾，保存连接时就拒绝其他路径，避免保存成功后才在调用时失败。Google 的实际 URL 模型段以模型标识字段为准；地址中不允许 API Key 查询参数。Google 只支持 Developer API 的 API Key 认证，没有接入 Vertex AI / OAuth；Google 协议的连接必须填写 Key。
 
 源码网页入口不读取 Launcher 配置，由环境变量拼出一个默认目标：`PERSPECTRA_MODEL_ENDPOINT`（完整地址）、`PERSPECTRA_MODEL`、可选 `PERSPECTRA_MODEL_PROTOCOL=openai|anthropic|google`（默认 openai）、`PERSPECTRA_MODEL_API_KEY`、`PERSPECTRA_THINKING_LEVEL`。地址或模型缺失时直接报错，不再回退到内置默认地址。Launcher 启动游戏时只传 `PERSPECTRA_ROLE_MODELS`（全部解析后的目标，不含 Key）与 `PERSPECTRA_MODEL_KEYS`（仅被引用到的连接 Key），游戏进程读取后立即从环境删除 Key。
 

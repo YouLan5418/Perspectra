@@ -19,7 +19,7 @@ export type RecordSummary = Omit<CreatorRecord, 'data'>
 interface BuildInput {
   history: CreatorHistoryItem[]
   records: RecordSummary[]
-  /** 已读取正文的记录；仅 request / action 会被主动读取，用于落位和思考展示。 */
+  /** 当前页面已读取的正文，用于关联行动和展示处理过程。 */
   details: Record<string, CreatorRecord>
   names: NameTables
   /** 时间线把行动记录（裁定耗时）与已提交裁定事件分在不同泳道，两者都保留。 */
@@ -51,7 +51,7 @@ export function actionLabel(action: Record<string, unknown> | null, names: NameT
         : ''
   const spoken = segmentsText(expressionSegments(parameters))
   const tail = destination || (spoken ? `“${spoken.slice(0, 40)}”` : '')
-  return tail ? `${type} · ${tail}` : type
+  return tail ? `${ACTION_VERB[type] ?? type} · ${tail}` : type
 }
 
 const ACTIVITY_OPERATION: Record<string, string> = {
@@ -71,20 +71,49 @@ const ACTION_VERB: Record<string, string> = {
 }
 
 /** 观察正文 → 一句人读摘要：对白、移动、结果说明依次优先，原始结构留给详情面板。 */
-function observationSummary(content: Record<string, unknown>, names: NameTables): string {
+export function observationSummary(content: Record<string, unknown>, names: NameTables): string {
   if (text(content.contentVisibility) === 'occurrence_only') return '只知道发生了一次互动，看不到内容'
   const actor = shorten(text(content.actorId), names.characters)
-  const spoken = segmentsText(expressionSegments(content.speech))
+  const speech = content.speech ?? (content.actionType === 'speak' ? content : undefined)
+  const spoken = segmentsText(expressionSegments(speech))
   if (spoken) return `${actor ? `${actor} 说：` : ''}${spoken}`
   const movement = asRecord(content.movement)
-  if (text(movement.toLocationId))
-    return `${shorten(text(movement.characterId), names.characters) || actor} 移动到 ${shorten(text(movement.toLocationId), names.locations)}`
+  const who = shorten(text(movement.characterId), names.characters) || actor
+  const from = shorten(text(movement.fromLocationId), names.locations)
+  const to = shorten(text(movement.toLocationId), names.locations)
+  if (from || to) {
+    const move = from && to ? `从${from}移动到${to}` : from ? `离开${from}` : `到达${to}`
+    return [who, move].filter(Boolean).join(' ')
+  }
   const description = text(content.resultDescription).trim()
   const actionType = text(content.actionType)
   const verb = ACTION_VERB[actionType] ?? actionType
   if (description) return [actor && verb ? `${actor} ${verb}` : actor, description].filter(Boolean).join('：')
   const fallback = readable(content)
+  if (verb && (!fallback || fallback.startsWith('{'))) {
+    const place = shorten(text(content.locationId), names.locations)
+    return [actor, verb, place, text(content.reason)].filter(Boolean).join(' · ')
+  }
   return fallback ? inlineJson(fallback, 140) : ''
+}
+
+/** 物品的初始地点、保管变更和随人移动分开描述。 */
+export function entityChangeSummary(item: CreatorHistoryItem, names: NameTables): string {
+  const change = item.entityChange
+  if (!change) return ''
+  const { before, after } = change
+  if (change.followsHolder) {
+    const to = shorten(text(asRecord(item.event.data).toLocationId), names.locations)
+    const who = shorten(before?.holderId, names.characters) || '保管者'
+    return to ? `随${who}移动到${to}` : `随${who}移动`
+  }
+  const position = (state: NonNullable<typeof after>) =>
+    state.holderId
+      ? `由${shorten(state.holderId, names.characters)}保管`
+      : shorten(state.locationId, names.locations) || '地点未知'
+  if (!after) return '已移除'
+  if (!before) return `初始登记 · ${position(after)}`
+  return position(before) === position(after) ? position(after) : `${position(before)} → ${position(after)}`
 }
 
 function speakAudience(item: CreatorHistoryItem): string {
@@ -100,7 +129,7 @@ function speakAudience(item: CreatorHistoryItem): string {
 }
 
 /** 已提交事件 → 轨迹条目。事件只有逻辑 tick 与序号，不补造墙钟时间。 */
-function eventNode(item: CreatorHistoryItem, names: NameTables): TraceNode {
+function eventNode(item: CreatorHistoryItem, names: NameTables, sceneLocations: Map<string, string>): TraceNode {
   const event = item.event
   const data = asRecord(event.data)
   const value = asRecord(data.value)
@@ -117,6 +146,7 @@ function eventNode(item: CreatorHistoryItem, names: NameTables): TraceNode {
     actionId: item.actionId ?? undefined,
   }
 
+  if (event.eventType === 'scene.upsert') sceneLocations.set(text(data.sceneId), text(value.locationId))
   switch (event.eventType) {
     case 'character.speak':
       return {
@@ -174,6 +204,19 @@ function eventNode(item: CreatorHistoryItem, names: NameTables): TraceNode {
         summary: `${text(data.actionType) || '行动'} 未通过校验`,
         detail: text(data.reason),
       }
+    case 'scene.member_joined':
+    case 'scene.member_left':
+      return {
+        ...base,
+        key: `e${event.seq}`,
+        kind: 'event',
+        characterId: actorId,
+        statusKey: 'committed',
+        statusLabel: '已提交',
+        tone: 'muted',
+        summary: event.eventType === 'scene.member_joined' ? '进入场景' : '退出场景',
+        detail: names.locations[sceneLocations.get(text(data.sceneId)) ?? ''] ?? '',
+      }
     case 'character.moved':
       return {
         ...base,
@@ -191,14 +234,9 @@ function eventNode(item: CreatorHistoryItem, names: NameTables): TraceNode {
     case 'entity.remove': {
       const entityId = text(data.entityId) || text(data.id)
       const holder = text(data.holderId) || text(value.holderId)
-      const change = item.entityChange
-      const before = asRecord(change?.before)
-      const after = asRecord(change?.after)
-      const move = change
-        ? `${shorten(text(before.holderId), names.characters) || '无人保管'} → ${shorten(text(after.holderId), names.characters) || '无人保管'}`
-        : holder
-          ? `保管者 ${shorten(holder, names.characters)}`
-          : ''
+      const move =
+        entityChangeSummary(item, names) ||
+        (holder ? `保管者 ${shorten(holder, names.characters)}` : shorten(text(data.locationId), names.locations))
       const verb =
         event.eventType === 'entity.transferred'
           ? '物品转交'
@@ -254,7 +292,7 @@ function eventNode(item: CreatorHistoryItem, names: NameTables): TraceNode {
         statusKey: 'committed',
         statusLabel: '已提交',
         tone: 'muted',
-        summary: `世界推进到 tick ${text(data.tick)}`,
+        summary: `世界时刻 ${text(data.tick)}`,
         detail: '',
       }
     default:
@@ -450,7 +488,8 @@ function actionAnchor(detail: CreatorRecord | undefined, resolved: Map<string, n
 
 /** 把已提交事件与私有记录合并为一条按阅读顺序排列的轨迹。 */
 export function buildTrace(input: BuildInput): TraceNode[] {
-  const events = input.history.map(item => eventNode(item, input.names))
+  const sceneLocations = new Map<string, string>()
+  const events = input.history.map(item => eventNode(item, input.names, sceneLocations))
   const resolved = new Map<string, number>()
   for (const item of input.history)
     if (item.event.eventType === 'action.resolved' && item.actionId) resolved.set(item.actionId, item.event.seq)
@@ -551,6 +590,27 @@ export interface ConversationEntry {
   members?: TraceNode[]
 }
 
+/** 仅归拢从 #1 开始且完整连续的建档事件。后来新增的角色和地点照常显示。 */
+const setupEvents = new Set([
+  'world.created',
+  'world.manifest-locked',
+  'location.upsert',
+  'character.created',
+  'scene.upsert',
+  'entity.upsert',
+  'player.binding.upsert',
+  'world.lifecycle-changed',
+])
+export function openingLength(entries: ConversationEntry[]) {
+  if (entries[0]?.node?.event?.eventType !== 'world.created') return 0
+  for (const [i, entry] of entries.entries()) {
+    const event = entry.node?.event
+    if (!event || event.seq !== i + 1 || !setupEvents.has(event.eventType)) return 0
+    if (event.eventType === 'world.lifecycle-changed') return i + 1
+  }
+  return 0
+}
+
 /** 处理步骤：折叠在对应回应上方，或作为未发表的处理过程单独成条。 */
 const STEP_KINDS = new Set(['context', 'recall', 'model', 'decision', 'turn'])
 
@@ -576,7 +636,14 @@ export function buildConversation(nodes: TraceNode[]): ConversationEntry[] {
     if (node.actionId && node.kind === 'action' && node.tone !== 'danger' && shown.has(node.actionId)) continue
     if (node.kind === 'observation' && node.actionId) {
       const last = entries.at(-1)
-      if (last?.kind === 'row' && last.node?.kind === 'observation' && last.node.actionId === node.actionId) {
+      // 同一行动可能只让出发地的人看见离开、目的地的人看见到达。
+      if (
+        last?.kind === 'row' &&
+        last.node?.kind === 'observation' &&
+        last.node.actionId === node.actionId &&
+        last.node.statusKey === node.statusKey &&
+        last.node.summary === node.summary
+      ) {
         last.members!.push(node)
         continue
       }

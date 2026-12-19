@@ -2,14 +2,14 @@
 
 > **怎么读这一页。** 本页从 2026-10-06 首轮接入记录起步，后面多次补充。Launcher 的交互流程与数据边界已多次更新；2026-11-17 起默认记忆运行时改为 Node worker，不再依赖随包 Python。首轮和 2026-10-17 的验证记录保留为历史证据，不表示当前二进制或便携包已重建。故事线的当前行为见[故事线](storylines.md)，便携包的发布门禁见 [发行构建说明](../../scripts/release/BUILD.md)。
 
-## 当前 Launcher 长什么样（2026-10-17 改版，当前源码）
+## 当前 Launcher 界面
 
-- **首页**：铺满窗口的世界包封面；左侧细栏是各世界包的小图标；左下是包名和三个可点的状态标签（故事线、模型、前端权限：沙箱 / 已信任 / 官方模板）；右下是“开始游戏 / 继续游戏”。
-- **本局抽屉**：点“⋯”或状态标签，右侧滑出半透明抽屉，含存档、模型、角色预设、前端权限、运行参数与包编辑入口。包编辑在系统浏览器打开，游戏结束后可编辑源文件。
+- **首页**显示世界包封面，左侧切换世界包，左下显示当前实例、线路与最近保存点，右下可开始或继续游戏。
+- **本局设置**与全局设置共用一个窗口。「游玩实例」管理独立开局。「故事线与存档」每行显示一条故事线，点选保存点后按「载入」会从该点新开一条线并启动。模型、预设、前端权限、运行参数和包编辑入口也在左侧。
 - **设置窗口**：右上角 ⚙，含模型接口、外观、阅读与声音、数据位置、关于。底部“取消 / 应用 / 保存”只管外观、阅读与声音；模型接口的修改即时保存。
 - **游戏运行中**：主按钮变“结束游戏”，旁边是“回到游戏页面”和“打开创作者页面”。设置仍可修改，界面提示“修改将在下次启动游戏时生效”。切包、切实例、切换故事线、导入存档和授予前端信任要先结束游戏；撤销信任立即生效。
 
-源码：[LauncherShell](../../apps/launcher/src/components/LauncherShell.vue)、[HomeStage](../../apps/launcher/src/components/HomeStage.vue)、[PackRail](../../apps/launcher/src/components/PackRail.vue)、[SessionDrawer](../../apps/launcher/src/components/SessionDrawer.vue)、[SettingsWindow](../../apps/launcher/src/components/SettingsWindow.vue)；原有对话框通过 [DialogFrame](../../apps/launcher/src/components/DialogFrame.vue) 的内嵌模式放进抽屉和设置窗口。
+源码：[LauncherShell](../../apps/launcher/src/components/LauncherShell.vue)、[HomeStage](../../apps/launcher/src/components/HomeStage.vue)、[PackRail](../../apps/launcher/src/components/PackRail.vue)、[SessionSettings](../../apps/launcher/src/components/SessionSettings.vue)、[SettingsWindow](../../apps/launcher/src/components/SettingsWindow.vue)；原有对话框通过 [DialogFrame](../../apps/launcher/src/components/DialogFrame.vue) 的内嵌模式放进设置窗口。
 
 验证范围：启动器单测、浏览器 Mock 预览、真实 playtest 服务器（创作者页、保存接口）。Tauri 无边框窗口实机点击、真实模型试玩和发行包未验收。
 
@@ -71,7 +71,7 @@ Core 默认从 `.tmp/hindsight-e5-small` 读取本地 E5 资产；可用 `HCW_HI
 
 “开始游戏”启动真实 Core 后打开系统浏览器。“结束游戏”关闭 Core，已提交进度保留；“继续游戏”重新打开同一实例。浏览器关闭不会停止 Core，Launcher 中可重新打开游戏。关闭 Launcher 会停止其拥有的游戏进程。
 
-删除实例（2026-10-25）：本局抽屉的实例选择旁有“删除实例”，确认后删除该实例的索引记录、`instances/<实例 ID>` 下的全部存档、故事线与节点、它的角色预设分配和前端授权，不能恢复。游戏运行中不能删除。先删索引再删文件，删文件中途失败时不会留下指向损坏存档的实例。
+删除实例（2026-10-25）：「游玩实例」底部提供「删除当前实例」，确认后删除该实例的索引记录、`instances/<实例 ID>` 下的全部存档、故事线与节点、它的角色预设分配和前端授权，不能恢复。游戏运行中不能删除。先删索引再删文件，删文件中途失败时不会留下指向损坏存档的实例。
 
 `launcher:dev` 仍是浏览器展示预览，不能调用原生运行命令；真实运行请使用 Tauri。
 
@@ -87,7 +87,7 @@ Core 默认从 `.tmp/hindsight-e5-small` 读取本地 E5 资产；可用 `HCW_HI
 | [desktop.ts](../../apps/launcher/src/services/desktop.ts) | 原生目录选择、Core 请求、浏览器打开 |
 | [launcher.ts](../../apps/launcher/src/stores/launcher.ts) | 原生启动空索引，读取真实数据；阻止并发界面操作；低频刷新进程状态；会话密钥按接口隔离 |
 | [types.ts](../../apps/launcher/src/types.ts) | 增加真实 Core 状态，保留此前 Mock 展示类型 |
-| LauncherShell、GameList、GameDetail（2026-10-17 已由 HomeStage、PackRail、SessionDrawer 取代） | 真实状态与启停；首次空状态和重试；故事线/分享明确禁用 |
+| LauncherShell、GameList、GameDetail（2026-10-17 已由 HomeStage、PackRail、SessionSettings 取代） | 真实状态与启停；首次空状态和重试；故事线/分享明确禁用 |
 | ImportDialog、ModelConfigDialog、SettingsDialog | v5 目录载入，实例模型，全局默认及会话密钥 |
 | [launcher-core.test.ts](../../tests/desktop/launcher-core.test.ts) | 5 项实例索引、配置损坏、无效包、权限及认证字段回归 |
 | [launcher.test.ts](../../apps/launcher/src/stores/launcher.test.ts) | 2 项原生初始化和跨接口密钥隔离回归 |

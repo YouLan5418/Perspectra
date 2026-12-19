@@ -1,4 +1,18 @@
-import type { StatusTone, TraceKind } from './types.ts'
+import type { ConsoleView, StatusTone, TraceKind } from './types.ts'
+
+export const VIEW_LABEL: Record<ConsoleView, string> = {
+  conversation: '对话',
+  trace: '轨迹',
+  timeline: '运行时间线',
+  requests: '模型请求',
+  world: '世界总览',
+  'world-events': '世界事件与节拍',
+  characters: '角色',
+  entities: '物品',
+  statuses: '状态',
+  activities: '活动',
+  stage: '立绘标记',
+}
 
 export const KIND_LABEL: Record<TraceKind, string> = {
   context: '上下文',
@@ -35,6 +49,10 @@ export const KIND_TONE: Record<TraceKind, StatusTone> = {
 
 const TURN_STATUS: Record<string, [string, StatusTone]> = {
   responded: ['已回应', 'ok'],
+  published: ['已发表', 'ok'],
+  abstained: ['结束行动', 'muted'],
+  interrupted: ['已中断', 'warn'],
+  inactive: ['未激活', 'muted'],
   silent: ['选择沉默', 'muted'],
   expired: ['已过期', 'warn'],
   cancelled: ['已取消', 'muted'],
@@ -46,6 +64,7 @@ const REQUEST_STATUS: Record<string, [string, StatusTone]> = {
   ok: ['已返回', 'ok'],
   failed: ['失败', 'danger'],
   pending: ['未完成', 'warn'],
+  not_captured: ['未采集', 'muted'],
 }
 
 /** 活动最近提交的 state 是对象（game.active / phase 等），未开始时为 null；只取人读的状态文字。 */

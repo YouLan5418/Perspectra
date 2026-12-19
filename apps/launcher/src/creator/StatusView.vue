@@ -65,10 +65,14 @@ function select(path: string, label: string) {
           :key="key"
           class="cr-field-card"
           :class="{ selected: store.selection?.id === `public.${key}` }"
+          role="button"
+          tabindex="0"
+          @keydown.enter="select(`public.${key}`, key)"
+          @keydown.space.prevent="select(`public.${key}`, key)"
           @click="select(`public.${key}`, key)"
         >
           <small>{{ key }}</small
-          ><span class="cr-mono">{{ inlineJson(value, 90) }}</span>
+          ><span class="cr-mono">{{ inlineJson(value, 90) || '（空）' }}</span>
         </div>
       </div>
       <p v-if="!publicEntries.length" class="cr-muted">未安装状态模块时为 null；当前没有可读的公开状态。</p>
@@ -82,10 +86,14 @@ function select(path: string, label: string) {
           :key="key"
           class="cr-field-card"
           :class="{ selected: store.selection?.id === `characters.${characterId}.${key}` }"
+          role="button"
+          tabindex="0"
+          @keydown.enter="select(`characters.${characterId}.${key}`, `${store.label(characterId)} · ${key}`)"
+          @keydown.space.prevent="select(`characters.${characterId}.${key}`, `${store.label(characterId)} · ${key}`)"
           @click="select(`characters.${characterId}.${key}`, `${store.label(characterId)} · ${key}`)"
         >
           <small>{{ key }}</small
-          ><span class="cr-mono">{{ inlineJson(value, 90) }}</span>
+          ><span class="cr-mono">{{ inlineJson(value, 90) || '（空）' }}</span>
         </div>
       </div>
       <p v-if="!Object.keys(asRecord(values)).length" class="cr-muted">这个角色当前没有私有状态。</p>

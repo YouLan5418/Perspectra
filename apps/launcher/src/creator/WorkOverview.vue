@@ -1,14 +1,29 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ImagePlus, ArrowRight, ChevronRight, MapPin, Users, Box, Play } from '@lucide/vue'
+import {
+  ImagePlus,
+  ArrowRight,
+  ChevronRight,
+  MapPin,
+  Users,
+  Box,
+  Play,
+  ListChecks,
+  MessagesSquare,
+  FlaskConical,
+  Image,
+} from '@lucide/vue'
+import { openingCast } from './workbench-model.ts'
 import { editorRequest } from './editor-api.ts'
 import type { worldRecords } from '../../../host/src/editor/world-records.ts'
 import type { stageArtPreview } from '../../../host/src/editor/stage-art.ts'
-const props = defineProps<{ book: ReturnType<typeof worldRecords> }>()
+const props = defineProps<{ book: ReturnType<typeof worldRecords>; validation: string; testing: boolean }>()
 const emit = defineEmits<{
   activity: [key?: string]
   script: [key: string]
   opening: []
+  open: [section: 'map' | 'character' | 'interactions' | 'stage' | 'tests' | 'setup', id?: string]
+  check: []
   slot: [id: string]
   records: [kind: 'character' | 'location' | 'item']
 }>()
@@ -26,13 +41,19 @@ const data = ref<{
 const image = ref<ReturnType<typeof stageArtPreview>>(),
   error = ref(''),
   pending = ref(true)
+const cast = computed(() => openingCast(props.book.records))
+const waitingPlaces = computed(() => {
+  const places = new Set(cast.value.waiting.map(r => r.values.initialLocationId))
+  return props.book.records.filter(r => r.kind === 'location' && places.has(r.id))
+})
 const slots = computed(() =>
   props.book.records
     .filter(r => r.kind === 'slot')
     .map(s => {
       const actor = props.book.records.find(r => r.kind === 'character' && r.id === s.values.characterId)
       const place = props.book.records.find(r => r.kind === 'location' && r.id === actor?.values.initialLocationId)
-      return { ...s, location: place?.name ?? '初始地点未指定' }
+      const present = actor ? cast.value.companions(actor.id) : []
+      return { ...s, actor, place, present }
     }),
 )
 async function reload() {
@@ -86,7 +107,6 @@ async function cover(e: Event) {
     <div class="overview-body">
       <header class="work-identity">
         <div class="work-title">
-          <p class="section-label">作品总览</p>
           <h1>{{ book.title }}</h1>
           <p class="metadata">
             <span>{{ book.packId }}</span
@@ -110,25 +130,63 @@ async function cover(e: Event) {
       <div class="summary">
         <section class="opening">
           <h2>玩家开局</h2>
-          <button v-for="s in slots" :key="s.id" class="slot-row" @click="emit('slot', s.id)">
-            <strong>{{ s.name }}</strong>
-            <span><MapPin :size="14" aria-hidden="true" />{{ s.location }}</span>
-            <ChevronRight :size="16" aria-hidden="true" />
-          </button>
-          <button class="text-action" @click="emit('opening')">
-            <Play :size="13" aria-hidden="true" />试玩这个开局
-          </button>
+          <div v-for="s in slots" :key="s.id" class="opening-slot">
+            <button class="slot-row" @click="emit('slot', s.id)">
+              <Users /><span>玩家角色</span><strong>{{ s.actor?.name ?? s.name }}</strong
+              ><ChevronRight />
+            </button>
+            <button class="slot-row" @click="emit('open', 'map', s.place?.id)">
+              <MapPin /><span>初始地点</span><strong>{{ s.place?.name ?? '未指定' }}</strong
+              ><ChevronRight />
+            </button>
+            <div class="companions" v-if="s.present.length">
+              <span>同场角色</span>
+              <button v-for="r in s.present.slice(0, 6)" :key="r.id" @click="emit('open', 'character', r.id)">
+                {{ r.name }}
+              </button>
+              <button v-if="s.present.length > 6" @click="emit('open', 'map', s.place?.id)">
+                查看全部 {{ s.present.length }} 人
+              </button>
+            </div>
+          </div>
+          <p v-if="!slots.length">没有找到玩家开局，运行校验可查看源包问题。</p>
+          <div class="quick-actions">
+            <button @click="emit('open', 'setup')">编辑开局设定</button>
+            <button class="play-offline" @click="emit('opening')"><Play />离线试玩</button>
+          </div>
         </section>
         <section class="content-index">
           <h2>作品内容</h2>
           <div class="indexes">
             <button v-for="entry in indexes" :key="entry.kind" @click="emit('records', entry.kind)">
-              <span><component :is="entry.icon" :size="15" aria-hidden="true" />{{ entry.name }}</span>
+              <component :is="entry.icon" /><span>{{ entry.name }}</span>
               <b>{{ book.records.filter(r => r.kind === entry.kind).length }}</b>
+              <ChevronRight />
             </button>
+          </div>
+          <div class="quick-actions">
+            <button @click="emit('open', 'interactions')"><MessagesSquare />日常交互</button>
+            <button @click="emit('open', 'stage')"><Image />舞台与美术</button>
           </div>
         </section>
       </div>
+      <div class="companions waiting" v-if="waitingPlaces.length">
+        <span>{{ cast.waiting.length }} 名角色有初始地点，尚未加入开局场景</span>
+        <button
+          v-for="place in waitingPlaces"
+          :key="place.id"
+          :title="'查看' + place.name + '的开局角色'"
+          @click="emit('open', 'map', place.id)"
+        >
+          <MapPin />{{ place.name }}
+        </button>
+      </div>
+      <section class="review">
+        <h2>校验与测试</h2>
+        <span>{{ validation }}</span>
+        <button :disabled="testing" @click="emit('check')"><ListChecks />运行全部校验</button>
+        <button @click="emit('open', 'tests')"><FlaskConical />编辑测试用例</button>
+      </section>
       <section class="activities" aria-labelledby="overview-activities">
         <div class="heading">
           <h2 id="overview-activities">
@@ -156,7 +214,7 @@ async function cover(e: Event) {
           </button>
         </template>
         <p v-if="data && !data.activities.length && !data.scripts.length">
-          包里还没有低代码或手写活动，可从活动目录创建。
+          暂无活动。打开活动目录，可创建带选项和分支的剧情。
         </p>
       </section>
     </div>
@@ -164,41 +222,25 @@ async function cover(e: Event) {
 </template>
 <style scoped>
 .overview {
-  grid-column: 2 / -1;
-  min-width: 0;
-  background: #fff;
   color: var(--work-ink);
-  padding: clamp(24px, 3.5vw, 54px);
+  padding: clamp(16px, 2.4vw, 38px);
 }
 .overview-body {
-  max-width: 72rem;
-  margin-inline: auto;
+  max-width: 68rem;
+  margin: 0 auto;
 }
 .work-identity,
-.summary,
 .heading,
 .slot-row,
 .activity-row,
-.indexes {
+.indexes button {
   display: grid;
   align-items: center;
+  gap: 12px;
 }
 .work-identity {
-  grid-template-columns: minmax(0, 1fr) clamp(128px, 16vw, 200px);
-  gap: clamp(18px, 3vw, 54px);
-  padding-bottom: 24px;
-  border-bottom: 2px solid var(--work-ink);
-}
-.section-label,
-.metadata,
-.choices,
-.activity-row small {
-  font-size: 12px;
-  color: var(--work-muted);
-}
-.section-label {
-  font-weight: 650;
-  margin: 0 0 8px;
+  grid-template-columns: minmax(0, 1fr) clamp(150px, 15vw, 216px);
+  padding-bottom: 20px;
 }
 h1,
 h2,
@@ -207,67 +249,74 @@ p {
   margin: 0;
 }
 h1 {
-  font-size: clamp(26px, 3vw, 44px);
-  font-weight: 700;
-  line-height: 1.24;
-  letter-spacing: -0.035em;
-  text-wrap: balance;
-  word-break: keep-all;
+  font-size: clamp(24px, 2.15vw, 34px);
+  font-weight: 600;
+  line-height: 1.3;
   overflow-wrap: anywhere;
 }
 h2 {
-  font-size: 19px;
-  line-height: 1.35;
-  font-weight: 700;
+  font-size: 16px;
+  font-weight: 600;
 }
-.metadata {
+.metadata,
+.quick-actions,
+.companions,
+.review,
+.cover span {
   display: flex;
-  gap: 6px 12px;
+  align-items: center;
+  gap: 8px;
   flex-wrap: wrap;
-  margin-top: 12px;
-  font-family: var(--work-mono);
+}
+.metadata,
+.activity-name small,
+.script-id {
+  font: 12px/1.6 var(--work-mono);
   overflow-wrap: anywhere;
 }
-.metadata span + span {
-  border-inline-start: 1px solid #ccc;
-  padding-inline-start: 12px;
+.metadata {
+  color: var(--work-muted);
+  column-gap: 16px;
+  margin-top: 8px;
 }
 .cover {
   position: relative;
-  cursor: pointer;
   display: grid;
   justify-items: end;
-  gap: 3px;
-  color: var(--work-muted);
+  cursor: pointer;
 }
 .cover img {
   width: 100%;
   aspect-ratio: 16/9;
   object-fit: contain;
-  background: #f5f5f5;
+  background: var(--bar);
 }
 .cover span,
-.text-action,
+.companions > span,
+.review > span,
+.activities p,
+.opening p,
 .slot-row span,
-.indexes span {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.activities h3 {
+  font-size: 13px;
+  color: var(--work-muted);
 }
-.cover span {
-  font-size: 12px;
+.cover:not(.empty) span {
+  margin-top: 4px;
 }
 .cover.empty {
-  min-height: 86px;
+  min-height: 84px;
   justify-items: center;
   align-content: center;
-  background: #f8f8f8;
-  border: 1px dashed #bcbcbc;
-  border-radius: 3px;
+  border: 1px dashed #616974;
+  background: var(--bar);
 }
 .cover.empty span {
   flex-direction: column;
-  gap: 5px;
+}
+.cover:focus-within,
+.cover:hover {
+  outline: 1px solid var(--accent);
 }
 .cover input {
   opacity: 0;
@@ -277,187 +326,116 @@ h2 {
   height: 100%;
   cursor: pointer;
 }
-.cover:hover {
-  color: var(--work-ink);
-}
-.cover:focus-within {
-  outline: 2px solid var(--work-ink);
-  outline-offset: 2px;
-}
-button {
-  font: inherit;
-  color: inherit;
-  cursor: pointer;
-  border: 0;
-  background: none;
-}
-button:focus-visible {
-  outline: 2px solid var(--work-ink);
-  outline-offset: 2px;
-}
 .summary {
+  display: grid;
   grid-template-columns: 1fr 1fr;
   align-items: start;
-  padding: 22px 0;
-  border-bottom: 1px solid var(--work-line);
+}
+.summary,
+.review,
+.activities {
+  border-top: 1px solid var(--work-line);
+  padding-block: 20px;
+}
+.summary h2 {
+  margin-bottom: 10px;
+}
+.opening,
+.content-index {
+  min-width: 0;
 }
 .opening {
-  padding-right: clamp(16px, 3vw, 44px);
+  padding-right: clamp(16px, 2.6vw, 44px);
 }
 .content-index {
-  padding-left: clamp(16px, 3vw, 44px);
+  padding-left: clamp(16px, 2.6vw, 44px);
   border-left: 1px solid var(--work-line);
 }
-.slot-row {
+.workbook .overview :is(.slot-row, .activity-row, .indexes button):not(.port) {
+  background: transparent !important;
+  border: 0 !important;
+  border-bottom: 1px solid var(--work-line) !important;
+  border-radius: 0 !important;
   width: 100%;
-  text-align: start;
-  grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto;
-  gap: 10px;
-  padding: 8px 0;
-  margin-top: 6px;
+  text-align: left;
+  padding: 8px 4px !important;
+  overflow-wrap: anywhere;
+}
+.workbook .overview :is(.slot-row, .activity-row, .indexes button):enabled:hover {
+  background: var(--hover) !important;
+}
+.slot-row {
+  grid-template-columns: 16px auto minmax(0, 1fr) 16px;
 }
 .slot-row strong {
-  font-size: 16px;
-  overflow-wrap: anywhere;
-}
-.slot-row span {
-  font-size: 13px;
-  color: var(--work-muted);
-  overflow-wrap: anywhere;
-}
-.slot-row svg,
-.activity-row svg {
-  flex: none;
-  color: var(--work-muted);
-}
-.text-action {
-  font-size: 13px;
-  font-weight: 600;
-  min-height: 32px;
-  padding: 2px 0;
-}
-.text-action:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-.indexes {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  margin-top: 11px;
+  text-align: right;
 }
 .indexes button {
-  display: grid;
-  align-content: start;
-  justify-items: start;
-  gap: 3px;
-  text-align: left;
-  padding: 3px 8px;
-}
-.indexes button:first-child {
-  margin-left: -8px;
-}
-.indexes span {
-  font-size: 12px;
-  color: var(--work-muted);
+  grid-template-columns: 16px 1fr auto 16px;
 }
 .indexes b {
-  font-size: 28px;
-  font-weight: 650;
-  line-height: 1.15;
   font-variant-numeric: tabular-nums;
 }
-.activities {
-  margin-top: 24px;
+.quick-actions {
+  margin-top: 16px;
+}
+.companions {
+  margin-top: 9px;
+}
+.companions button {
+  overflow-wrap: anywhere;
+}
+.waiting {
+  margin: 0 0 16px;
+}
+.review {
+  gap: 10px;
+}
+.review > span {
+  margin-right: auto;
 }
 .heading {
   grid-template-columns: 1fr auto;
-  gap: 10px;
-  margin-bottom: 12px;
-}
-.heading small {
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--work-muted);
-  margin-left: 4px;
+  margin-bottom: 10px;
 }
 .activities h3 {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--work-muted);
-  background: #f4f4f4;
-  padding: 6px 12px;
+  font-weight: 500;
+  padding-block: 6px;
+}
+.activities h2 small {
+  padding-inline-start: 6px;
 }
 .activity-row {
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  gap: 14px;
-  width: 100%;
-  padding: 10px 12px;
-  text-align: left;
-  border-bottom: 1px solid var(--work-line);
+  grid-template-columns: 1fr auto 16px;
 }
 .activity-row.script {
-  grid-template-columns: minmax(0, 1fr) auto;
-}
-.activity-name,
-.script-id {
-  overflow-wrap: anywhere;
+  grid-template-columns: 1fr 16px;
 }
 .activity-name small {
   display: block;
-  font-family: var(--work-mono);
 }
-.script-id {
-  font: 500 13px/1.5 var(--work-mono);
-}
-.slot-row:hover,
-.activity-row:hover,
-.indexes button:hover {
-  background: #f5f5f5;
-}
-.overview [role='alert'] {
-  color: #9b2020;
-  margin-top: 10px;
-}
-@media (max-width: 860px) {
-  .overview {
-    grid-column: 1/-1;
-  }
-}
-@media (max-width: 620px) {
-  .overview {
-    padding: 20px 16px 30px;
-  }
+@media (max-width: 700px) {
+  .summary,
   .work-identity {
     grid-template-columns: 1fr;
-    gap: 12px;
-    padding-bottom: 16px;
+    gap: 16px;
+  }
+  .opening,
+  .content-index {
+    padding: 0;
+    border: none;
   }
   .cover {
-    width: 140px;
-    justify-items: start;
+    width: 155px;
   }
   .cover.empty {
-    width: fit-content;
     min-height: 32px;
-    padding-inline: 10px;
   }
   .cover.empty span {
     flex-direction: row;
   }
-  .summary {
-    grid-template-columns: 1fr;
-    gap: 16px;
-    padding: 16px 0;
-  }
-  .opening {
-    padding: 0;
-  }
-  .content-index {
-    padding: 14px 0 0;
-    border-left: 0;
-    border-top: 1px solid var(--work-line);
-  }
-  .activities {
-    margin-top: 18px;
+  .review h2 {
+    flex-basis: 100%;
   }
 }
 </style>

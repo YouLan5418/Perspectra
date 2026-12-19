@@ -13,7 +13,13 @@
 
 ## 与编辑器协作
 
+当前源码版启动器可从「创作工作台」新建或打开项目，从「编辑世界包」打开选中的源目录。地图上设置初始地点后，另核对开局场景的参与名单。只有确实应当登场的角色才加入。用「离线试玩」检查移动、在场名单和交互，用「测试」添加可复现的正反断言。离线结果不能证明真实模型的选择与对白质量。
+
 下列命令前缀为 `worldpack.cmd editor`。每个请求都是 UTF-8 JSON 文件。先查 `overview <作品>`、`records <作品>`、`open <作品>`。角色、地点等候选用 `candidates`，基础引用用 `references`，活动条件和结果的引用用 `activity-references`。这些查询和编辑器使用相同的稳定 ID。
+
+开局地图先查 `records`，仅在 `sceneMode=managed` 时将 `sceneBase` 作为 `base` 传给 `place-character`（characterId、locationId）或 `location-opening-active`（locationId、active）。用返回的新版本继续编辑。多阶段图使用 `graphVersion: 2`，保留 nodes、edges 和 entryStageId，使用 `play` 的 `operations` 逐步推演。日常交互与通行锁先读 `interactions-draft`，以 `{base,draft}` 调用 `interactions-draft-save`，经 `export` 编译。遇到 handwritten 保留作者脚本。仅在作者要求转为手写时用 `interactions-eject`，该操作会迁移所用的托管变量声明并移除交互草稿。
+
+v2 图可设 `"autoStart":{"condition":{"kind":"held","ref":"entity:note"},"once":true}`。入口条件禁用 local，默认只在没有开始记录时触发，手动开始也要满足。接力先保存包内另一个 v2 图，再在来源 end 节点写 `"nextActivity":"目标键"`。每次新接力可以独立启动目标。未设自动条件的目标可用 `"handoffOnly":true` 限制手动入口。用 `activity-references` 按 `kind: "activity"` 查询来源，用自动化用例在来源结束步断言 `expect.started` 等于目标键，再追加目标操作。
 
 新建图用 `save <作品> <请求文件>`。下面这份请求可以原样运行，再改成作者的故事。
 
@@ -44,4 +50,4 @@
 
 没有编辑器 CLI 也可以把上例的 **graph 对象本身** 写到 `creator-activities/handover.json`，作者用图形工作台打开后即可编辑并导出。它是作者草稿；运行时载入的是实际活动脚本。需要立即可玩的直接交付走上一节，或用图形工作台导出源包。避免在同一目录给同一个键同时新建手写脚本和图草稿。
 
-对草稿用 `play <作品> <请求>`，例如 `{"key":"handover","choice":"read"}`。用 `export <作品> <不存在的新目录>` 将草稿生成可玩的 v5 源目录；也可用图形工作台「导出源包」。对**导出的目录**重新运行 validate、test、simulate，重新 open 检查图仍可编辑。保留作者工作目录，向作者说明修改哪个地点、哪个角色、哪一分支，以及接下来打开哪个目录。导出只携带清单与支持的资源，验收剧本可另行交付。
+对草稿用 `play <作品> <请求>`，例如 `{"key":"handover","choice":"read"}`。用 `export <作品> <不存在的新目录>` 将草稿生成可玩的 v5 源目录；也可用图形工作台「导出世界包」。对**导出的目录**重新运行 validate、test、simulate，重新 open 检查图仍可编辑。保留作者工作目录，向作者说明修改哪个地点、哪个角色、哪一分支，以及接下来打开哪个目录。导出只携带清单与支持的资源，验收剧本可另行交付。

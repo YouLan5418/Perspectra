@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import { ArrowDownToLine } from '@lucide/vue'
+import { computed } from 'vue'
+import RecordStream from './RecordStream.vue'
 import { durationLabel, KIND_LABEL } from './format.ts'
 import { useCreatorStore } from './store.ts'
 import type { TraceNode } from './types.ts'
 
 const store = useCreatorStore()
-const scroller = ref<HTMLElement | null>(null)
+
 const buckets = 56
 
 const nodes = computed(() => store.visibleTrace)
@@ -49,41 +49,13 @@ const selectedBucket = computed(() => {
   return Math.min(buckets - 1, Math.max(0, Math.floor(((node.sortSeq - min) / Math.max(1, max - min)) * buckets)))
 })
 
-const failures = computed(() => store.trace.filter(node => node.tone === 'danger').length)
-
-function scrollToEnd() {
-  void nextTick(() => {
-    const element = scroller.value
-    if (element) element.scrollTop = element.scrollHeight
-  })
-}
-defineExpose({ scrollToEnd })
-
-watch(
-  () => store.focusKey,
-  key => {
-    if (!key) return
-    void nextTick(() => {
-      const target = scroller.value?.querySelector(`[data-key="${CSS.escape(key)}"]`)
-      if (target) (target as HTMLElement).scrollIntoView({ block: 'center' })
-    })
-  },
-)
-const lastCount = ref(0)
-watch(
-  () => nodes.value.length,
-  count => {
-    if (store.follow && count !== lastCount.value) scrollToEnd()
-    lastCount.value = count
-  },
-)
-function followLatest() {
-  store.follow = true
-  scrollToEnd()
-}
+const missingTarget = computed(() => store.focusKey && !nodes.value.some(node => node.key === store.focusKey))
 
 function jump(bucket: Bucket) {
-  if (bucket.key) store.focus(bucket.key)
+  if (bucket.key) {
+    store.follow = false
+    store.focus(bucket.key)
+  }
 }
 function rowKey(node: TraceNode) {
   return node.key
@@ -116,25 +88,16 @@ function rowKey(node: TraceNode) {
       <div class="cr-overview-legend">
         <span><b>时间概览</b> 序号 {{ domain.min }} – {{ domain.max }}</span>
         <span v-if="store.truncated">已载入最近一段，可向前载入更早</span>
-        <span v-if="failures">失败或被拒绝 {{ failures }} 条</span>
+        <span v-if="store.failureCount">失败或被拒绝 {{ store.failureCount }} 条</span>
         <span>{{ nodes.length }} 条可见 / {{ store.trace.length }} 条已载入</span>
       </div>
     </div>
 
-    <div ref="scroller" class="cr-scroll">
-      <div v-if="store.truncated" class="cr-banner">
-        <span>更早的已提交事件尚未载入（当前起点序号 {{ store.historyFloor + 1 }}）。</span>
-        <button class="cr-button tiny" :disabled="store.busy" @click="store.loadOlderHistory()">载入更早事件</button>
-        <button
-          v-if="store.recordFloor > 0"
-          class="cr-button tiny"
-          :disabled="store.busy"
-          @click="store.loadOlderRecords()"
-        >
-          载入更早记录
-        </button>
-      </div>
-
+    <div v-if="missingTarget" class="cr-banner warn" role="status">
+      目标不在当前轨迹中，可清除筛选或载入更早内容。
+      <button class="cr-button tiny" @click="store.focusKey = ''">关闭</button>
+    </div>
+    <RecordStream :last-key="nodes.at(-1)?.key">
       <div v-if="!nodes.length" class="cr-empty">
         没有符合条件的轨迹。{{
           store.showProcess ? '试试放宽筛选条件。' : '未发表的处理过程需要通过「显示处理过程」展开。'
@@ -150,11 +113,18 @@ function rowKey(node: TraceNode) {
           v-for="node in nodes"
           :key="rowKey(node)"
           class="cr-row"
-          :class="{ selected: store.selectedKey === node.key, processing: node.processing }"
+          :class="{
+            selected: store.selectedKey === node.key,
+            located: store.focusKey === node.key,
+            processing: node.processing,
+          }"
           :data-key="node.key"
+          :data-seq="node.seq"
           tabindex="0"
           @click="store.selectNode(node)"
           @keydown.enter="store.selectNode(node)"
+          @keydown.space.prevent="store.selectNode(node)"
+          role="button"
         >
           <span class="cr-kind" :class="node.tone">{{ KIND_LABEL[node.kind] }}</span>
           <span class="cr-cell-main" :title="store.label(node.characterId)">{{
@@ -176,12 +146,6 @@ function rowKey(node: TraceNode) {
           }}</span>
         </div>
       </template>
-    </div>
-
-    <Transition name="notice-fade">
-      <button v-if="!store.follow && store.added > 0" class="cr-button primary cr-new" @click="followLatest">
-        <ArrowDownToLine :size="13" />新增 {{ store.added }} 条
-      </button>
-    </Transition>
+    </RecordStream>
   </div>
 </template>

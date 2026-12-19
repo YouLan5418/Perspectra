@@ -616,3 +616,71 @@ export function retireTailBase(root: string, old: TailBase, current: TailSelecti
     return false
   }
 }
+
+// Only retire published results of the verified predecessor while holding the storyline lock.
+// Never infer ownership by scanning the results directory.
+export function retireTailResults(root: string, old: TailRecord, current: TailSelection, address: WorldAddress) {
+  const live = new Set([current.directory, ...(current.tail?.candidates ?? []).map(c => c.directory)])
+  for (const candidate of old.candidates ?? []) {
+    const { directory } = candidate
+    if (live.has(directory) || !/^\.tail\/results\/[a-f0-9-]{36}$/.test(directory)) continue
+    try {
+      const path = resolve(root, directory)
+      if (realpathSync.native(path) !== path || !lstatSync(path).isDirectory()) continue
+      // Plugin state and unrecognized files must be retained, even in a managed candidate.
+      const leaves: string[] = []
+      const folders: string[] = []
+      function knownFiles(dir: string, memory = false): boolean {
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+          const name = entry.name
+          const file = join(dir, name)
+          if (!memory && name === 'memory-core' && entry.isDirectory()) {
+            if (!knownFiles(file, true)) return false
+            folders.push(name)
+            continue
+          }
+          if (!entry.isFile() || lstatSync(file).nlink !== 1) return false
+          if (memory) {
+            if (
+              !archiveName.test('memory-core/' + name) &&
+              name !== 'aliases.index' &&
+              !/^(?:background-builds|(?:recall|compaction|model)-trace)(?:\.prev)?\.jsonl$/.test(name)
+            )
+              return false
+          } else if (
+            !['.managed-result.json', 'memory-aliases.json'].includes(name) &&
+            !sqliteName.test(name.replace(/-(?:wal|shm)$/, '')) &&
+            !/^world\.sqlite\.audit\.sqlite(?:-wal|-shm)?$/.test(name)
+          )
+            return false
+          leaves.push(memory ? join('memory-core', name) : name)
+        }
+        return true
+      }
+      const marker = join(path, '.managed-result.json')
+      if (
+        !existsSync(marker) ||
+        !lstatSync(marker).isFile() ||
+        JSON.parse(readFileSync(marker, 'utf8')).version !== basename(path)
+      )
+        continue
+      if (!lstatSync(join(path, 'world.sqlite')).isFile()) continue
+      const head = assertSettled(path, address)
+      if (!knownFiles(path)) continue
+      if (head.headSeq !== candidate.headSeq || head.tick !== candidate.tick) continue
+      if (!readFileSync(join(root, 'current-world.json')).equals(Buffer.from(JSON.stringify(current)))) return
+      const retired = join(dirname(path), '.retired-' + randomUUID())
+      renameSync(path, retired)
+      if (realpathSync.native(retired) !== retired || !lstatSync(retired).isDirectory()) return
+      for (const name of leaves) {
+        const file = join(retired, name)
+        if (realpathSync.native(file) !== file || !lstatSync(file).isFile()) return
+        unlinkSync(file)
+      }
+      for (const folder of folders) rmdirSync(join(retired, folder))
+      rmdirSync(retired)
+    } catch {
+      process.emitWarning('旧回合候选暂未回收，当前世界已保留。')
+    }
+  }
+}

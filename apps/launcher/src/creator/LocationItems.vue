@@ -68,6 +68,7 @@ function cancel() {
   error.value = ''
 }
 defineExpose({
+  dirty,
   async flush() {
     if (busy.value) throw new Error('请等物品保存完成')
     await save()

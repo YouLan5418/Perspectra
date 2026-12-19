@@ -3,6 +3,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { LensSimulation } from '../simulation/simulation.ts'
+import { parseScenario } from '../simulation/scenario.ts'
 import { FrontendActions } from '../runtime/frontend-adapter.ts'
 import { loadPackWeb } from '../runtime/pack-frontend.ts'
 import { createHostServer } from '../runtime/http-server.ts'
@@ -28,9 +29,15 @@ async function openTrial(
   withFrontend: boolean,
   signal?: AbortSignal,
 ) {
-  const scenes = body.scenes ?? {}
-  if (typeof scenes !== 'object' || Array.isArray(scenes) || !Object.values(scenes).every(s => typeof s === 'string'))
-    throw new TypeError('请选择活动和有效的试玩起点')
+  const { start, npcPlans } = parseScenario({
+    title: '桩模型试玩',
+    steps: [{ wait: true }],
+    start: {
+      scenes: body.scenes,
+      ...(key === undefined ? { status: body.status, skipAutoStart: body.skipAutoStart } : {}),
+    },
+    npcPlans: key === undefined ? body.npcPlans : undefined,
+  })
   const dir = mkdtempSync(join(tmpdir(), 'perspectra-activity-page-'))
   let sim: LensSimulation | undefined
   try {
@@ -39,7 +46,8 @@ async function openTrial(
     if (requirePage && (!key || !web?.activityPages || !Object.hasOwn(web.activityPages, key)))
       throw new TypeError('请先为活动保存 HTML 页面')
     signal?.throwIfAborted()
-    sim = await LensSimulation.open(dir, { scenes: scenes as Record<string, string> })
+    sim = await LensSimulation.open(dir, start)
+    if (npcPlans) sim.setNpcPlans(npcPlans)
     const api = new FrontendActions(sim.previewRuntime)
     let view = await api.view()
     if (key && view.activity?.key !== key) {

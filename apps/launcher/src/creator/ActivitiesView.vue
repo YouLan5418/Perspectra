@@ -33,15 +33,19 @@ const activities = computed(() =>
 
 <template>
   <div class="cr-scroll">
-    <div class="cr-list-head" style="grid-template-columns: 140px 100px minmax(0, 1.4fr) minmax(0, 1.4fr)">
+    <div class="cr-list-head" data-layout="activities">
       <span>活动</span><span>状态</span><span>参与者</span><span>说明</span>
     </div>
     <div
       v-for="activity in activities"
       :key="activity.key"
       class="cr-list-row"
-      style="grid-template-columns: 140px 100px minmax(0, 1.4fr) minmax(0, 1.4fr)"
+      data-layout="activities"
       :class="{ selected: store.selection?.id === activity.key }"
+      role="button"
+      tabindex="0"
+      @keydown.enter="store.select({ kind: 'activity', id: activity.key, label: `活动 · ${activity.key}` })"
+      @keydown.space.prevent="store.select({ kind: 'activity', id: activity.key, label: `活动 · ${activity.key}` })"
       @click="store.select({ kind: 'activity', id: activity.key, label: `活动 · ${activity.key}` })"
     >
       <span class="cr-strong">{{ activity.key }}</span>

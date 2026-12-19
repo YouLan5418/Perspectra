@@ -8,8 +8,9 @@ export async function coreRequest(operation: string, data: Record<string, unknow
   return invoke<CoreSnapshot>('launcher_request', { request: { operation, ...data } })
 }
 /** 桌面端校验包编辑器的本机地址，再交给系统浏览器打开。 */
-export async function openEditorPage(packageId: string): Promise<void> {
-  await invoke('launcher_request', { request: { operation: 'editor-open', packageId } })
+export async function openEditorPage(packageId?: string): Promise<void> {
+  const target = packageId === undefined ? { home: true } : { packageId }
+  await invoke('launcher_request', { request: { operation: 'editor-open', ...target } })
 }
 export async function openGame(): Promise<void> {
   await invoke('launcher_request', { request: { operation: 'open' } })
@@ -23,6 +24,16 @@ export async function packCover(packageId: string): Promise<string | null> {
     request: { operation: 'pack-cover', packageId },
   })
   return result.dataUrl
+}
+export async function choosePackageZip(): Promise<string | null> {
+  if (!isTauri()) return null
+  const { open } = await import('@tauri-apps/plugin-dialog')
+  const path = await open({
+    title: '选择 ZIP 世界包',
+    multiple: false,
+    filters: [{ name: 'ZIP', extensions: ['zip'] }],
+  })
+  return typeof path === 'string' ? path : null
 }
 export async function choosePackageDirectory(): Promise<string | null> {
   if (!isTauri()) return null

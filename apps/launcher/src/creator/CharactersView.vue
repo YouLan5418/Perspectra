@@ -1,110 +1,247 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { asRecord, dateTimeLabel, durationLabel, inlineJson } from './format.ts'
+import { computed, ref } from 'vue'
+import { ChevronRight, Search } from '@lucide/vue'
+import { asRecord, durationLabel, requestStatus, text, timeLabel, turnStatus } from './format.ts'
 import { useCreatorStore } from './store.ts'
 
 const store = useCreatorStore()
-/** 每个角色最近一次处理：轮次结束状态来自最近的 turn 记录。 */
-const activation = computed(() => {
-  const table: Record<string, { status: string; calls: string; at: string }> = {}
-  for (const record of store.records) {
-    if (record.kind !== 'turn') continue
-    const detail = store.details[record.id]
-    const data = asRecord((detail?.data ?? {}) as Record<string, unknown>)
-    table[record.characterId] = {
-      status: String(record.summary.status ?? data.status ?? '—'),
-      calls: data.calls === undefined ? '—' : String(data.calls),
-      at: record.capturedAt,
-    }
-  }
-  return table
-})
-function openConversation(id: string) {
-  store.focusCharacter(id)
-  store.view = 'conversation'
+const search = ref('')
+const location = ref('')
+function clearFilters() {
+  search.value = ''
+  location.value = ''
 }
+const places = computed(
+  () =>
+    new Map(
+      store.characters.flatMap(c => (c.locationId ? [[c.locationId, c.locationName ?? c.locationId] as const] : [])),
+    ),
+)
+const rows = computed(() => {
+  const query = search.value.trim().toLocaleLowerCase()
+  return store.characters
+    .filter(
+      c =>
+        (!location.value || c.locationId === location.value) &&
+        [c.name, c.id, c.locationName].some(s => s?.toLocaleLowerCase().includes(query)),
+    )
+    .map(c => {
+      const last = asRecord(c.processing.lastActivation)
+      return {
+        c,
+        transport: requestStatus(c.processing.transport),
+        last: last.status ? turnStatus(text(last.status)) : null,
+        calls: text(last.calls),
+      }
+    })
+})
+const recent = computed(() => {
+  const shown = new Set(rows.value.map(r => r.c.id))
+  return store.trace
+    .filter(n => n.kind === 'turn' && n.characterId && shown.has(n.characterId))
+    .slice(-20)
+    .reverse()
+})
 </script>
 
 <template>
-  <div class="cr-scroll">
-    <div class="cr-list-head" style="grid-template-columns: minmax(120px, 1fr) minmax(0, 1.2fr) 120px 130px 150px">
-      <span>角色</span><span>位置与场景</span><span>传输状态</span><span>最近反应周期</span><span>最近移动</span>
+  <div class="cr-scroll cr-characters">
+    <div class="cr-people-tools">
+      <label class="cr-search">
+        <Search :size="14" />
+        <input
+          class="cr-input"
+          v-model="search"
+          type="search"
+          aria-label="搜索角色"
+          placeholder="搜索角色、地点或 ID"
+        />
+      </label>
+      <select v-model="location" class="cr-select" aria-label="所在地点">
+        <option value="">全部地点</option>
+        <option v-for="[id, name] in places" :key="id" :value="id">{{ name }}</option>
+      </select>
+      <span class="cr-muted">{{ rows.length }} / {{ store.characters.length }} 人</span>
+    </div>
+    <div class="cr-list-head cr-person">
+      <span>角色</span><span>位置</span><span>最近一次反应</span><span>最近请求</span><span>上次移动</span
+      ><span>检查</span>
     </div>
     <div
-      v-for="character in store.characters"
-      :key="character.id"
-      class="cr-list-row"
-      style="grid-template-columns: minmax(120px, 1fr) minmax(0, 1.2fr) 120px 130px 150px"
-      :class="{ selected: store.selection?.id === character.id }"
-      @click="store.selectCharacter(character.id)"
+      v-for="{ c, transport, last, calls } in rows"
+      :key="c.id"
+      class="cr-list-row cr-person"
+      :class="{ selected: store.detailOpen && store.selection?.kind === 'character' && store.selection.id === c.id }"
     >
-      <span class="cr-strong">{{ character.name }}</span>
-      <span class="cr-muted"
-        >{{ character.locationName ?? '位置未知' }} · {{ character.sceneIds.join('、') || '无场景' }}</span
-      >
-      <span
-        ><span
-          class="cr-tag"
-          :class="
-            character.processing.transport === 'ok'
-              ? 'ok'
-              : character.processing.transport === 'failed'
-                ? 'danger'
-                : 'muted'
-          "
+      <button class="cr-person-open" :title="'查看' + c.name + '的档案'" @click="store.selectCharacter(c.id)">
+        <strong>{{ c.name }}</strong>
+        <span class="cr-muted" :title="c.sceneIds.join('、')">{{ c.locationName ?? '位置未知' }}</span>
+        <span v-if="last"
+          ><span class="cr-tag" :class="last[1]">{{ last[0] }}</span>
+          <span v-if="calls" class="cr-muted"> · {{ calls }} 次调用</span>
+        </span>
+        <span v-else class="cr-muted">尚无记录</span>
+        <span
+          ><span class="cr-tag" :class="transport[1]">{{ transport[0] }}</span></span
         >
-          {{
-            character.processing.transport === 'ok'
-              ? '已返回'
-              : character.processing.transport === 'failed'
-                ? '失败'
-                : character.processing.transport || '未捕获'
-          }}</span
-        ></span
+        <span class="cr-muted">{{ c.lastMovementSeq === null ? '—' : '#' + c.lastMovementSeq }}</span>
+      </button>
+      <button
+        class="cr-button tiny"
+        :aria-label="'检查' + c.name + '的观察'"
+        @click="store.selectCharacter(c.id, '授权观察')"
       >
-      <span class="cr-muted">
-        <template v-if="activation[character.id]">
-          {{ activation[character.id]!.status }} · {{ activation[character.id]!.calls }} 次调用
-          <span class="cr-tl-sub">{{ dateTimeLabel(activation[character.id]!.at) }}</span>
-        </template>
-        <template v-else>—</template>
-      </span>
-      <span class="cr-muted">#{{ character.lastMovementSeq ?? '—' }} · {{ character.lifecycle }}</span>
+        观察
+      </button>
     </div>
-    <p v-if="!store.characters.length" class="cr-muted" style="padding: 12px">尚未读取角色。</p>
-
-    <section class="cr-section">
-      <h2>角色处理入口</h2>
+    <p v-if="!rows.length" class="cr-empty">
+      {{ store.characters.length ? '没有匹配的角色。' : '当前还没有角色。' }}
+      <button v-if="search || location" class="cr-button tiny" @click="clearFilters">清除筛选</button>
+    </p>
+    <section v-else class="cr-reactions">
+      <h2>最近反应记录</h2>
       <p class="cr-muted">
-        lastActivation
-        与最新传输状态可能来自不同处理时刻；点击角色可查看当前授权观察、最近一次实际请求与已安装记忆分层。
+        {{
+          store.server.characterId || store.server.search || store.server.entityId ? '下方记录受运行记录筛选影响。' : ''
+        }}
+        {{
+          recent.length
+            ? '按已载入的轮次查看处理结果。一次反应可以有多次模型调用。'
+            : store.captureEnabled
+              ? '当前范围还没有采集到轮次。'
+              : '前往「模型请求」启用采集后，可查看新产生的轮次。'
+        }}
       </p>
-      <div v-for="character in store.characters" :key="character.id" class="cr-block">
-        <header>
-          <strong>{{ character.name }}</strong>
-          <span>{{ character.locationName ?? '位置未知' }}</span>
-          <span class="cr-spacer" style="margin-left: auto" />
-          <button class="cr-button tiny" @click="store.selectCharacter(character.id)">查看档案</button>
-          <button class="cr-button tiny" @click="openConversation(character.id)">只看此角色</button>
-        </header>
-        <div class="cr-kv">
-          <dt>最近激活</dt>
-          <dd>{{ inlineJson(character.processing.lastActivation, 120) }}</dd>
-          <dt>最近移动</dt>
-          <dd>{{ character.lastMovementSeq === null ? '无记录' : `序号 #${character.lastMovementSeq}` }}</dd>
-          <dt>生命周期</dt>
-          <dd>{{ character.lifecycle }}</dd>
-          <dt>轮次耗时</dt>
-          <dd>
-            {{
-              durationLabel(
-                store.records.find(record => record.kind === 'turn' && record.characterId === character.id)?.summary
-                  .durationMs,
-              ) || '未记录'
-            }}
-          </dd>
-        </div>
-      </div>
+      <button
+        v-for="item in recent"
+        :key="item.key"
+        class="cr-reaction"
+        :class="{ selected: store.detailOpen && store.selectedKey === item.key }"
+        @click="store.selectNode(item)"
+      >
+        <time class="cr-muted">{{ timeLabel(item.record?.capturedAt) }}</time>
+        <strong>{{ store.label(item.characterId) }}</strong>
+        <span class="cr-tag" :class="item.tone">{{ item.statusLabel }}</span>
+        <span class="cr-muted" :title="item.detail">{{ item.detail }}</span>
+        <span class="cr-muted">{{ durationLabel(item.durationMs) }}</span>
+        <ChevronRight :size="14" />
+      </button>
     </section>
   </div>
 </template>
+<style scoped>
+.cr-people-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 12px;
+  align-items: center;
+  border-bottom: 1px solid var(--cr-line);
+}
+.cr-people-tools select {
+  max-width: 180px;
+}
+.cr-people-tools span {
+  margin-left: auto;
+}
+.cr-person {
+  grid-template-columns: minmax(82px, 1.15fr) minmax(76px, 1fr) minmax(151px, 1.5fr) minmax(75px, 1fr) 80px 52px;
+  gap: 8px;
+}
+.cr-characters .cr-list-row {
+  padding: 0 12px;
+  height: auto;
+}
+.cr-person-open {
+  grid-column: 1/-2;
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+  min-width: 0;
+  min-height: 43px;
+  background: none;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  color: inherit;
+}
+.cr-person-open > *,
+.cr-reaction > * {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.cr-reactions {
+  padding: 18px 12px 24px;
+}
+.cr-reactions h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.cr-reactions p {
+  margin: 4px 0 12px;
+  font-size: 12px;
+}
+.cr-reaction {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 72px minmax(74px, 1fr) 100px minmax(90px, 2fr) 60px 16px;
+  gap: 8px;
+  border: 0;
+  border-bottom: 1px solid var(--cr-line);
+  background: none;
+  text-align: left;
+  width: 100%;
+  min-height: 37px;
+  color: inherit;
+  font-size: 12.5px;
+}
+.cr-reaction .cr-tag {
+  justify-self: start;
+}
+.cr-reaction:hover {
+  background: var(--cr-panel-2);
+}
+.cr-reaction.selected {
+  background: var(--cr-blue-soft);
+}
+@container viewport (max-width:645px) {
+  .cr-person {
+    grid-template-columns: minmax(72px, 1fr) minmax(60px, 1fr) minmax(119px, 1.45fr) 50px;
+  }
+  .cr-list-head span:is(:nth-child(4), :nth-child(5)),
+  .cr-person-open > :nth-child(n + 4),
+  .cr-reaction > :nth-child(4) {
+    display: none;
+  }
+  .cr-reaction {
+    grid-template-columns: 62px minmax(60px, 1fr) 90px 58px 16px;
+  }
+}
+@container viewport (max-width:390px) {
+  .cr-person {
+    grid-template-columns: minmax(0, 1fr) minmax(94px, 1.35fr) 46px;
+  }
+  .cr-list-head span:nth-child(2),
+  .cr-reaction > :nth-child(5) {
+    display: none;
+  }
+  .cr-person-open {
+    padding: 6px 0;
+    gap: 0 4px;
+  }
+  .cr-person-open > :nth-child(2) {
+    grid-area: 2/1;
+  }
+  .cr-person-open > :nth-child(3) {
+    grid-area: 1/2/3;
+  }
+  .cr-person-open > span .cr-muted {
+    display: block;
+  }
+  .cr-reaction {
+    grid-template-columns: 62px minmax(58px, 1fr) 90px 16px;
+  }
+}
+</style>

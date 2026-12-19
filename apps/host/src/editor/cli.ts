@@ -10,13 +10,17 @@ import { createWorld } from './workspace.ts'
 export async function runEditorCli(args: string[]) {
   const [command, source, arg, extra] = args
   const usage =
-    'worldpack editor serve [pack] [--no-open] | create <new-dir> <opening.json> | world-setup <pack> [request.json] | interaction-script/interaction-preview/stage/autonomy/communication/trpg/gameplay/scripts/activity-pages/overview/activity-references/open/records/event-candidates/knowledge/knowledge-fields/knowledge-candidates/presets/preset-candidates/preset-validate <pack> | interaction-script-save/interaction-script-draft/interaction-script-assist/stage-save/stage-candidates/stage-art-import/stage-art-preview/autonomy-enable/autonomy-save/communication-enable/communication-save/world-setup-save/world-setup-candidates/mode-candidates/trpg-enable/trpg-save/item-uses/item-actions-save/rpg-cue-candidates/rpg-cue-play/rpg-journey-play/rpg-item-play/rpg-exit-play/rpg-enable/rpg-save/rpg-play/rpg-preview/script-read/script-save/script-assist/ruling-candidates/activity-page-candidates/activity-page-save/activity-page-import/activity-page-preview/preset-save/preset-assist/preset-play/preset-sample/preset-references/knowledge-save/knowledge-budget/knowledge-condition/event-references/knowledge-references/knowledge-assist/knowledge-play/save/play/assist/rule-save/rule-assist/rule-candidates/rule-references/rule-play/record-save/location-opening-save/record-assist/candidates/references/opening <pack> <request.json> | export <pack> <new-dir>'
+    'worldpack editor serve [pack] [--no-open] | create <new-dir> <opening.json> | world-setup <pack> [request.json] | interactions-draft/interaction-script/interaction-preview/stage/autonomy/communication/trpg/gameplay/scripts/activity-pages/overview/activity-references/open/records/event-candidates/knowledge/knowledge-fields/knowledge-candidates/presets/preset-candidates/preset-validate <pack> | interaction-script-save/interaction-script-draft/interaction-script-assist/stage-save/stage-candidates/stage-art-import/stage-art-preview/autonomy-enable/autonomy-save/communication-enable/communication-save/world-setup-save/world-setup-candidates/mode-candidates/trpg-enable/trpg-save/item-uses/item-actions-save/rpg-cue-candidates/rpg-cue-play/rpg-journey-play/rpg-item-play/rpg-exit-play/rpg-enable/rpg-save/rpg-play/rpg-preview/script-read/script-save/script-assist/ruling-candidates/activity-page-candidates/activity-page-save/activity-page-import/activity-page-preview/preset-save/preset-assist/preset-play/preset-sample/preset-references/knowledge-save/knowledge-budget/knowledge-condition/event-references/knowledge-references/knowledge-assist/knowledge-play/save/play/assist/rule-save/rule-assist/rule-candidates/rule-references/rule-play/record-save/place-character/location-opening-active/interactions-draft-save/interactions-eject/location-opening-save/record-assist/candidates/references/opening <pack> <request.json> | export <pack> <new-dir>'
   if (!command || command === '--help')
-    return { usage: usage + ' | tables <pack> | tables-save/tables-preview <pack> <request.json>' }
+    return {
+      usage:
+        usage +
+        ' | tables/tests-book <pack> | tables-save/tables-preview/tests-save/tests-delete <pack> <request.json> | tests-run/interaction-preview <pack> [request.json] | tests-export <pack> <new-dir>',
+    }
   if (extra) throw new TypeError(usage)
   if (
     (command === 'serve' && (arg === undefined || arg === '--no-open')) ||
-    (command === 'interaction-preview' && source && !arg) ||
+    (command === 'interaction-preview' && source) ||
     ((command === 'activity-page-preview' || command === 'rpg-preview') && source && arg)
   ) {
     const pack = source === '--no-open' ? undefined : source
@@ -25,7 +29,10 @@ export async function runEditorCli(args: string[]) {
       command === 'serve'
         ? await startEditorServer(pack ?? process.cwd(), { home: !pack, picker: true })
         : command === 'interaction-preview'
-          ? await previewInteractions(source!, {})
+          ? await previewInteractions(
+              source!,
+              arg ? JSON.parse((await readFile(arg, 'utf8')).replace(/^\uFEFF/, '')) : {},
+            )
           : await (command === 'rpg-preview' ? previewRpg : previewActivityPage)(
               source!,
               JSON.parse((await readFile(arg!, 'utf8')).replace(/^\uFEFF/, '')),
@@ -59,12 +66,27 @@ export async function runEditorCli(args: string[]) {
     return { closed: true }
   }
   if (!source) throw new TypeError(usage)
+  if (command === 'tests-run') {
+    const request = arg ? JSON.parse((await readFile(arg, 'utf8')).replace(/^\uFEFF/, '')) : {}
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    process.once('SIGINT', cancel)
+    process.once('SIGTERM', cancel)
+    try {
+      return await editorCommand(source, { operation: command, ids: request.ids }, undefined, controller.signal)
+    } finally {
+      process.off('SIGINT', cancel)
+      process.off('SIGTERM', cancel)
+    }
+  }
   if (
     [
       'gameplay',
+      'tests-book',
       'tables',
       'stage',
       'interaction-script',
+      'interactions-draft',
       'event-candidates',
       'world-setup',
       'trpg',
@@ -86,11 +108,14 @@ export async function runEditorCli(args: string[]) {
     !arg
   )
     return editorCommand(source, { operation: command })
-  if (command === 'export' && arg) return editorCommand(source, { operation: 'export' }, arg)
+  if ((command === 'export' || command === 'tests-export') && arg)
+    return editorCommand(source, { operation: command }, arg)
   if (
     [
       'activity-references',
       'save',
+      'tests-save',
+      'tests-delete',
       'tables-save',
       'tables-preview',
       'stage',
@@ -123,6 +148,10 @@ export async function runEditorCli(args: string[]) {
       'rpg-play',
       'activity-page-candidates',
       'interaction-script-save',
+      'interactions-draft-save',
+      'interactions-eject',
+      'place-character',
+      'location-opening-active',
       'interaction-script-draft',
       'interaction-script-assist',
       'script-read',

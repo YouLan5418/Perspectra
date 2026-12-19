@@ -1228,3 +1228,42 @@ it.each(['scene_public', 'direct', 'private', 'self'])(
   },
   30_000,
 )
+
+it('换回合只保留当前起点、当前世界和本轮候选，重试读取最新进度', async () => {
+  const { runtime, data } = await fixture()
+  const requestId = randomUUID()
+  await runtime.submit('第一轮。')
+  const first = await tail(runtime)
+  await runtime.regenerate(first, requestId)
+  await regenerate(runtime)
+  await runtime.submit('第二轮。')
+  await regenerate(runtime)
+  await runtime.submit('第三轮。')
+  await idle()
+  const current = readTailSelection(data)!
+  expect((await runtime.regenerate(first, requestId)).tailRound?.id).toBe(current.tail!.id)
+  expect(['bases', 'results'].map(name => readdirSync(join(data, '.tail', name)).length)).toEqual([1, 1])
+  await regenerate(runtime)
+  await runtime.selectCandidate(await tail(runtime), current.tail!.selected!, randomUUID())
+  expect(readTailSelection(data)?.directory).toBe(current.directory)
+})
+
+it('存档预检只读拒绝错误标识、未来数据库和退役世界清单', async () => {
+  const f = await fixture()
+  await f.runtime.close()
+  const db = new DatabaseSync(join(f.data, 'world.sqlite'))
+  try {
+    const old = db.prepare('PRAGMA user_version').get()!.user_version
+    db.exec('PRAGMA user_version=99')
+    await expect(preflightSave(f.pack, f.data)).rejects.toThrow('更新版本')
+    db.exec(
+      `PRAGMA user_version=${old};UPDATE world_manifests SET manifest_json=json_set(manifest_json,'$.schemaVersion',9)`,
+    )
+    await expect(preflightSave(f.pack, f.data)).rejects.toThrow('退役')
+    db.exec('PRAGMA application_id=17')
+    await expect(preflightSave(f.pack, f.data)).rejects.toThrow('标识')
+    expect(db.prepare('PRAGMA application_id').get()!.application_id).toBe(17)
+  } finally {
+    db.close()
+  }
+})

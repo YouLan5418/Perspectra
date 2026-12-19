@@ -254,6 +254,7 @@ function wakes(ids: string[]) {
   else delete event.value.wakeCharacters
 }
 defineExpose({
+  dirty: computed(() => !!(dirty.value || returnPace.value || subscriptions.value?.dirty)),
   async flush() {
     if (busy.value) throw new Error('请等当前规则操作完成')
     await save()
@@ -454,7 +455,7 @@ onMounted(() =>
 .event-flow {
   margin: 0 0 16px;
   padding: 10px 14px;
-  border-left: 3px solid #739482;
+  border-block: 1px solid var(--work-line, #c4d0c8);
   background: #edf2eb;
 }
 .event-flow ul {

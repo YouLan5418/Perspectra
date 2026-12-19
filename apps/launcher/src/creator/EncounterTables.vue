@@ -133,6 +133,7 @@ onMounted(async () => {
   target?.focus()
 })
 defineExpose({
+  dirty,
   async flush() {
     if (busy.value) throw Error('候选表仍在处理')
     await save()

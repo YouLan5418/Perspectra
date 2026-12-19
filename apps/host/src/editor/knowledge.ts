@@ -21,7 +21,7 @@ import { manifest, packPath, EditConflict } from './project.ts'
 import { ruleCatalog } from './rule-source.ts'
 import { worldRecords } from './world-records.ts'
 import { runEditorAgent } from './assistant.ts'
-import type { EditorGraph } from './activity-graph.ts'
+import type { EditorGraph, EditorGraphV2 } from './activity-graph.ts'
 
 type Delivery = { constant: boolean; keywords: string[]; priority: number; when?: WorldJsonObject }
 export interface KnowledgeRow {
@@ -202,7 +202,7 @@ function checkBook(root: string, book: SourceBook, draft: Draft) {
   )
     throw new TypeError('发现未登记的 knowledge.json，请先核对源清单')
 }
-export function checkKnowledgeActivities(root: string, graphs: readonly EditorGraph[]) {
+export function checkKnowledgeActivities(root: string, graphs: readonly (EditorGraph | EditorGraphV2)[]) {
   for (const row of combined(sourceBook(root), readDraft(root)).rows) {
     for (const t of readKnowledgeCondition(row.delivery?.when)?.terms ?? []) {
       if (!t.activity || t.path.length !== 5 || t.path[1] !== 'game' || t.path[3] !== 'variables') continue

@@ -59,7 +59,7 @@ async function reload() {
     busy.value = false
   }
 }
-defineExpose({ flush })
+defineExpose({ dirty, flush })
 </script>
 <template>
   <details>

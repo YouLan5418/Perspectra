@@ -356,3 +356,23 @@ it('enables the tool protocol for the chosen connection only', () => {
   expect(modelConnection(openai)).not.toHaveProperty('toolProtocolMode')
   expect(() => modelConnection({ ...openai, toolProtocolMode: 'gateway' })).toThrow('工具协议')
 })
+
+it('常用模型基址补全，Google 列表与每个运行模型各用自己的路径', () => {
+  expect(modelConnection({ ...openai, endpoint: 'https://api.deepseek.com' }).endpoint).toBe(
+    'https://api.deepseek.com/v1/chat/completions',
+  )
+  expect(modelConnection({ ...openai, endpoint: 'https://gateway.test/custom/v1/' }).endpoint).toBe(
+    'https://gateway.test/custom/v1/chat/completions',
+  )
+  expect(modelConnection({ ...anthropic, endpoint: 'https://api.anthropic.com' }).endpoint).toBe(anthropic.endpoint)
+  const base = modelConnection({ ...google, endpoint: 'https://g.test' })
+  expect(modelsListUrl(base).href).toBe('https://g.test/v1beta/models')
+  const models = {
+    decision: { connectionId: base.id, model: 'gemini-a' },
+    memory: { connectionId: base.id, model: 'gemini-b' },
+  }
+  const roles = resolveRoleModels(models, [base])
+  expect(roles.default.decision.endpoint).toBe('https://g.test/v1beta/models/gemini-a:generateContent')
+  expect(roles.default.memory.endpoint).toBe('https://g.test/v1beta/models/gemini-b:generateContent')
+  expect(resolveRoleModels(models, [google]).default.decision.endpoint).toBe(google.endpoint)
+})

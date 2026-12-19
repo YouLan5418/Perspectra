@@ -44,6 +44,12 @@
 | `activate <file> --data-dir <dir>` | 高级调试：在指定目录初始化本地数据库，不启动游戏宿主；请使用全新实验目录 |
 | `editor records <dir>` | 读取作者可编辑的世界包记录 |
 | `simulate <dir> <脚本.json>` | 用真实宿主运行时加桩模型跑推演脚本，证明规则、触发和状态变化，不证明角色表现；没通过时退出码为 2，结果仍在标准输出 |
+| `editor create <新目录> <opening.json>` | 按开局配置创建源包。空白包可用创作 Skill 中的 `scripts/create-world.mjs` |
+| `editor tests-book <dir>` | 查看用例及版本 |
+| `editor tests-save <dir> <请求.json>`、`editor tests-delete <dir> <请求.json>` | 按用例版本保存或删除 |
+| `editor tests-run <dir> [筛选.json]` | 离线运行已保存用例 |
+| `editor export <dir> <玩家包新目录>`、`editor tests-export <dir> <验收新目录>` | 分开导出玩家包与可能含私密断言的验收套件 |
+| `accept <玩家包新目录> <验收目录>/manifest.json [--only <用例ID> ...]` | 直接检查导出包。退出码 1 表示输入或启动异常，2 表示未通过。完整验收须确认 `deliveryPassed: true`，筛选运行仅用于回归 |
 | `editor serve [dir] [--no-open]` | 在系统浏览器打开本机包编辑器 |
 
 成功退出码为 0，标准输出是一行 JSON。请求或装载出错时退出码为 1，标准错误给出 ErrorEnvelope JSON；推演已执行而未通过时退出码为 2，结果在标准输出；包契约错误的 `details.diagnostics` 包含 `code`、`file`、`jsonPointer`、`message`，部分有 `suggestion`。普通命令用法错误使用 `INVALID_REQUEST`。PowerShell 用 `$LASTEXITCODE` 读取退出码；AI Skill 应同时核对退出码和 JSON。

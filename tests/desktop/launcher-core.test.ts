@@ -2,7 +2,8 @@ import { mkdtemp, readFile, readdir, writeFile, rm, mkdir, cp } from 'node:fs/pr
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { LauncherCore } from '../../apps/launcher/backend/core.ts'
+import { crc32, deflateRawSync } from 'node:zlib'
+import { LauncherCore, startupFailure, launcherError } from '../../apps/launcher/backend/core.ts'
 import { modelConnection } from '../../apps/host/src/model-connections.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
@@ -41,6 +42,28 @@ async function withPack(core: LauncherCore, names: string[] = ['first']) {
   for (const name of names) await core.handle({ operation: 'create', packageId: core.snapshot().packs[0]!.id, name })
   return core.snapshot().instances
 }
+it('explains how to recover from missing built-in memory assets without exposing local paths', async () => {
+  const core = await service()
+  const [instance] = await withPack(core)
+  const instanceId = instance!.id
+  await core.handle({ operation: 'connection-save', connection: local })
+  await core.handle({
+    operation: 'configure',
+    instanceId,
+    models: { decision: { connectionId: local.id, model: 'fixture' } },
+  })
+  vi.stubEnv('HCW_HINDSIGHT_ONNX_DIR', join(core.root, 'private-missing-directory'))
+  try {
+    const result = core.handle({ operation: 'start', instanceId })
+    await expect(result).rejects.toThrow(/E5.*轻量模式/)
+    await expect(result).rejects.not.toThrow(/private-missing-directory|未知/)
+    expect(core.snapshot().core.state).not.toBe('running')
+  } finally {
+    vi.unstubAllEnvs()
+    await core.close()
+  }
+}, 60_000)
+
 async function runningService(customFrontend = false, packPath?: string) {
   const core = await service()
   await core.handle({ operation: 'connection-save', connection: local })
@@ -67,7 +90,7 @@ import { join } from 'node:path'
 const root = process.env.PERSPECTRA_PRESET_ROOT
 const log = value => appendFileSync(join(root, 'child.jsonl'), JSON.stringify(value) + '\n')
 const presetPath = join(root, 'preset-settings.json')
-const snapshot = { models: JSON.parse(process.env.PERSPECTRA_ROLE_MODELS), reading: process.env.PERSPECTRA_READING,
+const snapshot = { memory:process.argv.filter(arg=>arg.startsWith('--memory-')), models: JSON.parse(process.env.PERSPECTRA_ROLE_MODELS), reading: process.env.PERSPECTRA_READING,
   hostPlugins: JSON.parse(process.env.PERSPECTRA_HOST_PLUGINS),
   pluginSecrets: JSON.parse(process.env.PERSPECTRA_PLUGIN_SECRETS || '{}'),
   settings: process.argv.at(-1), presets: existsSync(presetPath) ? JSON.parse(readFileSync(presetPath, 'utf8')) : null }
@@ -337,11 +360,14 @@ describe('real Launcher metadata and authority boundary', () => {
     }
   })
   it('rejects credential-bearing endpoints and non-chat URLs', () => {
+    expect(modelConnection({ ...local, endpoint: 'http://localhost/v1' }).endpoint).toBe(
+      'http://localhost/v1/chat/completions',
+    )
     for (const endpoint of [
       'file:///tmp/x',
       'http://key:secret@localhost/v1/chat/completions',
       'http://localhost/v1/chat/completions?key=secret',
-      'http://localhost/v1',
+      'http://localhost/v1/models',
     ]) {
       expect(() => modelConnection({ ...local, endpoint })).toThrow()
     }
@@ -1113,4 +1139,200 @@ it('opens with a stored choice the model no longer supports and refuses to start
   await restored.initialize()
   expect(restored.snapshot().instances[0]!.models?.decision.thinkingLevel).toBe('off')
   await expect(restored.handle({ operation: 'start', instanceId: instance!.id })).rejects.toThrow('不支持该思考强度')
+})
+
+it('配置无版本兼容、扩展字段保留、高版本拒绝覆盖，仅可重置损坏文件', async () => {
+  const core = await service(),
+    path = join(core.root, 'launcher.json')
+  await writeFile(
+    path,
+    JSON.stringify({ packs: [], instances: [], sample: { value: 42 }, preferences: { largeText: false, extra: true } }),
+  )
+  await core.initialize()
+  await core.handle({ operation: 'preferences', theme: 'light', largeText: true })
+  const saved = JSON.parse(await readFile(path, 'utf8'))
+  expect(saved).toMatchObject({
+    schemaVersion: 1,
+    sample: { value: 42 },
+    preferences: { extra: true, largeText: true },
+  })
+  expect(core.snapshot()).not.toHaveProperty('sample')
+  const future = JSON.stringify({ ...saved, schemaVersion: 99 })
+  await writeFile(path, future)
+  await expect(core.initialize()).rejects.toThrow('更新版本')
+  await expect(core.handle({ operation: 'reset-corrupt-config' })).rejects.toThrow('未确认')
+  await expect(core.handle({ operation: 'preferences', theme: 'dark', largeText: false })).rejects.toThrow('拒绝覆盖')
+  expect(await readFile(path, 'utf8')).toBe(future)
+  await writeFile(path, '{broken')
+  await expect(core.initialize()).rejects.toThrow('配置损坏')
+  await core.handle({ operation: 'reset-corrupt-config' })
+  const backup = (await readdir(core.root)).find(n => n.startsWith('launcher.corrupt-'))!
+  expect(await readFile(join(core.root, backup), 'utf8')).toBe('{broken')
+  expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ schemaVersion: 1, instances: [] })
+  await core.close()
+})
+it.each([
+  ['E5 model missing', '轻量模式'],
+  ['EADDRINUSE', '端口'],
+  ['user_version mismatch', '版本'],
+  ['packHash mismatch', '世界包'],
+  ['SQLITE_CORRUPT', '备份'],
+])('启动错误只显示固定建议 %s', (reason, label) => {
+  const message = startupFailure({}, 'private-value ' + reason + ' D:/private/data')
+  expect(message).toContain(label)
+  expect(message).not.toContain('private')
+})
+it.each([
+  ['EPERM', '权限'],
+  ['EACCES', '权限'],
+  ['ENOSPC', '空间'],
+  ['EBUSY', '占用'],
+  ['ENOENT', '不存在'],
+])('本地错误归因 %s', (code, label) => {
+  const message = launcherError(Object.assign(new Error('private'), { code }))
+  expect(message).toContain(label)
+  expect(message).not.toContain('private')
+})
+it('轻量模式只传递一个记忆参数', async () => {
+  const { core, instanceId, log } = await runningService()
+  try {
+    await core.handle({ operation: 'preferences', theme: 'system', largeText: false, memoryNone: true })
+    await core.handle({ operation: 'start', instanceId })
+    expect((await log())[0].snapshot.memory).toEqual(['--memory-none'])
+  } finally {
+    await core.stop()
+    vi.unstubAllEnvs()
+  }
+})
+function zip(entries: [string, Buffer][]) {
+  const chunks: Buffer[] = [],
+    central: Buffer[] = []
+  let offset = 0
+  for (const [name, data] of entries) {
+    const local = Buffer.alloc(30),
+      file = Buffer.from(name),
+      compressed = deflateRawSync(data)
+    local.writeUInt32LE(0x04034b50)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt16LE(8, 8)
+    local.writeUInt32LE(crc32(data), 14)
+    local.writeUInt32LE(compressed.length, 18)
+    local.writeUInt32LE(data.length, 22)
+    local.writeUInt16LE(file.length, 26)
+    const record = Buffer.alloc(46)
+    record.writeUInt32LE(0x02014b50)
+    local.copy(record, 6, 4, 30)
+    record.writeUInt32LE(offset, 42)
+    chunks.push(local, file, compressed)
+    central.push(record, file)
+    offset += local.length + file.length + compressed.length
+  }
+  const end = Buffer.alloc(22),
+    directory = Buffer.concat(central)
+  end.writeUInt32LE(0x06054b50)
+  end.writeUInt16LE(entries.length, 8)
+  end.writeUInt16LE(entries.length, 10)
+  end.writeUInt32LE(directory.length, 12)
+  end.writeUInt32LE(offset, 16)
+  return Buffer.concat([...chunks, directory, end])
+}
+it.each(['', 'pack/'])('ZIP 通过现有 v5 编译校验 %s', async prefix => {
+  const core = await service(),
+    source = resolve('examples/world-packs/prototype-g1'),
+    path = join(core.root, 'game.zip')
+  const entries: [string, Buffer][] = []
+  for (const file of await readdir(source, { recursive: true })) {
+    if (/\.(json|c?js)$/.test(file))
+      entries.push([prefix + file.replaceAll('\\', '/'), await readFile(join(source, file))])
+  }
+  await writeFile(path, zip(entries))
+  await core.handle({ operation: 'load', path })
+  const pack = core.snapshot().packs[0]!
+  expect(pack.id).toBe('pack:prototype-g1')
+  expect(pack.path.startsWith(join(core.root, 'imported-packs'))).toBe(true)
+  await core.close()
+})
+it.each(['../escape', '..\\escape', '/absolute', 'C:/absolute', 'pack/../escape', 'pack/file:stream'])(
+  '拒绝 ZIP 非法路径并移除临时目录 %s',
+  async name => {
+    const core = await service(),
+      path = join(core.root, 'bad.zip')
+    await writeFile(
+      path,
+      zip([
+        ['pack/ok', Buffer.from('a')],
+        [name, Buffer.from('b')],
+      ]),
+    )
+    await expect(core.handle({ operation: 'load', path })).rejects.toThrow('路径')
+    expect(await readdir(join(core.root, 'imported-packs'))).toEqual([])
+    expect(core.snapshot().packs).toEqual([])
+    await core.close()
+  },
+)
+
+it('子进程在就绪前退出时仅从最后一段标准错误提取恢复建议', async () => {
+  const { core, instanceId } = await runningService()
+  try {
+    await writeFile(
+      join(core.root, 'fake-runtime', 'playtest.mjs'),
+      "process.stderr.write('E5 '+ 'x'.repeat(8192)+' EADDRINUSE private-detail');process.exitCode=1",
+    )
+    const error = await core.handle({ operation: 'start', instanceId }).catch((e: Error) => e)
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toContain('端口')
+    expect((error as Error).message).not.toContain('private-detail')
+  } finally {
+    vi.unstubAllEnvs()
+    await core.stop()
+  }
+})
+
+it('同版本记录扩展按标识回写，不进入前端快照或串到其他实例', async () => {
+  const core = await service()
+  await core.handle({ operation: 'connection-save', connection: local })
+  const [first] = await withPack(core, ['甲', '乙'])
+  const path = join(core.root, 'launcher.json')
+  const raw = JSON.parse(await readFile(path, 'utf8'))
+  raw.schemaVersion = 1
+  raw.packs[0].customField = 'pack'
+  raw.connections[0].customField = 'connection'
+  raw.instances[0].customField = 'instance'
+  raw.instances[0].storylines[0].customField = 'line'
+  await writeFile(path, JSON.stringify(raw))
+  await core.initialize()
+  expect(JSON.stringify(core.snapshot())).not.toContain('customField')
+  await core.handle({ operation: 'preferences', theme: 'light', largeText: true })
+  const saved = JSON.parse(await readFile(path, 'utf8'))
+  expect(saved.packs[0].customField).toBe('pack')
+  expect(saved.connections[0].customField).toBe('connection')
+  expect(saved.instances[0]).toMatchObject({
+    id: first!.id,
+    customField: 'instance',
+    storylines: [{ customField: 'line' }],
+  })
+  expect(JSON.stringify(saved.instances[1])).not.toContain('customField')
+})
+
+it('保存偏好并重开后保留连接的多工具协议和基址补全', async () => {
+  const core = await service()
+  await core.handle({
+    operation: 'connection-save',
+    connection: { ...deepseek, endpoint: 'https://api.deepseek.com', toolProtocolMode: 'native_multi' },
+  })
+  await core.close()
+  const restored = new LauncherCore(resolve('.'), core.root)
+  try {
+    await restored.initialize()
+    await restored.handle({ operation: 'preferences', theme: 'dark', largeText: true })
+    expect(restored.snapshot().connections[0]).toMatchObject({
+      endpoint: 'https://api.deepseek.com/v1/chat/completions',
+      toolProtocolMode: 'native_multi',
+    })
+    expect(JSON.parse(await readFile(join(core.root, 'launcher.json'), 'utf8')).connections[0].toolProtocolMode).toBe(
+      'native_multi',
+    )
+  } finally {
+    await restored.close()
+  }
 })

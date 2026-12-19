@@ -54,7 +54,7 @@ async function flush() {
   draft.value = undefined
   await props.refresh()
 }
-defineExpose({ flush })
+defineExpose({ dirty: computed(() => !!draft.value), flush })
 </script>
 <template>
   <section v-if="scenes.length <= 1" class="opening-members" aria-label="开局参与互动的角色">

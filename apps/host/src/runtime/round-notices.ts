@@ -82,7 +82,7 @@ export function reactionNotice(
           : failedPlugin !== undefined
             ? failedCall?.status === 'failed' && failedCall.httpStatus !== undefined
               ? `插件 ${failedPlugin}：${providerFailureNotice(failedCall.httpStatus)}`
-              : `插件 ${failedPlugin} 出错，详情见游戏进程的输出`
+              : `插件 ${failedPlugin} 出错，请在启动器设置中检查插件配置或停用该插件`
             : relevant?.failure === 'invalid_output'
               ? '角色返回格式无效'
               : relevant?.failure === 'provider_failed'

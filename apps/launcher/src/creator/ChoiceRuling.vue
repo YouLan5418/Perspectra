@@ -5,7 +5,12 @@ import type { EditorChoice, EditorGraph } from '../../../host/src/editor/activit
 import type { EditorProject } from '../../../host/src/editor/project.ts'
 import type { ChoiceRuling } from '../../../host/src/editor/adjudication.ts'
 import ScalarField from './ScalarField.vue'
-const props = defineProps<{ choice: EditorChoice; graph: EditorGraph; project: EditorProject }>()
+const props = defineProps<{
+  choice: Pick<EditorChoice, 'ruling'>
+  graph: Pick<EditorGraph, 'variables' | 'key'>
+  required?: boolean
+  project: EditorProject
+}>()
 const emit = defineEmits<{ change: [rule: ChoiceRuling | undefined]; open: [id: string] }>()
 const targetInput = ref<HTMLSelectElement>()
 const scriptInput = ref<HTMLSelectElement>()
@@ -77,7 +82,7 @@ function parameter(key: string, value: Scalar) {
         :value="selected"
         @change="choose(($event.target as HTMLSelectElement).value)"
       >
-        <option value="">直接执行结果</option>
+        <option v-if="!required" value="">直接执行结果</option>
         <option value="cost" :disabled="!targets.some(v => v.type === 'number')">消耗数值</option>
         <option v-if="rule?.kind === 'script' && !script" :value="selected">失效的脚本 · {{ rule.script }}</option>
         <option

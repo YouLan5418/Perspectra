@@ -43,21 +43,28 @@ async function run() {
   <DialogFrame
     :open="open"
     :title="restore ? '恢复备份' : '备份整个存档实例'"
-    description="整棵已保存存档树；与单节点分享独立。"
+    :description="
+      restore
+        ? '把备份里的全部故事线和保存点恢复为独立实例。已有的实例会保留。'
+        : '打包当前实例的全部故事线和保存点。只分享一个保存点时，请用「导出所选节点」。'
+    "
     @close="!choosing && !store.busy && emit('close')"
   >
-    <p>
-      请先在游戏内保存要带走的进度。仅包含已保存节点、线路与叉点，不包含运行中或未保存的尾部；没有独立保存头的线路将从其已保存叉点继续。
+    <p v-if="!restore">
+      将备份「{{ store.currentInstance?.name }}」的 {{ store.currentInstance?.storylines.length }} 条故事线、{{
+        store.currentInstance?.nodes.length
+      }}
+      个保存点。想带走最新进度，请先在游戏内点「保存进度」。
     </p>
-    <p class="inline-info">备份含私密剧情、玩家已知内容和各角色记忆，不宜当分享包。请妥善保管。</p>
-    <p>
-      不包含游戏包、模型配置或凭证、请求／Context
-      诊断记录。恢复需要内容完全相同的游戏包和兼容玩法／记忆契约，不调用模型；建立新实例，不覆盖已有数据。
-    </p>
-    <p>
-      第一版上限：64 条线路、256 个节点、单对象 64 MiB、去重后 192 MiB、节点展开合计 512
-      MiB。请选择新文件名，不覆盖现有备份。
-    </p>
+    <p v-else>请选择内容完全相同的世界包。恢复时不会调用模型。尚未单独保存的故事线会从分开的那个保存点继续。</p>
+    <p class="inline-info">备份包含私密剧情、玩家已知内容和各角色记忆，请妥善保管。未手动保存的进度不会写入备份。</p>
+    <details>
+      <summary>文件限制与恢复条件</summary>
+      <p class="muted">
+        恢复需要兼容的玩法和记忆格式。备份不包含游戏包、模型配置、凭证和诊断记录。最多 64 条故事线、256
+        个保存点，单个对象 64 MiB，去重后 192 MiB，展开后共 512 MiB。备份时请选择新文件名。
+      </p>
+    </details>
     <div v-if="restore" class="form-field">
       <label for="backup-name">新实例名称</label
       ><input id="backup-name" v-model="name" maxlength="80" :disabled="choosing || store.busy" />

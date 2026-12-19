@@ -1,39 +1,41 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { nextTick } from 'vue'
+import { AlertTriangle, Clock3, ScrollText } from '@lucide/vue'
 import { timeLabel } from './format.ts'
 import { useCreatorStore } from './store.ts'
 
 const store = useCreatorStore()
-const capture = computed(() =>
-  store.captureEnabled ? (['采集已开启', 'ok'] as const) : (['采集未开启', 'warn'] as const),
-)
-const storage = computed(() => (store.world ? null : '未连接实例'))
+async function showLimits() {
+  store.view = 'world'
+  await nextTick()
+  document.getElementById('cr-read-limits')?.scrollIntoView({ block: 'start' })
+}
 </script>
-
 <template>
   <footer class="cr-status">
-    <span :class="capture[1]"><b>采集</b> {{ capture[0] }}</span>
-    <span v-if="store.world?.character"
-      >当前详情角色 <b>{{ store.label(store.world.character.id) }}</b></span
-    >
-    <span><b>最近更新</b> {{ timeLabel(store.updatedAt) || '—' }}</span>
+    <span :class="{ danger: store.pollError || store.error }">
+      <Clock3 :size="12" />{{
+        store.updatedAt ? '更新 ' + timeLabel(store.updatedAt) : store.busy ? '读取中…' : '等待连接'
+      }}
+    </span>
     <span
-      ><b>事件</b> {{ store.history.length }} 条{{
-        store.truncated ? `（自序号 ${store.historyFloor + 1} 起）` : ''
-      }}</span
+      :title="store.truncated ? '从序号 ' + (store.historyFloor + 1) + ' 开始，前往轨迹可载入更早内容' : '已载入的事件'"
     >
-    <span><b>记录</b> {{ store.records.length }}/{{ store.recordTotal }} 条</span>
-    <span v-if="store.loading" class="cr-loading">正在轮询…</span>
-    <span v-if="store.failureCount > 0" class="danger"><b>失败或被拒绝</b> {{ store.failureCount }} 条</span>
-    <span v-if="store.hiddenProcessCount > 0" class="warn"
-      ><b>处理过程已收起</b> {{ store.hiddenProcessCount }} 条</span
+      事件 {{ store.history.length }}<b v-if="store.truncated"> · 自 #{{ store.historyFloor + 1 }}</b>
+    </span>
+    <span v-if="store.server.entityId" title="按保管关系和结构化物品目标筛选">仅物品事件</span>
+    <span v-else>记录 {{ store.records.length }}/{{ store.recordTotal }}</span>
+    <span v-if="store.incomplete" class="warn">缺少 {{ store.incomplete }} 条正文</span>
+    <button v-if="store.failureCount" class="danger" @click="store.showFailures()" title="查看已载入记录中的失败及拒绝">
+      <AlertTriangle :size="13" />失败或被拒绝 {{ store.failureCount }}
+    </button>
+    <span v-if="store.hiddenProcessCount && (store.view === 'conversation' || store.view === 'trace')" class="cr-extra"
+      >收起处理过程 {{ store.hiddenProcessCount }}</span
     >
-    <span v-if="store.error" class="danger">{{ store.error }}</span>
     <span class="cr-spacer" />
-    <span v-if="store.added > 0" class="warn">新增 {{ store.added }} 条</span>
-    <span v-if="storage">{{ storage }}</span>
-    <span v-else-if="store.limitations.length" :title="store.limitations.join('\n')"
-      >限制 {{ store.limitations.length }} 条</span
-    >
+    <span v-if="!store.follow && store.added" class="warn">新增 {{ store.added }} 条</span>
+    <button v-if="store.limitations.length" class="cr-extra" :title="store.limitations.join('\n')" @click="showLimits">
+      <ScrollText :size="13" />读取限制 {{ store.limitations.length }}
+    </button>
   </footer>
 </template>

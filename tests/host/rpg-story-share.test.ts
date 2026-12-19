@@ -32,9 +32,27 @@ it('sharing a story node of an rpg.json pack preflights with persistent data com
 
   const archive = join(root, 'node.perspectra-story')
   await exportStoryNode(data, node.id, archive, pack)
+  const shared = JSON.parse(readFileSync(archive, 'utf8'))
+  expect(shared.schemaVersion).toBe(1)
+  expect(shared.node.schemaVersion).toBe(1)
+  const nodePath = join(data, 'story-nodes', node.id, 'node.json')
+  const original = JSON.parse(readFileSync(nodePath, 'utf8'))
+  expect(original.schemaVersion).toBe(1)
+  writeFileSync(nodePath, JSON.stringify({ ...original, schemaVersion: 99 }))
+  expect(() => readStoryNodes(data)).toThrow('版本过高')
+  delete original.schemaVersion
+  writeFileSync(nodePath, JSON.stringify(original))
+  expect(readStoryNodes(data).some(n => n.id === node.id)).toBe(true)
+  const versioned = join(root, 'other.perspectra-story')
+  writeFileSync(versioned, JSON.stringify({ ...shared, schemaVersion: 99 }))
+  await expect(importStoryNode(versioned, root, pack, node.packHash)).rejects.toThrow('版本过高')
+  delete shared.schemaVersion
+  delete shared.node.schemaVersion
+  writeFileSync(versioned, JSON.stringify(shared))
   const receiver = join(root, 'receiver')
   mkdirSync(receiver)
   const imported = await importStoryNode(archive, receiver, pack, node.packHash)
+  expect((await importStoryNode(versioned, receiver, pack, node.packHash)).node.schemaVersion).toBe(1)
   expect(imported.node.packHash).toBe(node.packHash)
   expect(imported.node.files).toContain('plugin-set.json')
   const missing = JSON.parse(readFileSync(archive, 'utf8'))
@@ -138,6 +156,23 @@ it('the share preflight opens status with the native rpg module beside the pack 
       },
     },
   }
+  const shared = JSON.parse(readFileSync(archive, 'utf8'))
+  expect(shared.schemaVersion).toBe(1)
+  expect(shared.node.schemaVersion).toBe(1)
+  const nodePath = join(data, 'story-nodes', node.id, 'node.json')
+  const original = JSON.parse(readFileSync(nodePath, 'utf8'))
+  expect(original.schemaVersion).toBe(1)
+  writeFileSync(nodePath, JSON.stringify({ ...original, schemaVersion: 99 }))
+  expect(() => readStoryNodes(data)).toThrow('版本过高')
+  delete original.schemaVersion
+  writeFileSync(nodePath, JSON.stringify(original))
+  expect(readStoryNodes(data).some(n => n.id === node.id)).toBe(true)
+  const versioned = join(root, 'other.perspectra-story')
+  writeFileSync(versioned, JSON.stringify({ ...shared, schemaVersion: 99 }))
+  await expect(importStoryNode(versioned, root, pack, node.packHash)).rejects.toThrow('版本过高')
+  delete shared.schemaVersion
+  delete shared.node.schemaVersion
+  writeFileSync(versioned, JSON.stringify(shared))
   const receiver = join(root, 'receiver')
   mkdirSync(receiver)
   await importStoryNode(archive, receiver, pack, node.packHash, spied)

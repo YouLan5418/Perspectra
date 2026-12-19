@@ -1,9 +1,13 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
+import { createSSRApp } from 'vue'
+import { renderToString } from 'vue/server-renderer'
+import HomeStage from '../components/HomeStage.vue'
 const bridge = vi.hoisted(() => ({
   request: vi.fn(),
   open: vi.fn(),
   creator: vi.fn(),
+  editor: vi.fn(),
   list: vi.fn(),
   setKey: vi.fn(),
   keyStatus: vi.fn(),
@@ -18,6 +22,7 @@ vi.mock('../services/desktop.ts', () => ({
   readPackConfiguration: bridge.packConfig,
   openGame: bridge.open,
   openCreator: bridge.creator,
+  openEditorPage: bridge.editor,
   listConnectionModels: bridge.list,
   setConnectionKey: bridge.setKey,
   connectionKeyStatus: bridge.keyStatus,
@@ -256,6 +261,29 @@ it('uses real saved nodes and persists storyline operations through Core instead
   expect('saveStoryNode' in store).toBe(false)
 })
 
+it('restores the prior selection when loading across lines fails, without starting the wrong save', async () => {
+  const base = snapshot()
+  const { createMockInstance } = await import('../mock.ts')
+  const { storylines, nodes } = createMockInstance()
+  let id = storylines[0]!.id
+  bridge.request.mockImplementation(async (op, data) => {
+    if (op === 'story-select') id = data.storylineId
+    if (op === 'story-fork') throw new Error('无法恢复此保存点')
+    return { ...base, instances: [{ ...base.instances[0], storylines, nodes, currentStorylineId: id }] }
+  })
+  const store = useLauncherStore()
+  await store.initialize()
+  expect(await store.loadPoint(storylines[2]!.id, storylines[2]!.currentNodeId)).toBe(false)
+  expect(store.currentStoryline?.id).toBe(storylines[0]!.id)
+  expect(store.notice).toContain('无法恢复此保存点')
+  expect(bridge.request.mock.calls.map(([op]) => op).filter(op => op === 'start' || op.startsWith('story-'))).toEqual([
+    'story-select',
+    'story-fork',
+    'story-select',
+  ])
+  expect(bridge.open).not.toHaveBeenCalled()
+})
+
 it('opens the creator page through the desktop shell and reports failures', async () => {
   const store = useLauncherStore()
   await store.initialize()
@@ -428,6 +456,49 @@ it('summarizes the home stage: model, overrides, front-end mode and why play is 
   expect(store.stageSummary.frontend).toBe('trusted')
 })
 
+it('keeps import, authoring and model selection reachable at the right first-run steps', async () => {
+  const render = async (data: unknown) => {
+    const pinia = createPinia()
+    const app = createSSRApp(HomeStage).use(pinia)
+    bridge.request.mockResolvedValue(data)
+    await useLauncherStore(pinia).initialize()
+    return renderToString(app)
+  }
+  const initial = snapshot()
+  const noModel = initial.instances.map(i => ({ ...i, models: undefined, needsModel: true }))
+  const blank = await render({ ...initial, packs: [], instances: [], connections: [] })
+  expect(blank).toContain('导入世界包')
+  expect(blank).toContain('新建或打开作品')
+  expect(blank).not.toContain('开始游戏')
+  const opened = await render({ ...initial, instances: noModel, connections: [] })
+  expect(opened).toContain('编辑世界包')
+  expect(opened).toContain('配置模型连接')
+  expect(opened).not.toContain('开始游戏')
+  const linked = await render({ ...initial, instances: noModel })
+  expect(linked).toContain('选择游玩模型')
+  expect(linked).toContain('编辑世界包')
+  const ready = await render(initial)
+  expect(ready).toContain('开始游戏')
+  expect(ready).toContain('编辑世界包')
+  const playing = await render({ ...initial, core: { state: 'running', mode: 'real' } })
+  expect(playing).toContain('结束游戏')
+  expect(playing).not.toContain('编辑世界包')
+})
+it('opens Studio or the selected pack without a model, and blocks while playing', async () => {
+  const store = useLauncherStore()
+  bridge.request.mockImplementation(async () => ({ ...snapshot(), connections: [], instances: [] }))
+  await store.initialize()
+  await store.openEditor()
+  expect(bridge.editor).toHaveBeenCalledWith(undefined)
+  await store.openEditor('pack:real')
+  expect(bridge.editor).toHaveBeenCalledWith('pack:real')
+  expect(store.currentInstance).toBeUndefined()
+  bridge.request.mockImplementation(async () => ({ ...snapshot(), core: { state: 'running', mode: 'real' } }))
+  await store.refresh()
+  expect(store.running).toBe(true)
+  await store.openEditor('pack:real')
+  expect(bridge.editor).toHaveBeenCalledTimes(2)
+})
 it('inspects the selected front end instead of assuming the official template', async () => {
   const data = snapshot()
   bridge.request.mockImplementation(async operation =>
@@ -587,4 +658,83 @@ it('B8 reads and saves config for the selected source pack through the real brid
     packHash: 'source-before',
     value: { energy: 3 },
   })
+})
+
+it('初始化失败保留错误状态，备份重置成功后恢复普通通知', async () => {
+  vi.useFakeTimers()
+  const store = useLauncherStore()
+  try {
+    store.notice = '正在载入'
+    bridge.request.mockRejectedValueOnce('Launcher 配置损坏；请恢复。')
+    await store.initialize()
+    vi.advanceTimersByTime(5000)
+    expect(store.noticeError).toBe(true)
+    expect(store.notice).toContain('配置损坏')
+    expect(store.canResetConfig).toBe(true)
+    store.notice = ''
+    expect(store.noticeError).toBe(false)
+    await store.resetCorruptConfig()
+    expect(bridge.request).toHaveBeenCalledWith('reset-corrupt-config', {})
+    expect(store.initialized).toBe(true)
+    expect(store.notice).toContain('备份')
+    vi.advanceTimersByTime(3200)
+    expect(store.notice).toBe('')
+  } finally {
+    store.$dispose()
+    vi.useRealTimers()
+  }
+})
+
+it('remembers the chosen instance per world, honors the live one and locks destructive controls while running', async () => {
+  const data = snapshot()
+  const pack2 = { ...data.packs[0]!, id: 'pack:other' }
+  const older = data.instances[0]!
+  const second = { ...older, id: 'second', lastPlayedAt: '2026-08-10T12:30:00Z' }
+  const other = { ...older, id: 'third', packageId: pack2.id }
+  const library = { ...data, instances: [older, second, other], packs: [...data.packs, pack2] }
+  bridge.request.mockResolvedValue(library)
+  const store = useLauncherStore()
+  await store.initialize()
+  expect(store.currentInstance?.id).toBe(second.id)
+  store.selectInstance(other.id)
+  expect(store.currentInstance?.id).toBe(second.id)
+  store.selectInstance(older.id)
+  store.selectPackage(pack2.id)
+  expect(store.currentInstance?.id).toBe(other.id)
+  store.selectPackage(older.packageId)
+  expect(store.currentInstance?.id).toBe(older.id)
+  bridge.request.mockResolvedValue({ ...library, core: { state: 'running', mode: 'real', instanceId: second.id } })
+  await store.refresh()
+  expect(store.currentInstance?.id).toBe(second.id)
+  store.selectInstance(older.id)
+  await store.newInstance('blocked')
+  await store.removeInstance(second.id)
+  expect(await store.selectStoryline('main')).toBe(false)
+  expect(await store.forkStory('head', 'blocked')).toBe(false)
+  expect(store.currentInstance?.id).toBe(second.id)
+  expect(
+    bridge.request.mock.calls.filter(call =>
+      ['story-select', 'story-fork', 'create', 'instance-remove'].includes(call[0]),
+    ),
+  ).toEqual([])
+})
+
+it('ignores the previous snapshot if a poll completes after instance removal', async () => {
+  const store = useLauncherStore()
+  await store.initialize()
+  const stale = snapshot()
+  let finish!: (data: typeof stale) => void
+  bridge.request.mockImplementation(async (operation: string) => {
+    if (operation === 'snapshot')
+      return new Promise(resolve => {
+        finish = resolve
+      })
+    return { ...stale, instances: [] }
+  })
+  const poll = store.refresh()
+  await store.removeInstance(stale.instances[0]!.id)
+  finish(stale)
+  await poll
+  expect(store.gameInstances).toEqual([])
+  expect(store.currentInstance).toBeUndefined()
 })

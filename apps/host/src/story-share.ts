@@ -27,7 +27,7 @@ import { assertSavedPackContent, generatedStatusModuleSources, loadPackContent }
 import { PLUGIN_SET_FILE, readPluginSet } from './runtime/plugin-set.ts'
 import { assembleRoleplay, type WorldComposition } from './official-bundle.ts'
 import { preflightSave } from './save-preflight.ts'
-import { readStoryNodes, restoreStoryNode, storyId, type StoryNode } from './story-nodes.ts'
+import { checkStoryVersion, readStoryNodes, restoreStoryNode, storyId, type StoryNode } from './story-nodes.ts'
 
 // A bounded JSON container replaces ZIP extraction. Only these literal filenames can be written.
 const SHARE_FILES = ['world.sqlite', 'session.sqlite', 'memory-aliases.json', 'core-memory.json', PLUGIN_SET_FILE]
@@ -65,13 +65,21 @@ function decode(path: string): { node: StoryNode; files: Record<string, Buffer> 
     if (error instanceof SyntaxError) throw new Error('故事线文件不完整或不是有效 JSON。')
     throw error
   }
-  if (raw.kind !== 'perspectra-story-node' || Object.keys(raw).sort().join(',') !== 'files,kind,node')
+  checkStoryVersion(raw.schemaVersion)
+  if (
+    raw.kind !== 'perspectra-story-node' ||
+    Object.keys(raw)
+      .filter(k => k !== 'schemaVersion')
+      .sort()
+      .join(',') !== 'files,kind,node'
+  )
     throw new Error('不是支持的单节点故事线文件。')
   const meta = object(raw.node),
     files = object(raw.files)
+  checkStoryVersion(meta.schemaVersion)
   if (
     Object.keys(meta)
-      .filter(key => key !== 'memoryProvider' && key !== 'noticeCursor')
+      .filter(key => key !== 'schemaVersion' && key !== 'memoryProvider' && key !== 'noticeCursor')
       .sort()
       .join(',') !== 'createdAt,files,headSeq,id,packHash,parentNodeId,tick,title' ||
     !(meta.memoryProvider === undefined || typeof meta.memoryProvider === 'string') ||
@@ -271,7 +279,11 @@ export async function exportStoryNode(
     mkdirSync(check)
     for (const name of node.files) writeFileSync(join(check, name), Buffer.from(files[name]!, 'base64'))
     await validateStorySnapshot(check, node, packPath, composition)
-    writeFileSync(temporary, JSON.stringify({ kind: 'perspectra-story-node', node, files }), { flag: 'wx' })
+    writeFileSync(
+      temporary,
+      JSON.stringify({ schemaVersion: 1, kind: 'perspectra-story-node', node: { ...node, schemaVersion: 1 }, files }),
+      { flag: 'wx' },
+    )
     renameSync(temporary, destination)
   } finally {
     rmSync(check, { recursive: true, force: true })
@@ -293,7 +305,7 @@ export async function importStoryNode(
     target = join(instancesRoot, id)
   mkdirSync(temporary, { recursive: true })
   try {
-    const node: StoryNode = { ...shared.node, id: randomUUID(), parentNodeId: null }
+    const node: StoryNode = { ...shared.node, schemaVersion: 1, id: randomUUID(), parentNodeId: null }
     const nodeRoot = join(temporary, 'story-nodes', node.id)
     mkdirSync(nodeRoot, { recursive: true })
     for (const name of node.files) writeFileSync(join(nodeRoot, name), shared.files[name]!)

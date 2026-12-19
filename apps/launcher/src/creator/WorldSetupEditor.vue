@@ -71,6 +71,7 @@ async function switchTo(kind: SetupKind, actor: string, event?: Event) {
   })
 }
 defineExpose({
+  dirty,
   async flush() {
     if (busy.value) throw new Error('请等开局设置操作完成')
     await save()

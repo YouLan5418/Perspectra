@@ -58,6 +58,7 @@ async function save() {
   }
 }
 defineExpose({
+  dirty,
   async flush() {
     if (busy.value) throw new Error('请等' + name + '操作完成')
     await save()

@@ -24,7 +24,7 @@ export const SYSTEM_LANES: { id: `sys:${SystemLane}`; label: string; hint: strin
     hint: '采集到的行动裁定记录与校验拒绝；已提交裁定结果标在行为者泳道的行动块上',
   },
   { id: 'sys:world', label: '世界状态', hint: '物品、状态、活动、场景与世界刻推进' },
-  { id: 'sys:observation', label: '观察投递', hint: '实际写入的 observation.upsert；同一行动投递给多人时合并为一块' },
+  { id: 'sys:observation', label: '观察投递', hint: '同一次行动的观察按可见内容分组，悬停查看接收者。' },
 ]
 export const SYSTEM_COLLAPSED = 'sys:all'
 
@@ -96,8 +96,9 @@ export function statusOf(node: TraceNode): TimelineStatus {
       return node.statusKey === 'ok' ? 'ok' : node.statusKey === 'failed' ? 'failed' : 'pending'
     case 'turn':
       if (node.statusKey === 'failed') return 'failed'
-      if (['budget_exhausted', 'expired', 'stale', 'cancelled'].includes(node.statusKey)) return 'interrupted'
-      return node.statusKey === 'responded' ? 'ok' : 'neutral'
+      if (['budget_exhausted', 'expired', 'stale', 'cancelled', 'interrupted'].includes(node.statusKey))
+        return 'interrupted'
+      return node.statusKey === 'responded' || node.statusKey === 'published' ? 'ok' : 'neutral'
     default:
       return 'neutral'
   }
@@ -158,11 +159,12 @@ export function buildLanes(characters: TimelineCharacter[], players: ReadonlySet
 }
 
 /**
- * 同一事务内同一行动的观察合并为一块；已通过的裁定并入同一行动的表达或移动块，避免一句话出现两次。
+ * 同一事务、同一行动的观察按可见内容分组。已通过的裁定并入同一行动的表达或移动块。
  * 被拒绝的裁定始终单独成块。
  */
 function mergeKey(node: TraceNode, explicit: string): string {
-  if (node.kind === 'observation' && node.event) return `obs:${node.event.transactionId}:${explicit}`
+  if (node.kind === 'observation' && node.event && explicit)
+    return JSON.stringify([node.event.transactionId, explicit, node.statusKey, node.summary])
   return ''
 }
 

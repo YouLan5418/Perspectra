@@ -7,10 +7,18 @@ import DialogFrame from './DialogFrame.vue'
 import ModelPicker from './ModelPicker.vue'
 import ThinkingOptions from './ThinkingOptions.vue'
 const props = defineProps<{ open: boolean }>()
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; connections: [] }>()
 const store = useLauncherStore()
 const draft = ref<ModelsDraft>(modelsDraft(undefined, []))
-const models = computed(() => draftModels(draft.value))
+const baseline = ref('')
+const dirty = computed(() => JSON.stringify(draft.value) !== baseline.value)
+defineExpose({ dirty })
+const models = computed(() =>
+  draftModels(
+    draft.value,
+    store.connections.map(c => c.id),
+  ),
+)
 watch(
   () => props.open,
   open => {
@@ -19,6 +27,7 @@ watch(
       store.currentRealInstance?.brokenConnection ? undefined : store.currentModels,
       store.presetCharacters.map(c => c.id),
     )
+    baseline.value = JSON.stringify(draft.value)
   },
   { immediate: true },
 )
@@ -26,6 +35,7 @@ const overrides = computed(() => Object.values(draft.value.characters).filter(ro
 async function save() {
   if (!models.value) return
   if (!(await store.configureModels(models.value))) return
+  baseline.value = JSON.stringify(draft.value)
   emit('close')
 }
 </script>
@@ -33,14 +43,19 @@ async function save() {
   <DialogFrame
     :open="open"
     title="模型配置"
-    description="为这个实例选择角色使用的模型。连接与 API Key 在右上角 ⚙ 的“模型接口”里管理。"
+    description="选择角色默认使用的模型，也可以单独为某个角色配置。"
     @close="emit('close')"
   >
     <p v-if="store.currentRealInstance?.brokenConnection" class="inline-info">
       此实例原先使用的连接已删除，请重新选择。
     </p>
-    <p v-if="!store.connections.length" class="inline-info">还没有模型连接。请先在右上角 ⚙ 的“模型接口”添加连接。</p>
+    <p v-if="!store.connections.length" class="inline-info">
+      还没有模型连接。<Button @click="emit('connections')">添加模型连接</Button>
+    </p>
     <template v-else>
+      <div class="manage-connection">
+        <Button variant="outline" size="sm" @click="emit('connections')">管理模型连接</Button>
+      </div>
       <ModelPicker v-model="draft.decision" label="所有角色" id-prefix="instance-default" />
       <ThinkingOptions
         v-model="draft.thinkingLevel"
@@ -97,7 +112,7 @@ async function save() {
         </div>
       </section>
     </template>
-    <p v-if="store.connections.length && !models" class="muted">每个已选择的模型位置都需要填写模型标识。</p>
+    <p v-if="store.connections.length && !models" class="muted">为每个启用的位置选择可用连接，并填写模型标识。</p>
     <div class="dialog-actions">
       <Button variant="outline" @click="emit('close')">取消</Button
       ><Button :disabled="store.busy || !models" @click="save">保存配置</Button>

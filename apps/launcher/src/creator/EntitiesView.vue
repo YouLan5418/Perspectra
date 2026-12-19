@@ -2,14 +2,13 @@
 import { computed } from 'vue'
 import { asRecord, inlineJson, readable } from './format.ts'
 import { useCreatorStore } from './store.ts'
+import { entityChangeSummary } from './model.ts'
 import type { CreatorHistoryItem } from '../../../host/src/runtime/creator-history.ts'
 
 const store = useCreatorStore()
 interface Change {
   seq: number
-  eventType: string
-  before: string
-  after: string
+  summary: string
   followsHolder: boolean
 }
 /** 物品流转使用纵向时间线：先看当前保管，再看最近的保管／地点变化。 */
@@ -22,9 +21,7 @@ const changes = computed(() => {
     const list = table[entityId] ?? []
     list.push({
       seq: item.event.seq,
-      eventType: item.event.eventType,
-      before: store.label(asRecord(item.entityChange.before).holderId as string) || '无人保管',
-      after: store.label(asRecord(item.entityChange.after).holderId as string) || '无人保管',
+      summary: entityChangeSummary(item, store.names),
       followsHolder: item.entityChange.followsHolder,
     })
     table[entityId] = list
@@ -45,23 +42,23 @@ const changes = computed(() => {
   for (const list of Object.values(table)) list.sort((a, b) => a.seq - b.seq)
   return table
 })
-function openTrace(seq: number) {
-  store.focus(`e${seq}`)
-  store.view = 'trace'
-}
 </script>
 
 <template>
   <div class="cr-scroll">
-    <div class="cr-list-head" style="grid-template-columns: minmax(120px, 1fr) minmax(0, 1fr) minmax(0, 1.2fr) 110px">
+    <div class="cr-list-head" data-layout="items">
       <span>物品</span><span>保管者</span><span>有效地点</span><span>最近变更</span>
     </div>
     <div
       v-for="entity in store.entities"
       :key="entity.id"
       class="cr-list-row"
-      style="grid-template-columns: minmax(120px, 1fr) minmax(0, 1fr) minmax(0, 1.2fr) 110px"
+      data-layout="items"
       :class="{ selected: store.selection?.id === entity.id }"
+      role="button"
+      tabindex="0"
+      @keydown.enter="store.selectEntity(entity.id, entity.name)"
+      @keydown.space.prevent="store.selectEntity(entity.id, entity.name)"
       @click="store.selectEntity(entity.id, entity.name)"
     >
       <span class="cr-strong">{{ entity.name }}</span>
@@ -85,15 +82,14 @@ function openTrace(seq: number) {
           class="cr-timeline-item"
           :class="change.followsHolder ? 'warn' : 'ok'"
         >
-          <div class="cr-tl-main">{{ change.before }} → {{ change.after }}</div>
-          <div class="cr-tl-sub">
-            {{ change.eventType }} · #{{ change.seq
-            }}<span v-if="change.followsHolder"> · 随保管者移动，不是独立转移</span>
-          </div>
-          <button class="cr-button tiny" @click="openTrace(change.seq)">在轨迹中查看</button>
+          <div class="cr-tl-main">{{ change.summary }} · #{{ change.seq }}</div>
+          <button class="cr-button tiny" @click="store.revealEntity('trace', entity.id, change.seq)">
+            在轨迹中查看
+          </button>
         </div>
         <p v-if="!(changes[entity.id] ?? []).length" class="cr-muted">
-          当前已载入的历史里没有结构化流转记录；打开物品详情或在轨迹页按物品筛选可读取完整历史。
+          当前列表没有相关变更。
+          <button class="cr-button tiny" @click="store.selectEntity(entity.id, entity.name)">查看物品详情</button>
         </p>
       </div>
       <div class="cr-kv" style="margin-top: 8px">

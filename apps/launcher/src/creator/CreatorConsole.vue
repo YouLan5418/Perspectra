@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useMediaQuery } from '@vueuse/core'
+import StudioSplitter from './StudioSplitter.vue'
 import CreatorNav from './CreatorNav.vue'
 import CreatorStatusBar from './CreatorStatusBar.vue'
 import CreatorTopBar from './CreatorTopBar.vue'
@@ -47,23 +49,78 @@ const views = {
 }
 const center = computed(() => views[store.view])
 const scroller = ref<{ scrollToEnd?: () => void } | null>(null)
-const candidateLabel = computed(() => {
-  const current = store.candidate
-  if (!current.ids.length && !current.id) return '未报告'
-  const index = current.id ? current.ids.indexOf(current.id) + 1 : 0
-  return index > 0 ? `${index}/${current.ids.length}` : `${current.ids.length} 个`
+const compact = useMediaQuery('(max-width: 1000px)')
+const drawer = computed(() => compact.value && store.detailOpen)
+const navOpen = computed(() => compact.value && !store.navCollapsed)
+const detail = ref<InstanceType<typeof DetailPanel>>()
+const nav = ref<InstanceType<typeof CreatorNav>>()
+const top = ref<InstanceType<typeof CreatorTopBar>>()
+let returnTo: HTMLElement | null = null
+watch(
+  compact,
+  value => {
+    store.navCollapsed = value
+  },
+  { immediate: true },
+)
+watch(drawer, async open => {
+  if (open) {
+    store.navCollapsed = true
+    returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    await nextTick()
+    detail.value?.focusClose()
+  } else {
+    await nextTick()
+    if (returnTo?.isConnected) returnTo.focus({ preventScroll: true })
+    returnTo = null
+  }
 })
+watch(
+  () => store.view,
+  () => {
+    if (compact.value) {
+      store.navCollapsed = true
+      store.closeDetail()
+    }
+  },
+)
+
+watch(
+  () => store.focusKey,
+  key => {
+    if (key && drawer.value) store.closeDetail()
+  },
+)
 
 let timer: ReturnType<typeof setInterval> | undefined
-onMounted(async () => {
+function onKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing) return
+  if (event.key === 'Escape') {
+    if (navOpen.value) {
+      store.navCollapsed = true
+      nav.value?.focusToggle()
+    } else if (store.detailOpen) store.closeDetail()
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && !drawer.value && !navOpen.value)
+    top.value?.focusSearch(event)
+}
+onMounted(() => {
   store.attach(props.token)
-  await Promise.all([store.loadMeta(), store.load(true)])
+  void store.loadMeta()
+  void store.load()
   timer = setInterval(() => {
-    void store.poll()
+    if (!document.hidden) void store.poll()
   }, POLL_MS)
+  document.addEventListener('visibilitychange', onVisible)
+  window.addEventListener('keydown', onKeydown)
 })
+function onVisible() {
+  if (!document.hidden) void store.poll()
+}
 onBeforeUnmount(() => {
   if (timer) clearInterval(timer)
+  document.removeEventListener('visibilitychange', onVisible)
+  window.removeEventListener('keydown', onKeydown)
 })
 watch(
   () => store.follow,
@@ -71,57 +128,35 @@ watch(
     if (following) scroller.value?.scrollToEnd?.()
   },
 )
-
-/* 详情面板宽度拖动；窄窗口下由样式改为覆盖式抽屉。 */
-const dragging = ref(false)
-function startDrag(event: PointerEvent) {
-  dragging.value = true
-  const startX = event.clientX,
-    startWidth = store.detailWidth
-  const move = (moveEvent: PointerEvent) => {
-    store.detailWidth = Math.min(
-      Math.max(280, startWidth - (moveEvent.clientX - startX)),
-      Math.round(window.innerWidth * 0.7),
-    )
-  }
-  const stop = () => {
-    dragging.value = false
-    window.removeEventListener('pointermove', move)
-    window.removeEventListener('pointerup', stop)
-  }
-  window.addEventListener('pointermove', move)
-  window.addEventListener('pointerup', stop)
-}
-function onKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && store.detailOpen) store.closeDetail()
-}
-onMounted(() => window.addEventListener('keydown', onKeydown))
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 </script>
 
 <template>
   <div class="cr-root">
     <div class="cr-body">
-      <CreatorNav :game-title="gameTitle" :storyline="storyline" :candidate="candidateLabel" :preview="store.preview" />
-      <div class="cr-main">
-        <CreatorTopBar :game-title="gameTitle" :storyline="storyline" />
+      <CreatorNav ref="nav" :inert="drawer" :compact="compact" />
+      <button v-if="navOpen" class="cr-scrim" aria-label="收起导航" @click="store.navCollapsed = true" />
+      <div class="cr-main" :inert="navOpen">
+        <CreatorTopBar ref="top" :game-title="gameTitle" :storyline="storyline" :inert="drawer" />
         <p v-if="store.preview" class="cr-banner warn">
-          浏览器预览：显示固定样例数据，未连接真实运行实例。游戏运行时从启动器的“打开创作者页面”进入即可读取真实快照。
+          样例预览 · 要查看当前游戏，请在游戏运行时从启动器选择「打开创作者页面」。
         </p>
-        <p v-if="store.error" class="cr-banner danger" role="alert">{{ store.error }}</p>
+        <p v-if="store.error || store.pollError" class="cr-banner danger" role="alert">
+          {{ store.error || store.pollError }}
+          <button class="cr-button tiny" :disabled="store.loading || store.busy" @click="store.poll()">重试</button>
+        </p>
         <div class="cr-content">
-          <component :is="center" ref="scroller" />
-          <div
-            v-if="store.detailOpen"
-            class="cr-split"
-            :class="{ dragging }"
-            role="separator"
-            aria-label="调整详情宽度"
-            @pointerdown="startDrag"
-          />
-          <DetailPanel v-if="store.detailOpen" />
+          <div class="cr-viewport" :inert="drawer">
+            <component
+              :is="center"
+              :key="store.view === 'requests' ? (store.world?.worldVersion ?? store.view) : store.view"
+              ref="scroller"
+            />
+          </div>
+          <StudioSplitter v-if="store.detailOpen && !compact" panel="detail" label="调整详情宽度" />
+          <button v-if="drawer" class="cr-scrim" aria-label="收起检查器" @click="store.closeDetail()" />
+          <DetailPanel v-if="store.detailOpen" ref="detail" />
         </div>
-        <CreatorStatusBar />
+        <CreatorStatusBar :inert="drawer" />
       </div>
     </div>
   </div>

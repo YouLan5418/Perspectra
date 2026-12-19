@@ -24,6 +24,11 @@ it('opens an instance with one override and saves it back unchanged', () => {
     memory: { connectionId: a, model: 'cheap' },
   })
   expect(draftModels(draft)).toEqual(models)
+  expect(draftModels(draft, [a, b])).toEqual(models)
+  expect(draftModels(draft, [a])).toBeUndefined()
+  expect(draftModels(draft, [b])).toBeUndefined()
+  draft.characters['character:companion']!.override = false
+  expect(draftModels(draft, [a])).toEqual({ decision: models.decision })
 })
 
 it('drops followed layers, trims models, forgets characters no longer in the pack and rejects incomplete choices', () => {

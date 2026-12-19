@@ -37,7 +37,43 @@ function request(url: URL, operation: string, token = url.hash.slice(7)) {
     body: JSON.stringify({ operation }),
   })
 }
+const openHome = async (core: LauncherCore) =>
+  new URL(((await core.handle({ operation: 'editor-open', home: true })) as { url: string }).url)
 describe('Launcher pack editor', () => {
+  it('opens a separate Studio picker without importing or creating a player instance', async () => {
+    const core = await service()
+    await expect(core.handle({ operation: 'editor-open' })).rejects.toThrow('世界包不存在')
+    const home = await openHome(core)
+    expect(home.pathname).toBe('/editor/')
+    expect((await openHome(core)).href).toBe(home.href)
+    expect((await request(home, 'workspace-status', '')).status).toBe(401)
+    expect(await (await request(home, 'workspace-status')).json()).toEqual({ opened: false, picker: true })
+    const directory = join(core.root, 'station')
+    const response = await fetch(new URL('/api/editor', home), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-editor-token': home.hash.slice(7) },
+      body: JSON.stringify({
+        operation: 'workspace-select',
+        create: true,
+        directory,
+        title: '末班车',
+        player: '小满',
+        companion: '阿离',
+        location: '候车厅',
+      }),
+    })
+    expect(response.status).toBe(200)
+    expect((await response.json()).workspace).toBeTruthy()
+    expect(existsSync(join(directory, 'worldpack.source.json'))).toBe(true)
+    expect(core.snapshot().packs).toEqual([])
+    expect(core.snapshot().instances).toEqual([])
+    const { packageId } = await withSweetDays(core)
+    const pack = await openEditor(core, packageId)
+    expect(await (await request(pack, 'workspace-status')).json()).toEqual({ opened: true, picker: false })
+    expect(pack.origin).not.toBe(home.origin)
+    await core.handle({ operation: 'editor-close' })
+    await expect(request(home, 'workspace-status')).rejects.toThrow()
+  }, 60_000)
   it('opens the selected source in an authenticated editor without creating an instance', async () => {
     const core = await service()
     const { packageId } = await withSweetDays(core)
@@ -86,11 +122,14 @@ describe('Launcher pack editor', () => {
     )
 
     const editor = await openEditor(core, packageId)
+    const home = await openHome(core)
     vi.stubEnv('PERSPECTRA_RUNTIME_ROOT', runtime)
     vi.stubEnv('HCW_HINDSIGHT_PYTHON', process.execPath)
     await core.handle({ operation: 'start', instanceId })
     expect(core.snapshot().core.state).toBe('running')
     await expect(openEditor(core, packageId)).rejects.toThrow('结束游戏')
+    await expect(openHome(core)).rejects.toThrow('结束游戏')
+    expect((await (await request(home, 'workspace-select')).json()).error).toContain('结束游戏')
     expect((await (await request(editor, 'record-save')).json()).error).toContain('结束游戏')
     await core.handle({ operation: 'stop' })
     expect((await (await request(editor, 'open')).json()).graphs).toBeDefined()

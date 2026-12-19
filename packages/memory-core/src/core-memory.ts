@@ -1,4 +1,13 @@
-import { unlinkSync, appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import {
+  statSync,
+  unlinkSync,
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs'
 import { resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
@@ -12,6 +21,20 @@ import type { WorldReader } from '@perspectra/sdk'
 import type { MemoryRequest } from '@perspectra/sdk'
 import { identityEntry } from './alias-history.ts'
 import type { CoreRunner } from './node/worker-client.ts'
+
+function appendTrace(path: string, line: string) {
+  const limit = 4 * 1024 * 1024
+  if (Buffer.byteLength(line) > limit) line = '{"status":"oversize"}\n'
+  if (existsSync(path) && statSync(path).size + Buffer.byteLength(line) > limit)
+    renameSync(path, path.slice(0, -6) + '.prev.jsonl')
+  appendFileSync(path, line)
+}
+
+function checkArchiveVersion(value: WorldJsonObject) {
+  if (typeof value.schemaVersion === 'number' && value.schemaVersion > 1)
+    throw new Error('长期记忆文件版本过高，请升级 Perspectra 后再打开。')
+  if (value.schemaVersion !== undefined && value.schemaVersion !== 1) throw new Error('长期记忆文件版本字段损坏。')
+}
 
 function object(value: WorldJsonValue | undefined): WorldJsonObject {
   if (value === null || value === undefined || Array.isArray(value) || typeof value !== 'object')
@@ -166,6 +189,7 @@ export class CoreMemoryAdapter {
     const path = this.#path(actor)
     if (!existsSync(path)) return undefined
     const cached = JSON.parse(readFileSync(path, 'utf8')) as WorldJsonObject
+    checkArchiveVersion(object(cached))
     // An archive and its index are indivisible. Fall back to the raw authorized
     // tail until the next build rather than delivering a partial summary.
     const status = this.world.sourceStatus?.()
@@ -191,6 +215,45 @@ export class CoreMemoryAdapter {
         throw new Error('memory source revoked')
     }
   }
+  #aliasIndex: Map<string, WorldJsonObject[]> | undefined
+  #saveIndex(index: Map<string, WorldJsonObject[]>) {
+    const path = resolve(this.#directory, 'aliases.index')
+    writeFileSync(path + '.tmp', JSON.stringify(Object.fromEntries(index)), { flush: true })
+    renameSync(path + '.tmp', path)
+    this.#aliasIndex = index
+  }
+  #loadIndex() {
+    if (this.#aliasIndex) return this.#aliasIndex
+    const path = resolve(this.#directory, 'aliases.index')
+    if (existsSync(path)) {
+      const raw = object(JSON.parse(readFileSync(path, 'utf8')))
+      return (this.#aliasIndex = new Map(Object.entries(raw) as [string, WorldJsonObject[]][]))
+    }
+    // 旧存档按角色一次性提取身份，索引不包含请求正文。交付前仍逐条验证世界与前缀。
+    const index = new Map<string, WorldJsonObject[]>()
+    const trace = resolve(this.#directory, 'recall-trace.jsonl')
+    if (existsSync(trace)) {
+      const headSeq = this.world.head().headSeq
+      for (const line of readFileSync(trace, 'utf8').split('\n').filter(Boolean)) {
+        const row = object(JSON.parse(line)),
+          own = object(row.scope)
+        if (
+          typeof row.actor !== 'string' ||
+          own.characterId !== row.actor ||
+          !same(own.worldAddress!, { ...this.address }) ||
+          !Number.isSafeInteger(own.asOfWorldSeq) ||
+          Number(own.asOfWorldSeq) > headSeq
+        )
+          throw new Error('identity trace crosses authorized world or prefix')
+        const entry = identityEntry(object(object(row.request).context), own, Number(own.asOfWorldSeq))
+        const entries = index.get(row.actor) ?? []
+        if (!entries.some(e => same(e.people!, entry.people!))) entries.push(entry)
+        index.set(row.actor, entries)
+      }
+      this.#saveIndex(index)
+    } else this.#aliasIndex = index
+    return index
+  }
   #restoreAliases(actor: string, scope: WorldJsonObject, cached: WorldJsonObject | undefined): WorldJsonObject[] {
     const prior = this.#aliases.get(actor)
     if (prior) return prior
@@ -199,6 +262,7 @@ export class CoreMemoryAdapter {
     const entries = [
       ...((cached?.aliasHistory ?? []) as WorldJsonObject[]),
       ...((seed[actor] ?? []) as WorldJsonObject[]),
+      ...(this.#loadIndex().get(actor) ?? []),
     ]
     for (const entry of entries) {
       const own = object(entry.scope)
@@ -212,24 +276,9 @@ export class CoreMemoryAdapter {
       )
         throw new Error('identity history crosses authorized world or prefix')
     }
-    const path = resolve(this.#directory, 'recall-trace.jsonl')
-    if (existsSync(path))
-      for (const line of readFileSync(path, 'utf8').split('\n').filter(Boolean)) {
-        const row = JSON.parse(line) as WorldJsonObject
-        if (row.actor !== actor) continue
-        const own = object(row.scope)
-        if (
-          own.characterId !== actor ||
-          !same(own.worldAddress!, scope.worldAddress!) ||
-          !Number.isSafeInteger(own.asOfWorldSeq) ||
-          Number(own.asOfWorldSeq) > Number(scope.asOfWorldSeq)
-        )
-          throw new Error('identity trace crosses authorized world or prefix')
-        const entry = identityEntry(object(object(row.request).context), own, Number(own.asOfWorldSeq))
-        if (!entries.some(e => same(e.people!, entry.people!))) entries.push(entry)
-      }
-    this.#aliases.set(actor, entries)
-    return entries
+    const unique = entries.filter((e, i) => entries.findIndex(other => same(e.people!, other.people!)) === i)
+    this.#aliases.set(actor, unique)
+    return unique
   }
   #snapshot(actor: string, catchUp = true): { scope: WorldJsonObject; sources: WorldJsonObject[]; tick: number } {
     const head = this.world.head()
@@ -267,6 +316,7 @@ export class CoreMemoryAdapter {
     cached: WorldJsonObject,
     snapshot: { scope: WorldJsonObject; sources: WorldJsonObject[]; tick: number },
   ): void {
+    checkArchiveVersion(cached)
     const archive = object(cached.archive),
       scope = object(archive.scope),
       index = object(cached.index)
@@ -357,7 +407,7 @@ export class CoreMemoryAdapter {
     }
     if (cutoff === afterSeq) return
     this.#pending.set(actor, cutoff)
-    appendFileSync(
+    appendTrace(
       resolve(this.#directory, 'compaction-trace.jsonl'),
       JSON.stringify({
         actor,
@@ -389,8 +439,12 @@ export class CoreMemoryAdapter {
     checkSources()
     const aliases = this.#restoreAliases(actor, snapshot.scope, cached)
     const identity = identityEntry(request.context, snapshot.scope, Number(snapshot.scope.asOfWorldSeq))
-    if (!aliases.some(a => same(a.people!, identity.people!))) aliases.push(identity)
-    this.#aliases.set(actor, aliases)
+    if (!aliases.some(a => same(a.people!, identity.people!))) {
+      const index = new Map(this.#loadIndex())
+      index.set(actor, [...aliases, identity])
+      this.#saveIndex(index)
+      aliases.push(identity)
+    }
     let memories: WorldJsonObject[] = [],
       result: WorldJsonObject | undefined
     if (cached !== undefined) {
@@ -455,7 +509,7 @@ export class CoreMemoryAdapter {
           if (!(m.sourceIds as string[]).includes(String(excerpt.sourceId)) || !sources.has(String(excerpt.sourceId)))
             throw new Error('memory excerpt source is unauthorized')
     }
-    appendFileSync(
+    appendTrace(
       resolve(this.#directory, 'recall-trace.jsonl'),
       JSON.stringify({
         actor,
@@ -474,7 +528,7 @@ export class CoreMemoryAdapter {
     }
   }
   recordDecision(request: MemoryRequest, response: unknown): void {
-    appendFileSync(
+    appendTrace(
       resolve(this.#directory, 'model-trace.jsonl'),
       JSON.stringify({ request, response, status: 'returned' }) + '\n',
     )
@@ -595,7 +649,7 @@ export class CoreMemoryAdapter {
       if (cached === undefined) {
         if (existsSync(path)) unlinkSync(path)
       } else {
-        writeFileSync(path + '.tmp', JSON.stringify(cached))
+        writeFileSync(path + '.tmp', JSON.stringify({ ...object(cached), schemaVersion: 1 }))
         renameSync(path + '.tmp', path)
       }
     }
@@ -617,7 +671,7 @@ export class CoreMemoryAdapter {
     await this.waitForBackground()
   }
   #trace(row: WorldJsonObject): void {
-    appendFileSync(
+    appendTrace(
       resolve(this.#directory, 'background-builds.jsonl'),
       JSON.stringify({ ...row, worldVersion: this.#worldVersion }) + '\n',
     )
@@ -753,7 +807,12 @@ export class CoreMemoryAdapter {
           // Comparison and rename contain no await: a late result cannot replace a newer prefix.
           writeFileSync(
             path + '.tmp',
-            JSON.stringify({ archive: result.archive, index: result.index, aliasHistory: job.input.aliasHistory }),
+            JSON.stringify({
+              schemaVersion: 1,
+              archive: result.archive,
+              index: result.index,
+              aliasHistory: job.input.aliasHistory,
+            }),
           )
           renameSync(path + '.tmp', path)
           this.#counts.completed++

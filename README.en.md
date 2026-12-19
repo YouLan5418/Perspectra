@@ -12,6 +12,8 @@ You share a persistent world with a cast of AI characters. Each character is pla
 
 Core features are largely complete and the project is now in its **stabilization and optimization stage (public beta)**—suitable for playtesting, world-pack authoring, and plugin extension, though not yet recommended for large commercial deployments requiring long-term SLA. Previously named Cordis World; some code, commands, and historical docs still use the old name.
 
+The desktop launcher accepts v5 source directories and ZIP files. Use a provider preset to configure a connection. If local memory assets are unavailable, enable lightweight mode in Settings and restart the game. Manage independent playthroughs in Instances. Select a save point on the story map and choose Load to play from there while keeping your original progress. See the [player guide](docs/current/guides/player-playtest.md).
+
 ## How is it different from ordinary AI roleplay?
 
 Suppose the player asks in the living room, "Has anyone seen my keys?" A and B in the living room hear it; C in the kitchen does not—and C just slipped the keys into a pocket.
@@ -67,7 +69,7 @@ No up-to-date prebuilt binary is published right now—please run from source.
 
 ### Option 1: Launch the desktop Launcher (recommended)
 
-The desktop Launcher manages world packs, isolated save instances, multiple model connections and per-character model selection. The read-only creator page shows each character’s private policies, attention counts and model usage for their latest decision.
+The desktop Launcher manages world packs, isolated save instances, multiple model connections and per-character model selection. While playing, open the creator page from the Launcher to compare a character’s observations with the conversation, locate the source event, or inspect private policies, attention counts and model usage for the latest decision.
 
 ```powershell
 corepack pnpm@11.7.0 install --frozen-lockfile
@@ -92,9 +94,9 @@ See also: [Model protocols](docs/current/model-protocols.md) · [Launcher README
 
 ## Create your own world
 
-Creators define characters, locations, items, initial knowledge, rule scripts, activities, and stage UI using **World Pack v5**, without touching engine source code. Alongside hand-edited configs or the AI Skill, you can launch the **visual creator workbench** directly from the Launcher ("Edit Pack") or via `corepack pnpm@11.7.0 worldpack editor serve` to create casts and initial knowledge, configure character contacts, design activity flows, bind per-activity pages, and playtest opening lines immediately.
+Use **World Pack v5** to define characters, locations, initial knowledge, rules, activities, and the stage. Open the creator workbench from the Launcher to start a project, or choose Edit World Pack to edit the selected pack. Press `Ctrl+K` to find objects, place characters on the map, and turn activity walkthroughs into test cases. Offline previews use scripted responses. Model playtests call the model configured on the host. You can also run `corepack pnpm@11.7.0 worldpack editor serve`.
 
-Example world packs included in the repo:
+World packs are distributed separately. If installed locally, these examples illustrate the available features.
 
 - `examples/world-packs/model-girls-official`: Official prologue plus dinner, private chats, and cross-day follow-ups.
 - `examples/world-packs/model-girls-sweet-days`: *Sweet Days Under One Roof*, cohabitation romance and scheduling with replayable activities such as Who Is the Undercover.

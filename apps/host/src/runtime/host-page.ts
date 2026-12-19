@@ -49,7 +49,8 @@ header{
   border-bottom:1px solid color-mix(in srgb,var(--text) 6.0%,transparent);
 }
 .brand strong{font:700 14px var(--font-story);letter-spacing:.14em;color:var(--gold)}
-.brand small,#frontend-status{display:none}
+.brand small,#frontend-status:empty{display:none}
+#frontend-status{color:var(--danger-text);font-size:13px;overflow-wrap:anywhere;line-height:1.35}
 .toolbar{display:flex;align-items:center;gap:6px}
 .toolbar button{padding:4px 12px;font-size:12px;border-radius:999px}
 #host-tail-tools{display:flex;align-items:center;gap:4px;margin-right:4px}
@@ -155,7 +156,7 @@ body:has(#activity-page) #game{display:none}
   #game{right:28px;width:340px;padding:20px}
   #game:not([open]){width:340px}
 }
-@media(max-width:540px){header{height:auto;min-height:40px;flex-wrap:wrap;gap:4px;padding:4px 8px!important}.brand,#frontend-status{display:none}.toolbar{width:100%;justify-content:flex-end}#save-progress{display:none}}
+@media(max-width:540px){header{height:auto;min-height:40px;flex-wrap:wrap;gap:4px;padding:4px 8px!important}.brand{display:none}.toolbar{width:100%;justify-content:flex-end}#save-progress{display:none}}
 @media(max-width:760px){
   header{padding:4px 10px 4px 14px}
   .toolbar{gap:4px}.toolbar button{font-size:11px;padding:4px 9px}
@@ -278,7 +279,7 @@ body:has(#activity-page) #game{display:none}
     port.start();
     frame.contentWindow.postMessage({type:'frontend-connect',apiVersion:1},init.frontendMode==='trusted'?init.frontendOrigin:'*',[channel.port2]);
     post({type:'initialized',apiVersion:1,frontendMode:init.frontendMode,capabilities:init.capabilities,view:playerView,...(init.frontend==='default'?{stagePreferences:readPreferences(),stageAssets:init.stageAssets,stageConfig:init.stageConfig,canSave:init.canSave}:{})});panelPresentation();syncStage();
-    node('frontend-status').textContent=init.frontend==='default'?'官方默认模板 · 沙箱':init.frontendMode==='trusted'?'游戏包前端 · 受信任':'游戏包前端 · 沙箱';
+    node('frontend-status').textContent='';
   }
   window.addEventListener('message',event=>{
     const expected=init?.frontendMode==='trusted'?init.frontendOrigin:'null';
@@ -333,7 +334,7 @@ body:has(#activity-page) #game{display:none}
           const line=block.split('\n').find(l=>l.startsWith('data: '));if(!line)continue;
           const event=JSON.parse(line.slice(6));
           if(event.type==='frontend-policy'){await mount(true);continue}
-          if(event.type==='snapshot'){streamView=event.view;applyView(streamView,init?.capabilities.includes('subscribe'))}
+          if(event.type==='snapshot'){if(connected)node('frontend-status').textContent='';streamView=event.view;applyView(streamView,init?.capabilities.includes('subscribe'))}
           if(event.type==='view-patch'&&streamView){const {historyAppend,...fields}=event.changes;streamView={...streamView,...fields};for(const [key,value] of Object.entries(fields))if(value===null&&key!=='scene')delete streamView[key];if(historyAppend)streamView.history=[...streamView.history,...historyAppend];applyView(streamView,init?.capabilities.includes('subscribe'))}
         }
       }

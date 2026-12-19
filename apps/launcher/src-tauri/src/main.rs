@@ -13,6 +13,7 @@ use std::{
 use tauri::Manager;
 
 struct Bridge {
+    disconnected: bool,
     root: std::path::PathBuf,
     child: Child,
     input: ChildStdin,
@@ -97,6 +98,7 @@ impl Bridge {
         let input = child.stdin.take().ok_or("无法打开 Core 输入。")?;
         let output = BufReader::new(child.stdout.take().ok_or("无法打开 Core 输出。")?);
         Ok(Self {
+            disconnected: false,
             root,
             child,
             input,
@@ -106,6 +108,7 @@ impl Bridge {
         })
     }
     fn request(&mut self, request: Value) -> Result<Value, String> {
+        self.disconnected = true;
         serde_json::to_writer(&mut self.input, &request).map_err(|_| "Core 通信失败。")?;
         self.input
             .write_all(b"\n")
@@ -117,6 +120,7 @@ impl Bridge {
             .map_err(|_| "Core 返回读取失败。")?;
         let reply: Value =
             serde_json::from_str(&line).map_err(|_| "Core 连接已关闭或返回无效。")?;
+        self.disconnected = false;
         if reply["ok"] != true {
             return Err(reply["error"].as_str().unwrap_or("本机操作失败。").into());
         }
@@ -147,10 +151,16 @@ async fn launcher_request(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Core>();
         let mut bridge = state.0.lock().map_err(|_| "Core 进程状态异常。")?;
+        if let Some(core) = bridge.as_mut() {
+            if core.disconnected || core.child.try_wait().map_err(|_| "无法检查后台进程。")?.is_some() {
+                *bridge = None;
+            }
+        }
         if bridge.is_none() {
             *bridge = Some(Bridge::start(&app)?);
         }
         let core = bridge.as_mut().unwrap();
+        let response = (|| {
         if matches!(request["operation"].as_str(), Some("data-location" | "data-location-save" | "data-folder-open")) {
             let config = app.path().app_config_dir().map_err(|_| "无法取得设置目录。")?.join("launcher-location.json");
             let locked = std::env::var_os("PERSPECTRA_LAUNCHER_DATA_DIR").is_some();
@@ -265,6 +275,12 @@ async fn launcher_request(
             return Ok(json!({ "opened": true }));
         }
         Ok(result)
+        })();
+        // 通信中断后销毁旧进程。下一次请求会重建连接，避免重放可能已提交的操作。
+        if core.disconnected {
+            *bridge = None;
+        }
+        response
     })
     .await
     .map_err(|_| "本机操作执行失败。")?

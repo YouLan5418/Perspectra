@@ -52,11 +52,16 @@ function target(value: ModelTarget | undefined): ModelTarget | undefined {
 }
 
 /** `undefined` while any chosen layer still lacks a model. */
-export function draftModels(draft: ModelsDraft): InstanceModels | undefined {
+export function draftModels(draft: ModelsDraft, connections?: readonly string[]): InstanceModels | undefined {
   const save = (value: LayerDraft): { decision: DecisionTarget; memory?: ModelTarget } | undefined => {
     const decision = target(value.decision),
       memory = value.memoryFollows ? undefined : target(value.memory)
     if (!decision || (!value.memoryFollows && !memory)) return undefined
+    if (
+      connections &&
+      (!connections.includes(decision.connectionId) || (memory && !connections.includes(memory.connectionId)))
+    )
+      return undefined
     return { decision: { ...decision, thinkingLevel: value.thinkingLevel }, ...(memory ? { memory } : {}) }
   }
   const base = save(draft)
