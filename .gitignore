@@ -35,3 +35,10 @@ nul
 
 # Private review snapshots from earlier versions can still exist beside source packs.
 .perspectra-lens/
+
+# World packs are local data, including experiments and test fixtures.
+/examples/world-packs/
+/drafts/creator-walkthrough-20261107/cake-roommates/
+/experiments/jev-narrative-auditor/holdout-2026-09-27/live-pack/
+/tests/fixtures/rpg-pack/
+/tests/fixtures/trpg-pack/
