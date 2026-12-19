@@ -16,7 +16,6 @@ import {
   openingLocationIssues,
   openScenesByLocation,
   sceneBindingIssues,
-  sceneManagementStatus,
   recordKind,
   referenceCandidates,
   referencesTo,
@@ -50,6 +49,19 @@ function toRecord(kind: RecordKind, file: string, row: Row): WorldRecord {
   const values = Object.fromEntries(fields[kind].map(f => [f.key, value(row, f.key) ?? (f.many ? [] : '')])) as Values
   if (kind === 'character') values.controllerClass = String(row.controllerClass)
   return { kind, file, id, name: String(row.displayName ?? row.name ?? id), values }
+}
+function sceneManagementStatus(records: WorldRecord[]): 'managed' | 'manual' {
+  if (sceneBindingIssues(records).length || openingLocationIssues(records).length) return 'manual'
+  const participants = new Set<string>()
+  for (const scene of records) {
+    if (scene.kind !== 'scene' || scene.values.lifecycle !== 'active') continue
+    if (!scene.values.locationId) return 'manual'
+    for (const id of scene.values.participantIds as string[]) {
+      if (participants.has(id)) return 'manual'
+      participants.add(id)
+    }
+  }
+  return 'managed'
 }
 export function worldRecords(source: string) {
   const root = realpathSync(source),

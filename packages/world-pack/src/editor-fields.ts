@@ -270,20 +270,6 @@ export function openingLocationIssues(records: WorldRecord[]): OpeningLocationIs
   return issues
 }
 
-export function sceneManagementStatus(records: WorldRecord[]): 'managed' | 'manual' {
-  if (sceneBindingIssues(records).length || openingLocationIssues(records).length) return 'manual'
-  const participants = new Set<string>()
-  for (const scene of records) {
-    if (scene.kind !== 'scene' || scene.values.lifecycle !== 'active') continue
-    if (!scene.values.locationId) return 'manual'
-    for (const id of scene.values.participantIds as string[]) {
-      if (participants.has(id)) return 'manual'
-      participants.add(id)
-    }
-  }
-  return 'managed'
-}
-
 export function referencesTo(records: WorldRecord[], kind: RecordKind, id: string) {
   return records.flatMap(r =>
     fields[r.kind]
