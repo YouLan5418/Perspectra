@@ -81,7 +81,13 @@ jobs:
       - name: Run all default regression tests, shard ${{ matrix.shard }}/4
         # Each runner has its own SQLite/HTTP/process fixtures. Files remain
         # serial inside each shard; no retries, exclusions or relaxed assertions.
-        run: corepack pnpm@11.7.0 test --maxWorkers=1 --shard=${{ matrix.shard }}/4 --reporter=default --reporter=junit --outputFile=.tmp/ci/regression-${{ matrix.shard }}.xml
+        # Windows can expose the profile temp directory through an 8.3 alias.
+        # Use one canonical path for native file identity and MCP save scopes.
+        run: |
+          $testTemp = node -p "require('node:fs').realpathSync.native(process.env.RUNNER_TEMP)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:TEMP = $env:TMP = $testTemp
+          corepack pnpm@11.7.0 test --maxWorkers=1 --shard=${{ matrix.shard }}/4 --reporter=default --reporter=junit --outputFile=.tmp/ci/regression-${{ matrix.shard }}.xml
       - name: Save regression test report
         if: always()
         uses: actions/upload-artifact@v4
