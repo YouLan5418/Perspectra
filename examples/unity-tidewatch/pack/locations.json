@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "worldpack-locations/v1",
+  "locations": [
+    {
+      "locationId": "location:square",
+      "name": "风铃广场"
+    },
+    {
+      "locationId": "location:works",
+      "name": "木工坊"
+    },
+    {
+      "locationId": "location:tower",
+      "name": "海岬灯塔"
+    },
+    {
+      "locationId": "location:garden",
+      "name": "南坡橘园"
+    },
+    {
+      "locationId": "location:tea",
+      "name": "松叶茶铺"
+    },
+    {
+      "locationId": "location:pier",
+      "name": "落潮码头"
+    }
+  ]
+}

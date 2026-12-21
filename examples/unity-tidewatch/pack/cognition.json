@@ -1,0 +1,95 @@
+{
+  "schemaVersion": "worldpack-cognition/v2",
+  "characters": [
+    {
+      "characterId": "character:lin",
+      "observations": [
+        {
+          "key": "observation:lin-island",
+          "content": "工坊存放一只可更换的灯芯匣，海岬灯塔为晚船导航。茶铺老板给守灯人留了窗边的座位。",
+          "epistemicKind": "direct_observation",
+          "saliencePermille": 650
+        }
+      ],
+      "goals": [
+        {
+          "key": "goal:lin-day",
+          "objective": {
+            "kind": "narrative",
+            "value": "希望每条晚船都能看见灯火，也想找个空隙喝杯热茶。"
+          },
+          "priorityPermille": 780,
+          "targetKeys": [],
+          "basisKeys": [
+            "observation:lin-island"
+          ]
+        }
+      ],
+      "initialAttention": [
+        "灯塔熄灭",
+        "旅人吹哨",
+        "灯芯匣"
+      ]
+    },
+    {
+      "characterId": "character:mai",
+      "observations": [
+        {
+          "key": "observation:mai-island",
+          "content": "南坡橘园的果筐运到码头才能装上船。广场能看见风向标，茶铺有泉水。",
+          "epistemicKind": "direct_observation",
+          "saliencePermille": 650
+        }
+      ],
+      "goals": [
+        {
+          "key": "goal:mai-day",
+          "objective": {
+            "kind": "narrative",
+            "value": "想让今天的两筐香橘搭上晚船，忙完后歇一歇。"
+          },
+          "priorityPermille": 780,
+          "targetKeys": [],
+          "basisKeys": [
+            "observation:mai-island"
+          ]
+        }
+      ],
+      "initialAttention": [
+        "装船",
+        "旅人吹哨",
+        "香橘"
+      ]
+    },
+    {
+      "characterId": "character:zhou",
+      "observations": [
+        {
+          "key": "observation:zhou-island",
+          "content": "旅人从有风向标的广场进港。晚船在码头接货，茶铺是等人和打听消息的地方。",
+          "epistemicKind": "direct_observation",
+          "saliencePermille": 650
+        }
+      ],
+      "goals": [
+        {
+          "key": "goal:zhou-day",
+          "objective": {
+            "kind": "narrative",
+            "value": "结识新来的旅人，弄清他是否需要向导。希望错过晚船的人也能有人照应。"
+          },
+          "priorityPermille": 780,
+          "targetKeys": [],
+          "basisKeys": [
+            "observation:zhou-island"
+          ]
+        }
+      ],
+      "initialAttention": [
+        "旅人入港",
+        "旅人吹哨",
+        "晚船"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "worldpack-entities/v2",
+  "entities": [
+    {
+      "entityId": "entity:wick",
+      "kind": "灯芯匣",
+      "locationId": "location:works"
+    },
+    {
+      "entityId": "entity:fruit1",
+      "kind": "香橘筐",
+      "locationId": "location:garden"
+    },
+    {
+      "entityId": "entity:fruit2",
+      "kind": "香橘筐",
+      "locationId": "location:garden"
+    }
+  ]
+}

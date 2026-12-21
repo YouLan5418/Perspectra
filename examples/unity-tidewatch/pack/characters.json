@@ -1,0 +1,49 @@
+{
+  "schemaVersion": "worldpack-characters/v3",
+  "characters": [
+    {
+      "characterId": "character:player",
+      "displayName": "旅人",
+      "controllerClass": "manual",
+      "pronouns": "你",
+      "initialLocationId": "location:square",
+      "portrayal": {
+        "summary": "初次搭船来潮灯港的旅人。",
+        "speakingStyle": "由玩家决定。"
+      }
+    },
+    {
+      "characterId": "character:lin",
+      "displayName": "林岚",
+      "controllerClass": "scripted",
+      "pronouns": "她",
+      "initialLocationId": "location:tower",
+      "portrayal": {
+        "summary": "守灯人。习惯用实际行动关照人，爱独自去茶铺听海。",
+        "speakingStyle": "简短质朴，偶尔带点干幽默。"
+      }
+    },
+    {
+      "characterId": "character:mai",
+      "displayName": "小满",
+      "controllerClass": "scripted",
+      "pronouns": "她",
+      "initialLocationId": "location:tea",
+      "portrayal": {
+        "summary": "柑橘园的主人。盼着有人尝尝她的新橘子，喜欢观察鸟群。",
+        "speakingStyle": "爽快活泼，话不多，常用具体的东西说事。"
+      }
+    },
+    {
+      "characterId": "character:zhou",
+      "displayName": "阿舟",
+      "controllerClass": "scripted",
+      "pronouns": "他",
+      "initialLocationId": "location:pier",
+      "portrayal": {
+        "summary": "渡口信使。认识岛上每一条近路，喜欢和新面孔聊岛外的事。",
+        "speakingStyle": "亲切随意，说话有分寸，像路上遇到的熟人。"
+      }
+    }
+  ]
+}

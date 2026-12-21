@@ -1,0 +1,26 @@
+{
+  "schemaVersion": "worldpack-world/v1",
+  "title": "潮灯港",
+  "description": "每天入夜前，海岬的灯火为晚船指引方向。三位岛民各有自己的事，旅人可以留下来看看。",
+  "timeMode": "TURN_DRIVEN",
+  "roundQueueLimit": 16,
+  "coreProfiles": {
+    "rulebook": {
+      "rulebookId": "builtin:speak-move",
+      "version": 2
+    },
+    "sceneDecision": {
+      "pluginId": "builtin:scene-decision",
+      "version": "2.0.0"
+    },
+    "agentContext": {
+      "pluginId": "builtin:agent-context",
+      "version": "2.0.0"
+    },
+    "presentation": {
+      "profileId": "builtin:deterministic-presentation",
+      "version": "1.0.0"
+    }
+  },
+  "initialFacts": []
+}
