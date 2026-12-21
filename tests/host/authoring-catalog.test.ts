@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { expect, it } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -83,7 +84,7 @@ it('keeps a scheduled notice tied to its boolean write and its versioned event t
 it('loads the advertised table only when the selected dice plugin points to its locked config; rejects wrong provider versions', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'author-catalog-'))
   try {
-    cpSync('examples/world-packs/porch-note', dir, { recursive: true })
+    cpSync(packFixture('porch-note'), dir, { recursive: true })
     const { example, configuration, provider } = describeAuthoringCapability(tables).capability
     expect(configuration.defaultFile).toBeNull()
     const read = (file: string) => readFileSync(join(dir, file), 'utf8')

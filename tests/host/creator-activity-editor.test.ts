@@ -1,7 +1,8 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { compileWorldPackSource } from '@perspectra/world-pack'
 import { EditConflict, readProject, saveGraph } from '../../apps/host/src/editor/project.ts'
@@ -14,12 +15,12 @@ let temp: string, source: string
 beforeEach(() => {
   temp = mkdtempSync(join(tmpdir(), 'perspectra-editor-test-'))
   source = join(temp, 'source')
-  cpSync(resolve('examples/world-packs/porch-note'), source, { recursive: true })
+  cpSync(packFixture('porch-note'), source, { recursive: true })
 })
 afterEach(() => rmSync(temp, { recursive: true, force: true }))
 it('uses the real journey, party and scene to gate a delivery and its departure', async () => {
   const travel = join(temp, 'journey')
-  cpSync(resolve('examples/world-packs/hill-ruins'), travel, { recursive: true })
+  cpSync(packFixture('hill-ruins'), travel, { recursive: true })
   const bedroom = 'location:bedroom',
     home = 'location:living-room',
     companion = 'character:cheng'

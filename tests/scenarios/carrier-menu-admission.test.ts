@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, it, vi } from 'vitest'
 import { carrierClient } from '../support/carrier-client.ts'
@@ -9,7 +10,7 @@ const id = 'unity-observatory'
 const version = '0.1.0'
 
 it('refreshes issued options without new ticks, rejects stale inputs, and pins an admitted queue while the menu changes', async () => {
-  const lab = await startCarrierObservatory({ menu: true, menuTtlMs: 3200 })
+  const lab = await startCarrierObservatory({ template: packFixture('observatory'), menu: true, menuTtlMs: 3200 })
   const db = new DatabaseSync(lab.databasePath, { readOnly: true })
   try {
     const connection = (await carrierClient(lab.grant, lab.carrierToken, {

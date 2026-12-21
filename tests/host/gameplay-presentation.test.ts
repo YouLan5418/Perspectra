@@ -1,6 +1,7 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { ScriptedModel } from '../../packages/providers/src/scripted-model/index.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { assembleRoleplay } from '../../apps/host/src/official-bundle.ts'
@@ -179,7 +180,7 @@ it('B9 standalone search pack runs through the normal stage action adapter witho
   cleanups.push(() => rmSync(root, { recursive: true, force: true }))
   const model = new ScriptedModel()
   const runtime = await WorldHostRuntime.create({
-    packPath: resolve('examples/world-packs/investigation'),
+    packPath: packFixture('investigation'),
     dataDirectory: root,
     models: model.models,
     composition: assembleRoleplay({ llmTransport: model.provider }),

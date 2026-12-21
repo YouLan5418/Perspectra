@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -5,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LauncherCore } from '../../apps/launcher/backend/core.ts'
 
-const SWEET = resolve('examples/world-packs/model-girls-sweet-days')
+const KITCHEN = packFixture('kitchen')
 const CONNECTION = '6f1c2a4e-1d0b-4c39-9a51-0d6c1b7e2f10'
 const roots: string[] = []
 const cores: LauncherCore[] = []
@@ -24,7 +25,7 @@ async function service() {
 }
 async function withSweetDays(core: LauncherCore) {
   const path = join(core.root, 'sweet-days')
-  await cp(SWEET, path, { recursive: true })
+  await cp(KITCHEN, path, { recursive: true })
   await core.handle({ operation: 'load', path })
   return { path, packageId: core.snapshot().packs[0]!.id }
 }

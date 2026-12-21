@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { coreAdapter } from '../support/core-adapter.ts'
 import { createRuntimeWithCore } from '../support/core-memory-options.ts'
 import { type Server } from 'node:http'
@@ -85,7 +86,7 @@ async function fixture(
   if (!address || typeof address === 'string') throw new Error('no port')
   const runtime = await createRuntimeWithCore({
     dataDirectory: data,
-    packPath: resolve('examples/world-packs/ai-girls-hosted-guess'),
+    packPath: packFixture('ai-girls-hosted-guess'),
     models: fakeModels(`http://127.0.0.1:${address.port}/v1/chat/completions`, 'openai', 'fixture'),
     memoryCore: true,
     memoryCoreRun: run,
@@ -252,7 +253,7 @@ describe('optional web Core memory', () => {
     roots.push(root)
     const data = join(root, 'data'),
       options = {
-        packPath: resolve('examples/world-packs/prototype-g1'),
+        packPath: packFixture('prototype-g1'),
         dataDirectory: data,
         models: fakeModels('http://127.0.0.1:9/v1/chat/completions'),
         memoryCore: true,
@@ -883,7 +884,7 @@ it('starts one Core runner per distinct memory model and never writes a key to t
   const strong = { protocol: 'openai' as const, endpoint, model: 'strong', apiKey: 'MEMORY_KEY_STRONG' }
   const runtime = await createRuntimeWithCore({
     dataDirectory: data,
-    packPath: resolve('examples/world-packs/ai-girls-hosted-guess'),
+    packPath: packFixture('ai-girls-hosted-guess'),
     memoryCore: true,
     models: {
       ...fakeModels(endpoint, 'openai', 'fixture', 'MEMORY_KEY_BASE'),

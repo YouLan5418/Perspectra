@@ -1,9 +1,10 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
-import { command, object, packPath, settings, snapshot, takeRecord } from '../support/hidden-cure-scenario.ts'
+import { command, object, settings, snapshot, takeRecord } from '../support/hidden-cure-scenario.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
 
 it('compiles the experiment and preserves private knowledge and exclusive document custody', async () => {
@@ -26,7 +27,7 @@ it('compiles the experiment and preserves private knowledge and exclusive docume
   try {
     runtime = await WorldHostRuntime.create({
       dataDirectory: directory,
-      packPath,
+      packPath: packFixture('hidden-cure'),
       models: fakeModels(
         `http://127.0.0.1:${(server.address() as { port: number }).port}/api/chat`,
         'openai',
@@ -37,6 +38,8 @@ it('compiles the experiment and preserves private knowledge and exclusive docume
     })
     const initial = snapshot(runtime)
     expect(initial.record).toMatchObject({ holderId: null, locationId: 'location:archive' })
+    expect(JSON.stringify(initial.views['character:player'])).toContain('灰钟梦兆')
+    expect(JSON.stringify(initial.views['character:rival'])).toContain('独占议程')
     expect(JSON.stringify(initial.views['character:priestess'])).not.toContain('灰钟梦兆')
     expect(JSON.stringify(initial.views['character:priestess'])).not.toContain('独占议程')
     expect(JSON.stringify(initial.views['character:rival'])).not.toContain('灰钟梦兆')

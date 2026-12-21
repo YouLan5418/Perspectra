@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { afterEach, expect, it, vi } from 'vitest'
 import {
   appendFileSync,
@@ -78,7 +79,7 @@ async function fixture(
     pack = join(root, 'pack'),
     data = join(root, 'save')
   cleanup.push(() => rmSync(root, { recursive: true, force: true }))
-  cpSync(resolve('examples/world-packs/multiple-activities'), pack, { recursive: true })
+  cpSync(packFixture('multiple-activities'), pack, { recursive: true })
   const read = (file: string) => JSON.parse(readFileSync(join(pack, file), 'utf8'))
   const write = (file: string, value: unknown) => writeFileSync(join(pack, file), JSON.stringify(value))
   const meta = read('worldpack.source.json')

@@ -1,6 +1,7 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { brandId } from '@perspectra/sdk/contracts'
 import type {
@@ -21,7 +22,7 @@ import { assembleRoleplay } from '../../apps/host/src/official-bundle.ts'
 import { WorldHostRuntime, type WorldHostOptions } from '../../apps/host/src/runtime/world-runtime.ts'
 import { fakeModels, startFakeProvider } from '../support/fake-provider.ts'
 
-const PACK = resolve('examples/world-packs/dynamic-scheduling')
+const PACK = packFixture('dynamic-scheduling')
 const MOVE_FRONT = '/act move {"locationId":"location:front-room"}'
 const WITNESS = brandId('character:witness', 'CharacterId')
 const QUIET: SchedulerResult = {

@@ -1,6 +1,7 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { brandId, resolutionAuthority, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { crossSceneRuntime } from '../support/cross-scene-runtime.ts'
@@ -23,7 +24,7 @@ async function fixture(
   const root = mkdtempSync(join(tmpdir(), 'activity-communication-'))
   roots.push(root)
   const packPath = join(root, 'pack')
-  cpSync(resolve('examples/world-packs/cross-scene-activity'), packPath, { recursive: true })
+  cpSync(packFixture('cross-scene-activity'), packPath, { recursive: true })
   if (!allowed) {
     const path = join(packPath, 'scripts/activities/guess.js')
     writeFileSync(

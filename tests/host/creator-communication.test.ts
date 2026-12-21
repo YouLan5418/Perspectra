@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -39,7 +40,7 @@ it('starts a new directory with no implied contacts and rejects stale, duplicate
   await expect(save(b.config)).rejects.toBeInstanceOf(EditConflict)
 })
 it('edits a declared custom file and delivers a cross-scene message only to its participants in an exported world', async () => {
-  cpSync('examples/world-packs/cross-scene-sms', root, { recursive: true })
+  cpSync(packFixture('cross-scene-sms'), root, { recursive: true })
   const mf = join(root, 'worldpack.source.json'),
     m = JSON.parse(readFileSync(mf, 'utf8'))
   m.plugins['official-communication'].config = 'radio.json'

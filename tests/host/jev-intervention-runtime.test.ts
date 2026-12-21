@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -65,7 +66,7 @@ it('real runtime commits a performed take once, repairs false recipient hold bef
   try {
     runtime = await WorldHostRuntime.create({
       dataDirectory: root,
-      packPath: resolve('examples/world-packs/prototype-g1'),
+      packPath: packFixture('prototype-g1'),
       models: fakeModels(
         `http://127.0.0.1:${(server.address() as { port: number }).port}/api/chat`,
         'openai',

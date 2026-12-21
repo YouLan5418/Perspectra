@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -22,7 +23,7 @@ const fresh = () => {
 /** A beat every round, so whether pacing ran is plain to see. */
 function pack(pacing = true): string {
   const packPath = join(fresh(), 'pack')
-  cpSync(resolve('examples/world-packs/prototype-g1'), packPath, { recursive: true })
+  cpSync(packFixture('prototype-g1'), packPath, { recursive: true })
   mkdirSync(join(packPath, 'scripts'), { recursive: true })
   writeFileSync(join(packPath, 'scripts/status.js'), readFileSync(resolve('tests/fixtures/status-market.js'), 'utf8'))
   const definition = {

@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { coreAdapter } from '../support/core-adapter.ts'
 import { createRuntimeWithCore } from '../support/core-memory-options.ts'
 import { spawn } from 'node:child_process'
@@ -59,12 +60,12 @@ async function fixture(core = false, build?: CoreRunner, playerFeed?: PlayerFeed
   roots.push(root)
   const pack = join(root, 'pack'),
     data = join(root, 'data')
-  cpSync(resolve('examples/world-packs/prototype-g1'), pack, { recursive: true })
+  cpSync(packFixture('prototype-g1'), pack, { recursive: true })
   mkdirSync(join(pack, 'scripts'), { recursive: true })
   writeFileSync(join(pack, 'scripts/status.js'), withItemRules(statusMarketWithoutRoundHook()))
   writeFileSync(
     join(pack, 'scripts/activity.js'),
-    readFileSync(resolve('examples/world-packs/ai-girls-awaken-v10/scripts/activity.js'), 'utf8').replaceAll(
+    readFileSync(packFixture('ai-girls-awaken-v10', 'scripts/activity.js'), 'utf8').replaceAll(
       'character:gpt',
       'character:companion',
     ),

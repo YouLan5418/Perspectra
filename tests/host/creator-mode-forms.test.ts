@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -59,7 +60,7 @@ it('enables the official TRPG and its dice dependency on a new pack, exports, an
   }
 })
 it('edits the file selected by an existing TRPG pack and preserves its private scenario and other fields', async () => {
-  cpSync('examples/world-packs/rainy-manor', root, { recursive: true })
+  cpSync(packFixture('rainy-manor'), root, { recursive: true })
   const mfile = join(root, 'worldpack.source.json'),
     m = JSON.parse(readFileSync(mfile, 'utf8'))
   renameSync(join(root, 'trpg.json'), join(root, 'campaign.json'))
@@ -73,7 +74,7 @@ it('edits the file selected by an existing TRPG pack and preserves its private s
   expect(saved.config).toEqual(config)
 })
 it('enumerates draft combat states and unit resources for skill effects and validates their saved references', async () => {
-  cpSync('examples/world-packs/hill-ruins', root, { recursive: true })
+  cpSync(packFixture('hill-ruins'), root, { recursive: true })
   const b = rpgBook(root),
     config = structuredClone(b.config!)
   config.combatStatuses = {

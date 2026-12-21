@@ -1,7 +1,8 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { officialCharacterLoop } from '@perspectra/providers/character-loop'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { WorldApplication } from '@perspectra/core'
 import {
@@ -23,7 +24,7 @@ it('executes the exact offered definition, then publishes freely from its commit
   // A copy of the hand-in-hand pack whose umbrella binds the test-only take: the path under test is any
   // installed definition, not the pack's own item script.
   const packPath = join(directory, 'pack')
-  cpSync(resolve('examples/world-packs/hand-in-hand'), packPath, { recursive: true })
+  cpSync(packFixture('hand-in-hand'), packPath, { recursive: true })
   const entities = JSON.parse(readFileSync(join(packPath, 'entities.json'), 'utf8'))
   entities.entities.find(
     (entity: { entityId: string }) => entity.entityId === 'entity:shared-umbrella',

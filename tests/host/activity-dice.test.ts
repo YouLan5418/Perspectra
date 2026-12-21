@@ -1,6 +1,7 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ActivityState, WorldJsonObject } from '@perspectra/sdk/contracts'
 import { officialDiceProvider } from '@perspectra/plugins/dice'
@@ -27,7 +28,7 @@ function fresh() {
 /** The launcher demo's guessing game, whose guess also rolls a d20 into public state. */
 function pack(change: (script: string) => string) {
   const path = join(fresh(), 'pack')
-  cpSync(resolve('examples/world-packs/launcher-demo'), path, { recursive: true })
+  cpSync(packFixture('launcher-demo'), path, { recursive: true })
   const file = join(path, 'scripts/activity.js')
   writeFileSync(file, change(readFileSync(file, 'utf8')))
   return path

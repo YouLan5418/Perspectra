@@ -1,11 +1,11 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { spawn } from 'node:child_process'
 import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeAll, expect, it } from 'vitest'
 
-import { sweetWithoutPacing } from '../support/sweet-without-pacing.ts'
-const SOURCE = sweetWithoutPacing()
+const SOURCE = packFixture('kitchen')
 const CLI = resolve('apps/host/src/cli/worldpack.ts')
 const roots: string[] = []
 afterEach(() => {
@@ -109,7 +109,7 @@ it('simulate refuses an untargeted interact offered on several targets', async (
 
 it('worldpack simulate exposes the formal in-process scenario and measured boundaries', async () => {
   const cli = resolve('apps/host/src/cli/worldpack.ts')
-  const source = resolve('examples/world-packs/investigation')
+  const source = packFixture('investigation')
   const result = await command(cli, 'simulate', source, join(source, 'scenario.json'))
   expect(result.code).toBe(0)
   expect(result.out.passed).toBe(true)

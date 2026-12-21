@@ -1,7 +1,8 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { CharacterViewBuilder, WorldStore } from '@perspectra/core/store'
 import { estimateRequestTokens } from '@perspectra/providers/chat'
 import type { CycleModelUsage } from '@perspectra/sdk'
@@ -67,7 +68,7 @@ it('measures a fresh serial conversation through Host, loopback SSE and SQLite',
   const endpoint = 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/v1/chat/completions'
   const options: WorldHostOptions = {
     dataDirectory,
-    packPath: resolve('examples/world-packs/prototype-g1'),
+    packPath: packFixture('prototype-g1'),
     models: fakeModels(endpoint),
     serialScheduling: true,
     executionBudget: { maxActivations: 1 },

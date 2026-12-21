@@ -10,7 +10,7 @@ import { object } from '../../packages/memory-core/src/node/archive.ts'
 const note = '夜班表已更新。'
 const actor = (input: Parameters<NonNullable<Parameters<typeof startLabModel>[0]['decision']>>[0]) =>
   object(object(input.context).character).characterId
-export async function runMcpDemo(live?: LiveBudget) {
+export async function runMcpDemo(live?: LiveBudget, template?: string) {
   const root = await mkdtemp(join(tmpdir(), 'perspectra-public-mcp-rounds-'))
   let phase = 'read',
     npcRead = false
@@ -36,7 +36,7 @@ export async function runMcpDemo(live?: LiveBudget) {
     },
   })
   try {
-    const paths = await setupLab(root)
+    const paths = await setupLab(root, template ? { template } : {})
     const lab = await startLab(paths, { models: model.models })
     try {
       const speak = async (id: string, text: string) => {

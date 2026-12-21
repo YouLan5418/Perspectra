@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
@@ -51,7 +52,7 @@ function waitReady(host: ChildProcess): Promise<Ready> {
 
 it('keeps diagnostics and MCP opt-in at official entry; runs with separate standalone plugin through bundled backend', async () => {
   const root = await mkdtemp(join(tmpdir(), 'operator-external-'))
-  const paths = await setupLab(root)
+  const paths = await setupLab(root, { template: packFixture('plugin-capabilities-demo') })
   const model = await startStubModel()
   const opToken = randomBytes(32).toString('hex')
   const carrierToken = randomBytes(32).toString('hex')
@@ -172,7 +173,7 @@ it('retires a real Host diagnostic grant when the selected run generation change
   const token = randomBytes(32).toString('hex')
   const runtime = await WorldHostRuntime.create({
     models: model.models,
-    packPath: resolve('examples/world-packs/prototype-g1'),
+    packPath: packFixture('prototype-g1'),
     dataDirectory: root,
     storyNodes: true,
   })

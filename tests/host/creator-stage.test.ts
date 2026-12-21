@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -96,7 +97,7 @@ it('authors art, local sheet references, opening and narrow layout for a fresh w
   await expect(exportProject(root, join(temp, 'bad'))).rejects.toThrow('推进操作')
 })
 it('keeps existing framing and native opening references when a creator adds a sheet', async () => {
-  cpSync('examples/world-packs/model-girls-sweet-days', root, { recursive: true })
+  cpSync(packFixture('kitchen'), root, { recursive: true })
   const b = await stageBook(root),
     actor = 'character:claude',
     id = b.images[0]!

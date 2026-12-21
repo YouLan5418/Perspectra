@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { knownStatusView } from '@perspectra/sdk/contracts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -7,18 +8,10 @@ import type { RulebookEvent } from '@perspectra/core/kernel'
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { statusFromSource, loadStatus, type StatusEventData } from '../support/status-runtime.ts'
 
-const original = resolve('examples/world-packs/ai-girls-awaken-v10')
+const original = packFixture('ai-girls-awaken-v10')
 const market = readFileSync(resolve('tests/fixtures/status-market.js'), 'utf8').replaceAll('\r\n', '\n')
-// The market's status part only: this pack has no thermos, so the item rules template is taken out.
-const quests = ((source: string) => {
-  const stripped = source
-    .replace('      ...itemOperations,\n', '')
-    .replace(" 'take', 'drop', 'give',", '')
-    .replace(',\n    targets: itemTargets(actorId, place) }', ' }')
-  if (/\.\.\.itemOperations|'check-purse', 'take'|targets: itemTargets/u.test(stripped))
-    throw new Error('market item template was not removed')
-  return stripped
-})(readFileSync(resolve('examples/world-packs/status-market/scripts/status.js'), 'utf8').replace(/\r\n/gu, '\n'))
+// Quest-only variant, before the fixture builder adds the item operations.
+const quests = readFileSync(resolve('tests/fixtures/hooks/quest.js.txt'), 'utf8').replaceAll('\r\n', '\n')
 let root: string, packPath: string, pack: CompiledWorldPackV5, plain: CompiledWorldPackV5
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), 'pack-status-'))

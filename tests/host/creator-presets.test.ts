@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -46,7 +47,7 @@ const actor: PresetRow = {
 beforeEach(() => {
   temp = mkdtempSync(join(tmpdir(), 'creator-presets-'))
   root = join(temp, 'pack')
-  cpSync('examples/world-packs/porch-note', root, { recursive: true })
+  cpSync(packFixture('porch-note'), root, { recursive: true })
   const c = read(root, 'characters.json'),
     s = read(root, 'scenes.json')
   c.characters.push({ ...c.characters[1], characterId: visitor, displayName: '小余' })

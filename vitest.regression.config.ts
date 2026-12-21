@@ -2,7 +2,7 @@ import { defineConfig } from 'vitest/config'
 import config from './vitest.config.ts'
 
 // Default regression: every package unit test plus host, launcher backend, gameplay scenarios and
-// cross-package integration. Only tests/experiments stays out (see tests/support/README.md).
+// cross-package integration. Local game acceptance and experiments run separately (see tests/support/README.md).
 export default defineConfig({
   ...config,
   test: {

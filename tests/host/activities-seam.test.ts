@@ -1,8 +1,9 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { ActivityRuntime } from '../../apps/host/src/runtime/activity-runtime.ts'
 import { createCoreRulebookRegistry } from '@perspectra/core/kernel'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ActivitiesScripts } from '@perspectra/providers/activities'
 import type { ActivitiesInstance, SeamProvider } from '@perspectra/sdk'
@@ -31,7 +32,7 @@ function fresh() {
 }
 function pack(enabled = true) {
   const path = join(fresh(), 'pack')
-  cpSync(resolve('examples/world-packs/launcher-demo'), path, { recursive: true })
+  cpSync(packFixture('launcher-demo'), path, { recursive: true })
   if (!enabled) {
     const file = join(path, 'worldpack.source.json'),
       manifest = JSON.parse(readFileSync(file, 'utf8'))
@@ -268,7 +269,7 @@ it('refuses activities not declared in the world assets', async () => {
       {
         key: 'foreign',
         entry: 'unused',
-        source: readFileSync(resolve('examples/world-packs/launcher-demo/scripts/activity.js'), 'utf8'),
+        source: readFileSync(packFixture('launcher-demo', 'scripts/activity.js'), 'utf8'),
       },
     ],
   }

@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { createRuntimeWithCore } from '../support/core-memory-options.ts'
 import { type Server } from 'node:http'
 import { randomUUID } from 'node:crypto'
@@ -46,13 +47,13 @@ async function fixture() {
   roots.push(root)
   const pack = join(root, 'pack'),
     data = join(root, 'data')
-  cpSync(resolve('examples/world-packs/prototype-g1'), pack, { recursive: true })
+  cpSync(packFixture('prototype-g1'), pack, { recursive: true })
   mkdirSync(join(pack, 'scripts'), { recursive: true })
   writeFileSync(join(pack, 'scripts/status.js'), withItemRules(statusMarketWithoutRoundHook()))
-  const activity = readFileSync(
-    resolve('examples/world-packs/ai-girls-awaken-v10/scripts/activity.js'),
-    'utf8',
-  ).replaceAll('character:gpt', 'character:companion')
+  const activity = readFileSync(packFixture('ai-girls-awaken-v10', 'scripts/activity.js'), 'utf8').replaceAll(
+    'character:gpt',
+    'character:companion',
+  )
   writeFileSync(join(pack, 'scripts/activity.js'), activity)
   const source = JSON.parse(readFileSync(join(pack, 'worldpack.source.json'), 'utf8'))
   source.assetFiles = ['scripts/status.js', 'scripts/activity.js']

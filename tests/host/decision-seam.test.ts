@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { officialContextOrder } from '../../apps/host/src/official-bundle.ts'
 import { loadHostPlugins } from '../../apps/host/src/host-plugins.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -56,7 +57,7 @@ async function start(decisions: readonly SeamProvider<DecisionInstance>[], extra
   await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
   const runtime = await WorldHostRuntime.create({
     dataDirectory: root,
-    packPath: resolve('examples/world-packs/dynamic-scheduling'),
+    packPath: packFixture('dynamic-scheduling'),
     models: fakeModels('http://127.0.0.1:' + (server.address() as { port: number }).port + '/v1/chat/completions'),
     timeoutMs: 5000,
     ...extra,
@@ -290,7 +291,7 @@ it('runs the knowledge replacement example after authorized status without discl
   const packRoot = mkdtempSync(join(tmpdir(), 'perspectra-knowledge-replacement-'))
   roots.push(packRoot)
   const packPath = join(packRoot, 'pack')
-  cpSync(resolve('examples/world-packs/status-market'), packPath, { recursive: true })
+  cpSync(packFixture('status-market'), packPath, { recursive: true })
   const file = join(packPath, 'knowledge.json')
   const knowledge = JSON.parse(readFileSync(file, 'utf8'))
   knowledge.entries[0].when = {

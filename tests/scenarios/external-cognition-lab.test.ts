@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { resolve, join } from 'node:path'
@@ -31,7 +32,7 @@ it.skipIf(!unity)(
 it.skipIf(!hasMcp)(
   'B: room changes and ordinary turns continue while a real stdio write requires reconciliation',
   async () => {
-    const report = await runMcpDemo()
+    const report = await runMcpDemo(undefined, packFixture('plugin-capabilities-demo'))
     expect(report).toMatchObject({
       unknownWriteAttempts: 1,
       returnedFromAnotherRoom: true,
@@ -46,7 +47,7 @@ it.skipIf(!hasMcp)(
 it.skipIf(!existsSync(join(assets, 'onnx/model_quantized.onnx')))(
   'C: real external receipt is linked through private Source and installed E5 archive into the proper role prompt',
   async () => {
-    const report = await runMemoryDemo()
+    const report = await runMemoryDemo(undefined, false, packFixture('plugin-capabilities-demo'))
     expect(report.sourceSeq).toBe(report.receiptSeq)
     expect(report.installed.witness).toBeGreaterThanOrEqual(report.receiptSeq)
     expect(report.installed.bystander).toBeGreaterThanOrEqual(report.receiptSeq)

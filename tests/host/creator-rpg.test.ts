@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -46,7 +47,7 @@ it('enables an encounter in a new workbench pack, plays it to victory and preser
 }, 60000)
 
 it('edits only the chosen skill in a custom RPG path, checks conflicts and reopens the exported encounter and stage', async () => {
-  cpSync('examples/world-packs/hill-ruins', pack, { recursive: true })
+  cpSync(packFixture('hill-ruins'), pack, { recursive: true })
   const m = JSON.parse(readFileSync(join(pack, manifestFile), 'utf8')),
     file = 'content/ruins.json'
   mkdirSync(join(pack, 'content'))

@@ -1,6 +1,7 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { WorldStore } from '@perspectra/core/store'
@@ -25,7 +26,7 @@ async function world(pacing: object | undefined) {
   const root = mkdtempSync(join(tmpdir(), 'pacing-activities-'))
   cleanups.push(() => rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }))
   const packPath = join(root, 'pack')
-  cpSync(resolve('examples/world-packs/cross-scene-activity'), packPath, { recursive: true })
+  cpSync(packFixture('cross-scene-activity'), packPath, { recursive: true })
   const guess = join(packPath, 'scripts/activities/guess.js')
   const source = readFileSync(guess, 'utf8') + `\nactivityScript.autoStart = () => ({ when: [['总是', true]] })\n`
   writeFileSync(guess, source)

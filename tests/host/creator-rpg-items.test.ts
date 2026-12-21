@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -21,7 +22,7 @@ async function play(body: unknown, source = pack) {
   return (await cli('rpg-item-play', body, source)) as Awaited<ReturnType<typeof playRpgItem>>
 }
 it('configures the existing chest potion, checks restoration and the cap, and compares the same single strike on an exported pack', async () => {
-  cpSync('examples/world-packs/hill-ruins', pack, { recursive: true })
+  cpSync(packFixture('hill-ruins'), pack, { recursive: true })
   const book = (await runEditorCli(['gameplay', pack])) as ReturnType<typeof rpgBook>,
     config = structuredClone(book.config!)
   expect(book.slots).toEqual(['weapon'])

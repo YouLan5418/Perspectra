@@ -1,6 +1,7 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { brandId, isJsonObject } from '@perspectra/sdk/contracts'
 import type { KnowledgeInstance, SeamProvider } from '@perspectra/sdk'
@@ -31,7 +32,7 @@ async function start(knowledge: SeamProvider<KnowledgeInstance>) {
   const root = fresh()
   const runtime = await WorldHostRuntime.create({
     dataDirectory: root,
-    packPath: resolve('examples/world-packs/prototype-g1'),
+    packPath: packFixture('prototype-g1'),
     models: fakeModels(server.endpoint),
     plugins: { knowledge },
     serialScheduling: true,

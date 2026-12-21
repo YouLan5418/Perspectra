@@ -1,6 +1,7 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { RequestInspector } from '@perspectra/providers/chat'
 import { createRoleProviders } from '../../packages/providers/src/llm/role-providers.ts'
@@ -120,7 +121,7 @@ for (const [protocol, flattened] of [
     cleanups.push(server.close, () => rm(root, { recursive: true, force: true }))
     const runtime = await WorldHostRuntime.create({
       dataDirectory: root,
-      packPath: resolve('examples/world-packs/prototype-g1'),
+      packPath: packFixture('prototype-g1'),
       models: fakeModels(server.endpoint, protocol),
     })
     cleanups.push(() => runtime.close())

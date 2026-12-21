@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { afterEach, describe, expect, it } from 'vitest'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -195,7 +196,7 @@ describe('rpg.json in a pack', () => {
   })
 
   it('the lens simulation opens an rpg.json pack with the same native content', async () => {
-    const lens = await LensSimulation.open('tests/fixtures/rpg-pack')
+    const lens = await LensSimulation.open(packFixture('rpg-pack'))
     try {
       expect(JSON.stringify(lens.activityDefinitions())).toContain('rpg-map-ruin-1')
       expect(JSON.stringify(lens.statusDefinition())).toContain('rpg-hp')

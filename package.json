@@ -12,6 +12,7 @@
     "lint": "oxlint packages tests apps/host/src scripts apps/launcher/src apps/launcher/backend vitest.config.ts vitest.regression.config.ts",
     "format": "prettier --write \"packages/**/*.ts\" \"apps/host/src/**/*.ts\" \"tests/**/*.ts\" \"scripts/**/*.{mjs,ts}\" \"apps/launcher/src/**/*.{ts,vue}\" \"apps/launcher/*.ts\" \"vitest*.ts\" \"apps/launcher/backend/**/*.ts\"",
     "format:check": "prettier --check \"packages/**/*.ts\" \"apps/host/src/**/*.ts\" \"tests/**/*.ts\" \"scripts/**/*.{mjs,ts}\" \"apps/launcher/src/**/*.{ts,vue}\" \"apps/launcher/*.ts\" \"vitest*.ts\" \"apps/launcher/backend/**/*.ts\"",
+    "test:games": "vitest run --config vitest.games.config.ts",
     "test": "vitest run --config vitest.regression.config.ts",
     "desktop:build": "node scripts/build/build-backend.mjs && node scripts/build/copy-frontend-assets.mjs",
     "worldpack": "node --import tsx apps/host/src/cli/worldpack.ts",

@@ -1,7 +1,8 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { createRoleplayCore } from '../support/roleplay-runtime.ts'
 import { afterEach, describe, expect, it } from 'vitest'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { adaptCompiledWorldPack, compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
@@ -28,7 +29,7 @@ async function fixture() {
   roots.push(root)
   const pack = join(root, 'pack'),
     data = join(root, 'data')
-  cpSync(resolve('examples/world-packs/status-market'), pack, { recursive: true })
+  cpSync(packFixture('status-market'), pack, { recursive: true })
   // No usable provider: only the player's adjudicated actions change the world.
   const runtime = await createRoleplayCore({
     packPath: pack,
@@ -195,7 +196,7 @@ describe('a result told to nobody else', () => {
     const root = mkdtempSync(join(tmpdir(), 'status-quiet-'))
     roots.push(root)
     const packPath = join(root, 'pack')
-    cpSync(resolve('examples/world-packs/status-market'), packPath, { recursive: true })
+    cpSync(packFixture('status-market'), packPath, { recursive: true })
     const script = join(packPath, 'scripts/status.js')
     writeFileSync(script, readFileSync(script, 'utf8') + quiet)
     const server = await startFakeProvider('openai', call => ({ tool: decide(JSON.parse(call.userText)) }))

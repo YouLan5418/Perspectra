@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,7 +7,7 @@ import { WorldStore } from '@perspectra/core/store'
 import { currentEntityState } from '@perspectra/core/kernel'
 import { brandId } from '@perspectra/sdk/contracts'
 import { compileWorldPackSource } from '@perspectra/world-pack'
-import { goals, nextRoot, prepareTakenRecord } from '../support/hidden-cure-next-content.ts'
+import { goals, prepareTakenRecord } from '../support/hidden-cure-next-content.ts'
 import { createEPolicy } from '../support/hidden-cure-next-policy.ts'
 import { object } from '../support/hidden-cure-scenario.ts'
 import type { PlayerView } from '../../packages/frontend/src/player-view.ts'
@@ -14,9 +15,9 @@ import type { PlayerView } from '../../packages/frontend/src/player-view.ts'
 it('establishes the blocked condition through accepted player actions before NPC scheduling', async () => {
   const path = mkdtempSync(join(tmpdir(), 'hidden-cure-next-'))
   try {
-    const results = await prepareTakenRecord(join(nextRoot, 'D3'), path)
+    const results = await prepareTakenRecord(packFixture('hidden-cure'), path)
     expect(results.map(result => result.status)).toEqual(['accepted', 'accepted', 'accepted'])
-    const pack = await compileWorldPackSource(join(nextRoot, 'D3'), [])
+    const pack = await compileWorldPackSource(packFixture('hidden-cure'), [])
     const store = new WorldStore(join(path, 'world.sqlite'))
     try {
       const events = store.readEvents({

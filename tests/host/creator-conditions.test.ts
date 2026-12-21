@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -17,7 +18,7 @@ const conditions = [knife, power]
 beforeEach(() => {
   temp = mkdtempSync(join(tmpdir(), 'creator-conditions-'))
   root = join(temp, 'pack')
-  cpSync('examples/world-packs/porch-note', root, { recursive: true })
+  cpSync(packFixture('porch-note'), root, { recursive: true })
   saveRule(root, {
     kind: 'variable',
     base: null,
@@ -50,7 +51,7 @@ it.each(['all', 'any'] as const)('applies %s to offers and settlement in a fresh
   const { directory } = await exportProject(root, join(temp, 'out'))
   expect(readProject(directory).graphs.find(g => g.key === key)).toEqual(g)
   expect(readFileSync(join(root, 'scripts/activities/read-note.js'), 'utf8')).toBe(
-    readFileSync('examples/world-packs/porch-note/scripts/activities/read-note.js', 'utf8'),
+    readFileSync(packFixture('porch-note', 'scripts/activities/read-note.js'), 'utf8'),
   )
 })
 it('indexes the precise condition and rejects invalid group members or trial inputs', async () => {

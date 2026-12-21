@@ -1,7 +1,8 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { type Server } from 'node:http'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, it } from 'vitest'
 import { type WorldJsonObject } from '@perspectra/sdk/contracts'
@@ -33,7 +34,7 @@ async function fixture(fault = false) {
   roots.push(root)
   const packPath = join(root, 'pack'),
     dataDirectory = join(root, 'data')
-  cpSync(resolve('examples/world-packs/rpg-turn-battle'), packPath, { recursive: true })
+  cpSync(packFixture('rpg-turn-battle'), packPath, { recursive: true })
   if (fault) {
     const script = join(packPath, 'scripts/activities/battle.js')
     writeFileSync(script, readFileSync(script, 'utf8').replace("set(targetId, 'hp', hp)", "set(targetId, 'hp', -1)"))

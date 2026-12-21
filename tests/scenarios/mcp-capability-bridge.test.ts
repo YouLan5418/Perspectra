@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -22,7 +23,7 @@ const calls = async (file: string) =>
 
 it('uses the production player view and adjudication for real stdio reads/writes, and never repeats an unknown write', async () => {
   const root = await mkdtemp(join(tmpdir(), 'mcp-capability-'))
-  const paths = await setupLab(root)
+  const paths = await setupLab(root, { template: packFixture('plugin-capabilities-demo') })
   const secret = labPluginSecret()
   const lab = await startLab(paths, { secret })
   const requests: { actor: string; input: WorldJsonObject }[] = []
@@ -149,7 +150,11 @@ it.each(['disabled', 'wrong-save', 'invalid-schema', 'crash-at-open'])(
   'keeps an optional MCP provider from blocking normal play (%s)',
   async mode => {
     const root = await mkdtemp(join(tmpdir(), 'mcp-optional-'))
-    const paths = await setupLab(root, { unbound: mode === 'wrong-save', startup: mode })
+    const paths = await setupLab(root, {
+      template: packFixture('plugin-capabilities-demo'),
+      unbound: mode === 'wrong-save',
+      startup: mode,
+    })
     const lab = await startLab(paths, { enabled: mode !== 'disabled' })
     try {
       const view = await lab.view()
@@ -175,7 +180,7 @@ it.each(['disabled', 'wrong-save', 'invalid-schema', 'crash-at-open'])(
 
 it('preserves a write dispatched before real stdio exit across Host reopen, with no second dispatch', async () => {
   const root = await mkdtemp(join(tmpdir(), 'mcp-reopen-'))
-  const paths = await setupLab(root)
+  const paths = await setupLab(root, { template: packFixture('plugin-capabilities-demo') })
   const started = await startLab(paths)
   let second: typeof started | undefined
   try {

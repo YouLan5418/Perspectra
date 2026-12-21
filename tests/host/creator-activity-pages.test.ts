@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,14 +13,14 @@ import { loadPackWeb } from '../../apps/host/src/runtime/pack-frontend.ts'
 import { activityPageCandidates } from '../../apps/host/src/editor/activity-page-candidates.ts'
 
 const key = 'read-note'
-const original = JSON.parse(readFileSync('examples/world-packs/porch-note/frontend/activity-pages.json', 'utf8'))[
+const original = JSON.parse(readFileSync(packFixture('porch-note', 'frontend/activity-pages.json'), 'utf8'))[
   key
 ] as import('../../apps/host/src/runtime/activity-pages.ts').ActivityPage & { css: string }
 let temp: string, source: string
 beforeEach(() => {
   temp = mkdtempSync(join(tmpdir(), 'perspectra-page-test-'))
   source = join(temp, 'source')
-  cpSync('examples/world-packs/porch-note', source, { recursive: true })
+  cpSync(packFixture('porch-note'), source, { recursive: true })
 })
 afterEach(() => rmSync(temp, { recursive: true, force: true }))
 
@@ -34,7 +35,7 @@ it('binds a map button to a declared destination and validates it on export', as
 })
 
 it('discovers existing activity keys, preserves imported bytes and resolves bindings per activity', async () => {
-  expect((await activityPages('examples/world-packs/hill-ruins')).activities).toContainEqual({
+  expect((await activityPages(packFixture('hill-ruins'))).activities).toContainEqual({
     key: 'rpg-map-ruin-1',
     title: '遗迹一层',
   })
@@ -81,7 +82,7 @@ it('checks missing resources and stale references, and permits removing an obsol
   await expect(validateExportedPages(source)).resolves.toBeUndefined()
 })
 it('discovers RPG declarations before a trial and a stable projected HP field in the encounter', async () => {
-  const rpg = 'examples/world-packs/hill-ruins',
+  const rpg = packFixture('hill-ruins'),
     request = { key: 'rpg-map-ruin-1' }
   const menu = await activityPageCandidates(rpg, request)
   expect(menu.sampled).toBe(false)

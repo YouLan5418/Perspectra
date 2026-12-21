@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { spawn } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, join, relative, resolve } from 'node:path'
@@ -112,7 +113,7 @@ describe('desktop launch boundary', () => {
           ],
         }),
       )
-      const pack = resolve('examples/world-packs', packName)
+      const pack = packFixture(packName)
       expect((await preflightSave(pack, directory)).kind).toBe('new')
       const bundled = process.env.HCW_TEST_DESKTOP_BUNDLE === '1'
       const entry = bundled ? resolve('dist/backend/playtest.mjs') : resolve('apps/host/src/runtime/web-entry.ts')
@@ -262,7 +263,7 @@ describe('desktop launch boundary', () => {
         expect(await readFile(join(pluginDirectory, 'activities-closed'), 'utf8')).toBe('yes')
         expect(await readFile(join(pluginDirectory, 'status-closed'), 'utf8')).toBe('yes')
         expect((await preflightSave(pack, directory)).kind).toBe('resume')
-        await expect(preflightSave(resolve('examples/world-packs/prototype-g1'), directory)).rejects.toThrow(
+        await expect(preflightSave(packFixture('prototype-g1'), directory)).rejects.toThrow(
           '世界包与存档中的世界不一致',
         )
       } finally {

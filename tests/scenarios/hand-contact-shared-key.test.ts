@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { movementAttention, watchMovement } from '../support/watch-movement.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -113,7 +114,7 @@ it('closes the frozen G1 combination: hand contact, shared key, two NPCs and two
     runtime = await WorldHostRuntime.create({
       attention: movementAttention,
       dataDirectory: root,
-      packPath: resolve('examples/world-packs/prototype-g1'),
+      packPath: packFixture('prototype-g1'),
       models: fakeModels(`http://127.0.0.1:${port}/api/chat`, 'openai', 'fixture'),
     })
     await watchMovement(runtime, ['character:companion', 'character:friend'])
@@ -202,7 +203,7 @@ it('closes the frozen G1 combination: hand contact, shared key, two NPCs and two
     // the host's status adjudication, do not let the friend take a key the companion holds.
     const store = new WorldStore(resolve(root, 'world.sqlite'))
     try {
-      const packPath = resolve('examples/world-packs/prototype-g1')
+      const packPath = packFixture('prototype-g1')
       const pack = (await compileWorldPackSource(packPath, [])) as CompiledWorldPackV5
       const core = createCoreRulebookRegistry({ interactionPackages: [] }).resolve(
         'builtin:speak-move',

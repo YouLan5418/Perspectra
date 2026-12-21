@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { build } from 'esbuild'
 import { execFileSync } from 'node:child_process'
 import { access, cp, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
@@ -50,7 +51,7 @@ it('validates the search pack with model and Python modules unavailable', async 
         'tsx',
         resolve('apps/host/src/cli/worldpack.ts'),
         'validate',
-        resolve('examples/world-packs/investigation'),
+        packFixture('investigation'),
       ],
       {
         encoding: 'utf8',
@@ -89,7 +90,7 @@ it('runs the bundled CLI and search assertions outside the checkout', async () =
       },
     })
     await writeFile(entry, bundled.outputFiles[0]!.contents)
-    const pack = resolve('examples/world-packs/investigation')
+    const pack = packFixture('investigation')
     const options = {
       cwd: directory,
       encoding: 'utf8' as const,

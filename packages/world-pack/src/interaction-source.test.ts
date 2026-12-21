@@ -1,5 +1,5 @@
+import { packFixture } from '../../../tests/support/pack-fixture.ts'
 import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
 import {
   hashWorldJson,
   interactionPackageDescription,
@@ -66,12 +66,7 @@ const entity = (bindings: readonly { readonly bindingId: string; readonly id?: s
 
 describe('interaction source rejection', () => {
   it('rejects the v5 manifest outside its own version and over the file limit', () => {
-    const manifest = JSON.parse(
-      readFileSync(
-        new URL('../../../examples/world-packs/prototype-g1/worldpack.source.json', import.meta.url),
-        'utf8',
-      ),
-    )
+    const manifest = JSON.parse(readFileSync(packFixture('prototype-g1', 'worldpack.source.json'), 'utf8'))
     expect(() => parseWorldPackSourceManifestV5(manifest)).not.toThrow()
     expect(() => parseWorldPackSourceManifestV5({ ...manifest, sourceSchemaVersion: 'worldpack-source/v4' })).toThrow(
       /must be worldpack-source\/v5/u,
@@ -360,10 +355,9 @@ describe('interaction source rejection', () => {
   })
 
   it('rejects a compiled envelope that is not a v5 envelope', async () => {
-    const pack = await compileWorldPackSource(
-      fileURLToPath(new URL('../../../examples/world-packs/prototype-g1/', import.meta.url)),
-      [interactionPackageDescription(createItemCustodyTestPackage())],
-    )
+    const pack = await compileWorldPackSource(packFixture('prototype-g1'), [
+      interactionPackageDescription(createItemCustodyTestPackage()),
+    ])
     expect(() => parseCompiledWorldPackV5(pack)).not.toThrow()
     expect(() => parseCompiledWorldPackV5({ ...pack, compiledSchemaVersion: 'worldpack/v4' })).toThrow(
       /must be worldpack\/v5/u,

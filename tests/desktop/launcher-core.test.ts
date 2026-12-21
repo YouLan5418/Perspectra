@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtemp, readFile, readdir, writeFile, rm, mkdir, cp } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -38,7 +39,7 @@ const deepseek = {
   endpoint: 'https://api.deepseek.com/chat/completions',
 } as const
 async function withPack(core: LauncherCore, names: string[] = ['first']) {
-  await core.handle({ operation: 'load', path: resolve('examples/world-packs/prototype-g1') })
+  await core.handle({ operation: 'load', path: packFixture('prototype-g1') })
   for (const name of names) await core.handle({ operation: 'create', packageId: core.snapshot().packs[0]!.id, name })
   return core.snapshot().instances
 }
@@ -69,8 +70,7 @@ async function runningService(customFrontend = false, packPath?: string) {
   await core.handle({ operation: 'connection-save', connection: local })
   await core.handle({
     operation: 'load',
-    path:
-      packPath ?? resolve(customFrontend ? 'examples/world-packs/launcher-demo' : 'examples/world-packs/prototype-g1'),
+    path: packPath ?? resolve(customFrontend ? packFixture('launcher-demo') : packFixture('prototype-g1')),
   })
   const packageId = core.snapshot().packs[0]!.id
   await core.handle({
@@ -131,7 +131,7 @@ describe('real Launcher metadata and authority boundary', () => {
   })
   it('explains denied save directory creation without starting Core or changing metadata', async () => {
     const core = await service()
-    await core.handle({ operation: 'load', path: resolve('examples/world-packs/prototype-g1') })
+    await core.handle({ operation: 'load', path: packFixture('prototype-g1') })
     await core.handle({ operation: 'create', packageId: core.snapshot().packs[0]!.id, name: 'permission test' })
     const instanceId = core.snapshot().instances[0]!.id
     await core.handle({ operation: 'connection-save', connection: deepseek })
@@ -182,7 +182,7 @@ describe('real Launcher metadata and authority boundary', () => {
   it('gives new instances the last saved choice, or the one the launcher proposes', async () => {
     const core = await service()
     await core.handle({ operation: 'connection-save', connection: local })
-    await core.handle({ operation: 'load', path: resolve('examples/world-packs/prototype-g1') })
+    await core.handle({ operation: 'load', path: packFixture('prototype-g1') })
     const packageId = core.snapshot().packs[0]!.id
     await core.handle({
       operation: 'create',
@@ -207,7 +207,7 @@ describe('real Launcher metadata and authority boundary', () => {
   it('reads the pack description and an optional root cover only for display', async () => {
     const core = await service()
     const path = join(core.root, 'pack-with-cover')
-    await cp(resolve('examples/world-packs/launcher-demo'), path, { recursive: true })
+    await cp(packFixture('launcher-demo'), path, { recursive: true })
     await writeFile(join(path, 'cover.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
     await core.handle({ operation: 'load', path })
     const pack = core.snapshot().packs[0]!
@@ -238,14 +238,14 @@ describe('real Launcher metadata and authority boundary', () => {
     async failure => {
       const core = await service()
       const path = join(core.root, 'broken-pack')
-      await cp(resolve('examples/world-packs/launcher-demo'), path, { recursive: true })
+      await cp(packFixture('launcher-demo'), path, { recursive: true })
       await writeFile(join(path, 'cover.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
       await core.handle({ operation: 'load', path })
       const brokenId = core.snapshot().packs[0]!.id
       await core.handle({ operation: 'create', packageId: brokenId, name: '保留实例' })
       const instanceId = core.snapshot().instances[0]!.id
       // The broken package comes first, so loading must continue to the healthy one.
-      await core.handle({ operation: 'load', path: resolve('examples/world-packs/prototype-g1') })
+      await core.handle({ operation: 'load', path: packFixture('prototype-g1') })
       const before = await readFile(join(core.root, 'launcher.json'), 'utf8')
       if (failure === 'missing') await rm(path, { recursive: true })
       else await writeFile(join(path, failure === 'source' ? 'worldpack.source.json' : 'model-preset.json'), '{broken')
@@ -269,7 +269,7 @@ describe('real Launcher metadata and authority boundary', () => {
       }
       expect(await readFile(join(core.root, 'launcher.json'), 'utf8')).toBe(before)
       await rm(path, { recursive: true, force: true })
-      await cp(resolve('examples/world-packs/launcher-demo'), path, { recursive: true })
+      await cp(packFixture('launcher-demo'), path, { recursive: true })
       await restored.handle({ operation: 'load', path })
       expect(restored.snapshot().packDetails[brokenId]).not.toHaveProperty('error')
       expect(restored.snapshot().presets.characters[brokenId]!.length).toBeGreaterThan(0)
@@ -324,7 +324,7 @@ describe('real Launcher metadata and authority boundary', () => {
   it('lets a never-played instance follow a pack the author edited after loading it', async () => {
     const pack = await mkdtemp(join(tmpdir(), 'perspectra-edited-pack-'))
     roots.push(pack)
-    await cp(resolve('examples/world-packs/prototype-g1'), pack, { recursive: true })
+    await cp(packFixture('prototype-g1'), pack, { recursive: true })
     const { core, instanceId } = await runningService(false, pack)
     const created = core.snapshot().instances[0]!.packHash
     const world = JSON.parse(await readFile(join(pack, 'world.json'), 'utf8'))
@@ -616,7 +616,7 @@ it('isolates corrupt story history without changing files or blocking healthy in
 })
 it('rejects invalid enabled macros atomically on save and import', async () => {
   const core = await service()
-  await core.handle({ operation: 'load', path: resolve('examples/world-packs/prototype-g1') })
+  await core.handle({ operation: 'load', path: packFixture('prototype-g1') })
   await core.handle({ operation: 'create', packageId: core.snapshot().packs[0]!.id, name: 'macro' })
   const bad = {
     nodes: [
@@ -780,8 +780,8 @@ it('reads settings saved with the removed colour palette and drops it on the nex
 it('keeps package play settings separate, restores them and preserves model connections and instances', async () => {
   const core = await service()
   await core.handle({ operation: 'connection-save', connection: local })
-  await core.handle({ operation: 'load', path: resolve('examples/world-packs/prototype-g1') })
-  await core.handle({ operation: 'load', path: resolve('examples/world-packs/launcher-demo') })
+  await core.handle({ operation: 'load', path: packFixture('prototype-g1') })
+  await core.handle({ operation: 'load', path: packFixture('launcher-demo') })
   const [first, second] = core.snapshot().packs
   await core.handle({ operation: 'create', packageId: first!.id, name: 'a' })
   await core.handle({ operation: 'create', packageId: first!.id, name: 'b' })
@@ -1053,7 +1053,7 @@ it('restores global audio preferences and rejects invalid updates without changi
   expect(restored.snapshot().preferences.audio).toEqual(audio)
   const runtime = await WorldHostRuntime.create({
     dataDirectory: join(core.root, 'presentation-world'),
-    packPath: resolve('examples/world-packs/prototype-g1'),
+    packPath: packFixture('prototype-g1'),
     models: fakeModels('http://127.0.0.1:9/v1/chat/completions'),
     audio: restored.snapshot().preferences.audio!,
   })
@@ -1238,7 +1238,7 @@ function zip(entries: [string, Buffer][]) {
 }
 it.each(['', 'pack/'])('ZIP 通过现有 v5 编译校验 %s', async prefix => {
   const core = await service(),
-    source = resolve('examples/world-packs/prototype-g1'),
+    source = packFixture('prototype-g1'),
     path = join(core.root, 'game.zip')
   const entries: [string, Buffer][] = []
   for (const file of await readdir(source, { recursive: true })) {

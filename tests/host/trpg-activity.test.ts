@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -13,7 +14,7 @@ import { openRpgWorld } from '../support/rpg-fixture.ts'
 // The TRPG activity on the real host runtime. The host is an AI character played by the fake model: each host
 // operation goes through the NPC-turn path (CharacterTurn commits the resolution's events, private notes included).
 
-const FIXTURE = resolve('tests/fixtures/trpg-pack')
+const FIXTURE = packFixture('trpg-pack')
 const PLAYER = 'character:player',
   ARU = 'character:aru',
   CHENG = 'character:cheng',

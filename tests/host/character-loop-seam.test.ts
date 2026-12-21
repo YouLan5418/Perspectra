@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -38,7 +39,7 @@ async function start(
   servers.push(server)
   const runtime = await WorldHostRuntime.create({
     dataDirectory: root,
-    packPath: resolve('examples/world-packs', pack),
+    packPath: packFixture(pack),
     models: fakeModels(server.endpoint),
     plugins: { characterLoop },
     ...extra,

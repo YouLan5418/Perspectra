@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,7 +17,7 @@ let dir: string, root: string
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'perspectra-tables-'))
   root = join(dir, 'pack')
-  cpSync('examples/world-packs/porch-note', root, { recursive: true })
+  cpSync(packFixture('porch-note'), root, { recursive: true })
 })
 afterEach(() => rmSync(dir, { recursive: true, force: true }))
 const table: EncounterTable = {

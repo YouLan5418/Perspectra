@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -78,7 +79,7 @@ it('opts in from an empty pack, exports just the authored action, and commits it
   expect((await autonomyBook(root)).operations.map(o => o.id)).not.toContain('porch:listen')
 }, 60000)
 it('retains an imported entry path and config, rejects stale or invalid saves, and preserves the existing operations', async () => {
-  cpSync('examples/world-packs/investigation', root, { recursive: true })
+  cpSync(packFixture('investigation'), root, { recursive: true })
   const raw = JSON.parse(readFileSync(join(root, file), 'utf8'))
   const path = 'scripts/authored-rules.cjs',
     old = raw.scripts.gameplay.entry

@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -25,7 +26,7 @@ const DYNAMIC_HASH = 'sha256:e2542e11fe87eaadefa291d6bf4438c79602109b38db9c664d5
 async function packWith(requiresPlugins: unknown): Promise<string> {
   const pack = await mkdtemp(join(tmpdir(), 'perspectra-requires-'))
   roots.push(pack)
-  await cp(resolve('examples/world-packs/dynamic-scheduling'), pack, { recursive: true })
+  await cp(packFixture('dynamic-scheduling'), pack, { recursive: true })
   const file = join(pack, 'worldpack.source.json')
   const source = JSON.parse(await readFile(file, 'utf8'))
   await writeFile(file, JSON.stringify({ ...source, requiresPlugins }, null, 2))
@@ -153,7 +154,7 @@ describe('world packs', () => {
   })
 
   it('preserves a verifiable hash for explicit selections when requiresPlugins is absent', async () => {
-    const compiled = await compile(resolve('examples/world-packs/dynamic-scheduling'))
+    const compiled = await compile(packFixture('dynamic-scheduling'))
     expect(verifyCompiledWorldPackV5(compiled).packHash).toBe(compiled.packHash)
     expect(compiled.plugins).toHaveProperty('pack-scripts')
     expect('requiresPlugins' in compiled).toBe(false)

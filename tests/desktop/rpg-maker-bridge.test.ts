@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { Context } from '@deepseek-ai/cordis'
 import { createConnection, type Socket } from 'node:net'
 import { once } from 'node:events'
@@ -226,7 +227,7 @@ it('leaves the same world playable after MZ refuses, but not after an ambiguous 
   let runtime: WorldHostRuntime | undefined
   try {
     const packPath = join(root, 'pack')
-    cpSync('examples/world-packs/plugin-capabilities-demo', packPath, { recursive: true })
+    cpSync(packFixture('plugin-capabilities-demo'), packPath, { recursive: true })
     cpSync('examples/rpg-maker/pack-module.js', join(packPath, 'plugins/rpg-maker.js'))
     cpSync('examples/rpg-maker/plugins.example.json', join(packPath, 'plugins.json'))
     const file = join(packPath, 'worldpack.source.json')

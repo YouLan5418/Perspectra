@@ -1,6 +1,7 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { WorldStore } from '@perspectra/core/store'
@@ -17,7 +18,7 @@ it('attributes selected activity initialization failures to activities through t
   const root = mkdtempSync(join(tmpdir(), 'scene-notice-'))
   cleanups.push(() => rmSync(root, { recursive: true, force: true }))
   const packPath = join(root, 'pack')
-  cpSync(resolve('examples/world-packs/cross-scene-activity'), packPath, { recursive: true })
+  cpSync(packFixture('cross-scene-activity'), packPath, { recursive: true })
   const file = join(packPath, 'scripts/activities/guess.js')
   writeFileSync(
     file,
@@ -63,7 +64,7 @@ async function world(fields: string, friendPresent: boolean) {
   const root = mkdtempSync(join(tmpdir(), 'scene-notice-'))
   cleanups.push(() => rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }))
   const packPath = join(root, 'pack')
-  cpSync(resolve('examples/world-packs/cross-scene-activity'), packPath, { recursive: true })
+  cpSync(packFixture('cross-scene-activity'), packPath, { recursive: true })
   const script = join(packPath, 'scripts/activities/guess.js')
   writeFileSync(
     script,

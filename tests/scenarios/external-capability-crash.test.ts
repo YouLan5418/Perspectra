@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { fork, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -51,7 +52,7 @@ it('durably reserves before real Host death, isolates one capability after reope
     return { child, received, ready, act }
   }
   try {
-    cpSync(resolve('examples/world-packs/plugin-capabilities-demo'), packPath, { recursive: true })
+    cpSync(packFixture('plugin-capabilities-demo'), packPath, { recursive: true })
     const plugin = join(packPath, 'plugins.json')
     const config = JSON.parse(readFileSync(plugin, 'utf8'))
     config.modules[0].capabilities[0].asyncReceipts = [{ method: 'queue' }]

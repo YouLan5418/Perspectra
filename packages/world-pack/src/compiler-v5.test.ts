@@ -1,7 +1,7 @@
+import { packFixture } from '../../../tests/support/pack-fixture.ts'
 import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   brandId,
@@ -71,7 +71,7 @@ interface SourceOptions {
 async function source(options: SourceOptions = {}): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), 'worldpack-v5-'))
   roots.push(root)
-  await cp(fileURLToPath(new URL('../../../examples/world-packs/rainy-road-companions/', import.meta.url)), root, {
+  await cp(packFixture('rainy-road-companions'), root, {
     recursive: true,
   })
   const manifest = JSON.parse(await readFile(join(root, 'worldpack.source.json'), 'utf8')) as Record<string, unknown>
@@ -199,10 +199,9 @@ it('compiles and round-trips an explicit empty interaction selection without an 
 
 describe('WorldPackCompilerV5', () => {
   it('compiles the upgraded model-girls world as a playable frozen world', async () => {
-    const pack = (await compileWorldPackSource(
-      fileURLToPath(new URL('../../../examples/world-packs/ai-girls-awaken-v10/', import.meta.url)),
-      packages,
-    )) as Awaited<ReturnType<WorldPackCompilerV5['compile']>>
+    const pack = (await compileWorldPackSource(packFixture('ai-girls-awaken-v10'), packages)) as Awaited<
+      ReturnType<WorldPackCompilerV5['compile']>
+    >
     expect(pack.packId).toBe('pack:ai-girls-awaken')
     expect(pack.packVersion).toBe('2.4.1')
     expect(pack.compiledSchemaVersion).toBe('worldpack/v5')
@@ -299,12 +298,9 @@ describe('WorldPackCompilerV5', () => {
   }, 60_000)
 
   it('binds a character target only to a definition that accepts it', async () => {
-    const characters = JSON.parse(
-      await readFile(
-        fileURLToPath(new URL('../../../examples/world-packs/rainy-road-companions/characters.json', import.meta.url)),
-        'utf8',
-      ),
-    ) as { readonly characters: readonly Record<string, unknown>[] }
+    const characters = JSON.parse(await readFile(packFixture('rainy-road-companions', 'characters.json'), 'utf8')) as {
+      readonly characters: readonly Record<string, unknown>[]
+    }
     const withBindings = {
       schemaVersion: 'worldpack-characters/v3',
       characters: characters.characters.map(character =>
@@ -862,12 +858,9 @@ describe('Manifest v10 binding for a compiled worldpack/v5', () => {
   }, 60_000)
 
   it('binds a relation class, so the release action is addressable at all', async () => {
-    const characters = JSON.parse(
-      await readFile(
-        fileURLToPath(new URL('../../../examples/world-packs/rainy-road-companions/characters.json', import.meta.url)),
-        'utf8',
-      ),
-    ) as { readonly characters: readonly Record<string, unknown>[] }
+    const characters = JSON.parse(await readFile(packFixture('rainy-road-companions', 'characters.json'), 'utf8')) as {
+      readonly characters: readonly Record<string, unknown>[]
+    }
     const pack = await compile({
       bindings: [{ bindingId: 'binding:bundle-take', id: 'base:take', version: 1, config: {} }],
       definitions: ['base:take', 'base:hold-hand', 'base:end-contact'],
@@ -1092,12 +1085,9 @@ describe('Manifest v10 binding for a compiled worldpack/v5', () => {
   }, 60_000)
 
   it('carries a disabled reaction policy and a non-active character into v10 unchanged', async () => {
-    const characters = JSON.parse(
-      await readFile(
-        fileURLToPath(new URL('../../../examples/world-packs/rainy-road-companions/characters.json', import.meta.url)),
-        'utf8',
-      ),
-    ) as { readonly characters: readonly Record<string, unknown>[] }
+    const characters = JSON.parse(await readFile(packFixture('rainy-road-companions', 'characters.json'), 'utf8')) as {
+      readonly characters: readonly Record<string, unknown>[]
+    }
     const pack = await compile({
       reactionMode: 'disabled',
       characters: {

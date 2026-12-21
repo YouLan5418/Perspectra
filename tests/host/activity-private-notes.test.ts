@@ -1,6 +1,7 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { brandId, type ActivityState, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { CharacterViewBuilder, WorldStore } from '@perspectra/core/store'
@@ -29,7 +30,7 @@ function fresh() {
 /** The guessing game with three participants; `notes` is the privateNotes literal its guess returns, if any. */
 function pack(notes?: string) {
   const path = join(fresh(), 'pack')
-  cpSync(resolve('examples/world-packs/ai-girls-awaken-v10'), path, { recursive: true })
+  cpSync(packFixture('ai-girls-awaken-v10'), path, { recursive: true })
   const file = join(path, 'scripts/activity.js')
   let script = readFileSync(file, 'utf8')
     .replace("npcIds: ['character:gpt']", `npcIds: ['${HOST}', '${THIRD}']`)

@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { WorldApplication } from '@perspectra/core'
 import { WorldStore } from '@perspectra/core/store'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -76,7 +77,7 @@ async function start(
   await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
   const runtime = await WorldHostRuntime.create({
     dataDirectory: root,
-    packPath: resolve('examples/world-packs', pack),
+    packPath: packFixture(pack),
     models: fakeModels('http://127.0.0.1:' + (server.address() as { port: number }).port + '/v1/chat/completions'),
     timeoutMs: 5000,
     plugins: { scheduler },

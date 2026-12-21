@@ -1,14 +1,15 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { afterEach, describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { compileWorldPackSource } from '@perspectra/world-pack'
 import { composeWorldSeams } from '../../apps/host/src/official-bundle.ts'
 import { loadPackContent } from '../../apps/host/src/runtime/pack-content.ts'
 import { openRpgWorld } from '../support/rpg-fixture.ts'
 
-const FIXTURE = resolve('tests/fixtures/trpg-pack')
+const FIXTURE = packFixture('trpg-pack')
 type Json = Record<string, any>
 const readJson = (path: string): Json => JSON.parse(readFileSync(path, 'utf8'))
 const compile = (pack: string) => compileWorldPackSource(pack, [])
@@ -77,7 +78,7 @@ describe('trpg.json in a pack', () => {
       rmSync(join(pack, 'trpg.json'))
     })
     expect(loadPackContent(pack, await compile(pack), generators)).toBeUndefined()
-    const rpg = resolve('tests/fixtures/rpg-pack')
+    const rpg = packFixture('rpg-pack')
     const content = loadPackContent(rpg, await compile(rpg), generators)!
     expect(Object.keys(content.hashes)).toEqual(['official-rpg'])
     expect(content.activities.every(a => a.generator === 'official-rpg')).toBe(true)

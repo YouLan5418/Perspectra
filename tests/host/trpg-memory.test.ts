@@ -1,8 +1,9 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { afterEach, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { cpSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { AuthorizedSourceStore } from '@perspectra/core/memory'
 import { CharacterViewBuilder, WorldStore } from '@perspectra/core/store'
@@ -12,7 +13,7 @@ import { openRpgWorld } from '../support/rpg-fixture.ts'
 // (AuthorizedSourceStore, read by official-memory-core); short-term context reads the same observations. Both are
 // checked here, like the hosted guessing game: the game's lines arrive marked with the activity they belong to.
 
-const FIXTURE = resolve('tests/fixtures/trpg-pack')
+const FIXTURE = packFixture('trpg-pack')
 const PLAYER = 'character:player',
   ARU = 'character:aru',
   CHENG = 'character:cheng',

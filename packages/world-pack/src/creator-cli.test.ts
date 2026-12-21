@@ -1,9 +1,9 @@
+import { packFixture } from '../../../tests/support/pack-fixture.ts'
 import { officialPackPlugins, validatePackScript } from '../../../apps/host/src/official-pack-metadata.ts'
 import { authoringValidators } from '../../../apps/host/src/pack-validation.ts'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createErrorEnvelope, interactionPackageDescription, WorldError } from '@perspectra/sdk/contracts'
 import { executeWorldPackCli, parseWorldPackCliInvocation, worldPackCliErrorEnvelope } from './creator-cli.ts'
@@ -25,7 +25,7 @@ function parsed(line: string): Record<string, unknown> {
   return JSON.parse(line) as Record<string, unknown>
 }
 
-const source = fileURLToPath(new URL('../../../examples/world-packs/hand-in-hand/', import.meta.url))
+const source = packFixture('hand-in-hand')
 const installed: ReturnType<typeof interactionPackageDescription>[] = []
 
 describe('World Pack creator CLI', () => {
@@ -83,7 +83,7 @@ describe('World Pack creator CLI', () => {
 
   it('counts author, RPG and pack module status operations before opening a world', async () => {
     const root = await temporaryRoot()
-    await cp(fileURLToPath(new URL('../../../tests/fixtures/rpg-pack/', import.meta.url)), root, { recursive: true })
+    await cp(packFixture('rpg-pack'), root, { recursive: true })
     const script = join(root, 'scripts/status.js')
     const manifestPath = join(root, 'worldpack.source.json')
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
@@ -279,7 +279,7 @@ describe('World Pack creator CLI', () => {
 })
 
 describe('worldpack validate and rpg.json', () => {
-  const rpgSource = fileURLToPath(new URL('../../../tests/fixtures/rpg-pack/', import.meta.url))
+  const rpgSource = packFixture('rpg-pack')
   const content = officialPackPlugins
 
   it('validate reports an rpg.json error with its JSON path', async () => {

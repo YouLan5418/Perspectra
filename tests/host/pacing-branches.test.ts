@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -28,7 +29,7 @@ const fresh = () => {
 }
 function pack(beats: Record<string, string>, intensity = 'low', cooldown = 0): string {
   const packPath = join(fresh(), 'pack')
-  cpSync(resolve('examples/world-packs/prototype-g1'), packPath, { recursive: true })
+  cpSync(packFixture('prototype-g1'), packPath, { recursive: true })
   mkdirSync(join(packPath, 'scripts'), { recursive: true })
   writeFileSync(join(packPath, 'scripts/status.js'), readFileSync(resolve('tests/fixtures/status-market.js'), 'utf8'))
   const definition = {

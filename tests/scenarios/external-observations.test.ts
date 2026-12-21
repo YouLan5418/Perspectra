@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { Context } from '@deepseek-ai/cordis'
 import { WorldStore } from '@perspectra/core/store'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
@@ -24,7 +25,7 @@ async function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'external-observation-test-'))
   cleanup.push(() => rmSync(root, { recursive: true, force: true, maxRetries: 4 }))
   const packPath = join(root, 'pack')
-  cpSync('examples/world-packs/plugin-capabilities-demo', packPath, { recursive: true })
+  cpSync(packFixture('plugin-capabilities-demo'), packPath, { recursive: true })
   const modify = <T>(file: string, change: (data: T) => void) => {
     const path = join(packPath, file)
     const data = JSON.parse(readFileSync(path, 'utf8'))

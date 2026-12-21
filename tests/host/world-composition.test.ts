@@ -1,6 +1,7 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { assembleRoleplay, type WorldComposition } from '../../apps/host/src/official-bundle.ts'
 import {
@@ -31,7 +32,7 @@ function fresh() {
 }
 function pack(withStatus = false) {
   const path = join(fresh(), 'pack')
-  cpSync(resolve('examples/world-packs/prototype-g1'), path, { recursive: true })
+  cpSync(packFixture('prototype-g1'), path, { recursive: true })
   const file = join(path, 'worldpack.source.json'),
     manifest = JSON.parse(readFileSync(file, 'utf8'))
   delete manifest.scripts

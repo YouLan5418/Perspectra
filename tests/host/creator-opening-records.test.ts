@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,7 +12,7 @@ import { saveRecord, saveLocationOpening, worldRecords } from '../../apps/host/s
 let root: string
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'perspectra-opening-records-'))
-  cpSync('examples/world-packs/porch-note', root, { recursive: true })
+  cpSync(packFixture('porch-note'), root, { recursive: true })
 })
 afterEach(() => {
   vi.restoreAllMocks()
@@ -158,7 +159,7 @@ it('restores the exact source bytes if a role write fails after the slot was cha
 
 it('keeps the old player when a TRPG character sheet or host still needs the proposed player as an NPC', () => {
   const pack = join(root, 'manor')
-  cpSync('examples/world-packs/rainy-manor', pack, { recursive: true })
+  cpSync(packFixture('rainy-manor'), pack, { recursive: true })
   const slot = worldRecords(pack).records.find(r => r.kind === 'slot')!
   const select = () =>
     saveRecord(pack, { kind: 'slot', id: slot.id, base: slot.values, values: { characterId: 'character:aru' } })

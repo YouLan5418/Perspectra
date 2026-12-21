@@ -1,6 +1,7 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { compileWorldPackSource } from '@perspectra/world-pack'
 import { previewInteractions } from '../../apps/host/src/editor/activity-page-preview.ts'
@@ -21,7 +22,7 @@ const empty = { title: '无断言', steps: [{ interact: 'investigation:search', 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'verification-'))
   source = join(root, 'source')
-  cpSync(resolve('examples/world-packs/investigation'), source, { recursive: true })
+  cpSync(packFixture('investigation'), source, { recursive: true })
 })
 afterEach(() => {
   vi.restoreAllMocks()
@@ -169,7 +170,7 @@ it('preserves diagnostic locations only when present and cleans builds on failur
 }, 45000)
 
 it('opens a real scripted stage with a moved scene and responds with the configured plan', async () => {
-  const pack = resolve('examples/world-packs/porch-note')
+  const pack = packFixture('porch-note')
   await expect(previewInteractions(pack, { npcPlans: { 'character:companion': [{ kind: 'say' }] } })).rejects.toThrow(
     /npcPlans/,
   )

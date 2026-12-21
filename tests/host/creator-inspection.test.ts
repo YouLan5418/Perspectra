@@ -1,8 +1,9 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { createRoleplayCore } from '../support/roleplay-runtime.ts'
 import { afterEach, expect, it } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import { createHostServer } from '../../apps/host/src/runtime/http-server.ts'
@@ -20,7 +21,7 @@ async function fixture(utilityEndpoint?: string) {
     rmSync(root, { recursive: true, force: true })
   })
   const runtime = await createRoleplayCore({
-    packPath: resolve('examples/world-packs/prototype-g1'),
+    packPath: packFixture('prototype-g1'),
     dataDirectory: root,
     models: fakeModels(utilityEndpoint ?? 'http://127.0.0.1:9/v1/chat/completions', 'openai', 'test'),
   })

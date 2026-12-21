@@ -1,7 +1,8 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { AutonomyRuntime } from '../../apps/host/src/runtime/autonomy-runtime.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { CommunicationPolicy } from '@perspectra/providers/communication'
 import { AutonomyPolicy } from '@perspectra/providers/scheduler'
@@ -243,7 +244,7 @@ function fresh() {
 }
 function pack(enabled = true) {
   const path = join(fresh(), 'pack')
-  cpSync(resolve('examples/world-packs/character-autonomy'), path, { recursive: true })
+  cpSync(packFixture('character-autonomy'), path, { recursive: true })
   const file = join(path, 'worldpack.source.json'),
     manifest = JSON.parse(readFileSync(file, 'utf8'))
   if (enabled) {

@@ -1,7 +1,8 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { type Server } from 'node:http'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { WorldStore } from '@perspectra/core/store'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
@@ -52,7 +53,7 @@ async function fixture(
   roots.push(root)
   const pack = join(root, 'pack'),
     data = join(root, 'data')
-  cpSync(resolve('examples/world-packs/launcher-demo'), pack, { recursive: true })
+  cpSync(packFixture('launcher-demo'), pack, { recursive: true })
   mkdirSync(join(pack, 'scripts/activities'))
   const original = readFileSync(join(pack, 'scripts/activity.js'), 'utf8').replace(
     'const answer = 1 + Math.floor(Math.random() * 100);',

@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { build } from 'esbuild'
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -44,7 +45,7 @@ it('boots the built backend from a source checkout and an isolated installed lay
           ...command,
           '--memory-none',
           '--pack',
-          resolve('examples/world-packs/prototype-g1'),
+          packFixture('prototype-g1'),
           '--data-dir',
           join(directory, layout + '-world'),
         ],

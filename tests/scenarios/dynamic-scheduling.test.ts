@@ -1,8 +1,9 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { movementAttention, watchMovement } from '../support/watch-movement.ts'
 import { type Server } from 'node:http'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { currentLocation } from '@perspectra/core/kernel'
 import { WorldStore } from '@perspectra/core/store'
@@ -51,7 +52,7 @@ async function fixture(
   roots.push(root)
   const pack = join(root, 'pack'),
     data = join(root, 'data')
-  cpSync(resolve('examples/world-packs/prototype-g1'), pack, { recursive: true })
+  cpSync(packFixture('prototype-g1'), pack, { recursive: true })
   const characters = JSON.parse(readFileSync(join(pack, 'characters.json'), 'utf8'))
   for (const character of characters.characters)
     character.initialLocationId =

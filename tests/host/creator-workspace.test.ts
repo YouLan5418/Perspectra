@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -15,7 +16,7 @@ beforeEach(() => {
 })
 afterEach(() => rmSync(temp, { recursive: true, force: true }))
 it('changes only a selected speaking style in Sweet Days, exports the original assets and opens a fresh game', async () => {
-  const original = 'examples/world-packs/model-girls-sweet-days'
+  const original = packFixture('kitchen')
   cpSync(original, source, { recursive: true })
   const npc = worldRecords(source).records.find(r => r.kind === 'character' && r.values.controllerClass === 'scripted')!
   const result = saveRecord(source, {

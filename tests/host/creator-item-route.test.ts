@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -20,7 +21,7 @@ const id = 'entity:silver-key',
   none = { take: false, drop: false, give: false },
   take = { ...none, take: true }
 it('links authored activity conditions, individual page elements and event holder audiences', () => {
-  cpSync('examples/world-packs/porch-note', pack, { recursive: true })
+  cpSync(packFixture('porch-note'), pack, { recursive: true })
   const opener = 'entity:opener'
   saveRule(pack, { kind: 'variable', base: null, row: { key: 'seen', label: '已读', type: 'boolean', initial: false } })
   saveRule(pack, {
@@ -60,7 +61,7 @@ function createKey(location: string) {
   })
 }
 it('replaces a vault drop and lock with a new item, reports a missing take operation and plays the exported route', async () => {
-  cpSync('examples/world-packs/hill-ruins', pack, { recursive: true })
+  cpSync(packFixture('hill-ruins'), pack, { recursive: true })
   await createKey('location:vault')
   const original = 'entity:iron-key',
     location = 'location:ruin-1',

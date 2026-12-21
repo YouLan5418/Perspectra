@@ -1,6 +1,7 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { SceneDecisionService } from '@perspectra/core'
 import { brandId, interactionPackageDescription, WorldError, type WorldJsonValue } from '@perspectra/sdk/contracts'
@@ -17,7 +18,7 @@ const SCENE_IDS = {
 } as const
 
 async function sceneWorld() {
-  const pack = await compileWorldPackSource(resolve('examples/world-packs/prototype-g1'), [
+  const pack = await compileWorldPackSource(packFixture('prototype-g1'), [
     interactionPackageDescription(createItemCustodyTestPackage()),
   ])
   return adaptCompiledWorldPack(pack, {

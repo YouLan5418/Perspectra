@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -14,7 +15,7 @@ let temp: string, root: string
 beforeEach(() => {
   temp = mkdtempSync(join(tmpdir(), 'creator-rules-'))
   root = join(temp, 'pack')
-  cpSync('examples/world-packs/porch-note', root, { recursive: true })
+  cpSync(packFixture('porch-note'), root, { recursive: true })
 })
 afterEach(() => rmSync(temp, { recursive: true, force: true }))
 const light = { key: 'light', label: '门廊灯光', type: 'boolean', initial: true }

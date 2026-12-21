@@ -1,10 +1,11 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { evaluateHabit, moveFootprint, reflectionPolicy } from '@perspectra/providers/mind'
 import { createCausalLod } from '@perspectra/core'
 import { createCoreRulebookRegistry } from '@perspectra/core/kernel'
 import { randomUUID } from 'node:crypto'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { brandId } from '@perspectra/sdk/contracts'
 import { settleReflections } from '../../packages/core/src/application/character-reflection.ts'
@@ -26,7 +27,7 @@ const reservation = (key: string, dueAt: number) => ({ key, dueAt, characterId: 
 
 async function fixture(reflect?: (seq: number) => Promise<unknown>) {
   const root = mkdtempSync(join(tmpdir(), 'deferred-host-'))
-  let packPath = resolve('examples/world-packs/prototype-g1')
+  let packPath = packFixture('prototype-g1')
   if (reflect) {
     const copy = join(root, 'pack')
     cpSync(packPath, copy, { recursive: true })

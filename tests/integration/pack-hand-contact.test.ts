@@ -1,7 +1,8 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { createGameplayRuntime } from '../../apps/host/src/gameplay/index.ts'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { WorldApplication } from '@perspectra/core'
 import { GameplayScript } from '@perspectra/providers/activities'
@@ -18,7 +19,7 @@ afterEach(async () => {
 })
 
 async function fixture(source?: string, root = mkdtempSync(join(tmpdir(), 'pack-contact-'))) {
-  const packPath = resolve('examples/world-packs/hand-in-hand')
+  const packPath = packFixture('hand-in-hand')
   const pack = await compileWorldPackSource(packPath, [])
   if (pack.compiledSchemaVersion !== 'worldpack/v5') throw new Error('expected current pack')
   expect(pack.interactions.packages).toEqual([])
@@ -137,7 +138,7 @@ it('restores pack state and ends both sides atomically with departure', async ()
 })
 
 it('rolls back the move when the pack derivation fails', async () => {
-  const packSource = readFileSync(resolve('examples/world-packs/hand-in-hand/scripts/gameplay.cjs'), 'utf8')
+  const packSource = readFileSync(packFixture('hand-in-hand', 'scripts/gameplay.cjs'), 'utf8')
   const f = await fixture(
     packSource.replace(
       /if \(!changes.length\) return \[\];?/,
@@ -152,7 +153,7 @@ it('rolls back the move when the pack derivation fails', async () => {
 })
 
 it('keeps private contact lists out of a witness projection and supports author-defined NPC initiation', async () => {
-  const packSource = readFileSync(resolve('examples/world-packs/hand-in-hand/scripts/gameplay.cjs'), 'utf8')
+  const packSource = readFileSync(packFixture('hand-in-hand', 'scripts/gameplay.cjs'), 'utf8')
   const f = await fixture(packSource.replace('id === playerId', 'true'))
   await f.hold()
   const view = f.gameplay.projectContext(f.events(), brandId('character:friend', 'CharacterId'), {})

@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve, basename, sep } from 'node:path'
@@ -9,7 +10,7 @@ import { crossSceneRuntime } from '../support/cross-scene-runtime.ts'
 import { CrossScenePhone } from '../support/cross-scene-phone.ts'
 import type { CoreRunner } from '../../packages/memory-core/src/node/worker-client.ts'
 
-const packPath = resolve('examples/world-packs/cross-scene-activity'),
+const packPath = packFixture('cross-scene-activity'),
   friend = 'character:friend',
   player = 'character:player'
 const roots: string[] = [],

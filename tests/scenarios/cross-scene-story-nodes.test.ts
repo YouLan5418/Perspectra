@@ -1,7 +1,8 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { sourcesMatching } from '../support/authorized-sources.ts'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { restoreStoryNode, readStoryNodes } from '../../apps/host/src/story-nodes.ts'
@@ -9,7 +10,7 @@ import { exportStoryNode, importStoryNode } from '../../apps/host/src/story-shar
 import { crossSceneRuntime } from '../support/cross-scene-runtime.ts'
 import { CrossScenePhone } from '../support/cross-scene-phone.ts'
 
-const packPath = resolve('examples/world-packs/cross-scene-activity'),
+const packPath = packFixture('cross-scene-activity'),
   friend = 'character:friend',
   player = 'character:player'
 const roots: string[] = [],

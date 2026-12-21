@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,7 +12,7 @@ let dir: string, pack: string, base: EditorGraph
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'creator-flow-'))
   pack = join(dir, 'pack')
-  cpSync('examples/world-packs/porch-note', pack, { recursive: true })
+  cpSync(packFixture('porch-note'), pack, { recursive: true })
   base = readProject(pack).graphs[0]!
 })
 afterEach(() => rmSync(dir, { recursive: true, force: true }))

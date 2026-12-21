@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { rmSync } from 'node:fs'
 import { afterEach, describe, expect, it } from 'vitest'
 import { applyScenario } from '../../apps/host/src/simulation/scenario.ts'
@@ -85,8 +86,8 @@ describe('the lens and rpg.json', () => {
     const trace = await skipped.lens.step(enter)
     expect(trace.error).toBeUndefined()
     expect(trace.autoStart.find(e => e.activityKey === 'rpg-map-ruin-1')?.started).not.toBe(true)
-    await expect(
-      LensSimulation.open('tests/fixtures/rpg-pack', { skipAutoStart: ['rpg-map-nowhere'] }),
-    ).rejects.toThrow('未知活动 rpg-map-nowhere')
+    await expect(LensSimulation.open(packFixture('rpg-pack'), { skipAutoStart: ['rpg-map-nowhere'] })).rejects.toThrow(
+      '未知活动 rpg-map-nowhere',
+    )
   }, 60_000)
 })

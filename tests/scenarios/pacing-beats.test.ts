@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -46,7 +47,7 @@ async function world(
   const root = mkdtempSync(join(tmpdir(), 'pacing-beats-'))
   cleanups.push(() => rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }))
   const packPath = join(root, 'pack')
-  cpSync(resolve('examples/world-packs/prototype-g1'), packPath, { recursive: true })
+  cpSync(packFixture('prototype-g1'), packPath, { recursive: true })
   if (reflection?.extraNpc) {
     const charactersPath = join(packPath, 'characters.json')
     const cast = JSON.parse(readFileSync(charactersPath, 'utf8'))

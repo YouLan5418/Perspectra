@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { randomUUID } from 'node:crypto'
 import { cp, mkdtemp, mkdir, readFile, readdir, rm, writeFile, rename } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -105,7 +106,7 @@ it.skipIf(process.platform !== 'win32')(
   async () => {
     const f = await fixture()
     const source = join(f.root, 'source')
-    await cp(resolve('examples/world-packs/prototype-g1'), source, { recursive: true })
+    await cp(packFixture('prototype-g1'), source, { recursive: true })
     await cp(join(f.pack, 'frontend'), join(source, 'frontend'), { recursive: true })
     const root = join(f.root, 'launcher'),
       core = new LauncherCore(resolve('.'), root)

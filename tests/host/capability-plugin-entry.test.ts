@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { build } from 'esbuild'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -71,7 +72,7 @@ export default function (ctx) {
           ...(layout === 'source' ? ['--import', 'tsx', resolve('apps/host/src/runtime/web-entry.ts')] : [entry]),
           '--memory-none',
           '--pack',
-          resolve('examples/world-packs/' + pack),
+          packFixture(pack),
           '--data-dir',
           join(directory, layout),
         ],

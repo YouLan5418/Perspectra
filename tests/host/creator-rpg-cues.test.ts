@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -23,7 +24,7 @@ function cli(op: string, body: unknown, source = pack) {
 const play = async (body: unknown, source = pack) =>
   (await cli('rpg-cue-play', body, source)) as Awaited<ReturnType<typeof playRpgCue>>
 it('moves only the second fireball, exposes the new flow and proves its cast and speech in round two after export', async () => {
-  cpSync('examples/world-packs/hill-ruins', pack, { recursive: true })
+  cpSync(packFixture('hill-ruins'), pack, { recursive: true })
   const book = rpgBook(pack),
     config = structuredClone(book.config!),
     map = config.maps![0]!
@@ -85,7 +86,7 @@ it('moves only the second fireball, exposes the new flow and proves its cast and
   expect(readFileSync(join(exported, book.file))).toEqual(source)
 }, 60000)
 it('checks a spoken entry and victory, and never credits an unavailable second skill', async () => {
-  cpSync('examples/world-packs/hill-ruins', pack, { recursive: true })
+  cpSync(packFixture('hill-ruins'), pack, { recursive: true })
   const book = rpgBook(pack),
     config = structuredClone(book.config!),
     map = config.maps![0]!
@@ -106,7 +107,7 @@ it('checks a spoken entry and victory, and never credits an unavailable second s
   })
 }, 60000)
 it('resolves an authored skill and target by their chosen IDs even when display names collide', async () => {
-  cpSync('examples/world-packs/hill-ruins', pack, { recursive: true })
+  cpSync(packFixture('hill-ruins'), pack, { recursive: true })
   const book = rpgBook(pack),
     config = structuredClone(book.config!),
     map = config.maps![0]!

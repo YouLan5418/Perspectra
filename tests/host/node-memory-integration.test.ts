@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { once } from 'node:events'
 import { Worker } from 'node:worker_threads'
 import { createServer } from 'node:http'
@@ -96,7 +97,7 @@ it.skipIf(!existsSync(join(assets, 'onnx/model_quantized.onnx'))).each([false, t
     vi.stubEnv('HCW_HINDSIGHT_ONNX_DIR', assets)
     vi.stubEnv('HCW_HINDSIGHT_PYTHON', join(root, 'python-must-not-exist.exe'))
     const options = {
-      packPath: resolve('examples/world-packs/ai-girls-hosted-guess'),
+      packPath: packFixture('ai-girls-hosted-guess'),
       models: fakeModels(`http://127.0.0.1:${address.port}/v1/chat/completions`),
       memoryCore: true,
       storyNodes: true,

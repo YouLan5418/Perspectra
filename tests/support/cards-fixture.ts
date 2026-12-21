@@ -1,6 +1,7 @@
+import { packFixture } from './pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { ActivityGame, WorldJsonObject } from '@perspectra/sdk/contracts'
 import { type Table, tableOf } from '@perspectra/plugins/cards'
@@ -13,7 +14,7 @@ export function copyCards(config: WorldJsonObject = {}) {
   const root = mkdtempSync(join(tmpdir(), 'cards-')),
     pack = join(root, 'pack'),
     data = join(root, 'data')
-  cpSync(resolve('examples/world-packs/card-table'), pack, { recursive: true })
+  cpSync(packFixture('card-table'), pack, { recursive: true })
   const path = join(pack, 'cards.json')
   writeFileSync(
     path,

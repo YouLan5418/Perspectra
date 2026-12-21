@@ -1,3 +1,4 @@
+import { packFixture as fixturePath } from '../support/pack-fixture.ts'
 import { type Server } from 'node:http'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -20,7 +21,7 @@ const { renderActivityFile, HOST_SOURCE_LIMIT } = (await import(
   renderActivityFile: (config: unknown, from: string, limit?: number) => string
   HOST_SOURCE_LIMIT: number
 }
-const PACK = resolve('examples/world-packs/rpg-core-demo'),
+const PACK = fixturePath('rpg-core-demo'),
   CONFIG = 'battle.config.json',
   SCRIPT = 'scripts/activities/battle.js'
 const PLAYER = 'character:player',

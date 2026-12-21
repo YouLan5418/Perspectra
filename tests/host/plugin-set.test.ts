@@ -1,7 +1,8 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { Server } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { LlmInstance, MemoryInstance, RulesInstance, SeamProvider } from '@perspectra/sdk'
 import { afterEach, expect, it } from 'vitest'
 import { pluginSetChanges } from '../../apps/host/src/runtime/plugin-set.ts'
@@ -47,7 +48,7 @@ function newRoot() {
 async function open(root: string, models: Awaited<ReturnType<typeof serve>>, plugins: object = {}) {
   const runtime = await WorldHostRuntime.create({
     dataDirectory: root,
-    packPath: resolve('examples/world-packs/dynamic-scheduling'),
+    packPath: packFixture('dynamic-scheduling'),
     models,
     timeoutMs: 5000,
     plugins,

@@ -1,6 +1,7 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { resolve, join } from 'node:path'
+import { join } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
 import { WorldStore } from '@perspectra/core/store'
 import { isJsonObject } from '@perspectra/sdk/contracts'
@@ -39,7 +40,7 @@ it.each(['legacy_single', 'batch_single', 'native_multi'] as const)(
     const models = fakeModels(provider.endpoint)
     const host = await createRoleplayCore({
       dataDirectory,
-      packPath: resolve('examples/world-packs/prototype-g1'),
+      packPath: packFixture('prototype-g1'),
       models: {
         default: { ...models.default, decision: { ...models.default.decision, toolProtocolMode } },
         characters: {},

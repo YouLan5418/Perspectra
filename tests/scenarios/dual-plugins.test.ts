@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import type { SeamProvider, StatusInstance } from '@perspectra/sdk'
 import { StatusScripts } from '@perspectra/providers/status'
 import { Context } from '@deepseek-ai/cordis'
@@ -55,7 +56,7 @@ function files(modify?: (path: string) => void) {
   roots.push(root)
   const packPath = join(root, 'pack'),
     dataDirectory = join(root, 'data')
-  cpSync(resolve('examples/world-packs/plugin-capabilities-demo'), packPath, { recursive: true })
+  cpSync(packFixture('plugin-capabilities-demo'), packPath, { recursive: true })
   modify?.(packPath)
   return { packPath, dataDirectory }
 }

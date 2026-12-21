@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { type Server } from 'node:http'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -55,7 +56,7 @@ async function fixture() {
   roots.push(root)
   const packPath = join(root, 'pack'),
     data = join(root, 'data')
-  cpSync(resolve('examples/world-packs/prototype-g1'), packPath, { recursive: true })
+  cpSync(packFixture('prototype-g1'), packPath, { recursive: true })
   mkdirSync(join(packPath, 'scripts/activities'), { recursive: true })
   writeFileSync(join(packPath, 'scripts/status.js'), readFileSync(resolve('tests/fixtures/status-market.js'), 'utf8'))
   writeFileSync(

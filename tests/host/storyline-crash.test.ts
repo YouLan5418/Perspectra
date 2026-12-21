@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { createRuntimeWithCore } from '../support/core-memory-options.ts'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -60,7 +61,7 @@ async function fixture() {
   roots.push(temporary)
   const pack = join(temporary, 'pack'),
     root = join(temporary, 'launcher')
-  cpSync(resolve('examples/world-packs/prototype-g1'), pack, { recursive: true })
+  cpSync(packFixture('prototype-g1'), pack, { recursive: true })
   mkdirSync(join(pack, 'scripts'), { recursive: true })
   writeFileSync(join(pack, 'scripts/status.js'), statusMarketWithoutRoundHook())
   const source = JSON.parse(readFileSync(join(pack, 'worldpack.source.json'), 'utf8'))

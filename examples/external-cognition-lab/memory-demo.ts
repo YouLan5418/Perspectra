@@ -31,8 +31,8 @@ const plan = '下次先核对仪器灯的记录。'
 const hasPulse = (value: unknown) => JSON.stringify(value)?.includes(pulse) ?? false
 const marker = (value: WorldJsonObject) => String(object(object(value.context).character).characterId)
 
-async function preparePack(path: string) {
-  await cp('examples/world-packs/plugin-capabilities-demo', path, { recursive: true })
+async function preparePack(path: string, template = 'examples/world-packs/plugin-capabilities-demo') {
+  await cp(template, path, { recursive: true })
   const edit = async (file: string, update: (value: any) => void) => {
     const target = join(path, file),
       value = JSON.parse(await readFile(target, 'utf8'))
@@ -66,7 +66,7 @@ async function preparePack(path: string) {
   )
 }
 
-export async function runMemoryDemo(live?: LiveBudget, spoken = false) {
+export async function runMemoryDemo(live?: LiveBudget, spoken = false, template?: string) {
   const focusQuestion = spoken ? spokenQuestion : question
   const root = await mkdtemp(join(tmpdir(), 'perspectra-public-cognition-'))
   const cleanup: (() => Promise<unknown>)[] = [() => rm(root, { recursive: true, force: true, maxRetries: 4 })]
@@ -75,7 +75,7 @@ export async function runMemoryDemo(live?: LiveBudget, spoken = false) {
   let receiptSeq = 0
   try {
     const packPath = join(root, 'public-pack')
-    await preparePack(packPath)
+    await preparePack(packPath, template)
     const device = await startReceiptDevice()
     cleanup.push(device.close)
     const previousPort = process.env.PERSPECTRA_RECEIPT_LAB_PORT,

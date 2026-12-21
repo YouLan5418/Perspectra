@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { type Server } from 'node:http'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { itemRulesScript } from '../support/item-rules.ts'
@@ -47,7 +48,7 @@ async function listening(server: Server): Promise<number> {
 function interactionFixture(): string {
   const root = mkdtempSync(join(tmpdir(), 'frozen-interaction-fixture-'))
   roots.push(root)
-  cpSync(resolve('examples/world-packs/ai-girls-awaken-v10'), root, { recursive: true })
+  cpSync(packFixture('ai-girls-awaken-v10'), root, { recursive: true })
   // The phone is taken and put down by the pack's own item rules.
   mkdirSync(join(root, 'scripts'), { recursive: true })
   writeFileSync(
@@ -149,7 +150,7 @@ describe('the web playtest on a frozen world', () => {
     servers.push(server)
     const runtime = await WorldHostRuntime.create({
       dataDirectory: root,
-      packPath: resolve('examples/world-packs/ai-girls-awaken-v10'),
+      packPath: packFixture('ai-girls-awaken-v10'),
       models: fakeModels(`http://127.0.0.1:${await listening(server)}/api/chat`, 'openai', 'fixture'),
     })
     let pending: Promise<unknown> | undefined
@@ -224,7 +225,7 @@ describe('the web playtest on a frozen world', () => {
     servers.push(server)
     const runtime = await WorldHostRuntime.create({
       dataDirectory: root,
-      packPath: resolve('examples/world-packs/ai-girls-awaken-v10'),
+      packPath: packFixture('ai-girls-awaken-v10'),
       models: fakeModels(`http://127.0.0.1:${await listening(server)}/api/chat`, 'openai', 'fixture'),
     })
     let pending: Promise<unknown> | undefined
@@ -267,7 +268,7 @@ describe('the web playtest on a frozen world', () => {
     servers.push(server)
     const runtime = await WorldHostRuntime.create({
       dataDirectory: root,
-      packPath: resolve('examples/world-packs/ai-girls-awaken-v10'),
+      packPath: packFixture('ai-girls-awaken-v10'),
       models: fakeModels(`http://127.0.0.1:${await listening(server)}/api/chat`, 'openai', 'fixture'),
     })
     try {
@@ -706,7 +707,7 @@ describe('the web playtest on a frozen world', () => {
     roots.push(root)
     const runtime = await WorldHostRuntime.create({
       dataDirectory: root,
-      packPath: resolve('examples/world-packs/prototype-g1'),
+      packPath: packFixture('prototype-g1'),
       models: fakeModels(`http://127.0.0.1:${await listening(server)}/api/chat`, 'openai', 'fixture'),
     })
     try {

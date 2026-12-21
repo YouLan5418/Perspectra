@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -95,7 +96,7 @@ it('authors a private fact and observation, selects their intended readers and v
   }
 })
 it('edits the declared source for an actor across files and keeps siblings and unlisted files intact', async () => {
-  cpSync('examples/world-packs/porch-note', root, { recursive: true })
+  cpSync(packFixture('porch-note'), root, { recursive: true })
   const m = read('worldpack.source.json'),
     c = read('cognition.json'),
     [other, selected] = c.characters

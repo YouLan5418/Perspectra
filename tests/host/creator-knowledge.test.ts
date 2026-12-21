@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -115,7 +116,7 @@ it('shares candidates, assistant patch validation and stale-write protection wit
   expect(knowledgeBook(root).rows).toContainEqual({ ...row, text: '并发补充的正文' })
 })
 it('saves a native knowledge condition through the browser endpoint when base and proposal exceed one MiB together', async () => {
-  cpSync('examples/world-packs/status-market', root, { recursive: true })
+  cpSync(packFixture('status-market'), root, { recursive: true })
   const source = read(root, 'knowledge.json')
   source.entries[0].when.description = 'x'.repeat(550000)
   write(root, 'knowledge.json', source)
@@ -155,7 +156,7 @@ it('undoes only the assistant changes still needed at the moment of saving', asy
   expect(knowledgeBook(root).rows).toContainEqual(shared)
 })
 it('preserves native complex conditions and unrelated source files through export and re-opening', async () => {
-  cpSync('examples/world-packs/status-market', root, { recursive: true })
+  cpSync(packFixture('status-market'), root, { recursive: true })
   const file = read(root, 'documents.json')
   file.documents.push({
     ...file.documents[0],
@@ -219,7 +220,7 @@ it('delivers grouped reader, location and visible scene conditions through real 
 }, 60000)
 
 it('reopens the market quest condition with its authored stages and tests only the reader’s known values', async () => {
-  cpSync('examples/world-packs/status-market', root, { recursive: true })
+  cpSync(packFixture('status-market'), root, { recursive: true })
   const script = join(root, 'scripts/status.js')
   const original = readFileSync(script, 'utf8')
   const enumOnly = original.replace("stage: { type: 'string', enum:", 'stage: { enum:')

@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { loadHostPlugins } from '../../apps/host/src/host-plugins.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
@@ -53,7 +54,7 @@ async function start(llm: SeamProvider<LlmInstance> | undefined, extra: Record<s
   const models = fakeModels('http://127.0.0.1:' + (server.address() as { port: number }).port + '/v1/chat/completions')
   const runtime = await WorldHostRuntime.create({
     dataDirectory: root,
-    packPath: resolve('examples/world-packs/dynamic-scheduling'),
+    packPath: packFixture('dynamic-scheduling'),
     models,
     timeoutMs: 5000,
     ...extra,
@@ -444,7 +445,7 @@ it('repairs one malformed transport response then preserves scripted publication
   expect(sends).toBe(2)
   expect(original.calls).toBe(0)
   const scripted = await start(undefined, {
-    packPath: resolve('examples/world-packs/scripted-performance'),
+    packPath: packFixture('scripted-performance'),
     preset: { textRules: [textRule('output', '.', '被改写')] },
     plugins: {
       llmTransport: adapter({

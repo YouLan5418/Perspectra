@@ -1,7 +1,8 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { Server } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { RulesInstance, SeamProvider } from '@perspectra/sdk'
 import { WorldStore } from '@perspectra/core/store'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -76,7 +77,7 @@ async function start(
   const models = fakeModels('http://127.0.0.1:' + (server.address() as { port: number }).port + '/v1/chat/completions')
   const runtime = await WorldHostRuntime.create({
     dataDirectory: root,
-    packPath: resolve('examples/world-packs/dynamic-scheduling'),
+    packPath: packFixture('dynamic-scheduling'),
     models,
     timeoutMs: 5000,
     plugins: { rules },
@@ -123,7 +124,7 @@ it('binds inside a running activity too', async () => {
   const { runtime } = await start(
     [provider(locked(FRONT, seen))],
     { decision: 'abstain' },
-    { packPath: resolve('examples/world-packs/scripted-performance') },
+    { packPath: packFixture('scripted-performance') },
   )
   const activity = ((await runtime.state()).activities as { activityKey: string }[])[0]!
   await runtime.activityAction({
@@ -335,7 +336,7 @@ it('tells the player which plugin failed on their own action, then continues', a
 it("reads a rule layer's refusal to the player inside an activity that allows moving", async () => {
   const pack = mkdtempSync(join(tmpdir(), 'perspectra-rules-pack-'))
   roots.push(pack)
-  cpSync(resolve('examples/world-packs/scripted-performance'), pack, { recursive: true })
+  cpSync(packFixture('scripted-performance'), pack, { recursive: true })
   const script = join(pack, 'scripts', 'activity.js')
   writeFileSync(script, readFileSync(script, 'utf8').replace('move: false', 'move: true'))
   const { runtime, moves } = await start([provider(locked(FRONT))], { decision: 'abstain' }, { packPath: pack })

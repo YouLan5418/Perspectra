@@ -1,9 +1,10 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { createRoleplayCore } from '../support/roleplay-runtime.ts'
 import { afterEach, expect, it } from 'vitest'
 import { once } from 'node:events'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { randomUUID } from 'node:crypto'
 import { type WorldHostOptions } from '../../apps/host/src/runtime/world-runtime.ts'
@@ -47,7 +48,7 @@ async function fixture(extra: Partial<WorldHostOptions> = {}) {
     await new Promise<void>(done => provider.close(() => done()))
   })
   const options: WorldHostOptions = {
-    packPath: resolve('examples/world-packs/prototype-g1'),
+    packPath: packFixture('prototype-g1'),
     dataDirectory: root,
     models: fakeModels(
       'http://127.0.0.1:' + (provider.address() as AddressInfo).port + '/v1/chat/completions',

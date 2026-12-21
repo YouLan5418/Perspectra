@@ -1,8 +1,9 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { createRuntimeWithCore } from '../support/core-memory-options.ts'
 import { type Server } from 'node:http'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
 import { WorldStore } from '@perspectra/core/store'
@@ -50,7 +51,7 @@ async function fixture(
   roots.push(root)
   const pack = join(root, 'pack'),
     data = join(root, 'data')
-  cpSync(resolve('examples/world-packs/launcher-demo'), pack, { recursive: true })
+  cpSync(packFixture('launcher-demo'), pack, { recursive: true })
   mkdirSync(join(pack, 'scripts/activities'))
   const original = readFileSync(join(pack, 'scripts/activity.js'), 'utf8').replace(
     'const answer = 1 + Math.floor(Math.random() * 100);',
@@ -1359,9 +1360,7 @@ it('enforces an author candidate list and rejects changing a fixed activity rost
 }, 60_000)
 
 it('lets only the selected invitee accept or decline and keeps invitation acceptance separate from movement', async () => {
-  const f = await fixture(
-    readFileSync(resolve('examples/world-packs/multiple-activities/scripts/activities/invite.js'), 'utf8'),
-  )
+  const f = await fixture(readFileSync(packFixture('multiple-activities', 'scripts/activities/invite.js'), 'utf8'))
   const state = await f.runtime.activityAction(
     request(await f.runtime.state(), 'other', 'start', { npcIds: ['character:friend'] }),
   )

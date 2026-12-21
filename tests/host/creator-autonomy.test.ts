@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,13 +17,13 @@ beforeEach(() => {
 })
 afterEach(() => rmSync(temp, { recursive: true, force: true }))
 it('offers the RPG operation ID used in character affordances and trigger records', async () => {
-  const book = await autonomyBook('examples/world-packs/hill-ruins')
+  const book = await autonomyBook(packFixture('hill-ruins'))
   const ids = book.operations.map(op => op.id)
   expect(ids.filter(id => id === 'activity:guard')).toHaveLength(1)
   expect(ids).not.toContain('activity:rpg-map-ruin-1:guard')
 })
 it('offers authored status keys and saves and exports a status-only role', async () => {
-  cpSync('examples/world-packs/character-autonomy', root, { recursive: true })
+  cpSync(packFixture('character-autonomy'), root, { recursive: true })
   const script = join(root, 'scripts/status.js')
   writeFileSync(
     script,
@@ -201,7 +202,7 @@ it('authors an opportunity on a fresh pack using draft activity operations, then
   }
 })
 it('reads an existing custom file and offers actual status interactions, places and item targets', async () => {
-  cpSync('examples/world-packs/autonomy-scheduling', root, { recursive: true })
+  cpSync(packFixture('autonomy-scheduling'), root, { recursive: true })
   const mf = join(root, 'worldpack.source.json'),
     m = JSON.parse(readFileSync(mf, 'utf8'))
   renameSync(join(root, 'autonomy.json'), join(root, 'roles.json'))

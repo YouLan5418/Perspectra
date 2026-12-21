@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { Context } from '@deepseek-ai/cordis'
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -58,7 +59,7 @@ async function play(
   const dataDirectory = fresh()
   const open = async (directory = dataDirectory) => {
     const runtime = await WorldHostRuntime.create({
-      packPath: resolve('examples/world-packs', pack),
+      packPath: packFixture(pack),
       dataDirectory: directory,
       models: fakeModels(server.endpoint),
       timeoutMs: 5000,
@@ -155,7 +156,7 @@ it('default RP: the full install answers a player with a model line through the 
 it('werewolf: runs on the activity mechanism alone and keeps every role with its owner', async () => {
   const calls = new Set<string>()
   const composition = selecting()
-  const f = await play('model-girls-werewolf', {
+  const f = await play('private-roles', {
     ...composition,
     mechanisms: { ...composition.mechanisms, activities: recordingActivities(calls) },
   })

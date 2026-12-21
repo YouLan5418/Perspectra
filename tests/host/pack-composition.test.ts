@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { loadHostPlugins } from '../../apps/host/src/host-plugins.ts'
 import { assembleRoleplay } from '../../apps/host/src/official-bundle.ts'
 import { createRequire } from 'node:module'
@@ -128,7 +129,7 @@ it('checks native permission and version before any validator module import', as
 })
 
 it('rejects script/config paths outside locked asset declarations', () => {
-  const value = JSON.parse(readFileSync(resolve('tests/fixtures/rpg-pack/worldpack.source.json'), 'utf8'))
+  const value = JSON.parse(readFileSync(packFixture('rpg-pack', 'worldpack.source.json'), 'utf8'))
   value.scripts = { gameplay: { entry: '../secret.js' } }
   expect(() => parseWorldPackSourceManifestV5(value)).toThrow('assetFiles')
 })

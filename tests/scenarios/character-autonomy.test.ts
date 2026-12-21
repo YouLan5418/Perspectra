@@ -1,7 +1,8 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { type Server } from 'node:http'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
 import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
@@ -77,7 +78,7 @@ async function fixture(
   roots.push(root)
   const pack = join(root, 'pack'),
     data = join(root, 'data')
-  cpSync(resolve('examples/world-packs/character-autonomy'), pack, { recursive: true })
+  cpSync(packFixture('character-autonomy'), pack, { recursive: true })
   const config = JSON.parse(readFileSync(join(pack, 'autonomy.json'), 'utf8'))
   change?.(config.characters[0], pack, config)
   writeFileSync(join(pack, 'autonomy.json'), JSON.stringify(config))
@@ -597,7 +598,7 @@ it('counts declared activity operations across starts without waking the role on
     mkdirSync(join(pack, 'scripts'), { recursive: true })
     writeFileSync(
       join(pack, 'scripts/activity.js'),
-      readFileSync(resolve('examples/world-packs/ai-girls-awaken-v10/scripts/activity.js'), 'utf8').replaceAll(
+      readFileSync(packFixture('ai-girls-awaken-v10', 'scripts/activity.js'), 'utf8').replaceAll(
         'character:gpt',
         'character:companion',
       ),
@@ -1355,7 +1356,7 @@ it('retains the staged-autonomy measurement control while ordinary dispatch stay
 }, 60000)
 
 it('rejects invalid creator declarations and ignores an unregistered local autonomy file', async () => {
-  const packPath = resolve('examples/world-packs/character-autonomy')
+  const packPath = packFixture('character-autonomy')
   const pack = await compileWorldPackSource(packPath, [])
   const value = JSON.parse(readFileSync(join(packPath, 'autonomy.json'), 'utf8'))
   for (const patch of [

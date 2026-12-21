@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { afterEach, expect, it, vi } from 'vitest'
 import { mkdtemp, readFile, writeFile, rm, cp } from 'node:fs/promises'
@@ -59,7 +60,7 @@ it('resolves recommendation, ignores it when selected and persists complete inst
 it('loads optional package recommendations and Launcher selections without changing world hash', async () => {
   const dir = await root(),
     pack = join(dir, 'pack')
-  await cp(resolve('examples/world-packs/prototype-g1'), pack, { recursive: true })
+  await cp(packFixture('prototype-g1'), pack, { recursive: true })
   expect(await packPreset(pack)).toEqual({})
   const core = new LauncherCore(resolve('.'), join(dir, 'launcher'))
   await core.initialize()
@@ -178,7 +179,7 @@ it('uses character over group over instance and keeps a second instance independ
 it('checks group references and NPC IDs before saving any instance mappings', async () => {
   const core = new LauncherCore(resolve('.'), await root())
   await core.initialize()
-  await core.handle({ operation: 'load', path: resolve('examples/world-packs/prototype-g1') })
+  await core.handle({ operation: 'load', path: packFixture('prototype-g1') })
   await core.handle({ operation: 'create', packageId: core.snapshot().packs[0]!.id, name: '角色配置' })
   const instanceId = core.snapshot().instances[0]!.id,
     group = randomUUID()
@@ -220,7 +221,7 @@ it('routes each real Core character call to its selected preset without cross-ch
   const group = randomUUID(),
     dir = await root()
   const runtime = await WorldHostRuntime.create({
-    packPath: resolve('examples/world-packs/prototype-g1'),
+    packPath: packFixture('prototype-g1'),
     dataDirectory: join(dir, 'world'),
     models: fakeModels('http://127.0.0.1:9/v1/chat/completions'),
     preset: { prompt: 'instance only', temperature: 0.2 },
@@ -247,7 +248,7 @@ it('routes each real Core character call to its selected preset without cross-ch
   }
   await expect(
     WorldHostRuntime.create({
-      packPath: resolve('examples/world-packs/prototype-g1'),
+      packPath: packFixture('prototype-g1'),
       dataDirectory: join(dir, 'foreign'),
       models: fakeModels('http://127.0.0.1:9/v1/chat/completions'),
       presetMapping: { characters: { 'character:foreign': { prompt: 'not allowed' } } },
@@ -306,7 +307,7 @@ it("routes each character's decision call to its own model and endpoint", async 
     apiKey: 'K2',
   }
   const runtime = await WorldHostRuntime.create({
-    packPath: resolve('examples/world-packs/prototype-g1'),
+    packPath: packFixture('prototype-g1'),
     dataDirectory: join(dir, 'world'),
     models: {
       ...fakeModels('http://default.test/v1/chat/completions', 'openai', 'base', 'K1'),
@@ -332,7 +333,7 @@ it("routes each character's decision call to its own model and endpoint", async 
   }
   await expect(
     WorldHostRuntime.create({
-      packPath: resolve('examples/world-packs/prototype-g1'),
+      packPath: packFixture('prototype-g1'),
       dataDirectory: join(dir, 'foreign'),
       models: {
         ...fakeModels('http://127.0.0.1:9/v1/chat/completions'),
@@ -344,7 +345,7 @@ it("routes each character's decision call to its own model and endpoint", async 
 it('offers package role presets and assigns them to one instance without touching other mappings', async () => {
   const dir = await root(),
     pack = join(dir, 'pack')
-  await cp(resolve('examples/world-packs/model-girls-sweet-days'), pack, { recursive: true })
+  await cp(packFixture('kitchen'), pack, { recursive: true })
   await rm(join(pack, 'role-presets.json'))
   const core = new LauncherCore(resolve('.'), join(dir, 'launcher'))
   await core.initialize()
@@ -423,7 +424,7 @@ it.each([
 ])('rejects role presets naming %s before the package enters the index', async (_label, value, message) => {
   const dir = await root(),
     pack = join(dir, 'pack')
-  await cp(resolve('examples/world-packs/model-girls-sweet-days'), pack, { recursive: true })
+  await cp(packFixture('kitchen'), pack, { recursive: true })
   await writeFile(join(pack, 'role-presets.json'), JSON.stringify(value))
   const core = new LauncherCore(resolve('.'), join(dir, 'launcher'))
   await core.initialize()

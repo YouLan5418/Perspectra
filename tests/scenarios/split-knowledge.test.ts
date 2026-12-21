@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { spawnSync } from 'node:child_process'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -25,7 +26,7 @@ function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'split-knowledge-'))
   roots.push(root)
   const path = join(root, 'pack')
-  cpSync(resolve('examples/world-packs/prototype-g1'), path, { recursive: true })
+  cpSync(packFixture('prototype-g1'), path, { recursive: true })
   const write = (name: string, value: unknown) => writeFileSync(join(path, name), JSON.stringify(value))
   writeFileSync(join(path, 'lore.md'), LORE)
   writeFileSync(join(path, 'note.md'), '短设定')

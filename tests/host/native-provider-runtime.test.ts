@@ -1,6 +1,7 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { WorldStore } from '@perspectra/core/store'
@@ -42,7 +43,7 @@ for (const protocol of ['openai', 'anthropic', 'google'] as const) {
     try {
       runtime = await WorldHostRuntime.create({
         dataDirectory: root,
-        packPath: resolve('examples/world-packs/prototype-g1'),
+        packPath: packFixture('prototype-g1'),
         models: fakeModels(server.endpoint, protocol),
       })
       const result = await runtime.submit('请看看钥匙。')

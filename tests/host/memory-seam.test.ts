@@ -1,7 +1,8 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { Server } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { MemoryInstance, MemoryRequest, SeamProvider, WorldServices } from '@perspectra/sdk'
 import { afterEach, expect, it, vi } from 'vitest'
 import { officialContextOrder } from '../../apps/host/src/official-bundle.ts'
@@ -49,7 +50,7 @@ async function start(memory: SeamProvider<MemoryInstance>, extra: Record<string,
   const models = fakeModels('http://127.0.0.1:' + (server.address() as { port: number }).port + '/v1/chat/completions')
   const runtime = await WorldHostRuntime.create({
     dataDirectory: root,
-    packPath: resolve('examples/world-packs/dynamic-scheduling'),
+    packPath: packFixture('dynamic-scheduling'),
     models,
     timeoutMs: 5000,
     ...extra,
@@ -216,7 +217,7 @@ it('treats a node without a recorded writer as written by Core', async () => {
 })
 
 it('shares a node saved under a third-party memory with its archives', async () => {
-  const pack = resolve('examples/world-packs/dynamic-scheduling')
+  const pack = packFixture('dynamic-scheduling')
   const { runtime, root } = await start(archiving('memory-a', []))
   await runtime.submit(MOVE)
   const node = await runtime.saveNode('节点')

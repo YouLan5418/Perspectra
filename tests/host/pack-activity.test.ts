@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { sourcesMatching } from '../support/authorized-sources.ts'
 import type { Server } from 'node:http'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -31,7 +32,7 @@ type Decision = (input: WorldJsonObject) => unknown | Promise<unknown>
 async function fixture(
   decide: Decision = () => ({ decision: 'abstain' }),
   transform = (s: string) => s,
-  packDirectory = 'examples/world-packs/ai-girls-awaken-v10',
+  packDirectory = packFixture('ai-girls-awaken-v10'),
   provider: 'ollama' | 'local' = 'ollama',
   extra: Partial<WorldHostOptions> = {},
   configurePack?: (pack: string) => void,
@@ -179,7 +180,7 @@ describe('creator activity and host escape', () => {
     const f = await fixture(
       () => ({ decision: 'abstain' }),
       s => s,
-      'examples/world-packs/ai-girls-awaken-v10',
+      packFixture('ai-girls-awaken-v10'),
       'ollama',
       {},
       pack => {
@@ -261,7 +262,7 @@ describe('creator activity and host escape', () => {
                 }
               : action(input),
         s => s,
-        'examples/world-packs/ai-girls-awaken-v10',
+        packFixture('ai-girls-awaken-v10'),
         provider,
       )
       const start = await f.runtime.activityAction(request(await f.runtime.state(), 'start'))
@@ -671,7 +672,7 @@ function activityOperation(input: WorldJsonObject, id: string, parameters: World
     },
   }
 }
-const hostedPack = 'examples/world-packs/ai-girls-hosted-guess'
+const hostedPack = packFixture('ai-girls-hosted-guess')
 describe('script-defined participants and moderator judgement', () => {
   const decide = (input: WorldJsonObject) => {
     if (input.continuation) return { decision: 'abstain' }
@@ -992,7 +993,7 @@ describe('activity simulated model responses', () => {
       return request.context.publicationCorrection?{decision:'abstain'}:
         {decision:'publish',segments:[{type:'narration',text:'同行者已经保管了黄铜钥匙。'}]};
     `),
-      'examples/world-packs/scripted-performance',
+      packFixture('scripted-performance'),
       'ollama',
       {
         plugins: {
@@ -1032,7 +1033,7 @@ describe('activity simulated model responses', () => {
       const f = await fixture(
         () => ({ decision: 'publish', segments: [{ type: 'speech', text: '模型恢复后的回应。' }] }),
         s => s,
-        'examples/world-packs/scripted-performance',
+        packFixture('scripted-performance'),
       )
       const start = await f.runtime.activityAction(request(await f.runtime.state(), 'start'))
       expect(start.error).toBe(false)
@@ -1071,7 +1072,7 @@ describe('activity results that move participants and items', () => {
           "return { game, description, audience: 'participants' };",
           `return { game, description, audience: 'participants', ...(operation === '${operation}' ? ${JSON.stringify(extra)} : {}) };`,
         ),
-      'examples/world-packs/ai-girls-awaken-v10',
+      packFixture('ai-girls-awaken-v10'),
       'ollama',
       {},
       pack =>

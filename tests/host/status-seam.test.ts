@@ -1,6 +1,7 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { SeamProvider, StatusInstance } from '@perspectra/sdk'
 import { StatusScripts } from '@perspectra/providers/status'
@@ -33,7 +34,7 @@ const script = `globalThis.statusScript={
 }`
 function pack(enabled = true) {
   const path = join(fresh(), 'pack')
-  cpSync(resolve('examples/world-packs/prototype-g1'), path, { recursive: true })
+  cpSync(packFixture('prototype-g1'), path, { recursive: true })
   const manifestPath = join(path, 'worldpack.source.json'),
     manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
   delete manifest.scripts

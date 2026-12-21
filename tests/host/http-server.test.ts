@@ -1,5 +1,5 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { once } from 'node:events'
-import { resolve } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -88,9 +88,9 @@ describe('local playtest server', () => {
   })
 
   it('serves declared frontend resources and retains the official fallback', async () => {
-    const packWeb = await loadPackWeb(resolve('examples/world-packs/ai-girls-awaken-v10'))
+    const packWeb = await loadPackWeb(packFixture('ai-girls-awaken-v10'))
     expect(packWeb).toBeDefined()
-    expect(await loadPackWeb(resolve('examples/world-packs/hand-in-hand'))).toBeUndefined()
+    expect(await loadPackWeb(packFixture('hand-in-hand'))).toBeUndefined()
     const { url } = await fixture({}, packWeb)
     expect(await (await fetch(url)).text()).toBe(HOST_ACTIVITY_PAGE)
     const page = await fetch(url + '/frontend/custom/index.html')

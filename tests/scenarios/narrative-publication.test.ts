@@ -1,4 +1,4 @@
-import { resolve } from 'node:path'
+import { packFixture } from '../support/pack-fixture.ts'
 import { expect, it } from 'vitest'
 import { SpeakMoveRulebook, currentLocation, currentEntityState } from '../../packages/core/src/kernel/rulebook.ts'
 import { brandId, interactionPackageDescription, parseExpressionSegments } from '@perspectra/sdk/contracts'
@@ -62,7 +62,7 @@ it.each(['direct', 'private'])('rejects every recipient of %s speech when any ta
 })
 
 it('publishes silent expression without granting movement, possession, or a new observation scope', async () => {
-  const pack = await compileWorldPackSource(resolve('examples/world-packs/prototype-g1'), [
+  const pack = await compileWorldPackSource(packFixture('prototype-g1'), [
     interactionPackageDescription(createItemCustodyTestPackage()),
   ])
   const world = adaptCompiledWorldPack(pack, {

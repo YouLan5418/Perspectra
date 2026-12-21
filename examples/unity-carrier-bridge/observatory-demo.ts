@@ -34,8 +34,8 @@ export const sealSpeech = '请扣稳中继'
 export const awakeSpeech = '暮宁确认了中继已经锁稳。'
 export const rewardSpeech = '航标恢复，获得一枚铜制纪念章。'
 
-async function createCarrierObservatoryPack(pack: string, menu: boolean, menuTtlMs: number) {
-  makeUnityObservatoryPack(pack, true)
+async function createCarrierObservatoryPack(pack: string, menu: boolean, menuTtlMs: number, template?: string) {
+  makeUnityObservatoryPack(pack, true, template)
   const manifestPath = join(pack, 'plugins.json')
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
   Object.assign(manifest.modules[0].capabilities[0].asyncReceipts[0], { onReceipt: true, dataSchema: args })
@@ -145,7 +145,8 @@ export async function startCarrierObservatory({
   menu = false,
   model,
   menuTtlMs = 30000,
-}: { menu?: boolean; model?: StubModel; menuTtlMs?: number } = {}) {
+  template,
+}: { template?: string; menu?: boolean; model?: StubModel; menuTtlMs?: number } = {}) {
   let sealIssued = false
   const calls = { wakes: 0, sealOffers: 0 }
   const decide: StubModel['decide'] = (actor, input) => {
@@ -189,7 +190,7 @@ export async function startCarrierObservatory({
     return { decision: 'abstain' }
   }
   const lab = await startCarrierLab({
-    createPack: pack => createCarrierObservatoryPack(pack, menu, menuTtlMs),
+    createPack: pack => createCarrierObservatoryPack(pack, menu, menuTtlMs, template),
     ...(model === undefined ? { decide } : { model }),
     device: true,
     menu,

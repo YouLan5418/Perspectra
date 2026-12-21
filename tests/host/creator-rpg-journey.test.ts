@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -23,7 +24,7 @@ const home = 'location:living-room',
 const player = 'character:player',
   cheng = 'character:cheng'
 it('edits an imported pack, then checks the actual defeat restore and retreat separately after export', async () => {
-  cpSync('examples/world-packs/hill-ruins', pack, { recursive: true })
+  cpSync(packFixture('hill-ruins'), pack, { recursive: true })
   const book = rpgBook(pack),
     config = structuredClone(book.config!)
   config.defeat = { to: home, restore: { hp: 100, mp: 0 } }
@@ -73,7 +74,7 @@ it('edits an imported pack, then checks the actual defeat restore and retreat se
   expect(readFileSync(join(exported, book.file))).toEqual(original)
 }, 60000)
 it('waits for a faster companion to act before the player retreats', async () => {
-  cpSync('examples/world-packs/hill-ruins', pack, { recursive: true })
+  cpSync(packFixture('hill-ruins'), pack, { recursive: true })
   const book = rpgBook(pack),
     config = structuredClone(book.config!)
   config.characters[cheng]!.speed = 99
@@ -85,7 +86,7 @@ it('waits for a faster companion to act before the player retreats', async () =>
   })
 }, 30000)
 it('allows a configured companion to lead the player and checks the second move after leaving', async () => {
-  cpSync('examples/world-packs/hill-ruins', pack, { recursive: true })
+  cpSync(packFixture('hill-ruins'), pack, { recursive: true })
   const book = rpgBook(pack),
     config = structuredClone(book.config!)
   config.party = { leader: cheng, lockDuringBattle: false }

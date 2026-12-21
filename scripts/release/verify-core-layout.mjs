@@ -1,3 +1,4 @@
+import { writeFixture } from '../../tests/fixtures/world-source.ts'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { spawn, spawnSync } from 'node:child_process'
@@ -12,7 +13,8 @@ const repository = resolve('.'),
   runtime = join(evidenceDirectory, 'runtime'),
   backend = join(evidenceDirectory, 'dist/backend/playtest.mjs'),
   assets = resolve(process.env.HCW_HINDSIGHT_ONNX_DIR ?? '.tmp/hindsight-e5-small'),
-  pack = resolve('examples/world-packs/prototype-g1')
+  pack = join(evidenceDirectory, 'pack')
+writeFixture(pack, 'prototype-g1')
 
 const probeSource = `
 import assert from 'node:assert/strict'

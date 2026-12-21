@@ -1,6 +1,7 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import type { PacingInstance, SeamProvider } from '@perspectra/sdk'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
@@ -35,7 +36,7 @@ function pack(pacing: string | undefined, base = 'rpg-turn-battle', onlyPacing =
   const root = mkdtempSync(join(tmpdir(), 'pacing-seam-'))
   cleanups.push(() => rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }))
   const path = join(root, 'pack')
-  cpSync(resolve('examples/world-packs', base), path, { recursive: true })
+  cpSync(packFixture(base), path, { recursive: true })
   if (pacing !== undefined) {
     mkdirSync(join(path, 'scripts'), { recursive: true })
     writeFileSync(join(path, 'scripts/pacing.js'), pacing)

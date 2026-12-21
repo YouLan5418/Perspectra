@@ -1,7 +1,8 @@
+import { packFixture as fixturePath } from '../support/pack-fixture.ts'
 import type { Server } from 'node:http'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { compileWorldPackSource } from '@perspectra/world-pack'
 import { type WorldJsonObject } from '@perspectra/sdk/contracts'
@@ -31,7 +32,7 @@ async function packFixture() {
   const root = mkdtempSync(join(tmpdir(), 'pack-story-slice-'))
   roots.push(root)
   const path = join(root, 'pack')
-  cpSync(resolve('examples/world-packs/prototype-g1'), path, { recursive: true })
+  cpSync(fixturePath('prototype-g1'), path, { recursive: true })
   const source = JSON.parse(readFileSync(join(path, 'worldpack.source.json'), 'utf8'))
   const write = (name: string, value: unknown) => writeFileSync(join(path, name), JSON.stringify(value))
   writeFileSync(join(path, 'setting.md'), '只有同行者知道的青竹密约')
@@ -108,8 +109,7 @@ it('checks knowledge audience, skips whole entries past the remaining budget and
 
 it('gates knowledge by the receiver known nested state without exposing another role secrets', async () => {
   const f = await packFixture()
-  const when = JSON.parse(readFileSync(resolve('examples/world-packs/status-market/knowledge.json'), 'utf8')).entries[0]
-    .when
+  const when = JSON.parse(readFileSync(fixturePath('status-market', 'knowledge.json'), 'utf8')).entries[0].when
   const knowledge = KnowledgeSelection.parse(
     { ...f.knowledgeConfig, entries: f.knowledgeConfig.entries.map(entry => ({ ...entry, constant: true, when })) },
     f.pack.content,
@@ -223,7 +223,7 @@ it('accepts a lorebook-sized pack: 600 entries, long keyword lists and a single 
   const root = mkdtempSync(join(tmpdir(), 'pack-lorebook-scale-'))
   roots.push(root)
   const path = join(root, 'pack')
-  cpSync(resolve('examples/world-packs/prototype-g1'), path, { recursive: true })
+  cpSync(fixturePath('prototype-g1'), path, { recursive: true })
   const source = JSON.parse(readFileSync(join(path, 'worldpack.source.json'), 'utf8'))
   mkdirSync(join(path, 'lore'))
   const markdownFiles: string[] = [],

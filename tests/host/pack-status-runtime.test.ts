@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { movementAttention, watchMovement } from '../support/watch-movement.ts'
 import { officialCharacterLoop } from '@perspectra/providers/character-loop'
 import { createRuntimeWithCore } from '../support/core-memory-options.ts'
@@ -56,9 +57,9 @@ const HOOK = /  onRoundEnd\(truth\) \{[\s\S]*?\r?\n  \},\r?\n/u
 const scripts = {
   market: (s: string) => s,
   noHook: (s: string) => s.replace(HOOK, ''),
-  quests: () => readFileSync(resolve('examples/world-packs/status-market/scripts/status.js'), 'utf8'),
+  quests: () => readFileSync(packFixture('status-market', 'scripts/status.js'), 'utf8'),
   invalidQuests: () =>
-    readFileSync(resolve('examples/world-packs/status-market/scripts/status.js'), 'utf8')
+    readFileSync(packFixture('status-market', 'scripts/status.js'), 'utf8')
       .replace("notes: ['领取委托']", 'notes: [123]')
       .replace(
         "return { changes: [{ holderId: actorId, key: 'quests'",
@@ -88,7 +89,7 @@ const scripts = {
     ),
   // The sample with every operation offered, so only resolve's check against the truth can stop a second claim.
   openQuests: () =>
-    readFileSync(resolve('examples/world-packs/status-market/scripts/status.js'), 'utf8').replace(
+    readFileSync(packFixture('status-market', 'scripts/status.js'), 'utf8').replace(
       '  policy(known, actorId, place) {',
       '  policy() { return null },\n  samplePolicy(known, actorId, place) {',
     ),
@@ -148,7 +149,7 @@ async function fixture(
   roots.push(root)
   const packPath = join(root, 'pack'),
     data = join(root, 'data')
-  cpSync(resolve('examples/world-packs/prototype-g1'), packPath, { recursive: true })
+  cpSync(packFixture('prototype-g1'), packPath, { recursive: true })
   mkdirSync(join(packPath, 'scripts'), { recursive: true })
   const market = readFileSync(resolve('tests/fixtures/status-market.js'), 'utf8'),
     variant = scripts[script](market)
@@ -160,7 +161,7 @@ async function fixture(
   delete source.scripts
   if (script === 'quests' || script === 'invalidQuests' || script === 'openQuests') {
     for (const file of ['knowledge.json', 'documents.json', 'task-reward.md']) {
-      writeFileSync(join(packPath, file), readFileSync(resolve('examples/world-packs/status-market', file)))
+      writeFileSync(join(packPath, file), readFileSync(resolve(packFixture('status-market'), file)))
     }
     source.assetFiles.push('knowledge.json')
     source.documentFiles = ['documents.json']
@@ -173,7 +174,7 @@ async function fixture(
             .replace("npcIds: ['character:companion']", 'npcIds: []')
             .replace("id: 'yield', label: '认输'", "id: 'yield', label: '认输', quick: true")
             .replace('private: { [playerId]: {}, [npcIds[0]]: {} }', 'private: { [playerId]: {} }')
-        : readFileSync(resolve('examples/world-packs/ai-girls-awaken-v10/scripts/activity.js'), 'utf8').replaceAll(
+        : readFileSync(packFixture('ai-girls-awaken-v10', 'scripts/activity.js'), 'utf8').replaceAll(
             'character:gpt',
             'character:companion',
           )

@@ -1,16 +1,17 @@
+import { packFixture } from './pack-fixture.ts'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { WorldStore } from '@perspectra/core/store'
 import type { WorldComposition } from '../../apps/host/src/official-bundle.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { fakeModels, startFakeProvider } from './fake-provider.ts'
 
-// tests/fixtures/rpg-pack registers rpg.json; the host generates its activities, status module and rules. This
+// The generated fixture registers rpg.json; the host generates its activities, status module and rules. This
 // helper only copies the pack so a test can move people or edit rpg.json, and answers model calls.
 
-const FIXTURE = resolve('tests/fixtures/rpg-pack')
+const FIXTURE = packFixture('rpg-pack')
 type Json = Record<string, any>
 const readJson = (path: string): Json => JSON.parse(readFileSync(path, 'utf8'))
 const writeJson = (path: string, value: unknown) => writeFileSync(path, JSON.stringify(value, null, 2) + '\n')

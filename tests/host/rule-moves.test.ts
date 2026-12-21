@@ -1,7 +1,8 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import type { Server } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { currentLocation } from '@perspectra/core/kernel'
 import type { RulesInstance, SeamProvider } from '@perspectra/sdk'
@@ -119,7 +120,7 @@ async function start(rules: SeamProvider<RulesInstance>, answers: Record<string,
   await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
   const runtime = await WorldHostRuntime.create({
     dataDirectory: root,
-    packPath: resolve('examples/world-packs/dynamic-scheduling'),
+    packPath: packFixture('dynamic-scheduling'),
     models: fakeModels('http://127.0.0.1:' + (server.address() as { port: number }).port + '/v1/chat/completions'),
     timeoutMs: 5000,
     serialScheduling: true,

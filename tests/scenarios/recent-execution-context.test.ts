@@ -1,7 +1,8 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { createRuntimeWithCore } from '../support/core-memory-options.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { WorldStore } from '@perspectra/core/store'
 import { currentEntityState } from '@perspectra/core/kernel'
@@ -53,7 +54,7 @@ it('keeps disabled requests unchanged and isolates private evidence across a rea
   await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
   const port = (server.address() as { port: number }).port
   const packPath = join(root, 'pack')
-  cpSync(resolve('examples/world-packs/character-autonomy'), packPath, { recursive: true })
+  cpSync(packFixture('character-autonomy'), packPath, { recursive: true })
   const autonomy = JSON.parse(readFileSync(join(packPath, 'autonomy.json'), 'utf8'))
   autonomy.characters[0].interactions = ['status:take']
   writeFileSync(join(packPath, 'autonomy.json'), JSON.stringify(autonomy))

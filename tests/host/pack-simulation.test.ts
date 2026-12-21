@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { createRequire } from 'node:module'
 import type { ContentGameplay } from '@perspectra/sdk'
 import { assembleRoleplay } from '../../apps/host/src/official-bundle.ts'
@@ -19,7 +20,7 @@ import { join, resolve } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { WorldStore } from '@perspectra/core/store'
-import { sweetWithoutPacing } from '../support/sweet-without-pacing.ts'
+
 import {
   LensSimulation,
   matchAction,
@@ -30,7 +31,7 @@ import { applyScenario, parseScenario } from '../../apps/host/src/simulation/sce
 import { startStubModel } from '../support/stub-model.ts'
 import type { HostAction, HostState } from '../../apps/host/src/runtime/http-server.ts'
 
-const PACK = sweetWithoutPacing()
+const PACK = packFixture('kitchen')
 const PLAYER = 'character:player',
   DEEPSEEK = 'character:deepseek'
 const cleanups: (() => Promise<void> | void)[] = []
@@ -71,7 +72,7 @@ function mtimes(root: string): Record<string, number> {
 }
 
 it('starts a fresh activity after the previous instance finished', async () => {
-  const lens = await open(resolve('examples/world-packs/ai-girls-awaken-v10'))
+  const lens = await open(packFixture('ai-girls-awaken-v10'))
   const result = await applyScenario(lens, {
     title: '结束后再开一局',
     steps: ['start', 'quit', 'start'].map(operation => ({ activity: 'default', operation })),
@@ -119,7 +120,7 @@ it('round hook shows in the trace', async () => {
   const lens = await open(PACK, { skipAutoStart: ['prologue'] })
   const trace = await lens.step({ kind: 'wait' })
   expect(trace.error).toBeUndefined()
-  // Sweet days has no onRoundEnd; a pause round still commits its round record without changes.
+  // The kitchen fixture has no onRoundEnd; a pause round still commits its round record without changes.
   expect(trace.lines.filter(line => line.kind === 'round-hook').map(line => line.text)).toEqual(['回合结束：无变化'])
 }, 60_000)
 
@@ -288,7 +289,7 @@ it('npc options follow the real status policy and autonomy whitelist', async () 
 
 it('skipAutoStart names a single-activity pack by its default key', async () => {
   const pack = join(tempDir('lens-default-'), 'pack')
-  cpSync(resolve('examples/world-packs/launcher-demo'), pack, { recursive: true })
+  cpSync(packFixture('launcher-demo'), pack, { recursive: true })
   writeFileSync(
     join(pack, 'scripts/activity.js'),
     readFileSync(join(pack, 'scripts/activity.js'), 'utf8') +
@@ -440,10 +441,8 @@ it('matches a plain host runtime', async () => {
 }, 120_000)
 
 it('B9 searches through committed facts, authorized requests, duplicate cost and structured exhaustion', async () => {
-  const lens = await open(resolve('examples/world-packs/investigation'))
-  const scenario = parseScenario(
-    JSON.parse(readFileSync(resolve('examples/world-packs/investigation/scenario.json'), 'utf8')),
-  )
+  const lens = await open(packFixture('investigation'))
+  const scenario = parseScenario(JSON.parse(readFileSync(packFixture('investigation', 'scenario.json'), 'utf8')))
   const result = await applyScenario(lens, scenario)
   expect(result.passed, JSON.stringify(result.steps.map(step => step.expectations))).toBe(true)
   const changes = lens
@@ -472,7 +471,7 @@ it('B9 searches through committed facts, authorized requests, duplicate cost and
 it('B9 assertions fail when a context was never delivered, and fault expectations check actual rollback', async () => {
   const root = tempDir('lens-b9-fault-'),
     pack = join(root, 'pack')
-  cpSync(resolve('examples/world-packs/investigation'), pack, { recursive: true })
+  cpSync(packFixture('investigation'), pack, { recursive: true })
   const script = join(pack, 'scripts/gameplay.cjs')
   writeFileSync(
     script,
@@ -514,7 +513,7 @@ it('B9 assertions fail when a context was never delivered, and fault expectation
 it('B9 native and script definitions produce equal committed state and authorized delivery', async () => {
   const root = tempDir('lens-b9-native-'),
     pack = join(root, 'pack')
-  cpSync(resolve('examples/world-packs/investigation'), pack, { recursive: true })
+  cpSync(packFixture('investigation'), pack, { recursive: true })
   const file = join(pack, 'worldpack.source.json')
   const manifest = JSON.parse(readFileSync(file, 'utf8'))
   delete manifest.scripts
@@ -540,7 +539,7 @@ it('B9 native and script definitions produce equal committed state and authorize
     }),
   )
   cleanups.push(() => native.close())
-  const scripted = await open(resolve('examples/world-packs/investigation'))
+  const scripted = await open(packFixture('investigation'))
   for (let attempt = 0; attempt < 3; attempt++) {
     const traces: Awaited<ReturnType<LensSimulation['step']>>[] = []
     for (const sim of [native, scripted])
@@ -578,7 +577,7 @@ it('B9 parses structured fault assertions and rejects malformed assertion fields
 })
 
 it('B9 NPC plans use authorized operation instructions and receive their own private formal result', async () => {
-  const lens = await open(resolve('examples/world-packs/investigation'))
+  const lens = await open(packFixture('investigation'))
   lens.setNpcPlans({ 'character:cheng': [{ kind: 'perform', interact: 'investigation:search' }] })
   const trace = await lens.step({ kind: 'say', text: '澄，请看看房间。' })
   expect(trace.error).toBeUndefined()

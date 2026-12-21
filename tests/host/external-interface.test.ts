@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { build } from 'esbuild'
@@ -23,7 +24,7 @@ const publicText = '这是玩家可见的新对白。'
 const privateText = '这是只给澄的秘密。'
 const program = resolve('apps/host/src/runtime/web-entry.ts')
 const client = resolve('scripts/external-interface.mjs')
-const pack = resolve('examples/world-packs/plugin-capabilities-demo')
+const pack = packFixture('plugin-capabilities-demo')
 const callEnv = {
   SystemRoot: process.env.SystemRoot,
   PATH: process.env.PATH,

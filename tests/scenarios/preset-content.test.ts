@@ -1,7 +1,8 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { afterEach, expect, it, vi } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { type CharacterView, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { rolePreset, type RolePreset, type TextRule } from '../../packages/providers/src/chat/preset.ts'
 import { presetMacros } from '../../packages/providers/src/chat/preset-macros.ts'
@@ -291,7 +292,7 @@ it('publishes cleaned text through the real Core, isolates role prompts, project
     }),
   )
   const options = {
-    packPath: resolve('examples/world-packs/prototype-g1'),
+    packPath: packFixture('prototype-g1'),
     dataDirectory: join(dir, 'world'),
     models: fakeModels('http://127.0.0.1:9/v1/chat/completions'),
     presetMapping: {
@@ -399,7 +400,7 @@ it('reports request-dependent preset expansion failure without calling the provi
   const fetch = vi.fn()
   vi.stubGlobal('fetch', fetch)
   const runtime = await WorldHostRuntime.create({
-    packPath: resolve('examples/world-packs/prototype-g1'),
+    packPath: packFixture('prototype-g1'),
     dataDirectory: directory,
     models: fakeModels('http://127.0.0.1:9/v1/chat/completions'),
     preset,

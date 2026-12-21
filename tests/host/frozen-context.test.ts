@@ -1,5 +1,6 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { it, expect, onTestFinished } from 'vitest'
 import { brandId, type WorldEventDraft } from '@perspectra/sdk/contracts'
@@ -56,7 +57,7 @@ async function fixture(softLimitTokens = 30000, recentObservations = 100) {
   })
   const host = await createRoleplayCore({
     dataDirectory,
-    packPath: resolve('examples/world-packs/prototype-g1'),
+    packPath: packFixture('prototype-g1'),
     models: fakeModels(provider.endpoint),
     tuning: { ...DEFAULT_RUNTIME_TUNING, recentObservations },
     preset: { prompt: '保持自然。'.repeat(40) },

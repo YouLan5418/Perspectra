@@ -1,3 +1,4 @@
+import { packFixture } from './pack-fixture.ts'
 import { officialCharacterLoop } from '@perspectra/providers/character-loop'
 import { randomUUID } from 'node:crypto'
 import { coreAdapter } from './core-adapter.ts'
@@ -45,7 +46,7 @@ export async function crossSceneRuntime(
   } = {},
 ) {
   mkdirSync(dataDirectory, { recursive: true })
-  const packPath = resolve(options.packPath ?? `examples/world-packs/cross-scene-${options.phone ? 'phone' : 'sms'}`)
+  const packPath = resolve(options.packPath ?? packFixture(options.phone ? 'cross-scene-phone' : 'cross-scene-sms'))
   const installed: import('@perspectra/sdk/contracts').InteractionPackageImplementation[] = []
   const pack = await compileWorldPackSource(packPath, installed.map(interactionPackageDescription))
   let compiled = adaptCompiledWorldPack(pack, {

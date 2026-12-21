@@ -17,10 +17,10 @@ const items = {type:'array',maxItems:10,items:object({title:text(80),excerpt:tex
 const searchArgs = {query:text(120)}
 const appendArgs = {title:text(80),line:text(240)}
 
-export async function setupLab(root: string, options: { required?: boolean; startup?: string; unbound?: boolean } = {}) {
+export async function setupLab(root: string, options: { template?: string; required?: boolean; startup?: string; unbound?: boolean } = {}) {
   const packPath = join(root,'pack'), dataDirectory = join(root,'data'), notesPath = join(root,'public-notes.json')
   await mkdir(dataDirectory,{recursive:true})
-  await cp(resolve('examples/world-packs/plugin-capabilities-demo'),packPath,{recursive:true})
+  await cp(options.template ?? resolve('examples/world-packs/plugin-capabilities-demo'),packPath,{recursive:true})
   await cp(resolve('examples/mcp-capability-lab/notes.js'),join(packPath,'plugins','notes.js'))
   const manifestPath = join(packPath,'worldpack.source.json')
   const manifest = JSON.parse(await readFile(manifestPath,'utf8'))

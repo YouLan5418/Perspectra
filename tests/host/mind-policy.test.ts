@@ -1,7 +1,8 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
 import { brandId } from '@perspectra/sdk/contracts'
 import { CharacterViewBuilder, WorldStore, WriterLeaseService } from '@perspectra/core/store'
@@ -41,7 +42,7 @@ async function fixture() {
   async function open(dataDirectory = root) {
     const host = await WorldHostRuntime.create({
       dataDirectory,
-      packPath: resolve('examples/world-packs/prototype-g1'),
+      packPath: packFixture('prototype-g1'),
       models: fakeModels(provider.endpoint),
     })
     hosts.push(host)
@@ -205,7 +206,7 @@ it('keeps native tool receipts across guarded sends and isolates creator records
   const models = fakeModels(provider.endpoint)
   const host = await WorldHostRuntime.create({
     dataDirectory,
-    packPath: resolve('examples/world-packs/prototype-g1'),
+    packPath: packFixture('prototype-g1'),
     continueAfterPublish: true,
     models: {
       default: { ...models.default, decision: { ...models.default.decision, toolProtocolMode: 'native_multi' } },
@@ -238,7 +239,7 @@ it('reports a private blocked habit note only to its owner and clears it on with
   const provider = await startFakeProvider('openai', () => ({ tool: { decision: 'abstain' } }))
   const host = await WorldHostRuntime.create({
     dataDirectory,
-    packPath: resolve('examples/world-packs/prototype-g1'),
+    packPath: packFixture('prototype-g1'),
     models: fakeModels(provider.endpoint),
     habitExecution: {},
     plugins: {
@@ -364,7 +365,7 @@ it('exposes built-in self-recall concurrent queries on default WorldHostRuntime,
   const baseModels = fakeModels(provider.endpoint)
   const host = await WorldHostRuntime.create({
     dataDirectory,
-    packPath: resolve('examples/world-packs/prototype-g1'),
+    packPath: packFixture('prototype-g1'),
     serialScheduling: true,
     models: {
       default: {

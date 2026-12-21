@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { randomUUID } from 'node:crypto'
 import { cpSync, readdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -26,7 +27,7 @@ async function fixture() {
     pack = join(temp, 'pack'),
     root = join(temp, 'launcher')
   cleanup.push(() => rmSync(temp, { recursive: true, force: true }))
-  cpSync('examples/world-packs/multiple-activities', pack, { recursive: true })
+  cpSync(packFixture('multiple-activities'), pack, { recursive: true })
   const read = (file: string) => JSON.parse(readFileSync(join(pack, file), 'utf8'))
   const write = (file: string, v: unknown) => writeFileSync(join(pack, file), JSON.stringify(v))
   const meta = read('worldpack.source.json')

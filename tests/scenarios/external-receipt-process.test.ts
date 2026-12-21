@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { WorldStore } from '@perspectra/core/store'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { spawn } from 'node:child_process'
@@ -28,7 +29,7 @@ it('settles async actions from a standalone external process without asking it t
     const root = mkdtempSync(join(tmpdir(), 'external-receipt-process-'))
     cleanup.push(() => rmSync(root, { recursive: true, force: true, maxRetries: 4 }))
     const packPath = join(root, 'pack')
-    cpSync('examples/world-packs/plugin-capabilities-demo', packPath, { recursive: true })
+    cpSync(packFixture('plugin-capabilities-demo'), packPath, { recursive: true })
     const declarationPath = join(packPath, 'plugins.json')
     const declaration = JSON.parse(readFileSync(declarationPath, 'utf8'))
     const module = declaration.modules[0]

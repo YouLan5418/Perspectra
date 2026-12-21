@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { afterEach, expect, it } from 'vitest'
 import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -69,7 +70,7 @@ it('persists names with collision copies and keeps applied instances independent
   const path = await root(),
     core = new LauncherCore(resolve('.'), path)
   await core.initialize()
-  await core.handle({ operation: 'load', path: resolve('examples/world-packs/prototype-g1') })
+  await core.handle({ operation: 'load', path: packFixture('prototype-g1') })
   await core.handle({ operation: 'create', packageId: core.snapshot().packs[0]!.id, name: '预设库' })
   const instanceId = core.snapshot().instances[0]!.id
   await core.handle({ operation: 'preset-library-add', entry: natural })
@@ -137,7 +138,7 @@ it('validates the entire import and batch save before writing any existing data'
   await expect(
     core.handle({ operation: 'preset-library-update', id, entry: { name: '坏项', preset: { endpoint: 'secret' } } }),
   ).rejects.toThrow()
-  await core.handle({ operation: 'load', path: resolve('examples/world-packs/prototype-g1') })
+  await core.handle({ operation: 'load', path: packFixture('prototype-g1') })
   await core.handle({ operation: 'create', packageId: core.snapshot().packs[0]!.id, name: '批量编辑' })
   const instanceId = core.snapshot().instances[0]!.id
   await core.handle({

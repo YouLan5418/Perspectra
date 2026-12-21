@@ -1,6 +1,7 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { currentLocation } from '@perspectra/core/kernel'
@@ -24,7 +25,7 @@ async function world(rules?: SeamProvider<RulesInstance>) {
   const root = mkdtempSync(join(tmpdir(), 'immediate-parity-'))
   cleanups.push(() => rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }))
   const packPath = join(root, 'pack')
-  cpSync(resolve('examples/world-packs/cross-scene-activity'), packPath, { recursive: true })
+  cpSync(packFixture('cross-scene-activity'), packPath, { recursive: true })
   const script = join(packPath, 'scripts/activities/guess.js')
   writeFileSync(script, readFileSync(script, 'utf8').replace('move: false', 'move: true'))
   const server = await startFakeProvider('openai', () => ({ tool: { decision: 'abstain' } }))

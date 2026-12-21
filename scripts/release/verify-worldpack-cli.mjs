@@ -1,3 +1,4 @@
+import { writeFixture } from '../../tests/fixtures/world-source.ts'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { cp, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
@@ -20,7 +21,7 @@ if (!process.argv[2]) {
 const cwd = join(work, '工作目录')
 await mkdir(cwd)
 const source = join(work, '我的游戏')
-await cp(resolve('examples/world-packs/hand-in-hand'), source, { recursive: true })
+writeFixture(source, 'hand-in-hand')
 const env = {
   ...process.env,
   PATH: '',
@@ -113,7 +114,8 @@ await writeFile(charactersPath, JSON.stringify(characters))
 const reference = await run(['validate', source])
 assert.equal(reference.code, 1)
 assert.equal(reference.result.errorCode, 'PACK_REFERENCE_INVALID')
-const playable = resolve('examples/world-packs/investigation')
+const playable = join(work, 'investigation')
+writeFixture(playable, 'investigation')
 assert.ok((await success(['editor', 'records', playable])).records.length)
 assert.equal((await success(['simulate', playable, join(playable, 'scenario.json')])).passed, true)
 const missing = await run(['validate', join(work, '不存在')])

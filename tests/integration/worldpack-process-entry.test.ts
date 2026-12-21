@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -48,7 +49,7 @@ it('compiles a v5 Pack through the worldpack process entry', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'hcw-worldpack-entry-'))
   directories.push(directory)
   const output = join(directory, 'hand.wp.json')
-  const result = await run(['compile', 'examples/world-packs/hand-in-hand', '--out', output])
+  const result = await run(['compile', packFixture('hand-in-hand'), '--out', output])
   expect(result).toMatchObject({ code: 0, stderr: '' })
   expect(JSON.parse(result.stdout)).toMatchObject({
     command: 'compile',

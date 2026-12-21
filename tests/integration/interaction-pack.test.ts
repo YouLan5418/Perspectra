@@ -1,3 +1,4 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { interactionPackageDescription } from '@perspectra/sdk/contracts'
 import { createItemCustodyTestPackage } from '../fixtures/item-custody-package.ts'
 import type { CompiledWorldPackV5 } from '@perspectra/world-pack'
@@ -5,10 +6,9 @@ import { adaptCompiledWorldPack, compileWorldPackSource } from '@perspectra/worl
 import { cp, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
-const packDirectory = fileURLToPath(new URL('../../examples/world-packs/hand-in-hand/', import.meta.url))
+const packDirectory = packFixture('hand-in-hand')
 const custodyPackages = [interactionPackageDescription(createItemCustodyTestPackage())]
 
 const runtimeOptions = () => ({

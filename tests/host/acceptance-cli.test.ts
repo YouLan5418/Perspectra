@@ -1,13 +1,14 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { spawnSync } from 'node:child_process'
 import { appendFileSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { exportProject } from '../../apps/host/src/editor/export.ts'
 import { runAcceptance } from '../../apps/host/src/simulation/acceptance.ts'
 
-const porch = resolve('examples/world-packs/porch-note')
-const investigation = resolve('examples/world-packs/investigation')
+const porch = packFixture('porch-note')
+const investigation = packFixture('investigation')
 let root: string
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'delivery-test-'))

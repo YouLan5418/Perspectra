@@ -1,5 +1,6 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { it, expect, onTestFinished } from 'vitest'
 import { fakeModels, startFakeProvider } from '../support/fake-provider.ts'
@@ -27,7 +28,7 @@ it.each(['native_multi', 'batch_single'] as const)(
     const models = fakeModels(provider.endpoint)
     const host = await createRoleplayCore({
       dataDirectory,
-      packPath: resolve('examples/world-packs/prototype-g1'),
+      packPath: packFixture('prototype-g1'),
       models: {
         default: { ...models.default, decision: { ...models.default.decision, toolProtocolMode } },
         characters: {},

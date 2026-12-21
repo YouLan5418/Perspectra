@@ -1,6 +1,7 @@
+import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { WorldStore } from '@perspectra/core/store'
 import { brandId, hashWorldJson } from '@perspectra/sdk/contracts'
 import { expect, it } from 'vitest'
@@ -11,7 +12,7 @@ it.each(['prototype-g1', 'dynamic-scheduling'])('retains the locked Manifest on 
   const dataDirectory = mkdtempSync(join(tmpdir(), 'perspectra-manifest-'))
   const options = {
     dataDirectory,
-    packPath: resolve('examples/world-packs', pack),
+    packPath: packFixture(pack),
     models: fakeModels('http://127.0.0.1:1/v1/chat/completions'),
   }
   try {
