@@ -44,6 +44,7 @@ import {
 import { inside, layoutFolder, manifest, manifestFile, packPath, readProject, validateReferences } from './project.ts'
 
 function copyEntry(source: string, target: string, name: string): void {
+  if (/^creator-flow\.json$/i.test(name)) throw new TypeError('流程清单不能声明为玩家包资源')
   if (/^creator-tests(?:\/|$)/i.test(name)) throw new TypeError('验收用例不能声明为玩家包资源')
   const from = packPath(source, name),
     to = packPath(target, name),
@@ -160,6 +161,8 @@ export async function exportProject(source: string, destination?: string) {
   try {
     const snapshot = readProject(root)
     await buildSource(root, stage, snapshot)
+    const flow = join(root, 'creator-flow.json')
+    if (lstatSync(flow, { throwIfNoEntry: false })?.isFile()) copyFileSync(flow, join(stage, 'creator-flow.json'))
     for (const graph of snapshot.graphs) {
       if (!graph.layout?.length) continue
       mkdirSync(packPath(stage, layoutFolder), { recursive: true })

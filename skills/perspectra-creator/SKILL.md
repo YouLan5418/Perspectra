@@ -54,6 +54,8 @@ description: 把构想、角色卡或大纲做成可试玩的 Perspectra v5 世�
 
 ## 用推演自查
 
+用工作台「流程地图」或 `worldpack editor pack-flow <包目录>` 查看全包流程。多阶段、多结局作品可按[编辑器交接说明](references/editor-handoff.md)维护可选的 `creator-flow.json`。
+
 先查目标程序的 `--help`。用 `editor records` 核对对象 ID，用 [simulate 单剧本推演](references/gameplay.md#推演脚本)探索动作和状态。构建提供 `accept` 时，对正式导出的完整源目录按[清单与断言示例](references/gameplay.md#交付验收)运行。按 ID 筛选用于局部回归。当前版本的交付结论、旧构建的可验范围及同版试玩，按[交接时怎样记证据](references/authoring.md#交接时怎样记证据)记录。
 
 ## 校验与实际运行

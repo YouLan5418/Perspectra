@@ -42,3 +42,6 @@ nul
 /experiments/jev-narrative-auditor/holdout-2026-09-27/live-pack/
 /tests/fixtures/rpg-pack/
 /tests/fixtures/trpg-pack/
+
+# Local offline flow-map prototype script; formal flow map lives in Creator Workbench.
+/skills/perspectra-creator/scripts/inspect-pack-flow.mjs

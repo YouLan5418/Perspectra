@@ -3,6 +3,7 @@ import { computed, shallowRef, nextTick, onMounted, onBeforeUnmount, ref, watch,
 import {
   Box,
   PanelsTopLeft,
+  Route,
   Save,
   Copy,
   CopyPlus,
@@ -72,6 +73,7 @@ import RuleEditor from './RuleEditor.vue'
 import OpeningLocationIssues from './OpeningLocationIssues.vue'
 import LocationOpening from './LocationOpening.vue'
 import LocationItems from './LocationItems.vue'
+import PackFlowView from './PackFlowView.vue'
 import WorkOverview from './WorkOverview.vue'
 import type { ActivityReference } from '../../../host/src/editor/activity-references.ts'
 import ActivityEditor from './ActivityEditor.vue'
@@ -104,6 +106,7 @@ type WorkSection =
   | RecordKind
   | 'map'
   | 'overview'
+  | 'flow'
   | 'tests'
   | 'activity'
   | 'rules'
@@ -123,6 +126,7 @@ const sectionLabels: Record<WorkSection, string> = {
   ...sections,
   map: '空间沙盘',
   overview: '作品总览',
+  flow: '流程地图',
   tests: '自动化测试',
   setup: '世界与角色开局',
   communication: '角色通讯录',
@@ -141,6 +145,7 @@ const sectionLabels: Record<WorkSection, string> = {
 }
 const tabs = [
   { title: '作品总览', main: 'overview', icon: PanelsTopLeft, entries: ['overview'] },
+  { title: '流程地图', main: 'flow', icon: Route, entries: ['flow'] },
   { title: '世界地图', main: 'map', icon: MapPin, entries: ['map', 'location', 'scene', 'item'] },
   {
     title: '角色与认知',
@@ -579,6 +584,7 @@ const sectionEditors = {
   tests: scenarioEditor,
   map,
   overview,
+  flow: undefined,
   stage: stageEditor,
   setup: setupEditor,
   trpg: pluginEditor,
@@ -594,7 +600,7 @@ const sectionEditors = {
   rules: ruleEditor,
   activity,
 } satisfies Record<Exclude<WorkSection, RecordKind>, unknown>
-const activeEditor = computed(() => (isRecord(section.value) ? undefined : sectionEditors[section.value].value))
+const activeEditor = computed(() => (isRecord(section.value) ? undefined : sectionEditors[section.value]?.value))
 const pendingPlace = computed(() => !!quick.value && !!quickName.value.trim())
 const pending = computed(() => {
   const editor = activeEditor.value
@@ -785,6 +791,13 @@ async function choose(kind: WorkSection, id?: string, field?: string, targetFace
     returnRef.value = undefined
     origin.value = undefined
   })
+}
+function openFlowTarget(kind: WorkSection, id?: string, field?: string) {
+  if (kind === 'scripts' && id?.startsWith('activity/')) {
+    const key = id.slice('activity/'.length)
+    if (catalog.value?.graphs.some(g => g.key === key)) return choose('activity', key)
+  }
+  return choose(kind, id, field)
 }
 async function openDefinition(r: ActivityReference) {
   const section =
@@ -1321,7 +1334,7 @@ onMounted(() => {
             class="studio-content"
             :class="{
               records: currentFields.length,
-              legacy: !['activity', 'map', 'interactions', 'tests', 'overview'].includes(section),
+              legacy: !['activity', 'map', 'interactions', 'tests', 'overview', 'flow'].includes(section),
             }"
           >
             <ScenarioEditor
@@ -1351,6 +1364,7 @@ onMounted(() => {
               @update="book = $event"
               @status="status"
             />
+            <PackFlowView v-if="section === 'flow'" @open="openFlowTarget" />
             <WorkOverview
               ref="overview"
               v-if="section === 'overview'"

@@ -51,3 +51,42 @@ v2 图可设 `"autoStart":{"condition":{"kind":"held","ref":"entity:note"},"once
 没有编辑器 CLI 也可以把上例的 **graph 对象本身** 写到 `creator-activities/handover.json`，作者用图形工作台打开后即可编辑并导出。它是作者草稿；运行时载入的是实际活动脚本。需要立即可玩的直接交付走上一节，或用图形工作台导出源包。避免在同一目录给同一个键同时新建手写脚本和图草稿。
 
 对草稿用 `play <作品> <请求>`，例如 `{"key":"handover","choice":"read"}`。用 `export <作品> <不存在的新目录>` 将草稿生成可玩的 v5 源目录；也可用图形工作台「导出世界包」。对**导出的目录**重新运行 validate、test、simulate，重新 open 检查图仍可编辑。保留作者工作目录，向作者说明修改哪个地点、哪个角色、哪一分支，以及接下来打开哪个目录。导出只携带清单与支持的资源，验收剧本可另行交付。
+
+## 全包流程清单（`creator-flow.json`）
+
+先让工作台自动扫描。章节、调查天数或路线难以从脚本看清时，在源包根目录补这份 JSON。只填译名或结局也能保留自动阶段。工作台导出时原样保留清单，无须登记到 `worldpack.source.json`。它不参与编译，不执行跳转、解锁或调度。
+
+平时写包时养成四个习惯。
+
+1. 给状态写中文 `label`，让条件和读写来源一眼可辨。
+2. 文档首行写 `# 标题`，方便从候选知识找到正文。
+3. 将知识投放、角色唤醒和反思写入各自的声明式配置，避免只在脚本注释里描述。
+4. 用同一套状态键和值写阶段 `when` 和实际规则，方便扫描器按条件归类。
+
+三个顶层字段均可省略。
+
+- `labels` 把状态键、枚举值、活动步骤或事件 ID 映射到中文名。
+- `stages` 非空时按数组顺序布置阶段。每项必填唯一 `id` 和 `title`，可写 `kind`、`summary`、`range`。用 `when` 指定状态，键之间同时满足，同一键可列多个候选字符串、数字或布尔值。`next` 数组可填阶段 ID、结局 ID 或组名，也可填含 `to`、可选 `label` 和 `condition` 的对象。写分叉时列全各段去向，多个来源指向同一目标即汇合。
+- 阶段用 `activities`、`documents`、`variables` 数组挂载活动键、文档 ID、状态键。指定活动只出现在认领它的阶段，文档和变量与自动结果合并。`milestones` 每项必填 `title`，可加 `id`、`kind`、`summary`、`condition`、`locationId`、`characterIds`、`activityKey`、`variables`。`schedules` 每项用 `slot` 写时段，用 `places` 将角色 ID 映射到地点 ID。
+- `endings` 每项必填 `title`，可写 `id`、`group`（默认「结局」）、`summary`、`condition`、`variables`、`characterIds`、`locationId`。用 `from` 指定一个或多个来源阶段 ID，同组结局合并显示。
+
+下面的两条调查路线汇合到一个结局。示例假定包中已定义数字状态 `day`。
+
+```json
+{
+  "labels": { "day": "调查日" },
+  "stages": [
+    {
+      "id": "start",
+      "title": "失踪的钥匙",
+      "when": { "day": 1 },
+      "next": ["gate", { "to": "library", "label": "查阅登记簿", "condition": "已取得借阅证" }]
+    },
+    { "id": "gate", "title": "门口的脚印", "when": { "day": 2 } },
+    { "id": "library", "title": "书房的笔迹", "when": { "day": 2 } }
+  ],
+  "endings": [{ "title": "物归原主", "from": ["gate", "library"] }]
+}
+```
+
+在工作台「流程地图」点「重新扫描」，沿箭头核对路线，在「阶段清单」检查常驻知识上限，在「角色视角」核对日程。运行 `worldpack editor pack-flow <包目录>`，先查 `audit.references` 的断链和 `audit.notes` 的解析、预算提示。脚本只静态识别简单比较，复杂分支仍需逐线试玩。

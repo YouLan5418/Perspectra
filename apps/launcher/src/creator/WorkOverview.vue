@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import {
   ImagePlus,
+  Route,
   ArrowRight,
   ChevronRight,
   MapPin,
@@ -22,7 +23,7 @@ const emit = defineEmits<{
   activity: [key?: string]
   script: [key: string]
   opening: []
-  open: [section: 'map' | 'character' | 'interactions' | 'stage' | 'tests' | 'setup', id?: string]
+  open: [section: 'flow' | 'map' | 'character' | 'interactions' | 'stage' | 'tests' | 'setup', id?: string]
   check: []
   slot: [id: string]
   records: [kind: 'character' | 'location' | 'item']
@@ -112,6 +113,7 @@ async function cover(e: Event) {
             <span>{{ book.packId }}</span
             ><span v-if="data">v{{ data.version }}</span>
           </p>
+          <button @click="emit('open', 'flow')"><Route />查看全包流程地图</button>
         </div>
         <label class="cover" :class="{ empty: !image }">
           <img v-if="image" :src="image.data" :alt="book.title + '的封面'" />
