@@ -1,0 +1,10 @@
+{
+  "id": "external-salon",
+  "name": "客厅电台与牌桌",
+  "version": "0.1.0",
+  "author": "Perspectra",
+  "description": "启动独立的字幕播放器与双人比点数进程。",
+  "services": [
+    "capabilities"
+  ]
+}

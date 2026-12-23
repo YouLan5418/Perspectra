@@ -3,5 +3,6 @@ import config from './vitest.config.ts'
 
 export default defineConfig({
   ...config,
-  test: { ...config.test, include: ['tests/local-games/**/*.acceptance.ts'] },
+  // Running full worlds concurrently can exhaust the time budget for pack scripts.
+  test: { ...config.test, include: ['tests/local-games/**/*.acceptance.ts'], fileParallelism: false },
 })
