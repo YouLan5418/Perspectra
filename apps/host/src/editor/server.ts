@@ -74,6 +74,7 @@ export async function startEditorServer(packPath: string, options: EditorServerO
       options.editingAllowed &&
       !options.editingAllowed() &&
       body.operation !== 'records' &&
+      body.operation !== 'pack-flow' &&
       body.operation !== 'workspace-status'
     )
       throw new Error('游戏正在启动或运行，请结束游戏后再编辑。')
@@ -124,6 +125,11 @@ export async function startEditorServer(packPath: string, options: EditorServerO
     void (async () => {
       const url = new URL(request.url ?? '/', 'http://127.0.0.1')
       const path = url.pathname
+      if (path === '/favicon.ico' && request.method === 'GET') {
+        response.writeHead(204)
+        response.end()
+        return
+      }
       if (path === '/api/editor') {
         if (!authorized(request)) return json(response, 401, { error: '编辑器令牌无效' })
         if (request.method !== 'POST') return json(response, 405, { error: '需要 POST 请求' })

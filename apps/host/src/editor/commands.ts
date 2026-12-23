@@ -1,3 +1,4 @@
+import { scanPackFlow } from './pack-flow.ts'
 import { readHandActivity, readRulingScript, saveRulingScript, assistRulingScript } from './adjudication-files.ts'
 import { activityReferences } from './activity-references.ts'
 import { itemUses } from './item-uses.ts'
@@ -231,6 +232,8 @@ export async function editorCommand(
       return saveRule(root, body)
     case 'rule-assist':
       return assistRule(root, body, signal)
+    case 'pack-flow':
+      return scanPackFlow(root)
     case 'records':
       return { ...worldRecords(root), fields }
     case 'candidates':
