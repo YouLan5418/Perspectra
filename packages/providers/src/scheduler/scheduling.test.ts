@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { brandId } from '@perspectra/sdk/contracts'
-import type { SchedulerRound, SchedulerTurnOptions } from '@perspectra/sdk'
-import { runOfficialSchedule } from './index.ts'
+import { brandId, type CharacterId, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import type { SchedulerRound, SchedulerTurnOptions, WorldCast, WorldServices } from '@perspectra/sdk'
+import { officialSchedulerProvider, runOfficialSchedule } from './index.ts'
 import type { OpportunityRound } from './opportunity-round.ts'
 
 const ids = ['A', 'B', 'C', 'D'].map(id => brandId(`character:${id}`, 'CharacterId'))
@@ -37,6 +37,149 @@ const round = (overrides: Partial<OpportunityRound> = {}): SchedulerRound => ({
 afterEach(() => {
   vi.restoreAllMocks()
   vi.useRealTimers()
+})
+
+// All three hear the same public line. With the tie-break fixed, a normally goes first.
+const player = 'character:player'
+const cast: WorldCast = {
+  playerId: player,
+  playerName: '漂泊者',
+  characterIds: ids,
+  locationNames: new Map(),
+  entityIds: [],
+  characterNames: new Map([
+    [a, '维里奈'],
+    [b, '夏空'],
+    [c, '长离'],
+    [d, '守岸人'],
+  ]),
+}
+function heard(seq: number, observerId: CharacterId, line: WorldJsonObject, actorId = player) {
+  return {
+    seq,
+    eventType: 'observation.upsert',
+    data: {
+      value: {
+        observerId,
+        content: {
+          actorId,
+          status: 'accepted',
+          actionType: 'speak',
+          speech: { characterId: actorId, scope: 'scene_public', ...line },
+        },
+      },
+    },
+  }
+}
+async function sceneRun(
+  allowConcurrent: boolean,
+  events: ReturnType<typeof heard>[],
+  options: Partial<SchedulerRound> = {},
+) {
+  vi.spyOn(Math, 'random').mockReturnValue(0.999)
+  const readEvents = vi.fn((from: number, to: number) => events.filter(e => e.seq > from && e.seq <= to))
+  const scheduler = await officialSchedulerProvider.open({ cast } as WorldServices, new AbortController().signal)
+  const result = await scheduler.run(
+    round({
+      allowConcurrent,
+      limits: { ...limits, maximumNpcCalls: 2, maximumCallsPerCharacter: 1, maximumWaves: 1 },
+      headSeq: () => events.at(-1)!.seq,
+      observationsSince: (from, to) =>
+        events
+          .filter(e => e.seq > from && e.seq <= to)
+          .map(e => ({ characterId: e.data.value.observerId, seq: e.seq, substantive: true })),
+      world: { ...round().world, readEvents },
+      ...options,
+    }),
+  )
+  return { order: result.activations.map(entry => entry.characterId), readEvents, calls: result.calls }
+}
+
+it.each([true, false])(
+  'gives a named listener the first chance, even if they stay silent (concurrent=%s)',
+  async concurrent => {
+    const line = { text: '守岸人，今天广场上这张展桌，有什么让你想停下来看看的吗？' }
+    const events = [a, c, d].map((id, i) => heard(i + 1, id, line))
+    const { order, calls, readEvents } = await sceneRun(concurrent, events, {
+      turn: async (id, options) => {
+        expect(options.stimulusSeqs).toEqual([events.find(e => e.data.value.observerId === id)!.seq])
+        return { status: 'abstained', calls: 1, asOfWorldSeq: 3 }
+      },
+    })
+    expect(order).toEqual([d, a])
+    expect(calls).toBe(2)
+    expect(readEvents).toHaveBeenCalledTimes(1)
+  },
+)
+
+it.each([true, false])(
+  'respects explicit targets and joint vocatives without promoting mentions (concurrent=%s)',
+  async concurrent => {
+    const run = async (line: WorldJsonObject) =>
+      (
+        await sceneRun(
+          concurrent,
+          [a, c, d].map((id, i) => heard(i + 1, id, line)),
+        )
+      ).order
+    expect(await run({ text: '长离，守岸人来过吗？', narration: '对守岸人说。' })).toEqual([d, a])
+    expect(await run({ text: '长离，守岸人来过吗？' })).toEqual([c, a])
+    expect(await run({ text: '长离、守岸人小姐，你们怎么看？' })).toEqual([c, d])
+    expect(await run({ text: '刚刚守岸人录下的那段很好听。', narration: '转头看向守岸人。' })).toEqual([a, c])
+  },
+)
+
+it.each([true, false])(
+  'promotes NPC speech in the next allowed wave only, ignoring narration (concurrent=%s)',
+  async concurrent => {
+    const events = [heard(1, a, { text: '你呢？' })]
+    let head = 1
+    const { order } = await sceneRun(concurrent, events, {
+      headSeq: () => head,
+      limits: { ...limits, maximumNpcCalls: 2, maximumWaves: 2, maximumCallsPerCharacter: 1 },
+      turn: async (id, opts) => {
+        if (id === a) {
+          const line = {
+            segments: [
+              { type: 'narration', text: '长离，站在一旁。' },
+              { type: 'speech', text: '总算交稿了！守岸人小姐，您也来看看吗？' },
+            ],
+          }
+          events.push(heard(2, c, line, a), heard(3, d, line, a))
+          head = 3
+          opts.onCommitted?.(1, head)
+        }
+        return { status: 'published', calls: 1, asOfWorldSeq: id === a ? 1 : head }
+      },
+    })
+    expect(order).toEqual([a, d])
+  },
+)
+
+it('orders player calls before NPC calls and ignores another listener’s private message', async () => {
+  const events = [
+    heard(1, a, { text: '一起看看。' }),
+    heard(2, c, { segments: [{ type: 'speech', text: '长离，你先来。' }] }, a),
+    heard(3, d, { text: '守岸人，等一下。' }),
+  ]
+  expect((await sceneRun(true, events)).order).toEqual([d, c])
+  events.push(heard(4, a, { scope: 'private', addresseeIds: [a], text: '长离，来看看。' }))
+  expect((await sceneRun(true, events)).order).toEqual([a, d])
+})
+
+it('does not promote remote or capped roles and does not look up a lone listener', async () => {
+  const line = { text: '守岸人，来看看。' }
+  const events = [
+    heard(1, a, { text: '大家好' }),
+    heard(2, c, { text: '大家好' }),
+    heard(3, d, line),
+    heard(4, b, { text: '夏空，来看看。' }),
+  ]
+  const { order } = await sceneRun(true, events, { initialCounts: new Map([[d, 1]]) })
+  expect(order).toEqual([a, c])
+  const alone = await sceneRun(false, [heard(1, a, line)])
+  expect(alone.order).toEqual([a])
+  expect(alone.readEvents).not.toHaveBeenCalled()
 })
 
 it('keeps explicit wakeup stimuli when their overlapping ordinary source expires', async () => {

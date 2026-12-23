@@ -7,15 +7,18 @@ import type {
   SchedulerRound,
   SchedulerTurnResult,
   SeamProvider,
+  WorldCast,
 } from '@perspectra/sdk'
 import type { ActivationLimits } from '@perspectra/sdk'
 import { runActivitySchedule } from './activity.ts'
+import { sceneAddressing } from './addressing.ts'
 import { runAutonomousSchedule } from './autonomy.ts'
 import type { OpportunityRound } from './opportunity-round.ts'
 
 type Activation = SchedulerActivation
 type ActivationResult = SchedulerCycle
 type ScheduleOptions = {
+  readonly cast?: WorldCast
   readonly maximumConcurrent?: number
   readonly strictCallBudget?: boolean
   readonly lastOpportunity?: ReadonlyMap<CharacterId, number>
@@ -35,7 +38,7 @@ function terminalReason(...reasons: string[]): string {
 export const officialSchedulerProvider: SeamProvider<SchedulerInstance> = {
   id: 'official-scheduler',
   version: '2.0.0',
-  open: async () => {
+  open: async ({ cast }) => {
     let sequence = 0
     const lastOpportunity = new Map<CharacterId, number>()
     return {
@@ -54,7 +57,7 @@ export const officialSchedulerProvider: SeamProvider<SchedulerInstance> = {
               return result
             },
           },
-          { strictCallBudget: true, lastOpportunity },
+          { strictCallBudget: true, lastOpportunity, cast },
         )
       },
     }
@@ -145,6 +148,7 @@ export async function runOfficialSchedule(
 
 async function runSceneSchedule(round: OpportunityRound, options: ScheduleOptions): Promise<SchedulerResult> {
   if (round.allowConcurrent) return runDynamicActivations(round, options)
+  const addressing = sceneAddressing(round, options.cast)
   const limits = round.limits
   const signal = AbortSignal.any([round.signal, AbortSignal.timeout((limits.reactionDeadlineSeconds ?? 30) * 1_000)])
   const activations: Activation[] = []
@@ -181,8 +185,10 @@ async function runSceneSchedule(round: OpportunityRound, options: ScheduleOption
       }
       return ids
     }
+    const nearby = eligible.filter(id => present.has(id))
+    const priority = addressing(nearby, id => pending.get(id)!)
     const order = [
-      ...shuffle(eligible.filter(id => present.has(id))),
+      ...shuffle(nearby).sort((a, b) => (priority.get(b) ?? 0) - (priority.get(a) ?? 0)),
       ...shuffle(eligible.filter(id => !present.has(id))),
     ]
     for (const characterId of order) {
@@ -226,6 +232,7 @@ async function runSceneSchedule(round: OpportunityRound, options: ScheduleOption
 
 /** Readiness follows committed observations rather than a barrier between whole waves. */
 async function runDynamicActivations(round: OpportunityRound, options: ScheduleOptions): Promise<SchedulerResult> {
+  const addressing = sceneAddressing(round, options.cast)
   const limits = round.limits
   const controller = new AbortController()
   const signal = AbortSignal.any([round.signal, controller.signal])
@@ -485,12 +492,21 @@ async function runDynamicActivations(round: OpportunityRound, options: ScheduleO
       let started = false
       const present = new Set(round.presentCharacterIds())
       const eligible = [...pending.keys()].filter(id => !running.has(id) && !stopped.has(id))
+      const priority = addressing(
+        eligible.filter(id => present.has(id)),
+        id =>
+          pending
+            .get(id)!
+            .observations.filter(o => o.kind !== 'autonomous')
+            .map(o => o.seq),
+      )
       // Randomize within the current priority group at each dispatch, never the stimulus history.
       const order = eligible
         .map(id => ({ id, rank: Math.random() }))
         .sort(
           (a, b) =>
             Number(present.has(b.id)) - Number(present.has(a.id)) ||
+            (priority.get(b.id) ?? 0) - (priority.get(a.id) ?? 0) ||
             (consecutiveStale.get(a.id) ?? 0) - (consecutiveStale.get(b.id) ?? 0) ||
             (counts.get(a.id) ?? 0) - (counts.get(b.id) ?? 0) ||
             (opportunities.has(a.id) ? (options.lastOpportunity?.get(a.id) ?? 0) : 0) -
