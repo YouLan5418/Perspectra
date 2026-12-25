@@ -85,6 +85,7 @@ export interface ChatProviderOptions {
 
 /** A call the endpoint did not answer with a payload at all. That is a provider failure, not a proposal. */
 export class ChatTransportError extends Error {}
+export class ToolProtocolError extends ChatTransportError {}
 
 const APIS: Record<ProviderProtocol, () => ProviderStreams> = {
   openai: openAICompletionsApi,
@@ -460,6 +461,28 @@ function observingFetch(
   }) as typeof globalThis.fetch
 }
 
+// Vertex rejects forced calls that use the publication character budget as an array bound.
+// Only project expression fields, including a narrowed correction. Never rewrite author arguments.
+function singleToolSchema(schema: WorldJsonObject): WorldJsonObject {
+  const fields = { ...objectValue(schema.properties) }
+  // On a narrowed repair Vertex can return null for a bare string const.
+  for (const key of ['decision', 'actionType']) {
+    const field = objectValue(fields[key])
+    if (typeof field?.const === 'string') fields[key] = { type: 'string', enum: [field.const] }
+  }
+  const segments = objectValue(fields.segments)
+  if (segments && typeof segments.maxItems === 'number' && segments.maxItems > 1) {
+    const { maxItems: _count, ...rest } = segments
+    fields.segments = rest
+  }
+  const before = objectValue(fields.before)
+  const ops = objectValue(fields.ops)
+  const items = objectValue(ops?.items)
+  if (before) fields.before = singleToolSchema(before)
+  if (ops && items) fields.ops = { ...ops, items: singleToolSchema(items) }
+  return schema.properties ? { ...schema, properties: fields } : schema
+}
+
 function failure(message: AssistantMessage, exchange: Exchange): ChatTransportError {
   if (exchange.notStreamed) return new ChatTransportError(NOT_STREAMED)
   const status = exchange.httpStatus ?? Number(/\b([45]\d\d)\b/.exec(message.errorMessage ?? '')?.[1] ?? NaN)
@@ -468,9 +491,16 @@ function failure(message: AssistantMessage, exchange: Exchange): ChatTransportEr
     const detail = exchange.detail ?? message.errorMessage ?? ''
     // Requests always stream; a gateway that refuses the stream fields should say so in the player's language.
     const hint = status === 400 && /stream/i.test(detail) ? '（接口可能不支持流式响应或 stream_options）' : ''
-    return new ChatTransportError(
-      `chat endpoint returned HTTP ${status}${hint}${detail ? `: ${detail.slice(0, 512)}` : ''}`,
-    )
+    const rejectedTools =
+      (status === 400 || status === 422) &&
+      /\b(?:tools?|tool_choice|tool_calls?|parallel_tool_calls|functions?|function_call(?:ing)?|function_?declarations|input_schema)\b|工具调用|工具定义/i.test(
+        detail,
+      ) &&
+      /\b(?:unsupported|not support(?:ed)?|invalid|not allowed|unknown|only (?:one|a single)|too (?:many|complex))\b|不支持|不允许/i.test(
+        detail,
+      )
+    const Failure = rejectedTools ? ToolProtocolError : ChatTransportError
+    return new Failure(`chat endpoint returned HTTP ${status}${hint}${detail ? `: ${detail.slice(0, 512)}` : ''}`)
   }
   return new ChatTransportError(message.errorMessage ?? 'chat endpoint failed')
 }
@@ -718,7 +748,10 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
                   {
                     name: toolName,
                     description: prepared.description,
-                    schema: prepared.schema,
+                    schema:
+                      protocol === 'openai' && kind === 'character' && !privateCall
+                        ? singleToolSchema(prepared.schema)
+                        : prepared.schema,
                   },
                 ],
             transcript?.history,

@@ -104,9 +104,7 @@ it('uses a distinct host-scoped grant and lets an independent native client quer
         windowsHide: true,
         env: {
           ...callEnv,
-          PERSPECTRA_MODEL_PROTOCOL: 'openai',
-          PERSPECTRA_MODEL_ENDPOINT: model.models.default.decision.endpoint,
-          PERSPECTRA_MODEL: model.models.default.decision.model,
+          PERSPECTRA_ROLE_MODELS: JSON.stringify(model.models),
           PERSPECTRA_HOST_PLUGINS: JSON.stringify([
             {
               id: 'demo-device',

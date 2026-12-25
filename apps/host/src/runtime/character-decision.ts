@@ -49,7 +49,7 @@ export async function runDecision(
   parts: DecisionParts,
   request: CharacterTurnRequest,
   signal: AbortSignal,
-  reserveFormatRetry?: () => boolean,
+  reserveFormatRetry?: (reason?: 'protocol') => boolean,
 ): Promise<unknown> {
   const { llm, memory } = parts
   const characterId = String((request.context.character as WorldJsonObject).characterId)
@@ -71,6 +71,8 @@ export async function runDecision(
       (llm.promptText?.(characterId) ?? ''),
   )
   const simulated = parts.simulate(request)
+  // This marker stays outside the plugin boundary. No model output can request a protocol retry.
+  const retryProtocol = Symbol()
   // Preset output rules clean up model text. A scripted line is the author's exact text, which activity hooks
   // check verbatim on publication, so it bypasses them.
   const decide = async (call: ChatCall) => {
@@ -79,19 +81,32 @@ export async function runDecision(
     parts.spendCall()
     const dispatch = async (owner: AbortSignal) => (await llm.send(characterId, call, request, owner)) as WorldJsonValue
     const send = () => (parts.offsceneSend ? parts.offsceneSend(call, dispatch) : dispatch(signal))
-    return (await (call.toolProtocolMode
-      ? withTurnDispatch(signal, parts.checkPrepared, send)
-      : send())) as WorldJsonValue
+    if (!call.toolProtocolMode) return send()
+    let retry = false
+    const result = await withTurnDispatch(signal, parts.checkPrepared, send, () => {
+      parts.checkPrepared?.()
+      retry = reserveFormatRetry?.('protocol') === true
+      return retry
+    })
+    if (retry) throw retryProtocol
+    return result
   }
-  const raw = await decideWithFormatRetry(
-    simulated !== undefined && prepared.toolProtocolMode ? characterTurnCall(request) : prepared,
-    decide,
-    signal,
-    characterTurnCall(request).schema,
-    request.context.activity === undefined && simulated === undefined
-      ? (reserveFormatRetry ?? (() => false))
-      : undefined,
-  )
+  let raw
+  try {
+    raw = await decideWithFormatRetry(
+      simulated !== undefined && prepared.toolProtocolMode ? characterTurnCall(request) : prepared,
+      decide,
+      signal,
+      characterTurnCall(request).schema,
+      request.context.activity === undefined && simulated === undefined
+        ? (reserveFormatRetry ?? (() => false))
+        : undefined,
+    )
+  } catch (error) {
+    if (error !== retryProtocol) throw error
+    signal.throwIfAborted()
+    return runDecision(parts, request, signal, reserveFormatRetry)
+  }
   parts.checkPrepared?.()
   parts.trace(characterId, request, simulated === undefined ? 'model' : 'script', raw)
   memory?.recordDecision?.(request, raw)

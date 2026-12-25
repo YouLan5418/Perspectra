@@ -8,7 +8,7 @@ export type ToolProtocolMode = 'legacy_single' | 'batch_single' | 'native_multi'
 export const nativeReminder =
   '只用原生工具，正文不写对白或工具。direct/private 限当前 scene.people 中的他人。沉默单独用 abstain 工具，若无则只回复 abstain。'
 export function toolProtocolMode(value: unknown): ToolProtocolMode {
-  if (value === undefined) return 'legacy_single'
+  if (value === undefined) return 'native_multi'
   if (value === 'legacy_single' || value === 'batch_single' || value === 'native_multi') return value
   throw new TypeError('未知角色工具协议。')
 }
@@ -115,9 +115,21 @@ export function nativeProposal(
 type Transcript = { owner: string; messages: Message[]; pending: ToolCall[]; batch: boolean }
 // WorldInstanceScope creates a fresh cancellation signal for every plugin call.
 // Keep that signal for HTTP cancellation, and use the parent only for transcript identity.
-const dispatch = new AsyncLocalStorage<{ signal: AbortSignal; check: (() => void) | undefined }>()
-export function withTurnDispatch<T>(signal: AbortSignal, check: (() => void) | undefined, send: () => Promise<T>) {
-  return dispatch.run({ signal, check }, send)
+const dispatch = new AsyncLocalStorage<{
+  signal: AbortSignal
+  check: (() => void) | undefined
+  reserveFallback: (() => boolean) | undefined
+}>()
+export function withTurnDispatch<T>(
+  signal: AbortSignal,
+  check: (() => void) | undefined,
+  send: () => Promise<T>,
+  reserveFallback?: () => boolean,
+) {
+  return dispatch.run({ signal, check, reserveFallback }, send)
+}
+export function reserveToolFallback() {
+  return dispatch.getStore()?.reserveFallback?.() === true
 }
 const turns = new WeakMap<AbortSignal, Transcript>()
 export function completeTurnTools(

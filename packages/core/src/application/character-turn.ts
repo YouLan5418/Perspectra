@@ -151,7 +151,7 @@ export class CharacterTurn {
       readonly decide: (
         request: CharacterTurnRequest,
         signal: AbortSignal,
-        reserveFormatRetry?: () => boolean,
+        reserveFormatRetry?: (reason?: 'protocol') => boolean,
         beforeModelCall?: () => void,
         checkPrepared?: () => void,
         /** Private equality token, never part of the model request. */
@@ -1142,6 +1142,7 @@ export class CharacterTurn {
             decisionId = randomUUID()
             recordExecutionModelObservation({ logicalDecision: true })
             let repaired = false
+            let fallbacks = 0
             calls += 1
             progress()
             modelFailure = 'provider_failed'
@@ -1151,11 +1152,17 @@ export class CharacterTurn {
               .decide(
                 { ...request, decisionId },
                 signal,
-                () => {
+                reason => {
                   assertLive()
-                  if (repaired || calls >= (options.maxModelCalls ?? Infinity) || reserveFormatRetry?.() === false)
+                  if (
+                    repaired ||
+                    (reason === 'protocol' && fallbacks >= 2) ||
+                    calls >= (options.maxModelCalls ?? Infinity) ||
+                    reserveFormatRetry?.() === false
+                  )
                     return false
-                  repaired = true
+                  if (reason === 'protocol') fallbacks++
+                  else repaired = true
                   calls += 1
                   progress()
                   return true

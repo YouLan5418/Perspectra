@@ -964,7 +964,7 @@ export class WorldHostCore implements HostRuntime {
   async #decide(
     request: CharacterTurnRequest,
     signal: AbortSignal,
-    reserveFormatRetry?: () => boolean,
+    reserveFormatRetry?: (reason?: 'protocol') => boolean,
     beforeModelCall?: () => void,
     checkPrepared?: () => void,
     authorizedView?: string,
@@ -2967,7 +2967,11 @@ export class WorldHostCore implements HostRuntime {
         batchEnabled: id => {
           const { models } = this.#options
           const mode = (models.characters[id] ?? models.default).decision.toolProtocolMode
-          return mode === 'batch_single' || mode === 'native_multi'
+          return (
+            mode === 'batch_single' ||
+            mode === 'native_multi' ||
+            (mode === undefined && !this.#options.plugins?.llm && !this.#options.plugins?.llmTransport)
+          )
         },
         onLoopFailure: (characterId, error) =>
           this.#reportPlugin(this.#options.plugins!.characterLoop!.id, characterId, error),

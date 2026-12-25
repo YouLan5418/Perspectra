@@ -91,9 +91,7 @@ it('keeps diagnostics and MCP opt-in at official entry; runs with separate stand
           TMP: process.env.TMP,
           USERPROFILE: process.env.USERPROFILE,
           LOCALAPPDATA: process.env.LOCALAPPDATA,
-          PERSPECTRA_MODEL_PROTOCOL: 'openai',
-          PERSPECTRA_MODEL_ENDPOINT: model.models.default.decision.endpoint,
-          PERSPECTRA_MODEL: model.models.default.decision.model,
+          PERSPECTRA_ROLE_MODELS: JSON.stringify(model.models),
           PERSPECTRA_HOST_PLUGINS: JSON.stringify(withMcp ? paths.plugins : paths.plugins.slice(0, 1)),
           ...(withMcp
             ? {

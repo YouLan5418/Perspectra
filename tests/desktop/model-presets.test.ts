@@ -311,7 +311,9 @@ it("routes each character's decision call to its own model and endpoint", async 
     dataDirectory: join(dir, 'world'),
     models: {
       ...fakeModels('http://default.test/v1/chat/completions', 'openai', 'base', 'K1'),
-      characters: { 'character:companion': { decision: other, memory: other } },
+      characters: {
+        'character:companion': { decision: { ...other, toolProtocolMode: 'legacy_single' }, memory: other },
+      },
     },
   })
   try {

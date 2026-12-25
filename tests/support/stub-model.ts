@@ -62,7 +62,7 @@ export async function startStubModel(): Promise<StubModel> {
     model: 'lens-stub',
   }
   return {
-    models: { default: { decision: target, memory: target }, characters: {} },
+    models: { default: { decision: { ...target, toolProtocolMode: 'legacy_single' }, memory: target }, characters: {} },
     get decide() {
       return decide
     },
