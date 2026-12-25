@@ -24,7 +24,9 @@ corepack pnpm@11.7.0 experience:web --pack examples/world-packs/launcher-demo --
 
 先启动自己的模型服务。示例配置可按实际接口修改；源码网页没有内置默认地址，缺少 `PERSPECTRA_MODEL_ENDPOINT` 或 `PERSPECTRA_MODEL` 时直接报错。协议用 `PERSPECTRA_MODEL_PROTOCOL=openai|anthropic|google`（默认 openai），认证用进程环境 `PERSPECTRA_MODEL_API_KEY`，思考强度用 `PERSPECTRA_THINKING_LEVEL`，都不写入仓库。DeepSeek、Ollama 只是普通地址，见[模型接口协议](../model-protocols.md)。打开终端打印的完整回环地址，不公开其 token。
 
-启动器的「阅读、声音与记忆」可选择轻量模式，下次启动对所有实例生效，保留已有档案。源码网页默认 Core 记忆，启动前须准备 Node/E5，缺少时直接报错；离线开发可加 `--memory-none`，此时角色没有长期记忆。便携 Launcher 已打包 Core 运行依赖，仍需外部模型服务。[创作者试玩](creator-playtest.md) 说明两条路径的验收差异。
+启动器的「阅读、声音与记忆」可选择轻量模式，下次启动对所有实例生效，保留已有档案。源码网页默认 Core 记忆，启动前须准备 Node/E5，缺少时直接报错。离线开发可加 `--memory-none`，此时角色没有长期记忆。便携 Launcher 已打包 Core 运行依赖，仍需外部模型服务。[创作者试玩](creator-playtest.md) 说明两条路径的验收差异。
+
+默认长期记忆会探测本机 Ollama 的 `embeddinggemma-2:latest`，不可用时使用 E5。源码网页独立启动时使用默认值。通过 Launcher 游玩可在[嵌入模型](player-playtest.md#嵌入模型)中独立选择记忆、注意力的模型和参数，或指定仅用 E5。排查召回时可用「测试嵌入」确认首选服务是否可用，再对照实际索引的模型和维度。
 
 ## 检查
 

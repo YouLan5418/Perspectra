@@ -114,7 +114,9 @@ Core 默认从 `.tmp/hindsight-e5-small` 读取本地 E5 资产；可用 `HCW_HI
 
 2026-10-17 修复包故障隔离：例如一个已载入游戏的目录被移动，Launcher 仍能打开，其他游戏仍可选择。初始化和刷新包推荐时逐包检查源码与包内 `model-preset.json`；失败包保留索引与实例，清除派生的角色列表、推荐、说明和封面，通过 `packDetails[包 ID].error` 让界面显示校验失败并禁止开始。恢复文件后重新载入相同包可清除错误，不删除存档。`launcher.json`、全局预设设置和预设库自身损坏仍明确失败，不以空配置替代。该修复有缺失目录、损坏源码、损坏包预设和重新载入的自动回归，尚未在原生窗口实测或重建发行包。
 
-API Key 不进入索引、包、参数列表或分享对象；启动时 Rust 桥从凭据管理器读出，经 stdio 请求交给 Node。Node 用 `PERSPECTRA_ROLE_MODELS` 传递已解析的默认及角色决策／记忆目标（不含 Key），用 `PERSPECTRA_MODEL_KEYS` 只传递这些目标引用的连接 Key。2026-10-27 起默认决策也只从前者读取，不再另传 `HCW_LOCAL_*`；Launcher 启动子进程时会清空自身环境里的 `HCW_LOCAL_*` 与 `PERSPECTRA_MODEL_*`。游戏入口在内存中合并目标与 Key，随即删除 `process.env.PERSPECTRA_MODEL_KEYS`；每个 Node Core worker 只接收其所用模型的配置，不继承另一连接的 Key，E5 编码 worker 不接收模型凭证。各角色的决策目标整体替换，不继承默认连接的 Key 或思考强度。
+API Key 不进入索引、包、参数列表或分享对象。启动时 Rust 桥从凭据管理器读出，经 stdio 请求交给 Node。Node 用 `PERSPECTRA_ROLE_MODELS` 传递已解析的默认及角色决策、记忆整理目标和全局嵌入设置（不含 Key），用 `PERSPECTRA_MODEL_KEYS` 只传递这些目标引用的连接 Key。Launcher 启动子进程时会清空自身环境里的 `HCW_LOCAL_*` 与 `PERSPECTRA_MODEL_*`。游戏入口在内存中合并目标与 Key，随即删除上述两项环境变量。每个 Node Core worker 只接收本组整理模型和记忆嵌入所用配置，E5 编码 worker 不接收模型凭证。各角色的决策目标整体替换，不继承默认连接的 Key 或思考强度。
+
+`preferences.embeddings` 保存两项独立选择及高级参数。注意力默认只匹配词语，长期记忆默认优先本机 Ollama。轻量模式不会因记忆嵌入额外传入密钥。切换云端接口前须先解除已有嵌入引用，防止静默改发到其他地址。详见[玩家指南](guides/player-playtest.md#嵌入模型)。
 
 记忆按协议、地址、模型和 Key 相同的配置复用一组 runner；每组有按需启动的召回 worker，以及独立的后台整理 worker。角色档案、授权 Source 和 scope 仍分别传入，模型相同不合并记忆；不同配置可能各加载一份 E5，接受额外内存开销。Core 自己管理已提交数据；Launcher 不返回角色私有 Context、记忆档案或模型正文。私有调查日志仍遵循现有运行时说明。
 

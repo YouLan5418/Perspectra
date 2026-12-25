@@ -9,6 +9,7 @@ import ThinkingOptions from './ThinkingOptions.vue'
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ close: []; connections: [] }>()
 const store = useLauncherStore()
+const connections = computed(() => store.chatConnections)
 const draft = ref<ModelsDraft>(modelsDraft(undefined, []))
 const baseline = ref('')
 const dirty = computed(() => JSON.stringify(draft.value) !== baseline.value)
@@ -16,7 +17,7 @@ defineExpose({ dirty })
 const models = computed(() =>
   draftModels(
     draft.value,
-    store.connections.map(c => c.id),
+    connections.value.map(c => c.id),
   ),
 )
 watch(
@@ -49,8 +50,8 @@ async function save() {
     <p v-if="store.currentRealInstance?.brokenConnection" class="inline-info">
       此实例原先使用的连接已删除，请重新选择。
     </p>
-    <p v-if="!store.connections.length" class="inline-info">
-      还没有模型连接。<Button @click="emit('connections')">添加模型连接</Button>
+    <p v-if="!connections.length" class="inline-info">
+      还没有对话模型连接。<Button @click="emit('connections')">添加模型连接</Button>
     </p>
     <template v-else>
       <div class="manage-connection">
@@ -112,7 +113,7 @@ async function save() {
         </div>
       </section>
     </template>
-    <p v-if="store.connections.length && !models" class="muted">为每个启用的位置选择可用连接，并填写模型标识。</p>
+    <p v-if="connections.length && !models" class="muted">为每个启用的位置选择可用连接，并填写模型标识。</p>
     <div class="dialog-actions">
       <Button variant="outline" @click="emit('close')">取消</Button
       ><Button :disabled="store.busy || !models" @click="save">保存配置</Button>

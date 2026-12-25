@@ -16,6 +16,8 @@ export function createE5Worker(directory: string, entry = new URL('./e5-worker.t
       texts: readonly string[],
       query: boolean,
       signal: AbortSignal,
+      batchSize?: number,
+      timeoutMs = 120_000,
     ): Promise<{ tokens: number[][]; vectors: number[][] }> {
       if (closed || signal.aborted) return Promise.reject(new Error('E5 request cancelled'))
       if (pending) return Promise.reject(new Error('E5 worker is busy'))
@@ -50,13 +52,13 @@ export function createE5Worker(directory: string, entry = new URL('./e5-worker.t
           if (reply.error || !reply.result) reject(new Error('Local E5 request failed'))
           else resolve(reply.result)
         }
-        const timer = setTimeout(abort, 120_000)
+        const timer = setTimeout(abort, timeoutMs)
         pending = { reject, cleanup }
         active.once('message', message)
         active.once('error', failure)
         active.once('exit', exit)
         signal.addEventListener('abort', abort, { once: true })
-        active.postMessage({ texts, query })
+        active.postMessage({ texts, query, batchSize })
       })
     },
     close,

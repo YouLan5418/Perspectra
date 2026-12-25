@@ -1,3 +1,85 @@
+import type { EmbeddingParameters } from '@perspectra/memory-core'
+
+/** Bounds and defaults shared by the Launcher form and the process boundary. */
+export const EMBEDDING_FIELDS = [
+  { key: 'timeoutMs', label: '单次请求超时（毫秒）', min: 100, max: 60000, step: 1, initial: 15000 },
+  { key: 'batchSize', label: '每批文本数', min: 1, max: 128, step: 1, initial: 16 },
+  { key: 'dimensions', label: '输出维度（0 为模型默认）', min: 0, max: 16384, step: 1, initial: 0 },
+  { key: 'probeMs', label: '本机探测超时（毫秒）', min: 100, max: 10000, step: 1, initial: 1200 },
+  { key: 'e5BatchSize', label: 'E5 每批文本数', min: 1, max: 32, step: 1, initial: 8 },
+  { key: 'e5TimeoutMs', label: 'E5 编码超时（毫秒）', min: 1000, max: 300000, step: 1, initial: 120000 },
+  { key: 'passageTokens', label: '记忆分段上限（词元）', min: 16, max: 256, step: 1, initial: 220 },
+  { key: 'queryTokens', label: '查询上限（词元）', min: 16, max: 256, step: 1, initial: 256 },
+  { key: 'semanticMin', label: '最低语义相似度', min: 0, max: 1, step: 0.01, initial: 0.3 },
+  { key: 'semanticLiftMin', label: '最低语义提升', min: 0, max: 1, step: 0.01, initial: 0.3 },
+  { key: 'keywordCoverageMin', label: '最低关键词覆盖率', min: 0, max: 1, step: 0.01, initial: 0.15 },
+  { key: 'edgeMin', label: '记忆间语义连边阈值', min: 0, max: 1, step: 0.01, initial: 0.8 },
+  { key: 'attentionThreshold', label: '关注命中阈值', min: 0, max: 1, step: 0.01, initial: 0.82 },
+  { key: 'attentionMs', label: '注意力总时限（毫秒）', min: 500, max: 90000, step: 1, initial: 5000 },
+] as const
+export type EmbeddingSlot = 'memory' | 'attention'
+export function defaultEmbeddingParameters(slot: EmbeddingSlot, local: boolean): EmbeddingParameters {
+  const defaults = Object.fromEntries(EMBEDDING_FIELDS.map(f => [f.key, f.initial])) as Record<
+    (typeof EMBEDDING_FIELDS)[number]['key'],
+    number
+  >
+  if (slot === 'attention') defaults.timeoutMs = 3500
+  return {
+    ...defaults,
+    ollamaEndpoint: 'http://127.0.0.1:11434',
+    ollamaModel: 'embeddinggemma-2:latest',
+    queryPrefix: local ? 'task: search result | query: ' : '',
+    passagePrefix: local ? 'title: none | text: ' : '',
+  }
+}
+
+export function embeddingParameters(slot: EmbeddingSlot, local: boolean, input?: unknown): EmbeddingParameters {
+  const defaults = defaultEmbeddingParameters(slot, local)
+  if (input === undefined) return defaults
+  if (
+    !input ||
+    typeof input !== 'object' ||
+    Array.isArray(input) ||
+    Object.keys(input).some(k => !Object.hasOwn(defaults, k))
+  )
+    throw new TypeError('嵌入高级设置无效。')
+  const options = { ...defaults, ...input }
+  for (const field of EMBEDDING_FIELDS) {
+    const value = options[field.key]
+    if (
+      !Number.isFinite(value) ||
+      value < field.min ||
+      value > field.max ||
+      (field.step === 1 && !Number.isInteger(value))
+    )
+      throw new TypeError(`${field.label}须在 ${field.min}–${field.max} 之间${field.step === 1 ? '且为整数' : ''}。`)
+  }
+  for (const key of ['queryPrefix', 'passagePrefix'] as const)
+    if (typeof options[key] !== 'string' || options[key].length > 512) throw new TypeError('嵌入前缀最多 512 个字符。')
+  if (
+    typeof options.ollamaModel !== 'string' ||
+    !/^[\w./-]+(?::[\w.-]+)?$/.test(options.ollamaModel) ||
+    options.ollamaModel.length > 120
+  )
+    throw new TypeError('请填写有效的 Ollama 模型名。')
+  if (!options.ollamaModel.includes(':')) options.ollamaModel += ':latest'
+  if (typeof options.ollamaEndpoint !== 'string' || !URL.canParse(options.ollamaEndpoint))
+    throw new TypeError('本机 Ollama 地址无效。')
+  const url = new URL(options.ollamaEndpoint)
+  if (
+    !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
+    !['http:', 'https:'].includes(url.protocol) ||
+    url.pathname !== '/' ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  )
+    throw new TypeError('Ollama 只接受本机回环基址，请在「模型接口」配置云端连接。')
+  options.ollamaEndpoint = url.origin
+  return options
+}
+
 /** Local player settings; never change a pack, its rules or committed world facts. */
 export const PLAY_SETTING_FIELDS = [
   { key: 'playerInputCharacters', label: '玩家输入字符上限', default: 2000, min: 100, max: 16000, group: '表达与等待' },

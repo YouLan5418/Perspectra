@@ -73,6 +73,8 @@
 
 桌面 Launcher 提供世界包管理、独立存档实例、多模型连接与按角色选模型。游戏运行时点「打开创作者页面」，可在对话旁核对每个角色收到的观察，定位到对应事件，或查看私有策略、注意力计数和最近决策的模型用量。详见[边玩边检查](docs/current/guides/creator-playtest.md#2-用-launcher-测试)。
 
+在「全局设置 → [嵌入模型](docs/current/guides/player-playtest.md#嵌入模型)」分别选择长期记忆与注意力服务，展开「高级设置」调整参数。长期记忆优先使用本机 Ollama 已安装的 `embeddinggemma-2:latest`，不可用时回退到随包提供的 E5。注意力默认只匹配本地词语。两者都可手动选择 OpenAI 兼容的嵌入接口。选择云端前请确认愿意发送相应文本。
+
 ```powershell
 corepack pnpm@11.7.0 install --frozen-lockfile
 corepack pnpm@11.7.0 launcher:desktop

@@ -187,7 +187,9 @@ async function test(id: string) {
     wide
     :title="editing ? (saved ? '编辑模型连接' : '添加模型连接') : '模型接口'"
     :description="
-      editing ? '连接单独保存。API Key 由 Windows 凭据管理器保管。' : '在这里管理接口，再到每个游玩实例中选择模型。'
+      editing
+        ? '连接单独保存。API Key 由 Windows 凭据管理器保管。'
+        : '在本局模型配置中选择对话模型，在全局「嵌入模型」中选择记忆和注意力使用的接口。'
     "
     @close="emit('close')"
   >
@@ -199,7 +201,8 @@ async function test(id: string) {
             <strong>{{ connection.name }}</strong>
             <small>{{ protocolLabel[connection.protocol] }} · {{ connection.endpoint }}</small>
             <small>{{ store.storedKeys.has(connection.id) ? '已保存 API Key' : '未保存 API Key' }}</small>
-            <small>缓存优化：{{ cacheLabel(connection) }} · 命中情况需在游玩中查看</small>
+            <small v-if="connection.endpoint.endsWith('/embeddings')">嵌入专用</small>
+            <small v-else>缓存优化：{{ cacheLabel(connection) }} · 命中情况需在游玩中查看</small>
           </div>
           <div class="connection-actions">
             <Button variant="outline" size="sm" @click="toggle(connection.id)">{{
@@ -216,8 +219,11 @@ async function test(id: string) {
               store.modelLists[connection.id]!.error
             }}</small>
             <small v-else class="muted"
-              >共
-              {{ store.modelLists[connection.id]?.models.length ?? 0 }} 个可用模型（这里只查看，在实例中选择）。</small
+              >共 {{ store.modelLists[connection.id]?.models.length ?? 0 }} 个可用模型。{{
+                connection.endpoint.endsWith('/embeddings')
+                  ? '在「嵌入模型」中选择。'
+                  : '在本局「模型」中选择对话模型。'
+              }}</small
             >
             <Button
               variant="outline"
@@ -245,7 +251,10 @@ async function test(id: string) {
               testing ? '正在测试…' : '测试连接'
             }}</Button>
           </div>
-          <small class="muted">测试会发送一次少量模型请求，不验证游戏所需的结构化输出或缓存命中。</small>
+          <small v-if="connection.endpoint.endsWith('/embeddings')" class="muted"
+            >测试只发送示例文本。要验证自定义前缀和维度，请到「嵌入模型」中测试。</small
+          >
+          <small v-else class="muted">测试会发送一次少量模型请求，不验证游戏所需的结构化输出或缓存命中。</small>
           <p v-if="testNotice" role="status">{{ testNotice }}</p>
         </div>
       </li>
@@ -285,6 +294,9 @@ async function test(id: string) {
         />
       </div>
       <p class="muted">可填写厂商基址或完整请求地址。使用 Google 基址时按所选模型自动补全。请单独填写 API Key。</p>
+      <p v-if="draft.protocol === 'openai'" class="muted">
+        嵌入专用连接可填写 https://服务地址/v1/embeddings。使用 /v1 基址可同时配置对话和嵌入模型。
+      </p>
       <div class="form-field">
         <label for="connection-key">API Key</label>
         <input

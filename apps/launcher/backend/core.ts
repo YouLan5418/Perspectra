@@ -2,6 +2,7 @@ import { extractPack } from './zip-pack.ts'
 import { validateInstalledPack } from '../../host/src/pack-validation.ts'
 import {
   playSettings,
+  embeddingParameters,
   readingPreferences,
   DEFAULT_READING,
   audioPreferences,
@@ -48,6 +49,8 @@ import {
 } from '../../host/src/model-presets.ts'
 import {
   brokenModels,
+  embeddingEndpoint,
+  embeddingPreferences,
   instanceModels,
   listModels,
   migrateModels,
@@ -57,6 +60,7 @@ import {
   storedModels,
   type InstanceModels,
   type ModelConnection,
+  type EmbeddingPreferences,
 } from '../../host/src/model-connections.ts'
 import { FrontendAuthorizations, type FrontendIdentity } from '../../host/src/frontend-authorization.ts'
 import { spawn, type ChildProcess } from 'node:child_process'
@@ -104,6 +108,7 @@ interface Index {
   connections: ModelConnection[]
   lastModels?: InstanceModels
   preferences: {
+    embeddings?: EmbeddingPreferences
     memoryNone?: boolean
     largeText: boolean
     theme?: 'system' | 'light' | 'dark'
@@ -553,6 +558,7 @@ export class LauncherCore {
         'preferences',
       ])
       retain('preferences', preferences, [
+        'embeddings',
         'theme',
         'largeText',
         'reading',
@@ -568,6 +574,7 @@ export class LauncherCore {
         connections,
         ...(lastModels === undefined ? {} : { lastModels }),
         preferences: {
+          ...(preferences.embeddings === undefined ? {} : { embeddings: embeddingPreferences(preferences.embeddings) }),
           ...(preferences.memoryNone === undefined ? {} : { memoryNone: preferences.memoryNone }),
           largeText: preferences.largeText,
           ...(preferences.theme === undefined ? {} : { theme: preferences.theme as 'system' | 'light' | 'dark' }),
@@ -689,6 +696,13 @@ export class LauncherCore {
     const connection = this.#index.connections.find(c => c.id === id)
     if (!connection) throw new Error('模型连接不存在。')
     return connection
+  }
+  #checkEmbeddingUse(id: string) {
+    const selected = this.#index.preferences.embeddings
+    if (
+      [selected?.memory, selected?.attention].some(choice => typeof choice === 'object' && choice.connectionId === id)
+    )
+      throw new Error('此连接正在用于嵌入。请先到「嵌入模型」切换连接并应用，再修改地址或删除。')
   }
   /** New instances take the last saved choice, else the launcher's proposal, else wait for one. */
   #newModels(proposed: unknown, packageId: string): InstanceModels | undefined {
@@ -871,7 +885,9 @@ export class LauncherCore {
         return { packageId: request.packageId, dataUrl: this.#covers[text(request.packageId, '包 ID', 200)] ?? null }
       case 'connection-save': {
         const connection = modelConnection(request.connection)
-        const exists = this.#index.connections.some(c => c.id === connection.id)
+        const exists = this.#index.connections.find(c => c.id === connection.id)
+        if (exists && (exists.endpoint !== connection.endpoint || exists.protocol !== connection.protocol))
+          this.#checkEmbeddingUse(connection.id)
         await this.#save({
           ...this.#index,
           connections: exists
@@ -882,6 +898,7 @@ export class LauncherCore {
       }
       case 'connection-remove': {
         const id = this.#connection(request.connectionId).id
+        this.#checkEmbeddingUse(id)
         await this.#save({ ...this.#index, connections: this.#index.connections.filter(c => c.id !== id) })
         return this.snapshot()
       }
@@ -900,8 +917,26 @@ export class LauncherCore {
         }
       }
       case 'test-model': {
+        const slot = request.slot === 'attention' ? 'attention' : 'memory'
+        if (request.embedding === true && request.connectionId === undefined) {
+          const { testEmbedding } = await import('../../host/src/memory-composition.ts')
+          return testEmbedding({ provider: 'auto', parameters: embeddingParameters(slot, true, request.parameters) })
+        }
         const connection = this.#connection(request.connectionId)
         const model = text(request.model, '模型标识', 120)
+        if (request.embedding === true || connection.endpoint.endsWith('/embeddings')) {
+          if (connection.protocol !== 'openai') throw new Error('请选择 OpenAI 兼容的嵌入接口。')
+          const { testEmbedding } = await import('../../host/src/memory-composition.ts')
+          const apiKey = apiKeys(request.apiKeys)[connection.id]
+          return testEmbedding({
+            parameters: embeddingParameters(slot, false, request.parameters),
+            provider: {
+              endpoint: embeddingEndpoint(connection.endpoint).href,
+              model,
+              ...(apiKey && { apiKey }),
+            },
+          })
+        }
         try {
           await testTextCall(
             {
@@ -1280,6 +1315,9 @@ export class LauncherCore {
           ...this.#index,
           preferences: {
             ...this.#index.preferences,
+            ...(request.embeddings === undefined
+              ? {}
+              : { embeddings: embeddingPreferences(request.embeddings, this.#index.connections) }),
             theme: request.theme as 'system' | 'light' | 'dark',
             ...(request.memoryNone === undefined ? {} : { memoryNone: request.memoryNone }),
             largeText: request.largeText,
@@ -1340,7 +1378,13 @@ export class LauncherCore {
         const packError = this.#details[instance.packageId]?.error
         if (packError) throw new Error(packError)
         if (!instance.models) throw new Error('请先在模型配置中选择模型。')
-        const modelEnv = modelEnvironment(instance.models, this.#index.connections, apiKeys(request.apiKeys))
+        const { embeddings, memoryNone } = this.#index.preferences
+        const modelEnv = modelEnvironment(
+          instance.models,
+          this.#index.connections,
+          apiKeys(request.apiKeys),
+          embeddings && memoryNone ? { ...embeddings, memory: 'e5' } : embeddings,
+        )
         // A stored choice the model's declaration no longer allows is caught here, not when the Launcher opens.
         instanceModels(
           instance.models,

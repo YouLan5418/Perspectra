@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Tokenizer } from '@huggingface/tokenizers'
@@ -20,7 +21,8 @@ import { admit } from './admission.ts'
 import { consolidate, group } from './episodes.ts'
 import { queryProjection } from './queries.ts'
 import { bindActivity, retrievalProjection } from './projections.ts'
-import { buildIndex, recallQuality, type Encode } from './retrieval.ts'
+import { buildIndex, readIndex, recallQuality, type Encode } from './retrieval.ts'
+import { withEmbedding, type EmbeddingTarget } from './embedding.ts'
 import { retainPrefix } from './retain-prefix.ts'
 import { createUtility, type MemoryModel } from './utility.ts'
 import { deliver } from './delivery.ts'
@@ -33,6 +35,7 @@ const OBSERVATIONS_MISSION =
 export interface CoreRuntimeConfig {
   readonly model: MemoryModel
   readonly assetDirectory: string
+  readonly embedding?: EmbeddingTarget
   readonly e5WorkerEntry?: string
   readonly utilityAttemptsFile?: string
 }
@@ -87,6 +90,10 @@ export function reprojectArchive(archive: WorldJsonObject): WorldJsonObject {
 }
 
 export function createCoreRuntime(config: CoreRuntimeConfig): CoreRuntime {
+  const target = config.embedding
+  const parameters = target?.parameters
+  // A switched model or temporary outage must not rewrite a story node. Keep only bounded, scope-keyed rebuilds.
+  const rebuilt = new Map<string, WorldJsonObject>()
   const e5Entry = config.e5WorkerEntry
     ? config.e5WorkerEntry.startsWith('file:')
       ? new URL(config.e5WorkerEntry)
@@ -105,12 +112,12 @@ export function createCoreRuntime(config: CoreRuntimeConfig): CoreRuntime {
       )
       return tokenizer.encode(prefix + ': ' + value).ids.length
     },
-    encode: Encode = async (values, query) => {
+    encodeE5: Encode = async (values, query) => {
       const signal = activeSignal
       if (!signal) throw new Error('Core E5 request has no active signal')
       const current = encoder
       try {
-        return (await current.encode(values, query, signal)).vectors
+        return (await current.encode(values, query, signal, parameters?.e5BatchSize, parameters?.e5TimeoutMs)).vectors
       } catch (error) {
         try {
           await current.close()
@@ -169,8 +176,15 @@ export function createCoreRuntime(config: CoreRuntimeConfig): CoreRuntime {
     validateUnits(data)
     if (!same(data.sources!, original)) throw new Error('Source evidence changed during Core build')
     signal.throwIfAborted()
-    const projected = retrievalProjection(data, value => countTokens(value, 'passage'), rows(input.aliasHistory ?? []))
-    const index = await buildIndex(projected, encode)
+    const projected = retrievalProjection(
+      data,
+      value => countTokens(value, 'passage'),
+      rows(input.aliasHistory ?? []),
+      parameters?.passageTokens,
+    )
+    const index = await withEmbedding(target, signal, encodeE5, (encode, identity) =>
+      buildIndex(projected, encode, identity, parameters),
+    )
     signal.throwIfAborted()
     return {
       archive: data,
@@ -184,8 +198,8 @@ export function createCoreRuntime(config: CoreRuntimeConfig): CoreRuntime {
   const recall = async (input: WorldJsonObject, signal: AbortSignal): Promise<WorldJsonObject> => {
     if (input.deliveryMode !== 'minimal')
       throw new Error(`Unsupported Core delivery mode: ${String(input.deliveryMode ?? 'missing')}`)
+    let index = structuredClone(object(input.index))
     const data = object(input.archive),
-      index = structuredClone(object(input.index)),
       request = object(input.request),
       scope = checkScope(data),
       context = object(request.context)
@@ -202,6 +216,10 @@ export function createCoreRuntime(config: CoreRuntimeConfig): CoreRuntime {
       const pairs = units
         .map((unit, i) => ({ unit, vector: vectors[i]! }))
         .filter(p => p.unit.projectionLevel !== 'observation')
+      if (pairs.length !== units.length) {
+        const hidden = new Set(units.filter(u => u.projectionLevel === 'observation').map(u => u.id))
+        index.links = list(index.links).filter(link => !hidden.has(list(link)[0]) && !hidden.has(list(link)[1]))
+      }
       Object.assign(index, { units: pairs.map(p => p.unit), vectors: pairs.map(p => p.vector) })
     }
     signal.throwIfAborted()
@@ -209,8 +227,59 @@ export function createCoreRuntime(config: CoreRuntimeConfig): CoreRuntime {
         index.retrievalAliases === undefined || index.retrievalAliases === null
           ? undefined
           : object(index.retrievalAliases),
-      query = queryProjection(request, aliases, value => countTokens(value, 'query')),
-      baseline = await recallQuality(index, scope, query, encode)
+      query = queryProjection(request, aliases, value => countTokens(value, 'query'), parameters?.queryTokens)
+    const checked = readIndex(index, query)
+    if (!same(index.sources!, data.sources!)) throw new Error('Index sources differ from archive')
+    const semantic =
+      query.mode !== 'skip' &&
+      checked.units.length > 0 &&
+      !(query.mode === 'entity' && list(query.requiredEntityIds ?? []).length)
+    const baseline = !semantic
+      ? await recallQuality(index, scope, query, encodeE5, parameters, checked)
+      : await withEmbedding(target, signal, encodeE5, async (encode, identity) => {
+          const stats = object(index.stats)
+          const queryVectors = await encode([text(query.semanticQuery)], true)
+          const width = queryVectors[0]!.length
+          if (
+            stats.embeddingModel !== identity.embeddingModel ||
+            stats.revision !== identity.revision ||
+            stats.dimensions !== width ||
+            (stats.passageTokens ?? 220) !== (parameters?.passageTokens ?? 220) ||
+            (stats.edgeMin ?? 0.8) !== (parameters?.edgeMin ?? 0.8)
+          ) {
+            // Re-derive passages from the authorized archive. Never send saved index text or a saved URL to a provider.
+            const key = createHash('sha256')
+              .update(JSON.stringify([data, aliases, input.observations, identity, width]))
+              .digest('hex')
+            let replacement = rebuilt.get(key)
+            if (!replacement) {
+              const history = rows(aliases?.people ?? []).map(person => ({
+                scope,
+                worldSeq: person.knownByWorldSeq!,
+                people: [person],
+              }))
+              const projected = retrievalProjection(
+                data,
+                value => countTokens(value, 'passage'),
+                history,
+                parameters?.passageTokens,
+              )
+              replacement = await buildIndex(
+                input.observations === true ? projected : { ...projected, observations: [] },
+                encode,
+                identity,
+                parameters,
+              )
+              signal.throwIfAborted()
+              if (rebuilt.size >= 4) rebuilt.delete(rebuilt.keys().next().value!)
+              const { sources: _sources, ...cached } = replacement
+              rebuilt.set(key, cached)
+            }
+            index = { ...replacement, sources: data.sources! }
+            return recallQuality(index, scope, query, async () => queryVectors, parameters)
+          }
+          return recallQuality(index, scope, query, async () => queryVectors, parameters, checked)
+        })
     signal.throwIfAborted()
     const admitted = admit(data, index, baseline, request, query),
       budget = input.deliveryBudget === undefined ? { maxItems: 3, maxJsonChars: 4500 } : object(input.deliveryBudget)
@@ -266,6 +335,7 @@ export function createCoreRuntime(config: CoreRuntimeConfig): CoreRuntime {
     async close() {
       if (closed) return
       closed = true
+      rebuilt.clear()
       await close()
     },
   }

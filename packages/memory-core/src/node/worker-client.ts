@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { assertCoreAssets, coreAssetDirectory, coreE5WorkerEntry, coreWorkerEntry } from '../node-paths.ts'
 import type { CoreRuntimeConfig } from './runtime.ts'
+import type { EmbeddingTarget } from './embedding.ts'
 import type { MemoryModel } from './utility.ts'
 
 export type CoreRunner = (input: WorldJsonObject, signal: AbortSignal) => Promise<WorldJsonObject>
@@ -14,6 +15,7 @@ export interface MemoryRunners {
 }
 
 export interface CoreWorkerOptions {
+  readonly embedding?: EmbeddingTarget
   readonly entry?: URL | string
   readonly buildTimeoutMs?: number
   readonly recallTimeoutMs?: number
@@ -86,7 +88,7 @@ export function coreRunner(environment: NodeJS.ProcessEnv = {}, options: CoreWor
 
 /** A lazy, reusable Core thread for recalls; every request carries its own authorized snapshot. */
 export function createCoreWorker(environment: NodeJS.ProcessEnv = {}, options: CoreWorkerOptions = {}) {
-  const config = runtimeConfig(environment),
+  const config = { ...runtimeConfig(environment), ...(options.embedding && { embedding: options.embedding }) },
     entry = options.entry ?? coreWorkerEntry(),
     buildTimeoutMs = positiveTimeout(options.buildTimeoutMs, 600_000, 'build timeout'),
     recallTimeoutMs = positiveTimeout(options.recallTimeoutMs, 120_000, 'recall timeout'),
@@ -237,11 +239,16 @@ export function createCoreWorker(environment: NodeJS.ProcessEnv = {}, options: C
 /** One runner group per memory model; each worker receives only that model's credentials. */
 export function coreRunnerGroups(
   dataDirectory: string,
-  start: (environment: NodeJS.ProcessEnv) => MemoryRunners = environment => {
-    const worker = createCoreWorker(environment)
-    return { recall: worker.run, build: coreRunner(environment), close: worker.close }
-  },
+  start?: (environment: NodeJS.ProcessEnv) => MemoryRunners,
+  embedding?: EmbeddingTarget,
 ) {
+  const open =
+    start ??
+    ((environment: NodeJS.ProcessEnv) => {
+      const options = embedding ? { embedding } : {}
+      const worker = createCoreWorker(environment, options)
+      return { recall: worker.run, build: coreRunner(environment, options), close: worker.close }
+    })
   const groups = new Map<string, MemoryRunners>()
   let closed = false,
     closing: Promise<void> | undefined
@@ -251,7 +258,7 @@ export function coreRunnerGroups(
       const key = JSON.stringify([target.protocol, target.endpoint, target.model, target.apiKey ?? ''])
       let runners = groups.get(key)
       if (runners === undefined) {
-        runners = start({
+        runners = open({
           HCW_LOCAL_MODEL: target.model,
           HCW_LOCAL_ENDPOINT: target.endpoint,
           HCW_MODEL_PROTOCOL: target.protocol,

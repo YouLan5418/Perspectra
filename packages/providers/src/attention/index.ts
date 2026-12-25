@@ -13,6 +13,12 @@ export interface EmbeddingProvider {
 }
 export interface AttentionOptions {
   readonly embedding?: EmbeddingProvider
+  /** Explicit player selection. A retry must score both sides with the same provider. */
+  readonly semanticMatch?: (
+    stage: AbortSignal,
+    score: (provider: EmbeddingProvider) => Promise<number[]>,
+    current: () => boolean,
+  ) => Promise<number[]>
   readonly reviewer?: Pick<ChatProvider, 'decide'>
   readonly embeddingMs?: number
   readonly reviewMs?: number
@@ -73,6 +79,7 @@ function localTerms(text: string) {
 
 export function createAttention({
   embedding,
+  semanticMatch,
   reviewer,
   embeddingMs = 5000,
   reviewMs = 3000,
@@ -93,28 +100,32 @@ export function createAttention({
           normalized.includes(rule.queryText.toLowerCase()) || [...query].filter(word => tokens.has(word)).length >= 2
         )
       })
-      return hits.length
-        ? { status: 'hard' as const, ruleIds: hits.map(rule => rule.sentinelId), candidates: 0 }
-        : { ...empty, status: 'miss' as const }
+      if (hits.length) return { status: 'hard' as const, ruleIds: hits.map(rule => rule.sentinelId), candidates: 0 }
+      if (!semanticMatch) return { ...empty, status: 'miss' as const }
     }
     const tokens = new Set(terms(text))
     const lexical = rules.map(rule => terms(rule.queryText).some(word => tokens.has(word)))
     let candidates: readonly Rule[]
     try {
-      if (embedding) {
+      if (embedding || semanticMatch) {
         const scores = await bounded(signal, embeddingMs, async stage => {
-          const [passage] = await embedding.encode([text], false, stage)
-          stage.throwIfAborted()
-          if (!current()) return []
-          const queries = await embedding.encode(
-            rules.map(r => r.queryText),
-            true,
-            stage,
-          )
-          if (queries.length !== rules.length) throw new Error('Missing query embeddings')
-          return queries.map(q => cosine(passage!, q))
+          const score = async (provider: EmbeddingProvider) => {
+            if (!current()) return []
+            const [passage] = await provider.encode([text], false, stage)
+            stage.throwIfAborted()
+            if (!current()) return []
+            const queries = await provider.encode(
+              rules.map(r => r.queryText),
+              true,
+              stage,
+            )
+            if (queries.length !== rules.length) throw new Error('Missing query embeddings')
+            return queries.map(q => cosine(passage!, q))
+          }
+          return semanticMatch ? semanticMatch(stage, score, current) : score(embedding!)
         })
-        candidates = rules.filter((_, i) => lexical[i] || scores[i]! >= threshold)
+        if (!current() || signal.aborted) return { ...empty, status: 'stale' as const }
+        candidates = rules.filter((_, i) => (reviewer && lexical[i]) || scores[i]! >= threshold)
       } else candidates = rules.filter((_, i) => lexical[i])
     } catch (error) {
       if (!current() || signal.aborted) return { ...empty, status: 'stale' as const }
@@ -125,6 +136,10 @@ export function createAttention({
     if (!candidates.length) return { ...empty, status: 'miss' as const }
     const ids = candidates.map(rule => rule.sentinelId)
     const count = ids.length
+    if (!reviewer)
+      return current() && !signal.aborted
+        ? { status: 'hard' as const, candidates: count, ruleIds: ids }
+        : { ...empty, status: 'stale' as const }
     const request = {
       description: '返回与这条观察直接相关的关注项编号，未命中返回空数组。',
       messages: [

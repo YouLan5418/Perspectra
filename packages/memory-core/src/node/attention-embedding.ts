@@ -11,7 +11,7 @@ export class E5InputTooLongError extends Error {
 
 // Terminating a thread during native ONNX inference can crash sibling sessions on
 // Windows. Keep this cancellable worker in its own process, without Host credentials.
-function open(directory: string) {
+function open(directory: string, batchSize?: number) {
   const entry = coreE5WorkerEntry()
   const args = entry.pathname.endsWith('.ts') ? ['--experimental-transform-types'] : []
   const child = spawn(process.execPath, [...args, fileURLToPath(entry), directory], {
@@ -51,7 +51,7 @@ function open(directory: string) {
       const request = (pending = Promise.withResolvers<number[][]>())
       signal.addEventListener('abort', stop, { once: true })
       try {
-        child.send({ texts, query }, error => {
+        child.send({ texts, query, batchSize }, error => {
           if (error) stop()
         })
         return await request.promise
@@ -62,7 +62,7 @@ function open(directory: string) {
   }
 }
 
-export function createAttentionEmbedding(directory = coreAssetDirectory()) {
+export function createAttentionEmbedding(directory = coreAssetDirectory(), batchSize?: number) {
   if (!hasCoreAssets(directory)) return
   let worker: ReturnType<typeof open> | undefined
   let closed = false
@@ -70,7 +70,7 @@ export function createAttentionEmbedding(directory = coreAssetDirectory()) {
     async encode(texts: readonly string[], query: boolean, signal: AbortSignal) {
       signal.throwIfAborted()
       if (closed) throw new Error('Attention encoder closed')
-      if (!worker?.active) worker = open(directory)
+      if (!worker?.active) worker = open(directory, batchSize)
       return worker.encode(texts, query, signal)
     },
     async close() {

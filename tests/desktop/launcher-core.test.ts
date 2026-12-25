@@ -116,6 +116,75 @@ process.send(existsSync(startup) ? JSON.parse(readFileSync(startup, 'utf8')) : {
   }
 }
 describe('real Launcher metadata and authority boundary', () => {
+  it('tests the selected embedding endpoint with the draft options and never disguises errors as E5 success', async () => {
+    const core = await service()
+    const fetcher = vi.fn()
+    vi.stubGlobal('fetch', fetcher)
+    try {
+      await core.handle({ operation: 'connection-save', connection: local })
+      const request = {
+        operation: 'test-model',
+        embedding: true,
+        slot: 'attention',
+        connectionId: local.id,
+        model: 'vector',
+        apiKeys: { [local.id]: 'fixture-key' },
+        parameters: { dimensions: 2, passagePrefix: 'D ' },
+      }
+      fetcher.mockResolvedValueOnce(Response.json({ data: [{ index: 0, embedding: [1, 0] }] }))
+      expect(await core.handle(request)).toEqual({ message: 'vector 已返回 2 维向量。' })
+      expect(fetcher.mock.calls[0]![0]).toBe('http://127.0.0.1:8046/v1/embeddings')
+      expect(fetcher.mock.calls[0]![1].headers.authorization).toBe('Bearer fixture-key')
+      expect(JSON.parse(fetcher.mock.calls[0]![1].body)).toMatchObject({ dimensions: 2, input: ['D 示例文本'] })
+      fetcher.mockResolvedValueOnce(new Response('private failure', { status: 401 }))
+      await expect(core.handle(request)).rejects.toThrow(/^嵌入接口返回 HTTP 401$/)
+      expect(JSON.stringify(core.snapshot())).not.toContain('fixture-key')
+      await expect(
+        core.handle({
+          operation: 'test-model',
+          embedding: true,
+          parameters: { ollamaEndpoint: 'https://not-local.test' },
+        }),
+      ).rejects.toThrow('回环')
+      expect(fetcher).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.unstubAllGlobals()
+      await core.close()
+    }
+  })
+  it('persists separate embedding choices and launches without leaking keys or silently moving a selected address', async () => {
+    const { core, instanceId, log } = await runningService()
+    const connection = { ...deepseek, endpoint: 'https://example.test/v1/embeddings' }
+    const embeddings = { memory: { connectionId: connection.id, model: 'test-vector' }, attention: 'e5' }
+    const preferences = { operation: 'preferences', theme: 'system', largeText: false, embeddings }
+    try {
+      await core.handle({ operation: 'connection-save', connection })
+      await core.handle(preferences)
+      const reloaded = new LauncherCore(resolve('.'), core.root)
+      await reloaded.initialize()
+      expect(reloaded.snapshot().preferences.embeddings).toEqual(embeddings)
+      await reloaded.close()
+      await expect(
+        core.handle({ operation: 'connection-save', connection: { ...connection, endpoint: 'https://moved.test/v1' } }),
+      ).rejects.toThrow('嵌入')
+      await core.handle({ operation: 'start', instanceId, apiKeys: { [connection.id]: 'PRIVATE_EMBEDDING' } })
+      await core.handle({ operation: 'stop' })
+      const events = await log()
+      expect(events[0].snapshot.models.embeddings).toEqual({
+        memory: { ...embeddings.memory, endpoint: connection.endpoint },
+        attention: 'e5',
+      })
+      expect(JSON.stringify(events)).not.toContain('PRIVATE_EMBEDDING')
+      expect(await readFile(join(core.root, 'launcher.json'), 'utf8')).not.toContain('PRIVATE_EMBEDDING')
+      await core.handle({ ...preferences, memoryNone: true })
+      await core.handle({ operation: 'start', instanceId })
+      await core.handle({ operation: 'stop' })
+      expect((await log()).at(-1).snapshot.models.embeddings).toEqual({ memory: 'e5', attention: 'e5' })
+    } finally {
+      vi.unstubAllEnvs()
+      await core.close()
+    }
+  })
   it('starts the default memory runtime without checking for a Python interpreter', async () => {
     const { core, instanceId } = await runningService()
     vi.stubEnv('HCW_HINDSIGHT_PYTHON', join(core.root, 'missing-python.exe'))

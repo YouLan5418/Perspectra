@@ -4,6 +4,7 @@ import {
   DEFAULT_AUDIO,
   readingPreferences,
   audioPreferences,
+  embeddingParameters,
   type PlaySettings,
   type ReadingPreferences,
   type AudioPreferences,
@@ -29,6 +30,7 @@ import type {
   RolePreset,
   PresetChoice,
   ModelConnection,
+  EmbeddingPreferences,
   InstanceModels,
   PluginManifestInfo,
 } from '../core-types.ts'
@@ -82,6 +84,7 @@ export const useLauncherStore = defineStore('launcher', () => {
   const selectedInstanceId = ref(instances.value[0]?.id ?? '')
   const core = ref<CoreStatus>({ state: 'idle', mode: isTauri() ? 'real' : 'mock' })
   const connections = ref<ModelConnection[]>([])
+  const chatConnections = computed(() => connections.value.filter(c => !c.endpoint.endsWith('/embeddings')))
   /** Which connections have a key in the OS credential store; the keys themselves never reach the page. */
   const storedKeys = ref(new Set<string>())
   const mockKeys = new Map<string, string>()
@@ -92,6 +95,8 @@ export const useLauncherStore = defineStore('launcher', () => {
   const largeText = ref(false)
   const reading = ref({ ...DEFAULT_READING })
   const audio = ref({ ...DEFAULT_AUDIO })
+  const defaultEmbeddings = (): EmbeddingPreferences => ({ memory: 'auto', attention: 'off' })
+  const embeddings = ref<EmbeddingPreferences>(defaultEmbeddings())
   const hostPlugins = ref<HostPluginSettings[]>([])
   const skippedPlugins = ref<NonNullable<CoreSnapshot['skippedPlugins']>>([])
   const pluginManifests = ref<NonNullable<CoreSnapshot['pluginManifests']>>({})
@@ -176,12 +181,12 @@ export const useLauncherStore = defineStore('launcher', () => {
     if (busy.value || running.value || !selectedPackage.value || !name.trim()) return
     if (real) {
       let models: InstanceModels | undefined
-      const first = connections.value[0]
+      const first = chatConnections.value[0]
       // Same rule as Core: a remembered choice only counts while its connection still exists.
       const remembered =
         lastModels.value &&
-        connections.value.some(c => c.id === lastModels.value!.decision.connectionId) &&
-        (!lastModels.value.memory || connections.value.some(c => c.id === lastModels.value!.memory!.connectionId))
+        chatConnections.value.some(c => c.id === lastModels.value!.decision.connectionId) &&
+        (!lastModels.value.memory || chatConnections.value.some(c => c.id === lastModels.value!.memory!.connectionId))
       if (!remembered && first) {
         busy.value = true
         try {
@@ -194,7 +199,7 @@ export const useLauncherStore = defineStore('launcher', () => {
       }
       if (await action('create', { packageId: selectedPackageId.value, name, ...(models ? { models } : {}) })) {
         selectedInstanceId.value = gameInstances.value.at(-1)?.id ?? ''
-        notice.value = connections.value.length
+        notice.value = chatConnections.value.length
           ? '已创建独立实例。'
           : '已创建独立实例；请先在模型设置添加连接，再到模型配置选择模型。'
         // A package's own character presets are offered once per new instance, never applied silently.
@@ -533,6 +538,7 @@ export const useLauncherStore = defineStore('launcher', () => {
     connections.value = snapshot.connections ?? []
     lastModels.value = snapshot.lastModels
     memoryNone.value = snapshot.preferences?.memoryNone ?? false
+    embeddings.value = snapshot.preferences?.embeddings ?? defaultEmbeddings()
     largeText.value = snapshot.preferences?.largeText ?? false
     theme.value = snapshot.preferences?.theme ?? 'system'
     reading.value = snapshot.preferences?.reading ?? { ...DEFAULT_READING }
@@ -748,6 +754,7 @@ export const useLauncherStore = defineStore('launcher', () => {
     nextAudio?: AudioPreferences,
     nextPlugins?: HostPluginSettings[],
     nextMemoryNone?: boolean,
+    nextEmbeddings?: EmbeddingPreferences,
   ) {
     const plugins = nextPlugins === undefined ? undefined : hostPluginSettings(nextPlugins)
     if (
@@ -756,6 +763,7 @@ export const useLauncherStore = defineStore('launcher', () => {
         theme: nextTheme,
         largeText: nextLargeText,
         ...(nextMemoryNone === undefined ? {} : { memoryNone: nextMemoryNone }),
+        ...(nextEmbeddings && { embeddings: nextEmbeddings }),
         ...(nextReading === undefined ? {} : { reading: nextReading }),
         ...(nextAudio === undefined ? {} : { audio: nextAudio }),
         ...(plugins === undefined ? {} : { hostPlugins: plugins }),
@@ -764,11 +772,12 @@ export const useLauncherStore = defineStore('launcher', () => {
       return false
     theme.value = nextTheme
     if (nextMemoryNone !== undefined) memoryNone.value = nextMemoryNone
+    if (nextEmbeddings) embeddings.value = nextEmbeddings
     largeText.value = nextLargeText
     if (nextReading) reading.value = { ...nextReading }
     if (nextAudio) audio.value = { ...nextAudio }
     if (plugins) hostPlugins.value = plugins
-    notice.value = '设置已保存；阅读、音频偏好与插件选择将在下次启动游戏时生效。'
+    notice.value = '设置已保存，下次启动游戏时生效。'
     return true
   }
   /** 设置窗口的草稿；“应用 / 保存”提交，“取消”回到最近一次应用的值。 */
@@ -776,6 +785,19 @@ export const useLauncherStore = defineStore('launcher', () => {
     theme: theme.value,
     largeText: largeText.value,
     memoryNone: memoryNone.value,
+    embeddings: {
+      advanced: {
+        memory: embeddingParameters('memory', embeddings.value.memory === 'auto', embeddings.value.advanced?.memory),
+        attention: embeddingParameters(
+          'attention',
+          embeddings.value.attention === 'auto',
+          embeddings.value.advanced?.attention,
+        ),
+      },
+      memory: typeof embeddings.value.memory === 'string' ? embeddings.value.memory : { ...embeddings.value.memory },
+      attention:
+        typeof embeddings.value.attention === 'string' ? embeddings.value.attention : { ...embeddings.value.attention },
+    },
     reading: { ...reading.value },
     audio: { ...audio.value },
     hostPlugins: hostPlugins.value.map(plugin => ({ ...plugin })),
@@ -814,6 +836,15 @@ export const useLauncherStore = defineStore('launcher', () => {
   }
   async function applyPreferences() {
     const draft = preferencesDraft.value
+    for (const slot of ['memory', 'attention'] as const) {
+      const choice = draft.embeddings[slot]
+      draft.embeddings.advanced[slot] = embeddingParameters(slot, choice === 'auto', draft.embeddings.advanced[slot])
+      if (
+        typeof choice === 'object' &&
+        (!choice.model.trim() || !connections.value.some(c => c.id === choice.connectionId && c.protocol === 'openai'))
+      )
+        throw new Error('请在「嵌入模型」中选择可用的连接并填写模型标识。')
+    }
     if (
       !(await savePreferences(
         draft.theme,
@@ -822,6 +853,7 @@ export const useLauncherStore = defineStore('launcher', () => {
         audioPreferences(draft.audio),
         draft.hostPlugins,
         draft.memoryNone,
+        draft.embeddings,
       ))
     )
       return false
@@ -1071,6 +1103,7 @@ export const useLauncherStore = defineStore('launcher', () => {
     currentRealInstance,
     currentModels,
     connectionName,
+    chatConnections,
     connections,
     storedKeys,
     modelLists,

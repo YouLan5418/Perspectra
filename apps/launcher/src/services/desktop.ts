@@ -70,6 +70,16 @@ export async function testModelConnection(connectionId: string, model: string): 
   })
   return result.message
 }
+export async function testEmbeddingConnection(
+  slot: 'memory' | 'attention',
+  parameters: unknown,
+  target?: { connectionId: string; model: string },
+): Promise<string> {
+  const result = await invoke<{ message: string }>('launcher_request', {
+    request: { operation: 'test-model', embedding: true, slot, parameters, ...target },
+  })
+  return result.message
+}
 export async function listConnectionModels(connectionId: string): Promise<string[]> {
   const result = await invoke<{ models: string[] }>('launcher_request', {
     request: { operation: 'list-models', connectionId },

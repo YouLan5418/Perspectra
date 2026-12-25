@@ -164,6 +164,7 @@ export function queryProjection(
   request: WorldJsonObject,
   aliases: WorldJsonObject | undefined,
   count: (v: string) => number,
+  limit?: number,
 ): WorldJsonObject {
   const context = object(request.context),
     scene = record(context.scene),
@@ -296,7 +297,7 @@ export function queryProjection(
   const chars = contentLength(full),
     low = chars < 2
   if (low) keyword = ''
-  const semantic = low ? { value: '', count: 0, clipped: false } : bounded(full, count)
+  const semantic = low ? { value: '', count: 0, clipped: false } : bounded(full, count, limit)
   return {
     semanticQuery: semantic.value,
     keywordTerms: sorted(lexicalTerms(semantic.clipped ? semantic.value : keyword)),

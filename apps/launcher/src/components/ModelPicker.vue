@@ -7,8 +7,9 @@ import type { ModelTarget } from '../core-types.ts'
 const props = defineProps<{ modelValue: ModelTarget | undefined; label: string; idPrefix: string }>()
 const emit = defineEmits<{ 'update:modelValue': [ModelTarget] }>()
 const store = useLauncherStore()
-const connectionId = computed(() => props.modelValue?.connectionId ?? store.connections[0]?.id ?? '')
-const missing = computed(() => !!connectionId.value && !store.connections.some(c => c.id === connectionId.value))
+const connections = computed(() => store.chatConnections)
+const connectionId = computed(() => props.modelValue?.connectionId ?? connections.value[0]?.id ?? '')
+const missing = computed(() => !!connectionId.value && !connections.value.some(c => c.id === connectionId.value))
 const list = computed(() => store.modelLists[connectionId.value])
 watch(
   connectionId,
@@ -31,7 +32,7 @@ function update(next: Partial<ModelTarget>) {
         @change="update({ connectionId: ($event.target as HTMLSelectElement).value, model: '' })"
       >
         <option v-if="missing" disabled :value="connectionId">连接已移除，请重新选择</option>
-        <option v-for="connection in store.connections" :key="connection.id" :value="connection.id">
+        <option v-for="connection in connections" :key="connection.id" :value="connection.id">
           {{ connection.name }}
         </option>
       </select>

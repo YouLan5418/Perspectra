@@ -8,7 +8,7 @@ import type { DecisionInstance, SeamProvider } from '@perspectra/sdk'
 import { hostPluginSettings, pluginSecretValues } from '../host-plugin-settings.ts'
 import { checkPluginRequirements, PluginRequirementError, requirementMessage } from '../plugin-requirements.ts'
 import { readingPreferences, audioPreferences } from '../play-settings.ts'
-import { environmentRoleModels, runtimeRoleModels } from '../model-connections.ts'
+import { environmentRoleModels, runtimeEmbeddings, runtimeRoleModels } from '../model-connections.ts'
 import { ModelPresets, packPreset } from '../model-presets.ts'
 import { createTrustedFrontendServer, type FrontendPolicy } from './frontend-server.ts'
 import { readFileSync, mkdirSync } from 'node:fs'
@@ -48,15 +48,14 @@ async function main(): Promise<void> {
   const dataDirectory =
     launch.dataDirectory ?? (process.env.HCW_PLAYTEST_DATA_DIRECTORY?.trim() || defaultGameDirectory())
   // Keys stay in this process's memory only; each Core Node worker receives just its own model key.
-  const models = process.env.PERSPECTRA_ROLE_MODELS
-    ? runtimeRoleModels(
-        JSON.parse(process.env.PERSPECTRA_ROLE_MODELS),
-        JSON.parse(process.env.PERSPECTRA_MODEL_KEYS || '{}'),
-      )
-    : environmentRoleModels(process.env)
+  const roles = process.env.PERSPECTRA_ROLE_MODELS ? JSON.parse(process.env.PERSPECTRA_ROLE_MODELS) : undefined
+  const keys = roles ? JSON.parse(process.env.PERSPECTRA_MODEL_KEYS || '{}') : {}
+  const models = roles ? runtimeRoleModels(roles, keys) : environmentRoleModels(process.env)
+  const embeddings = runtimeEmbeddings(roles ?? {}, keys)
   const claimKey = process.env.OPENROUTER_JEV_KEY ?? ''
   delete process.env.OPENROUTER_JEV_KEY
   delete process.env.PERSPECTRA_MODEL_KEYS
+  delete process.env.PERSPECTRA_ROLE_MODELS
   delete process.env.PERSPECTRA_MODEL_API_KEY
   if (packPath === undefined || !isV5SourcePackDirectory(packPath)) {
     throw new Error('请通过 --pack 指定 worldpack-source/v5 世界源目录；旧 Pack 已不再由网页试玩入口运行')
@@ -122,6 +121,7 @@ async function main(): Promise<void> {
             try {
               return memoryComposition!.assembleCoreMemory({
                 models,
+                embedding: embeddings.memory,
                 ...(launch.playSettings === undefined ? {} : { playSettings: launch.playSettings }),
               })
             } catch (error) {
@@ -158,6 +158,7 @@ async function main(): Promise<void> {
       : hostPlugins.seams,
     dataDirectory,
     models,
+    ...(embeddings.attention && { attention: { target: embeddings.attention } }),
     packPath,
     storyNodes: !!process.send,
     ...(launch.playSettings === undefined ? {} : { playSettings: launch.playSettings }),

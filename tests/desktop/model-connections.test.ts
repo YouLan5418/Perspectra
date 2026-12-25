@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   environmentRoleModels,
+  embeddingPreferences,
+  runtimeEmbeddings,
   instanceModels,
   listModels,
   migrateModels,
@@ -34,6 +36,82 @@ const google: ModelConnection = {
 }
 
 describe('model connections', () => {
+  it('round trips per-module advanced options and validates them before starting', () => {
+    const memory = {
+      ollamaEndpoint: 'http://127.0.0.1:8123/',
+      ollamaModel: 'local-embed',
+      batchSize: 2,
+      queryPrefix: '查找 ',
+      passagePrefix: '文档 ',
+      dimensions: 256,
+      semanticLiftMin: 0.12,
+      e5BatchSize: 4,
+    }
+    const attention = { attentionThreshold: 0.7, attentionMs: 4200, timeoutMs: 2100 }
+    const settings = embeddingPreferences({ memory: 'auto', attention: 'e5', advanced: { memory, attention } })
+    const env = modelEnvironment({ decision: { connectionId: id, model: 'chat' } }, [openai], {}, settings)
+    expect(runtimeEmbeddings(JSON.parse(env.PERSPECTRA_ROLE_MODELS), {})).toMatchObject({
+      memory: {
+        provider: 'auto',
+        parameters: { ...memory, ollamaEndpoint: 'http://127.0.0.1:8123', ollamaModel: 'local-embed:latest' },
+      },
+      attention: { provider: 'e5', parameters: attention },
+    })
+    for (const invalid of [
+      { ollamaEndpoint: 'https://remote.test/' },
+      { ollamaEndpoint: 'http://user@localhost:1234/' },
+      { dimensions: -1 },
+      { batchSize: 0 },
+      { e5BatchSize: 1.5 },
+      { queryTokens: 300 },
+      { semanticLiftMin: 1.1 },
+      { apiKey: 'secret' },
+      { passagePrefix: 1 },
+    ])
+      expect(() => embeddingPreferences({ ...settings, advanced: { memory: invalid } })).toThrow()
+  })
+  it('keeps embedding credentials separate, accepts exact endpoints and rejects unsafe or chat-only choices', () => {
+    const dedicated = modelConnection({
+      ...openai,
+      id: '1'.repeat(36),
+      endpoint: 'https://vector.example/v1/embeddings',
+    })
+    expect(modelsListUrl(dedicated).href).toBe('https://vector.example/v1/models')
+    const chat = { decision: { connectionId: id, model: 'chat' } }
+    const selected = { connectionId: dedicated.id, model: 'cloud-embed' }
+    const choices = embeddingPreferences({ memory: selected, attention: { connectionId: id, model: 'local-embed' } }, [
+      openai,
+      dedicated,
+    ])
+    const env = modelEnvironment(
+      chat,
+      [openai, dedicated],
+      { [dedicated.id]: 'PRIVATE_EMBEDDING', unused: 'UNUSED' },
+      choices,
+    )
+    expect(env.PERSPECTRA_ROLE_MODELS).not.toContain('PRIVATE')
+    expect(env.PERSPECTRA_MODEL_KEYS).not.toContain('UNUSED')
+    const roles = JSON.parse(env.PERSPECTRA_ROLE_MODELS),
+      keys = JSON.parse(env.PERSPECTRA_MODEL_KEYS)
+    expect(runtimeEmbeddings(roles, keys)).toMatchObject({
+      memory: { provider: { endpoint: dedicated.endpoint, model: 'cloud-embed', apiKey: 'PRIVATE_EMBEDDING' } },
+      attention: { provider: { endpoint: 'http://127.0.0.1:8046/v1/embeddings', model: 'local-embed' } },
+    })
+    expect(JSON.stringify(runtimeRoleModels(roles, keys))).not.toContain('PRIVATE')
+    expect(runtimeEmbeddings({}, {})).toMatchObject({
+      memory: { provider: 'auto', parameters: { ollamaModel: 'embeddinggemma-2:latest' } },
+      attention: undefined,
+    })
+    expect(() => instanceModels({ decision: selected }, [dedicated], [])).toThrow('嵌入专用')
+    expect(() => embeddingPreferences({ memory: selected, attention: 'off' }, [google])).toThrow()
+    for (const endpoint of [
+      'http://remote.test/v1/embeddings',
+      'https://example.test/v1/embeddings?key=test',
+      'https://key@example.test/v1/embeddings',
+    ])
+      expect(() => modelConnection({ ...dedicated, endpoint })).toThrow()
+    expect(() => embeddingPreferences({ memory: { ...selected, apiKey: 'test' }, attention: 'off' })).toThrow()
+  })
   it('preserves explicit cache settings across the process boundary for decisions only', () => {
     const configured = modelConnection({ ...openai, cacheMode: 'prompt-key' })
     const choices = { decision: { connectionId: id, model: 'fixture' } }

@@ -31,11 +31,12 @@ async function assets(directory: string) {
 }
 
 /** Python len() counts Unicode code points, not UTF-16 code units. Stable ties preserve input order. */
-export function e5Batches(texts: readonly string[]): number[][] {
+export function e5Batches(texts: readonly string[], batchSize = E5_BATCH_SIZE): number[][] {
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 32) throw new Error('Invalid E5 batch size')
   const order = texts.map((_, i) => i)
-  if (texts.length > E5_BATCH_SIZE) order.sort((a, b) => [...texts[b]!].length - [...texts[a]!].length)
+  if (texts.length > batchSize) order.sort((a, b) => [...texts[b]!].length - [...texts[a]!].length)
   const windows: number[][] = []
-  for (let i = 0; i < order.length; i += E5_BATCH_SIZE) windows.push(order.slice(i, i + E5_BATCH_SIZE))
+  for (let i = 0; i < order.length; i += batchSize) windows.push(order.slice(i, i + batchSize))
   return windows
 }
 
@@ -103,9 +104,9 @@ export class NodeE5 {
     )
   }
 
-  async encodeTokens(texts: readonly string[], tokens: readonly number[][]): Promise<number[][]> {
+  async encodeTokens(texts: readonly string[], tokens: readonly number[][], batchSize?: number): Promise<number[][]> {
     const vectors: number[][] = Array.from({ length: texts.length }, () => [])
-    for (const order of e5Batches(texts)) {
+    for (const order of e5Batches(texts, batchSize)) {
       const ids = order.map(i => tokens[i]!)
       const length = Math.max(...ids.map(row => row.length))
       const padded = ids.map(row => [...row, ...Array<number>(length - row.length).fill(1)])

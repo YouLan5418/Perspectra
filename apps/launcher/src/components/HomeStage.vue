@@ -43,7 +43,7 @@ const guide = computed(() => {
   if (pack.value?.validation.status === 'blocked')
     return { text: '编辑世界包', icon: NotebookPen, action: () => store.openEditor(pack.value?.id) }
   if (!instance.value) return { text: '创建实例', icon: Layers, action: () => emit('settings', 'instances') }
-  if (!store.connections.length)
+  if (!store.chatConnections.length)
     return { text: '配置模型连接', icon: Settings2, action: () => emit('settings', 'connections') }
   if (!store.currentModels || store.currentRealInstance?.brokenConnection)
     return { text: '选择游玩模型', icon: Cpu, action: () => emit('settings', 'model') }
@@ -107,13 +107,13 @@ const playLabel = computed(() =>
         <p
           v-if="
             !store.running &&
-            (summary.blockedReason || !store.connections.length) &&
+            (summary.blockedReason || !store.chatConnections.length) &&
             instance &&
             !pack.validation.issues.length
           "
           class="stage-issues"
         >
-          {{ !store.connections.length ? '连接模型后即可游玩，离线创作可直接开始。' : summary.blockedReason }}
+          {{ !store.chatConnections.length ? '连接模型后即可游玩，离线创作可直接开始。' : summary.blockedReason }}
         </p>
         <div v-if="store.running" class="live-actions">
           <span role="status"><span class="pulse-light"></span>游戏运行中</span>
@@ -158,7 +158,7 @@ const playLabel = computed(() =>
         </div>
         <div v-if="instance" class="quick">
           <button title="模型设置" @click="emit('settings', 'model')">
-            <Cpu :size="15" /><span>{{ store.connections.length ? summary.model : '未连接模型' }}</span>
+            <Cpu :size="15" /><span>{{ store.chatConnections.length ? summary.model : '未连接模型' }}</span>
           </button>
           <button
             title="前端权限"
@@ -185,7 +185,7 @@ const playLabel = computed(() =>
             <PanelsTopLeft :size="18" />新建或打开作品
           </button>
           <button class="edit-pack" :disabled="store.busy" @click="emit('settings', 'connections')">
-            <Cpu :size="16" />{{ store.connections.length ? '管理模型连接' : '配置模型连接' }}
+            <Cpu :size="16" />{{ store.chatConnections.length ? '管理模型连接' : '配置模型连接' }}
           </button>
         </div>
       </template>

@@ -15,6 +15,8 @@
 
 本机 2026-10-24 恢复：从保留的 `D:/DeepSeek Harness/Perspectra-0.1.0-test1-win-x64` 只复制完整 `runtime/webview2`、根目录十个 CRT DLL、`runtime/NODE-LICENSE.txt` 和 licenses 内上述三份许可／模型说明到对应缓存；未复制旧游戏内容或实例。WebView2 主程序和 vcruntime140.dll 的微软 Authenticode 状态为 Valid，旧 Node 与本机 Node 的 SHA-256 相同。具体恢复来源、时间与实物版本记在被 Git 忽略的 `.tmp/portable-release-assets/asset-provenance.json`。其他构建机需自行准备相同来源素材，不依赖该本机路径。
 
+发行脚本只从固定清单复制 E5 的六个文件至 `runtime/models/e5-small`。EmbeddingGemma 2 由玩家自行在本机 Ollama 中安装并启动，发布时不复制 Ollama 缓存、个人连接或玩家目录。验收离线回退时应在未运行 Ollama 的环境检查索引实际使用 E5。另见[玩家设置说明](../../docs/current/guides/player-playtest.md#嵌入模型)。
+
 ## 命令
 
 只检查创作 CLI 时，不必先准备 Python、E5、WebView2 和 Tauri EXE：

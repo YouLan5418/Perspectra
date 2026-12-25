@@ -1,4 +1,5 @@
 export { createAttentionEmbedding, E5InputTooLongError } from './node/attention-embedding.ts'
+export { connectEmbedding, withEmbedding, type EmbeddingTarget, type EmbeddingParameters } from './node/embedding.ts'
 export { CoreMemoryAdapter, importCoreArchives } from './core-memory.ts'
 export type { MemoryBuildOptions, MemoryContextBudget } from './core-memory.ts'
 export { CORE_MEMORY_ID, coreMemoryProvider } from './core-provider.ts'

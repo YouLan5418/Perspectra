@@ -76,6 +76,37 @@ it('starts a game without sending any key from the page', async () => {
   await store.startGame()
   expect(bridge.request).toHaveBeenCalledWith('start', { instanceId: 'instance-1' })
 })
+it('keeps embedding drafts independent, validates typed models, and saves connection references only', async () => {
+  const store = useLauncherStore()
+  await store.initialize()
+  store.resetPreferencesDraft()
+  expect(store.preferencesDraft.embeddings).toMatchObject({
+    memory: 'auto',
+    attention: 'off',
+    advanced: {
+      memory: { ollamaModel: 'embeddinggemma-2:latest', passageTokens: 220 },
+      attention: { attentionThreshold: 0.82 },
+    },
+  })
+  store.preferencesDraft.embeddings.memory = { connectionId, model: '' }
+  await expect(store.applyPreferences()).rejects.toThrow('嵌入模型')
+  const embeddings = {
+    memory: { connectionId, model: 'test-vector' },
+    attention: 'e5' as const,
+    advanced: store.preferencesDraft.embeddings.advanced,
+  }
+  store.preferencesDraft.embeddings = embeddings
+  store.preferencesDraft.embeddings.advanced.attention.attentionThreshold = 0.9
+  bridge.request.mockResolvedValue({ ...snapshot(), preferences: { embeddings } })
+  await store.applyPreferences()
+  expect(bridge.request).toHaveBeenCalledWith('preferences', expect.objectContaining({ embeddings }))
+  const draft = store.preferencesDraft.embeddings.memory
+  if (typeof draft === 'string') throw new Error('expected a provider')
+  draft.model = 'other'
+  expect(store.preferencesDirty).toBe(true)
+  store.resetPreferencesDraft()
+  expect(store.preferencesDraft.embeddings).toEqual(embeddings)
+})
 
 it('keeps unavailable packages visible and blocks them without blocking other games', async () => {
   const original = snapshot()

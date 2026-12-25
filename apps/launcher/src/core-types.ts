@@ -12,12 +12,14 @@ export interface PresetChoice extends RolePresetMapping {
 }
 export type {
   ModelConnection,
+  EmbeddingChoice,
+  EmbeddingPreferences,
   ModelTarget,
   DecisionTarget,
   CharacterModels,
   InstanceModels,
 } from '../../host/src/model-connections.ts'
-import type { ModelConnection, InstanceModels } from '../../host/src/model-connections.ts'
+import type { ModelConnection, InstanceModels, EmbeddingPreferences } from '../../host/src/model-connections.ts'
 export type ThinkingLevel = 'off' | 'low' | 'medium' | 'high'
 export interface CoreSnapshot {
   packs: { id: string; version: string; title: string; path: string; hash: string }[]
@@ -53,6 +55,7 @@ export interface CoreSnapshot {
     bundled?: Record<string, PackRolePresets>
   }
   preferences?: {
+    embeddings?: EmbeddingPreferences
     memoryNone?: boolean
     largeText: boolean
     theme?: 'system' | 'light' | 'dark'

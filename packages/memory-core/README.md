@@ -2,7 +2,11 @@
 
 例如角色回忆玩家曾说“明天来喝茶”，宿主只交给它有权知道的来源；Core 提炼经历、整理可修正认识，召回时保留来源类型及反证标记，不把对白当成已裁定的世界事实。
 
-默认实现为 Node.js / TypeScript。记忆构建、E5 索引、召回与交付均在 Node worker 中运行，Host 和 Launcher 不需要 Python。保留现有 `official-memory-core` 接缝、档案结构和宿主授权校验；更换实现会改变运行时身份，不承诺旧运行时存档直接重开，也不放宽身份检查。
+默认实现为 Node.js / TypeScript。记忆构建、向量索引、召回与交付均在 Node worker 中运行，Host 和 Launcher 不需要 Python。保留现有 `official-memory-core` 接缝、档案结构和宿主授权校验；更换实现会改变运行时身份，不承诺旧运行时存档直接重开，也不放宽身份检查。
+
+网页和 Launcher 的游戏入口默认优先使用本机 Ollama 中的 `embeddinggemma-2:latest`，失败时离线回退 E5。直接调用未配置嵌入目标的独立 worker 时仍使用 E5。Launcher 可分别为长期记忆和注意力指定本机模型、E5 或 OpenAI 兼容连接，详见[嵌入模型及高级设置](../../docs/current/guides/player-playtest.md#嵌入模型)。
+
+索引记录实际模型、版本标识、维度、分段上限和语义连边阈值。切换时从已授权档案重新生成所需投影，按档案和模型隔离缓存，避免在同维度的不同向量空间之间计算相似度。临时回退不会改写故事节点。下次正常整理时保存届时使用的索引。索引不保存接口地址或密钥。显式使用外部连接会向该服务发送相关文本。
 
 | 内容 | 位置 |
 | --- | --- |
@@ -11,7 +15,8 @@
 | Node worker 生命周期 | [worker-client.ts](src/node/worker-client.ts) |
 | build / recall / reproject | [runtime.ts](src/node/runtime.ts) |
 | Source / Atom / Episode / Observation | [archive.ts](src/node/archive.ts)、[episodes.ts](src/node/episodes.ts)、[retain-prefix.ts](src/node/retain-prefix.ts) |
-| 本地 E5、检索与交付 | [e5.ts](src/node/e5.ts)、[retrieval.ts](src/node/retrieval.ts)、[admission.ts](src/node/admission.ts)、[delivery.ts](src/node/delivery.ts) |
+| 嵌入选择与离线回退 | [embedding.ts](src/node/embedding.ts)、[e5.ts](src/node/e5.ts) |
+| 检索与交付 | [retrieval.ts](src/node/retrieval.ts)、[admission.ts](src/node/admission.ts)、[delivery.ts](src/node/delivery.ts) |
 | 模型协议传输 | [utility.ts](src/node/utility.ts) |
 | 固定资产与许可证 | [e5-assets.json](e5-assets.json)、[LICENSE-hindsight](LICENSE-hindsight) |
 

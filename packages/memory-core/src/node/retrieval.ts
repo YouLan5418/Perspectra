@@ -2,8 +2,9 @@
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
 import { checkSources, compareText, list, object, rows, same, sourceRef, text } from './archive.ts'
 import { caseFold, lexicalTerms, normalizeWhitespace, sorted } from './queries.ts'
+import { E5, type EmbeddingIdentity, type EmbeddingParameters, type Encode } from './embedding.ts'
 
-export type Encode = (texts: readonly string[], query: boolean) => Promise<number[][]>
+export type { Encode } from './embedding.ts'
 const sum = (v: number[]) => v.reduce((a, b) => a + b, 0)
 export function cosine(a: number[], b: number[]): number {
   let dot = 0,
@@ -55,7 +56,12 @@ function checkLinks(index: WorldJsonObject, units: WorldJsonObject[]): WorldJson
     return value
   })
 }
-export async function buildIndex(projected: WorldJsonObject, encode: Encode): Promise<WorldJsonObject> {
+export async function buildIndex(
+  projected: WorldJsonObject,
+  encode: Encode,
+  identity: EmbeddingIdentity = E5,
+  parameters?: EmbeddingParameters,
+): Promise<WorldJsonObject> {
   const sources = new Map(checkSources(projected).map(s => [text(s.sourceId), s]))
   const units: (WorldJsonObject & { knownTickStart: number; knownTickEnd: number })[] = [
     'facts',
@@ -93,7 +99,7 @@ export async function buildIndex(projected: WorldJsonObject, encode: Encode): Pr
       const candidates = positions
         .filter(p => p.i !== i)
         .map(p => ({ id: p.u.id!, score: cosine(vectors[i]!, vectors[p.i]!) }))
-        .filter(p => p.score >= 0.8)
+        .filter(p => p.score >= (parameters?.edgeMin ?? 0.8))
         .sort((a, b) => b.score - a.score)
         .slice(0, 8)
       for (const c of candidates) links.push([u.id!, c.id, 'semantic', Math.min(1, Math.max(0, c.score)), null])
@@ -126,9 +132,9 @@ export async function buildIndex(projected: WorldJsonObject, encode: Encode): Pr
     vectors,
     links,
     stats: {
-      embeddingModel: 'Xenova/multilingual-e5-small',
-      revision: '761b726',
-      dimensions: 384,
+      ...identity,
+      ...(parameters && { passageTokens: parameters.passageTokens, edgeMin: parameters.edgeMin }),
+      dimensions: vectors[0]?.length ?? (identity === E5 ? 384 : 0),
       semanticEdges: links.filter(e => e[2] === 'semantic').length,
       temporalEdges: links.filter(e => e[2] === 'temporal').length,
       causalEdges: 0,
@@ -136,15 +142,46 @@ export async function buildIndex(projected: WorldJsonObject, encode: Encode): Pr
     },
   }
 }
+export function readIndex(index: WorldJsonObject, query: WorldJsonObject) {
+  const units = checkMapping(index),
+    links = checkLinks(index, units)
+  if (query.mode === 'skip' || !units.length) return { units, links, width: 0, vectors: [] }
+  const vectors = list(index.vectors).map(v => list(v).map(Number))
+  const stats = object(index.stats)
+  const width =
+    (stats.embeddingModel === E5.embeddingModel && stats.revision === E5.revision) || !stats.embeddingModel
+      ? 384
+      : Number(stats.dimensions)
+  if (
+    !Number.isSafeInteger(width) ||
+    width < 1 ||
+    width > 16384 ||
+    (stats.dimensions !== undefined && stats.dimensions !== width) ||
+    vectors.length !== units.length ||
+    vectors.some(v => v.length !== width || !v.every(Number.isFinite))
+  )
+    throw new Error('Invalid embedding matrix')
+  return { units, links, vectors, width }
+}
+
 export async function recallQuality(
   index: WorldJsonObject,
   scope: WorldJsonObject,
   query: WorldJsonObject,
   encode: Encode,
+  {
+    semanticMin,
+    semanticLiftMin,
+    keywordCoverageMin,
+  }: Pick<EmbeddingParameters, 'semanticMin' | 'semanticLiftMin' | 'keywordCoverageMin'> = {
+    semanticMin: 0.3,
+    semanticLiftMin: 0.3,
+    keywordCoverageMin: 0.15,
+  },
+  checked = readIndex(index, query),
 ): Promise<WorldJsonObject> {
   if (!same(index.scope!, scope)) throw new Error('Index scope differs')
-  const units = checkMapping(index),
-    links = checkLinks(index, units),
+  const { units, links, vectors, width } = checked,
     empty = { semantic: [], bm25: [], graph: [], temporal: [] }
   if (query.mode === 'skip' || !units.length)
     return {
@@ -160,12 +197,9 @@ export async function recallQuality(
       indexStats: index.stats!,
       skipReason: query.skipReason ?? null,
     }
-  const vectors = list(index.vectors).map(v => list(v).map(Number))
-  if (vectors.length !== units.length || vectors.some(v => v.length !== 384 || !v.every(Number.isFinite)))
-    throw new Error('Invalid embedding matrix')
   const required = query.mode === 'entity' ? list(query.requiredEntityIds ?? []).map(text) : []
   const qv = required.length ? [] : (await encode([text(query.semanticQuery)], true))[0]!
-  if (!required.length && (qv.length !== 384 || !qv.every(Number.isFinite) || Math.hypot(...qv) === 0))
+  if (!required.length && (qv.length !== width || !qv.every(Number.isFinite) || Math.hypot(...qv) === 0))
     throw new Error('Invalid query embedding')
   const scores = units.map((_, i) => (required.length ? 0 : cosine(vectors[i]!, qv))),
     ordered = [...scores].sort((a, b) => a - b),
@@ -207,7 +241,9 @@ export async function recallQuality(
       matchedTerms: matched,
       relevance: required.length ? Number(objectMatch) : Math.max(coverage, lift),
       accepted:
-        (required.length ? objectMatch : (scores[i]! >= 0.3 && lift >= 0.3) || coverage >= 0.15) &&
+        (required.length
+          ? objectMatch
+          : (scores[i]! >= semanticMin && lift >= semanticLiftMin) || coverage >= keywordCoverageMin) &&
         !(query.mode === 'entity' && same(u.channels ?? [], ['action'])),
     }
   })
@@ -227,7 +263,7 @@ export async function recallQuality(
   }
   const semantic = cap(
       rank(
-        good.filter(i => scores[i]! >= 0.3),
+        good.filter(i => scores[i]! >= semanticMin),
         i => scores[i]!,
       ),
     ),
@@ -239,7 +275,7 @@ export async function recallQuality(
     ),
     seeds = cap(
       rank(
-        good.filter(i => scores[i]! >= 0.3),
+        good.filter(i => scores[i]! >= semanticMin),
         i => scores[i]!,
       ),
       20,
@@ -377,9 +413,9 @@ export async function recallQuality(
     indexStats: index.stats!,
     rawScores: raw,
     thresholds: {
-      semanticMin: 0.3,
-      semanticLiftMin: 0.3,
-      keywordCoverageMin: 0.15,
+      semanticMin,
+      semanticLiftMin,
+      keywordCoverageMin,
       queryBackgroundMedian: background,
       status: 'provisional experimental gate; not calibrated confidence',
     },

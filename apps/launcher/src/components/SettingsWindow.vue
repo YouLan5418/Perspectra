@@ -13,6 +13,7 @@ import {
   FileCog,
   ExternalLink,
   Cable,
+  ScanSearch,
   Palette,
   BookOpen,
   Blocks,
@@ -25,6 +26,7 @@ import { chooseDataDirectory, dataLocation, type DataLocation } from '../service
 import { Button } from './ui/button/index.ts'
 import ConfirmAction from './ConfirmAction.vue'
 import ModelSettingsDialog from './ModelSettingsDialog.vue'
+import EmbeddingSettings from './EmbeddingSettings.vue'
 import PluginSettingsPage from './PluginSettingsPage.vue'
 import SessionSettings from './SessionSettings.vue'
 
@@ -42,6 +44,7 @@ const themes = [
 ] as const
 const categories = [
   { id: 'connections', label: '模型接口', icon: Cable },
+  { id: 'embeddings', label: '嵌入模型', icon: ScanSearch },
   { id: 'appearance', label: '外观', icon: Palette },
   { id: 'reading', label: '阅读、声音与记忆', icon: BookOpen },
   { id: 'plugins', label: '插件', icon: Blocks },
@@ -244,7 +247,7 @@ function onEscape(e: KeyboardEvent) {
               <h2>{{ globalPage.label }}</h2>
             </template>
             <p
-              v-if="store.running && ['connections', 'reading', 'plugins'].includes(category)"
+              v-if="store.running && ['connections', 'embeddings', 'reading', 'plugins'].includes(category)"
               class="settings-running"
               role="status"
             >
@@ -260,7 +263,10 @@ function onEscape(e: KeyboardEvent) {
               </button>
               <ModelSettingsDialog ref="connectionEditor" :open="true" @close="cancel" />
             </div>
-            <template v-if="category === 'appearance'">
+            <template v-if="category === 'embeddings'">
+              <EmbeddingSettings @connections="navigate('connections')" />
+            </template>
+            <template v-else-if="category === 'appearance'">
               <section class="settings-block">
                 <h4>主题</h4>
                 <div class="themes" role="radiogroup" aria-label="主题">
@@ -292,7 +298,7 @@ function onEscape(e: KeyboardEvent) {
                   ><input
                     v-model="store.preferencesDraft.memoryNone"
                     type="checkbox"
-                  />不使用本地长期记忆（轻量模式）</label
+                  />不使用长期记忆（轻量模式）</label
                 >
                 <p class="muted">
                   下次启动时对所有实例生效。缺少 E5 资源时可开启，角色仅使用近期经历，已有长期档案保留。

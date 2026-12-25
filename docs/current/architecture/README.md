@@ -47,7 +47,7 @@ Perspectra 是以角色为中心的 AI 原生游戏引擎，核心能力与可�
 
 ## 怎样理解这些说明
 
-两个容易混的“Core”：源码网页和 Launcher 启动的游戏默认使用 Node 长期记忆（Core 记忆，`packages/memory-core`，基于 Node worker + `onnxruntime-node` + 本地 E5 资产，无需 Python），缺少本地 E5 资产时直接报错；只有显式加 `--memory-none` 才禁用长期记忆（仅用于离线开发）。“Launcher Core”则是桌面管理后端，与记忆无关。
+源码网页和 Launcher 默认使用 Node 长期记忆（`packages/memory-core`）。向量编码优先使用本机 Ollama 的 EmbeddingGemma 2，内置 E5 提供分词和离线回退，启动仍须备齐 E5 资产。Launcher 可在[嵌入模型](../guides/player-playtest.md#嵌入模型)分别设置记忆与注意力，也可通过轻量模式禁用长期记忆。源码开发时可加 `--memory-none`。Launcher Core 是桌面管理后端，负责传递配置。
 
 ### 可选的角色能力（2026-12-18 核对）
 

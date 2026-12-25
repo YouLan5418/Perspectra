@@ -5,6 +5,7 @@ import { CoreMemoryAdapter, type MemoryBuildOptions, type MemoryContextBudget } 
 import { assertCoreEnvironment, coreRunnerGroups, type CoreRunner, type MemoryRunners } from './node/worker-client.ts'
 
 import { CORE_MEMORY_ID } from './node-paths.ts'
+import type { EmbeddingTarget } from './node/embedding.ts'
 export { CORE_MEMORY_ID } from './node-paths.ts'
 
 /** The play settings Core reads. */
@@ -20,6 +21,7 @@ type MemoryModel = Parameters<ReturnType<typeof coreRunnerGroups>['runnersFor']>
 
 /** Assembled by the entry that holds the model connections, so no plugin ever sees them. */
 export interface CoreProviderOptions {
+  readonly embedding?: EmbeddingTarget
   readonly models: {
     readonly default: { readonly memory: MemoryModel }
     readonly characters: Readonly<Record<string, { readonly memory: MemoryModel }>>
@@ -45,7 +47,7 @@ export function coreMemoryProvider(options: CoreProviderOptions): SeamProvider<M
     identity: { memoryContextBudget: (options.contextBudget ?? null) as WorldJsonObject | null },
     open: async world => {
       const { settings } = options
-      const groups = coreRunnerGroups(world.instanceDirectory, options.runners)
+      const groups = coreRunnerGroups(world.instanceDirectory, options.runners, options.embedding)
       const shared =
         options.run === undefined || options.buildRun === undefined
           ? groups.runnersFor(options.models.default.memory)

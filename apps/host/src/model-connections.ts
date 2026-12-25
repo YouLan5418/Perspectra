@@ -12,6 +12,8 @@ import {
   type PromptCacheMode,
 } from '@perspectra/providers/chat'
 import { randomUUID } from 'node:crypto'
+import type { EmbeddingTarget } from '@perspectra/memory-core'
+import { embeddingParameters, type EmbeddingSlot } from './play-settings.ts'
 
 /** One remembered provider address. Its key lives in the OS credential store, never here. */
 export interface ModelConnection {
@@ -25,6 +27,12 @@ export interface ModelConnection {
 export interface ModelTarget {
   connectionId: string
   model: string
+}
+export type EmbeddingChoice = 'auto' | 'e5' | ModelTarget
+export interface EmbeddingPreferences {
+  memory: EmbeddingChoice
+  attention: 'off' | EmbeddingChoice
+  advanced?: Record<EmbeddingSlot, EmbeddingTarget['parameters']>
 }
 export interface DecisionTarget extends ModelTarget {
   thinkingLevel?: ThinkingLevel
@@ -89,7 +97,10 @@ export function modelConnection(value: unknown): ModelConnection {
     throw new Error('连接名称无效。')
   if (typeof data.endpoint !== 'string' || data.endpoint.length > 4096) throw new Error('接口地址无效。')
   const protocol = providerProtocol(data.protocol)
-  const endpoint = modelEndpoint(data.endpoint, protocol)
+  const endpoint =
+    protocol === 'openai' && /\/embeddings\/*$/.test(data.endpoint)
+      ? embeddingEndpoint(data.endpoint)
+      : modelEndpoint(data.endpoint, protocol)
   const cacheMode = promptCacheMode(data.cacheMode)
   effectivePromptCacheMode(protocol, endpoint, cacheMode)
   return {
@@ -106,7 +117,7 @@ export function modelsListUrl(connection: ModelConnection): URL {
   const url = new URL(connection.endpoint)
   url.pathname =
     connection.protocol === 'openai'
-      ? url.pathname.replace(/\/chat\/completions$/, '/models')
+      ? url.pathname.replace(/\/(?:chat\/completions|embeddings)$/, '/models')
       : connection.protocol === 'anthropic'
         ? url.pathname.replace(/\/messages$/, '/models')
         : url.pathname.replace(/\/models\/[^/]+:generateContent$/, '/models')
@@ -200,6 +211,51 @@ function storedTarget(value: unknown, withThinking: boolean): DecisionTarget {
   }
 }
 
+export function embeddingEndpoint(endpoint: string): URL {
+  const url = new URL(endpoint)
+  if (
+    url.username ||
+    url.password ||
+    url.hash ||
+    url.search ||
+    !(
+      url.protocol === 'https:' ||
+      (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
+    )
+  )
+    throw new Error('嵌入接口请使用不含认证参数的 HTTPS 地址。本机回环地址也可使用 HTTP。')
+  url.pathname = url.pathname.replace(/\/+$/, '').replace(/\/chat\/completions$/, '/embeddings')
+  if (!url.pathname.endsWith('/embeddings')) throw new Error('请选择 OpenAI 兼容的嵌入接口。')
+  return url
+}
+
+export function embeddingPreferences(value: unknown, connections?: readonly ModelConnection[]): EmbeddingPreferences {
+  const data = record(value, '嵌入设置无效。')
+  only(data, ['memory', 'attention', 'advanced'], '嵌入设置包含不支持的字段。')
+  function choice(value: unknown): EmbeddingChoice {
+    if (value === 'auto' || value === 'e5') return value
+    const selected = storedTarget(value, false)
+    if (connections) {
+      const connection = connections.find(c => c.id === selected.connectionId)
+      if (connection?.protocol !== 'openai') throw new Error('请重新选择 OpenAI 兼容的嵌入连接。')
+      embeddingEndpoint(connection.endpoint)
+    }
+    return selected
+  }
+  const advanced = data.advanced === undefined ? undefined : record(data.advanced, '嵌入参数无效。')
+  if (advanced) only(advanced, ['memory', 'attention'], '嵌入参数包含不支持的字段。')
+  return {
+    memory: choice(data.memory),
+    attention: data.attention === 'off' ? 'off' : choice(data.attention),
+    ...(advanced && {
+      advanced: {
+        memory: embeddingParameters('memory', data.memory === 'auto', advanced.memory),
+        attention: embeddingParameters('attention', data.attention === 'auto', advanced.attention),
+      },
+    }),
+  }
+}
+
 /** Shape only: used when loading, so a deleted connection never blocks opening the Launcher. */
 export function storedModels(value: unknown): InstanceModels {
   const data = record(value, '实例模型配置无效。')
@@ -238,6 +294,7 @@ export function instanceModels(
   const check = (target: DecisionTarget) => {
     const connection = connections.find(c => c.id === target.connectionId)
     if (!connection) throw new Error('所选模型连接不存在。')
+    if (connection.endpoint.endsWith('/embeddings')) throw new Error('嵌入专用连接不能用于角色决策或记忆整理。')
     if (
       target.thinkingLevel !== undefined &&
       !supportedThinkingLevels({
@@ -264,7 +321,11 @@ export function brokenModels(models: InstanceModels, connections: readonly Model
     models.memory,
     ...Object.values(models.characters ?? {}).flatMap(c => [c.decision, c.memory]),
   ]
-  return targets.some(target => target !== undefined && !connections.some(c => c.id === target.connectionId))
+  return targets.some(
+    target =>
+      target !== undefined &&
+      !connections.some(c => c.id === target.connectionId && !c.endpoint.endsWith('/embeddings')),
+  )
 }
 
 export interface ResolvedModel {
@@ -326,6 +387,7 @@ export function modelEnvironment(
   models: InstanceModels,
   connections: readonly ModelConnection[],
   apiKeys: Readonly<Record<string, string>>,
+  embeddings?: EmbeddingPreferences,
 ): { PERSPECTRA_ROLE_MODELS: string; PERSPECTRA_MODEL_KEYS: string } {
   const roles = resolveRoleModels(models, connections)
   const used = new Set(
@@ -334,8 +396,47 @@ export function modelEnvironment(
       role.memory.connectionId,
     ]),
   )
+  const resolveEmbedding = (choice: EmbeddingChoice | 'off') => {
+    if (typeof choice === 'string') return choice
+    const connection = connections.find(c => c.id === choice.connectionId)
+    if (connection?.protocol !== 'openai') throw new Error('请重新选择嵌入连接。')
+    used.add(connection.id)
+    return { ...choice, endpoint: embeddingEndpoint(connection.endpoint).href }
+  }
+  const selection = embeddings && {
+    memory: resolveEmbedding(embeddings.memory),
+    attention: resolveEmbedding(embeddings.attention),
+    advanced: embeddings.advanced,
+  }
   const keys = Object.fromEntries([...used].flatMap(id => (apiKeys[id] ? [[id, apiKeys[id]]] : [])))
-  return { PERSPECTRA_ROLE_MODELS: JSON.stringify(roles), PERSPECTRA_MODEL_KEYS: JSON.stringify(keys) }
+  return {
+    PERSPECTRA_ROLE_MODELS: JSON.stringify({ ...roles, embeddings: selection }),
+    PERSPECTRA_MODEL_KEYS: JSON.stringify(keys),
+  }
+}
+
+/** Separate from runtimeRoleModels so the chat providers never receive embedding credentials. */
+export function runtimeEmbeddings(roles: unknown, apiKeys: unknown) {
+  const keys = record(apiKeys, '模型凭证无效。')
+  const value = record(roles, '模型设置无效。').embeddings
+  const data = value === undefined ? { memory: 'auto', attention: 'off' } : record(value, '嵌入设置无效。')
+  const advanced = record(data.advanced ?? {}, '嵌入参数无效。')
+  const target = (slot: EmbeddingSlot): EmbeddingTarget => {
+    const raw = data[slot]
+    const parameters = embeddingParameters(slot, raw === 'auto', advanced[slot])
+    if (raw === 'auto' || raw === 'e5') return { provider: raw, parameters }
+    const item = record(raw, '嵌入模型无效。')
+    const key = typeof item.connectionId === 'string' ? keys[item.connectionId] : undefined
+    return {
+      parameters,
+      provider: {
+        model: modelId(item.model),
+        endpoint: embeddingEndpoint(String(item.endpoint)).href,
+        ...(typeof key === 'string' && key ? { apiKey: key } : {}),
+      },
+    }
+  }
+  return { memory: target('memory'), attention: data.attention === 'off' ? undefined : target('attention') }
 }
 
 /** One fully resolved call target as the game process uses it; the key is only ever held in memory. */

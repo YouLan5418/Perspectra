@@ -11,7 +11,7 @@ const reply = (data: unknown) => {
 }
 let encoder: NodeE5 | undefined
 let busy = false
-async function encode(request: { texts: string[]; query: boolean }) {
+async function encode(request: { texts: string[]; query: boolean; batchSize?: number }) {
   if (busy) {
     reply({ error: 'E5 worker is busy' })
     return
@@ -30,7 +30,7 @@ async function encode(request: { texts: string[]; query: boolean }) {
       reply({ error: 'input_rejected' })
       return
     }
-    const vectors = await encoder.encodeTokens(request.texts, tokens)
+    const vectors = await encoder.encodeTokens(request.texts, tokens, request.batchSize)
     reply({ result: strict ? { vectors } : { tokens, vectors } })
   } catch {
     reply({ error: 'Local E5 request failed; verify frozen assets and native runtime' })
