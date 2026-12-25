@@ -15,10 +15,15 @@ const express = { kind: 'express', ...expression }
 const secret = 'PRIVATE_REASONING'
 const signature = 'cHJpdmF0ZXNpZ25hdHVyZQ=='
 
-async function setup(protocol: ProviderProtocol, mode: ToolProtocolMode | undefined, answer: () => FakeAnswer) {
+async function setup(
+  protocol: ProviderProtocol,
+  mode: ToolProtocolMode | undefined,
+  answer: () => FakeAnswer,
+  model?: string,
+) {
   const server = await startFakeProvider(protocol, answer)
   onTestFinished(server.close)
-  const models = fakeModels(server.endpoint, protocol)
+  const models = fakeModels(server.endpoint, protocol, model)
   const { toolProtocolMode: _fixture, ...target } = models.default.decision
   const inspector = new RequestInspector()
   inspector.configure(true)
@@ -96,6 +101,36 @@ it.each(['legacy_single', 'batch_single'] as const)(
   },
 )
 
+it('keeps the 16-operation limit in the Host when Gemini needs an unbounded array on the wire', async () => {
+  const ops = Array.from({ length: 16 }, () => express)
+  let n = 0
+  const f = await setup(
+    'openai',
+    'batch_single',
+    () => ({ tool: { ops: ++n === 1 ? [...ops, express] : ops } }),
+    'google-vertex/gemini-3.8-flash',
+  )
+  const proposal = await f.decide(false, {
+    mindPolicies: { activeHabits: [{ habitId: 'patrol' }] },
+    turnQueries: [{ name: 'recall_observations', schema: { type: 'object' } }],
+  })
+  expect(f.calls).toHaveLength(2)
+  expect(f.calls[1]!.userText).toContain('1 至 16 项')
+  expect(proposal).toEqual({ abstain: false, ops })
+  for (const { body } of f.calls) {
+    expect(body.tool_choice).toEqual({ type: 'function', function: { name: 'submit_actions' } })
+    const batch = '0.function.parameters.properties.ops'
+    expect(body.tools).not.toHaveProperty(batch + '.maxItems')
+    expect(body.tools).toHaveProperty(batch + '.items.required', ['kind'])
+    const fields = batch + '.items.properties.'
+    expect(body.tools).toHaveProperty(fields + 'parameters.properties.locationId')
+    expect(body.tools).toHaveProperty(fields + 'parameters.properties.targetRef.required', ['kind', 'id'])
+    expect(body.tools).toHaveProperty(fields + 'parameters.properties.definitionRef.required', ['id', 'version'])
+    expect(body.tools).toHaveProperty(fields + 'tool.enum', ['recall_observations'])
+    expect(body.tools).toHaveProperty(fields + 'op.enum', ['retire_habit'])
+  }
+})
+
 it('preserves the one-segment fixed dialogue limit on an activity', async () => {
   const f = await setup('openai', undefined, () => ({ tool: { decision: 'abstain' } }))
   await f.decide(false, {
@@ -106,12 +141,19 @@ it('preserves the one-segment fixed dialogue limit on an activity', async () => 
 })
 
 const unsupported = { status: 400, body: 'multiple tools are not supported' }
-it('uses native calls by default and falls back to a batch on explicit rejection', async () => {
+it('uses native calls by default and falls back to an ordinary Gemini batch on explicit rejection', async () => {
   let n = 0
-  const f = await setup('openai', undefined, () => (++n === 1 ? unsupported : { tool: { ops: [express] } }))
+  const f = await setup(
+    'openai',
+    undefined,
+    () => (++n === 1 ? unsupported : { tool: { ops: [express] } }),
+    'gemini-3.8-flash',
+  )
   expect(await f.decide()).toMatchObject({ ops: [express] })
   expect(f.calls[0]!.body.tool_choice).toBe('auto')
+  expect(f.calls[0]!.body.tools).toHaveProperty('0.function.name', 'express')
   expect(f.calls[1]!.body.tools).toHaveProperty('0.function.parameters.properties.ops')
+  expect(f.calls[1]!.body.tools).not.toHaveProperty('0.function.parameters.properties.ops.maxItems')
   expect(f.spent()).toBe(2)
 })
 

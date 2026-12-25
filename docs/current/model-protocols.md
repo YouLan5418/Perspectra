@@ -73,6 +73,7 @@ DeepSeek 自动不加 user_id（2026-11-07 调整）：例如玩家点“重新�
 
 - 复用现有 ChatCall、授权角色上下文和决策 Schema。适配器只转换请求与响应；perform 仍经过 Host / Rulebook / Event 提交。
 - OpenAI 兼容和 Anthropic 协议使用扁平决策 Schema 生成工具，避免兼容网关把根 `oneOf` 只解释为首个 `abstain` 分支。OpenAI 兼容单工具请求不把对白字符预算用作分段数组上限，固定单段选项仍保留上限。Host 继续按原始角色协议检查输出。
+- 通过 OpenAI 兼容接口调用 Gemini 时，`batch_single` 的普通上下文使用完整交互参数。为避免接口拒绝这类工具定义，发送时省略 `ops.maxItems`。冻结上下文使用编号选项，保留该字段。两种上下文都由 Host 和 Core 校验每批最多 16 项，超限时整批不执行。
 - `native_multi` 通常使用自动工具选择，允许一次返回多个原生调用。DeepSeek 官方接口在关闭思考且使用编号行动时可要求必须调用工具。两种单工具模式只声明 `submit_actions`，OpenAI 兼容一般强制指定该工具，Anthropic 通过提示要求调用并禁用并行，Google 使用 ANY 并限定函数名。
 - 未设置思考强度时请求不含任何思考字段（包括 OpenRouter 的 `reasoning`；pi-ai 默认会写入“关闭”，适配层剥掉），唯一例外是 DeepSeek 思考格式的角色决策沿用 `thinking: disabled`。显式“关闭”由 pi-ai 按协议发送；OpenAI 兼容模型没有声明关闭映射时，适配层补默认 `off: none`，使普通兼容接口收到 `reasoning_effort: none`，目录里的禁用档位与供应商映射仍优先。低、中、高交给 pi-ai 换算，开启思考时输出上限至少提到 8192 / 16384 / 32768。
 - 没有继承到兼容声明的地址，按改造前的请求形状发送：OpenAI 兼容保留 system 角色和位置、用 `max_tokens`、不发 `store`；Anthropic 不发 eager 工具流；缓存字段和标记由连接的缓存适配决定；未知地址的 auto 与显式 passive 不主动添加。

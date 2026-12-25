@@ -16,7 +16,7 @@ it('charges both tool fallbacks to one decision and publishes only the accepted 
     if (JSON.stringify(call.body.tools).includes('"ops"')) return { status: 422, body: 'invalid tool schema' }
     return { tool: { decision: 'publish', segments: [{ type: 'speech', text: '听见了。' }] } }
   })
-  const target = fakeModels(provider.endpoint).default.memory
+  const target = fakeModels(provider.endpoint, 'openai', 'google-vertex/gemini-3.8-flash').default.memory
   const host = await createRoleplayCore({
     dataDirectory,
     packPath: packFixture('cross-scene-activity'),
@@ -34,6 +34,9 @@ it('charges both tool fallbacks to one decision and publishes only the accepted 
   expect(state.transcript.filter(line => line.text === '听见了。')).toHaveLength(1)
   expect(provider.calls).toHaveLength(3)
   expect(JSON.stringify(provider.calls[0]!.body.tools)).toContain('recall_observations')
+  const ops = '0.function.parameters.properties.ops'
+  expect(provider.calls[1]!.body.tools).toHaveProperty(ops + '.items.properties.parameters.properties.choice')
+  expect(provider.calls[1]!.body.tools).toHaveProperty(ops + '.maxItems', 16)
   const detail = host.creatorInspection({ characterId: 'character:companion' }).character!
   expect(detail.mind.decision?.usage).toMatchObject({ logicalDecisions: 1, sends: 3, observedHttpAttempts: 3 })
 })

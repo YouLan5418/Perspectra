@@ -462,8 +462,8 @@ function observingFetch(
 }
 
 // Vertex rejects forced calls that use the publication character budget as an array bound.
-// Only project expression fields, including a narrowed correction. Never rewrite author arguments.
-function singleToolSchema(schema: WorldJsonObject): WorldJsonObject {
+// Project only the decision envelope, including a narrowed correction. Never rewrite author arguments.
+function singleToolSchema(schema: WorldJsonObject, omitOpsLimit = false): WorldJsonObject {
   const fields = { ...objectValue(schema.properties) }
   // On a narrowed repair Vertex can return null for a bare string const.
   for (const key of ['decision', 'actionType']) {
@@ -479,7 +479,12 @@ function singleToolSchema(schema: WorldJsonObject): WorldJsonObject {
   const ops = objectValue(fields.ops)
   const items = objectValue(ops?.items)
   if (before) fields.before = singleToolSchema(before)
-  if (ops && items) fields.ops = { ...ops, items: singleToolSchema(items) }
+  if (ops && items) {
+    const batch = { ...ops }
+    if (omitOpsLimit) delete batch.maxItems
+    batch.items = singleToolSchema(items)
+    fields.ops = batch
+  }
   return schema.properties ? { ...schema, properties: fields } : schema
 }
 
@@ -620,6 +625,10 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
     const enabled = level !== undefined && level !== 'off'
     if (enabled) maximum = Math.max(maximum, THINKING_FLOOR[level])
     const model = callModel({ protocol, endpoint: options.endpoint, model: modelId })
+    // Vertex rejects maxItems: 16 with full interaction references, but accepts numbered choices.
+    // The prompt, Host validator and Core still enforce the original batch size.
+    const omitOpsLimit =
+      prepared.toolProtocolMode === 'batch_single' && !prepared.actionBindings && /(?:^|\/)gemini-/i.test(modelId)
     // Only the non-thinking official DeepSeek endpoint supports this policy here.
     // A custom query using the same name must keep its own semantics.
     const requireNative =
@@ -750,7 +759,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
                     description: prepared.description,
                     schema:
                       protocol === 'openai' && kind === 'character' && !privateCall
-                        ? singleToolSchema(prepared.schema)
+                        ? singleToolSchema(prepared.schema, omitOpsLimit)
                         : prepared.schema,
                   },
                 ],
