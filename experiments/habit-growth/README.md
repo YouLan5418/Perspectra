@@ -36,6 +36,22 @@ node --import tsx experiments/habit-growth/host-study.mjs ordinary address .tmp/
 
 同一组历史先跑对照再跑提示，加入 `--hint-first` 会反转这两个请求的次序。结果按实际请求顺序记录。两次使用的是同一段历史，统计时请分开报告。
 
+## Sola 周月回放
+
+[回放入口](../sola-three-walk/replay-month.mjs)只依赖仓库源码和现有工作区依赖。它在临时 SQLite 世界中恢复三位角色的四周生活，再逐日核对第 29 到 58 天的行动与回执。回放使用记录中的选择，不调用模型。测试自带合成场景，可以在没有历史记录时直接运行。
+
+```powershell
+node --import tsx --test --test-concurrency=1 experiments/sola-three-walk/week.test.js experiments/sola-three-walk/month.test.js
+```
+
+如有同一实验导出的月记录和四周记录，在仓库根目录执行下列命令，将路径替换为自己的文件。首周读取个人愿望组，后续依次读取 `arms.editable.days`、`arms.auto.days` 和 `arms.living.days`。记录可能涉及个人选择，请保存在仓库外。
+
+```powershell
+node --import tsx experiments/sola-three-walk/replay-month.mjs month ../records/month.json ../records/wishes.json ../records/continue.json ../records/learn.json ../records/economy.json
+```
+
+第一个参数应匹配原实验。基础组用 `month`，目标结束唤醒用 `month-watch`，条件习惯用 `month-conditions`，临时习惯与压力用 `month-pressure`。结果包含逐日核对后的摘要和行动来源计数。`calls` 统计从历史记录读取的模型决定次数。摘要不一致或缺少原决定时会停止。
+
 ## 范围与退出
 
 - `route-evidence.mjs` 只从合成场景控制器获得当时的选项和原始决定来源。权威记录只用于程序核对。普通存档不能证明当时的完整菜单和决策来源，禁止直接按 `sourceRole` 从存档推断。
