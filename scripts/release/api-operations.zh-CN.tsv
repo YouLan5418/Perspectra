@@ -1,6 +1,14 @@
+tests-book	读取作品的场景测试清单
+tests-save	保存场景测试
+tests-delete	删除选定的场景测试
+tests-run	运行全部或选定的场景测试
+tests-export	将场景测试导出到新目录
 tables	读取遭遇表、委托表及编辑草稿
 tables-save	合并并保存遭遇表和委托表
 tables-preview	在预览数据中试抽表项
+interactions-draft	读取交互草稿
+interactions-draft-save	保存交互草稿
+interactions-eject	将交互草稿转为可手动编辑的脚本
 interaction-script	读取作品的交互脚本及声明
 interaction-script-save	保存交互脚本
 interaction-script-draft	生成交互脚本草稿
@@ -71,6 +79,9 @@ records	读取世界设定记录
 candidates	获取世界记录的可选引用
 references	检索世界记录引用
 record-save	合并并保存世界记录
+pack-flow	扫描作品流程与引用关系
+place-character	设置角色的开局位置
+location-opening-active	设置地点开局时是否启用
 location-opening-save	保存地点开局设定
 record-assist	调用助手编辑世界记录
 opening	预览开局
@@ -90,7 +101,7 @@ connection-save	新增或更新模型连接
 connection-remove	移除模型连接
 list-models	读取连接可见的模型列表
 thinking-levels	查询指定连接与模型支持的思考档位
-test-model	发送模型连通性测试
+test-model	测试对话模型或使用指定参数测试嵌入模型
 preset-library-add	向启动器预设库添加条目
 preset-library-update	编辑预设库条目
 preset-library-remove	移除预设库条目
@@ -116,7 +127,7 @@ story-fork	从指定节点分支
 create	用游戏包创建实例
 instance-remove	删除指定实例
 play-settings	更新游玩设置
-preferences	更新启动器偏好
+preferences	更新启动器偏好及长期记忆与注意力的嵌入设置
 plugin-inspect	检查原生插件清单
 settings	更新全局模型等设置
 configure	配置游戏实例

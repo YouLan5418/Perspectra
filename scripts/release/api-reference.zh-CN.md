@@ -73,6 +73,7 @@ $view.status
 | --- | --- | --- |
 | `GET /frontend-api/v1/init` | 可加 `?template=default` 强制默认模板 | `{apiVersion,frontend,frontendMode,frontendOrigin,capabilities,view}`；按模板及资源另带 `activityPages,theme,canSave,stageConfig,stageAssets`。 |
 | `GET /frontend-api/v1/view` | 无 | 当前 `PlayerView`。 |
+| `POST /frontend-api/v1/mailbox-read` | `{contactId,messageId}` | 当前活动页须启用短信。将该联系人截至指定来信的全部来信标为已读，返回 `{ids}`。 |
 | `POST /frontend-api/v1/action` | `{requestId,actionId,operation,payload}`，操作为上节列出的 `speak, perform, regenerate, selectCandidate, cancelRegeneration, setPluginControl` | 当前玩家视图。两种 ID 匹配 `^[a-zA-Z0-9:-]{1,100}$`。同一逻辑动作使用同一 actionId 和相同载荷。 |
 | `GET /frontend-api/v1/action` | `?actionId=…` | `{state:'missing'}`、`{state:'pending'}`、`{state:'complete',committed,reply}` 或 `{state:'failed',committed,failure}`。`reply` 只含状态/反馈，当前世界和历史重新读 `view`。 |
 | `GET /frontend-api/v1/events` | 保持连接 | `text/event-stream`。解析 `data:` 后的 JSON。首次 `{type:'snapshot',view}`，之后 `{type:'view-patch',changes}` 或 `{type:'frontend-policy',mode}`。检查间隔 500 ms，每个宿主最多 8 个订阅，超出返回 429。重连从新快照开始。 |
@@ -193,13 +194,15 @@ const status = await response.json()
 | `plugin-secret-set`、`plugin-secret-status` | `pluginId,field,value` 或 `pluginId,fields:string[]` | 设置返回 `{saved:true}`，状态查询返回 `{stored:string[]}`，列出已保存的字段名。 |
 | `connection-key-set`、`connection-key-status` | `connectionId,apiKey` 或 `connectionIds:string[]` | 设置返回 `{saved:true}`，查询返回 `{stored:string[]}`，只列连接标识。 |
 
-模型连接 `ModelConnection` 包含 `id,name,protocol,endpoint,cacheMode?`。端点是完整的 HTTP(S) 请求地址，不含凭据、查询参数和片段。`openai` 结尾为 `/chat/completions`，`anthropic` 为 `/v1/messages`，`google` 为 `/models/<模型>:generateContent`。`ModelTarget` 以 `connectionId,model` 选择模型。决策目标另可指定 `thinkingLevel`，实例可按角色覆盖 `decision` 与 `memory`。可用思考档位和模型列表由本次协议与连接决定；调用启动器 `thinking-levels` / `list-models` 读取。连接密钥由桌面凭据库在实际调用时注入。
+模型连接 `ModelConnection` 包含 `id,name,protocol,endpoint,cacheMode?`。端点是完整的 HTTP(S) 请求地址，不含凭据、查询参数和片段。`openai` 对话接口以 `/chat/completions` 结尾，嵌入专用连接以 `/embeddings` 结尾，`anthropic` 为 `/v1/messages`，`google` 为 `/models/<模型>:generateContent`。`ModelTarget` 以 `connectionId,model` 选择模型。决策目标另可指定 `thinkingLevel`，实例可按角色覆盖 `decision` 与 `memory`。可用思考档位和模型列表由本次协议与连接决定，调用启动器 `thinking-levels` / `list-models` 读取。连接密钥由桌面凭据库在实际调用时注入。
 
-记忆模型连接用于相应的语言模型任务。随包的本地向量检索使用 E5 模型与 ONNX 运行时。启动器本版没有让用户填写其他嵌入模型文件或远程 embeddings 端点的设置。原生插件的 `MemorySlotApi` 是开发者扩展整套记忆服务的接口。手动启动试玩使用 `runtime\node.exe runtime\playtest.mjs --pack <源目录> --data-dir <数据目录>`，按需选择 `--memory-core` 或 `--memory-none`。其他开关和宿主配置见下文。
+实例中的记忆模型负责整理。全局 `preferences.embeddings` 设置长期记忆检索和注意力的向量服务。`memory` 默认 `auto`，优先使用本机 Ollama 已安装的 `embeddinggemma-2:latest`，不可用时回退到随包的 E5。`attention` 默认 `off`，只匹配本地词语。两项均可指定 `auto`、`e5` 或 OpenAI 兼容连接的 `{connectionId,model}`。仅本机回环嵌入地址可使用 HTTP，远程须用 HTTPS。云端会收到相应的查询与记忆片段或观察与关注内容。`advanced.memory` 和 `advanced.attention` 可分别设置服务参数、前缀、维度、批量、时限和阈值。下次启动生效。
+
+原生插件的 `MemorySlotApi` 是开发者扩展整套记忆服务的接口。手动启动试玩使用 `runtime\node.exe runtime\playtest.mjs --pack <源目录> --data-dir <数据目录>`，按需选择 `--memory-core` 或 `--memory-none`。其他开关和宿主配置见下文。
 
 #### 桌面调用与随包运行时
 
-- `connection-save` 的业务载荷为 `{connection:{id,name,protocol,endpoint,cacheMode?}}`。`test-model` 与 `list-models` 使用 `connectionId`，`test-model` 还需 `model`。密钥通过 `connection-key-set` 单独录入。测试成功仅说明端点返回了模型回复。
+- `connection-save` 的业务载荷为 `{connection:{id,name,protocol,endpoint,cacheMode?}}`。`test-model` 与 `list-models` 使用 `connectionId`，`test-model` 还需 `model`。密钥通过 `connection-key-set` 单独录入。测试嵌入可附加 `embedding:true`、`slot` 和 `parameters`。测试本机 Ollama 时省略连接和模型字段，读取参数中的本机地址和模型名。测试仅发示例文本，失败时直接报告错误。
 - `configure` 接收 `{instanceId,models}`。`models.decision` 需要 `{connectionId,model}`，可带 `thinkingLevel`；`models.memory` 可另选连接。切换模型后，可在 `snapshot` 中查看实例的 `needsModel` 和 `brokenConnection`。
 - `runtime/launcher.mjs <私有数据目录>` 是桌面内部的逐行 JSON 后端。stdin 每行一个 `{operation,...}`，stdout 每行一个 `{ok:true,result}` 或 `{ok:false,error}`。Rust 负责凭据存取及系统打开操作。
 - 手动调用发行包的 Node 入口前，PowerShell 可执行 `$env:PERSPECTRA_RUNTIME_ROOT = (Resolve-Path '.\runtime').Path` 以定位随包 worker 与模型。`worldpack.cmd` 自动设置此变量。

@@ -36,7 +36,9 @@ async function comparableAsset(path, content) {
   let normalized = '',
     cursor = 0
   for (const match of content.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gu)) {
-    normalized += content.slice(cursor, match.index) + match[0].replace(match[1], await script(match[1]))
+    // Keep literal replacement patterns such as "$&" in the script from reinserting the unminified input.
+    const canonical = await script(match[1])
+    normalized += content.slice(cursor, match.index) + match[0].replace(match[1], () => canonical)
     cursor = match.index + match[0].length
   }
   return normalized + content.slice(cursor)

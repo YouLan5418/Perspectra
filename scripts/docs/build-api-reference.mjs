@@ -319,6 +319,9 @@ const seen = new Map()
 function emitFile(f, full = false) {
   const path = rel(f.fileName)
   if (seen.has(path) && (!full || seen.get(path))) return
+  // The DTO appendix only prints declared types. Dispatchers without any are documented per operation above.
+  const isDataType = n => ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n)
+  if (!full && !f.statements.some(isDataType)) return
   let raw = ''
   program.emit(
     f,
@@ -334,8 +337,7 @@ function emitFile(f, full = false) {
     n =>
       !ts.isImportDeclaration(n) &&
       !ts.isExportDeclaration(n) &&
-      (ts.isInterfaceDeclaration(n) ||
-        ts.isTypeAliasDeclaration(n) ||
+      (isDataType(n) ||
         (full && (n.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword) || ts.isModuleDeclaration(n)))),
   )
   if (!decls.length) return
