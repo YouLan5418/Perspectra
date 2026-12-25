@@ -37,17 +37,24 @@ function priority(
   return called ? (player ? 2 : 1) : 0
 }
 
+// The caller must already hold this observer's grant. A single listener can
+// still be addressed even when the scheduler has no competing roles to rank.
+export function addressPriority(cast: Pick<WorldCast, 'characterNames' | 'playerId'>) {
+  const names = new Map<string, string | null>()
+  for (const [id, name] of cast.characterNames) {
+    if (name) names.set(name, names.has(name) ? null : id)
+  }
+  return (content: WorldJsonObject, id: CharacterId) => priority(content, id, cast.playerId, names)
+}
+
 // Rank only competing local reactions. Never read a global transcript or use the name of
 // a third party to add a listener. Cache scores by observation, not by role, for this scene.
 export function sceneAddressing(round: SchedulerRound, cast?: WorldCast) {
-  const names = new Map<string, string | null>()
-  for (const [id, name] of cast?.characterNames ?? []) {
-    if (name) names.set(name, names.has(name) ? null : id)
-  }
+  const rank = cast && addressPriority(cast)
   const scores = new Map<number, number>()
   return (ids: readonly CharacterId[], pending: (id: CharacterId) => readonly number[]) => {
     const ranks = new Map<CharacterId, number>()
-    if (!cast || ids.length < 2) return ranks
+    if (!rank || ids.length < 2) return ranks
     const needed = new Map<number, CharacterId>()
     for (const id of ids) {
       for (const seq of pending(id)) {
@@ -65,7 +72,7 @@ export function sceneAddressing(round: SchedulerRound, cast?: WorldCast) {
       if (!id) continue
       const value = (event.data as WorldJsonObject).value as WorldJsonObject
       if (value.observerId !== id) continue
-      const score = priority(value.content as WorldJsonObject, id, cast.playerId, names)
+      const score = rank(value.content as WorldJsonObject, id)
       scores.set(seq, score)
       if (score) ranks.set(id, Math.max(ranks.get(id) ?? 0, score))
     }

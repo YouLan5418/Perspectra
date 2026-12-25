@@ -6,22 +6,25 @@ import {
   type KnownStatusEntry,
 } from '@perspectra/sdk/contracts'
 
-type Habit = { actorId: CharacterId; trigger: WorldJsonObject; actionTemplate: WorldJsonObject }
-type Input = {
-  habit: Habit
-  habits: readonly Habit[]
+type Condition = { actorId: CharacterId; trigger: WorldJsonObject }
+type Habit = Condition & { actionTemplate: WorldJsonObject }
+type Context = {
   periodicWindow: (trigger: WorldJsonObject, now: number) => { period: number; open: boolean } | undefined
   now: number
   location: string | undefined
   knownStatus: () => readonly KnownStatusEntry[]
 }
+type Input = Context & { habit: Habit; habits: readonly Habit[] }
 
 const only = (row: object, ...keys: string[]) => Object.keys(row).every(key => keys.includes(key))
 const natural = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
 const text = (value: unknown): value is string => typeof value === 'string' && !!value.trim()
 
 // Windows use logical checkpoint units, independent of storage tick and wall time.
-function windowFor({ trigger }: Habit, { now, periodicWindow }: Input) {
+export function evaluateTrigger(
+  { actorId, trigger }: Condition,
+  { now, periodicWindow, location, knownStatus: known }: Context,
+) {
   const window = periodicWindow(trigger, now)
   const { maxPerCycle = 1, locationId, knownStatus } = trigger
   if (
@@ -41,27 +44,18 @@ function windowFor({ trigger }: Habit, { now, periodicWindow }: Input) {
   return {
     period: window.period,
     maxPerCycle,
-    open: window.open,
-    locationId,
-    knownStatus,
+    timeOnly: !locationId && !knownStatus,
+    applicable:
+      window.open &&
+      (locationId === undefined || locationId === location) &&
+      (!knownStatus ||
+        known().some(
+          row =>
+            row.holderId === actorId &&
+            row.key === knownStatus.key &&
+            hashWorldJson('status', row.value) === hashWorldJson('status', knownStatus.value!),
+        )),
   }
-}
-
-function triggered(input: Input, habit: Habit, window: NonNullable<ReturnType<typeof windowFor>>) {
-  const { actorId } = habit
-  const { open, locationId, knownStatus } = window
-  if (!open || (locationId !== undefined && locationId !== input.location)) return false
-  return (
-    !knownStatus ||
-    input
-      .knownStatus()
-      .some(
-        row =>
-          row.holderId === actorId &&
-          row.key === knownStatus.key &&
-          hashWorldJson('status', row.value) === hashWorldJson('status', knownStatus.value!),
-      )
-  )
 }
 
 function interaction(template: WorldJsonObject) {
@@ -115,16 +109,13 @@ export function moveFootprint({ actorId, actionTemplate }: Habit, origin: string
 export function evaluateHabit(input: Input) {
   const { habit, habits, location } = input
   const { actionTemplate } = habit
-  const window = windowFor(habit, input)
-  if (!window) return
   const { delay = 0 } = actionTemplate
   if (!natural(delay)) return
-  const matches = (other: Habit) => {
-    const w = windowFor(other, input)
-    return w && triggered(input, other, w)
-  }
+  const window = evaluateTrigger(habit, input)
+  if (!window) return
+  const matches = (other: Habit) => other.actorId === habit.actorId && evaluateTrigger(other, input)?.applicable
   const applicable =
-    triggered(input, habit, window) &&
+    window.applicable &&
     (actionTemplate.kind !== 'avoid_place_fallback' ||
       location === actionTemplate.avoidLocationId ||
       habits.some(
@@ -144,8 +135,7 @@ export function evaluateHabit(input: Input) {
   // This proof applies only to a move whose trigger depends on time alone.
   const periodicMove =
     actionTemplate.kind === 'move' &&
-    !window.locationId &&
-    !window.knownStatus &&
+    window.timeOnly &&
     !habits.some(other => other.actionTemplate.kind === 'avoid_place_fallback')
   return {
     period: window.period,

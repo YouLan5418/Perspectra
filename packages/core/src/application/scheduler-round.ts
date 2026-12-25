@@ -1,7 +1,14 @@
 import { retryStimuli } from './attention.ts'
+import { executableHabits, movementActors } from './mind-policy.ts'
 import { projectionOperation } from '../store/projection.ts'
 import { publicationSegments } from '@perspectra/sdk/contracts'
-import { brandId, type CharacterId, type WorldAddress, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import {
+  brandId,
+  isJsonObject,
+  type CharacterId,
+  type WorldAddress,
+  type WorldJsonObject,
+} from '@perspectra/sdk/contracts'
 import type {
   ActivationLimits,
   OpportunityScheduleLimits,
@@ -14,11 +21,79 @@ import type {
   PluginFault,
 } from '@perspectra/sdk'
 import type { WorldStore } from '@perspectra/core/store'
+import { currentLocation } from '@perspectra/core/kernel'
 import type { CharacterTurn, CharacterTurnResult } from './character-turn.ts'
 import { isPluginFault, PluginFaultError } from '@perspectra/core/runtime'
 
 /** Only `run` is used, so a Host may observe which roles are being processed. */
 export type ActivationTurn = Pick<CharacterTurn, 'run'>
+
+// Mount-local scheduling hints only. Never cache message contents or create a
+// second activation. A later eligible turn may receive its own live contact.
+export type SceneContacts = {
+  pending: Map<CharacterId, Set<number>>
+  seen: Set<number>
+  priority: (content: WorldJsonObject, observer: CharacterId) => number
+}
+
+export function rememberContact(
+  contacts: SceneContacts,
+  seq: number,
+  value: WorldJsonObject,
+  hasRoute: (id: CharacterId) => boolean,
+) {
+  const { content, observerId } = value
+  const id = observerId as CharacterId
+  if (
+    !isJsonObject(content) ||
+    content.status !== 'accepted' ||
+    content.actionType !== 'speak' ||
+    contacts.pending.get(id)?.has(seq) ||
+    !contacts.priority(content, id) ||
+    !hasRoute(id)
+  )
+    return
+  if (!contacts.pending.has(id)) contacts.pending.set(id, new Set())
+  contacts.pending.get(id)!.add(seq)
+}
+
+export function pendingContacts(
+  { store, address }: Pick<SchedulerRoundInput, 'store' | 'address'>,
+  id: CharacterId,
+  pending: SceneContacts['pending'],
+  movementOwners?: ReadonlySet<CharacterId>,
+  through = Infinity,
+) {
+  const seqs = pending.get(id)
+  if (!seqs?.size) return []
+  const earlier = [...seqs].filter(seq => seq <= through).sort((a, b) => a - b)
+  const first = earlier[0]
+  if (first === undefined) return []
+  const revoked = store.revokedSources(address)
+  const events = store.readEventPrefix(address)
+  // The usual history survives a withdrawn route. Only an actor still at
+  // risk of automatic movement needs the previous contact as a new stimulus.
+  if (!(movementOwners ?? movementActors(executableHabits({ store, address }, events))).has(id)) return []
+  const place = currentLocation(events, id)
+  if (!place) return []
+  // Returning to the same room does not reopen the original conversation.
+  const departed = new Map<string, number>()
+  for (let i = first; i < events.length; i++) {
+    const row = events[i]!
+    if (row.eventType !== 'character.moved' && row.eventType !== 'character.lifecycle-changed') continue
+    departed.set(String((row.data as WorldJsonObject).characterId), row.seq)
+  }
+  return earlier.filter(seq => {
+    const data = events[seq - 1]?.data
+    if (revoked.has(seq) || !isJsonObject(data) || !isJsonObject(data.value)) return false
+    const { observerId, content } = data.value
+    if (observerId !== id || !isJsonObject(content) || typeof content.actorId !== 'string') return false
+    const speaker = content.actorId
+    return (
+      (departed.get(id) ?? 0) < seq && (departed.get(speaker) ?? 0) < seq && currentLocation(events, speaker) === place
+    )
+  })
+}
 
 export interface ExecutionSchedulerRound extends Omit<SchedulerRound, 'turn'> {
   /** Internal rebinding for settlement reactions, without replaying old autonomous nominations. */
@@ -31,6 +106,7 @@ export interface ExecutionSchedulerRound extends Omit<SchedulerRound, 'turn'> {
 }
 
 export interface SchedulerRoundInput {
+  readonly contacts?: SceneContacts
   readonly validateTurn?: (id: CharacterId, options: SchedulerTurnOptions) => void
   readonly phase?: SchedulerRound['phase']
   readonly activity?: SchedulerRound['activity']
@@ -73,11 +149,19 @@ export function createSchedulerRound(input: SchedulerRoundInput): ExecutionSched
     const head = store.head(address).headSeq
     if (indexed === head) return head
     const events = store.readEventsRange(address, indexed, head, ['observation.upsert', 'observation.remove'])
+    let actors: Set<CharacterId> | undefined
+    const hasRoute = (id: CharacterId) => {
+      actors ??= movementActors(executableHabits(input, store.readEventPrefix(address, head)))
+      return actors.has(id)
+    }
     for (const event of events) {
       const { id, operation } = projectionOperation(event)!
       seen.delete(id)
       if (operation === 'remove') continue
       const data = event.data as WorldJsonObject
+      // An aborted or failed cycle may never reach habit settlement.
+      if (input.contacts && event.seq > input.afterSeq && data.sceneReaction !== false)
+        rememberContact(input.contacts, event.seq, data.value as WorldJsonObject, hasRoute)
       seen.set(id, {
         seq: event.seq,
         value: data.value as WorldJsonObject,
@@ -235,12 +319,26 @@ export function createSchedulerRound(input: SchedulerRoundInput): ExecutionSched
     turn: async (id, options) => {
       input.validateTurn?.(id, options)
       const earlier = delivered.has(id) ? [] : retryStimuli(input.wakeupSources ?? [], id, input.afterSeq)
+      const contacts = input.contacts
+      if (contacts && !delivered.has(id) && input.phase !== 'activity') {
+        for (const seq of pendingContacts(input, id, contacts.pending, undefined, input.afterSeq))
+          if (!contacts.seen.has(seq)) earlier.push(seq)
+      }
       const bound = earlier.length
         ? { ...options, stimulusSeqs: [...new Set([...earlier, ...options.stimulusSeqs])] }
         : options
       const stimulus = stimulusFor(id, bound)
       if (earlier.length) delivered.add(id)
-      return input.turn.run(id, { ...bound, stimulus })
+      const result = await input.turn.run(id, { ...bound, stimulus })
+      if (
+        contacts?.pending.has(id) &&
+        (result.publicationCommitted ||
+          result.controlledCommitted ||
+          result.mindOpsCommitted ||
+          (result.calls && result.status === 'abstained'))
+      )
+        for (const seq of bound.stimulusSeqs) contacts.seen.add(seq)
+      return result
     },
   }
 }

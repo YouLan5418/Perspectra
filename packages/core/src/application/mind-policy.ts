@@ -60,7 +60,7 @@ export type MindPolicyChange =
       readonly outcome: 'completed' | 'blocked'
       readonly note?: string
     }
-  | (Habit & { readonly op: 'upsert_habit' })
+  | (Habit & { readonly op: 'upsert_habit'; readonly automatic?: true })
   | {
       readonly op: 'retire_habit'
       readonly actorId: CharacterId
@@ -71,9 +71,10 @@ export type MindPolicyChange =
     }
 
 // Keep the latest version even after revocation. A retired id is a permanent tombstone.
-type Policy = Habit & {
+type Policy = Extract<MindPolicyChange, { op: 'upsert_habit' }> & {
   status: 'active' | 'retired'
   sourceSeq: number
+  feedbackSeq?: number
   suspension?: { seq: number; since: number; waitingFor?: string } | undefined
   progress?: { cycle: number; completed: number; blocked: boolean; note?: string }
 }
@@ -108,6 +109,8 @@ const policies = foldEvents<Map<CharacterId, Map<string, Policy>>, StoredWorldEv
       habits.set(habitId, {
         ...prior,
         suspension: undefined,
+        // Only changes to the owner's visible feedback need a frozen-context delta.
+        ...((outcome === 'blocked' || prior.progress?.blocked) && { feedbackSeq: event.seq }),
         progress: {
           cycle,
           completed: completed + Number(outcome === 'completed'),
@@ -132,10 +135,22 @@ function visiblePolicies({ store, address }: BranchInput, events: readonly Store
   return [...habits].filter(([, policy]) => !revoked.has(policy.sourceSeq))
 }
 
-export function activeHabits(input: BranchInput, events: readonly StoredWorldEvent[]) {
+// Drafts and older policies without a recorded grant remain visible to their
+// owner, but may neither act nor suppress an authorized route via avoidance.
+export function executableHabits(input: BranchInput, events: readonly StoredWorldEvent[]) {
   const revoked = input.store.revokedSources(input.address)
   return [...policies(events).values()].flatMap(rows =>
-    [...rows.values()].filter(policy => policy.status === 'active' && !revoked.has(policy.sourceSeq)),
+    [...rows.values()].filter(
+      policy => policy.status === 'active' && policy.automatic === true && !revoked.has(policy.sourceSeq),
+    ),
+  )
+}
+
+export function movementActors(habits: readonly Habit[]) {
+  return new Set(
+    habits
+      .filter(h => h.actionTemplate.kind === 'move' || h.actionTemplate.kind === 'avoid_place_fallback')
+      .map(h => h.actorId),
   )
 }
 
@@ -145,25 +160,40 @@ function activeSummaries(habits: ReturnType<typeof visiblePolicies>) {
   )
 }
 
-function decisionSummaries(habits: ReturnType<typeof visiblePolicies>) {
-  return habits.flatMap(([habitId, { status, version, summary, progress }]) =>
-    status === 'active'
-      ? [
-          {
-            habitId,
-            version,
-            summary,
-            ...(progress?.blocked
-              ? { lastBlocked: { cycle: progress.cycle, ...(progress.note ? { note: progress.note } : {}) } }
-              : {}),
-          },
-        ]
-      : [],
-  )
+function decisionSummary({ habitId, version, summary, progress }: Policy) {
+  return {
+    habitId,
+    version,
+    summary,
+    ...(progress?.blocked
+      ? { lastBlocked: { cycle: progress.cycle, ...(progress.note ? { note: progress.note } : {}) } }
+      : {}),
+  }
 }
 
-export function mindContext(input: BranchInput, events: readonly StoredWorldEvent[], actorId: CharacterId) {
-  const activeHabits = decisionSummaries(visiblePolicies(input, events, actorId))
+function decisionSummaries(habits: ReturnType<typeof visiblePolicies>) {
+  return habits.flatMap(([, policy]) => (policy.status === 'active' ? [decisionSummary(policy)] : []))
+}
+
+export function mindContext(
+  input: BranchInput & { lastMoveConflicts?: ReadonlyMap<CharacterId, readonly number[]> },
+  events: readonly StoredWorldEvent[],
+  actorId: CharacterId,
+): {
+  mindPolicies?: {
+    activeHabits: ReturnType<typeof decisionSummaries>
+    activeSentinels?: { sentinelId: string; version: number; summary: string }[]
+  }
+  lastMoveConflict?: string[]
+} {
+  const visible = visiblePolicies(input, events, actorId)
+  const activeHabits = decisionSummaries(visible)
+  // Only the exact, still-authorized versions that tied last time. Keep this
+  // transient fact out of the frozen history and out of everyone's stimuli.
+  const tied = input.lastMoveConflicts?.get(actorId)
+  const lastMoveConflict =
+    tied && visible.flatMap(([id, row]) => (row.status === 'active' && tied.includes(row.sourceSeq) ? [id] : []))
+  const conflict = lastMoveConflict && lastMoveConflict.length > 1 ? { lastMoveConflict } : {}
   const rules = sentinelPolicies(events).get(actorId)?.rules
   // Observation-derived rules belong to the scanner. Only authored defaults are also character context.
   const defaults = rules ? [...rules.values()].filter(rule => !rule.sourceRefs.length && !rule.retired) : []
@@ -172,9 +202,9 @@ export function mindContext(input: BranchInput, events: readonly StoredWorldEven
     const activeSentinels = defaults.flatMap(({ sourceSeq, sentinelId, version, summary }) =>
       revoked.has(sourceSeq) ? [] : [{ sentinelId, version, summary }],
     )
-    if (activeSentinels.length) return { mindPolicies: { activeHabits, activeSentinels } }
+    if (activeSentinels.length) return { mindPolicies: { activeHabits, activeSentinels }, ...conflict }
   }
-  return activeHabits.length ? { mindPolicies: { activeHabits } } : {}
+  return activeHabits.length ? { mindPolicies: { activeHabits }, ...conflict } : {}
 }
 
 function validText(value: unknown): value is string {
@@ -198,7 +228,12 @@ export function reflectionHabits(input: BranchInput, events: readonly StoredWorl
 }
 
 // A stale version is local to one proposal. Source or ownership failures are never rebased.
-export function habitChange({ manifest, events }: WorldRoundSnapshot, revoked: ReadonlySet<number>, proposal: Habit) {
+export function habitChange(
+  { manifest, events }: WorldRoundSnapshot,
+  revoked: ReadonlySet<number>,
+  proposal: Habit,
+  automatic: boolean,
+) {
   const { actorId, habitId, version, summary, trigger, actionTemplate, sourceRefs } = proposal
   if (
     !manifest.characters.some(row => row.characterId === actorId) ||
@@ -210,6 +245,7 @@ export function habitChange({ manifest, events }: WorldRoundSnapshot, revoked: R
   assertObservationSources(events, revoked, actorId, sourceRefs)
   return {
     op: 'upsert_habit' as const,
+    ...(automatic && { automatic: true as const }),
     actorId,
     habitId,
     version,
@@ -241,7 +277,8 @@ export async function upsertHabit(input: ClockInput, proposal: Habit) {
     throw new TypeError('invalid habit proposal')
   return inOrder(input, () =>
     commitMindPolicy(input, snapshot => {
-      const change = habitChange(snapshot, input.store.revokedSources(input.address, snapshot.head.headSeq), copy)
+      // This internal installer receives trusted bindings, never model output.
+      const change = habitChange(snapshot, input.store.revokedSources(input.address, snapshot.head.headSeq), copy, true)
       if (!change) throw new TypeError('retired habit or invalid habit version')
       return change
     }),
@@ -345,13 +382,13 @@ export function mindProjection(
     const row = events[i]!
     if (row.eventType !== mindPolicyEvent) continue
     const change = row.data as MindPolicyChange
-    if (
-      change.actorId !== actorId ||
-      change.op === 'attention' ||
-      change.op === 'habit_result' ||
-      change.op === 'habit_suspended'
-    )
+    if (change.actorId !== actorId || change.op === 'attention' || change.op === 'habit_suspended') continue
+    if (change.op === 'habit_result') {
+      const habit = habits.get(change.habitId)
+      if (habit?.status === 'active' && habit.feedbackSeq === row.seq)
+        changes.push({ sourceSeq: row.seq, value: { op: 'upsert_habit', ...decisionSummary(habit) } })
       continue
+    }
     // A revision may have been written and withdrawn entirely between sends.
     // Its superseded predecessor must not stay active in the frozen baseline.
     if (revoked.has(row.seq)) {
@@ -370,7 +407,7 @@ export function mindProjection(
     })
   }
   return {
-    activeHabits: activeSummaries([...habits]),
+    activeHabits: decisionSummaries([...habits]),
     activeSentinels: [...rules.values()].flatMap(({ sentinelId, version, summary, retired }) =>
       retired ? [] : [{ sentinelId, version, summary }],
     ),

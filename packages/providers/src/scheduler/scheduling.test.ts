@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { brandId, type CharacterId, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import type { SchedulerRound, SchedulerTurnOptions, WorldCast, WorldServices } from '@perspectra/sdk'
-import { officialSchedulerProvider, runOfficialSchedule } from './index.ts'
+import { addressPriority, officialSchedulerProvider, runOfficialSchedule } from './index.ts'
 import type { OpportunityRound } from './opportunity-round.ts'
 
 const ids = ['A', 'B', 'C', 'D'].map(id => brandId(`character:${id}`, 'CharacterId'))
@@ -155,6 +155,23 @@ it.each([true, false])(
     expect(order).toEqual([a, d])
   },
 )
+
+it('distinguishes a single local addressee from a remote message or an ambiguous public name', () => {
+  const priority = addressPriority({
+    ...cast,
+    characterNames: new Map([
+      [a, '小夏'],
+      [b, '小夏'],
+      [c, '林秋'],
+    ]),
+  })
+  const match = (id: CharacterId, speech: WorldJsonObject) => priority(heard(1, id, speech).data.value.content, id)
+  expect(match(c, { text: '林秋，等一下。' })).toBeGreaterThan(0)
+  for (const id of [a, b]) expect(match(id, { text: '小夏，等一下。' })).toBe(0)
+  expect(match(a, { scope: 'private', addresseeIds: [a], text: '稍等。' })).toBeGreaterThan(0)
+  expect(match(c, { scope: 'private', addresseeIds: [a], text: '林秋，等一下。' })).toBe(0)
+  expect(match(c, { scope: 'direct', addresseeIds: [c], text: '稍等。', medium: 'mail' })).toBe(0)
+})
 
 it('orders player calls before NPC calls and ignores another listener’s private message', async () => {
   const events = [

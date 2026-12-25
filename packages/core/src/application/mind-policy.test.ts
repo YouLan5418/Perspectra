@@ -19,9 +19,15 @@ import { CharacterTurn } from './character-turn.ts'
 import { settleHabits } from './habit-execution.ts'
 import { ExecutionModelAccount, withExecutionObservation } from './execution-observation.ts'
 import { actionHandles, finishAction, wakeEnvelopes, observationSource } from './deferred-work.ts'
-import { reserveOrder } from './logical-order.ts'
-import { mindContext, upsertHabit } from './mind-policy.ts'
-import { advanceLogicalTime, executeWorldRound, registerDueEffect } from './world-round-execution.ts'
+import { inOrder, reserveOrder } from './logical-order.ts'
+import { mindContext, mindProjection, upsertHabit } from './mind-policy.ts'
+import {
+  advanceLogicalTime,
+  commitMindPolicy,
+  executeDeferredRound,
+  executeWorldRound,
+  registerDueEffect,
+} from './world-round-execution.ts'
 
 const actorId = brandId('character:npc', 'CharacterId')
 const other = brandId('character:bob', 'CharacterId')
@@ -499,6 +505,7 @@ it('rejects foreign, revoked and omitted evidence, forged identity and malformed
     { ...valid, evidenceSeq: seq - 2 },
     { ...valid, evidenceSeq: seq - 1 },
     { ...valid, actorId: other },
+    { ...valid, automatic: true },
     { ...valid, sourceRefs: [] },
     { ...valid, version: 2 },
     { ...valid, summary: ' ' },
@@ -515,7 +522,7 @@ it('rejects foreign, revoked and omitted evidence, forged identity and malformed
       seq - 1,
     )
   }
-  expect(seen).toHaveLength(10)
+  expect(seen).toHaveLength(11)
   for (const text of seen) expect(JSON.parse(text).evidence.map((row: { seq: number }) => row.seq)).toEqual([seq])
   expect(store.head(address)).toEqual(before)
   await reflect(
@@ -596,6 +603,204 @@ async function local() {
   const position = () => currentLocation(events(), actorId)
   return { ...f, settle, install, events, position, rules }
 }
+
+it('keeps a draft private and inert across a fork until that specific version is authorized', async () => {
+  const { input, address, store, reflect, proposal, settle, position, publish, events } = await local()
+  const draft = { ...proposal, trigger: { ...period, from: 0, until: 10 }, actionTemplate: walk }
+  await reflect(async () => ({ habitProposals: [draft] }))
+  const head = store.head(address)
+  const child = { ...address, branchId: brandId('branch:draft', 'BranchId') }
+  store.forkBranch(address, child, head.headSeq)
+  expect(mindContext(input, events(), actorId).mindPolicies?.activeHabits).toMatchObject([{ habitId: 'walk' }])
+  expect(await settle()).toBe(0)
+  expect(store.head(address)).toEqual(head)
+
+  await publish({ ...observation, data: { ...observation.data, id: 'confirm' } })
+  const evidenceSeq = events().at(-2)!.seq
+  await reflect(async () => ({ habitProposals: [{ ...draft, evidenceSeq, version: 2 }] }), evidenceSeq, 0, true)
+  expect(await settle()).toBe(1)
+  expect(position()).toBe('location:next')
+  expect(await settle({ address: child })).toBe(0)
+  expect(currentLocation(store.readEvents(child), actorId)).toBe('location:room')
+
+  await publish({ ...observation, data: { ...observation.data, id: 'draft-again' } })
+  const next = events().at(-2)!.seq
+  await reflect(
+    async () => ({ habitProposals: [{ ...draft, evidenceSeq: next, version: 3, actionTemplate: take }] }),
+    next,
+  )
+  expect(mindContext(input, events(), actorId).mindPolicies?.activeHabits).toMatchObject([{ version: 3 }])
+  expect(await settle()).toBe(0)
+})
+
+it('excludes draft avoidance from route selection and preserves independent interactions', async () => {
+  const { input, habit, install, proposal, reflect, settle, events, position } = await local()
+  await install(take)
+  await upsertHabit(input, { ...habit, habitId: 'go', trigger: period, actionTemplate: walk })
+  const avoidance = {
+    kind: 'avoid_place_fallback',
+    avoidLocationId: 'location:next',
+    fallbackLocationId: 'location:room',
+  }
+  await reflect(async () => ({
+    habitProposals: [{ ...proposal, habitId: 'avoid', trigger: period, actionTemplate: avoidance }],
+  }))
+  expect(mindContext(input, events(), actorId).mindPolicies?.activeHabits).toHaveLength(3)
+  expect(await settle()).toBe(2)
+  expect(currentEntityState(events(), grant.entityId)?.holderId).toBe(actorId)
+  expect(position()).toBe('location:next')
+})
+
+it('does not execute or keep waiting for a legacy reservation with no recorded authorization', async () => {
+  const { input, habit, events, settle, position } = await local()
+  await inOrder(input, () =>
+    commitMindPolicy(input, () => ({
+      ...habit,
+      op: 'upsert_habit',
+      trigger: period,
+      actionTemplate: { ...walk, delay: 2 },
+    })),
+  )
+  const habitSeq = events().at(-2)!.seq
+  await executeDeferredRound(input, () => ({
+    op: 'start',
+    id: 'old-move',
+    characterId: actorId,
+    habitSeq,
+    sources: habit.sourceRefs,
+    dueAt: 2,
+    fingerprint: hashWorldJson('reservation', { dueAt: 2, sources: habit.sourceRefs }),
+  }))
+  await advanceLogicalTime(input, 2)
+  expect(await settle()).toBe(0)
+  expect(actionHandles(input)).toMatchObject([{ id: 'old-move', status: 'cancelled' }])
+  expect(position()).toBe('location:room')
+})
+
+it('finishes an existing reservation before any newly eligible route', async () => {
+  const { input, install, habit, events, settle, position } = await local()
+  await install({ ...walk, delay: 2 })
+  expect(await settle()).toBe(1)
+  expect(actionHandles(input)).toMatchObject([{ status: 'running' }])
+  await upsertHabit(input, { ...habit, habitId: 'immediate', trigger: period, actionTemplate: walk })
+  const before = events().length
+  expect(await settle()).toBe(0)
+  expect(events()).toHaveLength(before)
+  expect(position()).toBe('location:room')
+  await advanceLogicalTime(input, 2)
+  expect(await settle()).toBe(1)
+  expect(actionHandles(input)).toMatchObject([{ status: 'completed' }])
+  expect(position()).toBe('location:next')
+  expect(events().filter(row => row.eventType === 'character.moved')).toHaveLength(1)
+})
+
+it.each(['out-first', 'back-first', 'delayed'] as const)(
+  'only takes the eligible leg per settlement (%s)',
+  async order => {
+    const { reflect, proposal, input, settle, events, position } = await local()
+    const out = {
+      ...proposal,
+      trigger: { ...period, from: 0, until: 10, locationId: 'location:room' },
+      actionTemplate: { ...walk, delay: order === 'delayed' ? 2 : 0 },
+    }
+    const back = {
+      ...proposal,
+      habitId: 'return',
+      trigger: { ...out.trigger, locationId: 'location:next' },
+      actionTemplate: { kind: 'move', locationId: 'location:room' },
+    }
+    await reflect(
+      async () => ({ habitProposals: order === 'back-first' ? [back, out] : [out, back] }),
+      proposal.evidenceSeq,
+      0,
+      true,
+    )
+    if (order === 'delayed') {
+      expect(await settle()).toBe(1)
+      expect(position()).toBe('location:room')
+      await advanceLogicalTime(input, 2)
+    }
+    expect(await settle()).toBe(1)
+    expect(position()).toBe('location:next')
+    expect(events().filter(e => e.eventType === 'character.moved')).toHaveLength(1)
+    await advanceLogicalTime(input, 3)
+    expect(await settle()).toBe(1)
+    expect(position()).toBe('location:room')
+  },
+)
+
+it('distinguishes a forced relocation from a personal decision, and preserves unrelated item use', async () => {
+  const { input, install, habit, publish, events, settle, position } = await local()
+  await install({ ...walk, locationId: 'location:room' }, { ...period, locationId: 'location:next' })
+  const foreground = {
+    afterSeq: events().length,
+    pending: new Map(),
+    seen: new Set<number>(),
+    conflicts: new Map(),
+    priority: () => 0,
+  }
+  await publish({
+    eventType: 'character.moved',
+    eventVersion: 1,
+    data: {
+      characterId: actorId,
+      fromLocationId: 'location:room',
+      toLocationId: 'location:next',
+    },
+  })
+  expect(await settle({ foreground })).toBe(1)
+  expect(position()).toBe('location:room')
+  await upsertHabit(input, { ...habit, habitId: 'leave', trigger: period, actionTemplate: walk })
+  await upsertHabit(input, { ...habit, habitId: 'take', trigger: period, actionTemplate: take })
+  foreground.afterSeq = events().length
+  await publish({
+    eventType: 'observation.upsert',
+    eventVersion: 1,
+    data: {
+      id: 'addressed',
+      value: {
+        observerId: actorId,
+        content: {
+          actorId: 'character:player',
+          actionType: 'speak',
+          status: 'accepted',
+          speech: { scope: 'scene_public', text: 'NPC，请留步。' },
+        },
+      },
+    },
+  })
+  expect(await settle({ foreground: { ...foreground, priority: () => 2 } })).toBe(1)
+  expect(position()).toBe('location:room')
+  expect(currentEntityState(events(), grant.entityId)?.holderId).toBe(actorId)
+  expect(events().at(-2)?.data).toMatchObject({ habitId: 'take', outcome: 'completed' })
+})
+
+it('projects a blocked habit for its owner in the baseline and suffix, then clears it on success', async () => {
+  const { input, events, settle, install, publish } = await local()
+  await install(walk)
+  const before = events().length
+  const activity = (active: boolean) =>
+    publish({ eventType: 'activity.updated', eventVersion: 1, data: { state: { game: { active } } } })
+  await activity(true)
+  expect(await settle()).toBe(1)
+  const current = () => mindContext(input, events(), actorId).mindPolicies!.activeHabits
+  const blocked = current()
+  expect(blocked).toMatchObject([{ lastBlocked: { cycle: 0 } }])
+  expect(mindProjection(input, events(), actorId, 0).activeHabits).toEqual(blocked)
+  expect(mindProjection(input, events(), actorId, before).changes.map(c => c.value)).toEqual([
+    { op: 'upsert_habit', ...blocked[0] },
+  ])
+  expect(mindProjection(input, events(), other, before).changes).toEqual([])
+  const through = events().length
+  await activity(false)
+  await advanceLogicalTime(input, 10)
+  expect(await settle()).toBe(1)
+  expect(current()[0]).not.toHaveProperty('lastBlocked')
+  expect(mindProjection(input, events(), actorId, through).changes.map(c => c.value)).toEqual([
+    { op: 'upsert_habit', ...current()[0] },
+  ])
+  expect(mindProjection(input, events(), actorId, 0).activeHabits).toEqual(current())
+})
 
 it('skips idle leases but checks the ordered clock and fences an eligible move', async () => {
   const { install, settle, input, leases, address, position } = await local()
@@ -743,9 +948,12 @@ it('checks only self-known status, foreground activity and cooldown across reope
     for (const branch of [address, child]) {
       const clock = { store: reopened, address: branch, leases: new WriterLeaseService(path) }
       try {
+        const view = () => mindProjection(clock, reopened.readEvents(branch), actorId, 0).activeHabits
+        expect(view()).toMatchObject([{ lastBlocked: { cycle: 0 } }])
         expect(await settle({ ...clock, knownStatus })).toBe(0)
         await advanceLogicalTime(clock, 10)
         expect(await settle({ ...clock, knownStatus })).toBe(1)
+        expect(view()[0]).not.toHaveProperty('lastBlocked')
         expect(currentLocation(reopened.readEvents(branch), actorId)).toBe('location:next')
       } finally {
         clock.leases.close()

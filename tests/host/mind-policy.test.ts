@@ -20,10 +20,25 @@ const reason = 'PRIVATE_RETIREMENT_REASON'
 const privateText = /PRIVATE_|mindPolicies|retire_habit/
 const habitId = 'habit:private'
 const visible = { activeHabits: [{ habitId, version: 1, summary }] }
-async function fixture() {
+async function fixture(route?: 'return' | 'leave' | 'deferred' | 'limited' | 'conflict', frozen = false) {
   const root = mkdtempSync(join(tmpdir(), 'policy-host-'))
-  const mode = { retire: true, repair: false }
-  const provider = await startFakeProvider('openai', call => {
+  const mode = {
+    retire: !route,
+    repair: false,
+    defer: route === 'deferred',
+    wait: undefined as (() => Promise<void>) | undefined,
+    fail: false,
+  }
+  let moved = false
+  const provider = await startFakeProvider('openai', async call => {
+    if (JSON.parse(call.userText).context.character.characterId === actorId) {
+      await mode.wait?.()
+      if (mode.fail) return { status: 400 }
+    }
+    if (route === 'return' && !moved && JSON.parse(call.userText).context.character.characterId === actorId) {
+      moved = true
+      return { tool: { decision: 'perform', actionType: 'move', parameters: { locationId: 'location:back-room' } } }
+    }
     if (JSON.parse(call.userText).context.mindPolicies && mode.retire) {
       if (mode.repair) {
         mode.repair = false
@@ -44,6 +59,38 @@ async function fixture() {
       dataDirectory,
       packPath: packFixture('prototype-g1'),
       models: fakeModels(provider.endpoint),
+      ...(route && { habitExecution: {} }),
+      ...(frozen && { frozenContext: { softLimitTokens: 30000 } }),
+      ...(route === 'limited' && { executionBudget: { maxActivations: 1 } }),
+      ...((route === 'deferred' || route === 'limited') && {
+        plugins: {
+          scheduler: {
+            id: 'test:defer',
+            version: '1.0.0',
+            open: async () => ({
+              run: async round => {
+                const seqs = round.observationSeqs(actorId, round.afterSeq, round.headSeq())
+                if (mode.defer || !seqs.length)
+                  return { calls: 0, wave: 0, terminalReason: 'quiescent' as const, activations: [] }
+                const activations = []
+                if (route === 'limited' && !provider.calls.length) {
+                  const stimulusSeqs = round.observationSeqs(friend, round.afterSeq, round.headSeq())
+                  const result = await round.turn(friend, { signal: round.signal, stimulusSeqs, maxCalls: 1 })
+                  activations.push({ characterId: friend, result })
+                }
+                const result = await round.turn(actorId, { signal: round.signal, stimulusSeqs: seqs, maxCalls: 1 })
+                activations.push({ characterId: actorId, result })
+                return {
+                  calls: activations.reduce((n, a) => n + a.result.calls, 0),
+                  wave: 1,
+                  terminalReason: 'quiescent' as const,
+                  activations,
+                }
+              },
+            }),
+          },
+        },
+      }),
     })
     hosts.push(host)
     return host
@@ -71,11 +118,23 @@ async function fixture() {
       habitId,
       version: 1,
       summary,
-      trigger: { event: 'PRIVATE_TRIGGER' },
-      actionTemplate: { name: 'PRIVATE_TEMPLATE' },
+      trigger: route
+        ? { period: 24, locationId: route === 'return' ? 'location:back-room' : 'location:front-room' }
+        : { event: 'PRIVATE_TRIGGER' },
+      actionTemplate: route
+        ? { kind: 'move', locationId: route === 'return' ? 'location:front-room' : 'location:back-room' }
+        : { name: 'PRIVATE_TEMPLATE' },
       sourceRefs: [source],
     }
     await upsertHabit(input, habit)
+    if (route === 'conflict') {
+      await upsertHabit(input, {
+        ...habit,
+        habitId: 'habit:other',
+        summary: 'PRIVATE_OTHER_ROUTE',
+        actionTemplate: { kind: 'move', locationId: 'location:back-room', delay: 2 },
+      })
+    }
     function read(directory = root) {
       const db = new WorldStore({ readOnly: join(directory, 'world.sqlite') })
       try {
@@ -83,6 +142,7 @@ async function fixture() {
         return {
           context: mindContext({ store: db, address }, events, actorId),
           policies: events.filter(e => e.eventType === 'character.mind-policy').map(e => e.data),
+          moves: events.filter(e => e.eventType === 'character.moved').map(e => e.data),
           head: db.head(address),
         }
       } finally {
@@ -95,6 +155,265 @@ async function fixture() {
     store.close()
   }
 }
+
+it.each([false, true])('leaves tied routes for the next ordinary decision of the owner (frozen=%s)', async frozen => {
+  const { host, read, calls, mode } = await fixture('conflict', frozen)
+  await host.processStimulus()
+  await host.processStimulus()
+  expect(calls).toHaveLength(0)
+  expect(read().moves).toHaveLength(0)
+  expect(read().policies).toHaveLength(2)
+  const state = await host.submit('现在几点了？')
+  expect(JSON.stringify(state.transcript)).not.toMatch(privateText)
+  const contexts = calls.map(c => JSON.parse(c.userText).context)
+  expect(contexts.filter(c => c.character.characterId === actorId)).toMatchObject([
+    { lastMoveConflict: [habitId, 'habit:other'] },
+  ])
+  const others = contexts.filter(c => c.character.characterId === friend)
+  expect(others.length).toBeGreaterThan(0)
+  for (const c of others) expect(JSON.stringify(c)).not.toMatch(/lastMoveConflict|PRIVATE_/)
+  expect(read().moves).toHaveLength(0)
+  mode.retire = true
+  await host.submit('那我先去整理行李。')
+  expect(read().policies).toContainEqual(expect.objectContaining({ op: 'retire_habit', habitId }))
+  mode.retire = false
+  const after = calls.length
+  await host.submit('一会儿见。')
+  for (const c of calls.slice(after)) expect(JSON.stringify(c.body)).not.toContain('lastMoveConflict')
+})
+
+it('does not undo a character’s own move during the same settlement', async () => {
+  const { host, read } = await fixture('return')
+  expect((await host.submit('午后了。')).error).toBeFalsy()
+  expect(read().moves).toMatchObject([{ characterId: actorId, toLocationId: 'location:back-room' }])
+  expect(read().policies).toHaveLength(1)
+  await host.processStimulus()
+  expect(read().moves.at(-1)).toMatchObject({ characterId: actorId, toLocationId: 'location:front-room' })
+})
+
+it.each(['leave', 'deferred'] as const)('protects an addressed actor even without a turn (%s)', async route => {
+  const { host, read, calls, mode } = await fixture(route)
+  expect((await host.submit('同行者，等一下好吗？')).error).toBeFalsy()
+  expect(calls.filter(c => JSON.parse(c.userText).context.character.characterId === actorId)).toHaveLength(
+    route === 'leave' ? 1 : 0,
+  )
+  expect(read().moves).toEqual([])
+  expect(read().policies).toHaveLength(1)
+  if (route === 'deferred') {
+    await host.processStimulus()
+    expect(read().moves).toEqual([])
+    expect(calls).toHaveLength(0)
+    mode.defer = false
+    await host.submit('时间还早。')
+    expect(calls).toHaveLength(1)
+    const stimulus = JSON.parse(calls[0]!.userText).context.stimulus
+    expect(stimulus).toMatchObject([
+      { content: { speech: { text: '同行者，等一下好吗？' } } },
+      { content: { speech: { text: '时间还早。' } } },
+    ])
+    expect(read().moves).toEqual([])
+  }
+  await host.processStimulus()
+  expect(read().moves).toMatchObject([{ characterId: actorId, toLocationId: 'location:back-room' }])
+})
+
+it('keeps a pending address when another actor spends the last activation', async () => {
+  const { host, calls, read } = await fixture('limited', true)
+  const first = await host.submit('留守者，同行者，请等一下。')
+  expect(first.debug.execution).toMatchObject({ status: 'budget_exhausted', usedActivations: 1 })
+  expect(calls).toHaveLength(1)
+  expect(JSON.parse(calls[0]!.userText).context.character.characterId).toBe(friend)
+  expect(read().moves).toHaveLength(0)
+  expect(read().policies).toHaveLength(1)
+  const second = await host.submit('我想再确认一件事。')
+  expect(second.error).toBeFalsy()
+  expect(calls).toHaveLength(2)
+  const context = JSON.parse(calls[1]!.userText).context
+  expect(context.character.characterId).toBe(actorId)
+  const addressed = ['留守者，同行者，请等一下。', '我想再确认一件事。']
+  const indices = addressed.map(text => context.history.findIndex((row: unknown) => JSON.stringify(row).includes(text)))
+  expect(indices[0]).toBeGreaterThanOrEqual(0)
+  expect(indices[1]).toBeGreaterThan(indices[0]!)
+  expect(context.stimulus).toEqual([
+    { observation: `context.history[${indices[0]}]` },
+    { observation: `context.history[${indices[1]}]` },
+  ])
+  expect(read().moves).toHaveLength(0)
+  await host.processStimulus()
+  expect(calls).toHaveLength(2)
+  expect(read().moves).toMatchObject([{ characterId: actorId }])
+})
+
+it('delivers distinct missed contacts once each, in order, without scheduling an extra decision', async () => {
+  const { host, read, calls, mode } = await fixture('deferred')
+  await host.submit('同行者，你听见铃声了吗？')
+  await host.submit('同行者，钥匙找到了吗？')
+  expect(read().moves).toHaveLength(0)
+  expect(calls).toHaveLength(0)
+  mode.defer = false
+  await host.submit('现在几点？')
+  expect(calls).toHaveLength(1)
+  const speeches = (index: number) =>
+    JSON.parse(calls[index]!.userText).context.stimulus.map(
+      (s: { content: { speech: { text: string } } }) => s.content.speech.text,
+    )
+  expect(speeches(0)).toEqual(['同行者，你听见铃声了吗？', '同行者，钥匙找到了吗？', '现在几点？'])
+  expect(read().moves).toHaveLength(0)
+  await host.submit('就这样。')
+  expect(speeches(1)).toEqual(['就这样。'])
+  expect(read().moves).toMatchObject([{ characterId: actorId }])
+})
+
+it.each(['interrupted', 'failed'])(
+  'retains a contact when a request is %s, but only until a real decision',
+  async cause => {
+    const { host, mode, read, calls } = await fixture('leave')
+    const started = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>()
+    mode.fail = cause === 'failed'
+    mode.wait = async () => {
+      started.resolve()
+      if (cause === 'interrupted') await release.promise
+    }
+    try {
+      const prior = host.submit('同行者，请等我一下。')
+      await started.promise
+      if (cause === 'failed') expect((await prior).error).toBeTruthy()
+      mode.wait = undefined
+      mode.fail = false
+      const next = await host.submit('我还有话想说。')
+      await prior
+      expect(next.error).toBeFalsy()
+      const mine = calls.map(c => JSON.parse(c.userText).context).filter(c => c.character.characterId === actorId)
+      expect(mine).toHaveLength(2)
+      expect(mine.at(-1).stimulus).toMatchObject([
+        { content: { speech: { text: '同行者，请等我一下。' } } },
+        { content: { speech: { text: '我还有话想说。' } } },
+      ])
+      expect(read().moves).toHaveLength(0)
+      await host.processStimulus()
+      expect(read().moves).toHaveLength(1)
+    } finally {
+      release.resolve()
+    }
+  },
+)
+
+it('does not carry an undelivered prompt across a reopen, and preserves the underlying observation', async () => {
+  const { host, read, open, mode, calls } = await fixture('deferred')
+  await host.submit('同行者，我在等你。')
+  expect(read().moves).toHaveLength(0)
+  await host.close()
+  mode.defer = false
+  const reopened = await open()
+  await reopened.submit('今天的天气很好。')
+  expect(calls).toHaveLength(1)
+  const context = JSON.parse(calls[0]!.userText).context
+  expect(context.stimulus).toMatchObject([{ content: { speech: { text: '今天的天气很好。' } } }])
+  expect(JSON.stringify(context.history)).toContain('同行者，我在等你。')
+  expect(read().moves).toMatchObject([{ characterId: actorId }])
+})
+
+it('drops a pending contact once the speaker has left', async () => {
+  const { host, read, calls } = await fixture('deferred')
+  await host.submit('同行者，稍等。')
+  expect(read().moves).toHaveLength(0)
+  const state = await host.submit('/act move {"locationId":"location:back-room"}')
+  expect(state.error).toBeFalsy()
+  expect(calls).toHaveLength(0)
+  expect(read().moves).toMatchObject([{ characterId: 'character:player' }, { characterId: actorId }])
+})
+
+it('ends a missed exchange even when the speaker has returned before the next activation', async () => {
+  const { host, root, address, mode, calls, read } = await fixture('deferred')
+  await host.submit('同行者，等一下好吗？')
+  const path = join(root, 'world.sqlite')
+  const store = new WorldStore(path),
+    leases = new WriterLeaseService(path)
+  try {
+    await executeWorldRound({ store, address, leases, owner: 'test-round-trip' }, () => ({
+      authority: { source: 'test' },
+      events: ['front-room', 'back-room'].map((from, i) => ({
+        eventType: 'character.moved',
+        eventVersion: 1,
+        data: {
+          characterId: 'character:player',
+          fromLocationId: 'location:' + from,
+          toLocationId: i === 0 ? 'location:back-room' : 'location:front-room',
+        },
+      })),
+    }))
+  } finally {
+    leases.close()
+    store.close()
+  }
+  mode.defer = false
+  await host.submit('我回来了。')
+  expect(calls).toHaveLength(1)
+  expect(JSON.parse(calls[0]!.userText).context.stimulus).toMatchObject([
+    { content: { speech: { text: '我回来了。' } } },
+  ])
+  expect(read().moves.at(-1)).toMatchObject({ characterId: actorId, toLocationId: 'location:back-room' })
+})
+
+it('stops carrying a deferred contact as a fresh stimulus when the only route is withdrawn', async () => {
+  const { host, root, address, mode, calls, read } = await fixture('deferred')
+  await host.submit('同行者，稍等片刻。')
+  const path = join(root, 'world.sqlite')
+  const store = new WorldStore(path),
+    leases = new WriterLeaseService(path)
+  try {
+    await executeWorldRound({ store, address, leases, owner: 'withdraw-route-source' }, () => ({
+      authority: { source: 'test' },
+      events: [{ eventType: 'observation.remove', eventVersion: 1, data: { id: 'private-source' } }],
+    }))
+  } finally {
+    leases.close()
+    store.close()
+  }
+  mode.defer = false
+  await host.submit('我回来了。')
+  expect(calls).toHaveLength(1)
+  const context = JSON.parse(calls[0]!.userText).context
+  expect(context.mindPolicies).toBeUndefined()
+  expect(context.stimulus).toMatchObject([{ content: { speech: { text: '我回来了。' } } }])
+  expect(JSON.stringify(context.history)).toContain('稍等片刻')
+  expect(read().moves).toHaveLength(0)
+})
+
+it('does not redeliver a withdrawn contact or keep its movement hold', async () => {
+  const { host, address, root, mode, read, calls } = await fixture('deferred')
+  const from = read().head.headSeq
+  await host.submit('同行者，等一下好吗？')
+  expect(read().moves).toHaveLength(0)
+  const path = join(root, 'world.sqlite')
+  const store = new WorldStore(path)
+  const leases = new WriterLeaseService(path)
+  try {
+    const observation = store
+      .readEventsRange(address, from, store.head(address).headSeq, ['observation.upsert'])
+      .find(row => (row.data as { value: { observerId: string } }).value.observerId === actorId)
+    const id = observationSource(observation!).sourceId
+    await executeWorldRound({ store, leases, address, owner: 'withdraw-contact' }, () => ({
+      authority: { source: 'test' },
+      events: [{ eventType: 'observation.remove', eventVersion: 1, data: { id } }],
+    }))
+  } finally {
+    leases.close()
+    store.close()
+  }
+  mode.defer = false
+  expect((await host.submit('时间还早。')).error).toBeFalsy()
+  expect(calls).toHaveLength(1)
+  expect(calls[0]!.userText).not.toContain('等一下好吗')
+  expect(read().moves).toMatchObject([{ characterId: actorId, toLocationId: 'location:back-room' }])
+})
+
+it('does not treat third-person mentions as direct contact', async () => {
+  const { host, read } = await fixture('leave')
+  expect((await host.submit('留守者，你觉得同行者的安排怎么样？')).error).toBeFalsy()
+  expect(read().moves).toMatchObject([{ characterId: actorId, toLocationId: 'location:back-room' }])
+})
 
 it('sends private habits only to their owner, retires in one decision and isolates tail candidates and story nodes', async () => {
   const { host, root, address, open, read, calls, habit, mode } = await fixture()
@@ -234,7 +553,7 @@ it('keeps native tool receipts across guarded sends and isolates creator records
   expect(JSON.stringify(provider.calls.slice(before))).not.toContain('PRIVATE_THINKING')
 })
 
-it('reports a private blocked habit note only to its owner and clears it on withdrawal', async () => {
+it.each([false, true])('keeps blocked notes private until withdrawal (frozen=%s)', async frozen => {
   const dataDirectory = mkdtempSync(join(tmpdir(), 'habit-blocked-host-'))
   const provider = await startFakeProvider('openai', () => ({ tool: { decision: 'abstain' } }))
   const host = await WorldHostRuntime.create({
@@ -242,6 +561,7 @@ it('reports a private blocked habit note only to its owner and clears it on with
     packPath: packFixture('prototype-g1'),
     models: fakeModels(provider.endpoint),
     habitExecution: {},
+    ...(frozen && { frozenContext: { softLimitTokens: 30000 } }),
     plugins: {
       rules: [
         {
@@ -310,7 +630,12 @@ it('reports a private blocked habit note only to its owner and clears it on with
   const ownerCall = round2Calls.find(c => JSON.parse(c.userText).context.character.characterId === actorId)
   const friendCalls = round2Calls.filter(c => JSON.parse(c.userText).context.character.characterId === friend)
   expect(ownerCall).toBeDefined()
-  expect(JSON.parse(ownerCall!.userText).context.mindPolicies.activeHabits[0]).toMatchObject({
+  expect(friendCalls.length).toBeGreaterThan(0)
+  const context = JSON.parse(ownerCall!.userText).context
+  const patrol = frozen
+    ? [...context.priorDeltas, ...context.deltas].find(row => row.op === 'upsert_habit')
+    : context.mindPolicies.activeHabits[0]
+  expect(patrol).toMatchObject({
     habitId: 'habit:locked-patrol',
     lastBlocked: { cycle: 0, note: expect.stringContaining('后室门反锁了，推不开。') },
   })

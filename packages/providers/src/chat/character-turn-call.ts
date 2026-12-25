@@ -110,6 +110,9 @@ export function characterTurnCall(
       : '') +
     (canRetire
       ? 'context.mindPolicies.activeHabits 是你自己的习惯。若想停用其中一项，可选择 retire_habit，填写 habitId，可附当前版本 expectedVersion 和私下的理由 reason。停用后本次结束，不公开发言。'
+      : '') +
+    (canRetire && Array.isArray(request.context.lastMoveConflict)
+      ? 'lastMoveConflict 列出上次同时符合条件、尚未代你执行的移动习惯。此刻要不要行动、去哪里，由你自己决定。'
       : '')
   const multi =
     request.context.activity === undefined &&

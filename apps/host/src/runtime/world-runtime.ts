@@ -43,7 +43,13 @@ import { PacingRuntime } from './pacing-runtime.ts'
 import { readPacingPreference, writePacingPreference } from './pacing-preference.ts'
 import { StatusRuntime } from './status-runtime.ts'
 import { loadKnowledgeSource } from './knowledge-source.ts'
-import { assembleRoleplay, officialPolicies, officialWorldOrder, type WorldComposition } from '../official-bundle.ts'
+import {
+  addressPriority,
+  assembleRoleplay,
+  officialPolicies,
+  officialWorldOrder,
+  type WorldComposition,
+} from '../official-bundle.ts'
 import {
   completeTurnTools,
   RequestInspector,
@@ -754,6 +760,7 @@ export class WorldHostCore implements HostRuntime {
     this.#beginWork(signal, 'character')
     try {
       const before = (await this.#application.head(this.#address)).headSeq
+      this.#rootBeforeSeq = before
       this.#clockWindowStart = before
       const result = await this.#activateCharacters('scene', brandId(characterId, 'CharacterId'), signal)
       await this.#refresh()
@@ -860,6 +867,7 @@ export class WorldHostCore implements HostRuntime {
   }
   #lastPlayerIntent: string | null = null
   #rootBeforeSeq = 0
+  readonly #habitContacts?: Omit<NonNullable<Parameters<WorldApplication['settleHabits']>[0]['foreground']>, 'afterSeq'>
   #continuationController: AbortController | undefined
   #execution!: WorldExecutionEngine
   #executionRequest: WorldExecutionRequest | undefined
@@ -909,6 +917,14 @@ export class WorldHostCore implements HostRuntime {
       coreRules: () => this.#coreRules(),
     })
     this.#names = new Map(compiled.manifest.characters.map(character => [character.characterId, character.name]))
+    if (options.habitExecution) {
+      this.#habitContacts = {
+        pending: new Map(),
+        seen: new Set(),
+        conflicts: new Map(),
+        priority: addressPriority({ playerId: this.#playerId, characterNames: this.#names }),
+      }
+    }
     this.#locationNames = new Map(compiled.manifest.locations.map(location => [location.locationId, location.name]))
     this.#entityNames = new Map(
       compiled.manifest.entities.flatMap(entity =>
@@ -1813,6 +1829,15 @@ export class WorldHostCore implements HostRuntime {
     this.#activityStepLimit = false
     this.#clockWindowStart = undefined
     this.#cycleSettlementEnabled = kind === 'character'
+    const contacts = this.#habitContacts
+    // Some roles can finish before an interrupted cycle skips settlement.
+    if (contacts?.seen.size) {
+      for (const [id, seqs] of contacts.pending) {
+        for (const seq of seqs) if (contacts.seen.has(seq)) seqs.delete(seq)
+        if (!seqs.size) contacts.pending.delete(id)
+      }
+      contacts.seen.clear()
+    }
     this.#abortedWork = undefined
     const controller = (this.#continuationController = new AbortController())
     this.#eventWakeWindow = kind === 'interaction' && this.#worldEvents?.hasWakeRules === true
@@ -1899,6 +1924,7 @@ export class WorldHostCore implements HostRuntime {
               if (habits && this.#runtimeCurrent() && !control.signal.aborted) {
                 const committed = await this.#application.settleHabits({
                   ...habits,
+                  ...(this.#habitContacts && { foreground: { ...this.#habitContacts, afterSeq: statusAutonomyStart } }),
                   evaluateHabit: this.#policies.evaluateHabit,
                   executionResult: characterExecutionResult,
                   address: this.#address,
@@ -3005,6 +3031,7 @@ export class WorldHostCore implements HostRuntime {
           : {}),
         projectContext: (context: WorldJsonObject, canPerform: boolean) =>
           this.#gameplay.projectContext(context, canPerform),
+        ...(this.#habitContacts && { lastMoveConflicts: this.#habitContacts.conflicts }),
         ...this.#gameplay.turnOptions(path),
         ...(contextWindow === undefined ? {} : { shortTermAfterSeq: contextWindow }),
         ...(this.#options.frozenContext
@@ -3054,6 +3081,7 @@ export class WorldHostCore implements HostRuntime {
           },
         }),
         afterSeq: this.#rootBeforeSeq,
+        ...(this.#habitContacts && { contacts: this.#habitContacts }),
         characterIds: this.#characterIds.filter(id =>
           eligible ? eligible.includes(id) : !active?.game.active || !active.participants.includes(id),
         ),

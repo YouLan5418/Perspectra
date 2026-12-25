@@ -119,8 +119,9 @@ export function deferredState({ store, address }: BranchInput, through = store.h
   // Removal (including replacement under the same id) is itself the durable
   // cancellation. Never write a second round or reverse a committed outcome.
   const revoked = store.revokedSources(address, through)
-  // A replacement or veto cancels the outstanding handle at the policy event itself.
-  const superseded = new Set<number>()
+  // A running reservation needs its original grant. A replacement or veto
+  // cancels it, as does a legacy policy with no recorded automatic permission.
+  const cancelled = new Set<number>()
   if ([...actions.values()].some(action => action.habitSeq && action.status === 'running')) {
     const latest = new Map<string, number>()
     for (const row of store.readEventsRange(address, 0, through, [mindPolicyEvent])) {
@@ -128,12 +129,13 @@ export function deferredState({ store, address }: BranchInput, through = store.h
       if (!('habitId' in change) || change.op === 'habit_result' || change.op === 'habit_suspended') continue
       const key = JSON.stringify([change.actorId, change.habitId])
       const previous = latest.get(key)
-      if (previous) superseded.add(previous)
+      if (previous) cancelled.add(previous)
+      if (change.op === 'upsert_habit' && change.automatic !== true) cancelled.add(row.seq)
       latest.set(key, row.seq)
     }
   }
   for (const [id, action] of actions) {
-    if (action.habitSeq && superseded.has(action.habitSeq) && action.status === 'running')
+    if (action.habitSeq && cancelled.has(action.habitSeq) && action.status === 'running')
       actions.set(id, { ...action, status: 'cancelled' })
     if (
       (action.habitSeq && revoked.has(action.habitSeq)) ||

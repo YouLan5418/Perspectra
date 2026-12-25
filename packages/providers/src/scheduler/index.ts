@@ -12,6 +12,7 @@ import type {
 import type { ActivationLimits } from '@perspectra/sdk'
 import { runActivitySchedule } from './activity.ts'
 import { sceneAddressing } from './addressing.ts'
+export { addressPriority } from './addressing.ts'
 import { runAutonomousSchedule } from './autonomy.ts'
 import type { OpportunityRound } from './opportunity-round.ts'
 

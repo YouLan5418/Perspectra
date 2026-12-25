@@ -1,6 +1,6 @@
 export { reflectionPolicy } from './reflection.ts'
 export { parseReflectionConfig } from './reflection-config.ts'
-export { evaluateHabit, moveFootprint } from './habit.ts'
+export { evaluateHabit, evaluateTrigger, moveFootprint } from './habit.ts'
 export {
   nominateReflections,
   REFLECTION_TRIGGER_KINDS,

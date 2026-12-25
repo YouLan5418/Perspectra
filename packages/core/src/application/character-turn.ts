@@ -137,6 +137,7 @@ export class CharacterTurn {
   constructor(
     private readonly options: {
       readonly batchEnabled?: (characterId: CharacterId) => boolean
+      readonly lastMoveConflicts?: ReadonlyMap<CharacterId, readonly number[]>
       readonly queries?: ReadonlyMap<string, TurnQuery>
       readonly maxReadSteps?: number
       readonly onReceipts?: (signal: AbortSignal, receipts: readonly WorldJsonObject[], invalidate: boolean) => void

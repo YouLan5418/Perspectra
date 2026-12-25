@@ -5,7 +5,7 @@ import { canDeferAction } from './action-footprint.ts'
 import { activityProgress } from './activity-progress.ts'
 import { settleHabits } from './habit-execution.ts'
 import { orderProjection, pendingProjection } from './logical-order.ts'
-import { activeHabits } from './mind-policy.ts'
+import { executableHabits } from './mind-policy.ts'
 import { periodicWindow } from './periodic-window.ts'
 import { commitHabitInOrder, hasDueEffects, settleDueEffects } from './world-round-execution.ts'
 
@@ -54,7 +54,7 @@ function closedInterval(input: Input, start: number, end: number) {
 
   const activityActive = [...activityProgress(events).values()].some(state => state.game.active)
   if (activityActive) return
-  const habits = activeHabits(input, events)
+  const habits = executableHabits(input, events)
   const incoming = new Map<string, string>()
   let next = end
   for (const habit of habits) {

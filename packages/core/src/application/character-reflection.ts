@@ -212,6 +212,8 @@ export async function settleReflections(input: {
         : []
     })
     const { activeHabits, retiredHabitIds, sources } = reflectionHabits(input, events, id)
+    // Bind the grant to the mode used when asking this character, before the model call.
+    const automaticHabits = input.automaticHabits === true
     const prepared = input.policy.prepare({
       id,
       characters: manifest.characters,
@@ -221,7 +223,7 @@ export async function settleReflections(input: {
       records: records.filter(record => record.characterId === id && record.validToSeq === null),
       activeHabits,
       retiredHabitIds,
-      automaticHabits: input.automaticHabits ?? false,
+      automaticHabits,
       rows: [
         ...view.observations
           .filter(row => object(object(row.value)?.content)?.contentVisibility !== 'occurrence_only')
@@ -304,7 +306,7 @@ export async function settleReflections(input: {
               return
             rebased = snapshot.head.headSeq !== expectedHead
             if (rebased && !habits.length) return
-            const changes = habits.flatMap(habit => habitChange(snapshot, revoked, habit) ?? [])
+            const changes = habits.flatMap(habit => habitChange(snapshot, revoked, habit, automaticHabits) ?? [])
             if (!operations.length && !changes.length) {
               // Consume this attempt even when all requested ids lost the version race.
               expectedHead = snapshot.head.headSeq

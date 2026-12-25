@@ -285,6 +285,41 @@ it('matches every full-tick observation through four midnights, including effect
   console.info({ FullTick: baseline, CausalLOD: sparse.lod.stats })
 })
 
+it('leaves conflicting destinations undecided until a single route is eligible, without blocking other actors', async () => {
+  const full = await fixture()
+  const sparse = await fixture()
+  for (const f of [full, sparse]) {
+    await f.install(npc, away(npc), { period: 10 })
+    await f.install(npc, 'location:next', { period: 10, until: 1 })
+    await f.install(bob, away(bob), { period: 10 })
+  }
+  for (const time of [0, 1]) {
+    await full.fullTick(time)
+    await sparse.lod.materializeAt(time)
+    expect(sparse.state()).toEqual(full.state())
+    expect(full.position(npc)).toBe(time ? away(npc) : home(npc))
+    expect(full.position(bob)).toBe(away(bob))
+    expect(full.stats().habitCommits).toBe(time + 1)
+  }
+})
+
+it('respects an existing reservation when an earlier-listed route opens before arrival', async () => {
+  const f = await fixture()
+  await f.install(npc, 'location:next', { period: 10, from: 1, until: 5 })
+  await f.install(npc, away(npc), { period: 10 }, 2)
+  await f.fullTick(0)
+  expect(actionHandles(f.input)).toMatchObject([{ status: 'running', dueAt: 2 }])
+  await f.fullTick(1)
+  expect(f.stats().habitCommits).toBe(1)
+  expect(f.position(npc)).toBe(home(npc))
+  await f.fullTick(2)
+  expect(actionHandles(f.input)).toMatchObject([{ status: 'completed' }])
+  expect(f.position(npc)).toBe(away(npc))
+  expect(f.stats().habitCommits).toBe(2)
+  await f.fullTick(3)
+  expect(f.position(npc)).toBe('location:next')
+})
+
 it('charges in logical order and preserves the second contender without a fabricated receipt', async () => {
   const subject = {
     footprint: (...args: Parameters<typeof footprint>) => ({ ...footprint(...args), requiresSubjectiveDecision: true }),

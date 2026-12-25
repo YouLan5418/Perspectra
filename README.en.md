@@ -24,7 +24,7 @@ In Perspectra, A may guess "on the table" and C may play dumb, but who actually 
 
 - **Knowledge isolation**: Each character sees and hears only what they are authorized to perceive; characters can misunderstand, conceal secrets, or be deceived.
 - **Facts separate from narration**: Controlled state such as item ownership and character location is adjudicated and recorded by rules; saying "the keys are in my hand" never grants the keys by itself, while dialogue, tone, and expressions remain free-form.
-- **Character autonomy** · In a shared scene, a character addressed by name gets priority to respond. They decide whether to speak, act, or stay silent.
+- **Character autonomy** · In a shared scene, a character addressed by name gets priority to respond. They decide whether to speak, act, or stay silent. Private habits are advisory by default. When enabled, [automatic execution](docs/current/guides/story-pacing.md) applies only to authorized revisions. Automatic movement waits when the character has just moved by choice or someone addresses them in person.
 
 Each round flows through action proposal, rule adjudication, location-scoped delivery, and per-character decisions:
 

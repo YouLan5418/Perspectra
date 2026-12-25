@@ -18,12 +18,13 @@ import type { CharacterRuntimeAvailabilityService } from '@perspectra/core/store
 import { mindPolicyEvent } from '../store/world-store.ts'
 import type { ActionFootprint } from './action-footprint.ts'
 import { admitDecision, type DecisionBudget } from './decision-budget.ts'
+import { pendingContacts, rememberContact, type SceneContacts } from './scheduler-round.ts'
 import { periodicWindow } from './periodic-window.ts'
 import { withDrafts } from '../store/event-read-scope.ts'
 import { activityProgress } from './activity-progress.ts'
 import { characterActionEffects } from './character-action-effects.ts'
 import { deferredState, type IndependentAction } from './deferred-state.ts'
-import { activeHabits, type Habit } from './mind-policy.ts'
+import { executableHabits, movementActors, type Habit } from './mind-policy.ts'
 import { SceneDecisionService } from './scene-decision.ts'
 import { commitHabitRound, type ClockInput, type WorldRoundSnapshot } from './world-round-execution.ts'
 import { statusOnly, type ExecutionResult } from './execution-facts.ts'
@@ -39,18 +40,23 @@ type Plan = {
   interaction?: WorldJsonObject
 }
 
+type HabitContext = {
+  periodicWindow: typeof periodicWindow
+  habits: readonly Habit[]
+  now: number
+  location: string | undefined
+  knownStatus: () => readonly KnownStatusEntry[]
+}
+
 type Input = ClockInput & {
+  foreground?: SceneContacts & {
+    afterSeq: number
+    conflicts: Map<CharacterId, readonly number[]>
+  }
   footprint?: (habit: Habit, origin: string | undefined) => ActionFootprint | undefined
   budget?: DecisionBudget
   executionResult?: ExecutionResult
-  evaluateHabit: (input: {
-    periodicWindow: typeof periodicWindow
-    habit: Habit
-    habits: readonly Habit[]
-    now: number
-    location: string | undefined
-    knownStatus: () => readonly KnownStatusEntry[]
-  }) => Plan | undefined
+  evaluateHabit: (input: HabitContext & { habit: Habit }) => Plan | undefined
   availability: CharacterRuntimeAvailabilityService
   rulebooks: RulebookRegistry
   knownStatus?: (events: readonly RulebookEvent[], actorId: CharacterId) => readonly KnownStatusEntry[]
@@ -264,9 +270,11 @@ function adjudicate(input: Input, snapshot: WorldRoundSnapshot, owner: string, a
   }
 }
 
+type ExecutableHabit = ReturnType<typeof executableHabits>[number]
+
 // Only a reference to the active policy is queued. A retry must still pass the
 // current trigger, authority and offer checks; withdrawal removes it from view.
-function suspension(habit: ReturnType<typeof activeHabits>[number], handles: readonly IndependentAction[]) {
+function suspension(habit: ExecutableHabit, handles: readonly IndependentAction[]) {
   const pending = habit.suspension
   if (!pending) return
   // A delayed habit resumes with a start/finish receipt instead of habit_result.
@@ -278,66 +286,128 @@ function suspension(habit: ReturnType<typeof activeHabits>[number], handles: rea
 export function suspendedHabits(input: ClockInput) {
   const { store, address } = input
   const handles = [...deferredState(input).actions.values()]
-  return activeHabits(input, store.readEventPrefix(address)).flatMap(habit => {
+  return executableHabits(input, store.readEventPrefix(address)).flatMap(habit => {
     const pending = suspension(habit, handles)
     return pending ? [{ sourceSeq: habit.sourceSeq, since: pending.since, status: 'suspended' as const }] : []
   })
 }
 
+function eligiblePlan(input: Input, through: number, habit: ExecutableHabit, context: HabitContext) {
+  const { progress, sourceSeq } = habit
+  const { now } = context
+  const plan = input.evaluateHabit({ ...context, habit })
+  if (!plan) return
+  const { period, maxPerCycle, delay } = plan
+  if (!natural(period) || !period || !natural(maxPerCycle) || !maxPerCycle || !natural(delay) || !natural(now + delay))
+    return
+  const spec = { ...habit.trigger, period }
+  const window = periodicWindow(spec, now)
+  if (!window) return
+  const { cycle } = window
+  const applicable = plan.applicable && window.open
+  let count = progress?.cycle === cycle ? progress.completed : 0
+  if (progress?.cycle === cycle && progress.blocked) return
+  const handles = delay
+    ? [...deferredState(input, through).actions.values()].filter(row => row.habitSeq === sourceSeq)
+    : []
+  const running = handles.find(row => row.status === 'running')
+  for (const handle of handles) {
+    if (handle.finishedAt === undefined || periodicWindow(spec, handle.finishedAt)?.cycle !== cycle) continue
+    if (handle.status !== 'completed') return
+    count++
+  }
+  if (count >= maxPerCycle) return
+  if (!applicable && !running) return
+  return { plan, cycle, applicable, running, handles }
+}
+
+// Only movement can take this actor out of the current exchange. A real turn,
+// including voluntary silence, consumes the contact but still owns this pass.
+function heldMoves(input: Input, candidates: readonly ExecutableHabit[], through: number) {
+  const { foreground, store, address } = input
+  const held = new Set<CharacterId>()
+  if (!foreground) return held
+  const actors = movementActors(candidates)
+  const { pending, seen, afterSeq } = foreground
+  if (!actors.size) {
+    pending.clear()
+    return held
+  }
+  const revoked = store.revokedSources(address, through)
+  for (const row of store.readEventsRange(address, afterSeq, through, ['action.resolved', 'observation.upsert'])) {
+    const data = row.data as WorldJsonObject
+    if (row.eventType === 'action.resolved') {
+      if (data.sourceRole === 'agent' && data.actionType === 'move' && data.accepted === true)
+        held.add(data.actorId as CharacterId)
+      continue
+    }
+    if (data.sceneReaction === false || revoked.has(row.seq) || !isJsonObject(data.value)) continue
+    rememberContact(foreground, row.seq, data.value, id => actors.has(id))
+  }
+  for (const id of pending.keys()) {
+    const live = pendingContacts(input, id, pending, actors)
+    if (live.length) held.add(id)
+    const missed = live.filter(seq => !seen.has(seq))
+    if (missed.length) pending.set(id, new Set(missed))
+    else pending.delete(id)
+  }
+  return held
+}
+
 export async function settleHabits(input: Input, commit = commitHabitRound) {
   const { store, address } = input
+  input.foreground?.conflicts.clear()
   const head = store.head(address)
   const changes = store.readEventsRange(address, 0, head.headSeq, [mindPolicyEvent])
   if (!changes.length) return 0
-  const candidates = activeHabits(input, changes)
+  const candidates = executableHabits(input, changes)
+  const held = heldMoves(input, candidates, head.headSeq)
+  const selectedMoves = new Map<CharacterId, number | undefined>()
   const current = store.runtimeGuard(address, input.signal)
   let commits = 0
   for (const candidate of candidates) {
     if (!current(head)) throw new Error('branch runtime expired')
     const result = await commit(input, prefix => {
-      const habits = activeHabits(input, prefix.events)
+      const habits = executableHabits(input, prefix.events).filter(row => row.actorId === candidate.actorId)
       const habit = habits.find(row => row.sourceSeq === candidate.sourceSeq && row.version === candidate.version)
       if (!habit) return
-      const { actorId, habitId, version, sourceSeq, progress } = habit
+      const { actorId, habitId, version, sourceSeq } = habit
       const now = store.logicalTime(address, prefix.head.headSeq)
       const location = currentLocation(prefix.events, actorId)
-      const plan = input.evaluateHabit({
+      const context = {
         periodicWindow,
-        habit,
-        habits: habits.filter(other => other.actorId === actorId),
+        habits,
         now,
         location,
         knownStatus: () => input.knownStatus?.(prefix.events, actorId) ?? [],
-      })
-      if (!plan) return
-      const { period, maxPerCycle, delay } = plan
-      if (
-        !natural(period) ||
-        !period ||
-        !natural(maxPerCycle) ||
-        !maxPerCycle ||
-        !natural(delay) ||
-        !natural(now + delay)
-      )
-        return
-      const spec = { ...habit.trigger, period }
-      const window = periodicWindow(spec, now)
-      if (!window) return
-      const { cycle } = window
-      const applicable = plan.applicable && window.open
-      let count = progress?.cycle === cycle ? progress.completed : 0
-      if (progress?.cycle === cycle && progress.blocked) return
-      const handles = delay
-        ? [...deferredState(input, prefix.head.headSeq).actions.values()].filter(row => row.habitSeq === sourceSeq)
-        : []
-      const running = handles.find(row => row.status === 'running')
-      for (const handle of handles) {
-        if (handle.finishedAt === undefined || periodicWindow(spec, handle.finishedAt)?.cycle !== cycle) continue
-        if (handle.status !== 'completed') return
-        count++
       }
-      if (count >= maxPerCycle) return
-      if (!applicable && !running) return
+      const eligible = (row: ExecutableHabit) => eligiblePlan(input, prefix.head.headSeq, row, context)
+      const ready = eligible(habit)
+      if (!ready) return
+      const { plan, cycle, applicable, running, handles } = ready
+      const { delay } = plan
+      if (applicable && plan.destination !== undefined) {
+        if (held.has(actorId)) return
+        // Decide once on the ordered pre-move prefix. A pending reservation
+        // takes precedence, but insertion order cannot break a tie or add a leg.
+        if (!selectedMoves.has(actorId)) {
+          const routes = habits.flatMap(row => {
+            const peer = row === habit ? ready : eligible(row)
+            return peer?.applicable && peer.plan.destination !== undefined
+              ? [{ seq: row.sourceSeq, running: peer.running }]
+              : []
+          })
+          const reservations = routes.filter(route => route.running)
+          const choices = reservations.length ? reservations : routes
+          if (choices.length > 1)
+            input.foreground?.conflicts.set(
+              actorId,
+              choices.map(row => row.seq),
+            )
+          selectedMoves.set(actorId, choices.length === 1 ? choices[0]!.seq : undefined)
+        }
+        if (selectedMoves.get(actorId) !== sourceSeq) return
+      }
       return (snapshot, owner) => {
         const allowed =
           applicable &&
