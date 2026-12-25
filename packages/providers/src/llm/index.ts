@@ -1,4 +1,5 @@
-import { toolProtocolMode } from '../chat/turn-proposal.ts'
+import { reserveToolFallback, toolProtocolMode, type ToolProtocolMode } from '../chat/turn-proposal.ts'
+import { ToolProtocolError } from '../chat/provider.ts'
 import { ActionMenu, expandActionChoices } from '../chat/action-menu.ts'
 import { transportSend } from './transport.ts'
 import {
@@ -46,6 +47,8 @@ export function officialLlmProvider(
     open: async world => {
       const { cast } = world
       const menus = new Map<string, ActionMenu>()
+      const fallbackModes = new Map<string, ToolProtocolMode>()
+      const connectionFor = (id: string) => options.models.characters[id]?.decision ?? options.models.default.decision
       const transport = options.transport
       const models = transport
         ? undefined
@@ -87,13 +90,25 @@ export function officialLlmProvider(
           if (!transport) providerFor(characterId)
           const preset = portrayal.presets.get(characterId)
           if (!preset) throw new TypeError('当前角色没有可调用的预设配置。')
-          const projected = await presetContext(request as TurnRequest, preset, cast.playerId, signal)
+          let projected = await presetContext(request as TurnRequest, preset, cast.playerId, signal)
           const locationId = (projected.context.scene as WorldJsonObject | undefined)?.locationId
-          const connection = options.models.characters[characterId]?.decision ?? options.models.default.decision
+          const connection = connectionFor(characterId)
           const mode =
-            projected.context.activity !== undefined || transport?.id === 'lens-scripted-transport'
+            projected.context.activity !== undefined ||
+            transport?.id === 'lens-scripted-transport' ||
+            (transport && !connection.toolProtocolMode)
               ? 'legacy_single'
-              : toolProtocolMode(connection.toolProtocolMode)
+              : (fallbackModes.get(characterId) ?? toolProtocolMode(connection.toolProtocolMode))
+          if (mode === 'legacy_single' && projected.context.turnLimits) {
+            // A fallback reuses the authorized view, but the single decision has no query tools or batch budget.
+            const {
+              turnQueries: _queries,
+              turnLimits: _limits,
+              remainingReadSteps: _reads,
+              ...context
+            } = projected.context
+            projected = { ...projected, context }
+          }
           let menu: ActionMenu | undefined
           if (options.epoch && !transport && projected.context.activity === undefined) {
             menu = menus.get(characterId) ?? new ActionMenu()
@@ -125,9 +140,33 @@ export function officialLlmProvider(
           return prepared
         },
         send: async (characterId, call, request, signal) => {
-          const raw = transport
-            ? await sendFor(characterId)!(characterId, call as ChatCall, portrayal.presets.get(characterId)!, signal)
-            : await providerFor(characterId).decide(call as ChatCall, signal)
+          let raw
+          if (transport) {
+            raw = await sendFor(characterId)!(
+              characterId,
+              call as ChatCall,
+              portrayal.presets.get(characterId)!,
+              signal,
+            )
+          } else {
+            const prepared = call as ChatCall
+            try {
+              raw = await providerFor(characterId).decide(prepared, signal)
+            } catch (error) {
+              signal.throwIfAborted()
+              const mode = prepared.toolProtocolMode
+              if (
+                !(error instanceof ToolProtocolError) ||
+                !mode ||
+                prepared.formatRepair ||
+                connectionFor(characterId).toolProtocolMode !== undefined ||
+                !reserveToolFallback()
+              )
+                throw error
+              fallbackModes.set(characterId, mode === 'native_multi' ? 'batch_single' : 'legacy_single')
+              return undefined
+            }
+          }
           if (call.purpose === 'reflection') return raw
           const bindings = (call as ChatCall).actionBindings
           return presetOutput(

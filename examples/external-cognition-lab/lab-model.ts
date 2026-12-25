@@ -217,7 +217,10 @@ export async function startLabModel(fixture: ModelFixture) {
     endpoint: 'http://127.0.0.1:' + port + '/v1/chat/completions',
     model: 'cognition-lab-stub',
   }
-  const models: RuntimeRoleModels = { default: { decision: target, memory: target }, characters: {} }
+  const models: RuntimeRoleModels = {
+    default: { decision: { ...target, toolProtocolMode: 'legacy_single' }, memory: target },
+    characters: {},
+  }
   let closed: Promise<void> | undefined
   return {
     models,

@@ -14,6 +14,8 @@ Core features are largely complete and the project is now in its **stabilization
 
 The desktop launcher accepts v5 source directories and ZIP files. Use a provider preset to configure a connection. If local memory assets are unavailable, enable lightweight mode in Settings and restart the game. Manage independent playthroughs in Instances. Select a save point on the story map and choose Load to play from there while keeping your original progress. See the [player guide](docs/current/guides/player-playtest.md).
 
+Ordinary character turns default to native tool calls. If the endpoint explicitly rejects the tool format, the engine tries a batch in one tool and then a single decision, subject to the remaining call budget. See [model protocols](docs/current/model-protocols.md) (Chinese).
+
 ## How is it different from ordinary AI roleplay?
 
 Suppose the player asks in the living room, "Has anyone seen my keys?" A and B in the living room hear it; C in the kitchen does not—and C just slipped the keys into a pocket.

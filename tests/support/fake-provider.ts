@@ -296,7 +296,8 @@ export function fakeModels(
     model,
     ...(key ? { apiKey: key } : {}),
   }
-  return { default: { decision: target, memory: target }, characters: {} }
+  // The fixture's default answer is the single submit_actions envelope.
+  return { default: { decision: { ...target, toolProtocolMode: 'legacy_single' }, memory: target }, characters: {} }
 }
 
 /** `node:http`'s createServer with {@link streamingChat} applied, for scenario tests written against the old shape. */

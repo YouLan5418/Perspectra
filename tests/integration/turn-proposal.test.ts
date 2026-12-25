@@ -15,14 +15,20 @@ const express = { kind: 'express', ...expression }
 const secret = 'PRIVATE_REASONING'
 const signature = 'cHJpdmF0ZXNpZ25hdHVyZQ=='
 
-async function setup(protocol: ProviderProtocol, mode: ToolProtocolMode, answer: () => FakeAnswer) {
+async function setup(
+  protocol: ProviderProtocol,
+  mode: ToolProtocolMode | undefined,
+  answer: () => FakeAnswer,
+  model?: string,
+) {
   const server = await startFakeProvider(protocol, answer)
   onTestFinished(server.close)
-  const models = fakeModels(server.endpoint, protocol)
+  const models = fakeModels(server.endpoint, protocol, model)
+  const { toolProtocolMode: _fixture, ...target } = models.default.decision
   const inspector = new RequestInspector()
   inspector.configure(true)
   const channel = officialLlmProvider({
-    models: { default: { decision: { ...models.default.decision, toolProtocolMode: mode } }, characters: {} },
+    models: { default: { decision: mode ? { ...target, toolProtocolMode: mode } : target }, characters: {} },
     inspector,
     settings: { publicationCharacters: 2000, modelTimeoutSeconds: 30 },
     onCall: () => {},
@@ -64,6 +70,127 @@ async function setup(protocol: ProviderProtocol, mode: ToolProtocolMode, answer:
     diagnostics: () => JSON.stringify([inspector.snapshot(), recorded]),
   }
 }
+
+it.each(['legacy_single', 'batch_single'] as const)(
+  'keeps forced %s schemas small on the wire and on repair',
+  async mode => {
+    let first = true
+    const f = await setup('openai', mode, () => {
+      const segments = first ? [] : expression.segments
+      first = false
+      return {
+        tool: mode === 'legacy_single' ? { decision: 'publish', segments } : { ops: [{ kind: 'express', segments }] },
+      }
+    })
+    await f.decide(false, { publicationCharacters: 3000 })
+    expect(f.calls).toHaveLength(2)
+    for (const { body } of f.calls) {
+      expect(body.tool_choice).toEqual({ type: 'function', function: { name: 'submit_actions' } })
+      const root = '0.function.parameters.properties.'
+      expect(body.tools).toHaveProperty(root + 'segments.items.properties.text.maxLength', 3000)
+      expect(body.tools).toHaveProperty(root + 'segments.minItems', 1)
+      expect(JSON.stringify(body.tools)).not.toContain('"maxItems":3000')
+      if (mode === 'batch_single') expect(body.tools).toHaveProperty(root + 'ops.maxItems', 16)
+    }
+    expect(f.calls[0]!.body.tools).toHaveProperty('0.function.parameters.properties.before.properties.segments')
+    if (mode === 'legacy_single')
+      expect(f.calls[1]!.body.tools).toHaveProperty('0.function.parameters.properties.decision', {
+        type: 'string',
+        enum: ['publish'],
+      })
+  },
+)
+
+it('keeps the 16-operation limit in the Host when Gemini needs an unbounded array on the wire', async () => {
+  const ops = Array.from({ length: 16 }, () => express)
+  let n = 0
+  const f = await setup(
+    'openai',
+    'batch_single',
+    () => ({ tool: { ops: ++n === 1 ? [...ops, express] : ops } }),
+    'google-vertex/gemini-3.8-flash',
+  )
+  const proposal = await f.decide(false, {
+    mindPolicies: { activeHabits: [{ habitId: 'patrol' }] },
+    turnQueries: [{ name: 'recall_observations', schema: { type: 'object' } }],
+  })
+  expect(f.calls).toHaveLength(2)
+  expect(f.calls[1]!.userText).toContain('1 至 16 项')
+  expect(proposal).toEqual({ abstain: false, ops })
+  for (const { body } of f.calls) {
+    expect(body.tool_choice).toEqual({ type: 'function', function: { name: 'submit_actions' } })
+    const batch = '0.function.parameters.properties.ops'
+    expect(body.tools).not.toHaveProperty(batch + '.maxItems')
+    expect(body.tools).toHaveProperty(batch + '.items.required', ['kind'])
+    const fields = batch + '.items.properties.'
+    expect(body.tools).toHaveProperty(fields + 'parameters.properties.locationId')
+    expect(body.tools).toHaveProperty(fields + 'parameters.properties.targetRef.required', ['kind', 'id'])
+    expect(body.tools).toHaveProperty(fields + 'parameters.properties.definitionRef.required', ['id', 'version'])
+    expect(body.tools).toHaveProperty(fields + 'tool.enum', ['recall_observations'])
+    expect(body.tools).toHaveProperty(fields + 'op.enum', ['retire_habit'])
+  }
+})
+
+it('preserves the one-segment fixed dialogue limit on an activity', async () => {
+  const f = await setup('openai', undefined, () => ({ tool: { decision: 'abstain' } }))
+  await f.decide(false, {
+    activity: {},
+    expressionPolicy: { speech: 'choices', speechChoices: ['是'], narration: false },
+  })
+  expect(f.calls[0]!.body.tools).toHaveProperty('0.function.parameters.properties.segments.maxItems', 1)
+})
+
+const unsupported = { status: 400, body: 'multiple tools are not supported' }
+it('uses native calls by default and falls back to an ordinary Gemini batch on explicit rejection', async () => {
+  let n = 0
+  const f = await setup(
+    'openai',
+    undefined,
+    () => (++n === 1 ? unsupported : { tool: { ops: [express] } }),
+    'gemini-3.8-flash',
+  )
+  expect(await f.decide()).toMatchObject({ ops: [express] })
+  expect(f.calls[0]!.body.tool_choice).toBe('auto')
+  expect(f.calls[0]!.body.tools).toHaveProperty('0.function.name', 'express')
+  expect(f.calls[1]!.body.tools).toHaveProperty('0.function.parameters.properties.ops')
+  expect(f.calls[1]!.body.tools).not.toHaveProperty('0.function.parameters.properties.ops.maxItems')
+  expect(f.spent()).toBe(2)
+})
+
+it('rebuilds each rejected protocol once and remembers the fallback for this role', async () => {
+  let n = 0
+  const f = await setup('openai', undefined, () =>
+    ++n <= 2 ? unsupported : { tool: { decision: 'publish', ...expression } },
+  )
+  expect(await f.decide(false, { turnLimits: { readSteps: 2 }, turnQueries: [] })).toMatchObject({
+    decision: 'publish',
+  })
+  expect(await f.decide()).toMatchObject({ decision: 'publish' })
+  expect(f.spent()).toBe(4)
+  expect(f.calls[0]!.body.tools).toHaveProperty('0.function.name', 'express')
+  expect(f.calls[1]!.body.tools).toHaveProperty('0.function.parameters.properties.ops')
+  for (const { body } of f.calls.slice(2)) {
+    expect(JSON.stringify(body.messages)).not.toContain('turnQueries')
+    expect(body.tools).toHaveProperty('0.function.name', 'submit_actions')
+    expect(body.tools).not.toHaveProperty('0.function.parameters.properties.ops')
+  }
+})
+
+it.each([
+  [undefined, true, 429, 'tools not supported'],
+  [undefined, true, 400, 'invalid model'],
+  [undefined, true, 400, '{"type":"invalid_request_error","message":"context overflow with tools"}'],
+  [undefined, false, 400, unsupported.body],
+  ['native_multi', true, 400, unsupported.body],
+  ['batch_single', true, 422, 'invalid tool schema'],
+] as const)(
+  'does not retry unrelated, unbudgeted or pinned requests (%s, %s, %s)',
+  async (mode, retry, status, body) => {
+    const f = await setup('openai', mode, () => ({ status, body }))
+    await expect(f.decide(false, {}, retry)).rejects.toThrow('HTTP ' + status)
+    expect(f.spent()).toBe(1)
+  },
+)
 
 it('repairs a premature endTurn before any operation and preserves a valid choice', async () => {
   let first = true

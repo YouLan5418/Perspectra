@@ -22,6 +22,18 @@ DeepSeek 官方填 `https://api.deepseek.com/chat/completions`（OpenAI 兼容�
 
 源码网页入口不读取 Launcher 配置，由环境变量拼出一个默认目标：`PERSPECTRA_MODEL_ENDPOINT`（完整地址）、`PERSPECTRA_MODEL`、可选 `PERSPECTRA_MODEL_PROTOCOL=openai|anthropic|google`（默认 openai）、`PERSPECTRA_MODEL_API_KEY`、`PERSPECTRA_THINKING_LEVEL`。地址或模型缺失时直接报错，不再回退到内置默认地址。Launcher 启动游戏时只传 `PERSPECTRA_ROLE_MODELS`（全部解析后的目标，不含 Key）与 `PERSPECTRA_MODEL_KEYS`（仅被引用到的连接 Key），游戏进程读取后立即从环境删除 Key。
 
+## 角色工具调用
+
+官方模型通道在连接未指定 `toolProtocolMode` 时使用 `native_multi`。当接口返回 HTTP 400 或 422 且错误信息明确指出工具定义或选择方式不兼容时，依次尝试 `batch_single` 和 `legacy_single`。每次发送占用一次模型调用预算。当前世界实例为该角色记住降级结果，重启后重新尝试默认模式。显式指定模式的连接沿用指定值。
+
+| 模式 | 一次回复可以提交的内容 |
+| --- | --- |
+| `native_multi` | 分别调用表达、移动、交互等工具，每次调用单独接收回执 |
+| `batch_single` | 通过 `submit_actions` 提交操作数组，合并接收回执 |
+| `legacy_single` | 一次提交一个决策，允许时可在行动前附带表达 |
+
+前两种模式可以单独查询角色本人有权回忆的经历和私信。临时活动沿用单决策，自定义模型通道和传输插件沿用自己的协议。认证失败、限流、超时、模型输出格式错误和游戏规则拒绝不会触发协议降级。连接测试只检查文本响应，验证工具兼容性还需要实际运行角色回合。
+
 ## 角色缓存适配与观测
 
 例如 Claude 与 Gemini 都通过 OpenCode Go 回应玩家，交替调用时各自沿用本次运行的固定会话 UUID；另一局即使使用同名角色，也分配不同 UUID。角色不需要看到这个标识，创作者不需要逐个角色配置。
@@ -60,11 +72,12 @@ DeepSeek 自动不加 user_id（2026-11-07 调整）：例如玩家点“重新�
 ## 调用边界
 
 - 复用现有 ChatCall、授权角色上下文和决策 Schema。适配器只转换请求与响应；perform 仍经过 Host / Rulebook / Event 提交。
-- OpenAI 兼容和 Anthropic 协议使用扁平决策 Schema，避免兼容网关把根 `oneOf` 只解释为首个 `abstain` 分支；Google 使用原 Schema。Host 仍按原始角色协议检查输出。
-- pi-ai 只支持 `auto` / `none` 工具选择。适配层在请求发出前补回原有行为：OpenAI 兼容强制调用 `submit_actions`（DeepSeek 思考格式开启思考时改为 auto）；Anthropic 用 auto 并在系统提示要求使用该工具；Google 用 ANY 并限定函数名。只接受一次指定工具调用，或交给 Host 验证的 JSON 正文。
+- OpenAI 兼容和 Anthropic 协议使用扁平决策 Schema 生成工具，避免兼容网关把根 `oneOf` 只解释为首个 `abstain` 分支。OpenAI 兼容单工具请求不把对白字符预算用作分段数组上限，固定单段选项仍保留上限。Host 继续按原始角色协议检查输出。
+- 通过 OpenAI 兼容接口调用 Gemini 时，`batch_single` 的普通上下文使用完整交互参数。为避免接口拒绝这类工具定义，发送时省略 `ops.maxItems`。冻结上下文使用编号选项，保留该字段。两种上下文都由 Host 和 Core 校验每批最多 16 项，超限时整批不执行。
+- `native_multi` 通常使用自动工具选择，允许一次返回多个原生调用。DeepSeek 官方接口在关闭思考且使用编号行动时可要求必须调用工具。两种单工具模式只声明 `submit_actions`，OpenAI 兼容一般强制指定该工具，Anthropic 通过提示要求调用并禁用并行，Google 使用 ANY 并限定函数名。
 - 未设置思考强度时请求不含任何思考字段（包括 OpenRouter 的 `reasoning`；pi-ai 默认会写入“关闭”，适配层剥掉），唯一例外是 DeepSeek 思考格式的角色决策沿用 `thinking: disabled`。显式“关闭”由 pi-ai 按协议发送；OpenAI 兼容模型没有声明关闭映射时，适配层补默认 `off: none`，使普通兼容接口收到 `reasoning_effort: none`，目录里的禁用档位与供应商映射仍优先。低、中、高交给 pi-ai 换算，开启思考时输出上限至少提到 8192 / 16384 / 32768。
 - 没有继承到兼容声明的地址，按改造前的请求形状发送：OpenAI 兼容保留 system 角色和位置、用 `max_tokens`、不发 `store`；Anthropic 不发 eager 工具流；缓存字段和标记由连接的缓存适配决定；未知地址的 auto 与显式 passive 不主动添加。
-- pi-ai 总是流式请求（OpenAI 兼容带 `stream_options.include_usage`）。接口返回非 SSE 时明确报“未返回流式响应”；`max_tokens` 截断、多工具、错工具名、空响应和取消均失败，`maxRetries` 为 0，不隐式重试。
+- pi-ai 总是流式请求（OpenAI 兼容带 `stream_options.include_usage`）。接口返回非 SSE 时明确报“未返回流式响应”。传输层的 `maxRetries` 为 0。上层的工具协议降级与输出格式修正分别计入调用预算。
 - OpenAI 兼容与 Anthropic 请求拒绝跟随重定向，避免 Key 随跳转发往其他主机；pi-ai 的 Google 实现不能注入请求函数，这一防护对 Google 协议不生效，是已知限制。工具参数不是合法 JSON 时，模型原文交给 Host 校验与检查器，不当作空对象。OpenAI 兼容协议下，后置的 system 预设节点在 DeepSeek 等目录内模型上同样保持原位。
 - Anthropic 总是走 SDK 的 beta 客户端（请求地址带 `?beta=true` 并附 beta 头），这一点无法关闭。
 - Core 记忆的 Python utility_llm 仍自己发请求（未经 pi-ai），使用该角色生效的记忆模型、协议、地址和连接 Key；未覆盖的角色沿用实例默认记忆选择；角色单独选择决策模型且未指定记忆模型时，记忆跟随该角色决策。决策思考强度不传给记忆 Utility。
