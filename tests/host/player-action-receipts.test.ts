@@ -328,10 +328,12 @@ it.each(['hook', 'ack', 'normal'] as const)(
     expect(ui.actionResult(request.actionId)).toMatchObject({ ...state, committed: true, steps: [action] })
     if (mode === 'normal') await ui.perform(request)
     else await expect(ui.perform(request)).rejects.toThrow()
+    const head = events().length
     // A fresh adapter has no in-memory cache. It must still reuse the durable pause.
     const fresh = new FrontendActions(runtime)
     await expect(fresh.perform(request)).resolves.toMatchObject({ actionReceipt: { committed: true, steps: [action] } })
     expect(facts()).toHaveLength(1)
+    expect(events()).toHaveLength(head)
   },
 )
 

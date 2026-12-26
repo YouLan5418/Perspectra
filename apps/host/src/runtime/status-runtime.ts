@@ -829,9 +829,22 @@ export class StatusRuntime {
     address: WorldAddress,
     turnStartSeq: number,
     pause = false,
-  ): Promise<{ ok: boolean; error?: string }> {
+    transactionId = 'status-round:' + randomUUID(),
+  ): Promise<{ ok: boolean; error?: string; replayed?: boolean }> {
     let error: string | undefined
-    await this.#commitRound(worldPath, address, 'status-round:' + randomUUID(), ({ events }) => {
+    let replayed = false
+    await this.#commitRound(worldPath, address, transactionId, ({ events, prior }) => {
+      if (prior) {
+        if (
+          !pause ||
+          prior.authority.source !== 'status-round' ||
+          prior.authority.pause !== true ||
+          prior.authority.status !== 'accepted'
+        )
+          throw new TypeError('同一请求不能改变内容')
+        replayed = true
+        return undefined
+      }
       const { round, turnCommits } = playerRoundNumber(events, turnStartSeq, pause)
       // Folding stored events stays outside the catch: corrupt history must surface, not read as a hook failure.
       const truth = this.truth(events)
@@ -848,10 +861,10 @@ export class StatusRuntime {
       return (
         data && {
           events: [{ eventType: 'status.updated', eventVersion: 1, data: data as unknown as WorldJsonObject }],
-          authority: { source: 'status-round', round, status: 'accepted' },
+          authority: { source: 'status-round', round, status: 'accepted', ...(pause && { pause: true }) },
         }
       )
     })
-    return error === undefined ? { ok: true } : { ok: false, error }
+    return error === undefined ? { ok: true, ...(replayed ? { replayed: true } : {}) } : { ok: false, error }
   }
 }

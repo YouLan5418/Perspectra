@@ -160,6 +160,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { resolve, relative, basename } from 'node:path'
 import {
   brandId,
+  hashWorldJson,
   interactionPackageDescription,
   resolutionAuthority,
   type CharacterId,
@@ -1712,11 +1713,7 @@ export class WorldHostCore implements HostRuntime {
     try {
       this.#rootBeforeSeq = (await this.#application.head(this.#address)).headSeq
       if (inputs.length > 1) compositeStart = this.#rootBeforeSeq
-      if (!inputs.length) {
-        await this.#endStatusRound(true)
-        this.#clockWindowStart = this.#rootBeforeSeq
-      }
-      let react = !inputs.length
+      let react = false
       const speechListeners = new Set<string>()
       const operationResponders: ResponseLimit[] = []
       const notices: string[] = []
@@ -1730,8 +1727,25 @@ export class WorldHostCore implements HostRuntime {
         }
       }
       if (!inputs.length) {
-        recordHead()
-        onCommitted?.step?.(0, committed ? 'committed' : 'rejected')
+        const tx = brandId('status-round:wait:' + hashWorldJson('player-wait/v1', base), 'TransactionId')
+        onCommitted?.step?.(0, 'unknown')
+        try {
+          react = await this.#commitWait(tx)
+        } catch (error) {
+          // A throwing hook still records the pause. A lost acknowledgement
+          // may also follow a successful commit. Check only this wait's proof.
+          const proof = this.#refreshStore.readRoundAuthority(this.#address, tx)?.authority
+          if (proof?.source === 'status-round' && proof.pause === true && proof.status === 'accepted') {
+            onCommitted?.step?.(0, 'committed')
+            recordHead()
+          }
+          throw error
+        }
+        onCommitted?.step?.(0, 'committed')
+        if (react) {
+          recordHead()
+          this.#clockWindowStart = this.#rootBeforeSeq
+        } else this.#notice = '已返回原提交结果，没有再次执行。'
       }
       for (const [index, text] of inputs.entries()) {
         const key = playerInputKey(base, index, inputs.length)
@@ -1780,7 +1794,7 @@ export class WorldHostCore implements HostRuntime {
         await this.#recordCompositeTurn(compositeStart)
         compositeStart = undefined
       }
-      this.#cycleSettlementEnabled = committed || !inputs.length
+      this.#cycleSettlementEnabled = committed
       if (react) {
         await this.#refresh()
         await this.#activateCharacters(
@@ -2245,20 +2259,23 @@ export class WorldHostCore implements HostRuntime {
     }
     return this.state()
   }
-  /** The status hook runs once per accepted player round, recording (not retrying) a failure. */
-  async #endStatusRound(pause = false): Promise<void> {
-    if (!this.#gameplay.status || this.#escaping || this.#closing) return
+  /** A replay returns its durable receipt without running another hook or reaction. */
+  async #commitWait(transactionId: string): Promise<boolean> {
+    if (!this.#gameplay.status || this.#escaping || this.#closing) throw new HostBusyError('静观未开始。')
     await this.#application.yieldWriter(this.#address)
     const result = await this.#gameplay.status.endRound(
       resolve(this.#dataDirectory, 'world.sqlite'),
       this.#address,
       this.#rootBeforeSeq,
-      pause,
+      true,
+      transactionId,
     )
+    if (result.replayed) return false
     this.#statusRoundError = result.ok ? undefined : result.error
     this.#statusSettledBeforeReactions = true
     this.#cyclePlayerTurn = true
     if (!result.ok) throw new PluginFaultError(this.#options.plugins!.status!.id, 'onCycleEnd', false)
+    return true
   }
 
   #installCycleHooks(): void {
