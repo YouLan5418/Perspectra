@@ -1,17 +1,35 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { PluginFault, SeamProvider, WorldServices } from '@perspectra/sdk'
 import type { WorldInstanceScope } from './instance-scope.ts'
 import { setImmediate as nextEventLoopTurn } from 'node:timers/promises'
 
-/** Errors thrown by Host callbacks cross plugin frames unchanged; they do not belong to that plugin. */
+interface PluginFrame {
+  owner: HostCallbackErrors
+  parent: PluginFrame | undefined
+  failures?: Set<unknown>
+}
+const frames = new AsyncLocalStorage<PluginFrame>()
+
+/** A value thrown by a Host callback belongs to this invocation and its callers.
+ * Separate calls can throw equal primitives or even reuse the same Error object. */
 export class HostCallbackErrors {
-  readonly #passedOn = new Set<unknown>()
+  // Core consumers also check object identities after the plugin has unwound.
+  readonly #passedOn = new WeakSet<object>()
+
+  run<T>(work: () => T): T {
+    return frames.run({ owner: this, parent: frames.getStore() }, work)
+  }
 
   mark(error: unknown): void {
-    this.#passedOn.add(error)
+    if ((typeof error === 'object' && error !== null) || typeof error === 'function') this.#passedOn.add(error)
+    for (let frame = frames.getStore(); frame; frame = frame.parent)
+      if (frame.owner === this) (frame.failures ??= new Set()).add(error)
   }
 
   has(error: unknown): boolean {
-    return this.#passedOn.has(error)
+    for (let frame = frames.getStore(); frame; frame = frame.parent)
+      if (frame.owner === this) return frame.failures?.has(error) === true
+    return ((typeof error === 'object' && error !== null) || typeof error === 'function') && this.#passedOn.has(error)
   }
 }
 
@@ -76,6 +94,9 @@ function safeHttpStatus(error: unknown): number | undefined {
   return typeof value === 'number' && Number.isInteger(value) ? value : undefined
 }
 
+const diagnosticLimit = 128
+const reportedFaults = new WeakMap<PluginCallContext, WeakSet<PluginFaultError>>()
+
 function pluginFailure(
   context: PluginCallContext,
   pluginId: string,
@@ -93,7 +114,11 @@ function pluginFailure(
   const fault = isPluginFault(error)
     ? error
     : new PluginFaultError(pluginId, operation, invalidResult, safeHttpStatus(error))
-  if (!context.diagnostics.includes(fault)) {
+  let reported = reportedFaults.get(context)
+  if (!reported) reportedFaults.set(context, (reported = new WeakSet()))
+  if (!reported.has(fault)) {
+    reported.add(fault)
+    if (context.diagnostics.length >= diagnosticLimit) context.diagnostics.shift()
     context.diagnostics.push(fault)
     console.error(`[插件 ${fault.pluginId}] ${fault.message}`)
   }
@@ -102,11 +127,13 @@ function pluginFailure(
 
 export function callPluginSync<T>(context: PluginCallContext, pluginId: string, operation: string, work: () => T): T {
   context.scope.assertActive()
-  try {
-    return work()
-  } catch (error) {
-    throw pluginFailure(context, pluginId, operation, error, false)
-  }
+  return context.callbacks.run(() => {
+    try {
+      return work()
+    } catch (error) {
+      throw pluginFailure(context, pluginId, operation, error, false)
+    }
+  })
 }
 
 export async function callPluginOpen<T>(
@@ -122,13 +149,14 @@ export async function callPluginOpen<T>(
     binding,
     {
       ...provider,
-      open: async (world, operationSignal) => {
-        try {
-          return await provider.open(world, operationSignal)
-        } catch (error) {
-          throw pluginFailure(context, pluginId, 'open', error, false, operationSignal)
-        }
-      },
+      open: (world, operationSignal) =>
+        context.callbacks.run(async () => {
+          try {
+            return await provider.open(world, operationSignal)
+          } catch (error) {
+            throw pluginFailure(context, pluginId, 'open', error, false, operationSignal)
+          }
+        }),
     },
     services,
     signal,
@@ -146,17 +174,21 @@ export async function callPluginAsync<T>(
   let observedCoreFailure = false
   let coreFailure: unknown
   try {
-    return await context.scope.invoke(async operationSignal => {
-      try {
-        return await work(operationSignal)
-      } catch (error) {
-        if (context.callbacks.has(error)) {
-          observedCoreFailure = true
-          coreFailure = error
-        }
-        throw pluginFailure(context, pluginId, operation, error, false, operationSignal)
-      }
-    }, signal)
+    return await context.scope.invoke(
+      operationSignal =>
+        context.callbacks.run(async () => {
+          try {
+            return await work(operationSignal)
+          } catch (error) {
+            if (context.callbacks.has(error)) {
+              observedCoreFailure = true
+              coreFailure = error
+            }
+            throw pluginFailure(context, pluginId, operation, error, false, operationSignal)
+          }
+        }),
+      signal,
+    )
   } catch (error) {
     if (
       (signal?.aborted && error === signal.reason) ||
