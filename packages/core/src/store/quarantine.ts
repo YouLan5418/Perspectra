@@ -3,6 +3,7 @@ import {
   assertProtocolString,
   canonicalizeWorldJson,
   createErrorEnvelope,
+  deterministicId,
   failWorld,
   hashWorldJson,
   WorldError,
@@ -117,13 +118,25 @@ export function applyBranchQuarantine(
       address: request.address,
     })
   }
+  // An ErrorEnvelope identifies the diagnostic. The ledger also distinguishes its branch and lifetime.
+  const diagnostic = request.error.errorId
   const existing = db
     .prepare(
       `
-    SELECT error_hash, status FROM branch_failures WHERE failure_id = ?
+    SELECT failure_id, error_hash FROM branch_failures
+    WHERE address_key = ? AND status = 'open' AND json_extract(error_json, '$.errorId') = ?
   `,
     )
-    .get(request.error.errorId) as { error_hash: WorldHash; status: 'open' | 'recovered' } | undefined
+    .get(key, diagnostic) as { failure_id: string; error_hash: WorldHash } | undefined
+  const failureId =
+    existing?.failure_id ??
+    (db.prepare('SELECT 1 FROM branch_failures WHERE failure_id=?').get(diagnostic)
+      ? deterministicId('branch-failure', {
+          address: request.address,
+          errorId: diagnostic,
+          runtimeEpoch: control.runtime_epoch,
+        })
+      : diagnostic)
   if (existing !== undefined) {
     if (existing.error_hash !== errorHash) {
       failWorld({
@@ -135,20 +148,14 @@ export function applyBranchQuarantine(
         address: request.address,
       })
     }
-    if (existing.status === 'open' && control.runtime_phase === 'quarantined') {
+    if (control.runtime_phase === 'quarantined') {
       return {
         status: 'already_quarantined',
-        failureId: request.error.errorId,
+        failureId,
         abortedRoundCount: 0,
         runtimeEpoch: control.runtime_epoch,
       }
     }
-    db.prepare(
-      `
-      UPDATE branch_failures SET status = 'open', recovered_at_ms = NULL, recovery_correlation_id = NULL
-      WHERE failure_id = ?
-    `,
-    ).run(request.error.errorId)
   } else {
     db.prepare(
       `
@@ -156,7 +163,7 @@ export function applyBranchQuarantine(
         failure_id, address_key, error_hash, error_json, source, status, occurred_at_ms
       ) VALUES (?, ?, ?, ?, ?, 'open', ?)
     `,
-    ).run(request.error.errorId, key, errorHash, errorText, request.source, occurredAtMs)
+    ).run(failureId, key, errorHash, errorText, request.source, occurredAtMs)
   }
   const priorAdmissionState = admissionBeforeQuarantine(db, key, control)
   const rounds = db
@@ -171,7 +178,7 @@ export function applyBranchQuarantine(
   for (const round of rounds) {
     const result = {
       status: 'failed',
-      failureId: request.error.errorId,
+      failureId,
       errorCode: request.error.errorCode,
     } as const
     db.prepare(
@@ -198,7 +205,7 @@ export function applyBranchQuarantine(
     key,
     request.error.correlationId,
     worldJsonText({
-      failureId: request.error.errorId,
+      failureId,
       errorCode: request.error.errorCode,
       errorHash,
       source: request.source,
@@ -209,7 +216,7 @@ export function applyBranchQuarantine(
   )
   return {
     status: 'quarantined',
-    failureId: request.error.errorId,
+    failureId,
     abortedRoundCount: rounds.length,
     runtimeEpoch: control.runtime_epoch,
   }
