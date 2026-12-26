@@ -725,6 +725,62 @@ it.each([
   },
 )
 
+it('renews a withdrawn latest revision without reopening or overwriting its closed predecessor', async () => {
+  const { store, address, source, publish, reflect, run } = await fixture()
+  const cognition = new CognitionProjectionRebuilder(store)
+  const history = (seq = store.head(address).headSeq) => cognition.historyAt(address, seq)
+  const goal = { kind: 'character-goal', text: 'check rain', status: 'active' }
+  await reflect(async () => ({ updates: [{ ...goal, evidenceSeq: source.sourceSeq }] }))
+  const created = store.head(address).headSeq
+  const original = history()[0]!
+  const observe = async (id: string) => {
+    await publish({ ...observation, data: { ...observation.data, id } })
+    return store.head(address).headSeq - 1
+  }
+  const second = await observe('second')
+  await reflect(
+    async () => ({ updates: [{ ...goal, recordId: original.id, status: 'blocked', evidenceSeq: second }] }),
+    second,
+    second - 1,
+  )
+  const revised = store.head(address).headSeq
+  const before = history()
+  expect(before).toMatchObject([
+    { validToSeq: revised - 1 },
+    { id: original.id, validToSeq: null, value: { status: 'blocked' } },
+  ])
+  await publish({ ...remove, data: { id: 'second' } })
+  const closed = history()
+  expect(closed).toEqual([before[0]])
+  const third = await observe('third')
+  const prefix = store.readEvents(address)
+  await reflect(
+    async (_, call) => {
+      expect(JSON.parse(call.messages[1]!.content).cognition).toEqual([])
+      return {
+        updates: [
+          { ...goal, evidenceSeq: third },
+          { kind: 'open-loop', text: 'visit library', status: 'open', evidenceSeq: third },
+        ],
+      }
+    },
+    third,
+    third - 1,
+  )
+  const current = history().filter(row => row.validToSeq === null)
+  expect(current.map(row => row.kind)).toEqual(['character-goal', 'open-loop'])
+  expect(current[0]?.id).not.toBe(original.id)
+  expect(current[0]?.value).toMatchObject({ basisRefs: [{ sourceSeq: third }] })
+  expect(history(created)).toEqual([original])
+  expect(history(revised)).toEqual(before)
+  expect(history().filter(row => row.id === original.id)).toEqual(closed)
+  expect(store.readEvents(address).slice(0, prefix.length)).toEqual(prefix)
+  let called = false
+  await run({ decision: 'abstain' }, { actor: other, dispatched: () => (called = true) })
+  expect(called).toBe(true)
+  store.verifyBranchIntegrity(address)
+})
+
 type HabitPrompt = { activeHabits: { habitId: string; version: number }[]; retiredHabitIds: string[] }
 
 it('keeps the habit window and its grants bounded while carrying early withdrawals across revisions and forks', async () => {
