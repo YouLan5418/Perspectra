@@ -11,6 +11,7 @@ import {
 import type { HostPluginSettings } from './host-plugin-settings.ts'
 import { authoringValidators, packValidationCatalog } from './pack-validation.ts'
 import { GameplayScript } from './official-bundle.ts'
+import { validatePackCandidate } from './pack-candidate.ts'
 
 export interface PackConfigEntry {
   readonly id: string
@@ -112,16 +113,8 @@ export async function savePackConfiguration(
     const content = JSON.stringify(input.value, null, 2) + '\n'
     if (Buffer.byteLength(content) > PACK_CONFIG_BYTE_LIMIT) throw new TypeError('配置超过 1 MiB。')
     let file: string, serialized: string
-    let proposed = structuredClone(pack)
     if (input.id === 'scripts/gameplay') {
-      if (!proposed.scripts?.gameplay) throw new TypeError('包内玩法脚本未启用。')
-      proposed = {
-        ...proposed,
-        scripts: {
-          ...proposed.scripts,
-          gameplay: { ...proposed.scripts.gameplay, config: input.value as WorldJsonObject },
-        },
-      }
+      if (!pack.scripts?.gameplay) throw new TypeError('包内玩法脚本未启用。')
       file = 'worldpack.source.json'
       const source = JSON.parse(readAsset(packPath, file))
       source.scripts.gameplay.config = input.value
@@ -136,15 +129,12 @@ export async function savePackConfiguration(
       file = selected
       serialized = content
     }
-    validatePackAuthoring(
-      proposed,
-      name => (name === file && file !== 'worldpack.source.json' ? serialized : readAsset(packPath, name)),
-      { content: catalog, ...authoringValidators(packPath) },
-    )
+    const verifySource = await validatePackCandidate(packPath, new Map([[file, serialized]]), settings)
     const target = inside(packPath, join(packPath, file))
     // The source path is selected by the server, not by the renderer. Keep the rename on the same filesystem.
     const temporary = join(dirname(target), '.config-' + randomUUID() + '.tmp')
     assertWritable()
+    verifySource()
     try {
       writeFileSync(temporary, serialized, { encoding: 'utf8', flag: 'wx' })
       renameSync(temporary, target)

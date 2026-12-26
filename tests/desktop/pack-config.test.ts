@@ -153,3 +153,22 @@ it.each([
   expect(readFileSync(file)).toEqual(before)
   expect((await readPackConfiguration(f.pack, [])).packHash).toBe(doc.packHash)
 })
+
+it('checks the exact validated files again when another editor changes the source before publication', async () => {
+  const f = fresh(),
+    file = join(f.pack, 'rpg.json')
+  const doc = await readPackConfiguration(f.pack, [])
+  const value = JSON.parse(doc.entries[0]!.text)
+  const original = readFileSync(file)
+  value.characters['character:player'].attack = 7
+  const world = join(f.pack, 'world.json')
+  const other = readFileSync(world, 'utf8') + '\n'
+  let checks = 0
+  await expect(
+    savePackConfiguration(f.pack, [], { id: 'official-rpg', packHash: doc.packHash, value }, () => {
+      if (++checks === 2) writeFileSync(world, other)
+    }),
+  ).rejects.toThrow('其他编辑')
+  expect(readFileSync(file)).toEqual(original)
+  expect(readFileSync(world, 'utf8')).toBe(other)
+})

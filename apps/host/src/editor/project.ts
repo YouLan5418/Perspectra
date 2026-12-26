@@ -1,4 +1,6 @@
 import { checkKnowledgeActivities } from './knowledge.ts'
+import { manifest, packPath } from '../pack-source.ts'
+export { manifest, manifestFile, packPath } from '../pack-source.ts'
 import { EditConflict } from './edit-conflict.ts'
 export { EditConflict } from './edit-conflict.ts'
 import { scriptEntries } from './adjudication-files.ts'
@@ -13,7 +15,6 @@ import { isTableActivity } from './encounter-tables.ts'
 import {
   closeSync,
   existsSync,
-  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -29,7 +30,6 @@ import {
   parseWorldPackEntitiesSourceV2,
   parseWorldPackLocationsSource,
   parseWorldPackScenesSourceV2,
-  parseWorldPackSourceManifestV5,
 } from '@perspectra/world-pack'
 import { activityScriptPath } from '../runtime/activity-source.ts'
 import {
@@ -45,34 +45,13 @@ import {
 
 export const layoutFolder = 'creator-layouts'
 export const draftFolder = 'creator-activities'
-export const manifestFile = 'worldpack.source.json'
-/** Each existing path component must live in this source tree; the final component may be a new file. */
-export function packPath(root: string, name: string): string {
-  if (
-    isAbsolute(name) ||
-    name.includes('\\') ||
-    name.includes(':') ||
-    name.split('/').some(s => !s || s === '..' || s === '.')
-  )
-    throw new TypeError('无效的包内路径：' + name)
-  let path = root
-  for (const part of name.split('/')) {
-    path = join(path, part)
-    const stat = lstatSync(path, { throwIfNoEntry: false })
-    if (stat?.isSymbolicLink() || (stat && relative(root, realpathSync(path)) !== relative(root, path)))
-      throw new TypeError('包内路径经过链接：' + name)
-  }
-  return path
-}
+
 export function inside(root: string, target: string): boolean {
   const rel = relative(root, target)
   return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep))
 }
 function json(root: string, path: string): unknown {
   return JSON.parse(readFileSync(packPath(root, path), 'utf8'))
-}
-export function manifest(root: string) {
-  return parseWorldPackSourceManifestV5(json(root, manifestFile))
 }
 export function readProject(source: string) {
   const root = realpathSync(source),

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { closeSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { packPath } from './project.ts'
+import { packPath } from '../pack-source.ts'
 export function writeAtomic(root: string, path: string, text: string | Buffer) {
   const to = packPath(root, path),
     temp = packPath(root, path + '.' + randomUUID() + '.tmp')

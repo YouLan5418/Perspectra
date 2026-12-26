@@ -50,7 +50,7 @@ import { assistActivity, applyAssistantChanges } from './assistant.ts'
 import {
   worldRecords,
   queryRecords,
-  saveRecord,
+  saveEditorRecord,
   saveLocationOpening,
   placeCharacter,
   setLocationOpeningActive,
@@ -240,7 +240,7 @@ export async function editorCommand(
     case 'references':
       return queryRecords(root, body)
     case 'record-save':
-      return saveRecord(root, body)
+      return saveEditorRecord(root, body)
     case 'place-character':
       return placeCharacter(root, body)
     case 'location-opening-active':

@@ -10,7 +10,7 @@ import { environmentRoleModels, runtimeRoleModels } from '../model-connections.t
 import { WorldHostRuntime } from '../runtime/world-runtime.ts'
 import { buildSource } from './export.ts'
 import { fields, recordKind, referenceCandidates, type Values } from '@perspectra/world-pack/editor-fields'
-import { saveRecord, worldRecords } from './world-records.ts'
+import { saveRecord, saveEditorRecord, worldRecords } from './world-records.ts'
 import { runEditorAgent } from './assistant.ts'
 
 function required(value: unknown, label: string, max = 200) {
@@ -145,6 +145,6 @@ export async function assistRecord(
       .replace(/^\x60\x60\x60(?:json)?\s*/i, '')
       .replace(/\s*\x60\x60\x60$/, ''),
   ) as Values
-  const result = saveRecord(root, { kind, id: row.id, base: row.values, values: data, withUndo: true })
+  const result = await saveEditorRecord(root, { kind, id: row.id, base: row.values, values: data, withUndo: true })
   return { ...result, undo: result.undo! }
 }

@@ -33,6 +33,7 @@ import { LensSimulation } from '../simulation/simulation.ts'
 import { assertStep, playerControls } from './trial-controls.ts'
 export { assertStep } from './trial-controls.ts'
 import { validateInstalledPack } from '../pack-validation.ts'
+import { declaredSourceFiles } from '../pack-source.ts'
 import {
   graphPorts,
   graphReferences,
@@ -65,11 +66,7 @@ export async function buildSource(
   interactions?: InteractionsDraft,
 ) {
   const m = manifest(root),
-    files = new Set<string>()
-  for (const [key, value] of Object.entries(m)) {
-    if (key.endsWith('Files') && Array.isArray(value)) for (const file of value) files.add(String(file))
-    else if (key.endsWith('File') && typeof value === 'string') files.add(value)
-  }
+    files = declaredSourceFiles(m)
   for (const name of [
     'frontend',
     'model-preset.json',
