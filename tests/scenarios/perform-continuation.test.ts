@@ -210,7 +210,12 @@ it('preserves publication and action when the third output is malformed and ther
 })
 
 function fixture(
-  decide: (request: CharacterTurnRequest, signal: AbortSignal, reserveFormatRetry?: () => boolean) => Promise<unknown>,
+  decide: (
+    request: CharacterTurnRequest,
+    signal: AbortSignal,
+    reserveFormatRetry?: () => boolean,
+    beforeModelCall?: () => void,
+  ) => Promise<unknown>,
   extra: WorldEventDraft[] = [],
   limits: {
     publicationCharacters?: number
@@ -1365,6 +1370,28 @@ it('keeps local interaction versions numeric, and leaves a wrong version to the 
 const sayOp = { kind: 'express', segments: repairedSpeech.segments }
 const takeOp = { kind: 'world_action', actionType: 'interact', parameters: take.parameters }
 const moveOp = { kind: 'world_action', actionType: 'move', parameters: { locationId: 'location:next' } }
+
+it.each([false, true])(
+  'does not commit an action when middleware used the last physical send (batch=%s)',
+  async batch => {
+    let sends = 0
+    const f = fixture(async (_request, _signal, _reserve, send) => {
+      send?.()
+      send?.()
+      return batch ? { ops: [takeOp] } : take
+    })
+    const before = f.store.head(f.address)
+    const result = await f.turn.run(npc, {
+      maxModelCalls: 2,
+      beforeModelCall: () => {
+        sends++
+      },
+    })
+    expect(sends).toBe(2)
+    expect(result).toMatchObject({ status: 'budget_exhausted', controlledCommitted: false, calls: 1 })
+    expect(f.store.head(f.address)).toEqual(before)
+  },
+)
 
 it.each([
   {

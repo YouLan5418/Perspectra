@@ -302,6 +302,46 @@ it.each([1, 2])(
   },
 )
 
+it('allows two activity decisions with one correction each within a finite send budget', async () => {
+  const turn = vi.fn<SchedulerRound['turn']>(async () => ({ status: 'abstained', calls: 1 }))
+  await runOfficialSchedule(
+    round({
+      phase: 'activity',
+      activity: { opportunities: 1, deadlineSeconds: 10, next: () => a, resultUnknown: () => false },
+      turn,
+    }),
+  )
+  expect(turn).toHaveBeenCalledWith(a, expect.objectContaining({ maxCalls: 2, maxModelCalls: 4 }))
+})
+
+it.each([true, false])(
+  'subtracts actual sends independently of logical decisions across actors (concurrent=%s)',
+  async allowConcurrent => {
+    const allowances: number[] = []
+    let sends = 0
+    const result = await runOfficialSchedule(
+      round({
+        characterIds: [a, c],
+        allowConcurrent,
+        limits: { ...limits, maximumNpcCalls: 3 },
+        turn: async (_id, opts) => {
+          const allowance = opts.maxModelCalls ?? Infinity
+          allowances.push(allowance)
+          for (let n = 0; n < Math.min(2, allowance); n++) {
+            opts.beforeModelCall?.()
+            sends++
+          }
+          return { status: 'published', calls: 1, asOfWorldSeq: 1 }
+        },
+      }),
+      { strictCallBudget: true },
+    )
+    expect(allowances).toEqual([3, 1])
+    expect(sends).toBe(3)
+    expect(result.calls).toBe(2)
+  },
+)
+
 it.each([true, false])(
   'uses a final call for expression without an unfinishable action (concurrent=%s)',
   async allowConcurrent => {
