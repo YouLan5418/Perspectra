@@ -50,6 +50,27 @@ const context = (locationId = 'front') => ({
   items: { current: [{ entityId: 'cup', kind: '白杯' }], lastObserved: [] },
 })
 const move = (choice: number) => ({ decision: 'perform', actionType: 'move', parameters: { choice } })
+it('retains distinct same-name destinations across reordering without reusing withdrawn numbers', () => {
+  const menu = new ActionMenu()
+  const choices = (ids: string[], enabled = true) =>
+    menu.prepare(
+      {
+        character: { characterId: 'actor', locationId: 'home' },
+        affordances: [{ actionType: 'move', destinations: ids.map(locationId => ({ locationId, name: '大厅' })) }],
+      },
+      enabled,
+    )
+  const first = choices(['a', 'b', 'c'])
+  expect(choices([], false).actions).toEqual({})
+  const later = choices(['c', 'a'])
+  expect(later.context.actionIndex).toEqual(['移动 3,1'])
+  expect(expandActionChoices(move(2), later.actions)).toEqual(move(2))
+  expect(expandActionChoices(move(2), first.actions)).toMatchObject({ parameters: { locationId: 'b' } })
+  const restored = choices(['c', 'b', 'a'])
+  expect(restored.context.actionIndex).toEqual(['移动 3,4,1'])
+  expect(expandActionChoices(move(4), restored.actions)).toMatchObject({ parameters: { locationId: 'b' } })
+})
+
 it('shares a rule across required option constants and validates the original contract on expansion', () => {
   const menu = new ActionMenu()
   const job = (task: string) => ({

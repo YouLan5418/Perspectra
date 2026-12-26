@@ -21,8 +21,13 @@ async function setup(
   mode: ToolProtocolMode | undefined,
   answer: () => FakeAnswer,
   model?: string,
+  frozen = false,
 ) {
-  const server = await startFakeProvider(protocol, answer)
+  const raw: string[] = []
+  const server = await startFakeProvider(protocol, (_call, body) => {
+    raw.push(body)
+    return answer()
+  })
   onTestFinished(server.close)
   const models = fakeModels(server.endpoint, protocol, model)
   const { toolProtocolMode: _fixture, ...target } = models.default.decision
@@ -31,6 +36,22 @@ async function setup(
   const channel = officialLlmProvider({
     models: { default: { decision: mode ? { ...target, toolProtocolMode: mode } : target }, characters: {} },
     inspector,
+    ...(frozen
+      ? {
+          epoch: {
+            softLimitTokens: 40000,
+            read: () => ({
+              scope: 'scene',
+              sources: [],
+              changes: [],
+              activeHabits: [],
+              activeSentinels: [],
+              invalidated: false,
+              valid: () => true,
+            }),
+          },
+        }
+      : {}),
     settings: { publicationCharacters: 2000, modelTimeoutSeconds: 30 },
     onCall: () => {},
     onRoleCall: () => {},
@@ -66,11 +87,257 @@ async function setup(
   return {
     signal,
     decide,
+    raw,
     calls: server.calls,
     spent: () => spent,
     diagnostics: () => JSON.stringify([inspector.snapshot(), recorded]),
   }
 }
+
+// Read the actual serialized HTTP body. The last user message can be a repair,
+// a tool result or a resume prompt, and the inspector omits signed history.
+function windows(raw: string) {
+  const { messages, contents } = JSON.parse(raw)
+  const texts: string[] = []
+  for (const message of messages ?? contents) {
+    if (message.role !== 'user') continue
+    if (typeof message.content === 'string') texts.push(message.content)
+    else for (const part of message.parts ?? message.content) if (part.text) texts.push(part.text)
+  }
+  return texts.filter(text => text.startsWith('{"context":')).map(text => JSON.parse(text))
+}
+
+function sharedBytes(a: string, b: string) {
+  const first = Buffer.from(a)
+  const next = Buffer.from(b)
+  let i = 0
+  while (i < first.length && first[i] === next[i]) i++
+  return i
+}
+
+function wireSample(raw: string[]) {
+  return raw.map((body, i) => ({
+    bytes: Buffer.byteLength(body),
+    windows: windows(body).length,
+    prefix: i ? sharedBytes(raw[i - 1]!, body) : 0,
+  }))
+}
+
+it.each([
+  ['openai', 'native_multi', false],
+  ['openai', 'batch_single', false],
+  ['openai', 'native_multi', true],
+  ['google', 'legacy_single', false],
+] as const)('keeps every move on the %s %s wire with one explanation (frozen=%s)', async (protocol, mode, frozen) => {
+  const destinations = Array.from({ length: 195 }, (_, i) => ({
+    locationId: 'location:room-' + String(i + 1).padStart(3, '0'),
+    name: i % 2 ? '东侧走廊' : '大厅',
+  }))
+  let count = 1
+  const f = await setup(
+    protocol,
+    mode,
+    () => {
+      const parameters = frozen ? { choice: count } : { locationId: destinations[count - 1]!.locationId }
+      if (mode === 'native_multi') return { calls: [{ name: 'move', args: parameters }] }
+      if (mode === 'batch_single') return { tool: { ops: [{ kind: 'world_action', actionType: 'move', parameters }] } }
+      return { tool: { decision: 'perform', actionType: 'move', parameters } }
+    },
+    undefined,
+    frozen,
+  )
+
+  for (count of [1, destinations.length]) {
+    const offered = destinations.slice(0, count)
+    const move = { actionType: 'move', parameters: { locationId: offered.at(-1)!.locationId } }
+    const output = await f.decide(false, {
+      character: { characterId: 'npc', locationId: 'location:home' },
+      cognition: { asOfWorldSeq: 1 },
+      scene: { name: '起点' },
+      affordances: [{ actionType: 'move', destinations: offered }],
+    })
+    expect(output).toMatchObject(mode === 'legacy_single' ? move : { ops: [move] })
+    completeTurnTools(f.signal, [], true)
+    const view = windows(f.raw.at(-1)!)[0].context
+    expect(view.affordances[0].destinations).toEqual(
+      frozen ? offered.map((d, i) => [i + 1, d.name, d.locationId]) : offered,
+    )
+  }
+  const sample = wireSample(f.raw)
+  console.info('move wire', protocol, mode, frozen, sample)
+  expect(sample.map(s => s.windows)).toEqual([1, 1])
+  if (mode !== 'legacy_single') {
+    expect(f.calls[0]!.body.tools).toEqual(f.calls[1]!.body.tools)
+    expect(sample[1]!.prefix).toBeGreaterThan(0)
+  }
+  const context = windows(f.raw[1]!)[0].context
+  if (frozen) expect(context.actionExplanations).toBeUndefined()
+  else {
+    expect(context.actionExplanations).toHaveLength(1)
+    const explanation = JSON.stringify(context.actionExplanations)
+    expect(explanation).toContain('locationId')
+    expect(explanation).toContain('同行')
+    expect(explanation).not.toContain('location:room-')
+  }
+})
+
+const lookup = {
+  name: 'inspect_view',
+  description: '读取可见线索。',
+  schema: { type: 'object', properties: { clue: { type: 'string' } }, required: ['clue'], additionalProperties: false },
+}
+const signs = [signature, Buffer.from('second signature').toString('base64')]
+const query = (i: number) => ({ name: lookup.name, args: { clue: 'ASK_' + i }, signature: signs[i]! })
+const step = (i: number, operationReceipts?: WorldJsonObject[]) => ({
+  character: { characterId: 'npc', profile: '角色经历'.repeat(500) },
+  cognition: { asOfWorldSeq: 1 },
+  turnQueries: [lookup],
+  remainingReadSteps: 2 - i,
+  stimulus: [{ content: { text: 'LIVE_' + i } }],
+  ...(operationReceipts ? { operationReceipts } : {}),
+})
+
+it.each([
+  ['openai', 'native_multi', false],
+  ['anthropic', 'native_multi', false],
+  ['google', 'native_multi', false],
+  ['openai', 'batch_single', false],
+  ['openai', 'native_multi', true],
+  ['openai', 'batch_single', true],
+] as const)(
+  'keeps one current window and pairs each %s %s result with its original call (frozen=%s)',
+  async (protocol, mode, frozen) => {
+    const native = mode === 'native_multi'
+    let n = 0
+    const f = await setup(
+      protocol,
+      mode,
+      () => {
+        if (n === 2) return native ? { text: 'abstain' } : { tool: { abstain: true } }
+        const call = query(n++)
+        if (native) return { thinking: secret, calls: [call] }
+        return { tool: { ops: [{ kind: 'query', tool: call.name, args: call.args, callId: 'same' }] } }
+      },
+      undefined,
+      frozen,
+    )
+    let receipts: WorldJsonObject[] | undefined
+    for (let i = 0; i < 2; i++) {
+      const result = (await f.decide(i > 0, step(i, receipts))) as { ops: { callId: string }[] }
+      expect(result).toMatchObject({ ops: [{ kind: 'query', callId: expect.any(String) }] })
+      receipts = [{ status: 'accepted', value: 'FOUND_' + i, callId: result.ops[0]!.callId }]
+      completeTurnTools(f.signal, structuredClone(receipts))
+    }
+    expect(await f.decide(true, step(2, receipts))).toEqual({ abstain: true, ops: [] })
+    const sample = wireSample(f.raw)
+    console.info('query wire', protocol, mode, frozen, sample)
+    expect(f.spent()).toBe(3)
+    const first = f.raw[0]!
+    const boundary = first.indexOf(JSON.stringify(frozen ? '"deltas":[' : '{"context":').slice(1, -1))
+    expect(boundary).toBeGreaterThan(0)
+    for (const item of sample.slice(1))
+      expect(item.prefix).toBeGreaterThanOrEqual(Buffer.byteLength(first.slice(0, boundary)))
+    for (const [i, raw] of f.raw.entries()) {
+      const { messages, contents } = JSON.parse(raw)
+      expect(f.calls[i]!.body.tools).toEqual(f.calls[0]!.body.tools)
+      expect(raw).toContain('LIVE_' + i)
+      expect(raw).not.toContain('No result provided')
+      // The local fixture reuses an id across steps. Check adjacent pairs in order.
+      let pairs = 0
+      const rows = messages ?? contents
+      for (const [index, row] of rows.entries()) {
+        if (row.role !== 'assistant' && row.role !== 'model') continue
+        const next = rows[index + 1]
+        expect(JSON.stringify(row)).toContain('ASK_' + pairs)
+        expect(JSON.stringify(next)).toContain('FOUND_' + pairs)
+        if (protocol === 'openai') {
+          expect(next).toMatchObject({ role: 'tool', tool_call_id: row.tool_calls[0].id })
+          if (native) expect(row.reasoning_content).toBe(secret)
+        } else if (protocol === 'anthropic') {
+          expect(next.content[0]).toMatchObject({ type: 'tool_result', tool_use_id: row.content[0].id })
+        } else {
+          expect(row.parts[0].thoughtSignature).toBe(signs[pairs])
+          expect(next.parts[0].functionResponse.name).toBe(row.parts[0].functionCall.name)
+        }
+        pairs++
+      }
+      expect(pairs).toBe(i)
+      if (!frozen && i) expect(raw.lastIndexOf('FOUND_' + (i - 1))).toBeLessThan(raw.indexOf('LIVE_' + i))
+    }
+    for (const token of [secret, ...signs]) expect(f.diagnostics()).not.toContain(token)
+    expect(sample.map(s => s.windows)).toEqual([1, 1, 1])
+    for (const [i, raw] of f.raw.entries()) {
+      for (let previous = 0; previous < i; previous++) {
+        expect(raw).not.toContain('LIVE_' + previous)
+        expect(raw.split('FOUND_' + previous)).toHaveLength(2)
+      }
+    }
+  },
+)
+
+it.each(['unclosed', 'revoked', 'partial', 'changed', 'wrong id', 'closed'])(
+  'keeps current receipts unless both native responses actually cover them (%s)',
+  async state => {
+    let n = 0
+    const f = await setup('openai', 'native_multi', () => (n++ ? { text: 'abstain' } : { calls: [query(0), query(1)] }))
+    await f.decide(false, step(0))
+    const receipts: WorldJsonObject[] = [
+      { callId: 'call_0', status: 'accepted', value: 'PRIVATE_RESULT' },
+      { callId: state === 'wrong id' ? 'call_other' : 'call_1', status: 'rejected', reason: 'query_failed' },
+    ]
+    if (state !== 'unclosed')
+      completeTurnTools(f.signal, state === 'partial' ? receipts.slice(0, 1) : receipts, state === 'revoked')
+    const current =
+      state === 'revoked' ? receipts.map(({ status }) => ({ status: status! })) : structuredClone(receipts)
+    if (state === 'changed') current[1] = { callId: 'call_1', status: 'skipped' }
+    await f.decide(true, step(1, current))
+    const raw = f.raw[1]!
+    expect(windows(raw).at(-1).context.operationReceipts).toEqual(state === 'closed' ? undefined : current)
+    if (state === 'revoked' || state === 'unclosed') expect(raw).not.toContain('tool_call_id')
+    if (state === 'revoked') expect(raw).not.toContain('PRIVATE_RESULT')
+  },
+)
+
+it('preserves next-window receipts after a text-only batch without any tool result', async () => {
+  let n = 0
+  const f = await setup('openai', 'batch_single', () =>
+    n++
+      ? { tool: { abstain: true } }
+      : { text: JSON.stringify({ ops: [{ kind: 'query', tool: lookup.name, args: query(0).args }] }) },
+  )
+  await f.decide(false, step(0))
+  const receipts = [{ status: 'accepted', value: 'ONLY_IN_CONTEXT' }]
+  completeTurnTools(f.signal, receipts)
+  await f.decide(true, step(1, receipts))
+  expect(windows(f.raw[1]!).at(-1).context.operationReceipts).toEqual(receipts)
+  expect(f.raw[1]).not.toContain('tool_call_id')
+})
+
+it('keeps the current window through a format repair without repeating a prior closed result', async () => {
+  const replies = [
+    { calls: [query(0)] },
+    { calls: [{ name: lookup.name, args: {} }] },
+    { calls: [query(1)] },
+    { text: 'abstain' },
+  ]
+  const f = await setup('openai', 'native_multi', () => replies.shift()!)
+  const receipt = (i: number) => [{ status: 'accepted', callId: 'call_0', value: 'FOUND_' + i }]
+  await f.decide(false, step(0))
+  completeTurnTools(f.signal, receipt(0))
+  await f.decide(true, step(1, receipt(0)))
+  completeTurnTools(f.signal, receipt(1))
+  await f.decide(true, step(2, receipt(1)))
+  expect(f.spent()).toBe(4)
+  const retry = f.raw[2]!
+  expect(retry).toContain('LIVE_1')
+  expect(retry).toContain('format_error')
+  expect(retry).toContain('上次整批未执行')
+  expect(windows(retry)).toHaveLength(1)
+  expect(retry.split('FOUND_0')).toHaveLength(2)
+  expect(windows(f.raw[3]!)).toHaveLength(1)
+  expect(f.raw[3]).not.toContain('LIVE_1')
+  expect(f.raw[3]!.split('FOUND_1')).toHaveLength(2)
+})
 
 it.each(['legacy_single', 'batch_single'] as const)(
   'keeps forced %s schemas small on the wire and on repair',
