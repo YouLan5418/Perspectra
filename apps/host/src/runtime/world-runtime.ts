@@ -81,6 +81,7 @@ import {
 import type { RuntimeRoleModels } from '../model-connections.ts'
 import { readNoticeCatalog, registerNotice, type NoticeRegistration } from './notice-registration.ts'
 import { TailRoundRuntime } from './tail-runtime.ts'
+import { recoverAcceptedPlayerWork } from './accepted-recovery.ts'
 import { assertSettled, snapshotTail, TailSnapshotCache } from '../tail-storage.ts'
 import {
   CharacterTurn,
@@ -1420,6 +1421,7 @@ export class WorldHostCore implements HostRuntime {
         availability.close(),
       )
       runtime.#installCycleHooks()
+      if (recovered) await recoverAcceptedPlayerWork(options, runtime.#application, runtime.#address, refreshStore)
       await runtime.#refresh()
       const rebuildPath = resolve(options.dataDirectory, 'rebuild-memory.json')
       if (existsSync(rebuildPath)) {
