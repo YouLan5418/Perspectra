@@ -899,7 +899,10 @@ it('preflights empty legacy notice tables and refuses untagged records, missing 
 it('freezes the notice prefix when WorldStore forks at a game seq', async () => {
   const f = await fixture(99, [], false, undefined, true)
   installNoticeExperiment(f.runtime)
+  const historical = f.runtime.pendingNoticeCatalog().target.headSeq
+  await f.runtime.submit(work)
   const before = f.runtime.pendingNoticeCatalog().target
+  expect(before.headSeq).toBeGreaterThan(historical)
   const path = join(f.runtime.dataDirectory, 'world.sqlite')
   const store = new WorldStore(path),
     sql = new DatabaseSync(path),
@@ -972,11 +975,11 @@ it('freezes the notice prefix when WorldStore forks at a game seq', async () => 
     store.forkBranch(parent, child('old'), before.headSeq, zero)
     expect(rows('old')).toEqual([])
 
-    store.forkBranch(parent, child('historical'), before.headSeq - 1)
+    store.forkBranch(parent, child('historical'), historical)
     expect(rows('before')).toEqual([])
     expect(rows('historical')).toEqual([])
     expect(rows('after')).toEqual([receipt])
-    store.forkBranch(child('after'), child('grandchild'), before.headSeq - 1)
+    store.forkBranch(child('after'), child('grandchild'), historical)
     expect(rows('grandchild')).toEqual([])
   } finally {
     sql.close()
@@ -1346,7 +1349,7 @@ it('uses the complete day and slot across midnight and checks visibility again o
   expect(f.runtime.knownNotices()[0]).toMatchObject({ occurrenceId: id, witnessedAt: expect.any(Number), readAt: null })
 })
 
-it('does not publish from a logical fork inside a clock transaction; a later complete clock can establish a new crossing', async () => {
+it('does not publish from an incomplete historical clock transaction; a later complete clock can establish a new crossing', async () => {
   const f = await boardFixture()
   installNoticeExperiment(f.runtime)
   schedules(f)
@@ -1367,7 +1370,14 @@ it('does not publish from a logical fork inside a clock transaction; a later com
   const check = async () => {
     let result: WorldJsonObject[] = []
     await executeWorldRound({ store, leases, address: child, owner: randomUUID() }, snap => {
-      result = board.settle(store, child, book, snap).postings
+      // Replay the historical projection without allowing an incomplete transaction to become writable.
+      const events = snap.events.filter(e => e.transactionId !== clockRow.transactionId || e.seq <= clockRow.seq)
+      const last = events.at(-1)!
+      result = board.settle(store, child, book, {
+        ...snap,
+        events,
+        head: { headSeq: last.seq, tick: last.tick, eventHash: last.eventHash },
+      }).postings
       return undefined
     })
     return result
@@ -1395,7 +1405,8 @@ it('does not publish from a logical fork inside a clock transaction; a later com
   }
   try {
     expect(clockRow.seq).toBeLessThan(store.committedRound(parent, clockRow.transactionId)!.headSeq)
-    store.forkBranch(parent, child, clockRow.seq)
+    expect(() => store.forkBranch(parent, child, clockRow.seq)).toThrow(/transaction/)
+    store.forkBranch(parent, child, store.committedRound(parent, clockRow.transactionId)!.headSeq)
     expect(await check()).toEqual([])
     await clockWrite(2, '深夜')
     expect(await check()).toEqual([])
