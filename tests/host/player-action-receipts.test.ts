@@ -29,7 +29,11 @@ const speech = { kind: 'speech', status: 'committed' }
 const action = { kind: 'action', status: 'committed' }
 const line = { text: '我要买一个。', scope: 'scene_public', addresseeIds: [] }
 
-async function fixture(mode: 'normal' | 'throw' | 'quick' | 'quick-ok' | 'wait-hook' = 'normal', noHook = false) {
+async function fixture(
+  mode: 'normal' | 'throw' | 'quick' | 'quick-ok' | 'wait-hook' = 'normal',
+  noHook = false,
+  alternatives = false,
+) {
   const root = mkdtempSync(join(tmpdir(), 'action-receipts-'))
   dispose.push(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }))
   const packPath = join(root, 'pack')
@@ -64,7 +68,14 @@ async function fixture(mode: 'normal' | 'throw' | 'quick' | 'quick-ok' | 'wait-h
           ? "if (operation === 'yield') { throw new Error('operation failed')"
           : "if (operation === 'yield') {",
       )
-    writeFileSync(join(packPath, 'scripts/activity.js'), script)
+    writeFileSync(
+      join(packPath, 'scripts/activity.js'),
+      alternatives
+        ? script
+            .replace("id: 'attack', label: '攻击'", "id: 'attack', label: '攻击', quick: true")
+            .replace("if (operation === 'yield') {", "if (operation === 'yield' || operation === 'attack') {")
+        : script,
+    )
     manifest.assetFiles.push('scripts/activity.js')
   }
   writeFileSync(source, JSON.stringify(manifest))
@@ -369,11 +380,14 @@ it.each([
   expect(updates.map(row => row.operation)).toEqual(['start', 'yield', 'start', 'yield'])
   expect(new Set(updates.map(row => row.requestId)).size).toBe(4)
   const head = events().length
+  const tail = (await runtime.state()).tailRound
+  expect(tail).toBeTruthy()
   for (const id of [a, b]) {
     await expect(submit(new FrontendActions(runtime), id)).resolves.toMatchObject({
       actionReceipt: { actionId: id, committed: true, steps: [action, action] },
     })
     expect(events()).toHaveLength(head)
+    expect((await runtime.state()).tailRound).toEqual(tail)
   }
 })
 
@@ -479,10 +493,44 @@ it('never folds two manual player requests into a quick pair just because of the
     .toBe(2)
   expect.soft(excerptRoundStarts(rows)).toHaveLength(2)
   // This independently requested manual start must not be mistaken for a legacy quiet start.
-  await runtime.activityAction({ ...start, requestId: 'same', operation: 'yield' })
+  await expect(runtime.activityAction({ ...start, requestId: 'same', operation: 'yield' })).rejects.toThrow('同一请求')
+  expect(events()).toHaveLength(rows.length)
+  await runtime.activityAction({ ...start, requestId: 'fresh', operation: 'yield' })
   const repeated = events()
   expect(repeated.filter(e => e.eventType === 'activity.updated')).toHaveLength(4)
   expect(playerRoundNumber(repeated, repeated.at(-1)!.seq, false).round).toBe(3)
+})
+
+it('binds an interrupted quick start to its original operation', async () => {
+  const { runtime, events } = await fixture('quick-ok', true, true)
+  const request = {
+    requestId: 'two-options',
+    activityKey: 'default',
+    activityId: null,
+    revision: 0,
+    operation: 'yield',
+    parameters: {},
+  }
+  const commit = WorldStore.prototype.commitRound
+  const cut = vi.spyOn(WorldStore.prototype, 'commitRound').mockImplementation(async function (
+    this: WorldStore,
+    ...args
+  ) {
+    const result = await commit.apply(this, args)
+    if (args[0].events.some(e => e.eventType === 'activity.updated')) throw new Error('lost opening ack')
+    return result
+  })
+  await expect(runtime.activityAction(request)).rejects.toThrow('lost opening ack')
+  cut.mockRestore()
+  const rows = events()
+  await expect(runtime.activityAction({ ...request, operation: 'attack' })).rejects.toThrow('同一请求')
+  expect(events()).toHaveLength(rows.length)
+  await runtime.activityAction(request)
+  expect(
+    events()
+      .filter(e => e.eventType === 'activity.updated')
+      .map(e => (e.data as { operation: string }).operation),
+  ).toEqual(['start', 'yield'])
 })
 
 it('distinguishes the quiet start of a quick activity from its failing operation', async () => {

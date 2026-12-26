@@ -535,7 +535,7 @@ export class ActivitiesRuntime {
     }
     return { evaluations, met, error }
   }
-  async apply(request: ActivityRequest, onQuickStart?: () => void): Promise<boolean> {
+  #entry(request: ActivityRequest) {
     const entry =
       request.activityKey !== undefined
         ? this.#entries.get(request.activityKey)
@@ -545,7 +545,13 @@ export class ActivitiesRuntime {
             ? this.#entries.values().next().value
             : undefined
     if (!entry) throw new TypeError('请选择已声明的活动')
-    return entry.apply(request, undefined, false, onQuickStart)
+    return entry
+  }
+  isQuickReplay(store: WorldStore, request: ActivityRequest) {
+    return request.activityId === null && this.#entry(request).isQuickReplay(store, request)
+  }
+  async apply(request: ActivityRequest, onQuickStart?: () => void): Promise<boolean> {
+    return this.#entry(request).apply(request, undefined, false, onQuickStart)
   }
   async escape(): Promise<void> {
     await this.#selected()?.escape()

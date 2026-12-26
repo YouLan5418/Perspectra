@@ -521,7 +521,14 @@ export class TailRoundRuntime {
     const previous = previousTail ?? this.#retryBase
     let unused: Awaited<ReturnType<WorldHostCore['snapshotRound']>> | undefined
     try {
-      if ((await this.#runtime.state()).paused) throw new HostBusyError('请先恢复 NPC。')
+      const current = await this.#runtime.state()
+      if (current.paused) throw new HostBusyError('请先恢复 NPC。')
+      // A confirmed redelivery is a read. Keep the selected tail and all of its alternatives.
+      if ('activity' in input && this.#runtime.isQuickReplay(input.activity as ActivityRequest)) {
+        onCommitted?.step?.(0, 'committed')
+        onCommitted?.step?.(1, 'committed')
+        return current
+      }
       // The executor's loaded pack/config is immutable. Recheck disk/code only at replay boundaries.
       const environment = this.#startingEnvironment
       // Old eligibility is invalidated durably BEFORE the next world operation.

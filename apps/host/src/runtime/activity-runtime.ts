@@ -1348,11 +1348,19 @@ export class ActivityRuntime {
     if (request.activityId === null && this.#rules.operations.some(op => op.quick && op.id === request.operation)) {
       // Two ordinary commits: a management start, then the counted operation. A retry reuses both request IDs.
       // The player made one action, so only the operation's own result is shown.
-      if (request.revision !== 0 || Object.keys(request.parameters).length) throw new TypeError('快捷操作请求已失效')
       const store = new WorldStore(this.worldPath)
       try {
-        const { start, operation } = this.#quickKeys(store, request)
-        const startedNow = await this.#commit({ ...request, operation: 'start', requestId: start }, undefined, true)
+        const { start, operation, completed } = this.#quickKeys(store, request)
+        if (completed) {
+          onQuickStart?.()
+          return false
+        }
+        const startedNow = await this.#commit(
+          { ...request, operation: 'start', requestId: start },
+          undefined,
+          true,
+          request.operation,
+        )
         onQuickStart?.()
         const update = store
           .readEventsRange(this.address, 0, store.head(this.address).headSeq, ['activity.updated'])
@@ -1374,39 +1382,87 @@ export class ActivityRuntime {
     return this.#commit({ ...request, requestId: ordinaryActivityKey(request.requestId) }, auto, quiet)
   }
 
+  isQuickReplay(store: WorldStore, request: ActivityRequest) {
+    return (
+      request.activityId === null &&
+      this.#rules.operations.some(op => op.quick && op.id === request.operation) &&
+      this.#quickKeys(store, request).completed
+    )
+  }
+
   #quickKeys(store: WorldStore, request: ActivityRequest) {
+    if (request.revision !== 0 || Object.keys(request.parameters).length) throw new TypeError('快捷操作请求已失效')
     const operation = request.requestId
     const keys = quickActivityKeys(operation)
     const head = store.head(this.address).headSeq
     const updates = store.readEventsRange(this.address, 0, head, ['activity.updated'])
-    const start = operation + ':start'
-    const prior = updates.findLast(e => object(e.data).requestId === start)
-    if (!prior || ordinaryActivityKey(operation) !== operation) return keys
-    // Legacy shortcuts committed a quiet start under <id>:start. A normal, independently
-    // requested start always writes an opening observation for its actor in that transaction.
+    const find = (id: string) => updates.findLast(event => object(event.data).requestId === id)
+    const reserved = find(keys.start)
+    const ordinary = ordinaryActivityKey(operation)
+    const raw = find(ordinary)
+    const legacy = ordinary === operation ? find(operation + ':start') : undefined
+    // Older shortcuts have no flag. A manual start always published an opening
+    // for its actor in the same transaction, whereas an interrupted shortcut did not.
+    const quiet = (row: StoredWorldEvent) => {
+      const data = object(row.data)
+      if (data.operation !== 'start' || data.source === 'auto') return false
+      if (typeof data.quickStart === 'boolean') return data.quickStart
+      const opening = String(data.actionId) + ':' + this.playerId
+      return !store
+        .readEventsRange(this.address, row.seq, head, ['observation.upsert'])
+        .some(e => e.transactionId === row.transactionId && object(e.data).id === opening)
+    }
+    const paired =
+      legacy &&
+      raw &&
+      object(legacy.data).operation === 'start' &&
+      object(legacy.data).quickStart !== false &&
+      object(raw.data).operation !== 'start' &&
+      object(object(legacy.data).state).id === object(object(raw.data).state).id
+    const prior = reserved ?? (legacy && (paired || quiet(legacy)) ? legacy : undefined)
+    if (!prior) {
+      if (raw && !quiet(raw)) throw new TypeError('同一请求 ID 不能改变内容')
+      return { ...keys, completed: false }
+    }
+    const ids = reserved ? keys : { operation, start: operation + ':start' }
     const data = object(prior.data)
+    const original = { ...request, actorId: this.playerId }
     if (
-      data.operation !== 'start' ||
-      data.quickStart === false ||
-      data.actorId !== this.playerId ||
       data.activityKey !== this.key ||
-      data.source === 'auto'
+      json(object(data.input)) !== json({ ...original, requestId: ids.start, operation: 'start' }) ||
+      (data.quickOperation !== undefined && data.quickOperation !== request.operation)
     )
-      return keys
-    const opening = String(data.actionId) + ':' + this.playerId
-    if (
-      store
-        .readEventsRange(this.address, prior.seq, head, ['observation.upsert'])
-        .some(e => e.transactionId === prior.transactionId && object(e.data).id === opening)
-    )
-      return keys
-    return { start, operation }
+      throw new TypeError('同一请求 ID 不能改变内容')
+    const started = object(data.state)
+    if (typeof started.id !== 'string' || typeof started.revision !== 'number')
+      throw new TypeError('快捷操作起点记录损坏')
+    const result = find(ids.operation)
+    if (result) {
+      const expected = { ...original, requestId: ids.operation, activityId: started.id, revision: started.revision }
+      if (json(object(object(result.data).input)) !== json(expected)) throw new TypeError('同一请求 ID 不能改变内容')
+    } else {
+      if (data.quickOperation === undefined && this.#rules.operations.filter(op => op.quick).length !== 1)
+        throw new TypeError('无法确定原快捷操作，请在当前活动中继续。')
+      const later = store.readEventsRange(this.address, prior.seq, head, ['action.resolved', 'status.updated'])
+      if (
+        later.some(
+          e =>
+            e.transactionId !== prior.transactionId &&
+            (e.eventType === 'action.resolved'
+              ? object(e.data).sourceRole === 'player'
+              : object(object(e.data).source).kind === 'round'),
+        )
+      )
+        throw new TypeError('快捷操作所在的玩家回合已结束。')
+    }
+    return { ...ids, completed: !!result }
   }
 
   async #commit(
     request: ActivityRequest,
     auto?: { notice?: string; sceneNotice?: string },
     quiet = false,
+    quickOperation?: string,
   ): Promise<boolean> {
     const store = new WorldStore(this.worldPath),
       leases = new WriterLeaseService(this.worldPath),
@@ -1553,6 +1609,7 @@ export class ActivityRuntime {
               input,
               ...(auto ? { source: 'auto' } : {}),
               ...(operation === 'start' ? { quickStart: quiet } : {}),
+              ...(quickOperation !== undefined ? { quickOperation } : {}),
             },
           }
           // An author's opening (the automatic notice first, then the declared opening) replaces the fixed line for

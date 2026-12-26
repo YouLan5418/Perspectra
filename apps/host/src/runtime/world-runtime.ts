@@ -2187,6 +2187,9 @@ export class WorldHostCore implements HostRuntime {
     this.#finishWork = undefined
     this.#scheduleExternalIdle()
   }
+  isQuickReplay(request: ActivityRequest) {
+    return this.#gameplay.activity?.isQuickReplay(this.#refreshStore, request) === true
+  }
   async activityAction(request: ActivityRequest, onCommitted?: PlayerInputProgress): Promise<HostState> {
     return WorldStore.withEventReadCache(() => this.#activityAction(request, onCommitted))
   }
