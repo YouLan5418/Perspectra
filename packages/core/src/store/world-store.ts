@@ -1,7 +1,7 @@
 import { readOutboxPayload } from './outbox-payload.ts'
 import { initialAttentionEvents } from './initial-attention.ts'
 import { extendSources } from './projection.ts'
-import { packRecord, unpackRecord } from './sqlite.ts'
+import { packRecord, sqliteFilePath, unpackRecord } from './sqlite.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { realpathSync } from 'node:fs'
@@ -225,7 +225,8 @@ export class WorldStore {
   ) {
     const path = typeof source === 'string' ? source : source.readOnly
     this.path = path
-    this.#db = typeof source === 'string' ? openWorldDatabase(path) : new DatabaseSync(path, { readOnly: true })
+    this.#db =
+      typeof source === 'string' ? openWorldDatabase(path) : new DatabaseSync(sqliteFilePath(path), { readOnly: true })
     this.#eventCacheKey = path === ':memory:' ? this.#db : realpathSync.native(path)
     const database = databases.get(this.#eventCacheKey) ?? { handles: 0, branches: new Map() }
     database.handles++

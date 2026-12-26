@@ -1,9 +1,18 @@
 import { zstdCompressSync, zstdDecompressSync, constants } from 'node:zlib'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, closeSync, fsyncSync, openSync, existsSync, unlinkSync, linkSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { dirname, resolve, toNamespacedPath } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { canonicalizeWorldJson, type WorldJsonObject, type WorldJsonValue } from '@perspectra/sdk/contracts'
+
+/** SQLite's Windows VFS opens the database and its sidecars separately. Keep
+ * the extended path local to SQLite. Preserve regular paths for file identity. */
+export function sqliteFilePath(path: string): string {
+  if (process.platform !== 'win32' || path === '' || path === ':memory:' || path.startsWith('file:')) return path
+  const absolute = resolve(path)
+  // MAX_PATH includes the terminating NUL. A backup can create a rollback journal.
+  return absolute.length + '-journal'.length >= 260 ? toNamespacedPath(absolute) : path
+}
 
 // Store large object rows as JSON strings so JSON1 path predicates still work.
 const limit = 64 * 1024 * 1024
@@ -46,7 +55,7 @@ function backupBeforeMigration(db: DatabaseSync, path: string, target: number) {
   const base = path + '.pre-v' + target + '.bak'
   const temp = base + '.' + randomUUID() + '.tmp'
   try {
-    db.prepare('VACUUM INTO ?').run(temp)
+    db.prepare('VACUUM INTO ?').run(sqliteFilePath(temp))
     const fd = openSync(temp, 'r+')
     try {
       fsyncSync(fd)
@@ -71,7 +80,7 @@ export function openMigratedDatabase(
     throw new TypeError('SQLite migrations must be contiguous and start at version 1')
   }
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
-  const db = new DatabaseSync(path)
+  const db = new DatabaseSync(sqliteFilePath(path))
   try {
     db.exec('PRAGMA busy_timeout = 5000')
     const existingApplicationId = readPragmaInteger(db, 'application_id')

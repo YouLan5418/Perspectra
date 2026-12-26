@@ -1,7 +1,13 @@
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { assertExternalHistoryPaired, unpairedExternalHistory } from './external-history.ts'
-import { assertNoticeCursor, noticeCursorAt, noticeStorageEnabled, type NoticeCursor } from '@perspectra/core/store'
+import {
+  sqliteFilePath,
+  assertNoticeCursor,
+  noticeCursorAt,
+  noticeStorageEnabled,
+  type NoticeCursor,
+} from '@perspectra/core/store'
 
 interface StoryPosition {
   headSeq: number
@@ -11,7 +17,7 @@ interface StoryPosition {
 
 /** Read the immutable backup, never a live head sampled before the SQLite backup finished. */
 export function readStoryPosition(directory: string, expectedKey?: string, parent?: StoryPosition): StoryPosition {
-  const db = new DatabaseSync(join(directory, 'world.sqlite'), { readOnly: true })
+  const db = new DatabaseSync(sqliteFilePath(join(directory, 'world.sqlite')), { readOnly: true })
   try {
     assertExternalHistoryPaired(db)
     const heads = db.prepare('SELECT address_key, head_seq, tick FROM heads').all()
@@ -75,7 +81,7 @@ export function storyParent<T extends StoryPosition>(
 
 /** Read legacy nodes from their immutable SQLite snapshots too. Never trust an index entry alone. */
 export function savedStoryPrefix(directory: string, key: string, node: StoryPosition) {
-  const db = new DatabaseSync(join(directory, 'world.sqlite'), { readOnly: true })
+  const db = new DatabaseSync(sqliteFilePath(join(directory, 'world.sqlite')), { readOnly: true })
   try {
     const head = db.prepare('SELECT head_seq,tick FROM heads WHERE address_key=?').get(key)
     if (!head) throw new Error('故事节点的世界分支不一致。')

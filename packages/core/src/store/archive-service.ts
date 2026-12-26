@@ -14,7 +14,7 @@ import {
 import { dirname, join, resolve } from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
 import { canonicalizeWorldJson, failWorld, type WorldHash, type WorldJsonObject } from '@perspectra/sdk/contracts'
-import { readPragmaInteger, rollbackAndThrow, WORLD_APPLICATION_ID } from './sqlite.ts'
+import { sqliteFilePath, readPragmaInteger, rollbackAndThrow, WORLD_APPLICATION_ID } from './sqlite.ts'
 import { noticeCursorAt, noticeStorageEnabled } from './notice-prefix.ts'
 import { openWorldDatabase, WORLD_SCHEMA_VERSION } from './world-schema.ts'
 import { OperationalAuditLog } from './operational-audit.ts'
@@ -45,7 +45,7 @@ export class WorldArchiveService {
     this.#guardNewTarget(targetPath, correlationId)
     const source = openWorldDatabase(this.sourcePath)
     try {
-      await backup(source, targetPath)
+      await backup(source, sqliteFilePath(targetPath))
       const artifact = this.#inspect(targetPath, correlationId, 'BACKUP_INVALID')
       this.#audit('archive.backup.completed', correlationId, { targetPath, artifact })
       return artifact
@@ -260,7 +260,7 @@ export class WorldArchiveService {
   ): WorldBackupArtifact {
     try {
       const bytes = readFileSync(path)
-      const db = new DatabaseSync(path, { readOnly: true })
+      const db = new DatabaseSync(sqliteFilePath(path), { readOnly: true })
       try {
         const applicationId = readPragmaInteger(db, 'application_id')
         const schemaVersion = readPragmaInteger(db, 'user_version')

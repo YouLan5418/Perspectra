@@ -16,7 +16,7 @@ import {
 } from '@perspectra/core/runtime'
 import { runtimeManifestFromStored } from '@perspectra/core/kernel'
 import type { WorldHash, WorldJsonObject } from '@perspectra/sdk/contracts'
-import { noticeCursorAt, noticeStorageEnabled } from '@perspectra/core/store'
+import { sqliteFilePath, noticeCursorAt, noticeStorageEnabled } from '@perspectra/core/store'
 import { readPluginSet } from './plugin-set.ts'
 import { assertSavedPackContent, type PackContent } from './pack-content.ts'
 
@@ -32,7 +32,7 @@ export async function preflightGameplay(
   const file = join(directory, 'world.sqlite')
   if (!existsSync(file)) return
   if (!saved) throw new Error('已有世界缺少 plugin-set.json 插件数据兼容记录，当前版本不能自动迁移此实验存档。')
-  const db = new DatabaseSync(file, { readOnly: true })
+  const db = new DatabaseSync(sqliteFilePath(file), { readOnly: true })
   let snapshot: WorldRoundSnapshot
   try {
     const branch = db

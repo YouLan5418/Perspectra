@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
+import { sqliteFilePath } from '@perspectra/core/store'
 import { pathToFileURL } from 'node:url'
 import { dirname, extname, join, relative, resolve, isAbsolute, sep } from 'node:path'
 import {
@@ -72,9 +73,11 @@ function withSnapshot<T>(path: string, read: (db: DatabaseSync) => T): T {
     return [s.dev, s.ino, s.size, s.ctimeNs, s.mtimeNs].join('/')
   }
   const before = checkpointed ? stamp() : null
-  const uri = pathToFileURL(path)
-  if (checkpointed) uri.searchParams.set('immutable', '1')
-  const db = new DatabaseSync(uri.href, { readOnly: true })
+  const file = sqliteFilePath(path)
+  // pathToFileURL strips the extended Windows prefix. Encode it as part of
+  // SQLite's filename, keeping the immutable query separate from the path.
+  const uri = file === path ? pathToFileURL(path).href : 'file:' + encodeURIComponent(file)
+  const db = new DatabaseSync(checkpointed ? uri + '?immutable=1' : uri, { readOnly: true })
   try {
     db.exec('BEGIN')
     const result = read(db)

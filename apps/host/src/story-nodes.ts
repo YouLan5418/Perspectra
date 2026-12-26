@@ -1,6 +1,6 @@
 import { assertStoryPosition, readStoryPosition, savedStoryPrefix, storyParent } from './story-position.ts'
 import { assertSettled } from './tail-storage.ts'
-import type { NoticeCursor } from '@perspectra/core/store'
+import { sqliteFilePath, type NoticeCursor } from '@perspectra/core/store'
 import { randomUUID } from 'node:crypto'
 import {
   existsSync,
@@ -102,16 +102,16 @@ export async function saveStoryNode(
   mkdirSync(root, { recursive: true })
   const temporary = join(root, '.' + id)
   mkdirSync(temporary)
-  const world = new DatabaseSync(join(directory, 'world.sqlite'), { readOnly: true })
+  const world = new DatabaseSync(sqliteFilePath(join(directory, 'world.sqlite')), { readOnly: true })
   let node: StoryNode
   try {
     const key = worldAddressKey(address)
     const message = '世界尚未静止，请完成当前输入与角色反应后保存。'
     assertSettled(directory, address, message)
-    await backup(world, join(temporary, 'world.sqlite'))
+    await backup(world, sqliteFilePath(join(temporary, 'world.sqlite')))
     assertSettled(temporary, address, message)
     const earlier = readStoryNodes(logicalDirectory)
-    const snapshot = new DatabaseSync(join(temporary, 'world.sqlite'), { readOnly: true })
+    const snapshot = new DatabaseSync(sqliteFilePath(join(temporary, 'world.sqlite')), { readOnly: true })
     let previous: StoryNode | undefined
     try {
       previous = storyParent(snapshot, earlier, node => savedStoryPrefix(join(root, node.id), key, node))
@@ -141,9 +141,9 @@ export async function saveStoryNode(
   for (const name of ['session.sqlite', 'memory.sqlite', 'context.sqlite']) {
     const path = join(directory, name)
     if (!existsSync(path)) continue
-    const db = new DatabaseSync(path, { readOnly: true })
+    const db = new DatabaseSync(sqliteFilePath(path), { readOnly: true })
     try {
-      await backup(db, join(temporary, name))
+      await backup(db, sqliteFilePath(join(temporary, name)))
     } finally {
       db.close()
     }

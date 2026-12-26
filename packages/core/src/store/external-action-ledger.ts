@@ -5,7 +5,7 @@ import {
   type WorldEventDraft,
   type WorldJsonObject,
 } from '@perspectra/sdk/contracts'
-import { parseWorldJson, worldJsonText } from './sqlite.ts'
+import { sqliteFilePath, parseWorldJson, worldJsonText } from './sqlite.ts'
 
 export const EXTERNAL_ACTION_SCHEMA = `
 CREATE TABLE IF NOT EXISTS external_action_intents (
@@ -150,7 +150,7 @@ const operatorErrorCodes = new Set([
 
 /** Bounded operator DTO. SQLite extracts the enum, never returning the terminal JSON body. */
 export function readExternalActionSummary(path: string, address: WorldAddress) {
-  const db = new DatabaseSync(path, { readOnly: true })
+  const db = new DatabaseSync(sqliteFilePath(path), { readOnly: true })
   try {
     return externalActionSummary(db, worldAddressKey(address), Date.now())
   } finally {

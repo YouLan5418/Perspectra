@@ -15,7 +15,7 @@ import {
 import { dirname, extname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { brandId, type SessionId, type WorldAddress, type WorldJsonObject } from '@perspectra/sdk/contracts'
-import { SessionDeliveryAdapter, WorldOutbox, WorldStore } from '@perspectra/core/store'
+import { sqliteFilePath, SessionDeliveryAdapter, WorldOutbox, WorldStore } from '@perspectra/core/store'
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { interactionPackageDescription } from '@perspectra/sdk/contracts'
 import { CORE_MEMORY_ID } from './official-bundle.ts'
@@ -132,7 +132,7 @@ export async function validateStorySnapshot(
   parent?: StoryNode,
 ): Promise<void> {
   for (const name of node.files.filter(name => name.endsWith('.sqlite'))) {
-    const db = new DatabaseSync(join(directory, name), { readOnly: true })
+    const db = new DatabaseSync(sqliteFilePath(join(directory, name)), { readOnly: true })
     try {
       db.exec('PRAGMA trusted_schema=OFF')
       if (db.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok') throw new Error('故事线数据库损坏。')
@@ -194,7 +194,7 @@ export async function validateStorySnapshot(
   } finally {
     session.close()
   }
-  const db = new DatabaseSync(join(directory, 'world.sqlite'), { readOnly: true })
+  const db = new DatabaseSync(sqliteFilePath(join(directory, 'world.sqlite')), { readOnly: true })
   try {
     if (
       db

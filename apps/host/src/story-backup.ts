@@ -18,6 +18,7 @@ import {
 } from 'node:fs'
 import { dirname, extname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { sqliteFilePath } from '@perspectra/core/store'
 import {
   assembleRoleplay,
   CORE_MEMORY_ID,
@@ -290,7 +291,7 @@ async function validateNodes(
       throw new Error('无长期记忆提供者不得携带长期档案。')
     const ancestor = entry.node.parentNodeId ? nodes.get(entry.node.parentNodeId) : undefined
     await validateStorySnapshot(path, entry.node, packPath, composition, ancestor)
-    const db = new DatabaseSync(join(path, 'world.sqlite'), { readOnly: true })
+    const db = new DatabaseSync(sqliteFilePath(join(path, 'world.sqlite')), { readOnly: true })
     try {
       const earlier = history.get(entry.lineId) ?? []
       const previous = storyParent(db, earlier, node => prefixes.get(node.id)!)

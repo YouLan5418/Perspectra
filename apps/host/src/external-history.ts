@@ -1,11 +1,12 @@
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { sqliteFilePath } from '@perspectra/core/store'
 
 /** A snapshot copies the whole SQLite file. Absence of an optional provider is not proof
  * that it never wrote to the external game. Do not materialize receipt bodies or replay events. */
 export function unpairedExternalHistory(source: DatabaseSync | string): boolean {
   if (typeof source === 'string') {
-    const db = new DatabaseSync(join(source, 'world.sqlite'), { readOnly: true })
+    const db = new DatabaseSync(sqliteFilePath(join(source, 'world.sqlite')), { readOnly: true })
     try {
       return unpairedExternalHistory(db)
     } finally {

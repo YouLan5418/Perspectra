@@ -28,6 +28,7 @@ import {
   parseWorldJson,
   rollbackAndThrow,
   readPragmaInteger,
+  sqliteFilePath,
   type WorldStore,
   worldJsonText,
 } from '@perspectra/core/store'
@@ -184,7 +185,7 @@ export class AuthorizedSourceStore {
   /** An inspection cannot migrate a v9 file or trust a height unbound to this World. */
   static capturedThrough(path: string, world: WorldStore, address: WorldAddress, characterId: CharacterId): number {
     if (!existsSync(path)) return 0
-    const db = new DatabaseSync(path, { readOnly: true })
+    const db = new DatabaseSync(sqliteFilePath(path), { readOnly: true })
     try {
       const kind = readPragmaInteger(db, 'application_id'),
         version = readPragmaInteger(db, 'user_version')

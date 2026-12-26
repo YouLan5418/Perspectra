@@ -1,5 +1,6 @@
 import {
   readPragmaInteger,
+  sqliteFilePath,
   WORLD_APPLICATION_ID,
   WORLD_SCHEMA_VERSION,
   supportsNoticeSchema,
@@ -26,7 +27,7 @@ export function pendingSaveInitialization(directory: string, packId: string): 'n
   if (readFileSync(marker, 'utf8') !== packId) throw new Error('存档初始化尚未完成，请选回原世界包。')
   const file = resolve(directory, 'world.sqlite')
   if (!existsSync(file)) return 'new'
-  const db = new DatabaseSync(file, { readOnly: true })
+  const db = new DatabaseSync(sqliteFilePath(file), { readOnly: true })
   try {
     const application = readPragmaInteger(db, 'application_id')
     const version = readPragmaInteger(db, 'user_version')
@@ -77,7 +78,7 @@ export async function preflightSave(packPath: string, dataDirectory: string): Pr
     }
     return { title: pack.content.world.title, packHash: pack.packHash, kind: 'new' }
   }
-  const database = new DatabaseSync(databasePath, { readOnly: true })
+  const database = new DatabaseSync(sqliteFilePath(databasePath), { readOnly: true })
   try {
     if (readPragmaInteger(database, 'application_id') !== WORLD_APPLICATION_ID)
       throw new Error('存档数据库标识不符，请选择 Perspectra 世界存档。')

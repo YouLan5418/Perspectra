@@ -27,6 +27,7 @@ import { pipeline } from 'node:stream/promises'
 import { constants, createZstdCompress, createZstdDecompress } from 'node:zlib'
 import { worldAddressKey, type WorldAddress } from '@perspectra/sdk/contracts'
 import { hasActiveDeferredClaim } from '@perspectra/core'
+import { sqliteFilePath } from '@perspectra/core/store'
 import { assertExternalHistoryPaired } from './external-history.ts'
 
 export interface TailSelection {
@@ -202,7 +203,7 @@ export function assertSettled(
   purpose: 'history' | 'live' = 'history',
 ): { headSeq: number; tick: number } {
   const path = join(directory, 'world.sqlite')
-  const db = new DatabaseSync(path, { readOnly: true })
+  const db = new DatabaseSync(sqliteFilePath(path), { readOnly: true })
   try {
     if (purpose === 'history') assertExternalHistoryPaired(db)
     const key = worldAddressKey(address)
@@ -357,7 +358,7 @@ export class TailSnapshotCache {
     }
     if (!identity) return
     if (!entry) {
-      entry = { identity, db: new DatabaseSync(path, { readOnly: true }), revision: { version: -1 } }
+      entry = { identity, db: new DatabaseSync(sqliteFilePath(path), { readOnly: true }), revision: { version: -1 } }
       this.#files.set(name, entry)
     }
     const version = Number(entry.db.prepare('PRAGMA data_version').get()?.data_version)
@@ -420,9 +421,9 @@ async function packDatabase(directory: string, target: string, name: string, rev
     writeFileSync(join(target, storedName(file)), bytes, { flag: 'wx', flush: true })
     return file
   }
-  const db = new DatabaseSync(join(directory, name), { readOnly: true })
+  const db = new DatabaseSync(sqliteFilePath(join(directory, name)), { readOnly: true })
   try {
-    await backup(db, join(target, name))
+    await backup(db, sqliteFilePath(join(target, name)))
   } finally {
     db.close()
   }
