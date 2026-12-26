@@ -226,7 +226,12 @@ export class CoreMemoryAdapter {
     // Old derived summaries cannot supply the missing perspective. Keep the original
     // events as the short-term tail until a normal refresh rebuilds the affected role.
     if (lacksAttribution(cached)) {
-      this.#validate(cached, this.#snapshot(actor, false), true)
+      const snapshot = this.#snapshot(actor, false)
+      // A reset or migrated namespace has no trusted rows until the first sync.
+      // We can discard the obsolete archive after checking its scope. Never reuse
+      // it, import it, or trim raw history on the strength of that check alone.
+      if (snapshot.sources.length === 0) this.#checkedArchive(cached, snapshot.scope)
+      else this.#validate(cached, snapshot, true)
       return undefined
     }
     if (!hit) freezeArchive(cached)
@@ -350,23 +355,27 @@ export class CoreMemoryAdapter {
       sources: rows,
     }
   }
-  #validate(
-    cached: WorldJsonObject,
-    snapshot: { scope: WorldJsonObject; sources: WorldJsonObject[]; tick: number },
-    legacy = false,
-  ): void {
+  #checkedArchive(cached: WorldJsonObject, expectedScope: WorldJsonObject) {
     checkArchiveVersion(cached)
     const archive = object(cached.archive),
       scope = object(archive.scope),
       index = object(cached.index)
     if (
-      !same(scope.worldAddress!, snapshot.scope.worldAddress!) ||
-      scope.characterId !== snapshot.scope.characterId ||
+      !same(scope.worldAddress!, expectedScope.worldAddress!) ||
+      scope.characterId !== expectedScope.characterId ||
       !Number.isSafeInteger(scope.asOfWorldSeq) ||
-      Number(scope.asOfWorldSeq) > Number(snapshot.scope.asOfWorldSeq) ||
+      Number(scope.asOfWorldSeq) > Number(expectedScope.asOfWorldSeq) ||
       !same(index.scope!, scope)
     )
       throw new Error('memory archive belongs to another role, world or future prefix')
+    return { archive, scope }
+  }
+  #validate(
+    cached: WorldJsonObject,
+    snapshot: { scope: WorldJsonObject; sources: WorldJsonObject[]; tick: number },
+    legacy = false,
+  ): void {
+    const { archive, scope } = this.#checkedArchive(cached, snapshot.scope)
     const expected = snapshot.sources.filter(s => Number(s.worldSeq) <= Number(scope.asOfWorldSeq))
     const original = legacy ? expected.map(({ attribution: _attribution, ...row }) => row) : expected
     if (!same(archive.sources!, original)) throw new Error('memory source prefix changed')
