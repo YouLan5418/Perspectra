@@ -144,6 +144,57 @@ it('encodes repeated retrieval passages once in first-seen order and maps vector
   expect(index.vectors).toEqual([sameVector, sameVector, otherVector])
 })
 
+it('counts a Han unigram only in documents where it occurs, independently of dense similarity', async () => {
+  const index = retrievalIndex()
+  const units = Array.from({ length: 100 }, (_, i) => ({
+    ...(index.units as WorldJsonObject[])[0]!,
+    id: 'view:' + i,
+    memoryId: 'atom:' + i,
+    atomIds: ['atom:' + i],
+    retrievalText: i === 0 ? '猫' : '狗',
+  }))
+  const vectors = units.map(() => [1, 0])
+  const query = { mode: 'search', semanticQuery: '猫 狗', keywordTerms: ['猫', '狗'], entitySeeds: [] }
+  const result = await recallQuality(
+    { ...index, units, vectors, stats: { embeddingModel: 'fixture', dimensions: 2 } },
+    scope,
+    query,
+    async () => [[0, 1]],
+  )
+  const scores = result.rawScores as WorldJsonObject[]
+  expect(scores[0]).toMatchObject({ matchedTerms: ['猫'], semanticSimilarity: 0, accepted: true })
+  expect(scores[0]!.bm25Score).toBeCloseTo(Math.log(1 + (100 - 1 + 0.5) / (1 + 0.5)), 8)
+  expect(scores[1]!.bm25Score).toBeCloseTo(Math.log(1 + (100 - 99 + 0.5) / (99 + 0.5)), 8)
+  expect(scores[1]!.accepted).toBe(false)
+  expect(result.results).toMatchObject([{ id: 'atom:0' }])
+})
+
+it('counts repeated Han terms once for document frequency and twice for term frequency', async () => {
+  const index = retrievalIndex()
+  const units = ['猫猫', '猫', '狗'].map((retrievalText, i) => ({
+    ...(index.units as WorldJsonObject[])[0]!,
+    id: 'view:' + i,
+    memoryId: 'atom:' + i,
+    atomIds: ['atom:' + i],
+    retrievalText,
+  }))
+  const vectors = units.map(() => [1, 0])
+  const query = { mode: 'search', semanticQuery: '猫', keywordTerms: ['猫'], entitySeeds: [] }
+  const result = await recallQuality(
+    { ...index, units, vectors, stats: { embeddingModel: 'fixture', dimensions: 2 } },
+    scope,
+    query,
+    async () => [[0, 1]],
+  )
+  const scores = result.rawScores as WorldJsonObject[]
+  const idf = Math.log(1 + (3 - 2 + 0.5) / (2 + 0.5))
+  // The first document has one bigram and two occurrences of the requested unigram.
+  const average = (3 + 1 + 1) / 3
+  expect(scores[0]!.bm25Score).toBeCloseTo((idf * 2 * 2.5) / (2 + 1.5 * (0.25 + (0.75 * 3) / average)), 8)
+  expect(scores[1]!.bm25Score).toBeCloseTo((idf * 2.5) / (1 + 1.5 * (0.25 + 0.75 / average)), 8)
+  expect(scores[2]!.bm25Score).toBe(0)
+})
+
 it('keeps one searchable Han character below the Python low-information threshold', () => {
   const projection = queryProjection(
     {
