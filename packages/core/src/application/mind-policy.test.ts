@@ -832,6 +832,36 @@ it('rotates old entries in a full habit window, keeps revisions recent and lends
   }
 })
 
+it('rotates the older grants in the habit window when every reflection adds a full batch', async () => {
+  const { store, address, publish, reflect, proposal } = await fixture()
+  const rotated: string[][] = []
+  for (let round = 0; round < 11; round++) {
+    await publish({ ...observation, data: { ...observation.data, id: 'anchor:' + round } })
+    const seq = store.head(address).headSeq - 1
+    let active: string[] = []
+    await reflect(
+      async (_, call) => {
+        const prompt: HabitPrompt = JSON.parse(call.messages[1]!.content)
+        active = prompt.activeHabits.map(row => row.habitId)
+        return {
+          habitProposals: Array.from({ length: 4 }, (_, i) => ({
+            ...proposal,
+            habitId: String(round * 4 + i),
+            evidenceSeq: seq,
+          })),
+        }
+      },
+      seq,
+      seq - 1,
+    )
+    // Once the old pool is larger than the recent allocation, the four extra grants
+    // must keep changing even though each reflection also grows that pool by four.
+    if (round >= 9) rotated.push(active.filter(id => Number(id) < round * 4 - 16))
+  }
+  expect(rotated.map(ids => ids.length)).toEqual([4, 4])
+  expect(new Set(rotated.flat()).size).toBe(8)
+})
+
 it('binds both lists in the habit window to exactly the displayed grants and keeps omitted IDs reserved', async () => {
   const { store, address, input, habit, reflect, proposal, publish, run } = await fixture()
   const ids = Array.from({ length: 28 }, (_, i) => 'walk:' + i)
