@@ -34,7 +34,6 @@ it('copies frontend assets without rebuilding the packaged memory workers', () =
 // Exercise the real layout verifier. Stub only asset preparation, E5 encoding and the
 // executable being verified. The verifier, IPC, HTTP, shutdown and evidence path are live.
 async function layoutProbe(root: string) {
-  mkdirSync(join(root, '.tmp'))
   mkdirSync(join(root, 'packages/memory-core'), { recursive: true })
   writeFileSync(join(root, 'packages/memory-core/e5-assets.json'), JSON.stringify({ revision: 'fixture' }))
   writeFileSync(
@@ -64,6 +63,10 @@ async function layoutProbe(root: string) {
   writeFileSync(
     join(root, 'worker.mjs'),
     `
+    import {dirname,relative,resolve,sep} from 'node:path'
+    import {fileURLToPath} from 'node:url'
+    const base=resolve(dirname(fileURLToPath(import.meta.url)),'.tmp')
+    if(!process.env.TMP || process.env.TMP!==process.env.TEMP || relative(base,process.env.TMP).split(sep)[0].startsWith('..')) throw Error('probe needs its own scratch directory')
     if(process.env.PROBE_ATTEMPT==='worker'&&process.env.HCW_LOCAL_ENDPOINT){
       const endpoint=new URL(process.env.HCW_LOCAL_ENDPOINT)
       if(endpoint.hostname!=='127.0.0.1') throw Error('probe must be local')
@@ -91,14 +94,14 @@ async function layoutProbe(root: string) {
           )
           api.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
             contents: `
-        import { spawn as launch, spawnSync as launchSync } from 'child_process'
+        import { spawn as launch } from 'child_process'
         import { writeFile } from 'node:fs/promises'
         import { resolve } from 'node:path'
         export const backendBundleOptions={}
         export const build=({outfile})=>writeFile(outfile,'')
         export const copyMemoryAssets=()=>{},copyMemoryRuntime=()=>{},writeFixture=()=>{}
-        export const spawnSync=(_node,_args,options)=>launchSync(process.execPath,[resolve('worker.mjs')],options)
-        export const spawn=(_node,_args,options)=>launch(process.execPath,[resolve(options.stdio?.includes('ipc')?'host.mjs':'worker.mjs')],options)
+        export const spawn=(_node,_args,options)=>launch(process.execPath,[resolve(options.stdio?.includes('ipc')?'host.mjs':'worker.mjs')],
+          {...options,env:{...options.env,PROBE_ATTEMPT:process.env.PROBE_ATTEMPT}})
       `,
           }))
         },

@@ -11,6 +11,16 @@ import { backendBundleOptions } from '../../scripts/build/backend-bundle-options
 it('boots the built backend from a source checkout and an isolated installed layout', async () => {
   await mkdir('.tmp', { recursive: true })
   const directory = await mkdtemp(resolve('.tmp/host-entry-'))
+  // SQLite migrations can need temporary files even before the first character acts.
+  // Keep them alongside this test's fresh data, including when using the copied executable.
+  const temp = join(directory, 'scratch')
+  await mkdir(temp)
+  const environment = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) =>
+      /^(?:SystemRoot|WINDIR|ComSpec|TEMP|TMP|PATH|PATHEXT|LANG)$/i.test(key),
+    ),
+  )
+  environment.TMP = environment.TEMP = temp
   const entry = join(directory, 'backend.mjs'),
     runtime = join(directory, 'runtime')
   try {
@@ -33,6 +43,40 @@ it('boots the built backend from a source checkout and an isolated installed lay
     )
     await cp(entry, join(runtime, 'backend.mjs'))
     await cp('packages/frontend/assets', join(runtime, 'frontend-assets'), { recursive: true })
+    const executable = join(runtime, process.platform === 'win32' ? 'node.exe' : 'node')
+    await cp(process.execPath, executable)
+    // Load the copied CPU binding and exercise the real Core worker. No E5 assets or model data required.
+    const probe = execFileSync(executable, ['--no-global-search-paths', '--input-type=module', '-'], {
+      cwd: runtime,
+      windowsHide: true,
+      encoding: 'utf8',
+      timeout: 20000,
+      env: { ...environment, PERSPECTRA_RUNTIME_ROOT: runtime, PATH: '' },
+      input: `
+        import assert from 'node:assert/strict'
+        import { createRequire } from 'node:module'
+        import { once } from 'node:events'
+        import { resolve, relative } from 'node:path'
+        import { Worker } from 'node:worker_threads'
+        const load = createRequire(resolve('playtest.mjs'))
+        const ort = load('onnxruntime-node')
+        assert(!relative(resolve('node_modules/onnxruntime-node'),load.resolve('onnxruntime-node')).startsWith('..'))
+        assert(ort.listSupportedBackends().some(backend => backend.name==='cpu' && backend.bundled))
+        const core=new Worker(resolve('memory-core/node/core-worker.mjs'), {
+          execArgv:[],env:{},workerData:{runtimeConfig:{assetDirectory:resolve('models/e5-small')}}
+        })
+        try {
+          const scope={worldAddress:{tenantId:'layout',worldId:'layout',branchId:'main'},characterId:'character:layout',asOfWorldSeq:0}
+          const reply=once(core,'message')
+          core.postMessage({type:'run',id:1,input:{operation:'reproject',archive:{scope,sources:[],facts:[],episodes:[],observations:[]}}})
+          const [message]=await reply
+          assert.equal(message.id,1)
+          assert.deepEqual(message.result?.archive.scope,scope)
+          process.stdout.write('cpu + core')
+        } finally { await core.terminate() }
+      `,
+    })
+    expect(probe).toBe('cpu + core')
     for (const layout of ['typescript', 'built-source', 'installed']) {
       const installed = layout === 'installed'
       const command =
@@ -40,7 +84,7 @@ it('boots the built backend from a source checkout and an isolated installed lay
           ? ['--import', 'tsx', resolve('apps/host/src/runtime/web-entry.ts')]
           : [installed ? join(runtime, 'backend.mjs') : entry]
       const child = spawn(
-        process.execPath,
+        installed ? executable : process.execPath,
         [
           ...command,
           '--memory-none',
@@ -54,7 +98,8 @@ it('boots the built backend from a source checkout and an isolated installed lay
           windowsHide: true,
           stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
           env: {
-            ...process.env,
+            ...environment,
+            ...(installed ? { PATH: '' } : {}),
             PERSPECTRA_RUNTIME_ROOT: installed ? runtime : undefined,
             PERSPECTRA_ROLE_MODELS: undefined,
             PERSPECTRA_MODEL_ENDPOINT: 'http://127.0.0.1:9/v1/chat/completions',
@@ -84,7 +129,7 @@ it('boots the built backend from a source checkout and an isolated installed lay
               done(message)
             } else if (message.type === 'startup-error') {
               clearTimeout(timer)
-              reject(new Error(message.message))
+              reject(new Error(layout + ' startup failed: ' + message.message + ' ' + errors.slice(-1000)))
             }
           })
         })
