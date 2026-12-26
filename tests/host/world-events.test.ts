@@ -72,7 +72,7 @@ async function fixture(
   round = 4,
   additionalRules: Record<string, unknown>[] = [],
   sharedLocation = false,
-  pacing?: { keys: string[]; cooldown?: number; legacyBeat?: boolean; managedCook?: boolean },
+  pacing?: { keys: string[]; cooldown?: number; legacyBeat?: boolean; managedCook?: boolean; mediumEvent?: string },
   calendar = false,
   wakes?: { recipients: string[]; failModel?: boolean; ordinary?: boolean; model?: string; prior?: boolean },
   configurePack?: (pack: string) => void,
@@ -113,10 +113,12 @@ async function fixture(
       cycleRounds: 8,
       chance: 1,
       recoveryRounds: 0,
-      cooldownRounds: { low: 0, medium: 0, high: pacing.cooldown ?? 0 },
+      cooldownRounds: { low: 0, medium: pacing.mediumEvent ? (pacing.cooldown ?? 0) : 0, high: pacing.cooldown ?? 0 },
       ...(pacing.managedCook ? { activities: { cook: { intensity: 'low' } } } : {}),
       ...(pacing.legacyBeat ? { beats: { knock: { intensity: 'low' } } } : {}),
-      events: Object.fromEntries(pacing.keys.map(key => [key, { intensity: 'high' }])),
+      events: Object.fromEntries(
+        pacing.keys.map(key => [key, { intensity: key === pacing.mediumEvent ? 'medium' : 'high' }]),
+      ),
     }
     const beats = pacing.legacyBeat
       ? `{ knock: {
@@ -1705,8 +1707,7 @@ it('interleaves legacy beat and committed occurrence history for the same choose
   expect(choose).toHaveBeenCalledTimes(count)
 })
 
-it('uses commit order when a legacy managed start and a paced event share a projected round number', async () => {
-  const choose = vi.spyOn(PacingScript.prototype, 'choose')
+async function managedStart(mediumEvent?: string) {
   const f = await fixture(
     99,
     [
@@ -1715,7 +1716,7 @@ it('uses commit order when a legacy managed start and a paced event share a proj
       paced('at-simmer', 3, true),
     ],
     false,
-    { keys: ['unlock', 'at-start', 'at-simmer'], cooldown: 5, managedCook: true },
+    { keys: ['unlock', 'at-start', 'at-simmer'], cooldown: 5, managedCook: true, ...(mediumEvent && { mediumEvent }) },
   )
   await f.runtime.perform(wait)
   const state = await f.runtime.activityAction({
@@ -1726,6 +1727,20 @@ it('uses commit order when a legacy managed start and a paced event share a proj
     parameters: {},
     requestId: randomUUID(),
   })
+  return { f, state }
+}
+
+it('keeps a high event in recovery across a later low managed start', async () => {
+  const { f } = await managedStart()
+  expect(f.runtime.creatorInspection().pacing).toMatchObject({ reason: { why: 'recovering', round: 2 } })
+  expect(occurrences(f).map(row => row.ruleId)).toEqual(['unlock'])
+})
+
+it('uses commit order when a legacy managed start and a paced event share a projected round number', async () => {
+  const choose = vi.spyOn(PacingScript.prototype, 'choose')
+  // Both the initial medium event and the high one have a cooldown. Only
+  // the later low start admits a second event in the very next round.
+  const { f, state } = await managedStart('unlock')
   const cook = state.activities!.find(row => row.activityKey === 'cook')!
   await f.runtime.activityAction({
     activityKey: 'cook',
