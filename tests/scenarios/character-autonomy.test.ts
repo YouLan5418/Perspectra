@@ -584,6 +584,65 @@ it('reuses exact autonomy action metadata only on a matching committed prefix', 
   }
 }, 60_000)
 
+it('keeps exact definitions local to the mounted store when equal event prefixes have distinct adjudications', async () => {
+  const f = await fixture()
+  const { address, dataDirectory } = f.runtime
+  const config = {
+    characters: [
+      {
+        characterId: 'character:friend',
+        triggers: [{ actionType: 'interact', definitionId: 'status:take' }],
+        opportunities: 1,
+        everyPlayerTurns: 1,
+        interactions: [],
+        locationIds: ['location:back-room'],
+      },
+    ],
+  }
+  const policy = parseAutonomy(config, await compileWorldPackSource(f.pack, []), 'character:player')
+  await f.runtime.close()
+  const seed = join(dataDirectory, 'world.sqlite')
+  const candidate = join(dataDirectory, 'sibling.sqlite')
+  cpSync(seed, candidate)
+  const run = async (path: string, operation: string) => {
+    const store = new WorldStore(path),
+      leases = new WriterLeaseService(path)
+    try {
+      const before = store.head(address)
+      const actorId = 'character:player',
+        owner = 'local:operation'
+      // Round authority is stored separately. The action summary in the event log does not name the definition.
+      await executeWorldRound({ store, leases, address, owner, actorId }, () => ({
+        events: [
+          {
+            eventType: 'action.resolved',
+            eventVersion: 1,
+            data: {
+              actorId,
+              actionId: owner + ':action',
+              sourceRole: 'player',
+              actionType: 'interact',
+              accepted: true,
+            },
+          },
+        ],
+        authority: { actorId, status: 'accepted', request: { operation, parameters: {} } },
+      }))
+      const head = store.head(address)
+      const due = policy.due(store, address, actorId, before.headSeq, head.headSeq).map(role => role.characterId)
+      return { head, due }
+    } finally {
+      leases.close()
+      store.close()
+    }
+  }
+  const a = await run(seed, 'take')
+  const b = await run(candidate, 'drop')
+  expect(b.head).toEqual(a.head)
+  expect(a.due).toEqual(['character:friend'])
+  expect(b.due).toEqual([])
+})
+
 it('shares one autonomous call budget between player-action and late status triggers', async () => {
   const f = await fixture(
     (role, pack) => {
