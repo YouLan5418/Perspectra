@@ -121,17 +121,25 @@ function probe<T>(id: string, operation: string, read: () => T): T {
   }
 }
 
-/** Only fixed public diagnostics cross the player boundary. Keep the native cause local. */
+/** A rule has explicitly supplied a reason for its own actor. Provider exceptions
+ * and status validation failures never acquire this marker. */
+export class StatusOperationRefusal extends TypeError {}
+
+/** A direct Host caller can explain a local rule failure after an acknowledged
+ * execution. Player transports always receive the fixed settlement diagnostic. */
 export class ExternalResultUnknownError extends Error {
+  readonly publicMessage: string
+
   constructor(error?: unknown, applied = false) {
     const code = error instanceof Error && Object.getOwnPropertyDescriptor(error, 'publicCode')?.value
     const detail = code === 'ENGINE_REQUEST_FAILED' || code === 'MCP_BRIDGE_RESULT_UNKNOWN' ? ' ' + code : ''
-    super(
-      applied
-        ? '外部操作已执行，本地结算尚未确认，请先核对，勿自动重试。'
-        : 'EXTERNAL_RESULT_UNKNOWN' + detail + '：外部执行结果尚未确认，请先核对，勿自动重试。',
-      { cause: error },
-    )
+    const publicMessage = applied
+      ? '外部操作已执行，本地结算尚未确认，请先核对，勿自动重试。'
+      : 'EXTERNAL_RESULT_UNKNOWN' + detail + '：外部执行结果尚未确认，请先核对，勿自动重试。'
+    super(applied && error instanceof StatusOperationRefusal ? publicMessage + ' ' + error.message : publicMessage, {
+      cause: error,
+    })
+    this.publicMessage = publicMessage
   }
 }
 

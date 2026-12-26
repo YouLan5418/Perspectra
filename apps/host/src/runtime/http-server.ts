@@ -607,7 +607,7 @@ export function createHostServer(
             json(response, invalid ? 400 : error instanceof HostBusyError ? 409 : 500, {
               error:
                 error instanceof ExternalResultUnknownError
-                  ? error.message
+                  ? error.publicMessage
                   : actionReceipt?.committed
                     ? '已有步骤提交，请查看结果，不要整次重发。'
                     : uncertain
@@ -919,7 +919,7 @@ export function createHostServer(
       json(response, 404, { error: '接口不存在' })
     } catch (error: unknown) {
       if (error instanceof ExternalResultUnknownError) {
-        json(response, 500, { error: error.message, retryable: false })
+        json(response, 500, { error: error.publicMessage, retryable: false })
         return
       }
       const validation = error instanceof SyntaxError || error instanceof TypeError || error instanceof RangeError

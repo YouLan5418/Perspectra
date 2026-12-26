@@ -51,7 +51,7 @@ import {
 } from '@perspectra/core'
 import { actorWorldView, statusPlaceView, withSceneDecisions } from '../gameplay/world-view.ts'
 import { activityProgress } from '@perspectra/core'
-import { CAPABILITY_PENDING } from '../host-capabilities.ts'
+import { CAPABILITY_PENDING, StatusOperationRefusal } from '../host-capabilities.ts'
 import { privateRequestText } from './external-action-reference.ts'
 import type { ExternalStatusInput, ModuleContext, StagedCapabilityOutcome } from './pack-modules.ts'
 export type ContextAdmission = { readonly offers: StatusOffers; readonly context: ModuleContext }
@@ -777,7 +777,7 @@ export class StatusRuntime {
             () => this.#adjudicate(input),
           )
         }
-        if (result.status === 'rejected') throw new TypeError(result.reason)
+        if (result.status === 'rejected') throw new StatusOperationRefusal(result.reason)
         const accepted = result
         return {
           authority: { actorId: playerId, request, status: 'accepted' },

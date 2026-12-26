@@ -83,6 +83,7 @@ import {
   type CompiledWorldManifest,
 } from '@perspectra/core/kernel'
 import type { StatusRuntime } from './status-runtime.ts'
+import { StatusOperationRefusal } from '../host-capabilities.ts'
 
 /** Native gameplay modules (`afterAction` / handlers) have already validated their declared `physicalEffects.characters`. */
 function gameplayMovers(events: readonly WorldEventDraft[]): string[] {
@@ -1855,12 +1856,14 @@ export class ActivityRuntime {
             ? await this.resolveAction(context, () => rules.resolve(context))
             : rules.resolve(context)
           // A rejected status operation and a plugin's rule tell the player their own reason; others stay generic.
-          if (result.status !== 'accepted')
+          if (result.status !== 'accepted') {
+            const reason = this.status?.rejectionReason(result.events, this.playerId, result.reason)
+            if (reason !== undefined) throw new StatusOperationRefusal(reason)
             throw new TypeError(
-              this.status?.rejectionReason(result.events, this.playerId, result.reason) ??
-                (result.reason?.startsWith('plugin:') ? rejectionReasonText(result.reason) : undefined) ??
+              (result.reason?.startsWith('plugin:') ? rejectionReasonText(result.reason) : undefined) ??
                 '这次操作未被规则接受',
             )
+          }
           const outcome = {
             manifest: manifest.manifest as CompiledWorldManifest,
             events: [...events, ...result.events],

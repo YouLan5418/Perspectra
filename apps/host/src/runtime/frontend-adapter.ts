@@ -683,7 +683,7 @@ export class FrontendActions {
           failure: {
             retryable:
               !external && !invalid && !input.committed && !input.steps?.some(step => step.status === 'unknown'),
-            ...(invalid || external ? { message: error.message } : {}),
+            ...(external ? { message: error.publicMessage } : invalid ? { message: error.message } : {}),
           },
         }
       },
