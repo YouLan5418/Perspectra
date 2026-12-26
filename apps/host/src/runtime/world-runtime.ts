@@ -1422,6 +1422,7 @@ export class WorldHostCore implements HostRuntime {
         await runtime.#gameplay.activity?.recoverNestedReturn(() => runtime.#application.yieldWriter(runtime.#address))
       )
         await runtime.#refresh()
+      runtime.#activityStepLimit = runtime.#gameplay.activity?.hasPendingStepAtLimit() ?? false
       if (
         options.storyNodes &&
         runtime.supportsHistoryRestore() &&
@@ -1859,7 +1860,7 @@ export class WorldHostCore implements HostRuntime {
     this.#statusSettledBeforeReactions = false
     this.#statusRoundError = undefined
     this.#retryClockOnly = false
-    this.#activityStepLimit = false
+    if (kind !== 'maintenance') this.#activityStepLimit = false
     this.#clockWindowStart = undefined
     this.#cycleSettlementEnabled = kind === 'character'
     const contacts = this.#habitContacts

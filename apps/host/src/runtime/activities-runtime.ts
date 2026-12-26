@@ -163,6 +163,42 @@ export class ActivitiesRuntime {
   get hasAutomaticSteps() {
     return [...this.#entries.values()].some(entry => entry.hasAutomaticSteps)
   }
+  /** A node only contains committed facts. A full step allowance alone is insufficient:
+   * the last permitted step may have reached an ordinary participant's turn. */
+  hasPendingStepAtLimit(): boolean {
+    if (!this.hasAutomaticSteps) return false
+    const entry = this.#selected()
+    const state = entry?.hasAutomaticSteps ? this.#selection!.states.get(entry.key) : undefined
+    if (!entry || !state?.game.active) return false
+    const latest = this.#snapshot!.events.findLast(
+      event => String((event.data as WorldJsonObject).activityKey ?? 'default') === entry.key,
+    )
+    const source = (latest?.data as WorldJsonObject | undefined)?.source as WorldJsonObject | undefined
+    if (source?.kind !== 'cycle' || typeof source.cycleId !== 'string') return false
+    const store = this.#readStore()
+    const head = store.head(this.address)
+    const events = store.readEventPrefix(this.address, head.headSeq)
+    let steps = 0
+    for (let i = events.length - 1; i >= 0 && steps < MAX_AUTOMATIC_STEPS; i--) {
+      const event = events[i]!
+      if (event.eventType !== 'activity.updated') continue
+      const data = event.data as WorldJsonObject
+      const origin = data.source as WorldJsonObject | undefined
+      if (origin?.kind !== 'cycle' || origin.cycleId !== source.cycleId) break
+      if (typeof data.operation === 'string' && data.operation.startsWith('step:')) steps++
+    }
+    if (steps < MAX_AUTOMATIC_STEPS) return false
+    const { manifest, manifestHash } = store.readManifest(this.address)!
+    return (
+      entry.prepareAutomaticStep(
+        { head, events, manifest: manifest as WorldRoundSnapshot['manifest'], manifestHash, prior: undefined },
+        state,
+        source.cycleId,
+        true,
+      ) === false
+    )
+  }
+
   /** Drive committed deterministic progress until the activity needs a participant. */
   async advanceBeforeReactions(
     afterSeq: number | undefined,
