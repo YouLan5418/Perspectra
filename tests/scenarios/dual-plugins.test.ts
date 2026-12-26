@@ -15,7 +15,7 @@ import { brandId, hashWorldJson, type WorldJsonObject } from '@perspectra/sdk/co
 import { compileWorldPackSource } from '@perspectra/world-pack'
 import { CharacterRuntimeAvailabilityService, WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import { CharacterTurn, WorldExecutionEngine } from '@perspectra/core'
-import { playerViewPatch } from '@perspectra/frontend'
+import { frontendActionRequest, playerViewPatch } from '@perspectra/frontend'
 import { RulebookRegistry } from '@perspectra/core/kernel'
 import { WorldEventRuntime } from '../../apps/host/src/runtime/world-events.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
@@ -1439,6 +1439,63 @@ it('A28 keeps compound step IDs disjoint from standalone IDs and deduplicates a 
   await f.runtime.perform(toggle, undefined, 'job:1')
   expect(f.truth().public['greetings-enabled']).toBe(true)
 }, 30_000)
+
+it.each(['lost', 'partial', 'inline', 'refused'] as const)(
+  'preserves external outcome certainty through the player receipt (%s)',
+  async mode => {
+    let invocations = 0
+    const f = await fixture({
+      provider: provider(async () => {
+        invocations++
+        if (mode === 'refused') return { completion: 'rejected', data: null }
+        if (mode === 'inline') return { completion: 'completed', data: { confirmed: false } }
+        throw new Error('lost acknowledgement')
+      }),
+      modify: path => patchExternalV2(path, { asyncReceipts: [{ method: 'queue' }] }),
+    })
+    const ui = new FrontendActions(f.runtime)
+    const entry = (await ui.view()).actions.find(
+      row => row.label === (mode === 'inline' || mode === 'refused' ? '请求设备确认' : '排队请求设备'),
+    )!
+    const request = frontendActionRequest({
+      requestId: 'test:receipt',
+      actionId: 'test:device',
+      operation: 'perform',
+      payload: {
+        optionId: entry.id,
+        ...(mode === 'partial'
+          ? { say: { text: '请确认。', scope: 'scene_public', addresseeIds: [] }, order: 'before' }
+          : {}),
+      },
+    })
+    const steps = [
+      ...(mode === 'partial' ? [{ kind: 'speech', status: 'committed' }] : []),
+      { kind: 'action', status: mode === 'refused' ? 'rejected' : 'unknown' },
+    ]
+    for (let n = 0; n < 2; n++) {
+      await expect(ui.perform(request)).rejects.toThrow()
+      expect(invocations).toBe(1)
+      expect(f.runtime.externalActionLedger().at(-1)).toMatchObject(
+        mode === 'refused'
+          ? { dispatch: 'terminal', settlement: 'none' }
+          : mode === 'inline'
+            ? { dispatch: 'terminal', settlement: 'pending' }
+            : { dispatch: 'intent' },
+      )
+      expect(ui.actionResult(request.actionId)).toMatchObject({
+        state: 'failed',
+        committed: mode === 'partial',
+        failure: { retryable: false },
+        steps,
+      })
+      expect(ui.receiptFor(request)).toMatchObject({ committed: mode === 'partial', steps })
+    }
+    expect(f.events().filter(event => event.eventType === 'character.speak')).toHaveLength(mode === 'partial' ? 1 : 0)
+    await f.act('切换设备可用状态')
+    expect(f.truth().public['greetings-enabled']).toBe(false)
+    expect(invocations).toBe(1)
+  },
+)
 
 it('A28 never settles a lost queue from a different accepted status operation with the same key', async () => {
   const f = await fixture({

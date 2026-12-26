@@ -24,7 +24,7 @@ const speech = { kind: 'speech', status: 'committed' }
 const action = { kind: 'action', status: 'committed' }
 const line = { text: '我要买一个。', scope: 'scene_public', addresseeIds: [] }
 
-async function fixture(mode: 'normal' | 'throw' | 'quick' = 'normal') {
+async function fixture(mode: 'normal' | 'throw' | 'quick' | 'quick-ok' | 'wait-hook' = 'normal') {
   const root = mkdtempSync(join(tmpdir(), 'action-receipts-'))
   dispose.push(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }))
   const packPath = join(root, 'pack')
@@ -43,14 +43,21 @@ async function fixture(mode: 'normal' | 'throw' | 'quick' = 'normal') {
           "if (operationId === 'buy') {",
           "if (operationId === 'buy') { throw new Error('purchase failed')",
         )
-      : market,
+      : mode === 'wait-hook'
+        ? market.replace('onRoundEnd(truth) {', "onRoundEnd(truth) { throw new Error('wait failure')")
+        : market,
   )
-  if (mode === 'quick') {
+  if (mode === 'quick' || mode === 'quick-ok') {
     const script = readFileSync('tests/fixtures/status-duel.js', 'utf8')
       .replace("npcIds: ['character:companion']", 'npcIds: []')
       .replace("id: 'yield', label: '认输'", "id: 'yield', label: '认输', quick: true")
       .replace('private: { [playerId]: {}, [npcIds[0]]: {} }', 'private: { [playerId]: {} }')
-      .replace("if (operation === 'yield') {", "if (operation === 'yield') { throw new Error('operation failed')")
+      .replace(
+        "if (operation === 'yield') {",
+        mode === 'quick'
+          ? "if (operation === 'yield') { throw new Error('operation failed')"
+          : "if (operation === 'yield') {",
+      )
     writeFileSync(join(packPath, 'scripts/activity.js'), script)
     manifest.assetFiles.push('scripts/activity.js')
   }
@@ -243,6 +250,78 @@ it('reports a committed speech even when SQLite commits before the caller sees a
     failure: { retryable: false },
   })
   expect((await runtime.state()).notice).not.toContain('没有被世界受理')
+})
+
+it.each(['hook', 'ack', 'normal'] as const)(
+  'records the exact wait receipt even after a committed failure (%s)',
+  async mode => {
+    const { runtime, ui, option, events } = await fixture(mode === 'hook' ? 'wait-hook' : 'normal')
+    const request = frontendActionRequest({
+      requestId: 'request:pause',
+      actionId: 'pause:one',
+      operation: 'perform',
+      payload: { optionId: option('静观') },
+    })
+    if (mode === 'ack') {
+      const commit = WorldStore.prototype.commitRound
+      vi.spyOn(WorldStore.prototype, 'commitRound').mockImplementation(async function (this: WorldStore, ...args) {
+        const result = await commit.apply(this, args)
+        if (args[0].transactionId.startsWith('status-round:')) throw new Error('wait acknowledgement dropped')
+        return result
+      })
+    }
+    if (mode === 'normal')
+      await expect(ui.perform(request)).resolves.toMatchObject({ actionReceipt: { committed: true, steps: [action] } })
+    else await expect(ui.perform(request)).rejects.toThrow()
+    const state = mode === 'normal' ? { state: 'complete' } : { state: 'failed', failure: { retryable: false } }
+    const facts = () =>
+      events().filter(
+        e => e.eventType === 'status.updated' && (e.data as { source?: { pause?: boolean } }).source?.pause,
+      )
+    expect(facts()).toHaveLength(1)
+    expect(ui.actionResult(request.actionId)).toMatchObject({ ...state, committed: true, steps: [action] })
+    if (mode === 'normal') await ui.perform(request)
+    else await expect(ui.perform(request)).rejects.toThrow()
+    // A fresh adapter has no in-memory cache. It must still reuse the durable pause.
+    const fresh = new FrontendActions(runtime)
+    await expect(fresh.perform(request)).resolves.toMatchObject({ actionReceipt: { committed: true, steps: [action] } })
+    expect(facts()).toHaveLength(1)
+  },
+)
+
+it.each([
+  ['job', 'job:start'],
+  ['job:start', 'job'],
+])('keeps the quick request %s distinct from %s and replays both without a new start', async (a, b) => {
+  const { ui, runtime, events } = await fixture('quick-ok')
+  const submit = async (client: FrontendActions, id: string) => {
+    const entry = (await client.view()).actions.find(row => row.label === '认输')
+    expect(entry).toBeDefined()
+    return client.perform(
+      frontendActionRequest({
+        requestId: 'quick:' + id,
+        actionId: id,
+        operation: 'perform',
+        payload: { optionId: entry!.id },
+      }),
+    )
+  }
+  for (const id of [a, b])
+    await expect(submit(ui, id)).resolves.toMatchObject({
+      actionReceipt: { actionId: id, committed: true, steps: [action, action] },
+    })
+  const updates = events()
+    .filter(e => e.eventType === 'activity.updated')
+    .map(e => e.data as { operation: string; requestId: string })
+  expect(updates.map(row => row.operation)).toEqual(['start', 'yield', 'start', 'yield'])
+  expect(new Set(updates.map(row => row.requestId)).size).toBe(4)
+  const head = events().length
+  for (const id of [a, b]) {
+    await expect(submit(new FrontendActions(runtime), id)).resolves.toMatchObject({
+      actionReceipt: { actionId: id, committed: true, steps: [action, action] },
+    })
+    expect(events()).toHaveLength(head)
+  }
 })
 
 it('distinguishes the quiet start of a quick activity from its failing operation', async () => {
