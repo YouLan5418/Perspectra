@@ -497,7 +497,8 @@ export class CoreMemoryAdapter {
       if (
         !Array.isArray(memories) ||
         memories.length > this.deliveryBudget.maxItems ||
-        JSON.stringify(memories).length > this.deliveryBudget.maxJsonChars
+        // Worker delivery is budgeted in Unicode code points of the serialized JSON.
+        [...JSON.stringify(memories)].length > this.deliveryBudget.maxJsonChars
       )
         throw new Error('memory delivery budget exceeded')
       const sources = new Map(snapshot.sources.map(s => [String(s.sourceId), s]))
