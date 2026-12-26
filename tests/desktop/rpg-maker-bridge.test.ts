@@ -205,7 +205,7 @@ it('binds native capabilities to a world and routes MZ requests through the scop
     })
     rm.map()
     expect(await session.invoke('rpg-maker', 'queue-common-event', { eventId: 2 }, 'character:companion')).toEqual({
-      completion: 'queued',
+      completion: 'completed',
       data: { queued: true, eventId: 2 },
     })
   } finally {
@@ -258,18 +258,37 @@ it('leaves the same world playable after MZ refuses, but not after an ambiguous 
     await expect(queue()).rejects.toThrow('外部程序已拒绝')
     expect(writes).toBe(0)
     rm.map()
-    await queue()
+    const first = await queue()
     expect(rm.reserved()).toBe(2)
     expect(writes).toBe(1)
+    rm.consume()
+    // MZ confirms the reservation synchronously. No later event-execution receipt exists.
+    const reservation = runtime.externalActionLedger().at(-1)!
+    const now = Date.now
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + 121_000)
+    try {
+      expect(Date.now()).toBeGreaterThan(reservation.deadlineMs)
+      await queue()
+      expect(writes).toBe(2)
+      expect(rm.reserved()).toBe(2)
+    } finally {
+      clock.mockRestore()
+    }
+    expect(reservation).toMatchObject({
+      dispatch: 'terminal',
+      terminal: { outcome: 'applied' },
+      settlement: 'settled',
+    })
+    expect(first.transcript.some(line => line.text.includes('已预约公共事件 2，尚未确认执行'))).toBe(true)
     rm.consume()
     failAfterWrite = true
     await expect(queue()).rejects.toThrow('ENGINE_REQUEST_FAILED')
     expect(rm.reserved()).toBe(2)
-    expect(writes).toBe(2)
+    expect(writes).toBe(3)
     rm.consume()
     failAfterWrite = false
     await expect(queue()).rejects.toThrow('外部执行结果尚未确认')
-    expect(writes).toBe(2)
+    expect(writes).toBe(3)
   } finally {
     try {
       await runtime?.close()
@@ -289,6 +308,27 @@ async function peer(bridge: Bridge) {
   await ready
   return socket
 }
+
+it('keeps a mismatched reservation acknowledgement unknown, even with the correct request ID', async () => {
+  const { bridge } = await cordis()
+  const socket = await peer(bridge)
+  const incoming = once(socket, 'data')
+  const outcome = bridge.queueCommonEvent(1, 2).catch(error => error)
+  const { id } = JSON.parse(String((await incoming)[0]))
+  socket.write(JSON.stringify({ id, ok: true, result: { queued: true, eventId: 3 } }) + '\n')
+  const error = await outcome
+  expect(error).toBeInstanceOf(Error)
+  expect(error).toHaveProperty('constructor', Error) // Never a definitive preflight refusal.
+})
+
+it('does not acknowledge a reservation when an engine extension silently discards it', async () => {
+  const { bridge } = await cordis()
+  const rm = engine(bridge, token, () => rm.consume())
+  await rm.client.connect()
+  rm.map()
+  await expect(bridge.queueCommonEvent(1, 2)).rejects.toThrow('ENGINE_REQUEST_FAILED')
+  expect(rm.reserved()).toBe(0)
+})
 
 it("treats an older peer's unmarked GAME_BUSY as unknown, not a preflight refusal", async () => {
   const bridge = await createBridge({ token })

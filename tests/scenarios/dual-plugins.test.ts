@@ -24,6 +24,8 @@ import { CarrierDevices } from '../../apps/host/src/runtime/carrier-capabilities
 import { carrierClient } from '../support/carrier-client.ts'
 import { statusFromSource } from '../support/status-runtime.ts'
 import { PackModules } from '../../apps/host/src/runtime/pack-modules.ts'
+import { readStoryNodes, restoreStoryNode, saveStoryNode } from '../../apps/host/src/story-nodes.ts'
+import { assertSettled } from '../../apps/host/src/tail-storage.ts'
 import {
   HostCapabilities,
   MissingCapabilityError,
@@ -1476,3 +1478,100 @@ it.each(['changes', 'reveals'])(
   },
   30_000,
 )
+
+it.each(['queued', 'applied', 'not-executed'] as const)(
+  'A29 retains external history eligibility across a missing optional provider (%s)',
+  async outcome => {
+    let calls = 0
+    const f = await fixture({
+      provider: provider(async () => {
+        calls++
+        return { completion: 'queued', data: {} }
+      }),
+      modify: path =>
+        patchExternalV2(path, { required: false, asyncReceipts: [{ method: 'queue', wakeCharacter: false }] }),
+    })
+    expect(f.runtime.supportsHistoryRestore()).toBe(false)
+    await f.act('排队请求设备')
+    const { actionId, deadlineMs } = f.runtime.externalActionLedger().at(-1)!
+    if (outcome !== 'queued')
+      await expect(f.scope().submitActionReceipt!({ actionId, outcome })).resolves.toMatchObject({
+        admission: 'accepted',
+      })
+    const original = f.runtime.externalActionLedger()
+    await f.runtime.close()
+    const root = new Context()
+    contexts.push(root)
+    const { plugins: _composed, ...options } = f.runtime.options
+    const reopened = await WorldHostRuntime.create({
+      ...options,
+      capabilities: new HostCapabilities(root),
+      storyNodes: true,
+    })
+    runtimes.push(reopened)
+    const safe = outcome === 'not-executed'
+    expect(reopened.supportsHistoryRestore()).toBe(safe)
+    expect(readStoryNodes(f.dataDirectory)).toHaveLength(safe ? 1 : 0)
+    if (!safe) await expect(reopened.saveNode('外部状态未配对')).rejects.toThrow('外部状态')
+    const toggle = projectPlayerView(await reopened.state()).actions.find(row => row.label === '切换设备可用状态')!
+    await reopened.perform(toggle.action)
+    expect(f.truth().public['greetings-enabled']).toBe(false)
+    expect(reopened.externalActionLedger()).toEqual(original)
+    expect(calls).toBe(1)
+    if (outcome === 'queued') {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(deadlineMs + 1)
+      try {
+        expect(() => assertSettled(reopened.dataDirectory, reopened.address)).toThrow('外部状态')
+      } finally {
+        clock.mockRestore()
+      }
+      await expect(reopened.reconcileExternalAction({ actionId, outcome: 'not-executed' })).resolves.toMatchObject({
+        admission: 'accepted',
+      })
+      expect(reopened.supportsHistoryRestore()).toBe(true)
+      await expect(reopened.saveNode('确认未执行后')).resolves.toMatchObject({ title: '确认未执行后' })
+    }
+  },
+  30_000,
+)
+
+it('A29 refuses a previously saved node containing an unresolved external dispatch before copying it', async () => {
+  const f = await fixture()
+  const address = f.runtime.address,
+    directory = f.runtime.dataDirectory
+  await f.runtime.close()
+  const node = await saveStoryNode(directory, address, 'fixture', 'legacy', {})
+  const origin = join(directory, 'story-nodes', node.id)
+  const path = join(origin, 'world.sqlite')
+  const store = new WorldStore(path),
+    leases = new WriterLeaseService(path)
+  try {
+    const lease = leases.acquire(address, 'fixture-legacy-node')
+    try {
+      await store.withExternalActionFence(address, lease.fencingToken, () => {
+        expect(
+          store.reserveExternalAction(address, {
+            actionId: 'status:legacy:action',
+            capability: 'demo-device',
+            version: '0.1.0',
+            actorId: PLAYER,
+            method: 'queue',
+            operation: 'greetings-queue',
+            baseSeq: node.headSeq,
+            argumentsHash: hashWorldJson('external-action-arguments', {}),
+            deadlineMs: Date.now() + 120_000,
+            asyncReceipt: true,
+          }),
+        ).toBe(true)
+      })
+    } finally {
+      leases.release(address, lease.ownerId, lease.fencingToken)
+    }
+  } finally {
+    leases.close()
+    store.close()
+  }
+  const target = join(directory, 'restored')
+  expect(() => restoreStoryNode(directory, node.id, target, 'fixture')).toThrow('外部状态')
+  expect(existsSync(join(target, 'world.sqlite'))).toBe(false)
+}, 30_000)
