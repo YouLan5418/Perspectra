@@ -101,6 +101,51 @@ it.each([0, 1])('keeps the original budget stop after %i sends without charging 
   if (limit) expect(f.observed).toMatchObject([{ httpAttempts: 1, status: 'failed' }])
 })
 
+it('marks legacy repairs and never reuses a rejected first answer after off-scene interruption', async () => {
+  const slot = new OffsceneInference()
+  const repairing = Promise.withResolvers<AbortSignal>()
+  const calls: ChatCall[] = []
+  const { decide } = await fixture(async (_id, call, _request, signal) => {
+    calls.push(call as ChatCall)
+    if (calls.length === 1) return { decision: 'invalid' }
+    if (calls.length === 2) {
+      repairing.resolve(signal)
+      return new Promise<never>((_, reject) =>
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+      )
+    }
+    return silent
+  })
+  const read = (signal: AbortSignal) =>
+    decide(() => {}, signal, {
+      offsceneSend: (call, dispatch) =>
+        slot.send('alice', 'same view', call, signal, 5000, () => signal.throwIfAborted(), dispatch),
+    })
+  const old = new AbortController()
+  const finish = slot.beginInput()
+  const cleanup = slot.track('alice')
+  const pending = read(old.signal)
+  const repairSignal = await repairing.promise
+  slot.interrupt()
+  old.abort()
+  await expect(pending).rejects.toBe(old.signal.reason)
+  cleanup(true)
+  finish()
+  const close = slot.beginInput()
+  try {
+    expect(repairSignal.aborted).toBe(true)
+    const parked = slot.pending('alice')
+    await expect(read(new AbortController().signal)).resolves.toEqual(silent)
+    expect({ parked, repairs: calls.map(call => !!call.formatRepair) }).toEqual({
+      parked: false,
+      repairs: [false, true, false],
+    })
+    expect(calls[2]!.messages).toEqual(calls[0]!.messages)
+  } finally {
+    close()
+  }
+})
+
 it.each([false, true])('charges an adopting reader only for a new HTTP attempt (retry=%s)', async retry => {
   const response = Promise.withResolvers<Response>()
   const started = Promise.withResolvers<void>()
