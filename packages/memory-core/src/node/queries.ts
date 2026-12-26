@@ -1,5 +1,5 @@
 /** Authorized query/identity projection, ported from queries.py and retrieval_text.py. */
-import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
+import { publicationSegments, type WorldJsonObject, type WorldJsonValue } from '@perspectra/sdk/contracts'
 import { checkSources, compareText, list, object, rows, same, text } from './archive.ts'
 
 export const ID = /^(?:character|entity|location):[a-z0-9_-]+$/
@@ -221,6 +221,7 @@ export function queryProjection(
       const c = object(content),
         interaction = record(c.interaction),
         target = record(interaction.targetRef)
+      if (c.contentVisibility === 'occurrence_only') continue
       onlyMovement =
         onlyMovement &&
         c.actionType === 'move' &&
@@ -250,13 +251,11 @@ export function queryProjection(
         const speech = object(c.speech)
         entity(speech.characterId, 'actor')
         for (const recipient of list(speech.addresseeIds ?? [])) entity(recipient, 'addressee')
-        const spoken = trimText(text(speech.text ?? ''))
-        if (spoken) {
-          chunks.push(spoken)
-          lexical.push(spoken)
-        } else if (typeof speech.narration === 'string' && trimText(speech.narration)) {
-          chunks.push('外显叙述：' + trimText(speech.narration))
-          lexical.push(trimText(speech.narration))
+        for (const part of publicationSegments({ text: '', ...speech })) {
+          const value = trimText(part.text)
+          if (!value) continue
+          chunks.push(part.type === 'speech' ? value : '外显叙述：' + value)
+          lexical.push(value)
         }
       } else {
         const description =

@@ -77,7 +77,12 @@ it('delivers authorized stance, intention status and conversation scope in both 
   const ids = rows(data.facts).map(a => text(a.id))
   const grouped = await group(data, async () => ({ groups: [{ episode_id: null, label: '交谈', atom_ids: ids }] }))
   const obs = await consolidate({ ...data, episodes: grouped.episodes! }, async () => ({
-    observations: [{ observation_id: null, text: '重提约定。', supporting_atom_ids: ids, contradicting_atom_ids: [] }],
+    observations: ids.map((id, i) => ({
+      observation_id: null,
+      text: '重提约定。' + i,
+      supporting_atom_ids: [id],
+      contradicting_atom_ids: [],
+    })),
   }))
   const archive = { ...data, episodes: grouped.episodes!, observations: obs.observations! }
   const direct = deliver(
@@ -89,8 +94,18 @@ it('delivers authorized stance, intention status and conversation scope in both 
     6,
     12000,
   )
-  const supporting = deliver(archive, [{ id: 'obs:1' }], request, 10, query, 6, 12000)
-  for (const material of [rows(direct.memories), rows(rows(supporting.memories)[0]!.keyEvidence)]) {
+  // Each observation deliberately shows one supporting excerpt. Use one per distinct source.
+  const supporting = deliver(
+    archive,
+    rows(obs.observations).map(row => ({ id: row.id! })),
+    request,
+    10,
+    query,
+    6,
+    12000,
+  )
+  for (const material of [rows(direct.memories), rows(supporting.memories).flatMap(row => rows(row.keyEvidence))]) {
+    expect(material).toHaveLength(3)
     const body = material.map(e => text(e.text)).join(' ')
     for (const term of ['doubted', 'abandoned', 'character:player', 'private', 'whisper', scope.characterId])
       expect(body).toContain(term)

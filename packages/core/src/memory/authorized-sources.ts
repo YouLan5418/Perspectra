@@ -663,7 +663,10 @@ export class AuthorizedSourceStore {
   ): readonly AuthorizedSource[] {
     const rows = this.#db
       .prepare(
-        'SELECT source_id,source_hash,epistemic_kind,source_seq,text_value FROM cognitive_memory_v2_sources WHERE namespace_key=? AND source_seq>? AND source_seq<=? ORDER BY source_seq,source_id',
+        `SELECT source_id,source_hash,epistemic_kind,source_seq,text_value,memory_kind,
+          CASE WHEN source_type IN ('subjective_claim','character_goal') THEN metadata_json END AS cognition
+          FROM cognitive_memory_v2_sources WHERE namespace_key=? AND source_seq>? AND source_seq<=?
+          ORDER BY source_seq,source_id`,
       )
       .all(namespace(address, characterId), afterSeq, throughSeq) as {
       source_id: string
@@ -671,17 +674,59 @@ export class AuthorizedSourceStore {
       epistemic_kind: string
       source_seq: number
       text_value: string
+      memory_kind: string
+      cognition: string | null
     }[]
     const revoked = this.#worldStore.revokedSources(address)
-    return rows
-      .filter(row => !revoked.has(row.source_seq))
-      .map(row => ({
-        sourceId: row.source_id,
-        sourceHash: row.source_hash,
-        epistemicKind: row.epistemic_kind,
-        sourceSeq: row.source_seq,
-        text: row.text_value,
-      }))
+    const visible = rows.filter(row => !revoked.has(row.source_seq))
+    // Speech scope was not part of the v2 capture. Read only the requested delta of
+    // observation events and bind each authorized row to its original event, never to prose.
+    const messages = visible.filter(row => row.memory_kind === 'communication')
+    const publications = new Map<number, WorldJsonObject>()
+    if (messages.length) {
+      const bySeq = new Map(messages.map(row => [row.source_seq, row.source_hash]))
+      for (const event of this.#worldStore.readEventsRange(
+        address,
+        messages[0]!.source_seq - 1,
+        messages.at(-1)!.source_seq,
+        ['observation.upsert'],
+      )) {
+        if (bySeq.get(event.seq) !== event.eventHash) continue
+        const value = objectValue(objectValue(event.data, 'observation').value!, 'observation value')
+        const content = objectValue(value.content ?? value, 'observation content')
+        if (value.observerId !== characterId || content.contentVisibility === 'occurrence_only') continue
+        const speech = objectValue(content.speech!, 'communication speech')
+        const appearance = observedManifestation(content.manifestation, 'communication manifestation')
+        const player = content.playerInput === undefined ? undefined : objectValue(content.playerInput, 'player input')
+        publications.set(event.seq, {
+          speakerId: speech.characterId!,
+          segments: publicationSegments(speech).map(({ type, text }) => ({ type, text })),
+          ...(typeof speech.scope === 'string' ? { scope: speech.scope } : {}),
+          ...(typeof speech.medium === 'string' ? { medium: speech.medium } : {}),
+          ...(Array.isArray(speech.addresseeIds)
+            ? { addresseeIds: speech.addresseeIds.filter(id => typeof id === 'string') }
+            : {}),
+          ...(appearance ? { appearance: { actorId: appearance.characterId, text: appearance.text } } : {}),
+          ...(player && typeof player.sourceText === 'string' ? { playerInput: player.sourceText } : {}),
+        })
+      }
+    }
+    return visible.flatMap(row => {
+      const attribution = row.cognition
+        ? objectValue(parseWorldJson(row.cognition), 'cognition source')
+        : publications.get(row.source_seq)
+      if (row.memory_kind === 'communication' && !attribution) return []
+      return [
+        {
+          sourceId: row.source_id,
+          sourceHash: row.source_hash,
+          epistemicKind: row.epistemic_kind,
+          sourceSeq: row.source_seq,
+          text: row.text_value,
+          ...(attribution ? { attribution } : {}),
+        },
+      ]
+    })
   }
 
   /** Consume World-transaction jobs idempotently; a crash before the receipt simply repeats derived work. */

@@ -67,6 +67,14 @@ export function estimateContextTokens(text: string): number {
   return Math.ceil(ascii / 3 + other)
 }
 
+const needsAttribution = (kind: WorldJsonValue | undefined) =>
+  kind === 'reported_speech' || kind === 'subjective_inference' || kind === 'self_intention'
+
+function lacksAttribution(cached: WorldJsonObject) {
+  const sources = object(cached.archive).sources as WorldJsonObject[]
+  return sources.some(row => needsAttribution(row.epistemicKind) && row.attribution === undefined)
+}
+
 type Snapshot = { scope: WorldJsonObject; sources: WorldJsonObject[]; tick: number }
 export interface MemoryBuildOptions {
   readonly run?: CoreRunner
@@ -198,6 +206,12 @@ export class CoreMemoryAdapter {
       if ((object(cached.archive).sources as WorldJsonObject[]).some(row => revoked.has(Number(row.worldSeq))))
         return undefined
     }
+    // Old derived summaries cannot supply the missing perspective. Keep the original
+    // events as the short-term tail until a normal refresh rebuilds the affected role.
+    if (lacksAttribution(cached)) {
+      this.#validate(cached, this.#snapshot(actor, false), true)
+      return undefined
+    }
     return cached
   }
 
@@ -301,6 +315,9 @@ export class CoreMemoryAdapter {
         characterId: actor,
         worldAddress: { ...this.address },
         text: source.text,
+        ...(needsAttribution(source.epistemicKind)
+          ? { attribution: 'attribution' in source ? object(source.attribution as WorldJsonValue) : {} }
+          : {}),
         knownTick: tick,
       }
     })
@@ -315,6 +332,7 @@ export class CoreMemoryAdapter {
   #validate(
     cached: WorldJsonObject,
     snapshot: { scope: WorldJsonObject; sources: WorldJsonObject[]; tick: number },
+    legacy = false,
   ): void {
     checkArchiveVersion(cached)
     const archive = object(cached.archive),
@@ -329,7 +347,8 @@ export class CoreMemoryAdapter {
     )
       throw new Error('memory archive belongs to another role, world or future prefix')
     const expected = snapshot.sources.filter(s => Number(s.worldSeq) <= Number(scope.asOfWorldSeq))
-    if (!same(archive.sources!, expected)) throw new Error('memory source prefix changed')
+    const original = legacy ? expected.map(({ attribution: _attribution, ...row }) => row) : expected
+    if (!same(archive.sources!, original)) throw new Error('memory source prefix changed')
   }
   archivePrefix(actor: string): number {
     const cached = this.#load(actor)
@@ -640,7 +659,7 @@ export class CoreMemoryAdapter {
     for (const actor of actors) {
       const cached = archives[actor]
       if (cached !== undefined) {
-        this.#validate(object(cached), this.#snapshot(actor))
+        this.#validate(object(cached), this.#snapshot(actor), lacksAttribution(object(cached)))
         this.#restoreAliases(actor, this.#snapshot(actor).scope, object(cached))
       }
     }

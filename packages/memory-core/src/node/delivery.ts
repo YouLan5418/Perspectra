@@ -1,6 +1,6 @@
 /** Current minimal delivery. Observation bodies retain explicit subjective framing. */
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
-import { LABELS, compareText, list, object, rows, same, segments, text, unionRefs } from './archive.ts'
+import { evidenceText, compareText, list, object, rows, same, segments, text, unionRefs } from './archive.ts'
 import { archive, associations } from './projections.ts'
 import { sorted, unique } from './queries.ts'
 import { assertRequest } from './admission.ts'
@@ -121,7 +121,7 @@ export function deliver(
           sourceId: ref.sourceId!,
           role: counters.includes(aid) ? 'counter' : 'support',
           epistemicKind: sources.get(text(ref.sourceId))!.epistemicKind!,
-          text: '【' + LABELS[text(e.channel)] + '】' + text(e.context),
+          text: evidenceText(e),
         },
         trial = itemFor([...evidence, selected])
       if (chars([...memories, trial]) <= maxChars) {
@@ -189,7 +189,7 @@ function rawDelivery(
       item: {
         memoryId,
         memoryLevel: level,
-        text: '【' + LABELS[key[1]] + '】' + (key[2] ? key[2] + '：' : '') + text(e.context),
+        text: evidenceText({ ...e, channel: key[1], actorId: key[2] }),
         epistemicKind: sources.get(text(e.sourceId))!.epistemicKind!,
         sourceIds: [e.sourceId!],
         sourceAgeTicks: tick - Number(sources.get(text(e.sourceId))!.knownTick),
@@ -296,7 +296,7 @@ function rawDelivery(
         item: {
           memoryId: aid,
           memoryLevel: 'event_atom',
-          text: '【' + LABELS[text(e.channel)] + '】' + String(e.actorId ?? '') + '：' + text(e.context),
+          text: evidenceText(e),
           epistemicKind: sources.get(text(e.sourceId))!.epistemicKind!,
           sourceIds: [e.sourceId!],
           sourceAgeTicks: tick - Number(sources.get(text(e.sourceId))!.knownTick),

@@ -134,6 +134,41 @@ export function activityMetadata(value: WorldJsonObject): WorldJsonObject | null
 export function segments(source: WorldJsonObject): WorldJsonObject[] {
   const content = text(source.text),
     id = text(source.sourceId)
+  if (source.attribution !== undefined) {
+    const details = object(source.attribution)
+    if (source.epistemicKind === 'reported_speech' && Array.isArray(details.segments)) {
+      const parts: WorldJsonObject[] = []
+      const audience = Object.fromEntries(
+        ['scope', 'medium', 'addresseeIds'].filter(key => key in details).map(key => [key, details[key]!]),
+      )
+      const add = (channel: string, actorId: WorldJsonValue, value: WorldJsonValue | undefined) => {
+        const context = text(value)
+        if (context.trim()) parts.push({ id: id + '/part:' + parts.length, channel, actorId, context, ...audience })
+      }
+      for (const part of rows(details.segments)) {
+        if (part.type !== 'speech' && part.type !== 'narration') throw new Error('Unknown communication segment')
+        add(part.type, text(details.speakerId), part.text)
+      }
+      if (details.appearance !== undefined) {
+        const appearance = object(details.appearance)
+        add('appearance', text(appearance.actorId), appearance.text)
+      }
+      if (details.playerInput !== undefined) add('player_input', null, details.playerInput)
+      return parts
+    }
+    if (source.epistemicKind === 'subjective_inference' || source.epistemicKind === 'self_intention') {
+      return [
+        {
+          id: id + '/part:0',
+          channel: source.epistemicKind,
+          actorId: null,
+          context: content,
+          ...(typeof details.stance === 'string' ? { stance: details.stance } : {}),
+          ...(typeof details.status === 'string' ? { status: details.status } : {}),
+        },
+      ]
+    }
+  }
   const matches = [
     ...content.matchAll(
       /(?:^|; )(?:(character:[a-z0-9_-]+) (said: |published narration \(not an adjudicated outcome\): |appeared: )|original player input \(interpretation evidence, not an adjudicated outcome\): )/g,
@@ -188,12 +223,23 @@ export function segments(source: WorldJsonObject): WorldJsonObject[] {
   }
   return [{ id: id + '/part:0', channel: source.epistemicKind!, actorId: null, context: content }]
 }
-export function atomText(atom: WorldJsonObject): string {
-  const evidence = object(atom.evidence),
-    channel = text(evidence.channel),
-    label = LABELS[channel]
+export function evidenceText(evidence: WorldJsonObject, value = evidence.context): string {
+  const label = LABELS[text(evidence.channel)]
   if (!label) throw new Error('Invalid evidence channel')
-  let result = '【' + label + '】' + (evidence.actorId ? text(evidence.actorId) + '：' : '') + text(evidence.quote)
+  const details: string[] = []
+  if (typeof evidence.stance === 'string') details.push('立场 ' + evidence.stance)
+  if (typeof evidence.status === 'string') details.push('目标状态 ' + evidence.status)
+  if (typeof evidence.scope === 'string') details.push('范围 ' + evidence.scope)
+  if (typeof evidence.medium === 'string') details.push('媒介 ' + evidence.medium)
+  if (Array.isArray(evidence.addresseeIds) && evidence.addresseeIds.length)
+    details.push('接收者 ' + evidence.addresseeIds.map(text).join('、'))
+  return (
+    '【' + [label, ...details].join('，') + '】' + (evidence.actorId ? text(evidence.actorId) + '：' : '') + text(value)
+  )
+}
+export function atomText(atom: WorldJsonObject): string {
+  const evidence = object(atom.evidence)
+  let result = evidenceText(evidence, evidence.quote)
   if (evidence.quote !== evidence.context)
     result += '\n【完整引用语境；保留否定、条件和不确定性】' + text(evidence.context)
   return result
