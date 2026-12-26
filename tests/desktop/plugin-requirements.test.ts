@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { compileWorldPackSource, verifyCompiledWorldPackV5 } from '@perspectra/world-pack'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { loadHostPlugins } from '../../apps/host/src/host-plugins.ts'
+import { validateInstalledPack } from '../../apps/host/src/pack-validation.ts'
 import { LauncherCore } from '../../apps/launcher/backend/core.ts'
 import {
   checkPluginRequirements,
@@ -173,7 +174,7 @@ describe('launcher', () => {
     expect(core.snapshot().core.state).toBe('idle')
   })
 
-  it('reads the installed version from the manifest, and passes once the plugin is enabled', async () => {
+  it('A33 checks both enabling and pack selection before accepting a required rule', async () => {
     const { core, instanceId } = await launcherWith(await packWith([{ id: 'locked-room', version: '^0.1.0' }]))
     await core.handle({
       operation: 'preferences',
@@ -204,7 +205,13 @@ describe('launcher', () => {
         },
       ],
     })
-    await expect(core.checkPackPlugins(core.snapshot().packs[0]!.path)).resolves.toBe('')
+    const pack = core.snapshot().packs[0]!.path
+    await expect(core.checkPackPlugins(pack)).rejects.toThrow(/locked-room.*plugins/)
+    const file = join(pack, 'worldpack.source.json')
+    const source = JSON.parse(await readFile(file, 'utf8'))
+    source.plugins['locked-room'] = { version: '0.1.0' }
+    await writeFile(file, JSON.stringify(source))
+    await expect(core.checkPackPlugins(pack)).resolves.toBe('')
   })
 
   // The launcher only sees the manifest; the game process finds out the plugin cannot load.
@@ -282,4 +289,75 @@ describe('game process', () => {
       await session.close()
     }
   })
+})
+
+it('A33 the shipped locked-room rule survives installed-pack validation and formal gameplay selection', async () => {
+  const pack = await packWith([{ id: 'locked-room', version: '^0.1.0' }])
+  const file = join(pack, 'worldpack.source.json')
+  const source = JSON.parse(await readFile(file, 'utf8'))
+  source.plugins['locked-room'] = { version: '0.1.0' }
+  await writeFile(file, JSON.stringify(source))
+  const settings = [
+    {
+      id: 'local-name',
+      path: LOCKED,
+      nativeAllowed: true,
+      enabled: true,
+      config: { locationId: 'location:front-room' },
+    },
+  ]
+  await validateInstalledPack(pack, settings)
+  const compiled = await compile(pack)
+  const host = await loadHostPlugins(settings, {}, {}, { gameplayIds: Object.keys(compiled.plugins ?? {}) })
+  try {
+    expect(checkPluginRequirements(compiled.requiresPlugins ?? [], host.installed)).toEqual([])
+    expect(host.seams.rules).toContainEqual(expect.objectContaining({ id: 'locked-room' }))
+  } finally {
+    await host.close()
+  }
+})
+
+it('A33 selects an explicitly additive wakeup without occupying a replacement scheduler', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'perspectra-wakeup-'))
+  roots.push(root)
+  const settings = await Promise.all(
+    ['main', 'extra'].map(async id => {
+      const additive = id === 'extra'
+      const path = join(root, id + '.mjs')
+      await writeFile(
+        path,
+        `export const hostApi='2.0'
+      export const packPlugin={id:'${id}',version:'1.0.0'}
+      export default ctx=>ctx.effect(()=>ctx.scheduler.${additive ? 'registerWakeup' : 'register'}({...packPlugin,open:async()=>({})}))
+    `,
+      )
+      await writeFile(
+        join(root, id + '.plugin.json'),
+        JSON.stringify({
+          id,
+          name: id,
+          version: '1.0.0',
+          services: ['scheduler'],
+          ...(additive ? { schedulerMode: 'wakeup' } : {}),
+        }),
+      )
+      return { id, path, enabled: true, nativeAllowed: true }
+    }),
+  )
+  const pack = await packWith([{ id: 'extra', version: '1.0.0' }])
+  const file = join(pack, 'worldpack.source.json')
+  const source = JSON.parse(await readFile(file, 'utf8'))
+  source.plugins.extra = {}
+  await writeFile(file, JSON.stringify(source))
+  await validateInstalledPack(pack, settings)
+  for (const gameplayIds of [[], ['extra']]) {
+    const active = await loadHostPlugins(settings, {}, {}, { gameplayIds })
+    try {
+      expect(active.seams.scheduler?.id).toBe('main')
+      expect(active.seams.wakeups?.map(row => row.id) ?? []).toEqual(gameplayIds)
+      expect(active.installed.find(row => row.id === 'extra')?.enabled).toBe(gameplayIds.length > 0)
+    } finally {
+      await active.close()
+    }
+  }
 })

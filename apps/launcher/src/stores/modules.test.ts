@@ -29,21 +29,21 @@ it('selects a character loop and excludes an entire conflicting plugin', () => {
     second: manifest('另一循环', 'characterLoop', 'rules'),
   }
   const rows = moduleRows(plugins, manifests)
-  expect(row(rows, 'characterLoop')).toMatchObject({ effective: '一次续写', conflict: true, chip: 'first' })
+  expect(row(rows, 'characterLoop')).toMatchObject({ effective: '插件冲突', conflict: true, chip: '' })
   expect(row(rows, 'rules').effective).toBe('无')
   pickProvider(plugins, row(rows, 'characterLoop'), 'second')
   expect(row(moduleRows(plugins, manifests), 'characterLoop').chip).toBe('second')
 })
 
-it('shows the first enabled plugin as effective and marks a conflict', () => {
+it('marks all conflicting providers instead of predicting a winner', () => {
   const rows = moduleRows([plugin('a', false), plugin('b'), plugin('c')], {
     a: manifest('甲', 'memory'),
     b: manifest('乙', 'memory'),
     c: manifest('丙', 'memory'),
   })
-  expect(row(rows, 'memory')).toMatchObject({ effective: '乙', conflict: true })
+  expect(row(rows, 'memory')).toMatchObject({ effective: '插件冲突', conflict: true })
   expect(row(rows, 'memory').providers).toHaveLength(3)
-  expect(row(rows, 'memory').chip).toBe('b')
+  expect(row(rows, 'memory').chip).toBe('')
 })
 
 it('stacks decisions and rules without a conflict', () => {
@@ -57,8 +57,8 @@ it('excludes every service of a plugin blocked by a single-provider conflict', (
     b: manifest('乙', 'scheduler', 'memory', 'rules'),
     c: manifest('丙', 'memory'),
   })
-  expect(row(rows, 'scheduler').effective).toBe('甲')
-  expect(row(rows, 'memory').effective).toBe('丙')
+  expect(row(rows, 'scheduler').effective).toBe('插件冲突')
+  expect(row(rows, 'memory').effective).toBe('插件冲突')
   expect(row(rows, 'rules').effective).toBe('无')
   expect(row(rows, 'rules').conflict).toBe(true)
 })
@@ -124,9 +124,33 @@ it('leaves an id the player typed alone', () => {
 it('shows official presets for a transport and conflicts it with a full channel', () => {
   const transport = { manifest: { name: '发送适配器', services: ['llm'], llmMode: 'transport' as const } }
   const rows = moduleRows([plugin('transport'), plugin('full')], { transport, full: manifest('完整通道', 'llm') })
-  expect(row(rows, 'llm').effective).toBe('官方预设 + 发送适配器')
-  expect(row(rows, 'llm').blocked).toEqual(['完整通道'])
+  expect(row(moduleRows([plugin('transport')], { transport }), 'llm').effective).toBe('官方预设 + 发送适配器')
+  expect(row(rows, 'llm').effective).toBe('插件冲突')
+  expect(row(rows, 'llm').blocked).toEqual(['发送适配器', '完整通道'])
   const chosen = [plugin('transport'), plugin('full')]
   pickProvider(chosen, row(rows, 'llm'), 'full')
   expect(chosen.map(item => item.enabled)).toEqual([false, true])
+})
+
+it('A33 a singleton conflict blocks both providers, including the first choice', () => {
+  const plugins = [plugin('a'), plugin('b')]
+  const conflicts = row(
+    moduleRows(plugins, { a: manifest('甲', 'scheduler'), b: manifest('乙', 'scheduler') }),
+    'scheduler',
+  )
+  expect(conflicts.providers.filter(p => p.effective)).toEqual([])
+  expect(conflicts.blocked).toEqual(['甲', '乙'])
+  expect(conflicts.conflict).toBe(true)
+  expect(conflicts.effective).toContain('冲突')
+})
+it('A33 an additive wakeup remains enabled while picking a scheduler', () => {
+  const plugins = [plugin('a'), plugin('b')]
+  const rows = moduleRows(plugins, {
+    a: manifest('主调度', 'scheduler'),
+    b: { manifest: { name: '唤醒', services: ['scheduler'], schedulerMode: 'wakeup' } },
+  })
+  expect(row(rows, 'scheduler')).toMatchObject({ effective: '主调度', conflict: false })
+  expect(row(rows, 'wakeups')).toMatchObject({ effective: '唤醒', single: false })
+  pickProvider(plugins, row(rows, 'scheduler'), 'a')
+  expect(plugins.map(p => p.enabled)).toEqual([true, true])
 })
