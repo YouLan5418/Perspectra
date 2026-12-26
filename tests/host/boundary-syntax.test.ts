@@ -54,3 +54,17 @@ it('does not treat comments, example strings, Vue templates or erased browser ty
   })
   expect(result.status, result.stderr).toBe(0)
 })
+
+it('keeps the non-TS path rules and checks the shipped author fixture', () => {
+  const files = {
+    'scripts/release/stage.py': "resolve(repository, 'tests', 'experiments', 'fixture.ts')",
+    'apps/host/src/load.ts': "const path = join(root, 'experiments', 'hindsight-core', 'memory')",
+    'examples/public-world/scripts/plugin.js': "import /* native only */ '@perspectra/sdk'",
+    'apps/launcher/src/entry.vue': '<script src="node:fs"></script>',
+    'packages/core/src/ui.tsx': "import './view'",
+    'apps/launcher/src/runner.ts': "import { type A, open } from 'node:fs'",
+  }
+  const result = check(files)
+  for (const file of Object.keys(files)) expect.soft(result.stderr, file).toContain(file + ':')
+  expect(result.status).toBe(1)
+})
