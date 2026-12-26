@@ -97,9 +97,16 @@ it('parses standalone legacy /act input as one JSON value, keeping command-like 
     expect(state.debug.lastPlayerIntent).toBe('command')
     expect(state.world.currentScene?.locationName).toBe('前室')
     expect(state.transcript.filter(row => row.player && row.text === text)).toHaveLength(1)
-    const rejected = await actions.runtime.submit(line + '\n/move location:back-room', 'direct:extra')
+    const rejected = await actions.runtime.submit(line + '\u2028/move location:back-room', 'direct:extra')
     expect(rejected.debug.lastPlayerIntent).toBe('clarification')
     expect(rejected.world.currentScene?.locationName).toBe('前室')
     expect(rejected.transcript).toEqual(state.transcript)
+    // The admission check rejects raw LF before command parsing.
+    await expect(actions.runtime.submit(line + '\n/move location:back-room', 'direct:lf')).rejects.toThrow(
+      'ASCII control characters',
+    )
+    const current = await actions.runtime.state()
+    expect(current.world.currentScene?.locationName).toBe('前室')
+    expect(current.transcript).toEqual(state.transcript)
   })
 }, 30000)

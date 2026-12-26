@@ -44,7 +44,8 @@ export class PlayerInputInterpreter {
   }
 
   #explicitAction(text: string, allowed: ReadonlySet<string>): PlayerInputInterpretation {
-    const match = /^\/act\s+(\S+)\s+(.+)$/u.exec(text)
+    // JSON strings can contain literal U+2028/U+2029. Keep only CR and LF as command boundaries.
+    const match = /^\/act\s+(\S+)\s+([^\r\n]+)$/u.exec(text)
     if (match === null) return clarification('act requires an actionType and canonical JSON parameters', [...allowed])
     let parameters: WorldJsonValue
     try {
