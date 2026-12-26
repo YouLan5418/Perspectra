@@ -1,0 +1,240 @@
+import { randomUUID } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { LlmInstance, MemoryInstance, SeamProvider } from '@perspectra/sdk'
+import { expect, it, vi } from 'vitest'
+import { WorldHostCore, WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
+import { fakeModels } from '../support/fake-provider.ts'
+import { packFixture } from '../support/pack-fixture.ts'
+
+async function runHost(
+  work: (host: WorldHostRuntime) => Promise<void>,
+  plugins: { memory?: SeamProvider<MemoryInstance>; llm?: SeamProvider<LlmInstance> } = {},
+) {
+  const data = mkdtempSync(join(tmpdir(), 'tail-lifecycle-'))
+  const opened = vi.spyOn(WorldHostCore, 'create')
+  try {
+    const host = await WorldHostRuntime.create({
+      packPath: packFixture('dynamic-scheduling'),
+      dataDirectory: data,
+      models: fakeModels('http://127.0.0.1:1/v1/chat/completions'),
+      plugins: {
+        llm: {
+          id: 'local-stub',
+          version: '1.0.0',
+          open: async () => ({ send: async () => ({ decision: 'abstain' }) }),
+        },
+        ...plugins,
+      },
+    })
+    await work(host)
+    await host.close()
+  } finally {
+    // If the owner's gate is stranded, still dispose every SQLite handle in the isolated fixture.
+    for (const result of opened.mock.settledResults) if (result.type === 'fulfilled') await result.value.close()
+    vi.restoreAllMocks()
+    rmSync(data, { recursive: true, force: true })
+  }
+}
+
+function memory(open: SeamProvider<MemoryInstance>['open']): SeamProvider<MemoryInstance> {
+  return { id: 'strict-holds', version: '1.0.0', open }
+}
+
+it.each(['holdInstallation', 'beginPlayerInput', 'finishInput', 'releaseInstallation'] as const)(
+  'releases the turn gate and all acquired holds when %s throws',
+  async fault => {
+    let fail = true
+    let held = 0
+    const failOnce = (step: string) => {
+      if (fail && step === fault) {
+        fail = false
+        throw new Error(step)
+      }
+    }
+    const begin = WorldHostCore.prototype.beginPlayerInput
+    vi.spyOn(WorldHostCore.prototype, 'beginPlayerInput').mockImplementationOnce(function (this: WorldHostCore) {
+      failOnce('beginPlayerInput')
+      const finish = begin.call(this)
+      return () => {
+        finish()
+        failOnce('finishInput')
+      }
+    })
+    await runHost(
+      async host => {
+        await expect(host.submit('第一回。')).rejects.toThrow(fault)
+        expect.soft(held).toBe(0)
+        expect.soft(host.externalCharacterControl(['character:friend']).inspect().blocked).toBeNull()
+        expect((await host.state()).busy).toBe(false)
+        const next = await host.submit('继续。')
+        expect(next.transcript.some(line => line.text === '继续。')).toBe(true)
+        expect(held).toBe(0)
+      },
+      {
+        memory: memory(async () => ({
+          project: async request => request,
+          holdInstallation() {
+            failOnce('holdInstallation')
+            held++
+          },
+          releaseInstallation() {
+            held--
+            failOnce('releaseInstallation')
+          },
+        })),
+      },
+    )
+  },
+)
+
+it.each(['stimulus', 'notice', 'regenerate', 'select'] as const)(
+  'releases the %s gate when acquiring a hold fails',
+  async operation => {
+    let fail = false
+    await runHost(
+      async host => {
+        const first = await host.submit('岔路口。')
+        const second = operation === 'select' ? await host.regenerate(first.tailRound!.id!, randomUUID()) : first
+        const tail = second.tailRound!
+        fail = true
+        const result = {
+          stimulus: () => host.processStimulus(),
+          notice: () => host.readPostedNotice('unavailable'),
+          regenerate: () => host.regenerate(tail.id!, randomUUID()),
+          select: () => host.selectCandidate(tail.id!, tail.candidateIds![0]!, randomUUID()),
+        }[operation]()
+        await expect(result).rejects.toMatchObject({ operation: 'holdInstallation' })
+        expect(await host.state()).toMatchObject({ busy: false, tailRound: { id: tail.id, regenerating: false } })
+        expect(host.externalCharacterControl(['character:friend']).inspect().blocked).toBeNull()
+      },
+      {
+        memory: memory(async () => ({
+          project: async request => request,
+          holdInstallation() {
+            if (fail) throw new Error('unable to hold')
+          },
+        })),
+      },
+    )
+  },
+)
+
+it('balances each memory instance across regeneration, failed validation and selection', async () => {
+  const instances: { held: number; closed: boolean }[] = []
+  const check = () => {
+    expect(instances.filter(instance => !instance.closed)).toHaveLength(1)
+    expect(instances.map(instance => instance.held)).toEqual(instances.map(() => 0))
+  }
+  await runHost(
+    async host => {
+      const first = await host.submit('重新生成。')
+      const second = await host.regenerate(first.tailRound!.id!, randomUUID())
+      check()
+      const select = () => host.selectCandidate(second.tailRound!.id!, first.tailRound!.id!, randomUUID())
+      vi.spyOn(WorldHostCore.prototype, 'validateCognition').mockImplementationOnce(() => {
+        throw new Error('validation failed')
+      })
+      await expect(select()).rejects.toThrow('validation failed')
+      check()
+      await select()
+      check()
+    },
+    {
+      memory: memory(async () => {
+        const instance = { held: 0, closed: false }
+        instances.push(instance)
+        return {
+          project: async request => request,
+          holdInstallation: () => void instance.held++,
+          releaseInstallation() {
+            if (!instance.held) throw new Error('unpaired release')
+            instance.held--
+          },
+          close: () => void (instance.closed = true),
+        }
+      }),
+    },
+  )
+  expect(instances.every(instance => instance.closed)).toBe(true)
+}, 30_000)
+
+async function bounded<T>(promise: Promise<T>, label: string) {
+  const deadline = Promise.withResolvers<never>()
+  const timer = setTimeout(() => deadline.reject(new Error(label + ' did not settle')), 3000)
+  try {
+    return await Promise.race([promise, deadline.promise])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+it.each(['close', 'cancelRegeneration', 'cancelOpening', 'cancelSelection'] as const)(
+  '%s interrupts a blocked display before waiting for the turn to finish',
+  async operation => {
+    let armed = operation !== 'cancelSelection'
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    await runHost(
+      async host => {
+        const first = operation !== 'close' ? await host.submit('原候选。') : undefined
+        const current =
+          operation === 'cancelSelection' ? await host.regenerate(first!.tailRound!.id!, randomUUID()) : first
+        armed = true
+        const turn =
+          operation === 'cancelSelection'
+            ? host.selectCandidate(current!.tailRound!.id!, first!.tailRound!.id!, randomUUID())
+            : first
+              ? host.regenerate(first.tailRound!.id!, randomUUID())
+              : host.submit('展示中。')
+        const result = Promise.allSettled([turn])
+        try {
+          await bounded(entered.promise, 'display entry')
+          if (first) {
+            await host.cancelRegeneration()
+            const [cancelled] = await bounded(result, 'regeneration')
+            expect(cancelled.status).toBe('rejected')
+            expect(await host.state()).toMatchObject({ busy: false, tailRound: { id: current!.tailRound!.id } })
+          } else {
+            const closing = host.close()
+            expect(host.close()).toBe(closing)
+            await bounded(Promise.all([closing, result]), 'close')
+          }
+        } finally {
+          release.resolve()
+          await result
+          await host.close()
+        }
+      },
+      {
+        llm: {
+          id: 'blocking-display',
+          version: '1.0.0',
+          open: async world => {
+            let sent = false
+            return {
+              send: async () => {
+                sent = true
+                return { decision: 'abstain' }
+              },
+              display: async view => {
+                if (
+                  (sent && operation === 'close') ||
+                  (armed &&
+                    world.candidate &&
+                    (sent || operation === 'cancelOpening' || operation === 'cancelSelection'))
+                ) {
+                  entered.resolve()
+                  await release.promise
+                }
+                return view
+              },
+            }
+          },
+        },
+      },
+    )
+  },
+  15_000,
+)
