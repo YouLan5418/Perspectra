@@ -725,6 +725,183 @@ it.each([
   },
 )
 
+type HabitPrompt = { activeHabits: { habitId: string; version: number }[]; retiredHabitIds: string[] }
+
+it('keeps the habit window and its grants bounded while carrying early withdrawals across revisions and forks', async () => {
+  const { reflect, proposal, store, address, publish, path } = await fixture()
+  const grants = new Map<string, WorldJsonObject>()
+  const sizes: number[] = []
+  const count = 42
+  for (let i = 0; i < count; i++) {
+    if (i) await publish({ ...observation, data: { ...observation.data, id: 'basis:' + i } })
+    const seq = store.head(address).headSeq - 1
+    const habitId = 'walk:' + i
+    let shown: string[] = []
+    await reflect(
+      async (_, call) => {
+        const prompt: HabitPrompt = JSON.parse(call.messages[1]!.content)
+        shown = prompt.activeHabits.map(row => row.habitId)
+        return {
+          habitProposals: [{ ...proposal, habitId, evidenceSeq: seq }],
+          updates: i === count - 1 ? [{ kind: 'open-loop', text: 'check rain', status: 'open', evidenceSeq: seq }] : [],
+        }
+      },
+      seq,
+      seq - 1,
+    )
+    const events = store.readEventPrefix(address)
+    const grant = events.at(-2)!
+    const data = grant.data as WorldJsonObject
+    expect(data).toMatchObject({ habitId, sourceRefs: [observationSource(events[seq - 1]!)] })
+    const refs = (data.contextSources as WorldJsonObject[]).filter(row => row.sourceKind === 'world_event')
+    expect(refs).toEqual(shown.map(id => grants.get(id)))
+    if (i) expect(shown).toContain('walk:' + (i - 1))
+    // The original grant can disappear from the prompt while intervening grants still depend on it.
+    if (i === count - 1) expect(shown).not.toContain('walk:0')
+    sizes.push(refs.length)
+    grants.set(habitId, {
+      sourceKind: 'world_event',
+      sourceId: 'event:' + grant.seq,
+      sourceSeq: grant.seq,
+      sourceHash: grant.eventHash,
+    })
+  }
+  expect(sizes).toEqual(Array.from({ length: count }, (_, i) => Math.min(i, 20)))
+  const cutoff = store.head(address).headSeq
+  const before = { ...address, branchId: brandId('branch:early', 'BranchId') }
+  const after = { ...address, branchId: brandId('branch:late', 'BranchId') }
+  store.forkBranch(address, before, cutoff)
+  await publish(remove)
+  store.forkBranch(address, after, store.head(address).headSeq)
+  const reopened = new WorldStore(path)
+  try {
+    const verify = (branch: typeof address, expected: number, through = reopened.head(branch).headSeq) => {
+      const context = mindContext({ store: reopened, address: branch }, reopened.readEvents(branch, through), actorId)
+      expect(context.mindPolicies?.activeHabits ?? []).toHaveLength(expected)
+      expect(new CognitionProjectionRebuilder(reopened).historyAt(branch, through)).toHaveLength(expected ? 1 : 0)
+    }
+    verify(address, 0)
+    verify(address, count, cutoff)
+    verify(before, count)
+    verify(after, 0)
+  } finally {
+    reopened.close()
+  }
+})
+
+it('rotates old entries in a full habit window, keeps revisions recent and lends spare slots', async () => {
+  const { input, store, address, publish, habit, reflect, run } = await fixture()
+  const ids = Array.from({ length: 24 }, (_, i) => 'walk:' + i)
+  const install = async (habitId: string, version = 1) => upsertHabit(input, { ...habit, habitId, version })
+  const review = async () => {
+    const topic = 'visit:' + store.head(address).headSeq
+    await publish({ ...observation, data: { ...observation.data, id: topic } })
+    const seq = store.head(address).headSeq - 1
+    let prompt!: HabitPrompt
+    await reflect(
+      async (_, call) => {
+        prompt = JSON.parse(call.messages[1]!.content)
+        return { updates: [{ kind: 'open-loop', text: topic, status: 'open', evidenceSeq: seq }] }
+      },
+      seq,
+      seq - 1,
+    )
+    return prompt
+  }
+  for (const id of ids.slice(0, 3)) await install(id)
+  await install(ids[0]!, 2)
+  expect((await review()).activeHabits.map(row => row.habitId)).toEqual(ids.slice(0, 3))
+  for (const id of ids.slice(3)) await install(id)
+  // Updating an existing ID leaves Map insertion order unchanged.
+  await install(ids[0]!, 3)
+  const seen = new Set<string>()
+  for (let pass = 0; pass < 8; pass++) {
+    const { activeHabits } = await review()
+    expect(activeHabits).toHaveLength(20)
+    expect(activeHabits).toContainEqual(expect.objectContaining({ habitId: ids[0], version: 3 }))
+    for (const { habitId } of activeHabits) seen.add(habitId)
+  }
+  expect(seen).toEqual(new Set(ids))
+  for (let i = 1; i <= 10; i++) {
+    expect((await run({ ...retire, habitId: ids[i]! })).result.mindOpsCommitted).toBe(1)
+    if (i === 2 || i === 10) {
+      const prompt = await review()
+      expect(prompt.activeHabits).toHaveLength(i === 2 ? 18 : 14)
+      expect(prompt.retiredHabitIds).toHaveLength(i === 2 ? 2 : 6)
+    }
+  }
+})
+
+it('binds both lists in the habit window to exactly the displayed grants and keeps omitted IDs reserved', async () => {
+  const { store, address, input, habit, reflect, proposal, publish, run } = await fixture()
+  const ids = Array.from({ length: 28 }, (_, i) => 'walk:' + i)
+  const evidence = (id: string) => ({ ...observation, data: { ...observation.data, id } })
+  await publish(...ids.map(evidence))
+  const observations = store.readEvents(address).slice(-ids.length - 1, -1)
+  for (const [index, habitId] of ids.entries())
+    await upsertHabit(input, { ...habit, habitId, sourceRefs: [observationSource(observations[index]!)] })
+  const retired = ids.slice(0, 6)
+  for (const habitId of retired) await run({ ...retire, habitId })
+  const active = ids.slice(6)
+  await publish(evidence('fresh'))
+  const seq = store.head(address).headSeq - 1
+  let shown: string[] = []
+  let tombstones: string[] = []
+  await reflect(
+    async (_, call) => {
+      const prompt: HabitPrompt = JSON.parse(call.messages[1]!.content)
+      shown = prompt.activeHabits.map(row => row.habitId)
+      tombstones = prompt.retiredHabitIds
+      const omitted = [
+        ...active.filter(id => !shown.includes(id)).slice(0, 1),
+        ...retired.filter(id => !tombstones.includes(id)).slice(0, 1),
+      ]
+      return {
+        updates: [{ kind: 'open-loop', text: 'check rain', status: 'open', evidenceSeq: seq }],
+        habitProposals: [...omitted, 'fresh'].map(habitId => ({ ...proposal, habitId, evidenceSeq: seq })),
+      }
+    },
+    seq,
+    seq - 1,
+  )
+  expect(shown).toHaveLength(16)
+  expect(tombstones).toHaveLength(4)
+  const events = store.readEvents(address)
+  const committed = events.slice(seq + 1, -1)
+  expect(committed).toMatchObject([
+    { eventType: 'character.reflect' },
+    { eventType: 'character.mind-policy', data: { habitId: 'fresh' } },
+  ])
+  const displayed = [...shown, ...tombstones]
+  const expected = events
+    .filter(event => {
+      const data = event.data as WorldJsonObject
+      return data.op === 'upsert_habit' && displayed.includes(String(data.habitId))
+    })
+    .map(row => ({
+      sourceKind: 'world_event',
+      sourceId: 'event:' + row.seq,
+      sourceSeq: row.seq,
+      sourceHash: row.eventHash,
+    }))
+  expect(expected).toHaveLength(20)
+  for (const event of committed) {
+    const refs = (event.data as WorldJsonObject).contextSources as WorldJsonObject[]
+    expect(refs.filter(ref => ref.sourceKind === 'world_event')).toEqual(expected)
+  }
+  const live = () =>
+    mindContext(input, store.readEvents(address), actorId).mindPolicies!.activeHabits.map(row => row.habitId)
+  const records = () => new CognitionProjectionRebuilder(store).historyAt(address, store.head(address).headSeq)
+  expect(live()).toEqual([...active, 'fresh'])
+  await publish(evidence(active.find(id => !shown.includes(id))!))
+  expect(live()).toContain('fresh')
+  expect(records()).toHaveLength(1)
+  await publish(evidence(tombstones[0]!))
+  expect(live()).not.toContain('fresh')
+  expect(records()).toHaveLength(0)
+  store.verifyBranchIntegrity(address)
+})
+
 it('revises from fresh evidence and withdraws the derived window when an earlier grant is lost', async () => {
   const { reflect, proposal, store, address, input, publish } = await fixture()
   await reflect(async () => ({ habitProposals: [proposal] }))
