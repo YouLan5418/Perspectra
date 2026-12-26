@@ -425,13 +425,14 @@ export class CognitionProjectionRebuilder {
             ? id
             : undefined
         }
-        // Follow the same successor chain on every proposal. A live or retired record
-        // still occupies its id, including when it is outside the prompt window.
+        // A closed predecessor keeps its original id and never becomes current again.
+        // Only withdrawal of the final version opens a *new* identity in this chain.
+        // A visible latest version, even a completed goal outside the prompt, blocks duplicate creation.
         for (let generation = 0; generation <= reserved.size; generation++) {
           const versions = reserved.get(id)
           if (!versions) return id
           const previous = versions.at(-1)!
-          if (previous.characterId !== actor || versions.some(row => !revoked.has(row.validFromSeq))) return
+          if (previous.characterId !== actor || !revoked.has(previous.validFromSeq)) return
           id =
             'reflection:' +
             hashWorldJson('reflection-successor/v1', { id, previousSeq: previous.validFromSeq }).slice(7)
