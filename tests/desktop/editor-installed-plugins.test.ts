@@ -67,13 +67,15 @@ it('exports with the Launcher installation, ignoring request-supplied plugin set
   })
 })
 
-it.each(['play', 'tests-run', 'failed-open'])(
+it.each(['play', 'tests-run', 'failed-open', 'mixed-services'])(
   'activates only the selected gameplay plugin for Launcher editor %s',
   async operation => {
     const marker = join(root, 'lifecycle.txt')
     writeFileSync(marker, '')
     const file = join(root, 'active.mjs')
-    cpSync(join(root, 'studio.plugin.json'), join(root, 'active.plugin.json'))
+    const declaration = JSON.parse(readFileSync(join(root, 'studio.plugin.json'), 'utf8'))
+    if (operation === 'mixed-services') declaration.services.push('capabilities')
+    writeFileSync(join(root, 'active.plugin.json'), JSON.stringify(declaration))
     writeFileSync(
       file,
       `import {appendFileSync} from 'node:fs'
@@ -124,6 +126,11 @@ it.each(['play', 'tests-run', 'failed-open'])(
       })
     } else {
       const result = await command({ operation: 'play', key: 'read-note', choice: 'ask-alin' })
+      if (operation === 'mixed-services') {
+        expect(result).toMatchObject({ status: 400, body: { error: expect.stringContaining('离线推演') } })
+        expect(readFileSync(marker, 'utf8')).toBe('')
+        return
+      }
       if (operation === 'failed-open') expect(result.status).toBe(400)
       else
         expect(result).toMatchObject({

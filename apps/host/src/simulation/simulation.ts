@@ -23,6 +23,8 @@ import { StatusState, committedStatusTruth } from '../gameplay/status-state.ts'
 import { assembleRoleplay, type WorldComposition } from '../official-bundle.ts'
 import { WorldHostRuntime } from '../runtime/world-runtime.ts'
 import { loadPackContent } from '../runtime/pack-content.ts'
+import { loadAuthoringGameplay } from '../authoring-installation.ts'
+import type { HostPlugins } from '../host-plugins.ts'
 import { committedAction } from '../runtime/creator-history.ts'
 import { ScriptedModel } from '@perspectra/providers/scripted-model'
 import { activityScriptPath } from '../runtime/activity-source.ts'
@@ -343,10 +345,24 @@ function inputText(step: LensStep): string {
   return '输入：静观'
 }
 
+async function closeCopy(root: string, runtime: WorldHostRuntime | undefined, plugins: HostPlugins | undefined) {
+  try {
+    await runtime?.close()
+  } finally {
+    try {
+      await plugins?.close()
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+      liveCopies.delete(root)
+    }
+  }
+}
+
 /** A real host runtime on a temporary copy of the pack, answered by an in-process scripted transport; the pack itself is never written. */
 export class LensSimulation {
   readonly packHash: string
   readonly #root: string
+  readonly #plugins: HostPlugins | undefined
   readonly #runtime: WorldHostRuntime
   readonly #scripted: ScriptedModel
   readonly #playerId: string
@@ -420,8 +436,10 @@ export class LensSimulation {
     scripted: ScriptedModel,
     pack: CompiledWorldPackV5,
     activityTitles: ReadonlyMap<string, string>,
+    plugins: HostPlugins | undefined,
   ) {
     this.#root = root
+    this.#plugins = plugins
     this.packHash = pack.packHash
     this.#runtime = runtime
     this.#scripted = scripted
@@ -488,11 +506,7 @@ export class LensSimulation {
     )
   }
 
-  static async open(
-    packPath: string,
-    start: LensStart = {},
-    composition: WorldComposition = assembleRoleplay(),
-  ): Promise<LensSimulation> {
+  static async open(packPath: string, start: LensStart = {}, override?: WorldComposition): Promise<LensSimulation> {
     const opened = performance.now()
     const source = resolve(packPath)
     sweepStaleLensCopies()
@@ -507,13 +521,17 @@ export class LensSimulation {
     const copy = join(root, 'pack')
     liveCopies.add(root)
     let runtime: WorldHostRuntime | undefined
+    let plugins: HostPlugins | undefined
     try {
       cpSync(source, copy, { recursive: true, filter: path => relative(source, path) !== LEGACY_REVIEW_DIRECTORY })
       const compileStarted = performance.now()
+      const defaults = override ?? assembleRoleplay()
       const pack = (await compileWorldPackSource(
         copy,
-        composition.interactionPackages.map(interactionPackageDescription),
+        defaults.interactionPackages.map(interactionPackageDescription),
       )) as CompiledWorldPackV5
+      if (!override) plugins = await loadAuthoringGameplay(pack)
+      const composition = plugins ? assembleRoleplay(plugins.seams) : defaults
       const content = loadPackContent(copy, pack, composition.mechanisms.content, composition.mechanisms.packPlugins)
       const generated = new Set(content?.activities.map(a => a.key))
       content?.close()
@@ -538,7 +556,7 @@ export class LensSimulation {
       const titles = new Map(
         ((await runtime.state()).activities ?? []).map(a => [String(a.activityKey), String(a.title)] as const),
       )
-      const simulation = new LensSimulation(structuredClone(start), root, runtime, scripted, pack, titles)
+      const simulation = new LensSimulation(structuredClone(start), root, runtime, scripted, pack, titles, plugins)
       simulation.timings = {
         setupMs: compileStarted - opened,
         compileMs: initialized - compileStarted,
@@ -548,10 +566,7 @@ export class LensSimulation {
       }
       return simulation
     } catch (error) {
-      await runtime?.close()
-
-      rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
-      liveCopies.delete(root)
+      await closeCopy(root, runtime, plugins)
       // SQLite says only "unable to open database file"; name the folder so the cause can be found.
       if (FILE_ACCESS.test(message(error)))
         throw new Error(`推演数据目录 ${join(root, 'data')} 无法读写：${message(error)}${FILE_ACCESS_HINT}`, {
@@ -689,10 +704,8 @@ export class LensSimulation {
     this.#closing ??= (async () => {
       const started = performance.now()
       try {
-        await this.#runtime.close()
+        await closeCopy(this.#root, this.#runtime, this.#plugins)
       } finally {
-        rmSync(this.#root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
-        liveCopies.delete(this.#root)
         this.timings.cleanupMs = performance.now() - started
       }
     })()

@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import type { CompiledWorldPackV5, PackPluginDescriptor } from '@perspectra/world-pack'
 import type { ContentGenerator } from '@perspectra/sdk'
 import type { HostPluginSettings } from './host-plugin-settings.ts'
+import { loadHostPlugins } from './host-plugins.ts'
 import { officialPackPlugins } from './official-pack-metadata.ts'
 import { packValidationCatalog, resolvePackPlugins } from './pack-validation.ts'
 import { manifest } from './pack-source.ts'
@@ -23,6 +24,29 @@ export function authoringPlugins(): readonly HostPluginSettings[] {
 export async function authoringCatalog(pack: CompiledWorldPackV5) {
   const settings = authoringPlugins()
   return settings.length ? packValidationCatalog(pack, settings) : officialPackPlugins
+}
+
+/** A separate installer per scripted run. Never activate the user's other Host modules,
+ * supply their credentials or allow a selected module to replace the scripted model. */
+export async function loadAuthoringGameplay(pack: CompiledWorldPackV5) {
+  const settings = authoringPlugins()
+  if (!settings.length) return
+  const { approved, gameplayIds } = await resolvePackPlugins(pack, settings)
+  if (!approved.length) return
+  for (const { manifest } of approved) {
+    if (
+      manifest.services.some(service =>
+        ['llm', 'memory', 'frontendServices', 'playerFeed', 'capabilities'].includes(service),
+      )
+    )
+      throw new TypeError(manifest.id + ' 含模型、记忆或外围服务，请将玩法拆为独立插件后再做离线推演')
+  }
+  return loadHostPlugins(
+    approved.map(({ setting }) => setting),
+    {},
+    {},
+    { gameplayIds },
+  )
 }
 
 function isGenerator(descriptor: PackPluginDescriptor): descriptor is ContentGenerator {
