@@ -1,11 +1,9 @@
 import { activityProgress, type WorldRoundSnapshot } from '@perspectra/core'
-import Ajv from 'ajv'
 import { canonicalizeWorldJson, hashWorldJson } from '@perspectra/sdk/contracts'
 import type { ExternalActionEntry } from '@perspectra/core/store'
-import type { AsyncReceiptPolicy } from '../host-capabilities.ts'
+import { validateReceiptData, type AsyncReceiptPolicy, type BoundReceiptSource } from '../host-capabilities.ts'
 import type { CapabilityActionReceipt } from '@perspectra/sdk'
 import type { WorldAddress, WorldJsonObject } from '@perspectra/sdk/contracts'
-import type { BoundReceiptSource } from '../host-capabilities.ts'
 import type { ExternalQueueStamp } from './pack-modules.ts'
 
 /** Binding is to the original activity instance and its current participants, not to an old turn number. */
@@ -57,10 +55,7 @@ export function externalReceiptFingerprint(
   policy?: AsyncReceiptPolicy,
 ) {
   if (canonicalizeWorldJson(receipt).byteLength > 65_536) throw new TypeError('External receipt exceeds size limit')
-  if (
-    receipt.data !== undefined &&
-    (!policy?.dataSchema || !new Ajv({ strict: true }).compile(policy.dataSchema)(receipt.data))
-  )
+  if (receipt.data !== undefined && (!policy?.dataSchema || !validateReceiptData(policy, receipt.data)))
     throw new TypeError('External receipt data does not match its declared schema')
   if (receipt.outcome === 'applied' && policy?.dataSchema && receipt.data === undefined)
     throw new TypeError('External applied receipt requires structured data')

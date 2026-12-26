@@ -1,4 +1,4 @@
-import Ajv from 'ajv'
+import Ajv, { type ValidateFunction } from 'ajv'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import type {
@@ -85,6 +85,50 @@ export interface CapabilityCatalog {
   attach(world: CapabilityHostWorld, requirements: readonly CapabilityRequirement[]): Promise<CapabilitySession>
 }
 
+// Key by the Host's copies: replacement providers and new worlds may reuse names with different schemas.
+const methodChecks = new WeakMap<CapabilityMethod, { args: ValidateFunction; result: ValidateFunction }>()
+const receiptChecks = new WeakMap<AsyncReceiptPolicy, ValidateFunction>()
+
+function methodValidators(method: CapabilityMethod, compiler?: Ajv) {
+  const cached = methodChecks.get(method)
+  if (cached) return cached
+  const ajv = compiler ?? new Ajv({ strict: true })
+  const checks = { args: ajv.compile(method.arguments), result: ajv.compile(method.result) }
+  methodChecks.set(method, checks)
+  return checks
+}
+
+function receiptValidator(policy: AsyncReceiptPolicy) {
+  if (!policy.dataSchema) return
+  const cached = receiptChecks.get(policy)
+  if (cached) return cached
+  const check = new Ajv({ strict: true }).compile(policy.dataSchema)
+  receiptChecks.set(policy, check)
+  return check
+}
+
+/** Replay may supply a policy without opening a live provider. */
+export function validateReceiptData(policy: AsyncReceiptPolicy, data: unknown): boolean {
+  return receiptValidator(policy)?.(data) === true
+}
+
+// FrontendActions retains validation messages. Never allow a native probe error to masquerade as player input.
+function probe<T>(id: string, operation: string, read: () => T): T {
+  try {
+    return read()
+  } catch (cause) {
+    throw new Error('外部能力 ' + id + ' 的 ' + operation + ' 操作失败。', { cause })
+  }
+}
+
+function unknownExternalResult(error?: unknown) {
+  const code = error instanceof Error && Object.getOwnPropertyDescriptor(error, 'publicCode')?.value
+  const detail = code === 'ENGINE_REQUEST_FAILED' || code === 'MCP_BRIDGE_RESULT_UNKNOWN' ? ' ' + code : ''
+  return new TypeError('EXTERNAL_RESULT_UNKNOWN' + detail + '：外部执行结果尚未确认，请先核对，勿自动重试。', {
+    cause: error,
+  })
+}
+
 /** Native providers are trusted. Their game sessions still receive only explicitly bound host operations. */
 export class HostCapabilities extends Service implements CapabilityCatalog, CapabilitiesApi {
   private readonly providers = new Map<string, CapabilityProvider>()
@@ -109,8 +153,9 @@ export class HostCapabilities extends Service implements CapabilityCatalog, Capa
     )
       throw new TypeError('Invalid capability provider')
     if (this.providers.has(provider.id)) throw new TypeError('Duplicate capability provider: ' + provider.id)
+    const installed = { ...provider, methods: structuredClone(provider.methods) }
     const ajv = new Ajv({ strict: true })
-    for (const [name, method] of Object.entries(provider.methods)) {
+    for (const [name, method] of Object.entries(installed.methods)) {
       if (
         !/^[a-z][a-z0-9-]{0,40}$/u.test(name) ||
         !['read', 'external'].includes(method.effect) ||
@@ -119,10 +164,8 @@ export class HostCapabilities extends Service implements CapabilityCatalog, Capa
           (!Number.isSafeInteger(method.timeoutMs) || method.timeoutMs < 100 || method.timeoutMs > 20_000))
       )
         throw new TypeError('Invalid capability method')
-      ajv.compile(method.arguments)
-      ajv.compile(method.result)
+      methodValidators(method, ajv)
     }
-    const installed = { ...provider, methods: structuredClone(provider.methods) }
     this.providers.set(provider.id, installed)
     return async () => {
       if (this.providers.get(provider.id) !== installed) return
@@ -223,6 +266,7 @@ export class CapabilitySession {
           )
         )
           throw new TypeError('Async receipts require a declared external method: ' + provider.id)
+        for (const policy of receiptPolicies.values()) receiptValidator(policy)
         const characters = [...(requirement.characters ?? [])]
         const receiptSource = { id: provider.id, version: provider.version, methods: receiptPolicies, characters }
         const isCommitted = world.isCommittedExternalAction
@@ -309,7 +353,7 @@ export class CapabilitySession {
             })
             if (providers.get(requirement.id) !== provider)
               throw new Error('Capability was unloaded during initialization')
-            const offline = service.availability?.() === 'offline'
+            const offline = probe(provider.id, 'availability', () => service.availability?.()) === 'offline'
             if (requirement.required && offline)
               throw new MissingCapabilityError(requirement.id + '@' + requirement.version)
           },
@@ -344,7 +388,7 @@ export class CapabilitySession {
     return [...this.bindings.values()].map(({ provider, service, receiptPolicies }) => ({
       id: provider.id,
       version: provider.version,
-      availability: service.availability?.() ?? 'not-observed',
+      availability: probe(provider.id, 'availability', () => service.availability?.()) ?? 'not-observed',
       methods: Object.entries(provider.methods).map(([name, method]) => ({
         name,
         effect: method.effect,
@@ -358,14 +402,14 @@ export class CapabilitySession {
     return (
       this.has(id, method) &&
       !!binding?.characters.includes(actorId) &&
-      binding.service.availability?.() !== 'offline' &&
-      binding.service.permitsActor?.(method, actorId) !== false
+      probe(id, 'availability', () => binding.service.availability?.()) !== 'offline' &&
+      probe(id, 'permitsActor', () => binding.service.permitsActor?.(method, actorId)) !== false
     )
   }
   readContext(id: string, key: string, actorId: string, activityId: string): CapabilityContextSnapshot | undefined {
     const binding = this.bindings.get(id)
     if (this.closed || !binding || binding.lifetime.signal.aborted || !binding.characters.includes(actorId)) return
-    return binding.service.readContext?.(key, actorId, activityId)
+    return probe(id, 'readContext', () => binding.service.readContext?.(key, actorId, activityId))
   }
   cancelPending(): void {
     for (const controller of this.active) controller.abort()
@@ -400,10 +444,9 @@ export class CapabilitySession {
     if (!binding || !spec || !this.has(id, method))
       throw new TypeError('Capability method unavailable: ' + id + '/' + method)
     if (!binding.characters.includes(actorId)) throw new TypeError('Actor is not bound to this capability session')
-    if (binding.service.availability?.() === 'offline' || binding.service.permitsActor?.(method, actorId) === false)
-      return { completion: 'rejected', data: null }
-    const ajv = new Ajv({ strict: true })
-    if (!ajv.compile(spec.arguments)(args)) throw new TypeError('Capability arguments do not match the declared schema')
+    if (!this.allows(id, method, actorId)) return { completion: 'rejected', data: null }
+    const checks = methodValidators(spec)
+    if (!checks.args(args)) throw new TypeError('Capability arguments do not match the declared schema')
     const controller = new AbortController()
     const abort = AbortSignal.any([
       controller.signal,
@@ -420,31 +463,30 @@ export class CapabilitySession {
       const outcome = await Promise.race([
         binding.service.invoke(method, structuredClone(args), actorId, abort, actionId, expectedContext),
         new Promise<never>((_resolve, reject) => {
-          onAbort = () =>
-            reject(
-              new Error(
-                spec.effect === 'external'
-                  ? 'EXTERNAL_RESULT_UNKNOWN: do not retry automatically'
-                  : 'Capability request cancelled',
-              ),
-            )
+          onAbort = () => reject(abort.reason)
           abort.addEventListener('abort', onAbort, { once: true })
           if (abort.aborted) onAbort()
         }),
       ])
       abort.throwIfAborted()
       if (
-        !outcome ||
-        !['completed', 'queued', 'rejected'].includes(outcome.completion) ||
-        (outcome.completion === 'rejected' ? outcome.data !== null : !ajv.compile(spec.result)(outcome.data)) ||
-        JSON.stringify(outcome).length > 65536
+        outcome &&
+        ['completed', 'queued', 'rejected'].includes(outcome.completion) &&
+        (outcome.completion === 'rejected' ? outcome.data === null : checks.result(outcome.data)) &&
+        Buffer.byteLength(JSON.stringify(outcome), 'utf8') <= 65_536
       )
-        throw new TypeError('Capability returned an invalid outcome')
-      return structuredClone(outcome)
+        return structuredClone(outcome)
+    } catch (error) {
+      // Reservation errors are outside this block. Once dispatched, only an explicit refusal proves no effect.
+      if (spec.effect === 'external') throw unknownExternalResult(error)
+      if (abort.aborted) throw new Error('Capability request cancelled')
+      throw new Error('外部能力 ' + id + ' 的 ' + method + ' 操作失败。', { cause: error })
     } finally {
       this.active.delete(controller)
       if (onAbort) abort.removeEventListener('abort', onAbort)
     }
+    if (spec.effect === 'external') throw unknownExternalResult()
+    throw new TypeError('Capability returned an invalid outcome')
   }
   close(): Promise<void> {
     if (this.closing) return this.closing
