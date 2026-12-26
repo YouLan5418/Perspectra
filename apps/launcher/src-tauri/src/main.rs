@@ -509,6 +509,10 @@ mod bridge_timeout_tests {
     // No real keyring or launcher data. Two IPC generations share only an isolated
     // settings file. The first loses its reply either side of the durable update.
     fn check_installation_change(commit: bool, lost: bool, retry_cleanup: bool) {
+        check_manifest_change(commit,lost,retry_cleanup,false)
+    }
+
+    fn check_manifest_change(commit: bool, lost: bool, retry_cleanup: bool, missing: bool) {
         use std::cell::Cell;
         let root = std::env::temp_dir().join(format!("perspectra-plugin-test-{}-{}",
             std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
@@ -530,6 +534,8 @@ mod bridge_timeout_tests {
               if(COMMIT){
                 const previous=current.preferences.hostPlugins[0];
                 current.preferences.hostPlugins=req.hostPlugins.map(p=>p.path===previous?.path?p:{...p,enabled:false,nativeAllowed:false});
+                if (current.preferences.hostPlugins[0].path === 'b.mjs')
+                  current.pluginManifests={fixture:{manifest:{config:{token:{secret:true}}}}};
                 current.changes++;
                 fs.writeFileSync(file,JSON.stringify(current));
               }
@@ -544,17 +550,36 @@ mod bridge_timeout_tests {
             bridge.root = root.clone();
             bridge
         };
-        let saved = Cell::new(true);
+        let saved = Cell::new(!missing);
         let locked = Cell::new(retry_cleanup);
         let dispatch = |bridge: &mut Bridge, req| dispatch_with_store(bridge, req, |id, name| {
             assert_eq!((id, name), ("fixture", "token"));
             saved.get().then(|| "synthetic-test-value".into())
         }, |id, name, value| {
+            if !value.is_empty() {
+                assert!(missing);
+                assert_eq!((id, name, value), ("fixture", "token", "synthetic-test-value"));
+                saved.set(true);
+                return Ok(());
+            }
             assert_eq!((id, name, value), ("fixture", "token", ""));
             if locked.get() { return Err("fixture unavailable".into()); }
             saved.set(false);
             Ok(())
         });
+        if missing {
+            let mut owner = open();
+            dispatch(&mut owner, json!({"operation":"plugin-secret-set","pluginId":"fixture",
+                "field":"token","value":"synthetic-test-value"})).unwrap();
+            assert!(saved.get());
+            drop(owner);
+            let mut moved = snapshot.clone();
+            moved["pluginManifests"] = json!({"fixture":{"missing":true}});
+            std::fs::write(&path, moved.to_string()).unwrap();
+            for entry in std::fs::read_dir(&root).unwrap() {
+                assert!(!std::fs::read_to_string(entry.unwrap().path()).unwrap().contains("synthetic-test-value"));
+            }
+        }
         let mut first = open();
         let response=dispatch(&mut first, json!({"operation":"preferences","largeText":false,"theme":"system",
             "hostPlugins":[{"id":"fixture","path":"b.mjs","enabled":true,"nativeAllowed":true}]}));
@@ -617,6 +642,12 @@ mod bridge_timeout_tests {
     #[test]
     fn interrupted_plugin_cleanup_is_retried_before_returning_status() {
         check_installation_change(true, true, true);
+    }
+
+    #[test]
+    fn missing_original_manifest_cannot_leave_a_slot_for_a_different_installation() {
+        check_manifest_change(true,false,false,true);
+        check_manifest_change(true,true,false,true);
     }
 
     #[test]
