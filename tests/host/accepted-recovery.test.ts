@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -121,6 +122,93 @@ async function fixture(legacy: boolean, history: boolean, native = false) {
   }
   return { root, address, provider, open, stop, session, speech }
 }
+
+it.each(['received', 'committed'] as const)(
+  'cold-opens the active Host after a killed player submission at %s',
+  async phase => {
+    const f = await fixture(false, true)
+    const text = '意外中断的玩家发言'
+    const key = 'crash-input'
+    const before = f.session()
+    const config = {
+      phase,
+      text,
+      key,
+      dataDirectory: f.root,
+      packPath: join(f.root, 'pack'),
+      endpoint: f.provider.endpoint,
+    }
+    const child = spawn(
+      process.execPath,
+      ['--import', 'tsx', 'tests/support/accepted-input-crash.ts', JSON.stringify(config)],
+      {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    )
+    const exit = new Promise<void>(done => child.once('close', () => done()))
+    let output = '',
+      errors = ''
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => finish(new Error('worker timeout: ' + output + errors)), 45000)
+        const finish = (error?: Error) => {
+          clearTimeout(timer)
+          child.off('exit', earlyExit)
+          child.off('error', finish)
+          if (error) reject(error)
+          else resolve()
+        }
+        const earlyExit = () => finish(new Error('worker exited before the durable cut: ' + output + errors))
+        child.once('error', finish)
+        child.once('exit', earlyExit)
+        child.stderr.on('data', chunk => {
+          errors += String(chunk)
+        })
+        child.stdout.on('data', chunk => {
+          output += String(chunk)
+          if (output.includes('CRASH_POINT ' + phase + '\n')) finish()
+        })
+      })
+      expect(child.exitCode).toBeNull()
+      if (phase === 'committed') {
+        // A second application cannot treat a blocked, but still living, owner as abandoned.
+        const peer = new WorldApplication({
+          worldPath: join(f.root, 'world.sqlite'),
+          sessionPath: join(f.root, 'session.sqlite'),
+          memoryPath: join(f.root, 'memory.sqlite'),
+          contextPath: join(f.root, 'context.sqlite'),
+        })
+        try {
+          await expect(peer.head(f.address)).rejects.toMatchObject({ envelope: { errorCode: 'WORLDSTORE_BUSY' } })
+        } finally {
+          await peer.close()
+        }
+      }
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+      await exit
+    }
+    expect(f.speech()).toEqual(phase === 'received' ? [] : [text])
+    expect(f.session()).toEqual(before)
+    const host = await f.open()
+    expect((await host.state()).transcript.filter(row => row.player && row.text.includes(text))).toHaveLength(1)
+    expect(f.speech()).toEqual([text])
+    const settled = assertSettled(f.root, f.address)
+    const delivered = f.session()
+    expect(delivered).toHaveLength(before.length + 1)
+    expect(delivered.at(-1)?.payload_hash).toBe(delivered.at(-1)?.event_hash)
+    await host.close()
+    const again = await f.open()
+    expect(assertSettled(f.root, f.address)).toEqual(settled)
+    expect(f.session()).toEqual(delivered)
+    expect(f.provider.calls).toHaveLength(0)
+    await again.submit(text, key)
+    await again.submit('重启后的新发言', 'next')
+    expect(f.speech()).toEqual([text, '重启后的新发言'])
+  },
+  90000,
+)
 
 it('keeps pending input untouched in a candidate and resumes only on the active mount', async () => {
   const f = await fixture(false, true)
