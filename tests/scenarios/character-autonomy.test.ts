@@ -417,6 +417,91 @@ function dayToEvening(pack: string, alwaysKnown = false) {
   )
 }
 
+function changeDuringSettlement(pack: string) {
+  writeFileSync(
+    join(pack, 'scripts/status.js'),
+    `
+    globalThis.statusScript = {
+      definition: { statuses:[{ key:'alarm', label:'警报', owner:'public', type:'boolean', alwaysKnown:true }], operations:[] },
+      initialize: ids => ({public:{alarm:false}, characters:Object.fromEntries(ids.map(id=>[id,{}]))}),
+      onRoundEnd() { return { changes:[{holderId:null,key:'alarm',value:true}], reveals:[] } }
+    }
+  `,
+  )
+}
+
+it('retains a free status candidate when another candidate in the same batch is playing', async () => {
+  const f = await fixture(
+    (role, pack, config) => {
+      changeDuringSettlement(pack)
+      role.triggers = [{ statusKey: 'alarm', from: false, to: true }]
+      role.locationIds = ['location:back-room', 'location:front-room']
+      role.interactions = []
+      role.opportunities = 1
+      config.characters.push({ ...role, characterId: 'character:companion' })
+      const manifest = join(pack, 'worldpack.source.json')
+      const files = JSON.parse(readFileSync(manifest, 'utf8'))
+      files.assetFiles.push('scripts/activity.js')
+      writeFileSync(manifest, JSON.stringify(files))
+      writeFileSync(
+        join(pack, 'scripts/activity.js'),
+        readFileSync('tests/fixtures/status-duel.js', 'utf8').replace(
+          "interactions: ['status:drink-potion']",
+          'interactions: []',
+        ),
+      )
+    },
+    { autonomyOpportunities: 1, autonomyNpcCalls: 4 },
+  )
+  const state = await f.runtime.activityAction({
+    activityId: null,
+    revision: 0,
+    operation: 'start',
+    parameters: {},
+    requestId: randomUUID(),
+  })
+  expect(state.activity?.game).toMatchObject({ active: true })
+  expect(
+    f.events().some(row => row.eventType === 'status.updated' && JSON.stringify(row.data).includes('"value":true')),
+  ).toBe(true)
+  expect(f.requests.map(actor)).toEqual(['character:friend'])
+  expect(state.notice).not.toContain('未能提供额外处理机会')
+}, 60000)
+
+it.each([false, true])(
+  'counts ordinary absorption once and allows genuinely new late opportunities (serial=%s)',
+  async serialScheduling => {
+    for (const nominated of [true, false]) {
+      const f = await fixture(
+        (role, pack) => {
+          changeDuringSettlement(pack)
+          role.characterId = 'character:companion'
+          role.triggers = [
+            ...(nominated ? [{ actionType: 'speak' }] : []),
+            { statusKey: 'alarm', from: false, to: true },
+          ]
+          role.locationIds = ['location:front-room']
+          role.interactions = []
+          role.everyPlayerTurns = 1
+          role.opportunities = 1
+        },
+        { autonomyOpportunities: 1, autonomyNpcCalls: 4, maximumCallsPerCharacter: 1 },
+        { serialScheduling },
+      )
+      const state = await f.runtime.submit('我们一起听。')
+      expect(state.error).toBe(false)
+      expect(
+        f.events().some(row => row.eventType === 'status.updated' && JSON.stringify(row.data).includes('"value":true')),
+      ).toBe(true)
+      const asked = f.requests.filter(request => actor(request) === 'character:companion')
+      expect(asked, 'first ordinary response should consume only an already nominated opportunity').toHaveLength(
+        nominated ? 1 : 2,
+      )
+    }
+  },
+  60000,
+)
+
 it('shares one autonomous call budget between player-action and late status triggers', async () => {
   const f = await fixture(
     (role, pack) => {
