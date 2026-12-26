@@ -1,6 +1,7 @@
 //! Secret plugin settings (fields a plugin manifest marks `secret`) live in the Windows Credential Manager,
 //! like model keys. Only a game launch receives them, and only for enabled plugins.
 use serde_json::{Map, Value};
+use std::path::Path;
 
 const SERVICE: &str = "Perspectra";
 
@@ -38,12 +39,6 @@ pub fn set(plugin: &str, field: &str, value: &str) -> Result<(), String> {
         };
     }
     entry.set_password(value).map_err(|_| "无法保存插件密钥到系统凭据管理器。".into())
-}
-
-pub fn remove(plugin: &str, field: &str) {
-    if let Ok(entry) = entry(plugin, field) {
-        entry.delete_credential().ok();
-    }
 }
 
 /// `(plugin id, path, enabled, secret fields)` for each saved plugin, from a Launcher snapshot.
@@ -84,15 +79,73 @@ pub fn inject(request: &mut Value, snapshot: Option<&Value>, lookup: impl Fn(&st
     }
 }
 
-/// Secrets to delete after settings change: a removed plugin, or one now pointing at another file,
-/// must not keep handing the old plugin's secrets to whatever runs under that ID.
-pub fn stale(before: &Value, after: &Value) -> Vec<(String, String)> {
-    let current: Vec<(String, String)> = plugins(after).into_iter().map(|(id, path, _, _)| (id, path)).collect();
-    plugins(before)
+/// Persist only the old installation identity and field names. A disconnected
+/// caller must never replay a preferences write to learn its outcome.
+type Binding = (String, String, Vec<String>);
+
+fn bindings(snapshot: &Value) -> Vec<Binding> {
+    plugins(snapshot)
         .into_iter()
-        .filter(|(id, path, _, _)| !current.iter().any(|(next_id, next_path)| next_id == id && next_path == path))
-        .flat_map(|(id, _, _, fields)| fields.into_iter().map(move |field| (id.clone(), field)))
+        .filter(|(_, _, _, fields)| !fields.is_empty())
+        .map(|(id, path, _, fields)| (id, path, fields))
         .collect()
+}
+
+fn retained(id: &str, path: &str, current: &Value) -> bool {
+    current.as_array().is_some_and(|list| list.iter().any(|p| p["id"] == id && p["path"] == path))
+}
+
+fn stale(before: &[Binding], after: &Value) -> Vec<(String, String)> {
+    before.iter()
+        .filter(|(id, path, _)| !retained(id, path, &after["preferences"]["hostPlugins"]))
+        .flat_map(|(id, _, fields)| fields.iter().map(move |field| (id.clone(), field.clone())))
+        .collect()
+}
+
+const PENDING: &str = "plugin-cleanup.pending.json";
+const UNAVAILABLE: &str = "插件设置变更尚待核对，暂不能使用相关密钥。";
+
+pub fn pending(root: &Path) -> Result<bool, String> {
+    root.join(PENDING).try_exists().map_err(|_| UNAVAILABLE.into())
+}
+
+pub fn prepare(root: &Path, before: &Value, requested: &Value) -> Result<bool, String> {
+    let old: Vec<_> = bindings(before).into_iter()
+        .filter(|(id, path, _)| !retained(id, path, requested))
+        .collect();
+    if old.is_empty() { return Ok(false); }
+    let target = root.join(PENDING);
+    let tmp = root.join(format!("plugin-cleanup-{}.tmp", std::process::id()));
+    let mut file = std::fs::File::create_new(&tmp).map_err(|_| UNAVAILABLE)?;
+    let written = serde_json::to_writer(&mut file, &old).is_ok() && file.sync_all().is_ok();
+    drop(file);
+    if !written || std::fs::rename(&tmp, target).is_err() {
+        let _ = std::fs::remove_file(tmp);
+        return Err(UNAVAILABLE.into());
+    }
+    Ok(true)
+}
+
+/// Keep the journal across partial deletion, lookup failure, or a second crash.
+/// Clearing a missing value is idempotent. An unchanged installation keeps it.
+pub fn reconcile(
+    root: &Path,
+    snapshot: &Value,
+    store: &impl Fn(&str, &str, &str) -> Result<(), String>,
+) -> Result<(), String> {
+    let Some(installed) = snapshot["preferences"]["hostPlugins"].as_array() else {
+        return Err(UNAVAILABLE.into());
+    };
+    if installed.iter().any(|plugin| !plugin["id"].is_string() || !plugin["path"].is_string()) {
+        return Err(UNAVAILABLE.into());
+    }
+    let path = root.join(PENDING);
+    let old: Vec<Binding> = serde_json::from_slice(&std::fs::read(&path).map_err(|_| UNAVAILABLE)?)
+        .map_err(|_| UNAVAILABLE)?;
+    for (plugin, field) in stale(&old, snapshot) {
+        store(&plugin, &field, "")?;
+    }
+    std::fs::remove_file(path).map_err(|_| UNAVAILABLE.into())
 }
 
 #[cfg(test)]
@@ -138,7 +191,7 @@ mod tests {
 
     #[test]
     fn secrets_are_dropped_when_a_plugin_is_removed_or_points_at_another_file() {
-        let before = snapshot(json!([{ "id": "tts", "path": "D:/p/tts.mjs", "enabled": true }]));
+        let before = bindings(&snapshot(json!([{ "id": "tts", "path": "D:/p/tts.mjs", "enabled": true }])));
         let same = snapshot(json!([{ "id": "tts", "path": "D:/p/tts.mjs", "enabled": false }]));
         assert!(stale(&before, &same).is_empty());
         let moved = snapshot(json!([{ "id": "tts", "path": "D:/other/tts.mjs", "enabled": true }]));

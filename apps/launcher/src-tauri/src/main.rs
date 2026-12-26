@@ -295,10 +295,19 @@ fn dispatch_with_store(
         snapshot["connections"].as_array().and_then(|list| list.iter().find(|c| c["id"] == id.as_str()))
             .and_then(|c| c["endpoint"].as_str().map(String::from))
     } else { None };
-    // Plugin secrets must not follow a plugin ID to a removed entry or a different file.
-    let previous_plugins = if request["operation"] == "preferences" {
-        Some(core.request(json!({"operation":"snapshot"}))?)
-    } else { None };
+    // Reconcile any previous unknown outcome against the newly opened Core before
+    // handing out or changing a plugin slot. Never resend the original operation.
+    let changing = request["operation"] == "preferences" && request["hostPlugins"].is_array();
+    let uses_slots = matches!(request["operation"].as_str(),
+        Some("start" | "plugin-secret-set" | "plugin-secret-status"));
+    let pending = (changing || uses_slots) && plugin_secrets::pending(&core.root)?;
+    let cleanup = if pending || changing {
+        let current = core.request(json!({"operation":"snapshot"}))?;
+        if pending {
+            plugin_secrets::reconcile(&core.root, &current, &store)?;
+        }
+        changing && plugin_secrets::prepare(&core.root, &current, &request["hostPlugins"])?
+    } else { false };
     match request["operation"].as_str() {
         Some("plugin-secret-set") => {
             let plugin = request["pluginId"].as_str().ok_or("插件标识无效。")?;
@@ -346,10 +355,9 @@ fn dispatch_with_store(
             model_keys::remove(id);
         }
     }
-    if let Some(before) = previous_plugins {
-        for (plugin, field) in plugin_secrets::stale(&before, &result) {
-            let _ = store(&plugin, &field, "");
-        }
+    if cleanup {
+        plugin_secrets::reconcile(&core.root, &result, &store)
+            .map_err(|_| "设置已保存，但旧插件的密钥尚待清理。请检查本机凭据管理器。")?;
     }
     if request["operation"] == "connection-remove" {
         if let Some(id) = request["connectionId"].as_str() {
@@ -557,10 +565,20 @@ mod bridge_timeout_tests {
             response.unwrap();
         }
         drop(first);
+        if lost {
+            assert!(saved.get());
+            let bytes = std::fs::read(root.join("plugin-cleanup.pending.json")).unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!([["fixture","a.mjs",["token"]]]));
+            // An incomplete snapshot is not proof that the installation was removed.
+            assert!(plugin_secrets::reconcile(&root, &json!({"preferences":{}}),
+                &|_,_,_| panic!("unexpected cleanup")).is_err());
+            assert!(plugin_secrets::pending(&root).unwrap());
+        }
         let status=json!({"operation":"plugin-secret-status","pluginId":"fixture","fields":["token"]});
         if retry_cleanup {
             let mut unavailable=open();
             assert!(dispatch(&mut unavailable, status.clone()).is_err());
+            assert!(dispatch(&mut unavailable, json!({"operation":"start"})).is_err());
             assert!(saved.get());
             locked.set(false);
         }
