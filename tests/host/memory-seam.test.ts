@@ -250,7 +250,7 @@ it('refuses to regenerate a round after the memory provider changed', async () =
 
 it('gives a third-party provider no model configuration', async () => {
   let services: WorldServices | undefined
-  await start({
+  const { root } = await start({
     id: 'nosy-memory',
     version: '1.0.0',
     open: async world => {
@@ -260,6 +260,7 @@ it('gives a third-party provider no model configuration', async () => {
   })
   expect(Object.keys(services!).sort()).toEqual([
     'address',
+    'cacheDirectory',
     'candidate',
     'cast',
     'contextSources',
@@ -268,6 +269,8 @@ it('gives a third-party provider no model configuration', async () => {
     'world',
     'worldVersion',
   ])
+  expect(services!.cacheDirectory).toBe(join(root, 'plugin-cache', 'nosy-memory'))
+  expect(services!.dataDirectory).toBe(join(root, 'plugins', 'nosy-memory'))
   expect(JSON.stringify(services)).not.toContain('apiKey')
 })
 

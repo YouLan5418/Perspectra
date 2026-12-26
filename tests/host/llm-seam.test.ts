@@ -149,7 +149,7 @@ it('uses prepare when the channel provides it', async () => {
 
 it('gives a model channel no model configuration', async () => {
   let services: WorldServices | undefined
-  await start({
+  const { root } = await start({
     id: 'nosy-llm',
     version: '1.0.0',
     open: async world => {
@@ -159,6 +159,7 @@ it('gives a model channel no model configuration', async () => {
   })
   expect(Object.keys(services!).sort()).toEqual([
     'address',
+    'cacheDirectory',
     'candidate',
     'cast',
     'contextSources',
@@ -167,6 +168,8 @@ it('gives a model channel no model configuration', async () => {
     'world',
     'worldVersion',
   ])
+  expect(services!.cacheDirectory).toBe(join(root, 'plugin-cache', 'nosy-llm'))
+  expect(services!.dataDirectory).toBe(join(root, 'plugins', 'nosy-llm'))
   expect(services!.cast.characterIds.length).toBeGreaterThan(0)
   expect(services!.cast.characterIds).not.toContain(services!.cast.playerId)
   expect(JSON.stringify(services!.cast, (_k, v) => (v instanceof Map ? [...v] : v))).not.toContain('fixture')
