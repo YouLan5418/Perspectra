@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process'
+import { DatabaseSync } from 'node:sqlite'
 import { officialStatusProvider } from '@perspectra/providers/status'
 import type { SeamProvider, StatusInstance } from '@perspectra/sdk'
 import { Context } from '@deepseek-ai/cordis'
@@ -145,6 +147,61 @@ it('allows a pre-activation plugin to leave its own directory without stranding 
   await open()
   expect(readFileSync(join(dataDirectory, 'plugins/test-memory/local.txt'), 'utf8')).toBe('retain')
 })
+
+it.each(['interrupted', 'foreign', 'unmarked', 'mismatched'] as const)(
+  'recovers only a marked pristine first WAL file (%s)',
+  async kind => {
+    const { packPath, dataDirectory, open } = fixture()
+    mkdirSync(dataDirectory)
+    const { packId } = JSON.parse(readFileSync(join(packPath, 'worldpack.source.json'), 'utf8'))
+    if (kind !== 'unmarked')
+      writeFileSync(join(dataDirectory, '.world-initializing'), kind === 'mismatched' ? 'pack:elsewhere' : packId)
+    const file = join(dataDirectory, 'world.sqlite')
+    const child = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `
+  import {DatabaseSync} from 'node:sqlite'
+  const db=new DatabaseSync(process.argv[1])
+  db.exec("PRAGMA journal_mode=WAL")
+  if(process.argv[2]==='foreign')db.exec('CREATE TABLE retained (id INTEGER); INSERT INTO retained VALUES(1)')
+  db.exec('BEGIN IMMEDIATE; PRAGMA application_id=999; CREATE TABLE interrupted (id INTEGER)')
+  process.exit(71)
+ `,
+        file,
+        kind,
+      ],
+      { windowsHide: true },
+    )
+    expect(child.status, child.stderr?.toString()).toBe(71)
+    const db = new DatabaseSync(file, { readOnly: true })
+    try {
+      expect(db.prepare('PRAGMA application_id').get()).toMatchObject({ application_id: 0 })
+      expect(db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 0 })
+      expect(
+        db
+          .prepare('SELECT name FROM sqlite_schema')
+          .all()
+          .map(row => row.name),
+      ).toEqual(kind === 'foreign' ? ['retained'] : [])
+    } finally {
+      db.close()
+    }
+    if (kind !== 'interrupted') {
+      await expect(preflightSave(packPath, dataDirectory)).rejects.toThrow()
+      await expect(open()).rejects.toThrow()
+      return
+    }
+    await expect(preflightSave(packPath, dataDirectory)).resolves.toMatchObject({ kind: 'new' })
+    const first = await open()
+    const state = await first.state()
+    await first.close()
+    expect((await preflightSave(packPath, dataDirectory)).kind).toBe('resume')
+    expect((await (await open()).state()).debug.headSeq).toBe(state.debug.headSeq)
+  },
+)
 
 it('distinguishes an unactivated store opened by a plugin reader from a missing record on a live world', async () => {
   const { packPath, dataDirectory, open } = fixture()

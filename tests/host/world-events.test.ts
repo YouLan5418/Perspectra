@@ -2547,6 +2547,38 @@ it('restores only the pending or completed wake at the selected story prefix', a
   expect(f.stub.calls).toHaveLength(2)
 })
 
+it.each(['regenerate', 'switch'] as const)(
+  'reactivates the selected event service before accepting input after a failed %s finalization',
+  async mode => {
+    const f = await fixture(2, [], false, undefined, false, wakeCompanion)
+    const first = await f.runtime.perform(wait)
+    const original = first.tailRound!
+    const other = mode === 'switch' ? await f.runtime.regenerate(original.id!, randomUUID()) : undefined
+    const before = readTailSelection(join(f.root, 'save'))!
+    vi.spyOn(WorldHostCore.prototype, 'selectWorldEventBranch').mockImplementationOnce(() => {
+      throw new Error('selected branch not ready')
+    })
+    await expect(
+      other
+        ? f.runtime.selectCandidate(other.tailRound!.id!, original.candidateIds![0]!, randomUUID())
+        : f.runtime.regenerate(original.id!, randomUUID()),
+    ).rejects.toThrow('已切换')
+    const selected = readTailSelection(join(f.root, 'save'))!
+    expect(selected.version).not.toBe(before.version)
+    expect(f.log()).toEqual([])
+    await f.runtime.perform(wait)
+    expect(f.log().map(row => row.id)).toEqual(['stage-cue'])
+    expect(wakeTransitions(f)).toEqual(['claimed', 'completed'])
+    expect(f.stub.calls).toHaveLength(1)
+    await f.runtime.perform(wait)
+    expect(f.log().map(row => row.id)).toEqual(['stage-cue', 'story-a', 'story-b'])
+    expect(f.stub.calls).toHaveLength(1)
+    await f.reopen()
+    expect(f.log().map(row => row.id)).toEqual(['stage-cue', 'story-a', 'story-b'])
+  },
+  30_000,
+)
+
 it('grants each selected authorized witness its own decision', async () => {
   const f = await fixture(
     1,

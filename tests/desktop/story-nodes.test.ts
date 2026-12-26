@@ -500,7 +500,31 @@ it('rejects malformed, unsafe, mismatched and inconsistent shares without publis
     mutate(archives['character:companion'])
     value.files['core-memory.json'] = Buffer.from(JSON.stringify(archives)).toString('base64')
   }
+  const counterVariants = ['reset', 'missing', 'ahead'].map((mode): [string, (value: typeof valid) => void] => [
+    '分配序号-' + mode,
+    value => {
+      const path = join(f.root, 'counter-' + mode + '.sqlite')
+      writeFileSync(path, Buffer.from(value.files['world.sqlite'], 'base64'))
+      const db = new DatabaseSync(path)
+      try {
+        const changed = db
+          .prepare(
+            mode === 'missing'
+              ? 'DELETE FROM outbox_session_counters'
+              : mode === 'ahead'
+                ? 'UPDATE outbox_session_counters SET next_delivery_seq=next_delivery_seq+1'
+                : 'UPDATE outbox_session_counters SET next_delivery_seq=1',
+          )
+          .run()
+        expect(Number(changed.changes)).toBeGreaterThan(0)
+      } finally {
+        db.close()
+      }
+      value.files['world.sqlite'] = readFileSync(path).toString('base64')
+    },
+  ])
   const variants: [string, (value: typeof valid) => void][] = [
+    ...counterVariants,
     [
       '路径越界',
       value => {
