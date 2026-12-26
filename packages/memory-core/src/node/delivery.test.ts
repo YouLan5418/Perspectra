@@ -321,6 +321,55 @@ it('explicit object candidacy does not import unrelated visible objects or use t
   )
   expect(result).toMatchObject({ entityIds: ['entity:key'], mode: 'explicit-object' })
 })
+it.each(['skip', 'search'])(
+  'visits each authorized memory view a bounded number of times for %s admission',
+  async mode => {
+    const size = 32
+    const localScope = { ...scope, asOfWorldSeq: size }
+    const sources = Array.from({ length: size }, (_, i) => ({
+      sourceId: 'event:' + i,
+      sourceHash: 'hash:' + i,
+      worldSeq: i + 1,
+      knownTick: i + 1,
+      characterId: scope.characterId,
+      worldAddress: scope.worldAddress,
+      epistemicKind: 'reported_speech',
+      text: 'character:player said: 茶票' + i,
+    }))
+    const data = await retain({ scope: localScope, sources }, async () => ({ atoms: [] }))
+    let reads = 0
+    const units = rows(data.facts).map((atom, i) => ({
+      id: 'view:' + i,
+      get memoryId() {
+        reads++
+        return text(atom.id)
+      },
+      atomIds: [atom.id!],
+      sourceRefs: atom.sourceRefs!,
+      entities: ['location:tea'],
+    }))
+    expect(units).toHaveLength(size)
+    const rawScores = units.map(({ id }, i) => ({ id, relevance: i, accepted: false }))
+    const { candidates, trace } = admit(
+      data,
+      { scope: localScope, units },
+      { scope: localScope, results: [], rawScores },
+      request,
+      { ...query, mode },
+    )
+    expect(reads).toBeLessThanOrEqual(size * 3)
+    expect(trace.units).toHaveLength(size)
+    if (mode === 'skip') expect(candidates).toEqual([])
+    else {
+      expect(candidates).toHaveLength(size)
+      expect(candidates[0]).toMatchObject({
+        id: rows(data.facts).at(-1)!.id,
+        matches: [{ representationId: 'view:31', atomScores: [{ accepted: true }] }],
+      })
+    }
+  },
+)
+
 it('refuses projection evidence that does not belong to the represented memory', async () => {
   const data = await fixture(),
     first = rows(data.facts)[0]!,

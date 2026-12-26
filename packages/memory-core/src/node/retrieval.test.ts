@@ -61,6 +61,39 @@ function retrievalIndex(): WorldJsonObject {
   }
 }
 
+it('keeps semantic neighbors optional without changing ranking or the selected evidence', async () => {
+  const index = retrievalIndex()
+  const facts = Array.from({ length: 64 }, (_, i) => ({
+    ...(index.units as WorldJsonObject[])[0]!,
+    id: 'view:' + i,
+    memoryId: 'atom:' + i,
+    atomIds: ['atom:' + i],
+    retrievalText: '车站' + i,
+  }))
+  const passages = { scope, sources: [source], facts }
+  const vector = Array.from({ length: 384 }, (_, i) => (i === 0 ? 1 : 0))
+  let componentReads = 0
+  Object.defineProperty(vector, 0, {
+    get() {
+      componentReads++
+      return 1
+    },
+  })
+  const encode = async (values: readonly string[]) => values.map(() => vector)
+  const base = await buildIndex(passages, encode)
+  expect(componentReads).toBeLessThanOrEqual(64 * 2)
+  expect(base.stats).toMatchObject({ semanticEdges: 0 })
+  const diagnostics = await buildIndex(passages, encode, undefined, undefined, { semanticEdges: true })
+  expect(diagnostics.stats).toMatchObject({ semanticEdges: 64 * 8 })
+  const query = { mode: 'search', semanticQuery: '车站', keywordTerms: ['车站'], entitySeeds: [] }
+  const recall = await recallQuality(base, scope, query, encode)
+  const detailed = await recallQuality(diagnostics, scope, query, encode)
+  expect(detailed.expansionPaths).not.toEqual([])
+  expect(recall.results).toHaveLength(32)
+  expect(recall.results).toEqual(detailed.results)
+  expect(recall.rawScores).toEqual(detailed.rawScores)
+})
+
 it('matches Python casefold tokenization and whitespace rules for Unicode text', () => {
   expect(lexicalTerms('Straße ſhade ﬃancée')).toEqual(['strasse', 'shade', 'ffianc', 'e'])
   const aliases: WorldJsonObject = { people: [], characterIds: [] }
