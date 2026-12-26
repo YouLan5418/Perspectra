@@ -146,3 +146,17 @@ it('A35 rejects a failed save without publishing its changes or poisoning the ne
     core.snapshot().preferences,
   )
 })
+
+it('B19 preserves exit while a ready child is waiting for lastPlayedAt to be saved', async () => {
+  const { core, child, start } = await setup()
+  const { rename: replace } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+  vi.mocked(rename).mockImplementationOnce(async (from, to) => {
+    child.emit('exit', 1)
+    await replace(from, to)
+  })
+  await expect(start()).rejects.toThrow(/游戏进程已退出/)
+  expect(core.snapshot().core).toMatchObject({ state: 'error', message: expect.stringContaining('已退出') })
+  await expect(core.handle({ operation: 'open' })).rejects.toThrow('游戏尚未启动')
+  await start()
+  expect(core.snapshot().core.state).toBe('running')
+})
