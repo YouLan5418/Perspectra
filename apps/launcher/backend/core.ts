@@ -65,6 +65,7 @@ import {
 import { FrontendAuthorizations, type FrontendIdentity } from '../../host/src/frontend-authorization.ts'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { existsSync, readdirSync, statSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile, copyFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
@@ -728,9 +729,42 @@ export class LauncherCore {
     const root = join(this.root, 'instances', instance.id)
     return lineId === 'main' ? root : join(root, 'storylines', storyId(lineId))
   }
-  #storyHistory(instance: Instance) {
-    const nodes = instance.storylines.flatMap(line => readStoryNodes(this.#storyDirectory(instance, line.id)))
-    return {
+  // Nodes are published by directory rename. Include file metadata as well so
+  // in-place corrections, missing files and corruption become visible on the next poll.
+  #storyCache = new WeakMap<Storyline, { versions: string[]; nodes: ReturnType<typeof readStoryNodes> }>()
+  #displayNodes(line: Storyline, directory: string) {
+    const root = join(directory, 'story-nodes')
+    if (!existsSync(root)) {
+      this.#storyCache.delete(line)
+      return []
+    }
+    const versions = readdirSync(root)
+      .filter(id => !id.startsWith('.'))
+      .map(id => {
+        const file = statSync(join(root, storyId(id), 'node.json'), { bigint: true })
+        return [id, file.ino, file.size, file.mtimeNs, file.ctimeNs].join('/')
+      })
+    const previous = this.#storyCache.get(line)
+    if (
+      previous &&
+      previous.versions.length === versions.length &&
+      previous.versions.every((version, i) => version === versions[i])
+    )
+      return previous.nodes
+    // Cache only successfully validated rows. A malformed file is retried on the next poll.
+    const nodes = readStoryNodes(directory)
+    this.#storyCache.set(line, { versions, nodes })
+    return nodes
+  }
+  #storyHistory(instance: Instance, display = false) {
+    // Export and fork always validate against current files independently of the display cache.
+    const lines = instance.storylines.map(line => {
+      const directory = this.#storyDirectory(instance, line.id)
+      return { line, own: display ? this.#displayNodes(line, directory) : readStoryNodes(directory) }
+    })
+    const nodes = lines.flatMap(({ own }) => own)
+    const ownerOf = (id: string) => lines.find(({ own }) => own.some(node => node.id === id))?.line
+    const history = {
       currentStorylineId: instance.currentStorylineId,
       nodes: nodes.map(n => ({
         id: n.id,
@@ -740,8 +774,7 @@ export class LauncherCore {
         summary: '',
         createdAt: n.createdAt,
       })),
-      storylines: instance.storylines.map(line => {
-        const own = readStoryNodes(this.#storyDirectory(instance, line.id))
+      storylines: lines.map(({ line, own }) => {
         const parent = instance.storylines.find(p => p.id === line.parentStorylineId)
         const origin = nodes.find(n => n.id === line.parentNodeId)
         return {
@@ -757,10 +790,11 @@ export class LauncherCore {
         }
       }),
     }
+    return { history, ownerOf }
   }
   #storySnapshot(instance: Instance) {
     try {
-      return { ...this.#storyHistory(instance), storyError: undefined }
+      return { ...this.#storyHistory(instance, true).history, storyError: undefined }
     } catch (error) {
       return {
         currentStorylineId: instance.currentStorylineId,
@@ -1174,8 +1208,8 @@ export class LauncherCore {
       case 'story-export': {
         const instance = this.#instance(request.instanceId),
           nodeId = storyId(request.nodeId)
-        const history = this.#storyHistory(instance),
-          reachable = new Set<string>()
+        const { history, ownerOf } = this.#storyHistory(instance)
+        const reachable = new Set<string>()
         let current = history.storylines.find(line => line.id === instance.currentStorylineId)!.currentNodeId
         while (current) {
           if (reachable.has(current)) throw new Error('故事历史关系损坏。')
@@ -1183,9 +1217,8 @@ export class LauncherCore {
           current = history.nodes.find(node => node.id === current)?.parentNodeId ?? ''
         }
         if (!reachable.has(nodeId)) throw new Error('请选择当前线路的历史节点。')
-        const owner = instance.storylines.find(line =>
-          readStoryNodes(this.#storyDirectory(instance, line.id)).some(node => node.id === nodeId),
-        )!
+        const owner = ownerOf(nodeId)
+        if (!owner) throw new Error('故事节点不存在。')
         const pack = this.#index.packs.find(pack => pack.id === instance.packageId)!
         await exportStoryNode(
           this.#storyDirectory(instance, owner.id),
@@ -1240,7 +1273,7 @@ export class LauncherCore {
         const instance = this.#instance(request.instanceId),
           name = text(request.name, '故事线名称', 80)
         const nodeId = storyId(request.nodeId)
-        const history = this.#storyHistory(instance)
+        const { history, ownerOf } = this.#storyHistory(instance)
         const selected = history.storylines.find(l => l.id === instance.currentStorylineId)!
         const reachable = new Set<string>()
         let current = selected.currentNodeId
@@ -1250,9 +1283,8 @@ export class LauncherCore {
           current = history.nodes.find(n => n.id === current)?.parentNodeId ?? ''
         }
         if (!reachable.has(nodeId)) throw new Error('请选择当前线路的历史节点。')
-        const owner = instance.storylines.find(l =>
-          readStoryNodes(this.#storyDirectory(instance, l.id)).some(n => n.id === nodeId),
-        )!
+        const owner = ownerOf(nodeId)
+        if (!owner) throw new Error('故事节点不存在。')
         const pack = this.#index.packs.find(p => p.id === instance.packageId)!
         const source = this.#storyDirectory(instance, owner.id)
         await this.checkPackPlugins(pack.path)
