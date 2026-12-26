@@ -165,7 +165,7 @@ it('boots the built backend from a source checkout and an isolated installed lay
           // The full release verifier keeps default Core + E5. The isolated checkout
           // test uses the player's light mode so it runs without downloaded assets.
           await request({ operation: 'preferences', theme: 'system', largeText: false, memoryNone: true })
-          const { origin } = await openPortableGame(request, packFixture('prototype-g1'), endpoint)
+          const { origin } = await openPortableGame(request, resolve('examples/public-world'), endpoint)
           const page = await fetch(origin + '/frontend/default.html', { signal: AbortSignal.timeout(10000) })
           expect(page.status).toBe(200)
           expect((await page.text()).length).toBeGreaterThan(0)

@@ -60,6 +60,17 @@ it.each([
   30_000,
 )
 
+it('uses the checkout fixture for the portable command and creator source examples', () => {
+  const instructions = readFileSync('scripts/release/BUILD.md', 'utf8')
+  const verify = instructions.split(/\r?\n/).find(line => line.startsWith('node scripts/release/verify-portable.mjs '))
+  expect.soft(verify?.split(/\s+/).slice(-2)).toEqual(['examples/public-world', 'offline'])
+  const references = readFileSync('skills/perspectra-creator/references/tavern/perspectra.md', 'utf8')
+  expect.soft(references.match(/examples\/world-packs\/[^\s`]+/g) ?? []).toEqual([])
+  for (const file of ['cognition.json', 'scripts/status.js']) {
+    expect.soft(references).toContain('examples/public-world/' + file)
+  }
+})
+
 it('keeps documented SQLite versions aligned with the migration owners', () => {
   const rows = readFileSync('docs/current/architecture/versions.md', 'utf8')
     .split(/\r?\n/)
