@@ -67,7 +67,7 @@ export async function resolvePackPlugins(pack: PackSelection, settingsInput: rea
     if (!requirement.optional) throw new TypeError(detail)
     notices.push(detail)
   }
-  const selected: typeof discovered = []
+  const selected = new Set<(typeof discovered)[number]>()
   for (const [id, wanted] of Object.entries(pack.plugins ?? {})) {
     if (catalog.has(id)) continue
     const entries = discovered.filter(entry => entry.manifest?.id === id)
@@ -77,23 +77,29 @@ export async function resolvePackPlugins(pack: PackSelection, settingsInput: rea
       throw new TypeError(id + ': native execution is not allowed or enabled')
     if (wanted.version !== undefined && wanted.version !== entry.manifest!.version)
       throw new TypeError(id + ': native version does not match pack selection')
-    selected.push(entry)
+    selected.add(entry)
   }
   // All selections passed the permission check before any executable validator is imported.
   installPluginResolver()
-  for (const { setting, manifest } of selected) {
+  // Cordis applies the selected entries in installation order. Pack key order must not
+  // change the order of rule middleware in an authoring simulation.
+  const approved = []
+  for (const entry of discovered) {
+    if (!selected.has(entry) || !entry.manifest) continue
+    const { setting, manifest } = entry
     let imported: { packPlugin?: PackPluginDescriptor }
     try {
       imported = await import(pathToFileURL(setting.path).href)
     } catch {
-      throw new TypeError(manifest!.id + ': native validator module import failed')
+      throw new TypeError(manifest.id + ': native validator module import failed')
     }
     const descriptor = imported.packPlugin
-    if (!descriptor || descriptor.id !== manifest!.id || descriptor.version !== manifest!.version)
-      throw new TypeError(manifest!.id + ': export packPlugin with matching manifest identity for author validation')
+    if (!descriptor || descriptor.id !== manifest.id || descriptor.version !== manifest.version)
+      throw new TypeError(manifest.id + ': export packPlugin with matching manifest identity for author validation')
     catalog.set(descriptor.id, descriptor)
+    approved.push({ setting, manifest, descriptor })
   }
-  return { content: [...catalog.values()], gameplayIds, notices }
+  return { content: [...catalog.values()], gameplayIds, notices, approved }
 }
 
 export async function packValidationCatalog(

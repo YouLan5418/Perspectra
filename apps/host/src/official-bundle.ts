@@ -131,6 +131,14 @@ const officialContent: readonly ContentGenerator[] = [
   officialWorldEvents,
 ]
 
+/** Installed content takes precedence by id or config path in live and offline compositions. */
+export function remainingOfficialContent(installed: readonly ContentGenerator[]) {
+  return officialContent.filter(
+    official =>
+      !installed.some(generator => generator.id === official.id || generator.configFile === official.configFile),
+  )
+}
+
 /** Direct hosts and the plugin loader share the same default choices and decision ordering. */
 export function composeWorldSeams(plugins: Partial<HostSeams> = {}) {
   return {
@@ -164,14 +172,8 @@ export function installOfficialBundle(ctx: Context, memory?: () => SeamProvider<
   if (!ctx.scheduler.current) ctx.effect(() => ctx.scheduler.register(officialSchedulerProvider))
   if (!ctx.characterLoop.current) ctx.effect(() => ctx.characterLoop.register(officialCharacterLoopProvider))
   if (!ctx.memory.current && memory) ctx.effect(() => ctx.memory.register(memory()))
-  // A player generator with the same id or config file replaces the official one, like any other seam a plugin took.
-  for (const official of officialContent)
-    if (
-      !ctx.content.generators.some(
-        generator => generator.id === official.id || generator.configFile === official.configFile,
-      )
-    )
-      ctx.effect(() => ctx.content.register(official))
+  for (const official of remainingOfficialContent(ctx.content.generators))
+    ctx.effect(() => ctx.content.register(official))
   for (const provider of composeDecisions(ctx.decisions.providers)) {
     if (!ctx.decisions.providers.some(current => current.id === provider.id))
       ctx.effect(() => ctx.decisions.register(provider))
