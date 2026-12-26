@@ -1,3 +1,5 @@
+import { officialStatusProvider } from '@perspectra/providers/status'
+import type { SeamProvider, StatusInstance } from '@perspectra/sdk'
 import { Context } from '@deepseek-ai/cordis'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -76,6 +78,50 @@ it.each(['offline', 'throw'] as const)(
     expect((await (await open({ capabilities })).state()).debug.headSeq).toBe(before)
   },
 )
+
+it('finishes a failed status initialization once without loosening live save validation', async () => {
+  const { dataDirectory, open } = fixture('plugin-capabilities-demo')
+  const context = new Context()
+  dispose.push(async () => {
+    await context.fiber.dispose()
+  })
+  const capabilities = new HostCapabilities(context)
+  const method = { effect: 'external' as const, arguments: { type: 'object' }, result: { type: 'object' } }
+  context.effect(() =>
+    capabilities.register({
+      id: 'demo-device',
+      version: '0.1.0',
+      methods: { confirm: method, queue: method },
+      open: async () => ({
+        invoke: async () => {
+          throw new Error('unexpected call')
+        },
+        close: async () => {},
+      }),
+    }),
+  )
+  let attempts = 0
+  const status: SeamProvider<StatusInstance> = {
+    ...officialStatusProvider,
+    open: async (world, signal) => {
+      const instance = await officialStatusProvider.open(world, signal)
+      const initialize = instance.initialize.bind(instance)
+      instance.initialize = ids => {
+        if (++attempts === 1) throw new Error('initialization unavailable')
+        return initialize(ids)
+      }
+      return instance
+    },
+  }
+  const options = { capabilities, plugins: { status } }
+  await expect(open(options)).rejects.toThrow()
+  expect(attempts).toBe(1)
+  const runtime = await open(options)
+  await runtime.close()
+  await open(options)
+  expect(attempts).toBe(2)
+  expect(records.readPluginSet(dataDirectory)?.seams.status).toBeDefined()
+})
 
 it('allows a pre-activation plugin to leave its own directory without stranding first open', async () => {
   const { packPath, dataDirectory, open } = fixture()
