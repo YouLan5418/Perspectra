@@ -1,10 +1,11 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { executeWorldPackCli } from '@perspectra/world-pack'
 import { officialPackPlugins } from '../../apps/host/src/official-pack-metadata.ts'
 import { authoringValidators } from '../../apps/host/src/pack-validation.ts'
+import { parseScenario, runScenario } from '../../apps/host/src/simulation/scenario.ts'
 import { loadBoundFrontend } from '../../apps/host/src/runtime/activity-page-catalog.ts'
 import { CONTEXT_SCHEMA_VERSION } from '../../packages/core/src/agents/context-database.ts'
 import { MEMORY_SCHEMA_VERSION } from '../../packages/core/src/memory/memory-schema.ts'
@@ -27,8 +28,29 @@ it('validates, compiles and adapts the documented public pack without any local 
   expect(validated).toMatchObject({ status: 'valid', packId: 'pack:porch-note' })
   expect(await cli('compile', '--out', output)).toMatchObject({ status: 'compiled', packHash: validated.packHash })
   expect(JSON.parse(readFileSync(output, 'utf8'))).toMatchObject({ packHash: validated.packHash })
-  expect(await cli('test')).toMatchObject({ report: { assertionsExecuted: 0, packHash: validated.packHash } })
+  expect(await cli('test')).toMatchObject({ report: { status: 'compiled', packHash: validated.packHash } })
 })
+
+// worldpack test checks adaptation. Only a simulation actually evaluates gameplay expectations.
+it.each([
+  ['empty', 2],
+  ['opener', 3],
+] as const)('executes the public %s scenario in a temporary Host', async (name, stepCount) => {
+  const source = resolve('examples/public-world')
+  const scenario = parseScenario(JSON.parse(readFileSync(join(source, name + '.scenario.json'), 'utf8')))
+  // Keep the simulator's stale-copy sweep local to the test.
+  const root = mkdtempSync(join(tmpdir(), 'public-scenario-'))
+  try {
+    for (const key of ['TMP', 'TEMP', 'TMPDIR']) vi.stubEnv(key, root)
+    const result = await runScenario(source, scenario)
+    expect(result.passed, JSON.stringify(result.steps.map(step => step.expectations))).toBe(true)
+    expect(result.steps).toHaveLength(stepCount)
+    for (const step of result.steps) expect(step.expectations?.length ?? 0).toBeGreaterThan(0)
+  } finally {
+    vi.unstubAllEnvs()
+    rmSync(root, { recursive: true, force: true })
+  }
+}, 30_000)
 
 it('keeps documented SQLite versions aligned with the migration owners', () => {
   const rows = readFileSync('docs/current/architecture/versions.md', 'utf8')
