@@ -4,7 +4,12 @@ import { isMessageAction, mergeKnownStatus, type RulebookEvent } from '@perspect
 import type { MemoryRequest } from '@perspectra/sdk'
 import type { CharacterTurnRequest } from '@perspectra/core'
 import type { CharacterId, WorldAddress, WorldJsonObject } from '@perspectra/sdk/contracts'
-import { RulebookRegistry, type RulebookResolution, type RulebookResolutionContext } from '@perspectra/core/kernel'
+import {
+  RulebookRegistry,
+  type RulebookResolution,
+  type RulebookResolutionContext,
+  type RulebookResolver,
+} from '@perspectra/core/kernel'
 import { WorldStore } from '@perspectra/core/store'
 import { ActivitiesRuntime } from './activities-runtime.ts'
 import { AutonomyRuntime } from './autonomy-runtime.ts'
@@ -39,40 +44,26 @@ export class WorldAdapters {
     return mergeKnownStatus(this.status?.known(events, actorId) ?? [], this.native?.known(events, actorId) ?? [])
   }
 
-  /** Resolver chain: core, then the pack's SMS, then status operations, then the running activity's permissions. */
+  /** Apply the role last, whether gameplay is handled by the foreground activity or the ordinary world. */
   rulebooks(worldPath: string, includeGameplay = true): RulebookRegistry {
+    const address = this.world.address
     const core = this.communication?.registry() ?? this.world.coreRules()
-    if (!this.status)
-      return this.#permissions(
-        this.activity?.rulebooks(this.communication?.resolver(), includeGameplay) ?? core,
-        includeGameplay,
+    const native = includeGameplay ? this.native : undefined
+    if (!this.status && !this.activity && !this.autonomy && !native) return core
+    const rules = core.resolve('builtin:speak-move', 2, 'host', address)
+    const base = this.status?.resolver(rules, worldPath, address, this.world.playerId) ?? rules
+    const permissions = (ordinary: RulebookResolver) => {
+      const selected =
+        this.activity
+          ?.rulebooks(base, includeGameplay, ordinary)
+          .resolve('builtin:speak-move', 2, 'activities', address) ?? ordinary
+      return (
+        this.autonomy?.rulebooks(selected).resolve('builtin:speak-move', 2, 'role-permissions', address) ?? selected
       )
-    const status = this.status.resolver(
-      core.resolve('builtin:speak-move', 2, 'status', this.world.address),
-      worldPath,
-      this.world.address,
-      this.world.playerId,
-    )
-    if (this.activity) return this.#permissions(this.activity.rulebooks(status, includeGameplay), includeGameplay)
-    const registry = new RulebookRegistry()
-    registry.register('builtin:speak-move', 2, status)
-    return this.#permissions(registry, includeGameplay)
-  }
-
-  #permissions(registry: RulebookRegistry, includeGameplay: boolean): RulebookRegistry {
-    if (includeGameplay && this.native) {
-      const wrapped = new RulebookRegistry()
-      wrapped.register(
-        'builtin:speak-move',
-        2,
-        this.native.resolver(registry.resolve('builtin:speak-move', 2, 'native-gameplay', this.world.address)),
-      )
-      registry = wrapped
     }
-    return (
-      this.autonomy?.rulebooks(registry.resolve('builtin:speak-move', 2, 'role-permissions', this.world.address)) ??
-      registry
-    )
+    const registry = new RulebookRegistry()
+    registry.register('builtin:speak-move', 2, native ? native.resolver(base, { permissions }) : permissions(base))
+    return registry
   }
 
   /** What this character knows of the pack's state and author knowledge, ahead of a decision. */

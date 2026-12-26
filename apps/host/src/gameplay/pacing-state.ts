@@ -1,57 +1,138 @@
-import {
-  playerRoundNumber,
-  type RoundCountEvent,
-  type StatusChange,
-  type StatusEventData,
-  type WorldEventDraft,
-  type WorldJsonObject,
+import type {
+  RoundCountEvent,
+  StatusChange,
+  StatusEventData,
+  WorldEventDraft,
+  WorldJsonObject,
 } from '@perspectra/sdk/contracts'
 import { currentCharacterLifecycle, type CompiledWorldManifest, type RulebookEvent } from '@perspectra/core/kernel'
-import type { PacingHistory } from '@perspectra/sdk'
+import type { PacingHistory, PacingInstance } from '@perspectra/sdk'
 import { sceneEventObservations } from './activity-lifecycle.ts'
 
-const record = (value: unknown) => (value ?? {}) as Record<string, unknown>
+function record(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('回合记录损坏')
+  return value as Record<string, unknown>
+}
 
-/** What pacing may know of the past, from committed events only: a branch or a replay reads the same history. */
-export function pacingHistory(
-  events: readonly RoundCountEvent[],
-  turnStartSeq: number,
-  scope: {
-    readonly managedActivities: readonly string[]
-    readonly progress: { readonly statuses: readonly string[]; readonly activities: readonly string[] }
-  },
-): PacingHistory {
-  const roundAt = (seq: number) =>
-    playerRoundNumber(
-      events.filter(event => event.seq <= seq),
-      seq,
-      false,
-    ).round
-  const fired: { kind: 'activity' | 'beat'; key: string; round: number }[] = []
-  let lastProgressSeq: number | undefined
-  for (const event of events) {
+type Scope = Pick<PacingInstance, 'managedActivities' | 'progress'>
+type HistoryEvent = RoundCountEvent & { readonly eventHash?: string }
+type Occurrence = { readonly seq: number; readonly key: string; readonly round: number }
+
+/** One index per mounted mechanism. Only a matching committed prefix is reusable.
+ * The counter follows playerRoundNumber, including quick starts and status round markers. */
+export class PacingHistoryIndex {
+  readonly #managed: ReadonlySet<string>
+  readonly #statuses: ReadonlySet<string>
+  readonly #activities: ReadonlySet<string>
+  readonly #fired: (Occurrence & { kind: 'activity' | 'beat' })[] = []
+  readonly #transactions = new Map<string, number>()
+  readonly #starts = new Map<string, { id: unknown; transactionId: string }>()
+  #recorded = 0
+  #recordedSeq = 0
+  #progress = 0
+  #size = 0
+  #hash: string | undefined
+
+  constructor(scope: Scope) {
+    this.#managed = new Set(scope.managedActivities)
+    this.#statuses = new Set(scope.progress.statuses)
+    this.#activities = new Set(scope.progress.activities)
+  }
+
+  #recordRound(seq: number, round: number) {
+    this.#recorded = round
+    this.#recordedSeq = seq
+    this.#transactions.clear()
+    this.#starts.clear()
+  }
+
+  #append(event: HistoryEvent) {
+    if (
+      event.eventType !== 'action.resolved' &&
+      event.eventType !== 'activity.updated' &&
+      event.eventType !== 'status.updated'
+    )
+      return
     const data = record(event.data)
-    if (event.eventType === 'activity.updated') {
+    const { seq, transactionId } = event
+    if (event.eventType === 'action.resolved') {
+      if (data.sourceRole === 'player' && !this.#transactions.has(transactionId))
+        this.#transactions.set(transactionId, seq)
+    } else if (event.eventType === 'activity.updated') {
       const key = String(data.activityKey ?? 'default')
-      if (data.operation === 'start' && scope.managedActivities.includes(key))
-        fired.push({ kind: 'activity', key, round: roundAt(event.seq) })
-      if (scope.progress.activities.includes(key) && record(record(data.state).game).active === false)
-        lastProgressSeq = event.seq
+      const state = record(data.state ?? {})
+      if (typeof data.requestId === 'string') {
+        if (data.operation === 'start') this.#starts.set(data.requestId, { id: state.id, transactionId })
+        else {
+          const start = this.#starts.get(data.requestId + ':start')
+          if (start && start.id === state.id) this.#transactions.delete(start.transactionId)
+        }
+      }
+      const round = this.#recorded + this.#transactions.size
+      if (data.operation === 'start' && this.#managed.has(key)) this.#fired.push({ seq, kind: 'activity', key, round })
+      if (this.#activities.has(key) && record(state.game ?? {}).active === false) this.#progress = round
     } else if (event.eventType === 'status.updated') {
+      if (!Array.isArray(data.changes) || !Array.isArray(data.reveals)) throw new TypeError('状态事件损坏')
       const source = record(data.source)
-      if (source.kind === 'beat') fired.push({ kind: 'beat', key: String(source.beatId), round: roundAt(event.seq) })
-      if (
-        source.kind !== 'initial' &&
-        (data.changes as readonly { key: string }[]).some(change => scope.progress.statuses.includes(change.key))
-      )
-        lastProgressSeq = event.seq
+      if (source.kind === 'round') this.#recordRound(seq, source.round as number)
+      const round = this.#recorded + this.#transactions.size
+      if (source.kind === 'beat') this.#fired.push({ seq, kind: 'beat', key: String(source.beatId), round })
+      if (source.kind !== 'initial' && data.changes.some(change => this.#statuses.has(change.key)))
+        this.#progress = round
     }
   }
-  return {
-    round: playerRoundNumber(events, turnStartSeq, false).round,
-    fired,
-    lastProgressRound: lastProgressSeq === undefined ? 0 : roundAt(lastProgressSeq),
+
+  advance(events: readonly HistoryEvent[], turnStartSeq: number): number {
+    if (!this.#hash || events[this.#size - 1]?.eventHash !== this.#hash) {
+      this.#recordRound(0, 0)
+      this.#fired.length = 0
+      this.#size = 0
+      this.#progress = 0
+    }
+    this.#hash = undefined
+    for (let i = this.#size; i < events.length; i++) this.#append(events[i]!)
+    this.#size = events.length
+    this.#hash = events.at(-1)?.eventHash
+
+    // A line plus an action can precede its round marker. Fold just this
+    // turn's suffix into one opportunity without changing any prior firing.
+    const floor = Math.max(this.#recordedSeq, turnStartSeq)
+    let round = this.#recorded + this.#transactions.size,
+      current = false
+    for (let i = events.length - 1; i >= 0; i--) {
+      const event = events[i]!
+      if (event.seq <= floor) break
+      if (event.eventType !== 'action.resolved' || record(event.data).sourceRole !== 'player') continue
+      const first = this.#transactions.get(event.transactionId)
+      if (first === undefined) continue
+      current = true
+      if (first === event.seq) round--
+    }
+    return round + Number(current)
   }
+
+  /** Merge the two ordered streams into a fresh plugin-owned view. */
+  snapshot(round: number, occurrences: readonly Occurrence[] = []): PacingHistory {
+    const fired: PacingHistory['fired'][number][] = []
+    let i = 0
+    for (const { seq, kind, key, round: at } of this.#fired) {
+      while (i < occurrences.length && occurrences[i]!.seq <= seq) {
+        const item = occurrences[i++]!
+        fired.push({ kind: 'event', key: item.key, round: item.round })
+      }
+      fired.push({ kind, key, round: at })
+    }
+    for (; i < occurrences.length; i++) {
+      const item = occurrences[i]!
+      fired.push({ kind: 'event', key: item.key, round: item.round })
+    }
+    return { round, fired, lastProgressRound: this.#progress }
+  }
+}
+
+export function pacingHistory(events: readonly RoundCountEvent[], turnStartSeq: number, scope: Scope): PacingHistory {
+  const index = new PacingHistoryIndex(scope)
+  return index.snapshot(index.advance(events, turnStartSeq))
 }
 
 /** What an author may do to a character's mind: something noticed, or a thought. Never an instruction channel. */

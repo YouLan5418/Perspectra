@@ -1,4 +1,4 @@
-import { assertStoryPosition, readStoryPosition } from './story-position.ts'
+import { assertStoryPosition, readStoryPosition, savedStoryPrefix, storyParent } from './story-position.ts'
 import { assertSettled } from './tail-storage.ts'
 import type { NoticeCursor } from '@perspectra/core/store'
 import { randomUUID } from 'node:crypto'
@@ -110,13 +110,22 @@ export async function saveStoryNode(
     assertSettled(directory, address, message)
     await backup(world, join(temporary, 'world.sqlite'))
     assertSettled(temporary, address, message)
-    const previous = readStoryNodes(logicalDirectory).at(-1)
-    const position = readStoryPosition(temporary, key, previous, previous && join(root, previous.id))
+    const earlier = readStoryNodes(logicalDirectory)
+    const snapshot = new DatabaseSync(join(temporary, 'world.sqlite'), { readOnly: true })
+    let previous: StoryNode | undefined
+    try {
+      previous = storyParent(snapshot, earlier, node => savedStoryPrefix(join(root, node.id), key, node))
+    } finally {
+      snapshot.close()
+    }
+    const position = readStoryPosition(temporary, key, previous)
+    // A line's last save is its restore point, even for two saves in the same millisecond.
+    const latest = earlier.at(-1)
     node = {
       schemaVersion: 1,
       id,
       title: title.trim(),
-      createdAt: new Date().toISOString(),
+      createdAt: new Date(Math.max(Date.now(), latest ? Date.parse(latest.createdAt) + 1 : 0)).toISOString(),
       ...position,
       packHash,
       parentNodeId: previous?.id ?? parentNodeId,

@@ -1,7 +1,13 @@
 import { createHash } from 'node:crypto'
 import { canonicalizeWorldJson, type WorldJsonObject } from '@perspectra/sdk/contracts'
-import type { PlayerView, FrontendActionRequest } from '@perspectra/frontend'
-import { WAIT_ACTION, type HostState, type HostAction, type HostRuntime } from './http-server.ts'
+import type { PlayerView, FrontendActionRequest, PlayerActionStep, PlayerActionReceipt } from '@perspectra/frontend'
+import {
+  WAIT_ACTION,
+  type HostState,
+  type HostAction,
+  type HostRuntime,
+  type PlayerInputProgress,
+} from './http-server.ts'
 
 const optionId = (action: HostAction) =>
   'opt:' +
@@ -436,10 +442,32 @@ export function projectPlayerView(state: HostState): PlayerView {
     actions,
   }
 }
+type PendingInput = {
+  readonly actionId: string
+  committed: boolean
+  steps?: readonly PlayerActionStep[]
+}
+
+function receipt(input: PendingInput): PlayerActionReceipt | undefined {
+  if (!input.steps) return
+  return { actionId: input.actionId, committed: input.committed, steps: input.steps }
+}
+
+function withReceipt(view: PlayerView, input: PendingInput): PlayerView {
+  const value = receipt(input)
+  return value ? { ...view, actionReceipt: value } : view
+}
+
+function fingerprintOf(request: FrontendActionRequest) {
+  return Buffer.from(
+    canonicalizeWorldJson({ operation: request.operation, payload: request.payload as WorldJsonObject }),
+  ).toString('utf8')
+}
+
 type FrontendActionEntry = {
   fingerprint: string
   result: Promise<PlayerView> | undefined
-  progress: { committed: boolean }
+  progress: PendingInput
   outcome?:
     | { state: 'complete'; committed: boolean; reply: Pick<PlayerView, 'status' | 'feedback'> }
     | { state: 'failed'; committed: boolean; failure: { retryable: boolean; message?: string } }
@@ -448,12 +476,25 @@ type FrontendActionEntry = {
 /** Per-running-session deduplication, including in-flight and failed results. Never evicts IDs. */
 export class FrontendActions {
   #requests = new Map<string, FrontendActionEntry>()
-  #input: { actionId: string; committed: boolean } | undefined
+  #input: PendingInput | undefined
   constructor(readonly runtime: HostRuntime) {}
   actionResult(actionId: string) {
     const request = this.#requests.get(actionId)
     if (!request) return { state: 'missing' as const }
-    return request.outcome ?? { state: 'pending' as const, ...(request.progress.committed && { committed: true }) }
+    const current = receipt(request.progress)
+    return request.outcome
+      ? { ...request.outcome, ...(current && { steps: current.steps }) }
+      : {
+          state: 'pending' as const,
+          ...(current
+            ? { committed: current.committed, steps: current.steps }
+            : request.progress.committed && { committed: true }),
+        }
+  }
+  receiptFor(request: FrontendActionRequest) {
+    const entry = this.#requests.get(request.actionId)
+    if (entry?.fingerprint === fingerprintOf(request)) return receipt(entry.progress)
+    return undefined
   }
   async view(): Promise<PlayerView> {
     const input = this.#input,
@@ -463,27 +504,40 @@ export class FrontendActions {
     // The callback belongs to this input, while interruptibility belongs to the current world phase.
     if (committed && input === this.#input && state.canInterrupt)
       view.inputProgress = { actionId: input.actionId, committed: true }
-    return view
+    return input && input === this.#input ? withReceipt(view, input) : view
   }
   perform(request: FrontendActionRequest, policy?: { storyOnly: true; stillBound(): boolean }): Promise<PlayerView> {
     if (policy?.storyOnly && request.operation !== 'speak' && request.operation !== 'perform')
       throw new TypeError('只允许故事内玩家操作')
-    const fingerprint = Buffer.from(
-      canonicalizeWorldJson({ operation: request.operation, payload: request.payload as WorldJsonObject }),
-    ).toString('utf8')
+    const fingerprint = fingerprintOf(request)
     const previous = this.#requests.get(request.actionId)
     if (previous) {
       if (previous.fingerprint !== fingerprint) throw new TypeError('同一 actionId 不能对应不同操作')
-      return (previous.result ?? Promise.resolve()).then(() => this.view())
+      return (previous.result ?? Promise.resolve()).then(async () => withReceipt(await this.view(), previous.progress))
     }
     if (this.#requests.size >= 4096) throw new RangeError('本会话操作数量达到上限，请保存后重新启动')
-    const input = { actionId: request.actionId, committed: false }
+    const input: PendingInput = { actionId: request.actionId, committed: false }
     if (request.operation === 'speak' || request.operation === 'perform') this.#input = input
     const checkScope = () => {
       if (policy && !policy.stillBound()) throw new TypeError('玩家授权已失效')
     }
-    const onCommitted = () => {
-      input.committed = true
+    let kinds: readonly PlayerActionStep['kind'][] =
+      request.operation === 'speak'
+        ? ['speech']
+        : request.payload.say === undefined
+          ? ['action']
+          : request.payload.order === 'after'
+            ? ['action', 'speech']
+            : ['speech', 'action']
+    const onCommitted: PlayerInputProgress = () => {
+      if (!input.steps) input.committed = true
+    }
+    onCommitted.step = (index, status) => {
+      input.steps = kinds.map((kind, i) => ({
+        kind,
+        status: i === index ? status : (input.steps?.[i]?.status ?? 'not_attempted'),
+      }))
+      input.committed = input.steps.some(step => step.status === 'committed')
     }
     const result = Promise.resolve()
       .then(async () => {
@@ -590,6 +644,8 @@ export class FrontendActions {
           const fixed = action.parameters.arguments as WorldJsonObject
           action = { ...action, parameters: { ...action.parameters, arguments: { ...supplied, ...fixed } } }
         }
+        if ((action.parameters.definitionRef as WorldJsonObject | undefined)?.id === 'host:activity-quick')
+          kinds = ['action', 'action']
         const say = request.payload.say as WorldJsonObject | undefined
         if (say !== undefined) await checkRecipients(say.addresseeIds as string[] | undefined)
         checkScope()
@@ -600,6 +656,7 @@ export class FrontendActions {
           await this.runtime.perform(action, { speech: say, order }, request.actionId, onCommitted),
         )
       })
+      .then(view => withReceipt(view, input))
       .finally(() => {
         if (this.#input === input) this.#input = undefined
       })
@@ -621,7 +678,10 @@ export class FrontendActions {
         entry.outcome = {
           state: 'failed',
           committed: input.committed,
-          failure: { retryable: !invalid, ...(invalid ? { message: error.message } : {}) },
+          failure: {
+            retryable: !invalid && !input.committed && !input.steps?.some(step => step.status === 'unknown'),
+            ...(invalid ? { message: error.message } : {}),
+          },
         }
       },
     )

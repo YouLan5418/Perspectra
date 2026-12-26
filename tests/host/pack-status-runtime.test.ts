@@ -7,8 +7,9 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { afterEach, expect, it } from 'vitest'
-import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { afterEach, expect, it, vi } from 'vitest'
+import { brandId, playerRoundNumber, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { WorldExecutionEngine } from '@perspectra/core'
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { CharacterRuntimeAvailabilityService, WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import { createCoreRulebookRegistry, currentEntityState, RulebookRegistry } from '@perspectra/core/kernel'
@@ -770,6 +771,115 @@ it('an invalid parameter rejects without commit', async () => {
   )
   await expect(f.runtime.submit('/status drink-potion {}')).rejects.toThrow('只能在指定活动中进行')
   expect(f.events()).toHaveLength(head)
+}, 60_000)
+
+it('publishes the latest status facts even if a later cycle hook fails', async () => {
+  const register = WorldExecutionEngine.prototype.registerCoreCycleEndHook
+  let entered = false
+  const spy = vi.spyOn(WorldExecutionEngine.prototype, 'registerCoreCycleEndHook').mockImplementation(function (
+    this: WorldExecutionEngine,
+    hook,
+  ) {
+    if (hook.hookId === 'status-cycle')
+      register.call(this, {
+        pluginId: 'test-trailing',
+        hookId: 'fail-after-status',
+        order: 40,
+        resolve: () => {
+          entered = true
+          throw new Error('controlled post-status failure')
+        },
+      })
+    return register.call(this, hook)
+  })
+  try {
+    const f = await fixture('ollama')
+    const state = await f.runtime.submit(speak('几点了？'))
+    expect(entered).toBe(true)
+    expect(state.debug.execution).toMatchObject({ status: 'failed' })
+    expect(f.status.truth(f.statusEvents()).public.time).toBe(10)
+    expect(state.busy).toBe(false)
+    expect(state.debug.headSeq).toBe(f.events().at(-1)!.seq)
+    expect(state.statusBar).toContainEqual(expect.objectContaining({ key: 'time', value: 10 }))
+    expect(projectPlayerView(state).statusBar).toContainEqual(expect.objectContaining({ key: 'time', value: 10 }))
+  } finally {
+    spy.mockRestore()
+  }
+}, 60000)
+
+it.each(['before', 'after'] as const)(
+  'persists a composite turn across a failed first hook (%s)',
+  async order => {
+    const f = await fixture('ollama', 'failedFirstHook')
+    const state = await f.runtime.perform(buy(20), {
+      speech: { text: '我要这个。', scope: 'scene_public', addresseeIds: [] },
+      order,
+    })
+    expect(state.debug.execution).toMatchObject({ status: 'failed' })
+    expect(
+      f.events().filter(row => row.eventType === 'action.resolved' && object(row.data).sourceRole === 'player'),
+    ).toHaveLength(2)
+    expect(f.status.truth(f.statusEvents()).public.time).toBe(0)
+    await f.runtime.close()
+    const restored = await f.create()
+    const events = f.events(restored)
+    expect(playerRoundNumber(events, events.at(-1)!.seq, false).round).toBe(1)
+    await restored.submit(speak('第二轮。'))
+    expect(f.status.truth(f.statusEvents(restored)).public.time).toBe(2)
+  },
+  60000,
+)
+
+it('retains one durable round for action plus speech with no status module, including replay and reopen', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'host-player-round-'))
+  roots.push(root)
+  const dataDirectory = join(root, 'data'),
+    packPath = join(root, 'pack')
+  cpSync(packFixture('dynamic-scheduling'), packPath, { recursive: true })
+  const file = join(packPath, 'worldpack.source.json')
+  const source = JSON.parse(readFileSync(file, 'utf8'))
+  source.assetFiles = source.assetFiles.filter((path: string) => path !== 'scripts/status.js')
+  writeFileSync(file, JSON.stringify(source))
+  const open = async () => {
+    const runtime = await WorldHostRuntime.create({
+      packPath,
+      dataDirectory,
+      models: fakeModels('http://127.0.0.1:1/v1/chat/completions'),
+      plugins: {
+        llm: { id: 'round-test', version: '1', open: async () => ({ send: async () => ({ decision: 'abstain' }) }) },
+      },
+    })
+    runtimes.push(runtime)
+    return runtime
+  }
+  const count = (runtime: WorldHostRuntime) => {
+    const store = new WorldStore(join(runtime.dataDirectory, 'world.sqlite'))
+    try {
+      const events = store.readEvents(runtime.address)
+      const player = events.filter(e => e.eventType === 'action.resolved' && object(e.data).sourceRole === 'player')
+      expect(player.every(e => object(e.data).accepted === true)).toBe(true)
+      return { actions: player.length, round: playerRoundNumber(events, events.at(-1)!.seq, false).round }
+    } finally {
+      store.close()
+    }
+  }
+  const runtime = await open()
+  expect((await runtime.state()).canWait).toBeUndefined()
+  const first = await runtime.perform(
+    { actionType: 'move', parameters: { locationId: 'location:front-room' } },
+    { speech: { text: '这边走。', scope: 'scene_public', addresseeIds: [] }, order: 'before' },
+    randomUUID(),
+  )
+  expect(first.error).toBe(false)
+  expect.soft(count(runtime)).toEqual({ actions: 2, round: 1 })
+  const next = await runtime.regenerate(first.tailRound!.id!, randomUUID())
+  expect(next.error).toBe(false)
+  expect.soft(count(runtime)).toEqual({ actions: 2, round: 1 })
+  await runtime.close()
+  const restored = await open()
+  expect.soft(count(restored)).toEqual({ actions: 2, round: 1 })
+  await restored.submit(speak('第二次。'))
+  expect(count(restored)).toEqual({ actions: 3, round: 2 })
 }, 60_000)
 
 it('onRoundEnd advances time once per accepted player input', async () => {

@@ -333,7 +333,18 @@ export class ActivityRuntime {
     if (!state?.game.active || !state.participants.includes(actorId)) return context
     const policy = this.policy(state, actorId)
     // A read projection cannot regrant an operation removed by an outer role rule.
-    const allowed = (context.affordances as unknown as ActionAffordance[]).flatMap(offer => offer.interactions ?? [])
+    const key = (option: WorldJsonObject) =>
+      json({
+        bindingId: option.bindingId ?? null,
+        definitionRef: option.definitionRef ?? null,
+        targetRef: option.targetRef ?? null,
+        arguments: option.arguments ?? {},
+      })
+    const allowed = new Map(
+      (context.affordances as unknown as ActionAffordance[])
+        .flatMap(offer => offer.interactions ?? [])
+        .map(option => [key(option), option]),
+    )
     const projected = this.filterAffordances(
       context.affordances as unknown as ActionAffordance[],
       state,
@@ -346,14 +357,7 @@ export class ActivityRuntime {
         : {
             ...offer,
             interactions: (offer.interactions ?? []).flatMap(option => {
-              const original = allowed.find(
-                candidate =>
-                  candidate.bindingId === option.bindingId &&
-                  object(candidate.definitionRef).id === object(option.definitionRef).id &&
-                  object(candidate.definitionRef).version === object(option.definitionRef).version &&
-                  object(candidate.targetRef).kind === object(option.targetRef).kind &&
-                  object(candidate.targetRef).id === object(option.targetRef).id,
-              )
+              const original = allowed.get(key(option))
               return original ? [original] : []
             }),
           },
@@ -414,40 +418,44 @@ export class ActivityRuntime {
     const core = external ?? this.coreRules.resolve('builtin:speak-move', 2, 'activity', this.address)
     // The host's own player actions get the same status operations as the runtime chain.
     const base = external ?? this.status?.resolver(core, this.worldPath, this.address, this.playerId) ?? core
-    const resolver: RulebookResolver = {
-      affordances: context => {
-        const values = base.affordances(context),
-          state = this.state(context.events),
-          actor = String(context.characterId)
-        return state?.game.active && state.participants.includes(actor)
-          ? this.filterAffordances(
-              values,
+    const native = includeGameplay ? this.#bindings.native : undefined
+    // Bind policy to this exact event prefix. Native proposals must honor it even when they never delegate to #resolve.
+    const rulesFor = (context: Parameters<RulebookResolver['affordances']>[0]) => {
+      const state = this.state(context.events)
+      const actor = String(context.characterId)
+      const policy =
+        state?.game.active && state.participants.includes(actor)
+          ? this.policy(
               state,
               actor,
-              true,
-              this.policy(
-                state,
-                actor,
-                () => this.#worldView(context.manifest, context.events, actor, context.asOfWorldSeq),
-                context.events,
-                context.asOfWorldSeq,
-              ),
+              () => this.#worldView(context.manifest, context.events, actor, context.asOfWorldSeq),
+              context.events,
+              context.asOfWorldSeq,
             )
-          : values
-      },
-      resolve: context => this.#resolve(context, base),
+          : undefined
+      const resolver: RulebookResolver = {
+        affordances: input => {
+          const values = base.affordances(input)
+          return state && policy ? this.filterAffordances(values, state, actor, true, policy) : values
+        },
+        resolve: input => this.#resolve(input, base, state, policy),
+      }
+      return native?.resolver(resolver, policy ? { interactions: policy.interactions } : {}) ?? resolver
     }
     const registry = new RulebookRegistry()
-    registry.register(
-      'builtin:speak-move',
-      2,
-      includeGameplay && this.#bindings.native ? this.#bindings.native.resolver(resolver) : resolver,
-    )
+    registry.register('builtin:speak-move', 2, {
+      affordances: context => rulesFor(context).affordances(context),
+      resolve: context => rulesFor(context).resolve(context),
+    })
     return registry
   }
-  #resolve(context: RulebookResolutionContext, base: RulebookResolver) {
-    const state = this.state(context.events),
-      actor = String(context.characterId),
+  #resolve(
+    context: RulebookResolutionContext,
+    base: RulebookResolver,
+    state: ActivityState | undefined,
+    policy: Policy | undefined,
+  ) {
+    const actor = String(context.characterId),
       action = context.action
     const p = object(action.parameters),
       definition = typeof p.definitionRef === 'object' ? object(p.definitionRef) : undefined
@@ -465,15 +473,8 @@ export class ActivityRuntime {
       )
         throw new TypeError('活动绑定无效')
       const operation = definition.id.slice(9),
-        op = this.#rules.operations.find(v => v.id === operation),
-        policy = this.policy(
-          state,
-          actor,
-          () => this.#worldView(context.manifest, context.events, actor, context.asOfWorldSeq),
-          context.events,
-          context.asOfWorldSeq,
-        )
-      if (!op || !policy.operations.includes(operation) || (op.requiresTurn && state.game.turn !== actor))
+        op = this.#rules.operations.find(v => v.id === operation)
+      if (!op || !policy || !policy.operations.includes(operation) || (op.requiresTurn && state.game.turn !== actor))
         throw new TypeError('尚未轮到你或操作未被允许')
       const { activityId: _id, revision: _revision, ...parameters } = args
       if (!this.#rules.validArguments(operation, parameters)) throw new TypeError('游戏操作参数无效')
@@ -511,14 +512,7 @@ export class ActivityRuntime {
       )
       return this.#operationResult(context, state, operation, resolved, world, { context, base, policy })
     }
-    if (state?.game.active && state.participants.includes(actor)) {
-      const policy = this.policy(
-        state,
-        actor,
-        () => this.#worldView(context.manifest, context.events, actor, context.asOfWorldSeq),
-        context.events,
-        context.asOfWorldSeq,
-      )
+    if (policy) {
       if (action.actionType === 'speak') {
         const expression = {
           ...(Object.hasOwn(p, 'text') && p.text !== '' ? { speech: p.text } : {}),
@@ -1348,6 +1342,7 @@ export class ActivityRuntime {
     request: ActivityRequest,
     auto?: { notice?: string; sceneNotice?: string },
     quiet = false,
+    onQuickStart?: () => void,
   ): Promise<boolean> {
     if (request.activityId === null && this.#rules.operations.some(op => op.quick && op.id === request.operation)) {
       // Two ordinary commits: a management start, then the counted operation. A retry reuses both request IDs.
@@ -1355,6 +1350,7 @@ export class ActivityRuntime {
       if (request.revision !== 0 || Object.keys(request.parameters).length) throw new TypeError('快捷操作请求已失效')
       const startId = request.requestId + ':start'
       const startedNow = await this.apply({ ...request, operation: 'start', requestId: startId }, undefined, true)
+      onQuickStart?.()
       const store = new WorldStore(this.worldPath)
       let started: ActivityState
       try {

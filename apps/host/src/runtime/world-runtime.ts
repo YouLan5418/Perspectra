@@ -7,6 +7,7 @@ import { assertServiceRequirements } from '@perspectra/world-pack'
 import { bindNativeGameplay } from '@perspectra/sdk'
 import { createWorldCast } from './world-cast.ts'
 import { preflightGameplay } from './gameplay-preflight.ts'
+import { beginSaveInitialization, finishSaveInitialization, pendingSaveInitialization } from '../save-preflight.ts'
 import { AutonomyRuntime } from './autonomy-runtime.ts'
 import { CommunicationRuntime } from './communication-runtime.ts'
 import {
@@ -103,6 +104,7 @@ import {
   type ExecutionRoundRunner,
   type ReflectionCandidate,
   type WorldExecutionResources,
+  executeWorldRound,
   executeSchedulerRound,
   recordExecutionModelObservation,
   recordExecutionModelAttempt,
@@ -169,6 +171,7 @@ import {
   CharacterRuntimeAvailabilityService,
   PlayerInputJobs,
   readExternalActionSummary,
+  WriterLeaseService,
   WorldStore,
 } from '@perspectra/core/store'
 import { adaptCompiledWorldPack, compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
@@ -181,6 +184,7 @@ import {
   type HostRuntime,
   type HostState,
   type PlayerLine,
+  type PlayerInputProgress,
 } from './http-server.ts'
 import {
   activityTransitionReceipts,
@@ -190,7 +194,7 @@ import {
   SceneClock,
 } from './player-transcript.ts'
 import { DEFAULT_RUNTIME_TUNING, type RuntimeTuning } from './runtime-tuning.ts'
-import { eventWakeupsPerWindow, WorldEventRuntime } from './world-events.ts'
+import { type EventWake, eventWakeupsPerWindow, WorldEventRuntime } from './world-events.ts'
 import { PackModules } from './pack-modules.ts'
 import { CapabilitySession, type CapabilityCatalog, type CapabilityHostWorld } from '../host-capabilities.ts'
 import { ExternalTurnNotAdmitted, type ExternalTurnBlock } from './external-character-control.ts'
@@ -231,6 +235,8 @@ import type {
 export interface WorldHostOptions extends Omit<ModelOptions, 'models' | 'playSettings'> {
   /** Opened as a regeneration candidate; told to plugins through WorldServices. */
   readonly candidate?: boolean
+  /** A candidate may be awaiting its first display before the owner has the instance. */
+  readonly candidateDisplaySignal?: AbortSignal
   readonly models: RuntimeRoleModels
   readonly playSettings?: PlaySettings
   readonly capabilities?: CapabilityCatalog
@@ -293,7 +299,16 @@ export function isV5SourcePackDirectory(packPath: string): boolean {
   }
 }
 
-/** Player submission commits first; ordinary NPC work then uses bounded dynamic dispatch. */
+/** A scoped operation can limit only responses to its own committed observations. */
+interface ResponseLimit {
+  readonly afterSeq: number
+  readonly throughSeq: number
+  readonly allowed: readonly string[]
+}
+
+type ScopedReactions =
+  | { readonly speechListeners: readonly string[] }
+  | { readonly operationResponders: readonly ResponseLimit[] }
 
 /** What one committed player input means for its turn: whether to go on, and whether anyone reacts. */
 interface InputOutcome {
@@ -425,6 +440,7 @@ export class WorldHostCore implements HostRuntime {
   #knowledge!: KnowledgeInstance
   #knowledgeSource: import('@perspectra/sdk').KnowledgeSource | undefined
   #llm!: LlmInstance
+  readonly #displayAbort = new AbortController()
   /** The modules actually in force, which can differ from what was asked for when a scheduler falls back. */
   readonly #modulesInForce: Record<string, { id: string; version: string }[]> = {}
   #eventWakeWindow = false
@@ -503,59 +519,17 @@ export class WorldHostCore implements HostRuntime {
     })
     const cycle = request.openCycle()
     this.#executionCycle = cycle
-    const selected = wake
-    let activationWork: Promise<CharacterTurnResult> | undefined
     try {
       await this.#application.yieldWriter(this.#address)
       await this.#application.withExecutionResources(
         { scope: this.#scope, address: this.#address, signal: request.signal },
         async ({ store, createTurn }) => {
           const turn = this.#turnFactory(path, store, createTurn, true)
-          const characterId = brandId(selected.recipient, 'CharacterId')
-          const activate: Parameters<ExecutionCycleControl['activate']>[1] = async (signal, onProgress) => {
-            let attempts = 0
-            let claimed = false
-            try {
-              claimed = await service.markWake(path, selected.key, 'claimed', signal)
-              if (!claimed)
-                return { status: 'inactive', calls: 0, controlledCommitted: false, publicationCommitted: false }
-              const result = await this.#track(turn()).run(characterId, {
-                signal,
-                onProgress,
-                maxCalls: 2,
-                maxModelCalls: 2,
-                publicationOnly: true,
-                focusObservationSeq: selected.observationSeq,
-                beforeModelCall: () => {
-                  if (attempts >= 2) throw new Error('external idle decision model call limit')
-                  attempts++
-                },
-              })
-              if (result.status === 'abstained' || result.publicationCommitted) {
-                await this.#application.yieldWriter(this.#address)
-                await service.markWake(path, selected.key, 'completed', AbortSignal.timeout(5000))
-                claimed = false
-              }
-              return result
-            } finally {
-              // Only a definitively unstarted model request can be given another opportunity.
-              if (claimed && attempts === 0 && !this.#closing) {
-                await this.#application.yieldWriter(this.#address)
-                await service.markWake(path, selected.key, 'pending', AbortSignal.timeout(5000))
-              }
-            }
-          }
-          await cycle.control.activate(characterId, (signal, onProgress) => {
-            activationWork = activate(signal, onProgress)
-            return activationWork
-          })
+          await this.#activateEventWake(cycle.control, service, path, wake, turn, true)
         },
       )
     } finally {
       try {
-        // Cancellation may resolve the scoped engine wrapper before CharacterTurn releases its actor
-        // guard. Drain our own work (including pending restoration) before a player starts that NPC.
-        await activationWork?.catch(() => {})
         await cycle.completeWithoutSettlement()
         if (!this.#closing) await this.#refresh()
       } finally {
@@ -788,6 +762,7 @@ export class WorldHostCore implements HostRuntime {
   /** The pack's SMS contacts; the rule wraps the core resolver anew for every resolver chain. */
   #autonomyCycle: Record<string, unknown> | undefined
   #autonomyStartedAt: number | undefined
+  readonly #absorbedOpportunities = new Map<CharacterId, number>()
   #statusAutonomyWindow = false
   #attention?: ReturnType<typeof import('../memory-composition.ts').assembleAttention>
   #roundWarnings: string[] = []
@@ -1099,16 +1074,15 @@ export class WorldHostCore implements HostRuntime {
     const modules = PackModules.load(options.packPath, pack, options.capabilities, generated?.statusModules)
     const activitySource = loadActivitySource(options.packPath, pack, generated?.activities)
     const statusSource = loadStatusSource(options.packPath, pack, modules?.sources)
-    const recovered = await preflightGameplay(
-      options.dataDirectory,
-      options.logicalDirectory ?? options.dataDirectory,
-      generated,
-      [
-        ...(options.composition.mechanisms.status ? ['status' as const] : []),
-        ...(options.composition.mechanisms.activities ? ['activities' as const] : []),
-        ...(options.composition.mechanisms.dice ? ['dice' as const] : []),
-      ],
-    )
+    const initializing = !options.candidate && pendingSaveInitialization(options.dataDirectory, pack.packId)
+    const recovered =
+      initializing === 'new'
+        ? undefined
+        : await preflightGameplay(options.dataDirectory, options.logicalDirectory ?? options.dataDirectory, generated, [
+            ...(options.composition.mechanisms.status ? ['status' as const] : []),
+            ...(options.composition.mechanisms.activities ? ['activities' as const] : []),
+            ...(options.composition.mechanisms.dice ? ['dice' as const] : []),
+          ])
     if (
       recovered &&
       generated?.worldEvents?.rules.some(rule => rule.crossesPackTime) &&
@@ -1163,6 +1137,7 @@ export class WorldHostCore implements HostRuntime {
         scheduler: () => runtime.#openScheduler(),
         characterLoop: () => runtime.#openCharacterLoop(),
       }
+      if (!options.candidate && !recovered && !initializing) beginSaveInitialization(options.dataDirectory, pack.packId)
       for (const service of officialWorldOrder) await open[service]()
       runtime.#packHash = pack.packHash
       runtime.#actionLabels = Object.fromEntries(
@@ -1213,20 +1188,14 @@ export class WorldHostCore implements HostRuntime {
           if ('statusKey' in trigger && !declaredStatusKeys.has(trigger.statusKey))
             throw new TypeError('自主触发引用了未声明的状态：' + trigger.statusKey)
       if (modules && status) modules.describe(status)
-      if (recovered) status?.validateRecovered(recovered.events)
-      runtime.#application.activate(compiled)
-      runtime.#execution = await runtime.#application.createExecutionEngine({
-        scope: runtime.#scope,
-        address: runtime.#address,
-        callbacks: runtime.#callbackErrors,
-      })
-      runtime.#runtimeCurrent = await runtime.#application.withExecutionResources(
-        { scope: runtime.#scope, address: runtime.#address },
-        async ({ store }) => {
-          runtime.#settlementBoundary = store.settlementBoundary(runtime.#address)
-          return store.runtimeGuard(runtime.#address, runtime.#scope.signal)
-        },
-      )
+      // On a marked first open, native and legacy state can be two separate commits. ensureInitial below
+      // validates their combined snapshot, including any already committed native keys.
+      if (recovered && initializing === 'activated' && recovered.manifest.contentPack?.packHash !== pack.packHash)
+        throw new Error('初始化中的世界须使用创建时的世界包。')
+      if (recovered && !initializing) status?.validateRecovered(recovered.events)
+      for (const trigger of runtime.#reflectionConfig.triggers)
+        if (trigger.kind === 'beat' && !runtime.#pacing?.beats.includes(trigger.key!))
+          throw new TypeError('认知反思引用了未声明的剧情节拍：' + trigger.key)
       runtime.#gameplay.modules = modules
       if (modules) {
         const scope: CapabilityHostWorld = {
@@ -1259,6 +1228,22 @@ export class WorldHostCore implements HostRuntime {
         modules.bind(status!, runtime.#capabilities!)
         status!.externalActions = modules
       }
+      // Persist the exact data owners before Genesis, after required devices have opened.
+      const firstOpen = !options.candidate && !recovered
+      if (firstOpen) writePluginSet(options.logicalDirectory ?? options.dataDirectory, runtime.#pluginSet())
+      runtime.#application.activate(compiled)
+      runtime.#execution = await runtime.#application.createExecutionEngine({
+        scope: runtime.#scope,
+        address: runtime.#address,
+        callbacks: runtime.#callbackErrors,
+      })
+      runtime.#runtimeCurrent = await runtime.#application.withExecutionResources(
+        { scope: runtime.#scope, address: runtime.#address },
+        async ({ store }) => {
+          runtime.#settlementBoundary = store.settlementBoundary(runtime.#address)
+          return store.runtimeGuard(runtime.#address, runtime.#scope.signal)
+        },
+      )
       if (generated?.gameplay.length) {
         const communication = runtime.#gameplay.communication
         const native = await createGameplayRuntime(runtime.#application, {
@@ -1293,7 +1278,7 @@ export class WorldHostCore implements HostRuntime {
             : {}),
           rollDice: expression => {
             if (!runtime.#dice) throw new TypeError('当前组合没有骰子机制')
-            return runtime.#dice.roll(expression, () => runtime.#gameplay.activity!.drawRandom())
+            return runtime.#dice.roll(expression, runtime.#drawRandom)
           },
         })
         runtime.#gameplay.native = native
@@ -1313,6 +1298,7 @@ export class WorldHostCore implements HostRuntime {
         runtime.#playerId,
         generated?.gameplay.flatMap(def => def.states?.map(state => state.key) ?? []) ?? [],
       )
+      if (initializing || firstOpen) finishSaveInitialization(options.dataDirectory)
       const activityRuntime =
         runtime.#activities === undefined
           ? undefined
@@ -1331,6 +1317,7 @@ export class WorldHostCore implements HostRuntime {
                 activitySource?.eventTables.includes(key)
                   ? (actor, through) => runtime.#worldEvents?.witnessedRules(actor, through) ?? []
                   : undefined,
+              runtime.#drawRandom,
             )
       runtime.#gameplay.activity =
         activityRuntime === undefined
@@ -1353,6 +1340,7 @@ export class WorldHostCore implements HostRuntime {
           runtime.#pacing.worldEvents?.length)
           ? new PacingRuntime({
               mechanism: runtime.#pacing,
+              drawRandom: runtime.#drawRandom,
               worldPath: resolve(runtime.#dataDirectory, 'world.sqlite'),
               address: runtime.#address,
               playerId: String(runtime.#playerId),
@@ -1361,9 +1349,6 @@ export class WorldHostCore implements HostRuntime {
               ...(runtime.#gameplay.native ? { nativeTruth: events => runtime.#gameplay.native!.truth(events) } : {}),
             })
           : undefined
-      for (const trigger of runtime.#reflectionConfig.triggers)
-        if (trigger.kind === 'beat' && !runtime.#pacing?.beats.includes(trigger.key!))
-          throw new TypeError('认知反思引用了未声明的剧情节拍：' + trigger.key)
       if (runtime.#gameplay.pacing)
         runtime.#pacingEnabled =
           options.pacingEnabled ?? readPacingPreference(options.logicalDirectory ?? options.dataDirectory)
@@ -1452,13 +1437,14 @@ export class WorldHostCore implements HostRuntime {
         await runtime.#gameplay.activity?.recoverNestedReturn(() => runtime.#application.yieldWriter(runtime.#address))
       )
         await runtime.#refresh()
+      runtime.#activityStepLimit = runtime.#gameplay.activity?.hasPendingStepAtLimit() ?? false
       if (
         options.storyNodes &&
         runtime.supportsHistoryRestore() &&
         readStoryNodes(options.logicalDirectory ?? options.dataDirectory).length === 0
       )
         await runtime.saveNode('首次保存节点')
-      runtime.#notePluginSet()
+      runtime.#notePluginSet(firstOpen)
       runtime.#pluginsReady = true
       runtime.#scheduleExternalIdle()
       if (runtime.#reflectionConfig.triggers.length || runtime.#decisions.some(decision => decision.committed)) {
@@ -1646,7 +1632,7 @@ export class WorldHostCore implements HostRuntime {
    * One player turn. A caller that is retrying an input the world already recorded passes that input's own
    * key: the store is idempotent by key, so the retry completes the queued input instead of adding another.
    */
-  async submit(text: string, idempotencyKey?: string, onCommitted?: () => void): Promise<HostState> {
+  async submit(text: string, idempotencyKey?: string, onCommitted?: PlayerInputProgress): Promise<HostState> {
     return this.turn([text], idempotencyKey, onCommitted)
   }
 
@@ -1657,10 +1643,18 @@ export class WorldHostCore implements HostRuntime {
    * committed still gets its reactions. No inputs is waiting: the round passes, then those who act on their
    * own get their turn.
    */
-  async turn(inputs: readonly string[], idempotencyKey?: string, onCommitted?: () => void): Promise<HostState> {
+  async turn(
+    inputs: readonly string[],
+    idempotencyKey?: string,
+    onCommitted?: PlayerInputProgress,
+  ): Promise<HostState> {
     return WorldStore.withEventReadCache(() => this.#turn(inputs, idempotencyKey, onCommitted))
   }
-  async #turn(inputs: readonly string[], idempotencyKey?: string, onCommitted?: () => void): Promise<HostState> {
+  async #turn(
+    inputs: readonly string[],
+    idempotencyKey?: string,
+    onCommitted?: PlayerInputProgress,
+  ): Promise<HostState> {
     if (this.#externalIdleAbort) await this.#preemptExternalIdle()
     if (this.#busy || this.#escaping || this.#closing) throw new HostBusyError('请等待当前行动完成。')
     if (this.#paused) {
@@ -1683,47 +1677,81 @@ export class WorldHostCore implements HostRuntime {
     this.#notice = ''
     this.#activationCycle = undefined
     const base = idempotencyKey ?? (inActivity ? randomUUID() : `web-playtest:${randomUUID()}`)
+    let compositeStart: number | undefined
     let failed = false
     try {
       this.#rootBeforeSeq = (await this.#application.head(this.#address)).headSeq
+      if (inputs.length > 1) compositeStart = this.#rootBeforeSeq
       if (!inputs.length) {
         await this.#endStatusRound(true)
         this.#clockWindowStart = this.#rootBeforeSeq
       }
       let react = !inputs.length
-      let speechListeners: readonly string[] = []
-      let operationResponders: readonly string[] | undefined
+      const speechListeners = new Set<string>()
+      const operationResponders: ResponseLimit[] = []
       const notices: string[] = []
+      let committed = false
+      let stepHead = this.#rootBeforeSeq
+      const recordHead = () => {
+        stepHead = this.#refreshStore.head(this.#address).headSeq
+        if (!committed && stepHead > this.#rootBeforeSeq) {
+          committed = true
+          onCommitted?.()
+        }
+      }
+      if (!inputs.length) {
+        recordHead()
+        onCommitted?.step?.(0, committed ? 'committed' : 'rejected')
+      }
       for (const [index, text] of inputs.entries()) {
+        const key = inputs.length === 1 ? base : `${base}:${index}`
         let outcome: InputOutcome
+        onCommitted?.step?.(index, 'unknown')
         try {
-          outcome = await this.#commitInput(text, inputs.length === 1 ? base : `${base}:${index}`, inActivity)
+          outcome = await this.#commitInput(text, key, inActivity)
         } catch (error: unknown) {
-          // A rule refusing a later input ends the turn here; the first input's refusal stays an error.
-          if (index === 0 || !(error instanceof TypeError || error instanceof RangeError)) throw error
+          const refused = error instanceof TypeError || error instanceof RangeError
+          const actual = await this.#committedInput(key, text, inActivity, stepHead)
+          const status = actual ?? (refused ? 'rejected' : 'unknown')
+          onCommitted?.step?.(index, status)
+          if (actual !== undefined) recordHead()
+          if (status === 'committed' || (committed && !refused))
+            this.#notice = '本轮已有步骤提交，请查看结果，不要整次重发。'
+          // A rule refusal can stop a composite turn. Never hide a failure after a commit.
+          if (index === 0 || !refused || actual !== undefined) throw error
           notices.push(error.message)
           break
         }
+        const afterSeq = stepHead
+        onCommitted?.step?.(index, outcome.accepted ? 'committed' : 'rejected')
+        recordHead()
         if (outcome.accepted) this.#clockWindowStart = this.#rootBeforeSeq
         react ||= outcome.react
-        if (outcome.react && inputs.length === 1 && this.#generated?.responders && text.startsWith('/act interact ')) {
+        if (outcome.react && this.#generated?.responders && text.startsWith('/act interact ')) {
           const id = JSON.parse(text.slice('/act interact '.length))?.definitionRef?.id
           if (typeof id === 'string' && Object.hasOwn(this.#generated.responders, id))
-            operationResponders = outcome.accepted ? this.#generated.responders[id] : []
+            operationResponders.push({
+              afterSeq,
+              throughSeq: stepHead,
+              allowed: outcome.accepted ? this.#generated.responders[id]! : [],
+            })
         }
-        if (inputs.length === 1 && outcome.speechListeners) speechListeners = outcome.speechListeners
+        for (const id of outcome.speechListeners ?? []) speechListeners.add(id)
         if (outcome.notice !== undefined) notices.push(outcome.notice)
         if (!outcome.accepted) break
       }
-      const committed = (await this.#application.head(this.#address)).headSeq > this.#rootBeforeSeq
-      if (committed) onCommitted?.()
+      if (compositeStart !== undefined && !this.#gameplay.status) {
+        // Without a status hook, world events and pacing must already see one turn.
+        await this.#recordCompositeTurn(compositeStart)
+        compositeStart = undefined
+      }
       this.#cycleSettlementEnabled = committed || !inputs.length
       if (react) {
         await this.#refresh()
         await this.#activateCharacters(
-          speechListeners.length
-            ? { speechListeners }
-            : operationResponders
+          speechListeners.size
+            ? { speechListeners: [...speechListeners] }
+            : operationResponders.length
               ? { operationResponders }
               : inActivity
                 ? 'activity'
@@ -1740,10 +1768,40 @@ export class WorldHostCore implements HostRuntime {
       try {
         await (failed ? this.#refresh().catch(() => {}) : this.#refresh())
       } finally {
-        await this.#endWork()
+        await this.#endWork(compositeStart)
       }
     }
     return this.state()
+  }
+
+  /** An exception can follow the SQLite commit but precede completion of the inbox job.
+   * Match this exact transaction or player round, never an unrelated advance of the world head. */
+  async #committedInput(key: string, text: string, inActivity: boolean, afterSeq: number) {
+    const store = this.#refreshStore
+    const head = store.head(this.#address).headSeq
+    if (head <= afterSeq) return
+    const route = text.startsWith('/message ')
+      ? 'message:'
+      : inActivity
+        ? 'activity-world:'
+        : text.startsWith('/status ')
+          ? 'status:'
+          : undefined
+    if (route) {
+      const tx = brandId(route + key, 'TransactionId')
+      const record = store.committedRound(this.#address, tx)
+      if (!record || record.headSeq <= afterSeq) return
+      const status = store.readRoundAuthority(this.#address, tx)?.authority.status
+      return status === 'accepted' ? 'committed' : status === 'rejected' ? 'rejected' : undefined
+    }
+    const round = await this.#application.roundStatus(this.#address, { idempotencyKey: key })
+    if (!round) return
+    for (const event of store.readEventsRange(this.#address, afterSeq, head, ['action.resolved'])) {
+      const data = event.data as WorldJsonObject
+      if (data.roundId === round.roundId && data.actorId === this.#playerId && data.sourceRole === 'player')
+        return data.accepted === true ? 'committed' : 'rejected'
+    }
+    return undefined
   }
 
   /** Commits one input without letting anyone react. `accepted` is false when the world refused or never took it. */
@@ -1823,12 +1881,13 @@ export class WorldHostCore implements HostRuntime {
     this.#allowInterruption = false
     this.#autonomyCycle = undefined
     this.#autonomyStartedAt = undefined
+    this.#absorbedOpportunities.clear()
     this.#roundWarnings = []
     this.#cyclePlayerTurn = false
     this.#statusSettledBeforeReactions = false
     this.#statusRoundError = undefined
     this.#retryClockOnly = false
-    this.#activityStepLimit = false
+    if (kind !== 'maintenance') this.#activityStepLimit = false
     this.#clockWindowStart = undefined
     this.#cycleSettlementEnabled = kind === 'character'
     const contacts = this.#habitContacts
@@ -1888,7 +1947,49 @@ export class WorldHostCore implements HostRuntime {
       this.#finishWork = done
     })
   }
-  async #endWork(): Promise<void> {
+  /** Group the actual player transactions while their request boundary is known.
+   * Successful status hooks already record this round. They may fail or be absent. */
+  async #recordCompositeTurn(start: number): Promise<void> {
+    const cycleId = this.#executionCycle!.cycleId
+    const address = this.#address
+    const rows = this.#refreshStore.readEventsRange(address, start, this.#refreshStore.head(address).headSeq, [
+      'action.resolved',
+      'status.updated',
+    ])
+    const transactions = new Set<string>()
+    for (const row of rows) {
+      const data = row.data as WorldJsonObject
+      if (row.eventType === 'status.updated' && (data.source as WorldJsonObject).kind === 'round') return
+      if (row.eventType === 'action.resolved' && data.sourceRole === 'player') transactions.add(row.transactionId)
+    }
+    if (transactions.size < 2) return
+    await this.#application.withExecutionResources({ scope: this.#scope, address }, async ({ store }) => {
+      const leases = new WriterLeaseService(resolve(this.#dataDirectory, 'world.sqlite'))
+      try {
+        await executeWorldRound(
+          { store, leases, address, owner: 'player-turn:' + cycleId, signal: this.#scope.signal },
+          snapshot => {
+            const { round, turnCommits } = playerRoundNumber(snapshot.events, start, false)
+            if (turnCommits < 2) return undefined
+            return {
+              events: [
+                {
+                  eventType: 'status.updated',
+                  eventVersion: 1,
+                  data: { source: { kind: 'round', round }, changes: [], reveals: [] },
+                },
+              ],
+              authority: { source: 'player-turn', cycleId, transactions: [...transactions] },
+            }
+          },
+        )
+      } finally {
+        leases.close()
+      }
+    })
+  }
+
+  async #endWork(compositeStart?: number): Promise<void> {
     try {
       if (this.#savingNode) this.#executionControl?.observe('interrupted')
       const cycle = this.#executionCycle
@@ -1898,7 +1999,8 @@ export class WorldHostCore implements HostRuntime {
       const statusAutonomy = this.#statusAutonomyWindow && (this.#cycleSettlementEnabled || this.#retryClockOnly)
       const wakeEvents =
         !this.#activityStepLimit && this.#eventWakeWindow && (this.#cycleSettlementEnabled || this.#retryClockOnly)
-      const result = await cycle?.completeScheduled(
+      let wakeDelivery: Promise<void> | undefined
+      const settled = cycle?.completeScheduled(
         { scheduler: this.#scheduler, pluginId: this.#options.plugins!.scheduler!.id, context: this.#schedulerContext },
         async (afterSeq, runRound) => {
           const priorNotice = this.#notice,
@@ -1921,7 +2023,10 @@ export class WorldHostCore implements HostRuntime {
         },
         wakeEvents || statusAutonomy || habits || (reflectionStart !== undefined && this.#cycleSettlementEnabled)
           ? async control => {
-              if (wakeEvents) await this.#deliverWorldEventWakes(control)
+              if (wakeEvents) {
+                wakeDelivery = this.#deliverWorldEventWakes(control)
+                await wakeDelivery
+              }
               if (statusAutonomy) await this.#runStatusAutonomy(statusAutonomyStart, control)
               if (habits && this.#runtimeCurrent() && !control.signal.aborted) {
                 const committed = await this.#application.settleHabits({
@@ -1961,6 +2066,18 @@ export class WorldHostCore implements HostRuntime {
             }
           : undefined,
       )
+      // Drain any preempted claim before updating the view, even if its actor threw.
+      const result = await settled
+        ?.finally(() => wakeDelivery)
+        .finally(async () => {
+          if (this.#closing || this.#escaping || !this.#runtimeCurrent()) return
+          // An earlier hook can commit even when a later one fails before the normal refresh.
+          try {
+            if (compositeStart !== undefined) await this.#recordCompositeTurn(compositeStart)
+          } finally {
+            if (this.#debug.headSeq !== this.#refreshStore.head(this.#address).headSeq) await this.#refresh()
+          }
+        })
       if (result?.status === 'failed' && !this.#error) {
         this.#error = true
         this.#notice = '本次执行周期失败；已提交事实保留，未完成的操作和后续处理已停止。'
@@ -2012,10 +2129,10 @@ export class WorldHostCore implements HostRuntime {
     this.#finishWork = undefined
     this.#scheduleExternalIdle()
   }
-  async activityAction(request: ActivityRequest, onCommitted?: () => void): Promise<HostState> {
+  async activityAction(request: ActivityRequest, onCommitted?: PlayerInputProgress): Promise<HostState> {
     return WorldStore.withEventReadCache(() => this.#activityAction(request, onCommitted))
   }
-  async #activityAction(request: ActivityRequest, onCommitted?: () => void): Promise<HostState> {
+  async #activityAction(request: ActivityRequest, onCommitted?: PlayerInputProgress): Promise<HostState> {
     if (this.#externalIdleAbort) await this.#preemptExternalIdle()
     if (this.#busy || this.#escaping || this.#closing) throw new HostBusyError('请等待当前处理完成，或使用逃生按钮。')
     if (this.#paused) throw new TypeError('请先恢复 NPC，或使用逃生按钮。')
@@ -2025,10 +2142,39 @@ export class WorldHostCore implements HostRuntime {
     try {
       this.#rootBeforeSeq = (await this.#application.head(this.#address)).headSeq
       await this.#application.yieldWriter(this.#address)
-      const changed = await this.#gameplay.activity.apply(request)
+      let index = 0
+      onCommitted?.step?.(index, 'unknown')
+      let changed: boolean
+      try {
+        changed = await this.#gameplay.activity.apply(request, () => {
+          onCommitted?.step?.(index, 'committed')
+          index++
+          onCommitted?.step?.(index, 'unknown')
+        })
+      } catch (error) {
+        const updates = this.#refreshStore.readEventsRange(
+          this.#address,
+          this.#rootBeforeSeq,
+          this.#refreshStore.head(this.#address).headSeq,
+          ['activity.updated'],
+        )
+        const has = (id: string) => updates.some(event => (event.data as WorldJsonObject).requestId === id)
+        const started = has(request.requestId + ':start')
+        const applied = has(request.requestId)
+        if (started) onCommitted?.step?.(0, 'committed')
+        if (applied) onCommitted?.step?.(index, 'committed')
+        else if ((!started || index > 0) && (error instanceof TypeError || error instanceof RangeError))
+          onCommitted?.step?.(index, 'rejected')
+        if (started || applied) {
+          onCommitted?.()
+          this.#notice = '已有游戏操作提交，请查看结果，不要整次重发。'
+        }
+        throw error
+      }
       const committed = (await this.#application.head(this.#address)).headSeq > this.#rootBeforeSeq
       this.#cycleSettlementEnabled = changed && committed
       this.#retryClockOnly = changed && !committed && request.operation === 'retry'
+      onCommitted?.step?.(index, 'committed')
       if (committed) onCommitted?.()
       this.#notice = changed ? '游戏操作已提交。' : '已返回原提交结果，没有再次执行。'
       if (changed) {
@@ -2267,7 +2413,7 @@ export class WorldHostCore implements HostRuntime {
     occurrenceId: string,
     operation: BoardOperation,
     beforeCommit?: () => void,
-    onCommitted?: () => void,
+    onCommitted?: PlayerInputProgress,
   ) {
     if (this.#externalIdleAbort) await this.#preemptExternalIdle()
     if (this.#busy || this.#closing || this.#paused || this.#savingNode || this.#escaping)
@@ -2278,14 +2424,33 @@ export class WorldHostCore implements HostRuntime {
     this.#occupyHost()
     try {
       await this.#application.yieldWriter(this.#address)
-      await this.#worldEvents.applyBoardAction(
-        resolve(this.#dataDirectory, 'world.sqlite'),
-        this.#playerId,
-        occurrenceId,
-        operation,
-        beforeCommit,
-      )
-      onCommitted?.()
+      onCommitted?.step?.(0, 'unknown')
+      const owner = 'notice-board:' + randomUUID()
+      const accepted = () => {
+        onCommitted?.step?.(0, 'committed')
+        onCommitted?.()
+      }
+      try {
+        await this.#worldEvents.applyBoardAction(
+          resolve(this.#dataDirectory, 'world.sqlite'),
+          this.#playerId,
+          occurrenceId,
+          operation,
+          owner,
+          beforeCommit,
+        )
+      } catch (error) {
+        // This command can commit without a player action event. Only its own
+        // committed round proves that the board advanced before the exception.
+        if (this.#refreshStore.committedRound(this.#address, brandId(owner, 'TransactionId'))) {
+          accepted()
+          this.#error = true
+          this.#notice = '告示操作已提交，请查看当前结果，不要重复提交。'
+          await this.#refresh()
+        } else if (error instanceof TypeError || error instanceof RangeError) onCommitted?.step?.(0, 'rejected')
+        throw error
+      }
+      accepted()
       this.#error = false
       this.#notice = operation === 'read' ? '已查看告示。' : operation === 'enroll' ? '已报名。' : '已放弃报名。'
       await this.#refresh()
@@ -2336,9 +2501,18 @@ export class WorldHostCore implements HostRuntime {
       store.close()
     }
   }
+  // Native operations, activity initialization and pacing share one ordered sequence of draws,
+  // even when the pack declares no foreground activities.
+  #draws: number[] = []
+  #replay: readonly number[] = []
+  readonly #drawRandom = () => {
+    const value = this.#replay[this.#draws.length] ?? Math.random()
+    this.#draws.push(value)
+    return value
+  }
   beginRoundRandom(values?: readonly number[]): void {
-    this.#gameplay.activity?.beginRoundRandom(values)
-    this.#gameplay.pacing?.beginRoundRandom(values)
+    this.#draws = []
+    this.#replay = values ?? []
   }
   get pacingEnabled(): boolean {
     return this.#pacingEnabled
@@ -2357,18 +2531,27 @@ export class WorldHostCore implements HostRuntime {
     return this.#gameplay.pacing?.lastDecision ?? null
   }
   roundRandom(): number[] {
-    return this.#gameplay.activity?.roundRandom() ?? this.#gameplay.pacing?.roundRandom() ?? []
+    return [...this.#draws]
   }
   holdCognition(): void {
     clearTimeout(this.#prepareTimer)
     this.#roundHolds++
     this.#externalIdleAbort?.abort()
-    this.#memory?.holdInstallation?.()
+    try {
+      this.#memory?.holdInstallation?.()
+    } catch (error) {
+      this.#roundHolds--
+      this.#scheduleExternalIdle()
+      throw error
+    }
   }
   releaseCognition(): void {
     this.#roundHolds = Math.max(0, this.#roundHolds - 1)
-    this.#memory?.releaseInstallation?.()
-    this.#scheduleExternalIdle()
+    try {
+      this.#memory?.releaseInstallation?.()
+    } finally {
+      this.#scheduleExternalIdle()
+    }
   }
   #track(turn: ActivationTurn): ActivationTurn {
     return {
@@ -2396,6 +2579,11 @@ export class WorldHostCore implements HostRuntime {
   }
   beginPlayerInput() {
     return this.#offscene.beginInput()
+  }
+  /** Only permanent close or discarding a candidate may interrupt display across turns. */
+  abortForClose(): void {
+    this.#displayAbort.abort()
+    this.abortWork()
   }
   abortWork(nextPlayerInput = false): void {
     if (nextPlayerInput) this.#offscene.interrupt()
@@ -2510,7 +2698,7 @@ export class WorldHostCore implements HostRuntime {
     action: HostAction,
     _line?: PlayerLine,
     idempotencyKey?: string,
-    onCommitted?: () => void,
+    onCommitted?: PlayerInputProgress,
   ): Promise<HostState> {
     const board = boardCommand(action, _line)
     if (board) {
@@ -2525,7 +2713,7 @@ export class WorldHostCore implements HostRuntime {
     const handoff = handoffRequest(action, idempotencyKey)
     if (handoff) {
       if (_line) throw new TypeError('接力不能附带发言')
-      return this.activityAction(handoff)
+      return this.activityAction(handoff, onCommitted)
     }
     if (isWait(action)) return this.turn([], idempotencyKey, onCommitted)
     if (
@@ -2538,14 +2726,17 @@ export class WorldHostCore implements HostRuntime {
         ?.find(view => view.activityKey === action.parameters.activityKey)
       if (!current || !(current.quickOperations as WorldJsonObject[] | undefined)?.some(op => op.id === operation))
         throw new TypeError('活动入口已失效，请刷新')
-      return this.activityAction({
-        activityKey: String(current.activityKey),
-        activityId: null,
-        revision: 0,
-        operation,
-        parameters: {},
-        requestId: randomUUID(),
-      })
+      return this.activityAction(
+        {
+          activityKey: String(current.activityKey),
+          activityId: null,
+          revision: 0,
+          operation,
+          parameters: {},
+          requestId: idempotencyKey ?? randomUUID(),
+        },
+        onCommitted,
+      )
     }
     if (
       action.actionType === 'interact' &&
@@ -2578,14 +2769,17 @@ export class WorldHostCore implements HostRuntime {
         (!startParameters || typeof startParameters !== 'object' || Array.isArray(startParameters))
       )
         throw new TypeError('开始参数无效')
-      return this.activityAction({
-        activityKey: String(current.activityKey),
-        activityId: operation === 'start' ? null : String(current.id),
-        revision: operation === 'start' ? 0 : Number(current.revision),
-        operation,
-        parameters: (startParameters as WorldJsonObject | undefined) ?? {},
-        requestId: randomUUID(),
-      })
+      return this.activityAction(
+        {
+          activityKey: String(current.activityKey),
+          activityId: operation === 'start' ? null : String(current.id),
+          revision: operation === 'start' ? 0 : Number(current.revision),
+          operation,
+          parameters: (startParameters as WorldJsonObject | undefined) ?? {},
+          requestId: idempotencyKey ?? randomUUID(),
+        },
+        onCommitted,
+      )
     }
     return this.submit(actionText(action), idempotencyKey, onCommitted)
   }
@@ -2639,6 +2833,7 @@ export class WorldHostCore implements HostRuntime {
 
   async #close(): Promise<void> {
     this.#closing = true
+    this.#displayAbort.abort()
     this.#offscene.clear()
     clearTimeout(this.#prepareTimer)
     if (this.#preparing) await this.#preparing
@@ -2709,11 +2904,7 @@ export class WorldHostCore implements HostRuntime {
   }
 
   async #activateCharacters(
-    source:
-      | 'scene'
-      | 'activity'
-      | { speechListeners: readonly string[] }
-      | { operationResponders: readonly string[] } = 'scene',
+    source: 'scene' | 'activity' | ScopedReactions = 'scene',
     requestedCharacter?: CharacterId,
     requestSignal?: AbortSignal,
     runRound: ExecutionRoundRunner = round => this.#scheduleRound(round),
@@ -2840,10 +3031,9 @@ export class WorldHostCore implements HostRuntime {
             const counts = new Map<CharacterId, number>()
             const beforeReactions = store.head(this.#address).headSeq
             if (typeof source === 'object' && !activity) {
-              const aside = 'speechListeners' in source
-              const eligible = aside ? (active?.game.active ? source.speechListeners : []) : source.operationResponders
-              if (eligible.length) {
-                const replies = await this.#runSceneReactions(store, turn, [], [], active, runRound, eligible, aside)
+              if (!('speechListeners' in source) || active?.game.active) {
+                const replies = await this.#runSceneReactions(store, turn, [], [], active, runRound, source)
+                this.#recordAbsorption(due, replies)
                 for (const { characterId } of replies) counts.set(characterId, (counts.get(characterId) ?? 0) + 1)
               }
             }
@@ -2899,6 +3089,75 @@ export class WorldHostCore implements HostRuntime {
     return active.length > 0 && active.every(row => (row.data as WorldJsonObject).sceneReaction === false)
   }
 
+  /** Both ordinary and idle decisions own one durable claim. An aborted execution wrapper
+   * can finish before its local actor exits. Drain the latter before reopening player admission. */
+  async #activateEventWake(
+    control: ExecutionCycleControl,
+    service: WorldEventRuntime,
+    path: string,
+    wake: EventWake,
+    turn: () => CharacterTurn,
+    idle: boolean,
+  ) {
+    const id = brandId(wake.recipient, 'CharacterId')
+    const claim = 'event-decision:' + randomUUID()
+    let work: Promise<CharacterTurnResult> | undefined
+    let lifetime: AbortSignal | undefined
+    const activate: Parameters<ExecutionCycleControl['activate']>[1] = async (signal, onProgress) => {
+      if (!(await service.markWake(path, wake.key, 'claimed', signal, claim)))
+        return { status: 'inactive', calls: 0, controlledCommitted: false, publicationCommitted: false }
+      let attempts = 0
+      let effect = false
+      let completed = false
+      try {
+        signal.throwIfAborted()
+        const result = await this.#track(turn()).run(id, {
+          signal,
+          maxCalls: 2,
+          maxModelCalls: 2,
+          ...(idle && { publicationOnly: true }),
+          focusObservationSeq: wake.observationSeq,
+          beforeModelCall: () => {
+            if (attempts >= 2) throw new Error('event decision model call limit')
+            attempts++
+          },
+          onProgress: value => {
+            effect ||= value.controlledCommitted || value.publicationCommitted
+            onProgress(value)
+          },
+          onCommitted: () => {
+            effect = true
+          },
+        })
+        effect ||= result.controlledCommitted || result.publicationCommitted || Boolean(result.mindOpsCommitted)
+        completed =
+          result.status === 'abstained' ||
+          (idle ? result.publicationCommitted : result.status === 'published' || result.controlledCommitted)
+        if (!completed && (effect || attempts > 0))
+          console.warn('[worldEvents] unconfirmed character decision; automatic retry withheld')
+        return result
+      } finally {
+        // A failed claim acknowledgement is already outside this block. Never requeue
+        // uncertain dispatches, committed effects or a failed completion acknowledgement.
+        if (completed || (!attempts && !effect)) {
+          await this.#application.yieldWriter(this.#address)
+          await service.markWake(path, wake.key, completed ? 'completed' : 'pending', AbortSignal.timeout(5000), claim)
+        }
+      }
+    }
+    const activation = await control.activate(id, (signal, onProgress) => {
+      lifetime = signal
+      work = activate(signal, onProgress)
+      return work
+    })
+    try {
+      await work
+    } catch (error) {
+      if (!lifetime?.aborted || error !== lifetime.reason) throw error
+    }
+    return activation
+  }
+
   /** A separate bounded allowance in the same execution cycle. Pending promises come only
    * from committed facts on the selected branch, including a previous incomplete settlement. */
   async #deliverWorldEventWakes(control: ExecutionCycleControl): Promise<void> {
@@ -2919,30 +3178,7 @@ export class WorldHostCore implements HostRuntime {
           if (active?.game.active && active.participants.includes(id)) continue
           if (currentCharacterLifecycle(store.readEvents(this.#address), id) !== 'active') continue
           reserved++
-          const activation = await control.activate(id, async (signal, onProgress) => {
-            if (!(await service.markWake(path, wake.key, 'claimed', signal)))
-              return { status: 'inactive', calls: 0, controlledCommitted: false, publicationCommitted: false }
-            let attempts = 0
-            const result = await this.#track(turn()).run(id, {
-              signal,
-              onProgress,
-              maxCalls: 2,
-              maxModelCalls: 2,
-              focusObservationSeq: wake.observationSeq,
-              beforeModelCall: () => {
-                if (attempts >= 2) throw new Error('event decision model call limit')
-                attempts++
-              },
-            })
-            if (result.status === 'abstained' || result.status === 'published' || result.controlledCommitted) {
-              await service.markWake(path, wake.key, 'completed', signal)
-            } else if (attempts === 0 && !result.publicationCommitted) {
-              await service.markWake(path, wake.key, 'pending', signal)
-            } else {
-              console.warn('[worldEvents] unconfirmed character decision; automatic retry withheld')
-            }
-            return result
-          })
+          const activation = await this.#activateEventWake(control, service, path, wake, turn, false)
           if (
             activation.status === 'failed' ||
             activation.status === 'interrupted' ||
@@ -2952,7 +3188,7 @@ export class WorldHostCore implements HostRuntime {
         }
       },
     )
-    await this.#refresh()
+    if (!control.signal.aborted) await this.#refresh()
   }
 
   /** Every opportunity uses the same rules, context projection and bound CharacterTurn. */
@@ -3059,9 +3295,10 @@ export class WorldHostCore implements HostRuntime {
     extraWakeups: readonly WakeupSource[],
     active: ReturnType<ActivitiesRuntime['current']> | undefined,
     runRound: ExecutionRoundRunner,
-    eligible?: readonly string[],
-    expressionOnly = true,
+    scope?: ScopedReactions,
   ) {
+    const listeners = scope && 'speechListeners' in scope ? scope.speechListeners : undefined
+    let eligible = listeners
     const controller = this.#continuationController!
     const dynamic =
       !this.#options.serialScheduling && !this.#gameplay.activity?.current()?.game.active && !this.#serialDecisions
@@ -3072,52 +3309,69 @@ export class WorldHostCore implements HostRuntime {
       ...extraWakeups,
     ]
     const started = performance.now()
-    const { autonomy, ...cycle } = await runRound(
-      createSchedulerRound({
-        store,
-        address: this.#address,
-        turn: this.#track(
-          eligible && expressionOnly
-            ? { run: (id, options) => turn.run(id, { ...options, expressionOnly: true }) }
-            : turn,
-        ),
-        ...(eligible && {
-          validateTurn: (id: CharacterId) => {
-            if (!eligible.includes(id)) throw new TypeError('这名角色不在本次交互的回应范围内')
-          },
-        }),
-        afterSeq: this.#rootBeforeSeq,
-        ...(this.#habitContacts && { contacts: this.#habitContacts }),
-        characterIds: this.#characterIds.filter(id =>
-          eligible ? eligible.includes(id) : !active?.game.active || !active.participants.includes(id),
-        ),
-        signal: controller.signal,
-        presentCharacterIds: () =>
-          (this.#currentScene?.recipients ?? []).map(person => brandId(person.id, 'CharacterId')),
-        allowConcurrent: dynamic,
-        locationId: (id: CharacterId) => currentLocation(store.readEvents(this.#address), id) ?? null,
-        ...(wakeupSources.length > 0
-          ? {
-              wakeupSources,
-              onWakeupWarning: fault => this.#reportWakeupWarning(fault),
-              isCoreError: error => this.#callbackErrors.has(error),
-              opportunityLimits: {
-                staged: this.#options.stagedAutonomy === true,
-                maximumNpcCalls: this.#playSettings.autonomyNpcCalls,
-                deadlineSeconds: this.#playSettings.autonomyDeadlineSeconds,
-                reactionLimits: {
-                  maximumWaves: this.#playSettings.autonomyReactionWaves,
-                  maximumNpcCalls: this.#playSettings.autonomyReactionCalls,
-                  maximumCallsPerCharacter: this.#playSettings.maximumCallsPerCharacter,
-                  reactionDeadlineSeconds: this.#playSettings.autonomyDeadlineSeconds,
-                },
-              },
-            }
-          : {}),
-        limits: this.#tuning,
-        world: this.#worldReader(),
+    const scene = createSchedulerRound({
+      store,
+      address: this.#address,
+      turn: this.#track(
+        listeners ? { run: (id, options) => turn.run(id, { ...options, expressionOnly: true }) } : turn,
+      ),
+      ...(scope && {
+        validateTurn: (id: CharacterId) => {
+          if (!eligible?.includes(id)) throw new TypeError('这名角色不在本次交互的回应范围内')
+        },
       }),
-    )
+      afterSeq: this.#rootBeforeSeq,
+      ...(this.#habitContacts && { contacts: this.#habitContacts }),
+      characterIds: this.#characterIds.filter(id =>
+        listeners ? listeners.includes(id) : !active?.game.active || !active.participants.includes(id),
+      ),
+      signal: controller.signal,
+      presentCharacterIds: () =>
+        (this.#currentScene?.recipients ?? []).map(person => brandId(person.id, 'CharacterId')),
+      allowConcurrent: dynamic,
+      locationId: (id: CharacterId) => currentLocation(store.readEvents(this.#address), id) ?? null,
+      ...(wakeupSources.length > 0
+        ? {
+            wakeupSources,
+            onWakeupWarning: fault => this.#reportWakeupWarning(fault),
+            isCoreError: error => this.#callbackErrors.has(error),
+            opportunityLimits: {
+              staged: this.#options.stagedAutonomy === true,
+              maximumNpcCalls: this.#playSettings.autonomyNpcCalls,
+              deadlineSeconds: this.#playSettings.autonomyDeadlineSeconds,
+              reactionLimits: {
+                maximumWaves: this.#playSettings.autonomyReactionWaves,
+                maximumNpcCalls: this.#playSettings.autonomyReactionCalls,
+                maximumCallsPerCharacter: this.#playSettings.maximumCallsPerCharacter,
+                reactionDeadlineSeconds: this.#playSettings.autonomyDeadlineSeconds,
+              },
+            },
+          }
+        : {}),
+      limits: this.#tuning,
+      world: this.#worldReader(),
+    })
+    let round = scene
+    if (scope && 'operationResponders' in scope) {
+      // Only the operation's own observations are scoped. A separate line in either
+      // order still reaches its actual listeners, and later reactions keep their own audience.
+      const observationsSince: ExecutionSchedulerRound['observationsSince'] = (from, to) =>
+        scene
+          .observationsSince(from, to)
+          .filter(row =>
+            scope.operationResponders.every(
+              limit =>
+                row.seq <= limit.afterSeq || row.seq > limit.throughSeq || limit.allowed.includes(row.characterId),
+            ),
+          )
+      const seen = new Set(observationsSince(scene.afterSeq, scene.headSeq()).map(row => row.characterId))
+      const characterIds = scene.characterIds.filter(id => seen.has(id))
+      if (!characterIds.length) return []
+      eligible = characterIds
+      round = { ...scene, characterIds, observationsSince }
+    }
+    const { autonomy, ...cycle } = await runRound(round)
+    this.#recordAbsorption(due, cycle.activations)
     this.#activationCycle = cycle
     this.#autonomyCycle = autonomy
     if (autonomy?.autonomousCalls) this.#autonomyStartedAt ??= started
@@ -3219,11 +3473,11 @@ export class WorldHostCore implements HostRuntime {
   }
 
   /** Tells the player when this save's modules changed since it last ran. A candidate is not the save itself. */
-  #notePluginSet(): void {
+  #notePluginSet(firstOpen: boolean): void {
     if (this.#options.candidate) return
     const directory = this.#options.logicalDirectory ?? this.#dataDirectory
     const current = this.#pluginSet()
-    const changes = pluginSetChanges(readPluginSet(directory), current)
+    const changes = pluginSetChanges(firstOpen ? undefined : readPluginSet(directory), current)
     if (changes.length)
       this.#notice = [this.#notice, `这个存档使用的模块变了：${changes.join('；')}。世界事实不受影响。`]
         .filter(Boolean)
@@ -3232,11 +3486,8 @@ export class WorldHostCore implements HostRuntime {
       this.#notice = [this.#notice, '记忆扩充已被替换或停用，当前使用近期观察窗口；长期记忆交付由所选扩充实现负责。']
         .filter(Boolean)
         .join(' ')
-    try {
-      writePluginSet(directory, current)
-    } catch (error) {
-      console.error('[模块记录] 写入失败：', error)
-    }
+    // Wakeup sources are registered against the execution engine after activation.
+    if (!firstOpen || this.#modulesInForce.wakeups) writePluginSet(directory, current)
   }
 
   /** A player's story must not silently go to a different model, so a channel that cannot open stops the world. */
@@ -3351,7 +3602,12 @@ export class WorldHostCore implements HostRuntime {
       { id: provider.id, version: provider.version },
       ...(adapter ? [{ id: adapter.id, version: adapter.version }] : []),
     ]
-    this.#llm = guardedLlm(opened, provider.id, context, this.#reportPlugin)
+    const displaySignal = AbortSignal.any([
+      context.scope.signal,
+      this.#displayAbort.signal,
+      ...(this.#options.candidateDisplaySignal ? [this.#options.candidateDisplaySignal] : []),
+    ])
+    this.#llm = guardedLlm(opened, provider.id, context, this.#reportPlugin, displaySignal)
     if (transport) this.#model = transport.model
   }
 
@@ -3753,6 +4009,20 @@ export class WorldHostCore implements HostRuntime {
     })
   }
 
+  // Ordinary replies consume nominations in both scheduler modes, but are absent from
+  // autonomy.activations. Carry only opportunities that were already due into the late window.
+  #recordAbsorption(due: readonly AutonomousRole[], replies: SchedulerResult['activations']): void {
+    if (!this.#statusAutonomyWindow || !due.length || !replies.length) return
+    const offered = new Map(
+      due.map(role => [role.characterId, Math.min(role.opportunities, this.#playSettings.autonomyOpportunities)]),
+    )
+    for (const { characterId, result } of replies) {
+      if (result.status === 'inactive' || result.status === 'stale') continue
+      const used = this.#absorbedOpportunities.get(characterId) ?? 0
+      if (used < (offered.get(characterId) ?? 0)) this.#absorbedOpportunities.set(characterId, used + 1)
+    }
+  }
+
   async #runStatusAutonomy(afterSeq: number, control: ExecutionCycleControl): Promise<void> {
     const autonomy = this.#gameplay.autonomy
     if (
@@ -3774,7 +4044,7 @@ export class WorldHostCore implements HostRuntime {
         ? settings.autonomyDeadlineSeconds
         : Math.floor(settings.autonomyDeadlineSeconds - (performance.now() - this.#autonomyStartedAt) / 1000)
     if (remaining < 2 || remainingSeconds < 1) return
-    const counts = new Map<CharacterId, number>()
+    const counts = new Map(this.#absorbedOpportunities)
     const previous = (prior?.activations ?? []) as SchedulerResult['activations']
     for (const activation of previous)
       if (activation.result.calls > 0) counts.set(activation.characterId, (counts.get(activation.characterId) ?? 0) + 1)

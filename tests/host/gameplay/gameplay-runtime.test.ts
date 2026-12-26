@@ -2226,6 +2226,60 @@ it('activity stages reuse B8 ownership, participant scoping, fault isolation and
   )
 })
 
+it('uses the committed observer location for native module knowledge before and after a move', async () => {
+  const f = await fixture()
+  const module = defineGameplay<WorldJsonObject, Empty, null>()({
+    id: 'gallery',
+    version: '1',
+    dataVersion: 1,
+    requiredServices: ['status'],
+    operations: [],
+    configSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+    states: [
+      {
+        key: 'inscription',
+        label: '门牌',
+        type: 'string',
+        owner: 'public',
+        alwaysKnown: true,
+        schema: { type: 'string' },
+        locations: ['location:archive'],
+        playerTruth: false,
+        bar: false,
+      },
+    ],
+    projectState: ({ state }) => ({ ...state.public }),
+    initializeState: ({ characterIds }) => ({
+      public: { inscription: 'ROOM_ONLY' },
+      characters: Object.fromEntries(characterIds.map(id => [id, {}])),
+    }),
+  })
+  f.gameplay.register(module, {})
+  await f.gameplay.initialize()
+  const projected = (events: ReturnType<typeof f.events>, id: typeof player) =>
+    JSON.stringify(f.gameplay.projectContext(events, id, {}))
+  const before = f.events()
+  const remote = brandId('character:bob', 'CharacterId')
+  expect
+    .soft(f.gameplay.known(before, player))
+    .toContainEqual(expect.objectContaining({ key: 'inscription', value: 'ROOM_ONLY' }))
+  expect.soft(projected(before, player)).toContain('ROOM_ONLY')
+  expect(f.gameplay.known(before, remote)).toEqual([])
+  expect(projected(before, remote)).not.toContain('ROOM_ONLY')
+  await f.app.submit(f.address, {
+    principalId: 'principal:player',
+    idempotencyKey: 'leave-gallery',
+    correlationId: 'leave-gallery',
+    action: { actionType: 'move', parameters: { locationId: 'location:next' } },
+  })
+  const after = f.events()
+  expect(after.some(event => event.eventType === 'character.moved')).toBe(true)
+  expect(f.gameplay.truth(after).public.inscription).toBe('ROOM_ONLY')
+  expect(f.gameplay.known(after, player)).toEqual([])
+  expect(projected(after, player)).not.toContain('ROOM_ONLY')
+  expect.soft(projected(before, player)).toContain('ROOM_ONLY')
+})
+
 it('passes only authorized module state into decision projections and copies derived knowledge', async () => {
   const f = await fixture()
   const inputs: any[] = []

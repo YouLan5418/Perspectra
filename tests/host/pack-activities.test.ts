@@ -453,6 +453,56 @@ it('draws once per seat and turn, and stops before the next draw while awaiting 
   }
 })
 
+it('preserves the automatic step boundary across a node save, reopen and branch restore', async () => {
+  const f = await fixture(`
+    activityScript.definition.steps = ['tick'];
+    activityScript.advance = state => state.game.round >= 19 ? null : ({
+      step:'tick',result:{game:{...state.game,round:state.game.round+1},description:'',audience:'self'},
+    });
+  `)
+  const pending = async (host: WorldHostRuntime) => {
+    const state = await host.state()
+    expect(state.activity).toMatchObject({ game: { round: 17, turn: 'character:player' } })
+    expect.soft(projectPlayerView(state).actions.filter(row => row.label === '继续日程')).toHaveLength(1)
+  }
+  await choose(f.runtime, '开始 other')
+  await pending(f.runtime)
+  const before = f.events().length
+  const node = await f.runtime.saveNode('进度断点')
+  expect(f.events()).toHaveLength(before)
+  await pending(f.runtime)
+  await f.runtime.close()
+  const restored = join(f.root, 'fork')
+  restoreStoryNode(f.data, node.id, restored, node.packHash)
+  for (const root of [f.data, restored]) {
+    const host = await f.create(root)
+    await pending(host)
+    const finished = await choose(host, '继续日程')
+    expect(finished.activity?.game).toMatchObject({ round: 19 })
+    expect(projectPlayerView(finished).actions.some(row => row.label === '继续日程')).toBe(false)
+    await host.close()
+    const reopened = await f.create(root)
+    expect((await reopened.state()).activityStepLimit).toBeUndefined()
+  }
+}, 60000)
+
+it('does not invent a continue action when exactly sixteen automatic steps reach a player turn', async () => {
+  const f = await fixture(`
+    activityScript.definition.steps = ['tick'];
+    activityScript.advance = state => state.game.round >= 17 ? null : ({
+      step:'tick',result:{game:{...state.game,round:state.game.round+1},description:'',audience:'self'},
+    });
+  `)
+  const state = await choose(f.runtime, '开始 other')
+  expect(state.activity?.game).toMatchObject({ round: 17 })
+  expect(state.activityStepLimit).toBeUndefined()
+  await f.runtime.close()
+  const reopened = await f.create()
+  const after = await reopened.state()
+  expect(after.activityStepLimit).toBeUndefined()
+  expect(projectPlayerView(after).actions.some(row => row.label === '继续日程')).toBe(false)
+}, 60_000)
+
 it('pauses a long automatic flow at its commit limit and continues from the saved step', async () => {
   const f = await fixture(`
     activityScript.definition.steps = ['tick'];

@@ -30,6 +30,7 @@ import {
   type HostAction,
   type HostState,
   type PlayerLine,
+  type PlayerInputProgress,
 } from './http-server.ts'
 import type { WorldHostOptions, WorldHostCore } from './world-runtime.ts'
 import { ExternalTurnNotAdmitted, type ExternalCharacterControl } from './external-character-control.ts'
@@ -52,10 +53,13 @@ export class TailRoundRuntime {
   #retirement: { immediate: NodeJS.Immediate; run: () => void } | undefined
   #busy = false
   #interrupting = false
-  #closed = false
+  readonly #shutdown = new AbortController()
   #escaping = false
   #candidate: WorldHostCore | undefined
-  #cancelled = false
+  #candidateAbort: AbortController | undefined
+  /** Until a candidate is installed, readers still see the last durably selected view. */
+  #detached: HostState | undefined
+  readonly #holds = new Set<WorldHostCore>()
   #regenerating = false
   #done: Promise<void> = Promise.resolve()
   #finish: (() => void) | undefined
@@ -96,6 +100,9 @@ export class TailRoundRuntime {
       release()
       throw error
     }
+  }
+  get #closed(): boolean {
+    return this.#shutdown.signal.aborted
   }
   get address() {
     return this.#runtime.address
@@ -183,12 +190,12 @@ export class TailRoundRuntime {
     await this.#applyBoardAction(occurrenceId, 'read')
     return this.knownNotices().find(post => post.occurrenceId === occurrenceId)!
   }
-  async #applyBoardAction(occurrenceId: string, operation: BoardOperation, onCommitted?: () => void) {
+  async #applyBoardAction(occurrenceId: string, operation: BoardOperation, onCommitted?: PlayerInputProgress) {
     const host = this.#noticeHost(),
       previous = this.#selection
     this.#begin()
-    host.holdCognition()
     try {
+      this.#hold(host)
       await host.applyBoardAction(
         occurrenceId,
         operation,
@@ -204,7 +211,6 @@ export class TailRoundRuntime {
       }
       throw error
     } finally {
-      host.releaseCognition()
       this.#end()
     }
   }
@@ -299,7 +305,8 @@ export class TailRoundRuntime {
     return this.#runtime.characterAffordances(characterId)
   }
   async state(): Promise<HostState> {
-    const state = await this.#runtime.state()
+    if (this.#detached && !this.#regenerating) throw new HostBusyError('故事线无法恢复，请重新打开。')
+    const state = this.#detached ? structuredClone(this.#detached) : await this.#runtime.state()
     const canInterrupt =
       state.canInterrupt === true && !this.#interrupting && !this.#regenerating && !this.#closed && !this.#escaping
     return {
@@ -362,6 +369,7 @@ export class TailRoundRuntime {
   }
 
   #begin(): void {
+    if (this.#detached) throw new HostBusyError('故事线尚未就绪，请等待切换完成或重新打开。')
     if (this.#busy || this.#closed || this.#escaping) throw new HostBusyError('请等待当前行动完成。')
     this.#drainRetirement()
     this.#busy = true
@@ -370,10 +378,22 @@ export class TailRoundRuntime {
       this.#finish = done
     })
   }
+  // A replacement can hold two distinct instances. Only the one that acquired a hold may release it.
+  #hold(host: WorldHostCore): void {
+    host.holdCognition()
+    this.#holds.add(host)
+  }
+  #release(host: WorldHostCore): void {
+    if (this.#holds.delete(host)) host.releaseCognition()
+  }
   #end(): void {
-    this.#busy = false
-    this.#finish?.()
-    this.#finish = undefined
+    try {
+      this.#release(this.#runtime)
+    } finally {
+      this.#busy = false
+      this.#finish?.()
+      this.#finish = undefined
+    }
   }
   #write(selection: TailSelection): void {
     this.#drainRetirement()
@@ -384,14 +404,76 @@ export class TailRoundRuntime {
     this.#selection = selection
     this.#retryBase = undefined
   }
-  async #reopenPrevious(previous: TailSelection) {
-    this.#runtime = await this.factory({
-      ...this.options,
-      dataDirectory: resolve(this.options.dataDirectory, previous.directory),
-      logicalDirectory: this.options.dataDirectory,
-      worldVersion: previous.version,
-    })
-    this.#runtime.setTailAnchored(!!previous.tail)
+  #installCandidate(selection: TailSelection, feed: { open(): void }): void {
+    const candidate = this.#candidate
+    if (!candidate) throw new Error('缺少待切换的候选实例。')
+    // Keep the durable decision, mounted instance and its feed together before any fallible post-commit work.
+    this.#write(selection)
+    this.#runtime = candidate
+    this.#candidate = undefined
+    this.#candidateAbort = undefined
+    this.#detached = undefined
+    feed.open()
+  }
+  async #discardCandidate(): Promise<void> {
+    const candidate = this.#candidate
+    if (!candidate) return
+    this.#candidate = undefined
+    try {
+      this.#release(candidate)
+    } finally {
+      await candidate.close()
+    }
+  }
+  async #detachRuntime(state: HostState): Promise<void> {
+    this.#release(this.#runtime)
+    this.#detached = state
+    await this.#runtime.close()
+  }
+  async #changeCandidate(work: (signal: AbortSignal) => Promise<void>): Promise<HostState> {
+    const previous = this.#selection
+    this.#begin()
+    try {
+      this.#regenerating = true
+      const controller = (this.#candidateAbort = new AbortController())
+      this.#hold(this.#runtime)
+      try {
+        await work(controller.signal)
+      } finally {
+        try {
+          await this.#discardCandidate()
+        } finally {
+          this.#release(this.#runtime)
+        }
+      }
+    } catch (error) {
+      await this.#candidateFailure(previous, error)
+    } finally {
+      this.#candidateAbort = undefined
+      this.#regenerating = false
+      this.#end()
+    }
+    return this.state()
+  }
+  async #candidateFailure(previous: TailSelection, error: unknown): Promise<never> {
+    if (this.#selection !== previous) {
+      this.#notice = '已切换回合候选，但后续处理未完成。请重新打开故事线。'
+      throw new TypeError(this.#notice, { cause: error })
+    }
+    if (this.#detached && !this.#closed) {
+      this.#runtime = await this.factory({
+        ...this.options,
+        dataDirectory: resolve(this.options.dataDirectory, previous.directory),
+        logicalDirectory: this.options.dataDirectory,
+        worldVersion: previous.version,
+        // A cancelled replacement must not cancel rollback. Only shutdown can interrupt this first display.
+        candidateDisplaySignal: this.#shutdown.signal,
+      })
+      this.#detached = undefined
+      this.#runtime.setTailAnchored(!!previous.tail)
+    }
+    this.#notice = error instanceof Error ? error.message : '候选处理失败，原结果保留。'
+    throw error
   }
   async #environment(): Promise<string> {
     const pack = await compileWorldPackSource(
@@ -458,10 +540,29 @@ export class TailRoundRuntime {
       gameplayDigests,
     })
   }
-  async #run(input: TailRecord['input'], idempotencyKey?: string, onCommitted?: () => void): Promise<HostState> {
+  async #run(
+    input: TailRecord['input'],
+    idempotencyKey?: string,
+    onCommitted?: PlayerInputProgress,
+  ): Promise<HostState> {
     this.#begin()
-    this.#runtime.holdCognition()
-    const finishInput = this.#runtime.beginPlayerInput()
+    try {
+      this.#hold(this.#runtime)
+      const finishInput = this.#runtime.beginPlayerInput()
+      try {
+        return await this.#runInput(input, idempotencyKey, onCommitted)
+      } finally {
+        finishInput()
+      }
+    } finally {
+      this.#end()
+    }
+  }
+  async #runInput(
+    input: TailRecord['input'],
+    idempotencyKey?: string,
+    onCommitted?: PlayerInputProgress,
+  ): Promise<HostState> {
     const roundId = randomUUID(),
       base = randomUUID()
     const previousTail = this.#selection.tail
@@ -478,10 +579,11 @@ export class TailRoundRuntime {
         : undefined
       unused = snapshot
       const before = snapshot ?? (await this.#runtime.settleRound())
-      const committed = () => {
+      const committed: PlayerInputProgress = () => {
         unused = undefined
         onCommitted?.()
       }
+      if (onCommitted?.step) committed.step = onCommitted.step
       this.#runtime.beginRoundRandom()
       const pacingOff = !this.#runtime.pacingEnabled
       const result =
@@ -546,15 +648,13 @@ export class TailRoundRuntime {
           }
         })
       }
-      finishInput()
-      this.#runtime.releaseCognition()
-      this.#end()
     }
   }
   /** Always revoke the old turn. Only a new input can inherit an off-scene inference. */
   async #interruptIfBusy(nextPlayerInput = false): Promise<void> {
     if (this.#interrupting) throw new HostBusyError('正在受理新的输入，请稍候。')
     if (!this.#busy) return
+    if (this.#regenerating) throw new HostBusyError('请等待当前操作完成。')
     this.#interrupting = true
     try {
       const state = await this.#runtime.state()
@@ -569,21 +669,20 @@ export class TailRoundRuntime {
   /** System work has its own normal execution request and invalidates the old replay candidate. */
   async processStimulus(afterSeq?: number): Promise<HostState> {
     this.#begin()
-    this.#runtime.holdCognition()
     try {
+      this.#hold(this.#runtime)
       this.#write({ ...this.#selection, tail: null })
       await this.#runtime.settleRound()
       this.#runtime.beginRoundRandom()
       await this.#runtime.processStimulus(afterSeq)
       await this.#runtime.settleRound()
     } finally {
-      this.#runtime.releaseCognition()
       this.#end()
     }
     return this.state()
   }
 
-  async submit(text: string, idempotencyKey?: string, onCommitted?: () => void): Promise<HostState> {
+  async submit(text: string, idempotencyKey?: string, onCommitted?: PlayerInputProgress): Promise<HostState> {
     if (this.#busy || this.#interrupting) await this.#interruptIfBusy(true)
     await this.#run({ text }, idempotencyKey, onCommitted)
     return this.state()
@@ -593,7 +692,7 @@ export class TailRoundRuntime {
     action: HostAction,
     line?: PlayerLine,
     idempotencyKey?: string,
-    onCommitted?: () => void,
+    onCommitted?: PlayerInputProgress,
   ): Promise<HostState> {
     const board = boardCommand(action, line)
     if (board) {
@@ -636,7 +735,7 @@ export class TailRoundRuntime {
           revision: 0,
           operation,
           parameters: {},
-          requestId: randomUUID(),
+          requestId: idempotencyKey ?? randomUUID(),
         },
         onCommitted,
       )
@@ -679,14 +778,14 @@ export class TailRoundRuntime {
           revision: operation === 'start' ? 0 : Number(current.revision),
           operation,
           parameters: (startParameters as WorldJsonObject | undefined) ?? {},
-          requestId: randomUUID(),
+          requestId: idempotencyKey ?? randomUUID(),
         },
         onCommitted,
       )
     }
     return this.submit(actionText(action), idempotencyKey, onCommitted)
   }
-  async activityAction(activity: ActivityRequest, onCommitted?: () => void): Promise<HostState> {
+  async activityAction(activity: ActivityRequest, onCommitted?: PlayerInputProgress): Promise<HostState> {
     await this.#run({ activity: structuredClone(activity) }, undefined, onCommitted)
     return this.state()
   }
@@ -712,17 +811,11 @@ export class TailRoundRuntime {
     if (!this.#runtime.supportsHistoryRestore()) throw new TypeError('当前外部能力不支持回退或重新生成。')
     const tail = this.#selection.tail
     if (!tail || tail.id !== tailId) throw new TypeError('只能重新生成当前世界线的末端回合。')
-    this.#begin()
-    this.#regenerating = true
-    this.#cancelled = false
-    const previous = this.#selection,
-      version = randomUUID(),
-      directory = '.tail/results/' + version
-    let oldClosed = false,
-      selected = false
-    this.#runtime.holdCognition()
-    try {
-      if ((await this.#runtime.state()).paused) throw new HostBusyError('请先恢复 NPC。')
+    return this.#changeCandidate(async signal => {
+      const version = randomUUID(),
+        directory = '.tail/results/' + version
+      const selectedState = await this.#runtime.state()
+      if (selectedState.paused) throw new HostBusyError('请先恢复 NPC。')
       if (tail.environment !== (await this.#environment()))
         throw new TypeError('世界包、脚本、规则或模型环境已改变，拒绝重新生成。')
       const head = await this.#runtime.settleRound()
@@ -744,19 +837,21 @@ export class TailRoundRuntime {
         worldVersion: version,
         storyNodes: false,
         candidate: true,
+        candidateDisplaySignal: signal,
         pacingEnabled: tail.pacing !== false,
       }
+      signal.throwIfAborted()
       this.#candidate = await this.factory(candidateOptions)
-      this.#candidate.holdCognition()
+      this.#hold(this.#candidate)
       this.#candidate.beginRoundRandom(tail.activityRandom)
-      if (this.#cancelled || this.#closed) throw new TypeError('重新生成已取消，原结果保留。')
+      signal.throwIfAborted()
       const result =
         'text' in tail.input
           ? await this.#candidate.submit(tail.input.text)
           : 'texts' in tail.input
             ? await this.#candidate.turn(tail.input.texts)
             : await this.#candidate.activityAction(tail.input.activity as ActivityRequest)
-      if (this.#cancelled || this.#closed) throw new TypeError('重新生成已取消，原结果保留。')
+      signal.throwIfAborted()
       if (result.error) throw new TypeError('候选角色处理未完成，原结果保留。')
       this.#candidate.setTailAnchored(true)
       const end = await this.#candidate.settleRound()
@@ -764,12 +859,12 @@ export class TailRoundRuntime {
       // replays them instead of re-rolling.
       const drawn = this.#candidate.roundRandom()
       if (tail.environment !== (await this.#environment())) throw new TypeError('生成期间环境已改变，原结果保留。')
-      if (this.#cancelled || this.#closed) throw new TypeError('重新生成已取消，原结果保留。')
+      signal.throwIfAborted()
       // Close/checkpoint all candidate writers, then validate a fresh runtime before the atomic selection.
-      await this.#candidate.close()
-      this.#candidate = undefined
+      await this.#discardCandidate()
+      signal.throwIfAborted()
       this.#candidate = await this.factory(candidateOptions)
-      this.#candidate.holdCognition()
+      this.#hold(this.#candidate)
       this.#candidate.setTailAnchored(true)
       await this.#candidate.settleRound()
       this.#candidate.validateCognition()
@@ -777,45 +872,30 @@ export class TailRoundRuntime {
       if (restored.headSeq !== end.headSeq || restored.tick !== end.tick)
         throw new TypeError('候选恢复改变了世界，拒绝重新生成。')
       flushTailData(resolve(this.options.dataDirectory, directory))
-      if (this.#cancelled || this.#closed) throw new TypeError('重新生成已取消，原结果保留。')
-      await this.#runtime.close()
-      oldClosed = true
-      if (this.#cancelled || this.#closed) throw new TypeError('重新生成已取消，原结果保留。')
+      signal.throwIfAborted()
+      await this.#detachRuntime(selectedState)
+      signal.throwIfAborted()
       const candidateId = randomUUID()
-      this.#write({
-        directory,
-        version,
-        tail: {
-          ...tail,
-          activityRandom: drawn.length > tail.activityRandom.length ? drawn : tail.activityRandom,
-          id: candidateId,
-          selected: candidateId,
-          ...end,
-          candidates: [...this.#candidates(), { id: candidateId, directory, ...end }],
+      this.#installCandidate(
+        {
+          directory,
+          version,
+          tail: {
+            ...tail,
+            activityRandom: drawn.length > tail.activityRandom.length ? drawn : tail.activityRandom,
+            id: candidateId,
+            selected: candidateId,
+            ...end,
+            candidates: [...this.#candidates(), { id: candidateId, directory, ...end }],
+          },
         },
-      })
-      selected = true // no awaits between the durable commit point and installing the matching runtime
-      this.#runtime = this.#candidate
-      this.#candidate = undefined
+        feed,
+      )
       await this.#keepPacingChoice()
       this.#runtime.selectWorldEventBranch()
-      feed.open()
       this.#runtime.publishPlayerFeed()
-      this.#regenerating = false
-      this.#runtime.releaseCognition()
       this.#notice = '已生成新候选，原结果仍可切换。'
-    } catch (error) {
-      if (!selected && oldClosed && !this.#closed) await this.#reopenPrevious(previous)
-      this.#notice = error instanceof Error ? error.message : '重新生成失败，原结果保留。'
-      throw error
-    } finally {
-      await this.#candidate?.close()
-      this.#candidate = undefined
-      this.#runtime.releaseCognition()
-      this.#regenerating = false
-      this.#end()
-    }
-    return this.state()
+    })
   }
   selectCandidate(tailId: string, candidateId: string, requestId: string): Promise<HostState> {
     return this.#request(requestId, 'select:' + tailId + ':' + candidateId, '同一请求不能改变目标候选。', () =>
@@ -833,15 +913,10 @@ export class TailRoundRuntime {
       this.#end()
       return this.state()
     }
-    this.#begin()
-    this.#regenerating = true
-    this.#cancelled = false
-    const previous = this.#selection,
-      version = randomUUID()
-    let oldClosed = false
-    this.#runtime.holdCognition()
-    try {
-      if ((await this.#runtime.state()).paused) throw new HostBusyError('请先恢复 NPC。')
+    return this.#changeCandidate(async signal => {
+      const version = randomUUID()
+      const selectedState = await this.#runtime.state()
+      if (selectedState.paused) throw new HostBusyError('请先恢复 NPC。')
       if (tail.environment !== (await this.#environment())) throw new TypeError('环境已改变，拒绝切换候选。')
       const current = await this.#runtime.settleRound()
       if (current.headSeq !== tail.headSeq || current.tick !== tail.tick)
@@ -852,20 +927,22 @@ export class TailRoundRuntime {
       if (head.headSeq !== target.headSeq || head.tick !== target.tick)
         throw new TypeError('候选世界已改变，拒绝切换。')
       // Finish the old world's jobs before opening an existing candidate with a fresh task version.
-      await this.#runtime.close()
-      oldClosed = true
+      signal.throwIfAborted()
+      await this.#detachRuntime(selectedState)
+      signal.throwIfAborted()
       flushTailData(this.dataDirectory)
       const feed = this.#candidateFeed()
       this.#candidate = await this.factory({
         ...this.options,
         ...feed.options,
         candidate: true,
+        candidateDisplaySignal: signal,
         dataDirectory: path,
         logicalDirectory: this.options.dataDirectory,
         worldVersion: version,
         storyNodes: false,
       })
-      this.#candidate.holdCognition()
+      this.#hold(this.#candidate)
       this.#candidate.setTailAnchored(true)
       const opened = await this.#candidate.settleRound()
       if (opened.headSeq !== head.headSeq || opened.tick !== head.tick)
@@ -873,36 +950,30 @@ export class TailRoundRuntime {
       this.#candidate.validateCognition()
       if (tail.environment !== (await this.#environment())) throw new TypeError('切换期间环境已改变。')
       flushTailData(path)
-      if (this.#cancelled || this.#closed) throw new TypeError('候选切换已取消，原结果保留。')
-      this.#write({
-        directory: target.directory,
-        version,
-        tail: { ...tail, id: randomUUID(), selected: target.id, candidates, ...head },
-      })
-      this.#runtime = this.#candidate
-      this.#candidate = undefined
+      signal.throwIfAborted()
+      this.#installCandidate(
+        {
+          directory: target.directory,
+          version,
+          tail: { ...tail, id: randomUUID(), selected: target.id, candidates, ...head },
+        },
+        feed,
+      )
       this.#runtime.selectWorldEventBranch()
-      feed.open()
       this.#runtime.publishPlayerFeed()
-      this.#regenerating = false
       this.#notice = '已切换回合候选。'
-    } catch (error) {
-      if (oldClosed && !this.#closed) await this.#reopenPrevious(previous)
-      this.#notice = error instanceof Error ? error.message : '候选切换失败，原结果保留。'
-      throw error
-    } finally {
-      await this.#candidate?.close()
-      this.#candidate = undefined
-      this.#runtime.releaseCognition()
-      this.#regenerating = false
-      this.#end()
-    }
-    return this.state()
+    })
+  }
+  #cancelCandidate(): void {
+    this.#candidateAbort?.abort(new TypeError('候选操作已取消，原结果保留。'))
+    this.#candidate?.abortForClose()
   }
   async cancelRegeneration(): Promise<HostState> {
-    if (this.#regenerating) {
-      this.#cancelled = true
-      this.#candidate?.abortWork()
+    this.#cancelCandidate()
+    // Selection closes the current world first. Read it again only after rollback has restored a live instance.
+    if (this.#detached) {
+      await this.#done
+      if (this.#detached) throw new HostBusyError('故事线已关闭或无法恢复，请重新打开。')
     }
     return this.state()
   }
@@ -954,19 +1025,22 @@ export class TailRoundRuntime {
   }
   close(): Promise<void> {
     if (this.#closePromise) return this.#closePromise
-    this.#closed = true
-    this.#cancelled = true
-    this.#candidate?.abortWork()
-    this.#runtime.abortWork()
-    this.#closePromise = (async () => {
+    // Publish one close promise before synchronous abort callbacks can re-enter close().
+    this.#closePromise = Promise.resolve().then(async () => {
       await this.#done
-      this.#drainRetirement()
       try {
-        await this.#runtime.close()
+        this.#drainRetirement()
       } finally {
-        this.releaseOwner()
+        try {
+          await this.#runtime.close()
+        } finally {
+          this.releaseOwner()
+        }
       }
-    })()
+    })
+    this.#shutdown.abort()
+    this.#cancelCandidate()
+    this.#runtime.abortForClose()
     return this.#closePromise
   }
 }

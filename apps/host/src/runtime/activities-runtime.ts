@@ -51,6 +51,7 @@ export class ActivitiesRuntime {
     readonly mechanism: ActivitiesInstance,
     private readonly ownerId: string,
     private readonly isCoreError: (error: unknown) => boolean,
+    private readonly drawRandom: () => number,
   ) {}
   static open(
     mechanism: ActivitiesInstance,
@@ -65,16 +66,26 @@ export class ActivitiesRuntime {
     isCoreError: (error: unknown) => boolean = () => false,
     native?: import('../gameplay/gameplay-runtime.ts').GameplayRuntime,
     eventReader?: (key: string) => ((actor: string, through: number) => string[]) | undefined,
+    drawRandom: () => number = () => Math.random(),
   ): ActivitiesRuntime | undefined {
     if (!mechanism.entries.length) return undefined
-    const catalog = new ActivitiesRuntime(worldPath, address, playerId, coreRules, mechanism, ownerId, isCoreError)
+    const catalog = new ActivitiesRuntime(
+      worldPath,
+      address,
+      playerId,
+      coreRules,
+      mechanism,
+      ownerId,
+      isCoreError,
+      drawRandom,
+    )
     for (const entry of mechanism.entries) {
       if (catalog.#entries.has(entry.key)) throw new TypeError('重复的活动标识：' + entry.key)
       const witnessed = eventReader?.(entry.key)
       const activity = new ActivityRuntime(entry, worldPath, address, playerId, entry.key, status, coreRules, {
         ...(witnessed ? { witnessed } : {}),
         ...(native ? { native } : {}),
-        randomSource: () => catalog.#nextRandom(),
+        randomSource: drawRandom,
         readCurrent: () => catalog.#current(entry.key),
         lookup: key => catalog.#entries.get(key),
         signal: catalog.signal,
@@ -163,6 +174,42 @@ export class ActivitiesRuntime {
   get hasAutomaticSteps() {
     return [...this.#entries.values()].some(entry => entry.hasAutomaticSteps)
   }
+  /** A node only contains committed facts. A full step allowance alone is insufficient:
+   * the last permitted step may have reached an ordinary participant's turn. */
+  hasPendingStepAtLimit(): boolean {
+    if (!this.hasAutomaticSteps) return false
+    const entry = this.#selected()
+    const state = entry?.hasAutomaticSteps ? this.#selection!.states.get(entry.key) : undefined
+    if (!entry || !state?.game.active) return false
+    const latest = this.#snapshot!.events.findLast(
+      event => String((event.data as WorldJsonObject).activityKey ?? 'default') === entry.key,
+    )
+    const source = (latest?.data as WorldJsonObject | undefined)?.source as WorldJsonObject | undefined
+    if (source?.kind !== 'cycle' || typeof source.cycleId !== 'string') return false
+    const store = this.#readStore()
+    const head = store.head(this.address)
+    const events = store.readEventPrefix(this.address, head.headSeq)
+    let steps = 0
+    for (let i = events.length - 1; i >= 0 && steps < MAX_AUTOMATIC_STEPS; i--) {
+      const event = events[i]!
+      if (event.eventType !== 'activity.updated') continue
+      const data = event.data as WorldJsonObject
+      const origin = data.source as WorldJsonObject | undefined
+      if (origin?.kind !== 'cycle' || origin.cycleId !== source.cycleId) break
+      if (typeof data.operation === 'string' && data.operation.startsWith('step:')) steps++
+    }
+    if (steps < MAX_AUTOMATIC_STEPS) return false
+    const { manifest, manifestHash } = store.readManifest(this.address)!
+    return (
+      entry.prepareAutomaticStep(
+        { head, events, manifest: manifest as WorldRoundSnapshot['manifest'], manifestHash, prior: undefined },
+        state,
+        source.cycleId,
+        true,
+      ) === false
+    )
+  }
+
   /** Drive committed deterministic progress until the activity needs a participant. */
   async advanceBeforeReactions(
     afterSeq: number | undefined,
@@ -327,34 +374,11 @@ export class ActivitiesRuntime {
         : {}),
     }))
   }
-  // One recorded sequence per round, so regenerating replays the tie-break, every initialize and every dice roll in order.
-  #randomValues: number[] = []
-  #randomReplay: readonly number[] | undefined
-  #randomCursor = 0
-  beginRoundRandom(values?: readonly number[]): void {
-    this.#randomValues = []
-    this.#randomReplay = values
-    this.#randomCursor = 0
-  }
-  roundRandom(): number[] {
-    return [...this.#randomValues]
-  }
-  /** Replays the recorded draws in order; once they run out (a regenerated round rolling more), draws fresh. */
-  #nextRandom(): number {
-    const value = this.#randomReplay?.[this.#randomCursor] ?? Math.random()
-    this.#randomCursor++
-    this.#randomValues.push(value)
-    return value
-  }
   /** After a player round, lend only eligible candidates to the selection mechanism and start at most one.
    * Random draws stay in the existing round record. Returns whether a start was committed. */
   async autoStart(): Promise<boolean> {
     const met = this.autoStartCandidates()
     return met.length ? this.startChosen(met) : false
-  }
-  /** One recorded draw of this round, for a mechanism that decides alongside the activities. */
-  drawRandom(): number {
-    return this.#nextRandom()
   }
   /** The activities whose author conditions all hold now. A failing hook throws after recording its evaluation. */
   autoStartCandidates(snapshot?: ActivityWorld, onWarning?: (error: Error) => void): readonly AutoStartCandidate[] {
@@ -379,7 +403,7 @@ export class ActivitiesRuntime {
         met.map(candidate => ({ key: candidate.key, conditions: candidate.conditions })),
         () => {
           if (!active) throw new Error('Activity random capability has ended')
-          return this.#nextRandom()
+          return this.drawRandom()
         },
       )
     } finally {
@@ -511,7 +535,7 @@ export class ActivitiesRuntime {
     }
     return { evaluations, met, error }
   }
-  async apply(request: ActivityRequest): Promise<boolean> {
+  async apply(request: ActivityRequest, onQuickStart?: () => void): Promise<boolean> {
     const entry =
       request.activityKey !== undefined
         ? this.#entries.get(request.activityKey)
@@ -521,7 +545,7 @@ export class ActivitiesRuntime {
             ? this.#entries.values().next().value
             : undefined
     if (!entry) throw new TypeError('请选择已声明的活动')
-    return entry.apply(request)
+    return entry.apply(request, undefined, false, onQuickStart)
   }
   async escape(): Promise<void> {
     await this.#selected()?.escape()
@@ -556,8 +580,9 @@ export class ActivitiesRuntime {
   }
   executionResult = (...args: Parameters<typeof characterExecutionResult>) =>
     this.#selected()?.executionResult(...args) ?? characterExecutionResult(...args)
-  rulebooks(external?: RulebookResolver, includeGameplay = true): RulebookRegistry {
-    const base = external ?? this.coreRules.resolve('builtin:speak-move', 2, 'activities', this.address)
+  rulebooks(external?: RulebookResolver, includeGameplay = true, ordinary?: RulebookResolver): RulebookRegistry {
+    // A running activity binds gameplay with its own policy. Outside it use the ordinary gameplay resolver.
+    const base = ordinary ?? external ?? this.coreRules.resolve('builtin:speak-move', 2, 'activities', this.address)
     const resolverFor = (events: readonly RulebookEvent[]) => {
       const entry = this.#selected(events)
       return entry?.state(events)?.game.active

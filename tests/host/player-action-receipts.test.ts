@@ -1,0 +1,302 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, expect, it, vi } from 'vitest'
+import { randomBytes } from 'node:crypto'
+import { startCarrierGateway } from '../../apps/host/src/runtime/carrier-gateway.ts'
+import { carrierClient } from '../support/carrier-client.ts'
+import { WorldStore } from '@perspectra/core/store'
+import { frontendActionRequest, playerViewPatch } from '@perspectra/frontend'
+import { FrontendActions } from '../../apps/host/src/runtime/frontend-adapter.ts'
+import { createHostServer } from '../../apps/host/src/runtime/http-server.ts'
+import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
+import { writeFixture } from '../fixtures/world-source.ts'
+import { fakeModels } from '../support/fake-provider.ts'
+
+const dispose: (() => void | Promise<void>)[] = []
+afterEach(async () => {
+  vi.restoreAllMocks()
+  for (const close of dispose.splice(0).reverse()) await close()
+})
+
+const speech = { kind: 'speech', status: 'committed' }
+const action = { kind: 'action', status: 'committed' }
+const line = { text: '我要买一个。', scope: 'scene_public', addresseeIds: [] }
+
+async function fixture(mode: 'normal' | 'throw' | 'quick' = 'normal') {
+  const root = mkdtempSync(join(tmpdir(), 'action-receipts-'))
+  dispose.push(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }))
+  const packPath = join(root, 'pack')
+  const dataDirectory = join(root, 'data')
+  writeFixture(packPath, 'prototype-g1')
+  mkdirSync(join(packPath, 'scripts'), { recursive: true })
+  const source = join(packPath, 'worldpack.source.json')
+  const manifest = JSON.parse(readFileSync(source, 'utf8'))
+  delete manifest.scripts
+  manifest.assetFiles = ['scripts/status.js']
+  const market = readFileSync('tests/fixtures/status-market.js', 'utf8')
+  writeFileSync(
+    join(packPath, 'scripts/status.js'),
+    mode === 'throw'
+      ? market.replace(
+          "if (operationId === 'buy') {",
+          "if (operationId === 'buy') { throw new Error('purchase failed')",
+        )
+      : market,
+  )
+  if (mode === 'quick') {
+    const script = readFileSync('tests/fixtures/status-duel.js', 'utf8')
+      .replace("npcIds: ['character:companion']", 'npcIds: []')
+      .replace("id: 'yield', label: '认输'", "id: 'yield', label: '认输', quick: true")
+      .replace('private: { [playerId]: {}, [npcIds[0]]: {} }', 'private: { [playerId]: {} }')
+      .replace("if (operation === 'yield') {", "if (operation === 'yield') { throw new Error('operation failed')")
+    writeFileSync(join(packPath, 'scripts/activity.js'), script)
+    manifest.assetFiles.push('scripts/activity.js')
+  }
+  writeFileSync(source, JSON.stringify(manifest))
+  const send = vi.fn(async () => ({ decision: 'abstain' as const }))
+  const runtime = await WorldHostRuntime.create({
+    packPath,
+    dataDirectory,
+    models: fakeModels('http://127.0.0.1:1/api/chat', 'openai', 'unused'),
+    plugins: {
+      llm: { id: 'silent', version: '1', open: async () => ({ send }) },
+    },
+  })
+  dispose.push(() => runtime.close())
+  const ui = new FrontendActions(runtime)
+  const view = await ui.view()
+  const option = (label: string) => {
+    const entry = view.actions.find(row => row.label === label)
+    expect(entry, label).toBeDefined()
+    return entry!.id
+  }
+  const buy = (price: unknown, order: 'before' | 'after' = 'before') =>
+    frontendActionRequest({
+      requestId: 'req:buy',
+      actionId: 'act:buy',
+      operation: 'perform',
+      payload: { optionId: option('购买'), arguments: { price }, say: line, order },
+    })
+  function events() {
+    const store = new WorldStore(join(dataDirectory, 'world.sqlite'))
+    try {
+      return store.readEvents(runtime.address)
+    } finally {
+      store.close()
+    }
+  }
+  return { runtime, ui, view, option, buy, events, send }
+}
+
+it('returns the same partial receipt over HTTP, result lookup and same-id retry after a later plugin exception', async () => {
+  const { runtime, ui, buy, events } = await fixture('throw')
+  const request = buy(5)
+  const server = createHostServer(runtime, 'a'.repeat(64), undefined, undefined, { frontendActions: ui })
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
+  dispose.push(async () => {
+    server.closeAllConnections()
+    await new Promise<void>(done => server.close(() => done()))
+  })
+  const url = 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/frontend-api/v1/action'
+  const headers = { 'x-playtest-token': 'a'.repeat(64), 'content-type': 'application/json' }
+  const submit = async () => {
+    const response = await fetch(url, { headers, method: 'POST', body: JSON.stringify(request) })
+    expect(response.status).toBe(500)
+    return response.json()
+  }
+  const result = await submit()
+  const steps = [speech, { kind: 'action', status: 'unknown' }]
+  const status = await (await fetch(url + '?actionId=act:buy', { headers })).json()
+  expect(events().filter(e => e.eventType === 'character.speak')).toHaveLength(1)
+  expect(status).toMatchObject({ state: 'failed', committed: true, steps, failure: { retryable: false } })
+  expect(result).toMatchObject({
+    actionReceipt: { actionId: request.actionId, committed: true, steps },
+    retryable: false,
+  })
+  expect(JSON.stringify(result)).not.toContain('purchase failed')
+  expect((await runtime.state()).notice).not.toContain('没有被世界受理')
+  expect(await submit()).toEqual(result)
+  expect(events().filter(e => e.eventType === 'character.speak')).toHaveLength(1)
+})
+
+it('reports a partial action identically on Carrier result and query without retaining private input', async () => {
+  const { runtime, ui, buy, events } = await fixture('throw')
+  const token = randomBytes(32).toString('hex')
+  const gateway = await startCarrierGateway(
+    { token, permissions: ['view', 'player-input'] },
+    () => ({ ...runtime.address, playerId: runtime.playerId }),
+    ui,
+  )
+  dispose.push(() => gateway.close())
+  const peer = (await carrierClient(gateway, token))!
+  await peer.wait('view.snapshot')
+  const payload = buy(5).payload
+  peer.send({ type: 'player.input', id: 'first', inputId: 'buy', kind: 'perform', payload })
+  expect(await peer.wait('player.ack')).toMatchObject({ status: 'received' })
+  const result = await peer.wait('player.result')
+  peer.send({ type: 'player.query', id: 'lookup', inputId: 'buy' })
+  const status = await peer.wait('player.status')
+  const expected = {
+    state: 'failed',
+    committed: true,
+    steps: [speech, { kind: 'action', status: 'unknown' }],
+    failure: { retryable: false },
+  }
+  expect(events().filter(e => e.eventType === 'character.speak')).toHaveLength(1)
+  expect(result).toMatchObject(expected)
+  expect(status).toMatchObject(expected)
+  expect(JSON.stringify([result, status])).not.toMatch(/purchase failed|我要买一个/)
+}, 15000)
+
+it('returns a durable speech result without activating the cast again in a fresh front-end session', async () => {
+  const { runtime, ui, events, send } = await fixture()
+  const request = frontendActionRequest({
+    requestId: 'req:retry',
+    actionId: 'act:replay',
+    operation: 'speak',
+    payload: line,
+  })
+  await ui.perform(request)
+  const before = send.mock.calls.length
+  expect(before).toBeGreaterThan(0)
+  const fresh = new FrontendActions(runtime)
+  const reply = await fresh.perform(request)
+  expect(events().filter(e => e.eventType === 'character.speak')).toHaveLength(1)
+  expect(send.mock.calls.length).toBe(before)
+  expect(reply).toMatchObject({ actionReceipt: { committed: true, steps: [speech] } })
+})
+
+it('reports a completed move followed by a normally refused whisper as separate outcomes', async () => {
+  const { ui, view, events } = await fixture()
+  const move = view.actions.find(row => row.kind === 'move')!
+  const recipient = view.scene!.recipients[0]!.id
+  const request = frontendActionRequest({
+    requestId: 'req:move',
+    actionId: 'act:move',
+    operation: 'perform',
+    payload: {
+      optionId: move.id,
+      say: { text: '别告诉其他人。', scope: 'private', addresseeIds: [recipient] },
+      order: 'after',
+    },
+  })
+  const reply = await ui.perform(request)
+  expect(reply.scene?.locationId).toBe(move.action.parameters.locationId)
+  expect(events().filter(e => e.eventType === 'character.speak')).toHaveLength(0)
+  const steps = [action, { kind: 'speech', status: 'rejected' }]
+  expect(ui.actionResult(request.actionId)).toMatchObject({ state: 'complete', committed: true, steps })
+  expect(reply).toMatchObject({ actionReceipt: { actionId: request.actionId, committed: true, steps } })
+})
+
+it('keeps an unattempted line out of a rejected operation and preserves successful input order', async () => {
+  const { ui, buy, events } = await fixture()
+  const refused = buy('x', 'after')
+  await expect(ui.perform(refused)).rejects.toThrow('操作缺少有效的必要信息')
+  expect(events().filter(e => e.eventType === 'character.speak')).toHaveLength(0)
+  expect(ui.actionResult(refused.actionId)).toMatchObject({
+    state: 'failed',
+    committed: false,
+    steps: [
+      { kind: 'action', status: 'rejected' },
+      { kind: 'speech', status: 'not_attempted' },
+    ],
+  })
+  const valid = { ...buy(5, 'after'), actionId: 'act:ok' }
+  const result = await ui.perform(valid)
+  expect(result).toMatchObject({
+    actionReceipt: { actionId: valid.actionId, committed: true, steps: [action, speech] },
+  })
+  expect(ui.actionResult(valid.actionId)).toMatchObject({ state: 'complete', committed: true, steps: [action, speech] })
+  expect(await ui.perform(valid)).toMatchObject({
+    actionReceipt: { actionId: valid.actionId, steps: [action, speech] },
+  })
+  expect(events().filter(e => e.eventType === 'character.speak')).toHaveLength(1)
+})
+
+it('reports a committed speech even when SQLite commits before the caller sees an exception', async () => {
+  const { ui, runtime, events } = await fixture()
+  const commit = WorldStore.prototype.commitRound
+  let injected = false
+  vi.spyOn(WorldStore.prototype, 'commitRound').mockImplementation(async function (this: WorldStore, ...args) {
+    const result = await commit.apply(this, args)
+    if (!injected && args[0].events.some(event => event.eventType === 'character.speak')) {
+      injected = true
+      throw new Error('lost result after commit')
+    }
+    return result
+  })
+  const request = frontendActionRequest({
+    requestId: 'req:lost',
+    actionId: 'act:lost',
+    operation: 'speak',
+    payload: line,
+  })
+  await expect(ui.perform(request)).rejects.toThrow()
+  expect(injected).toBe(true)
+  expect(events().filter(e => e.eventType === 'character.speak')).toHaveLength(1)
+  expect(ui.actionResult(request.actionId)).toMatchObject({
+    state: 'failed',
+    committed: true,
+    steps: [speech],
+    failure: { retryable: false },
+  })
+  expect((await runtime.state()).notice).not.toContain('没有被世界受理')
+})
+
+it('distinguishes the quiet start of a quick activity from its failing operation', async () => {
+  const { ui, option, events } = await fixture('quick')
+  const request = frontendActionRequest({
+    requestId: 'req:quick',
+    actionId: 'act:quick',
+    operation: 'perform',
+    payload: { optionId: option('认输') },
+  })
+  await expect(ui.perform(request)).rejects.toThrow()
+  expect(events().filter(e => e.eventType === 'activity.updated')).toHaveLength(1)
+  expect(ui.actionResult(request.actionId)).toMatchObject({
+    state: 'failed',
+    committed: true,
+    steps: [action, { kind: 'action', status: 'unknown' }],
+    failure: { retryable: false },
+  })
+  expect(events().find(e => e.eventType === 'activity.updated')!.data).toMatchObject({ requestId: 'act:quick:start' })
+})
+
+it('publishes ordered progress to the player view without replaying private text', async () => {
+  const { ui, buy, runtime, view } = await fixture()
+  const state = runtime.state.bind(runtime)
+  let resume!: () => void
+  const gate = new Promise<void>(done => {
+    resume = done
+  })
+  const settle = WorldStore.prototype.commitRound
+  let committed = false
+  vi.spyOn(WorldStore.prototype, 'commitRound').mockImplementation(async function (this: WorldStore, ...args) {
+    if (args[0].transactionId === 'status:act:buy:1') {
+      committed = true
+      await gate
+    }
+    return settle.apply(this, args)
+  })
+  const request = buy(5)
+  const result = ui.perform(request)
+  try {
+    await vi.waitFor(() => expect(committed).toBe(true), { timeout: 10000 })
+    const steps = [speech, { kind: 'action', status: 'unknown' }]
+    expect(ui.actionResult(request.actionId)).toMatchObject({ state: 'pending', committed: true, steps })
+    const progress = playerViewPatch(view, await ui.view())
+    expect(progress).toMatchObject({ actionReceipt: { actionId: request.actionId, committed: true, steps } })
+    expect(JSON.stringify(progress!.actionReceipt)).not.toContain(line.text)
+    expect((await state()).canInterrupt).toBeFalsy()
+  } finally {
+    resume()
+    await result
+  }
+  expect(ui.actionResult(request.actionId)).toMatchObject({
+    state: 'complete',
+    committed: true,
+    steps: [speech, action],
+  })
+  expect(await ui.view()).not.toHaveProperty('actionReceipt')
+})

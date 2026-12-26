@@ -18,6 +18,7 @@ import {
   frontendActionRequest,
   frontendSpeechInput,
   stagePreferences,
+  type PlayerActionStep,
   type FrontendHostServices,
   type FrontendSpeechAudio,
 } from '@perspectra/frontend'
@@ -203,6 +204,11 @@ export const isWait = (action: HostAction): boolean =>
   action.actionType === 'interact' &&
   (action.parameters.definitionRef as WorldJsonObject | undefined)?.id === 'host:wait'
 
+/** The callback retains its original durable-commit semantics. The optional step hook tracks adjudication. */
+export type PlayerInputProgress = (() => void) & {
+  step?(index: number, status: PlayerActionStep['status']): void
+}
+
 export interface HostRuntime {
   creatorMeta?(): {
     title: string
@@ -224,8 +230,13 @@ export interface HostRuntime {
   creatorHistory?(query?: CreatorHistoryQuery): CreatorHistorySnapshot
   state(): Promise<HostState>
   processStimulus?(afterSeq?: number): Promise<HostState>
-  submit(text: string, idempotencyKey?: string, onCommitted?: () => void): Promise<HostState>
-  perform?(action: HostAction, line?: PlayerLine, idempotencyKey?: string, onCommitted?: () => void): Promise<HostState>
+  submit(text: string, idempotencyKey?: string, onCommitted?: PlayerInputProgress): Promise<HostState>
+  perform?(
+    action: HostAction,
+    line?: PlayerLine,
+    idempotencyKey?: string,
+    onCommitted?: PlayerInputProgress,
+  ): Promise<HostState>
   activityAction?(request: ActivityRequest): Promise<HostState>
   escape?(): Promise<HostState>
   refreshMemory?(): Promise<HostState>
@@ -585,8 +596,18 @@ export function createHostServer(
             json(response, 200, await frontendActions.perform(action))
           } catch (error: unknown) {
             const invalid = error instanceof TypeError || error instanceof RangeError
+            const actionReceipt = frontendActions.receiptFor(action)
+            const uncertain = actionReceipt?.steps.some(step => step.status === 'unknown')
+            const retryable = !invalid && !actionReceipt?.committed && !uncertain
             json(response, invalid ? 400 : error instanceof HostBusyError ? 409 : 500, {
-              error: invalid ? error.message : '操作未完成；请查询公开视图，同一 actionId 可重试',
+              error: actionReceipt?.committed
+                ? '已有步骤提交，请查看结果，不要整次重发。'
+                : uncertain
+                  ? '操作结果尚不确定，请先查询结果，不要重发。'
+                  : invalid
+                    ? error.message
+                    : '操作未完成；请查询公开视图，同一 actionId 可重试',
+              ...(actionReceipt && { actionReceipt, retryable }),
             })
           }
           return

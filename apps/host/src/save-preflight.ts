@@ -5,7 +5,7 @@ import {
   supportsNoticeSchema,
 } from '@perspectra/core/store'
 import { currentWorldDirectory } from './tail-storage.ts'
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
@@ -16,10 +16,50 @@ export interface SavePreflightResult {
   readonly kind: 'new' | 'resume'
 }
 
+const initializing = '.world-initializing'
+
+/** A provider can create files or even open the empty Store before Genesis. Only a marked,
+ * still unactivated save may resume creation. A live world always needs its real compatibility record. */
+export function pendingSaveInitialization(directory: string, packId: string): 'new' | 'activated' | undefined {
+  const marker = resolve(directory, initializing)
+  if (!existsSync(marker)) return
+  if (readFileSync(marker, 'utf8') !== packId) throw new Error('存档初始化尚未完成，请选回原世界包。')
+  const file = resolve(directory, 'world.sqlite')
+  if (!existsSync(file)) return 'new'
+  const db = new DatabaseSync(file, { readOnly: true })
+  try {
+    const empty =
+      readPragmaInteger(db, 'application_id') === WORLD_APPLICATION_ID &&
+      readPragmaInteger(db, 'user_version') === WORLD_SCHEMA_VERSION &&
+      !db
+        .prepare(
+          'SELECT 1 FROM branches UNION ALL SELECT 1 FROM branch_activations UNION ALL SELECT 1 FROM events LIMIT 1',
+        )
+        .get()
+    return empty ? 'new' : 'activated'
+  } finally {
+    db.close()
+  }
+}
+
+/** Called only under the storyline owner. Never claim files in an unrelated nonempty directory. */
+export function beginSaveInitialization(directory: string, packId: string): void {
+  if (readdirSync(directory).every(name => name === '.runtime-owner.json'))
+    writeFileSync(resolve(directory, initializing), packId, { flag: 'wx', flush: true })
+}
+
+export function finishSaveInitialization(directory: string): void {
+  const marker = resolve(directory, initializing)
+  if (existsSync(marker)) unlinkSync(marker)
+}
+
 /** Read the saved Manifest without opening a writable WorldStore or migrating old data. */
 export async function preflightSave(packPath: string, dataDirectory: string): Promise<SavePreflightResult> {
   const pack = (await compileWorldPackSource(resolve(packPath), [])) as CompiledWorldPackV5
-  const databasePath = resolve(currentWorldDirectory(dataDirectory), 'world.sqlite')
+  const directory = currentWorldDirectory(dataDirectory)
+  const databasePath = resolve(directory, 'world.sqlite')
+  if (pendingSaveInitialization(directory, pack.packId) === 'new')
+    return { title: pack.content.world.title, packHash: pack.packHash, kind: 'new' }
   if (!existsSync(databasePath)) {
     if (existsSync(dataDirectory) && readdirSync(dataDirectory).length > 0) {
       throw new Error('所选存档目录已有数据，但没有 world.sqlite；请选择空目录或有效存档。')

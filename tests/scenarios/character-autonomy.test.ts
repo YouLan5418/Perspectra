@@ -417,6 +417,232 @@ function dayToEvening(pack: string, alwaysKnown = false) {
   )
 }
 
+function changeDuringSettlement(pack: string) {
+  writeFileSync(
+    join(pack, 'scripts/status.js'),
+    `
+    globalThis.statusScript = {
+      definition: { statuses:[{ key:'alarm', label:'警报', owner:'public', type:'boolean', alwaysKnown:true }], operations:[] },
+      initialize: ids => ({public:{alarm:false}, characters:Object.fromEntries(ids.map(id=>[id,{}]))}),
+      onRoundEnd() { return { changes:[{holderId:null,key:'alarm',value:true}], reveals:[] } }
+    }
+  `,
+  )
+}
+
+it('retains a free status candidate when another candidate in the same batch is playing', async () => {
+  const f = await fixture(
+    (role, pack, config) => {
+      changeDuringSettlement(pack)
+      role.triggers = [{ statusKey: 'alarm', from: false, to: true }]
+      role.locationIds = ['location:back-room', 'location:front-room']
+      role.interactions = []
+      role.opportunities = 1
+      config.characters.push({ ...role, characterId: 'character:companion' })
+      const manifest = join(pack, 'worldpack.source.json')
+      const files = JSON.parse(readFileSync(manifest, 'utf8'))
+      files.assetFiles.push('scripts/activity.js')
+      writeFileSync(manifest, JSON.stringify(files))
+      writeFileSync(
+        join(pack, 'scripts/activity.js'),
+        readFileSync('tests/fixtures/status-duel.js', 'utf8').replace(
+          "interactions: ['status:drink-potion']",
+          'interactions: []',
+        ),
+      )
+    },
+    { autonomyOpportunities: 1, autonomyNpcCalls: 4 },
+  )
+  const state = await f.runtime.activityAction({
+    activityId: null,
+    revision: 0,
+    operation: 'start',
+    parameters: {},
+    requestId: randomUUID(),
+  })
+  expect(state.activity?.game).toMatchObject({ active: true })
+  expect(
+    f.events().some(row => row.eventType === 'status.updated' && JSON.stringify(row.data).includes('"value":true')),
+  ).toBe(true)
+  expect(f.requests.map(actor)).toEqual(['character:friend'])
+  expect(state.notice).not.toContain('未能提供额外处理机会')
+}, 60000)
+
+it.each([false, true])(
+  'counts ordinary absorption once and allows genuinely new late opportunities (serial=%s)',
+  async serialScheduling => {
+    for (const nominated of [true, false]) {
+      const f = await fixture(
+        (role, pack) => {
+          changeDuringSettlement(pack)
+          role.characterId = 'character:companion'
+          role.triggers = [
+            ...(nominated ? [{ actionType: 'speak' }] : []),
+            { statusKey: 'alarm', from: false, to: true },
+          ]
+          role.locationIds = ['location:front-room']
+          role.interactions = []
+          role.everyPlayerTurns = 1
+          role.opportunities = 1
+        },
+        { autonomyOpportunities: 1, autonomyNpcCalls: 4, maximumCallsPerCharacter: 1 },
+        { serialScheduling },
+      )
+      const state = await f.runtime.submit('我们一起听。')
+      expect(state.error).toBe(false)
+      expect(
+        f.events().some(row => row.eventType === 'status.updated' && JSON.stringify(row.data).includes('"value":true')),
+      ).toBe(true)
+      const asked = f.requests.filter(request => actor(request) === 'character:companion')
+      expect(asked, 'first ordinary response should consume only an already nominated opportunity').toHaveLength(
+        nominated ? 1 : 2,
+      )
+    }
+  },
+  60000,
+)
+
+it('reuses exact autonomy action metadata only on a matching committed prefix', async () => {
+  const prepare = (_role: WorldJsonObject, pack: string) => {
+    dayToEvening(pack, true)
+    const path = join(pack, 'scripts/status.js')
+    writeFileSync(
+      path,
+      readFileSync(path, 'utf8') +
+        `
+      statusScript.definition.operations.push({ ...statusScript.definition.operations[0], id:'set-other', label:'另一个操作' })
+    `,
+    )
+  }
+  const f = await fixture(prepare)
+  const compiled = await compileWorldPackSource(f.pack, [])
+  const policy = (definitionId?: string) =>
+    parseAutonomy(
+      {
+        characters: [
+          {
+            characterId: 'character:friend',
+            triggers: [{ actionType: 'interact', ...(definitionId ? { definitionId } : {}) }],
+            opportunities: 1,
+            everyPlayerTurns: 2,
+            interactions: [],
+            locationIds: ['location:back-room'],
+          },
+        ],
+      },
+      compiled,
+      'character:player',
+    )
+  const exact = policy('status:set-slot'),
+    broad = policy()
+  const marks = [(await f.runtime.state()).debug.headSeq as number]
+  for (let i = 0; i < 4; i++) {
+    const state = await f.runtime.submit('/status set-slot {}')
+    marks.push(state.debug.headSeq as number)
+  }
+  const store = new WorldStore(join(f.runtime.dataDirectory, 'world.sqlite'))
+  try {
+    const reads = vi.spyOn(store, 'readRoundAuthority')
+    const due = (mode: typeof exact, index: number) =>
+      mode
+        .due(store, f.runtime.address, 'character:player', marks[index - 1]!, marks[index]!)
+        .map(role => role.characterId)
+    expect(due(broad, 4)).toEqual(['character:friend'])
+    expect(reads).not.toHaveBeenCalled()
+    expect(due(exact, 3)).toEqual([])
+    reads.mockClear()
+    expect(due(exact, 4)).toEqual(['character:friend'])
+    expect(reads.mock.calls.length).toBeLessThanOrEqual(1)
+    reads.mockClear()
+    expect(due(exact, 4)).toEqual(['character:friend'])
+    expect(reads).not.toHaveBeenCalled()
+    expect(due(exact, 1)).toEqual([])
+    expect(due(exact, 2)).toEqual(['character:friend'])
+    // Same compiled pack, address and height, but the second interaction on the alternate history is different.
+    const other = await fixture(prepare)
+    const first = await other.runtime.submit('/status set-slot {}')
+    const second = await other.runtime.submit('/status set-other {}')
+    const alternate = new WorldStore(join(other.runtime.dataDirectory, 'world.sqlite'))
+    try {
+      expect(other.runtime.address).toEqual(f.runtime.address)
+      expect(second.debug.headSeq).toBe(marks[2])
+      expect(
+        exact.due(
+          alternate,
+          other.runtime.address,
+          'character:player',
+          Number(first.debug.headSeq),
+          Number(second.debug.headSeq),
+        ),
+      ).toEqual([])
+      expect(due(exact, 2)).toEqual(['character:friend'])
+    } finally {
+      alternate.close()
+    }
+  } finally {
+    store.close()
+  }
+}, 60_000)
+
+it('keeps exact definitions local to the mounted store when equal event prefixes have distinct adjudications', async () => {
+  const f = await fixture()
+  const { address, dataDirectory } = f.runtime
+  const config = {
+    characters: [
+      {
+        characterId: 'character:friend',
+        triggers: [{ actionType: 'interact', definitionId: 'status:take' }],
+        opportunities: 1,
+        everyPlayerTurns: 1,
+        interactions: [],
+        locationIds: ['location:back-room'],
+      },
+    ],
+  }
+  const policy = parseAutonomy(config, await compileWorldPackSource(f.pack, []), 'character:player')
+  await f.runtime.close()
+  const seed = join(dataDirectory, 'world.sqlite')
+  const candidate = join(dataDirectory, 'sibling.sqlite')
+  cpSync(seed, candidate)
+  const run = async (path: string, operation: string) => {
+    const store = new WorldStore(path),
+      leases = new WriterLeaseService(path)
+    try {
+      const before = store.head(address)
+      const actorId = 'character:player',
+        owner = 'local:operation'
+      // Round authority is stored separately. The action summary in the event log does not name the definition.
+      await executeWorldRound({ store, leases, address, owner, actorId }, () => ({
+        events: [
+          {
+            eventType: 'action.resolved',
+            eventVersion: 1,
+            data: {
+              actorId,
+              actionId: owner + ':action',
+              sourceRole: 'player',
+              actionType: 'interact',
+              accepted: true,
+            },
+          },
+        ],
+        authority: { actorId, status: 'accepted', request: { operation, parameters: {} } },
+      }))
+      const head = store.head(address)
+      const due = policy.due(store, address, actorId, before.headSeq, head.headSeq).map(role => role.characterId)
+      return { head, due }
+    } finally {
+      leases.close()
+      store.close()
+    }
+  }
+  const a = await run(seed, 'take')
+  const b = await run(candidate, 'drop')
+  expect(b.head).toEqual(a.head)
+  expect(a.due).toEqual(['character:friend'])
+  expect(b.due).toEqual([])
+})
+
 it('shares one autonomous call budget between player-action and late status triggers', async () => {
   const f = await fixture(
     (role, pack) => {
@@ -590,6 +816,61 @@ it('with two calls still reserves the result-aware continuation', async () => {
   expect(autonomous(f.requests)[1]!.result).toMatchObject({ status: 'accepted' })
   expect(state.debug.autonomy).toMatchObject({ autonomousCalls: 2 })
 }, 60_000)
+
+it('nominates the ending operation exactly once when its transaction also starts a successor', async () => {
+  const f = await fixture((role, pack) => {
+    role.triggers = [{ activityKey: 'source', operation: 'quit' }]
+    role.everyPlayerTurns = 1
+    role.opportunities = 1
+    const script = readFileSync(packFixture('launcher-demo', 'scripts/activity.js'), 'utf8').replace(
+      '1 + Math.floor(Math.random() * 100)',
+      '73',
+    )
+    mkdirSync(join(pack, 'scripts/activities'), { recursive: true })
+    const manifestPath = join(pack, 'worldpack.source.json')
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    for (const key of ['source', 'target']) {
+      const file = 'scripts/activities/' + key + '.js'
+      manifest.assetFiles.push(file)
+      writeFileSync(
+        join(pack, file),
+        script +
+          (key === 'source'
+            ? "\nactivityScript.definition.handoff={phase:'playing',finish:'quit',target:'target',label:'进入下一场'};"
+            : ''),
+      )
+    }
+    writeFileSync(manifestPath, JSON.stringify(manifest))
+  })
+  const start = await f.runtime.activityAction({
+    activityKey: 'source',
+    activityId: null,
+    revision: 0,
+    operation: 'start',
+    parameters: {},
+    requestId: randomUUID(),
+  })
+  expect(autonomous(f.requests)).toHaveLength(0)
+  const enter = {
+    activityKey: 'source',
+    activityId: String(start.activity!.id),
+    revision: Number(start.activity!.revision),
+    operation: 'host:handoff',
+    parameters: {},
+    requestId: randomUUID(),
+  }
+  const state = await f.runtime.activityAction(enter)
+  expect(state.activity?.activityKey).toBe('target')
+  const transitions = f
+    .events()
+    .filter(e => e.eventType === 'activity.updated')
+    .slice(-2)
+  expect(transitions.map(e => object(e.data).operation)).toEqual(['quit', 'start'])
+  expect(new Set(transitions.map(e => e.transactionId)).size).toBe(1)
+  expect(autonomous(f.requests).map(actor)).toEqual(['character:friend'])
+  await f.runtime.activityAction(enter)
+  expect(autonomous(f.requests).map(actor)).toEqual(['character:friend'])
+}, 60000)
 
 it('counts declared activity operations across starts without waking the role on management actions', async () => {
   const f = await fixture((role, pack) => {

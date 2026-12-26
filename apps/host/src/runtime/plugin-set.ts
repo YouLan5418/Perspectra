@@ -144,6 +144,6 @@ export function readPluginSet(directory: string): PluginSetRecord | undefined {
 
 export function writePluginSet(directory: string, record: PluginSetRecord): void {
   const path = join(directory, PLUGIN_SET_FILE)
-  writeFileSync(path + '.tmp', JSON.stringify(record))
+  writeFileSync(path + '.tmp', JSON.stringify(record), { flush: true })
   renameSync(path + '.tmp', path)
 }

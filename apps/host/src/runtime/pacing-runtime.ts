@@ -1,8 +1,8 @@
-import { playerRoundNumber, type StatusTruth, type WorldAddress, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import type { StatusTruth, WorldAddress, WorldJsonObject } from '@perspectra/sdk/contracts'
 import { currentLocation } from '@perspectra/core/kernel'
 import type { PacingBeatInput, PacingCandidate, PacingChoice, PacingHistory, PacingInstance } from '@perspectra/sdk'
 import { activityWorldFromEvents, type ActivityWorld } from '../gameplay/world-view.ts'
-import { beatDrafts, beatStimulusTargets, pacingHistory, parseBeatResult } from '../gameplay/pacing-state.ts'
+import { beatDrafts, beatStimulusTargets, PacingHistoryIndex, parseBeatResult } from '../gameplay/pacing-state.ts'
 import { parseAutoStartConditions } from '../gameplay/activity-state.ts'
 import { activityProgress, type WorldRoundSnapshot, type WorldRoundEffects } from '@perspectra/core'
 import type { WorldEventRuntime } from './world-events.ts'
@@ -19,11 +19,8 @@ const authorFault = (error: unknown): error is Error =>
 export class PacingRuntime {
   #lastDecision: WorldJsonObject | null = null
   readonly #decisions: InspectedPacingDecision[] = []
-  readonly #managedEvents: readonly string[]
-  #randomValues: number[] = []
-  #randomReplay: readonly number[] | undefined
-  #randomCursor = 0
-  readonly #legacyCountAtOccurrence = new Map<number, number>()
+  readonly #managedEvents: ReadonlySet<string>
+  readonly #index: PacingHistoryIndex
   constructor(
     private readonly world: {
       readonly mechanism: PacingInstance
@@ -31,11 +28,13 @@ export class PacingRuntime {
       readonly address: WorldAddress
       readonly playerId: string
       readonly activities: ActivitiesRuntime | undefined
+      readonly drawRandom: () => number
       readonly status: StatusRuntime | undefined
       readonly nativeTruth?: ((events: ActivityWorld['events']) => StatusTruth) | undefined
     },
   ) {
-    this.#managedEvents = [...(world.mechanism.worldEvents ?? [])]
+    this.#managedEvents = new Set(world.mechanism.worldEvents ?? [])
+    this.#index = new PacingHistoryIndex(world.mechanism)
   }
   /** Only for the creator's view. */
   get lastDecision(): WorldJsonObject | null {
@@ -47,23 +46,6 @@ export class PacingRuntime {
       managedEvents: [...this.#managedEvents],
       decisions: structuredClone(this.#decisions),
     }
-  }
-  /** A world with beats but no activities records its own draws in the round. */
-  beginRoundRandom(values?: readonly number[]): void {
-    this.#randomValues = []
-    this.#randomReplay = values
-    this.#randomCursor = 0
-  }
-  roundRandom(): number[] {
-    return [...this.#randomValues]
-  }
-  #draw(): number {
-    if (this.world.activities) return this.world.activities.drawRandom()
-    // Same as the activities' draws: the recorded prefix, then fresh draws.
-    const value = this.#randomReplay?.[this.#randomCursor] ?? Math.random()
-    this.#randomCursor++
-    this.#randomValues.push(value)
-    return value
   }
   #input(world: ActivityWorld): PacingBeatInput {
     const places: Record<string, string | null> = {}
@@ -88,31 +70,12 @@ export class PacingRuntime {
       world: { ...world.worldView(this.world.playerId), places } as WorldJsonObject,
     }
   }
-  /** The mounted branch has an immutable prefix. Count legacy firings before each paced occurrence
-   * once, using the same projector even when several decisions share a player round. */
-  #history(snapshot: WorldRoundSnapshot, start: number, events?: WorldEventRuntime): PacingHistory {
-    const mechanism = this.world.mechanism
-    const history = pacingHistory(snapshot.events, start, mechanism)
-    if (!events || !this.#managedEvents.length) return history
-    const fired = [...history.fired]
-    let inserted = 0
-    for (const event of events.pacedHistory(snapshot.head.headSeq)) {
-      if (!this.#managedEvents.includes(event.key)) continue
-      let before = this.#legacyCountAtOccurrence.get(event.seq)
-      if (before === undefined) {
-        before = history.fired.length
-          ? pacingHistory(
-              snapshot.events.filter(row => row.seq < event.seq),
-              start,
-              mechanism,
-            ).fired.length
-          : 0
-        this.#legacyCountAtOccurrence.set(event.seq, before)
-      }
-      fired.splice(before + inserted, 0, { kind: 'event', key: event.key, round: event.round })
-      inserted++
-    }
-    return { ...history, fired }
+  #history(snapshot: WorldRoundSnapshot, round: number, events?: WorldEventRuntime): PacingHistory {
+    const occurrences =
+      events && this.#managedEvents.size
+        ? events.pacedHistory(snapshot.head.headSeq).filter(row => this.#managedEvents.has(row.key))
+        : []
+    return this.#index.snapshot(round, occurrences)
   }
   /** At most one pure proposal; cycle settlement owns its validation and atomic commit. */
   prepareCycle(
@@ -125,7 +88,7 @@ export class PacingRuntime {
   ): WorldRoundEffects | undefined {
     const { activities, mechanism, status, worldPath, address } = this.world
     const busy = coreRead(() => [...activityProgress(snapshot.events).values()].some(state => state.game.active))
-    const round = coreRead(() => playerRoundNumber(snapshot.events, turnStartSeq, false).round)
+    const round = coreRead(() => this.#index.advance(snapshot.events, turnStartSeq))
     const decision: InspectedPacingDecision = {
       id: (this.#decisions[0]?.id ?? 0) + 1,
       cycle: cycleId,
@@ -140,10 +103,8 @@ export class PacingRuntime {
     if (this.#decisions.length > 16) this.#decisions.pop()
     try {
       const eventIds =
-        worldEvents && this.#managedEvents.length
-          ? coreRead(() =>
-              worldEvents.pacedRuleIds(snapshot, round, busy).filter(key => this.#managedEvents.includes(key)),
-            )
+        worldEvents && this.#managedEvents.size
+          ? coreRead(() => worldEvents.pacedRuleIds(snapshot, round, busy).filter(key => this.#managedEvents.has(key)))
           : []
       if (busy && !eventIds.length) {
         decision.skipped = 'activity-in-progress'
@@ -192,11 +153,11 @@ export class PacingRuntime {
       let active = true
       const random = () => {
         if (!active) throw new Error('Pacing random capability has ended')
-        return this.#draw()
+        return this.world.drawRandom()
       }
       let choice: PacingChoice
       try {
-        const history = coreRead(() => this.#history(snapshot, turnStartSeq, worldEvents))
+        const history = coreRead(() => this.#history(snapshot, round, worldEvents))
         const lastFired = history.fired.at(-1)
         if (lastFired) decision.lastFired = { ...lastFired }
         decision.lastProgressRound = history.lastProgressRound
@@ -244,7 +205,7 @@ export class PacingRuntime {
       const result = parseBeatResult(
         mechanism.apply(beatId, input, () => {
           if (!active) throw new Error('Pacing random capability has ended')
-          return this.#draw()
+          return this.world.drawRandom()
         }),
         beatStimulusTargets(world.manifest, world.events, playerId),
         playerId,

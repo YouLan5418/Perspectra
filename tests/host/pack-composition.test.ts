@@ -18,6 +18,7 @@ import { defaultInteractionPackages } from '../../apps/host/src/official-bundle.
 import { officialPackPlugins } from '../../apps/host/src/official-pack-metadata.ts'
 import { packValidationCatalog, validateInstalledPack } from '../../apps/host/src/pack-validation.ts'
 import { copyRpgFixture, openRpgWorld } from '../support/rpg-fixture.ts'
+import { readTailSelection } from '../../apps/host/src/tail-storage.ts'
 
 const cleanup: (() => void | Promise<void>)[] = []
 afterEach(async () => {
@@ -36,6 +37,66 @@ function manifest(pack: string, change: (value: any) => void) {
 }
 const compile = (pack: string) =>
   compileWorldPackSource(pack, defaultInteractionPackages().map(interactionPackageDescription))
+
+it('shares recorded dice draws with a native module when the activity directory is empty', async () => {
+  const f = fixture()
+  const rolls: number[] = []
+  const definition: ContentGameplay = {
+    id: 'table-die',
+    version: '1',
+    dataVersion: 1,
+    requiredServices: ['dice'],
+    configSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+    operations: [
+      {
+        id: 'table:roll',
+        argumentSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+        resultSchema: { type: 'integer', minimum: 1, maximum: 6 },
+        offer: () => [{ id: 'roll', label: '掷骰', parameters: {} }],
+        resolve: input => {
+          const roll = input.rollDice!('1d6')
+          rolls.push(roll.total)
+          return { status: 'accepted', outcome: roll.total, effects: [] }
+        },
+      },
+    ],
+  }
+  manifest(f.pack, value => {
+    value.plugins = { 'official-dice': {}, 'table-die': { config: 'table-die.json' } }
+    value.assetFiles.push('table-die.json')
+  })
+  writeFileSync(join(f.pack, 'table-die.json'), '{}')
+  const composition = assembleRoleplay({
+    content: [
+      {
+        id: 'table-die',
+        version: '1',
+        dataVersion: 1,
+        configFile: 'table-die.json',
+        generate: () => ({ gameplay: [definition] }),
+      },
+    ],
+  })
+  const world = await openRpgWorld(f.pack, f.data, { composition })
+  cleanup.push(() => world.close())
+  const first = await world.runtime.perform({
+    actionType: 'interact',
+    parameters: {
+      definitionRef: { id: 'table:roll', version: 1 },
+      bindingId: 'gameplay',
+      targetRef: { kind: 'character', id: 'character:player' },
+      arguments: {},
+    },
+  })
+  expect(first.error).toBe(false)
+  expect(first.activity).toBeUndefined()
+  const recorded = readTailSelection(f.data)!.tail!.activityRandom
+  expect(recorded).toHaveLength(1)
+  expect(rolls).toEqual([1 + Math.floor(6 * recorded[0]!)])
+  await world.runtime.regenerate(first.tailRound!.id!, 'die-replay')
+  expect(rolls).toEqual([rolls[0], rolls[0]])
+  expect(readTailSelection(f.data)!.tail!.activityRandom).toEqual(recorded)
+}, 60_000)
 
 it('treats no gameplay selection as empty even with a broken RPG config asset', async () => {
   const f = fixture()

@@ -25,7 +25,7 @@ import { playSettings } from '../../apps/host/src/play-settings.ts'
 import { parseEventBook } from '@perspectra/sdk'
 import type { StoredWorldEvent } from '@perspectra/sdk/contracts'
 import { WorldEventRuntime } from '../../apps/host/src/runtime/world-events.ts'
-import { BranchOperationCoordinator, executeWorldRound, WorldExecutionEngine } from '@perspectra/core'
+import { CharacterTurn, BranchOperationCoordinator, executeWorldRound, WorldExecutionEngine } from '@perspectra/core'
 import {
   CharacterViewBuilder,
   BranchAdministration,
@@ -2083,6 +2083,94 @@ function focusedNotice(context: {
   return match ? context.history[Number(match[1])]?.content.content.eventNotice : item?.content?.eventNotice
 }
 
+it('reindexes an external-only wake immediately after returning its claim', async () => {
+  const f = await fixture(1)
+  const path = join(f.runtime.dataDirectory, 'world.sqlite')
+  const address = f.runtime.address
+  await f.runtime.close()
+  const mounted = new WorldEventRuntime(
+    new WorldStore(path),
+    address,
+    'pack:multiple-activities',
+    { rules: [], grants: [] },
+    [],
+    undefined,
+    new Set(),
+  )
+  cleanup.push(() => mounted.close())
+  mounted.select()
+  const signal = new AbortController().signal
+  const recipient = 'character:companion'
+  const receipt = await mounted.submitExternalObservation(
+    path,
+    { id: 'device', version: '1' },
+    {
+      type: 'test.wake@1',
+      location: 'location:front-room',
+      witnesses: ['global'],
+      wakeCharacters: [recipient],
+      idleWake: true,
+    },
+    { id: 'trigger', type: 'test.wake@1', text: '厨房的铃声。', stimulateCharacterIds: [recipient] },
+    signal,
+  )
+  expect(receipt.admission).toBe('accepted')
+  const claim = 'event-decision:' + randomUUID()
+  const wake = mounted.eligibleIdleWakes()[0]!
+  expect(wake.recipient).toBe(recipient)
+  expect(await mounted.markWake(path, wake.key, 'claimed', signal, claim)).toBe(true)
+  expect(mounted.eligibleIdleWakes()).toEqual([])
+  expect(await mounted.markWake(path, wake.key, 'pending', signal, claim)).toBe(true)
+  expect.soft(mounted.hasWakeRules).toBe(true)
+  expect.soft(mounted.eligibleIdleWakes().map(row => row.key)).toEqual([wake.key])
+  const next = 'event-decision:' + randomUUID()
+  expect(await mounted.markWake(path, wake.key, 'claimed', signal, next)).toBe(true)
+  expect(await mounted.markWake(path, wake.key, 'pending', signal, claim)).toBe(false)
+  expect(mounted.eligibleIdleWakes()).toHaveLength(0)
+  expect(await mounted.markWake(path, wake.key, 'completed', signal, next)).toBe(true)
+  expect(mounted.eligibleIdleWakes()).toHaveLength(0)
+})
+
+it.each(['pause', 'throw'])(
+  'returns an ordinary wake on %s before the model dispatch begins',
+  async fault => {
+    const f = await fixture(1, [], false, undefined, false, wakeCompanion)
+    const run = CharacterTurn.prototype.run
+    let entered = false
+    const guard = vi.spyOn(CharacterTurn.prototype, 'run').mockImplementation(async function (
+      this: CharacterTurn,
+      id,
+      options,
+    ) {
+      if (!entered && options?.focusObservationSeq && !options.publicationOnly) {
+        entered = true
+        if (fault === 'throw') throw new Error('Interrupted before model dispatch')
+        await f.runtime.pause()
+        return { status: 'interrupted', calls: 0, controlledCommitted: false, publicationCommitted: false }
+      }
+      return run.call(this, id, options)
+    })
+    try {
+      await f.runtime.perform(wait).catch(error => {
+        if (fault !== 'throw' || error.message !== 'Interrupted before model dispatch') throw error
+      })
+      expect(entered).toBe(true)
+      expect(f.stub.calls).toHaveLength(0)
+      expect(wakeTransitions(f)).toEqual(['claimed', 'pending'])
+      const current = await f.runtime.state()
+      expect(current.busy).toBe(false)
+      expect(current.debug.headSeq).toBe(f.history().events.at(-1)!.seq)
+    } finally {
+      guard.mockRestore()
+    }
+    await f.reopen()
+    await f.runtime.perform(wait)
+    expect(f.stub.calls).toHaveLength(1)
+    expect(wakeTransitions(f)).toEqual(['claimed', 'pending', 'claimed', 'completed'])
+  },
+  20000,
+)
+
 it('delivers one committed personal event decision outside ordinary autonomy, including retry and reopen', async () => {
   const f = await fixture(1, [], false, undefined, false, wakeCompanion)
   await f.runtime.perform(wait)
@@ -2395,6 +2483,43 @@ async function boardOptions(f: Fixture) {
     action => (action.action.parameters.definitionRef as WorldJsonObject | undefined)?.id === 'host:notice-board',
   )
 }
+
+it.each(['before', 'after'] as const)(
+  'reconciles a board receipt and its choices after a %s-commit interruption',
+  async kind => {
+    const f = await boardFixture('location:front-room')
+    installNoticeExperiment(f.runtime)
+    f.runtime.registerPendingNotice(signupRequest(f))
+    await f.runtime.submit(work)
+    const ui = new FrontendActions(f.runtime)
+    const [offer] = await boardOptions(f)
+    expect(offer!.label).toBe('报名：' + postText)
+    const request = {
+      operation: 'perform' as const,
+      payload: { optionId: offer!.id },
+      requestId: randomUUID(),
+      actionId: randomUUID(),
+    }
+    const fault = failCommit(kind, commissionSource)
+    try {
+      await expect(ui.perform(request)).rejects.toThrow('test interruption: ' + kind)
+    } finally {
+      fault.restore()
+    }
+    expect(fault.fired).toBe(true)
+    const committed = kind === 'after'
+    expect(f.history(commissionSource).commits).toHaveLength(Number(committed))
+    expect(ui.actionResult(request.actionId)).toMatchObject({
+      state: 'failed',
+      committed,
+      steps: [{ kind: 'action', status: committed ? 'committed' : 'unknown' }],
+      failure: { retryable: false },
+    })
+    expect(await boardOptions(f)).toMatchObject([{ label: (committed ? '已报名，放弃：' : '报名：') + postText }])
+    await expect(ui.perform(request)).rejects.toThrow('test interruption: ' + kind)
+    expect(f.history(commissionSource).commits).toHaveLength(Number(committed))
+  },
+)
 
 it('offers a bound player one voluntary signup per witnessed posting, recovers a lost response and preserves withdrawal', async () => {
   const f = await boardFixture('location:front-room')

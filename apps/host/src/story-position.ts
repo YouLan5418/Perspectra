@@ -9,12 +9,7 @@ interface StoryPosition {
 }
 
 /** Read the immutable backup, never a live head sampled before the SQLite backup finished. */
-export function readStoryPosition(
-  directory: string,
-  expectedKey?: string,
-  parent?: StoryPosition,
-  parentDirectory?: string,
-): StoryPosition {
+export function readStoryPosition(directory: string, expectedKey?: string, parent?: StoryPosition): StoryPosition {
   const db = new DatabaseSync(join(directory, 'world.sqlite'), { readOnly: true })
   try {
     const heads = db.prepare('SELECT address_key, head_seq, tick FROM heads').all()
@@ -30,24 +25,62 @@ export function readStoryPosition(
     if (parent) {
       const cut = noticeCursorAt(db, key, parent.headSeq, parent.noticeCursor?.metadataSeq ?? 0)
       if (parent.noticeCursor !== undefined) assertNoticeCursor(parent.noticeCursor, cut)
-      else if (parentDirectory) {
-        // A schema-21 parent has no portable cursor; its immutable SQLite head still identifies its game prefix.
-        const old = new DatabaseSync(join(parentDirectory, 'world.sqlite'), { readOnly: true })
-        try {
-          const head = old.prepare('SELECT head_seq,tick,event_hash FROM heads WHERE address_key=?').get(key)
-          if (
-            noticeStorageEnabled(old) ||
-            head?.head_seq !== parent.headSeq ||
-            head.tick !== parent.tick ||
-            head.event_hash !== cut.eventHash
-          )
-            throw new Error('旧节点与当前世界前缀不一致。')
-        } finally {
-          old.close()
-        }
-      }
     }
     return { headSeq, tick, noticeCursor: noticeCursorAt(db, key, headSeq) }
+  } finally {
+    db.close()
+  }
+}
+
+/** The first saved candidates may predate any saved common node. They must still have the same Genesis. */
+export function storyPrefix(db: DatabaseSync) {
+  const head = db
+    .prepare(
+      `SELECT h.event_hash, g.event_hash AS genesis
+       FROM heads h JOIN branch_activations a USING(address_key)
+       JOIN round_commits c ON c.transaction_id=a.transaction_id
+       JOIN events g ON g.address_key=h.address_key AND g.seq=c.head_seq`,
+    )
+    .get()
+  if (!head) throw new Error('故事节点缺少创世事件。')
+  return { eventHash: String(head.event_hash), genesis: String(head.genesis) }
+}
+
+/** The event hash includes every previous event and the world address. Equal ticks alone do not imply ancestry.
+ * Resolve ties in favour of the most recently saved copy. Notice cuts are checked separately by readStoryPosition. */
+export function storyParent<T extends StoryPosition>(
+  db: DatabaseSync,
+  earlier: readonly T[],
+  prefixOf: (node: T) => ReturnType<typeof storyPrefix>,
+): T | undefined {
+  if (!earlier.length) return undefined
+  const head = db.prepare('SELECT address_key, head_seq FROM heads').get()!
+  const event = db.prepare('SELECT event_hash FROM events WHERE address_key=? AND seq=?')
+  const candidates = [...earlier].reverse().sort((a, b) => b.headSeq - a.headSeq)
+  const parent = candidates.find(node => {
+    if (node.headSeq > Number(head.head_seq)) return false
+    const hash = node.headSeq ? event.get(head.address_key!, node.headSeq)?.event_hash : 'genesis'
+    if (!hash) throw new Error('故事节点缺少世界事件。')
+    return prefixOf(node).eventHash === hash
+  })
+  if (!parent && prefixOf(earlier[0]!).genesis !== storyPrefix(db).genesis)
+    throw new Error('节点祖先与实际世界创世前缀不一致。')
+  return parent
+}
+
+/** Read legacy nodes from their immutable SQLite snapshots too. Never trust an index entry alone. */
+export function savedStoryPrefix(directory: string, key: string, node: StoryPosition) {
+  const db = new DatabaseSync(join(directory, 'world.sqlite'), { readOnly: true })
+  try {
+    const head = db.prepare('SELECT head_seq,tick FROM heads WHERE address_key=?').get(key)
+    if (!head) throw new Error('故事节点的世界分支不一致。')
+    const headSeq = Number(head.head_seq)
+    assertStoryPosition(node, {
+      headSeq,
+      tick: Number(head.tick),
+      ...(noticeStorageEnabled(db) ? { noticeCursor: noticeCursorAt(db, key, headSeq) } : {}),
+    })
+    return storyPrefix(db)
   } finally {
     db.close()
   }
