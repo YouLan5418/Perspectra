@@ -12,7 +12,12 @@ import {
   FrozenInteractionRulebook,
   WorldBootstrap,
 } from '@perspectra/core/kernel'
-import { CharacterRuntimeAvailabilityService, WorldStore, WriterLeaseService } from '@perspectra/core/store'
+import {
+  CharacterRuntimeAvailabilityService,
+  CognitionProjectionRebuilder,
+  WorldStore,
+  WriterLeaseService,
+} from '@perspectra/core/store'
 import { basicInteractionPackage, frozenInteractionWorld } from '../../../../tests/fixtures/frozen-interaction-world.ts'
 import { settleReflections } from './character-reflection.ts'
 import { CharacterTurn } from './character-turn.ts'
@@ -535,6 +540,62 @@ it('rejects foreign, revoked and omitted evidence, forged identity and malformed
     { eventType: 'world.tick-advanced' },
   ])
 })
+
+it.each(['remove', 'replace'] as const)(
+  'replays renewed goals and open loops after an observation %s for every actor and fork',
+  async change => {
+    const { store, address, path, reflect, run, publish, source } = await fixture()
+    const renew = (seq: number) =>
+      reflect(
+        async () => ({
+          updates: [
+            { kind: 'character-goal', text: 'check rain', status: 'active', evidenceSeq: seq },
+            { kind: 'open-loop', text: 'check rain', status: 'open', evidenceSeq: seq },
+          ],
+        }),
+        seq,
+      )
+    const history = (branch = address) =>
+      new CognitionProjectionRebuilder(store).historyAt(branch, store.head(branch).headSeq)
+    await renew(source.sourceSeq)
+    const first = history()
+    expect(first).toHaveLength(2)
+    const before = { ...address, branchId: brandId('branch:before-renewal', 'BranchId') }
+    const prefix = store.readEvents(address)
+    store.forkBranch(address, before, store.head(address).headSeq)
+    if (change === 'remove') await publish(remove)
+    await publish({ ...observation, data: { ...observation.data, id: change === 'remove' ? 'fresh' : 'source' } })
+    expect(history()).toEqual([])
+    const seq = store.head(address).headSeq - 1
+    await renew(seq)
+    let dispatched = false
+    await run({ decision: 'abstain' }, { actor: other, dispatched: () => (dispatched = true) })
+    expect(dispatched).toBe(true)
+    const next = history()
+    expect(next).toHaveLength(2)
+    expect(next.map(row => row.kind)).toEqual(first.map(row => row.kind))
+    for (const row of next) {
+      expect(first.some(old => old.id === row.id)).toBe(false)
+      expect(row.value).toMatchObject({ basisRefs: [{ sourceSeq: seq }] })
+    }
+    expect(history(before)).toEqual(first)
+    expect(store.readEvents(address).slice(0, prefix.length)).toEqual(prefix)
+    const after = { ...address, branchId: brandId('branch:after-renewal', 'BranchId') }
+    store.forkBranch(address, after, store.head(address).headSeq)
+    expect(history(after)).toEqual(next)
+    await publish({ ...observation, data: { ...observation.data, id: 'unrelated' } })
+    await renew(store.head(address).headSeq - 1)
+    expect(history()).toEqual(next)
+    const reopened = new WorldStore(path)
+    try {
+      expect(new CognitionProjectionRebuilder(reopened).historyAt(address, reopened.head(address).headSeq)).toEqual(
+        next,
+      )
+    } finally {
+      reopened.close()
+    }
+  },
+)
 
 it('revises from fresh evidence and withdraws the derived window when an earlier grant is lost', async () => {
   const { reflect, proposal, store, address, input, publish } = await fixture()

@@ -212,6 +212,77 @@ async function rejected(suffix: string, draft: WorldEventDraft, message: string)
 }
 
 describe('CognitionProjectionRebuilder', () => {
+  it.each(['withdrawn', 'later', 'wrong hash'] as const)(
+    'replays a legacy reflection collision only for evidence already withdrawn at its own prefix (%s)',
+    async variant => {
+      const store = new WorldStore(database('legacy.sqlite'))
+      const target = address()
+      store.createBranch(target)
+      const actorId = 'character:alice'
+      const text = 'check rain'
+      const kind = 'open-loop'
+      const recordId =
+        'reflection:' + hashWorldJson('reflection-record', { id: actorId, kind, text, target: null }).slice(7)
+      const observe = (id: string) => ({
+        eventType: 'observation.upsert',
+        eventVersion: 1,
+        data: { id, value: { observerId: actorId, content: { text } } },
+      })
+      const withdraw = { eventType: 'observation.remove', eventVersion: 1, data: { id: 'first' } }
+      const legacy = (seq: number, sourceId: string) => {
+        const sourceHash = hashWorldJson('reflection-context-receipt', { seq })
+        const contextReceiptId = 'context-receipt:' + sourceHash.slice(7)
+        const source = { sourceKind: 'context_receipt', sourceHash, sourceId: contextReceiptId, sourceSeq: seq }
+        const basisRefs = [
+          {
+            sourceKind: 'observation',
+            sourceId,
+            sourceSeq: seq,
+            sourceHash: hashWorldJson('reflection-evidence', { seq }),
+          },
+        ]
+        const value = { ...fixtures.loop, kind: 'follow_up', status: 'open', summary: text, basisRefs, source }
+        const op = {
+          operationId: 'operation:0',
+          kind,
+          recordId,
+          value,
+          basisRefs,
+          expectedStateHash: seq > 1 && variant === 'wrong hash' ? sourceHash : null,
+        }
+        return reflectionEvent([op], {
+          contextReceiptId,
+          contextThroughSeq: seq,
+          contextSources: basisRefs,
+          triggerSeq: seq,
+          policyReceiptHash: hashWorldJson('reflection-policy-receipt', {
+            actorId,
+            contextReceiptId,
+            operationHashes: [hashWorldJson('reflection-operation', op)],
+          }),
+        })
+      }
+      try {
+        await commit(store, target, 'legacy', [
+          observe('first'),
+          legacy(1, 'first'),
+          ...(variant === 'later' ? [] : [withdraw]),
+          observe('new'),
+          legacy(variant === 'later' ? 3 : 4, 'new'),
+          ...(variant === 'later' ? [withdraw] : []),
+        ])
+        const before = store.readEvents(target)
+        const history = () => new CognitionProjectionRebuilder(store).historyAt(target, before.length)
+        if (variant === 'withdrawn') {
+          expect(history()).toMatchObject([{ id: recordId, validFromSeq: 5, value: { basisRefs: [{ sourceSeq: 4 }] } }])
+          expect(store.readEvents(target)).toEqual(before)
+        } else expect(history).toThrow('expectedStateHash diverges')
+      } finally {
+        store.close()
+      }
+    },
+  )
+
   it('rebuilds seven private temporal states at exact parent and fork prefixes', async () => {
     const store = new WorldStore(database('temporal.sqlite'))
     const parent = address('parent')
