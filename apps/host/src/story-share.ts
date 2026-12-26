@@ -14,7 +14,7 @@ import {
 } from 'node:fs'
 import { dirname, extname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { brandId, type WorldAddress, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { brandId, type SessionId, type WorldAddress, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { SessionDeliveryAdapter, WorldOutbox, WorldStore } from '@perspectra/core/store'
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { interactionPackageDescription } from '@perspectra/sdk/contracts'
@@ -148,12 +148,14 @@ export async function validateStorySnapshot(
     composition.interactionPackages.map(interactionPackageDescription),
   )) as CompiledWorldPackV5
   const generated = loadPackContent(packPath, pack, composition.mechanisms.content, composition.mechanisms.packPlugins)
+  let playerSessions: readonly SessionId[]
   try {
     const recovered = await preflightGameplay(directory, directory, generated, [
       ...(composition.mechanisms.status ? ['status' as const] : []),
       ...(composition.mechanisms.activities ? ['activities' as const] : []),
       ...(composition.mechanisms.dice ? ['dice' as const] : []),
     ])
+    playerSessions = recovered?.manifest.playerBindings.map(binding => binding.sessionId) ?? []
     await preflightStatus(
       recovered,
       loadStatusSource(packPath, pack, generated && generatedStatusModuleSources(generated)),
@@ -178,26 +180,14 @@ export async function validateStorySnapshot(
   }
   const session = new SessionDeliveryAdapter(join(directory, 'session.sqlite'))
   try {
-    session.verifyIntegrity(address, 'story-share:validate')
     const outbox = new WorldOutbox(join(directory, 'world.sqlite'))
     try {
-      const ledger = outbox.deliveryLedger(address, 'story-share:validate')
-      const expected = new Map<string, (typeof ledger)[number]>(ledger.map(delivery => [delivery.deliveryId, delivery]))
-      const bindings = session.deliveryBindings(),
-        actual = new Map(bindings.map(binding => [binding.deliveryId, binding]))
-      if (
-        ledger.some(delivery => delivery.status === 'delivered' && !actual.has(delivery.deliveryId)) ||
-        bindings.some(binding => {
-          const delivery = expected.get(binding.deliveryId)
-          return (
-            !delivery ||
-            delivery.sessionId !== binding.sessionId ||
-            delivery.sessionDeliverySeq !== binding.sessionDeliverySeq ||
-            delivery.payloadHash !== binding.payloadHash
-          )
-        })
-      )
-        throw new Error('分享节点的世界与会话投递不一致。')
+      // A shared story has one branch. Unlike a live multi-branch mount it
+      // cannot contain receipts for another producer or an unrelated session.
+      outbox.verifySession(address, 'story-share:validate', session, [
+        ...playerSessions,
+        ...session.deliveryBindings().map(row => row.sessionId),
+      ])
     } finally {
       outbox.close()
     }
