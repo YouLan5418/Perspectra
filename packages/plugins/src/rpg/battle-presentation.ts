@@ -35,6 +35,8 @@ export interface OfficialRpgBattleView {
   }[]
   /** Only the player's learned skills; targets are names accepted by the existing operation. */
   readonly skills: readonly {
+    /** Stable authored identity. The displayed name is the action's accepted option. */
+    readonly id: string
     readonly name: string
     readonly targets: readonly string[]
     /** Published cast costs. An empty list is a known free skill; absent means unspecified. */

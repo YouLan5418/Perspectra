@@ -211,6 +211,7 @@ export function officialRpgBattleView(
         ? valueSkillProblem(skill, config.battleValues ?? EMPTY_BATTLE_VALUES, resources, ref => visibleValue(ref)!)
         : '暂无法核实'
       return {
+        id: skill.id,
         name: labels.get(skill.id) ?? skill.name,
         targets,
         ...(allCostsPublic ? { costs } : {}),

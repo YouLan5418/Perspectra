@@ -173,7 +173,7 @@ export async function playRpgCue(source: string, body: Record<string, unknown>, 
           const skill = battle.skills.find(
             s =>
               !s.unavailable &&
-              cfg.skills?.some(def => def.name === s.name && def.effects.some(f => f.kind === 'damage')) &&
+              cfg.skills?.some(def => def.id === s.id && def.effects.some(f => f.kind === 'damage')) &&
               s.targets.some(t => enemies.some(e => e.name === t)),
           )
           if (skill) {

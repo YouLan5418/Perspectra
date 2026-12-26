@@ -85,13 +85,13 @@ export async function playExit(source: string, body: Record<string, unknown>, si
             : undefined
         const engage = view.actions.some(a => operation(a) === 'activity:engage' && a.target?.id === request.key)
         const enemies = new Set(battle?.units.filter(u => u.team === 'enemy' && u.hp > 0).map(u => u.name))
-        const damage = (name: string) =>
+        const damage = (id: string) =>
           book.config?.skills
-            ?.find(s => s.name === name)
+            ?.find(s => s.id === id)
             ?.effects.reduce((total, e) => total + (e.kind === 'damage' ? e.amount : 0), 0) ?? 0
         const skill = battle?.skills
           .filter(s => !s.unavailable && s.targets.some(t => enemies.has(t)))
-          .sort((a, b) => damage(b.name) - damage(a.name))[0]
+          .sort((a, b) => damage(b.id) - damage(a.id))[0]
         const target = skill?.targets.find(t => enemies.has(t))
         if (
           !engage &&

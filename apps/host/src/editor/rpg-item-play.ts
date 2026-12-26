@@ -120,10 +120,7 @@ async function playEquipment(
   )
   if (!map?.enemies?.length || !scene || !skill) throw new TypeError('请选择有敌人的遭遇地图和玩家已学会的伤害技能')
   const location = map.locationId,
-    skillName = skill.name,
     slot = gear.slot
-  if (cfg.skills?.some(s => s.id !== skill.id && s.name === skillName && cfg.characters[player]!.skills.includes(s.id)))
-    throw new TypeError('玩家有多个同名技能，当前操作无法区分：' + skillName)
   const activity = book.activities.find(a => a.location === location)!.key
   const scenes = Object.fromEntries(
     Object.keys(cfg.characters).map(c => [c, c === player ? itemScene(book, item) : scene.id]),
@@ -182,7 +179,7 @@ async function playEquipment(
           view.activityStage?.renderer === 'official-rpg.battle'
             ? (view.activityStage.payload as unknown as OfficialRpgBattleView)
             : undefined
-        const offer = battle?.skills.find(s => s.name === skillName)
+        const offer = battle?.skills.find(s => s.id === skill!.id)
         const target = battle?.units.find(
           u => u.team === 'enemy' && u.hp > 0 && (!targetId || u.id === targetId) && offer?.targets.includes(u.name),
         )
@@ -190,7 +187,7 @@ async function playEquipment(
           throw new Error(offer?.unavailable ?? '遭遇没有可供此技能攻击的目标')
         if (battle?.units.some(u => u.id !== target.id && u.name === target.name))
           throw new Error('参战单位重名，当前操作无法区分：' + target.name)
-        const trace = await act('skill', { skill: skillName, target: target.name })
+        const trace = await act('skill', { skill: offer.name, target: target.name })
         const line = trace.lines.find(l => l.kind === 'activity' && l.activityKey === activity && l.actorId === player)
         const update = sim.events().find(e => e.seq === line?.seq && e.eventType === 'activity.updated')
         const state = (update?.data as WorldJsonObject | undefined)?.state as ActivityState | undefined
