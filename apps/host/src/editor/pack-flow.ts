@@ -1,6 +1,9 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
 import { basename, isAbsolute, relative, resolve, sep } from 'node:path'
+import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
+import { loadAutonomySource, loadCommunicationSource } from '../runtime/gameplay-source.ts'
+import { lockedPackAsset } from '../runtime/pack-modules.ts'
 import { generatedActivity } from './activity-graph.ts'
 
 type Fields = Record<string, unknown>
@@ -10,6 +13,8 @@ type Manifest = {
   scripts?: { gameplay?: { entry?: string } }
   presentationFiles?: string[]
   memoryFiles?: string[]
+  assetFiles?: string[]
+  plugins?: Record<string, { config?: string }>
   packId?: string
 } & Fields
 type Character = {
@@ -243,6 +248,23 @@ export type PackFlowReport = ReturnType<typeof scan>
 
 export function scanPackFlow(root: string): PackFlowReport {
   return scan(realpathSync(root))
+}
+
+/** Official editor and CLI scans use a single compiler snapshot. Keep incomplete drafts inspectable. */
+export async function scanEffectivePackFlow(source: string): Promise<PackFlowReport> {
+  const root = realpathSync(source)
+  let pack: CompiledWorldPackV5
+  try {
+    pack = await compileWorldPackSource(root)
+  } catch (error) {
+    const draft = scan(root)
+    if (draft.manifest.sourceSchemaVersion === 'worldpack-source/v5')
+      draft.audit.notes.push(
+        '源包尚未通过编译，仅展示草稿：' + (error instanceof Error ? error.message : String(error)),
+      )
+    return draft
+  }
+  return scan(root, pack)
 }
 // 子进程限制内存、运行时间和文件权限，虚拟机不注入网络、模块加载或进程接口。跨上下文只传字符串。
 // 不加载依赖，不调用操作、活动裁定或模型。不应把虚拟机当成恶意代码的系统级沙箱。
@@ -709,7 +731,7 @@ function parseFlow(raw: unknown, notes: string[]): FlowDeclaration {
     })
   return flow
 }
-function scan(root: string) {
+function scan(root: string, pack?: CompiledWorldPackV5) {
   const notes: string[] = []
   function pathFor(file: string | undefined) {
     if (!file || typeof file !== 'string') return
@@ -763,8 +785,21 @@ function scan(root: string) {
   const flow = readFlow()
   const stages = flow?.stages ?? []
   const manifest = json<Manifest>('worldpack.source.json')
-  const world = json<{ title?: string; description?: string }>(manifest.worldFile ?? 'world.json')
+  const selected = !!pack || manifest.sourceSchemaVersion === 'worldpack-source/v5'
+  if (!selected) notes.push('源包清单未完成，仅按草稿文件推断流程')
+  const plugins = pack ? pack.plugins : manifest.plugins
+  const assets = new Set(pack ? pack.assets.map(asset => asset.path) : manifest.assetFiles)
+  const enabled = (id: string) => !selected || !!plugins?.[id]
+  const declared = (file: string) => !selected || assets.has(file)
+  const assetJson = <T extends object>(file: string): T => {
+    if (!declared(file)) return {} as T
+    return pack ? (JSON.parse(lockedPackAsset(root, pack, file)) as T) : json<T>(file)
+  }
+  const world =
+    pack?.content.world ?? json<{ title?: string; description?: string }>(manifest.worldFile ?? 'world.json')
   const group = <T>(key: string, plural = key + 's', fallback = plural): T[] => {
+    const rows = pack?.content[plural as keyof typeof pack.content]
+    if (Array.isArray(rows)) return [...rows] as T[]
     const files = manifest[key + 'Files']
     return (Array.isArray(files) ? files : [fallback + '.json']).flatMap(f => json<Table<T[]>>(f)[plural] ?? [])
   }
@@ -780,15 +815,19 @@ function scan(root: string) {
     file,
     data: json<{ key?: string; title?: string }>(file),
   }))
-  const activityFiles = ['scripts/activity.js', ...list('scripts/activities', '.js')].filter(pathFor)
+  const activityFiles = enabled('pack-scripts')
+    ? ['scripts/activity.js', ...list('scripts/activities', '.js')].filter(file => declared(file) && pathFor(file))
+    : []
   const activityKeys = activityFiles.map(file => basename(file, '.js'))
-  function load(file: string, kind: string, phases: number[] = []) {
-    const source = read(file)
+  function load(file: string | undefined, kind: string, phases: number[] = []) {
+    if (!file || !declared(file)) return null
+    const source = pack ? lockedPackAsset(root, pack, file) : read(file)
     return source == null ? null : sandbox(file, source, { kind, playerId, characterIds, activityKeys, phases }, notes)
   }
+  const gameplay = pack ? pack.scripts?.gameplay : manifest.scripts?.gameplay
   const scripts = [
-    load(manifest.scripts?.gameplay?.entry ?? 'scripts/gameplay.cjs', 'gameplay'),
-    load('scripts/status.js', 'statusScript'),
+    load(gameplay?.entry ?? (selected ? undefined : 'scripts/gameplay.cjs'), 'gameplay'),
+    enabled('pack-scripts') ? load('scripts/status.js', 'statusScript') : null,
   ].filter(s => s !== null)
   const calendar = scripts.find(s => s.extra.calendar)?.extra.calendar ?? []
   const skeleton = stages.length
@@ -867,7 +906,7 @@ function scan(root: string) {
         else states[index] = state
       }
   }
-  const worldEvents = json<{ rules?: EventRule[] }>('world-events.json')
+  const worldEvents: { rules?: EventRule[] } = enabled('official-world-events') ? assetJson('world-events.json') : {}
   const rewards = unique(projects.flatMap(p => values(p.milestones).map(m => m.rewardAttr)))
   function analyze(
     s: ScriptData,
@@ -1009,7 +1048,7 @@ function scan(root: string) {
         analyze(s, '玩法', name, code)
     }
   }
-  const pacing = load('scripts/pacing.js', 'pacingScript')
+  const pacing = enabled('official-pacing') ? load('scripts/pacing.js', 'pacingScript') : null
   const definition = pacing?.api.definition ?? {}
   const beats = entries(pacing?.api.beats).map(([id, beat]) => {
     const code = [beat.when, beat.apply].join('\n')
@@ -1050,21 +1089,27 @@ function scan(root: string) {
       writes: unique([rule.set?.key]),
     })
   }
-  const autonomy = json<{
-      characters?: {
-        characterId: string
-        triggers?: FlowTrigger[]
-        interactions?: string[]
-        everyPlayerTurns?: number
-        opportunities?: number
-      }[]
-    }>('autonomy.json'),
-    reflection = json<{ triggers?: FlowTrigger[] }>('cognition-reflection.json')
+  const autonomyFile = plugins?.['official-autonomy']?.config ?? 'autonomy.json'
+  type FlowAutonomy = {
+    characters?: {
+      characterId: string
+      triggers?: FlowTrigger[]
+      interactions?: string[]
+      everyPlayerTurns?: number
+      opportunities?: number
+    }[]
+  }
+  const autonomy: FlowAutonomy = pack
+    ? ((loadAutonomySource(root, pack)?.config ?? {}) as FlowAutonomy)
+    : enabled('official-autonomy')
+      ? assetJson(autonomyFile)
+      : {}
+  const reflection = assetJson<{ triggers?: FlowTrigger[] }>('cognition-reflection.json')
   const wakes = (autonomy.characters ?? []).flatMap(c =>
     (c.triggers ?? []).map((t, i) => ({ ...t, actor: c.characterId, index: i })),
   )
   const reflections = (reflection.triggers ?? []).map((t, index) => ({ ...t, index }))
-  const config = json<{ entries?: Entry[]; maximumCharacters?: number }>('knowledge.json'),
+  const config = assetJson<{ entries?: Entry[]; maximumCharacters?: number }>('knowledge.json'),
     budget = config.maximumCharacters
   const configured = config.entries ?? []
   const mounted = new Set(stages.flatMap(stage => stage.documents ?? []))
@@ -1073,7 +1118,7 @@ function scan(root: string) {
     .map(({ documentId }) => ({ documentId }))
   const knowledge = [...configured, ...extraDocs].map(entry => {
     const doc = documents.find(d => d.documentId === entry.documentId)
-    const text = read(doc?.contentRef)
+    const text = pack ? pack.content.markdown.find(row => row.path === doc?.contentRef)?.text : read(doc?.contentRef)
     if (text == null) notes.push(entry.documentId + ' · 未找到正文')
     const terms = schemaTerms(entry.when)
     const size = text?.length
@@ -1122,7 +1167,7 @@ function scan(root: string) {
   }
   for (const t of wakes)
     addConfig(
-      'autonomy.json',
+      autonomyFile,
       '唤醒',
       t.actor + '.triggers[' + t.index + ']',
       [t.statusKey ?? (stages.length ? t.key : undefined)],
@@ -1320,11 +1365,24 @@ function scan(root: string) {
     ]).filter(k => states.some(s => s.key === k))
     p.variables = rawVars
   }
-  const presentation = json<{ locale?: string; style?: string }>(manifest.presentationFiles?.[0] ?? 'presentation.json')
-  const communication = json<{ medium?: string; contacts?: Table<string[]> }>('communication.json')
-  const memory = json<{ characters?: { characterId: string; profile?: string; attentionTopics?: string[] }[] }>(
-    manifest.memoryFiles?.[0] ?? 'memory.json',
-  )
+  const presentation =
+    pack?.content.presentation ??
+    json<{ locale?: string; style?: string }>(manifest.presentationFiles?.[0] ?? 'presentation.json')
+  type FlowCommunication = { medium?: string; contacts?: Table<string[]> }
+  const communication: FlowCommunication = pack
+    ? ((loadCommunicationSource(root, pack)?.config ?? {}) as FlowCommunication)
+    : enabled('official-communication')
+      ? assetJson(plugins?.['official-communication']?.config ?? 'communication.json')
+      : {}
+  const memory = {
+    characters: pack
+      ? pack.content.memory.map(({ characterId, profile, attentionTopics }) => ({
+          characterId,
+          profile,
+          attentionTopics: [...attentionTopics],
+        }))
+      : group<{ characterId: string; profile?: string; attentionTopics?: string[] }>('memory', 'characters', 'memory'),
+  }
   const packPresetRaw = pathFor('model-preset.json')
   const packPreset = packPresetRaw
     ? json<{ temperature?: number; maxOutputTokens?: number; prompt?: string }>('model-preset.json')

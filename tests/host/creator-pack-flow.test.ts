@@ -155,7 +155,14 @@ it('多天分叉推理包按状态归类，导出保留流程而不改变编译�
   })
   put('autonomy.json', {
     characters: [
-      { characterId: actor, triggers: [{ statusKey: 'day', to: 2 }], everyPlayerTurns: 2, opportunities: 1 },
+      {
+        characterId: actor,
+        triggers: [{ statusKey: 'day', to: 2 }],
+        everyPlayerTurns: 2,
+        opportunities: 1,
+        interactions: [],
+        locationIds: ['location:start'],
+      },
     ],
   })
   put('cognition-reflection.json', {
@@ -217,6 +224,13 @@ it('多天分叉推理包按状态归类，导出保留流程而不改变编译�
     ],
     endings: [{ id: 'truth', title: '真相', group: '终局', from: ['east', 'west'] }],
   }
+  // Loose files are not active mechanics. Select both for the branch expectations below.
+  const inactive = scanPackFlow(root)
+  expect(inactive.wakes).toEqual([])
+  expect(inactive.pacing.beats).toEqual([])
+  manifest.plugins['official-autonomy'] = {}
+  manifest.plugins['official-pacing'] = {}
+  put('worldpack.source.json', manifest)
   const hash = (await compileWorldPackSource(root, [])).packHash
   put('creator-flow.json', flow)
   const report = scanPackFlow(root)
