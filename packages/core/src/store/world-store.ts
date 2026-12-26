@@ -766,6 +766,7 @@ export class WorldStore {
 
   #readManifestByKey(
     addressKey: string,
+    validateForksFor?: WorldAddress,
   ): { readonly manifest: WorldJsonValue; readonly manifestHash: WorldHash } | undefined {
     const row = this.#db
       .prepare(
@@ -777,14 +778,24 @@ export class WorldStore {
       )
       .get(addressKey) as { manifest_hash: WorldHash; manifest_json: string } | undefined
     if (row !== undefined) return { manifest: parseWorldJson(row.manifest_json), manifestHash: row.manifest_hash }
-    const branch = this.#db.prepare(`SELECT parent_address_key FROM branches WHERE address_key = ?`).get(addressKey) as
-      | {
-          parent_address_key: string | null
-        }
-      | undefined
-    return branch?.parent_address_key === null || branch === undefined
-      ? undefined
-      : this.#readManifestByKey(branch.parent_address_key)
+    const branch = this.#db
+      .prepare('SELECT parent_address_key, fork_seq FROM branches WHERE address_key = ?')
+      .get(addressKey) as Pick<BranchRow, 'parent_address_key' | 'fork_seq'> | undefined
+    if (branch === undefined || branch.parent_address_key === null) return undefined
+    const inherited = this.#readManifestByKey(branch.parent_address_key, validateForksFor)
+    // A legacy child can have a consistent hash chain but only half of an atomic transaction.
+    // Keep raw history readable, and check its cut before writes (including direct store use) or verification.
+    if (validateForksFor) {
+      const seq = branch.fork_seq!
+      if (seq === 0) {
+        if (inherited) this.#invalidBranchIntegrity(validateForksFor, 'inherited prefix omits activation')
+      } else {
+        const last = this.#readEventsByKey(branch.parent_address_key, seq - 1, seq)[0]
+        if (!last || !this.#isTransactionEnd(last))
+          this.#invalidBranchIntegrity(validateForksFor, 'inherited prefix splits a transaction')
+      }
+    }
+    return inherited
   }
 
   /** Admission has already succeeded. Recovery and branch barriers must agree about unfinished work. */
@@ -910,8 +921,8 @@ export class WorldStore {
         if (noticeCursor) assertNoticeForkBoundary(this.#db, forkEvent.transactionId, forkSeq)
         throw new RangeError('forkSeq must end a complete transaction')
       }
-      if (forkSeq === 0 && this.#readManifestByKey(parentKey))
-        throw new Error('a fork must include the complete activation')
+      const inherited = this.#readManifestByKey(parentKey, parent)
+      if (forkSeq === 0 && inherited) throw new Error('a fork must include the complete activation')
       if (this.#branchDepth(parentKey) >= 8) {
         failWorld({
           errorCode: 'BRANCH_DEPTH_LIMIT',
@@ -982,7 +993,7 @@ export class WorldStore {
     if (new Set(cognitiveJobs.map(job => job.characterId)).size !== cognitiveJobs.length) {
       throw new TypeError('cognitive job characterId values must be unique within one Round')
     }
-    const activeManifest = this.#readManifestByKey(addressKey)
+    const activeManifest = this.#readManifestByKey(addressKey, request.address)
     if (activeManifest !== undefined) assertManifestEvents(activeManifest.manifest, request.events)
     if (internal !== mindPolicyCommit && request.events.some(event => event.eventType === mindPolicyEvent))
       throw new TypeError('mind policy is owned by the core')
@@ -1868,19 +1879,13 @@ export class WorldStore {
       ) {
         this.#invalidBranchIntegrity(address, 'effective Event chain is divergent')
       }
-      // An old save may contain a valid hash chain whose inherited prefix cuts an atomic Round.
-      if (
-        event.address.branchId !== address.branchId &&
-        event.address.branchId !== events[index + 1]?.address.branchId &&
-        !this.#isTransactionEnd(event)
-      )
-        this.#invalidBranchIntegrity(address, 'inherited prefix splits a transaction')
       previousHash = event.eventHash
       tick = event.tick
     }
     if (events.length !== head.headSeq || previousHash !== head.eventHash || tick !== head.tick) {
       this.#invalidBranchIntegrity(address, 'Branch Head does not match the effective Event chain')
     }
+    this.#readManifestByKey(addressKey, address)
     verifyPlayerInputs(this.#db, addressKey)
     const transactions = this.#db
       .prepare(
