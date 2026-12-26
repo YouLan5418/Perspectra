@@ -39,7 +39,7 @@ HTML 可直接用 `<link rel="stylesheet" href="./note.css">`，也可以链接�
 | `data-activity-actions` | 引擎填入当前可执行的选项和对应参数控件，例如技能和目标选择。 |
 | `<button data-activity-operation="activity:leave">放回便笺</button>` | 自定义按钮文案和样式。只有当前恰好有一个匹配选项且无需填写参数时按钮才可用。 |
 
-页面使用声明式标记，作者 JavaScript 与外部网络资源在此处禁用。按钮通过宿主提交并重新核对玩法操作，HTML 不能自行结算世界状态。完整作品级网页可沿用[自定义前端接口](web-ui.md)。[便笺 HTML](../../../examples/world-packs/porch-note/frontend/activities/note.html) · [独立 CSS](../../../examples/world-packs/porch-note/frontend/activities/note.css)
+页面可以使用声明式标记。宿主只在活动键与已绑定 HTML 匹配时启用脚本，允许内联和本地活动脚本。裸页面和不匹配的绑定禁止脚本。活动页面在独立沙箱中运行，不能连接外部网络。见[页面响应策略](../../../apps/host/src/runtime/frontend-server.ts)和[预览回归](../../../tests/host/creator-activity-pages.test.ts)。按钮通过宿主提交并重新核对玩法操作，HTML 不能自行结算世界状态。完整作品级网页可沿用[自定义前端接口](web-ui.md)。[便笺 HTML](../../../examples/public-world/frontend/activities/note.html) · [独立 CSS](../../../examples/public-world/frontend/activities/note.css)
 
 ## 配置元素的操作和条件显示
 
@@ -47,7 +47,7 @@ HTML 可直接用 `<link rel="stylesheet" href="./note.css">`，也可以链接�
 
 制作地图时，为每个地点按钮选择「前往 · 地点名」。例如 `{"id":"library","operation":"move:location:library"}` 把按钮绑定到玩家实际前往书房的操作；也可在 HTML 写 `data-activity-operation="move:location:library"`。按钮随当前可用移动刷新，门锁等规则仍在宿主裁定。启用官方 RPG 队伍时，同处出发地的在队角色按标准移动随行。地图不需要再存一份玩家坐标。
 
-例如，选择「展开便笺」按钮，点击操作选同名活动选项，显示条件选「玩家持有 · 开信刀 → 等于 → 是」。信封本身也可按同一条件应用已有 CSS 类。完整配置见[门廊便笺](../../../examples/world-packs/porch-note/frontend/activity-pages.json)。
+例如，选择「展开便笺」按钮，点击操作选同名活动选项，显示条件选「玩家持有 · 开信刀 → 等于 → 是」。信封本身也可按同一条件应用已有 CSS 类。完整配置见[门廊便笺](../../../examples/public-world/frontend/activity-pages.json)。
 
 | 条件来源 | 候选与运行时取值 |
 | --- | --- |

@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
+import { deferredHistory } from '../store/world-store.ts'
 import { brandId, type FaultInjector, type WorldEventDraft, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { FrozenInteractionRulebook, WorldBootstrap } from '@perspectra/core/kernel'
 import { WorldStore, WriterLeaseService } from '@perspectra/core/store'
@@ -10,6 +11,7 @@ import {
   advanceLogicalTime,
   beforeObservation,
   executeWorldRound,
+  hasDueEffects,
   registerDueEffect,
   type ClockInput,
 } from './world-round-execution.ts'
@@ -79,6 +81,72 @@ async function evidence(input: ClockInput) {
     { source: b!, ruleId: 'shared' },
   ]
 }
+
+it('shares one empty or sparse due check across 100 observers per prefix and respects fork cutoffs', async () => {
+  const root = fixture()
+  const { store, address } = root
+  await publish(
+    root,
+    ...Array.from({ length: 512 }, (_, i) => ({
+      eventType: 'observation.upsert',
+      eventVersion: 1,
+      data: { id: 'window:' + i, value: { observerId: characterId, content: { text: 'scene ' + i } } },
+    })),
+  )
+  const reads = vi.spyOn(store, deferredHistory)
+  const sweep = async (input: ClockInput, first: number | undefined) => {
+    reads.mockClear()
+    // The same committed prefix can be visited from a cold scope and an active operation.
+    for (const cached of [false, true]) {
+      const check = async () => {
+        for (let observer = 0; observer < 50; observer++) {
+          const time = observer % 12
+          expect(hasDueEffects(input, time)).toBe(first !== undefined && time >= first)
+        }
+      }
+      await (cached ? WorldStore.withEventReadCache(check) : check())
+    }
+    expect.soft(reads.mock.calls.length).toBeLessThanOrEqual(1)
+  }
+  await sweep(root, undefined)
+  const cancel = registerDueEffect(root, { dueAt: 4, resolve: () => [] })
+  expect(hasDueEffects(root, 4)).toBe(true)
+  cancel()
+  expect(hasDueEffects(root, 4)).toBe(false)
+  const id = await scheduleWake(root, { ...alarm('shared', 5), expiresAt: 8 })
+  const cut = store.head(address)
+  const action = await startAction(root, alarm('parent-only', 2))
+  const child = { ...root, address: { ...address, branchId: brandId('branch:sparse', 'BranchId') } }
+  store.forkBranch(address, child.address, cut.headSeq)
+  await sweep(root, 2)
+  await sweep(child, 5)
+  await finishAction(root, action, 'cancelled')
+  await sweep(root, 5)
+  await advanceLogicalTime(child, 5)
+  await sweep(child, 9)
+  const claim = await claimWake(child, id)
+  expect(claim).toBeDefined()
+  await sweep(child, 9)
+  await claim!.complete()
+  await sweep(child, undefined)
+  await sweep(root, 5)
+  reads.mockRestore()
+})
+
+it('drops a cached alarm when its last source is withdrawn and sees overdue work at this clock', async () => {
+  const input = fixture()
+  const matches = await evidence(input)
+  await scheduleWake(input, { ...alarm('withdrawn'), matches: [matches[0]!] })
+  expect(hasDueEffects(input, 5)).toBe(true)
+  await publish(input, remove('a'))
+  expect(hasDueEffects(input, 5)).toBe(false)
+  await advanceLogicalTime(input, 8)
+  expect(hasDueEffects(input)).toBe(false)
+  await scheduleWake(input, alarm('late'))
+  expect(hasDueEffects(input)).toBe(true)
+  await beforeObservation(input)
+  expect(hasDueEffects(input)).toBe(false)
+})
 
 it('orders mixed durable work by time then creation seq after reopen and across historical cutoffs', async () => {
   const f = fixture()

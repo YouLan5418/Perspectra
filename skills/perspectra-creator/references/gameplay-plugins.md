@@ -51,7 +51,7 @@ $env:PERSPECTRA_HOST_PLUGINS = Get-Content -LiteralPath '<本地设置.json>' -R
 
 ## 可用 SDK
 
-当前源码的宿主 API 为 **2.12**。TypeScript 工程中 `@perspectra/sdk` 导出 `HostPlugin`、`HostServices`、`ContentGenerator`、`ContentGameplay`、`ActivityHooks` 等作者类型，以及 `defineGameplay`、`defineOperation` 等辅助函数。`@perspectra/sdk/contracts` 提供 `ActivityState`、`StatusTruth`、`WorldJsonObject` 等数据契约。项目将 SDK 标为私有工作区包；上面的 JavaScript 模板只依赖随附文件，可在单独插件目录运行。使用运行时辅助函数的 TypeScript 插件需在构建时解析并打包依赖。
+当前源码的宿主 API 为 **2.13**。TypeScript 工程中 `@perspectra/sdk` 导出 `HostPlugin`、`HostServices`、`ContentGenerator`、`ContentGameplay`、`ActivityHooks` 等作者类型，以及 `defineGameplay`、`defineOperation` 等辅助函数。`@perspectra/sdk/contracts` 提供 `ActivityState`、`StatusTruth`、`WorldJsonObject` 等数据契约。项目将 SDK 标为私有工作区包；上面的 JavaScript 模板只依赖随附文件，可在单独插件目录运行。使用运行时辅助函数的 TypeScript 插件需在构建时解析并打包依赖。
 
 | 原生插件的任务 | 对应的宿主 `ctx` 服务 |
 | --- | --- |

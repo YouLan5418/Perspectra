@@ -16,7 +16,7 @@
 
 ## 包内插件模块
 
-选择 `plugins.pack-scripts`，将 `plugins.json` 和其中引用的 JS 都列入 `assetFiles`。包可以通过这些模块声明状态操作，以及向已安装能力提交请求。[加载器](../../../apps/host/src/runtime/pack-modules.ts) · [包内模块实例](../../../examples/world-packs/plugin-capabilities-demo/plugins/greetings.js)
+选择 `plugins.pack-scripts`，将 `plugins.json` 和其中引用的 JS 都列入 `assetFiles`。包可以通过这些模块声明状态操作，以及向已安装能力提交请求。[加载器](../../../apps/host/src/runtime/pack-modules.ts) · [包内模块实例](../../../tests/fixtures/hooks/capability.js.txt)
 
 | 对象 | 必填 | 选填或条件 | 说明 |
 | --- | --- | --- | --- |

@@ -56,7 +56,7 @@ globalThis.pacingScript = {
 }
 ```
 
-完整示例见[甜蜜日程](../../../examples/world-packs/model-girls-sweet-days/scripts/pacing.js)。
+脚本声明、触发和状态断言见[节拍用例](../../../tests/scenarios/pacing-beats.test.ts)。
 
 | 字段 | 含义 |
 | --- | --- |

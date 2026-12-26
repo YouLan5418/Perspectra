@@ -86,3 +86,80 @@ it('attributes malformed message options to the provider before core admission',
   expect(ctx.diagnostics).toMatchObject([{ pluginId: 'broken-message', operation: 'options', invalidResult: true }])
   expect(report).toHaveBeenCalledOnce()
 })
+
+it('bounds the retained plugin diagnostics without losing live error propagation or logging nested faults twice', async () => {
+  const ctx = await context()
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  let last: unknown
+  for (let n = 0; n < 2000; ++n) {
+    try {
+      callPluginSync(ctx, 'outer', 'forward', () =>
+        callPluginSync(ctx, 'inner', 'work-' + n, () => {
+          throw new Error('private context')
+        }),
+      )
+    } catch (error) {
+      last = error
+    }
+  }
+  expect(log).toHaveBeenCalledTimes(2000)
+  expect(ctx.diagnostics.at(-1)).toBe(last)
+  expect(last).toMatchObject({ pluginId: 'inner', operation: 'work-1999' })
+  expect(ctx.diagnostics.length).toBeLessThanOrEqual(128)
+  expect(JSON.stringify(ctx.diagnostics)).not.toContain('private context')
+})
+
+it.each(['same detail', 0, null, new Error('same instance')])(
+  'confines callback provenance to the throwing plugin chain (%s)',
+  async value => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const ctx = await context()
+    const fail = () => {
+      throw value
+    }
+    const pass = () => hostCallback(ctx.callbacks, fail)
+    let caught: unknown
+    try {
+      callPluginSync(ctx, 'outer', 'forward', () => callPluginSync(ctx, 'inner', 'callback', pass))
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBe(value)
+    expect(ctx.diagnostics).toHaveLength(0)
+    await expect(callPluginAsync(ctx, 'new', 'unrelated', undefined, fail)).rejects.toMatchObject({
+      pluginId: 'new',
+      operation: 'unrelated',
+    })
+    expect(ctx.diagnostics).toHaveLength(1)
+  },
+)
+
+it('does not attribute an unrelated concurrent primitive throw to a suspended host callback', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  const ctx = await context()
+  const ready = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<void>()
+  const first = callPluginAsync(ctx, 'first', 'reply', undefined, async () => {
+    try {
+      hostCallback(ctx.callbacks, () => {
+        throw 'busy'
+      })
+    } catch (error) {
+      ready.resolve()
+      await finish.promise
+      throw error
+    }
+  })
+  await ready.promise
+  try {
+    await expect(
+      callPluginAsync(ctx, 'second', 'reply', undefined, () => {
+        throw 'busy'
+      }),
+    ).rejects.toMatchObject({ pluginId: 'second' })
+  } finally {
+    finish.resolve()
+    await expect(first).rejects.toBe('busy')
+  }
+  expect(ctx.diagnostics).toMatchObject([{ pluginId: 'second' }])
+})

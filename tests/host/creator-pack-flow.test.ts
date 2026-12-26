@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join } from 'node:path'
 import { it, expect } from 'vitest'
 import { scanPackFlow } from '../../apps/host/src/editor/pack-flow.ts'
 import { editorCommand } from '../../apps/host/src/editor/commands.ts'
@@ -320,21 +320,59 @@ it('畸形声明局部降级并逐项报告断链，幕启按任意状态过滤'
   ])
     expect(report.audit.references.join()).toContain(ref)
 })
-for (const pack of ['second-sola-unnamed-dream-native', 'status-market', 'model-girls-sweet-days']) {
-  const root = resolve('examples/world-packs', pack)
-  it.skipIf(!existsSync(join(root, 'worldpack.source.json')))('本地源包扫描 · ' + pack, () => {
+for (const pack of ['status-market', 'rpg-turn-battle'])
+  it('生成源包扫描 · ' + pack, async ({ onTestFinished }) => {
+    const root = mkdtempSync(join(tmpdir(), 'pack-flow-generated-'))
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+    writeFixture(root, pack)
+    if (pack === 'rpg-turn-battle')
+      writeFileSync(join(root, 'model-preset.json'), JSON.stringify({ prompt: '保留停顿。' }))
+    const before = await compileWorldPackSource(root, [])
     const report = scanPackFlow(root)
     expect(report.states.length).toBeGreaterThan(0)
     expect(report.audit.notes.join()).not.toContain('隔离读取失败')
-    if (pack === 'second-sola-unnamed-dream-native') {
-      expect(report.phases.length).toBeGreaterThan(1)
-      expect(report.projects[0]?.milestones).toBeDefined()
-      expect(report.events.length).toBeGreaterThan(0)
-      expect(report.activities.some(a => a.beats.length)).toBe(true)
-      expect(
-        report.activities.some(a => Object.values(a.phaseLabels).some(label => /\p{Script=Han}/u.test(label))),
-      ).toBe(true)
-    } else if (pack === 'status-market') expect(report.knowledge.length).toBeGreaterThan(0)
-    else expect(report.presets.hasPackPreset).toBe(true)
+    if (pack === 'status-market') expect(report.knowledge.length).toBeGreaterThan(0)
+    else {
+      expect(report.presets.hasPackPreset).toBe(true)
+      expect(report.presets.packPreset?.prompt).toBe('保留停顿。')
+    }
+    expect((await compileWorldPackSource(root, [])).packHash).toBe(before.packHash)
   })
-}
+
+it('扫描合成的阶段、项目里程碑、世界事件和带有中文阶段名的活动', ({ onTestFinished }) => {
+  const root = mkdtempSync(join(tmpdir(), 'pack-flow-project-'))
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+  fixture(root)
+  writeFileSync(
+    join(root, 'scripts/gameplay.cjs'),
+    `
+    const PHASE_BOUNDARY_SLOTS = {1: {nextPhase:2, label:'开幕'}}
+    module.exports = {
+      definition: {states: [{key:'phase',owner:'public'}, {key:'slot',owner:'public',schema:{maximum:2}}]},
+      initializeState() {
+        return {public: {
+          phase:1, slot:1,
+          projects:{concert:{title:'音乐会', milestones:{prepare:{label:'排练'}}, linkedEventId:'evt:open'}},
+          'world-events':{'evt:open':{title:'开幕式',phase:2,linkedProjectId:'concert'}}
+        }}
+      }
+    }`,
+  )
+  writeFileSync(
+    join(root, 'scripts/activities/meet.js'),
+    `
+    const BEATS = [{id:'first'}]
+    globalThis.activityScript = {
+      definition:{title:'排练'},
+      initialize(){return {phase:'ready',phaseLabel:'准备'}}
+    }`,
+  )
+  const report = scanPackFlow(root)
+  expect(report.audit.notes.join()).not.toContain('隔离读取失败')
+  expect(report.states.length).toBeGreaterThan(0)
+  expect(report.phases).toHaveLength(2)
+  expect(report.projects[0]?.milestones.prepare?.label).toBe('排练')
+  expect(report.events[0]?.linkedProjectId).toBe('concert')
+  expect(report.activities[0]?.beats).toHaveLength(1)
+  expect(report.activities[0]?.phaseLabels.ready).toBe('准备')
+})

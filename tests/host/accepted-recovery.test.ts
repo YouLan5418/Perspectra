@@ -84,7 +84,7 @@ async function fixture(legacy: boolean, history: boolean, native = false) {
       store.close()
     }
   }
-  const stop = async (point: string, text = '断点原文') => {
+  const stop = async (point: string, text = '断点原文', purpose: 'history' | 'live' = 'history') => {
     const app = new WorldApplication({
       worldPath,
       sessionPath,
@@ -117,7 +117,7 @@ async function fixture(legacy: boolean, history: boolean, native = false) {
     } finally {
       await app.close()
     }
-    expect(() => assertSettled(root, address)).toThrow('尚未完成')
+    expect(() => assertSettled(root, address, undefined, purpose)).toThrow('尚未完成')
     return request
   }
   return { root, address, provider, open, stop, session, speech }
@@ -269,9 +269,12 @@ it('does not retry an external action of unknown outcome when unrelated player i
     leases.close()
     store.close()
   }
-  const request = await f.stop('player-input.after-round-enqueue')
+  const request = await f.stop('player-input.after-round-enqueue', undefined, 'live')
+  expect(() => assertSettled(f.root, f.address)).toThrow('外部状态尚未配对')
   const active = await f.open()
   expect(f.speech()).toEqual([request.text])
+  expect(() => assertSettled(f.root, f.address, undefined, 'live')).not.toThrow()
+  expect(() => assertSettled(f.root, f.address)).toThrow('外部状态尚未配对')
   expect(active.externalActionLedger()).toMatchObject([
     { actionId: intent.actionId, dispatch: 'intent', settlement: 'none', attempt: 0 },
   ])

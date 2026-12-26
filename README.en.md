@@ -86,7 +86,7 @@ Start your model endpoint first, configure the endpoint URL and model ID, and la
 $env:PERSPECTRA_MODEL_ENDPOINT = "http://127.0.0.1:8046/v1/chat/completions"
 $env:PERSPECTRA_MODEL = "gemini-3.7-flash"
 corepack pnpm@11.7.0 experience:web `
-  --pack examples/world-packs/model-girls-official `
+  --pack examples/public-world `
   --data-dir .tmp/my-playtest
 ```
 
@@ -100,7 +100,7 @@ See also: [Model protocols](docs/current/model-protocols.md) · [Launcher README
 
 Use **World Pack v5** to define characters, locations, initial knowledge, rules, activities, and the stage. Open the creator workbench from the Launcher to start a project, or choose Edit World Pack to edit the selected pack. Press `Ctrl+K` to find objects, place characters on the map, and turn activity walkthroughs into test cases. Offline previews use scripted responses. Model playtests call the model configured on the host. You can also run `corepack pnpm@11.7.0 worldpack editor serve`.
 
-World packs are distributed separately. If installed locally, these examples illustrate the available features.
+The [Porch Note starter pack](examples/public-world/README.md) ships with the source and includes two offline scenarios. The following additional examples are distributed separately.
 
 - `examples/world-packs/model-girls-official`: Official prologue plus dinner, private chats, and cross-day follow-ups.
 - `examples/world-packs/model-girls-sweet-days`: *Sweet Days Under One Roof*, cohabitation romance and scheduling with replayable activities such as Who Is the Undercover.

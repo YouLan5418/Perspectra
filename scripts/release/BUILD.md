@@ -29,7 +29,7 @@ node scripts/release/verify-worldpack-cli.mjs
 
 同一构建函数还复制仓库 `skills/perspectra-creator` 到程序根目录的 skills，排除 `.py`、Node 测试文件、Python 缓存及 Git Bash 重定向遗留的空 nul 文件；源目录保留原样。Skill 的静态酒馆卡提取器使用随包 Node，不执行原卡脚本。运行 `node scripts/release/verify-creator-skill.mjs <完整程序目录>`，使用实际随包 Node 检查脚手架拒绝覆盖、合成卡片 PNG／JSON 提取与容量报告、预设模板和 CLI；同时在空 PATH 下用真实宿主离线推演随 skill 的手写活动，检查低代码草稿导出后能重开编辑。本项回归仅用合成测试材料与脚本模型。输出 sourceDirectory 可作为后续 `verify-portable.mjs` 的外部源包参数，检查宿主扩展与包推荐预设启动；夹具不进入程序载荷。Skill 的 Markdown 结构校验不能代替这些可执行检查。
 
-只核对本次宿主与 Core 目录迁移时，可运行 Node 隔离布局检查。它在全新的 `.tmp/core-layout-*` 目录分别验证 TypeScript 源码、仓库 cwd 下无 `PERSPECTRA_RUNTIME_ROOT` 的 bundled backend、隔离 Node runtime；每种布局都会启动默认 Core HTTP Host、实际调用 Core worker 和本地 E5 CPU worker。检查不调用外部模型，隔离布局只复制 Node worker、原生 ONNX 依赖和六个模型资产；通过不代表 Tauri 窗口、完整便携包或干净系统验收。
+只核对本次宿主与 Core 目录迁移时，可运行 Node 隔离布局检查。它在全新的 `.tmp/core-layout-*` 目录分别验证 TypeScript 源码、仓库 cwd 下无 `PERSPECTRA_RUNTIME_ROOT` 的 bundled backend、隔离 Node runtime；每种布局都会启动默认 Core HTTP Host、实际调用 Core worker 和本地 E5 CPU worker。检查会为每种布局记录本机临时模型端点收到的请求数，范围覆盖 Worker、Host 启动到关闭。离线时预期为零。检查为 SQLite 迁移提供独立暂存目录。隔离布局只复制 Node worker、原生 ONNX 依赖和六个模型资产；通过不代表 Tauri 窗口、完整便携包或干净系统验收。
 
 ```powershell
 corepack pnpm@11.7.0 launcher:build
@@ -47,12 +47,12 @@ $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
 $program = "dist/portable/Perspectra-$version-win-x64"
 node scripts/release/build-portable.mjs $program
 node scripts/release/verify-creator-skill.mjs $program
-node scripts/release/verify-portable.mjs $program ".tmp/portable-$version-smoke" examples/world-packs/prototype-g1 offline
+node scripts/release/verify-portable.mjs $program ".tmp/portable-$version-smoke" examples/public-world offline
 # 将本轮结果写入程序目录的「验收记录.md」后执行
 node scripts/release/archive-portable.mjs $program
 ```
 
-输出目录必须不存在；验收数据目录必须全新。`verify-portable.mjs` 用构建机 esbuild 生成前端比对值，再规范化内嵌脚本的局部变量名，避免源码加载器或整包符号重命名导致无意义差异；HTML/CSS 和可观察字符串仍参加比对。它不会给玩家增加开发依赖。第三个参数是另行准备的源包目录，验收夹具不会被加入程序载荷；检查程序包没有 `examples` 或 Python runtime，校验 Node worker/平台原生文件与六个 E5 哈希，使用随包 node.exe 执行真实 CPU E5 编码，再运行随包 CLI、载入／实例／Core 生命周期和前端一致性。以上命令末尾 `offline` 跳过真实模型连接，报告明确标注；去掉它会请求本机 8046/gemini-3.7-flash，需服务可用。它不代替界面试玩、完整玩法或干净系统验收，也不再验收官方试玩包序章。
+输出目录必须不存在；验收数据目录必须全新。`verify-portable.mjs` 用构建机 esbuild 生成前端比对值，再规范化内嵌脚本的局部变量名，避免源码加载器或整包符号重命名导致无意义差异；HTML/CSS 和可观察字符串仍参加比对。它不会给玩家增加开发依赖。第三个参数指定仓库自带的门廊便笺源目录，验收夹具不会被加入程序载荷。检查程序包没有 `examples` 或 Python runtime，校验 Node worker/平台原生文件与六个 E5 哈希，使用随包 node.exe 执行真实 CPU E5 编码，再运行随包 CLI、载入／实例／Core 生命周期和前端一致性。保留 `offline` 时，验收程序把角色模型连接指向临时回环端口，直到 Launcher 退出。收到任何模型 HTTP 请求都会导致验收失败，成功报告会列出实际观测值 `modelRequests`。本地 E5 编码仍会执行。移除 `offline` 会请求本机 8046/gemini-3.7-flash，需服务可用。它不代替界面试玩、完整玩法或干净系统验收，也不再验收官方试玩包序章。
 
 Windows 原生启动另行验证：2026-10-24 复现工作区 candidate4 的 Perspectra.exe 继承 Low Mandatory Level，启动返回 101，WebView2 报 0x800700AA；同一 ZIP 在普通用户目录重新解压后，EXE 摘要不变，原生窗口及完整界面可打开。因此不能只在工作区内运行宿主脚本就算原生启动通过。完成本地 ZIP 后，还应在普通用户目录完整解压，以独立测试数据启动 Perspectra.exe，确认可见窗口和界面初始化，再关闭诊断实例。不要为通过检查修改工作区范围的安全权限、删除 WebView 缓存或操作玩家存档；源码开发沿用 launcher:desktop 的正常用户 Cargo 输出目录。普通目录启动通过仍不是干净 Windows 或真实玩法验收。
 

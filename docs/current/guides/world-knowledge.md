@@ -41,7 +41,7 @@ documentId 必须实际存在。最多 4096 条、每条最多 256 个关键词�
 }
 ```
 
-这里 mission 是作者声明的状态键；对象、数组状态也可用 properties、items、contains 等标准 Schema 条件判断。需要某个键存在时务必写 required，单独 properties 不要求字段存在。条件只读接收者已被告知的值；未知键不出现，旧值仍是上次确认。其他角色的隐藏变化不会直接激活条目。文档受众先校验，when 不能扩大私有文档的接收范围；随后状态条件与关键词均须满足，constant 只免除关键词检查，不免除 when 和预算。完整嵌套任务条件见[集市配置](../../../examples/world-packs/status-market/knowledge.json)。
+这里 mission 是作者声明的状态键；对象、数组状态也可用 properties、items、contains 等标准 Schema 条件判断。需要某个键存在时务必写 required，单独 properties 不要求字段存在。条件只读接收者已被告知的值；未知键不出现，旧值仍是上次确认。其他角色的隐藏变化不会直接激活条目。文档受众先校验，when 不能扩大私有文档的接收范围；随后状态条件与关键词均须满足，constant 只免除关键词检查，不免除 when 和预算。完整嵌套任务条件见[集市配置](../../../tests/fixtures/authoring.ts)的 `knowledge` 条目。
 
 ### 按场景、物品、活动与本次刺激筛选
 

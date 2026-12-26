@@ -88,7 +88,7 @@ corepack pnpm@11.7.0 launcher:desktop
 $env:PERSPECTRA_MODEL_ENDPOINT = "http://127.0.0.1:8046/v1/chat/completions"
 $env:PERSPECTRA_MODEL = "gemini-3.7-flash"
 corepack pnpm@11.7.0 experience:web `
-  --pack examples/world-packs/model-girls-official `
+  --pack examples/public-world `
   --data-dir .tmp/my-playtest
 ```
 
@@ -100,7 +100,7 @@ corepack pnpm@11.7.0 experience:web `
 
 创作者用 **World Pack v5** 定义角色、地点、初始认知、规则、活动和舞台。打开 Launcher 的「创作工作台」可以新建或打开作品，也可以点「编辑世界包」直接编辑当前包。按 `Ctrl+K` 找对象，在地图上安排角色，推演活动路径并保存成测试用例。离线试玩无需模型连接，模型试玩使用宿主配置的真实模型。命令行入口为 `corepack pnpm@11.7.0 worldpack editor serve`。
 
-示例世界包需另行准备。本地有以下目录时可对照使用。
+仓库自带[门廊便笺](examples/public-world/README.md)，可直接载入或离线推演。以下其他示例需另行准备，已有对应本地目录时可对照使用。
 
 - `examples/world-packs/model-girls-official`：官方序章与晚餐、私密交流、跨日回访等基础日常。
 - `examples/world-packs/model-girls-sweet-days`：《屋檐下的心动日程》，同居恋爱与生活安排，含《谁是卧底》等可重复游玩活动。

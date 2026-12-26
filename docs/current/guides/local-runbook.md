@@ -19,7 +19,7 @@ corepack pnpm@11.7.0 launcher:desktop
 ```powershell
 $env:PERSPECTRA_MODEL_ENDPOINT = 'http://127.0.0.1:8046/v1/chat/completions'
 $env:PERSPECTRA_MODEL = 'gemini-3.7-flash'
-corepack pnpm@11.7.0 experience:web --pack examples/world-packs/launcher-demo --data-dir .tmp/my-playtest
+corepack pnpm@11.7.0 experience:web --pack examples/public-world --data-dir .tmp/my-playtest
 ```
 
 先启动自己的模型服务。示例配置可按实际接口修改；源码网页没有内置默认地址，缺少 `PERSPECTRA_MODEL_ENDPOINT` 或 `PERSPECTRA_MODEL` 时直接报错。协议用 `PERSPECTRA_MODEL_PROTOCOL=openai|anthropic|google`（默认 openai），认证用进程环境 `PERSPECTRA_MODEL_API_KEY`，思考强度用 `PERSPECTRA_THINKING_LEVEL`，都不写入仓库。DeepSeek、Ollama 只是普通地址，见[模型接口协议](../model-protocols.md)。打开终端打印的完整回环地址，不公开其 token。

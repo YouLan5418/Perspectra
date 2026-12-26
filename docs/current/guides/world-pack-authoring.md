@@ -37,31 +37,31 @@ services 只在确实要求特定 Provider 时填写，如 "services": { "schedu
 
 AI 可以使用随包的 [perspectra-creator skill](../../../skills/perspectra-creator/SKILL.md) 独立创作。例如作者想接着改信件剧情，可以先直接写角色、受众、地点和活动脚本；想在画布上继续改选择，向作者交付低代码草稿和已导出的可玩源目录。[两种做法和请求示例](../../../skills/perspectra-creator/references/editor-handoff.md)
 
-将整个 skill 目录交给使用的 AI。脚手架和[酒馆卡静态提取器](../../../skills/perspectra-creator/references/tavern.md)都使用 Node 标准库，程序内附 Node。[原生预设](../../../skills/perspectra-creator/references/presets.md)可用 preset validate 单独校验。下面的示例属于源码仓库。
+将整个 skill 目录交给使用的 AI。脚手架和[酒馆卡静态提取器](../../../skills/perspectra-creator/references/tavern.md)都使用 Node 标准库，程序内附 Node。[原生预设](../../../skills/perspectra-creator/references/presets.md)可用 preset validate 单独校验。下表第一项是可直接复制的完整世界包，其余链接是可单独参考的脚本、测试夹具或指南。
 
 | 示例 | 适合验证 |
 | --- | --- |
-| [prototype-g1](../../../examples/world-packs/prototype-g1) | 最小角色、房间、物品与交互 |
-| [character-autonomy](../../../examples/world-packs/character-autonomy/README.md) | 实验分支的关键角色自主行动、作者触发与区域许可 |
-| [launcher-demo](../../../examples/world-packs/launcher-demo) | 变量、猜数字活动、包预设与社区前端 |
-| [hand-in-hand](../../../examples/world-packs/hand-in-hand) | 角色交互与关系解除绑定 |
-| [multiple-activities](../../../examples/world-packs/multiple-activities) | 两场独立活动、暂停、继续与作者恢复条件 |
-| [ai-girls-hosted-guess](../../../examples/world-packs/ai-girls-hosted-guess) | 主持角色私有信息与多 NPC 活动 |
-| [ai-girls-awaken-v10](../../../examples/world-packs/ai-girls-awaken-v10) | 多角色连续试玩 |
-| [model-girls-dinner](../../../examples/world-packs/model-girls-dinner/README.md) | 角色各有秘密的多人局、物品显示名、一键活动操作与旁白 |
-| [status-market](../../../examples/world-packs/status-market/README.md) | 金钱等常驻状态、只告诉部分人的结果、按已知状态筛选知识 |
-| [rpg-turn-battle](../../../examples/world-packs/rpg-turn-battle/README.md) | HP / MP、轮流攻击与胜败奖励的回合战斗活动 |
-| [model-girls-werewolf](../../../examples/world-packs/model-girls-werewolf/README.md) | 隐藏回合：夜里谁醒着不写进公开 turn，角色上下文里只有本人知道；默认舞台不显示谁在回复，但公共 PlayerView 的 `responders` 仍带正在处理的角色 |
-| [model-girls-sweet-days](../../../examples/world-packs/model-girls-sweet-days/README.md) | 多场条件生活事件、角色自主、短信、随包角色预设与舞台美术 |
-| [plugin-capabilities-demo](../../../examples/world-packs/plugin-capabilities-demo/README.md) | 包内插件模块调用玩家启用的本地 Cordis 能力 |
+| [门廊便笺](../../../examples/public-world/README.md) | 角色、房间、物品、活动页面与两条离线推演 |
+| [自主配置](../../../tests/fixtures/plugin-options.ts) | 实验分支的关键角色自主行动、作者触发与区域许可 |
+| [launcher-demo 夹具组装](../../../tests/fixtures/author-hooks.ts) | 变量、猜数字活动、包预设与社区前端 |
+| [牵手模板](../../../examples/templates/hand-contact.cjs) | 角色交互与关系解除绑定 |
+| [活动切换用例](../../../tests/host/pack-activities.test.ts) | 多场独立活动、暂停、继续与作者恢复条件 |
+| [主持猜数字脚本](../../../tests/fixtures/hooks/hosted.js.txt) | 主持角色私有信息与多 NPC 活动 |
+| [多角色开场](../../../tests/fixtures/fixture-spec.ts) | 安排角色、地点与开局位置 |
+| [活动指南](activity-and-variables.md) | 多人局的私有记录、一键活动操作与旁白 |
+| [集市脚本](../../../tests/fixtures/hooks/quest.js.txt)与[知识条目](../../../tests/fixtures/authoring.ts) | 金钱等常驻状态、只告诉部分人的结果、按已知状态筛选知识 |
+| [回合战斗脚本](../../../tests/fixtures/hooks/turns.js.txt) | HP / MP、轮流攻击与胜败奖励的回合战斗活动 |
+| [隐藏回合说明](activity-and-variables.md) | 隐藏回合：夜里谁醒着不写进公开 turn，角色上下文里只有本人知道；默认舞台不显示谁在回复，但公共 PlayerView 的 `responders` 仍带正在处理的角色 |
+| [生活事件](../../../tests/fixtures/kitchen.ts)与[舞台指南](creator-fields-presentation.md) | 条件活动、随包角色预设与舞台美术 |
+| [设备招呼模块](../../../tests/fixtures/hooks/capability.js.txt) | 包内插件模块调用玩家启用的本地 Cordis 能力 |
 
-复制整个目录到自己的新目录。独立作品设置新的 `packId`，保留所有引用一致；修改正式内容时提升 `packVersion`。不要只改版本号期待旧存档自动迁移，运行时也校验实际内容摘要。
+复制整个 `examples/public-world` 到自己的新目录。独立作品设置新的 `packId`，保留所有引用一致；修改正式内容时提升 `packVersion`。不要只改版本号期待旧存档自动迁移，运行时也校验实际内容摘要。
 
 先改世界标题和角色人设，再添加地点、物品与认知；每一步校验通过后再加玩法。用 AI 生成时要求保持所选示例各文件的 schemaVersion、ID 引用及字段结构，不添加未知字段或凭证。
 
 ## 2. 源目录与入口
 
-必需文件以 `launcher-demo` 为例，`#` 后是可选文件：
+以 `examples/public-world` 为起点，下表同时列出可按需添加的脚本、预设与前端文件。
 
 ```text
 my-world/
@@ -97,7 +97,7 @@ my-world/
   frontend/backgrounds/<地点>.jpg
 ```
 
-`worldpack.source.json` 是 Core 编译入口。完整形状可直接参照 [当前示例清单](../../../examples/world-packs/launcher-demo/worldpack.source.json)，不要把下面分类表当成可省略必填字段的缩略 schema。
+`worldpack.source.json` 是 Core 编译入口。完整形状可直接参照 [当前示例清单](../../../examples/public-world/worldpack.source.json)，不要把下面分类表当成可省略必填字段的缩略 schema。
 
 | 文件/清单字段 | 内容及注意点 |
 | --- | --- |
@@ -138,7 +138,7 @@ NPC 自行决定回应或沉默，以及台词、情绪和行动。不要在调�
 
 ## 4. 交互定义和绑定
 
-例如让玩家牵起同行者的手，复制 [牵手模板](../../../examples/templates/hand-contact.cjs)到包内 `scripts/gameplay.cjs`，修改顶部的 `CONTACT_TARGETS`。在 `worldpack.source.json` 的 `assetFiles` 中登记该文件，并声明 `"scripts": { "gameplay": { "entry": "scripts/gameplay.cjs" } }`。完整例子见 [hand-in-hand](../../../examples/world-packs/hand-in-hand/worldpack.source.json)。牵手与松手分别是 `contact:hold-hand` 和 `contact:end-contact`，使用 `partnerId` 参数；状态、双方解除和离场清理由同一脚本定义。`interactions.json` 无需选择旧基础包或关系绑定。
+例如让玩家牵起同行者的手，复制 [牵手模板](../../../examples/templates/hand-contact.cjs)到包内 `scripts/gameplay.cjs`，修改顶部的 `CONTACT_TARGETS`。在 `worldpack.source.json` 的 `assetFiles` 中登记该文件，并声明 `"scripts": { "gameplay": { "entry": "scripts/gameplay.cjs" } }`。可参考[合成源清单的生成方式](../../../tests/fixtures/world-source.ts)和[牵手角色配置](../../../tests/fixtures/fixture-spec.ts)中的 `hand-in-hand`。牵手与松手分别是 `contact:hold-hand` 和 `contact:end-contact`，使用 `partnerId` 参数；状态、双方解除和离场清理由同一脚本定义。`interactions.json` 无需选择旧基础包或关系绑定。
 
 例如要拿起钥匙、把它放下或交给别人，复制[物品规则模板](../../../examples/templates/item-rules.js)到包内 `scripts/status.js`，在顶部 `ITEM_RULES` 分别列出允许 take、drop、give 的物品 ID，并按完整示例把模板并入脚本定义、policy 和 resolve；在 assetFiles 登记脚本。模板是可修改的作者代码，不是宿主内置能力。操作声明的 `targets` 绑定物品；`resolve` 第六参数接收目标 ID，返回 `items` 改外观或以 `to: { holderId }`／`{ locationId }` 交接。宿主校验后与本次行动的对白、状态结果和观察原子提交，详见[物品接口](activity-and-variables.md#对物品做的操作2026-10-22当前源码)。JSON 声明不能凭空安装新实现，超出现有脚本结果能力的机制仍可能需要扩展宿主。
 
@@ -172,8 +172,8 @@ NPC 自行决定回应或沉默，以及台词、情绪和行动。不要在调�
 源码开发者仍可在仓库根目录执行：
 
 ```powershell
-corepack pnpm@11.7.0 worldpack validate examples/world-packs/launcher-demo
-corepack pnpm@11.7.0 worldpack test examples/world-packs/launcher-demo
+corepack pnpm@11.7.0 worldpack validate examples/public-world
+corepack pnpm@11.7.0 worldpack test examples/public-world
 ```
 
 例如，物品规则包的状态脚本在加载定义时出错，`worldpack validate` 会报告错误。校验读取源格式、引用、声明资产、插件组合和绑定前端，并加载共同玩法与官方状态定义。拿起物品后的规则结果可用 `worldpack simulate` 在新档验证。`worldpack test` 当前返回 `status: compiled`、`assertionsExecuted: 0`，表示断言计划已经编译和适配。可以用 `worldpack compile <源目录> --out <文件>` 导出编译制品，并用 `worldpack inspect <文件>` 查看。**Launcher 和当前网页的 --pack 使用源目录**。

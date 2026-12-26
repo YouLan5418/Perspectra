@@ -1,0 +1,27 @@
+{
+  "schemaVersion": "worldpack-characters/v3",
+  "characters": [
+    {
+      "characterId": "character:player",
+      "displayName": "玩家",
+      "controllerClass": "manual",
+      "pronouns": "你",
+      "initialLocationId": "location:start",
+      "portrayal": {
+        "summary": "玩家正在观察周围的环境。",
+        "speakingStyle": "短句，少解释。"
+      }
+    },
+    {
+      "characterId": "character:companion",
+      "displayName": "阿林",
+      "controllerClass": "scripted",
+      "pronouns": "ta",
+      "initialLocationId": "location:start",
+      "portrayal": {
+        "summary": "阿林正在观察周围的环境。",
+        "speakingStyle": "短句，少解释。"
+      }
+    }
+  ]
+}

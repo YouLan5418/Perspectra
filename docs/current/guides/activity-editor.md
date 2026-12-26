@@ -8,10 +8,10 @@
 
 ```powershell
 corepack pnpm@11.7.0 launcher:build
-node --import tsx apps/host/src/cli/worldpack.ts editor serve examples/world-packs/porch-note
+node --import tsx apps/host/src/cli/worldpack.ts editor serve examples/public-world
 ```
 
-命令会在本机浏览器打开作品，点总览中的「读便笺」直接进入画布。也可在「活动画布」打开「活动目录」。示例世界包需另行准备。省略目录可进入[创作工作台](world-workbench.md)首页打开或新建作品。也可以用下面的命令创建一个新目录，再用同一入口打开。
+命令会在本机浏览器打开作品，点总览中的「读便笺」直接进入画布。也可在「活动画布」打开「活动目录」。修改示例前请复制完整的[门廊便笺](../../../examples/public-world/README.md)目录，并把命令中的路径改为副本路径。省略目录可进入[创作工作台](world-workbench.md)首页打开或新建作品。也可以用下面的命令创建一个新目录，再用同一入口打开。
 
 ```powershell
 node skills/perspectra-creator/scripts/create-world.mjs ./my-world pack:my-world 我的作品

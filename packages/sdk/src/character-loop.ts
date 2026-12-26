@@ -27,6 +27,17 @@ export interface CharacterLoopSubmission {
   readonly status: 'accepted' | 'rejected'
   readonly controlledCommitted: boolean
   readonly publicationRejected: boolean
+  /** A read step carries receipts into the next preparation. It is not an abstention. */
+  readonly readStep?: boolean
+  /** No further read or model step is available. */
+  readonly exhausted?: boolean
+  /** Controlled action attempts counted against this activation in this batch. */
+  readonly controlledAttempts?: number
+  /** A stopped batch needs a fresh decision before proceeding. */
+  readonly needsDecision?: boolean
+  /** An accepted publication waived the optional follow-up. */
+  readonly endTurn?: boolean
+  readonly receipts?: readonly WorldJsonObject[]
 }
 
 /** Bound to one NPC activation. Requests/results are copies; no caller-supplied actor or world prefix. */

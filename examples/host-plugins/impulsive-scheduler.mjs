@@ -3,9 +3,9 @@
 //
 // Staying within round.limits is this example's own choice. The host passes the player's limits as
 // advice and does not enforce them on a third-party scheduler: spending is the author's responsibility.
-export const hostApi = '2.0'
+export const hostApi = '2.13'
 
-const version = '0.2.0'
+const version = '0.3.0'
 
 async function activity(round) {
   const activations = []
@@ -22,37 +22,46 @@ async function activity(round) {
   return { calls, wave: activations.length, terminalReason: round.signal.aborted ? 'interrupted' : 'quiescent', activations }
 }
 
-async function autonomous(round, priority) {
+async function autonomous(round, priority, roles) {
   const rank = id => priority.includes(id) ? priority.indexOf(id) : priority.length
-  const roles = [...round.autonomy.roles].sort((a, b) => rank(a.characterId) - rank(b.characterId))
   const activations = []
+  const maximum = round.opportunityLimits?.maximumNpcCalls ?? round.limits.maximumNpcCalls
   let calls = 0
-  for (const role of roles) {
-    for (let n = 0; n < role.opportunities && calls + 2 <= round.autonomy.maximumNpcCalls; n++) {
-      if (round.signal.aborted) break
-      const outcome = await round.turn(role.characterId, { kind: 'autonomous', signal: round.signal,
-        stimulusSeqs: round.observationSeqs(role.characterId, round.afterSeq, round.headSeq()),
-        maxCalls: 2, maxModelCalls: round.autonomy.maximumNpcCalls - calls })
-      calls += outcome.calls
-      activations.push({ characterId: role.characterId, result: outcome })
-      if (outcome.status === 'failed' || outcome.status === 'interrupted')
-        return { calls, wave: 1, terminalReason: outcome.status, activations }
+  const result = terminalReason => ({calls,wave:activations.length ? 1 : 0,terminalReason,activations})
+  for (const role of roles.toSorted((a,b)=>rank(a.characterId)-rank(b.characterId))) {
+    for (let n=0;n<role.opportunities;n++) {
+      if (round.signal.aborted) return result('interrupted')
+      if (maximum-calls<2) return result('call_limit')
+      const id=role.characterId
+      const outcome=await round.turn(id,{
+        signal:round.signal,
+        stimulusSeqs:[...new Set([...role.stimulusSeqs,...round.observationSeqs(id, round.afterSeq, round.headSeq())])],
+        maxCalls:2, maxModelCalls:maximum-calls,
+      })
+      calls+=outcome.calls
+      activations.push({characterId:id,result:outcome})
+      if(outcome.status==='failed'||outcome.status==='interrupted')return result(outcome.status)
+      if(outcome.status==='inactive'||outcome.status==='stale')break
     }
   }
-  return { calls, wave: 1, terminalReason: round.signal.aborted ? 'interrupted' : 'quiescent', activations }
+  return result('quiescent')
 }
 
-async function run(round, priority) {
-  if (round.phase === 'activity') return activity(round)
-  if (round.phase === 'autonomy') return autonomous(round, priority)
-  const ordinary = await scene(round, priority)
-  if (!round.autonomy || round.signal.aborted || ordinary.terminalReason === 'failed') return ordinary
-  const result = await autonomous(round, priority)
-  return { ...ordinary, autonomy: { activations: result.activations, autonomousCalls: result.calls,
-    reactionCalls: 0, terminalReason: result.terminalReason } }
+async function run(round,priority){
+  if(round.phase==='activity')return activity(round)
+  const nominations=round.wakeups?.()??[]
+  if(round.phase==='opportunity')return autonomous(round,priority,nominations)
+  // This example runs scene reactions first. A normal response also consumes one
+  // opportunity and receives the same character's explicitly nominated stimuli.
+  const roles=new Map(nominations.map(role=>[role.characterId,{...role}]))
+  const ordinary=await scene(round,priority,roles)
+  if(!roles.size||round.signal.aborted||ordinary.terminalReason==='failed'||ordinary.terminalReason==='interrupted')return ordinary
+  const result=await autonomous(round,priority,[...roles.values()])
+  return {...ordinary, autonomy:{activations:result.activations,autonomousCalls:result.calls,
+    reactionCalls:0,terminalReason:result.terminalReason}}
 }
 
-async function scene(round, priority) {
+async function scene(round, priority, roles) {
   const { maximumWaves, maximumNpcCalls, maximumCallsPerCharacter } = round.limits
   const activations = []
   const counts = new Map(round.initialCounts)
@@ -78,15 +87,20 @@ async function scene(round, priority) {
     for (const [id, stimulusSeqs] of [...pending].sort(([a], [b]) => rank(a) - rank(b))) {
       if (round.signal.aborted) return result('interrupted')
       if (calls + 2 > maximumNpcCalls) return result('call_limit')
+      const role=roles.get(id)
       const outcome = await round.turn(id, {
         signal: round.signal,
-        stimulusSeqs,
+        stimulusSeqs:role?[...new Set([...stimulusSeqs,...role.stimulusSeqs.filter(seq=>seq>round.afterSeq)])]:stimulusSeqs,
         maxCalls: 2,
         maxModelCalls: maximumNpcCalls - calls,
       })
       calls += outcome.calls
       activations.push({ characterId: id, result: outcome })
       counts.set(id, (counts.get(id) ?? 0) + 1)
+      if(role) {
+        if(outcome.status==='inactive'||outcome.status==='stale'||role.opportunities<=1) roles.delete(id)
+        else roles.set(id,{...role,opportunities:role.opportunities-1,stimulusSeqs:[]})
+      }
       if (outcome.status === 'failed') return result('failed')
       if (outcome.status === 'interrupted') return result('interrupted')
     }

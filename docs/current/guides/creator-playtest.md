@@ -15,11 +15,11 @@
 
 ```powershell
 corepack pnpm@11.7.0 install --frozen-lockfile
-corepack pnpm@11.7.0 worldpack validate examples/world-packs/launcher-demo
-corepack pnpm@11.7.0 worldpack test examples/world-packs/launcher-demo
+corepack pnpm@11.7.0 worldpack validate examples/public-world
+corepack pnpm@11.7.0 worldpack test examples/public-world
 ```
 
-修改自己的包时替换目录。`worldpack test` 当前只编译断言计划，报告为 `status: compiled`、`assertionsExecuted: 0`，并未执行断言。命令成功不能视为功能测试或真实角色表现验收。当前没有 `worldpack init`；从已有 v5 样例完整复制开始。
+修改自己的包时替换目录。`worldpack test` 当前只编译断言计划，报告为 `status: compiled`、`assertionsExecuted: 0`，并未执行断言。命令成功不能视为功能测试或真实角色表现验收。要执行游戏内断言，继续按[门廊便笺说明](../../../examples/public-world/README.md)运行两条 `worldpack simulate` 命令。新作请复制完整 v5 源目录。
 
 ## 2. 用 Launcher 测试
 
@@ -44,7 +44,7 @@ corepack pnpm@11.7.0 worldpack test examples/world-packs/launcher-demo
 ```powershell
 $env:PERSPECTRA_MODEL_ENDPOINT = 'http://127.0.0.1:8046/v1/chat/completions'
 $env:PERSPECTRA_MODEL = 'gemini-3.7-flash'
-corepack pnpm@11.7.0 experience:web --pack examples/world-packs/launcher-demo --data-dir .tmp/my-creator-playtest
+corepack pnpm@11.7.0 experience:web --pack examples/public-world --data-dir .tmp/my-creator-playtest
 ```
 
 需要认证时仅在当前进程设置 `PERSPECTRA_MODEL_API_KEY`；非 OpenAI 兼容协议另设 `PERSPECTRA_MODEL_PROTOCOL`。打开终端打印的完整回环地址；其中 token 不对外分享。源码网页没有内置默认地址，Launcher 的模型连接是另一处配置来源。

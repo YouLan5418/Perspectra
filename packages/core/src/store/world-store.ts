@@ -2279,12 +2279,27 @@ export class WorldStore {
     return [...inherited, { address, addressKey, afterSeq: Math.max(branch.fork_seq ?? 0, afterSeq), asOfSeq }]
   }
 
+  // Read-only archives do not migrate on open. Versions before v16 have
+  // complete event rows but no type index. Inspect the schema once per handle.
+  #typeRangeIndex?: string
+  #singleTypeIndex() {
+    return (this.#typeRangeIndex ??= this.#db
+      .prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND tbl_name='events' AND name='events_type_range'")
+      .get()
+      ? 'INDEXED BY events_type_range'
+      : '')
+  }
+
   #readEventsByKey(
     addressKey: string,
     afterSeq: number,
     asOfSeq: number,
     eventTypes?: readonly string[],
   ): StoredWorldEvent[] {
+    // With one type this index also satisfies ORDER BY seq. Without the hint SQLite
+    // may scan the entire address/seq range for the full (non-covering) row, even
+    // when there are no deferred events. Leave multi-type merges to the planner.
+    const index = eventTypes?.length === 1 ? this.#singleTypeIndex() : ''
     const typeFilter = eventTypes === undefined ? '' : `AND event_type IN (${eventTypes.map(() => '?').join(', ')})`
     const dataColumn = jsonColumn(this.#db, 'data_json')
     const ranges = this.#eventRangesByKey(addressKey, afterSeq, asOfSeq)
@@ -2293,7 +2308,7 @@ export class WorldStore {
         .prepare(
           `
         SELECT seq, tick, event_type, event_version, ${dataColumn}, previous_hash, event_hash, transaction_id, event_ordinal
-        FROM events WHERE address_key = ? AND seq > ? AND seq <= ? ${typeFilter} ORDER BY seq
+        FROM events ${index} WHERE address_key = ? AND seq > ? AND seq <= ? ${typeFilter} ORDER BY seq
       `,
         )
         .all(range.addressKey, range.afterSeq, range.asOfSeq, ...(eventTypes ?? [])) as unknown as RawEvent[]

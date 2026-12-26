@@ -5,8 +5,7 @@
 | 使用者 | 要做什么 | 入口 |
 | --- | --- | --- |
 | 创作者 | 只有程序包时，让 AI 生成和修改自己的源包 | [perspectra-creator Skill](../../../skills/perspectra-creator/SKILL.md) |
-| 玩家 | 官方试玩包的序章与生活事件 | [包说明](../../../examples/world-packs/model-girls-official/README.md) |
-| 玩家 | 没有序章、没有预定结局的四人晚宴 | [赔罪晚宴](../../../examples/world-packs/model-girls-dinner/README.md) |
+| 玩家 | 从源码载入小型世界，比较空手和持有开信刀两条路线 | [门廊便笺](../../../examples/public-world/README.md) |
 | 玩家 | 从配置模型到续玩、预设、故事线和授权 | [玩家试玩指南](player-playtest.md) |
 | 创作者 | 复制示例、修改角色与世界、校验 v5 包 | [v5 创作指南](world-pack-authoring.md) |
 | 创作者／编辑器开发者 | 按创作任务查可填写的字段、必填条件和默认值 | [创作者编辑器字段总览](creator-fields.md) |

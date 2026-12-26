@@ -2,11 +2,11 @@
 
 2026-11-04 M2：允许显式空交互目录，不改变现有格式版本；锁、引用、绑定与闭合检查保留。WorldApplication 的省略安装列表改为空，入口须显式提供所选玩法，见[M2 记录](../../archive/studies/2026-11-core-migration-m2.md)。
 
-核对日期：2026-10-21。2026-11-18 追加核对宿主插件 API；其余版本表未在本次重新核对。
+SQLite 版本表由[公开示例与版本回归](../../../tests/host/public-world.test.ts)对照世界、记忆、上下文、会话和运维审计库的迁移版本。
 
-宿主插件 API 当前为 `2.12`，新增[独立世界事件消费](world-events.md)。同主版本且要求次版本不高于宿主的插件可加载。版本判定定义在 [plugin-sdk/version](../../../packages/sdk/src/version.ts)，仍经[根入口](../../../packages/sdk/src/index.ts)导出。调度接缝新增自主与活动阶段，因此显式升级主版本；1.x 插件不执行，需适配并更新声明。此版本不改变世界包、数据库或角色输出协议。
+宿主插件 API 当前为 `2.13`，明确多步提交结果、自主机会调度和异步动作回执的最低要求，详见[接口能力表](../guides/host-plugin-authoring.md#宿主提供哪些接口)。`2.12` 引入了[独立世界事件消费](world-events.md)。同主版本且要求次版本不高于宿主的插件可加载。版本判定定义在 [plugin-sdk/version](../../../packages/sdk/src/version.ts)，仍经[根入口](../../../packages/sdk/src/index.ts)导出。调度接缝新增自主与活动阶段，因此显式升级主版本；1.x 插件不执行，需适配并更新声明。此版本不改变世界包、数据库或角色输出协议。
 
-先看一个例子：作者用 `worldpack-source/v5` 写好世界包，宿主编译出 Manifest v10，玩家开局后世界库升到 user_version 20、记忆库升到 8。之后玩家每说一句话，RoundCoordinator 就提交一份 Round Authority v6。这些版本号各管一件事，互不推导；下表把它们放在一处，并写明遇到别的值时会怎样。
+先看一个例子：作者用 `worldpack-source/v5` 写好世界包，宿主编译出 Manifest v10，玩家开局后世界库和记忆库分别迁移到下表所列的版本。之后玩家每说一句话，RoundCoordinator 就提交一份 Round Authority v6。这些版本号各管一件事，互不推导；下表把它们放在一处，并写明遇到别的值时会怎样。
 
 “旧值处理”说的是当前代码的行为。旧存档不再维护：曾运行过已退役 NPC Reaction Cycle 的存档，完整性检查会失败。
 
@@ -37,8 +37,8 @@
 
 | 数据库 | 当前 user_version | 迁移定义 |
 | --- | --- | --- |
-| world.sqlite | 20 | [world-schema.ts](../../../packages/core/src/store/world-schema.ts)；v20 删除已退役的 Reaction Cycle 表 |
-| memory.sqlite | 8 | [memory-schema.ts](../../../packages/core/src/memory/memory-schema.ts) |
+| world.sqlite | 22 | [world-schema.ts](../../../packages/core/src/store/world-schema.ts)；v20 删除已退役的 Reaction Cycle 表，v21 记录玩家输入故障，v22 增加外部动作账本 |
+| memory.sqlite | 10 | [memory-schema.ts](../../../packages/core/src/memory/memory-schema.ts)，v9 增加记忆授权来源，v10 用 `captured_event_hash` 绑定捕获时的世界事件前缀。旧来源重新绑定前不参与读取 |
 | context.sqlite | 7 | [context-database.ts](../../../packages/core/src/agents/context-database.ts) |
 | session.sqlite | 2 | [session-delivery.ts](../../../packages/core/src/store/session-delivery.ts) |
 | 运维审计库 | 2 | [operational-audit.ts](../../../packages/core/src/store/operational-audit.ts) |

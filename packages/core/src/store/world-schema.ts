@@ -1,4 +1,4 @@
-import { EXTERNAL_ACTION_SCHEMA } from './external-action-ledger.ts'
+import { EXTERNAL_ACTION_INDEXES, EXTERNAL_ACTION_SCHEMA } from './external-action-ledger.ts'
 import { supportsNoticeSchema } from './notice-prefix.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { ACTIVE_INPUT_INDEX, PLAYER_INPUT_SCHEMA, PLAYER_INPUT_FAULT_SCHEMA } from './player-input-schema.ts'
@@ -549,17 +549,38 @@ export function openWorldDatabase(path: string): DatabaseSync {
     { version: WORLD_SCHEMA_VERSION, sql: EXTERNAL_ACTION_SCHEMA },
   ]
   const db = openMigratedDatabase(path, WORLD_APPLICATION_ID, migrations, supportsNoticeSchema)
-  // Existing tagged experiment worlds are not renumbered. Their base tables still get the ledger.
-  if (Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version) > WORLD_SCHEMA_VERSION)
-    db.exec(EXTERNAL_ACTION_SCHEMA)
-  // Index-only optimization: retain the same archive format and upgrade existing files on open.
-  db.exec(
-    ACTIVE_INPUT_INDEX +
-      `
+  try {
+    // Existing tagged experiment worlds are not renumbered. Their base tables still get the ledger.
+    if (
+      Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version) > WORLD_SCHEMA_VERSION
+    )
+      db.exec(EXTERNAL_ACTION_SCHEMA)
+    // Index-only optimization: retain the same archive format and upgrade existing files on open.
+    db.exec(
+      ACTIVE_INPUT_INDEX +
+        EXTERNAL_ACTION_INDEXES +
+        `
     CREATE INDEX IF NOT EXISTS round_inbox_active ON round_inbox(address_key,inbox_seq) WHERE status IN ('pending','claimed');
+  `,
+    )
+
+    // A historical authority-only database may have no delivery table. Only
+    // accelerate an existing ledger. The migration must not synthesize one.
+    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='outbox'").get()) {
+      db.exec(`
     CREATE INDEX IF NOT EXISTS outbox_unsettled_session ON outbox(session_id,session_delivery_seq)
       WHERE session_delivery_seq IS NOT NULL AND delivery_status IN ('pending','inflight','dead_letter');
-  `,
-  )
-  return db
+    CREATE INDEX IF NOT EXISTS outbox_claimable ON outbox(address_key, world_seq, delivery_id)
+      WHERE delivery_status IN ('pending', 'inflight');
+    CREATE INDEX IF NOT EXISTS outbox_session_active ON outbox(address_key, session_id, world_seq, delivery_id)
+      WHERE delivery_status IN ('pending', 'inflight', 'dead_letter');
+    CREATE INDEX IF NOT EXISTS outbox_unsettled_critical ON outbox(address_key)
+      WHERE critical=1 AND delivery_status <> 'delivered';
+      `)
+    }
+    return db
+  } catch (error) {
+    db.close()
+    throw error
+  }
 }

@@ -166,7 +166,7 @@ Agent 用 `gameplay` 读取 `activities[].cues` 和 `config.maps[].scripted`。`
 3. 需要角色自主使用时，在 `npc.whenToUse` 写清用途。外部 Agent 可用 `worldpack editor interaction-script` 读取脚本，用 `interaction-script-save` 提交修改。
 4. 点「保存并启用脚本」或「保存交互脚本」，再点「试玩日常交互」，从玩家舞台执行操作。删去某项操作后重新保存即可撤下它，也可以保留空的 `operations` 数组。
 
-每个世界包可以用一个共同玩法脚本定义多项交互。操作可以有自己的名称、参数、目标和裁定。可用字段、必填项及效果见[共同玩法脚本字段](creator-fields-gameplay-sdk.md#操作和限制)。已有可运行实例见[搜证脚本](../../../examples/world-packs/investigation/scripts/gameplay.cjs)。
+每个世界包可以用一个共同玩法脚本定义多项交互。操作可以有自己的名称、参数、目标和裁定。可用字段、必填项及效果见[共同玩法脚本字段](creator-fields-gameplay-sdk.md#操作和限制)。已有可运行实例见[搜证脚本](../../../examples/gameplay/investigation.cjs)。
 
 ## 给活动配自己的页面
 

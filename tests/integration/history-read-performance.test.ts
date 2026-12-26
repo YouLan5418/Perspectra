@@ -1,12 +1,14 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { performance } from 'node:perf_hooks'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { openContextDatabase } from '@perspectra/core/agents'
 import { brandId, worldAddressKey, type WorldAddress } from '@perspectra/sdk/contracts'
-import { WorldStore } from '@perspectra/core/store'
+import { WORLD_APPLICATION_ID, WORLD_SCHEMA, WorldStore } from '@perspectra/core/store'
+
+import { hasDueEffects } from '../../packages/core/src/application/world-round-execution.ts'
 
 const HISTORY_ROWS = 10_000
 const MAX_EVENT_WINDOW = 128
@@ -84,21 +86,77 @@ describe('Phase 8.3 fixed-data performance gates', () => {
       .prepare('UPDATE heads SET head_seq = ?, tick = 1, event_hash = ? WHERE address_key = ?')
       .run(HISTORY_ROWS, `sha256:event:${HISTORY_ROWS}`, key)
     seed.exec('COMMIT')
-    const eventSql = `
-      SELECT seq FROM events
-      WHERE address_key = ? AND seq > ? AND seq <= ? AND event_type IN (?) ORDER BY seq
-    `
-    expectIndexed(planDetails(seed, eventSql, key, HISTORY_ROWS - MAX_EVENT_WINDOW, HISTORY_ROWS, 'observation.upsert'))
-    seed.close()
-
     const store = new WorldStore(path)
+    // Exercise the exact production SELECT. A seq-only query can use a covering
+    // index even while the full event read scans every other type on the branch.
+    const prepare = vi.spyOn(DatabaseSync.prototype, 'prepare')
     const startedAt = performance.now()
     const events = store.readEventsRange(target, HISTORY_ROWS - MAX_EVENT_WINDOW, HISTORY_ROWS, ['observation.upsert'])
     const elapsedMs = performance.now() - startedAt
+    const statements = () => prepare.mock.calls.map(([sql]) => sql).filter(sql => /FROM events\b/i.test(sql))
+    const observationSql = statements()
+    prepare.mockClear()
+    const due = hasDueEffects({ store, address: target })
+    const deferredSql = statements()
+    prepare.mockRestore()
     store.close()
+    try {
+      expect(due).toBe(false)
+      for (const [queries, after, kind] of [
+        [observationSql, HISTORY_ROWS - MAX_EVENT_WINDOW, 'observation.upsert'],
+        [deferredSql, 0, 'world.deferred-work'],
+      ] as const) {
+        expect(queries).toHaveLength(1)
+        const sql = queries[0]!
+        expect(sql).toContain('data_json')
+        const plan = planDetails(seed, sql, key, after, HISTORY_ROWS, kind)
+        expectIndexed(plan)
+        expect.soft(plan, kind).toEqual([expect.stringMatching(/events_type_range .*event_type=\? AND seq>/)])
+      }
+    } finally {
+      seed.close()
+    }
     expect(events).toHaveLength(MAX_EVENT_WINDOW / 2)
     expect(events[0]!.seq).toBe(HISTORY_ROWS - MAX_EVENT_WINDOW + 2)
     expect(elapsedMs).toBeLessThan(MAX_QUERY_MS)
+  })
+
+  it('keeps typed reads of a pre-index archive read-only', () => {
+    // v1 already stored full events. The type index only arrived with v16.
+    const path = join(directory(), 'archive.sqlite')
+    const target = address()
+    const key = worldAddressKey(target)
+    const archive = new DatabaseSync(path)
+    try {
+      archive.exec(`PRAGMA application_id=${WORLD_APPLICATION_ID}; PRAGMA user_version=1; ${WORLD_SCHEMA}`)
+      archive
+        .prepare('INSERT INTO branches VALUES (?, ?, ?, ?, NULL, NULL)')
+        .run(key, target.tenantId, target.worldId, target.branchId)
+      archive.prepare("INSERT INTO heads VALUES (?, 1, 1, 'sha256:one')").run(key)
+      archive
+        .prepare(
+          "INSERT INTO round_commits VALUES ('tx:one', ?, 'sha256:input', 'round:one', 0, 0, 1, 1, 'sha256:bundle')",
+        )
+        .run(key)
+      archive
+        .prepare(
+          "INSERT INTO events VALUES (?, 1, 1, 'observation.upsert', 1, ?, 'genesis', 'sha256:one', 'tx:one', 0)",
+        )
+        .run(key, JSON.stringify({ id: 'obs:one', value: { text: '在门廊。' } }))
+    } finally {
+      archive.close()
+    }
+    const bytes = readFileSync(path)
+    const reader = new WorldStore({ readOnly: path })
+    try {
+      const all = reader.readEventsRange(target, 0, 1)
+      expect(all.map(event => event.seq)).toEqual([1])
+      expect(reader.readEventsRange(target, 0, 1, ['observation.upsert'])).toEqual(all)
+      expect(hasDueEffects({ store: reader, address: target })).toBe(false)
+    } finally {
+      reader.close()
+    }
+    expect(readFileSync(path).equals(bytes)).toBe(true)
   })
 
   it('locates one Checkpoint by prefix index without scanning 10,000 rows', () => {
