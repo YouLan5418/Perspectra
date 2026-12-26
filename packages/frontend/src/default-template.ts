@@ -1191,9 +1191,9 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
  async function refreshRequestView(version){
    let view;
    try{view=await api.getView()}
-   catch{if(version===requestVersion){connected=false;controls()}return false}
+   catch{return false}
    if(version!==requestVersion)return false;
-   connected=true;render(view);
+   render(view);
    return true;
  }
  async function submit(request){
@@ -1943,7 +1943,8 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
      if(returning&&latest&&inChat())renderStage();
      controls();
    }
-   if(event.view){connected=true;render(event.view)}
+   if(event.view)render(event.view);
+   if(event.type==='reconnected'){connected=true;controls()}
    if(event.type==='disconnected'){connected=false;if(pending&&posting)setRequestIssue(pending,{kind:'unknown'});controls()}
  });
  controls();api.ready.then(info=>{canRegenerate=info.capabilities.includes('regenerate');hasSpeech=info.capabilities.includes('speech');hasBgm=info.capabilities.includes('bgm');node('setting-bgm').disabled=!hasBgm;node('setting-bgm').checked=hasBgm;node('bgm-hint').textContent=hasBgm?'随阅读进度切换音乐':'尚未安装背景音乐插件';canSave=info.canSave===true;stageAssets=info.stageAssets||[];stageConfig=info.stageConfig||null;selectComponents();preferences=normalizePreferences(info.stagePreferences,{...info.view.settings?.reading,...info.view.settings?.audio,...(info.view.settings?.appearance?{appearance:info.view.settings.appearance}:{})});applyPreferences();node('setting-voiceEnabled').disabled=!hasSpeech;node('voice-hint').textContent=hasSpeech?'朗读当前角色的对白':'尚未安装语音服务';node('save-unavailable').hidden=canSave;connected=true;render(info.view)}).catch(()=>{node('notice').textContent='舞台暂时无法连接。';controls()});

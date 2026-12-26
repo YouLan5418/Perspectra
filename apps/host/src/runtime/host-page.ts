@@ -180,11 +180,14 @@ body:has(#activity-page) #game{display:none}
   const frame=node('experience');
   let port=null,connected=false,frameLoaded=false,frontendReady=false,useDefault=false,init=null,playerView=null;
   let epoch=0,streamController=null,readingPending=true,historyOpen=false,presentationMode='reading',readHistorySignature='',shownActivity,panelOpenSent=null;
-  function revoke(){clearPage();stageBinding=null;readingPending=true;historyOpen=false;shownActivity=undefined;panelOpenSent=null;readHistorySignature='';node('game').open=false;epoch++;if(port)port.close();port=null;connected=false;frameLoaded=false;frontendReady=false}
+  function revoke(){streamController?.abort();clearPage();stageBinding=null;readingPending=true;historyOpen=false;shownActivity=undefined;panelOpenSent=null;readHistorySignature='';node('game').open=false;epoch++;if(port)port.close();port=null;connected=false;frameLoaded=false;frontendReady=false}
   async function publicApi(path,payload){
+    const basis={epoch,streamController,playerView};
     const response=await fetch('/frontend-api/v1/'+path,{method:payload===undefined?'GET':'POST',
       headers:{'x-playtest-token':token,'content-type':'application/json'},...(payload===undefined?{}:{body:JSON.stringify(payload)})});
-    const value=await response.json();if(!response.ok){const error=new Error(value.error||'公开接口请求失败');error.status=response.status;throw error}return value;
+    const value=await response.json();if(!response.ok){const error=new Error(value.error||'公开接口请求失败');error.status=response.status;throw error}
+    if(path==='view'||path==='action')responseBasis.set(value,basis);
+    return value;
   }
   function post(value){if(port)port.postMessage(value)}
   let stageSession=null,stageOpen=false,stageFailed=null,stageBinding=null;
@@ -211,6 +214,10 @@ body:has(#activity-page) #game{display:none}
   });
 
   function applyView(next,notify=true){
+    // A reply remains valid for its request, but only its originating view may publish it.
+    const basis=responseBasis.get(next);
+    if(basis)responseBasis.delete(next);
+    if(basis&&(basis.epoch!==epoch||basis.streamController!==streamController||basis.playerView!==playerView))return;
     if(!playerView){playerView=next;syncStage();return}
     const changes={};
     const selected=tail=>tail?.candidateIds?.[(tail.candidateIndex||1)-1]||null;
@@ -225,6 +232,7 @@ body:has(#activity-page) #game{display:none}
     if(init?.frontend==='default'&&JSON.stringify(playerView.history)!==JSON.stringify(next.history)){readingPending=true;if(!changes.historyAppend)shownActivity=next.activity?{title:next.activity.title,game:{active:next.activity.active,phase:next.activity.phase,public:next.activity.public}}:null;node('game').open=false;panelPresentation()}
     playerView=next;if(notify&&Object.keys(changes).length)post({type:'view-patch',changes});syncStage();
   }
+  const responseBasis=new WeakMap();
   async function connect(){
     if(connected||!frameLoaded||!frontendReady||!init)return;
     connected=true;const current=epoch,channel=new MessageChannel();port=channel.port1;
@@ -257,7 +265,7 @@ body:has(#activity-page) #game{display:none}
         if(['view','history'].includes(r.method)){
           if(Object.keys(r.payload).length)throw new Error('查询不接受额外参数');
           const view=await publicApi('view');applyView(view);
-          reply({ok:true,result:r.method==='history'?view.history:view});return;
+          reply({ok:true,result:r.method==='history'?playerView.history:playerView});return;
         }
         if(r.method==='resource'){
           if(Object.keys(r.payload).join(',')!=='path')throw new Error('资源请求格式无效');
@@ -279,7 +287,8 @@ body:has(#activity-page) #game{display:none}
     port.start();
     frame.contentWindow.postMessage({type:'frontend-connect',apiVersion:1},init.frontendMode==='trusted'?init.frontendOrigin:'*',[channel.port2]);
     post({type:'initialized',apiVersion:1,frontendMode:init.frontendMode,capabilities:init.capabilities,view:playerView,...(init.frontend==='default'?{stagePreferences:readPreferences(),stageAssets:init.stageAssets,stageConfig:init.stageConfig,canSave:init.canSave}:{})});panelPresentation();syncStage();
-    node('frontend-status').textContent='';
+    if(init.streamDisconnected)post({type:'disconnected'});
+    else node('frontend-status').textContent='';
   }
   window.addEventListener('message',event=>{
     const expected=init?.frontendMode==='trusted'?init.frontendOrigin:'null';
@@ -314,31 +323,46 @@ body:has(#activity-page) #game{display:none}
   }
   async function mount(fallback=false){
     revoke();syncShellAppearance(null);useDefault=fallback;
-    init=await publicApi('init'+(fallback?'?template=default':''));
+    const current=epoch;
+    init=null;
+    const loaded=await publicApi('init'+(fallback?'?template=default':''));
+    if(current!==epoch)return;
+    init=loaded;
     readingPending=init.frontend==='default';historyOpen=false;signature='';if(latest)render(latest);
     playerView=init.view;syncStage();
     frame.setAttribute('sandbox',init.frontendMode==='trusted'?'allow-scripts allow-same-origin':'allow-scripts');
     frame.src=init.frontend==='custom'&&!fallback?(init.frontendOrigin||'')+'/frontend/custom/index.html':'/frontend/default.html'+(init.theme&&!fallback?'?theme=1':'');
-    setTimeout(()=>{if(!connected)node('frontend-status').textContent='前端未连接；可重新加载或切换默认模板'},5000);
+    events();
+    setTimeout(()=>{if(current===epoch&&!connected)node('frontend-status').textContent='前端未连接；可重新加载或切换默认模板'},5000);
   }
   async function events(){
-    streamController?.abort();streamController=new AbortController();
+    streamController?.abort();const controller=streamController=new AbortController();
     try{
-      const response=await fetch('/frontend-api/v1/events',{headers:{'x-playtest-token':token},signal:streamController.signal});
+      const response=await fetch('/frontend-api/v1/events',{headers:{'x-playtest-token':token},signal:controller.signal});
       if(!response.ok)throw new Error('订阅失败');
       const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='',streamView=null;
       while(true){
-        const {value,done}=await reader.read();if(done)throw new Error('连接结束');buffer+=decoder.decode(value,{stream:true});
+        const {value,done}=await reader.read();if(controller.signal.aborted)return;if(done)throw new Error('连接结束');buffer+=decoder.decode(value,{stream:true});
         let end;while((end=buffer.indexOf('\n\n'))!==-1){
           const block=buffer.slice(0,end);buffer=buffer.slice(end+2);
           const line=block.split('\n').find(l=>l.startsWith('data: '));if(!line)continue;
           const event=JSON.parse(line.slice(6));
-          if(event.type==='frontend-policy'){await mount(true);continue}
-          if(event.type==='snapshot'){if(connected)node('frontend-status').textContent='';streamView=event.view;applyView(streamView,init?.capabilities.includes('subscribe'))}
+          if(event.type==='frontend-policy'){
+            mount(true).catch(()=>node('frontend-status').textContent='默认模板载入失败');return;
+          }
+          if(event.type==='snapshot'){
+            streamView=event.view;applyView(streamView,init.capabilities.includes('subscribe'));
+            if(connected)node('frontend-status').textContent='';
+            if(init.streamDisconnected){init.streamDisconnected=false;if(init.frontend==='default')post({type:'reconnected'})}
+          }
           if(event.type==='view-patch'&&streamView){const {historyAppend,...fields}=event.changes;streamView={...streamView,...fields};for(const [key,value] of Object.entries(fields))if(value===null&&key!=='scene')delete streamView[key];if(historyAppend)streamView.history=[...streamView.history,...historyAppend];applyView(streamView,init?.capabilities.includes('subscribe'))}
         }
       }
-    }catch(error){if(error.name!=='AbortError'){post({type:'disconnected'});node('frontend-status').textContent='公开视图连接断开；正在重连';setTimeout(events,1500)}}
+    }catch{
+      if(controller.signal.aborted)return;
+      init.streamDisconnected=true;post({type:'disconnected'});node('frontend-status').textContent='公开视图连接断开；正在重连';
+      setTimeout(()=>{if(!controller.signal.aborted)events()},1500);
+    }
   }
   node('play-view-toggle').onclick=()=>{
     if(!connected||init?.frontend!=='default')return;
@@ -348,8 +372,8 @@ body:has(#activity-page) #game{display:none}
   };
   node('reload-frontend').onclick=()=>{node('tools').open=false;mount(useDefault).catch(()=>node('frontend-status').textContent='前端载入失败')};
   node('default-frontend').onclick=()=>{node('tools').open=false;mount(true).catch(()=>node('frontend-status').textContent='默认模板载入失败')};
-  window.addEventListener('pagehide',()=>{streamController?.abort();revoke()});
-  mount().then(events).catch(()=>node('frontend-status').textContent='前端初始化失败');
+  window.addEventListener('pagehide',revoke);
+  mount().catch(()=>node('frontend-status').textContent='前端初始化失败');
 
   let latest, posting=false, signature='', pending=null;
   // Page-local presentation only. Sequence orders notices, not requests or world events.

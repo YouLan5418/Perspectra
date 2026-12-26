@@ -17,7 +17,7 @@ export const FRONTEND_SDK = String.raw`/** API v1: the only connection is a host
       const data=event.data;
       if(data.type==='initialized'){info=data;view=data.view;connected(data);return}
       if(data.type==='view-patch'){merge(data.changes);for(const listener of listeners)listener({type:'view-patch',changes:data.changes,view});return}
-      if(data.type==='disconnected'){for(const listener of listeners)listener(data);return}
+      if(data.type==='disconnected'||data.type==='reconnected'){for(const listener of listeners)listener(data);return}
       if(data.type==='presentation'){for(const listener of listeners)listener(data);return}
       if(data.type==='response'){
         const work=pending.get(data.requestId);if(!work)return;
