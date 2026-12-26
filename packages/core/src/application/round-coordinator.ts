@@ -1,3 +1,4 @@
+import { SCHEDULABLE_AVAILABILITY_STATES } from './runtime-availability.ts'
 import { branchScope } from '../store/world-store.ts'
 import { inOrder, mountedWriter } from './logical-order.ts'
 import { hasDueEffects, settleDueEffects } from './world-round-execution.ts'
@@ -260,11 +261,14 @@ export class RoundCoordinator {
       () => this.#renewLease(),
     )
     for (const failure of result.failed) {
+      const state = this.options.availability.get(this.#address, failure.characterId)?.state
+      if (state === undefined || !SCHEDULABLE_AVAILABILITY_STATES.includes(state)) continue
       this.options.availability.set(
         this.#address,
         failure.characterId,
         'session_lag',
         `Cognitive Memory worker failed: ${failure.error}`,
+        state,
       )
     }
     return { completed: result.completed, failed: result.failed.length }

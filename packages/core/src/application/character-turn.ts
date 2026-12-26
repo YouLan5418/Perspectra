@@ -16,6 +16,7 @@ import type {
   LastDecisionOutcome,
 } from '@perspectra/sdk'
 import { characterVisibleItems } from './character-visible-items.ts'
+import { canActivateCharacter } from './runtime-availability.ts'
 import { randomUUID } from 'node:crypto'
 import {
   hashWorldJson,
@@ -385,6 +386,13 @@ export class CharacterTurn {
       signal.throwIfAborted()
       if (closed) throw new Error('character activation has ended')
       if (!this.#current()) throw new ActivationStopped('stale')
+      if (
+        !canActivateCharacter(
+          this.options.availability.get(this.options.address, characterId)?.state,
+          this.#manifest.runtimePolicy.npcInitialAvailability,
+        )
+      )
+        throw new ActivationStopped('inactive')
     }
     const exclusive = <T>(work: () => Promise<T>): Promise<T> => {
       assertLive()
@@ -403,6 +411,7 @@ export class CharacterTurn {
       return pending
     }
     try {
+      assertLive()
       const settlement = beforeObservation({ ...this.options, signal })
       if (settlement) await settlement
       if (options.continuationOf !== undefined) {

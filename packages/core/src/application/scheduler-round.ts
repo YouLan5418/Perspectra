@@ -190,8 +190,16 @@ export function createSchedulerRound(input: SchedulerRoundInput): ExecutionSched
         ? { ...value, sourceSeq: seq }
         : value
     })
-  const validateTurn = (id: CharacterId, options: SchedulerTurnOptions) => {
+  // Activities have a moving legal participant and supply their own turn validator.
+  const roster = new Set(input.characterIds)
+  const validateParticipant = (id: CharacterId, options: SchedulerTurnOptions) => {
     input.validateTurn?.(id, options)
+    if (!(input.phase === 'activity' && input.validateTurn) && !roster.has(id)) {
+      throw new TypeError('character is not in this scheduler round')
+    }
+  }
+  const validateTurn = (id: CharacterId, options: SchedulerTurnOptions) => {
+    validateParticipant(id, options)
     stimulusFor(id, options)
   }
   return {
@@ -317,7 +325,7 @@ export function createSchedulerRound(input: SchedulerRoundInput): ExecutionSched
     },
     locationOf: id => input.locationId?.(id) ?? null,
     turn: async (id, options) => {
-      input.validateTurn?.(id, options)
+      validateParticipant(id, options)
       const earlier = delivered.has(id) ? [] : retryStimuli(input.wakeupSources ?? [], id, input.afterSeq)
       const contacts = input.contacts
       if (contacts && !delivered.has(id) && input.phase !== 'activity') {

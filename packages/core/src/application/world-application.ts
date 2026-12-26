@@ -66,6 +66,7 @@ import {
 import { randomUUID } from 'node:crypto'
 import { PlayerInputInterpreter, type PlayerInputInterpretation } from './player-input.ts'
 import { preparePlayerIntent, speechParameterError } from './player-intent-preparation.ts'
+import { canActivateCharacter } from './runtime-availability.ts'
 import { PlayerIntentWorker, type PlayerIntentProfile } from './player-intent-worker.ts'
 import {
   RoundCoordinator,
@@ -419,7 +420,8 @@ export type BranchWorkStep =
 export class WorldApplication {
   readonly #inputTails = new Map<string, Promise<unknown>>()
   readonly #root = new Context()
-  readonly #branches = new Map<string, Promise<MountedBranch>>()
+  // An engine can survive a maintenance remount. Its synchronous admission check must use the current handle.
+  readonly #branches = new Map<string, { pending: Promise<MountedBranch>; current?: MountedBranch }>()
   readonly #instanceScopes = new Set<WorldInstanceScope>()
   readonly #rulebooks: RulebookRegistry
   readonly #gameplay = new Map<string, GameplayHandle>()
@@ -609,9 +611,21 @@ export class WorldApplication {
     const players = new Set(manifest.playerBindings.map(row => row.characterId))
     branch.kernel.yieldWriter()
     const hookContext = createPluginCallContext(options.scope, options.callbacks)
+    const key = worldAddressKey(address)
     const engine = new WorldExecutionEngine({
       scope: options.scope,
       characters: manifest.characters.filter(row => !players.has(row.characterId)).map(row => row.characterId),
+      canActivate: id => {
+        const live = this.#branches.get(key)?.current
+        return (
+          live !== undefined &&
+          live.store.store.runtimeGuard(address, options.scope.signal)() &&
+          canActivateCharacter(
+            live.store.availability.get(address, id)?.state,
+            manifest.runtimePolicy.npcInitialAvailability,
+          )
+        )
+      },
       ...(options.defaults === undefined ? {} : { defaults: options.defaults }),
       settle: async (hook, cycleId, signal) => {
         this.#assertOpen()
@@ -1283,18 +1297,18 @@ export class WorldApplication {
 
   /** Yield only the writer lease; the next write operation resumes the same branch components. */
   async yieldWriter(address: WorldAddress): Promise<void> {
-    const pending = this.#branches.get(worldAddressKey(address))
-    if (pending === undefined) return
-    const branch = await pending
+    const slot = this.#branches.get(worldAddressKey(address))
+    if (slot === undefined) return
+    const branch = await slot.pending
     branch.kernel.yieldWriter()
   }
 
   async release(address: WorldAddress): Promise<void> {
     const key = worldAddressKey(address)
-    const pending = this.#branches.get(key)
-    if (pending === undefined) return
+    const slot = this.#branches.get(key)
+    if (slot === undefined) return
     this.#branches.delete(key)
-    const branch = await pending
+    const branch = await slot.pending
     branch.store.store.retireRuntime()
     await branch.lease.dispose()
   }
@@ -1308,7 +1322,7 @@ export class WorldApplication {
   }
 
   async #finishClose(scopeClosings: readonly Promise<void>[]): Promise<void> {
-    const pending = [...this.#branches.values()]
+    const pending = [...this.#branches.values()].map(slot => slot.pending)
     await Promise.allSettled(this.#inputTails.values())
     this.#branches.clear()
     const [scopeResults, branchResults] = await Promise.all([
@@ -1397,14 +1411,15 @@ export class WorldApplication {
     this.#assertOpen()
     const key = worldAddressKey(address)
     const existing = this.#branches.get(key)
-    const pending = existing ?? this.#mount(address)
-    if (!existing) this.#branches.set(key, pending)
-    const branch = await pending.catch(error => {
-      if (this.#branches.get(key) === pending) this.#branches.delete(key)
+    const slot = existing ?? { pending: this.#mount(address) }
+    if (!existing) this.#branches.set(key, slot)
+    const branch = await slot.pending.catch(error => {
+      if (this.#branches.get(key) === slot) this.#branches.delete(key)
       throw error
     })
     this.#assertOpen()
-    if (this.#branches.get(key) !== pending) throw new Error('branch runtime released')
+    if (this.#branches.get(key) !== slot) throw new Error('branch runtime released')
+    slot.current = branch
     if (!resumeWriter) {
       if (!existing) branch.kernel.yieldWriter()
       return branch
