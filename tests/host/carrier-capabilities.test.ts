@@ -350,18 +350,20 @@ it.each(['capabilities', 'capability-context'] as const)(
     try {
       const client = (await carrierClient(gateway, token, { hello: { capabilities: [pair] } }))!
       const ready = await client.wait('session.ready')
-      const device = (ready.capabilities as { deviceScope: string }[])[0]!
+      const device = (ready.capabilities as { deviceScope: string; contextGeneration?: string }[])[0]!
       const bound = headers(device.deviceScope)
+      const permitted = permission === 'capability-context'
+      if (!permitted) expect(device).not.toHaveProperty('contextGeneration')
       client.send({
         type: 'capability.context',
         id: 'menu',
         ...bound,
+        contextGeneration: device.contextGeneration,
         key: 'combat',
         characterId: actor,
         revision: 1,
         value: {},
       })
-      const permitted = permission === 'capability-context'
       expect(await client.wait('capability.context_ack')).toMatchObject({
         admission: permitted ? 'accepted' : 'unavailable',
       })

@@ -46,17 +46,20 @@ it('enforces exact scope, bytes, revision high-water, epoch and expiry without c
       () => time,
     )
   const table = create()
-  expect(table.put(frame(1, 'character:unauthorized'))).toBe('unavailable')
-  expect(table.put(frame(1, player, ['x'.repeat(16500)]))).toBe('unavailable')
-  expect(table.put({ ...frame(1), value: { skills: ['echo'], arbitrary: 'not in schema' } })).toBe('unavailable')
-  expect(table.put({ ...frame(1), activityId: 'choose-my-own-scope' })).toBe('unavailable')
-  expect(table.put({ key: 'shared', value: { skills: ['shield'] }, revision: 1 })).toBe('accepted')
+  const publish = (input: Record<string, unknown>) =>
+    table.put({ ...input, contextGeneration: table.contextGeneration })
+  expect(publish(frame(1, 'character:unauthorized'))).toBe('unavailable')
+  expect(publish(frame(1, player, ['x'.repeat(16500)]))).toBe('unavailable')
+  expect(publish({ ...frame(1), value: { skills: ['echo'], arbitrary: 'not in schema' } })).toBe('unavailable')
+  expect(publish({ ...frame(1), activityId: 'choose-my-own-scope' })).toBe('unavailable')
+  expect(publish({ key: 'shared', value: { skills: ['shield'] }, revision: 1 })).toBe('accepted')
   expect(table.read('shared', actor, activityId)?.value).toEqual({ skills: ['shield'] })
   expect(table.read('shared', player, activityId)).toBeUndefined()
-  expect(table.put(frame(1))).toBe('accepted')
-  expect(table.put(frame(1, actor, ['strike']))).toBe('accepted')
-  expect(table.put(frame(1))).toBe('stale')
+  expect(publish(frame(1))).toBe('accepted')
+  expect(publish(frame(1, actor, ['strike']))).toBe('accepted')
+  expect(publish(frame(1))).toBe('stale')
   const snapshot = table.read('menu', player, activityId)!
+  expect(snapshot.proof.generation).not.toBe(table.contextGeneration)
   expect(table.read('menu', actor, activityId)?.value).toEqual({ skills: ['strike'] })
   expect(table.read('menu', player, 'activity:other')).toBeUndefined()
   ;(snapshot.value.skills as string[])[0] = 'not-written'
@@ -64,17 +67,17 @@ it('enforces exact scope, bytes, revision high-water, epoch and expiry without c
   time += 200
   expect(table.remaining(snapshot.proof)).toBe(0)
   expect(table.read('menu', player, activityId)).toBeUndefined()
-  expect(table.put(frame(1))).toBe('stale')
-  expect(table.put(frame(2))).toBe('accepted')
+  expect(publish(frame(1))).toBe('stale')
+  expect(publish(frame(2))).toBe('accepted')
   const previous = table.read('menu', player, activityId)!.proof
   current = { id: activityId, epoch: 3, participants: [actor] }
   expect(table.read('menu', player, activityId)).toBeUndefined()
-  expect(table.put(frame(3))).toBe('unavailable')
+  expect(publish(frame(3))).toBe('unavailable')
   current = { ...current, epoch: 4, participants: [player, actor] }
-  expect(table.put(frame(2))).toBe('accepted')
+  expect(publish(frame(2))).toBe('accepted')
   expect(table.remaining(previous)).toBe(0)
   const replacement = create()
-  expect(replacement.put(frame(2))).toBe('accepted')
+  expect(replacement.put({ ...frame(2), contextGeneration: replacement.contextGeneration })).toBe('accepted')
   expect(replacement.remaining(table.read('menu', player, activityId)!.proof)).toBe(0)
 })
 

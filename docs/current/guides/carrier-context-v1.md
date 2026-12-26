@@ -21,9 +21,13 @@ node --import tsx examples/unity-carrier-bridge/menu-demo.ts
 
 ## 消息与裁定
 
-设备发 `capability.context`，带现有设备消息头（`id/capabilityId/version/deviceScope`），另带 `key`、非负安全整数 `revision`、符合 schema 的对象 `value`（最多 16 KiB；`character` 槽再带 `characterId`）；不由客户端指定活动。返回 `capability.context_ack` 的 `admission` 为 `accepted`、`stale` 或 `unavailable`。同一连接和活动范围只接受递增修订号；过期不会降低历史高水位。
+1. **取得活动代号。** 有菜单权限且声明了槽位的设备从 `session.ready.capabilities[]` 读取本能力的 `contextGeneration`。Host 在活动切换、退出或重新挂载时发送 `capability.context_scope`，带设备消息头（`id/capabilityId/version/deviceScope`）和新代号。`null` 表示当前不能发布。代号只在本次连接、本能力和本次挂载内有效。只获菜单权限的设备也能收到代号，无需读取玩家视图。通知中不含活动 ID 或参与者名单。
+2. **按生成菜单时的代号提交。** `capability.context` 必须带设备消息头、原 `contextGeneration`、`key`、非负安全整数 `revision` 和符合 schema 的对象 `value`（最多 16 KiB）。`character` 槽再带 `characterId`。若设备有视图权限，还可用 `expectedActivityId` 核对生成菜单时看到的活动。Host 始终自行确定当前活动。换代后要根据现状重新生成菜单，不要给旧菜单换代号重发。
+3. **核对结果。** `capability.context_ack.admission` 为 `accepted`、`stale` 或 `unavailable`。过时代号、活动不匹配和修订号未递增都会返回 `stale`，不会抬高当前修订号。缺失代号或没有前台活动时返回 `unavailable`。同一代内，TTL 到期和视图重同步均保留各槽位与角色的修订高水位。换代后可重新从 1 开始。
 
-Host 投影里的候选绑定随菜单修订、活动和连接世代变化，不包含原始值。真正发送前复查同一个已发行候选，并在 `capability.invoke.expectedContext` 传该设备所需的 `key`、`activityId`、`revision`、可选 `characterId` 和剩余 `validForMs`。设备在接单及新效果发生前均复核，旧候选、过期与旧连接不会被当成新菜单重新执行。
+Unity 和 Godot 模板自动回传代号。有视图权限时，模板会附上 `expectedActivityId`。无视图设备可在连接就绪时发布现状，并通过 Unity 的 `MenuScopeChanged` 或 Godot 的 `device_event("context_scope", …)` 获知后续变化。自行实现协议的设备也需要回传代号。旧版无代号的菜单帧无法绑定到当前活动。
+
+Host 投影里的候选绑定随菜单修订、活动和连接世代变化，不包含原始值。真正发送前复查同一个已发行候选，并在 `capability.invoke.expectedContext` 传该设备所需的 `key`、`activityId`、`contextGeneration`、`revision`、可选 `characterId` 和剩余 `validForMs`。设备在接单及新效果发生前均复核，旧候选、过期与旧连接不会被当成新菜单重新执行。
 
 设备确认接单后若已经消费技能、推送新菜单，原动作仍按派发前的授权与现有 V2 规则完成入队及回执结算；不会拿已经更新的菜单倒扣原操作。回执、奖赏与角色感知仍由包作者声明及 Host 裁定。宿主与设备之间的 TTL 核对不构成跨程序原子租约。
 

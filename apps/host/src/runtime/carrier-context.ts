@@ -15,6 +15,8 @@ const limit = 16 * 1024
 /** This is connection-local; a new socket or mounted activity receives a fresh table and high-water marks. */
 export class CarrierContext {
   readonly #generation = randomUUID()
+  // Only the per-mount token crosses the wire. The transport proof stays private.
+  #wireGeneration: string | null = null
   readonly #schemas = new Map<string, ValidateFunction>()
   #activity: CapabilityContextActivity | undefined
   #entries = new Map<string, Entry>()
@@ -25,31 +27,56 @@ export class CarrierContext {
     const ajv = new Ajv({ strict: true })
     for (const slot of world.contextSlots ?? []) this.#schemas.set(slot.key, ajv.compile(slot.schema))
   }
+  get contextGeneration() {
+    this.sweep()
+    return this.#wireGeneration
+  }
   sweep() {
     const now = this.world.contextActivity?.()
-    if (this.#activity?.id !== now?.id || this.#activity?.epoch !== now?.epoch) this.#entries.clear()
+    if (this.#activity?.id !== now?.id || this.#activity?.epoch !== now?.epoch) {
+      this.#entries.clear()
+      this.#wireGeneration = now ? randomUUID() : null
+    }
     this.#activity = now
     const time = this.clock()
     for (const entry of this.#entries.values()) if (entry.expires <= time) delete entry.value
     return now
   }
   put(frame: Frame): 'accepted' | 'stale' | 'unavailable' {
-    const { key, characterId, revision, value } = frame
+    const { key, characterId, revision, value, contextGeneration, expectedActivityId } = frame
     const activity = this.sweep()
     if (
       !activity ||
+      typeof contextGeneration !== 'string' ||
+      !contextGeneration ||
+      (expectedActivityId !== undefined && typeof expectedActivityId !== 'string') ||
       typeof key !== 'string' ||
       typeof revision !== 'number' ||
       !Number.isSafeInteger(revision) ||
       revision < 0 ||
       Object.keys(frame).some(
         k =>
-          !['type', 'id', 'capabilityId', 'version', 'deviceScope', 'key', 'characterId', 'revision', 'value'].includes(
-            k,
-          ),
+          ![
+            'type',
+            'id',
+            'capabilityId',
+            'version',
+            'deviceScope',
+            'contextGeneration',
+            'expectedActivityId',
+            'key',
+            'characterId',
+            'revision',
+            'value',
+          ].includes(k),
       )
     )
       return 'unavailable'
+    if (
+      contextGeneration !== this.#wireGeneration ||
+      (expectedActivityId !== undefined && expectedActivityId !== activity.id)
+    )
+      return 'stale'
     const slot = this.world.contextSlots?.find(row => row.key === key)
     if (
       !slot ||
