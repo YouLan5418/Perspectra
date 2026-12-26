@@ -209,6 +209,71 @@ describe('optional web Core memory', () => {
     }
   })
 
+  it('discards an unbound legacy archive before first source sync without trusting stale evidence', async () => {
+    const f = await fixture(async () => empty)
+    const actor = 'character:claude'
+    await f.runtime.submit('我把绿色车票放在新的站台。')
+    const builder = coreAdapter(f.data, f.runtime.address, async input =>
+      input.operation === 'build' ? built(input) : empty,
+    )
+    try {
+      await builder.refresh([actor], AbortSignal.timeout(5000), () => {})
+      const archives = builder.snapshotArchives([actor])
+      const rows = ((archives[actor] as WorldJsonObject).archive as WorldJsonObject).sources as Record<
+        string,
+        unknown
+      >[]
+      expect(rows.some(row => row.attribution !== undefined)).toBe(true)
+      for (const row of rows) delete row.attribution
+      builder.restoreArchives(archives, [actor])
+    } finally {
+      await builder.close()
+    }
+
+    // The derived namespace can also be unavailable immediately after a schema migration.
+    const before = f.head()
+    const world = new WorldStore(join(f.data, 'world.sqlite'))
+    const memory = new AuthorizedSourceStore(join(f.data, 'memory.sqlite'), world)
+    try {
+      memory.reset(f.runtime.address, brandId(actor, 'CharacterId'))
+    } finally {
+      memory.close()
+      world.close()
+    }
+    const path = join(f.data, 'memory-core', Buffer.from(actor).toString('base64url') + '.json')
+    const original = readFileSync(path, 'utf8')
+    const sync = vi.spyOn(AuthorizedSourceStore.prototype, 'synchronize')
+    const adapter = coreAdapter(f.data, f.runtime.address, async () => {
+      throw new Error('an outdated archive must not be recalled')
+    })
+    try {
+      expect(adapter.shortTermAfterSeq(actor)).toBe(0)
+      expect(adapter.archivePrefix(actor)).toBe(0)
+      expect(adapter.snapshotArchives([actor])).toEqual({})
+      expect(adapter.inspectArchive(actor, 0, 1).archivePrefix).toBeNull()
+      expect(sync).not.toHaveBeenCalled()
+      expect(readFileSync(path, 'utf8')).toBe(original)
+
+      const foreign = JSON.parse(original)
+      foreign.archive.scope.characterId = 'character:someone-else'
+      writeFileSync(path, JSON.stringify(foreign))
+      expect(() => adapter.shortTermAfterSeq(actor)).toThrow('another role')
+      writeFileSync(path, original)
+
+      const request = { context: { character: { characterId: actor }, scene: { people: [] } }, continuation: false }
+      const projected = await adapter.project(request, AbortSignal.timeout(5000))
+      expect(projected.context.memories).toEqual([])
+      expect(sync).toHaveBeenCalledTimes(1)
+      expect(f.head()).toBe(before)
+      const altered = JSON.parse(original)
+      altered.archive.sources[0].text = 'not authorized'
+      writeFileSync(path, JSON.stringify(altered))
+      await expect(adapter.project(request, AbortSignal.timeout(5000))).rejects.toThrow('memory source prefix changed')
+    } finally {
+      await adapter.close()
+    }
+  })
+
   it('inspects installed memory without catch-up, model work or world changes and rejects corrupt sources', async () => {
     let calls = 0
     const f = await fixture(async input => {
