@@ -1440,7 +1440,7 @@ it('A28 keeps compound step IDs disjoint from standalone IDs and deduplicates a 
   expect(f.truth().public['greetings-enabled']).toBe(true)
 }, 30_000)
 
-it.each(['lost', 'partial', 'inline', 'refused'] as const)(
+it.each(['lost', 'partial', 'action-first', 'inline', 'refused'] as const)(
   'preserves external outcome certainty through the player receipt (%s)',
   async mode => {
     let invocations = 0
@@ -1463,14 +1463,18 @@ it.each(['lost', 'partial', 'inline', 'refused'] as const)(
       operation: 'perform',
       payload: {
         optionId: entry.id,
-        ...(mode === 'partial'
-          ? { say: { text: '请确认。', scope: 'scene_public', addresseeIds: [] }, order: 'before' }
+        ...(mode === 'partial' || mode === 'action-first'
+          ? {
+              say: { text: '请确认。', scope: 'scene_public', addresseeIds: [] },
+              order: mode === 'partial' ? 'before' : 'after',
+            }
           : {}),
       },
     })
     const steps = [
       ...(mode === 'partial' ? [{ kind: 'speech', status: 'committed' }] : []),
       { kind: 'action', status: mode === 'refused' ? 'rejected' : 'unknown' },
+      ...(mode === 'action-first' ? [{ kind: 'speech', status: 'not_attempted' }] : []),
     ]
     for (let n = 0; n < 2; n++) {
       await expect(ui.perform(request)).rejects.toThrow()
@@ -1489,6 +1493,10 @@ it.each(['lost', 'partial', 'inline', 'refused'] as const)(
         steps,
       })
       expect(ui.receiptFor(request)).toMatchObject({ committed: mode === 'partial', steps })
+      if (mode === 'inline')
+        expect(ui.actionResult(request.actionId)).toMatchObject({
+          failure: { message: expect.stringContaining('本地') },
+        })
     }
     expect(f.events().filter(event => event.eventType === 'character.speak')).toHaveLength(mode === 'partial' ? 1 : 0)
     await f.act('切换设备可用状态')

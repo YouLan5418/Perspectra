@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { randomBytes } from 'node:crypto'
+import { ExternalResultUnknownError } from '../../apps/host/src/host-capabilities.ts'
 import { startCarrierGateway } from '../../apps/host/src/runtime/carrier-gateway.ts'
 import { carrierClient } from '../support/carrier-client.ts'
 import { WorldStore } from '@perspectra/core/store'
@@ -96,6 +97,51 @@ async function fixture(mode: 'normal' | 'throw' | 'quick' | 'quick-ok' | 'wait-h
   }
   return { runtime, ui, view, option, buy, events, send }
 }
+
+it('withholds retries when an external failure reaches the HTTP route without a progress callback', async () => {
+  const { runtime, ui, option } = await fixture()
+  const call = vi
+    .spyOn(runtime, 'perform')
+    .mockRejectedValue(new ExternalResultUnknownError(new Error('private failure')))
+  const req = frontendActionRequest({
+    requestId: 'req:lost',
+    actionId: 'act:lost',
+    operation: 'perform',
+    payload: { optionId: option('购买'), arguments: { price: 5 } },
+  })
+  const server = createHostServer(runtime, 'b'.repeat(64), undefined, undefined, { frontendActions: ui })
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
+  dispose.push(async () => {
+    server.closeAllConnections()
+    await new Promise<void>(done => server.close(() => done()))
+  })
+  const url = 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/frontend-api/v1/action'
+  const headers = { 'x-playtest-token': 'b'.repeat(64), 'content-type': 'application/json' }
+  const receipt = { committed: false, steps: [{ kind: 'action', status: 'unknown' }] }
+  for (let i = 0; i < 2; i++) {
+    const response = await fetch(url, { headers, method: 'POST', body: JSON.stringify(req) })
+    expect(response.status).toBe(500)
+    const body = await response.json()
+    expect(body).toMatchObject({ retryable: false, actionReceipt: { ...receipt, actionId: req.actionId } })
+    expect(JSON.stringify(body)).not.toContain('private failure')
+    expect(await (await fetch(url + '?actionId=act:lost', { headers })).json()).toMatchObject({
+      ...receipt,
+      state: 'failed',
+      failure: { retryable: false },
+    })
+  }
+  expect(call).toHaveBeenCalledTimes(1)
+  const plain = await fetch(new URL('/api/perform', url), {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ actionType: 'interact', parameters: {} }),
+  })
+  expect(plain.status).toBe(500)
+  expect(await plain.json()).toMatchObject({
+    retryable: false,
+    error: expect.stringContaining('EXTERNAL_RESULT_UNKNOWN'),
+  })
+})
 
 it('returns the same partial receipt over HTTP, result lookup and same-id retry after a later plugin exception', async () => {
   const { runtime, ui, buy, events } = await fixture('throw')

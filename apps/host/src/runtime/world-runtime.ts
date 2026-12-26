@@ -196,7 +196,12 @@ import { DEFAULT_RUNTIME_TUNING, type RuntimeTuning } from './runtime-tuning.ts'
 import { type EventWake, eventWakeupsPerWindow, WorldEventRuntime } from './world-events.ts'
 import { PackModules } from './pack-modules.ts'
 import { pluginDirectories, PluginStorageOwners } from './plugin-storage.ts'
-import { CapabilitySession, type CapabilityCatalog, type CapabilityHostWorld } from '../host-capabilities.ts'
+import {
+  CapabilitySession,
+  ExternalResultUnknownError,
+  type CapabilityCatalog,
+  type CapabilityHostWorld,
+} from '../host-capabilities.ts'
 import { ExternalTurnNotAdmitted, type ExternalTurnBlock } from './external-character-control.ts'
 import { CORE_MEMORY_ID, llmTimeoutMs, type HostSeams, type ModelOptions } from '../official-bundle.ts'
 import { playerSchedulerSummary } from './scheduler-result.ts'
@@ -1737,9 +1742,14 @@ export class WorldHostCore implements HostRuntime {
         } catch (error: unknown) {
           const refused = error instanceof TypeError || error instanceof RangeError
           const actual = await this.#committedInput(key, text, inActivity, stepHead)
+          if (actual === 'unknown' || actual === 'applied') {
+            onCommitted?.step?.(index, 'unknown')
+            if (error instanceof ExternalResultUnknownError) throw error
+            throw new ExternalResultUnknownError(error, actual === 'applied')
+          }
           const status = actual ?? (refused ? 'rejected' : 'unknown')
           onCommitted?.step?.(index, status)
-          if (actual !== undefined) recordHead()
+          if (actual === 'committed' || actual === 'rejected') recordHead()
           if (status === 'committed' || (committed && !refused))
             this.#notice = '本轮已有步骤提交，请查看结果，不要整次重发。'
           // A rule refusal can stop a composite turn. Never hide a failure after a commit.
@@ -1804,7 +1814,6 @@ export class WorldHostCore implements HostRuntime {
   async #committedInput(key: string, text: string, inActivity: boolean, afterSeq: number) {
     const store = this.#refreshStore
     const head = store.head(this.#address).headSeq
-    if (head <= afterSeq) return
     const route = text.startsWith('/message ')
       ? 'message:'
       : inActivity
@@ -1814,11 +1823,21 @@ export class WorldHostCore implements HostRuntime {
           : undefined
     if (route) {
       const tx = brandId(route + key, 'TransactionId')
-      const record = store.committedRound(this.#address, tx)
-      if (!record || record.headSeq <= afterSeq) return
+      const record = head > afterSeq ? store.committedRound(this.#address, tx) : undefined
+      if (!record || record.headSeq <= afterSeq) {
+        // The device can have completed before an authored resolution rejects the
+        // response. An unsettled write is not evidence that nothing happened.
+        if (route !== 'message:') {
+          const action = store.externalAction(this.#address, route === 'status:' ? tx + ':action' : tx)
+          if (action?.dispatch === 'intent') return 'unknown'
+          if (action?.terminalSource === 'invoke' && action.settlement === 'pending') return 'applied'
+        }
+        return
+      }
       const status = store.readRoundAuthority(this.#address, tx)?.authority.status
       return status === 'accepted' ? 'committed' : status === 'rejected' ? 'rejected' : undefined
     }
+    if (head <= afterSeq) return
     const round = await this.#application.roundStatus(this.#address, { idempotencyKey: key })
     if (!round) return
     for (const event of store.readEventsRange(this.#address, afterSeq, head, ['action.resolved'])) {

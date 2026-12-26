@@ -1,4 +1,5 @@
 import { defaultFrontendAssets } from '@perspectra/frontend'
+import { ExternalResultUnknownError } from '../host-capabilities.ts'
 import { officialStageRenderers } from '../official-bundle.ts'
 import type { ActivityStageRenderer } from '@perspectra/sdk/contracts'
 import type { InspectorSnapshot } from '@perspectra/providers/chat'
@@ -254,6 +255,7 @@ async function runtimeCall(work: () => Promise<HostState>): Promise<HostState> {
   } catch (error: unknown) {
     if (
       error instanceof HostBusyError ||
+      error instanceof ExternalResultUnknownError ||
       error instanceof TypeError ||
       error instanceof RangeError ||
       error instanceof SyntaxError
@@ -597,17 +599,22 @@ export function createHostServer(
           } catch (error: unknown) {
             const invalid = error instanceof TypeError || error instanceof RangeError
             const actionReceipt = frontendActions.receiptFor(action)
-            const uncertain = actionReceipt?.steps.some(step => step.status === 'unknown')
+            const uncertain =
+              error instanceof ExternalResultUnknownError ||
+              actionReceipt?.steps.some(step => step.status === 'unknown')
             const retryable = !invalid && !actionReceipt?.committed && !uncertain
             json(response, invalid ? 400 : error instanceof HostBusyError ? 409 : 500, {
-              error: actionReceipt?.committed
-                ? '已有步骤提交，请查看结果，不要整次重发。'
-                : uncertain
-                  ? '操作结果尚不确定，请先查询结果，不要重发。'
-                  : invalid
-                    ? error.message
-                    : '操作未完成；请查询公开视图，同一 actionId 可重试',
-              ...(actionReceipt && { actionReceipt, retryable }),
+              error:
+                error instanceof ExternalResultUnknownError
+                  ? error.message
+                  : actionReceipt?.committed
+                    ? '已有步骤提交，请查看结果，不要整次重发。'
+                    : uncertain
+                      ? '操作结果尚不确定，请先查询结果，不要重发。'
+                      : invalid
+                        ? error.message
+                        : '操作未完成；请查询公开视图，同一 actionId 可重试',
+              ...(actionReceipt ? { actionReceipt, retryable } : uncertain ? { retryable: false } : {}),
             })
           }
           return
@@ -910,6 +917,10 @@ export function createHostServer(
       }
       json(response, 404, { error: '接口不存在' })
     } catch (error: unknown) {
+      if (error instanceof ExternalResultUnknownError) {
+        json(response, 500, { error: error.message, retryable: false })
+        return
+      }
       const validation = error instanceof SyntaxError || error instanceof TypeError || error instanceof RangeError
       const busy = error instanceof HostBusyError
       json(response, validation ? 400 : busy ? 409 : 500, {

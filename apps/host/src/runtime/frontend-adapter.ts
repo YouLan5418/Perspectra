@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { ExternalResultUnknownError } from '../host-capabilities.ts'
 import { projectPlayerHistory } from './player-readout.ts'
 import { canonicalizeWorldJson, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import type { PlayerView, FrontendActionRequest, PlayerActionStep, PlayerActionReceipt } from '@perspectra/frontend'
@@ -667,12 +668,22 @@ export class FrontendActions {
       },
       error => {
         const invalid = error instanceof TypeError || error instanceof RangeError
+        const external = error instanceof ExternalResultUnknownError
+        // A replacement Host can report a dispatch without the optional progress callback.
+        if (external && !input.steps && !input.committed) {
+          const action = kinds.indexOf('action')
+          input.steps = kinds.map((kind, i) => ({
+            kind,
+            status: action >= 0 && i > action ? 'not_attempted' : 'unknown',
+          }))
+        }
         entry.outcome = {
           state: 'failed',
           committed: input.committed,
           failure: {
-            retryable: !invalid && !input.committed && !input.steps?.some(step => step.status === 'unknown'),
-            ...(invalid ? { message: error.message } : {}),
+            retryable:
+              !external && !invalid && !input.committed && !input.steps?.some(step => step.status === 'unknown'),
+            ...(invalid || external ? { message: error.message } : {}),
           },
         }
       },

@@ -121,12 +121,18 @@ function probe<T>(id: string, operation: string, read: () => T): T {
   }
 }
 
-function unknownExternalResult(error?: unknown) {
-  const code = error instanceof Error && Object.getOwnPropertyDescriptor(error, 'publicCode')?.value
-  const detail = code === 'ENGINE_REQUEST_FAILED' || code === 'MCP_BRIDGE_RESULT_UNKNOWN' ? ' ' + code : ''
-  return new TypeError('EXTERNAL_RESULT_UNKNOWN' + detail + '：外部执行结果尚未确认，请先核对，勿自动重试。', {
-    cause: error,
-  })
+/** Only fixed public diagnostics cross the player boundary. Keep the native cause local. */
+export class ExternalResultUnknownError extends Error {
+  constructor(error?: unknown, applied = false) {
+    const code = error instanceof Error && Object.getOwnPropertyDescriptor(error, 'publicCode')?.value
+    const detail = code === 'ENGINE_REQUEST_FAILED' || code === 'MCP_BRIDGE_RESULT_UNKNOWN' ? ' ' + code : ''
+    super(
+      applied
+        ? '外部操作已执行，本地结算尚未确认，请先核对，勿自动重试。'
+        : 'EXTERNAL_RESULT_UNKNOWN' + detail + '：外部执行结果尚未确认，请先核对，勿自动重试。',
+      { cause: error },
+    )
+  }
 }
 
 /** Native providers are trusted. Their game sessions still receive only explicitly bound host operations. */
@@ -484,14 +490,14 @@ export class CapabilitySession {
         return structuredClone(outcome)
     } catch (error) {
       // Reservation errors are outside this block. Once dispatched, only an explicit refusal proves no effect.
-      if (spec.effect === 'external') throw unknownExternalResult(error)
+      if (spec.effect === 'external') throw new ExternalResultUnknownError(error)
       if (abort.aborted) throw new Error('Capability request cancelled')
       throw new Error('外部能力 ' + id + ' 的 ' + method + ' 操作失败。', { cause: error })
     } finally {
       this.active.delete(controller)
       if (onAbort) abort.removeEventListener('abort', onAbort)
     }
-    if (spec.effect === 'external') throw unknownExternalResult()
+    if (spec.effect === 'external') throw new ExternalResultUnknownError()
     throw new TypeError('Capability returned an invalid outcome')
   }
   close(): Promise<void> {
