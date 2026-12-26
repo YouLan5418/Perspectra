@@ -136,6 +136,47 @@ function logText(entries: unknown[]): string {
     .join('\n')
 }
 
+it.each(['class', 'method', 'arrow'] as const)(
+  'calls %s display with the mounted channel on open and refresh',
+  async kind => {
+    const calls: string[] = []
+    class Channel {
+      readonly #name = 'class'
+      async send() {
+        return { decision: 'abstain' }
+      }
+      async display<T>(view: T) {
+        calls.push(this.#name)
+        return view
+      }
+    }
+    const send = async () => ({ decision: 'abstain' })
+    const plain = {
+      name: 'method',
+      send,
+      async display<T>(view: T) {
+        calls.push(this.name)
+        return view
+      },
+    }
+    const arrow = {
+      send,
+      display: async <T>(view: T) => {
+        calls.push('arrow')
+        return view
+      },
+    }
+    const channel = kind === 'class' ? new Channel() : kind === 'method' ? plain : arrow
+    const { runtime } = await start(root(), {
+      plugins: { llm: { id: 'display-test', version: '1', open: async () => channel } },
+    })
+    expect(calls).toContain(kind)
+    calls.length = 0
+    await runtime.submit(MOVE_FRONT)
+    expect(calls).toContain(kind)
+  },
+)
+
 it('stops on the selected scheduler failure and closes resources opened before it', async () => {
   const path = root()
   const close = vi.fn()
