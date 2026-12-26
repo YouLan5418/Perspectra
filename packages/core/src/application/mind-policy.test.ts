@@ -862,6 +862,68 @@ it('rotates the older grants in the habit window when every reflection adds a fu
   expect(new Set(rotated.flat()).size).toBe(8)
 })
 
+it.each(['full', 'unchanged'])('reviews pre-existing habits and goals across repeated %s reflections', async mode => {
+  const { store, address, input, habit, proposal, reflect, source, publish } = await fixture()
+  const habits = Array.from({ length: 24 }, (_, i) => 'initial:' + i)
+  for (const habitId of habits) await upsertHabit(input, { ...habit, habitId })
+  const goals = Array.from({ length: 27 }, (_, i) => 'old-goal:' + i)
+  await publish(
+    ...goals.map((id, i) => ({
+      eventType: 'character-goal.upsert',
+      eventVersion: 1,
+      data: {
+        id,
+        characterId: actorId,
+        value: {
+          objective: { kind: 'narrative', value: '翻查第' + i + '张卡片' },
+          priorityPermille: 500,
+          awareness: 'conscious',
+          status: 'active',
+          targetKeys: [],
+          blockerKeys: [],
+          parentGoalKey: null,
+          source,
+          basisRefs: [source],
+        },
+      },
+    })),
+  )
+  const seenHabits = new Set<string>()
+  const seenGoals = new Set<string>()
+  for (let round = 0; round < 11; round++) {
+    await publish({ ...observation, data: { ...observation.data, id: 'sky:' + round } })
+    const head = store.head(address).headSeq
+    const seq = head - 1
+    await reflect(
+      async (_, call) => {
+        const prompt: HabitPrompt & { cognition: { id: string }[] } = JSON.parse(call.messages[1]!.content)
+        expect(prompt.activeHabits).toHaveLength(20)
+        expect(prompt.cognition).toHaveLength(20)
+        for (const row of prompt.activeHabits) seenHabits.add(row.habitId)
+        for (const row of prompt.cognition) seenGoals.add(row.id)
+        return {
+          updates: [],
+          habitProposals:
+            mode === 'full'
+              ? Array.from({ length: 4 }, (_, i) => ({
+                  ...proposal,
+                  habitId: 'new:' + round + ':' + i,
+                  evidenceSeq: seq,
+                }))
+              : [],
+        }
+      },
+      seq,
+      seq - 1,
+    )
+    if (mode === 'unchanged') expect(store.head(address).headSeq).toBe(head)
+    else expect(store.head(address).headSeq).toBeGreaterThan(head)
+  }
+  expect.soft(habits.filter(id => !seenHabits.has(id))).toEqual([])
+  expect(goals.filter(id => !seenGoals.has(id))).toEqual([])
+  store.verifyBranchIntegrity(address)
+})
+
 it('binds both lists in the habit window to exactly the displayed grants and keeps omitted IDs reserved', async () => {
   const { store, address, input, habit, reflect, proposal, publish, run } = await fixture()
   const ids = Array.from({ length: 28 }, (_, i) => 'walk:' + i)
