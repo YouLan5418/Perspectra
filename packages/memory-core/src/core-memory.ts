@@ -12,7 +12,7 @@ import type { WorldReader } from '@perspectra/sdk'
 import type { MemoryRequest } from '@perspectra/sdk'
 import { identityEntry } from './alias-history.ts'
 import type { CoreRunner } from './node/worker-client.ts'
-import { recallInput } from './node/recall-transfer.ts'
+import { queryProvenance, recallInput } from './node/recall-transfer.ts'
 
 import { appendTrace } from './node/trace.ts'
 
@@ -584,7 +584,9 @@ export class CoreMemoryAdapter {
         // Keep the identity fallback for older directories and the delivered
         // evidence. The model trace already holds the original request.
         request: { context: { character: { characterId: actor }, scene: { people: identity.people } } },
-        result: result ? { delivery: memories, deliveryTrace: result.deliveryTrace } : null,
+        result: result
+          ? { query: queryProvenance(result.query), delivery: memories, deliveryTrace: result.deliveryTrace }
+          : null,
         status: cached ? 'core' : 'not-yet-consolidated',
       }) + '\n',
     )

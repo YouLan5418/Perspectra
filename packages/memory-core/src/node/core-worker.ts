@@ -1,6 +1,6 @@
 /** Core CPU and request worker. Only the model-specific config crosses into this thread. */
 import { parentPort, workerData } from 'node:worker_threads'
-import { recallSlots } from './recall-transfer.ts'
+import { queryProvenance, recallSlots } from './recall-transfer.ts'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { createCoreRuntime, type CoreRuntimeConfig } from './runtime.ts'
 
@@ -52,10 +52,26 @@ port.on('message', async (message: unknown) => {
     // Runtime still verifies the archive, actor, scope and evidence for each request.
     const result = await runtime.run(pair ? { ...input, ...pair } : input, controller.signal)
     if (!controller.signal.aborted) {
+      // Transfer the token-bounded query for in-process diagnostics, never
+      // the full source text, keyword lists or intermediate rankings.
+      const query = pair ? (result.query as WorldJsonObject) : undefined
       port.postMessage({
         type: 'result',
         id,
-        result: pair ? { delivery: result.delivery, deliveryTrace: result.deliveryTrace } : result,
+        result: pair
+          ? {
+              query: query
+                ? {
+                    ...queryProvenance(query),
+                    semanticQuery: query.semanticQuery,
+                    tokenCount: query.tokenCount,
+                    truncated: query.truncated,
+                  }
+                : undefined,
+              delivery: result.delivery,
+              deliveryTrace: result.deliveryTrace,
+            }
+          : result,
       })
       if (slot !== undefined && pair) snapshots.set(slot, pair)
     }

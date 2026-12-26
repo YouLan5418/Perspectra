@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
-import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { brandId,hashWorldJson,type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { assembleCoreMemory } from '../../apps/host/src/memory-composition.ts'
 import { loadHostPlugins } from '../../apps/host/src/host-plugins.ts'
 import { createHostServer } from '../../apps/host/src/runtime/http-server.ts'
@@ -14,7 +14,7 @@ import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { listenOnSafePort } from '../../apps/host/src/safe-port.ts'
 import { playSettings as normalizeSettings } from '../../apps/host/src/play-settings.ts'
 import { CoreMemoryAdapter } from '../../packages/memory-core/src/core-memory.ts'
-import { object, rows, text } from '../../packages/memory-core/src/node/archive.ts'
+import { object, rows } from '../../packages/memory-core/src/node/archive.ts'
 import { allowedModels, LiveBudget, startLabModel, type LiveModel } from './lab-model.ts'
 import { pulse, startReceiptDevice } from './receipt-device.ts'
 
@@ -297,7 +297,7 @@ export async function runMemoryDemo(live?: LiveBudget, spoken = false, template?
         row =>
           row.actor === actor &&
           row.headSeq > beforeProbe &&
-          String(row.result?.query?.originalText ?? '').includes(line),
+          row.result?.query?.originalHash===hashWorldJson('core-memory/query',line),
       )
       assert(trace && trace.memoryPrefix >= receiptSeq, 'probe must come from the installed archive at this turn')
       const raw = rows(trace.result.delivery)
