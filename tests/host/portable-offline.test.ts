@@ -57,7 +57,7 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
               child.stdout.write(JSON.stringify({ok:true,result})+String.fromCharCode(10))
               done()
             },
-            final(done){child.exitCode=0;child.emit('exit',0);done()}
+            final(done){child.exitCode=process.env.ATTEMPT==='exit'?7:0;child.emit('exit',child.exitCode);done()}
           })
           return child
         }
@@ -85,6 +85,10 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64')(
     const quiet = run('no')
     expect(quiet.status, quiet.stderr).toBe(0)
     expect(quiet.stdout).toMatch(/"modelRequests":\s*0/)
+    const failedExit = run('exit')
+    expect.soft(failedExit.status).toBe(1)
+    expect.soft(failedExit.stderr).toMatch(/Launcher.*exit.*7/i)
+    expect.soft(failedExit.stdout).not.toContain('smoke passed')
     const noisy = run('yes')
     expect(noisy.status).toBe(1)
     expect(noisy.stderr).toMatch(/unexpected model requests?: 1/i)

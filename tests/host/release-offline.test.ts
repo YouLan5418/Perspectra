@@ -55,6 +55,7 @@ async function layoutProbe(root: string) {
       if(message.type!=='shutdown')return
       if(process.env.PROBE_ATTEMPT==='close') await attempt()
       http.close()
+      if(process.env.PROBE_ATTEMPT==='exit')process.exitCode=7
       process.disconnect()
     })
     process.send({type:'ready',port:http.address().port,token:'fixture'})
@@ -129,6 +130,10 @@ it('counts actual model requests through Host shutdown, even if the Host recover
   const report = JSON.parse(idle.stdout)
   expect(report.defaultCoreHttp).toHaveLength(3)
   expect(report.modelRequests).toBe(0)
+  const stopped = check('exit')
+  expect.soft(stopped.status).toBe(1)
+  expect.soft(stopped.stderr).toMatch(/Host.*exit.*7/i)
+  expect.soft(stopped.stdout).not.toContain('defaultCoreHttp')
   for (const phase of ['worker', 'open', 'close']) {
     const attempt = check(phase)
     expect.soft(attempt.status, phase + ': ' + attempt.stdout).toBe(1)
