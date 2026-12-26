@@ -83,6 +83,7 @@
 { "id": "fire", "name": "火球术", "target": "opponent", "scope": "one", "cost": { "mp": 3 },
   "effects": [{ "kind": "damage", "amount": 16, "element": "fire" }, { "kind": "status", "status": "burn" }] }
 ```
+- 技能按 `id` 裁定。队伍里有同名技能时，战斗选项会附上 ID，例如 `普通攻击 · fire`。推演时用选项中的完整文本，演出 `scripted.skill` 仍填 ID。目标沿用战斗中的显示名。
 - `target` 必填，按施法者相对关系解释：`opponent` 对手、`ally` 同侧、`self` 本人。必须在场存活；没有复活行为。`scope` 为 `one`（默认）或 `all`，self 即使 all 也只影响本人。
 - `effects` 必须有 1–8 项，按声明顺序对目标结算。费用在验证当前候选、角色技能、目标和资源后只扣一次，不按目标数或效果数重复扣。纯治疗没有受伤目标时拒绝；净化无负面状态仍是可施放的有效行动。
 - 玩家、同伴和敌人共享同一个效果解释器。敌人按配置顺序选第一个有合法目标的技能，沿用最低生命/随机目标策略；敌人没有世界统计资源池，禁止带 cost 的技能；可使用本批活动内 resourceCost。随机目标使用核心记录的骰子 `roll`，不使用 Math.random 或按修订号伪随机。

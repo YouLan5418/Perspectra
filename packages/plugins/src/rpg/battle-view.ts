@@ -12,9 +12,13 @@ import type { OfficialRpgBattleView } from './battle-presentation.ts'
 import type { MapBattleConfig } from './battle.ts'
 
 // Object identity, not a pack-supplied title, key or claimed mode. Weak keys follow the native instance lifetime.
-const officialBattles = new WeakMap<ActivityHooks, MapBattleConfig>()
-export function registerOfficialBattle(hooks: ActivityHooks, config: MapBattleConfig): void {
-  if (config.enemies.length) officialBattles.set(hooks, config)
+const officialBattles = new WeakMap<ActivityHooks, { config: MapBattleConfig; labels: ReadonlyMap<string, string> }>()
+export function registerOfficialBattle(
+  hooks: ActivityHooks,
+  config: MapBattleConfig,
+  labels: ReadonlyMap<string, string>,
+): void {
+  if (config.enemies.length) officialBattles.set(hooks, { config, labels })
 }
 
 /** No truth/internal input: the Host supplies the player's already scoped view and visible company. */
@@ -24,8 +28,9 @@ export function officialRpgBattleView(
   actorId: string,
   present: readonly string[],
 ): OfficialRpgBattleView | undefined {
-  const config = officialBattles.get(hooks)
-  if (!config || actorId !== config.playerId || scoped.suspended) return
+  const battle = officialBattles.get(hooks)
+  if (!battle || actorId !== battle.config.playerId || scoped.suspended) return
+  const { config, labels } = battle
   const game = scoped.game as WorldJsonObject | undefined
   if (!game || game.active !== true || game.phase !== 'fighting') return
   const pub = game.public as WorldJsonObject | undefined
@@ -188,7 +193,7 @@ export function officialRpgBattleView(
         ? valueSkillProblem(skill, config.battleValues ?? EMPTY_BATTLE_VALUES, resources, ref => visibleValue(ref)!)
         : '暂无法核实'
       return {
-        name: skill.name,
+        name: labels.get(skill.id) ?? skill.name,
         targets,
         ...(allCostsPublic ? { costs } : {}),
         ...(unavailable ? { unavailable } : {}),

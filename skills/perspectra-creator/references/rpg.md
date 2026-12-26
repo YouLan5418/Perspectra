@@ -66,7 +66,7 @@ Codex、Claude Code 和 DSH 都可使用 `worldpack editor` 的同一组命令�
 ### skills：技能
 `{ "id","name","kind":"damage"|"heal","scope":"one"|"all","power","cost":{"mp":3} }`。
 - 伤害 = max(1, 技能 power + 施放者 attack − 目标 defense)；治疗直接回复 power，不超过上限。`scope: all` 作用于所有存活的一方。`cost` 的键是属性，不够时不能用。
-- 战斗里玩家用的是技能 `name` 和目标显示名。
+- 技能按 `id` 裁定。队伍里有同名技能时，战斗选项会附上 ID，例如 `普通攻击 · fire`。推演时用选项中的完整文本，演出 `scripted.skill` 仍填 ID。目标沿用战斗中的显示名。
 
 ### equipment：装备
 `"entity:iron-sword": { "slot": "weapon", "attack": 3 }`，可加 `defense` `speed`（默认 0）。物品要在角色手里并装备到有对应 `slots` 的位置，战斗才计入加成。装备和卸下是状态操作 `status:rpg-equip` / `rpg-unequip`。

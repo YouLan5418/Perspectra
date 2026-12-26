@@ -28,12 +28,23 @@ export function generateMapActivities(config: RpgConfig, options: MapActivityOpt
       throw new TypeError(
         `maps[${i}].locationId：地点 ID 去掉 location: 后需要是小写字母开头的小写字母、数字、连字符，至多 33 字符`,
       )
-    const enemyIds: string[] = []
+    // Reserve template IDs up front. A later template such as golem-2 must keep its
+    // own identity, and a template named like a character must never shadow that actor.
+    const taken = new Set(Object.keys(config.characters))
+    const instances = new Map<string, { first: string; count: number; suffix: number }>()
     const enemies = (map.enemies ?? []).map(id => {
-      const n = enemyIds.filter(seen => seen === id).length
-      enemyIds.push(id)
+      const series = instances.get(id) ?? { first: '', count: 0, suffix: 1 }
+      let instanceId = id
+      if (taken.has(id)) {
+        do instanceId = `${id}-${++series.suffix}`
+        while (taken.has(instanceId) || Object.hasOwn(config.enemies, instanceId))
+      }
+      taken.add(instanceId)
+      series.count++
+      if (series.count === 1) series.first = instanceId
+      instances.set(id, series)
       const enemy = config.enemies[id]!
-      return { ...enemy, id: n ? `${id}-${n + 1}` : id, name: n ? `${enemy.name}${n + 1}` : enemy.name }
+      return { ...enemy, id: instanceId, name: series.count > 1 ? enemy.name + series.count : enemy.name }
     })
     const used = new Set([
       ...Object.values(config.characters).flatMap(c => c.skills),
@@ -49,7 +60,9 @@ export function generateMapActivities(config: RpgConfig, options: MapActivityOpt
       engage: map.engage ?? 'on-enter',
       enemies,
       drops: map.drops ?? [],
-      scripted: map.scripted ?? [],
+      scripted: (map.scripted ?? []).map(cue =>
+        cue.target ? { ...cue, target: instances.get(cue.target)!.first } : cue,
+      ),
       stats: config.stats.map(({ key: statId, label }) => ({ key: statId, label })),
       characters: config.characters,
       skills: config.skills.filter(s => used.has(s.id)),
