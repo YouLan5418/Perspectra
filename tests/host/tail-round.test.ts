@@ -23,6 +23,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
 import { CharacterViewBuilder, WorldStore } from '@perspectra/core/store'
+import { PlayerIntentCallStore } from '@perspectra/core/agents'
 import { currentEntityState } from '@perspectra/core/kernel'
 import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { WorldHostCore, WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
@@ -767,9 +768,31 @@ it('rejects changed scripts and corrupt snapshots before modifying the current w
   expect(JSON.stringify(f.events())).toBe(before)
 }, 20_000)
 
+function seedLegacyContext(runtime: WorldHostRuntime) {
+  const path = join(runtime.dataDirectory, 'context.sqlite')
+  expect(existsSync(path)).toBe(false)
+  const calls = new PlayerIntentCallStore(path)
+  try {
+    const call = calls.prepare(runtime.address, 'intent:before-migration', { text: '先前已经解释的输入' })
+    expect(calls.start(call.modelCallId)).toBe(true)
+    expect(calls.respond(call.modelCallId, { mode: 'speech' })).toBe(true)
+    calls.finish(call.modelCallId, 'response_received', 'validated')
+    return call.modelCallId
+  } finally {
+    calls.close()
+  }
+}
+
+function verifyLegacyContext(db: DatabaseSync, modelCallId: string) {
+  expect(db.prepare('SELECT model_call_id,state FROM provider_calls').all()).toEqual([
+    { model_call_id: modelCallId, state: 'validated' },
+  ])
+}
+
 it('deduplicates regeneration and does not return an old history after a world replacement', async () => {
   const f = await fixture(),
     actions = new FrontendActions(f.runtime)
+  const priorIntent = seedLegacyContext(f.runtime)
   const original = await actions.perform({
     requestId: 'req:1',
     actionId: 'action:original',
@@ -803,6 +826,7 @@ it('deduplicates regeneration and does not return an old history after a world r
     const db = new DatabaseSync(join(f.runtime.dataDirectory, name), { readOnly: true })
     try {
       expect(db.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' })
+      if (name === 'context.sqlite') verifyLegacyContext(db, priorIntent)
     } finally {
       db.close()
     }
@@ -899,6 +923,7 @@ for (const phase of [
     'recovers a complete selected result after forced process termination at ' + phase,
     async () => {
       const f = await fixture()
+      const priorIntent = seedLegacyContext(f.runtime)
       f.setDecision(() => ({ decision: 'publish', segments: [{ type: 'speech', text: '原结果紫檀四号。' }] }))
       await f.runtime.submit('相同输入。')
       const original = JSON.stringify(f.events())
@@ -990,6 +1015,7 @@ for (const phase of [
         const db = new DatabaseSync(join(reopened.dataDirectory, name), { readOnly: true })
         try {
           expect(db.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' })
+          if (name === 'context.sqlite') verifyLegacyContext(db, priorIntent)
         } finally {
           db.close()
         }
