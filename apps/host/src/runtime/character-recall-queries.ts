@@ -3,6 +3,7 @@ import { CharacterViewBuilder, type WorldStore } from '@perspectra/core/store'
 import {
   isJsonObject,
   type ContextSourceRef,
+  type ProjectionRecord,
   type WorldAddress,
   type WorldJsonObject,
   type WorldJsonValue,
@@ -10,6 +11,11 @@ import {
 
 const MAX_LIMIT = 10
 const DEFAULT_LIMIT = 5
+
+// Character projections are ordered by observation ID. Recall uses the latest live source for each ID.
+function newestFirst(observations: readonly ProjectionRecord[]) {
+  return observations.toSorted((left, right) => right.sourceSeq - left.sourceSeq)
+}
 
 function clampLimit(value: WorldJsonValue | undefined): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) return DEFAULT_LIMIT
@@ -77,8 +83,8 @@ export function createCharacterRecallQueries(store: WorldStore, address: WorldAd
       const items: WorldJsonObject[] = []
       const sourceRefs: ContextSourceRef[] = []
 
-      for (let i = view.observations.length - 1; i >= 0 && items.length < limit; i--) {
-        const record = view.observations[i]!
+      for (const record of newestFirst(view.observations)) {
+        if (items.length >= limit) break
         const value = isJsonObject(record.value) ? record.value : undefined
         const content = value && isJsonObject(value.content) ? value.content : undefined
         if (content?.contentVisibility === 'occurrence_only') continue
@@ -134,8 +140,8 @@ export function createCharacterRecallQueries(store: WorldStore, address: WorldAd
       const items: WorldJsonObject[] = []
       const sourceRefs: ContextSourceRef[] = []
 
-      for (let i = view.observations.length - 1; i >= 0 && items.length < limit; i--) {
-        const record = view.observations[i]!
+      for (const record of newestFirst(view.observations)) {
+        if (items.length >= limit) break
         const value = isJsonObject(record.value) ? record.value : undefined
         const content = value && isJsonObject(value.content) ? value.content : undefined
         if (content?.contentVisibility === 'occurrence_only') continue

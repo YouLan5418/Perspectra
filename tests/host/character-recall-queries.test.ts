@@ -53,6 +53,8 @@ async function fixture(...events: WorldEventDraft[]) {
   })
   const queries = createCharacterRecallQueries(store, address)
   const history = store.readEvents(address)
+  const runtimeEpoch = store.runtimeEpoch(address)
+  if (runtimeEpoch === undefined) throw new Error('missing recall fixture runtime')
   const refs = (...seqs: number[]) => seqs.map(seq => observationSource(history[seq - 1]!))
   const read = (
     tool: (typeof tools)[number],
@@ -64,7 +66,7 @@ async function fixture(...events: WorldEventDraft[]) {
       actorId,
       branchId: address.branchId,
       asOfWorldSeq,
-      runtimeEpoch: store.runtimeEpoch(address),
+      runtimeEpoch,
       signal: new AbortController().signal,
       args,
     })
