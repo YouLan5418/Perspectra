@@ -124,14 +124,14 @@ it('keeps hidden party HP out of the activity and hit descriptions while settlin
   })
   try {
     await f.runtime.submit('准备战斗。')
-    const state = (await f.runtime.state()).activity!
-    await f.runtime.activityAction({
-      activityKey: 'rpg-map-ruin-1',
-      activityId: state.id,
-      revision: state.revision,
-      operation: 'guard',
-      parameters: {},
+    const before = projectPlayerView(await f.runtime.state())
+    expect(rpgView(before)).toBeUndefined()
+    const guard = before.actions.find(a => a.label.includes('防御'))!
+    await new FrontendActions(f.runtime).perform({
       requestId: randomUUID(),
+      actionId: randomUUID(),
+      operation: 'perform',
+      payload: { optionId: guard.id },
     })
     expect(changes(f)).toContainEqual({ holderId: player, key: 'rpg-hp', value: 17 })
     for (const pub of updates(f)) {

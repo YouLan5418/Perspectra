@@ -145,6 +145,7 @@ export function officialRpgBattleView(
     raw => raw && typeof raw === 'object' && !Array.isArray(raw) && raw.id === actorId,
   ) as WorldJsonObject
   const stats = own.stats as WorldJsonObject | undefined
+  const unavailableSkills = (game.private as WorldJsonObject | undefined)?.unavailableSkills
   const ownValues = unitValues.get(actorId)
   const resources = Object.fromEntries((ownValues?.resources ?? []).map(row => [row.key, row.value]))
   const statLabels = new Map(
@@ -175,7 +176,14 @@ export function officialRpgBattleView(
       let unavailable: string | undefined
       const addCost = (label: string | undefined, amount: number, balance: unknown) => {
         if (amount === 0) return
-        if (!label) allCostsPublic = false
+        if (!label) {
+          allCostsPublic = false
+          // New snapshots omit hidden balances. Older snapshots can still supply a balance.
+          if (balance === undefined) {
+            if (Array.isArray(unavailableSkills) && unavailableSkills.includes(skill.id)) unavailable ??= '当前不可用'
+            return
+          }
+        }
         if (typeof balance !== 'number' || !Number.isFinite(balance)) {
           unavailable ??= '暂无法核实'
           if (label) costs.push({ label, amount })
