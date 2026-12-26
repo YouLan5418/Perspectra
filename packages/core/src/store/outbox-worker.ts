@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
+import { readOutboxPayload } from './outbox-payload.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   assertProtocolString,
   failWorld,
-  hashWorldJson,
   WorldError,
   type AppendDeliveryRequest,
   type AppendDeliveryResult,
@@ -131,6 +131,7 @@ export class WorldOutbox {
         this.#db.exec('COMMIT')
         return undefined
       }
+      const payload = readOutboxPayload(row, address, 'outbox-claim:' + row.delivery_id)
       let sequence = row.session_delivery_seq
       if (sequence === null) {
         this.#db
@@ -186,7 +187,7 @@ export class WorldOutbox {
         sessionId: row.session_id,
         sessionDeliverySeq: sequence,
         payloadHash: row.payload_hash,
-        payload: parseWorldJson(row.payload_json),
+        payload,
         critical: row.critical === 1,
         attemptCount,
         firstAttemptAtMs,
@@ -464,17 +465,14 @@ export class WorldOutbox {
       receipt_payload_hash: WorldHash | null
     }>
     return rows.map(row => {
-      const payload = parseWorldJson(row.payload_json)
+      readOutboxPayload(row, address, correlationId)
       const receiptRecorded = row.receipt_delivery_id !== null
       const receiptMatches =
         row.receipt_delivery_id === row.delivery_id &&
         row.receipt_session_id === row.session_id &&
         row.receipt_delivery_seq === row.session_delivery_seq &&
         row.receipt_payload_hash === row.payload_hash
-      if (
-        hashWorldJson('world-outbox-payload', payload) !== row.payload_hash ||
-        (row.delivery_status === 'delivered' ? !receiptMatches : receiptRecorded)
-      ) {
+      if (row.delivery_status === 'delivered' ? !receiptMatches : receiptRecorded) {
         failWorld({
           errorCode: 'BUNDLE_HASH_MISMATCH',
           category: 'integrity',

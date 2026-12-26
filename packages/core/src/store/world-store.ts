@@ -1,3 +1,4 @@
+import { readOutboxPayload } from './outbox-payload.ts'
 import { initialAttentionEvents } from './initial-attention.ts'
 import { extendSources } from './projection.ts'
 import { packRecord, unpackRecord } from './sqlite.ts'
@@ -606,6 +607,7 @@ export class WorldStore {
             address: request.address,
           })
         }
+        this.#verifyManifest(request.address, request.manifestHash)
         const committed = this.#db
           .prepare(
             `
@@ -764,6 +766,15 @@ export class WorldStore {
     return store.#readManifestByKey(worldAddressKey(address))
   }
 
+  #verifyManifest(address: WorldAddress, expectedHash?: WorldHash): void {
+    const stored = this.#readManifestByKey(worldAddressKey(address), address)
+    if (
+      (expectedHash !== undefined && stored?.manifestHash !== expectedHash) ||
+      (stored && hashWorldJson('compiled-world-manifest', stored.manifest) !== stored.manifestHash)
+    )
+      this.#invalidBranchIntegrity(address, 'compiled manifest hash is divergent')
+  }
+
   #readManifestByKey(
     addressKey: string,
     validateForksFor?: WorldAddress,
@@ -772,12 +783,18 @@ export class WorldStore {
       .prepare(
         `
       SELECT a.manifest_hash, m.manifest_json
-      FROM branch_activations a JOIN world_manifests m ON m.manifest_hash = a.manifest_hash
+      FROM branch_activations a LEFT JOIN world_manifests m ON m.manifest_hash = a.manifest_hash
       WHERE a.address_key = ?
     `,
       )
-      .get(addressKey) as { manifest_hash: WorldHash; manifest_json: string } | undefined
-    if (row !== undefined) return { manifest: parseWorldJson(row.manifest_json), manifestHash: row.manifest_hash }
+      .get(addressKey) as { manifest_hash: WorldHash; manifest_json: string | null } | undefined
+    if (row !== undefined) {
+      if (row.manifest_json === null) {
+        if (validateForksFor) this.#invalidBranchIntegrity(validateForksFor, 'activation manifest is missing')
+        return undefined
+      }
+      return { manifest: parseWorldJson(row.manifest_json), manifestHash: row.manifest_hash }
+    }
     const branch = this.#db
       .prepare('SELECT parent_address_key, fork_seq FROM branches WHERE address_key = ?')
       .get(addressKey) as Pick<BranchRow, 'parent_address_key' | 'fork_seq'> | undefined
@@ -1900,7 +1917,7 @@ export class WorldStore {
     if (events.length !== head.headSeq || previousHash !== head.eventHash || tick !== head.tick) {
       this.#invalidBranchIntegrity(address, 'Branch Head does not match the effective Event chain')
     }
-    this.#readManifestByKey(addressKey, address)
+    this.#verifyManifest(address)
     verifyPlayerInputs(this.#db, addressKey)
     const transactions = this.#db
       .prepare(
@@ -1909,11 +1926,27 @@ export class WorldStore {
     `,
       )
       .all(addressKey) as Array<{ transaction_id: TransactionId }>
-    // Read only the audit columns once. Grouping preserves the delivery order used in each bundle hash.
+    // Stream payloads once. Keep only the small audit columns, in the order used in each bundle.
     const deliveries = this.#db
-      .prepare('SELECT transaction_id, world_seq, payload_hash FROM outbox WHERE address_key = ? ORDER BY rowid')
-      .all(addressKey) as unknown as Array<RoundDelivery & { transaction_id: TransactionId }>
-    const byTransaction = Map.groupBy(deliveries, item => item.transaction_id)
+      .prepare(
+        'SELECT transaction_id, world_seq, payload_hash, payload_json FROM outbox WHERE address_key = ? ORDER BY rowid',
+      )
+      .iterate(addressKey) as unknown as Iterable<
+      RoundDelivery & { transaction_id: TransactionId; payload_json: string }
+    >
+    const byTransaction = new Map<TransactionId, RoundDelivery[]>()
+    for (const row of deliveries) {
+      readOutboxPayload(
+        row,
+        address,
+        'branch-integrity:' + addressKey,
+        'World Outbox payload differs from the digest bound into the Round bundle hash',
+      )
+      const item = { world_seq: row.world_seq, payload_hash: row.payload_hash }
+      const group = byTransaction.get(row.transaction_id)
+      if (group) group.push(item)
+      else byTransaction.set(row.transaction_id, [item])
+    }
     for (const { transaction_id } of transactions) {
       this.#committedRound(address, transaction_id, byTransaction.get(transaction_id) ?? [])
     }
