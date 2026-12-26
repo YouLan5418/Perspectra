@@ -19,7 +19,7 @@ function mechanisms(
     // The selected generators are covered by PackContent. The composed decisions
     // already have their final order, including disabled and replaced steps.
     content: _content,
-    packPlugins: _packPlugins,
+    packPlugins = [],
     decisionOrder: _decisionOrder,
     decisions = [],
     wakeups = [],
@@ -34,11 +34,20 @@ function mechanisms(
     wakeups: wakeups.map(provider),
     decisions: decisions.map(provider),
     rules: [...rules, ...(generated?.rules ?? [])].map(provider),
-    worldEventConsumers: worldEventConsumers.map(({ plugin, subscription }) => ({
-      plugin,
-      type: subscription.type,
-      mode: subscription.mode,
-    })),
+    // An installed subscriber receives an occurrence only when the generated book grants
+    // its exact mode and type. Record the manifest version even for unpinned selections.
+    worldEventConsumers: worldEventConsumers
+      .filter(({ plugin, subscription }) =>
+        generated?.worldEvents?.grants.some(
+          grant => grant.plugin === plugin && grant.type === subscription.type && grant.mode === subscription.mode,
+        ),
+      )
+      .map(({ plugin, subscription }) => ({
+        plugin,
+        version: packPlugins.find(entry => entry.id === plugin)?.version ?? null,
+        type: subscription.type,
+        mode: subscription.mode,
+      })),
     gameplayDigests: generated?.hashes ?? null,
   }
 }

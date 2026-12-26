@@ -46,6 +46,7 @@ import { PacingScript } from '@perspectra/plugins/pacing'
 import { exportStoryNode, importStoryNode } from '../../apps/host/src/story-share.ts'
 import { exportStoryTree, importStoryTree } from '../../apps/host/src/story-backup.ts'
 import { readStoryNodes, restoreStoryNode } from '../../apps/host/src/story-nodes.ts'
+import { readTailSelection } from '../../apps/host/src/tail-storage.ts'
 import { officialWorldEvents } from '@perspectra/plugins/world-events'
 import { FrontendActions, projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
 
@@ -222,7 +223,8 @@ async function fixture(
   )
   mods.push({ id: 'alternate-install', enabled: true, nativeAllowed: true, path: alternatePath })
   configurePack?.(pack)
-  const plugins = await loadHostPlugins(mods, {}, {}, { gameplayIds: Object.keys(meta.plugins) })
+  const load = () => loadHostPlugins(mods, {}, {}, { gameplayIds: Object.keys(meta.plugins) })
+  let plugins = await load()
   cleanup.push(() => plugins.close())
   const stub = await startFakeProvider('openai', call => {
     if (wakes?.failModel) return { dropReply: true }
@@ -288,6 +290,15 @@ async function fixture(
       const target = join(root, 'restored-' + randomUUID())
       restoreStoryNode(data, node.id, target, node.packHash)
       runtime = await open(false, target)
+    },
+    async upgradeConsumer(id: 'story-b' | 'ungranted') {
+      await runtime.close()
+      await plugins.close()
+      const file = join(root, id + '.plugin.json')
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), version: '2' }))
+      plugins = await load()
+      expect(plugins.seams.packPlugins).toContainEqual({ id, version: '2' })
+      runtime = await open()
     },
     async reopen(replace = false) {
       await runtime.close()
@@ -1860,6 +1871,32 @@ it('reopens after receipt preparation but before commit; branch forks inherit on
     db.close()
   }
 })
+
+it.each(['regenerate', 'switch'] as const)(
+  'checks the installed version of a granted consumer before tail %s',
+  async action => {
+    const f = await fixture(1)
+    const state = await f.runtime.perform(wait)
+    const original = state.tailRound!
+    // A selected plugin without a matching grant cannot participate in this event book.
+    await f.upgradeConsumer('ungranted')
+    const alternate = await f.runtime.regenerate(original.id!, randomUUID())
+    expect(alternate.tailRound!.candidateIds).toHaveLength(2)
+    const path = join(f.root, 'save')
+    const current = readTailSelection(path)!
+    await f.upgradeConsumer('story-b')
+    const calls = f.stub.calls.length,
+      deliveries = f.log()
+    const attempt =
+      action === 'switch'
+        ? f.runtime.selectCandidate(current.tail!.id, original.candidateIds![0]!, randomUUID())
+        : f.runtime.regenerate(current.tail!.id, randomUUID())
+    await expect(attempt).rejects.toThrow('环境已改变')
+    expect(f.stub.calls).toHaveLength(calls)
+    expect(f.log()).toEqual(deliveries)
+    expect(readTailSelection(path)).toEqual(current)
+  },
+)
 
 it('regenerates without delivering discarded or historical live cues and consumes only the selected occurrence', async () => {
   const f = await fixture(1)
