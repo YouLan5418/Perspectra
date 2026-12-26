@@ -28,7 +28,7 @@ import {
 import { rolePreset, type RolePreset } from './preset.ts'
 import type { ThinkingLevel } from './thinking.ts'
 import { objectValue, textValue } from './value.ts'
-import { nativeProposal, nativeReminder, turnTranscript } from './turn-proposal.ts'
+import { beforeTransportRetry, nativeProposal, nativeReminder, turnTranscript } from './turn-proposal.ts'
 import { attentionGrants, intentCall, type ChatCall, type ChatMessage } from './wire.ts'
 
 /** What one call did, for a caller that shows or budgets its own provider traffic. Never content. */
@@ -381,6 +381,7 @@ interface Exchange {
   httpStatus?: number
   detail?: string
   notStreamed?: boolean
+  stopped?: { reason: unknown }
 }
 
 function validCount(value: unknown): value is number {
@@ -414,12 +415,23 @@ function observingFetch(
 ): typeof globalThis.fetch {
   return (async (input, init) => {
     // A redirect could carry the key to another host; the old adapter refused them and so does this one.
-    exchange.httpAttempts = (exchange.httpAttempts ?? 0) + 1
+    if (exchange.stopped) throw exchange.stopped.reason
+    const ordinal = (exchange.httpAttempts ?? 0) + 1
+    try {
+      init?.signal?.throwIfAborted()
+      check?.()
+      // The channel already reserved the first send. A retry has to use the current reader's budget.
+      if (ordinal > 1) beforeTransportRetry()
+      onAttempt?.(ordinal)
+    } catch (reason) {
+      // pi-ai normalizes thrown fetch errors. Keep the caller's stop separate from an endpoint failure.
+      exchange.stopped = { reason }
+      throw reason
+    }
+    exchange.httpAttempts = ordinal
     exchange.usageObserved = false
     exchange.invalidUsage = false
     exchange.notStreamed = false
-    onAttempt?.(exchange.httpAttempts)
-    check?.()
     const response = await base(input, { ...init, redirect: 'error' })
     exchange.httpStatus = response.status
     if (!response.ok) exchange.detail = (await response.clone().text()).slice(0, 512)
@@ -772,6 +784,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
           streamOptions,
         )
         .result())
+      if (exchange.stopped) throw exchange.stopped.reason
       // Preserve the caller's cancellation identity across the streaming adapter.
       // A provider timeout or an independent failure still uses the transport error.
       if (message.stopReason === 'aborted') signal?.throwIfAborted()
@@ -829,7 +842,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
         status: 'failed',
         ...(exchange.httpStatus === undefined ? {} : { httpStatus: exchange.httpStatus }),
       })
-      throw error
+      throw exchange.stopped ? exchange.stopped.reason : error
     }
   }
 

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { ChatCall } from '@perspectra/providers/chat'
 import type { WorldJsonValue } from '@perspectra/sdk/contracts'
-import { dispatchGuard } from './character-decision.ts'
+import { dispatchBudget, dispatchGuard } from './character-decision.ts'
 
 interface Input {
   interrupted: boolean
@@ -14,6 +14,7 @@ interface Flight {
   readonly deadline: AbortSignal
   readonly response: Promise<WorldJsonValue>
   check: (() => void) | undefined
+  spend: (() => void) | undefined
 }
 
 /** One mounted Host, private to successive player inputs. Only a model response can
@@ -37,7 +38,10 @@ export class OffsceneInference {
   interrupt() {
     if (!this.#input) return
     this.#input.interrupted = true
-    if (this.#flight) this.#flight.check = undefined
+    if (this.#flight) {
+      this.#flight.check = undefined
+      this.#flight.spend = undefined
+    }
   }
 
   clear() {
@@ -105,6 +109,7 @@ export class OffsceneInference {
         stop,
         deadline,
         check,
+        spend: dispatchBudget.getStore(),
         response: Promise.resolve()
           .then(() =>
             dispatchGuard.run(
@@ -114,7 +119,7 @@ export class OffsceneInference {
                 if (!entry.check) throw new Error('off-scene decision has no active reader')
                 entry.check()
               },
-              () => dispatch(deadline),
+              () => dispatchBudget.run(() => entry.spend?.(), () => dispatch(deadline)),
             ),
           )
           .catch(error => {
@@ -128,6 +133,7 @@ export class OffsceneInference {
     }
     flight.owner = owner
     flight.check = check
+    flight.spend = dispatchBudget.getStore()
     const interrupted = Promise.withResolvers<never>()
     const cancel = () => interrupted.reject(signal.reason)
     signal.addEventListener('abort', cancel, { once: true })

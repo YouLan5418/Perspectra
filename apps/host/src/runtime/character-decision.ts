@@ -17,15 +17,17 @@ import { decideWithFormatRetry } from './decision-format.ts'
 import {
   callPluginForValue,
   callPluginForValueAsync,
+  hostCallback,
   hostCapabilityAsync,
   invalidPluginResult,
   isPluginFault,
   type PluginCallContext,
 } from './plugin-runtime.ts'
 
-// The channel may await preset work or retry a transport. Carry only the
-// freshness check, never the private request, through to each HTTP attempt.
+// Carry callbacks, never the private request, into deferred sends and transport retries.
 export const dispatchGuard = new AsyncLocalStorage<() => void>()
+export const dispatchBudget = new AsyncLocalStorage<() => void>()
+const guardedSends = new WeakSet<LlmInstance['send']>()
 
 export interface DecisionParts {
   readonly llm: LlmInstance
@@ -78,16 +80,24 @@ export async function runDecision(
   const decide = async (call: ChatCall) => {
     if (simulated !== undefined) return simulated as WorldJsonValue
     signal.throwIfAborted()
-    parts.spendCall()
-    const dispatch = async (owner: AbortSignal) => (await llm.send(characterId, call, request, owner)) as WorldJsonValue
+    const dispatch = async (owner: AbortSignal) => {
+      owner.throwIfAborted()
+      // A guarded channel starts in a later microtask and charges there, after its cancellation check.
+      if (!guardedSends.has(llm.send)) dispatchBudget.getStore()?.()
+      return (await llm.send(characterId, call, request, owner)) as WorldJsonValue
+    }
     const send = () => (parts.offsceneSend ? parts.offsceneSend(call, dispatch) : dispatch(signal))
-    if (!call.toolProtocolMode) return send()
     let retry = false
-    const result = await withTurnDispatch(signal, parts.checkPrepared, send, () => {
+    const fallback = () => {
       parts.checkPrepared?.()
       retry = reserveFormatRetry?.('protocol') === true
       return retry
-    })
+    }
+    const result = await dispatchBudget.run(parts.spendCall, () =>
+      withTurnDispatch(signal, parts.checkPrepared, send, call.toolProtocolMode ? fallback : undefined, () =>
+        dispatchBudget.getStore()?.(),
+      ),
+    )
     if (retry) throw retryProtocol
     return result
   }
@@ -334,13 +344,24 @@ export function guardedLlm(
       }
     }
   const { prepare, promptText, display, dispatch } = instance
+  const send: LlmInstance['send'] = (characterId, call, request, signal) =>
+    guarded('send', characterId, signal, operationSignal => {
+      const spend = dispatchBudget.getStore()
+      const admit = () =>
+        hostCallback(context.callbacks, () => {
+          operationSignal.throwIfAborted()
+          dispatchGuard.getStore()?.()
+          spend?.()
+        })
+      const prepared = structuredClone(call)
+      const visible = structuredClone(request)
+      admit()
+      recordExecutionModelSend()
+      return dispatchBudget.run(admit, () => instance.send(characterId, prepared, visible, operationSignal))
+    })
+  guardedSends.add(send)
   return {
-    send: (characterId, call, request, signal) =>
-      guarded('send', characterId, signal, operationSignal => {
-        dispatchGuard.getStore()?.()
-        recordExecutionModelSend()
-        return instance.send(characterId, structuredClone(call), structuredClone(request), operationSignal)
-      }),
+    send,
     ...(prepare
       ? {
           prepare: (characterId: string, request: MemoryRequest, signal: AbortSignal) =>

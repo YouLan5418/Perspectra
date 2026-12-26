@@ -119,14 +119,19 @@ const dispatch = new AsyncLocalStorage<{
   signal: AbortSignal
   check: (() => void) | undefined
   reserveFallback: (() => boolean) | undefined
+  beforeRetry: (() => void) | undefined
 }>()
 export function withTurnDispatch<T>(
   signal: AbortSignal,
   check: (() => void) | undefined,
   send: () => Promise<T>,
   reserveFallback?: () => boolean,
+  beforeRetry?: () => void,
 ) {
-  return dispatch.run({ signal, check, reserveFallback }, send)
+  return dispatch.run({ signal, check, reserveFallback, beforeRetry }, send)
+}
+export function beforeTransportRetry() {
+  dispatch.getStore()?.beforeRetry?.()
 }
 export function reserveToolFallback() {
   return dispatch.getStore()?.reserveFallback?.() === true
