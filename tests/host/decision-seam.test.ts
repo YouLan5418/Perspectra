@@ -274,6 +274,14 @@ it('replaces one official step while projecting memory exactly once per decision
   expect(contexts.every(context => context.recalled && JSON.stringify(context.expressions) === '["custom"]')).toBe(true)
 })
 
+it('keeps an explicit shortened context order from reusing a step that was just disabled', async () => {
+  const order = [...officialContextOrder]
+  const { runtime } = await start([], { serialScheduling: true, plugins: { decisionOrder: order } })
+  const state = await runtime.submit('你好')
+  order.pop()
+  await expect(runtime.regenerate(state.tailRound!.id!, 'disabled-step')).rejects.toThrow('环境')
+})
+
 it('does not restore an omitted official step and rejects a changed order for old candidates', async () => {
   const order = officialContextOrder.filter(id => id !== 'official-context-expressions')
   const { runtime, contexts } = await start([], {

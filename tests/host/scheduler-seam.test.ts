@@ -1,7 +1,7 @@
 import { packFixture } from '../support/pack-fixture.ts'
 import { WorldApplication } from '@perspectra/core'
 import { WorldStore } from '@perspectra/core/store'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { appendFileSync, cpSync, mkdtempSync, rmSync } from 'node:fs'
 import type { Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -432,6 +432,75 @@ async function loadExample(priority: string) {
   expect(plugins.skipped).toEqual([])
   return plugins.seams.scheduler
 }
+
+it.each(['scene', 'opportunity', 'activity'] as const)(
+  'charges repeated middleware sends to the public scheduler budget in %s',
+  async phase => {
+    const scheduler = await loadExample('character:friend')
+    const pack =
+      phase === 'activity' ? 'scripted-performance' : phase === 'opportunity' ? 'autonomy-scheduling' : 'prototype-g1'
+    let packPath = packFixture(pack)
+    if (phase === 'activity') {
+      // Use the normal model channel in this copy, leaving the scripted simulation fixture intact.
+      const live = mkdtempSync(join(tmpdir(), 'perspectra-scheduler-live-'))
+      roots.push(live)
+      cpSync(packPath, live, { recursive: true })
+      appendFileSync(join(live, 'scripts/activity.js'), '\ndelete globalThis.activityScript.simulate;\n')
+      packPath = live
+    }
+    const { runtime, actors } = await start(scheduler, undefined, pack, {
+      packPath,
+      serialScheduling: false,
+      playSettings: playSettings({
+        activityOpportunities: 1,
+        maximumNpcCalls: 3,
+        autonomyNpcCalls: 3,
+        autonomyOpportunities: 2,
+        autonomyReactionWaves: 0,
+      }),
+      plugins: {
+        scheduler,
+        decisions: [
+          {
+            id: 'repeat-public',
+            version: '1.0.0',
+            open: async () => ({
+              decide: async (request, next) => {
+                if (phase === 'opportunity' && !request.context.autonomy) return { decision: 'abstain' }
+                if (phase === 'activity') for (let n = 0; n < 3; n++) await next(request)
+                await next(request)
+                return next(request)
+              },
+            }),
+          },
+        ],
+      },
+    })
+    if (phase === 'activity') {
+      await runtime.activityAction({
+        activityKey: 'default',
+        activityId: null,
+        revision: 0,
+        operation: 'start',
+        parameters: {},
+        requestId: 'public-scheduler-activity',
+      })
+      expect(actors).toEqual(Array(4).fill('character:companion'))
+      return
+    }
+    const state = await runtime.submit('你好')
+    expect(actors).toHaveLength(2)
+    expect(new Set(actors).size).toBe(1)
+    if (phase === 'opportunity')
+      expect(state.debug.autonomy).toMatchObject({ autonomousCalls: 2, terminalReason: 'call_limit' })
+    else
+      expect(state.debug.execution).toMatchObject({
+        calls: 2,
+        terminalReason: 'call_limit',
+        usage: { logicalDecisions: 1, sends: 2 },
+      })
+  },
+)
 
 it('lets the example plugin put impatient characters first', async () => {
   const { runtime, actors } = await start(await loadExample(WITNESS))

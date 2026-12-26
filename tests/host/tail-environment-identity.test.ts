@@ -154,6 +154,27 @@ it('checks attention settings on candidate switch, while keys, object order and 
   expect(fetch).not.toHaveBeenCalled()
 })
 
+it('binds standalone Core memory to the effective cache route independently of keys', () => {
+  const identity = (key: string, route: boolean, character: boolean) => {
+    const connections = models(key)
+    const base = connections.default
+    const role = { ...base, memory: { ...base.memory, ...(route ? { cacheMode: 'opencode-go' as const } : {}) } }
+    const run = async () => ({})
+    return assembleCoreMemory({
+      models: character
+        ? { ...connections, characters: { 'character:friend': role } }
+        : { ...connections, default: role },
+      run,
+      buildRun: run,
+    }).identity
+  }
+  for (const character of [true, false]) {
+    const original = identity('one', true, character)
+    expect(identity('two', true, character)).toEqual(original)
+    expect(identity('one', false, character)).not.toEqual(original)
+  }
+})
+
 it('binds Core memory identity to its embedding model and fractional recall settings without credentials', () => {
   const identity = (key: string, model = 'test', semanticMin = 0.3) => {
     const run = async () => ({})

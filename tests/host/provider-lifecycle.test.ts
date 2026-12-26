@@ -136,6 +136,59 @@ function logText(entries: unknown[]): string {
     .join('\n')
 }
 
+it('keeps prototype methods and separate lifetimes in a composed channel with a transport', async () => {
+  const calls: string[] = []
+  const transportClose = vi.fn()
+  const channelClose = vi.fn()
+  const composition = assembleRoleplay({
+    llmTransport: {
+      id: 'typed-transport',
+      version: '1',
+      open: async () => ({
+        model: 'test',
+        schemaMode: 'native',
+        send: async () => {
+          calls.push('transport')
+          return { value: { decision: 'abstain' } }
+        },
+        close: transportClose,
+      }),
+    },
+  })
+  const { runtime } = await start(root(), {
+    composition: {
+      ...composition,
+      modelChannel: options => {
+        const adapter = options.transport!.instance
+        class Channel {
+          readonly #id = 'channel'
+          async send(...[characterId, call, , signal]: Parameters<import('@perspectra/sdk').LlmInstance['send']>) {
+            calls.push('send:' + this.#id)
+            return (await adapter.send(characterId, { ...call, generation: {} }, signal)).value
+          }
+          async display<T>(view: T) {
+            calls.push('display:' + this.#id)
+            return view
+          }
+          close() {
+            channelClose(this.#id)
+          }
+        }
+        return { id: 'composed-channel', version: '1', open: async () => new Channel() }
+      },
+    },
+  })
+  expect(calls).toContain('display:channel')
+  calls.length = 0
+  const result = await runtime.submit(MOVE_FRONT)
+  expect(result.error).toBeFalsy()
+  expect(calls).toEqual(expect.arrayContaining(['send:channel', 'transport', 'display:channel']))
+  await runtime.close()
+  await runtime.close()
+  expect(channelClose).toHaveBeenCalledExactlyOnceWith('channel')
+  expect(transportClose).toHaveBeenCalledTimes(1)
+})
+
 it.each(['class', 'method', 'arrow'] as const)(
   'calls %s display with the mounted channel on open and refresh',
   async kind => {
