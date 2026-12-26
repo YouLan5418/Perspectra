@@ -1070,7 +1070,7 @@ export class WorldHostCore implements HostRuntime {
     }
   }
 
-  static async create(options: WorldHostCoreOptions): Promise<WorldHostCore> {
+  static async create(options: WorldHostCoreOptions, persistInitialSelection?: () => void): Promise<WorldHostCore> {
     if (!options.composition?.mechanisms.scheduler || !options.composition.mechanisms.characterLoop)
       throw new TypeError('世界组合必须明确提供 scheduler 和 characterLoop')
     if (!options.composition.mechanisms.llm && !options.composition.modelChannel)
@@ -1466,6 +1466,9 @@ export class WorldHostCore implements HostRuntime {
       )
         await runtime.saveNode('首次保存节点')
       runtime.#notePluginSet()
+      // A device may act on an NPC turn before the first player input. The world must already
+      // exist on disk, and the version must survive reopening before any such turn can start.
+      persistInitialSelection?.()
       runtime.#pluginsReady = true
       runtime.#scheduleExternalIdle()
       if (runtime.#reflectionConfig.triggers.length || runtime.#decisions.some(decision => decision.committed)) {
@@ -4120,8 +4123,10 @@ export class WorldHostRuntime extends TailRoundRuntime {
   static async create(options: WorldHostOptions): Promise<WorldHostRuntime> {
     if (options.composition && options.plugins) throw new TypeError('请在 composition 内选择机制，不要同时传 plugins')
     const composition = options.composition ?? assembleRoleplay(options.plugins)
-    return TailRoundRuntime.open({ ...options, composition, plugins: composition.mechanisms }, value =>
-      WorldHostCore.create({ ...value, composition: value.composition! }),
+    return TailRoundRuntime.open(
+      { ...options, composition, plugins: composition.mechanisms },
+      (value, persistInitialSelection) =>
+        WorldHostCore.create({ ...value, composition: value.composition! }, persistInitialSelection),
     )
   }
 }

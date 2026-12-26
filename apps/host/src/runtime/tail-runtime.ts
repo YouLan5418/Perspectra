@@ -36,7 +36,7 @@ import { ExternalTurnNotAdmitted, type ExternalCharacterControl } from './extern
 import type { RuntimeModel, RuntimeRole } from '../model-connections.ts'
 import type { ActivityRequest } from '@perspectra/sdk/contracts'
 
-type Factory = (options: WorldHostOptions) => Promise<WorldHostCore>
+type Factory = (options: WorldHostOptions, persistInitialSelection?: () => void) => Promise<WorldHostCore>
 
 // Bump when executable rules/context interpretation change incompatibly. Pack lock already covers declared script bytes.
 const runtimeRevision = 'tail-round-2026-10-08/v1'
@@ -77,13 +77,17 @@ export class TailRoundRuntime {
     const root = resolve(options.dataDirectory),
       release = ownStoryline(root)
     try {
-      const selection = readTailSelection(root) ?? { directory: '.', version: randomUUID(), tail: null }
-      const runtime = await factory({
-        ...options,
-        dataDirectory: resolve(root, selection.directory),
-        logicalDirectory: root,
-        worldVersion: selection.version,
-      })
+      const previous = readTailSelection(root)
+      const selection = previous ?? { directory: '.', version: randomUUID(), tail: null }
+      const runtime = await factory(
+        {
+          ...options,
+          dataDirectory: resolve(root, selection.directory),
+          logicalDirectory: root,
+          worldVersion: selection.version,
+        },
+        previous ? undefined : () => durableJson(join(root, 'current-world.json'), selection),
+      )
       const owner = new TailRoundRuntime({ ...options, dataDirectory: root }, factory, runtime, selection, release)
       try {
         owner.#startingEnvironment = await owner.#environment()

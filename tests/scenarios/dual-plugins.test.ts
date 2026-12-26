@@ -282,6 +282,7 @@ it('fails missing required capabilities before world creation and supports a pur
   expect(failure).toBeInstanceOf(MissingCapabilityError)
   expect((failure as MissingCapabilityError).capability).toBe('demo-device@0.1.0')
   expect(existsSync(join(missing.dataDirectory, 'world.sqlite'))).toBe(false)
+  expect(existsSync(join(missing.dataDirectory, 'current-world.json'))).toBe(false)
   const f = await fixture({
     modify(path) {
       const file = join(path, 'plugins.json'),
