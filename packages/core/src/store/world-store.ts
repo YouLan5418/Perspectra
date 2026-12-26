@@ -2189,6 +2189,17 @@ export class WorldStore {
     return [...inherited, { address, addressKey, afterSeq: Math.max(branch.fork_seq ?? 0, afterSeq), asOfSeq }]
   }
 
+  // Read-only archives do not migrate on open. Versions before v16 have
+  // complete event rows but no type index. Inspect the schema once per handle.
+  #typeRangeIndex?: string
+  #singleTypeIndex() {
+    return (this.#typeRangeIndex ??= this.#db
+      .prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND tbl_name='events' AND name='events_type_range'")
+      .get()
+      ? 'INDEXED BY events_type_range'
+      : '')
+  }
+
   #readEventsByKey(
     addressKey: string,
     afterSeq: number,
@@ -2198,7 +2209,7 @@ export class WorldStore {
     // With one type this index also satisfies ORDER BY seq. Without the hint SQLite
     // may scan the entire address/seq range for the full (non-covering) row, even
     // when there are no deferred events. Leave multi-type merges to the planner.
-    const index = eventTypes?.length === 1 ? 'INDEXED BY events_type_range' : ''
+    const index = eventTypes?.length === 1 ? this.#singleTypeIndex() : ''
     const typeFilter = eventTypes === undefined ? '' : `AND event_type IN (${eventTypes.map(() => '?').join(', ')})`
     const dataColumn = jsonColumn(this.#db, 'data_json')
     const ranges = this.#eventRangesByKey(addressKey, afterSeq, asOfSeq)
