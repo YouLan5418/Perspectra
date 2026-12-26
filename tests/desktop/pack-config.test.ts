@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
+import * as validation from '../../apps/host/src/pack-validation.ts'
 import { readPackConfiguration, savePackConfiguration } from '../../apps/host/src/pack-config.ts'
 import { LauncherCore } from '../../apps/launcher/backend/core.ts'
 import { copyRpgFixture } from '../support/rpg-fixture.ts'
@@ -172,3 +173,33 @@ it('checks the exact validated files again when another editor changes the sourc
   expect(readFileSync(file)).toEqual(original)
   expect(readFileSync(world, 'utf8')).toBe(other)
 })
+
+it.each(['read', 'save'])(
+  'detects a concurrent config edit while resolving author validators on %s',
+  async operation => {
+    const f = fresh()
+    const doc = await readPackConfiguration(f.pack, [])
+    const path = join(f.pack, 'rpg.json')
+    const desired = JSON.parse(doc.entries[0]!.text)
+    const concurrent = structuredClone(desired)
+    desired.characters['character:player'].attack = 71
+    concurrent.characters['character:player'].attack = 72
+    const other = JSON.stringify(concurrent)
+    const resolve = validation.packValidationCatalog
+    const seam = vi.spyOn(validation, 'packValidationCatalog').mockImplementationOnce(async (...args) => {
+      const catalog = await resolve(...args)
+      writeFileSync(path, other)
+      return catalog
+    })
+    try {
+      const pending =
+        operation === 'save'
+          ? savePackConfiguration(f.pack, [], { id: 'official-rpg', packHash: doc.packHash, value: desired }, () => {})
+          : readPackConfiguration(f.pack, [])
+      await expect(pending).rejects.toThrow(/其他编辑|compiled asset|配置与编译包不一致/u)
+      expect(readFileSync(path, 'utf8')).toBe(other)
+    } finally {
+      seam.mockRestore()
+    }
+  },
+)
