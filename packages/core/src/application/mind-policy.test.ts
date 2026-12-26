@@ -25,7 +25,7 @@ import { settleHabits } from './habit-execution.ts'
 import { ExecutionModelAccount, withExecutionObservation } from './execution-observation.ts'
 import { actionHandles, finishAction, wakeEnvelopes, observationSource } from './deferred-work.ts'
 import { inOrder, reserveOrder } from './logical-order.ts'
-import { mindContext, mindProjection, retireSentinel, upsertHabit, upsertSentinel } from './mind-policy.ts'
+import { inspectMind, mindContext, mindProjection, retireSentinel, upsertHabit, upsertSentinel } from './mind-policy.ts'
 import {
   advanceLogicalTime,
   commitMindPolicy,
@@ -155,27 +155,39 @@ it('delivers the same authorized sentinel summaries in regular turns and frozen 
     queryText: 'SCANNER_QUERY',
     sourceRefs: [source],
   }
-  const projection = (owner = actorId) => mindProjection(input, input.store.readEvents(input.address), owner, 0)
-  const regular = async (owner = actorId) => {
+  const verify = async (version?: number, retired = false, owner = actorId) => {
+    const history = input.store.readEvents(input.address)
+    const scanner = inspectMind(input, history, owner).sentinels
+    if (version)
+      expect(scanner).toEqual([
+        {
+          sentinelId: 'rain',
+          version,
+          summary: version === 1 ? proposal.summary : '天气转晴',
+          retired,
+          keywords: proposal.keywords,
+          queryText: proposal.queryText,
+        },
+      ])
+    else expect(scanner).toEqual([])
     const { context } = await run({ decision: 'abstain' }, { actor: owner })
     expect(context).toBeDefined()
-    expect(JSON.stringify(context)).not.toMatch(/SCANNER_QUERY|SCANNER_KEY/)
-    return (context as ReturnType<typeof mindContext>).mindPolicies?.activeSentinels ?? []
-  }
-  const verify = async (expected: { sentinelId: string; version: number; summary: string }[], owner = actorId) => {
-    expect(projection(owner).activeSentinels).toEqual(expected)
-    expect(await regular(owner)).toEqual(expected)
+    expect(context).not.toHaveProperty('mindPolicies.activeSentinels')
+    expect(JSON.stringify(context)).not.toMatch(/SCANNER_QUERY|SCANNER_KEY|留意天气变化|天气转晴/)
+    const frozen = mindProjection(input, history, owner, 0)
+    expect(frozen.activeSentinels).toEqual([])
+    expect(frozen.changes).toEqual([])
   }
   await upsertSentinel(input, proposal)
-  await verify([{ sentinelId: 'rain', version: 1, summary: proposal.summary }])
-  await verify([], other)
+  await verify(1)
+  await verify(undefined, false, other)
   await upsertSentinel(input, { ...proposal, version: 2, summary: '天气转晴' })
-  await verify([{ sentinelId: 'rain', version: 2, summary: '天气转晴' }])
+  await verify(2)
   await retireSentinel(input, actorId, 'rain', 2)
-  await verify([])
+  await verify(2, true)
   await upsertSentinel(input, { ...proposal, sentinelId: 'snow' })
   await publish(remove)
-  await verify([])
+  await verify()
 })
 
 it('locks v1 in v10 and denies Genesis, direct and due-effect forgeries', async () => {
