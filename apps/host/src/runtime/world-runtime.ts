@@ -191,7 +191,7 @@ import {
   SceneClock,
 } from './player-transcript.ts'
 import { DEFAULT_RUNTIME_TUNING, type RuntimeTuning } from './runtime-tuning.ts'
-import { eventWakeupsPerWindow, WorldEventRuntime } from './world-events.ts'
+import { type EventWake, eventWakeupsPerWindow, WorldEventRuntime } from './world-events.ts'
 import { PackModules } from './pack-modules.ts'
 import { CapabilitySession, type CapabilityCatalog, type CapabilityHostWorld } from '../host-capabilities.ts'
 import { ExternalTurnNotAdmitted, type ExternalTurnBlock } from './external-character-control.ts'
@@ -507,59 +507,17 @@ export class WorldHostCore implements HostRuntime {
     })
     const cycle = request.openCycle()
     this.#executionCycle = cycle
-    const selected = wake
-    let activationWork: Promise<CharacterTurnResult> | undefined
     try {
       await this.#application.yieldWriter(this.#address)
       await this.#application.withExecutionResources(
         { scope: this.#scope, address: this.#address, signal: request.signal },
         async ({ store, createTurn }) => {
           const turn = this.#turnFactory(path, store, createTurn, true)
-          const characterId = brandId(selected.recipient, 'CharacterId')
-          const activate: Parameters<ExecutionCycleControl['activate']>[1] = async (signal, onProgress) => {
-            let attempts = 0
-            let claimed = false
-            try {
-              claimed = await service.markWake(path, selected.key, 'claimed', signal)
-              if (!claimed)
-                return { status: 'inactive', calls: 0, controlledCommitted: false, publicationCommitted: false }
-              const result = await this.#track(turn()).run(characterId, {
-                signal,
-                onProgress,
-                maxCalls: 2,
-                maxModelCalls: 2,
-                publicationOnly: true,
-                focusObservationSeq: selected.observationSeq,
-                beforeModelCall: () => {
-                  if (attempts >= 2) throw new Error('external idle decision model call limit')
-                  attempts++
-                },
-              })
-              if (result.status === 'abstained' || result.publicationCommitted) {
-                await this.#application.yieldWriter(this.#address)
-                await service.markWake(path, selected.key, 'completed', AbortSignal.timeout(5000))
-                claimed = false
-              }
-              return result
-            } finally {
-              // Only a definitively unstarted model request can be given another opportunity.
-              if (claimed && attempts === 0 && !this.#closing) {
-                await this.#application.yieldWriter(this.#address)
-                await service.markWake(path, selected.key, 'pending', AbortSignal.timeout(5000))
-              }
-            }
-          }
-          await cycle.control.activate(characterId, (signal, onProgress) => {
-            activationWork = activate(signal, onProgress)
-            return activationWork
-          })
+          await this.#activateEventWake(cycle.control, service, path, wake, turn, true)
         },
       )
     } finally {
       try {
-        // Cancellation may resolve the scoped engine wrapper before CharacterTurn releases its actor
-        // guard. Drain our own work (including pending restoration) before a player starts that NPC.
-        await activationWork?.catch(() => {})
         await cycle.completeWithoutSettlement()
         if (!this.#closing) await this.#refresh()
       } finally {
@@ -1971,6 +1929,7 @@ export class WorldHostCore implements HostRuntime {
       const statusAutonomy = this.#statusAutonomyWindow && (this.#cycleSettlementEnabled || this.#retryClockOnly)
       const wakeEvents =
         !this.#activityStepLimit && this.#eventWakeWindow && (this.#cycleSettlementEnabled || this.#retryClockOnly)
+      let wakeDelivery: Promise<void> | undefined
       const result = await cycle?.completeScheduled(
         { scheduler: this.#scheduler, pluginId: this.#options.plugins!.scheduler!.id, context: this.#schedulerContext },
         async (afterSeq, runRound) => {
@@ -1994,7 +1953,10 @@ export class WorldHostCore implements HostRuntime {
         },
         wakeEvents || statusAutonomy || habits || (reflectionStart !== undefined && this.#cycleSettlementEnabled)
           ? async control => {
-              if (wakeEvents) await this.#deliverWorldEventWakes(control)
+              if (wakeEvents) {
+                wakeDelivery = this.#deliverWorldEventWakes(control)
+                await wakeDelivery
+              }
               if (statusAutonomy) await this.#runStatusAutonomy(statusAutonomyStart, control)
               if (habits && this.#runtimeCurrent() && !control.signal.aborted) {
                 const committed = await this.#application.settleHabits({
@@ -2034,6 +1996,8 @@ export class WorldHostCore implements HostRuntime {
             }
           : undefined,
       )
+      // The reserved window can itself be preempted while returning a claim.
+      if (wakeDelivery) await wakeDelivery
       if (result?.status === 'failed' && !this.#error) {
         this.#error = true
         this.#notice = '本次执行周期失败；已提交事实保留，未完成的操作和后续处理已停止。'
@@ -3025,6 +2989,75 @@ export class WorldHostCore implements HostRuntime {
     return active.length > 0 && active.every(row => (row.data as WorldJsonObject).sceneReaction === false)
   }
 
+  /** Both ordinary and idle decisions own one durable claim. An aborted execution wrapper
+   * can finish before its local actor exits. Drain the latter before reopening player admission. */
+  async #activateEventWake(
+    control: ExecutionCycleControl,
+    service: WorldEventRuntime,
+    path: string,
+    wake: EventWake,
+    turn: () => CharacterTurn,
+    idle: boolean,
+  ) {
+    const id = brandId(wake.recipient, 'CharacterId')
+    const claim = 'event-decision:' + randomUUID()
+    let work: Promise<CharacterTurnResult> | undefined
+    let lifetime: AbortSignal | undefined
+    const activate: Parameters<ExecutionCycleControl['activate']>[1] = async (signal, onProgress) => {
+      if (!(await service.markWake(path, wake.key, 'claimed', signal, claim)))
+        return { status: 'inactive', calls: 0, controlledCommitted: false, publicationCommitted: false }
+      let attempts = 0
+      let effect = false
+      let completed = false
+      try {
+        signal.throwIfAborted()
+        const result = await this.#track(turn()).run(id, {
+          signal,
+          maxCalls: 2,
+          maxModelCalls: 2,
+          ...(idle && { publicationOnly: true }),
+          focusObservationSeq: wake.observationSeq,
+          beforeModelCall: () => {
+            if (attempts >= 2) throw new Error('event decision model call limit')
+            attempts++
+          },
+          onProgress: value => {
+            effect ||= value.controlledCommitted || value.publicationCommitted
+            onProgress(value)
+          },
+          onCommitted: () => {
+            effect = true
+          },
+        })
+        effect ||= result.controlledCommitted || result.publicationCommitted || Boolean(result.mindOpsCommitted)
+        completed =
+          result.status === 'abstained' ||
+          (idle ? result.publicationCommitted : result.status === 'published' || result.controlledCommitted)
+        if (!completed && (effect || attempts > 0))
+          console.warn('[worldEvents] unconfirmed character decision; automatic retry withheld')
+        return result
+      } finally {
+        // A failed claim acknowledgement is already outside this block. Never requeue
+        // uncertain dispatches, committed effects or a failed completion acknowledgement.
+        if (completed || (!attempts && !effect)) {
+          await this.#application.yieldWriter(this.#address)
+          await service.markWake(path, wake.key, completed ? 'completed' : 'pending', AbortSignal.timeout(5000), claim)
+        }
+      }
+    }
+    const activation = await control.activate(id, (signal, onProgress) => {
+      lifetime = signal
+      work = activate(signal, onProgress)
+      return work
+    })
+    try {
+      await work
+    } catch (error) {
+      if (!lifetime?.aborted || error !== lifetime.reason) throw error
+    }
+    return activation
+  }
+
   /** A separate bounded allowance in the same execution cycle. Pending promises come only
    * from committed facts on the selected branch, including a previous incomplete settlement. */
   async #deliverWorldEventWakes(control: ExecutionCycleControl): Promise<void> {
@@ -3045,30 +3078,7 @@ export class WorldHostCore implements HostRuntime {
           if (active?.game.active && active.participants.includes(id)) continue
           if (currentCharacterLifecycle(store.readEvents(this.#address), id) !== 'active') continue
           reserved++
-          const activation = await control.activate(id, async (signal, onProgress) => {
-            if (!(await service.markWake(path, wake.key, 'claimed', signal)))
-              return { status: 'inactive', calls: 0, controlledCommitted: false, publicationCommitted: false }
-            let attempts = 0
-            const result = await this.#track(turn()).run(id, {
-              signal,
-              onProgress,
-              maxCalls: 2,
-              maxModelCalls: 2,
-              focusObservationSeq: wake.observationSeq,
-              beforeModelCall: () => {
-                if (attempts >= 2) throw new Error('event decision model call limit')
-                attempts++
-              },
-            })
-            if (result.status === 'abstained' || result.status === 'published' || result.controlledCommitted) {
-              await service.markWake(path, wake.key, 'completed', signal)
-            } else if (attempts === 0 && !result.publicationCommitted) {
-              await service.markWake(path, wake.key, 'pending', signal)
-            } else {
-              console.warn('[worldEvents] unconfirmed character decision; automatic retry withheld')
-            }
-            return result
-          })
+          const activation = await this.#activateEventWake(control, service, path, wake, turn, false)
           if (
             activation.status === 'failed' ||
             activation.status === 'interrupted' ||
@@ -3078,7 +3088,7 @@ export class WorldHostCore implements HostRuntime {
         }
       },
     )
-    await this.#refresh()
+    if (!control.signal.aborted) await this.#refresh()
   }
 
   /** Every opportunity uses the same rules, context projection and bound CharacterTurn. */

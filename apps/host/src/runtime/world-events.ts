@@ -54,12 +54,13 @@ const externalObservationSource = 'host.external-observation/v1'
 const observationHash = (value: readonly unknown[]) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 export const eventWakeupsPerWindow = 4
 type WakeStatus = 'pending' | 'claimed' | 'completed'
-interface EventWake {
+export interface EventWake {
   key: string
   recipient: string
   observationSeq: number
   idle?: true
   status: WakeStatus
+  claimId?: string
 }
 interface IndexedOccurrence extends Occurrence {
   seq: number
@@ -268,6 +269,8 @@ export class WorldEventRuntime {
         if (!wake || wake.status !== row.from || !['pending', 'claimed', 'completed'].includes(String(row.to)))
           throw new Error('world-events: inconsistent wake receipt')
         wake.status = row.to as WakeStatus
+        if (wake.status === 'claimed') wake.claimId = event.transactionId
+        else delete wake.claimId
       }
       for (const id of (row.receipts ?? []) as string[]) this.receipts.add(id)
     }
@@ -826,19 +829,26 @@ export class WorldEventRuntime {
       leases.close()
     }
   }
-  async markWake(path: string, key: string, to: WakeStatus, signal: AbortSignal): Promise<boolean> {
+  async markWake(path: string, key: string, to: WakeStatus, signal: AbortSignal, claimId: string): Promise<boolean> {
     if (!this.active) return false
     const from = to === 'claimed' ? 'pending' : 'claimed'
     const leases = new WriterLeaseService(path)
     try {
       const committed = await executeWorldRound(
-        { store: this.store, leases, address: this.address, owner: 'event-decision:' + randomUUID(), signal },
+        {
+          store: this.store,
+          leases,
+          address: this.address,
+          owner: to === 'claimed' ? claimId : 'event-decision:' + randomUUID(),
+          signal,
+        },
         snapshot => {
           this.index(snapshot.head.headSeq)
           const wake = this.wakes.get(key)
           if (
             !wake ||
             wake.status !== from ||
+            (to !== 'claimed' && claimId !== wake.claimId) ||
             (to === 'claimed' && this.store.revokedSources(this.address).has(wake.observationSeq))
           )
             return undefined
@@ -853,6 +863,7 @@ export class WorldEventRuntime {
           return { events: [], authority: { source, packId: this.packId, wakeKey: key, from, to } }
         },
       )
+      if (committed) this.index(this.store.head(this.address).headSeq)
       return committed !== undefined
     } finally {
       leases.close()
