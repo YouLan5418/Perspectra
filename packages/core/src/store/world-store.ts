@@ -2195,6 +2195,10 @@ export class WorldStore {
     asOfSeq: number,
     eventTypes?: readonly string[],
   ): StoredWorldEvent[] {
+    // With one type this index also satisfies ORDER BY seq. Without the hint SQLite
+    // may scan the entire address/seq range for the full (non-covering) row, even
+    // when there are no deferred events. Leave multi-type merges to the planner.
+    const index = eventTypes?.length === 1 ? 'INDEXED BY events_type_range' : ''
     const typeFilter = eventTypes === undefined ? '' : `AND event_type IN (${eventTypes.map(() => '?').join(', ')})`
     const dataColumn = jsonColumn(this.#db, 'data_json')
     const ranges = this.#eventRangesByKey(addressKey, afterSeq, asOfSeq)
@@ -2203,7 +2207,7 @@ export class WorldStore {
         .prepare(
           `
         SELECT seq, tick, event_type, event_version, ${dataColumn}, previous_hash, event_hash, transaction_id, event_ordinal
-        FROM events WHERE address_key = ? AND seq > ? AND seq <= ? ${typeFilter} ORDER BY seq
+        FROM events ${index} WHERE address_key = ? AND seq > ? AND seq <= ? ${typeFilter} ORDER BY seq
       `,
         )
         .all(range.addressKey, range.afterSeq, range.asOfSeq, ...(eventTypes ?? [])) as unknown as RawEvent[]
