@@ -192,6 +192,7 @@ import {
 import { DEFAULT_RUNTIME_TUNING, type RuntimeTuning } from './runtime-tuning.ts'
 import { eventWakeupsPerWindow, WorldEventRuntime } from './world-events.ts'
 import { PackModules } from './pack-modules.ts'
+import { pluginDirectories, PluginStorageOwners } from './plugin-storage.ts'
 import { CapabilitySession, type CapabilityCatalog, type CapabilityHostWorld } from '../host-capabilities.ts'
 import { ExternalTurnNotAdmitted, type ExternalTurnBlock } from './external-character-control.ts'
 import { CORE_MEMORY_ID, llmTimeoutMs, type HostSeams, type ModelOptions } from '../official-bundle.ts'
@@ -1150,6 +1151,7 @@ export class WorldHostCore implements HostRuntime {
       runtime.#statusSource = statusSource
       runtime.#pacingSource = loadPacingSource(options.packPath, pack)
       runtime.#reflectionConfig = loadReflectionConfig(options.packPath, pack, runtime.#policies.parseReflectionConfig)
+      const storage = new PluginStorageOwners(options.dataDirectory, options.composition.mechanisms, generated?.rules)
       const open = {
         knowledge: () => runtime.#openKnowledge(),
         status: () => runtime.#openStatus(),
@@ -1158,7 +1160,7 @@ export class WorldHostCore implements HostRuntime {
         autonomy: () => runtime.#openAutonomy(),
         pacing: () => runtime.#openPacing(),
         dice: () => runtime.#openDice(),
-        llm: () => runtime.#openLlm(),
+        llm: () => runtime.#openLlm(storage),
         rules: () => runtime.#openRules(),
         memory: () => runtime.#openMemory(),
         decisions: () => runtime.#openDecisions(),
@@ -3155,7 +3157,7 @@ export class WorldHostCore implements HostRuntime {
     return {
       address: structuredClone(this.#address),
       worldVersion: this.#worldVersion,
-      dataDirectory: resolve(this.#dataDirectory, 'plugins', id),
+      ...pluginDirectories(this.#dataDirectory, id),
       instanceDirectory: resolve(this.#dataDirectory),
       candidate: this.#options.candidate === true,
       cast: structuredClone(createWorldCast(this.#entities, String(this.#playerId), this.#characterIds)),
@@ -3247,7 +3249,7 @@ export class WorldHostCore implements HostRuntime {
   }
 
   /** A player's story must not silently go to a different model, so a channel that cannot open stops the world. */
-  async #openLlm(): Promise<void> {
+  async #openLlm(storage: PluginStorageOwners): Promise<void> {
     const full = this.#options.plugins?.llm
     const adapter = this.#options.plugins?.llmTransport
     if (full && adapter) throw new TypeError('完整模型通道与发送适配器不能同时启用。')
@@ -3333,6 +3335,8 @@ export class WorldHostCore implements HostRuntime {
         },
       })
     const context = createPluginCallContext(this.#scope, this.#callbackErrors)
+    // A composed model channel has no provider ID until its transport is ready.
+    if (!full) storage.reserve('llm', provider)
     if (this.#requiredLlmId) assertServiceRequirements({ services: { llm: this.#requiredLlmId } }, { llm: provider })
     const providerToOpen =
       adapter && transport

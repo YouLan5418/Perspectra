@@ -31,8 +31,10 @@ export interface AuthorizedSource {
 export interface WorldServices {
   readonly address: WorldAddress
   readonly worldVersion: string
-  /** This plugin's own directory inside the instance's data. */
+  /** Durable plugin data. All files here participate in tail snapshots. */
   readonly dataDirectory: string
+  /** Optional scratch space for reconstructible files. Never copied into tail or story snapshots. */
+  readonly cacheDirectory?: string
   /** The world instance's own directory, for implementations that keep files beside its databases. */
   readonly instanceDirectory: string
   /** Opened as a regeneration candidate. Avoid side effects outside the instance. If the player selects it, this
@@ -77,6 +79,8 @@ export interface WorldCast {
 export interface SeamProvider<Instance> {
   readonly id: string
   readonly version: string
+  /** Different seams may use the same ID only if every owner explicitly shares its directory. */
+  readonly sharedDataDirectory?: true
   open(world: WorldServices, signal: AbortSignal): Promise<Instance>
   /** Public, non-secret settings that make a regenerated round incomparable once they change.
    * Object key order is ignored; the host never infers this from plugin config or credentials. */
