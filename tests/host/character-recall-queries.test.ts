@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { observationSource } from '@perspectra/core'
 import { WorldStore } from '@perspectra/core/store'
-import { brandId, type WorldEventDraft, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { brandId, canonicalizeWorldJson, type WorldEventDraft, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { expect, it, onTestFinished } from 'vitest'
 import { createCharacterRecallQueries } from '../../apps/host/src/runtime/character-recall-queries.ts'
 
@@ -106,4 +106,34 @@ it.each(tools)('%s keeps sources aligned across replacement, withdrawal and hist
   const earlier = await read(tool, {}, 3)
   expect(earlier.value).toMatchObject({ items: [{ seq: 3 }, { seq: 2 }, { seq: 1 }] })
   expect(earlier.sourceRefs).toEqual(refs(3, 2, 1))
+})
+
+it.each([
+  { prefixLength: 237, tail: '🗝门钥匙', visible: '🗝门…' },
+  { prefixLength: 238, tail: '🗝门锁', visible: '🗝…' },
+  { prefixLength: 239, tail: '🗝', visible: '🗝' },
+  { prefixLength: 239, tail: '🗝A', visible: '…' },
+])('keeps recall text valid within 240 code points after $prefixLength characters and $tail', async row => {
+  const prefix = '中A'.repeat(120).slice(0, row.prefixLength)
+  const text = prefix + row.tail
+  const excerpt = prefix + row.visible
+  const { read, refs } = await fixture(
+    message('obs:private', text),
+    observation('obs:public', {
+      actionType: 'speak',
+      status: 'accepted',
+      speech: { characterId: 'character:sender', scope: 'scene_public', segments: [{ type: 'speech', text }] },
+    }),
+    message('obs:other', text, bob),
+    observation('obs:notice', { contentVisibility: 'occurrence_only', text }),
+  )
+  const observations = await read('recall_observations')
+  const messages = await read('recall_messages')
+  expect(observations.sourceRefs).toEqual(refs(2, 1))
+  expect(messages.sourceRefs).toEqual(refs(1))
+  expect.soft(() => canonicalizeWorldJson(observations.value)).not.toThrow()
+  expect.soft(() => canonicalizeWorldJson(messages.value)).not.toThrow()
+  const whisper = { seq: 1, scope: 'private', text: excerpt }
+  expect.soft(observations.value).toMatchObject({ items: [{ seq: 2, scope: 'scene_public', text: excerpt }, whisper] })
+  expect.soft(messages.value).toMatchObject({ items: [whisper] })
 })
