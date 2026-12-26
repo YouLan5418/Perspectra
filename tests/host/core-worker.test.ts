@@ -2,6 +2,9 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve, basename, sep } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
+import { Worker } from 'node:worker_threads'
+import type { WorldJsonObject } from '@perspectra/sdk/contracts'
+import { CoreMemoryAdapter } from '../../packages/memory-core/src/core-memory.ts'
 import { coreRunnerGroups, createCoreWorker } from '../../packages/memory-core/src/node/worker-client.ts'
 
 const roots: string[] = []
@@ -48,6 +51,68 @@ parentPort.on('message', async message => {
   workers.push(worker)
   return worker
 }
+
+it('sends each validated archive once across alternating roles and reloads a restored prefix', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'core-worker-test-'))
+  roots.push(root)
+  // Empty authorized views exercise the real worker's low-information recall without invoking an encoder.
+  const worker = createCoreWorker({ HCW_HINDSIGHT_ONNX_DIR: root })
+  workers.push(worker)
+  const address = { tenantId: 'tenant:test', worldId: 'world:fixture', branchId: 'branch:main' }
+  const actors = ['character:a', 'character:b']
+  const archives = Object.fromEntries(
+    actors.map(characterId => {
+      const scope = { worldAddress: address, characterId, asOfWorldSeq: 7 }
+      return [
+        characterId,
+        {
+          archive: { scope, sources: [], facts: [], episodes: [], observations: [] },
+          index: { scope, sources: [], units: [], vectors: [], links: [], stats: {} },
+        },
+      ]
+    }),
+  )
+  const replies: WorldJsonObject[] = []
+  const adapter = new CoreMemoryAdapter(
+    {
+      head: () => ({ headSeq: 7, tick: 1 }),
+      authorizedSources: () => [],
+      eventTicks: () => [],
+    } as never,
+    root,
+    address as never,
+    async (input, signal) => {
+      const result = await worker.run(input, signal)
+      replies.push(result)
+      return result
+    },
+  )
+  const send = vi.spyOn(Worker.prototype, 'postMessage')
+  try {
+    adapter.restoreArchives(archives, actors)
+    const project = (characterId: string) =>
+      adapter.project(
+        { context: { character: { characterId }, scene: { people: [] } }, continuation: false },
+        AbortSignal.timeout(10000),
+      )
+    for (const actor of [...actors, ...actors]) expect((await project(actor)).context.memories).toEqual([])
+    adapter.restoreArchives({ [actors[0]!]: archives[actors[0]!]! }, [actors[0]!])
+    await project(actors[0]!)
+    const inputs = send.mock.calls
+      .map(([frame]) => frame)
+      .filter(frame => frame.type === 'run')
+      .map(frame => frame.input)
+    expect(inputs.map(input => !!input.archive && !!input.index)).toEqual([true, true, false, false, true])
+    expect(inputs[2]).not.toHaveProperty('archive')
+    expect(inputs[2]).not.toHaveProperty('index')
+    expect(
+      replies.every(reply => reply.deliveryTrace && !('baselineRetrieval' in reply) && !('admission' in reply)),
+    ).toBe(true)
+  } finally {
+    send.mockRestore()
+    await adapter.close()
+  }
+})
 
 it('reuses one thread for role-scoped requests and transfers only the selected model config', async () => {
   vi.stubEnv('CORE_WORKER_TEST_SECRET', 'PARENT_ENV_SECRET')
