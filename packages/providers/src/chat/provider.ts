@@ -423,6 +423,9 @@ function observingFetch(
       // The channel already reserved the first send. A retry has to use the current reader's budget.
       if (ordinal > 1) beforeTransportRetry()
       onAttempt?.(ordinal)
+      // An attempt observer may synchronously cancel or replace the mounted world.
+      init?.signal?.throwIfAborted()
+      check?.()
     } catch (reason) {
       // pi-ai normalizes thrown fetch errors. Keep the caller's stop separate from an endpoint failure.
       exchange.stopped = { reason }
