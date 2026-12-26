@@ -7,7 +7,8 @@ import {
   type WorldJsonObject,
 } from '@perspectra/sdk/contracts'
 import { foldEvents } from '../store/event-read-scope.ts'
-import { mindPolicyEvent } from '../store/world-store.ts'
+import { deferredEvent, mindPolicyEvent } from '../store/world-store.ts'
+import type { DeferredChange } from './deferred-state.ts'
 import { assertObservationSources } from './deferred-work.ts'
 import { inOrder, type BranchInput } from './logical-order.ts'
 import { commitMindPolicy, type ClockInput, type WorldRoundSnapshot } from './world-round-execution.ts'
@@ -80,18 +81,62 @@ type Policy = Extract<MindPolicyChange, { op: 'upsert_habit' }> & {
   suspension?: { seq: number; since: number; waitingFor?: string } | undefined
   progress?: { cycle: number; completed: number; blocked: boolean; note?: string }
 }
-const policies = foldEvents<Map<CharacterId, Map<string, Policy>>, StoredWorldEvent>((previous, events, start) => {
-  const actors = new Map(previous)
+type PolicyState = {
+  actors: Map<CharacterId, Map<string, Policy>>
+  pending: Map<string, Pick<Policy, 'actorId' | 'habitId' | 'sourceSeq'>>
+}
+const policyState = foldEvents<PolicyState, StoredWorldEvent>((previous, events, start) => {
+  const actors = new Map(previous?.actors)
+  const pending = new Map(previous?.pending)
+  const writable = (actorId: CharacterId) => {
+    let habits = actors.get(actorId)
+    if (!habits || habits === previous?.actors.get(actorId)) {
+      habits = new Map(habits)
+      actors.set(actorId, habits)
+    }
+    return habits
+  }
   for (let i = start; i < events.length; i++) {
     const event = events[i]!
+    if (event.eventType === deferredEvent) {
+      const work = event.data as DeferredChange
+      if (work.op === 'start' && work.habitSeq !== undefined) {
+        const grant = events[work.habitSeq - 1]?.data as MindPolicyChange | undefined
+        if (grant?.op !== 'upsert_habit' || grant.actorId !== work.characterId) continue
+        const { actorId, habitId } = grant
+        const habit = actors.get(actorId)?.get(habitId)
+        if (habit?.sourceSeq === work.habitSeq && habit.progress?.blocked)
+          pending.set(work.id, { actorId, habitId, sourceSeq: work.habitSeq })
+      } else if (work.op === 'finish') {
+        const attempt = pending.get(work.id)
+        if (!attempt) continue
+        pending.delete(work.id)
+        if (work.outcome !== 'completed') continue
+        // The grant identifies this exact version. Delayed completions are already
+        // counted by the executor, so only clear the owner's visible feedback.
+        const { actorId, habitId, sourceSeq } = attempt
+        const prior = actors.get(actorId)?.get(habitId)
+        if (prior?.sourceSeq !== sourceSeq || prior.status !== 'active' || !prior.progress?.blocked) continue
+        const { cycle, completed } = prior.progress
+        writable(actorId).set(habitId, {
+          ...prior,
+          feedbackSeq: event.seq,
+          progress: { cycle, completed, blocked: false },
+        })
+      }
+      continue
+    }
     if (event.eventType !== mindPolicyEvent) continue
     const change = event.data as MindPolicyChange
     if (!('habitId' in change)) continue
     const { actorId, habitId } = change
-    let habits = actors.get(actorId)
-    if (!habits || habits === previous?.get(actorId)) {
-      habits = new Map(habits)
-      actors.set(actorId, habits)
+    const habits = writable(actorId)
+    // Replacement and retirement implicitly cancel the old handle without a finish event.
+    if (pending.size && (change.op === 'upsert_habit' || change.op === 'retire_habit')) {
+      const replaced = habits.get(habitId)?.sourceSeq
+      for (const [id, attempt] of pending) {
+        if (attempt.sourceSeq === replaced) pending.delete(id)
+      }
     }
     if (change.op === 'upsert_habit') {
       habits.set(habitId, { ...change, status: 'active', sourceSeq: event.seq })
@@ -125,8 +170,12 @@ const policies = foldEvents<Map<CharacterId, Map<string, Policy>>, StoredWorldEv
       habits.set(habitId, { ...prior, status: 'retired', version: prior.version + 1 })
     }
   }
-  return actors
+  return { actors, pending }
 })
+
+function policies(events: readonly StoredWorldEvent[]) {
+  return policyState(events).actors
+}
 
 // The grant follows the original upsert even after retirement. Revoking it hides the id
 // from future prompts without removing the permanent tombstone from the policy fold.
@@ -379,18 +428,27 @@ export function mindProjection(
     [...(sentinelPolicies(events).get(actorId)?.rules ?? [])].filter(([, rule]) => !revoked.has(rule.sourceSeq)),
   )
   const changes: { sourceSeq: number; value: WorldJsonObject }[] = []
+  const feedback = new Map<number, Policy>()
+  for (const habit of habits.values())
+    if (habit.status === 'active' && habit.feedbackSeq !== undefined) feedback.set(habit.feedbackSeq, habit)
   let invalidated = false
   for (let i = afterSeq; i < events.length; i++) {
     const row = events[i]!
-    if (row.eventType !== mindPolicyEvent) continue
-    const change = row.data as MindPolicyChange
-    if (change.actorId !== actorId || change.op === 'attention' || change.op === 'habit_suspended') continue
-    if (change.op === 'habit_result') {
-      const habit = habits.get(change.habitId)
-      if (habit?.status === 'active' && habit.feedbackSeq === row.seq)
-        changes.push({ sourceSeq: row.seq, value: { op: 'upsert_habit', ...decisionSummary(habit) } })
+    if (row.eventType !== mindPolicyEvent && row.eventType !== deferredEvent) continue
+    const habit = feedback.get(row.seq)
+    if (habit) {
+      changes.push({ sourceSeq: row.seq, value: { op: 'upsert_habit', ...decisionSummary(habit) } })
       continue
     }
+    if (row.eventType !== mindPolicyEvent) continue
+    const change = row.data as MindPolicyChange
+    if (
+      change.actorId !== actorId ||
+      change.op === 'attention' ||
+      change.op === 'habit_suspended' ||
+      change.op === 'habit_result'
+    )
+      continue
     // A revision may have been written and withdrawn entirely between sends.
     // Its superseded predecessor must not stay active in the frozen baseline.
     if (revoked.has(row.seq)) {
