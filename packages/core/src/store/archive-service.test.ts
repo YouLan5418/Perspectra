@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -291,6 +291,8 @@ describe('WorldArchiveService', () => {
       service.importPortable(sameLengthPath, join(directory, 'same-length.sqlite'), 'import:same-length'),
     ).toThrow('payload hash')
 
+    const validBackup = join(directory, 'known-good.sqlite')
+    const validArtifact = await service.backup(validBackup, 'backup:known-good')
     const blocked = new DatabaseSync(source)
     blocked.exec(`
       UPDATE outbox SET delivery_status = 'delivered', session_delivery_seq = 1 WHERE delivery_id = 'delivery:archive:one';
@@ -310,5 +312,22 @@ describe('WorldArchiveService', () => {
         'restore:blocked-cleanup',
       ),
     ).toThrow('blocked recovery cleanup')
+    const target = join(directory, 'blocked-restore.sqlite')
+    expect(existsSync(target)).toBe(false)
+    expect(
+      readdirSync(directory).filter(name => name.startsWith('.world-restore-') || name.startsWith('.world-import-')),
+    ).toEqual([])
+    expect(service.restore(validBackup, target, validArtifact.fileHash, 'restore:retry')).toMatchObject({
+      format: 'world-sqlite-backup/v1',
+    })
+    const restored = new WorldStore({ readOnly: target })
+    try {
+      expect(restored.verifyBranchIntegrity(address).headSeq).toBeGreaterThan(0)
+    } finally {
+      restored.close()
+    }
+    expect(() => service.restore(validBackup, target, validArtifact.fileHash, 'restore:conflict')).toThrow(
+      'already exists',
+    )
   })
 })
