@@ -195,6 +195,7 @@ export class AuthorizedSourceStore {
     if (throughSeq < afterSeq)
       this.#unverifiedV2(address, correlationId, 'Cognitive Memory watermark cannot move backward')
     if (previous && throughSeq === afterSeq) return
+    this.faultInjector?.hit('memory.before-catchup')
     // Resolve creation and ownership on the first capture, also after a namespace reset.
     if (!afterSeq) this.#viewBuilder.readFieldsAt(address, characterId, throughSeq, heartbeat)
     const { candidates } = this.#candidates(address, characterId, afterSeq, throughSeq, correlationId, heartbeat)
@@ -251,6 +252,7 @@ export class AuthorizedSourceStore {
     if (!Number.isSafeInteger(requiredAsOfSeq) || requiredAsOfSeq < 0) {
       throw new RangeError('requiredAsOfSeq must be a non-negative safe integer')
     }
+    this.faultInjector?.hit('memory.before-catchup')
     const characterView = this.#viewBuilder.rebuildAt(address, characterId, requiredAsOfSeq, heartbeat)
     const { candidates, cognitionHistory } = this.#candidates(
       address,
