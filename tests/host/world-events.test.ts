@@ -2484,6 +2484,43 @@ async function boardOptions(f: Fixture) {
   )
 }
 
+it.each(['before', 'after'] as const)(
+  'reconciles a board receipt and its choices after a %s-commit interruption',
+  async kind => {
+    const f = await boardFixture('location:front-room')
+    installNoticeExperiment(f.runtime)
+    f.runtime.registerPendingNotice(signupRequest(f))
+    await f.runtime.submit(work)
+    const ui = new FrontendActions(f.runtime)
+    const [offer] = await boardOptions(f)
+    expect(offer!.label).toBe('报名：' + postText)
+    const request = {
+      operation: 'perform' as const,
+      payload: { optionId: offer!.id },
+      requestId: randomUUID(),
+      actionId: randomUUID(),
+    }
+    const fault = failCommit(kind, commissionSource)
+    try {
+      await expect(ui.perform(request)).rejects.toThrow('test interruption: ' + kind)
+    } finally {
+      fault.restore()
+    }
+    expect(fault.fired).toBe(true)
+    const committed = kind === 'after'
+    expect(f.history(commissionSource).commits).toHaveLength(Number(committed))
+    expect(ui.actionResult(request.actionId)).toMatchObject({
+      state: 'failed',
+      committed,
+      steps: [{ kind: 'action', status: committed ? 'committed' : 'unknown' }],
+      failure: { retryable: false },
+    })
+    expect(await boardOptions(f)).toMatchObject([{ label: (committed ? '已报名，放弃：' : '报名：') + postText }])
+    await expect(ui.perform(request)).rejects.toThrow('test interruption: ' + kind)
+    expect(f.history(commissionSource).commits).toHaveLength(Number(committed))
+  },
+)
+
 it('offers a bound player one voluntary signup per witnessed posting, recovers a lost response and preserves withdrawal', async () => {
   const f = await boardFixture('location:front-room')
   const issued = () => f.history(commissionSource).commits
