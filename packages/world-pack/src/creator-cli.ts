@@ -17,7 +17,7 @@ import {
   canonicalCompiledWorldPackBytes,
   compileWorldPackSource,
   WorldPackInspector,
-  WorldPackTestRunner,
+  compiledTestReport,
   readCompiledPack,
 } from './tooling.ts'
 import type { CompiledWorldPackV5 } from './contracts.ts'
@@ -173,33 +173,24 @@ export async function executeWorldPackCli(args: readonly string[], options: Worl
         'worldpack simulate <dir> <scenario.json>: run gameplay assertions in the Host using a scripted model. A failed scenario exits with code 2.',
     })
   }
-  if (invocation.command === 'validate') {
-    const pack = await compileWorldPackSource(invocation.sourceDirectory, options.interactionPackages)
-    const source = invocation.sourceDirectory
-    validatePackAuthoring(pack, file => readFileSync(join(source, file), 'utf8'), options)
-    return output({
-      command: 'validate',
-      status: 'valid',
-      ...pendingHostRequirements(pack),
-      packId: pack.packId,
-      packVersion: pack.packVersion,
-      packHash: pack.packHash,
-    })
-  }
-  if (invocation.command === 'compile') {
+  if (invocation.command === 'validate' || invocation.command === 'compile' || invocation.command === 'test') {
     const pack = await compileWorldPackSource(invocation.sourceDirectory, options.interactionPackages)
     validatePackAuthoring(pack, file => readFileSync(join(invocation.sourceDirectory, file), 'utf8'), options)
+    const requirements = pendingHostRequirements(pack)
+    if (invocation.command === 'test')
+      return output({ command: 'test', ...requirements, report: compiledTestReport(pack) })
+    const identity = { packId: pack.packId, packVersion: pack.packVersion, packHash: pack.packHash }
+    if (invocation.command === 'validate')
+      return output({ command: 'validate', status: 'valid', ...requirements, ...identity })
     const outputPath = resolve(invocation.outputPath)
     await mkdir(dirname(outputPath), { recursive: true })
     await writeFile(outputPath, canonicalCompiledWorldPackBytes(pack))
     return output({
       command: 'compile',
       status: 'compiled',
-      ...pendingHostRequirements(pack),
+      ...requirements,
       outputPath,
-      packId: pack.packId,
-      packVersion: pack.packVersion,
-      packHash: pack.packHash,
+      ...identity,
     })
   }
   if (invocation.command === 'inspect') {
@@ -207,15 +198,6 @@ export async function executeWorldPackCli(args: readonly string[], options: Worl
       command: 'inspect',
       status: 'inspected',
       inspection: await new WorldPackInspector().inspect(invocation.compiledPackPath),
-    })
-  }
-  if (invocation.command === 'test') {
-    const pack = await compileWorldPackSource(invocation.sourceDirectory, options.interactionPackages)
-    validatePackAuthoring(pack, file => readFileSync(join(invocation.sourceDirectory, file), 'utf8'), options)
-    return output({
-      command: 'test',
-      ...pendingHostRequirements(pack),
-      report: await new WorldPackTestRunner().run(invocation.sourceDirectory, options.interactionPackages),
     })
   }
   return output(

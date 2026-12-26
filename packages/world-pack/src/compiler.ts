@@ -1027,7 +1027,6 @@ async function compileV5Source(
     presentation,
     markdown,
   }
-  validateV2References(content)
   const shared = {
     packId: manifest.packId,
     packVersion: manifest.packVersion,
@@ -1056,7 +1055,9 @@ async function compileV5Source(
     manifestation,
     interactions: compileInteractionCatalog(interactionSelection, entities, characters, options.interactionPackages),
   }
-  return { ...unsigned, packHash: packHashV5(unsigned) }
+  // A collection may satisfy the source limits in every shard yet exceed the
+  // immutable envelope's limits once merged. Apply its reader to every build.
+  return verifyCompiledWorldPackV5({ ...unsigned, packHash: packHashV5(unsigned) })
 }
 
 /** Deterministic compiler for worldpack-source/v5. Older source versions are rejected, never upcast. */
