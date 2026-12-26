@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, open, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { loadPackWeb, loadPackWeb as inspectPackWeb } from '../../apps/host/src/runtime/pack-frontend.ts'
+import { loadPackWeb, inspectPackWeb } from '../../apps/host/src/runtime/pack-frontend.ts'
 
 const roots: string[] = []
 afterEach(async () => {

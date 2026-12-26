@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { lstat, readFile, readdir, realpath, rename, writeFile } from 'node:fs/promises'
+import { lstat, open, readFile, readdir, realpath, rename, writeFile } from 'node:fs/promises'
 import { extname, join, relative, resolve, sep } from 'node:path'
 
 import { readActivityPages, type ActivityPage } from './activity-pages.ts'
@@ -237,8 +237,28 @@ const mime: Record<string, string> = {
   '.ogg': 'audio/ogg',
   '.wav': 'audio/wav',
 }
+export type PackWebInspection = Pick<PackWeb, 'digest' | 'manifest' | 'theme' | 'stage' | 'activityPages'> & {
+  /** Only the HTML needed to validate the declared activity operations. Keys are relative to frontend/. */
+  readonly activityHtml: ReadonlyMap<string, Buffer>
+}
+
+/** Validate and hash the same bytes as the server without retaining a serving snapshot. */
+export async function inspectPackWeb(packPath: string): Promise<PackWebInspection | undefined> {
+  const web = await scanPackWeb(packPath, false)
+  if (!web) return
+  const { digest, manifest, theme, stage, activityPages = {} } = web
+  const activityHtml = new Map<string, Buffer>()
+  for (const { html } of Object.values(activityPages))
+    activityHtml.set(html, web.assets.get('/frontend/custom/' + html)!.bytes)
+  return { digest, manifest, theme, activityPages, activityHtml, ...(stage ? { stage } : {}) }
+}
+
 /** Only this pack's explicit frontend/ tree is served. Legacy token-bearing web/ pages are not loaded. */
 export async function loadPackWeb(packPath: string): Promise<PackWeb | undefined> {
+  return scanPackWeb(packPath, true)
+}
+
+async function scanPackWeb(packPath: string, snapshot: boolean): Promise<PackWeb | undefined> {
   const root = resolve(packPath, 'frontend')
   try {
     await lstat(root)
@@ -249,7 +269,7 @@ export async function loadPackWeb(packPath: string): Promise<PackWeb | undefined
   const packRoot = await realpath(resolve(packPath))
   if ((await lstat(root)).isSymbolicLink() || relative(packRoot, await realpath(root)) !== 'frontend')
     throw new Error('前端目录不能链接到世界包之外。')
-  const assets = new Map<string, PackWebAsset>()
+  const files = new Map<string, { file: string; size: number; ino: number; dev: number }>()
   let total = 0,
     count = 0
   const visit = async (directory: string): Promise<void> => {
@@ -269,20 +289,44 @@ export async function loadPackWeb(packPath: string): Promise<PackWeb | undefined
         (total += info.size) > FRONTEND_RESOURCE_LIMITS.totalBytes
       )
         throw new Error('前端资源超出限制：最多 2048 个文件、单文件 64 MiB、合计 512 MiB。')
-      const bytes = await readFile(file)
-      if (bytes.length !== info.size) throw new Error('前端文件在载入过程中变化。')
-      assets.set('/frontend/custom/' + path, { bytes, contentType: mime[extname(path).toLowerCase()]! })
+      files.set(path, { file, size: info.size, ino: info.ino, dev: info.dev })
     }
   }
   await visit(root)
+  const assets = new Map<string, PackWebAsset>()
+  const digestHash = createHash('sha256')
+  const block = Buffer.alloc(64 * 1024)
+  const metadata = new Set(['manifest.json', 'stage.json', 'activity-pages.json', 'components.json'])
+  const changed = () => new Error('前端文件在载入过程中变化。')
+  for (const path of [...files.keys()].sort()) {
+    const { file, size, ino, dev } = files.get(path)!
+    const key = '/frontend/custom/' + path
+    digestHash.update(JSON.stringify([key, size]))
+    // Validation only needs existence for media, styles, scripts and the custom index.
+    // Runtime keeps the bytes that were hashed; it must never reopen these paths to serve them.
+    const keep =
+      snapshot || metadata.has(path) || (path.startsWith('activities/') && path.toLowerCase().endsWith('.html'))
+    const bytes = Buffer.alloc(keep ? size : 0)
+    const handle = await open(file, 'r')
+    try {
+      const source = await handle.stat()
+      if (!source.isFile() || source.ino !== ino || source.dev !== dev || source.size !== size) throw changed()
+      for (let pos = 0; pos < size; ) {
+        const dest = keep ? bytes : block
+        const offset = keep ? pos : 0
+        const { bytesRead } = await handle.read(dest, offset, Math.min(size - pos, block.length), pos)
+        if (!bytesRead) throw changed()
+        digestHash.update(dest.subarray(offset, offset + bytesRead))
+        pos += bytesRead
+      }
+      if ((await handle.read(block, 0, 1, size)).bytesRead) throw changed()
+    } finally {
+      await handle.close()
+    }
+    assets.set(key, { bytes, contentType: mime[extname(path).toLowerCase()]! })
+  }
   const entry = assets.get('/frontend/custom/index.html'),
     source = assets.get('/frontend/custom/manifest.json')
-  const digestHash = createHash('sha256')
-  for (const path of [...assets.keys()].sort()) {
-    const asset = assets.get(path)!
-    digestHash.update(JSON.stringify([path, asset.bytes.length]))
-    digestHash.update(asset.bytes)
-  }
   const digest = digestHash.digest('hex')
   const staging = assets.get('/frontend/custom/stage.json'),
     stage =
