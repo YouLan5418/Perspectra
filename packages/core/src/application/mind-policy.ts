@@ -179,7 +179,11 @@ function policies(events: readonly StoredWorldEvent[]) {
 
 // The grant follows the original upsert even after retirement. Revoking it hides the id
 // from future prompts without removing the permanent tombstone from the policy fold.
-function visiblePolicies({ store, address }: BranchInput, events: readonly StoredWorldEvent[], actorId: CharacterId) {
+export function visiblePolicies(
+  { store, address }: BranchInput,
+  events: readonly StoredWorldEvent[],
+  actorId: CharacterId,
+) {
   const habits = policies(events).get(actorId)
   if (!habits) return []
   const revoked = store.revokedSources(address, events.at(-1)!.seq)
@@ -263,7 +267,11 @@ function validText(value: unknown): value is string {
 }
 
 // Limit only the private reflection prompt. Execution and version checks use the full policy fold.
-function habitWindow(visible: ReturnType<typeof visiblePolicies>, reflectionIndex: number) {
+function habitWindow(
+  visible: ReturnType<typeof visiblePolicies>,
+  reflectionIndex: number,
+  reviewedAt: ReadonlyMap<string, number>,
+) {
   const limit = 20
   if (visible.length <= limit) return visible
   const recent = [...visible].sort(([, a], [, b]) => b.sourceSeq - a.sourceSeq)
@@ -273,10 +281,13 @@ function habitWindow(visible: ReturnType<typeof visiblePolicies>, reflectionInde
   const retiredCount = Math.min(retired.length, Math.max(4, limit - active.length))
   const activeCount = limit - retiredCount
   if (active.length > activeCount) {
-    // Rotate relative to the recent end. Counting from the oldest can pin the same
-    // four grants when every reflection adds a full batch.
+    // Prefer grants the last committed windows did not show. A fixed step in
+    // insertion order can stay pinned when a full batch arrives each time.
     const rotating = 4
-    const older = active.splice(activeCount - rotating)
+    const last = (policy: Policy) => reviewedAt.get('event:' + policy.sourceSeq) ?? 0
+    const older = active
+      .splice(activeCount - rotating)
+      .sort(([, a], [, b]) => last(a) - last(b) || a.sourceSeq - b.sourceSeq)
     for (let i = 0; i < rotating; i++) active.push(older[(reflectionIndex * rotating + i) % older.length]!)
   }
   const selected = new Set([...active, ...retired.slice(0, retiredCount)])
@@ -284,13 +295,13 @@ function habitWindow(visible: ReturnType<typeof visiblePolicies>, reflectionInde
 }
 
 export function reflectionHabits(
-  input: BranchInput,
+  policies: ReturnType<typeof visiblePolicies>,
   events: readonly StoredWorldEvent[],
-  actorId: CharacterId,
   reflectionIndex: number,
+  reviewedAt: ReadonlyMap<string, number>,
 ) {
   // Render and bind exactly the same grants in their original order.
-  const visible = habitWindow(visiblePolicies(input, events, actorId), reflectionIndex)
+  const visible = habitWindow(policies, reflectionIndex, reviewedAt)
   return {
     activeHabits: activeSummaries(visible),
     retiredHabitIds: visible.flatMap(([habitId, policy]) => (policy.status === 'retired' ? [habitId] : [])),

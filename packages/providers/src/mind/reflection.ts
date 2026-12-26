@@ -170,6 +170,7 @@ function reviewWindow(
   records: readonly CognitionProjectionRecord[],
   evidence: readonly { excerpt: string }[],
   reflectionIndex: number,
+  reviewedAt?: ReadonlyMap<string, number>,
 ) {
   const limit = 20
   const recent = records
@@ -197,7 +198,9 @@ function reviewWindow(
       selected.add(record)
     if (selected.size === 3) break
   }
-  selected.add(older[older.length - 1 - (reflectionIndex % older.length)]!)
+  const last = (record: CognitionProjectionRecord) => reviewedAt?.get(record.sourceRef.sourceId) ?? 0
+  older.sort((a, b) => last(a) - last(b) || a.validFromSeq - b.validFromSeq)
+  selected.add(older[reflectionIndex % older.length]!)
   for (const record of recent) {
     if (selected.size === limit) break
     selected.add(record)
@@ -216,6 +219,7 @@ function prepare(input: {
   anchors: readonly number[]
   records: readonly CognitionProjectionRecord[]
   reflectionIndex?: number
+  reviewedAt?: ReadonlyMap<string, number>
   activeHabits: readonly { habitId: string; version: number; summary: string }[]
   retiredHabitIds: readonly string[]
   automaticHabits: boolean
@@ -225,7 +229,7 @@ function prepare(input: {
   if (!selected.length) return
   const evidence = selected.map(({ row, excerpt }) => ({ seq: row.seq, id: row.id, kind: row.kind, excerpt }))
   const truncate = (value: WorldJsonValue, length: number) => [...JSON.stringify(value)].slice(0, length).join('')
-  const current = reviewWindow(records, evidence, input.reflectionIndex ?? 0)
+  const current = reviewWindow(records, evidence, input.reflectionIndex ?? 0, input.reviewedAt)
   const targetsByEvidence = new Map(
     selected.map(({ row, excerpt }) => [row.seq, participants(row, excerpt, characters, id)]),
   )
