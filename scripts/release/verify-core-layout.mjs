@@ -1,13 +1,15 @@
+import { verifyOffline } from './offline-model.mjs'
 import { writeFixture } from '../../tests/fixtures/world-source.ts'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { build } from 'esbuild'
 import { cp, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { backendBundleOptions } from '../build/backend-bundle-options.ts'
 import { copyMemoryAssets, copyMemoryRuntime } from '../build/copy-memory-runtime.mjs'
 
+await mkdir(resolve('.tmp'), { recursive: true })
 const repository = resolve('.'),
   evidenceDirectory = await mkdtemp(resolve('.tmp/core-layout-')),
   runtime = join(evidenceDirectory, 'runtime'),
@@ -21,7 +23,7 @@ import assert from 'node:assert/strict'
 import { Worker } from 'node:worker_threads'
 import { createCoreWorker, coreE5WorkerEntry } from '@perspectra/memory-core'
 const scope = { worldAddress: { tenantId: 'layout', worldId: 'layout', branchId: 'main' }, characterId: 'character:layout', asOfWorldSeq: 0 }
-const core = createCoreWorker({ HCW_HINDSIGHT_ONNX_DIR: process.env.HCW_HINDSIGHT_ONNX_DIR })
+const core = createCoreWorker({ HCW_HINDSIGHT_ONNX_DIR: process.env.HCW_HINDSIGHT_ONNX_DIR, HCW_LOCAL_ENDPOINT: process.env.HCW_LOCAL_ENDPOINT })
 let coreResult
 try {
   coreResult = await core.run({ operation: 'reproject', archive: { scope, sources: [], facts: [], episodes: [], observations: [] } }, AbortSignal.timeout(30000))
@@ -89,7 +91,7 @@ await cp(bundledProbe, join(runtime, 'core-layout-probe.mjs'))
 const sourceProbe = join(evidenceDirectory, 'core-layout-probe.mjs')
 await writeFile(sourceProbe, probeSource)
 
-function environment(runtimeRoot, assetDirectory) {
+function environment(runtimeRoot, assetDirectory, endpoint) {
   const env = { ...process.env }
   for (const name of [
     'PERSPECTRA_RUNTIME_ROOT',
@@ -116,33 +118,39 @@ function environment(runtimeRoot, assetDirectory) {
     delete env[name]
   env.HCW_HINDSIGHT_ONNX_DIR = assetDirectory
   env.PERSPECTRA_ROLE_MODELS = ''
-  env.PERSPECTRA_MODEL_ENDPOINT = 'http://127.0.0.1:9/v1/chat/completions'
+  env.PERSPECTRA_MODEL_ENDPOINT = endpoint
+  env.HCW_LOCAL_ENDPOINT = endpoint
   env.PERSPECTRA_MODEL = 'offline-layout-check'
   env.PERSPECTRA_MODEL_API_KEY = ''
   if (runtimeRoot) env.PERSPECTRA_RUNTIME_ROOT = runtimeRoot
   return env
 }
 
-function runWorkerProbe(name, entry, args, cwd, env) {
-  const result = spawnSync(process.execPath, [...args, entry], {
+// Keep the event loop free so even an unexpected Worker request is counted and rejected immediately.
+async function runWorkerProbe(name, entry, args, cwd, env) {
+  const child = spawn(process.execPath, [...args, entry], {
     cwd,
     env,
-    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
     timeout: 90_000,
     windowsHide: true,
   })
-  if (result.error) throw result.error
-  if (result.status !== 0) throw new Error(`${name} Node worker probe failed: ${result.stderr || result.stdout}`)
-  return JSON.parse(result.stdout.trim())
+  let stdout = '',
+    stderr = ''
+  child.stdout.setEncoding('utf8').on('data', chunk => (stdout += chunk))
+  child.stderr.setEncoding('utf8').on('data', chunk => (stderr += chunk))
+  const [code, signal] = await once(child, 'close')
+  if (code !== 0) throw new Error(`${name} Node worker probe failed (${code ?? signal}): ${stderr || stdout}`)
+  return JSON.parse(stdout.trim())
 }
 
-async function startHost(name, entry, args, cwd, runtimeRoot, assetDirectory) {
+async function startHost(name, entry, args, cwd, env) {
   const child = spawn(
     process.execPath,
     [...args, entry, '--pack', pack, '--data-dir', join(evidenceDirectory, name + '-world')],
     {
       cwd,
-      env: environment(runtimeRoot, assetDirectory),
+      env,
       windowsHide: true,
       stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     },
@@ -222,30 +230,27 @@ const layouts = [
 
 const results = []
 for (const layout of layouts) {
-  const env = environment(layout.runtimeRoot, layout.assetDirectory),
-    worker = runWorkerProbe(layout.name, layout.probe, layout.probeArgs, layout.cwd, env),
-    started = await startHost(
-      layout.name,
-      layout.entry,
-      layout.args,
-      layout.cwd,
-      layout.runtimeRoot,
-      layout.assetDirectory,
-    )
-  try {
-    results.push({ layout: layout.name, ...worker, host: started.host })
-  } finally {
-    if (started.child.exitCode === null && started.child.signalCode === null) {
-      const exited = once(started.child, 'exit')
-      started.child.send({ type: 'shutdown' })
-      await exited
-    }
-  }
+  results.push(
+    await verifyOffline(async endpoint => {
+      const env = environment(layout.runtimeRoot, layout.assetDirectory, endpoint)
+      const worker = await runWorkerProbe(layout.name, layout.probe, layout.probeArgs, layout.cwd, env)
+      const started = await startHost(layout.name, layout.entry, layout.args, layout.cwd, env)
+      try {
+        return { layout: layout.name, ...worker, host: started.host }
+      } finally {
+        if (started.child.exitCode === null && started.child.signalCode === null) {
+          const exited = once(started.child, 'exit')
+          started.child.send({ type: 'shutdown' })
+          await exited
+        }
+      }
+    }),
+  )
 }
 
 const report = {
   defaultCoreHttp: results,
-  modelRequests: 0,
+  modelRequests: results.reduce((sum, layout) => sum + layout.modelRequests, 0),
   pythonRuntime: false,
   e5AssetsRevision: JSON.parse(await readFile('packages/memory-core/e5-assets.json', 'utf8')).revision,
   evidenceDirectory,
