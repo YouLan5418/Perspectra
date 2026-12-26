@@ -551,9 +551,11 @@ export class FrontendActions {
         if (request.operation === 'speak') {
           await checkRecipients(request.payload.addresseeIds as string[] | undefined)
           const speech = request.payload.text as string
-          // Preserve ordinary speech in the stored input, but keep slash-prefixed and enriched speech literal.
+          // Store ordinary speech verbatim. The command envelope also escapes tabs and line breaks
+          // that are valid in a line of dialogue but cannot appear in the raw input protocol.
           const text =
             speech.trimStart().startsWith('/') ||
+            /[\t\n]/u.test(speech) ||
             Object.hasOwn(request.payload, 'narration') ||
             Object.hasOwn(request.payload, 'scope')
               ? '/act speak ' + JSON.stringify(request.payload)
