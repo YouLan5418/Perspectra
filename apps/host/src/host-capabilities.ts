@@ -159,6 +159,7 @@ export class HostCapabilities extends Service implements CapabilityCatalog, Capa
       if (
         !/^[a-z][a-z0-9-]{0,40}$/u.test(name) ||
         !['read', 'external'].includes(method.effect) ||
+        (method.reservationOnly !== undefined && (method.effect !== 'external' || method.reservationOnly !== true)) ||
         method.arguments.type !== 'object' ||
         (method.timeoutMs !== undefined &&
           (!Number.isSafeInteger(method.timeoutMs) || method.timeoutMs < 100 || method.timeoutMs > 20_000))
@@ -266,7 +267,11 @@ export class CapabilitySession {
           )
         )
           throw new TypeError('Async receipts require a declared external method: ' + provider.id)
-        for (const policy of receiptPolicies.values()) receiptValidator(policy)
+        for (const policy of receiptPolicies.values()) {
+          if (provider.methods[policy.method]?.reservationOnly)
+            throw new TypeError('A reservation-only method cannot also accept async receipts: ' + provider.id)
+          receiptValidator(policy)
+        }
         const characters = [...(requirement.characters ?? [])]
         const receiptSource = { id: provider.id, version: provider.version, methods: receiptPolicies, characters }
         const isCommitted = world.isCommittedExternalAction
@@ -472,6 +477,7 @@ export class CapabilitySession {
       if (
         outcome &&
         ['completed', 'queued', 'rejected'].includes(outcome.completion) &&
+        !(spec.reservationOnly && outcome.completion === 'completed') &&
         (outcome.completion === 'rejected' ? outcome.data === null : checks.result(outcome.data)) &&
         Buffer.byteLength(JSON.stringify(outcome), 'utf8') <= 65_536
       )

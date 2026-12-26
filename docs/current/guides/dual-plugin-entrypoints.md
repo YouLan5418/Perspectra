@@ -90,6 +90,8 @@ export default function myPlugin(ctx) {
 
 `completion: 'completed'` 才把 data 交给包的完成裁定。`queued` 不执行作者完成裁定，只提交固定的自见排队说明，无数值变化。外部程序明确确认未执行时返回 `{ completion: "rejected", data: null }`，宿主反馈拒绝并允许下一次独立操作。取消、断线和响应无效仍走结果未知路径。
 
+如果原生方法只负责预留位置，且已核对原请求确实入队，可在该 `external` 方法声明 `reservationOnly: true`。返回 `queued` 时账本只结清预约这项写入。角色仍只收到排队说明，包的完成裁定不会执行。这个模式不能同时声明 `asyncReceipts`，也不接受 `completed`。需要等到设备执行后结算的普通异步方法应省略该字段。
+
 宿主先按原有操作 Schema、角色权限、可达性及活动 policy 做预检，再等待原生执行，最后经原有状态／物品校验提交。外部写先在现有写租约下持久记录动作意图；等待期间不持有 SQLite 写事务；状态变化、行动结果和授权观察仍原子提交。不能把远端返回对象直接当作全部世界事实。
 
 声明了 `activities` 的能力操作在 `prepare` 的 `world.activityId` 取得当前已获准活动的实例 ID，可用于绑定外部棋桌。宿主调用 provider 的 `invoke` 时可在第五个参数提供当前行动 ID，用于核对调用与已提交的个人观察。

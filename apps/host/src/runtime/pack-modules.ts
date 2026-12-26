@@ -735,21 +735,23 @@ export class PackModules {
         : undefined,
       expectedContext,
     )
-    if (ledger && reserved) {
-      if (outcome.completion !== 'queued') {
-        const terminal = {
-          actionId: actionId!,
-          outcome: outcome.completion === 'completed' ? 'applied' : 'not-executed',
-        }
-        ledger.acceptExternalTerminal(
-          address,
-          actionId!,
-          terminal,
-          hashWorldJson('external-action-terminal', terminal),
-          'invoke',
-          outcome.completion === 'completed' ? 'pending' : 'none',
-        )
+    // A reservation can be the entire external write. Preserve its queued presentation, including
+    // the ban on calling resolve, but don't wait for an execution receipt that will never exist.
+    const awaitingReceipt = outcome.completion === 'queued' && !installed?.spec.reservationOnly
+    if (ledger && reserved && !awaitingReceipt) {
+      const refused = outcome.completion === 'rejected'
+      const terminal = {
+        actionId: actionId!,
+        outcome: refused ? 'not-executed' : 'applied',
       }
+      ledger.acceptExternalTerminal(
+        address,
+        actionId!,
+        terminal,
+        hashWorldJson('external-action-terminal', terminal),
+        'invoke',
+        refused ? 'none' : 'pending',
+      )
     }
     // Construct both proofs here. Provider extras never become Host commit metadata.
     const stamp =
@@ -771,7 +773,7 @@ export class PackModules {
           : {
               completion: outcome.completion,
               data: outcome.data,
-              ...(stamp && outcome.completion === 'queued'
+              ...(stamp && awaitingReceipt
                 ? {
                     queueStamp: {
                       ...stamp,
@@ -780,7 +782,7 @@ export class PackModules {
                     },
                   }
                 : {}),
-              ...(stamp && outcome.completion === 'completed'
+              ...(stamp && !awaitingReceipt
                 ? {
                     completionStamp: { ...stamp, kind: 'host.completed-external-action/v1' as const },
                   }

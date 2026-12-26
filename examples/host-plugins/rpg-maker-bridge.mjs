@@ -20,6 +20,7 @@ export default async function rpgMakerBridge(ctx) {
         arguments: { type: 'object', additionalProperties: false, properties: { eventId: { type: 'integer', minimum: 1 } }, required: ['eventId'] },
         result: { type: 'object', additionalProperties: false, properties: { queued: { const: true }, eventId: { type: 'integer', minimum: 1 } }, required: ['queued', 'eventId'] },
         effect: 'external',
+        reservationOnly: true,
       },
     },
     async open(world, config) {
@@ -41,7 +42,7 @@ export default async function rpgMakerBridge(ctx) {
           if (method === 'observe') return { completion: 'completed', data: await bridge.observe(engineActor) }
           try {
             // This method completes the reservation only. MZ does not report the event's effects.
-            return { completion: 'completed', data: await bridge.queueCommonEvent(engineActor, args.eventId) }
+            return { completion: 'queued', data: await bridge.queueCommonEvent(engineActor, args.eventId) }
           } catch (error) {
             if (error instanceof RpgMakerPreflightRejection) return { completion: 'rejected', data: null }
             throw error

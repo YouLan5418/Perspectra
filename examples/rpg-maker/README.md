@@ -29,11 +29,11 @@ const result = await ctx.rpgMaker.queueCommonEvent(1, 2)
 - 游戏忙碌、队员不在场或事件不在白名单时，新版 MZ 会明确告知命令未入队；玩家解除限制后可以在同一世界重新操作。旧版只有错误码，不能证明命令未入队；断线、超时和执行中抛错也都保留“结果未知”，不会自动重发。断线时，与该连接绑定的角色请求会取消，重连后需发起新的请求。
 - `connected` 表示当前连接存在。断线和超时使未完成请求明确失败；不会自动重试可能已经被游戏接收的命令。
 
-底层服务仅供可信原生代码使用。包模块通过 `rpg-maker/observe`（空参数）及 `rpg-maker/queue-common-event`（`{eventId}`）调用。调用者由宿主绑定到 `config.actors` 中的 MZ 队员，模型不能用参数指定另一个队员。示例将观察提交为本人已确认的 `rm-view` 状态，不同步宿主地点、物品或 HP 真值。`queue-common-event` 的工作止于预约。MZ 预留公共事件后检查队列仍有待处理项，桥接核对请求和事件 ID。收到匹配的 `{ queued: true, eventId }` 时，Host 以 `completion: 'completed'` 结束本次预约。包模块只向发起者说明已预约、尚未确认执行，不发放奖励，也不改变角色数值。队列为空、回执不匹配或写入后抛错时，宿主保留未知结果，等待人工核对。
+底层服务仅供可信原生代码使用。包模块通过 `rpg-maker/observe`（空参数）及 `rpg-maker/queue-common-event`（`{eventId}`）调用。调用者由宿主绑定到 `config.actors` 中的 MZ 队员，模型不能用参数指定另一个队员。示例将观察提交为本人已确认的 `rm-view` 状态，不同步宿主地点、物品或 HP 真值。`queue-common-event` 的工作止于预约。MZ 预留公共事件后检查队列仍有待处理项，桥接核对请求和事件 ID。收到匹配的 `{ queued: true, eventId }` 时，桥接仍返回 `completion: 'queued'`。方法声明 `reservationOnly: true`，Host 仅对预约记账完成，向发起者说明已排队、尚未确认执行。不会调用包的完成裁定、发放奖励或改变角色数值。队列为空、回执不匹配或写入后抛错时，宿主保留未知结果，等待人工核对。
 
 ### 升级旧示例
 
-能力仍为 `rpg-maker@0.1.0`。请同时更新 Host 侧桥接及其 transport、MZ 工程的 `js/plugins/PerspectraBridge.js` 和世界包的 `plugins/rpg-maker.js`。旧包模块只会处理观察，遇到新版预约确认会拒绝裁定。包内容变更会影响已有实例的包哈希，请保留原包与存档，用更新后的包创建新实例验证。旧账本中未决的 `queued` 不会自动清除或重放，需先核对原游戏和对应账本，不能凭本次升级认定旧事件已执行或未执行。
+能力仍为 `rpg-maker@0.1.0`。请同时更新 Host、桥接及其 transport、MZ 工程的 `js/plugins/PerspectraBridge.js`。现有世界包的 `plugins/rpg-maker.js` 和配置可原样使用，无需改变包哈希。旧账本中未决的 `queued` 不会自动清除或重放，请核对原游戏和对应账本。升级无法证明旧事件已执行或未执行。
 
 连接后可调用 `await PerspectraBridge.requestCharacter(2)`，或插件命令“请求 AI 同伴行动”。宿主将队员映射回声明的 NPC，运行原有 CharacterTurn；角色可沉默或提出操作。返回仅含处理状态、调用数和玩家可见的新表达，不导出私有 Context。地图事件命令发起请求后立即返回，没有等待整个角色回合；若需等候或展示表达，请在作者逻辑中处理 Promise。请求不会把任意 MZ 变量或隐藏敌人注入角色知识。
 

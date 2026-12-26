@@ -5,6 +5,9 @@ export interface CapabilityMethod {
   readonly result: WorldJsonObject
   /** `external` for anything that can queue, write or change state outside Perspectra. */
   readonly effect: 'read' | 'external'
+  /** Native external method whose only effect is the reservation itself. A verified queued result
+   * settles the reservation without running a pack resolver. Cannot also declare async receipts. */
+  readonly reservationOnly?: true
   /** Time to receive an outcome (or fast queue acceptance), 100–20,000 ms. Defaults to 10 seconds. */
   readonly timeoutMs?: number
 }

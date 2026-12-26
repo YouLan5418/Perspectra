@@ -11,11 +11,7 @@ globalThis.packPlugin = {
   initialize(ids) { return { public: {}, characters: Object.fromEntries(ids.map(id => [id, { 'rm-view': {} }])) } },
   policy() { return { operations: ['observe', 'event'] } },
   prepare(_view, _actor, operation, args) { return operation === 'event' ? { eventId: args.eventId } : {} },
-  resolve(_truth, actorId, operation, args, _world, _target, result) {
-    if (operation === 'event') {
-      if (result?.queued !== true || result.eventId !== args.eventId) return { rejectReason: '没有收到匹配的公共事件预约确认。' }
-      return { changes: [], reveals: [], description: '已预约公共事件 ' + args.eventId + '，尚未确认执行。', audience: 'self' }
-    }
+  resolve(_truth, actorId, operation, _args, _world, _target, result) {
     if (operation !== 'observe' || result?.engine !== 'RPG Maker MZ') return { rejectReason: '没有收到可确认的游戏视图。' }
     return { changes: [{ holderId: actorId, key: 'rm-view', value: result }], reveals: [], description: '已确认本人当前可见的外部游戏视图。', audience: 'self' }
   },
