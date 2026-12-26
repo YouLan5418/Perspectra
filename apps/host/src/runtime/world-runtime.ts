@@ -232,6 +232,8 @@ import type {
 export interface WorldHostOptions extends Omit<ModelOptions, 'models' | 'playSettings'> {
   /** Opened as a regeneration candidate; told to plugins through WorldServices. */
   readonly candidate?: boolean
+  /** A candidate may be awaiting its first display before the owner has the instance. */
+  readonly candidateDisplaySignal?: AbortSignal
   readonly models: RuntimeRoleModels
   readonly playSettings?: PlaySettings
   readonly capabilities?: CapabilityCatalog
@@ -426,6 +428,7 @@ export class WorldHostCore implements HostRuntime {
   #knowledge!: KnowledgeInstance
   #knowledgeSource: import('@perspectra/sdk').KnowledgeSource | undefined
   #llm!: LlmInstance
+  readonly #displayAbort = new AbortController()
   /** The modules actually in force, which can differ from what was asked for when a scheduler falls back. */
   readonly #modulesInForce: Record<string, { id: string; version: string }[]> = {}
   #eventWakeWindow = false
@@ -2462,12 +2465,21 @@ export class WorldHostCore implements HostRuntime {
     clearTimeout(this.#prepareTimer)
     this.#roundHolds++
     this.#externalIdleAbort?.abort()
-    this.#memory?.holdInstallation?.()
+    try {
+      this.#memory?.holdInstallation?.()
+    } catch (error) {
+      this.#roundHolds--
+      this.#scheduleExternalIdle()
+      throw error
+    }
   }
   releaseCognition(): void {
     this.#roundHolds = Math.max(0, this.#roundHolds - 1)
-    this.#memory?.releaseInstallation?.()
-    this.#scheduleExternalIdle()
+    try {
+      this.#memory?.releaseInstallation?.()
+    } finally {
+      this.#scheduleExternalIdle()
+    }
   }
   #track(turn: ActivationTurn): ActivationTurn {
     return {
@@ -2495,6 +2507,11 @@ export class WorldHostCore implements HostRuntime {
   }
   beginPlayerInput() {
     return this.#offscene.beginInput()
+  }
+  /** Only permanent close or discarding a candidate may interrupt display across turns. */
+  abortForClose(): void {
+    this.#displayAbort.abort()
+    this.abortWork()
   }
   abortWork(nextPlayerInput = false): void {
     if (nextPlayerInput) this.#offscene.interrupt()
@@ -2744,6 +2761,7 @@ export class WorldHostCore implements HostRuntime {
 
   async #close(): Promise<void> {
     this.#closing = true
+    this.#displayAbort.abort()
     this.#offscene.clear()
     clearTimeout(this.#prepareTimer)
     if (this.#preparing) await this.#preparing
@@ -3453,7 +3471,12 @@ export class WorldHostCore implements HostRuntime {
       { id: provider.id, version: provider.version },
       ...(adapter ? [{ id: adapter.id, version: adapter.version }] : []),
     ]
-    this.#llm = guardedLlm(opened, provider.id, context, this.#reportPlugin)
+    const displaySignal = AbortSignal.any([
+      context.scope.signal,
+      this.#displayAbort.signal,
+      ...(this.#options.candidateDisplaySignal ? [this.#options.candidateDisplaySignal] : []),
+    ])
+    this.#llm = guardedLlm(opened, provider.id, context, this.#reportPlugin, displaySignal)
     if (transport) this.#model = transport.model
   }
 

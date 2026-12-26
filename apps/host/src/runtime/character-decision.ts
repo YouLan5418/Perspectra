@@ -323,6 +323,7 @@ export function guardedLlm(
   id: string,
   context: PluginCallContext,
   report: ReportPluginFailure,
+  displaySignal: AbortSignal = context.scope.signal,
 ): LlmInstance {
   const guarded = guard(context, id, report),
     prompt = (characterId: string) => {
@@ -353,7 +354,7 @@ export function guardedLlm(
     ...(display
       ? {
           display: <T>(view: T) =>
-            guarded<T>('display', 'gameplay', context.scope.signal, () => display<T>(structuredClone(view))),
+            guarded<T>('display', 'gameplay', displaySignal, () => display<T>(structuredClone(view))),
         }
       : {}),
     ...(dispatch
