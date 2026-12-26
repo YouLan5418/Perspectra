@@ -150,11 +150,6 @@ export class AutonomyRuntime {
         .filter(e => e.eventType === 'activity.updated')
         .map(e => [String(object(e.data).actionId), object(e.data)]),
     )
-    const managementTransactions = new Set(
-      events
-        .filter(e => e.eventType === 'activity.updated' && management.has(String(object(e.data).operation)))
-        .map(e => e.transactionId),
-    )
     const authority = new Map<string, WorldJsonObject>()
     const parameters = (event: StoredWorldEvent): WorldJsonObject => {
       let record = authority.get(event.transactionId)
@@ -177,7 +172,8 @@ export class AutonomyRuntime {
     }
     const records: AutonomyAction[] = actions.flatMap<AutonomyAction>(event => {
       if (pause(event)) return [{ transactionId: event.transactionId, seq: event.seq, pause: true }]
-      if (managementTransactions.has(event.transactionId)) return []
+      // A single transaction may finish a normal operation and start a successor.
+      // Match the update belonging to this specific player action before filtering management.
       const data = object(event.data),
         update = activity.get(String(data.actionId)),
         operation = update?.operation
