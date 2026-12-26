@@ -350,3 +350,48 @@ fn main() {
             }
         });
 }
+
+#[cfg(test)]
+mod bridge_timeout_tests {
+    use super::*;
+
+    fn fixture(reply: &str) -> Bridge {
+        let mut command = Command::new("node");
+        command.args(["-e", reply])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        #[cfg(windows)]
+        command.creation_flags(0x08000000);
+        let mut child = command.spawn().unwrap();
+        let input = child.stdin.take().unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        Bridge {
+            disconnected: false,
+            root: std::path::PathBuf::new(),
+            child,
+            input,
+            output,
+            #[cfg(windows)]
+            job: unsafe {
+                windows_sys::Win32::System::JobObjects::CreateJobObjectW(std::ptr::null(), std::ptr::null()) as isize
+            },
+        }
+    }
+
+    #[test]
+    fn a_late_editor_close_reply_cannot_report_success_or_serve_a_later_request() {
+        let mut bridge = fixture(r#"process.stdin.once('data', () => {
+            setTimeout(() => console.log(JSON.stringify({ok:true,result:"late"})), 8000)
+        })"#);
+        let result = bridge.request(json!({"operation": "editor-close"}));
+        assert!(result.unwrap_err().contains("结果未知"));
+        assert!(bridge.disconnected);
+    }
+
+    #[test]
+    fn a_broken_reply_leaves_the_operation_outcome_unknown() {
+        let mut bridge = fixture("process.stdin.once('data', () => process.exit(0))");
+        let result = bridge.request(json!({"operation": "preferences"}));
+        assert!(result.unwrap_err().contains("结果未知"));
+        assert!(bridge.disconnected);
+    }
+}
