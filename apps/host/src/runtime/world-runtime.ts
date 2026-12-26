@@ -47,6 +47,7 @@ import { loadKnowledgeSource } from './knowledge-source.ts'
 import {
   addressPriority,
   assembleRoleplay,
+  composeModelChannel,
   officialPolicies,
   officialWorldOrder,
   type WorldComposition,
@@ -89,6 +90,8 @@ import {
   CharacterTurn,
   ExecutionModelAccount,
   withDecisionObservation,
+  withActivationObservation,
+  canActivateCharacter,
   mindProjection,
   CharacterLoopError,
   characterVisibleItems,
@@ -463,9 +466,21 @@ export class WorldHostCore implements HostRuntime {
       !this.#gameplay.activity?.current()?.game.active
     )
   }
+  // A pending observation is still valid, but an idle timer cannot reduce the same
+  // oversized prompt. Allow a new decision after player input, refresh or remount.
+  readonly #capacityBlocked = new Set<string>()
+  #wakeReady(wake: EventWake): boolean {
+    return (
+      !this.#capacityBlocked.has(wake.recipient) &&
+      canActivateCharacter(
+        this.#refreshAvailability.get(this.#address, brandId(wake.recipient, 'CharacterId'))?.state,
+        this.#entities.runtimePolicy.npcInitialAvailability,
+      )
+    )
+  }
   #scheduleExternalIdle(): void {
     if (!this.#idleExternalAllowed()) return
-    const eligible = this.#worldEvents?.eligibleIdleWakes()
+    const eligible = this.#worldEvents?.eligibleIdleWakes().filter(wake => this.#wakeReady(wake))
     if (!eligible?.length) return
     const now = Date.now()
     const earliestRole = eligible.reduce(
@@ -496,7 +511,9 @@ export class WorldHostCore implements HostRuntime {
     const now = Date.now()
     const wake =
       this.#lastExternalIdle + 2000 <= now
-        ? service.eligibleIdleWakes().find(w => (this.#externalRoleCooldowns.get(w.recipient) ?? 0) <= now)
+        ? service
+            .eligibleIdleWakes()
+            .find(w => (this.#externalRoleCooldowns.get(w.recipient) ?? 0) <= now && this.#wakeReady(w))
         : undefined
     if (!wake) return this.#scheduleExternalIdle()
     const path = resolve(this.#dataDirectory, 'world.sqlite')
@@ -1683,6 +1700,7 @@ export class WorldHostCore implements HostRuntime {
     this.#error = false
     this.#notice = ''
     this.#activationCycle = undefined
+    this.#capacityBlocked.clear()
     const base = idempotencyKey ?? (inActivity ? randomUUID() : `web-playtest:${randomUUID()}`)
     let compositeStart: number | undefined
     let failed = false
@@ -2664,6 +2682,21 @@ export class WorldHostCore implements HostRuntime {
     if (this.#savingNode || this.#closing) throw new HostBusyError('正在保存节点。')
     if (!this.#memory?.startRefresh) throw new TypeError('本次运行没有开启 Core 记忆。')
     this.#memory.startRefresh(this.#characterIds)
+    if (this.#capacityBlocked.size && this.#memory.waitForBackground) {
+      void this.#memory
+        .waitForBackground()
+        .then(() => {
+          if (this.#closing) return
+          this.#capacityBlocked.clear()
+          this.#scheduleExternalIdle()
+        })
+        .catch(error =>
+          console.warn(
+            '[external idle] memory refresh did not resume wakeups:',
+            error instanceof Error ? error.name : 'error',
+          ),
+        )
+    }
     this.#notice = '长期记忆已开始后台整理，可以继续游玩。'
     return this.state()
   }
@@ -3115,40 +3148,44 @@ export class WorldHostCore implements HostRuntime {
     const activate: Parameters<ExecutionCycleControl['activate']>[1] = async (signal, onProgress) => {
       if (!(await service.markWake(path, wake.key, 'claimed', signal, claim)))
         return { status: 'inactive', calls: 0, controlledCommitted: false, publicationCommitted: false }
-      let attempts = 0
+      const account = new ExecutionModelAccount()
+      let reservations = 0
       let effect = false
       let completed = false
       try {
         signal.throwIfAborted()
-        const result = await this.#track(turn()).run(id, {
-          signal,
-          maxCalls: 2,
-          maxModelCalls: 2,
-          ...(idle && { publicationOnly: true }),
-          focusObservationSeq: wake.observationSeq,
-          beforeModelCall: () => {
-            if (attempts >= 2) throw new Error('event decision model call limit')
-            attempts++
-          },
-          onProgress: value => {
-            effect ||= value.controlledCommitted || value.publicationCommitted
-            onProgress(value)
-          },
-          onCommitted: () => {
-            effect = true
-          },
-        })
+        const result = await withActivationObservation(account, () =>
+          this.#track(turn()).run(id, {
+            signal,
+            maxCalls: 2,
+            maxModelCalls: 2,
+            ...(idle && { publicationOnly: true }),
+            focusObservationSeq: wake.observationSeq,
+            beforeModelCall: () => {
+              if (reservations >= 2) throw new Error('event decision model call limit')
+              reservations++
+            },
+            onProgress: value => {
+              effect ||= value.controlledCommitted || value.publicationCommitted
+              onProgress(value)
+            },
+            onCommitted: () => {
+              effect = true
+            },
+          }),
+        )
         effect ||= result.controlledCommitted || result.publicationCommitted || Boolean(result.mindOpsCommitted)
         completed =
           result.status === 'abstained' ||
           (idle ? result.publicationCommitted : result.status === 'published' || result.controlledCommitted)
-        if (!completed && (effect || attempts > 0))
+        if (!completed && (effect || !account.confirmsNoDispatch(reservations)))
           console.warn('[worldEvents] unconfirmed character decision; automatic retry withheld')
         return result
       } finally {
         // A failed claim acknowledgement is already outside this block. Never requeue
         // uncertain dispatches, committed effects or a failed completion acknowledgement.
-        if (completed || (!attempts && !effect)) {
+        if (completed || (!effect && account.confirmsNoDispatch(reservations))) {
+          if (!completed && reservations > 0) this.#capacityBlocked.add(wake.recipient)
           await this.#application.yieldWriter(this.#address)
           await service.markWake(path, wake.key, completed ? 'completed' : 'pending', AbortSignal.timeout(5000), claim)
         }
@@ -3185,7 +3222,8 @@ export class WorldHostCore implements HostRuntime {
           const id = brandId(wake.recipient, 'CharacterId')
           const active = this.#gameplay.activity?.current()
           if (active?.game.active && active.participants.includes(id)) continue
-          if (currentCharacterLifecycle(store.readEvents(this.#address), id) !== 'active') continue
+          if (!this.#wakeReady(wake) || currentCharacterLifecycle(store.readEvents(this.#address), id) !== 'active')
+            continue
           reserved++
           const activation = await this.#activateEventWake(control, service, path, wake, turn, false)
           if (
@@ -3575,6 +3613,11 @@ export class WorldHostCore implements HostRuntime {
           recordExecutionModelObservation({
             ...(observation.invalidUsage ? { invalidUsage: true } : {}),
             ...(observation.httpAttempts === 0 ? { httpAttempts: 0 } : {}),
+            ...(!adapter &&
+            this.#options.composition?.modelChannel === composeModelChannel &&
+            observation.preflightLimit
+              ? { capacityRejected: true }
+              : {}),
             ...(observation.usageReported && observation.usage ? { usage: observation.usage } : {}),
           })
           this.#providerCalls++

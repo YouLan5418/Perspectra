@@ -29,6 +29,8 @@ export interface ModelExecutionObservation {
   readonly logicalDecision?: boolean
   readonly invalidUsage?: boolean
   readonly httpAttempts?: number
+  /** Positive evidence from local request validation, never inferred from a missing response. */
+  readonly capacityRejected?: boolean
   readonly usage?: Tokens
 }
 
@@ -38,6 +40,7 @@ export class ExecutionModelAccount {
   #invalidUsageReports = 0
   #sends = 0
   #transparent = 0
+  #capacityRejected = 0
   #attempts = 0
   #retries = 0
   #usageReported = 0
@@ -62,6 +65,7 @@ export class ExecutionModelAccount {
       observation.httpAttempts >= 0
     ) {
       this.#transparent++
+      if (observation.capacityRejected && observation.httpAttempts === 0) this.#capacityRejected++
       this.#attempts += observation.httpAttempts
       this.#retries += Math.max(0, observation.httpAttempts - 1)
     }
@@ -76,6 +80,17 @@ export class ExecutionModelAccount {
         if (value !== undefined) this.#tokens[key] = (this.#tokens[key] ?? 0) + value
       }
     }
+  }
+
+  /** No dispatch, or a local rejection for every reserved send in the whole activation.
+   * Missing reports and earlier attempts are deliberately inconclusive. */
+  confirmsNoDispatch(reservations: number): boolean {
+    return (
+      this.#attempts === 0 &&
+      reservations === this.#sends &&
+      this.#transparent === this.#sends &&
+      this.#capacityRejected === this.#sends
+    )
   }
 
   snapshot(): CycleModelUsage {
@@ -102,6 +117,11 @@ export function withExecutionObservation<T>(account: ExecutionModelAccount, work
 /** Mirror the same sends, attempts and usage into the selected decision, including repairs. */
 export function withDecisionObservation<T>(account: ExecutionModelAccount, work: () => T): T {
   account.report({ logicalDecision: true })
+  return withActivationObservation(account, work)
+}
+
+/** Mirror a complete activation, across separate decisions, without losing the cycle counters. */
+export function withActivationObservation<T>(account: ExecutionModelAccount, work: () => T): T {
   return observation.run([...(observation.getStore() ?? []), account], work)
 }
 

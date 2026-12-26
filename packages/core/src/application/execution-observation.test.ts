@@ -1,6 +1,32 @@
 import { expect, it } from 'vitest'
 import { ExecutionModelAccount } from './execution-observation.ts'
 
+it('requires affirmative local evidence for every reservation before a wake can retry', () => {
+  const account = new ExecutionModelAccount()
+  expect(account.confirmsNoDispatch(0)).toBe(true)
+  const local = { httpAttempts: 0, capacityRejected: true }
+  account.send()
+  expect(account.confirmsNoDispatch(1)).toBe(false)
+  account.report(local)
+  expect(account.confirmsNoDispatch(1)).toBe(true)
+  expect(account.confirmsNoDispatch(2)).toBe(false)
+  account.send()
+  account.report(local)
+  expect(account.confirmsNoDispatch(2)).toBe(true)
+  account.send()
+  account.report({ httpAttempts: 0 })
+  expect(account.confirmsNoDispatch(3)).toBe(false)
+  account.send()
+  account.report(local)
+  expect(account.confirmsNoDispatch(4)).toBe(false)
+  const prior = new ExecutionModelAccount()
+  prior.send()
+  prior.attempt(1)
+  prior.send()
+  prior.report(local)
+  expect(prior.confirmsNoDispatch(2)).toBe(false)
+})
+
 it('aggregates valid per-send cache splits and excludes a whole invalid report before summing', () => {
   const account = new ExecutionModelAccount()
   account.report({ logicalDecision: true })
