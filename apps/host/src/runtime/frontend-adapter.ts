@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { projectPlayerHistory } from './player-readout.ts'
 import { canonicalizeWorldJson, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import type { PlayerView, FrontendActionRequest } from '@perspectra/frontend'
 import { WAIT_ACTION, type HostState, type HostAction, type HostRuntime } from './http-server.ts'
@@ -421,18 +422,7 @@ export function projectPlayerView(state: HostState): PlayerView {
       : {}),
     items: (state.items ?? []).map(item => ({ ...item })),
     ...(state.messages?.length ? { messages: state.messages } : {}),
-    history: state.transcript.map(line => ({
-      seq: line.seq,
-      speaker: line.speaker,
-      ...(line.speakerId === undefined ? {} : { speakerId: line.speakerId }),
-      text: line.text,
-      player: line.player,
-      ...(line.interactionReceipt && { interactionReceipt: true as const }),
-      ...(line.sceneNotice && { sceneNotice: true as const }),
-      ...(line.sceneSpeech && { sceneSpeech: true as const }),
-      ...(line.segments === undefined ? {} : { segments: line.segments }),
-      ...(line.pause ? { pause: true as const } : {}),
-    })),
+    history: projectPlayerHistory(state.transcript),
     actions,
   }
 }

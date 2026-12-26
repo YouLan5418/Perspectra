@@ -181,13 +181,8 @@ import {
   type HostState,
   type PlayerLine,
 } from './http-server.ts'
-import {
-  activityTransitionReceipts,
-  modelCharacters,
-  playerMessages,
-  playerTranscript,
-  SceneClock,
-} from './player-transcript.ts'
+import { PlayerReadout } from './player-readout.ts'
+import { modelCharacters, playerMessages, playerTranscript, SceneClock } from './player-transcript.ts'
 import { DEFAULT_RUNTIME_TUNING, type RuntimeTuning } from './runtime-tuning.ts'
 import { eventWakeupsPerWindow, WorldEventRuntime } from './world-events.ts'
 import { PackModules } from './pack-modules.ts'
@@ -830,7 +825,7 @@ export class WorldHostCore implements HostRuntime {
   readonly #playSettings: PlaySettings
   readonly #tuning: RuntimeTuning
   #sceneClock = new SceneClock()
-  #readout: { last: StoredWorldEvent; observations: CharacterView['observations'] } | undefined
+  readonly #readout = new PlayerReadout()
   #transcript: HostState['transcript'] = []
   #messages: NonNullable<HostState['messages']> = []
   #boardChoices: NonNullable<HostState['boardChoices']> = []
@@ -3899,42 +3894,31 @@ export class WorldHostCore implements HostRuntime {
     const items = this.#visibleItems(events, observers)
     const held = new Set(items.filter(item => item.where === 'held').map(item => item.id))
     const custody = new Map<string, { seq: number; pickup: boolean }>()
-    const prior = this.#readout
-    const last = events.at(-1)
-    const eligible = !held.size && !this.#llm.display && last && Object.isFrozen(last)
-    let append = !!(eligible && prior && events[prior.last.seq - 1] === prior.last)
-    const added: CharacterView['observations'][number][] = []
-    if (append && prior) {
-      let matched = 0
-      for (const row of view.observations) {
-        if (row.sourceSeq > prior.last.seq) added.push(row)
-        else if (prior.observations[matched++] !== row) {
-          append = false
-          break
-        }
-      }
-      if (matched !== prior.observations.length) append = false
-    }
-    const tail = append && prior ? events.slice(prior.last.seq) : events
-    const receipts = activityTransitionReceipts(tail)
-    if (receipts.size) append = false
+    const update = this.#readout.prepare(view, events, !held.size && !this.#llm.display)
     const transcript = playerTranscript(
-      append ? { characterId: view.characterId, observations: added } : view,
+      update.view,
       this.#names,
       this.#playerId,
       {
         entityNames: this.#entityNames,
         locationNames: this.#locationNames,
-        activityTransitionReceipts: receipts,
+        ...update.labels,
       },
       (id, seq, pickup) => {
         if (held.has(id) && seq > (custody.get(id)?.seq ?? -1)) custody.set(id, { seq, pickup })
       },
     )
-    const lines = this.#withPauses(transcript, append ? tail : events)
-    if (!append || lines.length) this.#transcript = Object.freeze(append ? [...this.#transcript, ...lines] : lines)
-    this.#readout = eligible && !receipts.size ? { last, observations: view.observations } : undefined
-    this.#messages = this.#gameplay.communication ? playerMessages(view, this.#names, this.#playerId, events) : []
+    const lines = this.#withPauses(transcript, update.tail)
+    this.#messages = this.#gameplay.communication
+      ? playerMessages(
+          update.view,
+          this.#names,
+          this.#playerId,
+          update.tail,
+          update.append ? this.#messages : undefined,
+        )
+      : []
+    this.#transcript = update.publish(this.#transcript, lines)
     this.#items = items.map(item => {
       const result = custody.get(item.id)
       return result?.pickup ? { ...item, pickupResultSeq: result.seq } : item

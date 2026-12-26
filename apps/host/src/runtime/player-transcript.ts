@@ -45,6 +45,7 @@ export interface PlayerTranscriptLabels {
   readonly entityNames?: ReadonlyMap<string, string>
   readonly locationNames?: ReadonlyMap<string, string>
   readonly activityTransitionReceipts?: ReadonlyMap<string, string>
+  readonly onTransition?: (actionId: string) => void
 }
 
 const MAX_MAIL_ROWS = 256
@@ -166,6 +167,7 @@ export function playerTranscript(
         !speech &&
         typeof content.resultDescription === 'string'
       ) {
+        if (typeof envelope?.actionId === 'string') labels.onTransition?.(envelope.actionId)
         const text = content.resultDescription
         if (
           !text.trim() ||
