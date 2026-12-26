@@ -288,6 +288,25 @@ describe('World schema v22', () => {
     expect(names.filter(name => name.startsWith('world_reaction_'))).toEqual([])
     expect(names).toContain('external_action_intents')
     expect(names).toContain('external_action_circuit')
+    // These indexes are added on open after v22. Check each definition independently
+    // before comparing the original v21 authority schema against its unchanged digest.
+    const outboxIndexes = new Map([
+      [
+        'outbox_claimable',
+        "ON outbox(address_key, world_seq, delivery_id) WHERE delivery_status IN ('pending', 'inflight')",
+      ],
+      [
+        'outbox_session_active',
+        "ON outbox(address_key, session_id, world_seq, delivery_id) WHERE delivery_status IN ('pending', 'inflight', 'dead_letter')",
+      ],
+      ['outbox_unsettled_critical', "ON outbox(address_key) WHERE critical=1 AND delivery_status <> 'delivered'"],
+    ])
+    for (const [name, definition] of outboxIndexes) {
+      const index = raw
+        .prepare("SELECT sql FROM sqlite_schema WHERE type='index' AND tbl_name='outbox' AND name=?")
+        .get(name)
+      expect(String(index?.sql).replace(/\s+/g, ' ')).toBe('CREATE INDEX ' + name + ' ' + definition)
+    }
     expect(
       hashWorldJson(
         'world-sqlite-schema/v21',
@@ -295,6 +314,7 @@ describe('World schema v22', () => {
           row =>
             row.name !== 'player_input_jobs_active' &&
             row.name !== 'round_inbox_active' &&
+            !(row.type === 'index' && row.tableName === 'outbox' && outboxIndexes.has(String(row.name))) &&
             !String(row.name).startsWith('external_action_'),
         ),
       ),
@@ -347,6 +367,9 @@ describe('World schema v22', () => {
       backup.close()
     }
     expect(readPragmaInteger(migrated, 'user_version')).toBe(WORLD_SCHEMA_VERSION)
+    // The authority-only v15 fixture has no delivery tables. Index installation must
+    // neither require them nor create an unrelated new ledger.
+    expect(migrated.prepare("SELECT name FROM sqlite_schema WHERE tbl_name='outbox'").all()).toEqual([])
     expect({
       branches: migrated.prepare('SELECT * FROM branches').all(),
       rounds: migrated.prepare('SELECT * FROM round_commits').all(),
