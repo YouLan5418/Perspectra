@@ -20,6 +20,7 @@ import { RulebookRegistry } from '@perspectra/core/kernel'
 import { WorldEventRuntime } from '../../apps/host/src/runtime/world-events.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { FrontendActions, projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
+import { createHostServer } from '../../apps/host/src/runtime/http-server.ts'
 import { startCarrierGateway } from '../../apps/host/src/runtime/carrier-gateway.ts'
 import { CarrierDevices } from '../../apps/host/src/runtime/carrier-capabilities.ts'
 import { carrierClient } from '../support/carrier-client.ts'
@@ -1504,6 +1505,51 @@ it.each(['lost', 'partial', 'action-first', 'inline', 'refused'] as const)(
     expect(invocations).toBe(1)
   },
 )
+
+it('retains the authored local refusal for the Host while HTTP reports a pending device settlement', async () => {
+  let sent = 0
+  const f = await fixture({
+    provider: provider(async () => {
+      sent++
+      return { completion: 'completed', data: { confirmed: false } }
+    }),
+  })
+  const perform = vi.spyOn(f.runtime, 'perform')
+  const actions = new FrontendActions(f.runtime)
+  const entry = (await actions.view()).actions.find(row => row.label === '请求设备确认')!
+  const request = frontendActionRequest({
+    requestId: 'test:local',
+    actionId: 'test:pending',
+    operation: 'perform',
+    payload: { optionId: entry.id },
+  })
+  const token = randomBytes(32).toString('hex')
+  const server = createHostServer(f.runtime, token, undefined, undefined, { frontendActions: actions })
+  servers.push(server)
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
+  const url = 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/frontend-api/v1/action'
+  const headers = { 'x-playtest-token': token, 'content-type': 'application/json' }
+  const receipt = { committed: false, steps: [{ kind: 'action', status: 'unknown' }] }
+  for (let n = 0; n < 2; n++) {
+    const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(request) })
+    expect(response.status).toBe(500)
+    const answer = await response.json()
+    expect(answer).toMatchObject({
+      actionReceipt: { ...receipt, actionId: request.actionId },
+      retryable: false,
+      error: expect.stringContaining('本地结算尚未确认'),
+    })
+    expect(JSON.stringify(answer)).not.toContain('设备没有确认')
+    const query = await (await fetch(url + '?actionId=test:pending', { headers })).json()
+    expect(query).toMatchObject({ ...receipt, state: 'failed', failure: { retryable: false, message: answer.error } })
+  }
+  expect(sent).toBe(1)
+  expect(perform).toHaveBeenCalledTimes(1)
+  expect(f.runtime.externalActionLedger().at(-1)).toMatchObject({ settlement: 'pending', terminalSource: 'invoke' })
+  const direct = perform.mock.results[0]!.value
+  await expect(direct).rejects.toThrow('本地结算尚未确认')
+  await expect(direct).rejects.toThrow('设备没有确认')
+}, 30000)
 
 it('A28 never settles a lost queue from a different accepted status operation with the same key', async () => {
   const f = await fixture({
