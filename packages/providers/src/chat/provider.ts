@@ -450,6 +450,7 @@ interface Exchange {
   usageObserved?: boolean
   httpStatus?: number
   detail?: string
+  rejectedTools?: boolean
   notStreamed?: boolean
   stopped?: { reason: unknown }
 }
@@ -507,8 +508,14 @@ function observingFetch(
     exchange.notStreamed = false
     const response = await base(input, { ...init, redirect: 'error' })
     exchange.httpStatus = response.status
-    if (!response.ok) exchange.detail = (await response.clone().text()).slice(0, 512)
-    else if (!(response.headers.get('content-type') ?? '').includes('text/event-stream')) {
+    if (!response.ok) {
+      const detail = await response.clone().text()
+      exchange.detail = detail.slice(0, 512)
+      // A clipped JSON envelope is invalid. Classify it while the full body is
+      // available, keeping only the verdict and the existing diagnostic prefix.
+      if (response.status === 400 || response.status === 422)
+        exchange.rejectedTools = rejectsToolProtocol(detail.trimStart().startsWith('{') ? detail : exchange.detail)
+    } else if (!(response.headers.get('content-type') ?? '').includes('text/event-stream')) {
       exchange.notStreamed = true
       throw new ChatTransportError(NOT_STREAMED)
     }
@@ -622,7 +629,7 @@ function failure(message: AssistantMessage, exchange: Exchange): ChatTransportEr
     const detail = exchange.detail ?? message.errorMessage ?? ''
     // Requests always stream; a gateway that refuses the stream fields should say so in the player's language.
     const hint = status === 400 && /stream/i.test(detail) ? '（接口可能不支持流式响应或 stream_options）' : ''
-    const rejectedTools = (status === 400 || status === 422) && rejectsToolProtocol(detail)
+    const rejectedTools = (status === 400 || status === 422) && (exchange.rejectedTools ?? rejectsToolProtocol(detail))
     const Failure = rejectedTools ? ToolProtocolError : ChatTransportError
     return new Failure(`chat endpoint returned HTTP ${status}${hint}${detail ? `: ${detail.slice(0, 512)}` : ''}`)
   }
