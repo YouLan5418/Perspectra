@@ -17,6 +17,7 @@ import {
   shouldLoadHostPlugin,
   type HostPluginSettings,
 } from './host-plugin-settings.ts'
+import { satisfiesVersion } from './plugin-requirements.ts'
 import { readPluginManifest } from './plugin-manifest-file.ts'
 import {
   authoringRpgModules,
@@ -62,8 +63,12 @@ export async function resolvePackPlugins(pack: PackSelection, settingsInput: rea
     const enabled = discovered.filter(
       ({ manifest, setting }) => manifest?.id === requirement.id && shouldLoadHostPlugin(setting),
     )
-    if (!enabled.length || enabled.some(({ manifest }) => pluginSelectedForPack(manifest!, gameplayIds))) continue
-    const detail = requirement.id + ' 未在游戏包 plugins 中选用，requiresPlugins 仅声明依赖'
+    if (!enabled.length) continue
+    const selected = enabled.filter(({ manifest }) => pluginSelectedForPack(manifest!, gameplayIds))
+    if (selected.some(({ manifest }) => satisfiesVersion(manifest!.version, requirement.version))) continue
+    const detail = !selected.length
+      ? requirement.id + ' 未在游戏包 plugins 中选用，requiresPlugins 仅声明依赖'
+      : requirement.id + ' 的版本是 ' + selected[0]!.manifest!.version + '，需要 ' + requirement.version
     if (!requirement.optional) throw new TypeError(detail)
     notices.push(detail)
   }

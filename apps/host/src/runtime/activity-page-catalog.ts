@@ -1,10 +1,10 @@
 import { ActivityStateRules } from '../gameplay/activity-state.ts'
 import type { PackContent } from './pack-content.ts'
-import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
+import { compileWorldPackSource, type CompiledWorldPackV5, type PackPluginDescriptor } from '@perspectra/world-pack'
 import { authoringCatalog } from '../authoring-installation.ts'
 import { officialPackContent, readActivityDefinition } from '../official-pack-metadata.ts'
 import { loadActivitySource } from './activity-source.ts'
-import { inspectPackWeb, loadPackWeb } from './pack-frontend.ts'
+import { inspectPackWeb, loadPackWeb, type PackWebInspection } from './pack-frontend.ts'
 import type { ActivityPage } from './activity-pages.ts'
 
 import { readPageElements } from './activity-page-elements.ts'
@@ -47,10 +47,10 @@ export function readActivityMenus(root: string, pack: CompiledWorldPackV5, conte
   for (const menu of menus.values()) menu.destinations = destinations
   return menus
 }
-export async function packActivityCatalog(root: string) {
+export async function packActivityCatalog(root: string, catalog?: readonly PackPluginDescriptor[]) {
   const pack = await compileWorldPackSource(root, [])
   const { loadPackContent } = await import('./pack-content.ts')
-  const content = loadPackContent(root, pack, officialPackContent, await authoringCatalog(pack))
+  const content = loadPackContent(root, pack, officialPackContent, catalog ?? (await authoringCatalog(pack)))
   try {
     return readActivityMenus(root, pack, content)
   } finally {
@@ -77,10 +77,18 @@ export function checkPageOperations(
     for (const op of selected) if (op && !ids.has(op)) throw new TypeError('活动中找不到操作：' + op)
   }
 }
-// CLI authoring validation reads static frontend assets without instantiating gameplay.
 export const loadBoundFrontend = loadPackWeb
 export async function validateExportedPages(root: string) {
-  const frontend = await inspectPackWeb(root)
+  await validatePageBindings(root, await inspectPackWeb(root))
+}
+
+/** Check the exact inspected assets against the selected authoring catalog. A
+ * proposed edit can use a temporary source directory and an overlaid frontend. */
+export async function validatePageBindings(
+  root: string,
+  frontend: PackWebInspection | undefined,
+  catalog?: readonly PackPluginDescriptor[],
+) {
   if (!frontend) return
   const stage = frontend.stage
   if (stage && Object.keys(stage.characters).length) {
@@ -90,7 +98,7 @@ export async function validateExportedPages(root: string) {
   }
   const entries = Object.entries(frontend.activityPages ?? {})
   if (!entries.length && !stage?.autoplay) return
-  const menus = await packActivityCatalog(root)
+  const menus = await packActivityCatalog(root, catalog)
   if (
     stage?.autoplay &&
     !menus.get(stage.autoplay.activity)?.operations.some(op => op.id === 'activity:' + stage.autoplay!.operation)

@@ -46,7 +46,13 @@ try {
       catalog = await packValidationCatalog(source, settings)
     }
   }
-  if (args[1] && ['validate', 'compile', 'test'].includes(args[0] ?? '')) await inspectPackWeb(args[1])
+  if (args[1] && ['validate', 'compile', 'test'].includes(args[0] ?? '')) {
+    const frontend = await inspectPackWeb(args[1])
+    if (frontend) {
+      const { validatePageBindings } = await import('../runtime/activity-page-catalog.ts')
+      await validatePageBindings(args[1], frontend, catalog)
+    }
+  }
   if (args.length === 1 && (args[0] === '--version' || args[0] === 'version')) {
     process.stdout.write(
       `${Buffer.from(

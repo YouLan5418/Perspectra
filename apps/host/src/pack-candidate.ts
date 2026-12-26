@@ -4,6 +4,8 @@ import { dirname, join } from 'node:path'
 import { declaredSourceFiles, manifest, manifestFile, packPath } from './pack-source.ts'
 import type { HostPluginSettings } from './host-plugin-settings.ts'
 import { validateInstalledPack } from './pack-validation.ts'
+import { withAuthoringPlugins } from './authoring-installation.ts'
+import { validatePageBindings } from './runtime/activity-page-catalog.ts'
 import { inspectPackWeb } from './runtime/pack-frontend.ts'
 
 /** Resolve the edit against a complete snapshot, then validate and verify the same declared bytes. */
@@ -36,7 +38,8 @@ export async function validatePackCandidate<T extends readonly { file: string; t
     const overrides = new Map(
       edits.filter(edit => edit.file.startsWith('frontend/')).map(edit => [edit.file, Buffer.from(edit.text)]),
     )
-    await inspectPackWeb(root, overrides)
+    const frontend = await inspectPackWeb(root, overrides)
+    await withAuthoringPlugins(settings, () => validatePageBindings(stage, frontend))
     return {
       edits,
       verifySource() {
