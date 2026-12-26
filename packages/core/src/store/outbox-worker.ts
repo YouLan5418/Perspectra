@@ -18,6 +18,7 @@ import {
   worldAddressKey,
 } from '@perspectra/sdk/contracts'
 import { applyBranchQuarantine, type QuarantineResult } from './quarantine.ts'
+import type { SessionDeliveryAdapter } from './session-delivery.ts'
 import { openWorldDatabase } from './world-schema.ts'
 import { parseWorldJson, rollbackAndThrow, worldJsonText } from './sqlite.ts'
 
@@ -103,6 +104,13 @@ export class WorldOutbox {
             WHERE earlier.address_key = o.address_key AND earlier.session_id = o.session_id
               AND (earlier.world_seq < o.world_seq OR (earlier.world_seq = o.world_seq AND earlier.delivery_id < o.delivery_id))
               AND earlier.delivery_status IN ('pending', 'inflight', 'dead_letter')
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM outbox assigned
+            WHERE assigned.session_id = o.session_id
+              AND assigned.session_delivery_seq IS NOT NULL
+              AND assigned.delivery_status IN ('pending', 'inflight', 'dead_letter')
+              AND (o.session_delivery_seq IS NULL OR assigned.session_delivery_seq < o.session_delivery_seq)
           )
         ORDER BY o.world_seq, o.delivery_id LIMIT 1
       `,
@@ -364,7 +372,75 @@ export class WorldOutbox {
     }))
   }
 
+  /** Sequence numbers belong to a Session, not a branch. Check all its producers at mount and recovery. */
+  verifySession(
+    address: WorldAddress,
+    correlationId: string,
+    session: SessionDeliveryAdapter,
+    playerSessions: readonly SessionId[],
+  ) {
+    const report = session.verifyIntegrity(address, correlationId)
+    const sessions = new Set(playerSessions)
+    const local = this.#db
+      .prepare('SELECT DISTINCT session_id FROM outbox WHERE address_key = ?')
+      .all(worldAddressKey(address)) as { session_id: SessionId }[]
+    for (const row of local) sessions.add(row.session_id)
+    const bindings = new Map(session.deliveryBindings().map(binding => [binding.deliveryId, binding]))
+    const assigned = new Map<SessionId, number>()
+    const divergent = (message: string) =>
+      failWorld({
+        errorCode: 'SESSION_DELIVERY_DIVERGED',
+        category: 'integrity',
+        message,
+        retryable: false,
+        correlationId,
+        address,
+      })
+    const ids = JSON.stringify([...sessions])
+    for (const delivery of this.#readLedger(address, correlationId, ids)) {
+      const { deliveryId, sessionId, sessionDeliverySeq: seq } = delivery
+      if (seq !== null) {
+        if (seq !== (assigned.get(sessionId) ?? 0) + 1) divergent('World Outbox Session sequence is divergent')
+        assigned.set(sessionId, seq)
+      } else if (delivery.status !== 'pending') divergent('World Outbox delivery has no assigned sequence')
+      const binding = bindings.get(deliveryId)
+      // A committed receiver row may precede acknowledgement on the World side.
+      if (
+        binding
+          ? binding.sessionId !== sessionId ||
+            binding.sessionDeliverySeq !== seq ||
+            binding.payloadHash !== delivery.payloadHash
+          : delivery.status === 'delivered'
+      )
+        divergent('World Outbox and Session delivery bindings are divergent')
+      bindings.delete(deliveryId)
+    }
+    for (const row of bindings.values())
+      if (sessions.has(row.sessionId))
+        divergent('Session contains a delivery that is absent from the restored World Outbox')
+    const counters = this.#db
+      .prepare(
+        'SELECT session_id,next_delivery_seq FROM outbox_session_counters WHERE session_id IN (SELECT value FROM json_each(?))',
+      )
+      .all(ids) as { session_id: SessionId; next_delivery_seq: number }[]
+    for (const row of counters) {
+      if (row.next_delivery_seq !== (assigned.get(row.session_id) ?? 0) + 1)
+        divergent('World Outbox Session counter is divergent')
+      assigned.delete(row.session_id)
+    }
+    if (assigned.size) divergent('World Outbox Session counter is missing')
+    return report
+  }
+
   deliveryLedger(address: WorldAddress, correlationId: string): WorldDeliveryLedgerRecord[] {
+    return this.#readLedger(address, correlationId)
+  }
+
+  #readLedger(address: WorldAddress, correlationId: string, sessionIds?: string): WorldDeliveryLedgerRecord[] {
+    const scope =
+      sessionIds === undefined
+        ? 'o.address_key = ? ORDER BY o.world_seq, o.delivery_id'
+        : 'o.session_id IN (SELECT value FROM json_each(?)) ORDER BY o.session_id, o.session_delivery_seq'
     const rows = this.#db
       .prepare(
         `
@@ -372,10 +448,10 @@ export class WorldOutbox {
         r.delivery_id AS receipt_delivery_id, r.session_id AS receipt_session_id,
         r.session_delivery_seq AS receipt_delivery_seq, r.payload_hash AS receipt_payload_hash
       FROM outbox o LEFT JOIN outbox_delivery_receipts r ON r.delivery_id = o.delivery_id
-      WHERE o.address_key = ? ORDER BY o.world_seq, o.delivery_id
+      WHERE ${scope}
     `,
       )
-      .all(worldAddressKey(address)) as Array<{
+      .all(sessionIds ?? worldAddressKey(address)) as Array<{
       delivery_id: DeliveryId
       session_id: SessionId
       session_delivery_seq: number | null

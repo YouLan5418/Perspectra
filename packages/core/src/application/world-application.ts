@@ -362,6 +362,12 @@ export class WorldBranchComponentFactory implements BranchComponentFactory {
         : new AuthorizedSourceStore(this.options.memoryPath!, store.store, this.options.faultInjector)
       // Mount (including a restored branch) is the trust boundary, not each transient reader or lease.
       store.store.verifyBranchIntegrity(scope.address)
+      store.outbox.verifySession(
+        scope.address,
+        `session-runtime:${worldAddressKey(scope.address)}`,
+        store.session,
+        manifest.playerBindings.map(binding => binding.sessionId),
+      )
       if (cognitiveMemory) {
         for (const { characterId } of manifest.characters) cognitiveMemory.verifyIntegrity(scope.address, characterId)
       }

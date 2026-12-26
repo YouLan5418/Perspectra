@@ -261,7 +261,14 @@ describe('World schema v22', () => {
     expect(raw.prepare("SELECT sql FROM sqlite_schema WHERE name='round_inbox_active'").get()?.sql).toBe(
       "CREATE INDEX round_inbox_active ON round_inbox(address_key,inbox_seq) WHERE status IN ('pending','claimed')",
     )
+    expect(raw.prepare("SELECT sql FROM sqlite_schema WHERE name='outbox_unsettled_session'").get()?.sql).toBe(
+      "CREATE INDEX outbox_unsettled_session ON outbox(session_id,session_delivery_seq)\n      WHERE session_delivery_seq IS NOT NULL AND delivery_status IN ('pending','inflight','dead_letter')",
+    )
     for (const [sql, index] of [
+      [
+        "SELECT 1 FROM outbox WHERE session_id=? AND session_delivery_seq IS NOT NULL AND delivery_status IN ('pending','inflight','dead_letter')",
+        'outbox_unsettled_session',
+      ],
       [
         "SELECT 1 FROM round_inbox INDEXED BY round_inbox_active WHERE address_key=? AND status IN ('pending','claimed') ORDER BY inbox_seq LIMIT 1",
         'round_inbox_active',
@@ -295,6 +302,7 @@ describe('World schema v22', () => {
           row =>
             row.name !== 'player_input_jobs_active' &&
             row.name !== 'round_inbox_active' &&
+            row.name !== 'outbox_unsettled_session' &&
             !String(row.name).startsWith('external_action_'),
         ),
       ),
@@ -311,6 +319,7 @@ describe('World schema v22', () => {
       PRAGMA application_id = ${WORLD_APPLICATION_ID};
       PRAGMA user_version = 15;
       CREATE TABLE round_inbox(address_key TEXT NOT NULL, inbox_seq INTEGER NOT NULL,status TEXT NOT NULL,PRIMARY KEY(address_key,inbox_seq)) STRICT;
+      CREATE TABLE outbox(session_id TEXT NOT NULL,session_delivery_seq INTEGER,delivery_status TEXT NOT NULL) STRICT;
       CREATE TABLE branches(address_key TEXT PRIMARY KEY) STRICT;
       CREATE TABLE round_commits(
         transaction_id TEXT PRIMARY KEY,

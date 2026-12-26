@@ -1,10 +1,8 @@
 import {
   failWorld,
-  hashWorldJson,
   type CharacterId,
   type DeliveryId,
   type RuntimeAvailabilityState,
-  type SessionId,
   type WorldAddress,
 } from '@perspectra/sdk/contracts'
 import { requireRuntimeManifest } from '@perspectra/core/kernel'
@@ -202,60 +200,12 @@ export class WorldAdministration {
               memory.close()
             }
           }
-          const sessionIntegrity = session.verifyIntegrity(address, correlationId)
-          const bindings = session.deliveryBindings()
-          const byDelivery = new Map(bindings.map(binding => [binding.deliveryId, binding]))
-          const bySequence = new Map(
-            bindings.map(binding => [`${binding.sessionId}\u001f${binding.sessionDeliverySeq}`, binding]),
+          const sessionIntegrity = outbox.verifySession(
+            address,
+            correlationId,
+            session,
+            manifest.playerBindings.map(binding => binding.sessionId),
           )
-          const ledger = outbox.deliveryLedger(address, correlationId)
-          const expectedDeliveryIds = new Set<string>(ledger.map(delivery => delivery.deliveryId))
-          const relevantSessionIds = new Set<SessionId>([
-            ...manifest.playerBindings.map(binding => binding.sessionId),
-            ...ledger.map(delivery => delivery.sessionId),
-          ])
-          for (const delivery of ledger) {
-            const binding = byDelivery.get(delivery.deliveryId)
-            const occupied =
-              delivery.sessionDeliverySeq === null
-                ? undefined
-                : bySequence.get(`${delivery.sessionId}\u001f${delivery.sessionDeliverySeq}`)
-            const bindingHash = binding === undefined ? undefined : hashWorldJson('session-delivery-binding', binding)
-            const expectedBindingHash = hashWorldJson('session-delivery-binding', {
-              sessionId: delivery.sessionId,
-              sessionDeliverySeq: delivery.sessionDeliverySeq,
-              deliveryId: delivery.deliveryId,
-              payloadHash: delivery.payloadHash,
-            })
-            if (
-              (bindingHash !== undefined && bindingHash !== expectedBindingHash) ||
-              (occupied !== undefined && occupied.deliveryId !== delivery.deliveryId) ||
-              (delivery.status === 'delivered' && binding === undefined)
-            ) {
-              failWorld({
-                errorCode: 'SESSION_DELIVERY_DIVERGED',
-                category: 'integrity',
-                message: 'World Outbox and Session delivery bindings are divergent',
-                retryable: false,
-                correlationId,
-                address,
-              })
-            }
-          }
-          if (
-            bindings.some(
-              binding => relevantSessionIds.has(binding.sessionId) && !expectedDeliveryIds.has(binding.deliveryId),
-            )
-          ) {
-            failWorld({
-              errorCode: 'SESSION_DELIVERY_DIVERGED',
-              category: 'integrity',
-              message: 'Session contains a delivery that is absent from the restored World Outbox',
-              retryable: false,
-              correlationId,
-              address,
-            })
-          }
           return {
             worldVerificationHash: world.verificationHash,
             projectionBundleHash: projection.bundleHash,
