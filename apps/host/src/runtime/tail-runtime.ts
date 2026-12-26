@@ -45,6 +45,7 @@ export class TailRoundRuntime {
   #startingEnvironment = ''
   #runtime: WorldHostCore
   #selection: TailSelection
+  #eventBranchPending = false
   // A rejected input revokes replay, but a successful retry can still retire the same predecessor.
   #retryBase: TailBase | undefined
   #retirement: { immediate: NodeJS.Immediate; run: () => void } | undefined
@@ -172,6 +173,7 @@ export class TailRoundRuntime {
   #noticeHost() {
     if (this.#busy || this.#closed || this.#escaping || this.#regenerating || this.#interrupting)
       throw new HostBusyError('请等待世界切换完成。')
+    this.#activateEventBranch()
     return this.#runtime
   }
   pendingNoticeCatalog() {
@@ -260,6 +262,7 @@ export class TailRoundRuntime {
   }
   async setPacing(enabled: boolean): Promise<HostState> {
     if (this.#closed || this.#regenerating || this.#interrupting) throw new HostBusyError('请等待世界切换完成。')
+    this.#activateEventBranch()
     await this.#runtime.setPacing(enabled)
     return this.state()
   }
@@ -369,9 +372,17 @@ export class TailRoundRuntime {
     pending.run()
   }
 
+  // A durable selection cannot be rolled back on activation failure. Keep the
+  // selected instance readable, but never accept work with muted event services.
+  #activateEventBranch(): void {
+    if (!this.#eventBranchPending) return
+    this.#runtime.selectWorldEventBranch()
+    this.#eventBranchPending = false
+  }
   #begin(): void {
     if (this.#detached) throw new HostBusyError('故事线尚未就绪，请等待切换完成或重新打开。')
     if (this.#busy || this.#closed || this.#escaping) throw new HostBusyError('请等待当前行动完成。')
+    this.#activateEventBranch()
     this.#drainRetirement()
     this.#busy = true
     this.#notice = ''
@@ -411,6 +422,7 @@ export class TailRoundRuntime {
     // Keep the durable decision, mounted instance and its feed together before any fallible post-commit work.
     this.#write(selection)
     this.#runtime = candidate
+    this.#eventBranchPending = true
     this.#candidate = undefined
     this.#candidateAbort = undefined
     this.#detached = undefined
@@ -851,7 +863,7 @@ export class TailRoundRuntime {
         feed,
       )
       await this.#keepPacingChoice()
-      this.#runtime.selectWorldEventBranch()
+      this.#activateEventBranch()
       this.#runtime.publishPlayerFeed()
       this.#notice = '已生成新候选，原结果仍可切换。'
     })
@@ -918,7 +930,7 @@ export class TailRoundRuntime {
         },
         feed,
       )
-      this.#runtime.selectWorldEventBranch()
+      this.#activateEventBranch()
       this.#runtime.publishPlayerFeed()
       this.#notice = '已切换回合候选。'
     })
@@ -948,6 +960,7 @@ export class TailRoundRuntime {
   }
   async refreshMemory(): Promise<HostState> {
     if (this.#regenerating || this.#closed) throw new HostBusyError('请等待重新生成完成。')
+    this.#activateEventBranch()
     return this.#runtime.refreshMemory()
   }
   async cancelMemory(): Promise<HostState> {
@@ -965,6 +978,7 @@ export class TailRoundRuntime {
         await this.cancelRegeneration()
         await this.#done
       }
+      this.#activateEventBranch()
       const escaping = this.#runtime.escape()
       await this.#done
       const state = await escaping
@@ -976,10 +990,12 @@ export class TailRoundRuntime {
   }
   async pause(): Promise<HostState> {
     if (this.#regenerating) throw new HostBusyError('请先取消重新生成。')
+    this.#activateEventBranch()
     return this.#runtime.pause()
   }
   async resume(): Promise<HostState> {
     if (this.#busy || this.#closed || this.#escaping) throw new HostBusyError('请等待当前行动完成。')
+    this.#activateEventBranch()
     return this.#runtime.resume()
   }
   close(): Promise<void> {

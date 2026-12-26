@@ -151,8 +151,8 @@ export class WorldEventRuntime {
       policy: AsyncReceiptPolicy,
     ): Pick<WorldRoundEffects, 'events' | 'allowedMovers'>
   }
-  private readonly board = new NoticeBoard(() => this.store.revokedSources(this.address))
-  private readonly commissions = new NoticeCommissions(this.board)
+  private board = new NoticeBoard(() => this.store.revokedSources(this.address))
+  private commissions = new NoticeCommissions(this.board)
   private readonly occurrences = new Map<string, IndexedOccurrence>()
   private readonly checks = new Map<string, EventRuleCheck>()
   private readonly wakes = new Map<string, EventWake>()
@@ -207,8 +207,22 @@ export class WorldEventRuntime {
   }
   select(): void {
     if (this.active) return
-    this.liveThrough = this.store.head(this.address).headSeq
-    this.index(this.liveThrough)
+    const through = this.store.head(this.address).headSeq
+    try {
+      this.index(through)
+    } catch (error) {
+      // No callbacks run before selection. Rebuild partially applied wake and
+      // notice transitions from the authoritative prefix on the next attempt.
+      this.indexed = 0
+      this.occurrences.clear()
+      this.wakes.clear()
+      this.receipts.clear()
+      this.checks.clear()
+      this.board = new NoticeBoard(() => this.store.revokedSources(this.address))
+      this.commissions = new NoticeCommissions(this.board)
+      throw error
+    }
+    this.liveThrough = through
     this.active = true
     if ([...this.wakes.values()].some(w => w.status === 'claimed'))
       console.warn('[worldEvents] unconfirmed character decision; automatic retry withheld')
