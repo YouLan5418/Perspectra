@@ -49,6 +49,54 @@ async function fixture(sourceIds = ['event:0', 'event:1']): Promise<WorldJsonObj
   }))
   return { ...data, episodes: grouped.episodes!, observations: obs.observations! }
 }
+it('delivers authorized stance, intention status and conversation scope in both direct and supporting evidence', async () => {
+  const sources = [
+    { epistemicKind: 'subjective_inference', text: '桥已封闭。', attribution: { stance: 'doubted' } },
+    { epistemicKind: 'self_intention', text: '去车站。', attribution: { status: 'abandoned' } },
+    {
+      epistemicKind: 'reported_speech',
+      text: 'character:player said: 我明天来喝茶。',
+      attribution: {
+        speakerId: 'character:player',
+        scope: 'private',
+        medium: 'whisper',
+        addresseeIds: [scope.characterId],
+        segments: [{ type: 'speech', text: '我明天来喝茶。' }],
+      },
+    },
+  ].map((row, i) => ({
+    ...row,
+    sourceId: 'event:' + i,
+    sourceHash: 'hash:' + i,
+    worldSeq: i,
+    knownTick: i,
+    characterId: scope.characterId,
+    worldAddress: scope.worldAddress,
+  }))
+  const data = await retain({ scope, sources }, async () => ({ atoms: [] }))
+  const ids = rows(data.facts).map(a => text(a.id))
+  const grouped = await group(data, async () => ({ groups: [{ episode_id: null, label: '交谈', atom_ids: ids }] }))
+  const obs = await consolidate({ ...data, episodes: grouped.episodes! }, async () => ({
+    observations: [{ observation_id: null, text: '重提约定。', supporting_atom_ids: ids, contradicting_atom_ids: [] }],
+  }))
+  const archive = { ...data, episodes: grouped.episodes!, observations: obs.observations! }
+  const direct = deliver(
+    archive,
+    ids.map(id => ({ id })),
+    request,
+    10,
+    query,
+    6,
+    12000,
+  )
+  const supporting = deliver(archive, [{ id: 'obs:1' }], request, 10, query, 6, 12000)
+  for (const material of [rows(direct.memories), rows(rows(supporting.memories)[0]!.keyEvidence)]) {
+    const body = material.map(e => text(e.text)).join(' ')
+    for (const term of ['doubted', 'abandoned', 'character:player', 'private', 'whisper', scope.characterId])
+      expect(body).toContain(term)
+  }
+})
+
 it('delivers a revisable understanding with visible counter-evidence without modifying the archive', async () => {
   const data = await fixture(),
     before = structuredClone(data),
