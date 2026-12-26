@@ -25,7 +25,7 @@ import { settleHabits } from './habit-execution.ts'
 import { ExecutionModelAccount, withExecutionObservation } from './execution-observation.ts'
 import { actionHandles, finishAction, wakeEnvelopes, observationSource } from './deferred-work.ts'
 import { inOrder, reserveOrder } from './logical-order.ts'
-import { mindContext, mindProjection, upsertHabit } from './mind-policy.ts'
+import { mindContext, mindProjection, retireSentinel, upsertHabit, upsertSentinel } from './mind-policy.ts'
 import {
   advanceLogicalTime,
   commitMindPolicy,
@@ -143,6 +143,40 @@ async function fixture() {
     })
   return { ...input, input, habit, source, publish, run, availability, reflect, proposal, updates, path }
 }
+
+it('delivers the same authorized sentinel summaries in regular turns and frozen baselines', async () => {
+  const { input, publish, run, source } = await fixture()
+  const proposal = {
+    actorId,
+    sentinelId: 'rain',
+    version: 1,
+    summary: '留意天气变化',
+    keywords: ['SCANNER_KEY'],
+    queryText: 'SCANNER_QUERY',
+    sourceRefs: [source],
+  }
+  const projection = (owner = actorId) => mindProjection(input, input.store.readEvents(input.address), owner, 0)
+  const regular = async (owner = actorId) => {
+    const { context } = await run({ decision: 'abstain' }, { actor: owner })
+    expect(context).toBeDefined()
+    expect(JSON.stringify(context)).not.toMatch(/SCANNER_QUERY|SCANNER_KEY/)
+    return (context as ReturnType<typeof mindContext>).mindPolicies?.activeSentinels ?? []
+  }
+  const verify = async (expected: { sentinelId: string; version: number; summary: string }[], owner = actorId) => {
+    expect(projection(owner).activeSentinels).toEqual(expected)
+    expect(await regular(owner)).toEqual(expected)
+  }
+  await upsertSentinel(input, proposal)
+  await verify([{ sentinelId: 'rain', version: 1, summary: proposal.summary }])
+  await verify([], other)
+  await upsertSentinel(input, { ...proposal, version: 2, summary: '天气转晴' })
+  await verify([{ sentinelId: 'rain', version: 2, summary: '天气转晴' }])
+  await retireSentinel(input, actorId, 'rain', 2)
+  await verify([])
+  await upsertSentinel(input, { ...proposal, sentinelId: 'snow' })
+  await publish(remove)
+  await verify([])
+})
 
 it('locks v1 in v10 and denies Genesis, direct and due-effect forgeries', async () => {
   const { input, store, address, publish } = await fixture()
