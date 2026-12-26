@@ -355,7 +355,9 @@ function resolved(
     endpoint: modelEndpoint(connection.endpoint, connection.protocol, target.model).href,
     model: target.model,
     ...(withThinking && connection.toolProtocolMode ? { toolProtocolMode: connection.toolProtocolMode } : {}),
-    ...(withThinking && connection.cacheMode !== undefined ? { cacheMode: connection.cacheMode } : {}),
+    ...((withThinking || connection.cacheMode === 'opencode-go') && connection.cacheMode !== undefined
+      ? { cacheMode: connection.cacheMode }
+      : {}),
     ...(withThinking && target.thinkingLevel !== undefined ? { thinkingLevel: target.thinkingLevel } : {}),
   }
 }
@@ -468,7 +470,7 @@ export function runtimeRoleModels(roles: unknown, apiKeys: unknown): RuntimeRole
       key = typeof data.connectionId === 'string' ? keys[data.connectionId] : undefined
     const endpoint = modelEndpoint(String(data.endpoint), protocol, modelId(data.model))
     const cacheMode = promptCacheMode(data.cacheMode)
-    effectivePromptCacheMode(protocol, endpoint, cacheMode)
+    const effectiveMode = effectivePromptCacheMode(protocol, endpoint, cacheMode)
     return {
       protocol,
       endpoint: endpoint.href,
@@ -476,7 +478,9 @@ export function runtimeRoleModels(roles: unknown, apiKeys: unknown): RuntimeRole
       ...(withThinking && data.toolProtocolMode !== undefined
         ? { toolProtocolMode: toolProtocolMode(data.toolProtocolMode) }
         : {}),
+      // Go requires a session for every request, even when memory does not use prompt caching.
       ...(withThinking && data.cacheMode !== undefined ? { cacheMode } : {}),
+      ...(!withThinking && effectiveMode === 'opencode-go' ? { cacheMode: effectiveMode } : {}),
       ...(withThinking && data.thinkingLevel !== undefined ? { thinkingLevel: thinkingLevel(data.thinkingLevel) } : {}),
       ...(typeof key === 'string' && key ? { apiKey: key } : {}),
     }
@@ -510,13 +514,16 @@ export function environmentRoleModels(env: Readonly<Record<string, string | unde
   }
   const level = env.PERSPECTRA_THINKING_LEVEL?.trim()
   const cacheMode = promptCacheMode(env.PERSPECTRA_MODEL_CACHE_MODE?.trim() || undefined)
-  effectivePromptCacheMode(protocol, new URL(memory.endpoint), cacheMode)
+  const effectiveMode = effectivePromptCacheMode(protocol, new URL(memory.endpoint), cacheMode)
   const decision: RuntimeModel = {
     ...memory,
     ...(level ? { thinkingLevel: thinkingLevel(level) } : {}),
     ...(env.PERSPECTRA_MODEL_CACHE_MODE?.trim() ? { cacheMode } : {}),
   }
-  return { default: { decision, memory }, characters: {} }
+  return {
+    default: { decision, memory: effectiveMode === 'opencode-go' ? { ...memory, cacheMode: effectiveMode } : memory },
+    characters: {},
+  }
 }
 
 /** One-time move from the single-endpoint index: one connection per distinct protocol + address. */
