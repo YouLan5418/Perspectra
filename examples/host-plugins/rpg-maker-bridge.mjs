@@ -40,7 +40,8 @@ export default async function rpgMakerBridge(ctx) {
           if (!engineActor) throw new TypeError('Character is not mapped to an RPG Maker actor')
           if (method === 'observe') return { completion: 'completed', data: await bridge.observe(engineActor) }
           try {
-            return { completion: 'queued', data: await bridge.queueCommonEvent(engineActor, args.eventId) }
+            // This method completes the reservation only. MZ does not report the event's effects.
+            return { completion: 'completed', data: await bridge.queueCommonEvent(engineActor, args.eventId) }
           } catch (error) {
             if (error instanceof RpgMakerPreflightRejection) return { completion: 'rejected', data: null }
             throw error

@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { assertExternalHistoryPaired } from './external-history.ts'
 import { assertNoticeCursor, noticeCursorAt, noticeStorageEnabled, type NoticeCursor } from '@perspectra/core/store'
 
 interface StoryPosition {
@@ -17,6 +18,7 @@ export function readStoryPosition(
 ): StoryPosition {
   const db = new DatabaseSync(join(directory, 'world.sqlite'), { readOnly: true })
   try {
+    assertExternalHistoryPaired(db)
     const heads = db.prepare('SELECT address_key, head_seq, tick FROM heads').all()
     if (heads.length !== 1) throw new Error('故事节点需要唯一世界分支。')
     const key = String(heads[0]!.address_key),

@@ -174,11 +174,10 @@ func receive(frame: Dictionary) -> void:
 				job["check"] = ""
 				if frame.get("queued") == false:
 					job["denied"] = true
-				if frame.get("queued") == true and client.activity_id() == job["call"]["activityId"]:
+				if frame.get("queued") == true:
 					client.device_event.emit("queued", {"actionId": job["call"]["actionId"]})
-					# A callback can close the connection. Never allow a deferred stale effect.
-					if client.online and client.activity_id() == job["call"]["activityId"]:
-						_apply(job)
+					# The callback may have changed activity or disconnected. Recheck before the effect.
+					_apply(job)
 				break
 		"capability.receipt_ack":
 			for job in jobs.values():
@@ -234,10 +233,9 @@ func _apply(job: Dictionary) -> void:
 	job["attempted"] = true
 	var call = job["call"]
 	var terminal: Variant = null
-	var contextual = call.get("expectedContext") is Array and not call["expectedContext"].is_empty()
-	if (job["generation"] != client.generation or (contextual and
-		(job["menu_epoch"] != _menu_epoch or job["deadline"] <= Time.get_ticks_msec() or not _matches(call)))):
-		terminal = {"outcome": "not-executed", "text": "The device offer expired or its connection changed."}
+	if (not client.online or job["generation"] != client.generation or client.activity_id() != call["activityId"]
+		or job["menu_epoch"] != _menu_epoch or job["deadline"] <= Time.get_ticks_msec() or not _matches(call)):
+		terminal = {"outcome": "not-executed", "text": "The device offer expired or its activity or connection changed."}
 	else:
 		terminal = job["handler"].call(call.duplicate(true))
 	if not terminal is Dictionary or not ["applied","not-executed"].has(terminal.get("outcome")):
@@ -271,8 +269,8 @@ func pump() -> void:
 					job["ack"] = frame["id"]
 					job["next_receipt"] = now + _backoff(job["receipts"])
 					job["receipts"] += 1
-			elif (not job.get("attempted", false) and job["checks"] < 10 and job["next_check"] <= now
-				and client.activity_id() == call["activityId"]):
+			elif not job.get("attempted", false) and job["checks"] < 10 and job["next_check"] <= now:
+				# Reconcile the original reservation even if its activity is no longer visible.
 				var frame := _frame(binding, "capability.queued_check", client.serial())
 				frame.merge({"actionId": call["actionId"], "activityId": call["activityId"], "method": call["method"]})
 				if client.send_frame(frame):

@@ -82,6 +82,7 @@ import type { RuntimeRoleModels } from '../model-connections.ts'
 import { readNoticeCatalog, registerNotice, type NoticeRegistration } from './notice-registration.ts'
 import { TailRoundRuntime } from './tail-runtime.ts'
 import { assertSettled, snapshotTail, TailSnapshotCache } from '../tail-storage.ts'
+import { unpairedExternalHistory } from '../external-history.ts'
 import {
   CharacterTurn,
   ExecutionModelAccount,
@@ -576,6 +577,7 @@ export class WorldHostCore implements HostRuntime {
   #memoryIsCore = false
   #memoryId = ''
   #capabilities: CapabilitySession | undefined
+  #unpairedHistory = false
   #pluginsReady = false
   #roundHolds = 0
   #tailCache: TailSnapshotCache | undefined
@@ -586,7 +588,7 @@ export class WorldHostCore implements HostRuntime {
     this.#options.playerFeed?.publish(this.#transcript)
   }
   supportsHistoryRestore(): boolean {
-    return !this.#capabilities?.externalEffects
+    return !this.#capabilities?.externalEffects && !this.#unpairedHistory
   }
   /** Native capabilities can request a declared role's normal turn; no raw Context or model key crosses this API. */
   async requestCharacter(characterId: string, signal?: AbortSignal): Promise<WorldJsonObject> {
@@ -696,6 +698,8 @@ export class WorldHostCore implements HostRuntime {
         const receipt = await record(this.#worldEvents, resolve(this.#dataDirectory, 'world.sqlite'))
         if (receipt.admission === 'accepted') {
           try {
+            // An operator may have confirmed the last unresolved action was never executed.
+            if (this.#unpairedHistory) this.#unpairedHistory = unpairedExternalHistory(this.#dataDirectory)
             await this.#refresh()
           } catch (error) {
             // Acceptance is durable even if the projections need their normal next refresh.
@@ -1413,6 +1417,10 @@ export class WorldHostCore implements HostRuntime {
         }
       }
       const refreshPath = resolve(runtime.#dataDirectory, 'world.sqlite')
+      // Bound writers already prohibit history. With no writer the ledger can only shrink
+      // through explicit reconciliation, so ordinary projections need no extra SQL scan.
+      if (!runtime.#capabilities?.externalEffects)
+        runtime.#unpairedHistory = unpairedExternalHistory(runtime.#dataDirectory)
       const refreshStore = new WorldStore(refreshPath)
       runtime.#refreshStore = runtime.#scope.own('host:refreshStore', refreshStore, () => refreshStore.close())
       const availability = new CharacterRuntimeAvailabilityService(refreshPath)
@@ -2451,7 +2459,9 @@ export class WorldHostCore implements HostRuntime {
     }
     this.#requireRoundIdle()
     if (snapshotTarget === undefined)
-      return this.#tailCache?.settled(this.#address) ?? assertSettled(this.#dataDirectory, this.#address)
+      return (
+        this.#tailCache?.settled(this.#address) ?? assertSettled(this.#dataDirectory, this.#address, undefined, 'live')
+      )
     this.#tailCache ??= new TailSnapshotCache(this.#dataDirectory)
     const aliases = this.#memory?.snapshotAliases?.(this.#characterIds) ?? {}
     const snapshot = await snapshotTail(this.#dataDirectory, snapshotTarget, this.#address, aliases, this.#tailCache)

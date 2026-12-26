@@ -318,7 +318,7 @@ it('keeps a mismatched reservation acknowledgement unknown, even with the correc
   socket.write(JSON.stringify({ id, ok: true, result: { queued: true, eventId: 3 } }) + '\n')
   const error = await outcome
   expect(error).toBeInstanceOf(Error)
-  expect(error).toHaveProperty('constructor', Error) // Never a definitive preflight refusal.
+  expect((error as Error).constructor).toBe(Error) // Never a definitive preflight refusal.
 })
 
 it('does not acknowledge a reservation when an engine extension silently discards it', async () => {

@@ -78,7 +78,9 @@ export async function createRpgMakerBridge({ port = 0, token, timeoutMs = 5000 }
           const code = typeof message.error === 'string' && /^[A-Z_]{1,60}$/.test(message.error) ? message.error : 'INVALID_RESPONSE'
           const Reason = work.method === 'common-event' && message.completion === 'rejected' && commandRefusals.has(code)
             ? RpgMakerPreflightRejection : Error
-          work.reject(new Reason('RPG Maker rejected the request: ' + code))
+          if (code === 'ENGINE_REQUEST_FAILED')
+            work.reject(Object.assign(new Error('ENGINE_REQUEST_FAILED'), { publicCode: 'ENGINE_REQUEST_FAILED' }))
+          else work.reject(new Reason('RPG Maker rejected the request: ' + code))
         }
       }
     })
@@ -105,7 +107,12 @@ export async function createRpgMakerBridge({ port = 0, token, timeoutMs = 5000 }
     port: server.address().port,
     get connected() { return !!peer && !closed },
     observe: actorId => request('observe', { actorId }),
-    queueCommonEvent: (actorId, eventId) => request('common-event', { actorId, eventId }),
+    async queueCommonEvent(actorId, eventId) {
+      const result = await request('common-event', { actorId, eventId })
+      if (result?.queued !== true || result.eventId !== eventId)
+        throw new Error('Unconfirmed RPG Maker reservation; inspect the game before retrying')
+      return result
+    },
     bindCharacterRequester: callback => {
       if (closed || requester) throw new Error('RPG Maker is already bound to a world')
       requester = callback

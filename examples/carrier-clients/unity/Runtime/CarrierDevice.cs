@@ -159,7 +159,7 @@ namespace Perspectra.Carrier
                     if(job==null||job.Terminal!=null||job.Attempted)return;
                     job.Check=null;
                     if((bool?)frame["queued"]==false){job.Denied=true;return;}
-                    if((bool?)frame["queued"]==true&&ActivityId==job.Call.ActivityId)Apply(job);
+                    if((bool?)frame["queued"]==true)Apply(job);
                     break;
                 case "capability.receipt_ack":
                     var done=jobs.Values.FirstOrDefault(x=>x.Ack==request);
@@ -202,9 +202,9 @@ namespace Perspectra.Carrier
         {
             // A failing callback might already have acted. Mark before calling and keep it unresolved on error.
             job.Attempted=true;JObject terminal;
-            if(job.Generation!=generation||(job.Call.expected?.Count>0&&
-                (job.MenuEpoch!=menuEpoch||job.Deadline<=Now||!Match(job.Call))))
-                terminal=new JObject{["outcome"]="not-executed",["text"]="The device offer expired or its connection changed."};
+            if(job.Generation!=generation||ActivityId!=job.Call.ActivityId||job.MenuEpoch!=menuEpoch||
+                job.Deadline<=Now||!Match(job.Call))
+                terminal=new JObject{["outcome"]="not-executed",["text"]="The device offer expired or its activity or connection changed."};
             else{try{terminal=job.Handler.Effect(job.Call);}catch(Exception){return;}}
             if(terminal==null||((string)terminal["outcome"]!="applied"&&(string)terminal["outcome"]!="not-executed"))return;
             job.Terminal=(JObject)terminal.DeepClone();job.Terminal["actionId"]=job.Call.ActionId;job.NextReceipt=Now;
@@ -228,7 +228,8 @@ namespace Perspectra.Carrier
                     if(job.Delivered||job.Receipts>=6||job.NextReceipt>now)continue;
                     var frame=b.Frame("capability.receipt",NewId());frame["receipt"]=job.Terminal.DeepClone();
                     if(Send(frame)){job.Ack=(string)frame["id"];job.NextReceipt=now+Backoff(job.Receipts++);}
-                }else if(!job.Attempted&&job.Checks<10&&job.NextCheck<=now&&ActivityId==job.Call.ActivityId){
+                }else if(!job.Attempted&&job.Checks<10&&job.NextCheck<=now){
+                    // Query the original queue even after exit. Only a confirmed job can produce a receipt.
                     var frame=b.Frame("capability.queued_check",NewId());
                     frame["actionId"]=job.Call.ActionId;frame["method"]=job.Call.Method;frame["activityId"]=job.Call.ActivityId;
                     if(Send(frame)){job.Check=(string)frame["id"];job.NextCheck=now+Backoff(job.Checks++);}
