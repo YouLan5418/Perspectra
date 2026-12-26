@@ -148,7 +148,7 @@ it('allows a pre-activation plugin to leave its own directory without stranding 
   expect(readFileSync(join(dataDirectory, 'plugins/test-memory/local.txt'), 'utf8')).toBe('retain')
 })
 
-it.each(['interrupted', 'foreign', 'unmarked', 'mismatched'] as const)(
+it.each(['interrupted', 'foreign', 'dropped', 'unmarked', 'mismatched'] as const)(
   'recovers only a marked pristine first WAL file (%s)',
   async kind => {
     const { packPath, dataDirectory, open } = fixture()
@@ -166,6 +166,7 @@ it.each(['interrupted', 'foreign', 'unmarked', 'mismatched'] as const)(
   import {DatabaseSync} from 'node:sqlite'
   const db=new DatabaseSync(process.argv[1])
   db.exec("PRAGMA journal_mode=WAL")
+  if(process.argv[2]==='dropped')db.exec('CREATE TABLE former(id INTEGER); DROP TABLE former')
   if(process.argv[2]==='foreign')db.exec('CREATE TABLE retained (id INTEGER); INSERT INTO retained VALUES(1)')
   db.exec('BEGIN IMMEDIATE; PRAGMA application_id=999; CREATE TABLE interrupted (id INTEGER)')
   process.exit(71)
