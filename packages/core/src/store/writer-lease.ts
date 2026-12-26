@@ -3,6 +3,25 @@ import { assertProtocolString, failWorld, worldAddressKey, type WorldAddress } f
 import { openWorldDatabase } from './world-schema.ts'
 import { rollbackAndThrow } from './sqlite.ts'
 
+// Opaque or older leases keep their normal TTL. Only a new local application coordinator can
+// replace a lease for which the operating system confirms the original process no longer exists.
+const localCoordinator = 'core-local-coordinator/v1:'
+function abandonedCoordinator(held: string, incoming: string): boolean {
+  if (!incoming.startsWith(localCoordinator + process.pid + ':') || !held.startsWith(localCoordinator)) return false
+  const match = /^([1-9]\d*):.+:instance:[0-9a-f-]{36}:branch:sha256:[0-9a-f]{64}$/.exec(
+    held.slice(localCoordinator.length),
+  )
+  if (!match) return false
+  const pid = Number(match[1])
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) return false
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (error) {
+    return error instanceof Error && 'code' in error && error.code === 'ESRCH'
+  }
+}
+
 export interface WriterLease {
   readonly ownerId: string
   readonly fencingToken: number
@@ -15,6 +34,9 @@ export const writerLeaseRemaining = Symbol('writerLeaseRemaining')
 
 /** Durable database lease with monotonically increasing fencing tokens. */
 export class WriterLeaseService {
+  static localCoordinatorId(instanceId: string): string {
+    return localCoordinator + process.pid + ':' + instanceId
+  }
   readonly #db: DatabaseSync
 
   constructor(
@@ -51,7 +73,7 @@ export class WriterLeaseService {
       `,
         )
         .get(key) as { owner_id: string; fencing_token: number; expires_at_ms: number } | undefined
-      if (current !== undefined && current.expires_at_ms > now) {
+      if (current !== undefined && current.expires_at_ms > now && !abandonedCoordinator(current.owner_id, ownerId)) {
         if (current.owner_id !== ownerId) {
           failWorld({
             errorCode: 'WORLDSTORE_BUSY',

@@ -335,7 +335,7 @@ export class WorldBranchComponentFactory implements BranchComponentFactory {
   ) {
     const label = options.runtimeOwnerId ?? 'application'
     assertProtocolString(label, 'runtimeOwnerId diagnostic label')
-    this.#runtimeOwnerId = `${label}:instance:${randomUUID()}`
+    this.#runtimeOwnerId = WriterLeaseService.localCoordinatorId(`${label}:instance:${randomUUID()}`)
   }
 
   create(scope: BranchExecutionLane) {
