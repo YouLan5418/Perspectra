@@ -383,3 +383,43 @@ describe('compiled v5 authoring snapshot', () => {
     expect(result.report.packHash).toBe(checkedHash)
   })
 })
+
+it.each(['validate', 'compile', 'test'])(
+  'rejects a later asset substituted while %s is checking the compiled snapshot',
+  async command => {
+    const root = await temporaryRoot()
+    await cp(source, root, { recursive: true })
+    const manifestFile = join(root, 'worldpack.source.json')
+    const manifest = JSON.parse(await readFile(manifestFile, 'utf8'))
+    const config = 'chapter.json',
+      changed = join(root, config)
+    manifest.plugins = { 'author-hook': {}, chapter: { config } }
+    delete manifest.scripts
+    manifest.assetFiles.push(config)
+    await writeFile(manifestFile, JSON.stringify(manifest))
+    await writeFile(changed, JSON.stringify({ chapter: 0 }))
+    const artifact = join(root, 'compiled.json')
+    const content = [
+      {
+        id: 'author-hook',
+        version: '1',
+        validateConfig: () => {
+          // Simulate the editor publishing the next revision during an earlier validation.
+          writeFileSync(changed, JSON.stringify({ chapter: 1 }))
+          return []
+        },
+      },
+      {
+        id: 'chapter',
+        version: '1',
+        configSchema: { type: 'object', required: ['chapter'], properties: { chapter: { const: 1 } } },
+      },
+    ]
+    const args = command === 'compile' ? [command, root, '--out', artifact] : [command, root]
+    await expect(executeWorldPackCli(args, { content })).rejects.toThrow(/chapter/u)
+    expect(JSON.parse(await readFile(changed, 'utf8'))).toEqual({ chapter: 1 })
+    await expect(readFile(artifact)).rejects.toMatchObject({ code: 'ENOENT' })
+    // A fresh compilation sees the edited asset and accepts it normally.
+    await expect(executeWorldPackCli(args, { content })).resolves.toContain('"command":"' + command + '"')
+  },
+)
