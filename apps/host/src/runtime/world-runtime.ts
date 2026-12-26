@@ -103,6 +103,7 @@ import {
   type ExecutionRoundRunner,
   type ReflectionCandidate,
   type WorldExecutionResources,
+  executeWorldRound,
   executeSchedulerRound,
   recordExecutionModelObservation,
   recordExecutionModelAttempt,
@@ -169,6 +170,7 @@ import {
   CharacterRuntimeAvailabilityService,
   PlayerInputJobs,
   readExternalActionSummary,
+  WriterLeaseService,
   WorldStore,
 } from '@perspectra/core/store'
 import { adaptCompiledWorldPack, compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
@@ -1671,9 +1673,11 @@ export class WorldHostCore implements HostRuntime {
     this.#notice = ''
     this.#activationCycle = undefined
     const base = idempotencyKey ?? (inActivity ? randomUUID() : `web-playtest:${randomUUID()}`)
+    let compositeStart: number | undefined
     let failed = false
     try {
       this.#rootBeforeSeq = (await this.#application.head(this.#address)).headSeq
+      if (inputs.length > 1) compositeStart = this.#rootBeforeSeq
       if (!inputs.length) {
         await this.#endStatusRound(true)
         this.#clockWindowStart = this.#rootBeforeSeq
@@ -1732,6 +1736,11 @@ export class WorldHostCore implements HostRuntime {
         if (outcome.notice !== undefined) notices.push(outcome.notice)
         if (!outcome.accepted) break
       }
+      if (compositeStart !== undefined && !this.#gameplay.status) {
+        // Without a status hook, world events and pacing must already see one turn.
+        await this.#recordCompositeTurn(compositeStart)
+        compositeStart = undefined
+      }
       this.#cycleSettlementEnabled = committed || !inputs.length
       if (react) {
         await this.#refresh()
@@ -1755,7 +1764,7 @@ export class WorldHostCore implements HostRuntime {
       try {
         await (failed ? this.#refresh().catch(() => {}) : this.#refresh())
       } finally {
-        await this.#endWork()
+        await this.#endWork(compositeStart)
       }
     }
     return this.state()
@@ -1934,7 +1943,49 @@ export class WorldHostCore implements HostRuntime {
       this.#finishWork = done
     })
   }
-  async #endWork(): Promise<void> {
+  /** Group the actual player transactions while their request boundary is known.
+   * Successful status hooks already record this round. They may fail or be absent. */
+  async #recordCompositeTurn(start: number): Promise<void> {
+    const cycleId = this.#executionCycle!.cycleId
+    const address = this.#address
+    const rows = this.#refreshStore.readEventsRange(address, start, this.#refreshStore.head(address).headSeq, [
+      'action.resolved',
+      'status.updated',
+    ])
+    const transactions = new Set<string>()
+    for (const row of rows) {
+      const data = row.data as WorldJsonObject
+      if (row.eventType === 'status.updated' && (data.source as WorldJsonObject).kind === 'round') return
+      if (row.eventType === 'action.resolved' && data.sourceRole === 'player') transactions.add(row.transactionId)
+    }
+    if (transactions.size < 2) return
+    await this.#application.withExecutionResources({ scope: this.#scope, address }, async ({ store }) => {
+      const leases = new WriterLeaseService(resolve(this.#dataDirectory, 'world.sqlite'))
+      try {
+        await executeWorldRound(
+          { store, leases, address, owner: 'player-turn:' + cycleId, signal: this.#scope.signal },
+          snapshot => {
+            const { round, turnCommits } = playerRoundNumber(snapshot.events, start, false)
+            if (turnCommits < 2) return undefined
+            return {
+              events: [
+                {
+                  eventType: 'status.updated',
+                  eventVersion: 1,
+                  data: { source: { kind: 'round', round }, changes: [], reveals: [] },
+                },
+              ],
+              authority: { source: 'player-turn', cycleId, transactions: [...transactions] },
+            }
+          },
+        )
+      } finally {
+        leases.close()
+      }
+    })
+  }
+
+  async #endWork(compositeStart?: number): Promise<void> {
     try {
       if (this.#savingNode) this.#executionControl?.observe('interrupted')
       const cycle = this.#executionCycle
@@ -1945,7 +1996,7 @@ export class WorldHostCore implements HostRuntime {
       const wakeEvents =
         !this.#activityStepLimit && this.#eventWakeWindow && (this.#cycleSettlementEnabled || this.#retryClockOnly)
       let wakeDelivery: Promise<void> | undefined
-      const result = await cycle?.completeScheduled(
+      const settled = cycle?.completeScheduled(
         { scheduler: this.#scheduler, pluginId: this.#options.plugins!.scheduler!.id, context: this.#schedulerContext },
         async (afterSeq, runRound) => {
           const priorNotice = this.#notice,
@@ -2011,8 +2062,17 @@ export class WorldHostCore implements HostRuntime {
             }
           : undefined,
       )
-      // The reserved window can itself be preempted while returning a claim.
-      if (wakeDelivery) await wakeDelivery
+      const result = await settled?.finally(async () => {
+        // The reserved window can itself be preempted while returning a claim.
+        if (wakeDelivery) await wakeDelivery
+        if (this.#closing || this.#escaping || !this.#runtimeCurrent()) return
+        // An earlier hook can commit even when a later one fails before the normal refresh.
+        try {
+          if (compositeStart !== undefined) await this.#recordCompositeTurn(compositeStart)
+        } finally {
+          if (this.#debug.headSeq !== this.#refreshStore.head(this.#address).headSeq) await this.#refresh()
+        }
+      })
       if (result?.status === 'failed' && !this.#error) {
         this.#error = true
         this.#notice = '本次执行周期失败；已提交事实保留，未完成的操作和后续处理已停止。'
