@@ -66,6 +66,30 @@ it.each([false, true])(
   },
 )
 
+it('retains a generic unavailable hint when hidden funds run out', async () => {
+  const f = await openRpgFixture({
+    places,
+    config(raw) {
+      raw.maps[0].scripted = []
+      raw.stats[1].locations = ['location:ruin-2']
+      raw.characters[player].stats.mp = 1
+    },
+  })
+  try {
+    await f.runtime.submit('准备战斗。')
+    const view = rpgView(projectPlayerView(await f.runtime.state()))!
+    expect(view.skills.find(skill => skill.name === '火球术')).toEqual({
+      name: '火球术',
+      targets: ['遗迹守卫'],
+      unavailable: '当前不可用',
+    })
+    expect(view.skills.find(skill => skill.name === '普通攻击')?.unavailable).toBeUndefined()
+    expect(updates(f)[0]!.units[0].stats).not.toHaveProperty('mp')
+  } finally {
+    await f.close()
+  }
+})
+
 it('does not name a hidden resource in the public failure of a scripted cast', async () => {
   const f = await openRpgFixture({
     places,
