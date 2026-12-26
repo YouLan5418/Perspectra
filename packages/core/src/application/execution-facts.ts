@@ -1,5 +1,6 @@
 import type { CharacterId, WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
 import { currentEntityState, type CompiledWorldManifest, type RulebookEvent } from '@perspectra/core/kernel'
+import { itemObservations } from './item-observations.ts'
 
 const object = (value: WorldJsonValue | undefined): WorldJsonObject | undefined =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as WorldJsonObject) : undefined
@@ -36,25 +37,12 @@ export function executionFacts(input: ExecutionResultInput) {
   }
   if (target?.kind === 'entity' && typeof target.id === 'string') {
     const state = currentEntityState(input.events, target.id)
-    const lastChange = input.events.findLastIndex(
-      event =>
-        (event.eventType === 'entity.transferred' ||
-          event.eventType === 'entity.upsert' ||
-          event.eventType === 'entity.taken') &&
-        object(event.data)?.entityId === target.id,
-    )
-    // Possession must be known through this character's own observation, not a global state lookup alone.
-    const knowsHolder = input.events.some((event, index) => {
-      const value = object(object(event.data)?.value)
-      const transfer = object(object(value?.content)?.interaction)
-      return (
-        index > lastChange &&
-        event.eventType === 'observation.upsert' &&
-        value?.observerId === (input.observerId ?? input.actorId) &&
-        transfer?.entityId === target.id &&
-        transfer?.toHolderId === state?.holderId
-      )
-    })
+    const { changes, observations } = itemObservations(input.events, input.observerId ?? input.actorId)
+    const observed = observations.get(target.id)
+    const knowsHolder =
+      observed !== undefined &&
+      observed.index > (changes.get(target.id) ?? -1) &&
+      observed.transfer.toHolderId === state?.holderId
     if (
       (reason === 'PARTICIPANT_NOT_AUTHORIZED' || reason === 'ITEM_NOT_AVAILABLE') &&
       state?.holderId !== null &&
