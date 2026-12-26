@@ -10,6 +10,10 @@ export function tableEvents(rules: readonly { id: string; trigger?: string; obse
 }
 /** Read only the installed pack's locked assets. Table activities share the pack's public rules and dice. */
 export function loadTables(pack: CompiledWorldPackV5, read: (path: string) => string) {
+  // Both the authoring check and the activity loader read the same event book as the runtime producer.
+  const events = pack.plugins?.['official-world-events']
+  if (events?.config !== undefined && events.config !== 'world-events.json')
+    throw new TypeError('official-world-events 要求固定配置文件 world-events.json')
   const file = pack.plugins?.['official-dice']?.config
   if (!file) return
   const config = JSON.parse(read(file))
@@ -41,7 +45,6 @@ export function loadTables(pack: CompiledWorldPackV5, read: (path: string) => st
       },
     ]
   })
-  const events = pack.plugins?.['official-world-events']
   const rules = events
     ? parseEventBook(JSON.parse(read(events.config ?? 'world-events.json')), packContentFacts(pack)).rules
     : []

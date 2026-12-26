@@ -2,12 +2,15 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, realpathSync, rmSync } from 'node:fs'
 import {
   parseWorldPackCharactersSourceV3,
+  parseWorldPackCognitionSourceV2,
   parseWorldPackLocationsSource,
   parseWorldPackEntitiesSourceV2,
   parseWorldPackScenesSourceV2,
   parseWorldPackPlayerSlotsSource,
 } from '@perspectra/world-pack'
-import { locked, writeAtomic } from './source-files.ts'
+import { acquireSourceLock, locked, writeAtomic } from './source-files.ts'
+import { authoringPlugins } from '../authoring-installation.ts'
+import { validatePackCandidate } from '../pack-candidate.ts'
 import { presetReferences } from './presets.ts'
 import { EditConflict, manifest, manifestFile, packPath } from './project.ts'
 import {
@@ -128,8 +131,9 @@ function put(row: Row, k: string, v: string | string[]) {
 function atomicJson(root: string, file: string, doc: Row) {
   writeAtomic(root, file, JSON.stringify(doc, null, 2) + '\n')
 }
+type PlayerEdit = { file: string; text: string }
 /** Promote the new player before changing the slot, then release the previous manual roles. */
-function writePlayerSelection(
+function planPlayerSelection(
   root: string,
   records: WorldRecord[],
   slotFile: string,
@@ -142,7 +146,12 @@ function writePlayerSelection(
   if (!player) throw new TypeError('请选择已有角色')
   const promote = player.values.controllerClass !== 'manual'
   if (changed || promote) {
-    const { plugins, scripts } = manifest(root)
+    const { plugins, scripts, cognitionFiles } = manifest(root)
+    for (const file of cognitionFiles) {
+      const { characters } = parseWorldPackCognitionSourceV2(read(root, file), file)
+      if (characters.some(row => row.characterId === playerId && row.initialAttention?.length))
+        throw new TypeError('请先移除' + player.name + '的 NPC 初始注意力：' + file)
+    }
     const responding = Object.entries(scripts?.gameplay.responders ?? {}).filter(([, roles]) =>
       roles.includes(playerId),
     )
@@ -168,24 +177,34 @@ function writePlayerSelection(
     const refs = presetReferences(root, playerId)
     if (refs.length) throw new TypeError('请先移除角色的随包预设引用：' + refs.map(r => r.label).join('、'))
   }
-  const written: { file: string; previous: Buffer }[] = []
+  const pending: PlayerEdit[] = []
+  const documents = new Map<string, Row>()
   function write(file: string, doc: Row) {
-    const previous = readFileSync(packPath(root, file))
-    atomicJson(root, file, doc)
-    written.push({ file, previous })
+    documents.set(file, doc)
+    pending.push({ file, text: JSON.stringify(doc, null, 2) + '\n' })
   }
   function setRoles(file: string, ids: Set<string>, role: 'manual' | 'scripted') {
-    const doc = read(root, file)
+    const doc = documents.get(file) ?? read(root, file)
     for (const row of doc.characters as Row[]) if (ids.has(String(row.characterId))) row.controllerClass = role
     layouts.character.parse(doc, file)
     write(file, doc)
   }
+  if (promote) setRoles(player.file, new Set([playerId]), 'manual')
+  if (changed) write(slotFile, slotDoc)
+  const demote = actors.filter(r => r.id !== playerId && r.values.controllerClass === 'manual')
+  for (const file of new Set(demote.map(r => r.file))) {
+    setRoles(file, new Set(demote.filter(r => r.file === file).map(r => r.id)), 'scripted')
+  }
+  return pending
+}
+
+function publishPlayerSelection(root: string, pending: PlayerEdit[]) {
+  const written: { file: string; previous: Buffer }[] = []
   try {
-    if (promote) setRoles(player.file, new Set([playerId]), 'manual')
-    if (changed) write(slotFile, slotDoc)
-    const demote = actors.filter(r => r.id !== playerId && r.values.controllerClass === 'manual')
-    for (const file of new Set(demote.map(r => r.file))) {
-      setRoles(file, new Set(demote.filter(r => r.file === file).map(r => r.id)), 'scripted')
+    for (const { file, text } of pending) {
+      const previous = readFileSync(packPath(root, file))
+      writeAtomic(root, file, text)
+      written.push({ file, previous })
     }
   } catch (error) {
     for (const { file, previous } of written.reverse()) writeAtomic(root, file, previous)
@@ -198,6 +217,25 @@ export function saveRecord(source: string, body: Record<string, unknown>) {
   const root = realpathSync(source)
   return locked(root, () => saveRecordLocked(root, body))
 }
+/** Both the UI and assistant must check the resulting role assignment against installed gameplay. */
+export async function saveEditorRecord(source: string, body: Record<string, unknown>) {
+  if (body.kind !== 'slot') return saveRecord(source, body)
+  const root = realpathSync(source)
+  const release = acquireSourceLock(root)
+  try {
+    const pending: PlayerEdit[] = []
+    const result = saveRecordLocked(root, body, pending)
+    if (pending.length) {
+      const { verifySource } = await validatePackCandidate(root, authoringPlugins(), () => pending)
+      verifySource()
+      publishPlayerSelection(root, pending)
+    }
+    return result
+  } finally {
+    release()
+  }
+}
+
 export function saveLocationOpening(source: string, body: Record<string, unknown>) {
   const root = realpathSync(source)
   return locked(root, () => {
@@ -295,7 +333,7 @@ export function placeCharacter(source: string, body: Row) {
 export function setLocationOpeningActive(source: string, body: Row) {
   return editOpening(source, body, false)
 }
-function saveRecordLocked(root: string, body: Record<string, unknown>) {
+function saveRecordLocked(root: string, body: Record<string, unknown>, pending?: PlayerEdit[]) {
   const kind = recordKind(body.kind),
     layout = layouts[kind]
   const create = body.base === null,
@@ -358,8 +396,11 @@ function saveRecordLocked(root: string, body: Record<string, unknown>) {
       if (other) throw new TypeError('角色已在另一个启用的场景中：' + other.name)
     }
     layout.parse(doc, file)
-    if (kind === 'slot') writePlayerSelection(root, records, file, doc, String(row.characterId), changes.length > 0)
-    else if (changes.length || create) atomicJson(root, file, doc)
+    if (kind === 'slot') {
+      const changesToWrite = planPlayerSelection(root, records, file, doc, String(row.characterId), changes.length > 0)
+      if (pending) pending.push(...changesToWrite)
+      else publishPlayerSelection(root, changesToWrite)
+    } else if (changes.length || create) atomicJson(root, file, doc)
     if (!existingFile) {
       try {
         const sourceManifest = read(root, manifestFile)

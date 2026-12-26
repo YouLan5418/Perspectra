@@ -2,7 +2,7 @@ import { cp, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { compileWorldPackSource } from '@perspectra/world-pack'
-import { loadPackWeb } from '../runtime/pack-frontend.ts'
+import { inspectPackWeb } from '../runtime/pack-frontend.ts'
 import {
   applyScenario,
   parseScenario,
@@ -197,7 +197,7 @@ export async function runAcceptance(pack: string, file: string, filter: readonly
     await cp(pack, snapshot, { recursive: true })
     snapshotDigest = await exportDigest(snapshot)
     packHash = (await compileWorldPackSource(snapshot)).packHash
-    frontendDigest = (await loadPackWeb(snapshot))?.digest ?? null
+    frontendDigest = (await inspectPackWeb(snapshot))?.digest ?? null
     for (const [i, row] of cases.entries()) {
       if (filter.length && !filter.includes(row.id)) continue
       const { report, invalid } = await runCase(row, directory, snapshot)

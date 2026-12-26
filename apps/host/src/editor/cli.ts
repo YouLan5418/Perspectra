@@ -3,11 +3,17 @@ import { spawn } from 'node:child_process'
 import { startEditorServer } from './server.ts'
 import { previewRpg } from './rpg-play.ts'
 import { previewActivityPage, previewInteractions } from './activity-page-preview.ts'
+import type { HostPluginSettings } from '../host-plugin-settings.ts'
+import { withAuthoringPlugins } from '../authoring-installation.ts'
 import { editorCommand } from './commands.ts'
 import { EditConflict, readProject } from './project.ts'
 import { createWorld } from './workspace.ts'
 
-export async function runEditorCli(args: string[]) {
+export function runEditorCli(args: string[], settings: readonly HostPluginSettings[] = []) {
+  return withAuthoringPlugins(settings, () => executeEditorCli(args, settings))
+}
+
+async function executeEditorCli(args: string[], settings: readonly HostPluginSettings[]) {
   const [command, source, arg, extra] = args
   const usage =
     'worldpack editor serve [pack] [--no-open] | create <new-dir> <opening.json> | world-setup <pack> [request.json] | interactions-draft/interaction-script/interaction-preview/stage/autonomy/communication/trpg/gameplay/scripts/activity-pages/overview/activity-references/open/records/pack-flow/event-candidates/knowledge/knowledge-fields/knowledge-candidates/presets/preset-candidates/preset-validate <pack> | interaction-script-save/interaction-script-draft/interaction-script-assist/stage-save/stage-candidates/stage-art-import/stage-art-preview/autonomy-enable/autonomy-save/communication-enable/communication-save/world-setup-save/world-setup-candidates/mode-candidates/trpg-enable/trpg-save/item-uses/item-actions-save/rpg-cue-candidates/rpg-cue-play/rpg-journey-play/rpg-item-play/rpg-exit-play/rpg-enable/rpg-save/rpg-play/rpg-preview/script-read/script-save/script-assist/ruling-candidates/activity-page-candidates/activity-page-save/activity-page-import/activity-page-preview/preset-save/preset-assist/preset-play/preset-sample/preset-references/knowledge-save/knowledge-budget/knowledge-condition/event-references/knowledge-references/knowledge-assist/knowledge-play/save/play/assist/rule-save/rule-assist/rule-candidates/rule-references/rule-play/record-save/place-character/location-opening-active/interactions-draft-save/interactions-eject/location-opening-save/record-assist/candidates/references/opening <pack> <request.json> | export <pack> <new-dir>'
@@ -15,7 +21,7 @@ export async function runEditorCli(args: string[]) {
     return {
       usage:
         usage +
-        ' | tables/tests-book <pack> | tables-save/tables-preview/tests-save/tests-delete <pack> <request.json> | tests-run/interaction-preview <pack> [request.json] | tests-export <pack> <new-dir>',
+        ' | tables/tests-book <pack> | tables-save/tables-preview/tests-save/tests-delete <pack> <request.json> | tests-run/interaction-preview <pack> [request.json] | tests-export <pack> <new-dir> [--plugins <settings.json>]',
     }
   if (extra) throw new TypeError(usage)
   if (
@@ -27,7 +33,11 @@ export async function runEditorCli(args: string[]) {
     if (pack && command === 'serve') readProject(pack)
     const server =
       command === 'serve'
-        ? await startEditorServer(pack ?? process.cwd(), { home: !pack, picker: true })
+        ? await startEditorServer(pack ?? process.cwd(), {
+            home: !pack,
+            picker: true,
+            installedPlugins: () => settings,
+          })
         : command === 'interaction-preview'
           ? await previewInteractions(
               source!,

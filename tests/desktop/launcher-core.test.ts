@@ -1405,3 +1405,77 @@ it('保存偏好并重开后保留连接的多工具协议和基址补全', asyn
     await restored.close()
   }
 })
+
+async function zipFixture(core: LauncherCore, prefix = '') {
+  const source = packFixture('prototype-g1')
+  const path = join(core.root, 'fixture.zip')
+  const entries: [string, Buffer][] = []
+  for (const file of await readdir(source, { recursive: true })) {
+    if (/\.(json|c?js)$/.test(file))
+      entries.push([prefix + file.replaceAll('\\', '/'), await readFile(join(source, file))])
+  }
+  await writeFile(path, zip(entries))
+  return path
+}
+
+it.each(['', 'pack/'])('B15 retires only a superseded managed ZIP after restart (%s)', async prefix => {
+  const core = await service()
+  const path = await zipFixture(core, prefix)
+  await core.handle({ operation: 'load', path })
+  const first = core.snapshot().packs[0]!
+  const reopened = new LauncherCore(resolve('.'), core.root)
+  await reopened.initialize()
+  await reopened.handle({ operation: 'load', path })
+  const current = reopened.snapshot().packs[0]!
+  expect(current.hash).toBe(first.hash)
+  expect(await readdir(join(core.root, 'imported-packs'))).toHaveLength(1)
+  expect(await readFile(join(current.path, 'worldpack.source.json'), 'utf8')).toContain(current.id)
+  expect((await readFile(path)).length).toBeGreaterThan(0)
+})
+
+it('B15 preserves a directory imported directly even if its name resembles a managed ZIP', async () => {
+  const core = await service()
+  const source = join(core.root, 'imported-packs', '011a8c3a-c7ca-42ac-b373-0311557a0862')
+  await cp(packFixture('prototype-g1'), source, { recursive: true })
+  await core.handle({ operation: 'load', path: source })
+  const manifest = join(source, 'worldpack.source.json')
+  const before = await readFile(manifest)
+  await core.handle({ operation: 'load', path: await zipFixture(core) })
+  expect(await readFile(manifest)).toEqual(before)
+})
+
+it('B15 retains a managed directory still referenced by another package', async () => {
+  const core = await service()
+  const path = await zipFixture(core)
+  await core.handle({ operation: 'load', path })
+  const source = core.snapshot().packs[0]!.path
+  const manifest = join(source, 'worldpack.source.json')
+  await writeFile(manifest, JSON.stringify({ ...JSON.parse(await readFile(manifest, 'utf8')), packId: 'pack:shared' }))
+  await core.handle({ operation: 'load', path: source })
+  await core.handle({ operation: 'load', path })
+  expect(core.snapshot().packs.find(p => p.id === 'pack:shared')?.path).toBe(source)
+  expect(await readFile(manifest, 'utf8')).toContain('pack:shared')
+})
+
+it('B15 removes an uncommitted import and retains the index and old copy after a failed replacement', async () => {
+  const core = await service()
+  const path = await zipFixture(core)
+  await core.handle({ operation: 'load', path })
+  const first = core.snapshot().packs[0]!
+  const before = await readdir(join(core.root, 'imported-packs'))
+  await writeFile(path, zip([['worldpack.source.json', Buffer.from('{}')]]))
+  await expect(core.handle({ operation: 'load', path })).rejects.toThrow()
+  expect(core.snapshot().packs).toEqual([first])
+  expect(await readdir(join(core.root, 'imported-packs'))).toEqual(before)
+  expect(await readFile(join(first.path, 'worldpack.source.json'), 'utf8')).toContain(first.id)
+})
+
+it('B15 never discards edits added by the author inside an imported copy', async () => {
+  const core = await service()
+  const path = await zipFixture(core)
+  await core.handle({ operation: 'load', path })
+  const note = join(core.snapshot().packs[0]!.path, 'draft.txt')
+  await writeFile(note, 'author draft')
+  await core.handle({ operation: 'load', path })
+  expect(await readFile(note, 'utf8')).toBe('author draft')
+})

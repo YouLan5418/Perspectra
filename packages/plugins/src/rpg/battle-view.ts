@@ -12,9 +12,13 @@ import type { OfficialRpgBattleView } from './battle-presentation.ts'
 import type { MapBattleConfig } from './battle.ts'
 
 // Object identity, not a pack-supplied title, key or claimed mode. Weak keys follow the native instance lifetime.
-const officialBattles = new WeakMap<ActivityHooks, MapBattleConfig>()
-export function registerOfficialBattle(hooks: ActivityHooks, config: MapBattleConfig): void {
-  if (config.enemies.length) officialBattles.set(hooks, config)
+const officialBattles = new WeakMap<ActivityHooks, { config: MapBattleConfig; labels: ReadonlyMap<string, string> }>()
+export function registerOfficialBattle(
+  hooks: ActivityHooks,
+  config: MapBattleConfig,
+  labels: ReadonlyMap<string, string>,
+): void {
+  if (config.enemies.length) officialBattles.set(hooks, { config, labels })
 }
 
 /** No truth/internal input: the Host supplies the player's already scoped view and visible company. */
@@ -24,8 +28,9 @@ export function officialRpgBattleView(
   actorId: string,
   present: readonly string[],
 ): OfficialRpgBattleView | undefined {
-  const config = officialBattles.get(hooks)
-  if (!config || actorId !== config.playerId || scoped.suspended) return
+  const battle = officialBattles.get(hooks)
+  if (!battle || actorId !== battle.config.playerId || scoped.suspended) return
+  const { config, labels } = battle
   const game = scoped.game as WorldJsonObject | undefined
   if (!game || game.active !== true || game.phase !== 'fighting') return
   const pub = game.public as WorldJsonObject | undefined
@@ -140,6 +145,7 @@ export function officialRpgBattleView(
     raw => raw && typeof raw === 'object' && !Array.isArray(raw) && raw.id === actorId,
   ) as WorldJsonObject
   const stats = own.stats as WorldJsonObject | undefined
+  const unavailableSkills = (game.private as WorldJsonObject | undefined)?.unavailableSkills
   const ownValues = unitValues.get(actorId)
   const resources = Object.fromEntries((ownValues?.resources ?? []).map(row => [row.key, row.value]))
   const statLabels = new Map(
@@ -170,7 +176,14 @@ export function officialRpgBattleView(
       let unavailable: string | undefined
       const addCost = (label: string | undefined, amount: number, balance: unknown) => {
         if (amount === 0) return
-        if (!label) allCostsPublic = false
+        if (!label) {
+          allCostsPublic = false
+          // New snapshots omit hidden balances. Older snapshots can still supply a balance.
+          if (balance === undefined) {
+            if (Array.isArray(unavailableSkills) && unavailableSkills.includes(skill.id)) unavailable ??= '当前不可用'
+            return
+          }
+        }
         if (typeof balance !== 'number' || !Number.isFinite(balance)) {
           unavailable ??= '暂无法核实'
           if (label) costs.push({ label, amount })
@@ -188,7 +201,7 @@ export function officialRpgBattleView(
         ? valueSkillProblem(skill, config.battleValues ?? EMPTY_BATTLE_VALUES, resources, ref => visibleValue(ref)!)
         : '暂无法核实'
       return {
-        name: skill.name,
+        name: labels.get(skill.id) ?? skill.name,
         targets,
         ...(allCostsPublic ? { costs } : {}),
         ...(unavailable ? { unavailable } : {}),

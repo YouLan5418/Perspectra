@@ -769,3 +769,67 @@ it('ignores the previous snapshot if a poll completes after instance removal', a
   expect(store.gameInstances).toEqual([])
   expect(store.currentInstance).toBeUndefined()
 })
+
+it.each(['remove', 'path', 'id', 'replace'])(
+  'A35 forgets secret drafts when plugin identity changes via %s',
+  async change => {
+    const store = useLauncherStore()
+    const plugin = { id: 'tts', path: 'D:/plugins/tts.mjs', nativeAllowed: true, enabled: true }
+    bridge.request.mockResolvedValue({ ...snapshot(), preferences: { hostPlugins: [plugin] } })
+    await store.initialize()
+    store.resetPreferencesDraft()
+    const plugins = store.preferencesDraft.hostPlugins
+    store.pluginSecretDrafts.tts = { apiKey: 'fixture-only' }
+    store.pluginSecretsStored.tts = ['apiKey']
+    if (change === 'remove') plugins.splice(0, 1)
+    if (change === 'path') plugins[0]!.path = 'D:/plugins/new.mjs'
+    if (change === 'id') plugins[0]!.id = 'another'
+    if (change === 'replace') plugins.splice(0, 1, { ...plugin, path: 'D:/plugins/new.mjs' })
+    bridge.request.mockResolvedValue({ ...snapshot(), preferences: { hostPlugins: plugins } })
+    expect(await store.applyPreferences()).toBe(true)
+    expect(bridge.setSecret).not.toHaveBeenCalled()
+    expect(store.pluginSecretDrafts.tts).toBeUndefined()
+    expect(store.pluginSecretsStored.tts).toBeUndefined()
+  },
+)
+
+it('A35 ignores an old plugin status reply after a path change', async () => {
+  const store = useLauncherStore()
+  const plugin = { id: 'tts', path: 'D:/plugins/tts.mjs', nativeAllowed: true, enabled: true }
+  bridge.request.mockResolvedValue({ ...snapshot(), preferences: { hostPlugins: [plugin] } })
+  await store.initialize()
+  store.resetPreferencesDraft()
+  const reply = Promise.withResolvers<string[]>()
+  bridge.secretStatus.mockReturnValue(reply.promise)
+  const saved = store.refreshPluginSecrets('tts', ['apiKey'])
+  store.preferencesDraft.hostPlugins[0]!.path = 'D:/plugins/new.mjs'
+  reply.resolve(['apiKey'])
+  await saved
+  expect(store.pluginSecretsStored.tts).toBeUndefined()
+})
+
+it('A35 only writes fields captured for the plugin path actually submitted', async () => {
+  const store = useLauncherStore()
+  await store.initialize()
+  store.resetPreferencesDraft()
+  const plugin = { id: 'tts', path: 'D:/plugins/tts.mjs', nativeAllowed: true, enabled: true }
+  store.preferencesDraft.hostPlugins.push(plugin)
+  store.pluginSecretDrafts.tts = { apiKey: 'fixture-old' }
+  const reply = Promise.withResolvers<unknown>()
+  bridge.request.mockReturnValue(reply.promise)
+  const saving = store.applyPreferences()
+  store.preferencesDraft.hostPlugins[0]!.path = 'D:/plugins/new.mjs'
+  store.pluginSecretDrafts.tts = { apiKey: 'fixture-new' }
+  reply.resolve({ ...snapshot(), preferences: { hostPlugins: [{ ...plugin, path: 'D:/plugins/tts.mjs' }] } })
+  expect(await saving).toBe(true)
+  expect(bridge.setSecret).not.toHaveBeenCalled()
+})
+
+it('B22 requests a directory poll and checks the selected save when opening details', async () => {
+  const store = useLauncherStore()
+  await store.initialize()
+  await store.refresh()
+  expect(bridge.request).toHaveBeenLastCalledWith('snapshot', { poll: true })
+  await store.refresh('details')
+  expect(bridge.request).toHaveBeenLastCalledWith('snapshot', { poll: true, inspectId: 'instance-1' })
+})

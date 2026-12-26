@@ -1,5 +1,7 @@
 import { extractPack } from './zip-pack.ts'
+import { importRevision, retireImport, storedImport, type ManagedImport } from './managed-import.ts'
 import { validateInstalledPack } from '../../host/src/pack-validation.ts'
+import { storyValidationComposition } from '../../host/src/authoring-installation.ts'
 import {
   playSettings,
   embeddingParameters,
@@ -65,12 +67,13 @@ import {
 import { FrontendAuthorizations, type FrontendIdentity } from '../../host/src/frontend-authorization.ts'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { existsSync, readdirSync, statSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile, copyFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { readPackConfiguration, savePackConfiguration } from '../../host/src/pack-config.ts'
 import { preflightSave } from '../../host/src/save-preflight.ts'
-import { loadPackWeb } from '../../host/src/runtime/pack-frontend.ts'
+import { inspectPackWeb } from '../../host/src/runtime/pack-frontend.ts'
 import {
   checkPluginRequirements,
   readPackRequirements,
@@ -84,6 +87,7 @@ interface Pack {
   title: string
   path: string
   hash: string
+  managedImport?: ManagedImport
 }
 interface Storyline {
   id: string
@@ -182,6 +186,11 @@ function skippedPlugins(value: unknown): SkippedPlugin[] {
     }))
 }
 class NewerConfigError extends Error {}
+class PackIdentityError extends Error {
+  constructor() {
+    super('目录中的世界包 ID 已改变；请恢复原包或将新包单独重新载入。')
+  }
+}
 export function launcherError(error: unknown): string {
   if (!(error instanceof Error)) return 'Launcher 本机操作失败。'
   if (!('code' in error)) return error instanceof SyntaxError ? '文件格式无效，请检查所选文件。' : error.message
@@ -343,7 +352,7 @@ export class LauncherCore {
   }
   async #inspect(instance: Instance) {
     const pack = this.#index.packs.find(p => p.id === instance.packageId)!
-    const web = await loadPackWeb(pack.path)
+    const web = await inspectPackWeb(pack.path)
     const identity: FrontendIdentity = {
       instanceId: instance.id,
       packageId: pack.id,
@@ -457,14 +466,16 @@ export class LauncherCore {
       if (new Set(connections.map(c => c.id)).size !== connections.length) throw new Error('connections')
       const packs = parsed.packs.map(value => {
         const p = object(value)
+        const managedImport = storedImport(p.managedImport)
         const pack = {
+          ...(managedImport ? { managedImport } : {}),
           id: text(p.id, '包 ID'),
           version: text(p.version, '包版本'),
           title: text(p.title, '包名称'),
           path: text(p.path, '包路径'),
           hash: text(p.hash, '包 Hash'),
         }
-        retain('pack:' + pack.id, p, Object.keys(pack))
+        retain('pack:' + pack.id, p, [...Object.keys(pack), 'managedImport'])
         return pack
       })
       const instances = parsed.instances.map(value => {
@@ -601,7 +612,7 @@ export class LauncherCore {
         join(this.root, 'launcher.json'),
         join(this.root, 'launcher.backup-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json'),
       )
-      await this.#save(this.#index)
+      await this.#save(current => current)
     }
     await this.#presets.load()
     await this.#presets.loadLibrary()
@@ -611,20 +622,8 @@ export class LauncherCore {
   async #recommendations() {
     for (const pack of this.#index.packs) {
       try {
-        const recommended = await packPreset(pack.path)
-        const bundled = await packRolePresets(pack.path)
-        const compiled = (await compileWorldPackSource(pack.path, [])) as CompiledWorldPackV5
-        await this.#describe(pack, compiled)
-        // The author edited the pack since it was loaded: new instances follow the files as they are now.
-        if (compiled.packHash !== pack.hash)
-          await this.#save({
-            ...this.#index,
-            packs: this.#index.packs.map(p => (p.id === pack.id ? { ...p, hash: compiled.packHash } : p)),
-          })
-        this.#recommended[pack.id] = recommended
-        this.#characters[pack.id] = packCharacters(compiled)
-        this.#setBundled(pack.id, bundled)
-      } catch {
+        await this.#indexDirectory(pack.path, { previous: pack })
+      } catch (error) {
         // Package files are external to the index; one unavailable package must
         // not hide other games or leave stale author metadata available.
         delete this.#recommended[pack.id]
@@ -634,7 +633,10 @@ export class LauncherCore {
         this.#details[pack.id] = {
           description: '',
           hasCover: false,
-          error: '世界包无法读取或校验，可能已移动、缺失或损坏；请恢复包文件后重新载入。',
+          error:
+            error instanceof PackIdentityError
+              ? error.message
+              : '世界包无法读取或校验，可能已移动、缺失或损坏；请恢复包文件后重新载入。',
         }
       }
     }
@@ -644,7 +646,15 @@ export class LauncherCore {
     if ([...Object.keys(choice.characters ?? {}), ...Object.keys(choice.memberships ?? {})].some(id => !ids.has(id)))
       throw new Error('预设引用了此包之外或不可调用的角色。')
   }
-  async #save(next: Index): Promise<void> {
+  // IPC requests and child messages can overlap. Compute each update only after its
+  // predecessor has committed (or failed), never from an earlier snapshot.
+  #writes = Promise.resolve()
+  #save(update: (current: Index) => Index): Promise<void> {
+    const saved = this.#writes.then(() => this.#persist(update(this.#index)))
+    this.#writes = saved.catch(() => {}) // Report the error to this caller, but keep the queue usable.
+    return saved
+  }
+  async #persist(next: Index): Promise<void> {
     if (this.#configBlocked) throw new Error('配置尚未成功读取，拒绝覆盖。')
     const retained = new Map<string, Record<string, unknown>>()
     const extensions = (key: string) => {
@@ -724,9 +734,51 @@ export class LauncherCore {
     const root = join(this.root, 'instances', instance.id)
     return lineId === 'main' ? root : join(root, 'storylines', storyId(lineId))
   }
-  #storyHistory(instance: Instance) {
-    const nodes = instance.storylines.flatMap(line => readStoryNodes(this.#storyDirectory(instance, line.id)))
-    return {
+  // The host publishes immutable nodes by directory rename. An idle poll needs
+  // just the names. Details and regular snapshots also check in-place edits.
+  #storyCache = new WeakMap<Storyline, { versions: string[]; nodes: ReturnType<typeof readStoryNodes> }>()
+  #displayNodes(line: Storyline, directory: string, poll: boolean) {
+    const root = join(directory, 'story-nodes')
+    if (!existsSync(root)) {
+      this.#storyCache.delete(line)
+      return []
+    }
+    const ids = readdirSync(root).filter(id => !id.startsWith('.'))
+    const previous = this.#storyCache.get(line)
+    if (
+      poll &&
+      previous &&
+      previous.versions.length === ids.length &&
+      previous.versions.every((version, i) => version.startsWith(ids[i] + '/'))
+    )
+      return previous.nodes
+    const versions = ids.map(id => {
+      const file = statSync(join(root, storyId(id), 'node.json'), { bigint: true })
+      return [id, file.ino, file.size, file.mtimeNs, file.ctimeNs].join('/')
+    })
+    if (
+      previous &&
+      previous.versions.length === versions.length &&
+      previous.versions.every((version, i) => version === versions[i])
+    )
+      return previous.nodes
+    // Cache only successfully validated rows. A malformed file is retried on the next poll.
+    const nodes = readStoryNodes(directory)
+    this.#storyCache.set(line, { versions, nodes })
+    return nodes
+  }
+  #storyHistory(instance: Instance, display?: 'full' | 'poll') {
+    // Export and fork always validate against current files independently of the display cache.
+    const lines = instance.storylines.map(line => {
+      const directory = this.#storyDirectory(instance, line.id)
+      return {
+        line,
+        own: display ? this.#displayNodes(line, directory, display === 'poll') : readStoryNodes(directory),
+      }
+    })
+    const nodes = lines.flatMap(({ own }) => own)
+    const ownerOf = (id: string) => lines.find(({ own }) => own.some(node => node.id === id))?.line
+    const history = {
       currentStorylineId: instance.currentStorylineId,
       nodes: nodes.map(n => ({
         id: n.id,
@@ -736,8 +788,7 @@ export class LauncherCore {
         summary: '',
         createdAt: n.createdAt,
       })),
-      storylines: instance.storylines.map(line => {
-        const own = readStoryNodes(this.#storyDirectory(instance, line.id))
+      storylines: lines.map(({ line, own }) => {
         const parent = instance.storylines.find(p => p.id === line.parentStorylineId)
         const origin = nodes.find(n => n.id === line.parentNodeId)
         return {
@@ -753,11 +804,13 @@ export class LauncherCore {
         }
       }),
     }
+    return { history, ownerOf }
   }
-  #storySnapshot(instance: Instance) {
+  #storySnapshot(instance: Instance, poll: boolean) {
     try {
-      return { ...this.#storyHistory(instance), storyError: undefined }
+      return { ...this.#storyHistory(instance, poll ? 'poll' : 'full').history, storyError: undefined }
     } catch (error) {
+      for (const line of instance.storylines) this.#storyCache.delete(line)
       return {
         currentStorylineId: instance.currentStorylineId,
         nodes: [],
@@ -779,12 +832,12 @@ export class LauncherCore {
       }
     }
   }
-  snapshot() {
+  snapshot(options: { poll?: boolean; inspectId?: unknown } = {}) {
     return {
       ...this.#index,
       instances: this.#index.instances.map(i => ({
         ...i,
-        ...this.#storySnapshot(i),
+        ...this.#storySnapshot(i, options.poll === true && options.inspectId !== i.id),
         needsModel: !i.models,
         brokenConnection: i.models ? brokenModels(i.models, this.#index.connections) : false,
       })),
@@ -824,7 +877,7 @@ export class LauncherCore {
     } catch {
       return
     }
-    await this.#save({ ...this.#index, preferences: { ...this.#index.preferences, ...next } }).catch(() => {})
+    await this.#save(current => ({ ...current, preferences: { ...current.preferences, ...next } })).catch(() => {})
   }
 
   async handle(value: unknown): Promise<unknown> {
@@ -855,51 +908,89 @@ export class LauncherCore {
     }
   }
 
-  async #loadDirectory(path: string) {
+  async #loadDirectory(path: string, archive?: { source: string; ownership: ManagedImport }) {
+    const before = this.#index.packs
+    const pack = await this.#indexDirectory(path, archive ? { managedImport: archive.ownership } : {})
+    const replaced = before.find(p => p.id === pack.id)
+    if (
+      replaced?.managedImport &&
+      replaced.path !== path &&
+      !this.#index.instances.some(
+        instance =>
+          instance.packageId === replaced.id && instance.packHash === replaced.hash && instance.packHash !== pack.hash,
+      )
+    ) {
+      await retireImport(this.root, replaced, [
+        ...this.#index.packs.map(p => p.path),
+        ...[...this.#editorServers.values()].map(editor => editor.packPath),
+        ...(this.#index.preferences.hostPlugins ?? []).map(plugin => plugin.path).filter(Boolean),
+        ...(archive ? [archive.source] : []),
+      ])
+    }
+    return this.snapshot()
+  }
+  async #indexDirectory(
+    path: string,
+    options: { previous?: Pack; expectedHash?: string; managedImport?: ManagedImport } = {},
+  ): Promise<Pack> {
+    const { previous, expectedHash } = options
     const compiled = (await compileWorldPackSource(path, [])) as CompiledWorldPackV5
-    await loadPackWeb(path)
+    if (previous && compiled.packId !== previous.id) throw new PackIdentityError()
+    if (expectedHash && expectedHash !== compiled.packHash) throw new Error('世界包在检查期间已改变，请重新载入。')
+    if (!previous || previous.hash !== compiled.packHash) await inspectPackWeb(path)
     const recommended = await packPreset(path)
     const characters = packCharacters(compiled)
     const bundled = await packRolePresets(path)
     if (bundled) checkBundled(characters, bundled)
+    const managedImport =
+      options.managedImport ?? this.#index.packs.find(p => p.id === compiled.packId && p.path === path)?.managedImport
     const pack: Pack = {
+      ...(managedImport ? { managedImport } : {}),
       id: compiled.packId,
       version: compiled.packVersion,
       title: compiled.content.world.title,
       path,
       hash: compiled.packHash,
     }
-    // Reloading an edited pack replaces its record; instances keep the hash they were played on.
-    await this.#save({ ...this.#index, packs: [...this.#index.packs.filter(p => p.id !== pack.id), pack] })
+    // Directory changes never retarget an existing instance or silently change its package ID.
+    if (!previous) {
+      await this.#save(current => ({ ...current, packs: [...current.packs.filter(p => p.id !== pack.id), pack] }))
+    } else if (pack.hash !== previous.hash || pack.title !== previous.title || pack.version !== previous.version) {
+      await this.#save(current => ({ ...current, packs: current.packs.map(p => (p.id === pack.id ? pack : p)) }))
+    }
     this.#recommended[pack.id] = recommended
     this.#characters[pack.id] = characters
     this.#setBundled(pack.id, bundled)
     await this.#describe(pack, compiled)
-    return this.snapshot()
+    return pack
   }
   async #dispatch(request: ReturnType<typeof object>): Promise<unknown> {
     switch (request.operation) {
       case 'snapshot':
-        return this.snapshot()
+        return this.snapshot({ poll: request.poll === true, inspectId: request.inspectId })
       case 'pack-cover':
         return { packageId: request.packageId, dataUrl: this.#covers[text(request.packageId, '包 ID', 200)] ?? null }
       case 'connection-save': {
         const connection = modelConnection(request.connection)
-        const exists = this.#index.connections.find(c => c.id === connection.id)
-        if (exists && (exists.endpoint !== connection.endpoint || exists.protocol !== connection.protocol))
-          this.#checkEmbeddingUse(connection.id)
-        await this.#save({
-          ...this.#index,
-          connections: exists
-            ? this.#index.connections.map(c => (c.id === connection.id ? connection : c))
-            : [...this.#index.connections, connection],
+        await this.#save(current => {
+          const exists = current.connections.find(c => c.id === connection.id)
+          if (exists && (exists.endpoint !== connection.endpoint || exists.protocol !== connection.protocol))
+            this.#checkEmbeddingUse(connection.id)
+          return {
+            ...current,
+            connections: exists
+              ? current.connections.map(c => (c.id === connection.id ? connection : c))
+              : [...current.connections, connection],
+          }
         })
         return this.snapshot()
       }
       case 'connection-remove': {
-        const id = this.#connection(request.connectionId).id
-        this.#checkEmbeddingUse(id)
-        await this.#save({ ...this.#index, connections: this.#index.connections.filter(c => c.id !== id) })
+        await this.#save(current => {
+          const id = this.#connection(request.connectionId).id
+          this.#checkEmbeddingUse(id)
+          return { ...current, connections: current.connections.filter(c => c.id !== id) }
+        })
         return this.snapshot()
       }
       case 'list-models': {
@@ -1081,12 +1172,16 @@ export class LauncherCore {
         this.#idle()
         const path = resolve(text(request.path, '世界包目录'))
         if (path.toLowerCase().endsWith('.zip')) {
-          const target = join(this.root, 'imported-packs', randomUUID())
+          const id = randomUUID()
+          const target = join(this.root, 'imported-packs', id)
           await mkdir(join(this.root, 'imported-packs'), { recursive: true })
           await mkdir(target)
           try {
             const directory = await extractPack(path, target)
-            return await this.#loadDirectory(directory)
+            return await this.#loadDirectory(directory, {
+              source: path,
+              ownership: { id, revision: await importRevision(target) },
+            })
           } catch (error) {
             if (!this.#index.packs.some(p => p.path === target || dirname(p.path) === target))
               await rm(target, { recursive: true, force: true })
@@ -1108,6 +1203,7 @@ export class LauncherCore {
           },
           text(request.path, '备份路径'),
           pack.path,
+          await storyValidationComposition(pack.path, this.#index.preferences.hostPlugins),
         )
         return this.snapshot()
       }
@@ -1121,6 +1217,7 @@ export class LauncherCore {
           join(this.root, 'instances'),
           pack.path,
           pack.hash,
+          await storyValidationComposition(pack.path, this.#index.preferences.hostPlugins),
         )
         const instance: Instance = {
           ...imported.tree,
@@ -1133,7 +1230,7 @@ export class LauncherCore {
         try {
           const models = this.#newModels(undefined, pack.id)
           if (models) instance.models = models
-          await this.#save({ ...this.#index, instances: [...this.#index.instances, instance] })
+          await this.#save(current => ({ ...current, instances: [...current.instances, instance] }))
         } catch (error) {
           await rm(join(this.root, 'instances', imported.id), { recursive: true, force: true })
           throw error
@@ -1156,8 +1253,8 @@ export class LauncherCore {
       case 'story-export': {
         const instance = this.#instance(request.instanceId),
           nodeId = storyId(request.nodeId)
-        const history = this.#storyHistory(instance),
-          reachable = new Set<string>()
+        const { history, ownerOf } = this.#storyHistory(instance)
+        const reachable = new Set<string>()
         let current = history.storylines.find(line => line.id === instance.currentStorylineId)!.currentNodeId
         while (current) {
           if (reachable.has(current)) throw new Error('故事历史关系损坏。')
@@ -1165,15 +1262,15 @@ export class LauncherCore {
           current = history.nodes.find(node => node.id === current)?.parentNodeId ?? ''
         }
         if (!reachable.has(nodeId)) throw new Error('请选择当前线路的历史节点。')
-        const owner = instance.storylines.find(line =>
-          readStoryNodes(this.#storyDirectory(instance, line.id)).some(node => node.id === nodeId),
-        )!
+        const owner = ownerOf(nodeId)
+        if (!owner) throw new Error('故事节点不存在。')
         const pack = this.#index.packs.find(pack => pack.id === instance.packageId)!
         await exportStoryNode(
           this.#storyDirectory(instance, owner.id),
           nodeId,
           text(request.path, '导出路径'),
           pack.path,
+          await storyValidationComposition(pack.path, this.#index.preferences.hostPlugins),
         )
         return this.snapshot()
       }
@@ -1187,6 +1284,7 @@ export class LauncherCore {
           join(this.root, 'instances'),
           pack.path,
           pack.hash,
+          await storyValidationComposition(pack.path, this.#index.preferences.hostPlugins),
         )
         const instance: Instance = {
           id: imported.id,
@@ -1202,19 +1300,19 @@ export class LauncherCore {
         }
         const models = this.#newModels(undefined, pack.id)
         if (models) instance.models = models
-        await this.#save({ ...this.#index, instances: [...this.#index.instances, instance] })
+        await this.#save(current => ({ ...current, instances: [...current.instances, instance] }))
         return this.snapshot()
       }
       case 'story-select': {
         this.#idle()
         const instance = this.#instance(request.instanceId)
         if (!instance.storylines.some(l => l.id === request.storylineId)) throw new Error('故事线不存在。')
-        await this.#save({
-          ...this.#index,
-          instances: this.#index.instances.map(i =>
-            i === instance ? { ...i, currentStorylineId: String(request.storylineId) } : i,
+        await this.#save(current => ({
+          ...current,
+          instances: current.instances.map(i =>
+            i.id === instance.id ? { ...i, currentStorylineId: String(request.storylineId) } : i,
           ),
-        })
+        }))
         return this.snapshot()
       }
       case 'story-fork': {
@@ -1222,7 +1320,7 @@ export class LauncherCore {
         const instance = this.#instance(request.instanceId),
           name = text(request.name, '故事线名称', 80)
         const nodeId = storyId(request.nodeId)
-        const history = this.#storyHistory(instance)
+        const { history, ownerOf } = this.#storyHistory(instance)
         const selected = history.storylines.find(l => l.id === instance.currentStorylineId)!
         const reachable = new Set<string>()
         let current = selected.currentNodeId
@@ -1232,9 +1330,8 @@ export class LauncherCore {
           current = history.nodes.find(n => n.id === current)?.parentNodeId ?? ''
         }
         if (!reachable.has(nodeId)) throw new Error('请选择当前线路的历史节点。')
-        const owner = instance.storylines.find(l =>
-          readStoryNodes(this.#storyDirectory(instance, l.id)).some(n => n.id === nodeId),
-        )!
+        const owner = ownerOf(nodeId)
+        if (!owner) throw new Error('故事节点不存在。')
         const pack = this.#index.packs.find(p => p.id === instance.packageId)!
         const source = this.#storyDirectory(instance, owner.id)
         await this.checkPackPlugins(pack.path)
@@ -1248,13 +1345,19 @@ export class LauncherCore {
         }
         const next = { ...instance, currentStorylineId: line.id, storylines: [...instance.storylines, line] }
         restoreStoryNode(source, nodeId, this.#storyDirectory(next), instance.packHash)
-        await this.#save({ ...this.#index, instances: this.#index.instances.map(i => (i === instance ? next : i)) })
+        await this.#save(current => ({
+          ...current,
+          instances: current.instances.map(i =>
+            i.id === instance.id ? { ...i, currentStorylineId: line.id, storylines: [...i.storylines, line] } : i,
+          ),
+        }))
         return this.snapshot()
       }
       case 'create': {
         this.#idle()
-        const pack = this.#index.packs.find(p => p.id === request.packageId)
-        if (!pack) throw new Error('请先载入世界包。')
+        const previous = this.#index.packs.find(p => p.id === request.packageId)
+        if (!previous) throw new Error('请先载入世界包。')
+        const pack = await this.#indexDirectory(previous.path, { previous })
         const instance: Instance = {
           currentStorylineId: 'main',
           storylines: [{ id: 'main', name: '主故事线', parentStorylineId: null, parentNodeId: null }],
@@ -1267,7 +1370,7 @@ export class LauncherCore {
         }
         const models = this.#newModels(request.models, pack.id)
         if (models) instance.models = models
-        await this.#save({ ...this.#index, instances: [...this.#index.instances, instance] })
+        await this.#save(current => ({ ...current, instances: [...current.instances, instance] }))
         return this.snapshot()
       }
       case 'instance-remove': {
@@ -1275,7 +1378,7 @@ export class LauncherCore {
         const instance = this.#instance(request.instanceId)
         if (request.confirmed !== true) throw new Error('删除实例需要先确认。')
         // The index goes first: if removing files fails halfway, no listed instance points at a broken save.
-        await this.#save({ ...this.#index, instances: this.#index.instances.filter(i => i.id !== instance.id) })
+        await this.#save(current => ({ ...current, instances: current.instances.filter(i => i.id !== instance.id) }))
         if (instance.id in this.#presets.instances) {
           const { [instance.id]: _removed, ...rest } = this.#presets.instances
           await this.#presets.save(this.#presets.global, rest)
@@ -1287,10 +1390,10 @@ export class LauncherCore {
       case 'play-settings': {
         const pack = this.#index.packs.find(pack => pack.id === request.packageId)
         if (!pack) throw new Error('请先载入游戏包。')
-        await this.#save({
-          ...this.#index,
-          playSettings: { ...this.#index.playSettings, [pack.id]: playSettings(request.settings) },
-        })
+        await this.#save(current => ({
+          ...current,
+          playSettings: { ...current.playSettings, [pack.id]: playSettings(request.settings) },
+        }))
         return this.snapshot()
       }
       case 'preferences': {
@@ -1302,30 +1405,28 @@ export class LauncherCore {
           typeof request.largeText !== 'boolean'
         )
           throw new TypeError('外观设置无效。')
-        const hostPlugins =
+        const { memoryNone, largeText } = request
+        const plugins =
           request.hostPlugins === undefined
             ? undefined
-            : await checkedPluginConfig(
-                preserveHostPluginConsent(
-                  this.#index.preferences.hostPlugins ?? [],
-                  hostPluginSettings(request.hostPlugins),
-                ),
-              )
-        await this.#save({
-          ...this.#index,
+            : await checkedPluginConfig(hostPluginSettings(request.hostPlugins))
+        await this.#save(current => ({
+          ...current,
           preferences: {
-            ...this.#index.preferences,
+            ...current.preferences,
             ...(request.embeddings === undefined
               ? {}
-              : { embeddings: embeddingPreferences(request.embeddings, this.#index.connections) }),
+              : { embeddings: embeddingPreferences(request.embeddings, current.connections) }),
             theme: request.theme as 'system' | 'light' | 'dark',
-            ...(request.memoryNone === undefined ? {} : { memoryNone: request.memoryNone }),
-            largeText: request.largeText,
+            ...(memoryNone === undefined ? {} : { memoryNone }),
+            largeText,
             ...(request.reading === undefined ? {} : { reading: readingPreferences(request.reading) }),
             ...(request.audio === undefined ? {} : { audio: audioPreferences(request.audio) }),
-            ...(hostPlugins === undefined ? {} : { hostPlugins }),
+            ...(plugins === undefined
+              ? {}
+              : { hostPlugins: preserveHostPluginConsent(current.preferences.hostPlugins ?? [], plugins) }),
           },
-        })
+        }))
         await this.#readPluginManifests()
         return this.snapshot()
       }
@@ -1338,13 +1439,11 @@ export class LauncherCore {
       case 'settings': {
         if (request.largeText !== undefined && typeof request.largeText !== 'boolean')
           throw new TypeError('字体设置无效。')
-        await this.#save({
-          ...this.#index,
-          preferences: {
-            ...this.#index.preferences,
-            largeText: request.largeText === undefined ? this.#index.preferences.largeText : request.largeText,
-          },
-        })
+        const { largeText } = request
+        await this.#save(current => ({
+          ...current,
+          preferences: { ...current.preferences, largeText: largeText ?? current.preferences.largeText },
+        }))
         return this.snapshot()
       }
       case 'configure': {
@@ -1354,11 +1453,11 @@ export class LauncherCore {
           this.#index.connections,
           (this.#characters[instance.packageId] ?? []).map(c => c.id),
         )
-        await this.#save({
-          ...this.#index,
+        await this.#save(current => ({
+          ...current,
           lastModels: { decision: models.decision, ...(models.memory ? { memory: models.memory } : {}) },
-          instances: this.#index.instances.map(i => (i === instance ? { ...i, models } : i)),
-        })
+          instances: current.instances.map(i => (i.id === instance.id ? { ...i, models } : i)),
+        }))
         return this.snapshot()
       }
       case 'start': {
@@ -1391,18 +1490,22 @@ export class LauncherCore {
           this.#index.connections,
           (this.#characters[instance.packageId] ?? []).map(c => c.id),
         )
-        const pack = this.#index.packs.find(p => p.id === instance.packageId)!
+        let pack = this.#index.packs.find(p => p.id === instance.packageId)!
         const directory = this.#storyDirectory(instance)
         const preflight = await preflightSave(pack.path, directory)
+        if (preflight.packHash !== pack.hash)
+          pack = await this.#indexDirectory(pack.path, { previous: pack, expectedHash: preflight.packHash })
         if (preflight.packHash !== instance.packHash) {
           // An instance that has never been played has no world yet, so it simply takes the pack as it is now.
           if (preflight.kind === 'resume')
             throw new Error('这个实例创建于世界包修改之前，已有进度不能在改过的包上继续；请新建实例，或恢复原包。')
-          instance = { ...instance, packHash: preflight.packHash }
-          await this.#save({
-            ...this.#index,
-            instances: this.#index.instances.map(i => (i.id === instance.id ? instance : i)),
-          })
+          instance = { ...instance, packHash: preflight.packHash, packageVersion: pack.version }
+          await this.#save(current => ({
+            ...current,
+            instances: current.instances.map(i =>
+              i.id === instance.id ? { ...i, packHash: instance.packHash, packageVersion: instance.packageVersion } : i,
+            ),
+          }))
         }
         this.#optionalPluginNote = await this.checkPackPlugins(pack.path)
         try {
@@ -1530,12 +1633,14 @@ export class LauncherCore {
               child.once('error', failed)
             },
           )
-          await this.#save({
-            ...this.#index,
-            instances: this.#index.instances.map(i =>
+          await this.#save(current => ({
+            ...current,
+            instances: current.instances.map(i =>
               i.id === instance.id ? { ...i, lastPlayedAt: new Date().toISOString() } : i,
             ),
-          })
+          }))
+          // The exit handler or a stop may have released this child while the index was being written.
+          if (this.#child !== child) throw new Error(this.#error || '游戏启动已取消。')
           child.on('message', value => void this.#stagePreferences(child, value))
           this.#active = {
             instanceId: instance.id,
@@ -1544,7 +1649,7 @@ export class LauncherCore {
           }
           return this.snapshot()
         } catch (error) {
-          await this.stop()
+          if (this.#child === child) await this.stop()
           throw error
         }
       }
@@ -1573,6 +1678,7 @@ export class LauncherCore {
         const server = await startEditorServer(directory, {
           home,
           picker: home,
+          installedPlugins: () => this.#index.preferences.hostPlugins ?? [],
           editingAllowed: () => !this.#child && !this.#startingGame,
         })
         this.#editorServers.set(key, server)
@@ -1600,6 +1706,7 @@ export class LauncherCore {
     try {
       await this.stop()
     } finally {
+      await this.#writes
       await this.#closeEditorServers()
     }
   }

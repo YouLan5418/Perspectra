@@ -1,11 +1,72 @@
-type RequestOutcome = { kind: 'acknowledged' | 'unknown' | 'expired' | 'rejected'; reason?: string }
+type RequestOutcome = {
+  kind: 'acknowledged' | 'confirmed' | 'partial' | 'unknown' | 'expired' | 'rejected'
+  reason?: string
+  speechCommitted?: boolean
+  actionCommitted?: boolean
+}
 
 /** Uses only a reply tied to the original request. A 400 alone is not evidence of non-execution. */
 export function actionReplyOutcome(
   method: string,
-  reply?: { status?: string; feedback?: { message?: string } },
-  failure?: { retryable?: boolean; message?: string },
+  reply?: { status?: string; feedback?: { message?: string }; actionReceipt?: unknown },
+  failure?: { retryable?: boolean; message?: string; actionReceipt?: unknown },
+  actionId?: string,
+  lookup?: unknown,
 ): RequestOutcome {
+  // POST and HTTP errors carry a correlated receipt. The read-only lookup is already scoped by
+  // actionId and puts steps on the result itself, never on its (possibly absent) reply.
+  const queried = lookup && typeof lookup === 'object' && 'steps' in lookup ? lookup : undefined
+  const receipt = queried ?? reply?.actionReceipt ?? failure?.actionReceipt
+  if (receipt != null) {
+    if (
+      !receipt ||
+      typeof receipt !== 'object' ||
+      (!queried && (!actionId || !('actionId' in receipt) || receipt.actionId !== actionId)) ||
+      !('steps' in receipt) ||
+      !Array.isArray(receipt.steps) ||
+      !receipt.steps.length ||
+      !('committed' in receipt)
+    )
+      return { kind: 'unknown' }
+    const steps = receipt.steps
+    if (
+      steps.some(
+        step =>
+          !step ||
+          !['action', 'speech'].includes(step.kind) ||
+          !['committed', 'rejected', 'unknown', 'not_attempted'].includes(step.status),
+      )
+    )
+      return { kind: 'unknown' }
+    const speechCommitted = steps.some(step => step.kind === 'speech' && step.status === 'committed')
+    const actionCommitted = steps.some(step => step.kind === 'action' && step.status === 'committed')
+    const committed = speechCommitted || actionCommitted
+    if (receipt.committed !== committed) return { kind: 'unknown' }
+    if (steps.some(step => step.status === 'unknown'))
+      return {
+        kind: 'unknown',
+        speechCommitted,
+        actionCommitted,
+        reason: speechCommitted
+          ? '发言已提交，行动结果待确认。请勿重发。'
+          : actionCommitted
+            ? '已有行动提交，其余步骤待确认。请勿重发。'
+            : '操作结果待确认。请勿重发。',
+      }
+    if (steps.every(step => step.status === 'committed')) return { kind: failure ? 'confirmed' : 'acknowledged' }
+    if (committed)
+      return {
+        kind: 'partial',
+        speechCommitted,
+        actionCommitted,
+        reason: speechCommitted
+          ? '发言已提交，行动未完成。请核对当前可用操作。'
+          : steps.some(step => step.kind === 'speech')
+            ? '行动已提交，发言未送达。草稿已保留，请核对接收对象。'
+            : '部分操作已提交。请查看当前记录，不要整次重发。',
+      }
+    return { kind: 'rejected', reason: '这次操作没有提交。请核对当前可用操作。' }
+  }
   if (failure) {
     if (failure.retryable !== false) return { kind: 'unknown' }
     const message = failure.message

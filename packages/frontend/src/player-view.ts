@@ -215,20 +215,68 @@ export const PLAYER_VIEW_PATCH_FIELDS = [
   'panels',
 ] as const
 
-export function playerViewPatch(before: PlayerView, after: PlayerView): Record<string, unknown> | null {
+const historyGenerations = new WeakMap<PlayerView['history'], object>()
+
+/** Internal Host hint. Reuse a generation only across immutable, append-only snapshots.
+ * Rebuilding, editing or withdrawing any row requires a fresh generation. Never sent to clients. */
+export function markPlayerHistory(history: PlayerView['history'], generation: object): PlayerView['history'] {
+  historyGenerations.set(history, generation)
+  return history
+}
+
+/** Shared with the generated Host page via toString(). Keep this comparison self-contained. */
+export function comparePlayerViews(
+  before: PlayerView,
+  after: PlayerView,
+  fields: typeof PLAYER_VIEW_PATCH_FIELDS,
+  historyMode: 'compare' | 'append' | 'replace' = 'compare',
+): Record<string, unknown> {
   const changes: Record<string, unknown> = {}
-  for (const key of PLAYER_VIEW_PATCH_FIELDS) {
-    if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) changes[key] = after[key] ?? null
+  for (const key of fields) {
+    if (before[key] !== after[key] && JSON.stringify(before[key]) !== JSON.stringify(after[key]))
+      changes[key] = after[key] ?? null
   }
-  if (JSON.stringify(before.history) !== JSON.stringify(after.history)) {
-    const prefix =
-      before.history.length <= after.history.length &&
-      before.history.every((line, i) => JSON.stringify(line) === JSON.stringify(after.history[i]))
-    if (prefix) changes.historyAppend = after.history.slice(before.history.length)
-    else changes.history = after.history
+  const previous = before.tailRound,
+    next = after.tailRound
+  const switched =
+    previous &&
+    next &&
+    (previous.worldVersion !== next.worldVersion ||
+      (previous.id &&
+        previous.id === next.id &&
+        previous.candidateIds?.[(previous.candidateIndex ?? 1) - 1] !==
+          next.candidateIds?.[(next.candidateIndex ?? 1) - 1]))
+  const length = before.history.length
+  if (switched || historyMode === 'replace' || length > after.history.length) {
+    changes.history = after.history
+  } else if (before.history !== after.history) {
+    if (historyMode === 'compare') {
+      for (let i = 0; i < length; i++) {
+        const old = before.history[i],
+          row = after.history[i]
+        if (old !== row && JSON.stringify(old) !== JSON.stringify(row)) {
+          changes.history = after.history
+          return changes
+        }
+      }
+    }
+    if (length < after.history.length) changes.historyAppend = after.history.slice(length)
   }
+  return changes
+}
+
+export function playerViewPatch(before: PlayerView, after: PlayerView): Record<string, unknown> | null {
+  const a = historyGenerations.get(before.history),
+    b = historyGenerations.get(after.history)
+  const changes = comparePlayerViews(
+    before,
+    after,
+    PLAYER_VIEW_PATCH_FIELDS,
+    !a || !b ? 'compare' : a === b ? 'append' : 'replace',
+  )
   return Object.keys(changes).length ? changes : null
 }
+
 export interface FrontendActionRequest {
   requestId: string
   actionId: string

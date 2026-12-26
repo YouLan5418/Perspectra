@@ -1,4 +1,4 @@
-import { scanPackFlow } from './pack-flow.ts'
+import { scanEffectivePackFlow } from './pack-flow.ts'
 import { readHandActivity, readRulingScript, saveRulingScript, assistRulingScript } from './adjudication-files.ts'
 import { activityReferences } from './activity-references.ts'
 import { itemUses } from './item-uses.ts'
@@ -50,7 +50,7 @@ import { assistActivity, applyAssistantChanges } from './assistant.ts'
 import {
   worldRecords,
   queryRecords,
-  saveRecord,
+  saveEditorRecord,
   saveLocationOpening,
   placeCharacter,
   setLocationOpeningActive,
@@ -233,14 +233,14 @@ export async function editorCommand(
     case 'rule-assist':
       return assistRule(root, body, signal)
     case 'pack-flow':
-      return scanPackFlow(root)
+      return scanEffectivePackFlow(root)
     case 'records':
       return { ...worldRecords(root), fields }
     case 'candidates':
     case 'references':
       return queryRecords(root, body)
     case 'record-save':
-      return saveRecord(root, body)
+      return saveEditorRecord(root, body)
     case 'place-character':
       return placeCharacter(root, body)
     case 'location-opening-active':

@@ -1,7 +1,9 @@
+import { actionReplyOutcome } from '@perspectra/frontend'
 import { pageFieldValue, pageRuleMatches } from './activity-page-rules.ts'
 
 /** The opaque activity document receives one revocable port and a projection of its current options. */
 export const ACTIVITY_PAGE_CLIENT = String.raw`
+const pageOutcome = (${actionReplyOutcome.toString()})
 const readPageField = (${pageFieldValue.toString()})
 const matchesPageRule = (${pageRuleMatches.toString()})
 let pageFrame = null, pagePort = null, pageMount = '', pageEntry = '', pageModel = '', pageBusy = false, pageTimer
@@ -181,17 +183,23 @@ window.addEventListener('message', event => {
     if (currentNotice?.operation === 'activity-page') clearNotice()
     pageBusy = true
     updatePage()
+    const actionId = crypto.randomUUID(), operation = speaking ? 'speak' : 'perform'
+    const respond = outcome => {
+      if (outcome.kind === 'acknowledged' || outcome.kind === 'confirmed') return reply({ ok: true })
+      const error = outcome.reason || '操作结果尚未确认，请核对当前记录，不要重发。'
+      if (channel === pagePort) setNotice('error', 'activity-page', error)
+      reply({ ok: false, error })
+    }
     try {
       const next = await publicApi('action', {
-        requestId: crypto.randomUUID(), actionId: crypto.randomUUID(), operation: speaking ? 'speak' : 'perform',
+        requestId: crypto.randomUUID(), actionId, operation,
         payload: speaking ? { text: r.text.trim(), scope: 'scene_public' }
           : { optionId: r.optionId, ...(Object.keys(r.args).length ? { arguments: r.args } : {}) }
       })
       applyView(next)
-      reply({ ok: true })
+      respond(pageOutcome(operation, next, undefined, actionId))
     } catch (error) {
-      if (channel === pagePort) setNotice('error', 'activity-page', error.message)
-      reply({ ok: false, error: error.message })
+      respond(pageOutcome(operation, undefined, error, actionId))
     } finally {
       pageBusy = false
       updatePage()

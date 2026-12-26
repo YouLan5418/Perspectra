@@ -46,7 +46,7 @@ services 只在确实要求特定 Provider 时填写，如 "services": { "schedu
 
 第三方生成器默认把原始配置交给共同定义；若生成器已在闭包内展开配置，可返回 gameplayConfig 显式指定定义收到的配置（官方 RPG／TRPG 使用空对象）。正式打开与读档预检遵循同一规则。
 
-原生插件须先安装并允许执行，包只能选择已有插件。第三方导出 packPlugin 供纯校验；源码 CLI validate／compile／test 可追加 --plugins settings.json。这里描述源码能力，不代表旧发行版支持。
+原生插件须先安装并允许执行，包在 `plugins` 中选择已有插件。第三方导出 `packPlugin` 供纯校验。源码 CLI 的 `validate`、`compile`、`test`、`editor export` 和 `editor serve` 可在末尾追加 `--plugins settings.json`。设置文件应留在作品目录外，勿填写凭证。这里只说明源码能力，请按实际发行版核对。
 
 
 例如玩家来到书房，与知道旧信件的同行者交谈：characters 写身份与扮演特点，locations 写书房，scenes 决定初始在场者；信件内容只放在有权知道者的认知或私有知识中。不要把秘密写进地点公共名称或 NPC 的公开人设来模拟私有信息。
@@ -91,6 +91,8 @@ services 只在确实要求特定 Provider 时填写，如 "services": { "schedu
 自定义前端如果要公开点名，可在允许玩家描写时把 `speak` 的 `narration` 单独写成 `对阿宁说。`，这句提示保留公开范围。需要限制接收者时用 `direct` 或 `private` 和 `addresseeIds`。点名不增加调用预算或反应波次，也不会替角色决定台词或改变活动指定的发言顺序。
 
 ## 初始认知
+
+把每项 `initialFacts` 分别计入其每名受众的活跃主张和检查点额度。`initialFacts` 和 `memory_seed` 都按接收者人数展开，合计上限为 32,768 次投递，命题与正文的 World JSON 编码合计最多 16 MiB。复用同一个 Markdown 文件也要按每次投递计算。
 
 在 `cognition.json` 对应 NPC 的条目里可选填 `"initialAttention": ["有人愿意给本周合练补位，或报告排练人员变动。"]`。每条写一件可观察的具体变化，1 至 240 字符，首尾无空白，同一角色内去重。只在新存档初始化，角色依据自己可见的观察决定是否回应。默认本地词法匹配，尽量写正向线索。不要把泛泛的 `attentionTopics` 整批复制过来，也不要用关注代替世界事实、强制反应或固定日程。
 

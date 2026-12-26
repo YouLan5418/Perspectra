@@ -1,6 +1,6 @@
-import { loadBoundFrontend } from '../runtime/activity-page-catalog.ts'
+import { inspectPackWeb } from '../runtime/pack-frontend.ts'
 import { authoringValidators, packValidationCatalog } from '../pack-validation.ts'
-import { hostPluginSettings } from '../host-plugin-settings.ts'
+import { hostPluginSettings, type HostPluginSettings } from '../host-plugin-settings.ts'
 import { parseWorldPackSourceManifestV5 } from '@perspectra/world-pack'
 import { join } from 'node:path'
 import { canonicalizeWorldJson, interactionPackageDescription, type WorldJsonValue } from '@perspectra/sdk/contracts'
@@ -27,17 +27,26 @@ try {
   const args = process.argv.slice(2)
   let catalog = officialPackPlugins
   const settingsIndex = args.indexOf('--plugins')
+  let settings: readonly HostPluginSettings[] = []
   if (settingsIndex !== -1) {
-    if (!['validate', 'compile', 'test'].includes(args[0] ?? '') || settingsIndex !== args.length - 2 || !args[1])
-      throw new TypeError('--plugins <settings.json> is a final option for validate, compile or test')
+    const editor = args[0] === 'editor' && !!args[1]
+    if (
+      (!editor && !['validate', 'compile', 'test'].includes(args[0] ?? '')) ||
+      settingsIndex !== args.length - 2 ||
+      !args[1]
+    )
+      throw new TypeError('--plugins <settings.json> is a final option for validate, compile, test or editor')
     const settingsFile = args[settingsIndex + 1]!
     args.splice(settingsIndex)
-    const source = parseWorldPackSourceManifestV5(
-      JSON.parse(await readFile(join(args[1]!, 'worldpack.source.json'), 'utf8')),
-    )
-    catalog = await packValidationCatalog(source, hostPluginSettings(JSON.parse(await readFile(settingsFile, 'utf8'))))
+    settings = hostPluginSettings(JSON.parse(await readFile(settingsFile, 'utf8')))
+    if (!editor) {
+      const source = parseWorldPackSourceManifestV5(
+        JSON.parse(await readFile(join(args[1]!, 'worldpack.source.json'), 'utf8')),
+      )
+      catalog = await packValidationCatalog(source, settings)
+    }
   }
-  if (args[1] && ['validate', 'compile', 'test'].includes(args[0] ?? '')) await loadBoundFrontend(args[1])
+  if (args[1] && ['validate', 'compile', 'test'].includes(args[0] ?? '')) await inspectPackWeb(args[1])
   if (args.length === 1 && (args[0] === '--version' || args[0] === 'version')) {
     process.stdout.write(
       `${Buffer.from(
@@ -103,7 +112,7 @@ try {
     process.stdout.write(JSON.stringify(result) + '\n')
   } else if (args[0] === 'editor') {
     const { runEditorCli } = await import('../editor/cli.ts')
-    process.stdout.write(JSON.stringify(await runEditorCli(args.slice(1))) + '\n')
+    process.stdout.write(JSON.stringify(await runEditorCli(args.slice(1), settings)) + '\n')
   } else if (args[0] === 'accept') {
     if (!args[1] || !args[2] || (args.length > 3 && (args[3] !== '--only' || args.length === 4)))
       throw new TypeError('usage: worldpack accept <export-dir> <manifest.json> [--only <case-id> ...]')

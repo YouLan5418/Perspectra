@@ -1,6 +1,7 @@
 import { packFixture } from '../../../tests/support/pack-fixture.ts'
 import { officialPackPlugins, validatePackScript } from '../../../apps/host/src/official-pack-metadata.ts'
 import { authoringValidators } from '../../../apps/host/src/pack-validation.ts'
+import { writeFileSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -318,3 +319,107 @@ describe('worldpack validate and rpg.json', () => {
     ).toMatchObject({ status: 'valid' })
   })
 })
+
+describe('compiled v5 authoring snapshot', () => {
+  it.each([512, 513])('uses the same merged location limit for every source command (%i)', async count => {
+    const root = await temporaryRoot()
+    await cp(source, root, { recursive: true })
+    const manifestFile = join(root, 'worldpack.source.json')
+    const manifest = JSON.parse(await readFile(manifestFile, 'utf8'))
+    const { locations } = JSON.parse(await readFile(join(root, 'locations.json'), 'utf8'))
+    manifest.locationFiles.push('second.json')
+    await writeFile(manifestFile, JSON.stringify(manifest))
+    await writeFile(
+      join(root, 'second.json'),
+      JSON.stringify({
+        schemaVersion: 'worldpack-locations/v1',
+        locations: Array.from({ length: count - locations.length }, (_, index) => ({
+          locationId: 'location:extra-' + index,
+          name: '房间' + index,
+        })),
+      }),
+    )
+    const artifact = join(root, 'worldpack.json')
+    const results = await Promise.allSettled(
+      [
+        ['validate', root],
+        ['compile', root, '--out', artifact],
+        ['test', root],
+      ].map(args => executeWorldPackCli(args, { content: officialPackPlugins, ...authoringValidators(root) })),
+    )
+    if (count === 512) {
+      for (const result of results) expect(result).toMatchObject({ status: 'fulfilled' })
+      await expect(executeWorldPackCli(['inspect', artifact])).resolves.toContain('"locationCount":512')
+    } else {
+      for (const result of results)
+        expect(result).toMatchObject({
+          status: 'rejected',
+          reason: { message: expect.stringContaining('512 locations') },
+        })
+    }
+  })
+
+  it('reports the exact pack it validated when the author saves again during test', async () => {
+    const root = await temporaryRoot()
+    await cp(source, root, { recursive: true })
+    const file = join(root, 'worldpack.source.json')
+    const manifest = JSON.parse(await readFile(file, 'utf8'))
+    let checkedHash: string | undefined
+    const result = JSON.parse(
+      await executeWorldPackCli(['test', root], {
+        content: officialPackPlugins,
+        validateScript: validatePackScript,
+        validateStatus(pack) {
+          checkedHash = pack.packHash
+          manifest.plugins = { 'missing-plugin': {} }
+          writeFileSync(file, JSON.stringify(manifest))
+        },
+      }),
+    )
+    expect(checkedHash).toBeDefined()
+    await expect(executeWorldPackCli(['validate', root], { content: officialPackPlugins })).rejects.toThrow(
+      'missing-plugin',
+    )
+    expect(result.report.packHash).toBe(checkedHash)
+  })
+})
+
+it.each(['validate', 'compile', 'test'])(
+  'rejects a later asset substituted while %s is checking the compiled snapshot',
+  async command => {
+    const root = await temporaryRoot()
+    await cp(source, root, { recursive: true })
+    const manifestFile = join(root, 'worldpack.source.json')
+    const manifest = JSON.parse(await readFile(manifestFile, 'utf8'))
+    const config = 'chapter.json',
+      changed = join(root, config)
+    manifest.plugins = { 'author-hook': {}, chapter: { config } }
+    delete manifest.scripts
+    manifest.assetFiles.push(config)
+    await writeFile(manifestFile, JSON.stringify(manifest))
+    await writeFile(changed, JSON.stringify({ chapter: 0 }))
+    const artifact = join(root, 'compiled.json')
+    const content = [
+      {
+        id: 'author-hook',
+        version: '1',
+        validateConfig: () => {
+          // Simulate the editor publishing the next revision during an earlier validation.
+          writeFileSync(changed, JSON.stringify({ chapter: 1 }))
+          return []
+        },
+      },
+      {
+        id: 'chapter',
+        version: '1',
+        configSchema: { type: 'object', required: ['chapter'], properties: { chapter: { const: 1 } } },
+      },
+    ]
+    const args = command === 'compile' ? [command, root, '--out', artifact] : [command, root]
+    await expect(executeWorldPackCli(args, { content })).rejects.toThrow(/chapter/u)
+    expect(JSON.parse(await readFile(changed, 'utf8'))).toEqual({ chapter: 1 })
+    await expect(readFile(artifact)).rejects.toMatchObject({ code: 'ENOENT' })
+    // A fresh compilation sees the edited asset and accepts it normally.
+    await expect(executeWorldPackCli(args, { content })).resolves.toContain('"command":"' + command + '"')
+  },
+)

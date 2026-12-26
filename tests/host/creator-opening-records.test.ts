@@ -199,3 +199,25 @@ it('reports both ends of a mismatch only for participants in active scenes with 
   update(companion, { initialLocationId: 'location:library' })
   expect(worldRecords(root).openingLocationIssues).toEqual([])
 })
+
+it('rejects a player switch with NPC-only initial attention before replacing any source file', async () => {
+  const file = join(root, 'cognition.json')
+  const cognition = JSON.parse(readFileSync(file, 'utf8'))
+  cognition.characters.find((r: { characterId: string }) => r.characterId === companion).initialAttention = ['寻找钥匙']
+  writeFileSync(file, JSON.stringify(cognition))
+  const files = ['characters.json', 'player-slots.json', 'cognition.json'].map(name => join(root, name))
+  const before = files.map(path => readFileSync(path))
+  const slot = record(slotId)
+  const write = vi.spyOn(sourceFiles, 'writeAtomic')
+  await expect(
+    editorCommand(root, {
+      operation: 'record-save',
+      kind: 'slot',
+      id: slot.id,
+      base: slot.values,
+      values: { characterId: companion },
+    }),
+  ).rejects.toThrow(/initial attention|初始注意力/u)
+  expect(write).not.toHaveBeenCalled()
+  expect(files.map(path => readFileSync(path))).toEqual(before)
+})

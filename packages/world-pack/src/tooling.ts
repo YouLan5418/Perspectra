@@ -86,27 +86,32 @@ export class WorldPackTestRunner {
     interactionPackages: readonly InteractionPackageDescription[] = [],
   ): Promise<WorldPackTestReport> {
     const pack = await compileWorldPackSource(sourceDirectory, interactionPackages)
-    const compiled = adaptCompiledWorldPack(pack, {
-      address: {
-        tenantId: brandId('tenant:world-pack-test', 'TenantId'),
-        worldId: brandId('world:world-pack-test', 'WorldId'),
-        branchId: brandId('branch:main', 'BranchId'),
-      },
-      principalId: 'principal:world-pack-test',
-      sessionId: brandId('session:world-pack-test', 'SessionId'),
-    })
-    const assertionIds = pack.acceptanceAssertions.map(assertion => assertion.assertionId)
-    return {
-      status: 'compiled',
-      assertionsExecuted: 0,
-      packId: pack.packId,
-      packVersion: pack.packVersion,
-      packHash: pack.packHash,
-      manifestHash: compiled.manifestHash,
-      genesisHash: compiled.genesisHash,
-      assertionPlanHash: hashWorldJson('world-pack-acceptance-plan/v1', pack.acceptanceAssertions),
-      assertionIds,
-    }
+    return compiledTestReport(pack)
+  }
+}
+
+/** @internal Use the exact source snapshot that passed authoring checks. */
+export function compiledTestReport(pack: CompiledWorldPackV5): WorldPackTestReport {
+  const compiled = adaptCompiledWorldPack(pack, {
+    address: {
+      tenantId: brandId('tenant:world-pack-test', 'TenantId'),
+      worldId: brandId('world:world-pack-test', 'WorldId'),
+      branchId: brandId('branch:main', 'BranchId'),
+    },
+    principalId: 'principal:world-pack-test',
+    sessionId: brandId('session:world-pack-test', 'SessionId'),
+  })
+  const assertionIds = pack.acceptanceAssertions.map(assertion => assertion.assertionId)
+  return {
+    status: 'compiled',
+    assertionsExecuted: 0,
+    packId: pack.packId,
+    packVersion: pack.packVersion,
+    packHash: pack.packHash,
+    manifestHash: compiled.manifestHash,
+    genesisHash: compiled.genesisHash,
+    assertionPlanHash: hashWorldJson('world-pack-acceptance-plan/v1', pack.acceptanceAssertions),
+    assertionIds,
   }
 }
 

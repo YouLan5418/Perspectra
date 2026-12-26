@@ -2,6 +2,7 @@ import { realpathSync } from 'node:fs'
 import { compileWorldPackSource } from '@perspectra/world-pack'
 import { ACTIVITY_MANAGEMENT_OPERATIONS, MESSAGE_DEFINITION_ID, activityOperationId } from '@perspectra/sdk/contracts'
 import { configCandidates, configObject, type ConfigField } from '@perspectra/world-pack/editor-config'
+import { authoringCatalog } from '../authoring-installation.ts'
 import { AutonomyPolicy, officialPackContent, officialPackPlugins } from '../official-pack-metadata.ts'
 import { loadPackContent } from '../runtime/pack-content.ts'
 import { readActivityMenus } from '../runtime/activity-page-catalog.ts'
@@ -68,6 +69,7 @@ export async function autonomyBook(source: string) {
     pack = await compileWorldPackSource(root, [])
   // Gather the other plugins' menus even when the autonomy configuration itself needs repair.
   const content = loadPackContent(root, pack, officialPackContent, [
+    ...(await authoringCatalog(pack)),
     { id: descriptor.id, version: descriptor.version, configFile: descriptor.configFile! },
   ])
   try {

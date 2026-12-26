@@ -8,16 +8,49 @@ use std::os::windows::process::CommandExt;
 use std::{
     io::{BufRead, BufReader, Write},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
-    sync::Mutex,
+    sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex},
+    time::{Duration, Instant},
 };
 use tauri::Manager;
+
+type Work = (Value, mpsc::Sender<Value>);
+
+// One pipe owner per child. Even a blocked write or read cannot trap the
+// dispatch thread: abandoning a reply disconnects this generation permanently.
+fn serve_pipe(mut input: ChildStdin, mut output: BufReader<ChildStdout>, requests: mpsc::Receiver<Work>) {
+    for (request, reply) in requests {
+        if serde_json::to_writer(&mut input, &request).is_err()
+            || input.write_all(b"\n").and_then(|_| input.flush()).is_err()
+        {
+            return;
+        }
+        let mut line = String::new();
+        if output.read_line(&mut line).is_err() || !line.ends_with('\n') {
+            return;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&line) else { return };
+        if !value["ok"].is_boolean() || reply.send(value).is_err() {
+            return;
+        }
+    }
+}
+
+fn operation_timeout(request: &Value) -> Duration {
+    Duration::from_secs(match request["operation"].as_str() {
+        Some("editor-close") => 5,
+        Some("stop") => 15,
+        Some("start") => 90, // Host startup has its own 60 s readiness deadline.
+        Some("load" | "tree-backup" | "tree-restore" | "story-export" | "story-import") => 300,
+        _ => 60,
+    })
+}
 
 struct Bridge {
     disconnected: bool,
     root: std::path::PathBuf,
     child: Child,
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
+    requests: mpsc::Sender<Work>,
+    exiting: Arc<AtomicBool>,
     #[cfg(windows)]
     job: isize,
 }
@@ -97,29 +130,51 @@ impl Bridge {
         };
         let input = child.stdin.take().ok_or("无法打开 Core 输入。")?;
         let output = BufReader::new(child.stdout.take().ok_or("无法打开 Core 输出。")?);
-        Ok(Self {
+        let (requests, receiver) = mpsc::channel();
+        let bridge = Self {
             disconnected: false,
             root,
             child,
-            input,
-            output,
+            requests,
+            exiting: app.state::<Core>().exiting.clone(),
             #[cfg(windows)]
             job,
-        })
+        };
+        std::thread::Builder::new().name("launcher-pipe".into())
+            .spawn(move || serve_pipe(input, output, receiver))
+            .map_err(|_| "无法启动 Core 通信线程。")?;
+        Ok(bridge)
     }
     fn request(&mut self, request: Value) -> Result<Value, String> {
+        self.exchange(request, false)
+    }
+
+    fn exchange(&mut self, request: Value, closing: bool) -> Result<Value, String> {
+        if self.disconnected {
+            return Err("Core 已断开，请重新连接后核对进度。".into());
+        }
+        if !closing && self.exiting.load(Ordering::Acquire) {
+            return Err("Launcher 正在退出。".into());
+        }
+        const LOST: &str = "Core 通信中断，操作结果未知。请重新连接后核对进度，勿重复提交。";
+        let deadline = Instant::now() + operation_timeout(&request);
+        let (tx, rx) = mpsc::channel();
         self.disconnected = true;
-        serde_json::to_writer(&mut self.input, &request).map_err(|_| "Core 通信失败。")?;
-        self.input
-            .write_all(b"\n")
-            .and_then(|_| self.input.flush())
-            .map_err(|_| "Core 连接已关闭。")?;
-        let mut line = String::new();
-        self.output
-            .read_line(&mut line)
-            .map_err(|_| "Core 返回读取失败。")?;
-        let reply: Value =
-            serde_json::from_str(&line).map_err(|_| "Core 连接已关闭或返回无效。")?;
+        self.requests.send((request, tx)).map_err(|_| LOST)?;
+        let reply = loop {
+            if !closing && self.exiting.load(Ordering::Acquire) {
+                return Err(LOST.into());
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("Core 响应超时，操作结果未知。请重新连接后核对进度，勿重复提交。".into());
+            }
+            match rx.recv_timeout(remaining.min(Duration::from_millis(100))) {
+                Ok(value) => break value,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(LOST.into()),
+            }
+        };
         self.disconnected = false;
         if reply["ok"] != true {
             return Err(reply["error"].as_str().unwrap_or("本机操作失败。").into());
@@ -129,8 +184,11 @@ impl Bridge {
 }
 impl Drop for Bridge {
     fn drop(&mut self) {
-        self.child.kill().ok();
-        self.child.wait().ok();
+        if self.child.kill().is_ok() {
+            self.child.wait().ok();
+        } else {
+            self.child.try_wait().ok();
+        }
         #[cfg(windows)]
         unsafe {
             windows_sys::Win32::Foundation::CloseHandle(self.job as _);
@@ -138,7 +196,10 @@ impl Drop for Bridge {
     }
 }
 #[derive(Default)]
-struct Core(Mutex<Option<Bridge>>);
+struct Core {
+    bridge: Mutex<Option<Bridge>>,
+    exiting: Arc<AtomicBool>,
+}
 #[tauri::command]
 async fn launcher_request(
     app: tauri::AppHandle,
@@ -150,7 +211,10 @@ async fn launcher_request(
     }
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Core>();
-        let mut bridge = state.0.lock().map_err(|_| "Core 进程状态异常。")?;
+        let mut bridge = state.bridge.lock().map_err(|_| "Core 进程状态异常。")?;
+        if state.exiting.load(Ordering::Acquire) {
+            return Err("Launcher 正在退出。".into());
+        }
         if let Some(core) = bridge.as_mut() {
             if core.disconnected || core.child.try_wait().map_err(|_| "无法检查后台进程。")?.is_some() {
                 *bridge = None;
@@ -339,14 +403,96 @@ fn main() {
         .expect("Unable to start Perspectra Launcher")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
-                if let Ok(mut bridge) = app.state::<Core>().0.lock() {
+                let state = app.state::<Core>();
+                // Wake any in-flight exchange before waiting for the process lock.
+                state.exiting.store(true, Ordering::Release);
+                if let Ok(mut bridge) = state.bridge.lock() {
                     if let Some(core) = bridge.as_mut() {
-                        // The child is killed right after, so close the editor and its previews first.
-                        core.request(json!({"operation":"editor-close"})).ok();
-                        core.request(json!({"operation":"stop"})).ok();
+                        core.exchange(json!({"operation":"editor-close"}), true).ok();
+                        core.exchange(json!({"operation":"stop"}), true).ok();
                     }
                     *bridge = None;
-                }
+                };
             }
         });
+}
+
+#[cfg(test)]
+mod bridge_timeout_tests {
+    use super::*;
+
+    fn fixture(reply: &str) -> Bridge {
+        let mut command = Command::new("node");
+        command.args(["-e", reply])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        #[cfg(windows)]
+        command.creation_flags(0x08000000);
+        let mut child = command.spawn().unwrap();
+        let input = child.stdin.take().unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let (requests, receiver) = mpsc::channel();
+        std::thread::spawn(move || serve_pipe(input, output, receiver));
+        Bridge {
+            disconnected: false,
+            root: std::path::PathBuf::new(),
+            child,
+            requests,
+            exiting: Arc::default(),
+            #[cfg(windows)]
+            job: unsafe {
+                windows_sys::Win32::System::JobObjects::CreateJobObjectW(std::ptr::null(), std::ptr::null()) as isize
+            },
+        }
+    }
+
+    #[test]
+    fn a_late_editor_close_reply_cannot_report_success_or_serve_a_later_request() {
+        let mut bridge = fixture(r#"process.stdin.once('data', () => {
+            setTimeout(() => console.log(JSON.stringify({ok:true,result:"late"})), 8000)
+        })"#);
+        let result = bridge.request(json!({"operation": "editor-close"}));
+        assert!(result.unwrap_err().contains("结果未知"));
+        assert!(bridge.disconnected);
+        assert!(bridge.request(json!({"operation":"snapshot"})).unwrap_err().contains("已断开"));
+    }
+
+    #[test]
+    fn shutdown_interrupts_a_pending_exchange_before_the_lock_is_taken() {
+        let mut bridge = fixture("process.stdin.once('data', () => setTimeout(() => process.exit(0), 8000))");
+        let exiting = bridge.exiting.clone();
+        // Keep the reply sender alive without answering, after dispatch is certain.
+        let (pipe, queued) = mpsc::channel();
+        bridge.requests = pipe;
+        let (tx, rx) = mpsc::channel();
+        let pending = std::thread::spawn(move || {
+            let result = bridge.request(json!({"operation":"load"}));
+            tx.send(result).ok();
+        });
+        let (_request, _reply) = queued.recv_timeout(Duration::from_secs(2)).unwrap();
+        exiting.store(true, Ordering::Release);
+        let result = rx.recv_timeout(Duration::from_secs(2)).expect("exit still waiting for child IPC");
+        assert!(result.unwrap_err().contains("结果未知"));
+        pending.join().unwrap();
+    }
+
+    #[test]
+    fn a_normal_operation_failure_keeps_the_pipe_usable() {
+        let mut bridge = fixture(r#"const lines = require('readline').createInterface({ input: process.stdin })
+            lines.on('line', line => {
+                console.log(JSON.stringify(JSON.parse(line).operation === 'load'
+                    ? {ok:false,error:'invalid fixture'}
+                    : {ok:true,result:'active'}))
+            })"#);
+        assert_eq!(bridge.request(json!({"operation":"load"})).unwrap_err(), "invalid fixture");
+        assert_eq!(bridge.request(json!({"operation":"snapshot"})).unwrap(), "active");
+        assert!(!bridge.disconnected);
+    }
+
+    #[test]
+    fn a_broken_reply_leaves_the_operation_outcome_unknown() {
+        let mut bridge = fixture("process.stdin.once('data', () => process.exit(0))");
+        let result = bridge.request(json!({"operation": "preferences"}));
+        assert!(result.unwrap_err().contains("结果未知"));
+        assert!(bridge.disconnected);
+    }
 }

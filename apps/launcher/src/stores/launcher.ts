@@ -803,6 +803,25 @@ export const useLauncherStore = defineStore('launcher', () => {
     hostPlugins: hostPlugins.value.map(plugin => ({ ...plugin })),
   })
   const preferencesDraft = ref(appliedPreferences())
+  const pluginIdentities = () => preferencesDraft.value.hostPlugins.map(({ id, path }) => ({ id, path: path.trim() }))
+  watch(
+    pluginIdentities,
+    (next, previous) => {
+      for (const { id, path } of previous) {
+        if (next.some(plugin => plugin.id === id && plugin.path === path)) continue
+        delete pluginSecretDrafts.value[id]
+        delete pluginSecretsStored.value[id]
+      }
+    },
+    { flush: 'sync' },
+  )
+  function matchesInstallation(id: string, path: string | undefined) {
+    return (
+      !!path &&
+      hostPlugins.value.some(plugin => plugin.id === id && plugin.path === path) &&
+      preferencesDraft.value.hostPlugins.some(plugin => plugin.id === id && plugin.path.trim() === path)
+    )
+  }
   const preferencesDirty = computed(
     () =>
       JSON.stringify(preferencesDraft.value) !== JSON.stringify(appliedPreferences()) ||
@@ -824,18 +843,19 @@ export const useLauncherStore = defineStore('launcher', () => {
     }
   }
   async function refreshPluginSecrets(pluginId: string, fields: string[]) {
-    if (!real || !fields.length) return
+    const path = hostPlugins.value.find(plugin => plugin.id === pluginId)?.path
+    if (!real || !fields.length || !matchesInstallation(pluginId, path)) return
     try {
-      pluginSecretsStored.value = {
-        ...pluginSecretsStored.value,
-        [pluginId]: await pluginSecretStatus(pluginId, fields),
-      }
+      const stored = await pluginSecretStatus(pluginId, fields)
+      if (matchesInstallation(pluginId, path)) pluginSecretsStored.value[pluginId] = stored
     } catch {
       // The status only decorates the form; saving still reports its own errors.
     }
   }
   async function applyPreferences() {
     const draft = preferencesDraft.value
+    const identities = pluginIdentities()
+    const secrets = identities.map(({ id, path }) => ({ id, path, fields: pluginSecretDrafts.value[id] }))
     for (const slot of ['memory', 'attention'] as const) {
       const choice = draft.embeddings[slot]
       draft.embeddings.advanced[slot] = embeddingParameters(slot, choice === 'auto', draft.embeddings.advanced[slot])
@@ -857,20 +877,22 @@ export const useLauncherStore = defineStore('launcher', () => {
       ))
     )
       return false
-    // After the settings save: moving or removing a plugin has already dropped its old secrets.
-    for (const [pluginId, fields] of Object.entries(pluginSecretDrafts.value))
+    // The desktop shell has removed credentials for old paths. A draft belongs only
+    // to the exact installation submitted above, even if the UI changed meanwhile.
+    for (const { id, path, fields } of secrets) {
+      if (!real || !fields) continue
       for (const [field, value] of Object.entries(fields)) {
-        if (!real) continue
+        if (pluginSecretDrafts.value[id] !== fields || !matchesInstallation(id, path)) break
         try {
-          await setPluginSecret(pluginId, field, value)
+          await setPluginSecret(id, field, value)
         } catch (error) {
           showError(typeof error === 'string' ? error : '无法保存插件密钥。')
           return false
         }
       }
-    for (const [pluginId, fields] of Object.entries(pluginSecretDrafts.value))
-      await refreshPluginSecrets(pluginId, Object.keys(fields))
-    resetPreferencesDraft()
+      if (matchesInstallation(id, path)) await refreshPluginSecrets(id, Object.keys(fields))
+    }
+    if (JSON.stringify(identities) === JSON.stringify(pluginIdentities())) resetPreferencesDraft()
     return true
   }
   async function savePlaySettings(settings: PlaySettings) {
@@ -1042,13 +1064,16 @@ export const useLauncherStore = defineStore('launcher', () => {
     return true
   }
   let polling = false
-  async function refresh() {
+  async function refresh(mode: 'idle' | 'details' = 'idle') {
     if (!real || !initialized.value || busy.value || polling) return
     polling = true
     // 轮询发出后如果已切线、创建或删除实例，旧响应不能复原过期的选择。
     const request = revision
     try {
-      const snapshot = await coreRequest('snapshot')
+      const snapshot = await coreRequest('snapshot', {
+        poll: true,
+        ...(mode === 'details' ? { inspectId: selectedInstanceId.value } : {}),
+      })
       if (!busy.value && request === revision) {
         applySnapshot(snapshot)
         if (notice.value.startsWith('后台连接中断')) notice.value = ''

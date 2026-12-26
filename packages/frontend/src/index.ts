@@ -1,5 +1,6 @@
 export * from './player-view.ts'
 export * from './client.ts'
+export { actionReplyOutcome } from './request-outcome.ts'
 export * from './default-template.ts'
 export * from './speech.ts'
 export * from './bgm.ts'

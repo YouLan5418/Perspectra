@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
+import * as validation from '../../apps/host/src/pack-validation.ts'
 import { readPackConfiguration, savePackConfiguration } from '../../apps/host/src/pack-config.ts'
 import { LauncherCore } from '../../apps/launcher/backend/core.ts'
 import { copyRpgFixture } from '../support/rpg-fixture.ts'
@@ -120,3 +121,85 @@ it('serializes competing saves to the same source pack and releases the lock aft
   ).rejects.toThrow()
   expect(existsSync(join(f.pack, '.perspectra-config.lock'))).toBe(false)
 })
+
+it.each([
+  ['fractional WorldJson value', { energy: 2, rate: 0.5 }],
+  ['oversized source envelope', { energy: 2, label: 'x'.repeat(1_048_300) }],
+] as const)('leaves the original source readable after rejecting a %s', async (_, value) => {
+  const f = investigationFixture(2, source =>
+    source.replace(
+      "properties: { energy: { type: 'integer'",
+      "properties: { rate: { type: 'number' }, label: { type: 'string' }, energy: { type: 'integer'",
+    ),
+  )
+  roots.push(f.root)
+  const file = join(f.pack, 'worldpack.source.json')
+  const before = readFileSync(file)
+  const doc = await readPackConfiguration(f.pack, [])
+  expect(doc.validation).toBe('')
+  expect(doc.entries[0]!.schema).toHaveProperty('properties.rate.type', 'number')
+  expect(Buffer.byteLength(JSON.stringify(value, null, 2) + '\n')).toBeLessThan(1024 * 1024)
+  await expect(
+    savePackConfiguration(
+      f.pack,
+      [],
+      {
+        id: 'scripts/gameplay',
+        packHash: doc.packHash,
+        value,
+      },
+      () => {},
+    ),
+  ).rejects.toThrow()
+  expect(readFileSync(file)).toEqual(before)
+  expect((await readPackConfiguration(f.pack, [])).packHash).toBe(doc.packHash)
+})
+
+it('checks the exact validated files again when another editor changes the source before publication', async () => {
+  const f = fresh(),
+    file = join(f.pack, 'rpg.json')
+  const doc = await readPackConfiguration(f.pack, [])
+  const value = JSON.parse(doc.entries[0]!.text)
+  const original = readFileSync(file)
+  value.characters['character:player'].attack = 7
+  const world = join(f.pack, 'world.json')
+  const other = readFileSync(world, 'utf8') + '\n'
+  let checks = 0
+  await expect(
+    savePackConfiguration(f.pack, [], { id: 'official-rpg', packHash: doc.packHash, value }, () => {
+      if (++checks === 2) writeFileSync(world, other)
+    }),
+  ).rejects.toThrow('其他编辑')
+  expect(readFileSync(file)).toEqual(original)
+  expect(readFileSync(world, 'utf8')).toBe(other)
+})
+
+it.each(['read', 'save'])(
+  'detects a concurrent config edit while resolving author validators on %s',
+  async operation => {
+    const f = fresh()
+    const doc = await readPackConfiguration(f.pack, [])
+    const path = join(f.pack, 'rpg.json')
+    const desired = JSON.parse(doc.entries[0]!.text)
+    const concurrent = structuredClone(desired)
+    desired.characters['character:player'].attack = 71
+    concurrent.characters['character:player'].attack = 72
+    const other = JSON.stringify(concurrent)
+    const resolve = validation.packValidationCatalog
+    const seam = vi.spyOn(validation, 'packValidationCatalog').mockImplementationOnce(async (...args) => {
+      const catalog = await resolve(...args)
+      writeFileSync(path, other)
+      return catalog
+    })
+    try {
+      const pending =
+        operation === 'save'
+          ? savePackConfiguration(f.pack, [], { id: 'official-rpg', packHash: doc.packHash, value: desired }, () => {})
+          : readPackConfiguration(f.pack, [])
+      await expect(pending).rejects.toThrow(/其他编辑|compiled asset|配置与编译包不一致/u)
+      expect(readFileSync(path, 'utf8')).toBe(other)
+    } finally {
+      seam.mockRestore()
+    }
+  },
+)

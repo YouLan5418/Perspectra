@@ -1,5 +1,5 @@
 import type { WorldPackComposition } from './contracts.ts'
-import { createHash } from 'node:crypto'
+import { rawHash } from './asset-hash.ts'
 import { lstat, readFile, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import {
@@ -80,6 +80,10 @@ import { parseStrictWorldJson } from './strict-json.ts'
 const MAX_TOTAL_BYTES = 16 * 1024 * 1024
 const MAX_JSON_BYTES = 1024 * 1024
 const MAX_MARKDOWN_BYTES = 256 * 1024
+// Genesis expands a single proposition or shared Markdown into one delivery per reader.
+// Bound tiny rows separately from the encoded payloads, before generating IDs or events.
+const MAX_GENESIS_DELIVERIES = 32 * 1024
+const MAX_GENESIS_PAYLOAD_BYTES = 16 * 1024 * 1024
 const MAX_ASSET_BYTES = 8 * 1024 * 1024
 const WINDOWS_DEVICE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/iu
 
@@ -88,10 +92,6 @@ interface SourceBudget {
 }
 
 const compareText = compareWorldText
-
-function rawHash(bytes: Uint8Array): WorldHash {
-  return `sha256:${createHash('sha256').update(bytes).digest('hex')}`
-}
 
 interface UnsignedCompiledWorldPackV5 extends WorldPackComposition {
   readonly compiledSchemaVersion: typeof WORLD_PACK_COMPILED_SCHEMA_VERSION_V5
@@ -354,6 +354,7 @@ function validateCognitionGraph(
 function validateCognitionCapacity(
   entry: WorldPackCharacterCognitionSourceV2,
   memory: WorldPackCharacterMemorySourceV2,
+  initialClaims: number,
 ): void {
   const profile = CONTEXT_PROFILES.find(value => value.profileId === memory.profile)!
   const activeGoals = entry.goals.filter(value => value.status === 'active' || value.status === 'blocked').length
@@ -363,7 +364,7 @@ function validateCognitionCapacity(
   const activeCommitments = entry.commitments.filter(value => value.status === 'active').length
   const openLoops = entry.openLoops.filter(value => value.status === 'open' || value.status === 'answered').length
   const counts = [
-    ['claims', entry.claims.length, profile.activeClaims],
+    ['claims', entry.claims.length + initialClaims, profile.activeClaims],
     ['goals', activeGoals, profile.activeGoals],
     ['relationships', activeRelationships, profile.relationshipFacets],
     ['affects', activeAffects, profile.activeAffects],
@@ -397,7 +398,7 @@ function validateV2References(content: WorldPackCompiledContentV2): void {
   const entities = new Set(content.entities.map(value => value.entityId))
   const characters = new Map(content.characters.map(value => [value.characterId, value]))
   const characterIds = new Set<string>(characters.keys())
-  const markdown = new Set(content.markdown.map(value => value.path))
+  const markdown = new Map(content.markdown.map(value => [value.path, value.text]))
   const activeMembership = new Set<string>()
   for (const character of content.characters) {
     if (character.initialLocationId !== null && !locations.has(character.initialLocationId)) {
@@ -468,6 +469,20 @@ function validateV2References(content: WorldPackCompiledContentV2): void {
       '',
       'PlayerSlot Character must use manual controllerClass',
     )
+  let deliveries = 0,
+    payloadBytes = 0
+  const reserve = (file: string, id: string, readers: number, bytes: number) => {
+    deliveries += readers
+    payloadBytes += readers * bytes
+    if (deliveries > MAX_GENESIS_DELIVERIES || payloadBytes > MAX_GENESIS_PAYLOAD_BYTES)
+      failWorldPackContract(
+        'PACK_LIMIT_EXCEEDED',
+        file,
+        '',
+        `initial facts and memory seeds at ${id} expand to ${deliveries} deliveries and ${payloadBytes} payload bytes; limits are ${MAX_GENESIS_DELIVERIES} and ${MAX_GENESIS_PAYLOAD_BYTES}`,
+      )
+  }
+  const initialClaims = new Map<string, number>()
   for (const fact of content.world.initialFacts) {
     if (fact.initialAudience.some(value => !characters.has(value)))
       failWorldPackContract(
@@ -476,6 +491,8 @@ function validateV2References(content: WorldPackCompiledContentV2): void {
         '',
         `fact ${fact.factId} references an unknown audience Character`,
       )
+    reserve('world', fact.factId, fact.initialAudience.length, canonicalizeWorldJson(fact.proposition).byteLength)
+    for (const id of fact.initialAudience) initialClaims.set(id, (initialClaims.get(id) ?? 0) + 1)
   }
   const memoryByCharacter = new Map(content.memory.map(value => [value.characterId, value]))
   for (const entry of content.memory) {
@@ -495,7 +512,7 @@ function validateV2References(content: WorldPackCompiledContentV2): void {
         'initial attention is for NPCs only',
       )
     validateCognitionGraph(cognition, character)
-    validateCognitionCapacity(cognition, memory)
+    validateCognitionCapacity(cognition, memory, initialClaims.get(cognition.characterId) ?? 0)
     const localKeys = new Set(cognitionDependencies(cognition).keys())
     for (const relationship of cognition.relationships) {
       if (!characters.has(relationship.target))
@@ -535,6 +552,7 @@ function validateV2References(content: WorldPackCompiledContentV2): void {
       }
     }
   }
+  const markdownBytes = new Map<string, number>()
   for (const document of content.documents) {
     if (!markdown.has(document.contentRef))
       failWorldPackContract(
@@ -550,6 +568,14 @@ function validateV2References(content: WorldPackCompiledContentV2): void {
         '',
         `document ${document.documentId} references an unknown Character`,
       )
+    if (document.usage !== 'memory_seed') continue
+    const path = document.contentRef
+    let bytes = markdownBytes.get(path)
+    if (bytes === undefined) {
+      bytes = canonicalizeWorldJson(markdown.get(path)!).byteLength
+      markdownBytes.set(path, bytes)
+    }
+    reserve('documents', document.documentId, document.characterIds.length, bytes)
   }
 }
 
@@ -1027,7 +1053,6 @@ async function compileV5Source(
     presentation,
     markdown,
   }
-  validateV2References(content)
   const shared = {
     packId: manifest.packId,
     packVersion: manifest.packVersion,
@@ -1056,7 +1081,9 @@ async function compileV5Source(
     manifestation,
     interactions: compileInteractionCatalog(interactionSelection, entities, characters, options.interactionPackages),
   }
-  return { ...unsigned, packHash: packHashV5(unsigned) }
+  // A collection may satisfy the source limits in every shard yet exceed the
+  // immutable envelope's limits once merged. Apply its reader to every build.
+  return verifyCompiledWorldPackV5({ ...unsigned, packHash: packHashV5(unsigned) })
 }
 
 /** Deterministic compiler for worldpack-source/v5. Older source versions are rejected, never upcast. */

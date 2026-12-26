@@ -68,6 +68,7 @@ interface PartyUnit {
   characterId: string
   hp: number | null
   maxHp: number | null
+  standing?: boolean
   stats: Record<string, number>
   attack?: number
   defense?: number
@@ -138,7 +139,7 @@ interface MapBattleGameState {
   turn: string | null
   round: number
   public: MapBattlePublicState
-  private: Record<string, Record<string, never>>
+  private: Record<string, { unavailableSkills?: string[] }>
   internal: {
     values?: RpgValueState
     present: string[]
@@ -182,23 +183,38 @@ function cloneGame(value: unknown): MapBattleGameState {
   return structuredClone(value) as MapBattleGameState
 }
 
+// The operation schema accepts strings. Keep unambiguous legacy names and reserve all
+// authored labels before assigning ID-qualified choices, including literal suffix lookalikes.
+function choiceLabels(rows: readonly { id: string; name: string }[]) {
+  const reserved = new Set<string>()
+  const duplicates = new Set<string>()
+  for (const { name } of rows) {
+    if (reserved.has(name)) duplicates.add(name)
+    reserved.add(name)
+  }
+  const labels = new Map<string, string>()
+  for (const { id, name } of rows) {
+    if (!duplicates.has(name)) continue
+    let label = name + ' · ' + id
+    while (reserved.has(label)) label += '·'
+    reserved.add(label)
+    labels.set(id, label)
+  }
+  return labels
+}
+
 /** 构造单张地图的探索演出与回合战斗原生活动钩子。 */
 export function createRpgMapBattleHooks(config: MapBattleConfig): ActivityHooks {
   const playerId = config.playerId
   const party = [playerId, ...config.npcIds]
   // Target buttons and their schema share display names. Distinguish homonyms within this encounter only.
   const unitsById = [...party.map(id => ({ id, name: config.names[id] || id })), ...config.enemies]
-  const reserved = new Set(unitsById.map(u => u.name))
-  const battleNames = new Map<string, string>()
-  for (const unit of unitsById) {
-    if (!unitsById.some(other => other.id !== unit.id && other.name === unit.name)) continue
-    let label = unit.name + ' · ' + unit.id
-    while (reserved.has(label)) label += '·'
-    reserved.add(label)
-    battleNames.set(unit.id, label)
-  }
+  const battleNames = choiceLabels(unitsById)
   const nameOf = (id: string): string => battleNames.get(id) || config.names[id] || id
-  const statLabel = (key: string): string => config.stats.find(stat => stat.key === key)?.label ?? key
+  const visibleStats = config.stats.filter(stat => !stat.locations || stat.locations.includes(config.locationId))
+  const visibleLabels = new Map(visibleStats.map(stat => [stat.key, stat.label]))
+  const showHp = visibleLabels.has('hp')
+  const shortfall = (key: string) => (visibleLabels.has(key) ? visibleLabels.get(key) + '不足' : '当前不可用')
   const skillById = (id: string): RpgSkill | undefined => config.skills.find(skill => skill.id === id)
   const statusById = (id: string): RpgCombatStatus | undefined => config.combatStatuses[id]
   const valueDefs = config.battleValues ?? EMPTY_BATTLE_VALUES
@@ -224,12 +240,14 @@ export function createRpgMapBattleHooks(config: MapBattleConfig): ActivityHooks 
   const enemies = config.enemies.map(e => ({ ...e, name: battleNames.get(e.id) ?? e.name }))
   const enemyName = (id: string): string => enemies.find(enemy => enemy.id === id)?.name ?? id
   const unitNames = [...party.map(nameOf), ...enemies.map(enemy => enemy.name)]
-  const skillNames: string[] = []
-  for (const id of party) {
-    for (const skillId of config.characters[id]?.skills ?? []) {
-      const skill = skillById(skillId)
-      if (skill && !skillNames.includes(skill.name)) skillNames.push(skill.name)
-    }
+  const learned = new Set(party.flatMap(id => config.characters[id]?.skills ?? []))
+  const skills = config.skills.filter(skill => learned.has(skill.id))
+  const labels = choiceLabels(skills)
+  const skillChoice = (skill: RpgSkill) => labels.get(skill.id) ?? skill.name
+  const skillIds = new Map<string, string>()
+  for (const id of learned) {
+    const skill = skillById(id)
+    if (skill) skillIds.set(skillChoice(skill), id)
   }
 
   const cues: IndexedCue[] = config.scripted
@@ -256,7 +274,7 @@ export function createRpgMapBattleHooks(config: MapBattleConfig): ActivityHooks 
         additionalProperties: false,
         required: ['skill', 'target'],
         properties: {
-          skill: { title: '技能', type: 'string', enum: skillNames },
+          skill: { title: '技能', type: 'string', enum: [...skillIds.keys()] },
           target: { title: '目标', type: 'string', enum: unitNames },
         },
       },
@@ -295,7 +313,42 @@ export function createRpgMapBattleHooks(config: MapBattleConfig): ActivityHooks 
       guarded: false,
     }))
 
-  const isAlive = (unit: BattleUnit): boolean => unit.hp === null || unit.hp > 0
+  const isAlive = (unit: BattleUnit): boolean =>
+    unit.team === 'party' && unit.hp === null ? (unit.standing ?? true) : (unit.hp ?? 0) > 0
+
+  // Only the mutable calculation snapshot has all balances. At the hook boundary publish
+  // a location-scoped projection, never the balances used for adjudication.
+  const project = (game: MapBattleGameState): WorldJsonObject => {
+    if (visibleStats.length !== config.stats.length) {
+      for (const unit of game.public.units) {
+        if (unit.team !== 'party' || unit.hp === null) continue
+        if (
+          unit.id === playerId &&
+          config.stats.some(stat => !visibleLabels.has(stat.key) && Object.hasOwn(unit.stats, stat.key))
+        ) {
+          const unavailable = skills.filter(
+            skill =>
+              config.characters[playerId]!.skills.includes(skill.id) &&
+              Object.entries(skill.cost).some(
+                ([key, cost]) => !visibleLabels.has(key) && costShortfall(unit.stats[key] ?? 0, cost) > 0,
+              ),
+          )
+          game.private[playerId] = unavailable.length ? { unavailableSkills: unavailable.map(skill => skill.id) } : {}
+        }
+        unit.stats = Object.fromEntries(visibleStats.map(stat => [stat.key, unit.stats[stat.key]!]))
+        if (!showHp) {
+          unit.standing = unit.hp > 0
+          unit.hp = unit.maxHp = null
+        }
+      }
+    }
+    return game as unknown as WorldJsonObject
+  }
+
+  const hpChange = (unit: BattleUnit, from: number) =>
+    unit.team === 'party' && !showHp
+      ? unit.name + (unit.hp === 0 ? '倒下' : '受到影响')
+      : `${unit.name}生命 ${from} → ${unit.hp}`
   const enemyLine = (enemy: BattleUnit, line: 'encounter' | 'defeated'): string => {
     const text = enemies.find(entry => entry.id === enemy.id)?.lines[line]
     return text ? `${enemy.name}说：「${text}」` : ''
@@ -334,12 +387,14 @@ export function createRpgMapBattleHooks(config: MapBattleConfig): ActivityHooks 
       ].join('；')
     }
     pub['队伍'] = pub.units
-      .filter((unit): unit is PartyUnit => unit.team === 'party' && unit.hp !== null)
+      .filter((unit): unit is PartyUnit => unit.team === 'party' && (unit.hp !== null || unit.standing !== undefined))
       .map(unit => {
-        const extra = config.stats
+        const fields = visibleStats
           .filter(stat => stat.key !== 'hp')
           .map(stat => `${stat.label} ${unit.stats[stat.key] ?? 0}`)
-        return `${unit.name}：生命 ${unit.hp}/${unit.maxHp}${extra.length ? `，${extra.join('，')}` : ''}`
+        if (showHp) fields.unshift(`生命 ${unit.hp}/${unit.maxHp}`)
+        else if (!isAlive(unit)) fields.unshift('倒下')
+        return fields.length ? unit.name + '：' + fields.join('，') : unit.name
       })
       .join('；')
     pub['敌人'] = pub.units
@@ -413,7 +468,7 @@ export function createRpgMapBattleHooks(config: MapBattleConfig): ActivityHooks 
   const startFighting = (game: MapBattleGameState): MapBattleGameState => {
     const here = game.internal.present || party
     const order = game.public.units
-      .filter(unit => (unit.hp ?? 0) > 0 && (unit.team === 'enemy' || here.includes(unit.id)))
+      .filter(unit => isAlive(unit) && (unit.team === 'enemy' || here.includes(unit.id)))
       .slice()
       .sort((a, b) => b.speed - a.speed)
       .map(unit => unit.id)
@@ -428,9 +483,7 @@ export function createRpgMapBattleHooks(config: MapBattleConfig): ActivityHooks 
 
   const encounter = (game: MapBattleGameState): MapBattleGameState => {
     const here = game.internal.present
-    const standing = game.public.units.filter(
-      unit => unit.team === 'party' && here.includes(unit.id) && (unit.hp ?? 0) > 0,
-    )
+    const standing = game.public.units.filter(unit => unit.team === 'party' && here.includes(unit.id) && isAlive(unit))
     if (!standing.length) {
       game.public.lastResult = '队伍无人能够战斗。'
       return finish(game, 'left', '队伍无人能够战斗')
@@ -492,7 +545,7 @@ export function createRpgMapBattleHooks(config: MapBattleConfig): ActivityHooks 
     if (!own || own.hp === null) return null
     if (own.hp <= 0) return `${nameOf(cue.characterId)}已经倒下`
     for (const key of Object.keys(used.cost)) {
-      if (costShortfall(own.stats[key] ?? 0, used.cost[key]!) > 0) return `${statLabel(key)}不足`
+      if (costShortfall(own.stats[key] ?? 0, used.cost[key]!) > 0) return shortfall(key)
     }
     const unavailableValue = valueProblem(game, cue.characterId, used)
     if (unavailableValue) return unavailableValue
@@ -598,7 +651,7 @@ export function createRpgMapBattleHooks(config: MapBattleConfig): ActivityHooks 
       )
       if (fighting && !game.public.cleared) syncPartyStats(game, truth, world)
       const enter = game.public.visit === 1 ? cuesFor('enter') : []
-      return queue(game, 'enter', enter, afterEnter) as unknown as WorldJsonObject
+      return project(queue(game, 'enter', enter, afterEnter))
     },
 
     policy(scoped, actorId) {
@@ -667,7 +720,7 @@ export function createRpgMapBattleHooks(config: MapBattleConfig): ActivityHooks 
         const description = words([...descriptions, ...notes]) || '无事发生。'
         pub.lastResult = description
         summarize(game)
-        return { game: game as unknown as WorldJsonObject, description, ...out } as WorldJsonObject
+        return { game: project(game), description, ...out } as WorldJsonObject
       }
 
       if (operation === 'leave' || operation === 'engage') {
@@ -768,7 +821,7 @@ export function createRpgMapBattleHooks(config: MapBattleConfig): ActivityHooks 
         }
         const from = victim.hp ?? 0
         victim.hp = Math.max(0, from - damage)
-        descriptions.push(`${label}，${victim.name}生命 ${from} → ${victim.hp}。`)
+        descriptions.push(`${label}，${hpChange(victim, from)}。`)
         if (victim.hp > 0) {
           if (victim.hp < from)
             for (const [key, def] of Object.entries(valueDefs.resources))
@@ -806,7 +859,7 @@ export function createRpgMapBattleHooks(config: MapBattleConfig): ActivityHooks 
                 from +
                   adjustedAmount(effect.amount, effect.adjustments, ref => readValue(game, actor.id, victim.id, ref)),
               )
-              descriptions.push(`${label}，${victim.name}生命 ${from} → ${victim.hp}。`)
+              descriptions.push(`${label}，${hpChange(victim, from)}。`)
             } else if (effect.kind === 'damage') {
               const source = attributes(actor),
                 target = attributes(victim)
@@ -877,7 +930,7 @@ export function createRpgMapBattleHooks(config: MapBattleConfig): ActivityHooks 
               unit.maxHp ?? from,
               from + adjustedAmount(tick.amount, tick.adjustments, ref => readValue(game, unit.id, unit.id, ref)),
             )
-            descriptions.push(`${status.name}恢复生命，${unit.name}生命 ${from} → ${unit.hp}。`)
+            descriptions.push(`${status.name}恢复生命，${hpChange(unit, from)}。`)
           }
           effect.remaining--
           if ((unit.hp ?? 0) <= 0) break
@@ -985,21 +1038,16 @@ export function createRpgMapBattleHooks(config: MapBattleConfig): ActivityHooks 
 
       if (operation === 'skill') {
         const actorConfig = config.characters[actorId]
-        // Published operations carry display names. An outstanding authored cue also identifies its skill and target by ID.
-        const cueSkill = skillOf(cueNow)
+        const id = typeof parameters.skill === 'string' ? skillIds.get(parameters.skill) : undefined
+        const used = id && actorConfig?.skills.includes(id) ? skillById(id) : undefined
+        if (!used) return reject('你没有学会这个技能。')
         const scripted =
           !!cueNow &&
-          !!cueSkill &&
           cueNow.characterId === actorId &&
-          actorConfig?.skills.includes(cueSkill.id) === true &&
-          cueSkill.name === parameters.skill &&
+          cueNow.skill === used.id &&
           (!cueNow.target || enemyName(cueNow.target) === parameters.target) &&
           !pub.said.includes(cueNow.index) &&
           !pub.noted.includes(cueNow.index)
-        const used = scripted
-          ? cueSkill
-          : config.skills.find(skill => skill.name === parameters.skill && actorConfig?.skills.includes(skill.id))
-        if (!used) return reject('你没有学会这个技能。')
         const victim =
           scripted && cueNow.target
             ? units.find(unit => unit.id === cueNow.target)
@@ -1018,9 +1066,13 @@ export function createRpgMapBattleHooks(config: MapBattleConfig): ActivityHooks 
         const problem =
           (scripted ? unavailableCueReason(cueNow, game) : null) ||
           (!validTarget(victim) ? '这个技能不能对该目标使用。' : null) ||
-          (missingCost ? `${statLabel(missingCost)}不足，什么都没有发生。` : null) ||
+          (missingCost ? `${shortfall(missingCost)}，什么都没有发生。` : null) ||
           valueProblem(game, actorId, used) ||
-          (heal && targets.every(unit => unit.hp === unit.maxHp) ? '目标生命已满，不消耗魔力。' : null)
+          (heal && targets.every(unit => unit.hp === unit.maxHp)
+            ? showHp
+              ? '目标生命已满，不消耗资源。'
+              : '目标当前无法治疗。'
+            : null)
         if (problem) {
           if (!scripted) return reject(problem)
           noteUnavailable(game, cueNow, notes, problem)
@@ -1070,12 +1122,12 @@ export function createRpgMapBattleHooks(config: MapBattleConfig): ActivityHooks 
         if (!cue || cue.characterId !== actorId || (cue.skill && game.phase !== 'aftermath')) return null
         pub.pending.shift()
         pub.said.push(cue.index)
-        return nextAfterCue(game) as unknown as WorldJsonObject
+        return project(nextAfterCue(game))
       }
       const cue = game.phase === 'fighting' ? turnCue(actorId, game.round) : undefined
       if (!cue || cue.skill || pub.said.includes(cue.index)) return null
       pub.said.push(cue.index)
-      return game as unknown as WorldJsonObject
+      return project(game)
     },
 
     schedule: scheduleState,
@@ -1128,7 +1180,7 @@ export function createRpgMapBattleHooks(config: MapBattleConfig): ActivityHooks 
       if (!used) return null
       const team = skillTargetSide(used)
       const candidates = pub.units.filter(unit => unit.team === team && (used.target !== 'self' || unit.id === me))
-      const standing = candidates.filter(unit => (unit.hp ?? 0) > 0)
+      const standing = candidates.filter(isAlive)
       const fallbackUnit =
         (onlyHealing(used) ? standing.slice().sort((a, b) => (a.hp ?? 0) - (b.hp ?? 0))[0] : standing[0]) ??
         candidates[0]
@@ -1140,11 +1192,11 @@ export function createRpgMapBattleHooks(config: MapBattleConfig): ActivityHooks 
           targetRef: { kind: 'character', id: me },
           bindingId: activity.id,
           definitionRef: { id: 'activity:skill', version: 1 },
-          arguments: { activityId: activity.id, revision: activity.revision, skill: used.name, target },
+          arguments: { activityId: activity.id, revision: activity.revision, skill: skillChoice(used), target },
         },
       }
     },
   }
-  registerOfficialBattle(hooks, config)
+  registerOfficialBattle(hooks, config, labels)
   return hooks
 }

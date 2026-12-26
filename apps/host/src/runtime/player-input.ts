@@ -52,7 +52,8 @@ export async function routeGameplayInput(input: {
     let speechListeners: readonly string[] = []
     // A refusal throws: an activity commits nothing for a rejected player action.
     if (text.startsWith('/act ')) {
-      const match = /^\/act (speak|move|interact) (.+)$/u.exec(text)
+      // Keep the same JSON line boundaries as PlayerInputInterpreter, including literal U+2028/U+2029.
+      const match = /^\/act (speak|move|interact) ([^\r\n]+)$/u.exec(text)
       if (match === null) throw new TypeError('动作命令格式无效')
       const parameters = JSON.parse(match[2]!) as WorldJsonObject
       speechListeners = await gameplay.activity!.worldAction({ actionType: match[1]!, parameters }, key, input.signal)

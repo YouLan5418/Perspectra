@@ -250,7 +250,7 @@ export function flowContent(d: PackFlowReport) {
       register(draft.data.key, draft.data.title, '活动草稿')
   const lookup: Lookup = key => aliases.get(key) ?? names.get(key) ?? translate(key)
   const name = (id: string) => lookup(id) ?? '未命名'
-  const list = (ids?: string[]) => ids?.map(name).join('、')
+  const list = (ids?: readonly string[]) => ids?.map(name).join('、')
   const place = (id?: string): FlowCard[] =>
     id ? [{ kind: '地点', title: name(id), lines: [], target: 'map', id }] : []
   const actor = (id?: string): FlowCard[] =>
@@ -286,7 +286,9 @@ export function flowContent(d: PackFlowReport) {
   const reflections: FlowCard[] = d.reflections.map(t => ({
     kind: '反思',
     title: trigger(t, lookup),
-    lines: lines(list(t.actors)),
+    lines: lines(
+      t.actors === 'present' ? '触发时的在场角色' : t.actors === 'witnesses' ? '触发时的目击角色' : list(t.actors),
+    ),
     raw: t,
   }))
   const beats: FlowCard[] = d.pacing.beats.map(b => ({
@@ -419,7 +421,10 @@ export function flowContent(d: PackFlowReport) {
         ...opportunities,
         ...knowledge.filter((_, i) => d.knowledge[i]?.characterIds?.includes(id)),
         ...wakes.filter((_, i) => d.wakes[i]?.actor === id),
-        ...reflections.filter((_, i) => !d.reflections[i]?.actors?.length || d.reflections[i]?.actors?.includes(id)),
+        ...reflections.filter((_, i) => {
+          const audience = d.reflections[i]?.actors
+          return typeof audience === 'string' ? id !== d.playerId : !audience?.length || audience.includes(id)
+        }),
         ...beats.filter((_, i) => d.pacing.beats[i]?.actors.includes(id)),
       ],
     }
