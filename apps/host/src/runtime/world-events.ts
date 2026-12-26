@@ -1,6 +1,6 @@
 import { commissionSource, NoticeCommissions, type BoardOperation } from './notice-commission.ts'
 import { localWitnesses, NoticeBoard } from './notice-board.ts'
-import { firstPackTimeCrossing } from './pack-time.ts'
+import { firstPackTimeCrossings } from './pack-time.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   activityProgress,
@@ -1001,23 +1001,36 @@ export class WorldEventRuntime {
   ): WorldRoundEffects | undefined {
     this.index(snapshot.head.headSeq)
     const { round } = playerRoundNumber(snapshot.events, start, false)
-    const crossings = new Map<string, WorldRoundSnapshot['events']>()
-    const hard = this.book.rules.filter(rule => {
-      if (rule.trigger === 'paced' || this.occurrences.has(rule.id)) return false
+    const eligible = this.book.rules.filter(rule => rule.trigger !== 'paced' && !this.occurrences.has(rule.id))
+    const invalid = new Set<string>()
+    const crossings = firstPackTimeCrossings(
+      snapshot.events,
+      eligible.flatMap(rule =>
+        rule.crossesPackTime
+          ? [
+              {
+                id: rule.id,
+                clock: rule.crossesPackTime,
+                invalid: () => {
+                  invalid.add(rule.id)
+                  if (!this.warnedClocks.has(rule.id))
+                    console.warn('[worldEvents] invalid calendar day or slot for ' + rule.id)
+                  this.warnedClocks.add(rule.id)
+                },
+              },
+            ]
+          : [],
+      ),
+    )
+    const hard = eligible.filter(rule => {
       const checked = (result: EventRuleCheck['result']) => {
         this.checks.set(rule.id, { seq: snapshot.head.headSeq, round, result })
         return result === 'ready'
       }
       if (!rule.crossesPackTime) return !currentClockOnly && checked(round >= rule.round ? 'ready' : 'round')
-      let invalid = false
-      const crossing = firstPackTimeCrossing(snapshot.events, rule.crossesPackTime, () => {
-        invalid = true
-        if (!this.warnedClocks.has(rule.id)) console.warn('[worldEvents] invalid calendar day or slot for ' + rule.id)
-        this.warnedClocks.add(rule.id)
-      })
-      if (!crossing) return checked(invalid ? 'clock-invalid' : 'clock')
+      const crossing = crossings.get(rule.id)
+      if (!crossing) return checked(invalid.has(rule.id) ? 'clock-invalid' : 'clock')
       if (currentClockOnly && crossing.at(-1)!.seq <= start) return checked('clock-window')
-      crossings.set(rule.id, crossing)
       return checked('ready')
     })
     const { events, occurrences } = this.occurrenceEffects(snapshot, cycle, hard, undefined, crossings)
