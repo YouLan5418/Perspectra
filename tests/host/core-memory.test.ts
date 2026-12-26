@@ -850,6 +850,42 @@ describe('optional web Core memory', () => {
   })
 })
 
+it('charges the serialized memory delivery in Unicode code points including the exact 1000 boundary', async () => {
+  const f = await fixture(async () => empty)
+  const actor = 'character:claude'
+  let extra = ''
+  let delivered: WorldJsonObject[] = []
+  const run: CoreRunner = async input => {
+    if (input.operation === 'build') return built(input)
+    const source = ((input.archive as WorldJsonObject).sources as WorldJsonObject[])[0]!
+    const item = { text: '车票 English ' + '🗝'.repeat(650), sourceIds: [source.sourceId!] }
+    item.text += '票'.repeat(1000 - [...JSON.stringify([item])].length) + extra
+    delivered = [item]
+    return { delivery: delivered, deliveryTrace: { delivered: [{ sourceRefs: [ref(source)] }] } }
+  }
+  const adapter = coreAdapter(
+    f.data,
+    f.runtime.address,
+    run,
+    DEFAULT_MEMORY_CONTEXT_BUDGET,
+    {},
+    { maxItems: 1, maxJsonChars: 1000 },
+  )
+  const request = { context: { character: { characterId: actor }, scene: { people: [] } }, continuation: false }
+  try {
+    await adapter.refresh([actor], AbortSignal.timeout(5000), () => {})
+    const projected = await adapter.project(request, AbortSignal.timeout(5000))
+    expect([...JSON.stringify(delivered)]).toHaveLength(1000)
+    expect(JSON.stringify(delivered).length).toBeGreaterThan(1000)
+    expect(projected.context.memories).toEqual(delivered)
+    extra = '🗝'
+    await expect(adapter.project(request, AbortSignal.timeout(5000))).rejects.toThrow('memory delivery budget exceeded')
+    expect([...JSON.stringify(delivered)]).toHaveLength(1001)
+  } finally {
+    await adapter.close()
+  }
+})
+
 it('delivers the configured recall budget to Core while preserving authorized evidence checks', async () => {
   const { playSettings } = await import('../../apps/host/src/play-settings.ts')
   const inputs: WorldJsonObject[] = []

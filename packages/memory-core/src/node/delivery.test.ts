@@ -209,6 +209,29 @@ it('rejects a scored atom outside the matched episode evidence', async () => {
   ).toThrow('Foreign candidate evidence score')
 })
 
+it('uses code points at the minimal delivery boundary for mixed Chinese, English and astral text', async () => {
+  const source = {
+    sourceId: 'event:4',
+    sourceHash: 'hash:4',
+    worldSeq: 4,
+    knownTick: 4,
+    characterId: scope.characterId,
+    worldAddress: scope.worldAddress,
+    epistemicKind: 'reported_speech',
+    text: 'character:player said: 车票 ticket ' + '🗝'.repeat(650),
+  }
+  const data = await retain({ scope, sources: [source] }, async () => ({ atoms: [] }))
+  const id = rows(data.facts)[0]!.id!
+  const items = (max: number) => rows(deliver(data, [{ id }], request, 10, query, 1, max).memories)
+  const out = items(1000)
+  expect(out).toHaveLength(1)
+  const chars = [...JSON.stringify(out)].length
+  expect(chars).toBeLessThanOrEqual(1000)
+  expect(JSON.stringify(out).length).toBeGreaterThan(1000)
+  expect(items(chars - 1)).toEqual([])
+  expect(items(chars)).toEqual(out)
+})
+
 it('uses code-point ID order for tied evidence under a one-item budget', async () => {
   const data = await fixture(['event:2', 'event_a']),
     atoms = rows(data.facts),
