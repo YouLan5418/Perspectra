@@ -787,6 +787,32 @@ export class WorldStore {
       : this.#readManifestByKey(branch.parent_address_key)
   }
 
+  /** Admission has already succeeded. Recovery and branch barriers must agree about unfinished work. */
+  hasAcceptedPlayerWork(address: WorldAddress): boolean {
+    const key = worldAddressKey(address)
+    return (
+      this.#db
+        .prepare(
+          `
+        SELECT 1 FROM round_inbox WHERE address_key = ? AND status IN ('pending', 'claimed')
+        UNION ALL SELECT 1 FROM player_input_jobs WHERE address_key = ?
+          AND status IN ('received','prepared','dispatch_started','response_received','validated','round_enqueued') LIMIT 1
+      `,
+        )
+        .get(key, key) !== undefined
+    )
+  }
+
+  hasPendingCriticalDelivery(address: WorldAddress): boolean {
+    return (
+      this.#db
+        .prepare(
+          `SELECT 1 FROM outbox WHERE address_key=? AND critical=1 AND delivery_status IN ('pending','inflight') LIMIT 1`,
+        )
+        .get(worldAddressKey(address)) !== undefined
+    )
+  }
+
   /** Create a child branch whose effective history stops exactly at forkSeq. */
   forkBranch(parent: WorldAddress, child: WorldAddress, forkSeq: number, noticeCursor?: NoticeCursor): void {
     this.#forkBranch(parent, child, forkSeq, 'open', noticeCursor)
@@ -854,16 +880,7 @@ export class WorldStore {
           address: parent,
         })
       }
-      const unfinishedRound = this.#db
-        .prepare(
-          `
-        SELECT 1 AS present FROM round_inbox WHERE address_key = ? AND status IN ('pending', 'claimed')
-        UNION ALL SELECT 1 FROM player_input_jobs WHERE address_key = ?
-          AND status IN ('received','prepared','dispatch_started','response_received','validated','round_enqueued') LIMIT 1
-      `,
-        )
-        .get(parentKey, parentKey)
-      if (unfinishedRound !== undefined) {
+      if (this.hasAcceptedPlayerWork(parent)) {
         failWorld({
           errorCode: 'BRANCH_DRAINING',
           category: 'admin',
