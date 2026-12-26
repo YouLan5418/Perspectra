@@ -179,6 +179,45 @@ it('uses one semantic timeout across actors without delaying a subsequent hard m
   expect(checkpoint(b)?.retry).toEqual(backlog.slice(2).map(x => x.sourceSeq))
 })
 
+it('gives a deferred actor semantic time while another actor keeps exhausting the shared deadline', async () => {
+  const { seed, observe, scan, checkpoint } = fixture()
+  await seed(a)
+  await seed(b)
+  const slow = await observe('a.first', 'slow')
+  const quick = await observe('b.first', 'quick', b)
+  const attempts: string[] = []
+  const options: AttentionOptions = {
+    embeddingMs: 40,
+    semanticMatch: (_, score) =>
+      score({
+        async encode([text], query) {
+          if (!query) {
+            const stalled = text!.includes('slow')
+            attempts.push(stalled ? 'slow' : 'quick')
+            if (stalled) return new Promise<never>(() => {})
+          }
+          return [[1]]
+        },
+      }),
+  }
+  expect(await scan(options)).toBeUndefined()
+  expect(attempts).toEqual(['slow'])
+  expect(checkpoint(a)?.retry).toEqual([slow.sourceSeq])
+  expect(checkpoint(b)?.retry).toEqual([quick.sourceSeq])
+  const received: number[] = []
+  for (let cycle = 0; cycle < 2; cycle++) {
+    await observe('a.fresh.' + cycle, 'slow')
+    const hard = await observe('b.hard.' + cycle, 'storm', b)
+    const pass = await scan(options)
+    const hits = pass?.read(b) ?? []
+    expect(hits).toContainEqual({ source: hard, ruleId: 'rain' })
+    received.push(...hits.filter(hit => hit.source.sourceSeq !== hard.sourceSeq).map(hit => hit.source.sourceSeq))
+  }
+  expect(received).toEqual([quick.sourceSeq])
+  expect(attempts.filter(kind => kind === 'quick')).toHaveLength(1)
+  expect(checkpoint(b)?.retry).toEqual([])
+})
+
 it('waits after repeated failures, still checking fresh observations and pruning withdrawn sources', async () => {
   const { seed, observe, remove, input, checkpoint } = fixture()
   await seed()
