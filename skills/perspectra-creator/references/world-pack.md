@@ -92,6 +92,8 @@ services 只在确实要求特定 Provider 时填写，如 "services": { "schedu
 
 ## 初始认知
 
+把每项 `initialFacts` 分别计入其每名受众的活跃主张和检查点额度。`initialFacts` 和 `memory_seed` 都按接收者人数展开，合计上限为 32,768 次投递，命题与正文的 World JSON 编码合计最多 16 MiB。复用同一个 Markdown 文件也要按每次投递计算。
+
 在 `cognition.json` 对应 NPC 的条目里可选填 `"initialAttention": ["有人愿意给本周合练补位，或报告排练人员变动。"]`。每条写一件可观察的具体变化，1 至 240 字符，首尾无空白，同一角色内去重。只在新存档初始化，角色依据自己可见的观察决定是否回应。默认本地词法匹配，尽量写正向线索。不要把泛泛的 `attentionTopics` 整批复制过来，也不要用关注代替世界事实、强制反应或固定日程。
 
 可以为同行者添加一条自己的观察和基于它的目标，数组放在对应 characterId 的记录中：

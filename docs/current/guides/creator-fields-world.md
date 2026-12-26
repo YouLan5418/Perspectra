@@ -52,7 +52,7 @@
 }
 ```
 
-每条 `initialFacts[]` 的 `factId`、`proposition`（合法 JSON 值）和 `initialAudience`（非空、不重复的角色 ID 数组）均必填。名称虽叫 initialFacts，[开局转换](../../../packages/world-pack/src/compiler.ts#L768)会为每位受众生成一条 `believed` 的初始主观 claim；这不会替代位置、物品归属或玩法状态等权威事实。
+每条 `initialFacts[]` 的 `factId`、`proposition`（合法 JSON 值）和 `initialAudience`（非空、不重复的角色 ID 数组）均必填。名称虽叫 initialFacts，[开局转换](../../../packages/world-pack/src/compiler.ts#L768)会为每位受众生成一条 `believed` 的初始主观 claim；这不会替代位置、物品归属或玩法状态等权威事实。每名受众收到的条数会与其显式 `claims` 合并计入角色的活跃主张和检查点总额。
 
 玩家槽文件根对象必须有 `schemaVersion: "worldpack-player-slots/v1"` 和 `playerSlots`；数组恰好一项。该项 `slotId`、`characterId` 必填，`controlMode` 选填且只允许 `manual`，默认 `manual`。角色必须存在并使用 `controllerClass: "manual"`。开局场景和位置仍分别在下面的场景和角色文件填写。见[玩家槽解析](../../../packages/world-pack/src/schema.ts#L1322)及[跨文件检查](../../../packages/world-pack/src/compiler.ts#L459)。
 
@@ -146,6 +146,8 @@
 | `characterIds` | 角色私有时必填非空且不重复，所有角色必须存在。 |
 
 `memory_seed` 的 Markdown 在开局转换为指定角色的初始 `direct_observation`，不是每回合固定注入。`world_context`／`portrayal` 若要按权限和关键词交付，需要在包根放 `knowledge.json` 并把它列入 `assetFiles`；仅写文档元数据不会自动让每次请求都收到正文。宿主按固定文件名读取、验证资产，见[加载入口](../../../apps/host/src/runtime/knowledge-source.ts)。
+
+编译和读取产物时，`initialFacts` 与 `memory_seed` 按每位接收者各计一次投递，两者合计最多 32,768 次。所有投递的 `proposition` 或 Markdown 正文经 World JSON 编码后的 UTF-8 字节数合计最多 16 MiB，包含字符串引号和转义。多个文档引用同一份正文也按每次投递计算字节数。例如 128 份元数据都把同一份 128 KiB 正文分给 32 位读者，实际展开至少 512 MiB，编译将报告 `PACK_LIMIT_EXCEEDED`。可缩小受众，或把按需阅读的背景资料改为知识条目。
 
 `knowledge.json` 仅接受以下字段，见[解析和选择器](../../../packages/providers/src/knowledge/selection.ts)：
 
