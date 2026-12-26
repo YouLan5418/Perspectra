@@ -1,10 +1,10 @@
 import { writeSync } from 'node:fs'
-import { PlayerInputJobs, WorldStore } from '@perspectra/core/store'
+import { PlayerInputJobs, SessionDeliveryAdapter, WorldOutbox, WorldStore } from '@perspectra/core/store'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { fakeModels } from './fake-provider.ts'
 
 const config = JSON.parse(process.argv[2]!) as {
-  phase: 'received' | 'committed'
+  phase: 'received' | 'committed' | 'outbox-claim' | 'session-applied'
   dataDirectory: string
   packPath: string
   endpoint: string
@@ -29,11 +29,25 @@ if (config.phase === 'received') {
     if (job.idempotencyKey === config.key) pauseForTermination()
     return job
   }
-} else {
+} else if (config.phase === 'committed') {
   const commit = WorldStore.prototype.commitRound
   WorldStore.prototype.commitRound = async function (...args) {
     const result = await commit.apply(this, args)
     if (args[0].admissionProof) pauseForTermination()
+    return result
+  }
+} else if (config.phase === 'outbox-claim') {
+  const claim = WorldOutbox.prototype.claimNext
+  WorldOutbox.prototype.claimNext = function (...args) {
+    const delivery = claim.apply(this, args)
+    if (delivery?.critical) pauseForTermination()
+    return delivery
+  }
+} else {
+  const apply = SessionDeliveryAdapter.prototype.appendIfAbsent
+  SessionDeliveryAdapter.prototype.appendIfAbsent = async function (...args) {
+    const result = await apply.apply(this, args)
+    if (result.status === 'applied') pauseForTermination()
     return result
   }
 }

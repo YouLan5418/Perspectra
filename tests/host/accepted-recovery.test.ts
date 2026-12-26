@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { WorldApplication } from '@perspectra/core'
-import { WorldStore, WriterLeaseService } from '@perspectra/core/store'
+import { WorldOutbox, WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { WorldHostCore, WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { assertSettled } from '../../apps/host/src/tail-storage.ts'
@@ -123,7 +123,7 @@ async function fixture(legacy: boolean, history: boolean, native = false) {
   return { root, address, provider, open, stop, session, speech }
 }
 
-it.each(['received', 'committed'] as const)(
+it.each(['received', 'committed', 'outbox-claim', 'session-applied'] as const)(
   'cold-opens the active Host after a killed player submission at %s',
   async phase => {
     const f = await fixture(false, true)
@@ -171,6 +171,14 @@ it.each(['received', 'committed'] as const)(
         })
       })
       expect(child.exitCode).toBeNull()
+      if (phase === 'outbox-claim' || phase === 'session-applied') {
+        const peer = new WorldOutbox(join(f.root, 'world.sqlite'))
+        try {
+          expect(peer.claimNext(f.address)).toBeUndefined()
+        } finally {
+          peer.close()
+        }
+      }
       if (phase === 'committed') {
         // A second application cannot treat a blocked, but still living, owner as abandoned.
         const peer = new WorldApplication({
@@ -190,12 +198,15 @@ it.each(['received', 'committed'] as const)(
       await exit
     }
     expect(f.speech()).toEqual(phase === 'received' ? [] : [text])
-    expect(f.session()).toEqual(before)
+    const interrupted = f.session()
+    if (phase === 'session-applied') expect(interrupted).toHaveLength(before.length + 1)
+    else expect(interrupted).toEqual(before)
     const host = await f.open()
     expect((await host.state()).transcript.filter(row => row.player && row.text.includes(text))).toHaveLength(1)
     expect(f.speech()).toEqual([text])
     const settled = assertSettled(f.root, f.address)
     const delivered = f.session()
+    if (phase === 'session-applied') expect(delivered).toEqual(interrupted)
     expect(delivered).toHaveLength(before.length + 1)
     expect(delivered.at(-1)?.payload_hash).toBe(delivered.at(-1)?.event_hash)
     await host.close()
