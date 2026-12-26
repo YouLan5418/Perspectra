@@ -46,7 +46,26 @@ function checkReservations(trace: Record<string, unknown>) {
     attempts,
     receipts: outcome ? [0, 1].map(() => expect.objectContaining({ actionId: 'original', outcome })) : [],
   })
+  const menus = (readView: boolean) =>
+    [
+      ['alpha', 7],
+      ['alpha', 8],
+      ['beta', 1],
+    ].map(([contextGeneration, revision]) => ({
+      type: 'capability.context',
+      id: expect.any(String),
+      capabilityId: 'mirror',
+      version: '1',
+      deviceScope: 'scope',
+      key: 'skills',
+      value: {},
+      contextGeneration,
+      revision,
+      ...(readView ? { expectedActivityId: 'A' } : {}),
+    }))
   expect(trace).toEqual({
+    withView: menus(true),
+    withoutView: menus(false),
     before: expected(0, 'not-executed'),
     during: expected(0, 'not-executed'),
     returned: expected(0, 'not-executed'),

@@ -42,11 +42,34 @@ class Endpoint extends "res://carrier_client.gd":
 		return {"reservation":sent[0]["completion"], "checked":null if checks.is_empty() else checks[0]["activityId"],
 			"attempts":attempts, "receipts":sent.filter(func(x):return x.has("receipt")).map(func(x):return x["receipt"])}
 
+	func menus(read_view: bool) -> Array:
+		if read_view:
+			change_activity("A")
+		device.advertise("mirror","1")
+		permissions = ["capability-context"]
+		if read_view:
+			permissions.append("view")
+		online = true
+		device.bind([{"id":"mirror", "version":"1", "deviceScope":"scope", "registered":true, "online":true,
+			"contextGeneration":"alpha"}])
+		device.publish_menu("mirror","1","skills","",{},7)
+		for generation_id in ["alpha","beta",null]:
+			if read_view and generation_id == "alpha":
+				device.clear_menus()
+			device.receive({"type":"capability.context_scope", "id":serial(), "capabilityId":"mirror", "version":"1",
+				"deviceScope":"scope", "contextGeneration":generation_id})
+			device.publish_menu("mirror","1","skills","",{})
+		return sent
+
 func _initialize() -> void:
 	var results := {}
 	for mode in ["before","during","returned","denied","unknown","applied"]:
 		var endpoint := Endpoint.new()
 		results[mode] = endpoint.exercise(mode)
 		endpoint.free()
+	for read_view in [true,false]:
+		var device_client := Endpoint.new()
+		results["withView" if read_view else "withoutView"] = device_client.menus(read_view)
+		device_client.free()
 	print("RESERVATIONS " + JSON.stringify(results))
 	quit()

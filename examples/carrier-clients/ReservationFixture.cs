@@ -59,11 +59,35 @@ namespace Perspectra.Carrier
             };
         }
 
+        JArray Menus(bool readView)
+        {
+            AdvertiseCapability("mirror","1");
+            permissions.Clear();
+            permissions.Add("capability-context");
+            if (readView) permissions.Add("view"); else ActivityId=null;
+            BindDevices(new JArray(new JObject {
+                ["id"]="mirror", ["version"]="1", ["deviceScope"]="scope", ["registered"]=true, ["online"]=true,
+                ["contextGeneration"]="alpha"
+            }));
+            PublishMenu("mirror","1","skills",null,new JObject(),7);
+            foreach (string generationId in new[] {"alpha","beta",null}) {
+                // Resync invalidates the local offer, not the Host's revision high-water mark.
+                if (readView && generationId=="alpha") ClearMenus();
+                var scope = Bound("mirror","1").Frame("capability.context_scope",NewId());
+                scope["contextGeneration"]=generationId;
+                AcceptDevice(scope);
+                PublishMenu("mirror","1","skills",null,new JObject());
+            }
+            return new JArray(sent);
+        }
+
         public static string ReservationTrace()
         {
             var results = new JObject();
             foreach (string mode in new[] {"before","during","returned","denied","unknown","applied"})
                 results[mode] = new CarrierClient().Exercise(mode);
+            results["withView"] = new CarrierClient().Menus(true);
+            results["withoutView"] = new CarrierClient().Menus(false);
             return results.ToString(Formatting.None);
         }
     }
