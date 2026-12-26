@@ -38,6 +38,7 @@ import {
   receiptIntent,
   receiptTarget,
 } from './external-action-receipts.ts'
+import { privateRequestText } from './external-action-reference.ts'
 import {
   playerRoundNumber,
   type WorldAddress,
@@ -462,7 +463,12 @@ export class WorldEventRuntime {
             target.allowWake &&
             (target.activityId === undefined || currentReceiptActivity(snapshot, target) !== undefined) &&
             currentCharacterLifecycle(snapshot.events, target.actorId) === 'active'
-          const prefix = receipt.outcome === 'applied' ? '外部程序确认完成' : '外部程序明确未执行'
+          const prefix = privateRequestText(
+            snapshot.manifest,
+            target.actorId,
+            receipt.actionId,
+            receipt.outcome === 'applied' ? '外部程序确认完成' : '外部程序明确未执行',
+          )
           return {
             events: [
               {
@@ -639,7 +645,12 @@ export class WorldEventRuntime {
                   currentCharacterLifecycle(snapshot.events, entry.actorId) === 'active' &&
                   !snapshot.manifest.playerBindings.some(binding => binding.characterId === entry.actorId)
                 : false
-            const prefix = receipt.outcome === 'applied' ? '外部权威确认完成' : '外部权威确认未执行'
+            const prefix = privateRequestText(
+              snapshot.manifest,
+              entry.actorId,
+              actionId,
+              receipt.outcome === 'applied' ? '外部权威确认完成' : '外部权威确认未执行',
+            )
             const effects: WorldRoundEffects = {
               events: [
                 ...(authored?.events ?? []),

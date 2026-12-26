@@ -52,6 +52,7 @@ import {
 import { actorWorldView, statusPlaceView, withSceneDecisions } from '../gameplay/world-view.ts'
 import { activityProgress } from '@perspectra/core'
 import { CAPABILITY_PENDING } from '../host-capabilities.ts'
+import { privateRequestText } from './external-action-reference.ts'
 import type { ExternalStatusInput, ModuleContext, StagedCapabilityOutcome } from './pack-modules.ts'
 export type ContextAdmission = { readonly offers: StatusOffers; readonly context: ModuleContext }
 const PREFIX = 'status:',
@@ -602,8 +603,17 @@ export class StatusRuntime {
         source.operation === (this.native?.ownsOperation(id) ? id : id.slice(PREFIX.length))
       )
     })
-    const description = latest === undefined ? undefined : object(latest.data).description
-    return typeof description === 'string' ? { status: 'accepted', description } : characterExecutionResult(input)
+    if (!latest) return characterExecutionResult(input)
+    const { description, externalQueue } = object(latest.data)
+    if (typeof description !== 'string') return characterExecutionResult(input)
+    const stamp = record(externalQueue)
+    return {
+      status: 'accepted',
+      description:
+        stamp?.kind === 'host.queued-external-action/v1' && typeof stamp.actionId === 'string'
+          ? privateRequestText(input.manifest, input.actorId, stamp.actionId, description)
+          : description,
+    }
   }
 
   /** Adjudication returns effects; the core owns fencing, freshness and the atomic round. */
