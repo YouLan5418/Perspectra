@@ -2,7 +2,12 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
-import type { ActionAffordance, WorldJsonObject } from '@perspectra/sdk/contracts'
+import { resolutionAuthority, type ActionAffordance, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { WorldApplication } from '@perspectra/core'
+import { createCoreRulebookRegistry } from '@perspectra/core/kernel'
+import { createGameplayRuntime } from '../../../apps/host/src/gameplay/index.ts'
+import { investigationGameplay, searchOperation } from '../../../packages/sdk/src/gameplay.example.ts'
+import { basicInteractionPackage, frozenInteractionWorld } from '../../fixtures/frozen-interaction-world.ts'
 import { WorldStore } from '@perspectra/core/store'
 import { WorldHostRuntime } from '../../../apps/host/src/runtime/world-runtime.ts'
 import { writeFixture } from '../../fixtures/world-source.ts'
@@ -34,6 +39,7 @@ async function open(
     interactions: string[]
     targetIds?: string[]
   },
+  proposal?: WorldJsonObject,
 ) {
   const root = mkdtempSync(join(tmpdir(), 'host-rule-intersection-'))
   cleanup.push(async () => rmSync(root, { recursive: true, force: true, maxRetries: 3 }))
@@ -84,11 +90,11 @@ async function open(
             const request = activation.prepare({ canPerform: true, continuation: false })
             if (activation.characterId === actor && !seen.length) {
               seen.push(offers(request.context.affordances as unknown as ActionAffordance[]))
-              // Propose the valid binding even if the candidate was removed. Hiding a tool alone is insufficient.
+              // Propose directly even if the candidate was removed. Hiding a tool alone is insufficient.
               const result = await activation.submit({
                 decision: 'perform',
                 actionType: 'interact',
-                parameters: parameters(actor),
+                parameters: proposal ?? parameters(actor),
               })
               outcomes.push(result.status)
             } else await activation.submit({ decision: 'abstain' })
@@ -170,3 +176,104 @@ it.each([false, true])(
     expect(observed(actor)).toHaveLength(allowed ? 1 : 0)
   },
 )
+
+it.each(['gameplay', 'status'])(
+  'checks offered targets for a direct proposal using the %s binding',
+  async bindingId => {
+    // The role permits the thermos, but this operation only offers the actor. The intersection is empty.
+    const targetRef = { kind: 'entity', id: 'entity:thermos' }
+    const { runtime, actor, seen, outcomes, observed } = await open(
+      'character-autonomy',
+      { interactions: [operation], targetIds: [targetRef.id] },
+      { ...parameters(friend), targetRef, bindingId },
+    )
+    expect(offers(runtime.characterAffordances(actor))).toEqual([])
+    await runtime.submit('继续。')
+    expect(seen).toEqual([[]])
+    expect.soft(outcomes).toEqual(['rejected'])
+    expect(observed(actor)).toHaveLength(0)
+  },
+)
+
+it('never treats an unrelated native operation as an activity control to skip its offered targets', async () => {
+  const { runtime, observed } = await open('launcher-demo', { interactions: [operation] })
+  const started = await runtime.activityAction({
+    activityId: null,
+    revision: 0,
+    operation: 'start',
+    parameters: {},
+    requestId: 'start',
+  })
+  expect(started.activity?.game).toMatchObject({ active: true })
+  for (const bindingId of ['gameplay', String(started.activity!.id)]) {
+    const action = { ...parameters(player), bindingId, targetRef: { kind: 'entity', id: 'entity:thermos' } }
+    const result = runtime.submit('/act interact ' + JSON.stringify(action))
+    await expect
+      .soft(result.then(() => undefined))
+      .rejects.toThrow(bindingId === 'gameplay' ? '当前目标不可执行该操作。' : '当前操作绑定无效或已过期。')
+  }
+  expect(observed(player)).toHaveLength(0)
+})
+
+it('keeps implicit binding idempotent but intersects explicit limits on an already bound resolver', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'host-rule-rebind-'))
+  const world = frozenInteractionWorld()
+  const address = world.manifest.address
+  const app = new WorldApplication({
+    worldPath: join(root, 'world.sqlite'),
+    sessionPath: join(root, 'session.sqlite'),
+    memoryPath: join(root, 'memory.sqlite'),
+    interactionPackages: [basicInteractionPackage],
+  })
+  cleanup.push(async () => {
+    await app.close()
+    rmSync(root, { recursive: true, force: true, maxRetries: 3 })
+  })
+  app.activate(world)
+  const scope = await app.createInstanceScope()
+  const engine = await app.createExecutionEngine({ scope, address })
+  const native = await createGameplayRuntime(app, {
+    scope,
+    address,
+    engine,
+    availableServices: ['status', 'activities'],
+  })
+  native.register(investigationGameplay, { cluePrefix: 'clue:', maxEnergy: 3 })
+  await native.initialize()
+  const core = createCoreRulebookRegistry({ interactionPackages: [basicInteractionPackage] })
+  const original = native.resolver(core.resolve('builtin:speak-move', 2, 'rebind', address))
+  const restricted = native.resolver(original, { interactions: [] })
+  const wider = native.resolver(restricted, { interactions: [searchOperation.id] })
+  await app.withExecutionResources({ scope, address }, async ({ store }) => {
+    const context = {
+      manifest: world.manifest,
+      manifestHash: world.manifestHash,
+      events: store.readEvents(address),
+      asOfWorldSeq: store.head(address).headSeq,
+      characterId: player,
+      resolutionAuthority: resolutionAuthority('player', 'standard'),
+    }
+    const action = {
+      actionType: 'interact',
+      parameters: {
+        targetRef: { kind: 'location', id: 'location:room' },
+        bindingId: 'gameplay',
+        definitionRef: { id: searchOperation.id, version: 1 },
+        arguments: { locationId: 'location:room', effort: 1 },
+      },
+    }
+    for (const [rules, allowed] of [
+      [original, true],
+      [native.resolver(original), true],
+      [restricted, false],
+      [wider, false],
+    ] as const) {
+      const choices = rules
+        .affordances(context)
+        .flatMap(row => row.interactions ?? [])
+        .filter(option => (option.definitionRef as WorldJsonObject).id === searchOperation.id)
+      expect.soft(choices).toHaveLength(allowed ? 1 : 0)
+      expect.soft(rules.resolve({ ...context, action }).status).toBe(allowed ? 'accepted' : 'rejected')
+    }
+  })
+})
