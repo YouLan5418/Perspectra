@@ -69,6 +69,189 @@ function fixture() {
   return { input, head, observe, remove, seed, scan, checkpoint, takeover: () => second.takeControl(address) }
 }
 
+it('does not apply a rule installed during another actor review to the older event prefix', async () => {
+  const { input, seed, observe, checkpoint } = fixture()
+  await seed(a)
+  const before = await seed(b)
+  const heard = await observe('a.heard', 'weather', a)
+  await observe('b.heard', 'weather', b)
+  let updated = false
+  const pass = await settleAttention({
+    ...input,
+    evaluate: async () => {
+      if (!updated) {
+        updated = true
+        await upsertSentinel(input, { ...before, version: 2 })
+      }
+      return { status: 'reviewed', ruleIds: ['rain'], candidates: 1 }
+    },
+  })
+  expect(pass?.read(a)).toEqual([{ source: heard, ruleId: 'rain' }])
+  expect(pass?.read(b)).toEqual([])
+  expect(checkpoint(b)).toBeUndefined()
+  const later = await observe('b.later', 'weather', b)
+  const next = await settleAttention({
+    ...input,
+    evaluate: async () => ({ status: 'reviewed', ruleIds: ['rain'], candidates: 1 }),
+  })
+  expect(next?.read(b)).toEqual([{ source: later, ruleId: 'rain' }])
+})
+
+it('keeps a bounded retry load across failed attention cycles and clears all grants when the provider recovers', async () => {
+  const { input, seed, observe, checkpoint } = fixture()
+  await seed()
+  const calls: number[] = []
+  const authorized: number[] = []
+  for (let cycle = 0; cycle < 10; cycle++) {
+    const ref = await observe('a.' + cycle, 'weather ' + cycle)
+    authorized.push(ref.sourceSeq)
+    let attempts = 0
+    await settleAttention({
+      ...input,
+      evaluate: async () => {
+        attempts++
+        return { status: 'retry', candidates: 0, ruleIds: [] }
+      },
+    })
+    calls.push(attempts)
+  }
+  expect(checkpoint()?.retry).toEqual(authorized)
+  expect(calls.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(30)
+  const received: number[] = []
+  for (let cycle = 0; cycle < 10 && checkpoint()?.retry.length; cycle++) {
+    const pass = await settleAttention({
+      ...input,
+      evaluate: async () => ({ status: 'reviewed', ruleIds: ['rain'], candidates: 1 }),
+    })
+    received.push(...(pass?.read(a).map(m => m.source.sourceSeq) ?? []))
+  }
+  expect(received.toSorted((x, y) => x - y)).toEqual(authorized)
+  expect(checkpoint()?.retry).toEqual([])
+})
+
+it('retains a retried attention stimulus across a stale replan and consumes it once handled', async () => {
+  const { input, seed, observe, head } = fixture()
+  await seed()
+  const old = await observe('prior', 'weather')
+  await settleAttention({ ...input, evaluate: async () => ({ status: 'retry', ruleIds: [], candidates: 0 }) })
+  const pass = await settleAttention({
+    ...input,
+    evaluate: async () => ({ status: 'reviewed', ruleIds: ['rain'], candidates: 1 }),
+  })
+  const afterSeq = head()
+  const next = await observe('fresh', 'weather')
+  let attempts = 0
+  const run = vi.fn(async () => ({
+    status: ++attempts === 1 ? ('stale' as const) : ('abstained' as const),
+    calls: 1,
+    controlledCommitted: false,
+    publicationCommitted: false,
+  }))
+  const round = createSchedulerRound({
+    ...input,
+    afterSeq,
+    wakeupSources: [pass!.source],
+    allowConcurrent: false,
+    world: {} as never,
+    limits: { maximumWaves: 1, maximumNpcCalls: 3, maximumCallsPerCharacter: 2 },
+    turn: { run },
+  })
+  const options = { stimulusSeqs: [next.sourceSeq], signal, maxCalls: 1 as const }
+  await round.turn(a, options)
+  await round.turn(a, options)
+  expect(run).toHaveBeenLastCalledWith(a, expect.objectContaining({ stimulusSeqs: [old.sourceSeq, next.sourceSeq] }))
+  await round.turn(a, options)
+  expect(run).toHaveBeenLastCalledWith(a, expect.objectContaining({ stimulusSeqs: [next.sourceSeq] }))
+})
+
+it('uses one semantic timeout across actors without delaying a subsequent hard match', async () => {
+  const { seed, observe, scan, checkpoint } = fixture()
+  await seed(a)
+  await seed(b)
+  const backlog = []
+  for (let i = 0; i < 4; i++) backlog.push(await observe('passage.' + i, 'unrelated ' + i, i < 2 ? a : b))
+  const hit = await observe('b.hard', 'storm', b)
+  const semanticMatch = vi.fn<NonNullable<AttentionOptions['semanticMatch']>>(() => new Promise<never>(() => {}))
+  const pass = await scan({ embeddingMs: 40, semanticMatch })
+  expect(semanticMatch).toHaveBeenCalledTimes(1)
+  expect(pass?.read(b)).toEqual([{ source: hit, ruleId: 'rain' }])
+  expect(checkpoint(a)?.retry).toEqual(backlog.slice(0, 2).map(x => x.sourceSeq))
+  expect(checkpoint(b)?.retry).toEqual(backlog.slice(2).map(x => x.sourceSeq))
+})
+
+it('waits after repeated failures, still checking fresh observations and pruning withdrawn sources', async () => {
+  const { seed, observe, remove, input, checkpoint } = fixture()
+  await seed()
+  const old = await observe('a.old', 'old')
+  const seen: string[] = []
+  const scan = () =>
+    settleAttention({
+      ...input,
+      evaluate: async ({ text }) => {
+        seen.push(text.includes('old') ? 'old' : 'new')
+        return { status: 'retry', ruleIds: [], candidates: 0 }
+      },
+    })
+  await scan()
+  await scan()
+  expect(seen).toEqual(['old', 'old'])
+  const fresh = await observe('a.fresh', 'fresh')
+  await scan()
+  expect(seen).toEqual(['old', 'old', 'new'])
+  expect(checkpoint()?.retry).toEqual([old.sourceSeq, fresh.sourceSeq])
+  await remove('a.old')
+  await scan()
+  expect(checkpoint()?.retry).toEqual([fresh.sourceSeq])
+})
+
+it('shares retry slots across actors before retrying the first actor twice', async () => {
+  const { input, seed, observe, checkpoint } = fixture()
+  await seed()
+  await seed(b)
+  const first = await observe('a.first')
+  const second = await observe('a.second')
+  const other = await observe('b.first', 'weather', b)
+  await settleAttention({ ...input, evaluate: async () => ({ status: 'retry', ruleIds: [], candidates: 0 }) })
+  const evaluate = vi.fn(async () => ({ status: 'reviewed' as const, ruleIds: ['rain'], candidates: 1 }))
+  const pass = await settleAttention({ ...input, evaluate })
+  expect(evaluate).toHaveBeenCalledTimes(2)
+  expect(pass?.read(a)).toEqual([{ source: first, ruleId: 'rain' }])
+  expect(pass?.read(b)).toEqual([{ source: other, ruleId: 'rain' }])
+  expect(checkpoint(a)?.retry).toEqual([second.sourceSeq])
+  expect(checkpoint(b)?.retry).toEqual([])
+})
+
+it('does not redeliver a retried grant if a stale decision already committed a controlled action', async () => {
+  const { input, seed, observe, head } = fixture()
+  await seed()
+  const old = await observe('prior')
+  await settleAttention({ ...input, evaluate: async () => ({ status: 'retry', ruleIds: [], candidates: 0 }) })
+  const pass = await settleAttention({
+    ...input,
+    evaluate: async () => ({ status: 'reviewed', ruleIds: ['rain'], candidates: 1 }),
+  })
+  const run = vi.fn(async () => ({
+    status: 'stale' as const,
+    calls: 1,
+    controlledCommitted: true,
+    publicationCommitted: false,
+  }))
+  const round = createSchedulerRound({
+    ...input,
+    afterSeq: head(),
+    wakeupSources: [pass!.source],
+    allowConcurrent: false,
+    world: {} as never,
+    limits: { maximumWaves: 1, maximumNpcCalls: 3, maximumCallsPerCharacter: 2 },
+    turn: { run },
+  })
+  const options = { stimulusSeqs: [], signal, maxCalls: 1 as const }
+  await round.turn(a, options)
+  expect(run).toHaveBeenLastCalledWith(a, expect.objectContaining({ stimulusSeqs: [old.sourceSeq] }))
+  await round.turn(a, options)
+  expect(run).toHaveBeenLastCalledWith(a, expect.objectContaining({ stimulusSeqs: [] }))
+})
+
 it('keeps policies private, enforces actor, version and tombstone, and never evaluates inactive worlds', async () => {
   const { input, seed, scan, observe, remove, head } = fixture()
   const { store, address } = input
