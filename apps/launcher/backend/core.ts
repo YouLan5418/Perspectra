@@ -1673,6 +1673,7 @@ export class LauncherCore {
         const server = await startEditorServer(directory, {
           home,
           picker: home,
+          installedPlugins: () => this.#index.preferences.hostPlugins ?? [],
           editingAllowed: () => !this.#child && !this.#startingGame,
         })
         this.#editorServers.set(key, server)

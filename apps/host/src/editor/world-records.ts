@@ -9,6 +9,7 @@ import {
   parseWorldPackPlayerSlotsSource,
 } from '@perspectra/world-pack'
 import { acquireSourceLock, locked, writeAtomic } from './source-files.ts'
+import { authoringPlugins } from '../authoring-installation.ts'
 import { validatePackCandidate } from '../pack-candidate.ts'
 import { presetReferences } from './presets.ts'
 import { EditConflict, manifest, manifestFile, packPath } from './project.ts'
@@ -225,7 +226,11 @@ export async function saveEditorRecord(source: string, body: Record<string, unkn
     const pending: PlayerEdit[] = []
     const result = saveRecordLocked(root, body, pending)
     if (pending.length) {
-      const verifySource = await validatePackCandidate(root, new Map(pending.map(({ file, text }) => [file, text])), [])
+      const verifySource = await validatePackCandidate(
+        root,
+        new Map(pending.map(({ file, text }) => [file, text])),
+        authoringPlugins(),
+      )
       verifySource()
       publishPlayerSelection(root, pending)
     }

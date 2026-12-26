@@ -7,6 +7,8 @@ import { headers } from '../runtime/http-server.ts'
 import { servePageAsset } from '../runtime/creator-assets.ts'
 import { previewRpg } from './rpg-play.ts'
 import { previewActivityPage, previewInteractions } from './activity-page-preview.ts'
+import type { HostPluginSettings } from '../host-plugin-settings.ts'
+import { withAuthoringPlugins } from '../authoring-installation.ts'
 import { editorCommand } from './commands.ts'
 import { EditConflict } from './project.ts'
 import { worldRecords } from './world-records.ts'
@@ -28,6 +30,8 @@ export interface EditorServerOptions {
   readonly home?: boolean
   readonly picker?: boolean
   readonly editingAllowed?: () => boolean
+  /** Read only from the embedding host at the start of a command, never from HTTP input. */
+  readonly installedPlugins?: () => readonly HostPluginSettings[]
   /** Built page files; defaults to the packaged or repository build. */
   readonly assets?: URL | null
 }
@@ -141,7 +145,9 @@ export async function startEditorServer(packPath: string, options: EditorServerO
           const controller = new AbortController()
           const cancel = () => controller.abort()
           response.once('close', cancel)
-          const task = workbench(body, controller.signal)
+          const task = withAuthoringPlugins(options.installedPlugins?.() ?? [], () =>
+            workbench(body, controller.signal),
+          )
           editorWork.set(task, controller)
           try {
             return json(response, 200, await task)

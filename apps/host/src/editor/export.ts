@@ -32,6 +32,7 @@ import { activityScriptPath } from '../runtime/activity-source.ts'
 import { LensSimulation } from '../simulation/simulation.ts'
 import { assertStep, playerControls } from './trial-controls.ts'
 export { assertStep } from './trial-controls.ts'
+import { authoringPlugins } from '../authoring-installation.ts'
 import { validateInstalledPack } from '../pack-validation.ts'
 import { declaredSourceFiles } from '../pack-source.ts'
 import {
@@ -143,7 +144,7 @@ export async function buildSource(
       : JSON.stringify(raw, null, 2) + '\n',
   )
   prepare?.(target)
-  const notice = await validateInstalledPack(target, [])
+  const notice = await validateInstalledPack(target, authoringPlugins())
   await validateExportedEvents(target)
   await validateExportedPages(target)
   return notice
