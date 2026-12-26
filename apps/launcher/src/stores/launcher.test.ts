@@ -824,3 +824,12 @@ it('A35 only writes fields captured for the plugin path actually submitted', asy
   expect(await saving).toBe(true)
   expect(bridge.setSecret).not.toHaveBeenCalled()
 })
+
+it('B22 requests a directory poll and checks the selected save when opening details', async () => {
+  const store = useLauncherStore()
+  await store.initialize()
+  await store.refresh()
+  expect(bridge.request).toHaveBeenLastCalledWith('snapshot', { poll: true })
+  await store.refresh('details')
+  expect(bridge.request).toHaveBeenLastCalledWith('snapshot', { poll: true, inspectId: 'instance-1' })
+})

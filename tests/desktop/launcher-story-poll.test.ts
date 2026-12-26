@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { expect, it, vi } from 'vitest'
@@ -11,6 +11,7 @@ vi.mock('node:fs', async original => {
   const fs = await original<typeof import('node:fs')>()
   return {
     ...fs,
+    statSync: vi.fn(fs.statSync),
     readFileSync(file: string, encoding: BufferEncoding) {
       if (typeof file === 'string' && basename(file) === 'node.json') counts.nodes++
       return fs.readFileSync(file, encoding)
@@ -89,25 +90,42 @@ it.each(benchmark ? [35, 100, 5000] : [35])(
         const result = reopened.snapshot()
         return { ms: Math.round((performance.now() - before) * 100) / 100, reads: counts.nodes, result }
       }
+      async function poll(inspectId?: string) {
+        vi.mocked(statSync).mockClear()
+        counts.nodes = 0
+        const before = performance.now()
+        const result = (await reopened.handle({ operation: 'snapshot', poll: true, inspectId })) as ReturnType<
+          typeof reopened.snapshot
+        >
+        return {
+          ms: Math.round((performance.now() - before) * 100) / 100,
+          reads: counts.nodes,
+          result,
+          stats: vi.mocked(statSync).mock.calls.length,
+        }
+      }
       const first = measure()
-      const idle = measure()
+      const idle = await poll()
       if (benchmark)
         console.log({ count, firstMs: first.ms, firstReads: first.reads, idleMs: idle.ms, idleReads: idle.reads })
       expect(first.result.instances.flatMap(instance => instance.nodes)).toHaveLength(count)
       expect(idle.result).toEqual(first.result)
       expect([first.reads, idle.reads]).toEqual([count, 0])
+      expect(idle.stats).toBe(0)
 
       const directory = join(root, 'instances', index[0]!.id)
       const parent = first.result.instances[0]!.storylines[0]!.currentNodeId
       const node = add(directory, size, parent)
-      const updated = measure()
+      const updated = await poll()
       expect(updated.result.instances[0]!.storylines[0]!.currentNodeId).toBe(node.id)
       expect(updated.reads).toBeLessThanOrEqual(size + 1)
       const file = join(directory, 'story-nodes', node.id, 'node.json')
       writeFileSync(file, JSON.stringify({ ...node, title: 'corrected' }))
+      expect((await poll(index[0]!.id)).result.instances[0]!.nodes.find(n => n.id === node.id)?.title).toBe('corrected')
       expect(measure().result.instances[0]!.nodes.find(n => n.id === node.id)?.title).toBe('corrected')
       writeFileSync(file, '{bad')
       expect(measure().result.instances[0]!.storyError).toContain('损坏')
+      expect((await poll()).result.instances[0]!.storyError).toContain('损坏')
       rmSync(join(directory, 'story-nodes', node.id), { recursive: true })
       expect(measure().result.instances[0]!.storyError).toBeUndefined()
       expect(measure().result.instances[0]!.storylines[0]!.currentNodeId).toBe(parent)
