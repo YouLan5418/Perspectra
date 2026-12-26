@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { assertExternalHistoryPaired } from './external-history.ts'
+import { assertExternalHistoryPaired, unpairedExternalHistory } from './external-history.ts'
 import { assertNoticeCursor, noticeCursorAt, noticeStorageEnabled, type NoticeCursor } from '@perspectra/core/store'
 
 interface StoryPosition {
@@ -53,7 +53,7 @@ export function storyPrefix(db: DatabaseSync) {
 export function storyParent<T extends StoryPosition>(
   db: DatabaseSync,
   earlier: readonly T[],
-  prefixOf: (node: T) => ReturnType<typeof storyPrefix>,
+  prefixOf: (node: T) => ReturnType<typeof storyPrefix> & { readonly unpaired?: boolean },
 ): T | undefined {
   if (!earlier.length) return undefined
   const head = db.prepare('SELECT address_key, head_seq FROM heads').get()!
@@ -63,7 +63,10 @@ export function storyParent<T extends StoryPosition>(
     if (node.headSeq > Number(head.head_seq)) return false
     const hash = node.headSeq ? event.get(head.address_key!, node.headSeq)?.event_hash : 'genesis'
     if (!hash) throw new Error('故事节点缺少世界事件。')
-    return prefixOf(node).eventHash === hash
+    // A legacy snapshot can match every World event but still contain an external
+    // dispatch with no matching restorable state. Keep looking for a valid ancestor.
+    const prefix = prefixOf(node)
+    return !prefix.unpaired && prefix.eventHash === hash
   })
   if (!parent && prefixOf(earlier[0]!).genesis !== storyPrefix(db).genesis)
     throw new Error('节点祖先与实际世界创世前缀不一致。')
@@ -82,7 +85,7 @@ export function savedStoryPrefix(directory: string, key: string, node: StoryPosi
       tick: Number(head.tick),
       ...(noticeStorageEnabled(db) ? { noticeCursor: noticeCursorAt(db, key, headSeq) } : {}),
     })
-    return storyPrefix(db)
+    return { ...storyPrefix(db), unpaired: unpairedExternalHistory(db) }
   } finally {
     db.close()
   }
