@@ -540,3 +540,38 @@ it('B09 reuses the bound async receipt schema and rejects oversized UTF-8 before
     compile.mockRestore()
   }
 })
+
+it('A29 only external methods may describe a final reservation', () => {
+  const method = { ...writeMethod, effect: 'read' as const, reservationOnly: true as const }
+  expect(() =>
+    fixture().register({ id: 'fixture', version: '1', methods: { run: method }, open: async () => readService() }),
+  ).toThrow('Invalid capability method')
+})
+
+it('A29 a reservation cannot also enroll for an execution receipt', async () => {
+  const catalog = fixture(),
+    open = vi.fn(async () => readService())
+  catalog.register({ id: 'fixture', version: '1', methods: { run: { ...writeMethod, reservationOnly: true } }, open })
+  await expect(
+    catalog.attach(world('world:reservation'), [
+      { ...requirement, asyncReceipts: [{ method: 'run', wakeCharacter: false }] },
+    ]),
+  ).rejects.toThrow('reservation')
+  expect(open).not.toHaveBeenCalled()
+})
+
+it('A29 an unexpected completion for a reservation method stays unknown instead of reaching the resolver', async () => {
+  const catalog = fixture()
+  catalog.register({
+    id: 'fixture',
+    version: '1',
+    methods: { run: { ...writeMethod, reservationOnly: true } },
+    open: async () => readService(),
+  })
+  const session = await catalog.attach(world('world:reservation'), [requirement])
+  try {
+    await expect(session.invoke('fixture', 'run', {}, actor)).rejects.toThrow('EXTERNAL_RESULT_UNKNOWN')
+  } finally {
+    await session.close()
+  }
+})
