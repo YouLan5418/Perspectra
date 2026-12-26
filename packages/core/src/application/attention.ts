@@ -15,8 +15,9 @@ type AttentionInput = ClockInput & {
     rules: readonly Pick<Sentinel, 'sentinelId' | 'summary' | 'keywords' | 'queryText'>[]
     current: () => boolean
     signal: AbortSignal
+    semanticDeadline: (ms: number) => AbortSignal
   }) => Promise<{
-    status: 'hard' | 'miss' | 'reviewed' | 'input_rejected' | 'retry' | 'stale'
+    status: 'hard' | 'miss' | 'reviewed' | 'input_rejected' | 'retry' | 'stale' | 'deferred'
     candidates: number
     ruleIds: readonly string[]
   }>
@@ -68,36 +69,75 @@ export async function settleAttention(input: AttentionInput) {
     }
   }
   refresh()
+  const batch = policies
+  let deadline: AbortSignal | undefined
+  const semanticDeadline = (ms: number) => (deadline ??= AbortSignal.timeout(ms))
   const installed = new Map<CharacterId, { match: WakeMatch; policySeq: number }[]>()
   function active(actor: CharacterId, id: string, seq: number) {
     const rule = policies.get(actor)?.rules.get(id)
     return rule?.sourceSeq === seq && !rule.retired && !store.revokedSources(address).has(seq)
   }
+  // Rules and checkpoints describe the same prefix as the observations. Only
+  // eligibility, revocations and the commit guard advance while we await work.
+  const retryLimit = 2
+  const candidates: { seq: number; rank: number }[] = []
+  type Backoff = { seq: number; failures: number; wait: number }
+  const delays = new Map<number, Backoff>()
+  const revokedAtStart = store.revokedSources(address)
+  for (const actor of input.characterIds) {
+    const state = batch.get(actor)
+    if (!state?.checkpoint?.retry.length) continue
+    const floor = Math.min(
+      ...[...state.rules.values()]
+        .filter(rule => active(actor, rule.sentinelId, rule.sourceSeq))
+        .map(rule => rule.sourceSeq),
+    )
+    for (const delay of state.checkpoint.backoff ?? []) delays.set(delay.seq, delay)
+    let rank = 0
+    for (const seq of state.checkpoint.retry) {
+      if (seq <= floor || revokedAtStart.has(seq) || delays.get(seq)?.wait) continue
+      candidates.push({ seq, rank: rank++ })
+      if (rank === retryLimit) break
+    }
+  }
+  // Offer a first retry to each actor before considering a second one.
+  const selected = new Set(
+    candidates
+      .sort((a, b) => a.rank - b.rank || a.seq - b.seq)
+      .slice(0, retryLimit)
+      .map(c => c.seq),
+  )
   for (const actorId of input.characterIds) {
     if (!mounted(prefix)) return
     refresh()
-    const state = policies.get(actorId)
+    const state = batch.get(actorId)
     if (!state) continue
     const rules = [...state.rules.values()].filter(r => active(actorId, r.sentinelId, r.sourceSeq))
     if (!rules.length) continue
     const { checkpoint } = state
     const cursor = checkpoint?.cursor ?? 0
     const pending = new Set(checkpoint?.retry)
-    const oldestRetry = checkpoint?.retry[0]
-    const floor = Math.max(
-      Math.min(...rules.map(r => r.sourceSeq)),
-      oldestRetry === undefined ? cursor : oldestRetry - 1,
-    )
-    const observations = store
-      .readEventsRange(address, floor, prefix.headSeq, ['observation.upsert'])
-      .filter(
-        row =>
-          (row.seq > cursor || pending.has(row.seq)) &&
-          ((row.data as WorldJsonObject).value as WorldJsonObject).observerId === actorId,
-      )
+    const floor = Math.min(...rules.map(r => r.sourceSeq))
+    const revoked = store.revokedSources(address)
+    const retry: number[] = []
+    const backoff: Backoff[] = []
+    for (const seq of pending) {
+      if (seq <= floor || revoked.has(seq) || selected.has(seq)) continue
+      retry.push(seq)
+      const delay = delays.get(seq)
+      if (delay) backoff.push({ ...delay, wait: Math.max(0, delay.wait - 1) })
+    }
+    // Avoid rescanning the whole prefix because a single very old grant has
+    // failed. Only look up the selected retries, then stream the new suffix.
+    const observations = [
+      ...[...selected]
+        .filter(seq => pending.has(seq) && seq > floor)
+        .sort((a, b) => a - b)
+        .flatMap(seq => store.readEventsRange(address, seq - 1, seq, ['observation.upsert'])),
+      ...store.readEventsRange(address, Math.max(cursor, floor), prefix.headSeq, ['observation.upsert']),
+    ].filter(row => ((row.data as WorldJsonObject).value as WorldJsonObject).observerId === actorId)
     if (!observations.length && !pending.size) continue
-    const retry: number[] = [],
-      rejected: number[] = []
+    const rejected: number[] = []
     const counts = { l0: 0, l1a: 0, l1b: 0, retries: 0 }
     const matches: { match: WakeMatch; policySeq: number }[] = []
     for (const event of observations) {
@@ -129,6 +169,7 @@ export async function settleAttention(input: AttentionInput) {
         })),
         current,
         signal,
+        semanticDeadline,
       })
       if (!mounted(prefix)) return
       if (!current() || result.status === 'stale') {
@@ -139,10 +180,23 @@ export async function settleAttention(input: AttentionInput) {
           retry.push(event.seq)
         continue
       }
+      if (result.status === 'deferred') {
+        retry.push(event.seq)
+        const delay = delays.get(event.seq)
+        if (delay) backoff.push(delay)
+        continue
+      }
       counts.l1a += result.candidates
       if (pending.has(event.seq)) counts.retries++
-      if (result.status === 'retry') retry.push(event.seq)
-      else if (result.status === 'input_rejected') rejected.push(event.seq)
+      if (result.status === 'retry') {
+        retry.push(event.seq)
+        // Retry the first failure on the next scan, then skip 1, 2 or 4
+        // scans. Pending evidence remains eligible until withdrawn or handled.
+        if (pending.has(event.seq)) {
+          const failures = Math.min(4, (delays.get(event.seq)?.failures ?? 1) + 1)
+          backoff.push({ seq: event.seq, failures, wait: 2 ** (failures - 2) })
+        }
+      } else if (result.status === 'input_rejected') rejected.push(event.seq)
       else if (result.status === 'hard' || result.status === 'reviewed') {
         for (const rule of eligible)
           if (result.ruleIds.includes(rule.sentinelId)) {
@@ -159,11 +213,17 @@ export async function settleAttention(input: AttentionInput) {
         refresh()
         if (!rules.some(r => active(actorId, r.sentinelId, r.sourceSeq))) return
         const revoked = store.revokedSources(address)
+        const liveFloor = Math.min(
+          ...rules.filter(r => active(actorId, r.sentinelId, r.sourceSeq)).map(r => r.sourceSeq),
+        )
+        const held = retry.filter(seq => seq > liveFloor && !revoked.has(seq)).sort((a, b) => a - b)
+        const waits = backoff.filter(d => d.seq > liveFloor && !revoked.has(d.seq)).sort((a, b) => a.seq - b.seq)
         return {
           op: 'attention',
           actorId,
           cursor: Math.max(cursor, observations.at(-1)?.seq ?? 0),
-          retry: retry.filter(seq => !revoked.has(seq)),
+          retry: held,
+          ...(waits.length ? { backoff: waits } : {}),
           input_rejected: rejected.filter(seq => !revoked.has(seq)),
           counts,
         }

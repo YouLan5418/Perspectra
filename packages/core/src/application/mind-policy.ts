@@ -31,6 +31,8 @@ export type AttentionCheckpoint = {
   readonly actorId: CharacterId
   readonly cursor: number
   readonly retry: readonly number[]
+  /** Scan-relative waits. Older checkpoints retry immediately without this field. */
+  readonly backoff?: readonly { seq: number; failures: number; wait: number }[]
   readonly input_rejected: readonly number[]
   readonly counts: { l0: number; l1a: number; l1b: number; retries: number }
 }

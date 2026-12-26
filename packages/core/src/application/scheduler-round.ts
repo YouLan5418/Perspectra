@@ -328,16 +328,16 @@ export function createSchedulerRound(input: SchedulerRoundInput): ExecutionSched
         ? { ...options, stimulusSeqs: [...new Set([...earlier, ...options.stimulusSeqs])] }
         : options
       const stimulus = stimulusFor(id, bound)
-      if (earlier.length) delivered.add(id)
       const result = await input.turn.run(id, { ...bound, stimulus })
       if (
-        contacts?.pending.has(id) &&
-        (result.publicationCommitted ||
-          result.controlledCommitted ||
-          result.mindOpsCommitted ||
-          (result.calls && result.status === 'abstained'))
-      )
-        for (const seq of bound.stimulusSeqs) contacts.seen.add(seq)
+        result.publicationCommitted ||
+        result.controlledCommitted ||
+        result.mindOpsCommitted ||
+        (result.calls && result.status === 'abstained')
+      ) {
+        if (earlier.length) delivered.add(id)
+        if (contacts?.pending.has(id)) for (const seq of bound.stimulusSeqs) contacts.seen.add(seq)
+      }
       return result
     },
   }
