@@ -22,18 +22,22 @@ it('makes the actual multi-step submission flags available to typed loop authors
   }>()
 })
 
-it.each(['single-action-loop', 'impulsive-scheduler', 'unity-observatory', 'unity-bridge-lab', 'receipt-lab'])(
-  'declares the first API with the required capability on %s',
-  async id => {
-    const { hostApi } = await import(/* @vite-ignore */ pathToFileURL(example(id)).href)
-    expect(hostApiCompatible(hostApi, '2.12')).toBe(false)
-    expect(hostApiCompatible(hostApi, '2.13')).toBe(true)
-    expect(hostApiCompatible(hostApi, HOST_API_VERSION)).toBe(true)
-    expect(hostApiCompatible('2.0')).toBe(true)
-    expect(hostApiCompatible('2.12')).toBe(true)
-    expect(hostApiCompatible('3.0')).toBe(false)
-  },
-)
+it.each([
+  'single-action-loop',
+  'impulsive-scheduler',
+  'unity-observatory',
+  'unity-bridge-lab',
+  'receipt-lab',
+  'rpg-maker-bridge',
+])('declares the first API with the required capability on %s', async id => {
+  const { hostApi } = await import(/* @vite-ignore */ pathToFileURL(example(id)).href)
+  expect(hostApiCompatible(hostApi, '2.12')).toBe(false)
+  expect(hostApiCompatible(hostApi, '2.13')).toBe(true)
+  expect(hostApiCompatible(hostApi, HOST_API_VERSION)).toBe(true)
+  expect(hostApiCompatible('2.0')).toBe(true)
+  expect(hostApiCompatible('2.12')).toBe(true)
+  expect(hostApiCompatible('3.0')).toBe(false)
+})
 
 async function start(id: string, pack: string, answer: Parameters<typeof startFakeProvider>[1], native: boolean) {
   const root = mkdtempSync(join(tmpdir(), 'sdk-example-'))

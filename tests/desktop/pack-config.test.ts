@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import * as validation from '../../apps/host/src/pack-validation.ts'
@@ -64,6 +64,135 @@ it('can repair invalid JSON using the declared schema but never persists failed 
   expect(doc.entries[0]!.text).toBe('{')
   await savePackConfiguration(f.pack, [], { id: 'official-rpg', packHash: doc.packHash, value }, () => {})
   expect((await readPackConfiguration(f.pack, [])).validation).toBe('')
+})
+it.each(['read', 'save', 'imported', 'editor'] as const)(
+  'binds the Launcher config to the indexed pack identity as well as the candidate bytes (%s)',
+  async mode => {
+    const f = fresh(true)
+    const core = new LauncherCore(resolve('.'), join(f.root, 'launcher'))
+    try {
+      await core.initialize()
+      await core.handle({ operation: 'load', path: f.pack })
+      const pack = core.snapshot().packs[0]!
+      const requested = { packageId: pack.id }
+      const old = (await core.handle({ operation: 'pack-config-read', ...requested })) as unknown as Awaited<
+        ReturnType<typeof readPackConfiguration>
+      >
+      const file = join(f.pack, 'worldpack.source.json')
+      const replacement = JSON.parse(readFileSync(file, 'utf8'))
+      replacement.packId = 'pack:replacement'
+      const bytes = JSON.stringify(replacement)
+      writeFileSync(file, bytes)
+      const current = await readPackConfiguration(f.pack, [])
+      expect(current.packHash).not.toBe(old.packHash)
+      expect(current.validation).toBe('')
+      if (mode === 'imported') await core.handle({ operation: 'load', path: f.pack })
+      if (mode === 'editor')
+        await expect(core.handle({ operation: 'editor-open', ...requested })).rejects.toThrow('重新载入')
+      if (mode === 'read' || mode === 'imported')
+        await expect(core.handle({ operation: 'pack-config-read', ...requested })).rejects.toThrow('重新载入')
+      if (mode === 'save' || mode === 'imported') {
+        for (const packHash of [old.packHash, current.packHash]) {
+          await expect(
+            core.handle({
+              operation: 'pack-config-save',
+              ...requested,
+              configId: 'scripts/gameplay',
+              packHash,
+              value: { energy: 5 },
+            }),
+          ).rejects.toThrow('重新载入')
+          expect(readFileSync(file, 'utf8')).toBe(bytes)
+        }
+      }
+      expect(core.snapshot().packs.find(p => p.id === pack.id)).toEqual(pack)
+      expect(readFileSync(file, 'utf8')).toBe(bytes)
+    } finally {
+      await core.close()
+    }
+  },
+)
+
+it('validates the staged frontend metadata when a selected plugin also owns stage.json', async () => {
+  const f = fresh(true)
+  const core = new LauncherCore(resolve('.'), join(f.root, 'launcher'))
+  try {
+    const plugin = { id: 'stage-settings', version: '1.0.0' }
+    const path = join(f.root, 'stage.mjs')
+    writeFileSync(
+      path,
+      "export const hostApi='2.0';export const packPlugin=" +
+        JSON.stringify({ ...plugin, configFile: 'frontend/stage.json', configSchema: { type: 'object' } }) +
+        ";export default function(){throw new Error('no runtime in authoring')}",
+    )
+    writeFileSync(join(f.root, 'stage.plugin.json'), JSON.stringify({ ...plugin, name: 'Stage', services: ['rules'] }))
+    const settings = [{ id: 'stage-slot', enabled: true, nativeAllowed: true, path }]
+    const file = join(f.pack, 'worldpack.source.json')
+    const source = JSON.parse(readFileSync(file, 'utf8'))
+    const config = 'frontend/stage.json'
+    source.plugins = { ...source.plugins, [plugin.id]: { config } }
+    source.assetFiles = [...new Set([...(source.assetFiles ?? []), config])]
+    writeFileSync(file, JSON.stringify(source))
+    mkdirSync(join(f.pack, 'frontend'), { recursive: true })
+    writeFileSync(join(f.pack, 'frontend', 'theme.css'), 'body{color:navy}')
+    const original = JSON.stringify({ characters: {} })
+    writeFileSync(join(f.pack, config), original)
+    await core.initialize()
+    await core.handle({ operation: 'preferences', theme: 'system', largeText: false, hostPlugins: settings })
+    await core.handle({ operation: 'load', path: f.pack })
+    const pack = core.snapshot().packs[0]!
+    const doc = await readPackConfiguration(f.pack, settings)
+    expect(doc.entries.map(entry => entry.id)).toContain(plugin.id)
+    expect(doc.validation).toBe('')
+    const save = (value: unknown) =>
+      core.handle({
+        operation: 'pack-config-save',
+        packageId: pack.id,
+        packHash: doc.packHash,
+        configId: plugin.id,
+        value,
+      })
+    await expect(save({ characters: 42 })).rejects.toThrow(/stage.json.*characters/)
+    expect(readFileSync(join(f.pack, config), 'utf8')).toBe(original)
+    expect(core.snapshot().packs[0]!.hash).toBe(doc.packHash)
+    await core.handle({ operation: 'load', path: f.pack })
+    await save({ characters: {} })
+    expect(JSON.parse(readFileSync(join(f.pack, config), 'utf8'))).toEqual({ characters: {} })
+  } finally {
+    await core.close()
+  }
+})
+
+it('captures the actual package ID together with the hash when a same-ID edit is loaded', async () => {
+  const f = fresh(true)
+  const core = new LauncherCore(resolve('.'), join(f.root, 'launcher'))
+  try {
+    await core.initialize()
+    await core.handle({ operation: 'load', path: f.pack })
+    const pack = core.snapshot().packs[0]!
+    const file = join(f.pack, 'worldpack.source.json')
+    const next = JSON.parse(readFileSync(file, 'utf8'))
+    next.scripts.gameplay.config = { energy: 5 }
+    writeFileSync(file, JSON.stringify(next))
+    const doc = (await core.handle({ operation: 'pack-config-read', packageId: pack.id })) as unknown as Awaited<
+      ReturnType<typeof readPackConfiguration>
+    >
+    expect(doc.packHash).not.toBe(pack.hash)
+    expect(doc).toMatchObject({ packId: pack.id })
+    expect(core.snapshot().packs[0]!.hash).toBe(doc.packHash)
+    await expect(
+      core.handle({
+        operation: 'pack-config-save',
+        packageId: pack.id,
+        packHash: pack.hash,
+        configId: 'scripts/gameplay',
+        value: { energy: 8 },
+      }),
+    ).rejects.toThrow('重新载入')
+    expect(JSON.parse(readFileSync(file, 'utf8')).scripts.gameplay.config).toEqual({ energy: 5 })
+  } finally {
+    await core.close()
+  }
 })
 it('edits inline script config through the real Launcher request and refreshes the loaded pack hash', async () => {
   const f = fresh(true),

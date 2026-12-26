@@ -56,6 +56,19 @@ async function command(body: Record<string, unknown>) {
   return { status: response.status, body: await response.json() }
 }
 
+it('keeps an already open editor bound to the selected package on every request', async () => {
+  const source = join(pack, 'worldpack.source.json')
+  const original = readFileSync(source, 'utf8')
+  expect((await command({ operation: 'records' })).status).toBe(200)
+  const other = JSON.stringify({ ...JSON.parse(original), packId: 'pack:another' })
+  writeFileSync(source, other)
+  const read = await command({ operation: 'records' })
+  expect(read).toMatchObject({ status: 400, body: { error: expect.stringContaining('重新载入') } })
+  expect(readFileSync(source, 'utf8')).toBe(other)
+  writeFileSync(source, original)
+  expect((await command({ operation: 'records' })).status).toBe(200)
+})
+
 it('exports with the Launcher installation, ignoring request-supplied plugin settings before and after revocation', async () => {
   const result = await command({ operation: 'export', hostPlugins: [] })
   expect(result).toMatchObject({ status: 200, body: { directory: expect.any(String) } })
