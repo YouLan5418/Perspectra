@@ -1255,6 +1255,21 @@ export class WorldStore {
     return { headSeq: row.head_seq, tick: row.tick, eventHash: row.event_hash }
   }
 
+  /** Resolve just the hash that binds a derived cache to its effective prefix, without parsing prior event bodies. */
+  eventHashAt(address: WorldAddress, seq: number): WorldHash | 'genesis' | undefined {
+    if (!Number.isSafeInteger(seq) || seq < 0) return undefined
+    const head = this.head(address)
+    if (seq === head.headSeq) return head.eventHash
+    if (seq > head.headSeq) return undefined
+    if (seq === 0) return 'genesis'
+    const [owner] = this.#eventRangesByKey(worldAddressKey(address), seq - 1, seq)
+    const row = this.#db
+      .prepare('SELECT event_hash FROM events WHERE address_key=? AND seq=?')
+      .get(owner!.addressKey, seq)
+    if (!row) this.#invalidBranchIntegrity(address, 'effective prefix event is missing')
+    return row.event_hash as WorldHash
+  }
+
   /** Read effective inherited history through asOfSeq. */
   readEvents(address: WorldAddress, asOfSeq = Number.MAX_SAFE_INTEGER): StoredWorldEvent[] {
     return this.#readRange(address, 0, asOfSeq)

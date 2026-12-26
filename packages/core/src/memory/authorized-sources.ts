@@ -189,9 +189,9 @@ export class AuthorizedSourceStore {
     correlationId: string,
     heartbeat?: () => void,
   ): void {
-    if (!Number.isSafeInteger(throughSeq) || throughSeq < 0 || throughSeq > this.#worldStore.head(address).headSeq)
-      throw new RangeError('invalid cognitive memory prefix')
-    const previous = this.watermark(address, characterId)
+    const eventHash = this.#worldStore.eventHashAt(address, throughSeq)
+    if (eventHash === undefined) throw new RangeError('invalid cognitive memory prefix')
+    const previous = this.#readWatermark(address, characterId, true)
     const afterSeq = previous?.capturedThroughSeq ?? 0
     if (throughSeq < afterSeq)
       this.#unverifiedV2(address, correlationId, 'Cognitive Memory watermark cannot move backward')
@@ -221,15 +221,17 @@ export class AuthorizedSourceStore {
           .prepare(
             `
           INSERT INTO cognitive_memory_v2_namespaces(
-            namespace_key, verified_through_seq, captured_through_seq, memory_epoch, source_map_hash, source_bundle_hash
-          ) VALUES (?, 0, ?, 1, ?, ?)
+            namespace_key, verified_through_seq, captured_through_seq, memory_epoch, source_map_hash, source_bundle_hash, captured_event_hash
+          ) VALUES (?, 0, ?, 1, ?, ?, ?)
         `,
           )
-          .run(key, throughSeq, emptyHash, emptyHash)
+          .run(key, throughSeq, emptyHash, emptyHash, eventHash)
       } else {
         this.#db
-          .prepare('UPDATE cognitive_memory_v2_namespaces SET captured_through_seq = ? WHERE namespace_key = ?')
-          .run(throughSeq, key)
+          .prepare(
+            'UPDATE cognitive_memory_v2_namespaces SET captured_through_seq = ?, captured_event_hash = ? WHERE namespace_key = ?',
+          )
+          .run(throughSeq, eventHash, key)
       }
       this.#db.exec('COMMIT')
     } catch (error: unknown) {
@@ -252,6 +254,8 @@ export class AuthorizedSourceStore {
     if (!Number.isSafeInteger(requiredAsOfSeq) || requiredAsOfSeq < 0) {
       throw new RangeError('requiredAsOfSeq must be a non-negative safe integer')
     }
+    const eventHash = this.#worldStore.eventHashAt(address, requiredAsOfSeq)
+    if (eventHash === undefined) throw new RangeError('invalid cognitive memory prefix')
     const characterView = this.#viewBuilder.rebuildAt(address, characterId, requiredAsOfSeq, heartbeat)
     const { candidates, cognitionHistory } = this.#candidates(
       address,
@@ -273,31 +277,14 @@ export class AuthorizedSourceStore {
     const key = namespace(address, characterId)
     this.#db.exec('BEGIN IMMEDIATE')
     try {
-      const current = this.#db
-        .prepare(
-          `
-        SELECT verified_through_seq, captured_through_seq, memory_epoch, source_map_hash
-        FROM cognitive_memory_v2_namespaces WHERE namespace_key = ?
-      `,
-        )
-        .get(key) as
-        | {
-            verified_through_seq: number
-            captured_through_seq: number
-            memory_epoch: number
-            source_map_hash: WorldHash
-          }
-        | undefined
-      if (
-        current !== undefined &&
-        Math.max(current.verified_through_seq, current.captured_through_seq) > requiredAsOfSeq
-      ) {
+      const current = this.#readWatermark(address, characterId, true)
+      if (current !== undefined && Math.max(current.verifiedThroughSeq, current.capturedThroughSeq) > requiredAsOfSeq) {
         this.#unverifiedV2(address, correlationId, 'Cognitive Memory watermark cannot move backward')
       }
-      if (current?.verified_through_seq === requiredAsOfSeq && current.source_map_hash !== sourceMapHash) {
+      if (current?.verifiedThroughSeq === requiredAsOfSeq && current.sourceMapHash !== sourceMapHash) {
         this.#unverifiedV2(address, correlationId, 'Cognitive Memory source map diverged at one watermark')
       }
-      const memoryEpoch = (current?.memory_epoch ?? 1) + Number(this.#prune(key, address, requiredAsOfSeq))
+      const memoryEpoch = (current?.memoryEpoch ?? 1) + Number(this.#prune(key, address, requiredAsOfSeq))
       this.#captureV2Candidates(key, address, captures, correlationId)
       const capturedMemoryIds = this.#readV2Ids(key, requiredAsOfSeq)
       const watermark: CognitiveMemoryWatermark = {
@@ -313,16 +300,16 @@ export class AuthorizedSourceStore {
         .prepare(
           `
         INSERT INTO cognitive_memory_v2_namespaces(
-          namespace_key, verified_through_seq, captured_through_seq, memory_epoch, source_map_hash, source_bundle_hash
-        ) VALUES (?, ?, ?, ?, ?, ?)
+          namespace_key, verified_through_seq, captured_through_seq, memory_epoch, source_map_hash, source_bundle_hash, captured_event_hash
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(namespace_key) DO UPDATE SET
           verified_through_seq = excluded.verified_through_seq,
           captured_through_seq = excluded.captured_through_seq,
           source_map_hash = excluded.source_map_hash,
-          source_bundle_hash = excluded.source_bundle_hash
+          source_bundle_hash = excluded.source_bundle_hash, captured_event_hash = excluded.captured_event_hash
       `,
         )
-        .run(key, requiredAsOfSeq, requiredAsOfSeq, memoryEpoch, sourceMapHash, sourceBundleHash)
+        .run(key, requiredAsOfSeq, requiredAsOfSeq, memoryEpoch, sourceMapHash, sourceBundleHash, eventHash)
       const receiptId = deterministicId('cognitive-memory-receipt/v2', {
         address,
         characterId,
@@ -373,10 +360,18 @@ export class AuthorizedSourceStore {
   }
 
   watermark(address: WorldAddress, characterId: CharacterId): CognitiveMemoryWatermark | undefined {
+    return this.#readWatermark(address, characterId, false)
+  }
+
+  #readWatermark(
+    address: WorldAddress,
+    characterId: CharacterId,
+    rebind: boolean,
+  ): CognitiveMemoryWatermark | undefined {
     const row = this.#db
       .prepare(
         `
-      SELECT verified_through_seq, captured_through_seq, memory_epoch, source_map_hash
+      SELECT verified_through_seq, captured_through_seq, memory_epoch, source_map_hash, captured_event_hash
       FROM cognitive_memory_v2_namespaces WHERE namespace_key = ?
     `,
       )
@@ -386,8 +381,20 @@ export class AuthorizedSourceStore {
           captured_through_seq: number
           memory_epoch: number
           source_map_hash: WorldHash
+          captured_event_hash: WorldHash | null
         }
       | undefined
+    // Never expose unbound rows to a cached reader. Only a capture may discard and regenerate them.
+    if (
+      row &&
+      row.captured_through_seq > 0 &&
+      row.captured_event_hash !== this.#worldStore.eventHashAt(address, row.captured_through_seq)
+    ) {
+      if (!rebind) return undefined
+      if (this.#db.isTransaction) this.#resetNamespace(address, characterId)
+      else this.reset(address, characterId)
+      return this.watermark(address, characterId)
+    }
     return row === undefined
       ? undefined
       : {
@@ -403,31 +410,35 @@ export class AuthorizedSourceStore {
 
   /** Delete only the v2 derived namespace and advance its epoch before deterministic rebuild. */
   reset(address: WorldAddress, characterId: CharacterId): number {
-    const key = namespace(address, characterId)
-    const nextEpoch = (this.watermark(address, characterId)?.memoryEpoch ?? 0) + 1
-    const emptyHash = hashWorldJson('cognitive-memory-source-map/v2', { address, characterId, sourceRefs: [] })
     this.#db.exec('BEGIN IMMEDIATE')
     try {
-      this.#db.prepare(`DELETE FROM cognitive_memory_v2_sources WHERE namespace_key = ?`).run(key)
-      this.#db.prepare(`DELETE FROM cognitive_memory_v2_receipts WHERE namespace_key = ?`).run(key)
-      this.#db
-        .prepare(
-          `
-        INSERT INTO cognitive_memory_v2_namespaces(
-          namespace_key, verified_through_seq, captured_through_seq, memory_epoch, source_map_hash, source_bundle_hash
-        ) VALUES (?, 0, 0, ?, ?, ?)
-        ON CONFLICT(namespace_key) DO UPDATE SET
-          verified_through_seq = 0, captured_through_seq = 0, memory_epoch = excluded.memory_epoch,
-          source_map_hash = excluded.source_map_hash, source_bundle_hash = excluded.source_bundle_hash,
-          terms_tokenizer_id = NULL
-      `,
-        )
-        .run(key, nextEpoch, emptyHash, emptyHash)
+      const nextEpoch = this.#resetNamespace(address, characterId)
       this.#db.exec('COMMIT')
       return nextEpoch
     } catch (error: unknown) {
       rollbackAndThrow(this.#db, error)
     }
+  }
+
+  #resetNamespace(address: WorldAddress, characterId: CharacterId) {
+    const key = namespace(address, characterId)
+    const emptyHash = hashWorldJson('cognitive-memory-source-map/v2', { address, characterId, sourceRefs: [] })
+    this.#db.prepare(`DELETE FROM cognitive_memory_v2_sources WHERE namespace_key = ?`).run(key)
+    this.#db.prepare(`DELETE FROM cognitive_memory_v2_receipts WHERE namespace_key = ?`).run(key)
+    const row = this.#db
+      .prepare(
+        `
+        INSERT INTO cognitive_memory_v2_namespaces(
+          namespace_key, verified_through_seq, captured_through_seq, memory_epoch, source_map_hash, source_bundle_hash
+        ) VALUES (?, 0, 0, 1, ?, ?)
+        ON CONFLICT(namespace_key) DO UPDATE SET
+          verified_through_seq = 0, captured_through_seq = 0, memory_epoch = memory_epoch+1, captured_event_hash=NULL,
+          source_map_hash = excluded.source_map_hash, source_bundle_hash = excluded.source_bundle_hash,
+          terms_tokenizer_id = NULL RETURNING memory_epoch
+      `,
+      )
+      .get(key, emptyHash, emptyHash) as { memory_epoch: number }
+    return row.memory_epoch
   }
 
   #candidates(
@@ -662,6 +673,7 @@ export class AuthorizedSourceStore {
     throughSeq: number,
     afterSeq = 0,
   ): readonly AuthorizedSource[] {
+    if (!this.watermark(address, characterId)) return []
     const rows = this.#db
       .prepare(
         'SELECT source_id,source_hash,epistemic_kind,source_seq,text_value FROM cognitive_memory_v2_sources WHERE namespace_key=? AND source_seq>? AND source_seq<=? ORDER BY source_seq,source_id',
