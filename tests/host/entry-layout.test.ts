@@ -41,7 +41,7 @@ it('boots the built backend from a source checkout and an isolated installed lay
       ],
       { windowsHide: true },
     )
-    await cp(entry, join(runtime, 'backend.mjs'))
+    await cp(entry, join(runtime, 'playtest.mjs'))
     await cp('packages/frontend/assets', join(runtime, 'frontend-assets'), { recursive: true })
     const executable = join(runtime, process.platform === 'win32' ? 'node.exe' : 'node')
     await cp(process.execPath, executable)
@@ -82,7 +82,7 @@ it('boots the built backend from a source checkout and an isolated installed lay
       const command =
         layout === 'typescript'
           ? ['--import', 'tsx', resolve('apps/host/src/runtime/web-entry.ts')]
-          : [installed ? join(runtime, 'backend.mjs') : entry]
+          : [installed ? join(runtime, 'playtest.mjs') : entry]
       const child = spawn(
         installed ? executable : process.execPath,
         [
@@ -147,6 +147,34 @@ it('boots the built backend from a source checkout and an isolated installed lay
         }
       }
     }
+    await build({
+      entryPoints: ['apps/launcher/backend/entry.ts'],
+      outfile: join(runtime, 'launcher.mjs'),
+      ...backendBundleOptions,
+      logLevel: 'silent',
+    })
+    const release = (file: string) => import(/* @vite-ignore */ pathToFileURL(resolve('scripts/release', file)).href)
+    const { verifyOffline, releaseEnvironment } = await release('offline-model.mjs')
+    const { withPortableLauncher, openPortableGame } = await release('portable-launcher.mjs')
+    const result = await verifyOffline((endpoint: string) =>
+      withPortableLauncher(
+        runtime,
+        directory,
+        { ...releaseEnvironment(temp), PATH: '', PERSPECTRA_RUNTIME_ROOT: runtime },
+        async (request: (message: Record<string, unknown>) => Promise<unknown>) => {
+          // The full release verifier keeps default Core + E5. The isolated checkout
+          // test uses the player's light mode so it runs without downloaded assets.
+          await request({ operation: 'preferences', theme: 'system', largeText: false, memoryNone: true })
+          const { origin } = await openPortableGame(request, packFixture('prototype-g1'), endpoint)
+          const page = await fetch(origin + '/frontend/default.html', { signal: AbortSignal.timeout(10000) })
+          expect(page.status).toBe(200)
+          expect((await page.text()).length).toBeGreaterThan(0)
+          await request({ operation: 'stop' })
+          return { stopped: true }
+        },
+      ),
+    )
+    expect(result).toEqual({ stopped: true, modelRequests: 0 })
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
