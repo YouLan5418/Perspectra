@@ -4,7 +4,7 @@ import type { SeamProvider } from '@perspectra/sdk'
 import { hashWorldJson, interactionPackageDescription } from '@perspectra/sdk/contracts'
 import type { CompiledWorldPackV5 } from '@perspectra/world-pack'
 import type { RuntimeModel, RuntimeRole } from '../model-connections.ts'
-import { llmTimeoutMs, type HostSeams } from '../official-bundle.ts'
+import { llmTimeoutMs, officialContextOrder, type HostSeams } from '../official-bundle.ts'
 import { playSettings } from '../play-settings.ts'
 import type { PackContent } from './pack-content.ts'
 import { DEFAULT_RUNTIME_TUNING } from './runtime-tuning.ts'
@@ -20,7 +20,7 @@ function mechanisms(
     // already have their final order, including disabled and replaced steps.
     content: _content,
     packPlugins = [],
-    decisionOrder: _decisionOrder,
+    decisionOrder,
     decisions = [],
     wakeups = [],
     rules = [],
@@ -29,6 +29,14 @@ function mechanisms(
   }: HostSeams,
   generated: PackContent | undefined,
 ) {
+  // A caller can keep a reference to its order array after assembly. Guard drift
+  // without giving an explicit default order a different replay fingerprint.
+  if (
+    decisionOrder &&
+    (decisionOrder.some((id, index) => decisions[index]?.id !== id) ||
+      decisions.slice(decisionOrder.length).some(entry => officialContextOrder.some(id => id === entry.id)))
+  )
+    throw new TypeError('运行环境中的角色决策顺序已改变，请重新打开故事。')
   return {
     ...Object.fromEntries(Object.entries(single).flatMap(([key, value]) => (value ? [[key, provider(value)]] : []))),
     wakeups: wakeups.map(provider),

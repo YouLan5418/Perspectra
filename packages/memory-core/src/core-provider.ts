@@ -44,7 +44,12 @@ function memoryIdentity({
   contextBudget,
   buildConcurrency,
 }: CoreProviderOptions): WorldJsonObject {
-  const target = ({ protocol, endpoint, model }: MemoryModel) => ({ protocol, endpoint, model })
+  const target = ({ protocol, endpoint, model, cacheMode }: MemoryModel) => ({
+    protocol,
+    endpoint,
+    model,
+    ...(cacheMode === 'opencode-go' ? { cacheMode } : {}),
+  })
   const budget = contextBudget ?? {
     triggerTokens: settings.memoryTriggerTokens,
     compactTokens: settings.memoryCompactTokens,
