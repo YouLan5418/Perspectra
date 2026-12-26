@@ -2,6 +2,7 @@
  * deterministic validation owns evidence identity. */
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import {
+  activityMetadata,
   checkScope,
   checkSources,
   compareText,
@@ -148,6 +149,16 @@ export function utilityPrompt(user: string): string {
     if (key in payload)
       payload[key] = rows(payload[key]).map(e => ({ id: e.id!, label: e.label!, eventAtomIds: e.eventAtomIds! }))
   }
+  // Canonical atoms above already supply text and source references. Keep the original
+  // quotes, attribution and context for every cited atom, without repeating archive metadata.
+  if ('newAtomIds' in payload && 'existingObservationsWithEvidence' in payload)
+    payload.existingObservationsWithEvidence = rows(payload.existingObservationsWithEvidence).map(o => ({
+      id: o.id!,
+      text: o.text!,
+      supportingAtomIds: o.supportingAtomIds!,
+      contradictingAtomIds: o.contradictingAtomIds ?? [],
+      eventAtoms: rows(o.eventAtoms).map(a => ({ id: a.id!, evidence: a.evidence! })),
+    }))
   return memoryJson(payload)
 }
 
@@ -162,34 +173,101 @@ function nextId(ids: string[]): number {
   if (numbers.some(n => !Number.isSafeInteger(n))) throw new Error('Invalid aggregate ID')
   return Math.max(...(numbers.length ? numbers : [0])) + 1
 }
-export async function group(doc: WorldJsonObject, utility: MemoryUtility): Promise<WorldJsonObject> {
+function ungrouped(facts: WorldJsonObject[], episodes: WorldJsonObject[]) {
+  const assigned = new Set(episodes.flatMap(e => list(e.eventAtomIds).map(text)))
+  return facts.filter(a => !assigned.has(text(a.id)))
+}
+
+interface UpdateWindow {
+  readonly pending: WorldJsonObject[]
+  readonly added: ReadonlySet<string>
+  readonly included: ReadonlySet<string>
+}
+
+/** Only stable source identities can rule out old candidates. Unstructured dialogue can
+ * revise an earlier understanding without sharing words, a speaker or a recent episode. */
+export function updateWindow(doc: WorldJsonObject, reusedAtoms: number): UpdateWindow {
+  const facts = rows(doc.facts)
+  const sources = new Map(rows(doc.sources).map(source => [source.sourceId, source]))
+  const key = (atom: WorldJsonObject) => {
+    const evidence = object(atom.evidence)
+    if (evidence.channel === 'action') {
+      const activity = activityMetadata(object(JSON.parse(text(evidence.context))))
+      return activity ? 'activity:' + text(activity.id) : undefined
+    }
+    const source = sources.get(evidence.sourceId)!
+    if (source.epistemicKind !== 'subjective_inference' && source.epistemicKind !== 'self_intention') return
+    const id = source.attribution === undefined ? undefined : object(source.attribution).projectionId
+    return typeof id === 'string' && id ? source.epistemicKind + ':' + id : undefined
+  }
+  // A legacy prefix may contain facts that have never been grouped. They need assignment
+  // on the next append, but are not fresh evidence for a new observation.
+  const pending = ungrouped(facts, rows(doc.episodes))
+  const added = new Set(facts.slice(reusedAtoms).map(a => text(a.id)))
+  const changed = new Set(pending.map(key))
+  if (changed.has(undefined)) return { pending, added, included: new Set(facts.map(a => text(a.id))) }
+  const included = new Set(added)
+  for (const atom of facts.slice(0, reusedAtoms)) {
+    const identity = key(atom)
+    if (identity === undefined || changed.has(identity)) included.add(text(atom.id))
+  }
+
+  // Keep complete episodes and all original supporting and opposing evidence, including
+  // links across episodes. Each aggregate is expanded at most once.
+  const related = new Map<string, string[][]>()
+  for (const unit of [...rows(doc.episodes), ...rows(doc.observations)]) {
+    const ids = list(unit.eventAtomIds ?? unit.sourceFactIds).map(text)
+    for (const id of ids) {
+      const links = related.get(id) ?? []
+      links.push(ids)
+      related.set(id, links)
+    }
+  }
+  const expanded = new Set<string[]>()
+  for (const id of included)
+    for (const ids of related.get(id) ?? []) {
+      if (expanded.has(ids)) continue
+      expanded.add(ids)
+      for (const member of ids) included.add(member)
+    }
+  return { pending, added, included }
+}
+
+function inWindow(unit: WorldJsonObject, window?: UpdateWindow) {
+  return !window || list(unit.eventAtomIds ?? unit.sourceFactIds).some(id => window.included.has(text(id)))
+}
+
+export async function group(
+  doc: WorldJsonObject,
+  utility: MemoryUtility,
+  window?: UpdateWindow,
+): Promise<WorldJsonObject> {
   validateUnits(doc)
   const facts = rows(doc.facts),
     atoms = new Map(facts.map(a => [text(a.id), a])),
     episodes = structuredClone(rows(doc.episodes ?? []))
-  const assigned = new Set(episodes.flatMap(e => list(e.eventAtomIds).map(text))),
-    incoming = facts.filter(a => !assigned.has(text(a.id)))
+  const incoming = window?.pending ?? ungrouped(facts, episodes)
   if (!incoming.length) return { scope: doc.scope!, episodes, actions: [] }
-  const answer = await utility(GROUP_PROMPT, memoryJson({ newAtoms: incoming, existingEpisodes: episodes }), 2300)
-  const byEpisode = new Map(episodes.map(e => [text(e.id), e])),
+  const existingEpisodes = episodes.filter(e => inWindow(e, window))
+  const answer = await utility(GROUP_PROMPT, memoryJson({ newAtoms: incoming, existingEpisodes }), 2300)
+  const byEpisode = new Map(existingEpisodes.map(e => [text(e.id), e])),
     newIds = new Set(incoming.map(a => text(a.id))),
     used = new Set<string>(),
     accepted: WorldJsonObject[] = []
   const add = (ident: string | null, label: unknown, ids: string[]) => {
+    let episode: WorldJsonObject
     if (ident === null) {
       ident = 'episode:' + nextId(episodes.map(e => text(e.id)))
-      const entry: WorldJsonObject = {
+      episode = {
         id: ident,
         kind: 'episode',
         memoryLevel: 'episode',
         label: typeof label === 'string' ? label : '',
         eventAtomIds: [],
       }
-      episodes.push(entry)
-      byEpisode.set(ident, entry)
-    }
-    const episode = byEpisode.get(ident)!,
-      members = new Set([...list(episode.eventAtomIds).map(text), ...ids])
+      episodes.push(episode)
+    } else episode = byEpisode.get(ident)!
+    const members = new Set([...list(episode.eventAtomIds).map(text), ...ids])
     const ordered = [...members]
       .map(i => atoms.get(i)!)
       .sort(
@@ -225,24 +303,35 @@ export async function group(doc: WorldJsonObject, utility: MemoryUtility): Promi
   return { scope: doc.scope!, episodes, actions: accepted }
 }
 
-export async function consolidate(doc: WorldJsonObject, utility: MemoryUtility): Promise<WorldJsonObject> {
+export async function consolidate(
+  doc: WorldJsonObject,
+  utility: MemoryUtility,
+  window?: UpdateWindow,
+): Promise<WorldJsonObject> {
   validateUnits(doc)
-  const facts = rows(doc.facts),
+  const facts = rows(doc.facts).filter(a => !window || window.included.has(text(a.id))),
     atoms = new Map(facts.map(a => [text(a.id), a])),
     existing = structuredClone(rows(doc.observations ?? []))
-  if (!facts.length) return { scope: doc.scope!, observations: existing, actions: [] }
+  if (!facts.length || window?.added.size === 0) return { scope: doc.scope!, observations: existing, actions: [] }
+  const supplied = existing.filter(o => inWindow(o, window))
   const answer = await utility(
-    CONSOLIDATE_PROMPT,
+    CONSOLIDATE_PROMPT +
+      (window
+        ? ' Cite at least one ID from newAtomIds per observation. For revisions keep all original evidence IDs, reclassifying support and counter-evidence as needed.'
+        : ''),
     memoryJson({
       ownerCharacterId: object(doc.scope).characterId!,
-      episodes: doc.episodes ?? [],
+      episodes: rows(doc.episodes ?? []).filter(e => inWindow(e, window)),
       atoms: facts,
-      existingObservationsWithEvidence: existing,
+      ...(window ? { newAtomIds: [...window.added] } : {}),
+      existingObservationsWithEvidence: supplied,
       mission: doc.observationsMission ?? '',
     }),
     2300,
   )
   const byObs = new Map(existing.map(o => [text(o.id), o])),
+    editable = new Set(supplied.map(o => text(o.id))),
+    additions = new Set<string>(),
     accepted: WorldJsonObject[] = []
   for (const item of list(answer.observations ?? [])) {
     if (!answerRow(item)) continue
@@ -258,13 +347,24 @@ export async function consolidate(doc: WorldJsonObject, utility: MemoryUtility):
       !strings(counter) ||
       support.some(i => counter.includes(i)) ||
       [...support, ...counter].some(i => !atoms.has(i)) ||
-      (ident !== null && (typeof ident !== 'string' || !byObs.has(ident)))
+      (ident !== null && (typeof ident !== 'string' || !editable.has(ident)))
     )
       continue
-    if (ident === null) ident = 'obs:' + nextId([...byObs.keys()])
     const supports = [...new Set(support)],
       counters = [...new Set(counter)],
-      cited = [...supports, ...counters].map(i => atoms.get(i)!)
+      evidence = [...supports, ...counters]
+    if (window && !evidence.some(id => window.added.has(id))) continue
+    if (ident === null) {
+      const key = JSON.stringify([content.trim(), [...supports].sort(compareText), [...counters].sort(compareText)])
+      if (additions.has(key)) continue
+      additions.add(key)
+      ident = 'obs:' + nextId([...byObs.keys()])
+    } else {
+      const cited = new Set(evidence)
+      if (window && list(byObs.get(ident)!.sourceFactIds).some(id => !cited.has(text(id)))) continue
+      editable.delete(ident)
+    }
+    const cited = evidence.map(i => atoms.get(i)!)
     byObs.set(ident as string, {
       id: ident,
       kind: 'observation',
@@ -273,9 +373,9 @@ export async function consolidate(doc: WorldJsonObject, utility: MemoryUtility):
       text: '【主观认识，可修正】' + content.trim(),
       supportingAtomIds: supports,
       contradictingAtomIds: counters,
-      sourceFactIds: [...supports, ...counters],
+      sourceFactIds: evidence,
       episodeIds: rows(doc.episodes ?? [])
-        .filter(e => list(e.eventAtomIds).some(i => [...supports, ...counters].includes(text(i))))
+        .filter(e => list(e.eventAtomIds).some(i => evidence.includes(text(i))))
         .map(e => e.id!),
       eventAtoms: structuredClone(cited),
       sourceRefs: unionRefs(cited),

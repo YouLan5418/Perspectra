@@ -3,6 +3,19 @@ import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { checkScope, checkSources, evidenceJson, object, rows, same, segments, validateUnits } from './archive.ts'
 import { retain, type MemoryUtility } from './episodes.ts'
 
+export function validateRetainedPrefix(previous: WorldJsonObject, scope: WorldJsonObject, sources: WorldJsonObject[]) {
+  validateUnits(previous)
+  const old = checkScope(previous)
+  if (
+    !same(old.worldAddress!, scope.worldAddress!) ||
+    old.characterId !== scope.characterId ||
+    (old.asOfWorldSeq as number) > (scope.asOfWorldSeq as number)
+  )
+    throw new Error('Retained prefix scope mismatch')
+  if (!same(sources.slice(0, rows(previous.sources).length), previous.sources!))
+    throw new Error('Retained source prefix changed')
+}
+
 export async function retainPrefix(
   doc: WorldJsonObject,
   utility: MemoryUtility,
@@ -12,18 +25,7 @@ export async function retainPrefix(
     scope = checkScope(doc)
   const previous =
     doc.retainedPrefix === undefined || doc.retainedPrefix === null ? undefined : object(doc.retainedPrefix)
-  if (previous) {
-    validateUnits(previous)
-    const old = checkScope(previous)
-    if (
-      !same(old.worldAddress!, scope.worldAddress!) ||
-      old.characterId !== scope.characterId ||
-      (old.asOfWorldSeq as number) > (scope.asOfWorldSeq as number)
-    )
-      throw new Error('Retained prefix scope mismatch')
-    if (!same(sources.slice(0, rows(previous.sources).length), previous.sources!))
-      throw new Error('Retained source prefix changed')
-  }
+  if (previous) validateRetainedPrefix(previous, scope, sources)
   const reuse = previous ? rows(previous.facts) : [],
     pending = sources.slice(previous ? rows(previous.sources).length : 0)
   const batches: WorldJsonObject[][] = []
