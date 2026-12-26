@@ -31,8 +31,12 @@ export async function validatePackCandidate<T extends readonly { file: string; t
       writeFileSync(packPath(stage, file), text)
     }
     await validateInstalledPack(stage, settings)
-    // Frontend resources are local to the source, outside the compiler's immutable file list.
-    await inspectPackWeb(root)
+    // A declared config can also be served by the frontend. Overlay the proposed bytes
+    // while retaining the original tree for media outside the compiler's file list.
+    const overrides = new Map(
+      edits.filter(edit => edit.file.startsWith('frontend/')).map(edit => [edit.file, Buffer.from(edit.text)]),
+    )
+    await inspectPackWeb(root, overrides)
     return {
       edits,
       verifySource() {

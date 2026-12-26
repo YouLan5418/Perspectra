@@ -22,6 +22,7 @@ export interface PackConfigEntry {
   readonly text: string
 }
 export interface PackConfigDocument {
+  readonly packId: string
   readonly packHash: string
   readonly entries: readonly PackConfigEntry[]
   readonly validation: string
@@ -32,8 +33,10 @@ const inside = (root: string, file: string) => {
     throw new TypeError('PACK_CONFIG_PATH_INVALID')
   return file
 }
-async function inspect(packPath: string, settings: readonly HostPluginSettings[]) {
+async function inspect(packPath: string, settings: readonly HostPluginSettings[], expectedPackId?: string) {
   const pack = await compileWorldPackSource(packPath, [])
+  if (expectedPackId !== undefined && pack.packId !== expectedPackId)
+    throw new TypeError('目录中的世界包 ID 已改变，请重新载入对应的世界包。')
   const catalog = await packValidationCatalog(pack, settings)
   return { pack, catalog }
 }
@@ -45,8 +48,9 @@ function readAsset(packPath: string, file: string) {
 export async function readPackConfiguration(
   packPath: string,
   settings: readonly HostPluginSettings[],
+  expectedPackId?: string,
 ): Promise<PackConfigDocument> {
-  const { pack, catalog } = await inspect(packPath, settings)
+  const { pack, catalog } = await inspect(packPath, settings, expectedPackId)
   const entries: PackConfigEntry[] = []
   for (const id of Object.keys(pack.plugins ?? {})) {
     const descriptor = catalog.find(plugin => plugin.id === id)
@@ -84,14 +88,14 @@ export async function readPackConfiguration(
   } catch (error) {
     validation = error instanceof Error ? error.message : 'Pack validation failed'
   }
-  return { packHash: pack.packHash, entries, validation }
+  return { packId: pack.packId, packHash: pack.packHash, entries, validation }
 }
 
 /** Save exactly one declared config, after full pure validation; never alter a running world or its save. */
 export async function savePackConfiguration(
   packPath: string,
   settings: readonly HostPluginSettings[],
-  input: { id: string; packHash: string; value: unknown },
+  input: { id: string; packHash: string; value: unknown; packId?: string },
   assertWritable: () => void,
 ): Promise<void> {
   assertWritable()
@@ -111,7 +115,7 @@ export async function savePackConfiguration(
       edits: [{ file, text: serialized }],
       verifySource,
     } = await validatePackCandidate(packPath, settings, async snapshot => {
-      const { pack, catalog } = await inspect(snapshot, settings)
+      const { pack, catalog } = await inspect(snapshot, settings, input.packId)
       if (pack.packHash !== input.packHash) throw new TypeError('源包已被其他编辑修改，请重新载入配置。')
       if (!input.value || typeof input.value !== 'object' || Array.isArray(input.value))
         throw new TypeError('配置须为 JSON 对象。')

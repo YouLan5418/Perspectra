@@ -30,6 +30,8 @@ export interface EditorServerOptions {
   readonly home?: boolean
   readonly picker?: boolean
   readonly editingAllowed?: () => boolean
+  /** Recheck the Launcher binding even for a previously opened workbench URL. */
+  readonly assertWorkspace?: () => void
   /** Read only from the embedding host at the start of a command, never from HTTP input. */
   readonly installedPlugins?: () => readonly HostPluginSettings[]
   /** Built page files; defaults to the packaged or repository build. */
@@ -95,6 +97,7 @@ export async function startEditorServer(packPath: string, options: EditorServerO
     const path = workspaces.get(String(body.workspace ?? ''))
     if (body.operation === 'workspace-status') return { opened: !!path, picker: !!options.picker }
     if (!path) throw new TypeError('请先打开作品')
+    options.assertWorkspace?.()
 
     if (
       body.operation === 'activity-page-preview' ||

@@ -470,6 +470,7 @@ export const useLauncherStore = defineStore('launcher', () => {
   async function inspectPackConfiguration() {
     if (real) return readPackConfig(selectedPackageId.value)
     return {
+      packId: selectedPackageId.value,
       packHash: 'preview',
       validation: '这是界面预览，不会修改本地游戏包。',
       entries: [

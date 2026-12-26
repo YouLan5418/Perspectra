@@ -114,6 +114,10 @@ async function save() {
   }
   loading.value = true
   try {
+    if (document.value.packId !== store.selectedPackageId) {
+      error.value = '当前世界包已改变，请重新载入配置。'
+      return
+    }
     if (!(await store.savePackConfiguration(entry.value.id, document.value.packHash, parsed.value))) {
       error.value = store.notice || '保存未完成。'
       return

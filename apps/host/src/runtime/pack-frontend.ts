@@ -243,8 +243,11 @@ export type PackWebInspection = Pick<PackWeb, 'digest' | 'manifest' | 'theme' | 
 }
 
 /** Validate and hash the same bytes as the server without retaining a serving snapshot. */
-export async function inspectPackWeb(packPath: string): Promise<PackWebInspection | undefined> {
-  const web = await scanPackWeb(packPath, false)
+export async function inspectPackWeb(
+  packPath: string,
+  overrides?: ReadonlyMap<string, Buffer>,
+): Promise<PackWebInspection | undefined> {
+  const web = await scanPackWeb(packPath, false, overrides)
   if (!web) return
   const { digest, manifest, theme, stage, activityPages = {} } = web
   const activityHtml = new Map<string, Buffer>()
@@ -258,7 +261,11 @@ export async function loadPackWeb(packPath: string): Promise<PackWeb | undefined
   return scanPackWeb(packPath, true)
 }
 
-async function scanPackWeb(packPath: string, snapshot: boolean): Promise<PackWeb | undefined> {
+async function scanPackWeb(
+  packPath: string,
+  snapshot: boolean,
+  overrides?: ReadonlyMap<string, Buffer>,
+): Promise<PackWeb | undefined> {
   const root = resolve(packPath, 'frontend')
   try {
     await lstat(root)
@@ -283,13 +290,14 @@ async function scanPackWeb(packPath: string, snapshot: boolean): Promise<PackWeb
       }
       const path = relative(root, file).split(sep).join('/')
       if (!info.isFile() || !mime[extname(path).toLowerCase()]) throw new Error('前端资源格式不支持。')
+      const size = overrides?.get('frontend/' + path)?.byteLength ?? info.size
       if (
         ++count > FRONTEND_RESOURCE_LIMITS.files ||
-        info.size > FRONTEND_RESOURCE_LIMITS.fileBytes ||
-        (total += info.size) > FRONTEND_RESOURCE_LIMITS.totalBytes
+        size > FRONTEND_RESOURCE_LIMITS.fileBytes ||
+        (total += size) > FRONTEND_RESOURCE_LIMITS.totalBytes
       )
         throw new Error('前端资源超出限制：最多 2048 个文件、单文件 64 MiB、合计 512 MiB。')
-      files.set(path, { file, size: info.size, ino: info.ino, dev: info.dev })
+      files.set(path, { file, size, ino: info.ino, dev: info.dev })
     }
   }
   await visit(root)
@@ -306,6 +314,12 @@ async function scanPackWeb(packPath: string, snapshot: boolean): Promise<PackWeb
     // Runtime keeps the bytes that were hashed; it must never reopen these paths to serve them.
     const keep =
       snapshot || metadata.has(path) || (path.startsWith('activities/') && path.toLowerCase().endsWith('.html'))
+    const replacement = overrides?.get('frontend/' + path)
+    if (replacement !== undefined) {
+      digestHash.update(replacement)
+      assets.set(key, { bytes: keep ? replacement : Buffer.alloc(0), contentType: mime[extname(path).toLowerCase()]! })
+      continue
+    }
     const bytes = Buffer.alloc(keep ? size : 0)
     const handle = await open(file, 'r')
     try {

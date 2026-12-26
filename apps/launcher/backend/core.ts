@@ -72,6 +72,7 @@ import { existsSync, readdirSync, statSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile, copyFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
+import { manifest as packManifest } from '../../host/src/pack-source.ts'
 import { readPackConfiguration, savePackConfiguration } from '../../host/src/pack-config.ts'
 import { preflightSave } from '../../host/src/save-preflight.ts'
 import { inspectPackWeb } from '../../host/src/runtime/pack-frontend.ts'
@@ -89,6 +90,16 @@ interface Pack {
   path: string
   hash: string
   managedImport?: ManagedImport
+}
+function checkEditorPack(pack: Pack) {
+  let source: ReturnType<typeof packManifest>
+  try {
+    source = packManifest(pack.path)
+  } catch {
+    // Broken sources must still open for repair.
+    return
+  }
+  if (source.packId !== pack.id) throw new PackIdentityError()
 }
 interface Storyline {
   id: string
@@ -1189,23 +1200,30 @@ export class LauncherCore {
       case 'pack-config-read': {
         const pack = this.#index.packs.find(pack => pack.id === request.packageId)
         if (!pack) throw new Error('请先载入游戏包。')
-        return readPackConfiguration(pack.path, this.#index.preferences.hostPlugins ?? [])
+        const document = await readPackConfiguration(pack.path, this.#index.preferences.hostPlugins ?? [], pack.id)
+        if (document.packHash !== pack.hash)
+          await this.#indexDirectory(pack.path, { previous: pack, expectedHash: document.packHash })
+        return document
       }
       case 'pack-config-save': {
         this.#idle()
         const pack = this.#index.packs.find(pack => pack.id === request.packageId)
         if (!pack) throw new Error('请先载入游戏包。')
+        const packHash = text(request.packHash, '包版本')
+        if (packHash !== pack.hash) throw new Error('配置所用的包版本已变化，请重新载入。')
         await savePackConfiguration(
           pack.path,
           this.#index.preferences.hostPlugins ?? [],
           {
             id: text(request.configId, '配置标识'),
-            packHash: text(request.packHash, '包版本'),
+            packId: pack.id,
+            packHash,
             value: request.value,
           },
           () => this.#idle(),
         )
-        return this.handle({ operation: 'load', path: pack.path })
+        await this.#indexDirectory(pack.path, { previous: pack })
+        return this.snapshot()
       }
       case 'load': {
         this.#idle()
@@ -1688,6 +1706,7 @@ export class LauncherCore {
         if (!home && !pack) throw new Error('世界包不存在。')
         // A pack that fails validation still opens: the page shows why, which is when the author needs it most.
         if (this.#child || this.#startingGame) throw new Error('请结束游戏后再打开包编辑器。')
+        if (pack) checkEditorPack(pack)
         const key = pack?.id ?? ''
         const directory = pack?.path ?? this.root
         const known = this.#editorServers.get(key)
@@ -1696,6 +1715,7 @@ export class LauncherCore {
         const server = await startEditorServer(directory, {
           home,
           picker: home,
+          ...(pack ? { assertWorkspace: () => checkEditorPack(pack) } : {}),
           installedPlugins: () => this.#index.preferences.hostPlugins ?? [],
           editingAllowed: () => !this.#child && !this.#startingGame,
         })
