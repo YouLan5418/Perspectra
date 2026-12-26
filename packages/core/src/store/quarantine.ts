@@ -15,6 +15,7 @@ import {
   type WorldJsonValue,
 } from '@perspectra/sdk/contracts'
 import { openWorldDatabase } from './world-schema.ts'
+import { hasOpenBranchFailure } from './branch-failures.ts'
 import { endBoundInput, type InputRoundIdentity } from './player-input-jobs.ts'
 import { parseWorldJson, rollbackAndThrow, worldJsonText } from './sqlite.ts'
 
@@ -353,7 +354,10 @@ export class BranchQuarantineService {
     this.#db.exec('BEGIN IMMEDIATE')
     try {
       const control = this.#control(key)
-      if (control.runtime_phase !== 'quarantined' && control.runtime_phase !== 'maintenance') {
+      if (
+        control.runtime_phase !== 'quarantined' &&
+        !(control.runtime_phase === 'maintenance' && hasOpenBranchFailure(this.#db, key))
+      ) {
         failWorld({
           errorCode: 'INVALID_REQUEST',
           category: 'admin',

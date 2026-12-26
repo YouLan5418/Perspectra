@@ -8,6 +8,7 @@ import {
   type WorldJsonValue,
 } from '@perspectra/sdk/contracts'
 import { openWorldDatabase } from './world-schema.ts'
+import { hasOpenBranchFailure } from './branch-failures.ts'
 import { parseWorldJson, rollbackAndThrow, worldJsonText } from './sqlite.ts'
 
 export interface BranchControlState extends WorldJsonObject {
@@ -159,6 +160,16 @@ export class BranchAdministration {
           category: 'admin',
           message: 'only an offline maintenance branch can return to active service',
           retryable: true,
+          correlationId,
+          address,
+        })
+      }
+      if (hasOpenBranchFailure(this.#db, key)) {
+        failWorld({
+          errorCode: 'BRANCH_DRAINING',
+          category: 'admin',
+          message: 'quarantine recovery must verify and resolve the open failure before resuming service',
+          retryable: false,
           correlationId,
           address,
         })
