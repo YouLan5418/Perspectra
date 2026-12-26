@@ -238,3 +238,48 @@ it.each(['close', 'cancelRegeneration', 'cancelOpening', 'cancelSelection'] as c
   },
   15_000,
 )
+
+it('close interrupts the first display while reopening the previous world after failed selection', async () => {
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let blockReopen = false
+  await runHost(
+    async host => {
+      const first = await host.submit('原候选。')
+      const second = await host.regenerate(first.tailRound!.id!, randomUUID())
+      vi.spyOn(WorldHostCore.prototype, 'validateCognition').mockImplementationOnce(() => {
+        blockReopen = true
+        throw new Error('selection validation failed')
+      })
+      const result = Promise.allSettled([
+        host.selectCandidate(second.tailRound!.id!, first.tailRound!.id!, randomUUID()),
+      ])
+      try {
+        await bounded(entered.promise, 'rollback display entry')
+        const closing = host.close()
+        const [, [selection]] = await bounded(Promise.all([closing, result]), 'close during rollback')
+        expect(selection.status).toBe('rejected')
+      } finally {
+        release.resolve()
+        await result
+        await host.close()
+      }
+    },
+    {
+      llm: {
+        id: 'blocking-rollback-display',
+        version: '1.0.0',
+        open: async world => ({
+          send: async () => ({ decision: 'abstain' }),
+          display: async view => {
+            if (blockReopen && !world.candidate) {
+              entered.resolve()
+              await release.promise
+            }
+            return view
+          },
+        }),
+      },
+    },
+  )
+}, 20_000)
