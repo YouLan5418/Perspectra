@@ -109,6 +109,7 @@ export class CoreMemoryAdapter {
   readonly #directory: string
   readonly #archives = new Map<string, { version: string; data: WorldJsonObject }>()
   readonly #aliases = new Map<string, WorldJsonObject[]>()
+  readonly #verifiedCutoffs = new WeakMap<WorldJsonObject, string>()
   readonly #pending = new Map<string, number>()
   readonly #jobs = new Map<string, BuildJob>()
   readonly #buildRun: CoreRunner
@@ -193,7 +194,7 @@ export class CoreMemoryAdapter {
   #path(actor: string): string {
     return resolve(this.#directory, Buffer.from(actor).toString('base64url') + '.json')
   }
-  #load(actor: string, captured?: Snapshot): WorldJsonObject | undefined {
+  #load(actor: string, captured?: Snapshot, verifyCutoff = false): WorldJsonObject | undefined {
     const path = this.#path(actor)
     const stat = statSync(path, { bigint: true, throwIfNoEntry: false })
     if (!stat) {
@@ -209,7 +210,8 @@ export class CoreMemoryAdapter {
     if (!hit) checkArchiveVersion(cached)
     // An archive and its index are indivisible. Fall back to the raw authorized
     // tail until the next build rather than delivering a partial summary.
-    const status = this.world.sourceStatus?.(undefined, captured ? undefined : brandId(actor, 'CharacterId'))
+    const cutoff = verifyCutoff ? this.#prefix(actor, cached) : undefined
+    const status = this.world.sourceStatus?.(cutoff, captured ? undefined : brandId(actor, 'CharacterId'))
     if (status?.revoked.length) {
       const revoked = new Set(status.revoked)
       if ((object(cached.archive).sources as WorldJsonObject[]).some(row => revoked.has(Number(row.worldSeq))))
@@ -236,6 +238,12 @@ export class CoreMemoryAdapter {
       if (!captured && through === undefined && !snapshot.sources.length) this.#checkedArchive(cached, snapshot.scope)
       else this.#validate(cached, snapshot, true)
       return undefined
+    }
+    // The captured watermark authenticates the source store but not a sidecar
+    // copied from another future. Compare it before dropping any raw history.
+    if (verifyCutoff && through !== undefined && (!status?.hash || this.#verifiedCutoffs.get(cached) !== status.hash)) {
+      this.#validate(cached, this.#snapshot(actor, false))
+      if (status?.hash) this.#verifiedCutoffs.set(cached, status.hash)
     }
     if (!hit) freezeArchive(cached)
     this.#archives.delete(actor)
@@ -288,7 +296,10 @@ export class CoreMemoryAdapter {
           Number(own.asOfWorldSeq) > headSeq
         )
           throw new Error('identity trace crosses authorized world or prefix')
-        const entry = identityEntry(object(object(row.request).context), own, Number(own.asOfWorldSeq))
+        const entry: WorldJsonObject = {
+          ...identityEntry(object(object(row.request).context), own, Number(own.asOfWorldSeq)),
+          ...(typeof row.eventHash === 'string' ? { eventHash: row.eventHash } : {}),
+        }
         const entries = index.get(row.actor) ?? []
         if (!entries.some(e => same(e.people!, entry.people!))) entries.push(entry)
         index.set(row.actor, entries)
@@ -297,9 +308,23 @@ export class CoreMemoryAdapter {
     } else this.#aliasIndex = index
     return index
   }
-  #restoreAliases(actor: string, scope: WorldJsonObject, cached: WorldJsonObject | undefined): WorldJsonObject[] {
+  #restoreAliases(
+    actor: string,
+    scope: WorldJsonObject,
+    cached: WorldJsonObject | undefined,
+    recheck = false,
+  ): WorldJsonObject[] {
     const prior = this.#aliases.get(actor)
-    if (prior) return prior
+    const matches = (entry: WorldJsonObject) =>
+      entry.eventHash === undefined ||
+      !this.world.sourceStatus ||
+      this.world.sourceStatus(Number(entry.worldSeq)).hash === entry.eventHash
+    if (prior) {
+      // A fresh source delta already checked ancestry. Snapshot-only calls
+      // must also verify the newest bound view without forcing catch-up.
+      const latest = recheck ? prior.findLast(entry => entry.eventHash !== undefined) : undefined
+      if (!latest || matches(latest)) return prior
+    }
     const seedPath = resolve(this.dataDirectory, 'memory-aliases.json')
     const seed = existsSync(seedPath) ? object(JSON.parse(readFileSync(seedPath, 'utf8'))) : {}
     const entries = [
@@ -319,7 +344,8 @@ export class CoreMemoryAdapter {
       )
         throw new Error('identity history crosses authorized world or prefix')
     }
-    const unique = entries.filter((e, i) => entries.findIndex(other => same(e.people!, other.people!)) === i)
+    const verified = entries.filter(matches)
+    const unique = verified.filter((e, i) => verified.findIndex(other => same(e.people!, other.people!)) === i)
     this.#aliases.set(actor, unique)
     return unique
   }
@@ -351,7 +377,10 @@ export class CoreMemoryAdapter {
       }
     })
     const rows = delta?.start && prior ? (added.length ? [...prior.rows, ...added] : prior.rows) : added
-    if (delta) this.#sourcePrefixes.set(actor, { through: head.headSeq, epoch: delta.epoch, hash: delta.hash, rows })
+    if (delta) {
+      if (delta.start === 0) this.#aliases.delete(actor)
+      this.#sourcePrefixes.set(actor, { through: head.headSeq, epoch: delta.epoch, hash: delta.hash, rows })
+    }
     return {
       scope: { worldAddress: { ...this.address }, characterId: actor, asOfWorldSeq: head.headSeq },
       tick: head.tick,
@@ -391,7 +420,7 @@ export class CoreMemoryAdapter {
     if (!same(installed, original)) throw new Error('memory source prefix changed')
   }
   archivePrefix(actor: string): number {
-    return this.#prefix(actor, this.#load(actor))
+    return this.#prefix(actor, this.#load(actor, undefined, true))
   }
   #prefix(actor: string, cached: WorldJsonObject | undefined): number {
     if (!cached) return 0
@@ -406,7 +435,7 @@ export class CoreMemoryAdapter {
     return Number(scope.asOfWorldSeq)
   }
   shortTermAfterSeq(actor: string): number {
-    const cached = this.#load(actor)
+    const cached = this.#load(actor, undefined, true)
     if (!cached) return 0
     const prefix = this.#prefix(actor, cached)
     // A small overlapping raw tail prevents a manual refresh from clearing all recent experience.
@@ -503,7 +532,11 @@ export class CoreMemoryAdapter {
     const checkSources = this.#guard(snapshot)
     checkSources()
     const aliases = this.#restoreAliases(actor, snapshot.scope, cached)
-    const identity = identityEntry(request.context, snapshot.scope, Number(snapshot.scope.asOfWorldSeq))
+    const eventHash = this.#sourcePrefixes.get(actor)?.hash
+    const identity: WorldJsonObject = {
+      ...identityEntry(request.context, snapshot.scope, Number(snapshot.scope.asOfWorldSeq)),
+      ...(eventHash === undefined ? {} : { eventHash }),
+    }
     if (!aliases.some(a => same(a.people!, identity.people!))) {
       const index = new Map(this.#loadIndex())
       index.set(actor, [...aliases, identity])
@@ -581,6 +614,7 @@ export class CoreMemoryAdapter {
         tick: snapshot.tick,
         headSeq: snapshot.scope.asOfWorldSeq,
         memoryPrefix: cached ? object(object(cached.archive).scope).asOfWorldSeq : null,
+        eventHash,
         // Keep the identity fallback for older directories and the delivered
         // evidence. The model trace already holds the original request.
         request: { context: { character: { characterId: actor }, scene: { people: identity.people } } },
@@ -649,7 +683,7 @@ export class CoreMemoryAdapter {
         // Installed archives still require source-prefix validation. Names without an archive
         // only need their role/world/prefix checks, not a rebuild of every authorized source.
         if (cached) this.#validate(cached, this.#snapshot(actor))
-        return [actor, structuredClone(this.#restoreAliases(actor, scope, cached))]
+        return [actor, structuredClone(this.#restoreAliases(actor, scope, cached, !cached))]
       }),
     )
   }
