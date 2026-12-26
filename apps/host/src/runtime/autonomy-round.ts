@@ -13,12 +13,16 @@ export function autonomyWakeupSource(
 ): WakeupSource {
   return {
     id: sourceId,
-    nominate: () =>
-      due.map(role => ({
-        characterId: role.characterId,
-        stimulusSeqs: [],
-        opportunities: Math.min(role.opportunities, maximumOpportunities),
-      })),
+    nominate: ({ characterIds }) => {
+      const eligible = new Set(characterIds)
+      return due
+        .filter(role => eligible.has(role.characterId))
+        .map(role => ({
+          characterId: role.characterId,
+          stimulusSeqs: [],
+          opportunities: Math.min(role.opportunities, maximumOpportunities),
+        }))
+    },
   }
 }
 

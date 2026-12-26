@@ -792,6 +792,7 @@ export class WorldHostCore implements HostRuntime {
   /** The pack's SMS contacts; the rule wraps the core resolver anew for every resolver chain. */
   #autonomyCycle: Record<string, unknown> | undefined
   #autonomyStartedAt: number | undefined
+  readonly #absorbedOpportunities = new Map<CharacterId, number>()
   #statusAutonomyWindow = false
   #attention?: ReturnType<typeof import('../memory-composition.ts').assembleAttention>
   #roundWarnings: string[] = []
@@ -1894,6 +1895,7 @@ export class WorldHostCore implements HostRuntime {
     this.#allowInterruption = false
     this.#autonomyCycle = undefined
     this.#autonomyStartedAt = undefined
+    this.#absorbedOpportunities.clear()
     this.#roundWarnings = []
     this.#cyclePlayerTurn = false
     this.#statusSettledBeforeReactions = false
@@ -2967,6 +2969,7 @@ export class WorldHostCore implements HostRuntime {
               const eligible = aside ? (active?.game.active ? source.speechListeners : []) : source.operationResponders
               if (eligible.length) {
                 const replies = await this.#runSceneReactions(store, turn, [], [], active, runRound, eligible, aside)
+                this.#recordAbsorption(due, replies)
                 for (const { characterId } of replies) counts.set(characterId, (counts.get(characterId) ?? 0) + 1)
               }
             }
@@ -3241,6 +3244,7 @@ export class WorldHostCore implements HostRuntime {
         world: this.#worldReader(),
       }),
     )
+    this.#recordAbsorption(due, cycle.activations)
     this.#activationCycle = cycle
     this.#autonomyCycle = autonomy
     if (autonomy?.autonomousCalls) this.#autonomyStartedAt ??= started
@@ -3878,6 +3882,20 @@ export class WorldHostCore implements HostRuntime {
     })
   }
 
+  // Ordinary replies consume nominations in both scheduler modes, but are absent from
+  // autonomy.activations. Carry only opportunities that were already due into the late window.
+  #recordAbsorption(due: readonly AutonomousRole[], replies: SchedulerResult['activations']): void {
+    if (!this.#statusAutonomyWindow || !due.length || !replies.length) return
+    const offered = new Map(
+      due.map(role => [role.characterId, Math.min(role.opportunities, this.#playSettings.autonomyOpportunities)]),
+    )
+    for (const { characterId, result } of replies) {
+      if (result.status === 'inactive' || result.status === 'stale') continue
+      const used = this.#absorbedOpportunities.get(characterId) ?? 0
+      if (used < (offered.get(characterId) ?? 0)) this.#absorbedOpportunities.set(characterId, used + 1)
+    }
+  }
+
   async #runStatusAutonomy(afterSeq: number, control: ExecutionCycleControl): Promise<void> {
     const autonomy = this.#gameplay.autonomy
     if (
@@ -3899,7 +3917,7 @@ export class WorldHostCore implements HostRuntime {
         ? settings.autonomyDeadlineSeconds
         : Math.floor(settings.autonomyDeadlineSeconds - (performance.now() - this.#autonomyStartedAt) / 1000)
     if (remaining < 2 || remainingSeconds < 1) return
-    const counts = new Map<CharacterId, number>()
+    const counts = new Map(this.#absorbedOpportunities)
     const previous = (prior?.activations ?? []) as SchedulerResult['activations']
     for (const activation of previous)
       if (activation.result.calls > 0) counts.set(activation.characterId, (counts.get(activation.characterId) ?? 0) + 1)
