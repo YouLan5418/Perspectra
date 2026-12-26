@@ -42,6 +42,7 @@ async function fixture(
     playSettings?: import('../../apps/host/src/play-settings.ts').PlaySettings
     memoryContextBudget?: MemoryContextBudget
     publish?: boolean
+    model?: string
   } = {},
 ) {
   const data = mkdtempSync(join(tmpdir(), 'memory-web-test-'))
@@ -87,7 +88,7 @@ async function fixture(
   const runtime = await createRuntimeWithCore({
     dataDirectory: data,
     packPath: packFixture('ai-girls-hosted-guess'),
-    models: fakeModels(`http://127.0.0.1:${address.port}/v1/chat/completions`, 'openai', 'fixture'),
+    models: fakeModels(`http://127.0.0.1:${address.port}/v1/chat/completions`, 'openai', options.model ?? 'fixture'),
     memoryCore: true,
     memoryCoreRun: run,
     memoryCoreBuildRun: run,
@@ -829,6 +830,18 @@ describe('optional web Core memory', () => {
     expect(
       adapter.archivePrefix(String(((request.context as WorldJsonObject).character as WorldJsonObject).characterId)),
     ).toBeGreaterThan(0)
+  })
+  it('reports local model capacity without blaming a plugin or exposing the rejected prompt', async () => {
+    const f = await fixture(async input => (input.operation === 'recall' ? empty : built(input)), { model: 'gpt-4' })
+    const before = f.head()
+    const state = await f.runtime.submit('容量测试标记' + '云'.repeat(1980))
+    expect(f.head()).toBeGreaterThan(before)
+    expect(state.error).toBe(true)
+    expect(state.debug.lastProviderCall).toMatchObject({ status: 'failed', httpAttempts: 0 })
+    expect(f.bodies).toHaveLength(0)
+    expect(state.notice).toContain('玩家输入已提交')
+    expect(state.notice).toContain('上下文容量')
+    expect(state.notice).not.toMatch(/停用|插件|容量测试标记|HTTP/u)
   })
   it('measures automatic compaction from the complete provider request in a real Host turn', async () => {
     const f = await fixture(async input => (input.operation === 'recall' ? empty : built(input)), {

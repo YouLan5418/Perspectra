@@ -160,7 +160,7 @@ it('allows equality and stops one estimated input token over capacity before any
     [capacity + 1, capacity],
   ])
   expect(f.wire).toHaveLength(2)
-  expect(f.observations.at(-1)).toMatchObject({ status: 'failed', httpAttempts: 0 })
+  expect(f.observations.at(-1)).toMatchObject({ status: 'failed', httpAttempts: 0, preflightLimit: 'context' })
   expect(f.inspector.snapshot().requests).toHaveLength(2)
 })
 
@@ -190,7 +190,7 @@ it('rejects an excessive output reservation before HTTP and honors the prepared 
   expect(f.model.maxTokens).toBe(4096)
   await expect(f.send(prepare())).rejects.toThrow(/输出.*上限/)
   expect(f.wire).toHaveLength(0)
-  expect(f.observations.at(-1)).toMatchObject({ status: 'failed', httpAttempts: 0 })
+  expect(f.observations.at(-1)).toMatchObject({ status: 'failed', httpAttempts: 0, preflightLimit: 'output' })
   await f.send({ ...prepare(), maxOutputTokens: 2048 })
   expect(f.wire).toHaveLength(1)
   expect(f.measured.at(-1)?.[1]).toBe(f.model.contextWindow - 2048)
@@ -203,6 +203,7 @@ it('retains caller cancellation during measurement and never dispatches a stoppe
   await expect(f.send(prepare(), owner.signal, () => owner.abort(stopped))).rejects.toBe(stopped)
   await expect(f.send(prepare(), owner.signal)).rejects.toBe(stopped)
   expect(f.measured).toHaveLength(1)
+  expect(f.observations.every(row => !('preflightLimit' in row))).toBe(true)
   expect(f.wire).toHaveLength(0)
   expect(f.inspector.snapshot().requests).toHaveLength(0)
 })
