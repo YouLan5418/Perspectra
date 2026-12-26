@@ -191,7 +191,7 @@ export class AuthorizedSourceStore {
   ): void {
     const eventHash = this.#worldStore.eventHashAt(address, throughSeq)
     if (eventHash === undefined) throw new RangeError('invalid cognitive memory prefix')
-    const previous = this.#readWatermark(address, characterId, true)
+    const previous = this.watermark(address, characterId)
     const afterSeq = previous?.capturedThroughSeq ?? 0
     if (throughSeq < afterSeq)
       this.#unverifiedV2(address, correlationId, 'Cognitive Memory watermark cannot move backward')
@@ -215,9 +215,12 @@ export class AuthorizedSourceStore {
         current?.capturedThroughSeq !== previous?.capturedThroughSeq
       )
         this.#unverifiedV2(address, correlationId, 'Cognitive Memory watermark changed during capture')
+      // Rebind stale sources only inside the transaction that replaces them. Before this
+      // point a fault or lost lease must leave the previous data and epoch untouched.
+      const bound = current ?? this.#readWatermark(address, characterId, true)
       this.#prune(key, address, throughSeq)
       this.#captureV2Candidates(key, address, captures, correlationId)
-      if (emptyHash !== undefined) {
+      if (bound === undefined && emptyHash !== undefined) {
         this.#db
           .prepare(
             `
@@ -393,8 +396,7 @@ export class AuthorizedSourceStore {
       row.captured_event_hash !== this.#worldStore.eventHashAt(address, row.captured_through_seq)
     ) {
       if (!rebind) return undefined
-      if (this.#db.isTransaction) this.#resetNamespace(address, characterId)
-      else this.reset(address, characterId)
+      this.#resetNamespace(address, characterId)
       return this.watermark(address, characterId)
     }
     return row === undefined
