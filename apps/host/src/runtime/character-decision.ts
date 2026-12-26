@@ -334,7 +334,8 @@ export function guardedLlm(
         throw error
       }
     }
-  const { prepare, promptText, display, dispatch } = instance
+  const { prepare, promptText, dispatch } = instance
+  const display = instance.display?.bind(instance)
   return {
     send: (characterId, call, request, signal) =>
       guarded('send', characterId, signal, operationSignal => {
