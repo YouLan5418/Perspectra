@@ -1052,12 +1052,16 @@ export class CharacterTurn {
               await settleDueEffects({ ...this.options, signal })
             }
             for (const [index, write] of writes.entries()) {
-              if (stop) {
-                receipts.push({ status: 'skipped', reason: stop })
+              const refusal = denied[index]
+              // Both sides of a preflight conflict are refused. Later dependent writes
+              // observe the same stop as a rejection from the rulebook.
+              if (refusal && (!stop || stop === refusal)) {
+                stop = refusal
+                receipts.push({ status: 'rejected', reason: refusal })
                 continue
               }
-              if (denied[index]) {
-                receipts.push({ status: 'rejected', reason: denied[index]! })
+              if (stop) {
+                receipts.push({ status: 'skipped', reason: stop })
                 continue
               }
               assertLive()
@@ -1114,7 +1118,10 @@ export class CharacterTurn {
             controlledCommitted,
             publicationRejected: rejectedPublication !== undefined,
           }
-          return finish(summary, { needsDecision: !!stop || denied.some(Boolean) })
+          return finish(summary, {
+            needsDecision: !!stop || denied.some(Boolean),
+            ...(!canObserveResult && denied.includes('budget_exceeded') ? { exhausted: true } : {}),
+          })
         }
         return structuredClone(request)
       }

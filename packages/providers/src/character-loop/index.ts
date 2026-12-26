@@ -42,9 +42,19 @@ export const officialCharacterLoop: CharacterLoopInstance = {
         needsDecision?: boolean
         endTurn?: boolean
       }
+      if (submitted.exhausted) return 'budget_exhausted'
       if (submitted.readStep) {
-        if (submitted.exhausted) return 'budget_exhausted'
         queried = true
+        step--
+        continue
+      }
+      if (submitted.publicationRejected) {
+        const limit = activation.maxModelCalls === Infinity ? maxCalls : activation.maxModelCalls
+        if (retriedPublication || activation.calls >= limit) return 'failed'
+        retriedPublication = true
+        modelCallLimit = limit
+        performedAttempts += submitted.controlledAttempts ?? 0
+        afterPublication = false
         step--
         continue
       }
@@ -53,14 +63,7 @@ export const officialCharacterLoop: CharacterLoopInstance = {
         afterPublication = false
         continue
       }
-      if (submitted.decision === 'abstain') return 'abstained'
-      const publicationLimit = activation.maxModelCalls === Infinity ? maxCalls : activation.maxModelCalls
-      if (submitted.publicationRejected && !retriedPublication && activation.calls < publicationLimit) {
-        retriedPublication = true
-        modelCallLimit = publicationLimit
-        step -= 1
-        continue
-      }
+      if (submitted.decision === 'abstain') return submitted.status === 'rejected' ? 'failed' : 'abstained'
       if (submitted.decision === 'perform' && !submitted.controlledCommitted) return 'failed'
       if (submitted.decision === 'publish') {
         if (
