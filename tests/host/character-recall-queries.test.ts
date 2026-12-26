@@ -131,6 +131,38 @@ it.each(tools)('%s keeps authorized player narration and equivalent NPC narratio
   expect(result.sourceRefs).toEqual(refs(2, 1))
 })
 
+it.each(tools)('%s searches mixed speech and narration in publication order before clipping', async tool => {
+  const narration = '轻轻敲了两下门'
+  const text = '我回来了'
+  const speech = { characterId: bob, scope: 'private', addresseeIds: [alice] }
+  const player = { ...speech, text, narration }
+  const segments = [
+    { type: 'speech', text },
+    { type: 'narration', text: narration },
+  ]
+  const prefix = '门'.repeat(237)
+  const { read, refs } = await fixture(
+    observation('obs:player', { speech: player }),
+    observation('obs:npc', { speech: { ...speech, segments } }),
+    observation('obs:long', { speech: { ...speech, narration: prefix, text: '🗝门锁' } }),
+    observation('obs:occurrence', { contentVisibility: 'occurrence_only', speech: player }),
+    observation('obs:foreign', { speech: player }, bob),
+  )
+  for (const keyword of ['敲了', '回来']) {
+    const result = await read(tool, { keyword })
+    expect(result.sourceRefs).toEqual(refs(2, 1))
+    expect(result.value).toMatchObject({
+      items: [
+        { seq: 2, text: text + ' ' + narration },
+        { seq: 1, text: narration + ' ' + text },
+      ],
+    })
+  }
+  const clipped = await read(tool, { keyword: '门锁' })
+  expect(clipped.sourceRefs).toEqual(refs(3))
+  expect(clipped.value).toMatchObject({ items: [{ seq: 3, text: prefix + ' 🗝…' }] })
+})
+
 it.each(tools)('%s applies the limit to the newest matching source regardless of observation ID', async tool => {
   const { read, refs } = await fixture(
     message('obs:z', 'rehearsal at six'),
