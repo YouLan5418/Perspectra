@@ -67,6 +67,74 @@ it('exports with the Launcher installation, ignoring request-supplied plugin set
   })
 })
 
+it.each(['play', 'tests-run', 'failed-open'])(
+  'activates only the selected gameplay plugin for Launcher editor %s',
+  async operation => {
+    const marker = join(root, 'lifecycle.txt')
+    writeFileSync(marker, '')
+    const file = join(root, 'active.mjs')
+    cpSync(join(root, 'studio.plugin.json'), join(root, 'active.plugin.json'))
+    writeFileSync(
+      file,
+      `import {appendFileSync} from 'node:fs'
+    export const hostApi='2.0'
+    export const packPlugin={id:'studio-rule',version:'1.0.0'}
+    const note = text => appendFileSync(${JSON.stringify(marker)},text)
+    export default function apply(ctx){
+      note('A')
+      ctx.effect(()=>()=>note('D'))
+      ctx.effect(()=>ctx.rules.register({...packPlugin,open:async()=>{
+        note('O')
+        if (${operation === 'failed-open'}) throw Error('synthetic open failure')
+        return {resolve:(context,next)=>next(context),affordances:(context,next)=>next(context)}
+      }}))
+    }`,
+    )
+    const peripheral = join(root, 'peripheral.mjs')
+    writeFileSync(
+      join(root, 'peripheral.plugin.json'),
+      JSON.stringify({ id: 'screen', name: 'Screen', version: '1.0.0', services: ['frontendServices'] }),
+    )
+    writeFileSync(
+      peripheral,
+      `import {appendFileSync} from 'node:fs'
+    export const hostApi='2.0'
+    export default function apply(){appendFileSync(${JSON.stringify(marker)},'unexpected')}`,
+    )
+    await core.handle({
+      operation: 'preferences',
+      theme: 'system',
+      largeText: false,
+      hostPlugins: [
+        { ...plugins()[0]!, id: 'trial-slot', path: file },
+        { ...plugins()[0]!, id: 'display-slot', path: peripheral },
+      ],
+    })
+    expect(await command({ operation: 'export' })).toMatchObject({
+      status: 200,
+      body: { directory: expect.any(String) },
+    })
+    expect(readFileSync(marker, 'utf8')).toBe('')
+    if (operation === 'tests-run') {
+      const scenario = JSON.parse(readFileSync(join(pack, 'opener.scenario.json'), 'utf8'))
+      expect((await command({ operation: 'tests-save', id: 'opener', scenario, base: null })).status).toBe(200)
+      expect(await command({ operation, ids: ['opener'] })).toMatchObject({
+        status: 200,
+        body: { built: true, summary: { passed: 1 }, cases: [{ status: 'passed' }] },
+      })
+    } else {
+      const result = await command({ operation: 'play', key: 'read-note', choice: 'ask-alin' })
+      if (operation === 'failed-open') expect(result.status).toBe(400)
+      else
+        expect(result).toMatchObject({
+          status: 200,
+          body: { checks: expect.arrayContaining([expect.objectContaining({ id: 'ask-alin', available: true })]) },
+        })
+    }
+    expect(readFileSync(marker, 'utf8')).toBe('AOD')
+  },
+)
+
 it('uses the same installation inside complete player-slot candidate validation', async () => {
   const slot = worldRecords(pack).records.find(row => row.kind === 'slot')!
   const change = {
