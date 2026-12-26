@@ -48,6 +48,8 @@ it.each([false, true])(
       expect.soft(choices.enum).toContain(paid.name)
       expect.soft(choices.enum).toContain(free.name)
       expect.soft(paid.name).not.toBe(free.name)
+      expect.soft(paid.id).toBe('fire')
+      expect.soft(free.id).toBe('strike')
       const after = await new FrontendActions(f.runtime).perform({
         requestId: randomUUID(),
         actionId: randomUUID(),

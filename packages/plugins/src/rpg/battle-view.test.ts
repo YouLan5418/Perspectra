@@ -103,6 +103,7 @@ it('publishes the actual price of learned skills and drops the shortfall once th
   expect(skills().find(s => s.name === '火球术')?.costs).toEqual([{ label: '魔力', amount: 3, shortfall: 1 }])
   stats.mp = 8
   expect(skills().find(s => s.name === '火球术')).toEqual({
+    id: 'fire',
     name: '火球术',
     targets: ['遗迹守卫'],
     costs: [{ label: '魔力', amount: 3 }],
@@ -123,7 +124,7 @@ it('omits a price whose stat label is unavailable here, preserving eligible choi
   const pub = (scoped.game as WorldJsonObject).public as WorldJsonObject
   const stats = (pub.units as WorldJsonObject[])[0]!.stats as Record<string, number>
   const skill = () => officialRpgBattleView(hooks, scoped, player, [player])!.skills.find(s => s.name === '火球术')
-  expect(skill()).toEqual({ name: '火球术', targets: ['遗迹守卫'], unavailable: '当前不可用' })
+  expect(skill()).toEqual({ id: 'fire', name: '火球术', targets: ['遗迹守卫'], unavailable: '当前不可用' })
   stats.mp = 8
-  expect(skill()).toEqual({ name: '火球术', targets: ['遗迹守卫'] })
+  expect(skill()).toEqual({ id: 'fire', name: '火球术', targets: ['遗迹守卫'] })
 })

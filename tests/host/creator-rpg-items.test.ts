@@ -21,6 +21,27 @@ function cli(cmd: string, body: unknown, source = pack) {
 async function play(body: unknown, source = pack) {
   return (await cli('rpg-item-play', body, source)) as Awaited<ReturnType<typeof playRpgItem>>
 }
+it.each([true, false])(
+  'uses the selected skill id for the equipment trial when the names coincide (ally only=%s)',
+  async allyOnly => {
+    cpSync(packFixture('hill-ruins'), pack, { recursive: true })
+    const book = (await runEditorCli(['gameplay', pack])) as ReturnType<typeof rpgBook>
+    const config = structuredClone(book.config!)
+    config.skills!.find(s => s.id === 'strike')!.name = '重名招式'
+    config.skills!.find(s => s.id === 'fire')!.name = '重名招式'
+    if (allyOnly) config.characters[book.player]!.skills = ['strike', 'heal']
+    await cli('rpg-save', { file: book.file, base: book.config, config })
+    await expect(
+      play({ kind: 'equipment', id: 'entity:iron-sword', location: 'location:ruin-1', skill: 'strike' }),
+    ).resolves.toMatchObject({
+      kind: 'equipment',
+      without: { target: 'golem', before: 36, after: 28, damage: 8 },
+      withGear: { target: 'golem', before: 36, after: 25, damage: 11 },
+      difference: 3,
+    })
+  },
+  60000,
+)
 it('configures the existing chest potion, checks restoration and the cap, and compares the same single strike on an exported pack', async () => {
   cpSync(packFixture('hill-ruins'), pack, { recursive: true })
   const book = (await runEditorCli(['gameplay', pack])) as ReturnType<typeof rpgBook>,

@@ -2,7 +2,8 @@ import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { beforeEach, afterEach, expect, it } from 'vitest'
+import { beforeEach, afterEach, expect, it, vi } from 'vitest'
+import { LensSimulation } from '../../apps/host/src/simulation/simulation.ts'
 import { runEditorCli } from '../../apps/host/src/editor/cli.ts'
 import { itemUses } from '../../apps/host/src/editor/item-uses.ts'
 import { saveItemActions } from '../../apps/host/src/editor/item-actions.ts'
@@ -20,6 +21,29 @@ afterEach(() => rmSync(tmp, { recursive: true, force: true }))
 const id = 'entity:silver-key',
   none = { take: false, drop: false, give: false },
   take = { ...none, take: true }
+it('ranks the actual damage of equally named skills while trying the locked exit', async () => {
+  cpSync(packFixture('hill-ruins'), pack, { recursive: true })
+  const book = rpgBook(pack),
+    config = structuredClone(book.config!)
+  config.skills!.find(s => s.id === 'strike')!.name = '重名招式'
+  config.skills!.find(s => s.id === 'fire')!.name = '重名招式'
+  await cli('rpg-save', { file: book.file, base: book.config, config })
+  const steps = vi.spyOn(LensSimulation.prototype, 'step')
+  try {
+    const result = (await cli('rpg-exit-play', {
+      location: 'location:ruin-1',
+      to: 'location:ruin-2',
+      scenes: { 'character:cheng': 'scene:ruin-1' },
+    })) as Awaited<ReturnType<typeof playExit>>
+    const first = steps.mock.calls
+      .map(([step]) => step)
+      .find(step => step.kind === 'activity' && step.request.operation === 'skill')
+    expect(first).toMatchObject({ request: { parameters: { skill: '重名招式 · fire' } } })
+    expect(result.passed, result.checks.at(-1)?.message).toBe(true)
+  } finally {
+    steps.mockRestore()
+  }
+}, 60000)
 it('links authored activity conditions, individual page elements and event holder audiences', () => {
   cpSync(packFixture('porch-note'), pack, { recursive: true })
   const opener = 'entity:opener'

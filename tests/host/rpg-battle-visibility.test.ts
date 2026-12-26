@@ -247,6 +247,7 @@ it('retains a generic unavailable hint when hidden funds run out', async () => {
     await f.runtime.submit('准备战斗。')
     const view = rpgView(projectPlayerView(await f.runtime.state()))!
     expect(view.skills.find(skill => skill.name === '火球术')).toEqual({
+      id: 'fire',
       name: '火球术',
       targets: ['遗迹守卫'],
       unavailable: '当前不可用',

@@ -23,6 +23,19 @@ function cli(op: string, body: unknown, source = pack) {
 }
 const play = async (body: unknown, source = pack) =>
   (await cli('rpg-cue-play', body, source)) as Awaited<ReturnType<typeof playRpgCue>>
+it('plays a victory cue when the player damage skill shares a name with an ally skill', async () => {
+  cpSync(packFixture('hill-ruins'), pack, { recursive: true })
+  const book = rpgBook(pack),
+    config = structuredClone(book.config!)
+  config.skills!.find(s => s.id === 'strike')!.name = '重名招式'
+  config.skills!.find(s => s.id === 'fire')!.name = '重名招式'
+  config.characters[book.player]!.skills = ['strike', 'heal']
+  config.maps![0]!.scripted!.push({ when: 'enemy-defeated', characterId: actor, say: '重名也能通行。' })
+  await cli('rpg-save', { file: book.file, base: book.config, config })
+  const result = await play({ location: ruin, index: 2 })
+  expect(result.played, result.reason).toBe(true)
+  expect(result.history.at(-1)).toMatchObject({ index: 2, phase: 'aftermath', speech: '重名也能通行。' })
+}, 60000)
 it('moves only the second fireball, exposes the new flow and proves its cast and speech in round two after export', async () => {
   cpSync(packFixture('hill-ruins'), pack, { recursive: true })
   const book = rpgBook(pack),
