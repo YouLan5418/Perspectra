@@ -47,12 +47,17 @@ export interface PlayerTranscriptLabels {
   readonly activityTransitionReceipts?: ReadonlyMap<string, string>
 }
 
+const MAX_MAIL_ROWS = 256
+const MAX_MAIL_BYTES = 128 * 1024
+type Mailbox = NonNullable<HostState['messages']>
+
 /** Outbox entries are the player's own publications. Inbox entries require actual private delivery. */
 export function playerMessages(
   view: Pick<CharacterView, 'observations' | 'characterId'>,
   names: ReadonlyMap<string, string>,
   playerId: CharacterId,
   events: readonly StoredWorldEvent[],
+  previous?: Mailbox,
 ) {
   const messages: NonNullable<HostState['messages']> = []
   if (view.characterId !== playerId) return messages
@@ -89,7 +94,22 @@ export function playerMessages(
     if (envelope?.observerId === playerId && typeof envelope.actionId === 'string' && content?.status === 'accepted')
       add(content.speech, false, envelope.actionId, observation.sourceSeq)
   }
-  return messages.sort((a, b) => a.seq - b.seq)
+  if (!messages.length && previous) return previous
+  messages.sort((a, b) => a.seq - b.seq)
+  const all = previous ? previous.concat(messages) : messages
+  // Never split a publication. Count the UTF-8 JSON array including separators.
+  let bytes = 2
+  let start = all.length
+  while (start > 0 && all.length - start < MAX_MAIL_ROWS) {
+    const row = all[start - 1]!
+    bytes += Buffer.byteLength(JSON.stringify(row)) + (start === all.length ? 0 : 1)
+    if (bytes > MAX_MAIL_BYTES) break
+    Object.freeze(row)
+    start--
+  }
+  const recent = all.slice(start)
+  Object.freeze(recent)
+  return recent
 }
 
 /** Receipts accompanying a start or an automatic return, keyed by the committed action that produced them. */
