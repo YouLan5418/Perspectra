@@ -511,7 +511,7 @@ export class ActivitiesRuntime {
     }
     return { evaluations, met, error }
   }
-  async apply(request: ActivityRequest): Promise<boolean> {
+  async apply(request: ActivityRequest, onQuickStart?: () => void): Promise<boolean> {
     const entry =
       request.activityKey !== undefined
         ? this.#entries.get(request.activityKey)
@@ -521,7 +521,7 @@ export class ActivitiesRuntime {
             ? this.#entries.values().next().value
             : undefined
     if (!entry) throw new TypeError('请选择已声明的活动')
-    return entry.apply(request)
+    return entry.apply(request, undefined, false, onQuickStart)
   }
   async escape(): Promise<void> {
     await this.#selected()?.escape()

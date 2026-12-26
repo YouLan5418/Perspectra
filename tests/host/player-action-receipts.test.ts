@@ -54,12 +54,13 @@ async function fixture(mode: 'normal' | 'throw' | 'quick' = 'normal') {
     manifest.assetFiles.push('scripts/activity.js')
   }
   writeFileSync(source, JSON.stringify(manifest))
+  const send = vi.fn(async () => ({ decision: 'abstain' as const }))
   const runtime = await WorldHostRuntime.create({
     packPath,
     dataDirectory,
     models: fakeModels('http://127.0.0.1:1/api/chat', 'openai', 'unused'),
     plugins: {
-      llm: { id: 'silent', version: '1', open: async () => ({ send: async () => ({ decision: 'abstain' }) }) },
+      llm: { id: 'silent', version: '1', open: async () => ({ send }) },
     },
   })
   dispose.push(() => runtime.close())
@@ -85,7 +86,7 @@ async function fixture(mode: 'normal' | 'throw' | 'quick' = 'normal') {
       store.close()
     }
   }
-  return { runtime, ui, view, option, buy, events }
+  return { runtime, ui, view, option, buy, events, send }
 }
 
 it('returns the same partial receipt over HTTP, result lookup and same-id retry after a later plugin exception', async () => {
@@ -147,6 +148,24 @@ it('reports a partial action identically on Carrier result and query without ret
   expect(status).toMatchObject(expected)
   expect(JSON.stringify([result, status])).not.toMatch(/purchase failed|我要买一个/)
 }, 15000)
+
+it('returns a durable speech result without activating the cast again in a fresh front-end session', async () => {
+  const { runtime, ui, events, send } = await fixture()
+  const request = frontendActionRequest({
+    requestId: 'req:retry',
+    actionId: 'act:replay',
+    operation: 'speak',
+    payload: line,
+  })
+  await ui.perform(request)
+  const before = send.mock.calls.length
+  expect(before).toBeGreaterThan(0)
+  const fresh = new FrontendActions(runtime)
+  const reply = await fresh.perform(request)
+  expect(events().filter(e => e.eventType === 'character.speak')).toHaveLength(1)
+  expect(send.mock.calls.length).toBe(before)
+  expect(reply).toMatchObject({ actionReceipt: { committed: true, steps: [speech] } })
+})
 
 it('reports a completed move followed by a normally refused whisper as separate outcomes', async () => {
   const { ui, view, events } = await fixture()

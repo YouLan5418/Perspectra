@@ -30,6 +30,7 @@ import {
   type HostAction,
   type HostState,
   type PlayerLine,
+  type PlayerInputProgress,
 } from './http-server.ts'
 import type { WorldHostOptions, WorldHostCore } from './world-runtime.ts'
 import { ExternalTurnNotAdmitted, type ExternalCharacterControl } from './external-character-control.ts'
@@ -183,7 +184,7 @@ export class TailRoundRuntime {
     await this.#applyBoardAction(occurrenceId, 'read')
     return this.knownNotices().find(post => post.occurrenceId === occurrenceId)!
   }
-  async #applyBoardAction(occurrenceId: string, operation: BoardOperation, onCommitted?: () => void) {
+  async #applyBoardAction(occurrenceId: string, operation: BoardOperation, onCommitted?: PlayerInputProgress) {
     const host = this.#noticeHost(),
       previous = this.#selection
     this.#begin()
@@ -458,7 +459,11 @@ export class TailRoundRuntime {
       gameplayDigests,
     })
   }
-  async #run(input: TailRecord['input'], idempotencyKey?: string, onCommitted?: () => void): Promise<HostState> {
+  async #run(
+    input: TailRecord['input'],
+    idempotencyKey?: string,
+    onCommitted?: PlayerInputProgress,
+  ): Promise<HostState> {
     this.#begin()
     this.#runtime.holdCognition()
     const finishInput = this.#runtime.beginPlayerInput()
@@ -478,10 +483,11 @@ export class TailRoundRuntime {
         : undefined
       unused = snapshot
       const before = snapshot ?? (await this.#runtime.settleRound())
-      const committed = () => {
+      const committed: PlayerInputProgress = () => {
         unused = undefined
         onCommitted?.()
       }
+      if (onCommitted?.step) committed.step = onCommitted.step
       this.#runtime.beginRoundRandom()
       const pacingOff = !this.#runtime.pacingEnabled
       const result =
@@ -583,7 +589,7 @@ export class TailRoundRuntime {
     return this.state()
   }
 
-  async submit(text: string, idempotencyKey?: string, onCommitted?: () => void): Promise<HostState> {
+  async submit(text: string, idempotencyKey?: string, onCommitted?: PlayerInputProgress): Promise<HostState> {
     if (this.#busy || this.#interrupting) await this.#interruptIfBusy(true)
     await this.#run({ text }, idempotencyKey, onCommitted)
     return this.state()
@@ -593,7 +599,7 @@ export class TailRoundRuntime {
     action: HostAction,
     line?: PlayerLine,
     idempotencyKey?: string,
-    onCommitted?: () => void,
+    onCommitted?: PlayerInputProgress,
   ): Promise<HostState> {
     const board = boardCommand(action, line)
     if (board) {
@@ -636,7 +642,7 @@ export class TailRoundRuntime {
           revision: 0,
           operation,
           parameters: {},
-          requestId: randomUUID(),
+          requestId: idempotencyKey ?? randomUUID(),
         },
         onCommitted,
       )
@@ -679,14 +685,14 @@ export class TailRoundRuntime {
           revision: operation === 'start' ? 0 : Number(current.revision),
           operation,
           parameters: (startParameters as WorldJsonObject | undefined) ?? {},
-          requestId: randomUUID(),
+          requestId: idempotencyKey ?? randomUUID(),
         },
         onCommitted,
       )
     }
     return this.submit(actionText(action), idempotencyKey, onCommitted)
   }
-  async activityAction(activity: ActivityRequest, onCommitted?: () => void): Promise<HostState> {
+  async activityAction(activity: ActivityRequest, onCommitted?: PlayerInputProgress): Promise<HostState> {
     await this.#run({ activity: structuredClone(activity) }, undefined, onCommitted)
     return this.state()
   }

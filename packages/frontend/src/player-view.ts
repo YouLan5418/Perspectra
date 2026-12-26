@@ -32,6 +32,18 @@ export type PlayerPluginControl = {
   | { readonly kind: 'boolean'; readonly value: boolean }
   | { readonly kind: 'select'; readonly value: string; readonly options: readonly { value: string; label: string }[] }
 )
+export interface PlayerActionStep {
+  readonly kind: 'speech' | 'action'
+  readonly status: 'committed' | 'rejected' | 'unknown' | 'not_attempted'
+}
+
+/** In execution order. A failed request can include committed steps; never replay an unknown step. */
+export interface PlayerActionReceipt {
+  readonly actionId: string
+  readonly committed: boolean
+  readonly steps: readonly PlayerActionStep[]
+}
+
 export interface PlayerView {
   readonly externalCapabilityNotice?: string
   activityStage?: (import('@perspectra/sdk/contracts').ActivityStageView & { readonly moduleId: string }) | null
@@ -69,6 +81,8 @@ export interface PlayerView {
   canInterrupt?: boolean
   /** Only the current input's committed ID, while NPC follow-up can be interrupted. No world metadata. */
   inputProgress?: { actionId: string; committed: true } | null
+  /** Snapshot of the current player submission or of this POST's result. */
+  actionReceipt?: PlayerActionReceipt | null
   /** In-scene roles currently forming a response; off-scene roles are never listed. */
   responders?: string[]
   expression?: { speech: 'free' | 'none' | 'choices'; speechChoices: string[]; narration: boolean }
@@ -182,6 +196,7 @@ export const PLAYER_VIEW_PATCH_FIELDS = [
   'status',
   'canInterrupt',
   'inputProgress',
+  'actionReceipt',
   'responders',
   'expression',
   'actions',

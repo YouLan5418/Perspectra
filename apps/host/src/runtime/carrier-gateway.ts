@@ -236,9 +236,19 @@ export async function startCarrierGateway(
     const result = frontend.actionResult(internalId(inputId))
     switch (result.state) {
       case 'complete':
-        return { state: result.state, committed: result.committed, reply: { status: result.reply.status } }
+        return {
+          state: result.state,
+          committed: result.committed,
+          ...(result.steps && { steps: result.steps }),
+          reply: { status: result.reply.status },
+        }
       case 'failed':
-        return { state: result.state, committed: result.committed, failure: { retryable: result.failure.retryable } }
+        return {
+          state: result.state,
+          committed: result.committed,
+          ...(result.steps && { steps: result.steps }),
+          failure: { retryable: result.failure.retryable },
+        }
       default:
         return result
     }

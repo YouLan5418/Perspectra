@@ -181,6 +181,7 @@ import {
   type HostRuntime,
   type HostState,
   type PlayerLine,
+  type PlayerInputProgress,
 } from './http-server.ts'
 import {
   activityTransitionReceipts,
@@ -1653,7 +1654,7 @@ export class WorldHostCore implements HostRuntime {
    * One player turn. A caller that is retrying an input the world already recorded passes that input's own
    * key: the store is idempotent by key, so the retry completes the queued input instead of adding another.
    */
-  async submit(text: string, idempotencyKey?: string, onCommitted?: () => void): Promise<HostState> {
+  async submit(text: string, idempotencyKey?: string, onCommitted?: PlayerInputProgress): Promise<HostState> {
     return this.turn([text], idempotencyKey, onCommitted)
   }
 
@@ -1664,10 +1665,18 @@ export class WorldHostCore implements HostRuntime {
    * committed still gets its reactions. No inputs is waiting: the round passes, then those who act on their
    * own get their turn.
    */
-  async turn(inputs: readonly string[], idempotencyKey?: string, onCommitted?: () => void): Promise<HostState> {
+  async turn(
+    inputs: readonly string[],
+    idempotencyKey?: string,
+    onCommitted?: PlayerInputProgress,
+  ): Promise<HostState> {
     return WorldStore.withEventReadCache(() => this.#turn(inputs, idempotencyKey, onCommitted))
   }
-  async #turn(inputs: readonly string[], idempotencyKey?: string, onCommitted?: () => void): Promise<HostState> {
+  async #turn(
+    inputs: readonly string[],
+    idempotencyKey?: string,
+    onCommitted?: PlayerInputProgress,
+  ): Promise<HostState> {
     if (this.#externalIdleAbort) await this.#preemptExternalIdle()
     if (this.#busy || this.#escaping || this.#closing) throw new HostBusyError('请等待当前行动完成。')
     if (this.#paused) {
@@ -1701,16 +1710,40 @@ export class WorldHostCore implements HostRuntime {
       let speechListeners: readonly string[] = []
       let operationResponders: readonly string[] | undefined
       const notices: string[] = []
+      let committed = false
+      let stepHead = this.#rootBeforeSeq
+      const recordHead = () => {
+        stepHead = this.#refreshStore.head(this.#address).headSeq
+        if (!committed && stepHead > this.#rootBeforeSeq) {
+          committed = true
+          onCommitted?.()
+        }
+      }
+      if (!inputs.length) {
+        recordHead()
+        onCommitted?.step?.(0, committed ? 'committed' : 'rejected')
+      }
       for (const [index, text] of inputs.entries()) {
+        const key = inputs.length === 1 ? base : `${base}:${index}`
         let outcome: InputOutcome
+        onCommitted?.step?.(index, 'unknown')
         try {
-          outcome = await this.#commitInput(text, inputs.length === 1 ? base : `${base}:${index}`, inActivity)
+          outcome = await this.#commitInput(text, key, inActivity)
         } catch (error: unknown) {
-          // A rule refusing a later input ends the turn here; the first input's refusal stays an error.
-          if (index === 0 || !(error instanceof TypeError || error instanceof RangeError)) throw error
+          const refused = error instanceof TypeError || error instanceof RangeError
+          const actual = await this.#committedInput(key, text, inActivity, stepHead)
+          const status = actual ?? (refused ? 'rejected' : 'unknown')
+          onCommitted?.step?.(index, status)
+          if (actual !== undefined) recordHead()
+          if (status === 'committed' || (committed && !refused))
+            this.#notice = '本轮已有步骤提交，请查看结果，不要整次重发。'
+          // A rule refusal can stop a composite turn. Never hide a failure after a commit.
+          if (index === 0 || !refused || actual !== undefined) throw error
           notices.push(error.message)
           break
         }
+        onCommitted?.step?.(index, outcome.accepted ? 'committed' : 'rejected')
+        recordHead()
         if (outcome.accepted) this.#clockWindowStart = this.#rootBeforeSeq
         react ||= outcome.react
         if (outcome.react && inputs.length === 1 && this.#generated?.responders && text.startsWith('/act interact ')) {
@@ -1722,8 +1755,6 @@ export class WorldHostCore implements HostRuntime {
         if (outcome.notice !== undefined) notices.push(outcome.notice)
         if (!outcome.accepted) break
       }
-      const committed = (await this.#application.head(this.#address)).headSeq > this.#rootBeforeSeq
-      if (committed) onCommitted?.()
       this.#cycleSettlementEnabled = committed || !inputs.length
       if (react) {
         await this.#refresh()
@@ -1751,6 +1782,36 @@ export class WorldHostCore implements HostRuntime {
       }
     }
     return this.state()
+  }
+
+  /** An exception can follow the SQLite commit but precede completion of the inbox job.
+   * Match this exact transaction or player round, never an unrelated advance of the world head. */
+  async #committedInput(key: string, text: string, inActivity: boolean, afterSeq: number) {
+    const store = this.#refreshStore
+    const head = store.head(this.#address).headSeq
+    if (head <= afterSeq) return
+    const route = text.startsWith('/message ')
+      ? 'message:'
+      : inActivity
+        ? 'activity-world:'
+        : text.startsWith('/status ')
+          ? 'status:'
+          : undefined
+    if (route) {
+      const tx = brandId(route + key, 'TransactionId')
+      const record = store.committedRound(this.#address, tx)
+      if (!record || record.headSeq <= afterSeq) return
+      const status = store.readRoundAuthority(this.#address, tx)?.authority.status
+      return status === 'accepted' ? 'committed' : status === 'rejected' ? 'rejected' : undefined
+    }
+    const round = await this.#application.roundStatus(this.#address, { idempotencyKey: key })
+    if (!round) return
+    for (const event of store.readEventsRange(this.#address, afterSeq, head, ['action.resolved'])) {
+      const data = event.data as WorldJsonObject
+      if (data.roundId === round.roundId && data.actorId === this.#playerId && data.sourceRole === 'player')
+        return data.accepted === true ? 'committed' : 'rejected'
+    }
+    return undefined
   }
 
   /** Commits one input without letting anyone react. `accepted` is false when the world refused or never took it. */
@@ -2019,10 +2080,10 @@ export class WorldHostCore implements HostRuntime {
     this.#finishWork = undefined
     this.#scheduleExternalIdle()
   }
-  async activityAction(request: ActivityRequest, onCommitted?: () => void): Promise<HostState> {
+  async activityAction(request: ActivityRequest, onCommitted?: PlayerInputProgress): Promise<HostState> {
     return WorldStore.withEventReadCache(() => this.#activityAction(request, onCommitted))
   }
-  async #activityAction(request: ActivityRequest, onCommitted?: () => void): Promise<HostState> {
+  async #activityAction(request: ActivityRequest, onCommitted?: PlayerInputProgress): Promise<HostState> {
     if (this.#externalIdleAbort) await this.#preemptExternalIdle()
     if (this.#busy || this.#escaping || this.#closing) throw new HostBusyError('请等待当前处理完成，或使用逃生按钮。')
     if (this.#paused) throw new TypeError('请先恢复 NPC，或使用逃生按钮。')
@@ -2032,10 +2093,39 @@ export class WorldHostCore implements HostRuntime {
     try {
       this.#rootBeforeSeq = (await this.#application.head(this.#address)).headSeq
       await this.#application.yieldWriter(this.#address)
-      const changed = await this.#gameplay.activity.apply(request)
+      let index = 0
+      onCommitted?.step?.(index, 'unknown')
+      let changed: boolean
+      try {
+        changed = await this.#gameplay.activity.apply(request, () => {
+          onCommitted?.step?.(index, 'committed')
+          index++
+          onCommitted?.step?.(index, 'unknown')
+        })
+      } catch (error) {
+        const updates = this.#refreshStore.readEventsRange(
+          this.#address,
+          this.#rootBeforeSeq,
+          this.#refreshStore.head(this.#address).headSeq,
+          ['activity.updated'],
+        )
+        const has = (id: string) => updates.some(event => (event.data as WorldJsonObject).requestId === id)
+        const started = has(request.requestId + ':start')
+        const applied = has(request.requestId)
+        if (started) onCommitted?.step?.(0, 'committed')
+        if (applied) onCommitted?.step?.(index, 'committed')
+        else if ((!started || index > 0) && (error instanceof TypeError || error instanceof RangeError))
+          onCommitted?.step?.(index, 'rejected')
+        if (started || applied) {
+          onCommitted?.()
+          this.#notice = '已有游戏操作提交，请查看结果，不要整次重发。'
+        }
+        throw error
+      }
       const committed = (await this.#application.head(this.#address)).headSeq > this.#rootBeforeSeq
       this.#cycleSettlementEnabled = changed && committed
       this.#retryClockOnly = changed && !committed && request.operation === 'retry'
+      onCommitted?.step?.(index, 'committed')
       if (committed) onCommitted?.()
       this.#notice = changed ? '游戏操作已提交。' : '已返回原提交结果，没有再次执行。'
       if (changed) {
@@ -2274,7 +2364,7 @@ export class WorldHostCore implements HostRuntime {
     occurrenceId: string,
     operation: BoardOperation,
     beforeCommit?: () => void,
-    onCommitted?: () => void,
+    onCommitted?: PlayerInputProgress,
   ) {
     if (this.#externalIdleAbort) await this.#preemptExternalIdle()
     if (this.#busy || this.#closing || this.#paused || this.#savingNode || this.#escaping)
@@ -2285,6 +2375,7 @@ export class WorldHostCore implements HostRuntime {
     this.#occupyHost()
     try {
       await this.#application.yieldWriter(this.#address)
+      onCommitted?.step?.(0, 'unknown')
       await this.#worldEvents.applyBoardAction(
         resolve(this.#dataDirectory, 'world.sqlite'),
         this.#playerId,
@@ -2292,6 +2383,7 @@ export class WorldHostCore implements HostRuntime {
         operation,
         beforeCommit,
       )
+      onCommitted?.step?.(0, 'committed')
       onCommitted?.()
       this.#error = false
       this.#notice = operation === 'read' ? '已查看告示。' : operation === 'enroll' ? '已报名。' : '已放弃报名。'
@@ -2517,7 +2609,7 @@ export class WorldHostCore implements HostRuntime {
     action: HostAction,
     _line?: PlayerLine,
     idempotencyKey?: string,
-    onCommitted?: () => void,
+    onCommitted?: PlayerInputProgress,
   ): Promise<HostState> {
     const board = boardCommand(action, _line)
     if (board) {
@@ -2532,7 +2624,7 @@ export class WorldHostCore implements HostRuntime {
     const handoff = handoffRequest(action, idempotencyKey)
     if (handoff) {
       if (_line) throw new TypeError('接力不能附带发言')
-      return this.activityAction(handoff)
+      return this.activityAction(handoff, onCommitted)
     }
     if (isWait(action)) return this.turn([], idempotencyKey, onCommitted)
     if (
@@ -2545,14 +2637,17 @@ export class WorldHostCore implements HostRuntime {
         ?.find(view => view.activityKey === action.parameters.activityKey)
       if (!current || !(current.quickOperations as WorldJsonObject[] | undefined)?.some(op => op.id === operation))
         throw new TypeError('活动入口已失效，请刷新')
-      return this.activityAction({
-        activityKey: String(current.activityKey),
-        activityId: null,
-        revision: 0,
-        operation,
-        parameters: {},
-        requestId: randomUUID(),
-      })
+      return this.activityAction(
+        {
+          activityKey: String(current.activityKey),
+          activityId: null,
+          revision: 0,
+          operation,
+          parameters: {},
+          requestId: idempotencyKey ?? randomUUID(),
+        },
+        onCommitted,
+      )
     }
     if (
       action.actionType === 'interact' &&
@@ -2585,14 +2680,17 @@ export class WorldHostCore implements HostRuntime {
         (!startParameters || typeof startParameters !== 'object' || Array.isArray(startParameters))
       )
         throw new TypeError('开始参数无效')
-      return this.activityAction({
-        activityKey: String(current.activityKey),
-        activityId: operation === 'start' ? null : String(current.id),
-        revision: operation === 'start' ? 0 : Number(current.revision),
-        operation,
-        parameters: (startParameters as WorldJsonObject | undefined) ?? {},
-        requestId: randomUUID(),
-      })
+      return this.activityAction(
+        {
+          activityKey: String(current.activityKey),
+          activityId: operation === 'start' ? null : String(current.id),
+          revision: operation === 'start' ? 0 : Number(current.revision),
+          operation,
+          parameters: (startParameters as WorldJsonObject | undefined) ?? {},
+          requestId: idempotencyKey ?? randomUUID(),
+        },
+        onCommitted,
+      )
     }
     return this.submit(actionText(action), idempotencyKey, onCommitted)
   }

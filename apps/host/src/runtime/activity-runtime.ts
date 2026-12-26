@@ -1348,6 +1348,7 @@ export class ActivityRuntime {
     request: ActivityRequest,
     auto?: { notice?: string; sceneNotice?: string },
     quiet = false,
+    onQuickStart?: () => void,
   ): Promise<boolean> {
     if (request.activityId === null && this.#rules.operations.some(op => op.quick && op.id === request.operation)) {
       // Two ordinary commits: a management start, then the counted operation. A retry reuses both request IDs.
@@ -1355,6 +1356,7 @@ export class ActivityRuntime {
       if (request.revision !== 0 || Object.keys(request.parameters).length) throw new TypeError('快捷操作请求已失效')
       const startId = request.requestId + ':start'
       const startedNow = await this.apply({ ...request, operation: 'start', requestId: startId }, undefined, true)
+      onQuickStart?.()
       const store = new WorldStore(this.worldPath)
       let started: ActivityState
       try {
