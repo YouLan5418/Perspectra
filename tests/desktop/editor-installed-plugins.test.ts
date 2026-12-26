@@ -106,3 +106,14 @@ it('accepts an explicit CLI installation for editor export and preserves the unc
   expect(accepted.status, accepted.stderr).toBe(0)
   expect(JSON.parse(accepted.stdout)).toMatchObject({ directory: target })
 }, 30_000)
+
+it.each(['event-candidates', 'activity-pages', 'knowledge-fields', 'tests-book', 'autonomy'])(
+  'keeps the host installation in the %s editor catalog and forgets it after revocation',
+  async operation => {
+    const result = await command({ operation })
+    expect(result.status, JSON.stringify(result.body).slice(0, 140)).toBe(200)
+    await configure(false)
+    const rejected = await command({ operation, hostPlugins: plugins() })
+    expect(rejected).toMatchObject({ status: 400, body: { error: expect.stringContaining('studio-rule') } })
+  },
+)
