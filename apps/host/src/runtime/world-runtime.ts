@@ -1277,7 +1277,7 @@ export class WorldHostCore implements HostRuntime {
             : {}),
           rollDice: expression => {
             if (!runtime.#dice) throw new TypeError('当前组合没有骰子机制')
-            return runtime.#dice.roll(expression, () => runtime.#gameplay.activity!.drawRandom())
+            return runtime.#dice.roll(expression, runtime.#drawRandom)
           },
         })
         runtime.#gameplay.native = native
@@ -1316,6 +1316,7 @@ export class WorldHostCore implements HostRuntime {
                 activitySource?.eventTables.includes(key)
                   ? (actor, through) => runtime.#worldEvents?.witnessedRules(actor, through) ?? []
                   : undefined,
+              runtime.#drawRandom,
             )
       runtime.#gameplay.activity =
         activityRuntime === undefined
@@ -1338,6 +1339,7 @@ export class WorldHostCore implements HostRuntime {
           runtime.#pacing.worldEvents?.length)
           ? new PacingRuntime({
               mechanism: runtime.#pacing,
+              drawRandom: runtime.#drawRandom,
               worldPath: resolve(runtime.#dataDirectory, 'world.sqlite'),
               address: runtime.#address,
               playerId: String(runtime.#playerId),
@@ -2480,9 +2482,18 @@ export class WorldHostCore implements HostRuntime {
       store.close()
     }
   }
+  // Native operations, activity initialization and pacing share one ordered sequence of draws,
+  // even when the pack declares no foreground activities.
+  #draws: number[] = []
+  #replay: readonly number[] = []
+  readonly #drawRandom = () => {
+    const value = this.#replay[this.#draws.length] ?? Math.random()
+    this.#draws.push(value)
+    return value
+  }
   beginRoundRandom(values?: readonly number[]): void {
-    this.#gameplay.activity?.beginRoundRandom(values)
-    this.#gameplay.pacing?.beginRoundRandom(values)
+    this.#draws = []
+    this.#replay = values ?? []
   }
   get pacingEnabled(): boolean {
     return this.#pacingEnabled
@@ -2501,7 +2512,7 @@ export class WorldHostCore implements HostRuntime {
     return this.#gameplay.pacing?.lastDecision ?? null
   }
   roundRandom(): number[] {
-    return this.#gameplay.activity?.roundRandom() ?? this.#gameplay.pacing?.roundRandom() ?? []
+    return [...this.#draws]
   }
   holdCognition(): void {
     clearTimeout(this.#prepareTimer)

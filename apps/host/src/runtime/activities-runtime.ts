@@ -51,6 +51,7 @@ export class ActivitiesRuntime {
     readonly mechanism: ActivitiesInstance,
     private readonly ownerId: string,
     private readonly isCoreError: (error: unknown) => boolean,
+    private readonly drawRandom: () => number,
   ) {}
   static open(
     mechanism: ActivitiesInstance,
@@ -65,16 +66,26 @@ export class ActivitiesRuntime {
     isCoreError: (error: unknown) => boolean = () => false,
     native?: import('../gameplay/gameplay-runtime.ts').GameplayRuntime,
     eventReader?: (key: string) => ((actor: string, through: number) => string[]) | undefined,
+    drawRandom: () => number = () => Math.random(),
   ): ActivitiesRuntime | undefined {
     if (!mechanism.entries.length) return undefined
-    const catalog = new ActivitiesRuntime(worldPath, address, playerId, coreRules, mechanism, ownerId, isCoreError)
+    const catalog = new ActivitiesRuntime(
+      worldPath,
+      address,
+      playerId,
+      coreRules,
+      mechanism,
+      ownerId,
+      isCoreError,
+      drawRandom,
+    )
     for (const entry of mechanism.entries) {
       if (catalog.#entries.has(entry.key)) throw new TypeError('重复的活动标识：' + entry.key)
       const witnessed = eventReader?.(entry.key)
       const activity = new ActivityRuntime(entry, worldPath, address, playerId, entry.key, status, coreRules, {
         ...(witnessed ? { witnessed } : {}),
         ...(native ? { native } : {}),
-        randomSource: () => catalog.#nextRandom(),
+        randomSource: drawRandom,
         readCurrent: () => catalog.#current(entry.key),
         lookup: key => catalog.#entries.get(key),
         signal: catalog.signal,
@@ -363,34 +374,11 @@ export class ActivitiesRuntime {
         : {}),
     }))
   }
-  // One recorded sequence per round, so regenerating replays the tie-break, every initialize and every dice roll in order.
-  #randomValues: number[] = []
-  #randomReplay: readonly number[] | undefined
-  #randomCursor = 0
-  beginRoundRandom(values?: readonly number[]): void {
-    this.#randomValues = []
-    this.#randomReplay = values
-    this.#randomCursor = 0
-  }
-  roundRandom(): number[] {
-    return [...this.#randomValues]
-  }
-  /** Replays the recorded draws in order; once they run out (a regenerated round rolling more), draws fresh. */
-  #nextRandom(): number {
-    const value = this.#randomReplay?.[this.#randomCursor] ?? Math.random()
-    this.#randomCursor++
-    this.#randomValues.push(value)
-    return value
-  }
   /** After a player round, lend only eligible candidates to the selection mechanism and start at most one.
    * Random draws stay in the existing round record. Returns whether a start was committed. */
   async autoStart(): Promise<boolean> {
     const met = this.autoStartCandidates()
     return met.length ? this.startChosen(met) : false
-  }
-  /** One recorded draw of this round, for a mechanism that decides alongside the activities. */
-  drawRandom(): number {
-    return this.#nextRandom()
   }
   /** The activities whose author conditions all hold now. A failing hook throws after recording its evaluation. */
   autoStartCandidates(snapshot?: ActivityWorld, onWarning?: (error: Error) => void): readonly AutoStartCandidate[] {
@@ -415,7 +403,7 @@ export class ActivitiesRuntime {
         met.map(candidate => ({ key: candidate.key, conditions: candidate.conditions })),
         () => {
           if (!active) throw new Error('Activity random capability has ended')
-          return this.#nextRandom()
+          return this.drawRandom()
         },
       )
     } finally {

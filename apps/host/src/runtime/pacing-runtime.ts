@@ -20,9 +20,6 @@ export class PacingRuntime {
   #lastDecision: WorldJsonObject | null = null
   readonly #decisions: InspectedPacingDecision[] = []
   readonly #managedEvents: readonly string[]
-  #randomValues: number[] = []
-  #randomReplay: readonly number[] | undefined
-  #randomCursor = 0
   readonly #legacyCountAtOccurrence = new Map<number, number>()
   constructor(
     private readonly world: {
@@ -31,6 +28,7 @@ export class PacingRuntime {
       readonly address: WorldAddress
       readonly playerId: string
       readonly activities: ActivitiesRuntime | undefined
+      readonly drawRandom: () => number
       readonly status: StatusRuntime | undefined
       readonly nativeTruth?: ((events: ActivityWorld['events']) => StatusTruth) | undefined
     },
@@ -47,23 +45,6 @@ export class PacingRuntime {
       managedEvents: [...this.#managedEvents],
       decisions: structuredClone(this.#decisions),
     }
-  }
-  /** A world with beats but no activities records its own draws in the round. */
-  beginRoundRandom(values?: readonly number[]): void {
-    this.#randomValues = []
-    this.#randomReplay = values
-    this.#randomCursor = 0
-  }
-  roundRandom(): number[] {
-    return [...this.#randomValues]
-  }
-  #draw(): number {
-    if (this.world.activities) return this.world.activities.drawRandom()
-    // Same as the activities' draws: the recorded prefix, then fresh draws.
-    const value = this.#randomReplay?.[this.#randomCursor] ?? Math.random()
-    this.#randomCursor++
-    this.#randomValues.push(value)
-    return value
   }
   #input(world: ActivityWorld): PacingBeatInput {
     const places: Record<string, string | null> = {}
@@ -192,7 +173,7 @@ export class PacingRuntime {
       let active = true
       const random = () => {
         if (!active) throw new Error('Pacing random capability has ended')
-        return this.#draw()
+        return this.world.drawRandom()
       }
       let choice: PacingChoice
       try {
@@ -244,7 +225,7 @@ export class PacingRuntime {
       const result = parseBeatResult(
         mechanism.apply(beatId, input, () => {
           if (!active) throw new Error('Pacing random capability has ended')
-          return this.#draw()
+          return this.world.drawRandom()
         }),
         beatStimulusTargets(world.manifest, world.events, playerId),
         playerId,
