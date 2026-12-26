@@ -12,7 +12,7 @@ import type {
   MemoryRequest,
 } from '@perspectra/sdk'
 import { CharacterPresetError } from '@perspectra/core'
-import { withTurnDispatch, characterTurnCall, type ChatCall } from '@perspectra/providers/chat'
+import { withTurnDispatch, characterTurnCall, type ChatCall, type ToolFallbackTrial } from '@perspectra/providers/chat'
 import { decideWithFormatRetry } from './decision-format.ts'
 import {
   callPluginForValue,
@@ -52,13 +52,15 @@ export async function runDecision(
   request: CharacterTurnRequest,
   signal: AbortSignal,
   reserveFormatRetry?: (reason?: 'protocol') => boolean,
+  trial?: ToolFallbackTrial,
 ): Promise<unknown> {
   const { llm, memory } = parts
   const characterId = String((request.context.character as WorldJsonObject).characterId)
   let prepared: ChatCall
   try {
+    const prepare = () => llm.prepare!(characterId, request, signal)
     prepared = llm.prepare
-      ? ((await llm.prepare(characterId, request, signal)) as ChatCall)
+      ? ((await (trial ? trial.prepare(prepare) : prepare())) as ChatCall)
       : characterTurnCall(request)
   } catch (error) {
     signal.throwIfAborted()
@@ -75,6 +77,7 @@ export async function runDecision(
   const simulated = parts.simulate(request)
   // This marker stays outside the plugin boundary. No model output can request a protocol retry.
   const retryProtocol = Symbol()
+  let next: ToolFallbackTrial | undefined
   // Preset output rules clean up model text. A scripted line is the author's exact text, which activity hooks
   // check verbatim on publication, so it bypasses them.
   const decide = async (call: ChatCall) => {
@@ -87,18 +90,18 @@ export async function runDecision(
       return (await llm.send(characterId, call, request, owner)) as WorldJsonValue
     }
     const send = () => (parts.offsceneSend ? parts.offsceneSend(call, dispatch) : dispatch(signal))
-    let retry = false
-    const fallback = () => {
+    const fallback = (candidate: ToolFallbackTrial) => {
       parts.checkPrepared?.()
-      retry = reserveFormatRetry?.('protocol') === true
-      return retry
+      if (reserveFormatRetry?.('protocol') !== true) return false
+      next = candidate
+      return true
     }
     const result = await dispatchBudget.run(parts.spendCall, () =>
       withTurnDispatch(signal, parts.checkPrepared, send, call.toolProtocolMode ? fallback : undefined, () =>
         dispatchBudget.getStore()?.(),
       ),
     )
-    if (retry) throw retryProtocol
+    if (next) throw retryProtocol
     return result
   }
   let raw
@@ -113,14 +116,15 @@ export async function runDecision(
         : undefined,
     )
   } catch (error) {
-    if (error !== retryProtocol) throw error
+    if (error !== retryProtocol || !next) throw error
     signal.throwIfAborted()
-    return runDecision(parts, request, signal, reserveFormatRetry)
+    return runDecision(parts, request, signal, reserveFormatRetry, next)
   }
   parts.checkPrepared?.()
   parts.trace(characterId, request, simulated === undefined ? 'model' : 'script', raw)
   memory?.recordDecision?.(request, raw)
   signal.throwIfAborted()
+  if (simulated === undefined) trial?.accept()
   return raw
 }
 

@@ -147,19 +147,27 @@ function decisionWindow(message: ChatMessage | undefined, closed?: string) {
   return { ...message, content: JSON.stringify({ ...request, context }) }
 }
 
+// A candidate belongs to one recursive decision attempt. The Host confirms
+// it only after validation, including any permitted format repair.
+export interface ToolFallbackTrial {
+  prepare<T>(load: () => Promise<T>): Promise<T>
+  accept(): void
+}
+
 // WorldInstanceScope creates a fresh cancellation signal for every plugin call.
 // Keep that signal for HTTP cancellation, and use the parent only for transcript identity.
 const dispatch = new AsyncLocalStorage<{
   signal: AbortSignal
   check: (() => void) | undefined
-  reserveFallback: (() => boolean) | undefined
+  candidate?: ToolProtocolMode
+  reserveFallback: ((trial: ToolFallbackTrial) => boolean) | undefined
   beforeRetry: (() => void) | undefined
 }>()
 export function withTurnDispatch<T>(
   signal: AbortSignal,
   check: (() => void) | undefined,
   send: () => Promise<T>,
-  reserveFallback?: () => boolean,
+  reserveFallback?: (trial: ToolFallbackTrial) => boolean,
   beforeRetry?: () => void,
 ) {
   return dispatch.run({ signal, check, reserveFallback, beforeRetry }, send)
@@ -167,8 +175,17 @@ export function withTurnDispatch<T>(
 export function beforeTransportRetry() {
   dispatch.getStore()?.beforeRetry?.()
 }
-export function reserveToolFallback() {
-  return dispatch.getStore()?.reserveFallback?.() === true
+export function fallbackCandidate() {
+  return dispatch.getStore()?.candidate
+}
+export function reserveToolFallback(candidate: ToolProtocolMode, accept: () => void) {
+  const active = dispatch.getStore()
+  return (
+    active?.reserveFallback?.({
+      prepare: load => dispatch.run({ ...active, candidate }, load),
+      accept,
+    }) === true
+  )
 }
 const turns = new WeakMap<AbortSignal, Transcript>()
 export function completeTurnTools(
