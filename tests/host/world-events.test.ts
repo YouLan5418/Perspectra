@@ -2157,6 +2157,9 @@ it.each(['pause', 'throw'])(
       expect(entered).toBe(true)
       expect(f.stub.calls).toHaveLength(0)
       expect(wakeTransitions(f)).toEqual(['claimed', 'pending'])
+      const current = await f.runtime.state()
+      expect(current.busy).toBe(false)
+      expect(current.debug.headSeq).toBe(f.history().events.at(-1)!.seq)
     } finally {
       guard.mockRestore()
     }
