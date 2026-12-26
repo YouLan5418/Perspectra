@@ -164,6 +164,30 @@ it('accepts a first empty prefix, then rejects changes, withdrawal, a future pre
   expect(first.archive).toEqual(before)
 })
 
+it.each([0, 1])('defers missing episode assignments until the next addition (covered=%i)', async covered => {
+  const { build, calls, payload } = fixture()
+  const prior = [claim(1, 'east', '东站检修。'), claim(2, 'west', '西站营业。')]
+  const legacy = structuredClone(object((await build(2, prior)).archive))
+  legacy.episodes = rows(legacy.episodes).slice(0, covered)
+  legacy.observations = rows(legacy.observations).slice(0, covered)
+  validateUnits(legacy)
+  calls.length = 0
+  const same = await build(2, prior, legacy)
+  const advanced = await build(3, prior, same.archive)
+  expect(calls).toEqual([])
+  expect(object(advanced.archive).episodes).toEqual(legacy.episodes)
+  const next = await build(4, [...prior, claim(4, 'pool', '泳池关门。')], advanced.archive)
+  expect(ids(payload('group').newAtoms)).toEqual([atom(1), atom(2), atom(4)].slice(covered))
+  expect(payload('consolidate').newAtomIds).toEqual([atom(4)])
+  const archive = object(next.archive)
+  expect(rows(archive.episodes).map(e => e.eventAtomIds)).toEqual([[atom(1)], [atom(2)], [atom(4)]])
+  expect(rows(archive.observations).map(o => o.supportingAtomIds)).toEqual([
+    ...rows(legacy.observations).map(o => o.supportingAtomIds),
+    [atom(4)],
+  ])
+  validateUnits(archive)
+})
+
 it('limits updates to related evidence while preserving old counter-evidence, unrelated IDs and constant input cost', async () => {
   const { build, calls, reply, payload } = fixture()
   const measurements: string[][] = []
@@ -206,7 +230,11 @@ it('limits updates to related evidence while preserving old counter-evidence, un
     expect(ids(grouped.existingEpisodes)).not.toContain('episode:3')
     expect(ids(update.atoms)).toEqual([atom(1), atom(2), atom(100), atom(101)])
     expect(ids(update.existingObservationsWithEvidence)).toEqual(['obs:1'])
-    expect(ids(rows(update.existingObservationsWithEvidence)[0]!.eventAtoms)).toEqual([atom(1), atom(2)])
+    const reviewed = rows(rows(update.existingObservationsWithEvidence)[0]!.eventAtoms)
+    expect(ids(reviewed)).toEqual([atom(1), atom(2)])
+    expect(reviewed.map(a => object(a.evidence).context)).toEqual(['北门今晚开放。', '收到封路告示。'])
+    // The prompt already cites each source in atoms. Nested archive provenance need not be sent twice.
+    expect(sent[2]!.user).not.toContain('"sourceHash"')
     expect(rows(archive.episodes).slice(0, prior.length)).toEqual(before.episodes)
     expect(ids(archive.episodes).slice(prior.length)).toEqual(['episode:' + (count + 3), 'episode:' + (count + 4)])
     const revised = rows(archive.observations)
