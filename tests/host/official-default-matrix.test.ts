@@ -74,19 +74,22 @@ async function observation(runtime: WorldHostRuntime, remove: boolean) {
   const store = new WorldStore(path)
   const leases = new WriterLeaseService(path)
   try {
-    await executeWorldRound({ store, leases, address: runtime.address, owner: 'matrix' }, () => ({
-      authority: { source: 'test' },
-      events: [
-        {
-          eventType: remove ? 'observation.remove' : 'observation.upsert',
-          eventVersion: 1,
-          data: {
-            id: 'obs:matrix',
-            ...(remove ? {} : { value: { observerId: companion, content: { text: privateText } } }),
+    await executeWorldRound(
+      { store, leases, address: runtime.address, owner: remove ? 'matrix-revoke' : 'matrix-seed' },
+      () => ({
+        authority: { source: 'test' },
+        events: [
+          {
+            eventType: remove ? 'observation.remove' : 'observation.upsert',
+            eventVersion: 1,
+            data: {
+              id: 'obs:matrix',
+              ...(remove ? {} : { value: { observerId: companion, content: { text: privateText } } }),
+            },
           },
-        },
-      ],
-    }))
+        ],
+      }),
+    )
   } finally {
     leases.close()
     store.close()
@@ -179,6 +182,7 @@ it('switches the ordinary native channel to single-action play and recovers the 
   expect(f.calls.length).toBeGreaterThan(offset)
   for (const call of f.calls.slice(offset)) {
     expect(tools(call)).toEqual(['submit_actions'])
+    expect(call.userText).not.toMatch(/"answer"\s*:\s*73\b/u)
     expect(JSON.stringify(call.body)).not.toContain('"answer":73')
   }
   expect(played.activity).toMatchObject({

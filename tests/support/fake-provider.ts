@@ -287,6 +287,7 @@ export function fakeModels(
   protocol: ProviderProtocol = 'openai',
   model = 'fixture',
   apiKey?: string,
+  protocolSelection: 'legacy' | 'official' = 'legacy',
 ): RuntimeRoleModels {
   // pi-ai's Google adapter refuses keyless calls, so the Google fixture carries a dummy key.
   const key = apiKey ?? (protocol === 'google' ? 'fixture-key' : undefined)
@@ -296,7 +297,8 @@ export function fakeModels(
     model,
     ...(key ? { apiKey: key } : {}),
   }
-  // The fixture's default answer is the single submit_actions envelope.
+  // Older fixtures answer only submit_actions. Leave the connection unpinned for production protocol selection.
+  if (protocolSelection === 'official') return { default: { decision: { ...target }, memory: target }, characters: {} }
   return { default: { decision: { ...target, toolProtocolMode: 'legacy_single' }, memory: target }, characters: {} }
 }
 
