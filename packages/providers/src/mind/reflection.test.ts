@@ -1,4 +1,4 @@
-import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { brandId, hashWorldJson, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { expect, it } from 'vitest'
 import { reflectionPolicy } from './reflection.ts'
 
@@ -30,6 +30,53 @@ const input = {
 function observation(seq: number, content: WorldJsonObject) {
   return { seq, id: 'obs:' + seq, kind: 'observation', value: { observerId: actor, content } }
 }
+it('rotates unresolved older goals deterministically without adding off-window authority', () => {
+  const records = Array.from({ length: 27 }, (_, i) => ({
+    characterId: actor,
+    id: 'goal:' + i,
+    kind: 'character-goal' as const,
+    validFromSeq: i + 1,
+    validToSeq: null,
+    value: {
+      objective: { kind: 'narrative', value: '核对第' + i + '页记录' },
+      priorityPermille: 500,
+      awareness: 'conscious',
+      status: i === 0 ? 'completed' : 'active',
+      parentGoalKey: null,
+      targetKeys: [],
+      blockerKeys: [],
+    },
+    sourceRef: {
+      sourceKind: 'world_event',
+      sourceId: 'event:' + (i + 1),
+      sourceSeq: i + 1,
+      sourceHash: hashWorldJson('reflection-window', { i }),
+    },
+  }))
+  const prepare = (reflectionIndex: number) =>
+    policy.prepare({ ...input, records, reflectionIndex, rows: [observation(30, { text: '天色暗了。' })] })!
+  const revised = new Set<string>()
+  for (let index = 0; index < 11; index++) {
+    const prepared = prepare(index)
+    const ids = prepared.context.cognition.map(row => row.id)
+    expect(ids).toHaveLength(20)
+    expect(ids).not.toContain('goal:0')
+    expect(ids).toContain('goal:26')
+    expect(prepare(index).context.cognition).toEqual(prepared.context.cognition)
+    expect(prepared.cognitionSources.map(ref => ref.sourceSeq)).toEqual(ids.map(id => Number(id.slice(5)) + 1))
+    const omitted = records.find(row => row.value.status === 'active' && !ids.includes(row.id))!
+    expect(
+      prepared.propose({
+        updates: [
+          { kind: 'character-goal', recordId: omitted.id, text: '核对完成', status: 'completed', evidenceSeq: 30 },
+        ],
+      })?.operations,
+    ).toEqual([])
+    for (const id of ids) revised.add(id)
+  }
+  expect(revised.size).toBe(26)
+})
+
 function attitude(target: string, evidenceSeq = 1) {
   return {
     updates: [
