@@ -14,7 +14,7 @@ const view = (title: string): PlayerView => ({
 const flush = () => new Promise<void>(resolve => setImmediate(resolve))
 
 /** Exercise the generated shell and SDK. Only the browser transports and DOM are stand-ins. */
-async function stage() {
+async function stage(initial = view('初始')) {
   const nodes = new Map<string, ReturnType<typeof makeNode>>()
   const makeNode = () => ({ dataset: {}, setAttribute() {}, onload() {}, contentWindow: {} })
   function node(id: string) {
@@ -29,7 +29,7 @@ async function stage() {
   }
   const streams: ReadableStreamDefaultController<Uint8Array>[] = []
   const timers = new Map<number, () => void>()
-  const initial = view('初始')
+  const serialized: string[] = []
   const get = Promise.withResolvers<PlayerView>(),
     action = Promise.withResolvers<PlayerView>()
   const fetch = vi.fn(async (url: string) => {
@@ -84,6 +84,15 @@ async function stage() {
   }
   runInNewContext(HOST_ACTIVITY_PAGE.match(/<script>([\s\S]+?)<\/script>/)![1]!, {
     window: hostWindow,
+    JSON: {
+      parse: JSON.parse,
+      stringify(value: unknown) {
+        return JSON.stringify(value, (_key, entry) => {
+          if (typeof entry === 'string') serialized.push(entry)
+          return entry
+        })
+      },
+    },
     history: { replaceState() {} },
     location: { hash: '', pathname: '/' },
     document: { getElementById: node, documentElement: node('html'), body: node('body') },
@@ -126,6 +135,7 @@ async function stage() {
     action,
     fetch,
     initial,
+    serialized,
     emit,
     snapshot,
     async disconnect() {
@@ -214,4 +224,27 @@ it('does not allow a retry timer from an old mount to replace a fresh subscripti
   expect(count()).toBe(2)
   await s.retry()
   expect(count()).toBe(2)
+})
+
+it('forwards an aligned SSE append without serializing the old transcript again', async () => {
+  const first = { seq: 1, text: '长记录', speaker: '旅人', player: false }
+  const second = { ...first, seq: 2, text: '新记录' }
+  const raw = { ...view('初始'), history: [first] }
+  const s = await stage(raw)
+  s.serialized.length = 0
+  await s.emit({ type: 'view-patch', changes: { status: 'busy' } })
+  await s.emit({ type: 'view-patch', changes: { historyAppend: [second] } })
+  expect(s.ui.render.mock.calls.at(-1)?.[0].history).toEqual([first, second])
+  expect(s.serialized).not.toContain('长记录')
+  expect(raw.history).toEqual([first])
+})
+
+it('reconciles an HTTP baseline already containing the new row before forwarding the next stream append', async () => {
+  const first = { seq: 1, text: '旧线', speaker: '旅人', player: false }
+  const second = { ...first, seq: 2, text: '新记录' }
+  const s = await stage({ ...view('初始'), history: [first] })
+  s.get.resolve({ ...view('初始'), history: [first, second] })
+  await s.api.getView()
+  await s.emit({ type: 'view-patch', changes: { historyAppend: [second] } })
+  expect(s.ui.render.mock.calls.at(-1)?.[0]).toEqual({ ...view('初始'), history: [first, second] })
 })
