@@ -2,11 +2,50 @@ import { basicInteractionPackage } from '../fixtures/frozen-interaction-world.ts
 import { WorldApplication } from '@perspectra/core'
 import { type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { WorldStore } from '@perspectra/core/store'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { frozenIntentWorld, intentFixtureProfile, intentFixtureResponse } from '../fixtures/player-intent-world.ts'
+it('never opens the legacy intent call database for speech, explicit actions, clarification, or an idle drain', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'deterministic-intent-'))
+  let profileReads = 0
+  const contextPath = join(root, 'legacy-calls.sqlite')
+  const app = new WorldApplication({
+    worldPath: join(root, 'world.sqlite'),
+    sessionPath: join(root, 'session.sqlite'),
+    memoryPath: join(root, 'memory.sqlite'),
+    contextPath,
+    interactionPackages: [basicInteractionPackage],
+    playerIntent: {
+      get profile() {
+        profileReads++
+        return intentFixtureProfile
+      },
+      dispatch: async () => {
+        throw new Error('unexpected legacy dispatch')
+      },
+    },
+  })
+  try {
+    const world = frozenIntentWorld()
+    app.activate(world)
+    const address = world.manifest.address
+    const submit = (text: string) =>
+      app.submitText(address, { text, principalId: 'principal:player', correlationId: 'manual', idempotencyKey: text })
+    expect((await submit('原文')).status).toBe('submitted')
+    expect((await submit('/narrate 角色拿出一本书。')).status).toBe('submitted')
+    expect((await submit('/act speak {"text":"explicit"}')).status).toBe('submitted')
+    expect((await submit('/act speak null')).status).toBe('clarification_required')
+    expect(await app.processAcceptedRounds(address, 'empty')).toBe(0)
+    expect.soft(existsSync(contextPath)).toBe(false)
+    expect(profileReads).toBe(0)
+  } finally {
+    await app.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 it('takes an explicit command on a v10 world at the frozen version', async () => {
   // The explicit-command path states the action in the player's own text, so the version is not in the
   // text at all: the Host reads it from the affordance the command exercises. A v10 world's affordance is
