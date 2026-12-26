@@ -618,10 +618,11 @@ export class GameplayRuntime {
     for (const character of this.options.manifest.characters) truth.characters[character.characterId] ??= {}
     return truth
   }
-  /** Read-only projection of what one observer already knows across mounted gameplay modules. */
+  /** StatusState.known restricts results to this module's declared keys and this observer's evidence.
+   * It also needs the original movement facts to evaluate location-scoped definitions. */
   known(events: readonly RulebookEvent[], observerId: string): KnownStatus[] {
     this.#ready()
-    return [...this.#modules.values()].flatMap(module => module.state.known(statusEvents(events, module), observerId))
+    return [...this.#modules.values()].flatMap(module => module.state.known(events, observerId))
   }
   /** Read-only merged status truth across mounted gameplay modules (never exposed to character prompts). */
   truth(events: readonly RulebookEvent[]): StatusTruth {
@@ -645,7 +646,7 @@ export class GameplayRuntime {
     let truth: StatusTruth
     if (known) {
       truth = { public: {}, characters: { [actorId]: {} } }
-      for (const entry of module.state.known(statusEvents(events, module), actorId)) {
+      for (const entry of module.state.known(events, actorId)) {
         if (entry.holderId === null) truth.public[entry.key] = entry.value
         else (truth.characters[entry.holderId] ??= {})[entry.key] = entry.value
       }
@@ -788,7 +789,7 @@ export class GameplayRuntime {
         statusObject(
           (
             this.options.projectKnownStatus?.(events, actor) ??
-            knownStatusView(module.state.known(statusEvents(events, module), actor), actor)
+            knownStatusView(module.state.known(events, actor), actor)
           ).public,
         ) as WorldJsonObject,
     )
@@ -836,7 +837,7 @@ export class GameplayRuntime {
     if (!policy?.characterIds.includes(actorId)) return '你不能进行这个操作，什么都没有发生。'
     const known = readonlyData({
       ...(this.options.projectKnownStatus?.(events, actorId) ??
-        knownStatusView(module.state.known(statusEvents(events, module), actorId), actorId)),
+        knownStatusView(module.state.known(events, actorId), actorId)),
     })
     const world = readonlyData(
       statusPlaceView(
@@ -1235,7 +1236,7 @@ export class GameplayRuntime {
       throw new TypeError('GAMEPLAY_CONTEXT_ACTOR_MISSING')
     const modules = [...this.#modules.values()].map(module => ({
       moduleId: module.definition.id,
-      known: module.state.known(statusEvents(events, module), actorId),
+      known: module.state.known(events, actorId),
       ...(module.definition.projectState ? { state: this.#project(module, events, actorId, true) } : {}),
     }))
     const active = [...activityProgress(events)].find(
