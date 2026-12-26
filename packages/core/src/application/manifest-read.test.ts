@@ -60,6 +60,18 @@ it('validates fresh JSON without re-encoding it, but fully checks any escaped va
   expect(readRuntimeManifest(store, address)).toStrictEqual(old)
 })
 
+it('requires the complete activation before a child may inherit its manifest', () => {
+  const { address, open } = fixture()
+  const store = open()
+  const head = store.head(address)
+  for (const cut of [0, 1, head.headSeq - 1]) {
+    const child = { ...address, branchId: contracts.brandId('branch:partial-' + cut, 'BranchId') }
+    expect(() => store.forkBranch(address, child, cut)).toThrow(/activation|transaction/)
+    expect(store.readManifest(child)).toBeUndefined()
+  }
+  expect(store.readEventsRange(address, 0, 1)).toHaveLength(1)
+})
+
 it('follows inherited branch activation, reopening and missing-branch semantics', () => {
   const { address, open, worldPath } = fixture()
   const child = { ...address, branchId: contracts.brandId('branch:child', 'BranchId') }

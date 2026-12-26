@@ -1319,6 +1319,92 @@ describe('WorldStore and temporal projections', () => {
     recovered.close()
   })
 
+  it('rejects writable cuts inside a reward transaction, preserving read-only historical prefixes', async () => {
+    const store = new WorldStore(database('transaction-cut.sqlite'))
+    const parent = fixtureAddress('parent')
+    try {
+      store.createBranch(parent)
+      const seed = fixtureCommitRequest(parent)
+      await store.commitRound({ ...seed, outbox: [] })
+      const grant = async (address: WorldAddress, key: string) => {
+        if (store.readEvents(address).some(event => event.eventType === 'reward.claimed')) return false
+        const head = store.head(address)
+        await store.commitRound({
+          ...seed,
+          address,
+          expectedHeadSeq: head.headSeq,
+          expectedTick: head.tick,
+          nextTick: head.tick + 1,
+          transactionId: brandId(key, 'TransactionId'),
+          roundId: brandId(key, 'InteractionRoundId'),
+          outbox: [],
+          events: [
+            { eventType: 'reward.granted', eventVersion: 1, data: { points: 1 } },
+            { eventType: 'reward.claimed', eventVersion: 1, data: { id: 'once' } },
+            { eventType: 'world.tick-advanced', eventVersion: 1, data: { tick: head.tick + 1 } },
+          ],
+          authority: { source: 'fixture', id: 'once' },
+        })
+        return true
+      }
+      expect(await grant(parent, 'reward')).toBe(true)
+      expect(store.readEventsRange(parent, 1, 2).map(event => event.eventType)).toEqual(['reward.granted'])
+      for (const cut of [2, 3]) {
+        const child = fixtureAddress('partial-' + cut)
+        expect(() => store.forkBranch(parent, child, cut)).toThrow(/transaction/)
+        expect(() => store.head(child)).toThrow()
+      }
+      for (const cut of [1, 4]) {
+        const child = fixtureAddress('valid-' + cut)
+        store.forkBranch(parent, child, cut)
+        expect(await grant(child, 'retry-' + cut)).toBe(cut === 1)
+        expect(store.readEvents(child).filter(event => event.eventType === 'reward.granted')).toHaveLength(1)
+        expect(store.verifyBranchIntegrity(child).headSeq).toBe(4)
+      }
+    } finally {
+      store.close()
+    }
+  })
+
+  it('detects an inherited partial transaction in an old save without losing its read-only prefix', async () => {
+    const file = database('legacy-cut.sqlite')
+    const parent = fixtureAddress('parent')
+    const child = fixtureAddress('child')
+    const setup = new WorldStore(file)
+    try {
+      setup.createBranch(parent)
+      await setup.commitRound({
+        ...fixtureCommitRequest(parent),
+        outbox: [],
+        events: [
+          { eventType: 'reward.granted', eventVersion: 1, data: { points: 1 } },
+          { eventType: 'reward.claimed', eventVersion: 1, data: { id: 'once' } },
+        ],
+      })
+      setup.forkBranch(parent, child, 2)
+      const first = setup.readEvents(parent, 1)[0]!
+      const raw = new DatabaseSync(file)
+      try {
+        raw.prepare('UPDATE branches SET fork_seq=1 WHERE address_key=?').run(worldAddressKey(child))
+        raw
+          .prepare('UPDATE heads SET head_seq=1,event_hash=? WHERE address_key=?')
+          .run(first.eventHash, worldAddressKey(child))
+      } finally {
+        raw.close()
+      }
+    } finally {
+      setup.close()
+    }
+    const reopened = new WorldStore(file)
+    try {
+      expect(reopened.readEvents(child).map(row => row.eventType)).toEqual(['reward.granted'])
+      expect(() => reopened.verifyBranchIntegrity(child)).toThrow(/transaction/)
+      expect(reopened.verifyBranchIntegrity(parent).headSeq).toBe(2)
+    } finally {
+      reopened.close()
+    }
+  })
+
   it('rebuilds a child at forkSeq without parent future canaries', async () => {
     const store = new WorldStore(database('fork.sqlite'))
     const parent = fixtureAddress('parent')
