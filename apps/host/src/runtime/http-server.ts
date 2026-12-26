@@ -17,6 +17,7 @@ import { FRONTEND_CAPABILITIES } from './pack-frontend.ts'
 import {
   playerViewPatch,
   frontendActionRequest,
+  frontendActionByteLimit,
   frontendSpeechInput,
   stagePreferences,
   type PlayerActionStep,
@@ -591,7 +592,7 @@ export function createHostServer(
             throw new TypeError('请求必须是 JSON')
           const inputCharacters = (await runtime.state()).playerSettings?.inputCharacters ?? 2000
           const action = frontendActionRequest(
-            await body(request, Math.max(8192, inputCharacters * 6 + 2048)),
+            await body(request, frontendActionByteLimit(inputCharacters)),
             inputCharacters,
           )
           try {

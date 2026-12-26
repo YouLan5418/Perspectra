@@ -283,6 +283,16 @@ export interface FrontendActionRequest {
   operation: 'speak' | 'perform' | 'regenerate' | 'selectCandidate' | 'cancelRegeneration' | 'setPluginControl'
   payload: Record<string, unknown>
 }
+/** Wire envelope for a valid action. JSON escaping can take six bytes per
+ * UTF-16 unit of speech, identifier or control text. Arguments are already
+ * measured after stringification and use at most three UTF-8 bytes per unit.
+ * Kept self-contained for the browser shell. Field validation stays below. */
+export function frontendActionByteLimit(inputCharacters: number): number {
+  const identifiers = 512 + 8 * 200 + 64 * 200
+  const action = 6 * (inputCharacters + identifiers) + 3 * 16384
+  const control = 6 * (512 + 16384)
+  return 2048 + Math.max(action, control)
+}
 export function frontendActionRequest(value: unknown, maximumCharacters = 2000): FrontendActionRequest {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('前端请求无效')
   const r = value as Record<string, unknown>

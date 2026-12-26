@@ -1,5 +1,5 @@
 import { ACTIVITY_PAGE_CLIENT } from './activity-page-client.ts'
-import { comparePlayerViews, PLAYER_VIEW_PATCH_FIELDS } from '@perspectra/frontend'
+import { comparePlayerViews, frontendActionByteLimit, PLAYER_VIEW_PATCH_FIELDS } from '@perspectra/frontend'
 import { stagePreferences, createParticipantPicker, PARTICIPANT_PICKER_STYLE } from '@perspectra/frontend'
 
 /** Host-owned outer page. Creator presentation lives in the child frame. */
@@ -230,6 +230,7 @@ body:has(#activity-page) #game{display:none}
     playerView=next;if(notify&&Object.keys(changes).length)post({type:'view-patch',changes});syncStage();
   }
   const compareViews=(${comparePlayerViews.toString()});
+  const actionByteLimit=(${frontendActionByteLimit.toString()});
   const responseBasis=new WeakMap();
   async function connect(){
     if(connected||!frameLoaded||!frontendReady||!init)return;
@@ -239,7 +240,11 @@ body:has(#activity-page) #game{display:none}
       if(current!==epoch||!r||r.type!=='request'||typeof r.requestId!=='string'||!/^[a-zA-Z0-9:-]{1,100}$/.test(r.requestId))return;
       const reply=value=>{if(current===epoch)channel.port1.postMessage({type:'response',requestId:r.requestId,...value})};
       try{
-        if(JSON.stringify(r).length>(['synthesizeSpeech','selectBgm'].includes(r.method)?100000:Math.max(8192,(playerView?.settings?.inputCharacters||2000)*6+2048))||!r.payload||typeof r.payload!=='object'||Array.isArray(r.payload))throw new Error('前端请求格式无效');
+        const encoded=JSON.stringify(r),limit=playerView?.settings?.inputCharacters||2000;
+        const action=['speak','perform','setPluginControl'].includes(r.method);
+        const tooLarge=action?new TextEncoder().encode(encoded).byteLength>actionByteLimit(limit):
+          encoded.length>(['synthesizeSpeech','selectBgm'].includes(r.method)?100000:Math.max(8192,limit*6+2048));
+        if(tooLarge||!r.payload||typeof r.payload!=='object'||Array.isArray(r.payload))throw new Error('前端请求格式无效');
         // These controls belong only to the bundled stage, never to a pack's capability manifest.
         if(r.method==='actionResult'){
           if(init.frontend!=='default'||Object.keys(r.payload).join(',')!=='actionId'||typeof r.payload.actionId!=='string'||!/^[a-zA-Z0-9:-]{1,100}$/.test(r.payload.actionId))throw new Error('结果查询无效');
@@ -338,7 +343,7 @@ body:has(#activity-page) #game{display:none}
     try{
       const response=await fetch('/frontend-api/v1/events',{headers:{'x-playtest-token':token},signal:controller.signal});
       if(!response.ok)throw new Error('订阅失败');
-      const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='',streamView=null;
+      const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='',streamView=null,ahead=null;
       while(true){
         const {value,done}=await reader.read();if(controller.signal.aborted)return;if(done)throw new Error('连接结束');buffer+=decoder.decode(value,{stream:true});
         let end;while((end=buffer.indexOf('\n\n'))!==-1){
@@ -349,17 +354,27 @@ body:has(#activity-page) #game{display:none}
             mount(true).catch(()=>node('frontend-status').textContent='默认模板载入失败');return;
           }
           if(event.type==='snapshot'){
-            streamView=event.view;applyView(streamView,init.capabilities.includes('subscribe'));
+            ahead=null;streamView=event.view;applyView(streamView,init.capabilities.includes('subscribe'));
             if(connected)node('frontend-status').textContent='';
-            if(init.streamDisconnected){init.streamDisconnected=false;if(init.frontend==='default')post({type:'reconnected'})}
+            if(init.streamDisconnected){init.streamDisconnected=false;if(init.frontend==='default'||init.capabilities.includes('subscribe'))post({type:'reconnected'})}
           }
           if(event.type==='view-patch'&&streamView){
             // A GET or action may have advanced the frame ahead of this stream. Only forward aligned deltas.
-            const aligned=streamView===playerView;
+            const aligned=streamView===playerView,previousLength=streamView.history.length;
             const {historyAppend,...fields}=event.changes;
             streamView={...streamView,...fields};
             for(const [key,value] of Object.entries(fields))if(value===null&&key!=='scene')delete streamView[key];
             if(historyAppend)streamView.history=streamView.history.concat(historyAppend);
+            // Keep consuming a lagging stream without publishing a shorter prefix.
+            // A snapshot or an explicit history replacement always takes precedence.
+            if(!aligned&&!('history' in fields)&&streamView.history.length<playerView.history.length){
+              let matches=true;
+              for(let i=ahead===playerView?previousLength:0;i<streamView.history.length;i++){
+                if(JSON.stringify(streamView.history[i])!==JSON.stringify(playerView.history[i])){matches=false;break}
+              }
+              if(matches){ahead=playerView;continue}
+            }
+            ahead=null;
             applyView(streamView,init.capabilities.includes('subscribe'),aligned?event.changes:undefined);
           }
         }
