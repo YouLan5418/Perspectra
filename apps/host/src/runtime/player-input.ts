@@ -1,10 +1,17 @@
 import { WriterLeaseService } from '@perspectra/core/store'
 import { WorldStore } from '@perspectra/core/store'
 import type { CharacterId, WorldAddress, WorldJsonObject } from '@perspectra/sdk/contracts'
-import { brandId } from '@perspectra/sdk/contracts'
+import { brandId, hashWorldJson } from '@perspectra/sdk/contracts'
 import { isPluginFault } from './plugin-runtime.ts'
 import type { RoundStatus } from './round-notices.ts'
 import type { WorldAdapters } from './world-adapters.ts'
+
+// Preserve ordinary standalone IDs. Escape the generated namespace for callers that supply it themselves.
+const stepPrefix = 'input-step:v1:'
+export function playerInputKey(requestId: string, index: number, count: number): string {
+  if (count === 1 && !requestId.startsWith(stepPrefix)) return requestId
+  return stepPrefix + hashWorldJson('player-input-step', [requestId, count, index])
+}
 
 export interface GameplayInputOutcome {
   readonly accepted: boolean

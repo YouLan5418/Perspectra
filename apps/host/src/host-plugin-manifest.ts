@@ -38,7 +38,10 @@ export function parsePluginManifest(value: unknown): PluginManifest {
   if (!value || typeof value !== 'object' || Array.isArray(value)) fail('须为 JSON 对象')
   const data = value as Record<string, unknown>
   const unknown = Object.keys(data).filter(
-    key => !['id', 'name', 'version', 'author', 'description', 'services', 'config', 'llmMode'].includes(key),
+    key =>
+      !['id', 'name', 'version', 'author', 'description', 'services', 'config', 'llmMode', 'schedulerMode'].includes(
+        key,
+      ),
   )
   if (unknown.length) fail('不认识的字段 ' + unknown.join('、'))
   if (data.id !== undefined && (typeof data.id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/u.test(data.id)))
@@ -55,6 +58,11 @@ export function parsePluginManifest(value: unknown): PluginManifest {
     fail('services 须列出 ' + SERVICES.join('、') + ' 中用到的项，不能重复')
   if (data.llmMode !== undefined && (data.llmMode !== 'transport' || !(data.services as string[]).includes('llm')))
     fail('llmMode 仅允许声明 llm 服务的插件填写 transport')
+  if (
+    data.schedulerMode !== undefined &&
+    (data.schedulerMode !== 'wakeup' || !(data.services as string[]).includes('scheduler'))
+  )
+    fail('schedulerMode 仅允许声明 scheduler 服务的插件填写 wakeup')
   let config: Record<string, PluginConfigField> | undefined
   if (data.config !== undefined) {
     if (!data.config || typeof data.config !== 'object' || Array.isArray(data.config)) fail('config 须为对象')
@@ -70,6 +78,7 @@ export function parsePluginManifest(value: unknown): PluginManifest {
     ...(data.description === undefined ? {} : { description: String(data.description).trim() }),
     services: data.services as PluginManifest['services'],
     ...(data.llmMode === 'transport' ? { llmMode: 'transport' as const } : {}),
+    ...(data.schedulerMode === 'wakeup' ? { schedulerMode: 'wakeup' as const } : {}),
     ...(config ? { config } : {}),
   }
 }

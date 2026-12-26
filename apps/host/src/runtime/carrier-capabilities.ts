@@ -14,7 +14,7 @@ import { CarrierContext } from './carrier-context.ts'
 
 type RecordValue = Record<string, unknown>
 export type CarrierDeviceScope = Readonly<{ tenantId: string; worldId: string; branchId: string; worldVersion: string }>
-type Pair = BoundDevice & { context?: CarrierContext }
+type Pair = BoundDevice & { context?: CarrierContext; contextGeneration?: string | null }
 type BoundDevice = { definition: CapabilityListing; world: CapabilityWorld; deviceScope: string; life: AbortController }
 type Connection = {
   readonly life: AbortSignal
@@ -155,12 +155,11 @@ export class CarrierDevices {
       const deviceScope = scope ? deviceToken(scope, definition) : undefined
       const bound = deviceScope ? this.#bindings.get(deviceScope) : undefined
       const device = bound?.size === 1 ? [...bound][0] : undefined
-      if (device)
-        paired.set(key, {
-          ...device,
-          ...(contextAllowed && device.world.contextSlots?.length ? { context: new CarrierContext(device.world) } : {}),
-        })
-      return { id, version, registered: true, online: !!device, ...(device ? { deviceScope } : {}) }
+      const context =
+        device && contextAllowed && device.world.contextSlots?.length ? new CarrierContext(device.world) : undefined
+      const menu = context ? { contextGeneration: context.contextGeneration } : {}
+      if (device) paired.set(key, { ...device, ...(context ? { context, ...menu } : {}) })
+      return { id, version, registered: true, online: !!device, ...(device ? { deviceScope } : {}), ...menu }
     })
     const connection = { life, currentScope, send, pairs: paired, inbound: 0, executionAllowed, contextAllowed }
     this.#connection = connection
@@ -175,7 +174,21 @@ export class CarrierDevices {
       ready,
       receive: (frame: RecordValue) => this.#receive(connection, frame),
       sweep: () => {
-        for (const pair of paired.values()) if (this.#usable(connection, pair)) pair.context?.sweep()
+        for (const pair of paired.values()) {
+          if (!pair.context || !this.#usable(connection, pair)) continue
+          // Reads and incoming frames may already have observed a switch. Compare to the last advertised token.
+          const contextGeneration = pair.context.contextGeneration
+          if (contextGeneration === pair.contextGeneration) continue
+          const notice = {
+            type: 'capability.context_scope',
+            id: randomUUID(),
+            capabilityId: pair.definition.id,
+            version: pair.definition.version,
+            deviceScope: pair.deviceScope,
+            contextGeneration,
+          }
+          if (send(notice)) pair.contextGeneration = contextGeneration
+        }
       },
     }
   }
@@ -211,6 +224,7 @@ export class CarrierDevices {
       return Promise.resolve(notDispatched)
     const expected = expectedContext?.map(({ generation, activityEpoch, ...proof }) => ({
       ...proof,
+      contextGeneration: paired.contextGeneration,
       validForMs: paired.context?.remaining({ ...proof, generation, activityEpoch }) ?? 0,
     }))
     if (expected?.some(row => row.validForMs <= 0)) return Promise.resolve(notDispatched)

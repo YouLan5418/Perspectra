@@ -82,26 +82,56 @@ type Connection = {
   reading: boolean
   resync: boolean
   view?: PlayerView
+  pages?: {
+    history: PlayerView['history']
+    messages: NonNullable<PlayerView['messages']>
+    older: Partial<Record<'history' | 'messages', number>>
+  }
   admitting: boolean
   pending: number
   lifetime: AbortController
   device?: ReturnType<CarrierDevices['bind']>
 }
 
-function projectCarrierView(view: PlayerView): PlayerView {
-  // A finite history window is a snapshot, not a durable event replay. Long histories never prevent reconnect.
-  const base = { ...view, actions: view.actions.filter(action => action.kind !== 'manage'), history: [] }
-  if (Buffer.byteLength(JSON.stringify(base)) > maxMessage - 1024)
-    throw new RangeError('Carrier view exceeds its message limit')
-  let lower = 0
-  let upper = Math.min(256, view.history.length)
-  while (lower < upper) {
-    const mid = Math.ceil((lower + upper) / 2)
-    if (Buffer.byteLength(JSON.stringify({ ...base, history: view.history.slice(-mid) })) <= maxMessage - 1024)
-      lower = mid
-    else upper = mid - 1
+// Leave room for the envelope, patch removals and cursors. Count encoded bytes including
+// separators, once per candidate row, rather than serializing the entire transcript.
+const viewBudget = maxMessage - 1024
+function pageRows<T>(rows: readonly T[], end: number, budget: number) {
+  let before = end
+  let bytes = 0
+  while (before > 0 && end - before < 256) {
+    const cost = Buffer.byteLength(JSON.stringify(rows[before - 1])) + (before < end ? 1 : 0)
+    if (bytes + cost > budget) break
+    bytes += cost
+    before--
   }
-  return { ...base, history: lower ? view.history.slice(-lower) : [] }
+  return { rows: rows.slice(before, end), before, bytes }
+}
+
+function projectCarrierView(source: PlayerView) {
+  const base: PlayerView = {
+    ...source,
+    actions: source.actions.filter(action => action.kind !== 'manage'),
+    history: [],
+    ...(source.messages ? { messages: [] } : {}),
+  }
+  const available = viewBudget - Buffer.byteLength(JSON.stringify(base))
+  if (available < 0) throw new RangeError('Carrier view exceeds its message limit')
+  const { history, messages = [] } = source
+  let recent = pageRows(history, history.length, messages.length ? Math.floor(available / 2) : available)
+  const mail = pageRows(messages, messages.length, available - recent.bytes)
+  if (recent.before && recent.rows.length < 256 && mail.bytes < available / 2 && messages.length)
+    recent = pageRows(history, history.length, available - mail.bytes)
+  const older = {
+    ...(recent.before ? { history: recent.before } : {}),
+    ...(mail.before ? { messages: mail.before } : {}),
+  }
+  const view: PlayerView = {
+    ...base,
+    history: recent.rows,
+    ...(source.messages ? { messages: mail.rows } : {}),
+  }
+  return { view, pages: { history, messages, older } }
 }
 
 /** Transport only: the bound player's existing FrontendActions owns projection, action admission and outcomes. */
@@ -187,24 +217,61 @@ export async function startCarrierGateway(
     return true
   }
 
+  function sendPage(peer: Connection, frame: JsonObject) {
+    const { id, section, before, viewEpoch, version } = frame
+    const fail = (code: string) => send(peer, { type: 'protocol.error', ...(isId(id) ? { id } : {}), code })
+    if (!withView) return fail('permission')
+    if (
+      !sameKeys(frame, ['type', 'id', 'section', 'before', 'viewEpoch', 'version']) ||
+      !isId(id) ||
+      (section !== 'history' && section !== 'messages') ||
+      typeof before !== 'number' ||
+      !Number.isSafeInteger(before) ||
+      before <= 0
+    )
+      return fail('invalid-page')
+    const { pages } = peer
+    if (!pages || peer.resync || viewEpoch !== peer.viewEpoch || version !== peer.version) return fail('stale-view')
+    if (before > (pages.older[section] ?? 0)) return fail('invalid-page')
+    const page = pageRows<unknown>(pages[section], before, viewBudget)
+    if (!page.rows.length) return fail('page-row-too-large')
+    return send(peer, {
+      type: 'view.page_result',
+      id,
+      viewEpoch,
+      version,
+      section,
+      rows: page.rows,
+      ...(page.before ? { before: page.before } : {}),
+    })
+  }
+
   async function refresh(peer: Connection) {
     if (!withView || !allowed(peer) || peer.reading) return
     peer.reading = true
     try {
-      const next = projectCarrierView(await frontend.view())
+      const source = await frontend.view()
       if (!allowed(peer)) return
+      peer.device?.sweep()
+      const { view: next, pages } = projectCarrierView(source)
+      const { older } = pages
       const before = peer.view
       const changedTimeline = before?.tailRound?.worldVersion !== next.tailRound?.worldVersion
       const patch = before && playerViewPatch(before, next)
       if (peer.resync || !before || changedTimeline) {
         const viewEpoch = !before && !peer.resync ? peer.viewEpoch : randomUUID()
-        if (send(peer, { type: 'view.snapshot', viewEpoch, version: 1, view: next })) {
+        if (send(peer, { type: 'view.snapshot', viewEpoch, version: 1, view: next, older })) {
           peer.viewEpoch = viewEpoch
           peer.version = 1
           peer.view = next
+          peer.pages = pages
           peer.resync = false
         }
-      } else if (patch) {
+      } else if (
+        patch ||
+        older.history !== peer.pages?.older.history ||
+        older.messages !== peer.pages?.older.messages
+      ) {
         const toVersion = peer.version + 1
         if (
           send(peer, {
@@ -212,11 +279,13 @@ export async function startCarrierGateway(
             viewEpoch: peer.viewEpoch,
             fromVersion: peer.version,
             toVersion,
-            patch,
+            patch: patch ?? {},
+            older,
           })
         ) {
           peer.version = toVersion
           peer.view = next
+          peer.pages = pages
         }
       }
     } catch {
@@ -397,6 +466,10 @@ export async function startCarrierGateway(
       return
     }
     if (peer.device?.receive(frame)) return
+    if (frame.type === 'view.page') {
+      sendPage(peer, frame)
+      return
+    }
     if (frame.type === 'player.input') {
       void admit(peer, frame)
       return

@@ -293,7 +293,7 @@ export default function (ctx) {
 - `round.observationSeqs(id, afterSeq, throughSeq)` 返回该角色授权视图中的全部观察序号，顺序沿用视图，不保证数值递增。官方活动将它们排序后取最近 8 条；自主机会沿用视图顺序。自主处理用 `round.turn(id, { kind: 'autonomous', ... })`，合法行动继续由宿主裁定。
 - `round.activity.next()` 给出当前合法参与者；你可以不给机会、只处理一次或继续处理。每次 `turn` 前宿主重查参与者，完成后用真实结果推进活动。不能跳过法定次序、伪造 outcome，或同时执行两个活动参与者。`resultUnknown()` 为真时应停止。
 - 返回 `{ calls, wave, terminalReason, activations }`。`failed`、`interrupted`、`call_limit`、`wave_limit`、`character_limit` 有各自的玩家提示，其他值都显示为本轮已结束。
-- 只需要补充角色唤醒来源而不替换整个调度器时，可在声明 `services: ['scheduler']` 后调用 `ctx.effect(() => ctx.scheduler.registerWakeup({ id: 'my-wakeup', version: '1.0.0', open: async world => ({ nominate: input => [...] }) }))`。提名只表达角色机会与已属于该角色的观察序号；可选唤醒源抛错或返回越权刺激时会被跳过并告警，其他唤醒源与正常反应继续运行。
+- 只需要补充角色唤醒来源而不替换整个调度器时，在清单中同时声明 `services: ['scheduler']` 和 `schedulerMode: 'wakeup'`，导出与清单同 ID 及版本的 `packPlugin`，并由游戏包在 `plugins` 中选用。随后调用 `ctx.effect(() => ctx.scheduler.registerWakeup({ id: 'my-wakeup', version: '1.0.0', open: async world => ({ nominate: input => [...] }) }))`。提名只表达角色机会与已属于该角色的观察序号；可选唤醒源抛错或返回越权刺激时会被跳过并告警，其他唤醒源与正常反应继续运行。
 - 进阶接口 `onCommitted` 和 `continuationOf` 用于动态并发和过期重算，可参考[官方实现](../../../packages/providers/src/scheduler/index.ts)。
 
 需要定义自己的服务时，可以 `import { Service } from '@deepseek-ai/cordis'`，宿主会把它指向自己运行的那一份，插件不用也不要自带。
@@ -330,6 +330,8 @@ export default function (ctx) {
 ```
 
 - `open` 在每个世界实例打开时调用一次，包括重新生成的候选。每局数据放在 `world.dataDirectory` 下，那是这个插件在这个世界实例里的专属目录，目录要自己创建。新世界在 `open` 时可能还没激活，不要在 `open` 里读世界，等 `project` 时再读。
+- 同一实例里，不同服务的 Provider 默认应有不同 ID。需要共用目录的插件必须用完全相同的 ID，并在每个 Provider 上都声明 `sharedDataDirectory: true`。作者负责协调文件名、版本和写入时机。未声明时请保留原数据所有者的 ID，给新服务选择其他 ID。
+- 可以重建的临时文件可写到 `world.cacheDirectory`。这个目录也由插件创建，候选和节点恢复后可能为空。旧版宿主没有此字段时可以禁用缓存。请将影响裁定、重放或恢复的内容留在 `world.dataDirectory`，宿主不会根据文件名自动排除任何持久数据。
 - `project` 是唯一必需的方法，每次角色决策前调用，返回的 `context` 交给模型。放进 `memories` 的内容排在场景信息之前，也参与[按需知识](world-knowledge.md)的条件匹配；其他字段名也能送达，排在已知字段之后。角色提示不会解释这些内容，要让它们自己说得清楚。
 - `world.authorizedSources` 只返回这个角色有权知道的内容，每个世界实例的进度由宿主保存。
 - 记忆 Provider 的 `shortTermAfterSeq` 现在由实际执行交付的决策步骤转接。默认官方记忆步骤自动转接；自定义步骤须按下方 2.2 接口明确配对。没有步骤提供截断回调时，使用最近 16 条观察和 8 条自身表达；不会仅因 Core 还开着就裁掉归档前缀。

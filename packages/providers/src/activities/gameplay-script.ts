@@ -1,5 +1,5 @@
 import { parse } from 'acorn'
-import { Script, createContext, type Context } from 'node:vm'
+import { Script, createContext } from 'node:vm'
 import type { ContentGameplay } from '@perspectra/sdk'
 
 const LIMIT = 1024 * 1024
@@ -87,27 +87,44 @@ for (const name of Object.getOwnPropertyNames(globalThis))
 delete Array.fromAsync;
 `
 
+// Compile the loader and the author's source once. Reusing a module instance would let an
+// extra offer/preview mutate closures or globals observed by the next adjudication.
+const bootstrap = new Script(BOOTSTRAP, { filename: 'gameplay-loader' })
+const metadata = new Script('JSON.stringify(__encode(module.exports))')
+const invoke = new Script(`(() => {
+  __encode(module.exports);
+  const __result = __invoke(__id, __input, __bridge);
+  if (__checkPurity && __result !== __invoke(__id, __input, __bridge))
+    throw new TypeError('Gameplay hooks must be deterministic for the same inputs');
+  return __result
+})()`)
+
 /** A self-contained CommonJS author module, with the same SDK definition as a native plugin. */
 export class GameplayScript {
   readonly definition: ContentGameplay
-  readonly #context: Context
+  readonly #source: Script
   readonly #objects = new Map<number, unknown>()
+  readonly #checkPurity: boolean
   #closed = false
-  readonly #call = new Script('__invoke(__id, __input, __bridge)')
 
-  constructor(source: string, filename = 'scripts/gameplay.js') {
+  constructor(source: string, filename = 'scripts/gameplay.js', options: { readonly checkPurity?: boolean } = {}) {
     if (Buffer.byteLength(source) > LIMIT) throw new TypeError('Gameplay script exceeds 1 MiB')
     requireSynchronousScript(source)
-    this.#context = createContext(Object.create(null), {
+    this.#checkPurity = options.checkPurity ?? process.env.PERSPECTRA_CHECK_SCRIPT_PURITY === '1'
+    this.#source = new Script(source, { filename })
+    this.definition = this.#decode(
+      this.#parse(metadata.runInContext(this.#load(), { timeout: 100 })),
+    ) as ContentGameplay
+  }
+
+  #load() {
+    const context = createContext(Object.create(null), {
       codeGeneration: { strings: false, wasm: false },
       microtaskMode: 'afterEvaluate',
     })
-    new Script(BOOTSTRAP, { filename: 'gameplay-loader' }).runInContext(this.#context, { timeout: 100 })
-    new Script(source, { filename }).runInContext(this.#context, { timeout: 100 })
-    const metadata: unknown = new Script('JSON.stringify(__encode(module.exports))').runInContext(this.#context, {
-      timeout: 100,
-    })
-    this.definition = this.#decode(this.#parse(metadata)) as ContentGameplay
+    bootstrap.runInContext(context)
+    this.#source.runInContext(context, { timeout: 100 })
+    return context
   }
   close(): void {
     this.#closed = true
@@ -174,17 +191,22 @@ export class GameplayScript {
       }
     }
     Object.setPrototypeOf(bridge, null)
-    const previous = { id: this.#context.__id, input: this.#context.__input, bridge: this.#context.__bridge }
-    Object.assign(this.#context, { __id: id, __input: input, __bridge: bridge })
+    const context = this.#load()
+    // Never repeat dice, random draws, or other calls into the Host during diagnostics.
+    Object.assign(context, {
+      __id: id,
+      __input: input,
+      __bridge: bridge,
+      __checkPurity: this.#checkPurity && callbacks.length === 0,
+    })
     try {
-      const result = this.#decode(this.#parse(this.#call.runInContext(this.#context, { timeout: 100 })))
+      const result = this.#decode(this.#parse(invoke.runInContext(context, { timeout: 100 })))
       if (callbackError) throw callbackError
       return result
     } catch (error) {
       throw callbackError ?? error
     } finally {
       active = false
-      Object.assign(this.#context, { __id: previous.id, __input: previous.input, __bridge: previous.bridge })
     }
   }
 }

@@ -36,7 +36,7 @@ import type {
 import { loadAutonomySource, loadCommunicationSource } from './gameplay-source.ts'
 import { guardedActivities } from './activity-service.ts'
 import { loadActivitySource } from './activity-source.ts'
-import { assertSavedPackContent, loadPackContent, type PackContent } from './pack-content.ts'
+import { bindSavedPackContent, loadPackContent, type PackContent } from './pack-content.ts'
 import { loadStatusSource } from './status-source.ts'
 import { loadPacingSource } from './pacing-source.ts'
 import { loadReflectionConfig } from './reflection-source.ts'
@@ -84,6 +84,7 @@ import { readNoticeCatalog, registerNotice, type NoticeRegistration } from './no
 import { TailRoundRuntime } from './tail-runtime.ts'
 import { recoverAcceptedPlayerWork } from './accepted-recovery.ts'
 import { assertSettled, snapshotTail, TailSnapshotCache } from '../tail-storage.ts'
+import { unpairedExternalHistory } from '../external-history.ts'
 import {
   CharacterTurn,
   ExecutionModelAccount,
@@ -134,7 +135,7 @@ import { guardedRules, layeredCoreRules } from './rule-layers.ts'
 import { WorldAdapters } from './world-adapters.ts'
 import { pluginSetChanges, readPluginSet, writePluginSet } from './plugin-set.ts'
 import { creatorHistorySnapshot, creatorInspectionSnapshot, type CreatorQueryHost } from './creator-queries.ts'
-import { routeGameplayInput } from './player-input.ts'
+import { playerInputKey, routeGameplayInput } from './player-input.ts'
 import { projectStatus, withMessageActions } from './gameplay-projection.ts'
 import { createActivityRound } from './activity-round.ts'
 import { createAutonomyRound, autonomyWakeupSource } from './autonomy-round.ts'
@@ -196,6 +197,7 @@ import {
 import { DEFAULT_RUNTIME_TUNING, type RuntimeTuning } from './runtime-tuning.ts'
 import { type EventWake, eventWakeupsPerWindow, WorldEventRuntime } from './world-events.ts'
 import { PackModules } from './pack-modules.ts'
+import { pluginDirectories, PluginStorageOwners } from './plugin-storage.ts'
 import { CapabilitySession, type CapabilityCatalog, type CapabilityHostWorld } from '../host-capabilities.ts'
 import { ExternalTurnNotAdmitted, type ExternalTurnBlock } from './external-character-control.ts'
 import { CORE_MEMORY_ID, llmTimeoutMs, type HostSeams, type ModelOptions } from '../official-bundle.ts'
@@ -551,6 +553,7 @@ export class WorldHostCore implements HostRuntime {
   #memoryIsCore = false
   #memoryId = ''
   #capabilities: CapabilitySession | undefined
+  #unpairedHistory = false
   #pluginsReady = false
   #roundHolds = 0
   #tailCache: TailSnapshotCache | undefined
@@ -561,7 +564,7 @@ export class WorldHostCore implements HostRuntime {
     this.#options.playerFeed?.publish(this.#transcript)
   }
   supportsHistoryRestore(): boolean {
-    return !this.#capabilities?.externalEffects
+    return !this.#capabilities?.externalEffects && !this.#unpairedHistory
   }
   /** Native capabilities can request a declared role's normal turn; no raw Context or model key crosses this API. */
   async requestCharacter(characterId: string, signal?: AbortSignal): Promise<WorldJsonObject> {
@@ -671,6 +674,8 @@ export class WorldHostCore implements HostRuntime {
         const receipt = await record(this.#worldEvents, resolve(this.#dataDirectory, 'world.sqlite'))
         if (receipt.admission === 'accepted') {
           try {
+            // An operator may have confirmed the last unresolved action was never executed.
+            if (this.#unpairedHistory) this.#unpairedHistory = unpairedExternalHistory(this.#dataDirectory)
             await this.#refresh()
           } catch (error) {
             // Acceptance is durable even if the projections need their normal next refresh.
@@ -1041,7 +1046,7 @@ export class WorldHostCore implements HostRuntime {
     }
   }
 
-  static async create(options: WorldHostCoreOptions): Promise<WorldHostCore> {
+  static async create(options: WorldHostCoreOptions, persistInitialSelection?: () => void): Promise<WorldHostCore> {
     if (!options.composition?.mechanisms.scheduler || !options.composition.mechanisms.characterLoop)
       throw new TypeError('世界组合必须明确提供 scheduler 和 characterLoop')
     if (!options.composition.mechanisms.llm && !options.composition.modelChannel)
@@ -1061,15 +1066,14 @@ export class WorldHostCore implements HostRuntime {
         ),
       ) as Record<string, { id: string }>,
     )
-    const generated = loadPackContent(
-      options.packPath,
-      pack,
-      options.composition.mechanisms.content,
-      options.composition.mechanisms.packPlugins,
-    )
-    assertSavedPackContent(
+    const generated = bindSavedPackContent(
+      loadPackContent(
+        options.packPath,
+        pack,
+        options.composition.mechanisms.content,
+        options.composition.mechanisms.packPlugins,
+      ),
       readPluginSet(options.logicalDirectory ?? options.dataDirectory),
-      generated?.compatibility ?? {},
     )
     const modules = PackModules.load(options.packPath, pack, options.capabilities, generated?.statusModules)
     const activitySource = loadActivitySource(options.packPath, pack, generated?.activities)
@@ -1122,6 +1126,7 @@ export class WorldHostCore implements HostRuntime {
       runtime.#statusSource = statusSource
       runtime.#pacingSource = loadPacingSource(options.packPath, pack)
       runtime.#reflectionConfig = loadReflectionConfig(options.packPath, pack, runtime.#policies.parseReflectionConfig)
+      const storage = new PluginStorageOwners(options.dataDirectory, options.composition.mechanisms, generated?.rules)
       const open = {
         knowledge: () => runtime.#openKnowledge(),
         status: () => runtime.#openStatus(),
@@ -1130,7 +1135,7 @@ export class WorldHostCore implements HostRuntime {
         autonomy: () => runtime.#openAutonomy(),
         pacing: () => runtime.#openPacing(),
         dice: () => runtime.#openDice(),
-        llm: () => runtime.#openLlm(),
+        llm: () => runtime.#openLlm(storage),
         rules: () => runtime.#openRules(),
         memory: () => runtime.#openMemory(),
         decisions: () => runtime.#openDecisions(),
@@ -1399,6 +1404,10 @@ export class WorldHostCore implements HostRuntime {
         }
       }
       const refreshPath = resolve(runtime.#dataDirectory, 'world.sqlite')
+      // Bound writers already prohibit history. With no writer the ledger can only shrink
+      // through explicit reconciliation, so ordinary projections need no extra SQL scan.
+      if (!runtime.#capabilities?.externalEffects)
+        runtime.#unpairedHistory = unpairedExternalHistory(runtime.#dataDirectory)
       const refreshStore = new WorldStore(refreshPath)
       runtime.#refreshStore = runtime.#scope.own('host:refreshStore', refreshStore, () => refreshStore.close())
       const availability = new CharacterRuntimeAvailabilityService(refreshPath)
@@ -1445,6 +1454,9 @@ export class WorldHostCore implements HostRuntime {
       )
         await runtime.saveNode('首次保存节点')
       runtime.#notePluginSet(firstOpen)
+      // A device may act on an NPC turn before the first player input. The world must already
+      // exist on disk, and the version must survive reopening before any such turn can start.
+      persistInitialSelection?.()
       runtime.#pluginsReady = true
       runtime.#scheduleExternalIdle()
       if (runtime.#reflectionConfig.triggers.length || runtime.#decisions.some(decision => decision.committed)) {
@@ -1704,7 +1716,7 @@ export class WorldHostCore implements HostRuntime {
         onCommitted?.step?.(0, committed ? 'committed' : 'rejected')
       }
       for (const [index, text] of inputs.entries()) {
-        const key = inputs.length === 1 ? base : `${base}:${index}`
+        const key = playerInputKey(base, index, inputs.length)
         let outcome: InputOutcome
         onCommitted?.step?.(index, 'unknown')
         try {
@@ -2641,7 +2653,9 @@ export class WorldHostCore implements HostRuntime {
     }
     this.#requireRoundIdle()
     if (snapshotTarget === undefined)
-      return this.#tailCache?.settled(this.#address) ?? assertSettled(this.#dataDirectory, this.#address)
+      return (
+        this.#tailCache?.settled(this.#address) ?? assertSettled(this.#dataDirectory, this.#address, undefined, 'live')
+      )
     this.#tailCache ??= new TailSnapshotCache(this.#dataDirectory)
     const aliases = this.#memory?.snapshotAliases?.(this.#characterIds) ?? {}
     const snapshot = await snapshotTail(this.#dataDirectory, snapshotTarget, this.#address, aliases, this.#tailCache)
@@ -3402,7 +3416,7 @@ export class WorldHostCore implements HostRuntime {
     return {
       address: structuredClone(this.#address),
       worldVersion: this.#worldVersion,
-      dataDirectory: resolve(this.#dataDirectory, 'plugins', id),
+      ...pluginDirectories(this.#dataDirectory, id),
       instanceDirectory: resolve(this.#dataDirectory),
       candidate: this.#options.candidate === true,
       cast: structuredClone(createWorldCast(this.#entities, String(this.#playerId), this.#characterIds)),
@@ -3491,7 +3505,7 @@ export class WorldHostCore implements HostRuntime {
   }
 
   /** A player's story must not silently go to a different model, so a channel that cannot open stops the world. */
-  async #openLlm(): Promise<void> {
+  async #openLlm(storage: PluginStorageOwners): Promise<void> {
     const full = this.#options.plugins?.llm
     const adapter = this.#options.plugins?.llmTransport
     if (full && adapter) throw new TypeError('完整模型通道与发送适配器不能同时启用。')
@@ -3577,6 +3591,8 @@ export class WorldHostCore implements HostRuntime {
         },
       })
     const context = createPluginCallContext(this.#scope, this.#callbackErrors)
+    // A composed model channel has no provider ID until its transport is ready.
+    if (!full) storage.reserve('llm', provider)
     if (this.#requiredLlmId) assertServiceRequirements({ services: { llm: this.#requiredLlmId } }, { llm: provider })
     const providerToOpen =
       adapter && transport
@@ -4379,8 +4395,10 @@ export class WorldHostRuntime extends TailRoundRuntime {
   static async create(options: WorldHostOptions): Promise<WorldHostRuntime> {
     if (options.composition && options.plugins) throw new TypeError('请在 composition 内选择机制，不要同时传 plugins')
     const composition = options.composition ?? assembleRoleplay(options.plugins)
-    return TailRoundRuntime.open({ ...options, composition, plugins: composition.mechanisms }, value =>
-      WorldHostCore.create({ ...value, composition: value.composition! }),
+    return TailRoundRuntime.open(
+      { ...options, composition, plugins: composition.mechanisms },
+      (value, persistInitialSelection) =>
+        WorldHostCore.create({ ...value, composition: value.composition! }, persistInitialSelection),
     )
   }
 }

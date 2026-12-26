@@ -158,7 +158,7 @@ export class StatusRuntime {
   /** Receipt drafts may write only this authored module's variables, through normal status validation. */
   receiptEvent(
     events: readonly RulebookEvent[],
-    moduleId: string,
+    statusKeys: ReadonlySet<string>,
     operation: string,
     actorId: string,
     value: unknown,
@@ -168,14 +168,11 @@ export class StatusRuntime {
     if ('rejected' in parsed || parsed.items !== undefined || parsed.audience !== 'self')
       throw new TypeError('EXTERNAL_RECEIPT_INVALID_STATUS')
     const changes = parsed.changes as StatusChange[]
-    if (
-      changes.some(row => typeof row?.key !== 'string' || !row.key.startsWith(moduleId + '-')) ||
-      parsed.reveals.some(
-        row =>
-          typeof (row as WorldJsonObject | null)?.key !== 'string' ||
-          !String((row as WorldJsonObject).key).startsWith(moduleId + '-'),
-      )
-    )
+    const outsideModule = (row: unknown) => {
+      const key = (row as WorldJsonObject | null)?.key
+      return typeof key !== 'string' || !statusKeys.has(key)
+    }
+    if (changes.some(outsideModule) || parsed.reveals.some(outsideModule))
       throw new TypeError('EXTERNAL_RECEIPT_STATUS_SCOPE')
     const data: StatusEventData = {
       source: { kind: 'operation', operation, actorId, ...(activityKey ? { activityKey } : {}) },
@@ -436,6 +433,7 @@ export class StatusRuntime {
           data: {
             ...(data as unknown as WorldJsonObject),
             ...(external?.queueStamp ? { externalQueue: external.queueStamp } : {}),
+            ...(external?.completionStamp ? { externalCompletion: external.completionStamp } : {}),
           },
         },
         ...items,

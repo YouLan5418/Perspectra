@@ -6,6 +6,7 @@ import {
   hostPluginNativeAllowed,
   hostPluginSettings,
   shouldLoadHostPlugin,
+  pluginSelectedForPack,
   type HostPluginFailureReason,
   type HostPluginSettings,
 } from './host-plugin-settings.ts'
@@ -618,6 +619,7 @@ export async function loadHostPlugins(
   const rules = new RuleRegistry(root, recordCoreRegistration)
   const content = new ContentRegistry(root, recordCoreRegistration)
   const skipped: SkippedHostPlugin[] = []
+  const additiveWakeups = new Set<string>()
   const declared = new Map<string, { id?: string; version: string }>()
   const candidates = plugins.filter(plugin => shouldLoadHostPlugin(plugin))
   const loaded = new Set<string>()
@@ -673,17 +675,13 @@ export async function loadHostPlugins(
       if (options.gameplayIds && !manifest?.id)
         throw new HostPluginLoadError(plugin.id, 'manifest', '世界包入口需要有稳定 ID 的静态插件清单')
       if (manifest) {
+        if (manifest.schedulerMode === 'wakeup') additiveWakeups.add(plugin.id)
         declared.set(plugin.id, {
           ...(manifest.id === undefined ? {} : { id: manifest.id }),
           version: manifest.version,
         })
       }
-      if (
-        options.gameplayIds &&
-        manifest?.services.some(service => ['rules', 'content', 'worldEvents'].includes(service)) &&
-        (!manifest.id || !options.gameplayIds.includes(manifest.id))
-      )
-        continue
+      if (options.gameplayIds && manifest && !pluginSelectedForPack(manifest, options.gameplayIds)) continue
       const optional = optionalHostPlugin(manifest)
       let config: Readonly<Record<string, string | number | boolean>>
       try {
@@ -787,18 +785,24 @@ export async function loadHostPlugins(
       }
       await settle()
     }
-    if (options.gameplayIds) {
-      for (const entry of pending) {
-        const registrations = coreRegistrations.get(entry.uid)
-        if (
-          registrations &&
-          ['rules', 'content', 'wakeups'].some(service => registrations.has(service as CoreServiceName))
-        ) {
-          const id = declared.get(entry.id)?.id
-          if (!id || !options.gameplayIds.includes(id))
-            throw new HostPluginLoadError(entry.id, 'apply', '玩法注册未在游戏包 plugins 中声明')
-        }
-      }
+    for (const entry of pending) {
+      const registrations = coreRegistrations.get(entry.uid)
+      const manifest = declared.get(entry.id)
+      if (additiveWakeups.has(entry.id) && registrations?.has('scheduler'))
+        throw new HostPluginLoadError(entry.id, 'apply', '增量唤醒插件不能替换调度器')
+      // A module can register more than its manifest advertises. Check actual Cordis ownership too.
+      if (
+        options.gameplayIds &&
+        registrations &&
+        !pluginSelectedForPack(
+          {
+            ...(manifest?.id ? { id: manifest.id } : {}),
+            services: [...registrations],
+          },
+          options.gameplayIds,
+        )
+      )
+        throw new HostPluginLoadError(entry.id, 'apply', '玩法注册未在游戏包 plugins 中声明')
     }
     eventConsumers = bindWorldEvents(eventOwners)
     installOfficialBundle(root, defaults.memory)

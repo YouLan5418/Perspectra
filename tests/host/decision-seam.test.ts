@@ -1,11 +1,12 @@
 import { packFixture } from '../support/pack-fixture.ts'
 import { officialContextOrder } from '../../apps/host/src/official-bundle.ts'
 import { loadHostPlugins } from '../../apps/host/src/host-plugins.ts'
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import type { DecisionInstance, SeamProvider } from '@perspectra/sdk'
+import type { DecisionInstance, RulesInstance, SeamProvider, WorldServices } from '@perspectra/sdk'
+import { readTailSelection, restoreTail } from '../../apps/host/src/tail-storage.ts'
 import { WorldStore } from '@perspectra/core/store'
 import { afterEach, expect, it, vi } from 'vitest'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
@@ -333,3 +334,80 @@ it('runs the knowledge replacement example after authorized status without discl
     await plugins.close()
   }
 })
+
+it.each(['neither', 'one', 'both'])(
+  'B11 validates cross-service directory ownership before opening providers (%s sharing)',
+  async mode => {
+    const seen: string[] = []
+    const decision: SeamProvider<DecisionInstance> = {
+      ...provider({}, 'shared-provider'),
+      ...(mode === 'both' ? { sharedDataDirectory: true as const } : {}),
+      async open(services) {
+        seen.push(services.dataDirectory)
+        return {}
+      },
+    }
+    const rules: SeamProvider<RulesInstance> = {
+      id: 'shared-provider',
+      version: '1',
+      ...(mode !== 'neither' ? { sharedDataDirectory: true as const } : {}),
+      async open(services) {
+        seen.push(services.dataDirectory)
+        return {
+          resolve: (context, next) => next(context),
+          affordances: (context, next) => next(context),
+        }
+      },
+    }
+    const open = start([decision], { plugins: { rules: [rules] } })
+    if (mode !== 'both') {
+      const failure = await open.then(
+        () => undefined,
+        (error: Error) => error,
+      )
+      expect.soft(failure?.message ?? '').toContain('shared-provider')
+      expect(seen).toEqual([])
+      return
+    }
+    const { root } = await open
+    expect(seen).toEqual([join(root, 'plugins', 'shared-provider'), join(root, 'plugins', 'shared-provider')])
+  },
+)
+
+it('B11 snapshots every durable byte but skips an explicitly disposable plugin cache', async () => {
+  let service: WorldServices | undefined
+  const { runtime, root } = await start([
+    {
+      id: 'cache-demo',
+      version: '1',
+      async open(world) {
+        service = world
+        return {}
+      },
+    },
+  ])
+  const persistent = service!.dataDirectory
+  // On an older Host this disposable artifact has to live with the other plugin files.
+  const cache = service!.cacheDirectory ?? join(persistent, 'cache')
+  expect(persistent).toBe(join(root, 'plugins', 'cache-demo'))
+  expect.soft(cache).toBe(join(root, 'plugin-cache', 'cache-demo'))
+  const temporary = Buffer.alloc(1024 * 1024 + 3, 42),
+    durable = Buffer.from('must survive')
+  for (const [path, bytes] of [
+    [persistent, durable],
+    [cache, temporary],
+  ] as const) {
+    mkdirSync(path, { recursive: true })
+    writeFileSync(join(path, 'same-name.bin'), bytes)
+  }
+  await runtime.submit('记录插件数据。')
+  const base = join(root, '.tail', 'bases', readTailSelection(root)!.tail!.base)
+  const manifest = JSON.parse(readFileSync(join(base, 'snapshot.json'), 'utf8'))
+  const matches = manifest.files.filter((row: { name: string }) => row.name.endsWith('same-name.bin'))
+  expect(matches).toEqual([expect.objectContaining({ name: 'plugins/cache-demo/same-name.bin' })])
+  const restored = join(root, 'test-restored')
+  await restoreTail(base, restored)
+  expect(readFileSync(join(restored, 'plugins', 'cache-demo', 'same-name.bin'))).toEqual(durable)
+  expect(existsSync(join(restored, 'plugin-cache', 'cache-demo', 'same-name.bin'))).toBe(false)
+  expect(readFileSync(join(cache, 'same-name.bin')).length).toBe(temporary.length)
+}, 30000)

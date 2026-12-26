@@ -364,7 +364,7 @@ type ValidatedOperationTuple<TState extends WorldJsonObject, TOperations extends
 export interface GameplayDataCompatibility {
   /** 当前写入持久状态与活动存档的数据结构语义版本。文案或兼容逻辑修复不递增；状态含义、活动阶段或必要标识破坏性变更时递增。 */
   readonly dataVersion: number
-  /** 当前插件可读档兼容的持久数据版本列表；省略时默认为 `[dataVersion]`。 */
+  /** 可兼容读取的持久数据版本。只读兼容不会迁移旧存档，省略时默认为 `[dataVersion]`。 */
   readonly supportedDataVersions?: readonly number[]
 }
 

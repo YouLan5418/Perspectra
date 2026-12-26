@@ -225,6 +225,102 @@ it('routes same-socket results, invalidates the old connection at takeover, and 
   }
 }, 12000)
 
+it('rejects delayed menus before updating the high-water mark across activity changes and rebinds', async () => {
+  const devices = new CarrierDevices([definition])
+  const plugins = await loadHostPlugins([], {}, {}, { builtinCapabilityProviders: devices.providers() })
+  const menu = { key: 'combat', scope: 'character' as const, characters: [actor], maxAgeMs: 60_000, schema: empty }
+  let current: { id: string; epoch: number } | undefined = { id: 'activity:a', epoch: 1 }
+  const session = await plugins.capabilities.attach(
+    {
+      address,
+      worldVersion: original.worldVersion,
+      contextActivity: () => current && { ...current, participants: [actor] },
+      requestCharacter: async () => ({}),
+    },
+    [{ ...requirements[0]!, contexts: [menu] }],
+  )
+  const gateway = await startCarrierGateway(
+    { token, permissions: ['capability-context'], capabilities: [definition] },
+    () => ({ ...original, playerId: 'character:player' }),
+    noViews(),
+    devices,
+  )
+  const connect = async () => {
+    const client = (await carrierClient(gateway, token, { hello: { capabilities: [pair] } }))!
+    const ready = await client.wait('session.ready')
+    const device = (ready.capabilities as { deviceScope: string; contextGeneration?: string }[])[0]!
+    let serial = 0
+    const changes = new Set<unknown>()
+    return {
+      client,
+      initial: device.contextGeneration,
+      async publish(contextGeneration: unknown, revision: number, expectedActivityId?: string) {
+        const id = 'menu-' + ++serial
+        client.send({
+          type: 'capability.context',
+          id,
+          ...headers(device.deviceScope),
+          contextGeneration,
+          expectedActivityId,
+          key: 'combat',
+          characterId: actor,
+          revision,
+          value: {},
+        })
+        return (await client.wait('capability.context_ack', row => row.id === id)).admission
+      },
+      async changed(previous: unknown) {
+        const notice = await client.wait('capability.context_scope', row => !changes.has(row.id))
+        expect(notice.contextGeneration).not.toBe(previous)
+        expect(notice).toMatchObject(headers(device.deviceScope))
+        expect(notice).not.toHaveProperty('activityId')
+        expect(notice).not.toHaveProperty('participants')
+        changes.add(notice.id)
+        return notice.contextGeneration
+      },
+    }
+  }
+  try {
+    const first = await connect()
+    const a = first.initial
+    expect(await first.publish(a, 1)).toBe('accepted')
+    current = { id: 'activity:b', epoch: 2 }
+    expect(await first.publish(a, 900)).toBe('stale')
+    expect(session.readContext(definition.id, 'combat', actor, current.id)).toBeUndefined()
+    const b = await first.changed(a)
+    expect(b).toEqual(expect.any(String))
+    expect(await first.publish(undefined, 900)).toBe('unavailable')
+    expect(await first.publish(b, 900, 'activity:a')).toBe('stale')
+    expect(await first.publish(b, 1, current.id)).toBe('accepted')
+    expect(await first.publish(a, 901)).toBe('stale')
+    expect(session.readContext(definition.id, 'combat', actor, current.id)?.proof.revision).toBe(1)
+    expect(await first.publish(b, 2)).toBe('accepted')
+    current = { id: 'activity:a', epoch: 3 }
+    const resumed = await first.changed(b)
+    expect(resumed).not.toBe(a)
+    expect(await first.publish(a, 999)).toBe('stale')
+    expect(await first.publish(resumed, 1)).toBe('accepted')
+    current = { ...current, epoch: 5 }
+    const remounted = await first.changed(resumed)
+    expect(await first.publish(resumed, 999)).toBe('stale')
+    expect(await first.publish(remounted, 1)).toBe('accepted')
+    current = undefined
+    expect(await first.changed(remounted)).toBeNull()
+    expect(await first.publish(remounted, 2)).toBe('unavailable')
+    current = { id: 'activity:a', epoch: 7 }
+    const restored = await first.changed(null)
+    const next = await connect()
+    await first.client.close
+    expect(next.initial).not.toBe(restored)
+    expect(await next.publish(restored, 999)).toBe('stale')
+    expect(await next.publish(next.initial, 1)).toBe('accepted')
+    expect(next.client.frames.some(row => row.type === 'view.snapshot')).toBe(false)
+  } finally {
+    await gateway.close()
+    await plugins.close()
+  }
+})
+
 it.each(['capabilities', 'capability-context'] as const)(
   'enforces separate %s permission without smuggling observations or device execution',
   async permission => {
@@ -254,18 +350,20 @@ it.each(['capabilities', 'capability-context'] as const)(
     try {
       const client = (await carrierClient(gateway, token, { hello: { capabilities: [pair] } }))!
       const ready = await client.wait('session.ready')
-      const device = (ready.capabilities as { deviceScope: string }[])[0]!
+      const device = (ready.capabilities as { deviceScope: string; contextGeneration?: string }[])[0]!
       const bound = headers(device.deviceScope)
+      const permitted = permission === 'capability-context'
+      if (!permitted) expect(device).not.toHaveProperty('contextGeneration')
       client.send({
         type: 'capability.context',
         id: 'menu',
         ...bound,
+        contextGeneration: device.contextGeneration,
         key: 'combat',
         characterId: actor,
         revision: 1,
         value: {},
       })
-      const permitted = permission === 'capability-context'
       expect(await client.wait('capability.context_ack')).toMatchObject({
         admission: permitted ? 'accepted' : 'unavailable',
       })

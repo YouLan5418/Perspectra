@@ -832,7 +832,7 @@ it('loads the locked-room example, whose rule refuses that room and removes it f
   }
 })
 
-it('agrees with the launcher on which plugin holds a seam taking one', async () => {
+it('A33 agrees with the launcher that conflicting singletons prevent startup', async () => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
   const root = await mkdtemp(join(tmpdir(), 'perspectra-two-schedulers-'))
   const write = async (id: string) => {
@@ -854,7 +854,11 @@ it('agrees with the launcher on which plugin holds a seam taking one', async () 
       plugins.map(plugin => [plugin.id, { manifest: { name: plugin.id, version: '1.0.0', services: ['scheduler'] } }]),
     ) as never,
   )
-  expect(rows.find(row => row.seam === 'scheduler')).toMatchObject({ effective: 'first', conflict: true })
+  expect(rows.find(row => row.seam === 'scheduler')).toMatchObject({
+    effective: '插件冲突',
+    conflict: true,
+    blocked: ['first', 'second'],
+  })
   await rm(root, { recursive: true, force: true })
 })
 

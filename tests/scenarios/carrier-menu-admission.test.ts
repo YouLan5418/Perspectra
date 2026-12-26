@@ -30,11 +30,21 @@ it('refreshes issued options without new ticks, rejects stale inputs, and pins a
         kind: 'perform',
         payload: { optionId, ...(skill ? { arguments: { skill } } : {}) },
       })
+    const head = () => db.prepare('SELECT max(seq) AS head FROM events').get()?.head
+    input('start', initial!.id)
+    await connection.wait('player.result', row => row.id === 'start' && row.committed === true)
+    const initialHead = head()
+    expect(await activeChoice()).toBeUndefined()
+    const { contextGeneration } = await connection.wait(
+      'capability.context_scope',
+      row => row.deviceScope === device.deviceScope && typeof row.contextGeneration === 'string',
+    )
     const push = async (revision: number, skills: string[]) => {
       connection.send({
         type: 'capability.context',
         id: 'menu-' + revision,
         ...device,
+        contextGeneration,
         key: 'battle-menu',
         characterId: player,
         revision,
@@ -44,11 +54,6 @@ it('refreshes issued options without new ticks, rejects stale inputs, and pins a
         admission: 'accepted',
       })
     }
-    const head = () => db.prepare('SELECT max(seq) AS head FROM events').get()?.head
-    input('start', initial!.id)
-    await connection.wait('player.result', row => row.id === 'start' && row.committed === true)
-    const initialHead = head()
-    expect(await activeChoice()).toBeUndefined()
     await push(1, ['align'])
     const first = (await activeChoice())!
     expect(first).toBeDefined()
@@ -70,7 +75,9 @@ it('refreshes issued options without new ticks, rejects stale inputs, and pins a
     expect(invocation).toMatchObject({
       method: 'align',
       arguments: { skill: 'reflect' },
-      expectedContext: [{ key: 'battle-menu', characterId: player, revision: 3, validForMs: expect.any(Number) }],
+      expectedContext: [
+        { key: 'battle-menu', characterId: player, revision: 3, contextGeneration, validForMs: expect.any(Number) },
+      ],
     })
     // The connected device state changes while the original request awaits its queued reply.
     // It has not applied the physical effect; later it will send a definite negative result.

@@ -1,4 +1,5 @@
 import { Script, createContext } from 'node:vm'
+import { prepareAuthorScript } from '../author-script.ts'
 import type { ActivityState, StatusTruth, WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
 import type {
   ActivityHooks,
@@ -126,7 +127,7 @@ JSON.stringify((() => {
     )
     let output: unknown
     try {
-      if (method === 'initialize') new Script('Math.random = __initialRandom').runInContext(context, { timeout: 100 })
+      prepareAuthorScript(context)
       output = this.#script.runInContext(context, { timeout: 100 })
     } catch {
       throw new TypeError('包内活动脚本执行失败或超时')

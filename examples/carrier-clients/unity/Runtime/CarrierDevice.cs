@@ -25,7 +25,7 @@ namespace Perspectra.Carrier
         }
         internal sealed class Binding
         {
-            public string Id,Version,Scope;
+            public string Id,Version,Scope,ContextGeneration;
             public JObject Frame(string type,string id)=>new JObject{["type"]=type,["id"]=id,
                 ["capabilityId"]=Id,["version"]=Version,["deviceScope"]=Scope};
         }
@@ -37,7 +37,7 @@ namespace Perspectra.Carrier
             public int Generation,Checks,Receipts;public long MenuEpoch;
             public double Deadline,NextCheck,NextReceipt;
         }
-        sealed class Menu {public string Activity;public long Revision;}
+        sealed class Menu {public string Activity,Generation;public long Revision,Epoch;}
         readonly Dictionary<string,Dictionary<string,Handler>> advertised=new Dictionary<string,Dictionary<string,Handler>>();
         readonly Dictionary<string,Binding> bindings=new Dictionary<string,Binding>();
         readonly Dictionary<(string,string),Dictionary<string,Job>> ledgers=
@@ -48,6 +48,7 @@ namespace Perspectra.Carrier
         public event Action<Invocation> DeviceReserved;
         public event Action<Invocation,JObject> TerminalRecorded;
         public event Action<string,string> MenuDelivered;
+        public event Action<string,string,bool> MenuScopeChanged;
         public event Action<JObject> ReceiptDelivered,ObservationDelivered;
 
         public void AdvertiseCapability(string id,string version)
@@ -88,29 +89,47 @@ namespace Perspectra.Carrier
                     if(ledgers.Count>=16)continue;
                     ledgers.Add(key,new Dictionary<string,Job>());
                 }
-                var binding=bindings[identity]=new Binding{Id=id,Version=v,Scope=scope};
+                var binding=bindings[identity]=new Binding{Id=id,Version=v,Scope=scope,
+                    ContextGeneration=(string)row["contextGeneration"]};
                 foreach(var job in Jobs(binding).Values){
                     job.Check=job.Ack=null;job.Checks=job.Receipts=0;job.NextCheck=job.NextReceipt=0;
                 }
             }
         }
-        void ClearMenus(){++menuEpoch;menus.Clear();contexts.Clear();observations.Clear();}
+        void ClearMenus()
+        {
+            // A view resync invalidates offers, but the Host still remembers this mount's revisions.
+            ++menuEpoch;if(!IsOnline)menus.Clear();
+            contexts.Clear();observations.Clear();
+        }
+        void ChangeMenuScope(Binding b,string next)
+        {
+            if(!permissions.Contains("capability-context")||b.ContextGeneration==next)return;
+            b.ContextGeneration=next;
+            foreach(var key in menus.Keys.Where(x=>x.Item1==b.Id+"@"+b.Version).ToArray())menus.Remove(key);
+            foreach(var id in contexts.Where(x=>x.Value==b.Scope).Select(x=>x.Key).ToArray())contexts.Remove(id);
+            MenuScopeChanged?.Invoke(b.Id,b.Version,Key(next));
+        }
         public long NextMenuRevision(string id,string version,string key,string actor)
             =>menus.TryGetValue((id+"@"+version,key,actor),out var menu)?menu.Revision+1:1;
         public string PublishMenu(string id,string v,string key,string actor,JObject value,long? revision=null)
         {
-            var b=Bound(id,v);string activity=ActivityId;
-            if(!permissions.Contains("capability-context")||b==null||activity==null||!Key(key)||value==null||
+            var b=Bound(id,v);bool withView=permissions.Contains("view");string activity=withView?ActivityId:null;
+            if(!permissions.Contains("capability-context")||b==null||!Key(b.ContextGeneration)||
+                (withView&&activity==null)||!Key(key)||value==null||
                 (actor!=null&&!Key(actor))||Utf8.GetByteCount(value.ToString(Formatting.None))>16*1024)return null;
             var index=(id+"@"+v,key,actor);
             long minimum=NextMenuRevision(id,v,key,actor),rev=revision??minimum;string request=NewId();
             if(rev<minimum||rev>9007199254740991L){MenuDelivered?.Invoke(request,"stale");return request;}
             if((!menus.ContainsKey(index)&&menus.Count>=128)||contexts.Count>=128)return null;
             var frame=b.Frame("capability.context",request);frame["key"]=key;
+            frame["contextGeneration"]=b.ContextGeneration;
+            if(withView)frame["expectedActivityId"]=activity;
             if(actor!=null)frame["characterId"]=actor;
             frame["revision"]=rev;frame["value"]=value.DeepClone();
             if(!Send(frame))return null;
-            contexts.Add(request,b.Scope);menus[index]=new Menu{Activity=activity,Revision=rev};
+            contexts.Add(request,b.Scope);
+            menus[index]=new Menu{Activity=activity,Revision=rev,Generation=b.ContextGeneration,Epoch=menuEpoch};
             return request;
         }
         public string SubmitObservation(string id,string v,JObject observation)
@@ -137,7 +156,8 @@ namespace Perspectra.Carrier
             (ActivityId==call.ActivityId&&call.expected.All(row=>row is JObject claim&&
                 (string)claim["activityId"]==call.ActivityId&&(string)claim["key"] is string key&&
                 menus.TryGetValue((call.Capability+"@"+call.Version,key,(string)claim["characterId"]),out var menu)&&
-                menu.Activity==call.ActivityId&&(long?)claim["revision"]==menu.Revision));
+                menu.Activity==call.ActivityId&&menu.Epoch==menuEpoch&&
+                (string)claim["contextGeneration"]==menu.Generation&&(long?)claim["revision"]==menu.Revision));
         void AcceptDevice(JObject frame)
         {
             string request=(string)frame["id"],type=(string)frame["type"];
@@ -146,6 +166,7 @@ namespace Perspectra.Carrier
             var jobs=Jobs(b);
             switch(type){
                 case "capability.invoke":Reserve(b,frame);break;
+                case "capability.context_scope":ChangeMenuScope(b,(string)frame["contextGeneration"]);break;
                 case "capability.context_ack":
                     if(contexts.TryGetValue(request,out var c)&&c==b.Scope){
                         contexts.Remove(request);MenuDelivered?.Invoke(request,(string)frame["admission"]);
@@ -159,7 +180,7 @@ namespace Perspectra.Carrier
                     if(job==null||job.Terminal!=null||job.Attempted)return;
                     job.Check=null;
                     if((bool?)frame["queued"]==false){job.Denied=true;return;}
-                    if((bool?)frame["queued"]==true&&ActivityId==job.Call.ActivityId)Apply(job);
+                    if((bool?)frame["queued"]==true)Apply(job);
                     break;
                 case "capability.receipt_ack":
                     var done=jobs.Values.FirstOrDefault(x=>x.Ack==request);
@@ -202,9 +223,9 @@ namespace Perspectra.Carrier
         {
             // A failing callback might already have acted. Mark before calling and keep it unresolved on error.
             job.Attempted=true;JObject terminal;
-            if(job.Generation!=generation||(job.Call.expected?.Count>0&&
-                (job.MenuEpoch!=menuEpoch||job.Deadline<=Now||!Match(job.Call))))
-                terminal=new JObject{["outcome"]="not-executed",["text"]="The device offer expired or its connection changed."};
+            if(job.Generation!=generation||ActivityId!=job.Call.ActivityId||job.MenuEpoch!=menuEpoch||
+                job.Deadline<=Now||!Match(job.Call))
+                terminal=new JObject{["outcome"]="not-executed",["text"]="The device offer expired or its activity or connection changed."};
             else{try{terminal=job.Handler.Effect(job.Call);}catch(Exception){return;}}
             if(terminal==null||((string)terminal["outcome"]!="applied"&&(string)terminal["outcome"]!="not-executed"))return;
             job.Terminal=(JObject)terminal.DeepClone();job.Terminal["actionId"]=job.Call.ActionId;job.NextReceipt=Now;
@@ -228,7 +249,8 @@ namespace Perspectra.Carrier
                     if(job.Delivered||job.Receipts>=6||job.NextReceipt>now)continue;
                     var frame=b.Frame("capability.receipt",NewId());frame["receipt"]=job.Terminal.DeepClone();
                     if(Send(frame)){job.Ack=(string)frame["id"];job.NextReceipt=now+Backoff(job.Receipts++);}
-                }else if(!job.Attempted&&job.Checks<10&&job.NextCheck<=now&&ActivityId==job.Call.ActivityId){
+                }else if(!job.Attempted&&job.Checks<10&&job.NextCheck<=now){
+                    // Query the original queue even after exit. Only a confirmed job can produce a receipt.
                     var frame=b.Frame("capability.queued_check",NewId());
                     frame["actionId"]=job.Call.ActionId;frame["method"]=job.Call.Method;frame["activityId"]=job.Call.ActivityId;
                     if(Send(frame)){job.Check=(string)frame["id"];job.NextCheck=now+Backoff(job.Checks++);}

@@ -56,6 +56,28 @@ export interface PackContent {
   readonly hashes: Readonly<Record<string, string>>
 }
 
+// An official generator can expose the same hooks in both APIs. Store one declaration for
+// identical mirrors, plus every product found only in one API. Conflicting contracts are ambiguous.
+function productIndex<T extends { readonly key: string }>(
+  id: string,
+  products: readonly T[],
+  same: (a: T, b: T) => boolean,
+): T[] {
+  const keys = new Map<string, T>()
+  for (const product of products) {
+    const first = keys.get(product.key)
+    if (!first) keys.set(product.key, product)
+    else if (!same(first, product)) throw new TypeError(`${id} 插件生成的 ${product.key} 存在不兼容的持久数据声明`)
+  }
+  return [...keys.values()]
+}
+
+function samePhases(a: SavedPluginDataActivity, b: SavedPluginDataActivity) {
+  const left = new Set(a.phases),
+    right = new Set(b.phases)
+  return left.size === right.size && [...left].every(phase => right.has(phase))
+}
+
 /** 解析包内声明的玩法配置文件，构造原生状态、活动和规则层，并生成持久数据兼容声明与摘要。 */
 export function loadPackContent(
   packPath: string,
@@ -152,28 +174,38 @@ export function loadPackContent(
     }
     if (generated.rules) rules.push(generated.rules)
 
-    const statuses: SavedPluginDataState[] = generated.gameplay?.length
-      ? generated.gameplay.flatMap(def =>
-          (def.states ?? []).map(status => ({ key: status.key, type: status.type, owner: status.owner })),
-        )
-      : modules.flatMap(entry =>
+    const statuses = productIndex<SavedPluginDataState>(
+      generator.id,
+      [
+        ...(generated.gameplay ?? []).flatMap(def =>
+          (def.states ?? []).map(({ key, type, owner }) => ({ key, type, owner })),
+        ),
+        ...modules.flatMap(entry =>
           entry.module.definition.statuses.map(status => ({
             key: String(status.key),
             type: String(status.type),
             owner: String(status.owner),
           })),
-        )
-    const activityRecords: SavedPluginDataActivity[] = generated.gameplay?.length
-      ? generated.gameplay.flatMap(def =>
+        ),
+      ],
+      (left, right) => left.type === right.type && left.owner === right.owner,
+    )
+    const activityRecords = productIndex<SavedPluginDataActivity>(
+      generator.id,
+      [
+        ...(generated.gameplay ?? []).flatMap(def =>
           (def.activities ?? []).map(activity => ({
             key: activity.key,
             ...(activity.behavior?.phases ? { phases: [...activity.behavior.phases] } : {}),
           })),
-        )
-      : made.map(entry => ({
+        ),
+        ...made.map(entry => ({
           key: entry.key,
           ...(entry.activity.phases ? { phases: [...entry.activity.phases] } : {}),
-        }))
+        })),
+      ],
+      samePhases,
+    )
 
     const digest =
       'sha256:' +
@@ -277,4 +309,21 @@ export function assertSavedPackContent(
       }
     }
   }
+}
+
+/** Compatibility grants access to the existing format. Only a migration may advance it.
+ * Keep the active reader's digest for change notices and tail generation. */
+export function bindSavedPackContent(
+  content: PackContent | undefined,
+  saved: PluginSetRecord | undefined,
+): PackContent | undefined {
+  assertSavedPackContent(saved, content?.compatibility ?? {})
+  if (!content || !saved?.gameplayData) return content
+  const gameplayData = { ...content.gameplayData }
+  for (const [id, original] of Object.entries(saved.gameplayData)) {
+    const current = gameplayData[id]!
+    if (current.dataVersion !== original.dataVersion)
+      gameplayData[id] = { ...current, dataVersion: original.dataVersion }
+  }
+  return { ...content, gameplayData }
 }

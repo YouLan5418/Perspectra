@@ -169,19 +169,22 @@ function asyncReceiptPolicies(value: unknown): readonly AsyncReceiptPolicy[] {
     .sort((a, b) => a.method.localeCompare(b.method))
 }
 
-/** Host-only metadata attached to the queued action's zero-change status event. */
-export interface ExternalQueueStamp extends WorldJsonObject {
-  readonly kind: 'host.queued-external-action/v1'
+/** Host-only proof attached to the status event for the original external dispatch. */
+interface ExternalDispatchStamp extends WorldJsonObject {
   readonly actionId: string
   readonly branchId: string
   readonly activityId?: string
   readonly capability: string
   readonly version: string
   readonly method: string
+}
+export interface ExternalQueueStamp extends ExternalDispatchStamp {
+  readonly kind: 'host.queued-external-action/v1'
   readonly allowWake: boolean
 }
 export type StagedCapabilityOutcome = CapabilityOutcome & {
   readonly queueStamp?: ExternalQueueStamp
+  readonly completionStamp?: ExternalDispatchStamp & { readonly kind: 'host.completed-external-action/v1' }
   readonly scopeAdmission?: ContextAdmission
 }
 export type ModuleContext = {
@@ -198,6 +201,7 @@ interface Module {
   characters: string[]
   requirements: CapabilityRequirement[]
   definition: WorldJsonObject
+  statusKeys: Set<string>
 }
 type GeneratedModule = import('@perspectra/sdk').GeneratedStatusModule & { readonly generator: string }
 interface ExternalAction {
@@ -319,6 +323,7 @@ export class PackModules {
         characters: item.characters as string[],
         requirements: [],
         definition: {},
+        statusKeys: new Set(),
       }
       for (const value of item.capabilities) {
         const requirement = object(value)
@@ -418,9 +423,13 @@ export class PackModules {
         !Array.isArray(actions)
       )
         throw new TypeError('Pack modules declare statuses and actions')
-      for (const status of statuses)
-        if (!String(object(status).key).startsWith(module.id + '-'))
+      module.statusKeys.clear()
+      for (const status of statuses) {
+        const key = object(status).key
+        if (typeof key !== 'string' || !key.startsWith(module.id + '-'))
           throw new TypeError('Module statuses require their module namespace')
+        module.statusKeys.add(key)
+      }
       for (const value of actions) {
         const action = object(value),
           id = String(action.id),
@@ -584,7 +593,7 @@ export class PackModules {
         : [
             this.status.receiptEvent(
               snapshot.events,
-              action.module.id,
+              action.module.statusKeys,
               entry.operation,
               actorId,
               result.status,
@@ -726,44 +735,59 @@ export class PackModules {
         : undefined,
       expectedContext,
     )
-    if (ledger && reserved) {
-      if (outcome.completion !== 'queued') {
-        const terminal = {
-          actionId: actionId!,
-          outcome: outcome.completion === 'completed' ? 'applied' : 'not-executed',
-        }
-        ledger.acceptExternalTerminal(
-          address,
-          actionId!,
-          terminal,
-          hashWorldJson('external-action-terminal', terminal),
-          'invoke',
-          outcome.completion === 'completed' ? 'pending' : 'none',
-        )
+    // A reservation can be the entire external write. Preserve its queued presentation, including
+    // the ban on calling resolve, but don't wait for an execution receipt that will never exist.
+    const awaitingReceipt = outcome.completion === 'queued' && !installed?.spec.reservationOnly
+    if (ledger && reserved && !awaitingReceipt) {
+      const refused = outcome.completion === 'rejected'
+      const terminal = {
+        actionId: actionId!,
+        outcome: refused ? 'not-executed' : 'applied',
       }
+      ledger.acceptExternalTerminal(
+        address,
+        actionId!,
+        terminal,
+        hashWorldJson('external-action-terminal', terminal),
+        'invoke',
+        refused ? 'none' : 'pending',
+      )
     }
+    // Construct both proofs here. Provider extras never become Host commit metadata.
+    const stamp =
+      ledger && reserved && installed && actionId
+        ? {
+            capability,
+            method,
+            actionId,
+            branchId: address.branchId,
+            version: installed.version,
+            ...(activity ? { activityId: activity[1].id } : {}),
+          }
+        : undefined
     this.staged = {
       ...input,
       outcome:
-        outcome.completion === 'queued' && external && installed && context.actionId
-          ? {
-              completion: 'queued',
+        outcome.completion === 'rejected'
+          ? { completion: 'rejected', data: null }
+          : {
+              completion: outcome.completion,
               data: outcome.data,
-              queueStamp: {
-                kind: 'host.queued-external-action/v1',
-                capability,
-                method,
-                actionId: context.actionId,
-                branchId: address.branchId,
-                ...(activity ? { activityId: activity[1].id } : {}),
-                version: installed.version,
-                allowWake: asyncReceipt?.policy.wakeCharacter === true,
-              },
-            }
-          : // Do not let a provider-supplied extra field impersonate the Host queue stamp.
-            outcome.completion === 'rejected'
-            ? { completion: 'rejected', data: null }
-            : { completion: outcome.completion, data: outcome.data },
+              ...(stamp && awaitingReceipt
+                ? {
+                    queueStamp: {
+                      ...stamp,
+                      kind: 'host.queued-external-action/v1' as const,
+                      allowWake: asyncReceipt?.policy.wakeCharacter === true,
+                    },
+                  }
+                : {}),
+              ...(stamp && !awaitingReceipt
+                ? {
+                    completionStamp: { ...stamp, kind: 'host.completed-external-action/v1' as const },
+                  }
+                : {}),
+            },
     }
     if (scopeAdmission) this.staged.outcome = { ...this.staged.outcome, scopeAdmission }
     try {

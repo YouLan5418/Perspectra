@@ -9,6 +9,26 @@ export interface HostPluginSettings {
   config?: Record<string, string | number | boolean>
 }
 
+/** The same sidecar may be inspected in the browser and by the Host before importing a module. */
+export interface PluginServiceDeclaration {
+  readonly id?: string
+  readonly services: readonly string[]
+  readonly schedulerMode?: 'wakeup'
+}
+
+export function pluginServices(manifest: PluginServiceDeclaration) {
+  return manifest.schedulerMode === 'wakeup'
+    ? manifest.services.map(key => (key === 'scheduler' ? 'wakeups' : key))
+    : manifest.services
+}
+
+export function pluginSelectedForPack(manifest: PluginServiceDeclaration, gameplayIds: readonly string[]) {
+  return (
+    !pluginServices(manifest).some(service => ['rules', 'content', 'worldEvents', 'wakeups'].includes(service)) ||
+    (!!manifest.id && gameplayIds.includes(manifest.id))
+  )
+}
+
 export type HostPluginFailureReason = 'permission' | 'manifest' | 'config' | 'import' | 'version' | 'apply'
 
 export const HOST_PLUGIN_FAILURE_TEXT: Record<HostPluginFailureReason, string> = {

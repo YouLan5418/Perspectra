@@ -288,7 +288,11 @@ it('does not enroll a queued method that the author did not allow', async () => 
 it('keeps an ambiguous failure unknown until the correct authority submits a terminal', async () => {
   const f = await fixture()
   f.loseNextReceipt()
-  await expect(f.runtime.perform(interaction(player, 'queue'))).rejects.toThrow('test transport lost acknowledgement')
+  const failure = f.runtime.perform(interaction(player, 'queue'))
+  // Keep the provider diagnosis local. Only the safe message is retained in the player journal.
+  await expect(failure).rejects.toThrow('EXTERNAL_RESULT_UNKNOWN')
+  await expect(failure).rejects.not.toThrow('test transport lost acknowledgement')
+  await expect(failure).rejects.toMatchObject({ cause: { message: 'test transport lost acknowledgement' } })
   const id = f.lastId()
   const marker = 'verified-original-terminal'
   expect(f.runtime.externalActionLedger().find(action => action.actionId === id)).toMatchObject({

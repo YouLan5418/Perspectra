@@ -125,7 +125,8 @@ async function readConfiguration(path) {
         fail(method.effect === 'external' && matches(field, method.actionIdField) &&
           !Object.hasOwn(fixed, method.actionIdField) && !Object.hasOwn(args.properties, method.actionIdField) &&
           wireArgs.required.includes(method.actionIdField))
-      return [name, { ...method, fixed, validateWire: wire.compile(wireArgs), validateResult: local.compile(result),
+      return [name, { ...method, fixed, validateWire: wire.compile(wireArgs),
+        validateWireResult: wire.compile(wireResult), validateResult: local.compile(result),
         publicSpec: { effect: method.effect, arguments: args, result, timeoutMs: method.timeoutMs } }]
     }))
     return { ...server, methods, cwd: dirname(path) }
@@ -218,6 +219,8 @@ function provider(server, token) {
                   Object.keys(conclusion).length === 1 && conclusion.status === 'not-executed')) return rejected()
               throw publicError('MCP_BRIDGE_UNKNOWN')
             }
+            // Client.request checks the MCP envelope only. Projection can hide a broken tool contract.
+            if (!spec.validateWireResult(result.structuredContent)) throw publicError('MCP_BRIDGE_INVALID_RESULT')
             const data = project(spec.result, result.structuredContent)
             if (!spec.validateResult(data) || includesSecret(data, token) || Buffer.byteLength(JSON.stringify(data)) > 16 * 1024)
               throw publicError('MCP_BRIDGE_INVALID_RESULT')

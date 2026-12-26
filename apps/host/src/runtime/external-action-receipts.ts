@@ -1,11 +1,9 @@
 import { activityProgress, type WorldRoundSnapshot } from '@perspectra/core'
-import Ajv from 'ajv'
 import { canonicalizeWorldJson, hashWorldJson } from '@perspectra/sdk/contracts'
 import type { ExternalActionEntry } from '@perspectra/core/store'
-import type { AsyncReceiptPolicy } from '../host-capabilities.ts'
+import { validateReceiptData, type AsyncReceiptPolicy, type BoundReceiptSource } from '../host-capabilities.ts'
 import type { CapabilityActionReceipt } from '@perspectra/sdk'
 import type { WorldAddress, WorldJsonObject } from '@perspectra/sdk/contracts'
-import type { BoundReceiptSource } from '../host-capabilities.ts'
 import type { ExternalQueueStamp } from './pack-modules.ts'
 
 /** Binding is to the original activity instance and its current participants, not to an old turn number. */
@@ -57,10 +55,7 @@ export function externalReceiptFingerprint(
   policy?: AsyncReceiptPolicy,
 ) {
   if (canonicalizeWorldJson(receipt).byteLength > 65_536) throw new TypeError('External receipt exceeds size limit')
-  if (
-    receipt.data !== undefined &&
-    (!policy?.dataSchema || !new Ajv({ strict: true }).compile(policy.dataSchema)(receipt.data))
-  )
+  if (receipt.data !== undefined && (!policy?.dataSchema || !validateReceiptData(policy, receipt.data)))
     throw new TypeError('External receipt data does not match its declared schema')
   if (receipt.outcome === 'applied' && policy?.dataSchema && receipt.data === undefined)
     throw new TypeError('External applied receipt requires structured data')
@@ -84,11 +79,29 @@ export function receiptIntent(
 }
 
 export function originCommitted(snapshot: WorldRoundSnapshot, entry: ExternalActionEntry): boolean {
+  const queued = snapshot.events.find(event => {
+    if (event.seq <= entry.baseSeq || event.eventType !== 'status.updated') return false
+    const data = event.data as WorldJsonObject
+    const stamp = data.externalQueue as ExternalQueueStamp | undefined
+    const source = data.source as WorldJsonObject
+    return (
+      stamp?.kind === 'host.queued-external-action/v1' &&
+      stamp.actionId === entry.actionId &&
+      stamp.branchId === event.address.branchId &&
+      stamp.capability === entry.capability &&
+      stamp.version === entry.version &&
+      stamp.method === entry.method &&
+      stamp.activityId === entry.activityId &&
+      source?.kind === 'operation' &&
+      source.actorId === entry.actorId &&
+      source.operation === entry.operation
+    )
+  })
+  if (!queued) return false
   return snapshot.events.some(event => {
+    if (event.transactionId !== queued.transactionId || event.eventType !== 'action.resolved') return false
     const row = event.data as WorldJsonObject
     return (
-      event.seq > entry.baseSeq &&
-      event.eventType === 'action.resolved' &&
       row.actionId === entry.actionId &&
       row.accepted === true &&
       row.actorId === entry.actorId &&

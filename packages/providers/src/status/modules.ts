@@ -1,4 +1,5 @@
 import { Script, createContext } from 'node:vm'
+import { prepareAuthorScript } from '../author-script.ts'
 import {
   STATUS_CALL_LIMIT,
   type StatusTruth,
@@ -16,6 +17,7 @@ export function callModule(source: string, method: string, args: readonly WorldJ
     { __method: method, __args: input },
     { codeGeneration: { strings: false, wasm: false }, microtaskMode: 'afterEvaluate' },
   )
+  prepareAuthorScript(context)
   const output: unknown = new Script(
     source +
       '\n;(() => { const result = __method === "definition" ? packPlugin.definition : __method === "hasReceipt" ? typeof packPlugin.onReceipt === "function" : packPlugin[__method](...JSON.parse(__args)); if (result && typeof result.then === "function") throw new TypeError("Pack module hooks must be synchronous"); return JSON.stringify(result); })()',

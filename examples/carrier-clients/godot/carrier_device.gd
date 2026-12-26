@@ -32,8 +32,10 @@ func register_handler(capability_id: String, version: String, method: String, qu
 	return true
 
 func clear_menus() -> void:
+	# Keep the same mount's revision high-water marks through a view resync.
 	_menu_epoch += 1
-	_menus.clear()
+	if _bindings.is_empty():
+		_menus.clear()
 	_menu_requests.clear()
 
 func clear_connection() -> void:
@@ -53,7 +55,8 @@ func bind(rows: Array) -> void:
 			if _ledgers.size() >= 16:
 				continue
 			_ledgers[index] = {}
-		_bindings[identity] = {"id": row["id"], "version": row["version"], "scope": row["deviceScope"], "jobs": _ledgers[index]}
+		_bindings[identity] = {"id": row["id"], "version": row["version"], "scope": row["deviceScope"],
+			"contextGeneration": row.get("contextGeneration"), "jobs": _ledgers[index]}
 		for job in _ledgers[index].values():
 			job["check"] = ""
 			job["ack"] = ""
@@ -81,8 +84,10 @@ func _frame(binding: Dictionary, kind: String, request: String) -> Dictionary:
 func publish_menu(id: String, version: String, slot: String, actor: String, value: Dictionary, revision: int = -1) -> String:
 	var identity := id + "@" + version
 	var binding = _bindings.get(identity, {})
-	var activity = client.activity_id()
-	if not client.permissions.has("capability-context") or binding.is_empty() or activity.is_empty() or not client.key(slot):
+	var with_view = client.permissions.has("view")
+	var activity = client.activity_id() if with_view else ""
+	if (not client.permissions.has("capability-context") or not client.key(binding.get("contextGeneration"))
+		or (with_view and activity.is_empty()) or not client.key(slot)):
 		return ""
 	if (not actor.is_empty() and not client.key(actor)) or JSON.stringify(value).to_utf8_buffer().size() > 16 * 1024:
 		return ""
@@ -96,13 +101,16 @@ func publish_menu(id: String, version: String, slot: String, actor: String, valu
 	if (_menus.size() >= 128 and not _menus.has(index)) or _menu_requests.size() >= 128:
 		return ""
 	var frame = _frame(binding, "capability.context", request)
-	frame.merge({"key": slot,"revision": next,"value": value})
+	frame.merge({"key": slot,"revision": next,"value": value,"contextGeneration": binding["contextGeneration"]})
+	if with_view:
+		frame["expectedActivityId"] = activity
 	if not actor.is_empty():
 		frame["characterId"] = actor
 	if not client.send_frame(frame):
 		return ""
 	_menu_requests[request] = binding["scope"]
-	_menus[index] = {"activity": activity,"revision": next}
+	_menus[index] = {"activity": activity,"revision": next,"epoch": _menu_epoch,
+		"scope": binding["scope"],"generation": binding["contextGeneration"]}
 	return request
 
 func submit_observation(id: String, version: String, observation: Dictionary) -> String:
@@ -145,7 +153,8 @@ func _matches(job: Dictionary) -> bool:
 			return false
 		var key := JSON.stringify([identity, row["key"], row.get("characterId", "")])
 		var menu = _menus.get(key, {})
-		if menu.get("revision") != row.get("revision") or menu.get("activity") != job["activityId"]:
+		if (menu.get("revision") != row.get("revision") or menu.get("activity") != job["activityId"]
+			or menu.get("epoch") != _menu_epoch or menu.get("generation") != row.get("contextGeneration")):
 			return false
 	return true
 
@@ -159,6 +168,19 @@ func receive(frame: Dictionary) -> void:
 	match frame.get("type"):
 		"capability.invoke":
 			_reserve(binding, frame, advertised[identity])
+		"capability.context_scope":
+			var next = frame.get("contextGeneration")
+			if not client.permissions.has("capability-context") or binding["contextGeneration"] == next:
+				return
+			binding["contextGeneration"] = next
+			for key in _menus.keys():
+				if _menus[key]["scope"] == binding["scope"]:
+					_menus.erase(key)
+			for pending in _menu_requests.keys():
+				if _menu_requests[pending] == binding["scope"]:
+					_menu_requests.erase(pending)
+			client.device_event.emit("context_scope", {"capabilityId": binding["id"], "version": binding["version"],
+				"available": client.key(next)})
 		"capability.context_ack":
 			if _menu_requests.get(request) == binding["scope"]:
 				_menu_requests.erase(request)
@@ -174,11 +196,10 @@ func receive(frame: Dictionary) -> void:
 				job["check"] = ""
 				if frame.get("queued") == false:
 					job["denied"] = true
-				if frame.get("queued") == true and client.activity_id() == job["call"]["activityId"]:
+				if frame.get("queued") == true:
 					client.device_event.emit("queued", {"actionId": job["call"]["actionId"]})
-					# A callback can close the connection. Never allow a deferred stale effect.
-					if client.online and client.activity_id() == job["call"]["activityId"]:
-						_apply(job)
+					# The callback may have changed activity or disconnected. Recheck before the effect.
+					_apply(job)
 				break
 		"capability.receipt_ack":
 			for job in jobs.values():
@@ -234,10 +255,9 @@ func _apply(job: Dictionary) -> void:
 	job["attempted"] = true
 	var call = job["call"]
 	var terminal: Variant = null
-	var contextual = call.get("expectedContext") is Array and not call["expectedContext"].is_empty()
-	if (job["generation"] != client.generation or (contextual and
-		(job["menu_epoch"] != _menu_epoch or job["deadline"] <= Time.get_ticks_msec() or not _matches(call)))):
-		terminal = {"outcome": "not-executed", "text": "The device offer expired or its connection changed."}
+	if (not client.online or job["generation"] != client.generation or client.activity_id() != call["activityId"]
+		or job["menu_epoch"] != _menu_epoch or job["deadline"] <= Time.get_ticks_msec() or not _matches(call)):
+		terminal = {"outcome": "not-executed", "text": "The device offer expired or its activity or connection changed."}
 	else:
 		terminal = job["handler"].call(call.duplicate(true))
 	if not terminal is Dictionary or not ["applied","not-executed"].has(terminal.get("outcome")):
@@ -271,8 +291,8 @@ func pump() -> void:
 					job["ack"] = frame["id"]
 					job["next_receipt"] = now + _backoff(job["receipts"])
 					job["receipts"] += 1
-			elif (not job.get("attempted", false) and job["checks"] < 10 and job["next_check"] <= now
-				and client.activity_id() == call["activityId"]):
+			elif not job.get("attempted", false) and job["checks"] < 10 and job["next_check"] <= now:
+				# Reconcile the original reservation even if its activity is no longer visible.
 				var frame := _frame(binding, "capability.queued_check", client.serial())
 				frame.merge({"actionId": call["actionId"], "activityId": call["activityId"], "method": call["method"]})
 				if client.send_frame(frame):

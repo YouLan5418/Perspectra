@@ -243,3 +243,72 @@ it('does not claim commit merely on receipt; story-only check remains after asyn
   expect(frontend.actionResult('a')).toMatchObject({ state: 'failed', committed: false })
   expect(submit).not.toHaveBeenCalled()
 })
+
+it('A30 reconnects with long UTF-8 correspondence and scrolls both player feeds without gaps', async () => {
+  const { runtime, state } = fixture()
+  const messages = Array.from({ length: 50 }, (_, i) => ({
+    id: 'message:' + i,
+    seq: i + 1,
+    contactId: 'character:friend',
+    name: '朋友',
+    outgoing: true,
+    text: '信'.repeat(1800),
+  }))
+  const transcript = Array.from({ length: 400 }, (_, i) => ({
+    seq: i + 1,
+    speaker: '朋友',
+    text: '回忆'.repeat(90),
+    player: false,
+  }))
+  let current = { ...state, messages, transcript }
+  const frontend = new FrontendActions({ ...runtime, state: async () => current })
+  const gateway = await startCarrierGateway({ token, permissions: ['view'] }, () => scope, frontend)
+  try {
+    const first = (await carrierClient(gateway, token))!
+    const initial = await first.wait('view.snapshot')
+    const peer = (await carrierClient(gateway, token))!
+    const snap = await peer.wait('view.snapshot')
+    expect(snap.viewEpoch).not.toBe(initial.viewEpoch)
+    expect(snap.view).toEqual(initial.view)
+    const projected = await frontend.view()
+    const older = snap.older as Record<string, number>
+    for (const section of ['history', 'messages'] as const) {
+      let rows: unknown[] = [...(snap.view as PlayerView)[section]!]
+      expect(rows.length).toBeGreaterThan(0)
+      expect(older[section]).toBeGreaterThan(0)
+      let before = older[section]
+      while (before !== undefined) {
+        const id = section + '-' + before
+        peer.send({ type: 'view.page', id, section, before, viewEpoch: snap.viewEpoch, version: snap.version })
+        const page = await peer.wait('view.page_result', frame => frame.id === id)
+        expect(page).toMatchObject({ section, viewEpoch: snap.viewEpoch, version: snap.version })
+        const previous = page.rows as unknown[]
+        expect(previous.length).toBeGreaterThan(0)
+        expect(previous.length).toBeLessThanOrEqual(256)
+        expect(page.before ?? 0).toBe(before - previous.length)
+        rows = [...previous, ...rows]
+        before = page.before as number | undefined
+      }
+      expect(rows).toEqual(projected[section])
+    }
+    current = { ...current, messages: [...messages, { ...messages[0]!, id: 'message:50', seq: 51, text: '新消息' }] }
+    const patch = await peer.wait('view.patch')
+    expect(patch).toMatchObject({ viewEpoch: snap.viewEpoch, fromVersion: 1, toVersion: 2 })
+    expect(JSON.stringify(patch)).toContain('新消息')
+    peer.send({
+      type: 'view.page',
+      id: 'stale',
+      section: 'messages',
+      before: older.messages,
+      viewEpoch: snap.viewEpoch,
+      version: 1,
+    })
+    expect(await peer.wait('protocol.error', row => row.id === 'stale')).toMatchObject({ code: 'stale-view' })
+    for (const frame of peer.frames) {
+      expect(Buffer.byteLength(JSON.stringify(frame))).toBeLessThanOrEqual(256 * 1024)
+      expect(JSON.stringify(frame)).not.toContain('fixture-sealed-context')
+    }
+  } finally {
+    await gateway.close()
+  }
+}, 25_000)

@@ -65,6 +65,8 @@
       if ($gameParty.inBattle() || $gameMap.isEventRunning() || $gameTemp.isCommonEventReserved()) fail('GAME_BUSY')
       try { $gameTemp.reserveCommonEvent(id) }
       catch { throw new Error('ENGINE_REQUEST_FAILED') }
+      // An extension may swallow the write. An empty queue cannot confirm a reservation.
+      if (!$gameTemp.isCommonEventReserved()) throw new Error('ENGINE_REQUEST_FAILED')
       return { queued: true, eventId: id }
     }
     fail('METHOD_NOT_ALLOWED')

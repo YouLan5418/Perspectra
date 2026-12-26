@@ -24,6 +24,7 @@
 
 ```js
 export const hostApi = '2.0'
+export const packPlugin = { id: 'locked-room', version: '0.1.0' }
 
 export default function (ctx, config) {
   ctx.effect(() =>
@@ -41,7 +42,7 @@ export default function (ctx, config) {
 }
 ```
 
-旁边放一份 `locked-room.plugin.json`，写上 `id`、`name`、`version`、`services` 和要玩家填的 `config`。玩家在启动器“全局设置 → 插件”添加这个文件，填好房间，启用。之后玩家走过去会被拒，读到“门锁着，进不去”，角色也一样。完整版本是 [locked-room.mjs](../../../examples/host-plugins/locked-room.mjs)。
+旁边放一份 `locked-room.plugin.json`，写上 `id`、`name`、`version`、`services` 和要玩家填的 `config`。作者在游戏包的 `plugins` 中加入 `"locked-room": { "version": "0.1.0" }`，保留已有的其他条目。玩家在启动器“全局设置 → 插件”添加模块文件，允许本机执行，填好房间并启用。之后玩家走过去会被拒，读到“门锁着，进不去”，角色也一样。完整版本是 [locked-room.mjs](../../../examples/host-plugins/locked-room.mjs)。
 
 所有插件都这样：导出 `hostApi`，默认导出一个函数，通过 `ctx` 用服务，注册放进 `ctx.effect`。不用自己装 Cordis。
 
@@ -100,9 +101,10 @@ export default function (ctx, config) {
 
 ## 世界包依赖插件时
 
-世界包可以在 `worldpack.source.json` 里声明需要哪些插件：
+`worldpack.source.json` 中的 `requiresPlugins` 只检查依赖和版本。规则、内容、世界事件与增量唤醒还需要在 `plugins` 中选用。原生玩法的 `packPlugin` 导出与静态清单应使用相同的 ID 和版本。
 
 ```json
+"plugins": { "locked-room": { "version": "0.1.0" } },
 "requiresPlugins": [
   { "id": "locked-room", "version": "^0.1.0" },
   { "id": "my-bgm", "version": ">=1.0.0", "optional": true }

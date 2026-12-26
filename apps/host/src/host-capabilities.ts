@@ -1,4 +1,4 @@
-import Ajv from 'ajv'
+import Ajv, { type ValidateFunction } from 'ajv'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import type {
@@ -13,6 +13,7 @@ import type {
   CapabilityObservationReceipt,
   CapabilityOutcome,
   CapabilityProvider,
+  CapabilityService,
   CapabilitySubmissionReceipt,
   CapabilityWorld,
   Witness,
@@ -84,6 +85,50 @@ export interface CapabilityCatalog {
   attach(world: CapabilityHostWorld, requirements: readonly CapabilityRequirement[]): Promise<CapabilitySession>
 }
 
+// Key by the Host's copies: replacement providers and new worlds may reuse names with different schemas.
+const methodChecks = new WeakMap<CapabilityMethod, { args: ValidateFunction; result: ValidateFunction }>()
+const receiptChecks = new WeakMap<AsyncReceiptPolicy, ValidateFunction>()
+
+function methodValidators(method: CapabilityMethod, compiler?: Ajv) {
+  const cached = methodChecks.get(method)
+  if (cached) return cached
+  const ajv = compiler ?? new Ajv({ strict: true })
+  const checks = { args: ajv.compile(method.arguments), result: ajv.compile(method.result) }
+  methodChecks.set(method, checks)
+  return checks
+}
+
+function receiptValidator(policy: AsyncReceiptPolicy) {
+  if (!policy.dataSchema) return
+  const cached = receiptChecks.get(policy)
+  if (cached) return cached
+  const check = new Ajv({ strict: true }).compile(policy.dataSchema)
+  receiptChecks.set(policy, check)
+  return check
+}
+
+/** Replay may supply a policy without opening a live provider. */
+export function validateReceiptData(policy: AsyncReceiptPolicy, data: unknown): boolean {
+  return receiptValidator(policy)?.(data) === true
+}
+
+// FrontendActions retains validation messages. Never allow a native probe error to masquerade as player input.
+function probe<T>(id: string, operation: string, read: () => T): T {
+  try {
+    return read()
+  } catch (cause) {
+    throw new Error('外部能力 ' + id + ' 的 ' + operation + ' 操作失败。', { cause })
+  }
+}
+
+function unknownExternalResult(error?: unknown) {
+  const code = error instanceof Error && Object.getOwnPropertyDescriptor(error, 'publicCode')?.value
+  const detail = code === 'ENGINE_REQUEST_FAILED' || code === 'MCP_BRIDGE_RESULT_UNKNOWN' ? ' ' + code : ''
+  return new TypeError('EXTERNAL_RESULT_UNKNOWN' + detail + '：外部执行结果尚未确认，请先核对，勿自动重试。', {
+    cause: error,
+  })
+}
+
 /** Native providers are trusted. Their game sessions still receive only explicitly bound host operations. */
 export class HostCapabilities extends Service implements CapabilityCatalog, CapabilitiesApi {
   private readonly providers = new Map<string, CapabilityProvider>()
@@ -108,20 +153,20 @@ export class HostCapabilities extends Service implements CapabilityCatalog, Capa
     )
       throw new TypeError('Invalid capability provider')
     if (this.providers.has(provider.id)) throw new TypeError('Duplicate capability provider: ' + provider.id)
+    const installed = { ...provider, methods: structuredClone(provider.methods) }
     const ajv = new Ajv({ strict: true })
-    for (const [name, method] of Object.entries(provider.methods)) {
+    for (const [name, method] of Object.entries(installed.methods)) {
       if (
         !/^[a-z][a-z0-9-]{0,40}$/u.test(name) ||
         !['read', 'external'].includes(method.effect) ||
+        (method.reservationOnly !== undefined && (method.effect !== 'external' || method.reservationOnly !== true)) ||
         method.arguments.type !== 'object' ||
         (method.timeoutMs !== undefined &&
           (!Number.isSafeInteger(method.timeoutMs) || method.timeoutMs < 100 || method.timeoutMs > 20_000))
       )
         throw new TypeError('Invalid capability method')
-      ajv.compile(method.arguments)
-      ajv.compile(method.result)
+      methodValidators(method, ajv)
     }
-    const installed = { ...provider, methods: structuredClone(provider.methods) }
     this.providers.set(provider.id, installed)
     return async () => {
       if (this.providers.get(provider.id) !== installed) return
@@ -136,17 +181,42 @@ export class HostCapabilities extends Service implements CapabilityCatalog, Capa
     requirements: readonly CapabilityRequirement[],
   ): Promise<CapabilitySession> => {
     if (this.closed) throw new Error('Capability catalog is closed')
-    let session: CapabilitySession | undefined
-    session = await CapabilitySession.open(world, requirements, this.providers, () => {
-      if (session) this.sessions.delete(session)
-    })
+    const session = await CapabilitySession.open(
+      world,
+      requirements,
+      this.providers,
+      current => this.sessions.delete(current),
+      current => this.sessions.add(current),
+    )
     if (this.closed) {
       await session.close()
       throw new Error('Capability catalog is closed')
     }
-    this.sessions.add(session)
     return session
   }
+}
+
+// Match the Host plugin lifecycle limits. Method timeoutMs is a separate dispatch budget.
+async function awaitLifecycle(work: Promise<void>, phase: 'open' | 'close', signal?: AbortSignal) {
+  const interrupted = Promise.withResolvers<never>()
+  const cancel = () => interrupted.reject(new Error('Capability was unloaded during initialization'))
+  const timer = setTimeout(
+    () => interrupted.reject(new Error('Capability ' + phase + ' timed out')),
+    phase === 'open' ? 10_000 : 2_000,
+  )
+  signal?.addEventListener('abort', cancel, { once: true })
+  try {
+    if (signal?.aborted) cancel()
+    await Promise.race([work, interrupted.promise])
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', cancel)
+  }
+}
+
+async function closeService(service: CapabilityService) {
+  // The async boundary also isolates a synchronous throw from a misbehaving close.
+  await awaitLifecycle(service.close(), 'close')
 }
 
 export class CapabilitySession {
@@ -154,7 +224,8 @@ export class CapabilitySession {
     string,
     {
       provider: CapabilityProvider
-      service: Awaited<ReturnType<CapabilityProvider['open']>>
+      service: CapabilityService
+      required: boolean
       lifetime: AbortController
       characters: readonly string[]
       receiptPolicies: ReadonlyMap<string, AsyncReceiptPolicy>
@@ -164,14 +235,18 @@ export class CapabilitySession {
   private closed = false
   private external = false
   private readonly active = new Set<AbortController>()
-  private constructor(private readonly disposed: () => void) {}
+  private opening: string | undefined
+  private closing?: Promise<void>
+  private constructor(private readonly disposed: (session: CapabilitySession) => void) {}
   static async open(
     world: CapabilityHostWorld,
     requirements: readonly CapabilityRequirement[],
     providers: ReadonlyMap<string, CapabilityProvider>,
-    disposed: () => void,
+    disposed: (session: CapabilitySession) => void,
+    track?: (session: CapabilitySession) => void,
   ) {
     const session = new CapabilitySession(disposed)
+    track?.(session)
     try {
       for (const requirement of requirements) {
         const provider = providers.get(requirement.id)
@@ -192,6 +267,11 @@ export class CapabilitySession {
           )
         )
           throw new TypeError('Async receipts require a declared external method: ' + provider.id)
+        for (const policy of receiptPolicies.values()) {
+          if (provider.methods[policy.method]?.reservationOnly)
+            throw new TypeError('A reservation-only method cannot also accept async receipts: ' + provider.id)
+          receiptValidator(policy)
+        }
         const characters = [...(requirement.characters ?? [])]
         const receiptSource = { id: provider.id, version: provider.version, methods: receiptPolicies, characters }
         const isCommitted = world.isCommittedExternalAction
@@ -200,7 +280,11 @@ export class CapabilitySession {
           ...(world.capabilityScope ? { capabilityScope: Object.freeze({ ...world.capabilityScope }) } : {}),
           address: structuredClone(world.address),
           ...(requirement.contexts?.length && world.contextActivity
-            ? { contextSlots: structuredClone(requirement.contexts), contextActivity: world.contextActivity }
+            ? {
+                contextSlots: structuredClone(requirement.contexts),
+                contextActivity: () =>
+                  session.closed || lifetime.signal.aborted ? undefined : world.contextActivity?.(),
+              }
             : {}),
           ...(submit && policies.size
             ? {
@@ -254,23 +338,34 @@ export class CapabilitySession {
             )
           },
         }
-        const service = await provider.open(boundWorld, structuredClone(requirement.config))
-        if (providers.get(requirement.id) !== provider) {
-          await service.close()
-          throw new Error('Capability was unloaded during initialization')
-        }
-        const offline = service.availability?.() === 'offline'
-        if (requirement.required && offline) {
-          await service.close()
-          throw new MissingCapabilityError(requirement.id + '@' + requirement.version)
-        }
-        session.bindings.set(requirement.id, {
-          provider,
-          service,
-          lifetime,
-          characters,
-          receiptPolicies,
-        })
+        session.opening = requirement.id
+        const opening = Promise.resolve(provider.open(boundWorld, structuredClone(requirement.config))).then(
+          service => {
+            // An open that ignored cancellation must never resurrect its session.
+            if (session.closed) {
+              void closeService(service).catch(() =>
+                console.error('[外部能力 ' + provider.id + '] 迟到的服务清理失败。'),
+              )
+              return
+            }
+            session.bindings.set(requirement.id, {
+              provider,
+              service,
+              required: requirement.required,
+              lifetime,
+              characters,
+              receiptPolicies,
+            })
+            if (providers.get(requirement.id) !== provider)
+              throw new Error('Capability was unloaded during initialization')
+            const offline = probe(provider.id, 'availability', () => service.availability?.()) === 'offline'
+            if (requirement.required && offline)
+              throw new MissingCapabilityError(requirement.id + '@' + requirement.version)
+          },
+        )
+        await awaitLifecycle(opening, 'open', session.lifetime.signal)
+        session.lifetime.signal.throwIfAborted()
+        session.opening = undefined
         // An offline write provider does not make its past external state rewindable.
         session.external ||=
           policies.size > 0 || Object.values(provider.methods).some(method => method.effect === 'external')
@@ -298,7 +393,7 @@ export class CapabilitySession {
     return [...this.bindings.values()].map(({ provider, service, receiptPolicies }) => ({
       id: provider.id,
       version: provider.version,
-      availability: service.availability?.() ?? 'not-observed',
+      availability: probe(provider.id, 'availability', () => service.availability?.()) ?? 'not-observed',
       methods: Object.entries(provider.methods).map(([name, method]) => ({
         name,
         effect: method.effect,
@@ -312,14 +407,14 @@ export class CapabilitySession {
     return (
       this.has(id, method) &&
       !!binding?.characters.includes(actorId) &&
-      binding.service.availability?.() !== 'offline' &&
-      binding.service.permitsActor?.(method, actorId) !== false
+      probe(id, 'availability', () => binding.service.availability?.()) !== 'offline' &&
+      probe(id, 'permitsActor', () => binding.service.permitsActor?.(method, actorId)) !== false
     )
   }
   readContext(id: string, key: string, actorId: string, activityId: string): CapabilityContextSnapshot | undefined {
     const binding = this.bindings.get(id)
     if (this.closed || !binding || binding.lifetime.signal.aborted || !binding.characters.includes(actorId)) return
-    return binding.service.readContext?.(key, actorId, activityId)
+    return probe(id, 'readContext', () => binding.service.readContext?.(key, actorId, activityId))
   }
   cancelPending(): void {
     for (const controller of this.active) controller.abort()
@@ -333,10 +428,11 @@ export class CapabilitySession {
   }
   async cancelProvider(id: string): Promise<void> {
     const binding = this.bindings.get(id)
+    if (this.opening === id || (this.opening && binding?.required)) return this.close()
     if (!binding) return
     this.bindings.delete(id)
     binding.lifetime.abort()
-    await binding.service.close()
+    await closeService(binding.service)
   }
   async invoke(
     id: string,
@@ -353,10 +449,9 @@ export class CapabilitySession {
     if (!binding || !spec || !this.has(id, method))
       throw new TypeError('Capability method unavailable: ' + id + '/' + method)
     if (!binding.characters.includes(actorId)) throw new TypeError('Actor is not bound to this capability session')
-    if (binding.service.availability?.() === 'offline' || binding.service.permitsActor?.(method, actorId) === false)
-      return { completion: 'rejected', data: null }
-    const ajv = new Ajv({ strict: true })
-    if (!ajv.compile(spec.arguments)(args)) throw new TypeError('Capability arguments do not match the declared schema')
+    if (!this.allows(id, method, actorId)) return { completion: 'rejected', data: null }
+    const checks = methodValidators(spec)
+    if (!checks.args(args)) throw new TypeError('Capability arguments do not match the declared schema')
     const controller = new AbortController()
     const abort = AbortSignal.any([
       controller.signal,
@@ -373,39 +468,43 @@ export class CapabilitySession {
       const outcome = await Promise.race([
         binding.service.invoke(method, structuredClone(args), actorId, abort, actionId, expectedContext),
         new Promise<never>((_resolve, reject) => {
-          onAbort = () =>
-            reject(
-              new Error(
-                spec.effect === 'external'
-                  ? 'EXTERNAL_RESULT_UNKNOWN: do not retry automatically'
-                  : 'Capability request cancelled',
-              ),
-            )
+          onAbort = () => reject(abort.reason)
           abort.addEventListener('abort', onAbort, { once: true })
           if (abort.aborted) onAbort()
         }),
       ])
       abort.throwIfAborted()
       if (
-        !outcome ||
-        !['completed', 'queued', 'rejected'].includes(outcome.completion) ||
-        (outcome.completion === 'rejected' ? outcome.data !== null : !ajv.compile(spec.result)(outcome.data)) ||
-        JSON.stringify(outcome).length > 65536
+        outcome &&
+        ['completed', 'queued', 'rejected'].includes(outcome.completion) &&
+        !(spec.reservationOnly && outcome.completion === 'completed') &&
+        (outcome.completion === 'rejected' ? outcome.data === null : checks.result(outcome.data)) &&
+        Buffer.byteLength(JSON.stringify(outcome), 'utf8') <= 65_536
       )
-        throw new TypeError('Capability returned an invalid outcome')
-      return structuredClone(outcome)
+        return structuredClone(outcome)
+    } catch (error) {
+      // Reservation errors are outside this block. Once dispatched, only an explicit refusal proves no effect.
+      if (spec.effect === 'external') throw unknownExternalResult(error)
+      if (abort.aborted) throw new Error('Capability request cancelled')
+      throw new Error('外部能力 ' + id + ' 的 ' + method + ' 操作失败。', { cause: error })
     } finally {
       this.active.delete(controller)
       if (onAbort) abort.removeEventListener('abort', onAbort)
     }
+    if (spec.effect === 'external') throw unknownExternalResult()
+    throw new TypeError('Capability returned an invalid outcome')
   }
-  async close(): Promise<void> {
-    if (this.closed) return
+  close(): Promise<void> {
+    if (this.closing) return this.closing
     this.closed = true
-    this.lifetime.abort()
-    const results = await Promise.allSettled([...this.bindings.values()].map(binding => binding.service.close()))
+    const bindings = [...this.bindings.values()]
     this.bindings.clear()
-    this.disposed()
-    for (const result of results) if (result.status === 'rejected') throw result.reason
+    this.closing = Promise.resolve().then(async () => {
+      const results = await Promise.allSettled(bindings.map(binding => closeService(binding.service)))
+      this.disposed(this)
+      for (const result of results) if (result.status === 'rejected') throw result.reason
+    })
+    this.lifetime.abort()
+    return this.closing
   }
 }

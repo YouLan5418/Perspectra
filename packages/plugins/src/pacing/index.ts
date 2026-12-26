@@ -13,6 +13,11 @@ import type {
 import { choosePaced } from './choose.ts'
 import { candidateIntensity, parsePacingDefinition, type PacingDefinition } from './definition.ts'
 
+// Only beat application receives the Core's recorded generator.
+const primitives = new Script(`
+  delete globalThis.Date
+  Math.random = globalThis.__random ?? (() => { throw new Error('Use a recorded random draw') })
+`)
 const INPUT_LIMIT = 1024 * 1024,
   OUTPUT_LIMIT = 65536
 
@@ -84,7 +89,7 @@ export class PacingScript implements PacingInstance {
     )
     let output: unknown
     try {
-      if (random) new Script('Math.random = __random').runInContext(context, { timeout: 100 })
+      primitives.runInContext(context)
       output = this.#script!.runInContext(context, { timeout: 100 })
     } catch (error) {
       throw new TypeError('节奏脚本执行失败或超时：' + (error instanceof Error ? error.message : String(error)))

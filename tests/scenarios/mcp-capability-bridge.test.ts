@@ -146,6 +146,41 @@ it('uses the production player view and adjudication for real stdio reads/writes
   }
 }, 40_000)
 
+it('validates raw stdio results before projecting away missing or undeclared fields', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'mcp-wire-result-'))
+  const paths = await setupLab(root, {
+    template: packFixture('plugin-capabilities-demo'),
+    startup: 'invalid-wire-result',
+  })
+  const lab = await startLab(paths)
+  try {
+    // Both public projections are valid. Only the raw read lacks internal and the raw write adds extra.
+    const readResponse = await lab.perform(look)
+    const writeResponse = await lab.perform(write)
+    const view = await lab.view()
+    const snapshot = await (await lab.operatorFetch()).json()
+    const records = await list(paths.notesPath)
+    expect(records).toHaveLength(1)
+    const actionId = records[0]!.actionId
+    expect(await calls(paths.notesPath)).toEqual([
+      { name: 'public_note_search', operationId: null, tag: 'query' },
+      { name: 'public_note_append', operationId: actionId, tag: 'normal' },
+    ])
+    expect.soft(readResponse.status).toBe(400)
+    expect.soft(writeResponse.ok).toBe(false)
+    expect.soft(snapshot.recent).toMatchObject([{ actionId, dispatch: 'intent', outcome: null, settlement: 'none' }])
+    expect.soft(snapshot.quarantine).toContainEqual({ capability: cat, reason: 'intent' })
+    expect.soft(labels(view)).toContain(look)
+    expect.soft(labels(view)).not.toContain(write)
+    const visible = JSON.stringify([await readResponse.text(), await writeResponse.text(), view, snapshot])
+    expect(visible).not.toContain(lab.secret)
+    expect(visible).not.toContain(privateFact)
+  } finally {
+    await lab.close()
+    await rm(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 })
+  }
+}, 30_000)
+
 it.each(['disabled', 'wrong-save', 'invalid-schema', 'crash-at-open'])(
   'keeps an optional MCP provider from blocking normal play (%s)',
   async mode => {

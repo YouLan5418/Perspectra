@@ -6,7 +6,8 @@ const usage =
   'capabilities <instanceId> | request <instanceId> <requestId> <characterId> | result <instanceId> <requestId>'
 const prefix = '/external/v1'
 const requestsPath = prefix + '/characters/requests'
-const opaqueId = /^[A-Za-z0-9._:-]{1,96}$/
+// Same path-segment contract as the Host. Keep the standalone CLI dependency-free.
+const opaqueId = /^(?!\.{1,2}$)[A-Za-z0-9._:-]{1,96}$/
 const instanceUuid = /^[0-9a-f-]{36}$/
 let path, body
 if (operation === 'capabilities' && instanceUuid.test(instance ?? '') && args.length === 2)

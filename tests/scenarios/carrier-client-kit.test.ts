@@ -1,4 +1,7 @@
-import { readFile } from 'node:fs/promises'
+import { spawnSync } from 'node:child_process'
+import { cp, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, it } from 'vitest'
 import { launchGodot } from '../../examples/carrier-clients/run-godot-demo.ts'
@@ -35,6 +38,85 @@ const menu = (actor: string, revision: number, skills: string[]) => ({
 const choose = (inputId: string, skill: string) => ({ ...move(inputId, label), arguments: { skill } })
 const readyRoom = wait('scene.locationId', 'location:front-room')
 const quit = { op: 'quit' }
+
+function checkReservations(trace: Record<string, unknown>) {
+  const expected = (attempts: number, outcome?: string) => ({
+    reservation: 'queued',
+    checked: 'A',
+    attempts,
+    receipts: outcome ? [0, 1].map(() => expect.objectContaining({ actionId: 'original', outcome })) : [],
+  })
+  const menus = (readView: boolean) =>
+    [
+      ['alpha', 7],
+      ['alpha', 8],
+      ['beta', 1],
+    ].map(([contextGeneration, revision]) => ({
+      type: 'capability.context',
+      id: expect.any(String),
+      capabilityId: 'mirror',
+      version: '1',
+      deviceScope: 'scope',
+      key: 'skills',
+      value: {},
+      contextGeneration,
+      revision,
+      ...(readView ? { expectedActivityId: 'A' } : {}),
+    }))
+  expect(trace).toEqual({
+    withView: menus(true),
+    withoutView: menus(false),
+    before: expected(0, 'not-executed'),
+    during: expected(0, 'not-executed'),
+    returned: expected(0, 'not-executed'),
+    denied: expected(0),
+    unknown: expected(1),
+    applied: expected(1, 'applied'),
+  })
+}
+
+it('reconciles Unity device reservations after activity changes without retrying effects', context => {
+  // PowerShell 7 ships both the C# compiler and Newtonsoft.Json. No Unity editor or package restore needed.
+  const run = spawnSync(
+    'pwsh',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      `$ErrorActionPreference = 'Stop'
+       $refs = @(Get-ChildItem -Path "$PSHOME/ref/*.dll" | Select-Object -ExpandProperty FullName)
+       # PowerShell's bundled Newtonsoft.Json targets .NET 6 and is loaded on its newer runtime.
+       Add-Type -Path ./unity/Runtime/CarrierDevice.cs,./ReservationFixture.cs -ReferencedAssemblies ($refs + "$PSHOME/Newtonsoft.Json.dll") -CompilerOptions '/nowarn:1701'
+       [Perspectra.Carrier.CarrierClient]::ReservationTrace()`,
+    ],
+    { cwd: 'examples/carrier-clients', encoding: 'utf8', windowsHide: true, timeout: 20_000 },
+  )
+  if ((run.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') context.skip('PowerShell 7 unavailable')
+  expect(run.status, run.stderr || run.error?.message).toBe(0)
+  checkReservations(JSON.parse(run.stdout))
+})
+
+it.skipIf(!exe)('reconciles Godot device reservations after activity changes without retrying effects', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'carrier-reservations-'))
+  try {
+    await cp('examples/carrier-clients/godot', dir, {
+      recursive: true,
+      filter: path => !path.split(/[\\/]/).includes('.godot'),
+    })
+    const run = spawnSync(exe!, ['--headless', '--path', dir, '--script', 'res://reservation_fixture.gd'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 20_000,
+      env: { ...process.env, APPDATA: dir, LOCALAPPDATA: dir, XDG_DATA_HOME: dir },
+    })
+    expect(run.status, run.stderr || run.error?.message).toBe(0)
+    const trace = run.stdout.split(/\r?\n/).find(line => line.startsWith('RESERVATIONS '))
+    expect(trace, run.stdout + run.stderr).toBeDefined()
+    checkReservations(JSON.parse(trace!.slice('RESERVATIONS '.length)))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
 
 async function exercise(
   lab: Awaited<ReturnType<typeof startCarrierLab>>,

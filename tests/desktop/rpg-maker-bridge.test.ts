@@ -214,71 +214,108 @@ it('binds native capabilities to a world and routes MZ requests through the scop
   await expect(rm.client.requestCharacter(2)).rejects.toThrow('CHARACTER_REQUEST_FAILED')
 })
 
-it('leaves the same world playable after MZ refuses, but not after an ambiguous post-write error', async () => {
-  const { bridge, capabilities } = await cordis()
-  let writes = 0,
-    failAfterWrite = false
-  const rm = engine(bridge, token, () => {
-    writes++
-    if (failAfterWrite) throw new Error('GAME_BUSY') // An engine extension threw after reserving the event.
-  })
-  const root = mkdtempSync(join(tmpdir(), 'perspectra-mz-receipts-'))
-  const model = await startStubModel()
-  let runtime: WorldHostRuntime | undefined
-  try {
-    const packPath = join(root, 'pack')
-    cpSync(packFixture('plugin-capabilities-demo'), packPath, { recursive: true })
-    cpSync('examples/rpg-maker/pack-module.js', join(packPath, 'plugins/rpg-maker.js'))
-    cpSync('examples/rpg-maker/plugins.example.json', join(packPath, 'plugins.json'))
-    const file = join(packPath, 'worldpack.source.json')
-    const manifest = JSON.parse(readFileSync(file, 'utf8'))
-    manifest.assetFiles = ['plugins.json', 'plugins/rpg-maker.js']
-    delete manifest.scripts
-    writeFileSync(file, JSON.stringify(manifest))
-    runtime = await WorldHostRuntime.create({
-      packPath,
-      dataDirectory: join(root, 'data'),
-      capabilities,
-      models: model.models,
+it.each(['shipped', 'v0.1-observe-only'])(
+  'A29 confirms an MZ reservation without resolving event execution (%s)',
+  async version => {
+    const { bridge, capabilities } = await cordis()
+    let writes = 0,
+      failAfterWrite = false
+    const rm = engine(bridge, token, () => {
+      writes++
+      if (failAfterWrite) throw new Error('GAME_BUSY') // An engine extension threw after reserving the event.
     })
-    const queue = () =>
-      runtime!.perform({
-        actionType: 'interact',
-        parameters: {
-          bindingId: 'status',
-          definitionRef: { id: 'status:rm-event', version: 1 },
-          targetRef: { kind: 'character', id: 'character:player' },
-          arguments: { eventId: 2 },
-        },
-      })
-    // A disconnected peer proves no command was sent, so the same world remains playable.
-    await expect(queue()).rejects.toThrow('外部程序已拒绝')
-    expect(writes).toBe(0)
-    await rm.client.connect()
-    await expect(queue()).rejects.toThrow('外部程序已拒绝')
-    expect(writes).toBe(0)
-    rm.map()
-    await queue()
-    expect(rm.reserved()).toBe(2)
-    expect(writes).toBe(1)
-    rm.consume()
-    failAfterWrite = true
-    await expect(queue()).rejects.toThrow('ENGINE_REQUEST_FAILED')
-    expect(rm.reserved()).toBe(2)
-    expect(writes).toBe(2)
-    rm.consume()
-    failAfterWrite = false
-    await expect(queue()).rejects.toThrow('外部执行结果尚未确认')
-    expect(writes).toBe(2)
-  } finally {
+    const root = mkdtempSync(join(tmpdir(), 'perspectra-mz-receipts-'))
+    const model = await startStubModel()
+    let runtime: WorldHostRuntime | undefined
     try {
-      await runtime?.close()
+      const packPath = join(root, 'pack')
+      cpSync(packFixture('plugin-capabilities-demo'), packPath, { recursive: true })
+      const source = readFileSync('examples/rpg-maker/pack-module.js', 'utf8')
+      // The resolver distributed with the original 0.1.0 capability has no event-completion branch.
+      const originalResolver = `  resolve(_truth, actorId, operation, _args, _world, _target, result) {
+    if (operation !== 'observe' || result?.engine !== 'RPG Maker MZ') return { rejectReason: '没有收到可确认的游戏视图。' }
+    return { changes: [{ holderId: actorId, key: 'rm-view', value: result }], reveals: [], description: '已确认本人当前可见的外部游戏视图。', audience: 'self' }
+  },
+}
+`
+      const module = version === 'shipped' ? source : source.slice(0, source.indexOf('  resolve(')) + originalResolver
+      writeFileSync(join(packPath, 'plugins/rpg-maker.js'), module)
+      cpSync('examples/rpg-maker/plugins.example.json', join(packPath, 'plugins.json'))
+      const file = join(packPath, 'worldpack.source.json')
+      const manifest = JSON.parse(readFileSync(file, 'utf8'))
+      manifest.assetFiles = ['plugins.json', 'plugins/rpg-maker.js']
+      delete manifest.scripts
+      writeFileSync(file, JSON.stringify(manifest))
+      runtime = await WorldHostRuntime.create({
+        packPath,
+        dataDirectory: join(root, 'data'),
+        capabilities,
+        models: model.models,
+      })
+      const queue = () =>
+        runtime!.perform({
+          actionType: 'interact',
+          parameters: {
+            bindingId: 'status',
+            definitionRef: { id: 'status:rm-event', version: 1 },
+            targetRef: { kind: 'character', id: 'character:player' },
+            arguments: { eventId: 2 },
+          },
+        })
+      // A disconnected peer proves no command was sent, so the same world remains playable.
+      await expect(queue()).rejects.toThrow('外部程序已拒绝')
+      expect(writes).toBe(0)
+      await rm.client.connect()
+      await expect(queue()).rejects.toThrow('外部程序已拒绝')
+      expect(writes).toBe(0)
+      rm.map()
+      const first = await queue()
+      expect(rm.reserved()).toBe(2)
+      expect(writes).toBe(1)
+      rm.consume()
+      // MZ confirms the reservation synchronously. No later event-execution receipt exists.
+      const reservation = runtime.externalActionLedger().at(-1)!
+      const now = Date.now
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + 121_000)
+      try {
+        expect(Date.now()).toBeGreaterThan(reservation.deadlineMs)
+        await queue()
+        expect(writes).toBe(2)
+        expect(rm.reserved()).toBe(2)
+      } finally {
+        clock.mockRestore()
+      }
+      expect(reservation).toMatchObject({
+        dispatch: 'terminal',
+        terminal: { outcome: 'applied' },
+        settlement: 'settled',
+      })
+      expect(
+        first.transcript.some(line =>
+          line.text.includes('外部请求已排队，尚未确认执行；没有提交所请求的世界状态变化。'),
+        ),
+      ).toBe(true)
+      expect(first.transcript.some(line => line.text.includes('已确认本人当前可见的外部游戏视图'))).toBe(false)
+      rm.consume()
+      failAfterWrite = true
+      await expect(queue()).rejects.toThrow('ENGINE_REQUEST_FAILED')
+      expect(rm.reserved()).toBe(2)
+      expect(writes).toBe(3)
+      rm.consume()
+      failAfterWrite = false
+      await expect(queue()).rejects.toThrow('外部执行结果尚未确认')
+      expect(writes).toBe(3)
     } finally {
-      await model.close()
-      rmSync(root, { recursive: true, force: true, maxRetries: 3 })
+      try {
+        await runtime?.close()
+      } finally {
+        await model.close()
+        rmSync(root, { recursive: true, force: true, maxRetries: 3 })
+      }
     }
-  }
-}, 60_000)
+  },
+  60_000,
+)
 
 async function peer(bridge: Bridge) {
   const socket = createConnection({ host: '127.0.0.1', port: bridge.port })
@@ -289,6 +326,27 @@ async function peer(bridge: Bridge) {
   await ready
   return socket
 }
+
+it('keeps a mismatched reservation acknowledgement unknown, even with the correct request ID', async () => {
+  const { bridge } = await cordis()
+  const socket = await peer(bridge)
+  const incoming = once(socket, 'data')
+  const outcome = bridge.queueCommonEvent(1, 2).catch(error => error)
+  const { id } = JSON.parse(String((await incoming)[0]))
+  socket.write(JSON.stringify({ id, ok: true, result: { queued: true, eventId: 3 } }) + '\n')
+  const error = await outcome
+  expect(error).toBeInstanceOf(Error)
+  expect((error as Error).constructor).toBe(Error) // Never a definitive preflight refusal.
+})
+
+it('does not acknowledge a reservation when an engine extension silently discards it', async () => {
+  const { bridge } = await cordis()
+  const rm = engine(bridge, token, () => rm.consume())
+  await rm.client.connect()
+  rm.map()
+  await expect(bridge.queueCommonEvent(1, 2)).rejects.toThrow('ENGINE_REQUEST_FAILED')
+  expect(rm.reserved()).toBe(0)
+})
 
 it("treats an older peer's unmarked GAME_BUSY as unknown, not a preflight refusal", async () => {
   const bridge = await createBridge({ token })

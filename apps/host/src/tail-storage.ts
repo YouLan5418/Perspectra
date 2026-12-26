@@ -27,6 +27,7 @@ import { pipeline } from 'node:stream/promises'
 import { constants, createZstdCompress, createZstdDecompress } from 'node:zlib'
 import { worldAddressKey, type WorldAddress } from '@perspectra/sdk/contracts'
 import { hasActiveDeferredClaim } from '@perspectra/core'
+import { assertExternalHistoryPaired } from './external-history.ts'
 
 export interface TailSelection {
   directory: string
@@ -198,10 +199,12 @@ export function assertSettled(
   directory: string,
   address: WorldAddress,
   message = '角色处理、必要投递或提交尚未完成。',
+  purpose: 'history' | 'live' = 'history',
 ): { headSeq: number; tick: number } {
   const path = join(directory, 'world.sqlite')
   const db = new DatabaseSync(path, { readOnly: true })
   try {
+    if (purpose === 'history') assertExternalHistoryPaired(db)
     const key = worldAddressKey(address)
     if (
       db
@@ -374,7 +377,7 @@ export class TailSnapshotCache {
 
   settled(address: WorldAddress) {
     const world = this.#observe('world.sqlite')
-    const head = assertSettled(this.directory, address)
+    const head = assertSettled(this.directory, address, undefined, 'live')
     this.#settled = world
     return head
   }
@@ -538,6 +541,7 @@ export async function restoreTail(base: string, target: string, expected?: strin
     )
     if (remaining !== 0 || raw.digest('hex') !== file.digest) throw new Error('回合起点文件损坏。')
   }
+  assertExternalHistoryPaired(target)
 }
 
 /** Take names from the actual directory, using the bound manifest only to verify a complete, unchanged set. */
