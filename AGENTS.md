@@ -49,6 +49,8 @@ Perspectra 是以角色为中心的 AI 原生游戏引擎（融合 Galgame / RPG
 
 ## 5. 文档边界与交付要求
 
+从功能或关键词定位公开入口、源码和回归测试，见[功能源码导航](FEATURE_MAP.md)。
+
 - **产品交付资产（豁免清理，改功能须同步）**：`skills/perspectra-creator/`、`docs/current/guides/`、`README*.md`。
 - **研发活文档（改公开架构/包职责时同步）**：`docs/current/architecture/README.md`、`docs/current/architecture/modules.md`（写作规范见 `docs/current/architecture/maintenance.md`）。纯内部整理不改文档。
 - **每次交付简报 4 项**：① 解决的问题/根因或瓶颈；② 改动与简化点；③ 实际运行的验证与**未验证范围**（严禁把单测通过写成体验验收通过）；④ 有意识接受的限制或风险。

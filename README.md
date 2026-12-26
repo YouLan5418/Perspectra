@@ -145,7 +145,7 @@ corepack pnpm@11.7.0 launcher:check
 | --- | --- |
 | 产品愿景与设计取舍 | [产品愿景与核心设计理念](docs/current/vision.md) |
 | 文档总索引与历史快照 | [文档导航](docs/README.md) · [历史状态快照（2026-10）](docs/archive/snapshots/PROJECT-STATE.md) |
-| 代码架构与核心机制 | [代码技术文档](docs/current/architecture/README.md) |
+| 代码架构与核心机制 | [代码技术文档](docs/current/architecture/README.md) · [功能源码导航](FEATURE_MAP.md) |
 | 试玩、创作与脚本指南 | [当前指南索引](docs/current/guides/README.md) |
 | 便携构建与发布流程 | [构建说明](scripts/release/BUILD.md) |
 | 调试 API 与开发约束 | [创作者调试接口](docs/current/creator-debug-api.md) · [AGENTS.md](AGENTS.md) |
