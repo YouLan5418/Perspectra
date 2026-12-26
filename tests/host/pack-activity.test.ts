@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { jevPublicationAudit } from '../../packages/jev-audit/src/index.ts'
-import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { playerRoundNumber, brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { AuthorizedSourceStore } from '@perspectra/core/memory'
 import { CharacterViewBuilder, WorldStore } from '@perspectra/core/store'
 import { WorldHostRuntime, type WorldHostOptions } from '../../apps/host/src/runtime/world-runtime.ts'
@@ -572,6 +572,35 @@ describe('creator activity and host escape', () => {
       f.events().filter(e => e.eventType === 'activity.updated' && (e.data as WorldJsonObject).operation === 'pass'),
     ).toHaveLength(1)
     await f.runtime.escape()
+  })
+  it('groups free speech and a world move inside an activity before the settlement marker', async () => {
+    const f = await fixture(
+      () => ({ decision: 'abstain' }),
+      s => s.replace('narration: false, move: false', 'narration: false, move: true'),
+    )
+    await f.runtime.activityAction(request(await f.runtime.state(), 'start'))
+    const before = f.events()
+    const initial = before.at(-1)!.seq
+    const base = playerRoundNumber(before, initial, false).round
+    let prefix: ReturnType<typeof f.events> | undefined
+    const progress = Object.assign(() => {}, {
+      step(index: number, status: string) {
+        if (index === 1 && status === 'committed') prefix = f.events()
+      },
+    })
+    const result = await f.runtime.perform(
+      { actionType: 'move', parameters: { locationId: 'location:living-room' } },
+      { speech: { text: '我去客厅。', scope: 'scene_public', addresseeIds: [] }, order: 'before' },
+      'speech-move',
+      progress,
+    )
+    expect(result.world.currentScene?.locationName).toBe('客厅')
+    const actions = prefix!.filter(
+      e => e.seq > initial && e.eventType === 'action.resolved' && (e.data as WorldJsonObject).sourceRole === 'player',
+    )
+    expect(new Set(actions.map(e => e.transactionId)).size).toBe(2)
+    expect(playerRoundNumber(prefix!, initial, false)).toEqual({ round: base + 1, turnCommits: 2 })
+    expect(playerRoundNumber(prefix!, prefix!.at(-1)!.seq, false)).toEqual({ round: base + 1, turnCommits: 0 })
   })
   it('allows a creator-permitted world move and preserves Rulebook constraints', async () => {
     const f = await fixture(

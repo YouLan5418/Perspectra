@@ -12,7 +12,9 @@ import {
   WorldStore,
   WriterLeaseService,
 } from '@perspectra/core/store'
-import { brandId, publicationSourceText, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { excerptRoundStarts } from '../../apps/host/src/story-excerpt.ts'
+import { pacingHistory } from '../../apps/host/src/gameplay/pacing-state.ts'
+import { brandId, playerRoundNumber, publicationSourceText, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { playSettings } from '../../apps/host/src/play-settings.ts'
 import { createWorldReader } from '../../apps/host/src/runtime/world-reader.ts'
 import { WorldHostCore, WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
@@ -22,11 +24,16 @@ import { fakeModels, startFakeProvider } from '../support/fake-provider.ts'
 
 afterEach(() => vi.restoreAllMocks())
 
-async function fixture(legacy: boolean, history: boolean, native = false, reflect = false) {
+async function fixture(legacy: boolean, history: boolean, native = false, reflect = false, composite = false) {
   const root = mkdtempSync(join(tmpdir(), 'host-accepted-'))
   const packPath = join(root, 'pack')
-  writeFixture(packPath, 'prototype-g1')
-  if (!native) {
+  writeFixture(packPath, composite ? 'dynamic-scheduling' : 'prototype-g1')
+  if (composite) {
+    const file = join(packPath, 'worldpack.source.json')
+    const source = JSON.parse(readFileSync(file, 'utf8'))
+    source.assetFiles = source.assetFiles.filter((path: string) => path !== 'scripts/status.js')
+    writeFileSync(file, JSON.stringify(source))
+  } else if (!native) {
     // Use a speech-only pack for the interruption matrix. Test native initialization separately below.
     const path = join(packPath, 'worldpack.source.json')
     const source = JSON.parse(readFileSync(path, 'utf8'))
@@ -245,11 +252,11 @@ async function checkRecoveredCognition(root: string, change: 'remove' | 'replace
   }
 }
 
-it.each(['received', 'committed', 'outbox-claim', 'session-applied'] as const)(
+it.each(['received', 'committed', 'outbox-claim', 'session-applied', 'second-commit'] as const)(
   'cold-opens the active Host after a killed player submission at %s',
   async phase => {
     const withCognition = phase === 'received' || phase === 'committed'
-    const f = await fixture(false, true, false, withCognition)
+    const f = await fixture(false, true, false, withCognition, phase === 'second-commit')
     const text = '意外中断的玩家发言'
     const key = 'crash-input'
     const before = f.session()
@@ -319,6 +326,39 @@ it.each(['received', 'committed', 'outbox-claim', 'session-applied'] as const)(
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
       await exit
+    }
+    if (phase === 'second-commit') {
+      const count = () => {
+        const store = new WorldStore({ readOnly: join(f.root, 'world.sqlite') })
+        try {
+          const rows = store.readEvents(f.address)
+          const actions = rows.filter(
+            row => row.eventType === 'action.resolved' && (row.data as WorldJsonObject).sourceRole === 'player',
+          )
+          expect(actions.every(row => (row.data as WorldJsonObject).accepted === true)).toBe(true)
+          const through = rows.at(-1)!.seq
+          return {
+            actions: actions.length,
+            round: playerRoundNumber(rows, through, false).round,
+            pacing: pacingHistory(rows, through, { managedActivities: [], progress: { statuses: [], activities: [] } })
+              .round,
+            excerpts: excerptRoundStarts(rows).length,
+          }
+        } finally {
+          store.close()
+        }
+      }
+      expect(count().actions).toBe(2)
+      const host = await f.open()
+      expect(count()).toEqual({ actions: 2, round: 1, pacing: 1, excerpts: 1 })
+      const head = assertSettled(f.root, f.address)
+      await host.close()
+      const again = await f.open()
+      expect(f.provider.calls).toHaveLength(0)
+      expect(assertSettled(f.root, f.address)).toEqual(head)
+      await again.submit('继续。', 'next')
+      expect(count()).toEqual({ actions: 3, round: 2, pacing: 2, excerpts: 2 })
+      return
     }
     expect(f.speech()).toEqual(phase === 'received' ? [] : [text])
     // Delivery follows the original response cycle. A cold open must never schedule that cycle again.

@@ -16,6 +16,8 @@ import { createCoreRulebookRegistry, currentEntityState, RulebookRegistry } from
 import { CharacterTurn, type CharacterTurnResult } from '../../packages/core/src/application/character-turn.ts'
 import { characterExecutionResult } from '../../apps/host/src/runtime/execution-feedback.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
+import { excerptRoundStarts } from '../../apps/host/src/story-excerpt.ts'
+import { pacingHistory, PacingHistoryIndex } from '../../apps/host/src/gameplay/pacing-state.ts'
 import { loadStatus, type KnownStatus } from '../support/status-runtime.ts'
 import type { CoreRunner } from '../../packages/memory-core/src/node/worker-client.ts'
 import { restoreStoryNode } from '../../apps/host/src/story-nodes.ts'
@@ -185,6 +187,7 @@ async function fixture(
   writeFileSync(join(packPath, 'worldpack.source.json'), JSON.stringify(source))
   const pack = (await compileWorldPackSource(packPath, [])) as CompiledWorldPackV5
   const requests: WorldJsonObject[] = []
+  let hold = false
   let decide: Decide = () => ({ decision: 'abstain' })
   const server = createChatServer((request, response) => {
     let body = ''
@@ -196,6 +199,7 @@ async function fixture(
         const messages = JSON.parse(body).messages as { role: string; content: string }[]
         const input = JSON.parse(messages.findLast(m => m.role === 'user')!.content) as WorldJsonObject
         requests.push(input)
+        if (hold) return
         const output = decide(input)
         response.writeHead(200, { 'content-type': 'application/json' })
         response.end(
@@ -270,6 +274,9 @@ async function fixture(
     events,
     statusEvents,
     status: loadStatus(packPath, pack)!,
+    holdReply: (value: boolean) => {
+      hold = value
+    },
     setDecision: (fn: Decide) => {
       decide = fn
     },
@@ -806,6 +813,61 @@ it('publishes the latest status facts even if a later cycle hook fails', async (
     spy.mockRestore()
   }
 }, 60000)
+
+it.each(['before', 'after'] as const)(
+  'retains the player turn when escape cancels the NPC after both commits (%s)',
+  async order => {
+    const f = await fixture('ollama', 'conditionalHook')
+    f.holdReply(true)
+    const work = f.runtime.perform(buy(20), {
+      speech: { text: '我要这个。', scope: 'scene_public', addresseeIds: [] },
+      order,
+    })
+    await vi.waitFor(() => expect(f.requests.length).toBeGreaterThan(0), { timeout: 5000 })
+    const played = (events: ReturnType<typeof f.events>) =>
+      events.filter(e => e.eventType === 'action.resolved' && object(e.data).sourceRole === 'player')
+    expect(played(f.events())).toHaveLength(2)
+    await f.runtime.escape()
+    f.holdReply(false)
+    await work
+    await f.runtime.close()
+    const restored = await f.create()
+    const rows = f.events(restored)
+    expect(played(rows)).toHaveLength(2)
+    expect(playerRoundNumber(rows, rows.at(-1)!.seq, false).round).toBe(1)
+    expect(excerptRoundStarts(rows)).toHaveLength(1)
+    await restored.submit(speak('第二轮。'))
+    expect(played(f.events(restored))).toHaveLength(3)
+    expect(f.status.truth(f.statusEvents(restored)).public.time).toBe(2)
+  },
+  60_000,
+)
+
+it.each(['single', 'before', 'after'] as const)(
+  'attributes a purchase to its own player turn in cold and warm pacing (%s)',
+  async order => {
+    const f = await fixture('ollama', 'noHook')
+    const scope = { managedActivities: [], progress: { statuses: ['money'], activities: [] } }
+    const index = new PacingHistoryIndex(scope)
+    const start = f.events()
+    index.advance(start, start.at(-1)!.seq)
+    await f.runtime.perform(
+      buy(20),
+      order === 'single' ? undefined : { speech: { text: '给你。', scope: 'scene_public', addresseeIds: [] }, order },
+    )
+    const events = f.events()
+    expect(f.status.truth(f.statusEvents()).characters[PLAYER]!.money).toBe(80)
+    const count = events.at(-1)!.seq
+    const expected = { round: 1, lastProgressRound: 1 }
+    expect.soft(index.snapshot(index.advance(events, count))).toMatchObject(expected)
+    expect.soft(pacingHistory(events, count, scope)).toMatchObject(expected)
+    await f.runtime.submit(speak('还有吗？'))
+    const more = f.events()
+    expect(index.snapshot(index.advance(more, more.at(-1)!.seq))).toMatchObject({ round: 2, lastProgressRound: 1 })
+    expect(pacingHistory(more, more.at(-1)!.seq, scope)).toMatchObject({ round: 2, lastProgressRound: 1 })
+  },
+  60_000,
+)
 
 it.each(['before', 'after'] as const)(
   'persists a composite turn across a failed first hook (%s)',

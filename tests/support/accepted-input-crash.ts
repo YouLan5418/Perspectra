@@ -4,7 +4,7 @@ import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { fakeModels } from './fake-provider.ts'
 
 const config = JSON.parse(process.argv[2]!) as {
-  phase: 'received' | 'committed' | 'outbox-claim' | 'session-applied'
+  phase: 'received' | 'committed' | 'second-commit' | 'outbox-claim' | 'session-applied'
   dataDirectory: string
   packPath: string
   endpoint: string
@@ -29,11 +29,19 @@ if (config.phase === 'received') {
     if (job.idempotencyKey === config.key) pauseForTermination()
     return job
   }
-} else if (config.phase === 'committed') {
+} else if (config.phase === 'committed' || config.phase === 'second-commit') {
+  let remaining = config.phase === 'second-commit' ? 2 : 1
   const commit = WorldStore.prototype.commitRound
   WorldStore.prototype.commitRound = async function (...args) {
     const result = await commit.apply(this, args)
-    if (args[0].admissionProof) pauseForTermination()
+    const matches =
+      config.phase === 'committed'
+        ? args[0].admissionProof
+        : args[0].events.some(
+            event =>
+              event.eventType === 'action.resolved' && (event.data as { sourceRole?: string }).sourceRole === 'player',
+          )
+    if (matches && --remaining === 0) pauseForTermination()
     return result
   }
 } else if (config.phase === 'outbox-claim') {
@@ -51,5 +59,11 @@ if (config.phase === 'received') {
     return result
   }
 }
-await host.submit(config.text, config.key)
+if (config.phase === 'second-commit') {
+  await host.perform(
+    { actionType: 'move', parameters: { locationId: 'location:front-room' } },
+    { speech: { text: config.text, scope: 'scene_public', addresseeIds: [] }, order: 'before' },
+    config.key,
+  )
+} else await host.submit(config.text, config.key)
 throw new Error('Host submission missed the required cut')

@@ -46,6 +46,16 @@ it('counts a quick activity action, a start and an operation in two commits, onc
   })
 })
 
+it('counts the physical commits separately while one grouped player input spans the cut', () => {
+  const group = (seq: number, id: string) =>
+    event(seq, id, 'action.resolved', { sourceRole: 'player', playerTurnId: 'line:one' })
+  const rows = [group(1, 't1'), group(2, 't2')]
+  for (const after of [0, 1, 2])
+    expect(playerRoundNumber(rows, after, false)).toEqual({ round: 1, turnCommits: 2 - after })
+  expect(playerRoundNumber([...rows, player(3, 'line:one')], 3, false)).toEqual({ round: 2, turnCommits: 0 })
+  expect(playerRoundNumber([...rows, round(3, 1), player(4, 't3')], 3, false)).toEqual({ round: 2, turnCommits: 1 })
+})
+
 it('reads a recorded pause as that round, without counting it again', () => {
   expect(playerRoundNumber([player(1, 'a'), round(2, 1), round(3, 2, true)], 3, false)).toEqual({
     round: 2,
