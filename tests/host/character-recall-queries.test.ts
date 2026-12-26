@@ -73,6 +73,64 @@ async function fixture(...events: WorldEventDraft[]) {
   return { read, refs }
 }
 
+it('filters observations by exact participants, never an ID prefix, text or metadata', async () => {
+  const { read, refs } = await fixture(
+    observation('obs:actor', { actorId: bob, resultDescription: 'picked up a parcel' }),
+    observation('obs:sent', {
+      actorId: alice,
+      speech: { characterId: alice, scope: 'private', addresseeIds: [bob], text: 'a note for Bob' },
+    }),
+    observation('obs:received', {
+      speech: { characterId: bob, scope: 'direct', addresseeIds: [alice], text: 'from Bob' },
+    }),
+    observation('obs:other', {
+      actorId: bob + '-extra',
+      speech: { characterId: bob + '-extra', scope: 'scene_public', text: 'from someone else' },
+    }),
+    observation('obs:other-recipient', {
+      speech: { characterId: alice, scope: 'direct', addresseeIds: [bob + '-extra'], text: 'another conversation' },
+    }),
+    observation('obs:raw', { text: bob, label: bob }),
+    observation('obs:notice', { actorId: bob, contentVisibility: 'occurrence_only', text: 'notice' }),
+  )
+  const selected = await read('recall_observations', { fromCharacterId: bob })
+  expect(selected.value).toMatchObject({
+    items: [
+      { seq: 3, actorId: bob },
+      { seq: 2, actorId: alice },
+      { seq: 1, actorId: bob },
+    ],
+  })
+  expect(selected.sourceRefs).toEqual(refs(3, 2, 1))
+  expect((await read('recall_observations', { keyword: bob })).sourceRefs).toEqual(refs(6))
+})
+
+it.each(tools)('%s keeps authorized player narration and equivalent NPC narration searchable', async tool => {
+  const speech = { characterId: bob, scope: 'private', addresseeIds: [alice] }
+  const narration = '轻轻敲了两下门'
+  const { read, refs } = await fixture(
+    observation('obs:player', { actorId: bob, speech: { ...speech, text: '', narration } }),
+    observation('obs:npc', { actorId: bob, speech: { ...speech, segments: [{ type: 'narration', text: narration }] } }),
+    observation('obs:occurrence', {
+      actorId: bob,
+      contentVisibility: 'occurrence_only',
+      speech: { ...speech, text: '', narration },
+    }),
+    observation('obs:foreign', { actorId: bob, speech: { ...speech, text: '', narration } }, bob),
+  )
+  const result = await read(tool, {
+    keyword: '敲了',
+    ...(tool === 'recall_messages' ? { withCharacterId: bob } : { fromCharacterId: bob }),
+  })
+  expect(result.value).toMatchObject({
+    items: [
+      { seq: 2, text: narration },
+      { seq: 1, text: narration },
+    ],
+  })
+  expect(result.sourceRefs).toEqual(refs(2, 1))
+})
+
 it.each(tools)('%s applies the limit to the newest matching source regardless of observation ID', async tool => {
   const { read, refs } = await fixture(
     message('obs:z', 'rehearsal at six'),
