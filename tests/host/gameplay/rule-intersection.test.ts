@@ -38,6 +38,7 @@ async function open(
   options: {
     interactions: string[]
     targetIds?: string[]
+    fixed?: boolean
   },
   proposal?: WorldJsonObject,
 ) {
@@ -53,8 +54,8 @@ async function open(
     module.exports = {
       id:'audit-observer', version:'1', dataVersion:1, requiredServices:[], configSchema:empty,
       operations:[{
-        id:'${operation}', argumentSchema:empty, resultSchema:{type:'null',nullable:true},
-        offer:()=>[{id:'observe', label:'观察', parameters:{}}],
+        id:'${operation}', argumentSchema:${options.fixed ? "{type:'object',properties:{choice:{type:'string',enum:['A','B']}},required:['choice'],additionalProperties:false}" : 'empty'}, resultSchema:{type:'null',nullable:true},
+        offer:()=>${options.fixed ? "['A','B'].map(choice=>({id:'observe-'+choice,label:'观察'+choice,parameters:{choice}}))" : "[{id:'observe', label:'观察', parameters:{}}]"},
         resolve:()=>({status:'accepted', outcome:null, effects:[]})
       }]
     };
@@ -94,7 +95,9 @@ async function open(
               const result = await activation.submit({
                 decision: 'perform',
                 actionType: 'interact',
-                parameters: proposal ?? parameters(actor),
+                parameters:
+                  proposal ??
+                  (options.fixed ? { ...parameters(actor), arguments: { choice: 'B' } } : parameters(actor)),
               })
               outcomes.push(result.status)
             } else await activation.submit({ decision: 'abstain' })
@@ -141,6 +144,33 @@ it.each([
   expect.soft(seen).toEqual([preview])
   expect.soft(outcomes).toEqual([row.allowed ? 'accepted' : 'rejected'])
   expect(observed(actor)).toHaveLength(row.allowed ? 1 : 0)
+})
+
+it('keeps both fixed arguments when an activity participant receives two bindings for the same operation', async () => {
+  const { runtime, actor, seen, outcomes, observed } = await open('launcher-demo', {
+    interactions: [operation],
+    fixed: true,
+  })
+  const started = await runtime.activityAction({
+    activityId: null,
+    revision: 0,
+    operation: 'start',
+    parameters: {},
+    requestId: 'start',
+  })
+  const args = (items: WorldJsonObject[]) => items.map(item => item.arguments)
+  const preview = offers(runtime.characterAffordances(actor))
+  expect(args(preview)).toEqual([{ choice: 'A' }, { choice: 'B' }])
+  await runtime.activityAction({
+    activityId: String(started.activity!.id),
+    revision: Number(started.activity!.revision),
+    operation: 'pass',
+    parameters: {},
+    requestId: 'pass',
+  })
+  expect.soft(seen.map(args)).toEqual([args(preview)])
+  expect(outcomes).toEqual(['accepted'])
+  expect(observed(actor)).toHaveLength(1)
 })
 
 it.each([false, true])(
