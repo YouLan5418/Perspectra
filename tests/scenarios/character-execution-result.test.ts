@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
-import { brandId } from '@perspectra/sdk/contracts'
+import { characterVisibleItems } from '@perspectra/core'
+import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { characterExecutionResult } from '../../apps/host/src/runtime/execution-feedback.ts'
 import { frozenInteractionWorld } from '../fixtures/frozen-interaction-world.ts'
 
@@ -49,6 +50,35 @@ it('names the known holder without exposing the diagnostic code', () => {
   expect(result.description).toContain('Player')
   expect(result.description).toContain('没有成功取得它的保管')
   expect(JSON.stringify(result)).not.toContain('PARTICIPANT_NOT_AUTHORIZED')
+})
+
+it('accepts a directly witnessed transfer as feedback only, never a rejected, fabricated or withdrawn claim', () => {
+  const witness = (content: WorldJsonObject) => ({
+    eventType: 'observation.upsert',
+    eventVersion: 1,
+    data: { id: 'saw-cup', value: { observerId: actorId, content } },
+  })
+  const seen = witness({ interaction: transfer.data })
+  const prefix = [...input.events, transfer]
+  const read = (...suffix: (typeof seen)[]) =>
+    characterExecutionResult({ ...input, events: [...prefix, ...suffix] }).description
+  expect(read(seen)).toContain('Player')
+  expect(read(witness({ status: 'rejected', interaction: transfer.data }))).not.toContain('Player')
+  expect(read(witness({ interaction: { ...transfer.data, fromLocationId: 'location:elsewhere' } }))).not.toContain(
+    'Player',
+  )
+  expect(read(seen, witness({ text: 'irrelevant replacement' }))).not.toContain('Player')
+  expect(
+    characterExecutionResult({
+      ...input,
+      events: [...prefix, seen, { eventType: 'observation.remove', eventVersion: 1, data: { id: 'saw-cup' } }],
+    }).description,
+  ).not.toContain('Player')
+  const items = characterVisibleItems(input.manifest, [...prefix, seen], actorId, [
+    actorId,
+    brandId('character:player', 'CharacterId'),
+  ])
+  expect(JSON.stringify(items)).not.toContain('entity:cup')
 })
 
 it('does not reveal an unobserved holder or invent a refusal of consent', () => {
