@@ -26,6 +26,7 @@ import {
 } from './official-bundle.ts'
 import { readPluginSet } from './runtime/plugin-set.ts'
 import { checkStoryVersion, readStoryNodes, restoreStoryNode, storyId, type StoryNode } from './story-nodes.ts'
+import { storyParent, storyPrefix } from './story-position.ts'
 import { validateStorySnapshot } from './story-share.ts'
 
 export interface BackupLine {
@@ -102,6 +103,9 @@ function directory(path: string) {
 }
 export const backupLineDirectory = (root: string, id: string): string =>
   id === 'main' ? root : join(root, 'storylines', storyId(id))
+const saveOrder = (a: NodeEntry, b: NodeEntry) =>
+  a.node.createdAt.localeCompare(b.node.createdAt) || a.node.id.localeCompare(b.node.id)
+
 function validateManifest(raw: unknown): Backup {
   const b = record(raw)
   keys(b, ['kind', 'version', 'tree', 'nodes', 'objects'])
@@ -182,10 +186,7 @@ function validateManifest(raw: unknown): Backup {
     if (Object.values(refs).some(v => typeof v !== 'string' || !/^[a-f0-9]{64}$/.test(v))) fail()
     nodes.set(String(n.id), entry as unknown as NodeEntry)
   }
-  const own = (id: string) =>
-    [...nodes.values()]
-      .filter(e => e.lineId === id)
-      .sort((a, b) => a.node.createdAt.localeCompare(b.node.createdAt) || a.node.id.localeCompare(b.node.id))
+  const own = (id: string) => [...nodes.values()].filter(e => e.lineId === id).sort(saveOrder)
   const head = (id: string) => own(id).at(-1)?.node.id ?? lines.get(id)!.parentNodeId
   function ancestry(start: string | null): Set<string> {
     const seen = new Set<string>()
@@ -206,11 +207,16 @@ function validateManifest(raw: unknown): Backup {
       p = lines.get(p.parentStorylineId)
       if (!p) fail()
     }
-    if (line.parentStorylineId !== null && !ancestry(head(line.parentStorylineId)).has(line.parentNodeId!)) fail()
-    let previous = line.parentNodeId
+    if (line.parentStorylineId !== null) {
+      // A fork remains valid after its source line has selected and saved another tail candidate.
+      const source = lines.get(line.parentStorylineId)!
+      if (nodes.get(line.parentNodeId!)?.lineId !== source.id && !ancestry(source.parentNodeId).has(line.parentNodeId!))
+        fail()
+    }
+    const previous = new Set([line.parentNodeId])
     for (const entry of own(line.id)) {
-      if (entry.node.parentNodeId !== previous) fail()
-      previous = entry.node.id
+      if (!previous.has(entry.node.parentNodeId)) fail()
+      previous.add(entry.node.id)
     }
     if (!head(line.id)) throw new Error('主线路尚无已保存节点；请先保存进度。')
     ancestry(head(line.id))
@@ -258,9 +264,11 @@ async function validateNodes(
   packPath: string,
   composition: WorldComposition,
 ) {
-  const prefixes = new Map<string, { full: string; parent: string }>()
+  const prefixes = new Map<string, { full: string; parent: string } & ReturnType<typeof storyPrefix>>()
   const nodes = new Map(b.nodes.map(e => [e.node.id, e.node]))
-  for (const entry of b.nodes) {
+  const lines = new Map(b.tree.storylines.map(line => [line.id, line]))
+  const history = new Map<string, StoryNode[]>()
+  for (const entry of [...b.nodes].sort(saveOrder)) {
     const path = join(check, entry.node.id)
     mkdirSync(path, { recursive: true })
     for (const file of FILES) writeFileSync(join(path, file), objects.get(entry.objects[file]!)!)
@@ -284,6 +292,12 @@ async function validateNodes(
     await validateStorySnapshot(path, entry.node, packPath, composition, ancestor)
     const db = new DatabaseSync(join(path, 'world.sqlite'), { readOnly: true })
     try {
+      const earlier = history.get(entry.lineId) ?? []
+      const previous = storyParent(db, earlier, node => prefixes.get(node.id)!)
+      if (entry.node.parentNodeId !== (previous?.id ?? lines.get(entry.lineId)!.parentNodeId))
+        throw new Error('节点祖先与实际世界事实前缀不一致。')
+      earlier.push(entry.node)
+      history.set(entry.lineId, earlier)
       const full = createHash('sha256'),
         parent = createHash('sha256')
       const cutoff = ancestor?.headSeq ?? 0
@@ -292,7 +306,11 @@ async function validateNodes(
         full.update(bytes)
         if (Number(row.seq) <= cutoff) parent.update(bytes)
       }
-      prefixes.set(entry.node.id, { full: full.digest('hex'), parent: parent.digest('hex') })
+      prefixes.set(entry.node.id, {
+        full: full.digest('hex'),
+        parent: parent.digest('hex'),
+        ...storyPrefix(db),
+      })
     } finally {
       db.close()
     }
