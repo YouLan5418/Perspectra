@@ -643,6 +643,79 @@ it.each(['remove', 'replace'] as const)(
   },
 )
 
+it.each([
+  { count: 21, goal: 0, topic: '取回铜制钥匙', content: { text: '我已经帮你取回铜制钥匙。' } },
+  {
+    count: 42,
+    goal: 5,
+    topic: '到达车站',
+    content: { movement: { characterId: actorId, toLocationId: 'location:station' } },
+  },
+])(
+  'keeps an evidentially relevant old goal revisable in a bounded $count-goal reflection',
+  async ({ count, goal, topic, content }) => {
+    const { store, address, source, publish, reflect } = await fixture()
+    const targetId = 'goal:' + goal
+    const targetSeq = store.head(address).headSeq + 1 + goal
+    await publish(
+      ...Array.from({ length: count }, (_, i) => ({
+        eventType: 'character-goal.upsert',
+        eventVersion: 1,
+        data: {
+          id: 'goal:' + i,
+          characterId: actorId,
+          value: {
+            objective: { kind: 'narrative', value: i === goal ? topic : '整理第' + i + '份登记表' },
+            priorityPermille: 500,
+            awareness: 'conscious',
+            status: i === goal && count > 21 ? 'blocked' : 'active',
+            targetKeys: i === goal && count > 21 ? ['location:station'] : [],
+            blockerKeys: [],
+            parentGoalKey: null,
+            source,
+            basisRefs: [source],
+          },
+        },
+      })),
+    )
+    await publish({
+      eventType: 'observation.upsert',
+      eventVersion: 1,
+      data: { id: 'fresh', value: { observerId: actorId, content } },
+    })
+    const seq = store.head(address).headSeq - 1
+    let ids: string[] = []
+    await reflect(
+      async (_, call) => {
+        const prompt = JSON.parse(call.messages[1]!.content)
+        ids = prompt.cognition.map((row: { id: string }) => row.id)
+        return {
+          updates: [{ kind: 'character-goal', recordId: targetId, text: topic, status: 'completed', evidenceSeq: seq }],
+        }
+      },
+      seq,
+      seq - 1,
+    )
+    expect(ids).toHaveLength(20)
+    expect(new Set(ids).size).toBe(20)
+    expect(ids).toContain('goal:' + (count - 1))
+    expect(ids).toContain(targetId)
+    const commit = store.readEvents(address).findLast(event => event.eventType === 'character.reflect')
+    expect(commit?.data).toMatchObject({
+      operations: [{ recordId: targetId, value: { status: 'completed' } }],
+      contextSources: expect.arrayContaining([expect.objectContaining({ sourceSeq: targetSeq })]),
+    })
+    const history = () =>
+      new CognitionProjectionRebuilder(store)
+        .historyAt(address, store.head(address).headSeq)
+        .filter(record => record.id === targetId && record.validToSeq === null)
+    expect(history()).toMatchObject([{ value: { status: 'completed' } }])
+    await publish({ eventType: 'observation.remove', eventVersion: 1, data: { id: 'fresh' } })
+    expect(history()).toMatchObject([{ value: { status: count > 21 ? 'blocked' : 'active' } }])
+    store.verifyBranchIntegrity(address)
+  },
+)
+
 it('revises from fresh evidence and withdraws the derived window when an earlier grant is lost', async () => {
   const { reflect, proposal, store, address, input, publish } = await fixture()
   await reflect(async () => ({ habitProposals: [proposal] }))
