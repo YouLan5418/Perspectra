@@ -7,6 +7,7 @@ import { assertServiceRequirements } from '@perspectra/world-pack'
 import { bindNativeGameplay } from '@perspectra/sdk'
 import { createWorldCast } from './world-cast.ts'
 import { preflightGameplay } from './gameplay-preflight.ts'
+import { beginSaveInitialization, finishSaveInitialization, pendingSaveInitialization } from '../save-preflight.ts'
 import { AutonomyRuntime } from './autonomy-runtime.ts'
 import { CommunicationRuntime } from './communication-runtime.ts'
 import {
@@ -1098,16 +1099,15 @@ export class WorldHostCore implements HostRuntime {
     const modules = PackModules.load(options.packPath, pack, options.capabilities, generated?.statusModules)
     const activitySource = loadActivitySource(options.packPath, pack, generated?.activities)
     const statusSource = loadStatusSource(options.packPath, pack, modules?.sources)
-    const recovered = await preflightGameplay(
-      options.dataDirectory,
-      options.logicalDirectory ?? options.dataDirectory,
-      generated,
-      [
-        ...(options.composition.mechanisms.status ? ['status' as const] : []),
-        ...(options.composition.mechanisms.activities ? ['activities' as const] : []),
-        ...(options.composition.mechanisms.dice ? ['dice' as const] : []),
-      ],
-    )
+    const initializing = !options.candidate && pendingSaveInitialization(options.dataDirectory, pack.packId)
+    const recovered =
+      initializing === 'new'
+        ? undefined
+        : await preflightGameplay(options.dataDirectory, options.logicalDirectory ?? options.dataDirectory, generated, [
+            ...(options.composition.mechanisms.status ? ['status' as const] : []),
+            ...(options.composition.mechanisms.activities ? ['activities' as const] : []),
+            ...(options.composition.mechanisms.dice ? ['dice' as const] : []),
+          ])
     if (
       recovered &&
       generated?.worldEvents?.rules.some(rule => rule.crossesPackTime) &&
@@ -1162,6 +1162,7 @@ export class WorldHostCore implements HostRuntime {
         scheduler: () => runtime.#openScheduler(),
         characterLoop: () => runtime.#openCharacterLoop(),
       }
+      if (!options.candidate && !recovered && !initializing) beginSaveInitialization(options.dataDirectory, pack.packId)
       for (const service of officialWorldOrder) await open[service]()
       runtime.#packHash = pack.packHash
       runtime.#actionLabels = Object.fromEntries(
@@ -1212,20 +1213,14 @@ export class WorldHostCore implements HostRuntime {
           if ('statusKey' in trigger && !declaredStatusKeys.has(trigger.statusKey))
             throw new TypeError('自主触发引用了未声明的状态：' + trigger.statusKey)
       if (modules && status) modules.describe(status)
-      if (recovered) status?.validateRecovered(recovered.events)
-      runtime.#application.activate(compiled)
-      runtime.#execution = await runtime.#application.createExecutionEngine({
-        scope: runtime.#scope,
-        address: runtime.#address,
-        callbacks: runtime.#callbackErrors,
-      })
-      runtime.#runtimeCurrent = await runtime.#application.withExecutionResources(
-        { scope: runtime.#scope, address: runtime.#address },
-        async ({ store }) => {
-          runtime.#settlementBoundary = store.settlementBoundary(runtime.#address)
-          return store.runtimeGuard(runtime.#address, runtime.#scope.signal)
-        },
-      )
+      // On a marked first open, native and legacy state can be two separate commits. ensureInitial below
+      // validates their combined snapshot, including any already committed native keys.
+      if (recovered && initializing === 'activated' && recovered.manifest.contentPack?.packHash !== pack.packHash)
+        throw new Error('初始化中的世界须使用创建时的世界包。')
+      if (recovered && !initializing) status?.validateRecovered(recovered.events)
+      for (const trigger of runtime.#reflectionConfig.triggers)
+        if (trigger.kind === 'beat' && !runtime.#pacing?.beats.includes(trigger.key!))
+          throw new TypeError('认知反思引用了未声明的剧情节拍：' + trigger.key)
       runtime.#gameplay.modules = modules
       if (modules) {
         const scope: CapabilityHostWorld = {
@@ -1258,6 +1253,22 @@ export class WorldHostCore implements HostRuntime {
         modules.bind(status!, runtime.#capabilities!)
         status!.externalActions = modules
       }
+      // Persist the exact data owners before Genesis, after required devices have opened.
+      const firstOpen = !options.candidate && !recovered
+      if (firstOpen) writePluginSet(options.logicalDirectory ?? options.dataDirectory, runtime.#pluginSet())
+      runtime.#application.activate(compiled)
+      runtime.#execution = await runtime.#application.createExecutionEngine({
+        scope: runtime.#scope,
+        address: runtime.#address,
+        callbacks: runtime.#callbackErrors,
+      })
+      runtime.#runtimeCurrent = await runtime.#application.withExecutionResources(
+        { scope: runtime.#scope, address: runtime.#address },
+        async ({ store }) => {
+          runtime.#settlementBoundary = store.settlementBoundary(runtime.#address)
+          return store.runtimeGuard(runtime.#address, runtime.#scope.signal)
+        },
+      )
       if (generated?.gameplay.length) {
         const communication = runtime.#gameplay.communication
         const native = await createGameplayRuntime(runtime.#application, {
@@ -1312,6 +1323,7 @@ export class WorldHostCore implements HostRuntime {
         runtime.#playerId,
         generated?.gameplay.flatMap(def => def.states?.map(state => state.key) ?? []) ?? [],
       )
+      if (initializing || firstOpen) finishSaveInitialization(options.dataDirectory)
       const activityRuntime =
         runtime.#activities === undefined
           ? undefined
@@ -1360,9 +1372,6 @@ export class WorldHostCore implements HostRuntime {
               ...(runtime.#gameplay.native ? { nativeTruth: events => runtime.#gameplay.native!.truth(events) } : {}),
             })
           : undefined
-      for (const trigger of runtime.#reflectionConfig.triggers)
-        if (trigger.kind === 'beat' && !runtime.#pacing?.beats.includes(trigger.key!))
-          throw new TypeError('认知反思引用了未声明的剧情节拍：' + trigger.key)
       if (runtime.#gameplay.pacing)
         runtime.#pacingEnabled =
           options.pacingEnabled ?? readPacingPreference(options.logicalDirectory ?? options.dataDirectory)
@@ -1456,7 +1465,7 @@ export class WorldHostCore implements HostRuntime {
         readStoryNodes(options.logicalDirectory ?? options.dataDirectory).length === 0
       )
         await runtime.saveNode('首次保存节点')
-      runtime.#notePluginSet()
+      runtime.#notePluginSet(firstOpen)
       runtime.#pluginsReady = true
       runtime.#scheduleExternalIdle()
       if (runtime.#reflectionConfig.triggers.length || runtime.#decisions.some(decision => decision.committed)) {
@@ -3217,11 +3226,11 @@ export class WorldHostCore implements HostRuntime {
   }
 
   /** Tells the player when this save's modules changed since it last ran. A candidate is not the save itself. */
-  #notePluginSet(): void {
+  #notePluginSet(firstOpen: boolean): void {
     if (this.#options.candidate) return
     const directory = this.#options.logicalDirectory ?? this.#dataDirectory
     const current = this.#pluginSet()
-    const changes = pluginSetChanges(readPluginSet(directory), current)
+    const changes = pluginSetChanges(firstOpen ? undefined : readPluginSet(directory), current)
     if (changes.length)
       this.#notice = [this.#notice, `这个存档使用的模块变了：${changes.join('；')}。世界事实不受影响。`]
         .filter(Boolean)
@@ -3230,11 +3239,8 @@ export class WorldHostCore implements HostRuntime {
       this.#notice = [this.#notice, '记忆扩充已被替换或停用，当前使用近期观察窗口；长期记忆交付由所选扩充实现负责。']
         .filter(Boolean)
         .join(' ')
-    try {
-      writePluginSet(directory, current)
-    } catch (error) {
-      console.error('[模块记录] 写入失败：', error)
-    }
+    // Wakeup sources are registered against the execution engine after activation.
+    if (!firstOpen || this.#modulesInForce.wakeups) writePluginSet(directory, current)
   }
 
   /** A player's story must not silently go to a different model, so a channel that cannot open stops the world. */
