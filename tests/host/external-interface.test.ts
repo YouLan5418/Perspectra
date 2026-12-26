@@ -11,7 +11,8 @@ import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { expect, it, vi } from 'vitest'
 import { WorldStore } from '@perspectra/core/store'
-import type { WorldAddress } from '@perspectra/sdk/contracts'
+import { brandId, type WorldAddress } from '@perspectra/sdk/contracts'
+import { startExternalInterface } from '../../apps/host/src/runtime/external-interface.ts'
 import { startStubModel } from '../support/stub-model.ts'
 
 const exec = promisify(execFile)
@@ -355,3 +356,75 @@ it('uses a distinct host-scoped grant and lets an independent native client quer
     if (bundleDirectory) await rm(bundleDirectory, { recursive: true, force: true, maxRetries: 4 })
   }
 }, 90_000)
+
+it.each(['ids', 'capacity'])(
+  'B10 external request journal: %s',
+  async mode => {
+    const token = randomBytes(32).toString('hex')
+    const execute = vi.fn(async () => ({ status: 'abstained', calls: 1, expressions: [] }))
+    const service = await startExternalInterface(
+      { token, operations: ['capabilities', 'read-result', 'request-character'], characterIds: [ally] },
+      {
+        address: {
+          tenantId: brandId('tenant:test', 'TenantId'),
+          worldId: brandId('world:test', 'WorldId'),
+          branchId: brandId('branch:main', 'BranchId'),
+        },
+        live: () => true,
+        inspect: () => ({ characterIds: [ally], blocked: null }),
+        request: execute,
+      },
+    )
+    const root = 'http://127.0.0.1:' + service.port
+    const headers = {
+      authorization: 'Bearer ' + token,
+      'x-perspectra-instance': service.instanceId,
+      'content-type': 'application/json',
+    }
+    const post = (requestId: string) =>
+      fetch(root + requestPath, { method: 'POST', headers, body: JSON.stringify({ requestId, characterId: ally }) })
+    try {
+      if (mode === 'ids') {
+        for (const id of ['.', '..']) {
+          for (const args of [
+            ['request', service.instanceId, id, ally],
+            ['result', service.instanceId, id],
+          ]) {
+            const code = await exec(process.execPath, [client, ...args], {
+              windowsHide: true,
+              timeout: 7000,
+              env: { ...callEnv, PERSPECTRA_EXTERNAL_URL: root, PERSPECTRA_EXTERNAL_TOKEN: token },
+            }).then(
+              () => 0,
+              (e: { code: number }) => e.code,
+            )
+            expect.soft(code).toBe(2)
+          }
+          expect.soft((await post(id)).status).toBe(400)
+        }
+        expect.soft(execute).not.toHaveBeenCalled()
+        expect((await post('.valid..')).status).toBe(202)
+        expect(await (await fetch(root + requestPath + '/.valid..', { headers })).json()).toMatchObject({
+          state: 'completed',
+        })
+        return
+      }
+      for (let i = 0; i < 512; i++) {
+        const receipt = await (await post('turn.' + i)).json()
+        expect(receipt).toMatchObject({ receipt: 'accepted' })
+      }
+      expect(await (await fetch(root + capsPath, { headers })).json()).toMatchObject({
+        requestCharacter: { available: false, reason: 'session-request-limit' },
+      })
+      expect((await post('new')).status).toBe(429)
+      expect(await (await post('turn.1')).json()).toMatchObject({ receipt: 'duplicate' })
+      expect(await (await fetch(root + requestPath + '/turn.1', { headers })).json()).toMatchObject({
+        state: 'completed',
+      })
+      expect(execute).toHaveBeenCalledTimes(512)
+    } finally {
+      await service.close()
+    }
+  },
+  30000,
+)
