@@ -1,5 +1,5 @@
 import { ACTIVITY_PAGE_CLIENT } from './activity-page-client.ts'
-import { PLAYER_VIEW_PATCH_FIELDS } from '@perspectra/frontend'
+import { comparePlayerViews, PLAYER_VIEW_PATCH_FIELDS } from '@perspectra/frontend'
 import { stagePreferences, createParticipantPicker, PARTICIPANT_PICKER_STYLE } from '@perspectra/frontend'
 
 /** Host-owned outer page. Creator presentation lives in the child frame. */
@@ -213,25 +213,21 @@ body:has(#activity-page) #game{display:none}
     if(event.data.type==='activity-stage-close'){stageOpen=false;presentStage()}
   });
 
-  function applyView(next,notify=true){
+  function applyView(next,notify=true,streamPatch){
     // A reply remains valid for its request, but only its originating view may publish it.
     const basis=responseBasis.get(next);
     if(basis)responseBasis.delete(next);
     if(basis&&(basis.epoch!==epoch||basis.streamController!==streamController||basis.playerView!==playerView))return;
     if(!playerView){playerView=next;syncStage();return}
-    const changes={};
+    const changes=streamPatch??compareViews(playerView,next,${JSON.stringify(PLAYER_VIEW_PATCH_FIELDS)});
     const selected=tail=>tail?.candidateIds?.[(tail.candidateIndex||1)-1]||null;
     const candidateChanged=playerView.tailRound?.id&&playerView.tailRound.id===next.tailRound?.id&&selected(playerView.tailRound)!==selected(next.tailRound);
     if(init?.frontend==='default'&&candidateChanged){readingPending=true;shownActivity=next.activity?{title:next.activity.title,game:{active:next.activity.active,phase:next.activity.phase,public:next.activity.public}}:null;node('game').open=false;panelPresentation()}
 
-    for(const key of ${JSON.stringify(PLAYER_VIEW_PATCH_FIELDS)})if(JSON.stringify(playerView[key])!==JSON.stringify(next[key]))changes[key]=next[key]??null;
-    if(JSON.stringify(playerView.history)!==JSON.stringify(next.history)){
-      const prefix=playerView.history.length<=next.history.length&&playerView.history.every((line,i)=>JSON.stringify(line)===JSON.stringify(next.history[i]));
-      if(prefix)changes.historyAppend=next.history.slice(playerView.history.length);else changes.history=next.history;
-    }
-    if(init?.frontend==='default'&&JSON.stringify(playerView.history)!==JSON.stringify(next.history)){readingPending=true;if(!changes.historyAppend)shownActivity=next.activity?{title:next.activity.title,game:{active:next.activity.active,phase:next.activity.phase,public:next.activity.public}}:null;node('game').open=false;panelPresentation()}
+    if(init?.frontend==='default'&&(changes.history||changes.historyAppend)){readingPending=true;if(!changes.historyAppend)shownActivity=next.activity?{title:next.activity.title,game:{active:next.activity.active,phase:next.activity.phase,public:next.activity.public}}:null;node('game').open=false;panelPresentation()}
     playerView=next;if(notify&&Object.keys(changes).length)post({type:'view-patch',changes});syncStage();
   }
+  const compareViews=(${comparePlayerViews.toString()});
   const responseBasis=new WeakMap();
   async function connect(){
     if(connected||!frameLoaded||!frontendReady||!init)return;
@@ -355,7 +351,15 @@ body:has(#activity-page) #game{display:none}
             if(connected)node('frontend-status').textContent='';
             if(init.streamDisconnected){init.streamDisconnected=false;if(init.frontend==='default')post({type:'reconnected'})}
           }
-          if(event.type==='view-patch'&&streamView){const {historyAppend,...fields}=event.changes;streamView={...streamView,...fields};for(const [key,value] of Object.entries(fields))if(value===null&&key!=='scene')delete streamView[key];if(historyAppend)streamView.history=[...streamView.history,...historyAppend];applyView(streamView,init?.capabilities.includes('subscribe'))}
+          if(event.type==='view-patch'&&streamView){
+            // A GET or action may have advanced the frame ahead of this stream. Only forward aligned deltas.
+            const aligned=streamView===playerView;
+            const {historyAppend,...fields}=event.changes;
+            streamView={...streamView,...fields};
+            for(const [key,value] of Object.entries(fields))if(value===null&&key!=='scene')delete streamView[key];
+            if(historyAppend)streamView.history=streamView.history.concat(historyAppend);
+            applyView(streamView,init.capabilities.includes('subscribe'),aligned?event.changes:undefined);
+          }
         }
       }
     }catch{

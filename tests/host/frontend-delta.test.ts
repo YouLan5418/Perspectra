@@ -4,7 +4,7 @@ import type { PlayerView } from '@perspectra/frontend'
 
 const line = (seq: number, text = '早安') => ({ seq, speaker: '旅人', text, player: false })
 function view(history: PlayerView['history'], generation?: object): PlayerView {
-  if (generation) frontend.markPlayerHistory?.(history, generation)
+  if (generation) frontend.markPlayerHistory(history, generation)
   Object.freeze(history)
   return { game: { title: '测试' }, player: { name: '你' }, status: 'ready', scene: null, actions: [], history }
 }
