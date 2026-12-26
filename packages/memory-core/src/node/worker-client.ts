@@ -62,6 +62,7 @@ function runtimeConfig(environment: NodeJS.ProcessEnv = {}): CoreRuntimeConfig {
       endpoint,
       model,
       ...(apiKey ? { apiKey } : {}),
+      ...(environment.HCW_MODEL_CACHE_MODE === 'opencode-go' ? { cacheMode: 'opencode-go' } : {}),
     },
     assetDirectory = environment.HCW_HINDSIGHT_ONNX_DIR
       ? resolve(environment.HCW_HINDSIGHT_ONNX_DIR)
@@ -340,13 +341,15 @@ export function coreRunnerGroups(
   return {
     runnersFor(target: MemoryModel): MemoryRunners {
       if (closed) throw new Error('Core memory runner groups are closed')
-      const key = JSON.stringify([target.protocol, target.endpoint, target.model, target.apiKey ?? ''])
+      const cacheMode = target.cacheMode === 'opencode-go' ? target.cacheMode : undefined
+      const key = JSON.stringify([target.protocol, target.endpoint, target.model, target.apiKey ?? '', cacheMode])
       let runners = groups.get(key)
       if (runners === undefined) {
         const opened = open({
           HCW_LOCAL_MODEL: target.model,
           HCW_LOCAL_ENDPOINT: target.endpoint,
           HCW_MODEL_PROTOCOL: target.protocol,
+          ...(cacheMode ? { HCW_MODEL_CACHE_MODE: cacheMode } : {}),
           HCW_LOCAL_API_KEY: target.apiKey ?? '',
           HCW_HINDSIGHT_UTILITY_ATTEMPTS: resolve(dataDirectory, 'memory-core', 'utility-attempts.jsonl'),
         })
