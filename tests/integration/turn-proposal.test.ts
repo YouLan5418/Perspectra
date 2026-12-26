@@ -481,6 +481,31 @@ it.each([
   expect(f.calls[1]!.body.tools).toHaveProperty('0.function.parameters.properties.ops')
 })
 
+it.each([
+  ['explicit parameter', { code: 'unsupported_parameter', param: 'parallel_tool_calls' }, true],
+  ['explicit schema', { message: 'invalid tool schema' }, true],
+  ['ordinary arguments', { message: 'invalid tool arguments' }, false],
+  ['ordinary capacity', { message: 'invalid context length for messages and tools' }, false],
+] as const)('classifies a long 422 JSON envelope before clipping diagnostics (%s)', async (_, error, retry) => {
+  const marker = 'TRAILING_PROVIDER_DETAIL'
+  const trace = 'x'.repeat(600)
+  const body = JSON.stringify(
+    'code' in error ? { error, trace, marker } : { trace, error, note: 'tools not supported', marker },
+  )
+  let n = 0
+  const f = await setup('openai', undefined, () => (n++ ? { tool: { abstain: true } } : { status: 422, body }))
+  if (retry) {
+    await expect(f.decide()).resolves.toMatchObject({ abstain: true })
+    expect(f.calls[1]!.body.tools).toHaveProperty('0.function.parameters.properties.ops')
+  } else {
+    await expect(f.decide()).rejects.toMatchObject({
+      message: 'chat endpoint returned HTTP 422: ' + body.slice(0, 512),
+    })
+  }
+  expect(f.spent()).toBe(retry ? 2 : 1)
+  expect(f.diagnostics()).not.toContain(marker)
+})
+
 it.each(['transport', 'format', 'cancel', 'legacy'] as const)(
   'does not remember an unsuccessful fallback after %s failure',
   async kind => {
