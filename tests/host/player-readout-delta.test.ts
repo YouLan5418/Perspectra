@@ -83,3 +83,53 @@ it('budgets escaped UTF-8 bytes without cutting a message in the middle', () => 
   const extra = mailbox(1, body)[0]!
   expect(Buffer.byteLength(JSON.stringify([extra, ...rows]))).toBeGreaterThan(128 * 1024)
 })
+
+it('keeps a held item linked to its latest pickup without rebuilding every old line', async () => {
+  const dataDirectory = mkdtempSync(join(tmpdir(), 'readout-custody-'))
+  const model = new ScriptedModel()
+  try {
+    const runtime = await WorldHostRuntime.create({
+      packPath: packFixture('status-market'),
+      dataDirectory,
+      models: model.models,
+      composition: assembleRoleplay({ llmTransport: model.provider }),
+    })
+    try {
+      const actions = new FrontendActions(runtime)
+      const itemAction = async (label: string) => {
+        const action = (await actions.view()).actions.find(row => row.label === label)
+        expect(action).toBeDefined()
+        await runtime.perform(action!.action)
+        return actions.view()
+      }
+      const picked = await itemAction('拿起保温杯')
+      const seq = picked.items!.find(item => item.id === 'entity:thermos')?.pickupResultSeq
+      expect(seq).toEqual(expect.any(Number))
+      const pickup = picked.history.find(row => row.seq === seq)
+      expect(pickup).toMatchObject({ player: true, text: '保温杯 已交由玩家保管。' })
+      await runtime.submit('拿稳了。')
+      const next = await actions.view()
+      expect(next.items!.find(item => item.id === 'entity:thermos')).toMatchObject({
+        where: 'held',
+        pickupResultSeq: seq,
+      })
+      expect.soft(next.history.find(row => row.seq === seq)).toBe(pickup)
+      expect
+        .soft(playerViewPatch(picked, next))
+        .toMatchObject({ historyAppend: next.history.slice(picked.history.length) })
+      expect.soft((await actions.view()).history).toBe(next.history)
+      const dropped = await itemAction('放下保温杯')
+      expect(dropped.items!.find(item => item.id === 'entity:thermos')?.pickupResultSeq).toBeUndefined()
+      const again = await itemAction('拿起保温杯')
+      const fresh = again.items!.find(item => item.id === 'entity:thermos')?.pickupResultSeq
+      expect(fresh).toBeGreaterThan(seq!)
+      expect(again.history.find(row => row.seq === fresh)).toMatchObject({ player: true, text: pickup!.text })
+      expect.soft(again.history.find(row => row.seq === seq)).toBe(pickup)
+      expect(picked.items!.find(item => item.id === 'entity:thermos')?.pickupResultSeq).toBe(seq)
+    } finally {
+      await runtime.close()
+    }
+  } finally {
+    rmSync(dataDirectory, { recursive: true, force: true })
+  }
+}, 30000)
