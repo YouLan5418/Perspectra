@@ -20,8 +20,8 @@ export function worldAddressKey(address: WorldAddress): string {
   return `${address.tenantId}\u001f${address.worldId}\u001f${address.branchId}`
 }
 
-/** Points with a live injection site. Use this set for new fault matrices. */
-export type ActiveFaultPoint =
+/** Live injection sites. These groups are internal to preserve the frozen SDK export names. */
+type ActiveFaultPoint =
   | 'player-input.after-received'
   | 'player-input.after-call-prepared'
   | 'player-input.after-prepared'
@@ -48,7 +48,7 @@ export type ActiveFaultPoint =
 
 /** @deprecated These former provider and deployment sites no longer use FaultInjector.
  * Existing fault plans may still name them. They cannot interrupt the current runtime. */
-export type RetiredFaultPoint =
+type RetiredFaultPoint =
   | 'provider.before-dispatch'
   | 'provider.after-dispatch'
   | 'provider.after-response'
