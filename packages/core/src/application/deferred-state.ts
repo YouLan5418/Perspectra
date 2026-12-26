@@ -178,17 +178,43 @@ export type DeferredDue = {
   readonly sources: readonly ContextSourceRef[]
 }
 
+function actionTime(action: IndependentAction) {
+  // L0 handles require live adjudication, never a clock-only success.
+  return !action.habitSeq && action.status === 'running' ? action.dueAt : undefined
+}
+
+function wakeTime(wake: WakeEnvelope) {
+  if (wake.status === 'scheduled') return wake.dueAt // A reservation cannot expire before its due time.
+  if ((wake.status === 'pending' || wake.status === 'claimed') && wake.expiresAt !== null) return wake.expiresAt + 1
+}
+
+/** One scalar for preflight. Settlement still resolves the authoritative events, including ties and late expirations. */
+export function nextDeferredTime({ actions, wakes }: ReturnType<typeof deferredState>) {
+  let next = Infinity
+  for (const action of actions.values()) next = Math.min(next, actionTime(action) ?? Infinity)
+  for (const wake of wakes.values()) next = Math.min(next, wakeTime(wake) ?? Infinity)
+  return next
+}
+
 export function dueWork({ actions, wakes }: ReturnType<typeof deferredState>, time: number) {
   const due: DeferredDue[] = []
-  // L0 handles require live adjudication at the next settlement, never a clock-only success.
-  for (const { id, status, dueAt, seq, sources, habitSeq } of actions.values())
-    if (!habitSeq && status === 'running' && dueAt <= time)
-      due.push({ dueAt, seq, change: { op: 'finish', id, outcome: 'completed', at: dueAt }, sources })
-  for (const { id, status, dueAt, seq, expiresAt } of wakes.values()) {
-    if (status !== 'scheduled' && status !== 'claimed' && status !== 'pending') continue
+  for (const action of actions.values()) {
+    const dueAt = actionTime(action)
+    if (dueAt !== undefined && dueAt <= time)
+      due.push({
+        dueAt,
+        seq: action.seq,
+        change: { op: 'finish', id: action.id, outcome: 'completed', at: dueAt },
+        sources: action.sources,
+      })
+  }
+  for (const wake of wakes.values()) {
+    const first = wakeTime(wake)
+    if (first === undefined || first > time) continue
+    const { id, seq, expiresAt, dueAt } = wake
     if (expiresAt !== null && expiresAt < time)
       due.push({ dueAt: expiresAt + 1, seq, change: { op: 'expire', id }, sources: [] })
-    else if (status === 'scheduled' && dueAt <= time) due.push({ dueAt, seq, change: { op: 'ready', id }, sources: [] })
+    else due.push({ dueAt, seq, change: { op: 'ready', id }, sources: [] })
   }
   return due.sort((a, b) => a.dueAt - b.dueAt || a.seq - b.seq)
 }

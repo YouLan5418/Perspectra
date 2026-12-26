@@ -21,7 +21,14 @@ import {
   mindPolicyEvent,
 } from '../store/world-store.ts'
 import type { MindPolicyChange } from './mind-policy.ts'
-import { deferredDraft, deferredState, dueWork, type DeferredChange, type DeferredDue } from './deferred-state.ts'
+import {
+  deferredDraft,
+  deferredState,
+  dueWork,
+  nextDeferredTime,
+  type DeferredChange,
+  type DeferredDue,
+} from './deferred-state.ts'
 import { hasProjection, inOrder, mountedWriter, type BranchInput } from './logical-order.ts'
 import { assertPhysicalEffects } from './item-effects.ts'
 
@@ -62,13 +69,24 @@ export function registerDueEffect({ store, address }: BranchInput, effect: DueEf
   return () => effects.delete(entry)
 }
 
+// Only the deadline for the current immutable prefix survives a preflight. The branch
+// scope is retired on takeover and never shared across forks or different databases.
+const deadlines = new WeakMap<object, { head: WorldHash | 'genesis'; next: number; time?: number }>()
+
 export function hasDueEffects({ store, address }: BranchInput, target?: number): boolean {
-  const effects = pending.get(store[branchScope](address))
-  const through = store.head(address).headSeq
-  const work = deferredState({ store, address }, through)
-  if (!effects?.size && !work.actions.size && !work.wakes.size) return false
-  const now = target ?? store.logicalTime(address, through)
-  return !!dueWork(work, now).length || [...(effects ?? [])].some(effect => effect.dueAt <= now)
+  const scope = store[branchScope](address)
+  const effects = pending.get(scope)
+  const head = store.head(address)
+  let cached = deadlines.get(scope)
+  if (cached?.head !== head.eventHash) {
+    cached = { head: head.eventHash, next: nextDeferredTime(deferredState({ store, address }, head.headSeq)) }
+    deadlines.set(scope, cached)
+  }
+  if (cached.next === Infinity && !effects?.size) return false
+  const now = target ?? (cached.time ??= store.logicalTime(address, head.headSeq))
+  if (cached.next <= now) return true
+  if (effects) for (const effect of effects) if (effect.dueAt <= now) return true
+  return false
 }
 
 /** Called inside the caller's ordered slot. A checkpoint and all effects through it form one Round.
