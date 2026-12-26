@@ -122,8 +122,10 @@ class GameplayRulebooks extends BaseRulebookRegistry {
   override resolve(id: string, version: number, correlationId: string, address?: WorldAddress): RulebookResolver {
     const base = this.base.resolve(id, version, correlationId, address)
     return {
-      affordances: context => (this.gameplay(context.manifest.address)?.resolver(base) ?? base).affordances(context),
-      resolve: context => (this.gameplay(context.manifest.address)?.resolver(base) ?? base).resolve(context),
+      // Inherited manifests retain their original address. The execution lane owns the bindings.
+      affordances: context =>
+        (this.gameplay(address ?? context.manifest.address)?.resolver(base) ?? base).affordances(context),
+      resolve: context => (this.gameplay(address ?? context.manifest.address)?.resolver(base) ?? base).resolve(context),
     }
   }
 }
