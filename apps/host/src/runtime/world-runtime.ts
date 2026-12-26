@@ -296,7 +296,16 @@ export function isV5SourcePackDirectory(packPath: string): boolean {
   }
 }
 
-/** Player submission commits first; ordinary NPC work then uses bounded dynamic dispatch. */
+/** A scoped operation can limit only responses to its own committed observations. */
+interface ResponseLimit {
+  readonly afterSeq: number
+  readonly throughSeq: number
+  readonly allowed: readonly string[]
+}
+
+type ScopedReactions =
+  | { readonly speechListeners: readonly string[] }
+  | { readonly operationResponders: readonly ResponseLimit[] }
 
 /** What one committed player input means for its turn: whether to go on, and whether anyone reacts. */
 interface InputOutcome {
@@ -1670,8 +1679,8 @@ export class WorldHostCore implements HostRuntime {
         this.#clockWindowStart = this.#rootBeforeSeq
       }
       let react = !inputs.length
-      let speechListeners: readonly string[] = []
-      let operationResponders: readonly string[] | undefined
+      const speechListeners = new Set<string>()
+      const operationResponders: ResponseLimit[] = []
       const notices: string[] = []
       let committed = false
       let stepHead = this.#rootBeforeSeq
@@ -1705,16 +1714,21 @@ export class WorldHostCore implements HostRuntime {
           notices.push(error.message)
           break
         }
+        const afterSeq = stepHead
         onCommitted?.step?.(index, outcome.accepted ? 'committed' : 'rejected')
         recordHead()
         if (outcome.accepted) this.#clockWindowStart = this.#rootBeforeSeq
         react ||= outcome.react
-        if (outcome.react && inputs.length === 1 && this.#generated?.responders && text.startsWith('/act interact ')) {
+        if (outcome.react && this.#generated?.responders && text.startsWith('/act interact ')) {
           const id = JSON.parse(text.slice('/act interact '.length))?.definitionRef?.id
           if (typeof id === 'string' && Object.hasOwn(this.#generated.responders, id))
-            operationResponders = outcome.accepted ? this.#generated.responders[id] : []
+            operationResponders.push({
+              afterSeq,
+              throughSeq: stepHead,
+              allowed: outcome.accepted ? this.#generated.responders[id]! : [],
+            })
         }
-        if (inputs.length === 1 && outcome.speechListeners) speechListeners = outcome.speechListeners
+        for (const id of outcome.speechListeners ?? []) speechListeners.add(id)
         if (outcome.notice !== undefined) notices.push(outcome.notice)
         if (!outcome.accepted) break
       }
@@ -1722,9 +1736,9 @@ export class WorldHostCore implements HostRuntime {
       if (react) {
         await this.#refresh()
         await this.#activateCharacters(
-          speechListeners.length
-            ? { speechListeners }
-            : operationResponders
+          speechListeners.size
+            ? { speechListeners: [...speechListeners] }
+            : operationResponders.length
               ? { operationResponders }
               : inActivity
                 ? 'activity'
@@ -2799,11 +2813,7 @@ export class WorldHostCore implements HostRuntime {
   }
 
   async #activateCharacters(
-    source:
-      | 'scene'
-      | 'activity'
-      | { speechListeners: readonly string[] }
-      | { operationResponders: readonly string[] } = 'scene',
+    source: 'scene' | 'activity' | ScopedReactions = 'scene',
     requestedCharacter?: CharacterId,
     requestSignal?: AbortSignal,
     runRound: ExecutionRoundRunner = round => this.#scheduleRound(round),
@@ -2930,10 +2940,8 @@ export class WorldHostCore implements HostRuntime {
             const counts = new Map<CharacterId, number>()
             const beforeReactions = store.head(this.#address).headSeq
             if (typeof source === 'object' && !activity) {
-              const aside = 'speechListeners' in source
-              const eligible = aside ? (active?.game.active ? source.speechListeners : []) : source.operationResponders
-              if (eligible.length) {
-                const replies = await this.#runSceneReactions(store, turn, [], [], active, runRound, eligible, aside)
+              if (!('speechListeners' in source) || active?.game.active) {
+                const replies = await this.#runSceneReactions(store, turn, [], [], active, runRound, source)
                 this.#recordAbsorption(due, replies)
                 for (const { characterId } of replies) counts.set(characterId, (counts.get(characterId) ?? 0) + 1)
               }
@@ -3196,9 +3204,10 @@ export class WorldHostCore implements HostRuntime {
     extraWakeups: readonly WakeupSource[],
     active: ReturnType<ActivitiesRuntime['current']> | undefined,
     runRound: ExecutionRoundRunner,
-    eligible?: readonly string[],
-    expressionOnly = true,
+    scope?: ScopedReactions,
   ) {
+    const listeners = scope && 'speechListeners' in scope ? scope.speechListeners : undefined
+    let eligible = listeners
     const controller = this.#continuationController!
     const dynamic =
       !this.#options.serialScheduling && !this.#gameplay.activity?.current()?.game.active && !this.#serialDecisions
@@ -3209,52 +3218,68 @@ export class WorldHostCore implements HostRuntime {
       ...extraWakeups,
     ]
     const started = performance.now()
-    const { autonomy, ...cycle } = await runRound(
-      createSchedulerRound({
-        store,
-        address: this.#address,
-        turn: this.#track(
-          eligible && expressionOnly
-            ? { run: (id, options) => turn.run(id, { ...options, expressionOnly: true }) }
-            : turn,
-        ),
-        ...(eligible && {
-          validateTurn: (id: CharacterId) => {
-            if (!eligible.includes(id)) throw new TypeError('这名角色不在本次交互的回应范围内')
-          },
-        }),
-        afterSeq: this.#rootBeforeSeq,
-        ...(this.#habitContacts && { contacts: this.#habitContacts }),
-        characterIds: this.#characterIds.filter(id =>
-          eligible ? eligible.includes(id) : !active?.game.active || !active.participants.includes(id),
-        ),
-        signal: controller.signal,
-        presentCharacterIds: () =>
-          (this.#currentScene?.recipients ?? []).map(person => brandId(person.id, 'CharacterId')),
-        allowConcurrent: dynamic,
-        locationId: (id: CharacterId) => currentLocation(store.readEvents(this.#address), id) ?? null,
-        ...(wakeupSources.length > 0
-          ? {
-              wakeupSources,
-              onWakeupWarning: fault => this.#reportWakeupWarning(fault),
-              isCoreError: error => this.#callbackErrors.has(error),
-              opportunityLimits: {
-                staged: this.#options.stagedAutonomy === true,
-                maximumNpcCalls: this.#playSettings.autonomyNpcCalls,
-                deadlineSeconds: this.#playSettings.autonomyDeadlineSeconds,
-                reactionLimits: {
-                  maximumWaves: this.#playSettings.autonomyReactionWaves,
-                  maximumNpcCalls: this.#playSettings.autonomyReactionCalls,
-                  maximumCallsPerCharacter: this.#playSettings.maximumCallsPerCharacter,
-                  reactionDeadlineSeconds: this.#playSettings.autonomyDeadlineSeconds,
-                },
-              },
-            }
-          : {}),
-        limits: this.#tuning,
-        world: this.#worldReader(),
+    const scene = createSchedulerRound({
+      store,
+      address: this.#address,
+      turn: this.#track(
+        listeners ? { run: (id, options) => turn.run(id, { ...options, expressionOnly: true }) } : turn,
+      ),
+      ...(scope && {
+        validateTurn: (id: CharacterId) => {
+          if (!eligible?.includes(id)) throw new TypeError('这名角色不在本次交互的回应范围内')
+        },
       }),
-    )
+      afterSeq: this.#rootBeforeSeq,
+      ...(this.#habitContacts && { contacts: this.#habitContacts }),
+      characterIds: this.#characterIds.filter(id =>
+        listeners ? listeners.includes(id) : !active?.game.active || !active.participants.includes(id),
+      ),
+      signal: controller.signal,
+      presentCharacterIds: () =>
+        (this.#currentScene?.recipients ?? []).map(person => brandId(person.id, 'CharacterId')),
+      allowConcurrent: dynamic,
+      locationId: (id: CharacterId) => currentLocation(store.readEvents(this.#address), id) ?? null,
+      ...(wakeupSources.length > 0
+        ? {
+            wakeupSources,
+            onWakeupWarning: fault => this.#reportWakeupWarning(fault),
+            isCoreError: error => this.#callbackErrors.has(error),
+            opportunityLimits: {
+              staged: this.#options.stagedAutonomy === true,
+              maximumNpcCalls: this.#playSettings.autonomyNpcCalls,
+              deadlineSeconds: this.#playSettings.autonomyDeadlineSeconds,
+              reactionLimits: {
+                maximumWaves: this.#playSettings.autonomyReactionWaves,
+                maximumNpcCalls: this.#playSettings.autonomyReactionCalls,
+                maximumCallsPerCharacter: this.#playSettings.maximumCallsPerCharacter,
+                reactionDeadlineSeconds: this.#playSettings.autonomyDeadlineSeconds,
+              },
+            },
+          }
+        : {}),
+      limits: this.#tuning,
+      world: this.#worldReader(),
+    })
+    let round = scene
+    if (scope && 'operationResponders' in scope) {
+      // Only the operation's own observations are scoped. A separate line in either
+      // order still reaches its actual listeners, and later reactions keep their own audience.
+      const observationsSince: ExecutionSchedulerRound['observationsSince'] = (from, to) =>
+        scene
+          .observationsSince(from, to)
+          .filter(row =>
+            scope.operationResponders.every(
+              limit =>
+                row.seq <= limit.afterSeq || row.seq > limit.throughSeq || limit.allowed.includes(row.characterId),
+            ),
+          )
+      const seen = new Set(observationsSince(scene.afterSeq, scene.headSeq()).map(row => row.characterId))
+      const characterIds = scene.characterIds.filter(id => seen.has(id))
+      if (!characterIds.length) return []
+      eligible = characterIds
+      round = { ...scene, characterIds, observationsSince }
+    }
+    const { autonomy, ...cycle } = await runRound(round)
     this.#recordAbsorption(due, cycle.activations)
     this.#activationCycle = cycle
     this.#autonomyCycle = autonomy

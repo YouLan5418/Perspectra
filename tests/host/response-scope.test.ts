@@ -12,8 +12,8 @@ import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 async function play(
   serialScheduling: boolean,
   responders: string[],
-  order: 'before' | 'after',
-  scope: 'private' | 'self' | 'scene_public',
+  order: 'before' | 'after' | 'alone',
+  scope: 'private' | 'direct' | 'self' | 'scene_public',
 ) {
   const root = mkdtempSync(join(tmpdir(), 'response-scope-'))
   const packPath = join(root, 'pack')
@@ -28,6 +28,7 @@ async function play(
   manifest.assetFiles = [entry]
   writeFileSync(file, JSON.stringify(manifest))
   const actors: string[] = []
+  const seen = new Map<string, string>()
   let runtime: WorldHostRuntime | undefined
   try {
     runtime = await WorldHostRuntime.create({
@@ -40,7 +41,8 @@ async function play(
           id: 'listener-test',
           version: '1',
           open: async () => ({
-            send: async id => {
+            send: async (id, call, context) => {
+              seen.set(id, JSON.stringify({ call, context }))
               actors.push(id)
               return { decision: 'abstain' }
             },
@@ -52,8 +54,15 @@ async function play(
       row => (row.action.parameters.definitionRef as WorldJsonObject | undefined)?.id === 'investigation:search',
     )!
     expect(option).toBeDefined()
-    const speech = { text: '这里有封信。', scope, addresseeIds: scope === 'private' ? ['character:companion'] : [] }
-    const state = await runtime.perform(option.action, { speech, order })
+    const speech = {
+      text: '这里有封信。',
+      scope,
+      addresseeIds: scope === 'private' || scope === 'direct' ? ['character:companion'] : [],
+    }
+    const state =
+      order === 'alone'
+        ? await runtime.submit('/act speak ' + JSON.stringify(speech))
+        : await runtime.perform(option.action, { speech, order })
     expect(state.error).toBe(false)
     const store = new WorldStore(join(dataDirectory, 'world.sqlite'))
     try {
@@ -62,7 +71,19 @@ async function play(
         .filter(row => row.eventType === 'action.resolved')
         .map(row => row.data as WorldJsonObject)
         .filter(row => row.sourceRole === 'player')
-      expect(outcomes.map(row => row.accepted)).toEqual([true, true])
+      expect(outcomes.map(row => row.accepted)).toEqual(order === 'alone' ? [true] : [true, true])
+      if (scope === 'private' || scope === 'direct') {
+        expect(seen.get('character:companion')).toContain(speech.text)
+        expect(seen.get('character:friend') ?? '').not.toContain(speech.text)
+        const bystander = store
+          .readEvents(runtime.address)
+          .filter(row => row.eventType === 'observation.upsert')
+          .map(row => (row.data as WorldJsonObject).value as WorldJsonObject)
+          .filter(row => row?.observerId === 'character:friend')
+          .map(row => row.content as WorldJsonObject)
+          .filter(content => content?.contentVisibility === 'occurrence_only')
+        expect(bystander).toHaveLength(scope === 'private' ? 1 : 0)
+      }
     } finally {
       store.close()
     }
@@ -74,11 +95,24 @@ async function play(
 }
 
 it.each([false, true])(
+  'preserves the difference between a private occurrence and direct speech alone (serial=%s)',
+  async serial => {
+    expect(await play(serial, [], 'alone', 'direct')).toEqual(['character:companion'])
+    expect(await play(serial, [], 'alone', 'private')).toEqual(['character:companion', 'character:friend'])
+  },
+  60000,
+)
+it.each([false, true])(
   'keeps the responder scope of each step in both orders (serial=%s)',
   async serial => {
     for (const order of ['before', 'after'] as const) {
       expect.soft(await play(serial, [], order, 'self')).toEqual([])
-      expect.soft(await play(serial, [], order, 'private')).toEqual(['character:companion'])
+      expect.soft(await play(serial, [], order, 'direct')).toEqual(['character:companion'])
+      expect
+        .soft(await play(serial, ['character:friend'], order, 'direct'))
+        .toEqual(['character:companion', 'character:friend'])
+      // A bystander sees that private speech occurred, unlike direct speech. Never share its text.
+      expect.soft(await play(serial, [], order, 'private')).toEqual(['character:companion', 'character:friend'])
       expect
         .soft(await play(serial, ['character:friend'], order, 'private'))
         .toEqual(['character:companion', 'character:friend'])
