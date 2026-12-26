@@ -1,9 +1,13 @@
-import type { HostPluginSettings } from '@perspectra/host/plugin-settings'
+import {
+  pluginServices,
+  type HostPluginSettings,
+  type PluginServiceDeclaration,
+} from '@perspectra/host/plugin-settings'
 
 /** The part of a plugin's manifest this needs; a missing or broken manifest has no `manifest`. */
 type ManifestInfo =
   | {
-      readonly manifest: { readonly name: string; readonly services: readonly string[]; readonly llmMode?: 'transport' }
+      readonly manifest: PluginServiceDeclaration & { readonly name: string; readonly llmMode?: 'transport' }
     }
   | object
 
@@ -85,6 +89,13 @@ export const SEAMS = [
     description: '把角色的决策发给模型，也管预设。',
     official: 'official-llm',
   },
+  {
+    seam: 'wakeups',
+    label: '增量唤醒',
+    single: false,
+    description: '由游戏包选用的唤醒来源，可与调度器同时使用。',
+    official: '',
+  },
   { seam: 'decisions', label: '角色决策', single: false, description: '给决策加内容，或包住整个决策。', official: '' },
   { seam: 'rules', label: '世界规则', single: false, description: '在官方规则外再加一层裁定。', official: '' },
 ] as const
@@ -107,7 +118,7 @@ export interface ModuleRow {
   }[]
   /** Predicted from manifests; apply failures are only known after launch. */
   readonly effective: string
-  /** Plugins skipped as a whole when any of their single-provider seams conflict. */
+  /** All plugins involved in a conflicting singleton claim, including the first. */
   readonly blocked: readonly string[]
   readonly conflict: boolean
 }
@@ -120,28 +131,33 @@ export function moduleRows(
   plugins: readonly HostPluginSettings[],
   manifests: Readonly<Record<string, ManifestInfo>>,
 ): ModuleRow[] {
-  const occupied = new Set<string>()
-  const accepted = new Set<string>()
+  const owners = new Map<string, string>()
+  const conflicts = new Set<string>()
   for (const plugin of plugins) {
     if (!plugin.enabled || plugin.nativeAllowed !== true) continue
     const manifest = manifestOf(manifests[plugin.id])
     if (!manifest) continue
-    const singles = SEAMS.filter(item => item.single && manifest.services.includes(item.seam)).map(item => item.seam)
-    if (singles.some(seam => occupied.has(seam))) continue
-    accepted.add(plugin.id)
-    for (const seam of singles) occupied.add(seam)
+    const services = pluginServices(manifest)
+    for (const { seam, single } of SEAMS) {
+      if (!single || !services.includes(seam)) continue
+      const previous = owners.get(seam)
+      if (previous) {
+        conflicts.add(previous)
+        conflicts.add(plugin.id)
+      } else owners.set(seam, plugin.id)
+    }
   }
   return SEAMS.map(({ seam, label, single, description, official }) => {
     const providers = plugins.flatMap(plugin => {
       const manifest = manifestOf(manifests[plugin.id])
-      return manifest?.services.includes(seam)
+      return manifest && pluginServices(manifest).includes(seam)
         ? [
             {
               pluginId: plugin.id,
               name: manifest.name,
               enabled: plugin.enabled,
               nativeAllowed: plugin.nativeAllowed === true,
-              effective: accepted.has(plugin.id),
+              effective: plugin.enabled && plugin.nativeAllowed === true && !conflicts.has(plugin.id),
             },
           ]
         : []
@@ -150,21 +166,24 @@ export function moduleRows(
     const blocked = providers
       .filter(provider => provider.enabled && provider.nativeAllowed && !provider.effective)
       .map(provider => provider.name)
-    const effective = !enabled.length
-      ? single
-        ? '官方默认'
-        : '无'
-      : single
-        ? (seam === 'llm' && manifestOf(manifests[enabled[0]!.pluginId])?.llmMode === 'transport'
-            ? '官方预设 + '
-            : '') + enabled[0]!.name
-        : enabled.map(provider => provider.name).join('、')
+    const effective =
+      single && blocked.length
+        ? '插件冲突'
+        : !enabled.length
+          ? single
+            ? '官方默认'
+            : '无'
+          : single
+            ? (seam === 'llm' && manifestOf(manifests[enabled[0]!.pluginId])?.llmMode === 'transport'
+                ? '官方预设 + '
+                : '') + enabled[0]!.name
+            : enabled.map(provider => provider.name).join('、')
     const chip = enabled.map(provider => provider.pluginId).join('、') || official
     return {
       seam,
       label,
       description,
-      chip: single ? (enabled[0]?.pluginId ?? official) : chip,
+      chip: single ? (blocked.length ? '' : (enabled[0]?.pluginId ?? official)) : chip,
       single,
       providers,
       effective,

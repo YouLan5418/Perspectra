@@ -293,7 +293,7 @@ export default function (ctx) {
 - `round.observationSeqs(id, afterSeq, throughSeq)` 返回该角色授权视图中的全部观察序号，顺序沿用视图，不保证数值递增。官方活动将它们排序后取最近 8 条；自主机会沿用视图顺序。自主处理用 `round.turn(id, { kind: 'autonomous', ... })`，合法行动继续由宿主裁定。
 - `round.activity.next()` 给出当前合法参与者；你可以不给机会、只处理一次或继续处理。每次 `turn` 前宿主重查参与者，完成后用真实结果推进活动。不能跳过法定次序、伪造 outcome，或同时执行两个活动参与者。`resultUnknown()` 为真时应停止。
 - 返回 `{ calls, wave, terminalReason, activations }`。`failed`、`interrupted`、`call_limit`、`wave_limit`、`character_limit` 有各自的玩家提示，其他值都显示为本轮已结束。
-- 只需要补充角色唤醒来源而不替换整个调度器时，可在声明 `services: ['scheduler']` 后调用 `ctx.effect(() => ctx.scheduler.registerWakeup({ id: 'my-wakeup', version: '1.0.0', open: async world => ({ nominate: input => [...] }) }))`。提名只表达角色机会与已属于该角色的观察序号；可选唤醒源抛错或返回越权刺激时会被跳过并告警，其他唤醒源与正常反应继续运行。
+- 只需要补充角色唤醒来源而不替换整个调度器时，在清单中同时声明 `services: ['scheduler']` 和 `schedulerMode: 'wakeup'`，导出与清单同 ID 及版本的 `packPlugin`，并由游戏包在 `plugins` 中选用。随后调用 `ctx.effect(() => ctx.scheduler.registerWakeup({ id: 'my-wakeup', version: '1.0.0', open: async world => ({ nominate: input => [...] }) }))`。提名只表达角色机会与已属于该角色的观察序号；可选唤醒源抛错或返回越权刺激时会被跳过并告警，其他唤醒源与正常反应继续运行。
 - 进阶接口 `onCommitted` 和 `continuationOf` 用于动态并发和过期重算，可参考[官方实现](../../../packages/providers/src/scheduler/index.ts)。
 
 需要定义自己的服务时，可以 `import { Service } from '@deepseek-ai/cordis'`，宿主会把它指向自己运行的那一份，插件不用也不要自带。

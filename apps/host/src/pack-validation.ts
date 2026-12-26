@@ -10,7 +10,13 @@ import {
   type WorldPackComposition,
   type PackPluginDescriptor,
 } from '@perspectra/world-pack'
-import { hostPluginSettings, hostPluginNativeAllowed, type HostPluginSettings } from './host-plugin-settings.ts'
+import {
+  hostPluginSettings,
+  hostPluginNativeAllowed,
+  pluginSelectedForPack,
+  shouldLoadHostPlugin,
+  type HostPluginSettings,
+} from './host-plugin-settings.ts'
 import { readPluginManifest } from './plugin-manifest-file.ts'
 import {
   authoringRpgModules,
@@ -38,11 +44,10 @@ export function authoringValidators(packPath: string) {
   }
 }
 
-/** Discovery is data-only. Permission, enablement and version are checked before importing validators. */
-export async function packValidationCatalog(
-  pack: WorldPackComposition,
-  settingsInput: readonly HostPluginSettings[],
-): Promise<readonly PackPluginDescriptor[]> {
+type PackSelection = WorldPackComposition & Pick<CompiledWorldPackV5, 'requiresPlugins'>
+
+/** Resolve selection before executing any author validator. Requirements never grant gameplay consent. */
+export async function resolvePackPlugins(pack: PackSelection, settingsInput: readonly HostPluginSettings[]) {
   const settings = hostPluginSettings([...settingsInput])
   const catalog = new Map(officialPackPlugins.map(plugin => [plugin.id, plugin]))
   const discovered = await Promise.all(
@@ -51,6 +56,17 @@ export async function packValidationCatalog(
       manifest: await readPluginManifest(setting.path).catch(() => undefined),
     })),
   )
+  const gameplayIds = Object.keys(pack.plugins ?? {})
+  const notices: string[] = []
+  for (const requirement of pack.requiresPlugins ?? []) {
+    const enabled = discovered.filter(
+      ({ manifest, setting }) => manifest?.id === requirement.id && shouldLoadHostPlugin(setting),
+    )
+    if (!enabled.length || enabled.some(({ manifest }) => pluginSelectedForPack(manifest!, gameplayIds))) continue
+    const detail = requirement.id + ' 未在游戏包 plugins 中选用，requiresPlugins 仅声明依赖'
+    if (!requirement.optional) throw new TypeError(detail)
+    notices.push(detail)
+  }
   const selected: typeof discovered = []
   for (const [id, wanted] of Object.entries(pack.plugins ?? {})) {
     if (catalog.has(id)) continue
@@ -77,7 +93,14 @@ export async function packValidationCatalog(
       throw new TypeError(manifest!.id + ': export packPlugin with matching manifest identity for author validation')
     catalog.set(descriptor.id, descriptor)
   }
-  return [...catalog.values()]
+  return { content: [...catalog.values()], gameplayIds, notices }
+}
+
+export async function packValidationCatalog(
+  pack: PackSelection,
+  settingsInput: readonly HostPluginSettings[],
+): Promise<readonly PackPluginDescriptor[]> {
+  return (await resolvePackPlugins(pack, settingsInput)).content
 }
 
 export async function validateInstalledPack(
@@ -87,16 +110,18 @@ export async function validateInstalledPack(
   const source = parseWorldPackSourceManifestV5(
     JSON.parse(readFileSync(join(packPath, 'worldpack.source.json'), 'utf8')),
   )
-  const content = await packValidationCatalog(source, settings)
+  const { content, notices } = await resolvePackPlugins(source, settings)
   const pack = await compileWorldPackSource(packPath, [])
   validatePackAuthoring(pack, file => readFileSync(join(packPath, file), 'utf8'), {
     content,
     ...authoringValidators(packPath),
   })
-  return Object.keys(pack.services ?? {}).length
-    ? '尚待宿主核对 services：' +
+  if (Object.keys(pack.services ?? {}).length)
+    notices.push(
+      '尚待宿主核对 services：' +
         Object.entries(pack.services ?? {})
           .map(([key, id]) => key + '=' + id)
-          .join('、')
-    : ''
+          .join('、'),
+    )
+  return notices.join('；')
 }

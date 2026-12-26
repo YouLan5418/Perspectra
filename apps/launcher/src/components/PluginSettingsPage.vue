@@ -63,7 +63,7 @@ function toggle(key: string) {
   if (!expanded.delete(key)) expanded.add(key)
 }
 function selected(row: ModuleRow) {
-  return row.providers.find(provider => provider.enabled)?.pluginId ?? ''
+  return row.conflict ? ':conflict:' : (row.providers.find(provider => provider.effective)?.pluginId ?? '')
 }
 function choose(row: ModuleRow, value: string) {
   pickProvider(store.preferencesDraft.hostPlugins, row, value || null)
@@ -121,9 +121,7 @@ function remove(index: number) {
         <component :is="open.modules ? ChevronDown : ChevronRight" :size="16" aria-hidden="true" />
         <span>模块</span>
       </button>
-      <p class="muted plugin-group-note">
-        按清单预计下次启动使用的实现；未允许在本机执行的插件不会生效，实际能否加载会在启动时检查。官方实现可以被插件替换。
-      </p>
+      <p class="muted plugin-group-note">按清单预览已允许的插件。玩法还需要游戏包选用，实际注册结果在启动时检查。</p>
       <div v-show="open.modules" class="plugin-grid">
         <article v-for="row in visibleRows" :key="row.seam" class="plugin-card">
           <component
@@ -149,7 +147,7 @@ function remove(index: number) {
             >
           </component>
           <p v-if="row.conflict" class="plugin-warning" role="alert">
-            {{ row.blocked.join('、') }} 与其他插件存在单例模块冲突，预计整个插件会被跳过。请调整模块选择。
+            {{ row.blocked.join('、') }} 声明了相互冲突的单例模块。同时注册会导致启动失败，请选择一个提供者。
           </p>
           <div v-if="expanded.has(row.seam) || row.conflict" class="plugin-card-body">
             <div v-if="row.single" class="form-field">
@@ -159,6 +157,7 @@ function remove(index: number) {
                 :value="selected(row)"
                 @change="choose(row, ($event.target as HTMLSelectElement).value)"
               >
+                <option v-if="row.conflict" value=":conflict:" disabled>请解决冲突</option>
                 <option value="">官方默认</option>
                 <option
                   v-for="provider in row.providers"
@@ -181,7 +180,7 @@ function remove(index: number) {
                       ? '（未启用）'
                       : provider.effective
                         ? ''
-                        : '（预计跳过）'
+                        : '（单例冲突）'
                 }}</span>
               </li>
             </ul>

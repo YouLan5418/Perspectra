@@ -80,6 +80,8 @@ export interface PluginManifest {
   readonly author?: string
   readonly description?: string
   readonly llmMode?: 'transport'
+  /** An additive scheduler source only. The world must select this gameplay plugin. */
+  readonly schedulerMode?: 'wakeup'
   readonly services: readonly (keyof HostServices)[]
   readonly config?: Readonly<Record<string, PluginConfigField>>
 }
