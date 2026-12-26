@@ -250,75 +250,7 @@ async fn launcher_request(
             let next = if locked { core.root.clone() } else { data_location::load(&config, &core.root)? };
             return Ok(json!({"current":core.root,"next":next,"locked":locked}));
         }
-        let mut request = request;
-        // A stored key must not follow its connection to another host; read the old address first.
-        let previous_endpoint = if request["operation"] == "connection-save" {
-            let snapshot = core.request(json!({"operation":"snapshot"}))?;
-            let id = request["connection"]["id"].as_str().unwrap_or_default().to_string();
-            snapshot["connections"].as_array().and_then(|list| list.iter().find(|c| c["id"] == id.as_str()))
-                .and_then(|c| c["endpoint"].as_str().map(String::from))
-        } else { None };
-        // Plugin secrets must not follow a plugin ID to a removed entry or a different file.
-        let previous_plugins = if request["operation"] == "preferences" {
-            Some(core.request(json!({"operation":"snapshot"}))?)
-        } else { None };
-        match request["operation"].as_str() {
-            Some("plugin-secret-set") => {
-                let plugin = request["pluginId"].as_str().ok_or("插件标识无效。")?;
-                let field = request["field"].as_str().ok_or("插件密钥标识无效。")?;
-                let value = request["value"].as_str().ok_or("插件密钥无效。")?;
-                plugin_secrets::set(plugin, field, value)?;
-                return Ok(json!({ "saved": true }));
-            }
-            Some("plugin-secret-status") => {
-                let plugin = request["pluginId"].as_str().ok_or("插件标识无效。")?;
-                let fields = request["fields"].as_array().ok_or("插件密钥标识无效。")?;
-                let stored: Vec<&str> = fields.iter().filter_map(Value::as_str).filter(|field| plugin_secrets::get(plugin, field).is_some()).collect();
-                return Ok(json!({ "stored": stored }));
-            }
-            Some("connection-key-set") => {
-                let id = request["connectionId"].as_str().ok_or("连接标识无效。")?;
-                let key = request["apiKey"].as_str().ok_or("API Key 无效。")?;
-                model_keys::set(id, key)?;
-                return Ok(json!({ "saved": true }));
-            }
-            Some("connection-key-status") => {
-                let ids = request["connectionIds"].as_array().ok_or("连接标识无效。")?;
-                let stored: Vec<&str> = ids.iter().filter_map(Value::as_str).filter(|id| model_keys::get(id).is_some()).collect();
-                return Ok(json!({ "stored": stored }));
-            }
-            Some("list-models" | "test-model") => {
-                let ids: Vec<String> = request["connectionId"].as_str().map(|id| vec![id.to_string()]).unwrap_or_default();
-                model_keys::inject(&mut request, &ids, model_keys::get);
-            }
-            Some("start") => {
-                let snapshot = core.request(json!({"operation":"snapshot"}))?;
-                let ids: Vec<String> = snapshot["connections"].as_array().map(|list| list.iter().filter_map(|c| c["id"].as_str().map(String::from)).collect()).unwrap_or_default();
-                model_keys::inject(&mut request, &ids, model_keys::get);
-                plugin_secrets::inject(&mut request, Some(&snapshot), plugin_secrets::get);
-            }
-            _ => model_keys::inject(&mut request, &[], |_| None),
-        }
-        if request["operation"] != "start" {
-            plugin_secrets::inject(&mut request, None, |_, _| None);
-        }
-        let result = core.request(request.clone())?;
-        if let (Some(old), Some(id)) = (previous_endpoint, request["connection"]["id"].as_str()) {
-            let saved = result["connections"].as_array().and_then(|list| list.iter().find(|c| c["id"] == id)).and_then(|c| c["endpoint"].as_str());
-            if saved.is_some_and(|new| !model_keys::same_origin(&old, new)) {
-                model_keys::remove(id);
-            }
-        }
-        if let Some(before) = previous_plugins {
-            for (plugin, field) in plugin_secrets::stale(&before, &result) {
-                plugin_secrets::remove(&plugin, &field);
-            }
-        }
-        if request["operation"] == "connection-remove" {
-            if let Some(id) = request["connectionId"].as_str() {
-                model_keys::remove(id);
-            }
-        }
+        let result = dispatch_with_store(core, request.clone(), plugin_secrets::get, plugin_secrets::set)?;
         if request["operation"] == "open" || request["operation"] == "open-creator" || request["operation"] == "editor-open" {
             let url = result["url"].as_str().ok_or("游戏地址无效。")?;
             let path = if request["operation"] == "open-creator" { "/creator/" } else if request["operation"] == "editor-open" { "/editor/" } else { "/" };
@@ -349,6 +281,84 @@ async fn launcher_request(
     .await
     .map_err(|_| "本机操作执行失败。")?
 }
+
+fn dispatch_with_store(
+    core: &mut Bridge,
+    mut request: Value,
+    lookup: impl Fn(&str, &str) -> Option<String>,
+    store: impl Fn(&str, &str, &str) -> Result<(), String>,
+) -> Result<Value, String> {
+    // A stored key must not follow its connection to another host; read the old address first.
+    let previous_endpoint = if request["operation"] == "connection-save" {
+        let snapshot = core.request(json!({"operation":"snapshot"}))?;
+        let id = request["connection"]["id"].as_str().unwrap_or_default().to_string();
+        snapshot["connections"].as_array().and_then(|list| list.iter().find(|c| c["id"] == id.as_str()))
+            .and_then(|c| c["endpoint"].as_str().map(String::from))
+    } else { None };
+    // Plugin secrets must not follow a plugin ID to a removed entry or a different file.
+    let previous_plugins = if request["operation"] == "preferences" {
+        Some(core.request(json!({"operation":"snapshot"}))?)
+    } else { None };
+    match request["operation"].as_str() {
+        Some("plugin-secret-set") => {
+            let plugin = request["pluginId"].as_str().ok_or("插件标识无效。")?;
+            let field = request["field"].as_str().ok_or("插件密钥标识无效。")?;
+            let value = request["value"].as_str().ok_or("插件密钥无效。")?;
+            store(plugin, field, value)?;
+            return Ok(json!({ "saved": true }));
+        }
+        Some("plugin-secret-status") => {
+            let plugin = request["pluginId"].as_str().ok_or("插件标识无效。")?;
+            let fields = request["fields"].as_array().ok_or("插件密钥标识无效。")?;
+            let stored: Vec<&str> = fields.iter().filter_map(Value::as_str).filter(|field| lookup(plugin, field).is_some()).collect();
+            return Ok(json!({ "stored": stored }));
+        }
+        Some("connection-key-set") => {
+            let id = request["connectionId"].as_str().ok_or("连接标识无效。")?;
+            let key = request["apiKey"].as_str().ok_or("API Key 无效。")?;
+            model_keys::set(id, key)?;
+            return Ok(json!({ "saved": true }));
+        }
+        Some("connection-key-status") => {
+            let ids = request["connectionIds"].as_array().ok_or("连接标识无效。")?;
+            let stored: Vec<&str> = ids.iter().filter_map(Value::as_str).filter(|id| model_keys::get(id).is_some()).collect();
+            return Ok(json!({ "stored": stored }));
+        }
+        Some("list-models" | "test-model") => {
+            let ids: Vec<String> = request["connectionId"].as_str().map(|id| vec![id.to_string()]).unwrap_or_default();
+            model_keys::inject(&mut request, &ids, model_keys::get);
+        }
+        Some("start") => {
+            let snapshot = core.request(json!({"operation":"snapshot"}))?;
+            let ids: Vec<String> = snapshot["connections"].as_array().map(|list| list.iter().filter_map(|c| c["id"].as_str().map(String::from)).collect()).unwrap_or_default();
+            model_keys::inject(&mut request, &ids, model_keys::get);
+            plugin_secrets::inject(&mut request, Some(&snapshot), lookup);
+        }
+        _ => model_keys::inject(&mut request, &[], |_| None),
+    }
+    if request["operation"] != "start" {
+        plugin_secrets::inject(&mut request, None, |_, _| None);
+    }
+    let result = core.request(request.clone())?;
+    if let (Some(old), Some(id)) = (previous_endpoint, request["connection"]["id"].as_str()) {
+        let saved = result["connections"].as_array().and_then(|list| list.iter().find(|c| c["id"] == id)).and_then(|c| c["endpoint"].as_str());
+        if saved.is_some_and(|new| !model_keys::same_origin(&old, new)) {
+            model_keys::remove(id);
+        }
+    }
+    if let Some(before) = previous_plugins {
+        for (plugin, field) in plugin_secrets::stale(&before, &result) {
+            let _ = store(&plugin, &field, "");
+        }
+    }
+    if request["operation"] == "connection-remove" {
+        if let Some(id) = request["connectionId"].as_str() {
+            model_keys::remove(id);
+        }
+    }
+    Ok(result)
+}
+
 fn validated_local_url(url: &str, path: &str) -> Result<(), String> {
     let invalid = || "游戏地址无效。".to_string();
     if !matches!(path, "/" | "/creator/" | "/editor/") { return Err(invalid()); }
@@ -486,6 +496,114 @@ mod bridge_timeout_tests {
         assert_eq!(bridge.request(json!({"operation":"load"})).unwrap_err(), "invalid fixture");
         assert_eq!(bridge.request(json!({"operation":"snapshot"})).unwrap(), "active");
         assert!(!bridge.disconnected);
+    }
+
+    // No real keyring or launcher data. Two IPC generations share only an isolated
+    // settings file. The first loses its reply either side of the durable update.
+    fn check_installation_change(commit: bool, lost: bool, retry_cleanup: bool) {
+        use std::cell::Cell;
+        let root = std::env::temp_dir().join(format!("perspectra-plugin-test-{}-{}",
+            std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("settings.json");
+        let snapshot = json!({
+            "connections": [],
+            "preferences": {"hostPlugins":[{"id":"fixture","path":"a.mjs","enabled":true,"nativeAllowed":true}]},
+            "pluginManifests": {"fixture":{"manifest":{"config":{"token":{"secret":true}}}}},
+            "changes":0
+        });
+        std::fs::write(&path, snapshot.to_string()).unwrap();
+        let script = r#"
+          const fs=require('fs'), file=FILE;
+          const lines=require('readline').createInterface({input:process.stdin});
+          lines.on('line', line=>{
+            const req=JSON.parse(line), current=JSON.parse(fs.readFileSync(file,'utf8'));
+            if(req.operation==='preferences'){
+              if(COMMIT){
+                const previous=current.preferences.hostPlugins[0];
+                current.preferences.hostPlugins=req.hostPlugins.map(p=>p.path===previous?.path?p:{...p,enabled:false,nativeAllowed:false});
+                current.changes++;
+                fs.writeFileSync(file,JSON.stringify(current));
+              }
+              if(LOST && current.changes <= 1) process.exit(0);
+            }
+            const result=req.operation==='start'?{received:!!req.pluginSecrets}:current;
+            console.log(JSON.stringify({ok:true,result}));
+          })
+        "#.replace("FILE",&json!(path).to_string()).replace("COMMIT",&commit.to_string()).replace("LOST",&lost.to_string());
+        let open = || {
+            let mut bridge = fixture(&script);
+            bridge.root = root.clone();
+            bridge
+        };
+        let saved = Cell::new(true);
+        let locked = Cell::new(retry_cleanup);
+        let dispatch = |bridge: &mut Bridge, req| dispatch_with_store(bridge, req, |id, name| {
+            assert_eq!((id, name), ("fixture", "token"));
+            saved.get().then(|| "synthetic-test-value".into())
+        }, |id, name, value| {
+            assert_eq!((id, name, value), ("fixture", "token", ""));
+            if locked.get() { return Err("fixture unavailable".into()); }
+            saved.set(false);
+            Ok(())
+        });
+        let mut first = open();
+        let response=dispatch(&mut first, json!({"operation":"preferences","largeText":false,"theme":"system",
+            "hostPlugins":[{"id":"fixture","path":"b.mjs","enabled":true,"nativeAllowed":true}]}));
+        if lost {
+            assert!(response.unwrap_err().contains("结果未知"));
+            assert!(first.disconnected);
+        } else {
+            response.unwrap();
+        }
+        drop(first);
+        let status=json!({"operation":"plugin-secret-status","pluginId":"fixture","fields":["token"]});
+        if retry_cleanup {
+            let mut unavailable=open();
+            assert!(dispatch(&mut unavailable, status.clone()).is_err());
+            assert!(saved.get());
+            locked.set(false);
+        }
+        let mut second=open();
+        let visible = dispatch(&mut second,status).unwrap();
+        let recovered: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(recovered["changes"], if commit {1} else {0});
+        if commit {
+            assert_eq!(recovered["preferences"]["hostPlugins"][0]["enabled"],false);
+            // The user explicitly approves the new installation after restarting.
+            dispatch(&mut second,json!({"operation":"preferences","largeText":false,"theme":"system",
+                "hostPlugins":[{"id":"fixture","path":"b.mjs","enabled":true,"nativeAllowed":true}]})).unwrap();
+        }
+        let launched=dispatch(&mut second,json!({"operation":"start"})).unwrap();
+        let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        drop(second);
+        assert_eq!(state["changes"], if commit {2} else {0});
+        assert_eq!(state["preferences"]["hostPlugins"][0]["enabled"],true);
+        assert_eq!(visible["stored"], if commit {json!([])} else {json!(["token"])});
+        assert_eq!(launched["received"], !commit);
+        assert_eq!(saved.get(), !commit);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn old_slot_does_not_follow_a_plugin_after_lost_preferences_reply() {
+        check_installation_change(true, true, false);
+    }
+
+    #[test]
+    fn lost_uncommitted_preferences_do_not_drop_the_original_binding() {
+        check_installation_change(false, true, false);
+    }
+
+    #[test]
+    fn interrupted_plugin_cleanup_is_retried_before_returning_status() {
+        check_installation_change(true, true, true);
+    }
+
+    #[test]
+    fn acknowledged_preferences_clear_only_the_moved_slot() {
+        check_installation_change(true, false, false);
     }
 
     #[test]
