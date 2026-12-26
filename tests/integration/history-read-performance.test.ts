@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { performance } from 'node:perf_hooks'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,7 +6,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { openContextDatabase } from '@perspectra/core/agents'
 import { brandId, worldAddressKey, type WorldAddress } from '@perspectra/sdk/contracts'
-import { WorldStore } from '@perspectra/core/store'
+import { WORLD_APPLICATION_ID, WORLD_SCHEMA, WorldStore } from '@perspectra/core/store'
 
 import { hasDueEffects } from '../../packages/core/src/application/world-round-execution.ts'
 
@@ -119,6 +119,44 @@ describe('Phase 8.3 fixed-data performance gates', () => {
     expect(events).toHaveLength(MAX_EVENT_WINDOW / 2)
     expect(events[0]!.seq).toBe(HISTORY_ROWS - MAX_EVENT_WINDOW + 2)
     expect(elapsedMs).toBeLessThan(MAX_QUERY_MS)
+  })
+
+  it('keeps typed reads of a pre-index archive read-only', () => {
+    // v1 already stored full events. The type index only arrived with v16.
+    const path = join(directory(), 'archive.sqlite')
+    const target = address()
+    const key = worldAddressKey(target)
+    const archive = new DatabaseSync(path)
+    try {
+      archive.exec(`PRAGMA application_id=${WORLD_APPLICATION_ID}; PRAGMA user_version=1; ${WORLD_SCHEMA}`)
+      archive
+        .prepare('INSERT INTO branches VALUES (?, ?, ?, ?, NULL, NULL)')
+        .run(key, target.tenantId, target.worldId, target.branchId)
+      archive.prepare("INSERT INTO heads VALUES (?, 1, 1, 'sha256:one')").run(key)
+      archive
+        .prepare(
+          "INSERT INTO round_commits VALUES ('tx:one', ?, 'sha256:input', 'round:one', 0, 0, 1, 1, 'sha256:bundle')",
+        )
+        .run(key)
+      archive
+        .prepare(
+          "INSERT INTO events VALUES (?, 1, 1, 'observation.upsert', 1, ?, 'genesis', 'sha256:one', 'tx:one', 0)",
+        )
+        .run(key, JSON.stringify({ id: 'obs:one', value: { text: '在门廊。' } }))
+    } finally {
+      archive.close()
+    }
+    const bytes = readFileSync(path)
+    const reader = new WorldStore({ readOnly: path })
+    try {
+      const all = reader.readEventsRange(target, 0, 1)
+      expect(all.map(event => event.seq)).toEqual([1])
+      expect(reader.readEventsRange(target, 0, 1, ['observation.upsert'])).toEqual(all)
+      expect(hasDueEffects({ store: reader, address: target })).toBe(false)
+    } finally {
+      reader.close()
+    }
+    expect(readFileSync(path).equals(bytes)).toBe(true)
   })
 
   it('locates one Checkpoint by prefix index without scanning 10,000 rows', () => {
