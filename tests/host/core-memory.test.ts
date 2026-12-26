@@ -830,6 +830,30 @@ describe('optional web Core memory', () => {
       adapter.archivePrefix(String(((request.context as WorldJsonObject).character as WorldJsonObject).characterId)),
     ).toBeGreaterThan(0)
   })
+  it('measures automatic compaction from the complete provider request in a real Host turn', async () => {
+    const f = await fixture(async input => (input.operation === 'recall' ? empty : built(input)), {
+      memoryContextBudget: { triggerTokens: 1000, compactTokens: 100 },
+      publish: true,
+    })
+    await f.runtime.submit('你们简单回应一句就好。')
+    await f.runtime.waitForMemory()
+    const queued = readFileSync(join(f.data, 'memory-core', 'compaction-trace.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line))
+      .filter(row => row.status === 'queued')
+    expect(queued.length).toBeGreaterThan(0)
+    for (const row of queued) {
+      const estimates = f.bodies.flatMap((body, index) => {
+        const context = f.requests[index]!.context as WorldJsonObject
+        return (context.character as WorldJsonObject).characterId === row.actor
+          ? [estimateContextTokens(body) + 512]
+          : []
+      })
+      expect(estimates).toContain(row.estimatedPromptTokens)
+    }
+    expect(f.bodies.join('')).not.toContain('providerWindow')
+  })
   it('automatic compaction is detached from the turn and leaves the game usable', async () => {
     let entered!: () => void
     const started = new Promise<void>(done => {
