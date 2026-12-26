@@ -769,3 +769,26 @@ it('ignores the previous snapshot if a poll completes after instance removal', a
   expect(store.gameInstances).toEqual([])
   expect(store.currentInstance).toBeUndefined()
 })
+
+it.each(['remove', 'path', 'id', 'replace'])(
+  'A35 forgets secret drafts when plugin identity changes via %s',
+  async change => {
+    const store = useLauncherStore()
+    const plugin = { id: 'tts', path: 'D:/plugins/tts.mjs', nativeAllowed: true, enabled: true }
+    bridge.request.mockResolvedValue({ ...snapshot(), preferences: { hostPlugins: [plugin] } })
+    await store.initialize()
+    store.resetPreferencesDraft()
+    const plugins = store.preferencesDraft.hostPlugins
+    store.pluginSecretDrafts.tts = { apiKey: 'fixture-only' }
+    store.pluginSecretsStored.tts = ['apiKey']
+    if (change === 'remove') plugins.splice(0, 1)
+    if (change === 'path') plugins[0]!.path = 'D:/plugins/new.mjs'
+    if (change === 'id') plugins[0]!.id = 'another'
+    if (change === 'replace') plugins.splice(0, 1, { ...plugin, path: 'D:/plugins/new.mjs' })
+    bridge.request.mockResolvedValue({ ...snapshot(), preferences: { hostPlugins: plugins } })
+    expect(await store.applyPreferences()).toBe(true)
+    expect(bridge.setSecret).not.toHaveBeenCalled()
+    expect(store.pluginSecretDrafts.tts).toBeUndefined()
+    expect(store.pluginSecretsStored.tts).toBeUndefined()
+  },
+)
