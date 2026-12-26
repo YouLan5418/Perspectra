@@ -11,6 +11,7 @@ import {
 
 const MAX_LIMIT = 10
 const DEFAULT_LIMIT = 5
+const MAX_TEXT_POINTS = 240
 
 // Character projections are ordered by observation ID. Recall uses the latest live source for each ID.
 function newestFirst(observations: readonly ProjectionRecord[]) {
@@ -26,6 +27,17 @@ function cleanQuery(value: WorldJsonValue | undefined): string | undefined {
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()
   return trimmed.length ? trimmed : undefined
+}
+
+function excerpt(text: string): string {
+  if (text.length <= MAX_TEXT_POINTS) return text
+  let offset = 0
+  let count = 0
+  for (const point of text) {
+    if (++count === MAX_TEXT_POINTS) return offset + point.length === text.length ? text : text.slice(0, offset) + '…'
+    offset += point.length
+  }
+  return text
 }
 
 function extractText(value: WorldJsonValue): string {
@@ -106,7 +118,7 @@ export function createCharacterRecallQueries(store: WorldStore, address: WorldAd
           seq: record.sourceSeq,
           ...(speakerId ? { actorId: speakerId } : {}),
           ...(typeof speech?.scope === 'string' ? { scope: speech.scope } : {}),
-          text: text.length <= 240 ? text : text.slice(0, 239) + '…',
+          text: excerpt(text),
         })
       }
 
@@ -165,7 +177,7 @@ export function createCharacterRecallQueries(store: WorldStore, address: WorldAd
           ...(typeof speech?.medium === 'string' ? { medium: speech.medium } : {}),
           ...(senderId ? { from: senderId } : {}),
           to: recipients,
-          text: text.length <= 240 ? text : text.slice(0, 239) + '…',
+          text: excerpt(text),
         })
       }
 
