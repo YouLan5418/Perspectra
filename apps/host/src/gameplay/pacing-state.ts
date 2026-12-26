@@ -1,4 +1,5 @@
 import {
+  canonicalizeWorldJson,
   playerRoundNumber,
   type RoundCountEvent,
   type StatusChange,
@@ -11,6 +12,12 @@ import type { PacingHistory } from '@perspectra/sdk'
 import { sceneEventObservations } from './activity-lifecycle.ts'
 
 const record = (value: unknown) => (value ?? {}) as Record<string, unknown>
+
+function sameStatusValue(before: StatusChange['value'] | undefined, after: StatusChange['value']) {
+  if (before === after) return true
+  if (typeof before !== 'object' || before === null || typeof after !== 'object' || after === null) return false
+  return Buffer.from(canonicalizeWorldJson(before)).equals(canonicalizeWorldJson(after))
+}
 
 /** What pacing may know of the past, from committed events only: a branch or a replay reads the same history. */
 export function pacingHistory(
@@ -28,6 +35,9 @@ export function pacingHistory(
       false,
     ).round
   const fired: { kind: 'activity' | 'beat'; key: string; round: number }[] = []
+  const tracked = new Set(scope.progress.statuses)
+  const values = new Map<string, StatusChange['value']>()
+  const writes = new Map<string, StatusChange['value']>()
   let lastProgressSeq: number | undefined
   for (const event of events) {
     const data = record(event.data)
@@ -40,11 +50,16 @@ export function pacingHistory(
     } else if (event.eventType === 'status.updated') {
       const source = record(data.source)
       if (source.kind === 'beat') fired.push({ kind: 'beat', key: String(source.beatId), round: roundAt(event.seq) })
-      if (
-        source.kind !== 'initial' &&
-        (data.changes as readonly { key: string }[]).some(change => scope.progress.statuses.includes(change.key))
-      )
-        lastProgressSeq = event.seq
+      if (!tracked.size) continue
+      // A committed status event exposes only the final value of each holder's key.
+      writes.clear()
+      for (const { holderId, key, value } of data.changes as readonly StatusChange[]) {
+        if (tracked.has(key)) writes.set(JSON.stringify([holderId, key]), value)
+      }
+      for (const [slot, value] of writes) {
+        if (source.kind !== 'initial' && !sameStatusValue(values.get(slot), value)) lastProgressSeq = event.seq
+        values.set(slot, value)
+      }
     }
   }
   return {
