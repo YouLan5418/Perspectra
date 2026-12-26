@@ -16,6 +16,7 @@ import type { SceneDecisionService } from './scene-decision.ts'
  * the action record. Witnesses learn the same here as on the character path, so an activity or a status operation
  * cannot change what somebody saw. Immediate rounds deliver through the log, not through the outbox. */
 export function immediateActionDrafts(input: {
+  readonly playerTurnId?: string
   readonly scene: SceneDecisionService
   readonly address: WorldAddress
   readonly manifest: CompiledWorldManifest
@@ -103,7 +104,14 @@ export function immediateActionDrafts(input: {
     {
       eventType: 'action.resolved',
       eventVersion: 1,
-      data: { actorId, actionId, actionType: action.actionType, accepted, sourceRole: 'player' },
+      data: {
+        actorId,
+        actionId,
+        actionType: action.actionType,
+        accepted,
+        sourceRole: 'player',
+        ...(input.playerTurnId !== undefined ? { playerTurnId: input.playerTurnId } : {}),
+      },
     },
   ]
 }

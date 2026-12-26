@@ -116,6 +116,7 @@ export class CommunicationRuntime {
     recipientId: string
     text: string
     requestId: string
+    playerTurnId?: string
     resolver?: RulebookResolver
     signal?: AbortSignal
   }) {
@@ -129,6 +130,7 @@ export class CommunicationRuntime {
     actorId: CharacterId
     parameters: WorldJsonObject
     requestId: string
+    playerTurnId?: string
     resolver?: RulebookResolver
     signal?: AbortSignal
   }): Promise<{
@@ -183,6 +185,7 @@ export class CommunicationRuntime {
                 actorId: input.actorId,
                 actionType: 'interact',
                 sourceRole: 'player',
+                ...(input.playerTurnId !== undefined ? { playerTurnId: input.playerTurnId } : {}),
                 accepted: result.status === 'accepted',
                 reason: result.reason ?? null,
                 ...(result.rejection === undefined ? {} : { rejection: result.rejection }),

@@ -15,6 +15,7 @@ import {
   type InteractionPackageImplementation,
   type InteractionRoundId,
   type WorldAddress,
+  type WorldHash,
   type WorldJsonValue,
   type WorldJsonObject,
 } from '@perspectra/sdk/contracts'
@@ -198,6 +199,7 @@ export interface WorldExecutionResources {
 
 export interface SubmitTextRequest {
   readonly text: string
+  readonly playerTurnId?: WorldHash
   readonly idempotencyKey: string
   readonly principalId: string
   readonly correlationId: string
@@ -823,6 +825,7 @@ export class WorldApplication {
       principalId: request.principalId,
       correlationId: request.correlationId,
       action: interpretation.action,
+      ...(request.playerTurnId !== undefined ? { playerTurnId: request.playerTurnId } : {}),
     })
     return { status: 'submitted', action: interpretation.action, result }
   }
@@ -868,6 +871,7 @@ export class WorldApplication {
         request.idempotencyKey,
         { text: request.text, ...(action === undefined ? {} : { action }) },
         manifest.roundQueueLimit,
+        request.playerTurnId,
       )
       this.options.faultInjector?.hit('player-input.after-received')
       let current = jobs.read(address, received.idempotencyKey)!

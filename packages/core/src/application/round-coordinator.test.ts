@@ -1,3 +1,4 @@
+import { hashWorldJson } from '@perspectra/sdk/contracts'
 import { FrozenInteractionRulebook, WorldBootstrap, createCoreRulebookRegistry } from '@perspectra/core/kernel'
 import { CharacterRuntimeAvailabilityService, RoundInbox, WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -77,6 +78,26 @@ it('commits a player action in a world with no NPC bindings', async () => {
         correlationId: 'responsive:no-bindings',
       }),
     ).resolves.toMatchObject({ status: 'accepted' })
+    const playerTurnId = hashWorldJson('player-turn/v1', ['test', 2])
+    const original = {
+      idempotencyKey: 'responsive:no-bindings',
+      principalId: 'principal:player',
+      action: { actionType: 'speak', parameters: { text: 'no bindings' } },
+      correlationId: 'replay',
+      playerTurnId,
+    }
+    const count = () => store.readEvents(world.manifest.address).filter(e => e.eventType === 'action.resolved')
+    const before = count()
+    await expect(coordinator.submit(original)).resolves.toMatchObject({ status: 'accepted' })
+    expect(count()).toEqual(before)
+    const grouped = { ...original, idempotencyKey: 'grouped:step' }
+    const accepted = await coordinator.submit(grouped)
+    expect(count().at(-1)?.data).toMatchObject({ playerTurnId })
+    await expect(coordinator.submit(grouped)).resolves.toEqual(accepted)
+    expect(count()).toHaveLength(before.length + 1)
+    const bad = { ...grouped, playerTurnId: 'sha256:broken' as const, idempotencyKey: 'invalid-turn' }
+    expect(() => coordinator!.accept(bad)).toThrow(/playerTurnId/u)
+    expect(inbox.readStatus(world.manifest.address, { idempotencyKey: bad.idempotencyKey })).toBeUndefined()
   } finally {
     coordinator?.close()
     availability.close()

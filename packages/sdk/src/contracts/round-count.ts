@@ -1,3 +1,9 @@
+import type { WorldHash } from './world-json.ts'
+
+export function assertPlayerTurnId(value: unknown): asserts value is WorldHash {
+  if (typeof value !== 'string' || !/^sha256:[0-9a-f]{64}$/u.test(value)) throw new TypeError('invalid playerTurnId')
+}
+
 /** The committed facts round counting reads. */
 export interface RoundCountEvent {
   readonly seq: number
@@ -18,6 +24,13 @@ function roundSource(event: RoundCountEvent): Record<string, unknown> | undefine
   return source.kind === 'round' ? source : undefined
 }
 
+/** A compound input keeps the same turn identity in every committed step, even if the
+ * final status marker never arrives. Legacy records continue to use the transaction. */
+export function playerTurnKey(event: RoundCountEvent): string {
+  const id = record(event.data).playerTurnId
+  return typeof id === 'string' ? 'turn:' + id : 'tx:' + event.transactionId
+}
+
 /** Which round the player has reached, from committed events. Multiple player actions in one transaction are one
  * input; NPC actions and hook commits do not count, and a round whose hook returned nothing or failed still does. */
 export function playerRoundNumber(
@@ -32,9 +45,10 @@ export function playerRoundNumber(
   const player = events.filter(
     e => e.seq > since && e.eventType === 'action.resolved' && record(e.data).sourceRole === 'player',
   )
-  const playerRounds = new Set(player.filter(e => e.seq <= turnStartSeq).map(e => e.transactionId))
+  const playerRounds = new Set(player.filter(e => e.seq <= turnStartSeq).map(playerTurnKey))
   // This turn is one round however many commits it took, such as a line said with an action.
-  const thisTurn = new Set(player.filter(e => e.seq > turnStartSeq).map(e => e.transactionId))
+  const thisTurn = new Map<string, string>()
+  for (const e of player) if (e.seq > turnStartSeq) thisTurn.set(e.transactionId, playerTurnKey(e))
   // A quick activity action starts and executes in two host commits for one player request.
   const starts = new Map<string, RoundCountEvent>()
   for (const event of events) {
@@ -47,13 +61,16 @@ export function playerRoundNumber(
     } else {
       const start = starts.get(data.requestId + ':start')
       if (start && record(record(start.data).state).id === record(data.state).id) {
-        playerRounds.delete(start.transactionId)
+        playerRounds.delete(playerTurnKey(start))
         thisTurn.delete(start.transactionId)
       }
     }
   }
+  // A reader may have taken its cut between the two commits. Preserve the physical
+  // transaction count for settlement without counting a turn already in the prefix.
+  const next = pause || Array.from(thisTurn.values()).some(id => !playerRounds.has(id))
   return {
-    round: recorded + playerRounds.size + (pause ? 1 : Math.min(thisTurn.size, 1)),
+    round: recorded + playerRounds.size + Number(next),
     turnCommits: thisTurn.size,
   }
 }

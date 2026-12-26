@@ -723,6 +723,7 @@ export class StatusRuntime {
     requestId: string,
     targetId?: string,
     signal?: AbortSignal,
+    playerTurnId?: string,
   ): Promise<boolean> {
     const owner = 'status:' + requestId,
       actionId = owner + ':action',
@@ -782,6 +783,7 @@ export class StatusRuntime {
           authority: { actorId: playerId, request, status: 'accepted' },
           events: withSceneDecisions(worldPath, scene =>
             immediateActionDrafts({
+              ...(playerTurnId !== undefined ? { playerTurnId } : {}),
               scene,
               address,
               manifest,

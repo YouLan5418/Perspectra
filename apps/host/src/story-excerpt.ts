@@ -1,5 +1,5 @@
 import type { CompiledWorldManifest, WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
-import { publicationSegments } from '@perspectra/sdk/contracts'
+import { playerTurnKey, publicationSegments } from '@perspectra/sdk/contracts'
 import { currentLocation, currentSceneDecisionStates, sceneObserverIds } from '@perspectra/core/kernel'
 
 export interface ExcerptEvent {
@@ -36,6 +36,7 @@ export function excerptRoundStarts(events: readonly ExcerptEvent[], unsealedLive
   const starts: number[] = []
   let confirmed = 0
   const quick = new Map<string, { seq: number; activity: WorldJsonValue | undefined }>()
+  const groups = new Set<string>()
   for (let i = 0; i < events.length; ) {
     const first = events[i]!
     let player = false,
@@ -44,7 +45,14 @@ export function excerptRoundStarts(events: readonly ExcerptEvent[], unsealedLive
     do {
       const event = events[i++]!,
         data = obj(event.data)
-      if (event.eventType === 'action.resolved' && data.sourceRole === 'player') player = true
+      if (!player && event.eventType === 'action.resolved' && data.sourceRole === 'player') {
+        player = true
+        if (typeof data.playerTurnId === 'string') {
+          const key = playerTurnKey(event)
+          if (groups.has(key)) paired = true
+          groups.add(key)
+        }
+      }
       if (event.eventType === 'status.updated' && obj(data.source).kind === 'round') marker = obj(data.source)
       if (event.eventType === 'activity.updated' && typeof data.requestId === 'string') {
         const activity = obj(data.state).id
@@ -64,6 +72,7 @@ export function excerptRoundStarts(events: readonly ExcerptEvent[], unsealedLive
       starts.length = n
       confirmed = n
       quick.clear()
+      groups.clear()
     }
   }
   // While a live input is still running, consecutive commits after the last marker

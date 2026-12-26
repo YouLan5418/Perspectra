@@ -1768,7 +1768,7 @@ export class ActivityRuntime {
       store.close()
     }
   }
-  async speak(text: string, requestId: string, signal?: AbortSignal) {
+  async speak(text: string, requestId: string, signal?: AbortSignal, playerTurnId?: string) {
     const addresseeIds = this.current()?.participants.slice(1) ?? []
     return this.worldAction(
       {
@@ -1777,6 +1777,7 @@ export class ActivityRuntime {
       },
       requestId,
       signal,
+      playerTurnId,
     )
   }
   #returnAfterEnding(
@@ -1800,6 +1801,7 @@ export class ActivityRuntime {
     action: { actionType: string; parameters: WorldJsonObject },
     requestId: string,
     signal?: AbortSignal,
+    playerTurnId?: string,
   ): Promise<string[]> {
     const store = new WorldStore(this.worldPath),
       leases = new WriterLeaseService(this.worldPath),
@@ -1865,6 +1867,7 @@ export class ActivityRuntime {
           }
           const description = (this.status?.executionResult(outcome) ?? this.executionResult(outcome)).description
           const drafts = immediateActionDrafts({
+            ...(playerTurnId !== undefined ? { playerTurnId } : {}),
             scene: new SceneDecisionService(store, availability),
             address: this.address,
             manifest: manifest.manifest as CompiledWorldManifest,

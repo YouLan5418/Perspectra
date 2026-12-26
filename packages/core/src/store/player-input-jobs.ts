@@ -2,6 +2,7 @@ import { packRecord, unpackRecord, parseWorldJson } from './sqlite.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   assertProtocolString,
+  assertPlayerTurnId,
   deterministicId,
   failWorld,
   hashWorldJson,
@@ -49,6 +50,8 @@ export type PlayerInputStatus = keyof typeof PLAYER_INPUT_TRANSITIONS
 export interface PlayerInputJob extends WorldJsonObject {
   readonly version: 'player-input-job/v1'
   readonly inputId: string
+  /** Host grouping only. Preserved by the job state hash across recovery. */
+  readonly playerTurnId?: WorldHash
   readonly address: WorldAddress
   readonly inputSeq: number
   readonly idempotencyKey: string
@@ -77,6 +80,7 @@ export function readPlayerInputRow(row: PlayerInputRow): PlayerInputJob {
   const job = JSON.parse(unpackRecord(row.job_json)) as PlayerInputJob
   // Hashing the complete state also validates World JSON before any field is used.
   const stateHash = hashWorldJson('player-input-state/v1', job)
+  if (job.playerTurnId !== undefined) assertPlayerTurnId(job.playerTurnId)
   if (
     job.version !== 'player-input-job/v1' ||
     worldAddressKey(job.address) !== row.address_key ||
@@ -301,9 +305,11 @@ export class PlayerInputJobs {
     idempotencyKey: string,
     input: WorldJsonValue,
     queueLimit: number,
+    playerTurnId?: WorldHash,
   ): PlayerInputJob {
     assertProtocolString(principalId, 'principalId')
     assertProtocolString(idempotencyKey, 'idempotencyKey')
+    if (playerTurnId !== undefined) assertPlayerTurnId(playerTurnId)
     if (!Number.isSafeInteger(queueLimit) || queueLimit < 1) throw new TypeError('input queueLimit must be positive')
     const key = worldAddressKey(address)
     const inputHash = hashWorldJson('player-input/v1', { principalId, input })
@@ -311,7 +317,7 @@ export class PlayerInputJobs {
     try {
       const old = this.read(address, idempotencyKey)
       if (old !== undefined) {
-        if (old.inputHash !== inputHash)
+        if (old.inputHash !== inputHash || (old.playerTurnId !== undefined && old.playerTurnId !== playerTurnId))
           this.#fail('IDEMPOTENCY_KEY_CONFLICT', address, 'input key has different content')
         this.#db.exec('COMMIT')
         return old
@@ -363,6 +369,7 @@ export class PlayerInputJobs {
       const job: PlayerInputJob = {
         version: 'player-input-job/v1',
         inputId: deterministicId('player-input', { address, inputSeq, inputHash }),
+        ...(playerTurnId !== undefined ? { playerTurnId } : {}),
         address,
         inputSeq,
         idempotencyKey,

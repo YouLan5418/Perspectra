@@ -54,6 +54,7 @@ export async function routeGameplayInput(input: {
   readonly publicationCharacters: number
   readonly text: string
   readonly key: string
+  readonly playerTurnId?: string
   readonly signal?: AbortSignal
   readonly inActivity: boolean
 }): Promise<GameplayInputOutcome | undefined> {
@@ -68,7 +69,12 @@ export async function routeGameplayInput(input: {
       const match = /^\/act (speak|move|interact) ([^\r\n]+)$/u.exec(text)
       if (match === null) throw new TypeError('动作命令格式无效')
       const parameters = JSON.parse(match[2]!) as WorldJsonObject
-      speechListeners = await gameplay.activity!.worldAction({ actionType: match[1]!, parameters }, key, input.signal)
+      speechListeners = await gameplay.activity!.worldAction(
+        { actionType: match[1]!, parameters },
+        key,
+        input.signal,
+        input.playerTurnId,
+      )
     } else if (text.startsWith('/status ')) {
       // During an activity a status operation is an ordinary interaction under the activity's policy.
       const command = statusCommand(text)
@@ -87,8 +93,9 @@ export async function routeGameplayInput(input: {
         },
         key,
         input.signal,
+        input.playerTurnId,
       )
-    } else speechListeners = await gameplay.activity!.speak(text, key, input.signal)
+    } else speechListeners = await gameplay.activity!.speak(text, key, input.signal, input.playerTurnId)
     status.set('操作已提交；单纯对白不消耗游戏行动回合。', undefined)
     return { accepted: true, react: true, speechListeners }
   }
@@ -120,6 +127,7 @@ export async function routeGameplayInput(input: {
         recipientId,
         text: message.text,
         requestId: key,
+        ...(input.playerTurnId !== undefined ? { playerTurnId: input.playerTurnId } : {}),
         resolver: gameplay
           .rulebooks(worldPath)
           .resolve(manifest.rulebook.rulebookId, manifest.rulebook.version, 'manual-communication', address),
@@ -151,6 +159,7 @@ export async function routeGameplayInput(input: {
       key,
       command.targetId,
       input.signal,
+      input.playerTurnId,
     )
     status.set(changed ? '状态操作已提交。' : '已返回原提交结果，没有再次执行。', undefined)
     return { accepted: true, react: changed }

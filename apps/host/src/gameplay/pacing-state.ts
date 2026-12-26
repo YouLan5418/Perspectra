@@ -1,5 +1,6 @@
 import {
   canonicalizeWorldJson,
+  playerTurnKey,
   type RoundCountEvent,
   type StatusChange,
   type StatusEventData,
@@ -38,6 +39,7 @@ export class PacingHistoryIndex {
   #recorded = 0
   #recordedSeq = 0
   #progress = 0
+  #progressTransaction: string | undefined
   #size = 0
   #hash: string | undefined
 
@@ -51,6 +53,7 @@ export class PacingHistoryIndex {
     this.#recorded = round
     this.#recordedSeq = seq
     this.#transactions.clear()
+    this.#progressTransaction = undefined
     this.#starts.clear()
   }
 
@@ -64,14 +67,19 @@ export class PacingHistoryIndex {
     const data = record(event.data)
     const { seq, transactionId } = event
     if (event.eventType === 'action.resolved') {
-      if (data.sourceRole === 'player' && !this.#transactions.has(transactionId))
-        this.#transactions.set(transactionId, seq)
+      if (data.sourceRole === 'player') {
+        const turn = playerTurnKey(event)
+        if (!this.#transactions.has(turn)) this.#transactions.set(turn, seq)
+        // Immediate actions publish effects before their player resolution in the same transaction.
+        if (this.#progressTransaction === transactionId) this.#progress = this.#recorded + this.#transactions.size
+      }
     } else if (event.eventType === 'activity.updated') {
       const key = String(data.activityKey ?? 'default')
       const state = record(data.state ?? {})
       if (typeof data.requestId === 'string') {
         if (data.operation === 'start') {
-          if (data.quickStart !== false) this.#starts.set(data.requestId, { id: state.id, transactionId })
+          if (data.quickStart !== false)
+            this.#starts.set(data.requestId, { id: state.id, transactionId: playerTurnKey(event) })
         } else {
           const start = this.#starts.get(data.requestId + ':start')
           if (start && start.id === state.id) this.#transactions.delete(start.transactionId)
@@ -79,7 +87,10 @@ export class PacingHistoryIndex {
       }
       const round = this.#recorded + this.#transactions.size
       if (data.operation === 'start' && this.#managed.has(key)) this.#fired.push({ seq, kind: 'activity', key, round })
-      if (this.#activities.has(key) && record(state.game ?? {}).active === false) this.#progress = round
+      if (this.#activities.has(key) && record(state.game ?? {}).active === false) {
+        this.#progress = round
+        this.#progressTransaction = transactionId
+      }
     } else if (event.eventType === 'status.updated') {
       if (!Array.isArray(data.changes) || !Array.isArray(data.reveals)) throw new TypeError('状态事件损坏')
       const source = record(data.source)
@@ -93,7 +104,10 @@ export class PacingHistoryIndex {
         if (this.#statuses.has(key)) writes.set(JSON.stringify([holderId, key]), value)
       }
       for (const [slot, value] of writes) {
-        if (source.kind !== 'initial' && !sameStatusValue(this.#values.get(slot), value)) this.#progress = round
+        if (source.kind !== 'initial' && !sameStatusValue(this.#values.get(slot), value)) {
+          this.#progress = round
+          this.#progressTransaction = transactionId
+        }
         this.#values.set(slot, value)
       }
     }
@@ -121,8 +135,8 @@ export class PacingHistoryIndex {
       const event = events[i]!
       if (event.seq <= floor) break
       if (event.eventType !== 'action.resolved' || record(event.data).sourceRole !== 'player') continue
-      const first = this.#transactions.get(event.transactionId)
-      if (first === undefined) continue
+      const first = this.#transactions.get(playerTurnKey(event))
+      if (first === undefined || first <= floor) continue
       current = true
       if (first === event.seq) round--
     }

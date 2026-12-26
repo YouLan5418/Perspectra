@@ -7,6 +7,7 @@ import { isPluginFault, PluginFaultError } from '@perspectra/core/runtime'
 import { parseManifestationProposal } from '@perspectra/core/agents'
 import {
   assertProtocolString,
+  assertPlayerTurnId,
   brandId,
   canonicalizeWorldJson,
   compareWorldText,
@@ -46,6 +47,7 @@ import { type AuthorizedSourceStore } from '@perspectra/core/memory'
 import {
   CharacterRuntimeAvailabilityService,
   RoundInbox,
+  coordinatedRoundId,
   WorldStore,
   WriterLeaseService,
   type ClaimedRound,
@@ -144,6 +146,7 @@ export interface RoundCoordinatorOptions {
 }
 
 export interface SubmitCoordinatedRoundRequest {
+  readonly playerTurnId?: WorldHash
   readonly idempotencyKey: string
   readonly principalId: string
   readonly action: PlayerActionInput
@@ -174,6 +177,7 @@ interface OrderedAction {
 export const parseClaimedPlayerAction = parsePlayerActionInput
 
 interface ClaimedPlayerSubmission {
+  readonly playerTurnId?: WorldHash
   readonly action: PlayerActionInput
   readonly manifestation?: ManifestationProposal
 }
@@ -186,6 +190,10 @@ export function parseClaimedPlayerSubmission(value: WorldJsonValue): ClaimedPlay
   const root = value as Record<string, WorldJsonValue>
   if ('actionType' in root) return { action: parsePlayerActionInput(value) }
   const keys = Object.keys(root).sort(compareWorldText)
+  if (keys.join(',') === 'action,playerTurnId') {
+    assertPlayerTurnId(root.playerTurnId)
+    return { action: parsePlayerActionInput(root.action!), playerTurnId: root.playerTurnId }
+  }
   if (keys.join(',') !== 'action,manifestation') {
     throw new TypeError('claimed player manifestation submission has an invalid shape')
   }
@@ -474,7 +482,7 @@ export class RoundCoordinator {
     ) {
       throw new TypeError('player input Round has no matching validated submission')
     }
-    const submission =
+    const submission: ClaimedPlayerSubmission =
       intentSubmission === undefined
         ? parseClaimedPlayerSubmission(claimed.input)
         : {
@@ -484,6 +492,7 @@ export class RoundCoordinator {
             },
           }
     const action = submission.action
+    const playerTurnId = intentSubmission === undefined ? submission.playerTurnId : inputJob!.playerTurnId
     const identity = {
       address: this.#address,
       inboxSeq: claimed.inboxSeq,
@@ -887,6 +896,7 @@ export class RoundCoordinator {
           actorId: item.action.actorId,
           actionType: item.action.actionType,
           sourceRole: item.sourceRole,
+          ...(item.sourceRole === 'player' && playerTurnId !== undefined ? { playerTurnId } : {}),
           order: ordinal,
           accepted: resolution.status === 'accepted',
           reason: resolution.reason ?? null,
@@ -1071,15 +1081,32 @@ export class RoundCoordinator {
         address: this.#address,
       })
     }
+    let input: WorldJsonValue =
+      request.manifestation === undefined
+        ? request.action
+        : { action: request.action, manifestation: request.manifestation }
+    if (request.playerTurnId !== undefined) {
+      // Old installations enqueued the bare action. Reuse those exact bytes only
+      // when the existing admission belongs to this principal and this action.
+      const prior = this.options.inbox.readStatus(this.#address, { idempotencyKey: request.idempotencyKey })
+      if (
+        !prior ||
+        prior.roundId !==
+          coordinatedRoundId(
+            this.#address,
+            prior.inboxSeq,
+            request.idempotencyKey,
+            hashWorldJson('player-round-input', { principalId: request.principalId, input }),
+          )
+      )
+        input = { action: request.action, playerTurnId: request.playerTurnId }
+    }
     return this.options.inbox.enqueue(
       {
         address: this.#address,
         idempotencyKey: request.idempotencyKey,
         principalId: request.principalId,
-        input:
-          request.manifestation === undefined
-            ? request.action
-            : { action: request.action, manifestation: request.manifestation },
+        input,
         correlationId: request.correlationId,
       },
       this.#manifest.roundQueueLimit,
@@ -1217,6 +1244,7 @@ export class RoundCoordinator {
 
   #validateSubmission(request: SubmitCoordinatedRoundRequest): void {
     canonicalizeWorldJson(request.action)
+    if (request.playerTurnId !== undefined) assertPlayerTurnId(request.playerTurnId)
     for (const [name, value] of [
       ['idempotencyKey', request.idempotencyKey],
       ['principalId', request.principalId],

@@ -262,7 +262,19 @@ it('durably binds input identity and FIFO across reopen, ambiguity and explicit 
     expect(s.jobs.unfinishedAddresses()).toEqual([s.address])
     expect(s.jobs.receive(s.address, 'principal:p', 'one', { text: 'hold' }, 2)).toEqual(first)
     expect(() => s.jobs.receive(s.address, 'principal:p', 'one', { text: 'different' }, 2)).toThrow('different content')
-    const second = s.jobs.receive(s.address, 'principal:p', 'two', { text: '/move next' }, 2)
+    const playerTurnId = hashWorldJson('player-turn/v1', ['new', 2])
+    const second = s.jobs.receive(s.address, 'principal:p', 'two', { text: '/move next' }, 2, playerTurnId)
+    expect(second.playerTurnId).toBe(playerTurnId)
+    expect(() =>
+      s.jobs.receive(
+        s.address,
+        'principal:p',
+        'two',
+        { text: '/move next' },
+        2,
+        hashWorldJson('player-turn/v1', ['other', 2]),
+      ),
+    ).toThrow('different content')
     expect(() => s.jobs.receive(s.address, 'principal:p', 'three', {}, 2)).toThrow('queue is full')
     expect(() => s.jobs.advance(second, s.lease, 'cancelled', {})).toThrow('not claimed')
     expect(s.jobs.claim(s.address, s.lease)).toEqual(first)
@@ -272,6 +284,7 @@ it('durably binds input identity and FIFO across reopen, ambiguity and explicit 
     current = s.jobs.advance(current, s.lease, 'dispatch_started', { modelCallId: 'call:1' })
     const reopened = new PlayerInputJobs(s.path)
     expect(reopened.read(s.address, 'one')).toEqual(current)
+    expect(reopened.read(s.address, 'two')).toEqual(second)
     reopened.close()
     current = s.jobs.advance(current, s.lease, 'timed_out_ambiguous', { reason: 'restart' })
     expect(() => s.jobs.advance(current, s.lease, 'validated', {})).toThrow('invalid')
@@ -310,6 +323,8 @@ it.each(['clarification_required', 'invalid_response', 'timed_out', 'cancelled',
 it('rejects invalid admission and stale/expired/missing writer leases', () => {
   const s = setup()
   try {
+    expect(() => s.jobs.receive(s.address, 'p', 'bad-group', 'text', 2, 'sha256:broken')).toThrow(/playerTurnId/u)
+    expect(s.jobs.read(s.address, 'bad-group')).toBeUndefined()
     for (const limit of [0, 1.5]) expect(() => s.jobs.receive(s.address, 'p', 'k', '', limit)).toThrow('queueLimit')
     const first = s.jobs.receive(s.address, 'p', 'one', 'text', 2)
     for (const lease of [

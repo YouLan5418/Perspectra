@@ -1708,6 +1708,7 @@ export class WorldHostCore implements HostRuntime {
     this.#activationCycle = undefined
     this.#capacityBlocked.clear()
     const base = idempotencyKey ?? (inActivity ? randomUUID() : `web-playtest:${randomUUID()}`)
+    const playerTurnId = inputs.length > 1 ? hashWorldJson('player-turn/v1', [base, inputs.length]) : undefined
     let compositeStart: number | undefined
     let failed = false
     try {
@@ -1752,7 +1753,7 @@ export class WorldHostCore implements HostRuntime {
         let outcome: InputOutcome
         onCommitted?.step?.(index, 'unknown')
         try {
-          outcome = await this.#commitInput(text, key, inActivity)
+          outcome = await this.#commitInput(text, key, inActivity, playerTurnId)
         } catch (error: unknown) {
           const refused = error instanceof TypeError || error instanceof RangeError
           const actual = await this.#committedInput(key, text, inActivity, stepHead)
@@ -1863,7 +1864,12 @@ export class WorldHostCore implements HostRuntime {
   }
 
   /** Commits one input without letting anyone react. `accepted` is false when the world refused or never took it. */
-  async #commitInput(text: string, key: string, inActivity: boolean): Promise<InputOutcome> {
+  async #commitInput(
+    text: string,
+    key: string,
+    inActivity: boolean,
+    playerTurnId?: ReturnType<typeof hashWorldJson>,
+  ): Promise<InputOutcome> {
     await this.#application.yieldWriter(this.#address)
     const routed = await this.#executionCycle!.run(() =>
       routeGameplayInput({
@@ -1878,6 +1884,7 @@ export class WorldHostCore implements HostRuntime {
         text,
         key,
         inActivity,
+        ...(playerTurnId !== undefined ? { playerTurnId } : {}),
       }),
     )
     if (routed) return routed
@@ -1888,6 +1895,7 @@ export class WorldHostCore implements HostRuntime {
         this.#application.submitText(this.#address, {
           text,
           idempotencyKey: key,
+          ...(playerTurnId !== undefined ? { playerTurnId } : {}),
           principalId: this.#principalId,
           correlationId: key,
         }),
