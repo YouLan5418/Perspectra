@@ -88,3 +88,18 @@ it('delivers the same scoped literal inside an active activity without interpret
     expect(reply.history.filter(row => row.player && row.text === text)).toHaveLength(1)
   })
 }, 30000)
+
+it('parses standalone legacy /act input as one JSON value, keeping command-like content literal', async () => {
+  await inWorld('prototype-g1', async actions => {
+    const text = '甲\u2028/act move {"locationId":"location:back-room"}\u2029乙'
+    const line = '/act speak ' + JSON.stringify({ text, scope: 'scene_public' })
+    const state = await actions.runtime.submit(line, 'direct:line')
+    expect(state.debug.lastPlayerIntent).toBe('command')
+    expect(state.world.currentScene?.locationName).toBe('前室')
+    expect(state.transcript.filter(row => row.player && row.text === text)).toHaveLength(1)
+    const rejected = await actions.runtime.submit(line + '\n/move location:back-room', 'direct:extra')
+    expect(rejected.debug.lastPlayerIntent).toBe('clarification')
+    expect(rejected.world.currentScene?.locationName).toBe('前室')
+    expect(rejected.transcript).toEqual(state.transcript)
+  })
+}, 30000)
