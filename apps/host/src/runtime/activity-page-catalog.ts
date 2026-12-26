@@ -3,7 +3,7 @@ import type { PackContent } from './pack-content.ts'
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { officialPackContent, officialPackPlugins, readActivityDefinition } from '../official-pack-metadata.ts'
 import { loadActivitySource } from './activity-source.ts'
-import { loadPackWeb } from './pack-frontend.ts'
+import { inspectPackWeb, loadPackWeb } from './pack-frontend.ts'
 import type { ActivityPage } from './activity-pages.ts'
 
 import { readPageElements } from './activity-page-elements.ts'
@@ -79,7 +79,7 @@ export function checkPageOperations(
 // CLI authoring validation reads static frontend assets without instantiating gameplay.
 export const loadBoundFrontend = loadPackWeb
 export async function validateExportedPages(root: string) {
-  const frontend = await loadBoundFrontend(root)
+  const frontend = await inspectPackWeb(root)
   if (!frontend) return
   const stage = frontend.stage
   if (stage && Object.keys(stage.characters).length) {
@@ -98,7 +98,7 @@ export async function validateExportedPages(root: string) {
   for (const [key, page] of entries) {
     const menu = menus.get(key)
     if (!menu) throw new TypeError('页面绑定的活动不存在：' + key)
-    const html = frontend.assets.get('/frontend/custom/' + page.html)!.bytes.toString('utf8')
+    const html = frontend.activityHtml.get(page.html)!.toString('utf8')
     checkPageOperations(page, menu, readPageElements(html))
   }
 }

@@ -1,4 +1,4 @@
-import { loadBoundFrontend } from '../runtime/activity-page-catalog.ts'
+import { inspectPackWeb } from '../runtime/pack-frontend.ts'
 import { authoringValidators, packValidationCatalog } from '../pack-validation.ts'
 import { hostPluginSettings } from '../host-plugin-settings.ts'
 import { parseWorldPackSourceManifestV5 } from '@perspectra/world-pack'
@@ -37,7 +37,7 @@ try {
     )
     catalog = await packValidationCatalog(source, hostPluginSettings(JSON.parse(await readFile(settingsFile, 'utf8'))))
   }
-  if (args[1] && ['validate', 'compile', 'test'].includes(args[0] ?? '')) await loadBoundFrontend(args[1])
+  if (args[1] && ['validate', 'compile', 'test'].includes(args[0] ?? '')) await inspectPackWeb(args[1])
   if (args.length === 1 && (args[0] === '--version' || args[0] === 'version')) {
     process.stdout.write(
       `${Buffer.from(

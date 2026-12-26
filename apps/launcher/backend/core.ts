@@ -72,7 +72,7 @@ import { dirname, join, resolve } from 'node:path'
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { readPackConfiguration, savePackConfiguration } from '../../host/src/pack-config.ts'
 import { preflightSave } from '../../host/src/save-preflight.ts'
-import { loadPackWeb } from '../../host/src/runtime/pack-frontend.ts'
+import { inspectPackWeb } from '../../host/src/runtime/pack-frontend.ts'
 import {
   checkPluginRequirements,
   readPackRequirements,
@@ -351,7 +351,7 @@ export class LauncherCore {
   }
   async #inspect(instance: Instance) {
     const pack = this.#index.packs.find(p => p.id === instance.packageId)!
-    const web = await loadPackWeb(pack.path)
+    const web = await inspectPackWeb(pack.path)
     const identity: FrontendIdentity = {
       instanceId: instance.id,
       packageId: pack.id,
@@ -936,7 +936,7 @@ export class LauncherCore {
     const compiled = (await compileWorldPackSource(path, [])) as CompiledWorldPackV5
     if (previous && compiled.packId !== previous.id) throw new PackIdentityError()
     if (expectedHash && expectedHash !== compiled.packHash) throw new Error('世界包在检查期间已改变，请重新载入。')
-    if (!previous || previous.hash !== compiled.packHash) await loadPackWeb(path)
+    if (!previous || previous.hash !== compiled.packHash) await inspectPackWeb(path)
     const recommended = await packPreset(path)
     const characters = packCharacters(compiled)
     const bundled = await packRolePresets(path)

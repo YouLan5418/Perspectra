@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { declaredSourceFiles, manifest, manifestFile, packPath } from './pack-source.ts'
 import type { HostPluginSettings } from './host-plugin-settings.ts'
 import { validateInstalledPack } from './pack-validation.ts'
-import { loadBoundFrontend } from './runtime/activity-page-catalog.ts'
+import { inspectPackWeb } from './runtime/pack-frontend.ts'
 
 /** Validate the exact bytes to be published. Copy only declared inputs, never the surrounding workspace. */
 export async function validatePackCandidate(
@@ -28,7 +28,7 @@ export async function validatePackCandidate(
     }
     await validateInstalledPack(stage, settings)
     // Frontend resources are local to the source, outside the compiler's immutable file list.
-    await loadBoundFrontend(root)
+    await inspectPackWeb(root)
   } finally {
     rmSync(stage, { recursive: true, force: true })
   }
