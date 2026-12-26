@@ -813,7 +813,15 @@ export class WorldStore {
     )
   }
 
-  /** Create a child branch whose effective history stops exactly at forkSeq. */
+  #isTransactionEnd(event: StoredWorldEvent): boolean {
+    return (
+      this.#db
+        .prepare('SELECT 1 FROM round_commits WHERE transaction_id = ? AND address_key = ? AND head_seq = ?')
+        .get(event.transactionId, worldAddressKey(event.address), event.seq) !== undefined
+    )
+  }
+
+  /** A writable child inherits complete transactions. Historical reads can still stop at any event. */
   forkBranch(parent: WorldAddress, child: WorldAddress, forkSeq: number, noticeCursor?: NoticeCursor): void {
     this.#forkBranch(parent, child, forkSeq, 'open', noticeCursor)
   }
@@ -896,10 +904,14 @@ export class WorldStore {
       }
       if (requestedCut === 'latest' && forkSeq !== parentHead.head_seq) throw new Error('分叉时当前游戏头已改变。')
       const noticeCursor = resolveForkNoticeCursor(this.#db, parentKey, forkSeq, requestedCut)
-      const forkEvent =
-        forkSeq === 0 ? undefined : this.#readEventsByKey(parentKey, 0, forkSeq).find(event => event.seq === forkSeq)
+      const forkEvent = forkSeq === 0 ? undefined : this.#readEventsByKey(parentKey, forkSeq - 1, forkSeq)[0]
       if (forkSeq !== 0 && forkEvent === undefined) throw new Error(`fork event ${forkSeq} is missing`)
-      if (noticeCursor && forkEvent) assertNoticeForkBoundary(this.#db, forkEvent.transactionId, forkSeq)
+      if (forkEvent && !this.#isTransactionEnd(forkEvent)) {
+        if (noticeCursor) assertNoticeForkBoundary(this.#db, forkEvent.transactionId, forkSeq)
+        throw new RangeError('forkSeq must end a complete transaction')
+      }
+      if (forkSeq === 0 && this.#readManifestByKey(parentKey))
+        throw new Error('a fork must include the complete activation')
       if (this.#branchDepth(parentKey) >= 8) {
         failWorld({
           errorCode: 'BRANCH_DEPTH_LIMIT',
@@ -1856,6 +1868,13 @@ export class WorldStore {
       ) {
         this.#invalidBranchIntegrity(address, 'effective Event chain is divergent')
       }
+      // An old save may contain a valid hash chain whose inherited prefix cuts an atomic Round.
+      if (
+        event.address.branchId !== address.branchId &&
+        event.address.branchId !== events[index + 1]?.address.branchId &&
+        !this.#isTransactionEnd(event)
+      )
+        this.#invalidBranchIntegrity(address, 'inherited prefix splits a transaction')
       previousHash = event.eventHash
       tick = event.tick
     }

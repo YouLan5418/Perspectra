@@ -1512,7 +1512,7 @@ describe('WorldStore and temporal projections', () => {
       await append(root, 'ticks-root-future-1')
       await append(root, 'ticks-root-future-2')
       await append(child, 'ticks-child-local', 2)
-      store.forkBranch(child, grandchild, 3)
+      store.forkBranch(child, grandchild, 4)
       await append(child, 'ticks-child-future')
       await append(grandchild, 'ticks-grandchild-local')
       expect(store.readEventTicks(child, 4)).toEqual([
@@ -1521,20 +1521,22 @@ describe('WorldStore and temporal projections', () => {
         { seq: 3, tick: 2 },
         { seq: 4, tick: 2 },
       ])
-      expect(store.readEventTicks(grandchild, 4)).toEqual([
+      expect(store.readEventTicks(grandchild, 5)).toEqual([
         { seq: 1, tick: 1 },
         { seq: 2, tick: 1 },
         { seq: 3, tick: 2 },
-        { seq: 4, tick: 3 },
+        { seq: 4, tick: 2 },
+        { seq: 5, tick: 3 },
       ])
       expect(store.readEventTicks(grandchild, 2)).toEqual([
         { seq: 1, tick: 1 },
         { seq: 2, tick: 1 },
       ])
-      expect(store.readEventTicks(grandchild, 4)).toEqual(
-        store.readEvents(grandchild, 4).map(({ seq, tick }) => ({ seq, tick })),
-      )
-      for (const prefix of [-1, 0.5, 5]) expect(() => store.readEventTicks(grandchild, prefix)).toThrow(RangeError)
+      for (const prefix of [3, 4, 5])
+        expect(store.readEventTicks(grandchild, prefix)).toEqual(
+          store.readEvents(grandchild, prefix).map(({ seq, tick }) => ({ seq, tick })),
+        )
+      for (const prefix of [-1, 0.5, 6]) expect(() => store.readEventTicks(grandchild, prefix)).toThrow(RangeError)
     } finally {
       store.close()
     }
