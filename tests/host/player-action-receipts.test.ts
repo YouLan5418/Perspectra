@@ -8,6 +8,7 @@ import { carrierClient } from '../support/carrier-client.ts'
 import { WorldStore } from '@perspectra/core/store'
 import { frontendActionRequest, playerViewPatch } from '@perspectra/frontend'
 import { FrontendActions } from '../../apps/host/src/runtime/frontend-adapter.ts'
+import { playerInputKey } from '../../apps/host/src/runtime/player-input.ts'
 import { createHostServer } from '../../apps/host/src/runtime/http-server.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { writeFixture } from '../fixtures/world-source.ts'
@@ -266,6 +267,8 @@ it('distinguishes the quiet start of a quick activity from its failing operation
 it('publishes ordered progress to the player view without replaying private text', async () => {
   const { ui, buy, runtime, view } = await fixture()
   const state = runtime.state.bind(runtime)
+  const request = buy(5)
+  const transactionId = 'status:' + playerInputKey(request.actionId, 1, 2)
   let resume!: () => void
   const gate = new Promise<void>(done => {
     resume = done
@@ -273,13 +276,12 @@ it('publishes ordered progress to the player view without replaying private text
   const settle = WorldStore.prototype.commitRound
   let committed = false
   vi.spyOn(WorldStore.prototype, 'commitRound').mockImplementation(async function (this: WorldStore, ...args) {
-    if (args[0].transactionId === 'status:act:buy:1') {
+    if (args[0].transactionId === transactionId) {
       committed = true
       await gate
     }
     return settle.apply(this, args)
   })
-  const request = buy(5)
   const result = ui.perform(request)
   try {
     await vi.waitFor(() => expect(committed).toBe(true), { timeout: 10000 })
