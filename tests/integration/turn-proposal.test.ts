@@ -1,5 +1,5 @@
 import { expect, it, onTestFinished } from 'vitest'
-import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { brandId, type ActivityPolicy, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import {
   RequestInspector,
   completeTurnTools,
@@ -7,6 +7,7 @@ import {
   type ToolProtocolMode,
 } from '@perspectra/providers/chat'
 import { officialLlmProvider } from '@perspectra/providers/llm'
+import { validateActivityDecision } from '../../apps/host/src/gameplay/activity-projection.ts'
 import { runDecision } from '../../apps/host/src/runtime/character-decision.ts'
 import { fakeModels, startFakeProvider, type FakeAnswer } from '../support/fake-provider.ts'
 
@@ -129,6 +130,29 @@ it('keeps the 16-operation limit in the Host when Gemini needs an unbounded arra
     expect(body.tools).toHaveProperty(fields + 'tool.enum', ['recall_observations'])
     expect(body.tools).toHaveProperty(fields + 'op.enum', ['retire_habit'])
   }
+})
+
+const fixedDialogue = { speech: 'choices' as const, speechChoices: ['是'], narration: false }
+const activityPolicy: ActivityPolicy = { ...fixedDialogue, move: false, interactions: [], operations: [] }
+const activitySpeech = { decision: 'publish', segments: [{ type: 'speech', text: '是' }] }
+
+it.each([false, true])('accepts an activity publication with endTurn=%s through final validation', async endTurn => {
+  const proposal = { ...activitySpeech, endTurn }
+  const f = await setup('openai', undefined, () => ({ tool: proposal }))
+  const decision = await f.decide(false, { activity: {}, expressionPolicy: fixedDialogue })
+  expect(f.calls[0]!.body.tools).toHaveProperty('0.function.parameters.properties.endTurn.type', 'boolean')
+  expect(f.spent()).toBe(1)
+  expect(decision).toEqual(proposal)
+  expect(() => validateActivityDecision(decision as WorldJsonObject, activityPolicy, 2000)).not.toThrow()
+})
+
+it('keeps activity expression policy and the single decision boundary when accepting endTurn', () => {
+  const validate = (fields: WorldJsonObject) =>
+    validateActivityDecision({ ...activitySpeech, ...fields }, activityPolicy, 2000)
+  expect(() => validate({})).not.toThrow()
+  expect(() => validate({ endTurn: 'false' })).toThrow(TypeError)
+  expect(() => validate({ endTurn: false, actionType: 'move' })).toThrow(TypeError)
+  expect(() => validate({ endTurn: true, segments: expression.segments })).toThrow(TypeError)
 })
 
 it('preserves the one-segment fixed dialogue limit on an activity', async () => {
@@ -300,6 +324,35 @@ it.each(['native_multi', 'batch_single'] as const)(
       })
   },
 )
+
+it.each(['openai', 'anthropic', 'google'] as const)(
+  'rejects an empty native %s stop without inventing a decision or retrying',
+  async protocol => {
+    const f = await setup(protocol, 'native_multi', () => ({ text: '' }))
+    await expect(f.decide()).rejects.toThrow('模型接口未返回有效文本')
+    expect(f.spent()).toBe(1)
+    expect(f.calls).toHaveLength(1)
+  },
+)
+
+it('does not interpret private reasoning and whitespace as a silent decision', async () => {
+  const f = await setup('openai', 'native_multi', () => ({ thinking: secret, text: ' \n\t ' }))
+  await expect(f.decide()).rejects.toThrow('模型接口未返回有效文本')
+  expect(f.spent()).toBe(1)
+  expect(f.diagnostics()).not.toContain(secret)
+})
+
+it.each(['abstain', '"abstain"', '{"abstain": true}'])('keeps explicit native silence %s', async text => {
+  const f = await setup('openai', 'native_multi', () => ({ text }))
+  await expect(f.decide()).resolves.toEqual({ abstain: true, ops: [] })
+  expect(f.spent()).toBe(1)
+})
+
+it('refuses a truncated native response even if its text looks like explicit silence', async () => {
+  const f = await setup('openai', 'native_multi', () => ({ text: 'abstain', stop: 'length' }))
+  await expect(f.decide()).rejects.toThrow('模型输出超过 token 上限')
+  expect(f.spent()).toBe(1)
+})
 
 it.each([{ text: '我已经到家了。' }, { calls: [{ name: 'other', args: {} }] }])(
   'never publishes or silently accepts invalid auto output',
