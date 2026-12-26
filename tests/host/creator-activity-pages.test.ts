@@ -1,7 +1,8 @@
 import { spawnSync } from 'node:child_process'
 import { validatePackCandidate } from '../../apps/host/src/pack-candidate.ts'
 import { packFixture } from '../support/pack-fixture.ts'
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { withAuthoringPlugins } from '../../apps/host/src/authoring-installation.ts'
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
@@ -25,6 +26,61 @@ beforeEach(() => {
   cpSync(packFixture('porch-note'), source, { recursive: true })
 })
 afterEach(() => rmSync(temp, { recursive: true, force: true }))
+
+it('recognizes a generated activity page without launching the approved content plugin', async () => {
+  const plugin = { id: 'story-pages', version: '1.0.0' }
+  const file = join(source, 'worldpack.source.json')
+  const pack = JSON.parse(readFileSync(file, 'utf8'))
+  pack.plugins[plugin.id] = { version: plugin.version }
+  pack.assetFiles.push('reading.json')
+  writeFileSync(file, JSON.stringify(pack))
+  writeFileSync(join(source, 'reading.json'), JSON.stringify({ key: 'generated-note' }))
+  writeFileSync(join(source, 'frontend/activity-pages.json'), JSON.stringify({ 'generated-note': original }))
+  const entry = join(temp, 'reading.mjs')
+  const marker = join(temp, 'activated')
+  const script = readFileSync(join(source, 'scripts/activities/read-note.js'), 'utf8')
+  expect(script).toContain('globalThis.activityScript')
+  writeFileSync(
+    join(temp, 'reading.plugin.json'),
+    JSON.stringify({ ...plugin, name: 'Generated activity', services: ['content'] }),
+  )
+  writeFileSync(
+    entry,
+    `import {writeFileSync} from 'node:fs'
+    ${script.replace('globalThis.activityScript', 'const note')}
+    export const hostApi='2.0'
+    export const packPlugin={...${JSON.stringify(plugin)},configFile:'reading.json',dataVersion:1,
+      generate:config=>({activities:[{key:config.key,activity:{...note, phases:['choice','ended']}}]})}
+    export default function(ctx){writeFileSync(${JSON.stringify(marker)},'open');ctx.effect(()=>ctx.content.register(packPlugin))}
+  `,
+  )
+  const settings = [{ id: 'approved', path: entry, enabled: true, nativeAllowed: true }]
+  const settingsFile = join(temp, 'settings.json')
+  writeFileSync(settingsFile, JSON.stringify(settings))
+  const check = spawnSync(
+    process.execPath,
+    ['--import', 'tsx', 'apps/host/src/cli/worldpack.ts', 'validate', source, '--plugins', settingsFile],
+    { encoding: 'utf8', windowsHide: true },
+  )
+  expect.soft(check.status, check.stderr).toBe(0)
+  await expect.soft(validatePackCandidate(source, settings, () => [])).resolves.toMatchObject({ edits: [] })
+  await expect.soft(withAuthoringPlugins(settings, () => validateExportedPages(source))).resolves.toBeUndefined()
+  await expect(
+    validatePackCandidate(source, settings, () => [
+      { file: 'reading.json', text: JSON.stringify({ key: 'changed-note' }) },
+    ]),
+  ).rejects.toThrow('generated-note')
+  await expect(validatePackCandidate(source, [{ ...settings[0]!, nativeAllowed: false }], () => [])).rejects.toThrow(
+    'not allowed',
+  )
+  // A non-content descriptor cannot contribute activities merely by having a generate method.
+  writeFileSync(
+    join(temp, 'reading.plugin.json'),
+    JSON.stringify({ ...plugin, name: 'Generated activity', services: ['rules'] }),
+  )
+  await expect(withAuthoringPlugins(settings, () => validateExportedPages(source))).rejects.toThrow('generated-note')
+  expect(existsSync(marker)).toBe(false)
+})
 
 it('checks page bindings using the active catalog in the CLI and the full staged configuration', async () => {
   const run = () =>
