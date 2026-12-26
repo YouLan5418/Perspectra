@@ -29,6 +29,12 @@ it('starts empty', () => {
   expect(pacingHistory([], 0, scope)).toEqual({ round: 0, fired: [], lastProgressRound: 0 })
 })
 
+it.each(['action.resolved', 'activity.updated'])('retains round-count validation for a malformed %s', eventType => {
+  const corrupt = [{ ...event(eventType, {}), data: null }]
+  expect(() => playerRoundNumber(corrupt, 0, false)).toThrow(TypeError)
+  expect(() => pacingHistory(corrupt, 0, scope)).toThrow(TypeError)
+})
+
 it('records managed starts and beats with the round they happened in, in order', () => {
   seq = 0
   const events = [
