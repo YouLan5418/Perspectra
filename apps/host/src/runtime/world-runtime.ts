@@ -131,7 +131,7 @@ import { guardedRules, layeredCoreRules } from './rule-layers.ts'
 import { WorldAdapters } from './world-adapters.ts'
 import { pluginSetChanges, readPluginSet, writePluginSet } from './plugin-set.ts'
 import { creatorHistorySnapshot, creatorInspectionSnapshot, type CreatorQueryHost } from './creator-queries.ts'
-import { routeGameplayInput } from './player-input.ts'
+import { playerInputKey, routeGameplayInput } from './player-input.ts'
 import { projectStatus, withMessageActions } from './gameplay-projection.ts'
 import { createActivityRound } from './activity-round.ts'
 import { createAutonomyRound, autonomyWakeupSource } from './autonomy-round.ts'
@@ -1695,7 +1695,7 @@ export class WorldHostCore implements HostRuntime {
       for (const [index, text] of inputs.entries()) {
         let outcome: InputOutcome
         try {
-          outcome = await this.#commitInput(text, inputs.length === 1 ? base : `${base}:${index}`, inActivity)
+          outcome = await this.#commitInput(text, playerInputKey(base, index, inputs.length), inActivity)
         } catch (error: unknown) {
           // A rule refusing a later input ends the turn here; the first input's refusal stays an error.
           if (index === 0 || !(error instanceof TypeError || error instanceof RangeError)) throw error

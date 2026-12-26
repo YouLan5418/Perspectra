@@ -131,6 +131,7 @@ const operatorErrorCodes = new Set([
   'EXTERNAL_RECEIPT_HOOK_NOT_BOUND',
   'EXTERNAL_RECEIPT_HOOK_TIMEOUT',
   'EXTERNAL_RECEIPT_HOOK_INVALID',
+  'EXTERNAL_RECEIPT_STATUS_SCOPE',
   'EXTERNAL_RECEIPT_ACTIVITY_STALE',
   'EXTERNAL_RECEIPT_INVALID_DRAFT',
   'EXTERNAL_RECEIPT_POINT_NOT_DECLARED',
@@ -255,40 +256,61 @@ export function recordCommittedExternalActions(
   key: string,
   events: readonly WorldEventDraft[],
 ): void {
-  const stamps = new Map<string, WorldJsonObject>()
-  for (const event of events) {
-    if (event.eventType !== 'status.updated') continue
-    const stamp = (event.data as WorldJsonObject).externalQueue as WorldJsonObject | undefined
-    if (stamp?.kind === 'host.queued-external-action/v1' && typeof stamp.actionId === 'string')
-      stamps.set(stamp.actionId, stamp)
-  }
+  // A local interaction can legitimately reuse an uncommitted request key. Only a matching
+  // Host stamp and accepted action in this very transaction can advance its device ledger.
+  const accepted = new Map<string, string>()
   for (const event of events) {
     if (event.eventType !== 'action.resolved') continue
     const row = event.data as WorldJsonObject
     if (
-      row.actionType !== 'interact' ||
-      row.accepted !== true ||
-      typeof row.actionId !== 'string' ||
-      typeof row.actorId !== 'string'
+      row.actionType === 'interact' &&
+      row.accepted === true &&
+      typeof row.actionId === 'string' &&
+      typeof row.actorId === 'string'
+    )
+      accepted.set(row.actionId, row.actorId)
+  }
+  if (!accepted.size) return
+  for (const event of events) {
+    if (event.eventType !== 'status.updated') continue
+    const data = event.data as WorldJsonObject
+    const source = data.source as WorldJsonObject
+    const stamp = (data.externalQueue ?? data.externalCompletion) as WorldJsonObject | undefined
+    if (
+      !stamp ||
+      typeof stamp.actionId !== 'string' ||
+      source?.kind !== 'operation' ||
+      typeof source.operation !== 'string' ||
+      typeof source.actorId !== 'string' ||
+      accepted.get(stamp.actionId) !== source.actorId ||
+      typeof stamp.method !== 'string' ||
+      typeof stamp.capability !== 'string' ||
+      typeof stamp.version !== 'string' ||
+      (stamp.activityId !== undefined && typeof stamp.activityId !== 'string')
     )
       continue
-    const stamp = stamps.get(row.actionId)
-    if (
-      stamp &&
-      typeof stamp.method === 'string' &&
-      typeof stamp.capability === 'string' &&
-      typeof stamp.version === 'string'
-    ) {
+    const match =
+      ' WHERE address_key=? AND action_id=? AND actor_id=? AND operation=? AND capability=? AND method=? AND version=? AND activity_id IS ?'
+    const params = [
+      key,
+      stamp.actionId,
+      source.actorId,
+      source.operation,
+      stamp.capability,
+      stamp.method,
+      stamp.version,
+      stamp.activityId ?? null,
+    ]
+    if (stamp.kind === 'host.queued-external-action/v1' && data.externalQueue)
+      db.prepare("UPDATE external_action_intents SET dispatch='queued'" + match + " AND dispatch='intent'").run(
+        ...params,
+      )
+    else if (stamp.kind === 'host.completed-external-action/v1' && data.externalCompletion)
       db.prepare(
-        `UPDATE external_action_intents SET dispatch='queued'
-        WHERE address_key=? AND action_id=? AND actor_id=? AND capability=? AND method=? AND version=? AND dispatch='intent'`,
-      ).run(key, row.actionId, row.actorId, stamp.capability, stamp.method, stamp.version)
-    } else {
-      db.prepare(
-        `UPDATE external_action_intents SET settlement='settled',error_code=NULL
-        WHERE address_key=? AND action_id=? AND actor_id=? AND terminal_source='invoke' AND settlement='pending'`,
-      ).run(key, row.actionId, row.actorId)
-    }
+        "UPDATE external_action_intents SET settlement='settled',error_code=NULL" +
+          match +
+          " AND terminal_source='invoke' AND settlement='pending'",
+      ).run(...params)
   }
 }
 
