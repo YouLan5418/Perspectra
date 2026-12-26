@@ -28,9 +28,20 @@ export function pendingSaveInitialization(directory: string, packId: string): 'n
   if (!existsSync(file)) return 'new'
   const db = new DatabaseSync(file, { readOnly: true })
   try {
+    const application = readPragmaInteger(db, 'application_id')
+    const version = readPragmaInteger(db, 'user_version')
+    // SQLite persists the WAL header before the first migration commits.
+    // Only the matching initialization marker can vouch for this pristine file.
+    if (
+      application === 0 &&
+      version === 0 &&
+      db.prepare('PRAGMA schema_version').get()?.schema_version === 0 &&
+      !db.prepare('SELECT 1 FROM sqlite_schema LIMIT 1').get()
+    )
+      return 'new'
     const empty =
-      readPragmaInteger(db, 'application_id') === WORLD_APPLICATION_ID &&
-      readPragmaInteger(db, 'user_version') === WORLD_SCHEMA_VERSION &&
+      application === WORLD_APPLICATION_ID &&
+      version === WORLD_SCHEMA_VERSION &&
       !db
         .prepare(
           'SELECT 1 FROM branches UNION ALL SELECT 1 FROM branch_activations UNION ALL SELECT 1 FROM events LIMIT 1',
