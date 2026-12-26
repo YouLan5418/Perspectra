@@ -96,12 +96,13 @@ export class WorldOutbox {
         SELECT o.delivery_id, o.session_id, o.payload_hash, o.payload_json, o.critical,
           o.attempt_count, o.session_delivery_seq, o.first_attempt_at_ms
         FROM outbox o
-        WHERE o.address_key = ? AND ((o.delivery_status = 'pending' AND o.next_attempt_at_ms <= ?)
+        WHERE o.address_key = ? AND o.delivery_status IN ('pending', 'inflight')
+          AND ((o.delivery_status = 'pending' AND o.next_attempt_at_ms <= ?)
           OR (o.delivery_status = 'inflight' AND (o.claim_token IS NULL OR o.claim_expires_at_ms <= ?)))
           AND NOT EXISTS (
             SELECT 1 FROM outbox earlier
             WHERE earlier.address_key = o.address_key AND earlier.session_id = o.session_id
-              AND (earlier.world_seq < o.world_seq OR (earlier.world_seq = o.world_seq AND earlier.delivery_id < o.delivery_id))
+              AND (earlier.world_seq, earlier.delivery_id) < (o.world_seq, o.delivery_id)
               AND earlier.delivery_status IN ('pending', 'inflight', 'dead_letter')
           )
         ORDER BY o.world_seq, o.delivery_id LIMIT 1

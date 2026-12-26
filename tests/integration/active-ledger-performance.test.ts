@@ -50,6 +50,33 @@ function plans(db: DatabaseSync) {
   }
 }
 
+it('upgrades just the lookup indexes when a current world created before the optimization reopens', () => {
+  const { db, path, address, store } = fixture()
+  const before = store.head(address)
+  const schema = () => db.prepare('PRAGMA user_version').get()
+  const version = schema()
+  const indexes = [
+    'external_action_active',
+    'external_action_history',
+    'outbox_claimable',
+    'outbox_session_active',
+    'outbox_unsettled_critical',
+  ]
+  for (const name of indexes) db.exec('DROP INDEX IF EXISTS ' + name)
+  const opened = new WorldStore(path)
+  try {
+    const installed = db
+      .prepare("SELECT name FROM sqlite_schema WHERE type='index'")
+      .all()
+      .map(row => row.name)
+    expect(installed).toEqual(expect.arrayContaining(indexes))
+    expect(schema()).toEqual(version)
+    expect(opened.head(address)).toEqual(before)
+  } finally {
+    opened.close()
+  }
+})
+
 it('seeks active external intents for reservations, quarantine and operator summaries at the exact deadline', () => {
   const { db, key, path, address } = fixture()
   const intent = (id: string, capability: string) => ({

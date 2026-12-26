@@ -1,4 +1,4 @@
-import { EXTERNAL_ACTION_SCHEMA } from './external-action-ledger.ts'
+import { EXTERNAL_ACTION_INDEXES, EXTERNAL_ACTION_SCHEMA } from './external-action-ledger.ts'
 import { supportsNoticeSchema } from './notice-prefix.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { ACTIVE_INPUT_INDEX, PLAYER_INPUT_SCHEMA, PLAYER_INPUT_FAULT_SCHEMA } from './player-input-schema.ts'
@@ -555,7 +555,14 @@ export function openWorldDatabase(path: string): DatabaseSync {
   // Index-only optimization: retain the same archive format and upgrade existing files on open.
   db.exec(
     ACTIVE_INPUT_INDEX +
+      EXTERNAL_ACTION_INDEXES +
       `
+    CREATE INDEX IF NOT EXISTS outbox_claimable ON outbox(address_key, world_seq, delivery_id)
+      WHERE delivery_status IN ('pending', 'inflight');
+    CREATE INDEX IF NOT EXISTS outbox_session_active ON outbox(address_key, session_id, world_seq, delivery_id)
+      WHERE delivery_status IN ('pending', 'inflight', 'dead_letter');
+    CREATE INDEX IF NOT EXISTS outbox_unsettled_critical ON outbox(address_key)
+      WHERE critical=1 AND delivery_status <> 'delivered';
     CREATE INDEX IF NOT EXISTS round_inbox_active ON round_inbox(address_key,inbox_seq) WHERE status IN ('pending','claimed');
   `,
   )

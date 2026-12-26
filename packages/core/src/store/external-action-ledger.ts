@@ -110,7 +110,16 @@ export function listExternalActions(db: DatabaseSync, key: string): ExternalActi
     db.prepare('SELECT * FROM external_action_intents WHERE address_key=? ORDER BY rowid').all(key) as unknown as Row[]
   ).map(decode)
 }
-const quarantinePredicate = `(dispatch='intent' OR (dispatch='queued' AND deadline_ms<=?)
+// This superset is time-independent, so SQLite can maintain it as rows are
+// queued or settled. Only the final predicate decides whether an action blocks.
+const activePredicate = "(dispatch IN ('intent','queued') OR settlement='pending')"
+export const EXTERNAL_ACTION_INDEXES = `
+CREATE INDEX IF NOT EXISTS external_action_active
+  ON external_action_intents(address_key,capability,dispatch,deadline_ms,terminal_source,settlement)
+  WHERE ${activePredicate};
+CREATE INDEX IF NOT EXISTS external_action_history ON external_action_intents(address_key);
+`
+const quarantinePredicate = `${activePredicate} AND (dispatch='intent' OR (dispatch='queued' AND deadline_ms<=?)
   OR (terminal_source='invoke' AND settlement='pending'))`
 
 export function quarantinedExternalCapabilities(db: DatabaseSync, key: string, now: number): string[] {
