@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { createPluginCallContext, createWorldInstanceScope } from '@perspectra/core/runtime'
 import { coreMemoryProvider, CORE_MEMORY_ID } from '@perspectra/memory-core'
-import { estimateRequestTokens } from '@perspectra/providers/chat'
+import { RequestInspector, estimateRequestTokens } from '@perspectra/providers/chat'
 import { officialLlmProvider } from '@perspectra/providers/llm'
 import { brandId } from '@perspectra/sdk/contracts'
 import type { MemoryInstance, WorldServices } from '@perspectra/sdk'
@@ -47,7 +47,10 @@ async function fixture(model = 'fixture', repair = false, triggerTokens = 6000) 
       memoryMaxJsonChars: 12000,
     },
   }).open(world, signal)
+  const inspector = new RequestInspector()
+  inspector.configure(true)
   const llm = await officialLlmProvider({
+    inspector,
     models: {
       default: { ...models.default, decision: { ...models.default.decision, toolProtocolMode: 'native_multi' } },
       characters: {},
@@ -100,15 +103,18 @@ async function fixture(model = 'fixture', repair = false, triggerTokens = 6000) 
           .map(line => JSON.parse(line))
       : []
   }
-  return { decide, read, wire, report, spent }
+  return { decide, read, wire, report, spent, inspector }
 }
 
 it('schedules Core compaction at the actual repair window and never forwards hidden reasoning to memory', async () => {
-  const { decide, wire, read } = await fixture('fixture', true)
+  const { decide, wire, read, inspector } = await fixture('fixture', true)
   await decide()
   expect(wire).toHaveLength(2)
   expect(wire[1]).toContain(privateReasoning)
   const tokens = wire.map(body => estimateRequestTokens(body) + 512)
+  const inspected = inspector.snapshot().requests
+  expect(inspected.map(row => row.estimatedBodyTokens + 512)).toEqual(tokens)
+  expect(JSON.stringify(inspected)).not.toMatch(/PRIVATE_REASONING|format_error|providerWindow/)
   expect(tokens[0]).toBeLessThan(6000)
   expect(tokens[1]).toBeGreaterThan(6000)
   expect(read('compaction')).toMatchObject([

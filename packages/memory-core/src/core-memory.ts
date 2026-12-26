@@ -415,16 +415,20 @@ export class CoreMemoryAdapter {
     return this.#pending.size > 0
   }
 
-  /** Count the rendered system/user context plus tool schema; queue only complete, chronological source groups. */
-  observeContext<T extends MemoryRequest>(request: T, promptText: string): void {
+  /** The Host supplies the final payload size without transferring tool signatures or reasoning. */
+  observeContext<T extends MemoryRequest>(
+    request: T & { readonly providerWindow?: { readonly inputTokens: number; readonly inputCapacity?: number } },
+    promptText: string,
+  ): void {
     if (this.#closed) return
     const actor = String(object(request.context.character).characterId)
-    const tokens = estimateContextTokens(promptText) + 512 // provider framing margin
-    if (
-      tokens < this.budget.triggerTokens ||
-      this.#pending.has(actor) ||
-      [...this.#jobs.values()].some(job => job.actor === actor)
-    )
+    const { inputTokens, inputCapacity } = request.providerWindow ?? {}
+    const tokens = (inputTokens ?? estimateContextTokens(promptText)) + 512 // provider framing margin
+    const triggerTokens =
+      inputCapacity !== undefined && inputCapacity > 0
+        ? Math.min(this.budget.triggerTokens, inputCapacity)
+        : this.budget.triggerTokens
+    if (tokens < triggerTokens || this.#pending.has(actor) || [...this.#jobs.values()].some(job => job.actor === actor))
       return
     const afterSeq = this.archivePrefix(actor),
       groups = new Map<number, number>()
@@ -457,7 +461,7 @@ export class CoreMemoryAdapter {
         selectedHistoryTokens: selectedTokens,
         afterSeq,
         cutoff,
-        triggerTokens: this.budget.triggerTokens,
+        triggerTokens,
         compactTokens: this.budget.compactTokens,
         status: 'queued',
       }) + '\n',
