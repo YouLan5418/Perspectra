@@ -14,3 +14,8 @@ allowBuilds:
   electron-winstaller: true
   '@google/genai': false
   protobufjs: false
+
+# Only these two signed releases need the 24-hour exception until 2026-12-27 15:27 UTC.
+minimumReleaseAgeExclude:
+  - '@deepseek-ai/cordis@4.3.0'
+  - '@deepseek-ai/cosmokit@1.11.0'

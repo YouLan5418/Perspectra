@@ -298,7 +298,7 @@ export class WorldRuntimeRegistry extends Service {
     if (reservation === undefined) {
       reservation = {
         pending: BranchRuntimeSlot.create(
-          this.ctx.root,
+          this.ctx[Context.root],
           address,
           manifestHash,
           this.factory,

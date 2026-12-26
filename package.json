@@ -26,7 +26,7 @@
     "launcher:check": "corepack pnpm@11.7.0 --filter @perspectra/launcher typecheck && corepack pnpm@11.7.0 --filter @perspectra/launcher test"
   },
   "dependencies": {
-    "@deepseek-ai/cordis": "4.0.1"
+    "@deepseek-ai/cordis": "4.3.0"
   },
   "devDependencies": {
     "@types/node": "^22.20.0",

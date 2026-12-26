@@ -62,4 +62,4 @@ $env:PERSPECTRA_HOST_PLUGINS = Get-Content -LiteralPath '<本地设置.json>' -R
 | 调整角色处理机会、执行、决策或模型与记忆服务 | `scheduler`、`characterLoop`、`decisions`、`llm`、`memory` |
 | 接入外部能力、语音或音乐、订阅玩家可见动态 | `capabilities`、`frontendServices`、`playerFeed` |
 
-宿主原生插件在 Cordis 注册时得到 `ctx`。包内脚本只使用对应钩子的参数。例如写一个新棋类活动可直接用活动定义；要替换整个活动解释机制才涉及注册 `ctx.activities` Provider。原生模块的宿主 API 版本、清单的插件版本、持久玩法的 `dataVersion` 各自独立。
+宿主原生插件在 Cordis 注册时得到 `ctx`。需要 `Context` 或 `Service` 时，从 `@deepseek-ai/cordis` 导入，运行时使用宿主提供的版本（当前源码为 `4.3.0`）。包内脚本只使用对应钩子的参数。例如写一个新棋类活动可直接用活动定义；要替换整个活动解释机制才涉及注册 `ctx.activities` Provider。原生模块的宿主 API 版本、清单的插件版本、持久玩法的 `dataVersion` 各自独立。

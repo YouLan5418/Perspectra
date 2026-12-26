@@ -111,6 +111,11 @@ interface GameplayHandle {
   close(): void
 }
 
+function branchServiceBinding(kind: 'execution' | 'gameplay', addressKey: string): string {
+  // Cordis normalizes dots in service names. Escape them in the opaque address along with the escape character.
+  return `${kind}:${addressKey.replaceAll('%', '%25').replaceAll('.', '%2E')}`
+}
+
 /** Every application entrance rechecks the active branch's registered gameplay, including existing player APIs. */
 class GameplayRulebooks extends BaseRulebookRegistry {
   constructor(
@@ -545,7 +550,7 @@ export class WorldApplication {
     const address = structuredClone(options.address)
     const key = worldAddressKey(address)
     if (this.#gameplay.has(key)) throw new TypeError('this branch already has a gameplay runtime')
-    if (scope.resolve(`execution:${key}`) !== engine)
+    if (scope.resolve(branchServiceBinding('execution', key)) !== engine)
       throw new TypeError('gameplay requires this branch execution engine')
     const branch = await this.#branch(address)
     const manifest = requireRuntimeManifest(branch.store.store, address).manifest
@@ -597,7 +602,7 @@ export class WorldApplication {
       },
     }
     const runtime = create(access, this.options.worldPath)
-    const owned = scope.own(`gameplay:${key}`, runtime, () => {
+    const owned = scope.own(branchServiceBinding('gameplay', key), runtime, () => {
       runtime.close()
       if (this.#gameplay.get(key) === runtime) this.#gameplay.delete(key)
     })
@@ -690,7 +695,7 @@ export class WorldApplication {
         return committed
       },
     })
-    return options.scope.own(`execution:${worldAddressKey(address)}`, engine, () => engine.close())
+    return options.scope.own(branchServiceBinding('execution', key), engine, () => engine.close())
   }
 
   activate(compiled: CompiledWorldSpec) {

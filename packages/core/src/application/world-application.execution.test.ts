@@ -788,6 +788,53 @@ it('only constructs one gameplay binding for concurrent mounts and releases it w
   expect(create).toHaveBeenCalledTimes(2)
 })
 
+async function branchBindingFixture() {
+  const { root, app, scope, address } = await fixture()
+  const branches = {
+    dotted: { ...address, branchId: brandId('branch:a.b', 'BranchId') },
+    colon: { ...address, branchId: brandId('branch:a:b', 'BranchId') },
+    escaped: { ...address, branchId: brandId('branch:a%2Eb', 'BranchId') },
+  }
+  const store = new WorldStore(join(root, 'world.sqlite'))
+  try {
+    const forkSeq = store.head(address).headSeq
+    for (const child of Object.values(branches)) store.forkBranch(address, child, forkSeq)
+  } finally {
+    store.close()
+  }
+  return { app, scope, branches }
+}
+
+it('rejects a gameplay mount with an execution engine for a similarly named branch in the same scope', async () => {
+  const { app, scope, branches } = await branchBindingFixture()
+  const engine = await app.createExecutionEngine({ scope, address: branches.dotted })
+  const create = vi.fn(() => ({ resolver: vi.fn(), projectContext: vi.fn(), close: vi.fn() }))
+  await expect(app.attachGameplay({ scope, engine, address: branches.colon, create })).rejects.toThrow(
+    'gameplay requires this branch execution engine',
+  )
+  expect(create).not.toHaveBeenCalled()
+})
+
+it('independently mounts and cleans up similarly named branch bindings in the same scope', async () => {
+  const { app, scope, branches } = await branchBindingFixture()
+  const mounted = []
+  for (const address of Object.values(branches)) {
+    const engine = await app.createExecutionEngine({ scope, address })
+    const closeEngine = vi.spyOn(engine, 'close')
+    const request = engine.beginRequest()
+    const gameplay = { resolver: vi.fn(), projectContext: vi.fn(), close: vi.fn() }
+    await expect(app.attachGameplay({ scope, engine, address, create: () => gameplay })).resolves.toBe(gameplay)
+    mounted.push({ closeEngine, request, gameplay })
+  }
+
+  await expect(scope.close()).resolves.toMatchObject({ failed: [], timedOut: [] })
+  for (const { closeEngine, request, gameplay } of mounted) {
+    expect(closeEngine).toHaveBeenCalledOnce()
+    expect(gameplay.close).toHaveBeenCalledOnce()
+    expect(request.signal.aborted).toBe(true)
+  }
+})
+
 it('queues a mounted player submission behind an asynchronous world round on another connection', async () => {
   const { root, app, address } = await fixture()
   const path = join(root, 'world.sqlite')

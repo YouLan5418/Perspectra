@@ -1,6 +1,7 @@
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
 import { loadHostPlugins, type HostPlugins } from '../../apps/host/src/host-plugins.ts'
 import { composeWorldSeams } from '../../apps/host/src/official-bundle.ts'
@@ -12,10 +13,10 @@ afterEach(async () => {
   for (const session of sessions.splice(0)) await session.close()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
-async function load(sources: string[]) {
+function writePlugins(sources: string[]) {
   const root = mkdtempSync(join(tmpdir(), 'plugin-composition-'))
   roots.push(root)
-  const settings = sources.map((source, i) => {
+  return sources.map((source, i) => {
     const path = join(root, `plugin-${i}.mjs`)
     writeFileSync(path, `export const hostApi='2.4';\n${source}`)
     writeFileSync(
@@ -29,7 +30,10 @@ async function load(sources: string[]) {
     )
     return { id: `plugin-${i}`, path, nativeAllowed: true, enabled: true }
   })
-  const session = await loadHostPlugins(settings)
+}
+
+async function load(sources: string[]) {
+  const session = await loadHostPlugins(writePlugins(sources))
   sessions.push(session)
   return session
 }
@@ -41,6 +45,78 @@ it('activates an earlier consumer after a later plugin supplies its Cordis servi
   ])
   expect(session.skipped).toEqual([])
   expect(session.seams.scheduler.id).toBe('from-later')
+})
+
+it('keeps a late-provided service available through its earlier consumer cleanup', async () => {
+  const settings = writePlugins([
+    `import { events, cleanupStarted, cleanupGate } from './plugin-1.mjs'
+    export default {
+      inject: ['later'],
+      apply(ctx) {
+        events.push('consumer ready: ' + ctx.later.read())
+        ctx.effect(() => async () => {
+          events.push('consumer closing')
+          cleanupStarted.resolve()
+          await cleanupGate.promise
+          events.push('consumer closed: ' + ctx.later.read())
+        })
+      },
+    }`,
+    `export const events = []
+    export const cleanupStarted = Promise.withResolvers()
+    export const cleanupGate = Promise.withResolvers()
+    export default async function (ctx) {
+      events.push('provider starting')
+      await Promise.resolve()
+      let active = true
+      ctx.provide('later', {
+        read() {
+          if (!active) throw new Error('provider has closed')
+          return 'available'
+        },
+      })
+      ctx.effect(() => () => {
+        active = false
+        events.push('provider closed')
+      })
+    }`,
+  ])
+  const probe = (await import(pathToFileURL(settings[1]!.path).href)) as {
+    events: string[]
+    cleanupStarted: PromiseWithResolvers<void>
+    cleanupGate: PromiseWithResolvers<void>
+  }
+  const session = await loadHostPlugins(settings)
+  sessions.push(session)
+  expect(session.skipped).toEqual([])
+  expect(session.installed.map(entry => [entry.id, entry.enabled])).toEqual([
+    ['plugin-0', true],
+    ['plugin-1', true],
+  ])
+  expect(probe.events).toEqual(['provider starting', 'consumer ready: available'])
+
+  const closing = session.close()
+  try {
+    await Promise.race([
+      probe.cleanupStarted.promise,
+      closing.then(() => {
+        throw new Error('host closed before the consumer cleanup started')
+      }),
+    ])
+    expect(probe.events).toEqual(['provider starting', 'consumer ready: available', 'consumer closing'])
+  } finally {
+    probe.cleanupGate.resolve()
+    await closing
+  }
+
+  await session.close()
+  expect(probe.events).toEqual([
+    'provider starting',
+    'consumer ready: available',
+    'consumer closing',
+    'consumer closed: available',
+    'provider closed',
+  ])
 })
 
 it('fails closed when a plugin with an unknown dependency need cannot start', async () => {

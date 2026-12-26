@@ -1,5 +1,6 @@
 import Ajv, { type ValidateFunction } from 'ajv'
 import { Service, type Context } from '@deepseek-ai/cordis'
+import { peripheralRegistration } from './peripheral-registration.ts'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import type {
   CapabilitiesApi,
@@ -156,7 +157,10 @@ export class HostCapabilities extends Service implements CapabilityCatalog, Capa
       await Promise.all([...this.sessions].map(session => session.close()))
     })
   }
-  readonly register = (provider: CapabilityProvider): (() => Promise<void>) => {
+  get register() {
+    return peripheralRegistration(this.ctx, this.addProvider)
+  }
+  private readonly addProvider = (provider: CapabilityProvider): (() => Promise<void>) => {
     if (this.closed) throw new Error('Capability catalog is closed')
     if (
       !/^[a-z][a-z0-9-]{0,40}$/u.test(provider.id) ||

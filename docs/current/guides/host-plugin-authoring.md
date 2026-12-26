@@ -2,7 +2,7 @@
 
 B8 共同 GameplayDefinition 可提供通用操作、面板与绑定正式操作的控件；configSchema 可由 Launcher 编辑。参见[展示与配置指南](gameplay-presentation.md)，无需编写默认舞台组件。
 
-2026-11-05 M6：先按[共同契约](../architecture/mechanism-contracts.md)区分核心、内部机制、包内脚本与交付适配。API 仍为 2.8，SDK 根导出不变，不导入内部文件作为未发布子路径。显式组合、透视与分享选择见[装配说明](../architecture/mechanism-contracts.md#5-默认组合与显式停用)。
+宿主 API 为 `2.13`，共用的 Cordis 版本为 `4.3.0`。升级插件前请先看[迁移说明](#已有插件迁移到-cordis-430)。按[共同契约](../architecture/mechanism-contracts.md)区分核心、内部机制、包内脚本与交付适配。请从 SDK 公开入口导入。显式组合、透视与分享选择见[装配说明](../architecture/mechanism-contracts.md#5-默认组合与显式停用)。
 
 ## 消费已提交世界事件（2.12）
 
@@ -255,7 +255,7 @@ export default async function myBgm(ctx) {
 
 ## 宿主提供哪些接口
 
-当前宿主 API 为 `2.13`。插件在入口导出所需的最低版本，例如 `export const hostApi = '2.13'`。宿主在调用插件前要求主版本相同、宿主次版本不低于声明值。未声明或不兼容的插件会跳过并提示。只依赖旧接口的 2.x 插件可以保留原声明，1.x 插件需先适配。
+当前宿主 API 为 `2.13`。插件在入口导出所需的最低版本，例如 `export const hostApi = '2.13'`。宿主在调用插件前要求主版本相同、宿主次版本不低于声明值。未声明或不兼容时，宿主按[装载规则](../host-plugins.md#装载授权与退出)处理。
 
 | 插件需要的能力 | 最低声明 | 运行时检查 |
 | --- | --- | --- |
@@ -266,7 +266,7 @@ export default async function myBgm(ctx) {
 
 所有接口类型集中在 [@perspectra/sdk](../../../packages/sdk/src/index.ts)：`HostServices` 列出服务，`SchedulerRound` 等定义参数与事件形状。宿主直接引用这些类型。该包尚未发布到 npm，也不随便携包附带；仓库外开发时可参照源码或复制类型。
 
-目前使用项目依赖的 `@deepseek-ai/cordis@4.0.1`。装载器接受默认导出的函数、类或 `{ apply(ctx) {} }` 对象；资源注册用 `ctx.effect(() => register(...))`，退出时返回的注销函数随插件释放。外部文件入口必须是 `.mjs` 或可由 Node 按 ESM 解析的 `.js`，不直接执行 TypeScript。B2 的加载器只导入已允许且启用的模块，显式核心实现初始化失败停止启动；清单仅声明语音／音乐、玩家可见订阅或外部能力的外围插件可报告后跳过。原始异常正文不会写进宿主生成的提示；注册仍应放进 `ctx.effect`。加载入口见[宿主插件](../host-plugins.md)，类型定义见 [plugin-sdk](../../../packages/sdk/src/index.ts)。
+宿主提供 `@deepseek-ai/cordis@4.3.0`。插件入口为 `.mjs` 或 Node 可按 ESM 解析的 `.js`，默认导出函数、类或 `{ apply(ctx) {} }` 对象。用 `ctx.effect(() => register(...))` 持有注册返回的注销函数，所属 Fiber 在退出时调用它。
 
 | 接口 | 用途 |
 | --- | --- |
@@ -283,6 +283,48 @@ export default async function myBgm(ctx) {
 返回已注册曲目 ID，或 `null` 表示静音；可以返回 Promise。建议只依据本段输入和自己的静态配置选择，以便跳过、重载、候选替换时行为一致；不要靠“被调用几次”推进音乐。回调没有逐段历史场景或玩家当前地点，不能用后台最新场景代替阅读时点。需要异步请求时传递 `signal`；插件注销会取消请求并拒绝晚到结果。
 
 这些接口是 Perspectra 提供的服务，不是所有 Cordis 宿主共有的业务 API。插件可以自行使用 Node 能力，但世界玩法应通过现有作者规则和 Action / Rulebook / Event 路径扩展；不要直接改数据库或把配乐选择写成世界事实。当前没有任意前端脚本注入、通用插件设置面板、热更新或自动安装依赖。
+
+## 已有插件迁移到 Cordis 4.3.0
+
+`hostApi` 校验的是 Perspectra 接口版本。已有插件直接使用下面的 Cordis 接口时，在目标宿主启用前核对对应行为。
+
+- **根 Context** 从 `@deepseek-ai/cordis` 导入 `Context`，把 `ctx.root` 改为 `ctx[Context.root]`。
+- **监听顺序** `ctx.on()` 和 `ctx.once()` 的第三个参数使用选项对象。把 `true` 改为 `{ prepend: true }`。旧 JavaScript 插件传 `true` 会按普通顺序注册。
+- **关联服务键** 在 `inject`、`ctx.get()`、`ctx.provide()` 等服务键位置写 `foo:bar`。旧键 `foo.bar` 会解析到同一个服务。曾用两种写法注册不同服务的插件需要给其中一个改名。访问嵌套属性时写 `ctx.foo.bar`。
+- **自定义服务拦截** 把 `Service.config` 改为 `Service.metadata`，把 `this[Service.resolveConfig]()` 改为 `this[Service.resolveIntercept]()`。原来通过 `Config.merge` 定制合并的服务改为实现 `[Service.mergeIntercept]` 方法，按优先级从低到高接收 `...values`。原先传给 `resolveConfig(base, head)` 的附加默认值和覆写值由调用侧显式合入。
+- **内部配置事件** 若插件直接监听 Cordis 内部事件，`internal/config` 现在接收 `(fiber, next)`，通过 `next()` 获取候选配置。普通函数形式的 `internal/update` 监听器以 Fiber 为 `this`，接收 `(resolvedConfig, next)`，调用 `next()` 会重启该 Fiber。
+- **事件错误** `ctx.emit()` 跳过在分发中被移除的监听器，继续调用其余监听器，最后以 `AggregateError` 抛出同步异常。监听器返回的 Promise 若拒绝，由该监听器所在 Context 的 logger 记录。需要等待异步监听器时用 `await ctx.parallel(...)`。
+
+## 管理插件后台任务
+
+通过 `inject` 声明需要的服务。卸载时，Cordis 会等使用方完成清理再释放提供方的服务。宿主仍有清理期限，插件需要让自己的异步工作及时退出。
+
+如果可选外围插件启动失败，宿主在跳过它时会撤销该插件及其子插件注册的语音、背景音乐、玩家消息订阅和能力提供者。即使还有任务在收尾，也不能再用此前保存的注册函数添加服务。插件自己的文件、定时器等资源仍由插件通过 `ctx.effect` 清理。
+
+`ctx.fiber.signal` 在插件开始卸载时中止。`ctx.fiber.task()` 登记插件自己的异步任务，Fiber 等待这些任务结束后才释放 effect。只登记收到取消信号后能及时结束的有界任务。外部请求应传递调用方提供的 `signal` 并设置期限。关键初始化在插件的异步 `apply` 中显式等待，例如 `await ctx.effect(async () => …)`，让加载器收到初始化错误。
+
+世界事件订阅的 `open({ signal })` 会收到该订阅专用的信号。注销订阅、关闭世界或所属 Fiber 开始卸载都会取消它。处理器可以用它停止等待，单独注销订阅不会终止插件的其他任务。
+
+把下面的示例保存为 `delayed-notice.mjs` 并通过 Launcher 加载。定时器到期时输出完成消息。若先退出游戏，定时器收到取消信号后会提前结束。
+
+```js
+import { setTimeout as delay } from 'node:timers/promises'
+
+export const hostApi = '2.13'
+
+export default function delayedNotice(ctx) {
+  const { fiber } = ctx
+  const signal = fiber.signal
+  const task = fiber.task(async () => {
+    await delay(1000, undefined, { signal })
+    console.info('插件定时任务完成')
+  })
+  void task.catch(error => {
+    if (signal.aborted && error?.name === 'AbortError') return
+    console.error('插件定时任务失败', error)
+  })
+}
+```
 
 ## 替换角色调度器
 

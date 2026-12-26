@@ -13,7 +13,7 @@
     "./agents": "./src/agents/index.ts"
   },
   "dependencies": {
-    "@deepseek-ai/cordis": "4.0.1",
+    "@deepseek-ai/cordis": "4.3.0",
     "@perspectra/sdk": "workspace:*"
   },
   "devDependencies": {

@@ -1,4 +1,4 @@
-import { Context, type Fiber } from '@deepseek-ai/cordis'
+import { Context, normalizeServiceName, type Fiber } from '@deepseek-ai/cordis'
 import type { SeamProvider, WorldServices } from '@perspectra/sdk'
 
 const instanceScope = Symbol('harness-world.instance-scope')
@@ -199,6 +199,7 @@ class CordisWorldInstanceScope implements WorldInstanceScope {
     let notifyFiberDisposed = () => {}
     const fiber = parent.plugin(function worldInstanceScopePlugin(ctx) {
       mounted = ctx
+      // Observe disposal synchronously before Cordis aborts the Fiber signal.
       ctx.on('internal/plugin', disposedFiber => {
         if (disposedFiber === ctx.fiber && disposedFiber.uid === null) notifyFiberDisposed()
       })
@@ -229,7 +230,7 @@ class CordisWorldInstanceScope implements WorldInstanceScope {
   async open<T>(binding: string, provider: SeamProvider<T>, services: WorldServices, signal?: AbortSignal): Promise<T> {
     this.assertActive(signal)
     validateBinding(binding)
-    const reservation = this.#reserveBinding(binding)
+    const releaseReservation = this.#reserveBinding(binding)
     const operationSignal = signal === undefined ? this.signal : AbortSignal.any([this.signal, signal])
     const opening = (async () => {
       const resource = await provider.open(services, operationSignal)
@@ -246,9 +247,9 @@ class CordisWorldInstanceScope implements WorldInstanceScope {
       return resource
     })()
     try {
-      return await waitForAbort(opening, operationSignal, () => this.#releaseBindingReservation(binding, reservation))
+      return await waitForAbort(opening, operationSignal, releaseReservation)
     } finally {
-      this.#releaseBindingReservation(binding, reservation)
+      releaseReservation()
     }
   }
 
@@ -305,20 +306,23 @@ class CordisWorldInstanceScope implements WorldInstanceScope {
     if (this.#closePromise === undefined) this.#closePromise = cleanup.then(() => this.#report)
   }
 
-  #assertBindingAvailable(binding: string): void {
-    if (this.#reservedBindings.has(binding) || this.#resources.some(entry => entry.binding === binding))
+  #assertBindingAvailable(binding: string): string {
+    const serviceName = normalizeServiceName(binding)
+    if (
+      this.#reservedBindings.has(serviceName) ||
+      this.#resources.some(entry => normalizeServiceName(entry.binding) === serviceName)
+    )
       throw new Error(`binding is already owned: ${binding}`)
+    return serviceName
   }
 
-  #reserveBinding(binding: string): symbol {
-    this.#assertBindingAvailable(binding)
+  #reserveBinding(binding: string): () => void {
+    const serviceName = this.#assertBindingAvailable(binding)
     const reservation = Symbol(binding)
-    this.#reservedBindings.set(binding, reservation)
-    return reservation
-  }
-
-  #releaseBindingReservation(binding: string, reservation: symbol): void {
-    if (this.#reservedBindings.get(binding) === reservation) this.#reservedBindings.delete(binding)
+    this.#reservedBindings.set(serviceName, reservation)
+    return () => {
+      if (this.#reservedBindings.get(serviceName) === reservation) this.#reservedBindings.delete(serviceName)
+    }
   }
 
   #attachResource(binding: string, resource: unknown, close: () => Promise<void>): OwnedResource {

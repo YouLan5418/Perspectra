@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { randomBytes } from 'node:crypto'
 import { createChatServer } from '../support/fake-provider.ts'
-import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { AddressInfo } from 'node:net'
@@ -21,13 +21,26 @@ it('loads capability plugins through both source and bundled host entries and ex
   // Outside the repository, where a bare import finds no node_modules; it fails to apply on a second Cordis.
   const outside = await mkdtemp(join(tmpdir(), 'perspectra-plugin-entry-'))
   const outsidePlugin = join(outside, 'host-cordis.mjs')
+  const shutdownMarker = join(outside, 'shutdown.log')
   await writeFile(
     outsidePlugin,
     `import { Context, Service } from '@deepseek-ai/cordis'
+import { appendFileSync } from 'node:fs'
 export const hostApi = '2.0'
 class Marker extends Service { constructor(ctx) { super(ctx, 'marker') } }
-export default function (ctx) {
+export default async function (ctx) {
   if (!(ctx instanceof Context)) throw new Error('plugin received a second copy of Cordis')
+  const root = ctx[Context.root]
+  if (!(root instanceof Context) || root === ctx || root[Context.root] !== root)
+    throw new Error('plugin could not resolve its host root')
+  const signal = ctx.fiber.signal
+  if (!(signal instanceof AbortSignal) || signal.aborted)
+    throw new Error('plugin did not receive a live Fiber signal')
+  const result = await ctx.fiber.task(() => Promise.resolve('ready'))
+  if (result !== 'ready') throw new Error('plugin Fiber task did not complete')
+  ctx.effect(() => () => {
+    appendFileSync(new URL('./shutdown.log', import.meta.url), (signal.aborted ? 'aborted' : 'active') + '\\n')
+  })
   new Marker(ctx)
 }
 `,
@@ -202,6 +215,8 @@ export default function (ctx) {
           await exited
         }
       }
+      expect(child.exitCode, errors).toBe(0)
+      expect(await readFile(shutdownMarker, 'utf8')).toBe(layout === 'source' ? 'aborted\n' : 'aborted\naborted\n')
     }
   } finally {
     model.closeAllConnections()

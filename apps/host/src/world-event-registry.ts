@@ -1,5 +1,6 @@
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { worldEventType, type EventSubscription, type WorldEventsApi } from '@perspectra/sdk'
+import { assertRegistrationAllowed } from './peripheral-registration.ts'
 
 export interface WorldEventConsumer {
   readonly plugin: string
@@ -10,7 +11,7 @@ export interface WorldEventConsumer {
 interface Registration {
   ancestry: number[]
   subscription: EventSubscription
-  lifetime: AbortController
+  signal: AbortSignal
 }
 
 /** The plugin-facing service receives only subscribe. Cordis binds its method receiver to the caller. */
@@ -29,6 +30,7 @@ export function installWorldEventRegistry(root: Context) {
   const entries = new Set<Registration>()
   let sealed = false
   new WorldEventRegistry(root, (ctx, subscription) => {
+    assertRegistrationAllowed(ctx)
     if (sealed) throw new TypeError('worldEvents subscriptions must be installed during plugin startup')
     worldEventType(subscription.type)
     if (!['live', 'durable'].includes(subscription.mode) || typeof subscription.open !== 'function')
@@ -39,27 +41,32 @@ export function installWorldEventRegistry(root: Context) {
       ancestry.push(fiber.uid)
       fiber = fiber.parent.fiber
     }
+    const lifetime = new AbortController()
     const entry = {
       ancestry,
-      lifetime: new AbortController(),
+      // Cordis waits for plugin tasks before disposing effects. A task may itself wait for this signal.
+      signal: AbortSignal.any([ctx.fiber.signal, lifetime.signal]),
       subscription: Object.freeze({
         mode: subscription.mode,
         type: subscription.type,
         open: subscription.open.bind(subscription),
       }) as EventSubscription,
     }
-    entries.add(entry)
     const remove = () => {
       entries.delete(entry)
-      entry.lifetime.abort()
+      lifetime.abort()
     }
-    ctx.effect(() => remove)
+    ctx.effect(() => {
+      entries.add(entry)
+      return remove
+    })
     return remove
   })
   return (owners: ReadonlyMap<number, { id: string; allowed: boolean }>): WorldEventConsumer[] => {
     sealed = true
     const keys = new Set<string>()
-    return [...entries].map(entry => {
+    const active = [...entries].filter(entry => !entry.signal.aborted)
+    return active.map(entry => {
       const uid = entry.ancestry.find(id => owners.has(id))
       const owner = uid === undefined ? undefined : owners.get(uid)
       if (!owner?.allowed)
@@ -70,8 +77,8 @@ export function installWorldEventRegistry(root: Context) {
       return {
         plugin: owner.id,
         subscription: entry.subscription,
-        signal: entry.lifetime.signal,
-        active: () => entries.has(entry),
+        signal: entry.signal,
+        active: () => !entry.signal.aborted,
       }
     })
   }

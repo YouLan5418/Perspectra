@@ -103,6 +103,8 @@ export default function speechPlugin(ctx, config) {
 
 ## 装载、授权与退出
 
+外置插件通过宿主共用 `@deepseek-ai/cordis@4.3.0`。使用旧 Cordis 接口的插件请参照[已有插件迁移说明](guides/host-plugin-authoring.md#已有插件迁移到-cordis-430)。
+
 - [LauncherCore](../../apps/launcher/backend/core.ts)只保存和传递插件选择，不在启动器后端导入插件。每次启动用 `PERSPECTRA_HOST_PLUGINS` 覆盖传入当前保存的列表。
 - [游戏入口](../../apps/host/src/runtime/web-entry.ts)在创建世界运行时之前调用 [loadHostPlugins](../../apps/host/src/host-plugins.ts)。装载器创建独立 Context，注册 `frontendServices`、按世界绑定的 `capabilities` 和只读的 `playerFeed`，再按列表顺序 `ctx.plugin()`。只提供有限角色请求回调，没有挂载世界内核或存储写入，也不提供原始 Context。
 - 同时只允许一个合成服务与一个 BGM 服务，两者可以由同一个或不同插件注册。显式核心实现导入、版本、初始化或注册失败时停止启动；清单缺失时保守按必要实现处理。只有清单全部声明为 frontendServices／playerFeed／capabilities 的外围插件可以报告后跳过，再由包的必需能力检查决定能否打开世界。Cordis 撤销其 effect；宿主生成的错误不携带原生异常正文或 cause。导入／初始化默认期限为 10 秒，进程插件清理等待默认为 2 秒；同步可信代码仍不能被抢占。缺失必需能力沿用 MissingCapabilityError，不由默认填补掩盖。

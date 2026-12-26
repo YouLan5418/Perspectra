@@ -1,4 +1,4 @@
-import { Context, Service, type Fiber, type Plugin } from '@deepseek-ai/cordis'
+import { Context, Service, type Fiber, type FiberState, type Plugin } from '@deepseek-ai/cordis'
 import { pathToFileURL } from 'node:url'
 import {
   HOST_PLUGIN_FAILURE_TEXT,
@@ -16,6 +16,12 @@ import { readPluginManifest } from './plugin-manifest-file.ts'
 import type { FrontendHostServices } from '@perspectra/frontend'
 import { validBgmTrack, type FrontendBgmPlugin, type FrontendBgmService } from '@perspectra/frontend'
 import { HostCapabilities, type CapabilityCatalog, type CapabilityProvider } from './host-capabilities.ts'
+import {
+  assertRegistrationAllowed,
+  peripheralContext,
+  peripheralRegistration,
+  revokePeripheral,
+} from './peripheral-registration.ts'
 import { installOfficialBundle, type HostSeams } from './official-bundle.ts'
 import { installPluginResolver } from './plugin-resolve.ts'
 import {
@@ -61,8 +67,8 @@ import {
 
 import { installWorldEventRegistry, type WorldEventConsumer } from './world-event-registry.ts'
 
-// Cordis 4.0.1 exposes FiberState only as an ambient const enum in its declarations.
-const CORDIS_ACTIVE = 2
+// Cordis only exports this const enum in declarations. Check its value at compile time.
+const CORDIS_ACTIVE: FiberState.ACTIVE = 2
 
 // The SDK declares the services on Cordis' Context; the classes below must satisfy its interfaces.
 export type { PlayerFeedEvent, PlayerFeedLine }
@@ -103,7 +109,11 @@ export class PlayerFeed extends Service implements PlayerFeedApi {
   }
 
   /** Own the returned disposer with the subscribing plugin's ctx.effect(). */
-  readonly subscribe = (listener: (event: PlayerFeedEvent) => unknown): (() => void) => {
+  get subscribe() {
+    return peripheralRegistration(this.ctx, this.addListener)
+  }
+
+  private readonly addListener = (listener: (event: PlayerFeedEvent) => unknown): (() => void) => {
     if (this.#closed) throw new Error('宿主服务已关闭。')
     if (typeof listener !== 'function') throw new TypeError('订阅须提供监听函数。')
     this.#listeners.add(listener)
@@ -418,7 +428,11 @@ export class FrontendServices extends Service implements FrontendHostServices, F
   }
 
   /** Own the returned disposer with the registering plugin's ctx.effect(). */
-  readonly registerSpeech = (synthesize: SpeechSynthesizer): (() => void) => {
+  get registerSpeech() {
+    return peripheralRegistration(this.ctx, this.addSpeech)
+  }
+
+  private readonly addSpeech = (synthesize: SpeechSynthesizer): (() => void) => {
     if (this.#closed) throw new Error('宿主服务已关闭。')
     if (this.synthesizeSpeech) throw new Error('只能加载一个语音合成服务。')
     const lifetime = new AbortController()
@@ -439,7 +453,11 @@ export class FrontendServices extends Service implements FrontendHostServices, F
   }
 
   /** One curator owns the soundtrack; assets are made public by explicit registration. */
-  readonly registerBgm = (plugin: FrontendBgmPlugin): (() => void) => {
+  get registerBgm() {
+    return peripheralRegistration(this.ctx, this.addBgm)
+  }
+
+  private readonly addBgm = (plugin: FrontendBgmPlugin): (() => void) => {
     if (this.#closed) throw new Error('Host services are closed')
     if (this.bgm) throw new Error('Only one BGM service can be registered')
     if (
@@ -587,6 +605,7 @@ export async function loadHostPlugins(
   // keyed by the uid captured before awaiting the wrapper.
   const coreRegistrations = new Map<number, Set<CoreServiceName>>()
   const recordCoreRegistration: RecordCoreRegistration = (ctx, service) => {
+    assertRegistrationAllowed(ctx)
     let owner = ctx.fiber
     const visited = new Set<number>()
     while (owner.uid !== null && !visited.has(owner.uid)) {
@@ -649,7 +668,8 @@ export async function loadHostPlugins(
   ): Promise<void> => {
     if (fiber) {
       try {
-        await withinDeadline(fiber.dispose(), cleanupTimeoutMs, '外围插件清理超时。')
+        const revoked = revokePeripheral(fiber.ctx)
+        await withinDeadline(Promise.all([revoked, fiber.dispose()]), cleanupTimeoutMs, '外围插件清理超时。')
       } catch {
         console.error(`[宿主插件 ${id}] 清理未能在期限内完成。`)
       }
@@ -730,7 +750,8 @@ export async function loadHostPlugins(
       let fiber: (Fiber & PromiseLike<Fiber>) | undefined
       let fiberUid: number | undefined
       try {
-        fiber = root.plugin(module.default as Plugin, structuredClone(config))
+        const parent = optional ? peripheralContext(root) : root
+        fiber = parent.plugin(module.default as Plugin, structuredClone(config))
         fiberUid = fiber.uid ?? undefined
         if (fiberUid === undefined) throw new Error('插件实例未获得有效归属。')
         if (

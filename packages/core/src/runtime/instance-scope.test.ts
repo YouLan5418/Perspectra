@@ -149,6 +149,39 @@ describe('WorldInstanceScope', () => {
     await vi.waitFor(() => expect(report.timedOut).toContain('late.hanging'))
   })
 
+  it('rejects Cordis binding aliases before opening another provider', async () => {
+    const scope = await createWorldInstanceScope(new Context())
+    const original = { close: vi.fn() }
+    let completeOpen!: (value: typeof original) => void
+    const resource = new Promise<typeof original>(resolve => {
+      completeOpen = resolve
+    })
+    const opening = scope.open(
+      'alias.seam',
+      provider(() => resource),
+      services,
+    )
+    const conflictingOpen = vi.fn(async () => ({}))
+
+    await expect(scope.open('alias:seam', provider(conflictingOpen), services)).rejects.toThrow(
+      'binding is already owned: alias:seam',
+    )
+    expect(conflictingOpen).not.toHaveBeenCalled()
+
+    completeOpen(original)
+    await expect(opening).resolves.toBe(original)
+    expect(scope.resolve('alias.seam')).toBe(original)
+    expect(scope.resolve('alias:seam')).toBe(original)
+    await expect(scope.open('alias:seam', provider(conflictingOpen), services)).rejects.toThrow(
+      'binding is already owned: alias:seam',
+    )
+    expect(conflictingOpen).not.toHaveBeenCalled()
+
+    const report = await scope.close()
+    expect(report.closed).toEqual(['alias.seam'])
+    expect(original.close).toHaveBeenCalledOnce()
+  })
+
   it('keeps a later same-name reservation when the cancelled open finishes late', async () => {
     const scope = await createWorldInstanceScope(new Context(), { cleanupTimeoutMs: 10 })
     const firstController = new AbortController()
@@ -202,11 +235,12 @@ describe('WorldInstanceScope', () => {
     scope.own('fiber.owned', {}, close)
     const work = vi.fn(() => 'should not run')
 
-    await scope.context.fiber.dispose()
+    const disposing = scope.context.fiber.dispose()
     expect(scope.active).toBe(false)
     expect(scope.signal.aborted).toBe(true)
     expect(scope.resolve('fiber.owned')).toBeUndefined()
     expect(scope.context.get('fiber.owned')).toBeUndefined()
+    await disposing
     expect(close).toHaveBeenCalledOnce()
     await expect(scope.invoke(work)).rejects.toThrow('WorldInstanceScope is closed')
     expect(work).not.toHaveBeenCalled()

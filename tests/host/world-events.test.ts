@@ -14,10 +14,9 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { Context } from '@deepseek-ai/cordis'
-import { installWorldEventRegistry } from '../../apps/host/src/world-event-registry.ts'
 import { spawnSync } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { NoticeBoard } from '../../apps/host/src/runtime/notice-board.ts'
@@ -1980,15 +1979,27 @@ it('requires the actual subscribing plugin to declare the service, including nes
   const file = join(root, 'hidden.mjs')
   writeFileSync(
     file,
-    `export const hostApi='2.12'; export default ctx=>{
-    ctx.plugin(function child(c){c.worldEvents.subscribe({mode:'live',type:'power.outage@1',open:()=>()=>{}})})
-  }`,
+    `import { writeFileSync } from 'node:fs'
+    export const hostApi = '2.12'
+    export default async function (ctx) {
+      await ctx.plugin(function child(childCtx) {
+        childCtx.worldEvents.subscribe({ mode: 'live', type: 'power.outage@1', open: () => () => {} })
+        writeFileSync(new URL('./registered', import.meta.url), 'yes')
+      })
+    }`,
   )
   writeFileSync(
     join(root, 'hidden.plugin.json'),
     JSON.stringify({ id: 'hidden', name: 'hidden', version: '1', services: ['content'] }),
   )
-  await expect(loadHostPlugins([{ id: 'stage-cue', path: file, enabled: true, nativeAllowed: true }])).rejects.toThrow()
+  const loading = loadHostPlugins([{ id: 'stage-cue', path: file, enabled: true, nativeAllowed: true }]).then(
+    plugins => {
+      cleanup.push(() => plugins.close())
+      return plugins
+    },
+  )
+  await expect(loading).rejects.toMatchObject({ name: 'HostPluginLoadError', reason: 'apply' })
+  expect(readFileSync(join(root, 'registered'), 'utf8')).toBe('yes')
 })
 
 it.each(['dead', 'departed', 'incapacitated'])(
@@ -2073,37 +2084,83 @@ it('deduplicates overlapping witness predicates and rejects an undeclared state 
   )
 })
 
-it('seals startup registration and cancels an open handler when its fiber is disposed', async () => {
-  const root = new Context(),
-    bind = installWorldEventRegistry(root)
-  cleanup.push(() => root.fiber.dispose())
-  const receive = vi.fn()
-  let signal: AbortSignal | undefined
-  const sub = {
-    type,
-    mode: 'live' as const,
-    open(scope: { signal: AbortSignal }) {
-      signal = scope.signal
-      return receive
-    },
+it('seals startup and cancels a nested consumer without closing its parent or other consumers', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'world-event-child-'))
+  cleanup.push(() => rmSync(root, { recursive: true, force: true }))
+  const grants = ['stage-cue', 'story-a'].map(plugin => ({ plugin, type, mode: 'live' as const }))
+  function writeConsumer(id: string, entry: string) {
+    const path = join(root, id + '.mjs')
+    writeFileSync(
+      path,
+      `export const hostApi = '2.12'
+      export const received = []
+      export let signal
+      function subscribe(ctx) {
+        return ctx.worldEvents.subscribe({
+          type: ${JSON.stringify(type)}, mode: 'live',
+          open(scope) {
+            signal = scope.signal
+            return event => { received.push(event.occurrenceId) }
+          },
+        })
+      }
+      ${entry}`,
+    )
+    writeFileSync(
+      join(root, id + '.plugin.json'),
+      JSON.stringify({ id, name: id, version: '1', services: ['worldEvents'] }),
+    )
+    return { id: 'install-' + id, path, enabled: true, nativeAllowed: true }
   }
-  let late!: () => unknown
-  const fiber = root.plugin(ctx => {
-    ctx.worldEvents.subscribe(sub)
-    late = () => ctx.worldEvents.subscribe(sub)
-  })
-  await fiber
-  const consumers = bind(new Map([[fiber.uid!, { id: 'stage-cue', allowed: true }]]))
-  const [consumer] = consumers
-  expect(consumer!.active()).toBe(true)
-  expect(late).toThrow('during plugin startup')
+  const nestedSetting = writeConsumer(
+    'stage-cue',
+    `export let parentClosed = false
+    export let subscribeLate
+    let child
+    export async function disposeChild() { await child.dispose() }
+    export default async function (ctx) {
+      ctx.effect(() => () => { parentClosed = true })
+      child = ctx.plugin(childCtx => {
+        subscribe(childCtx)
+        subscribeLate = () => subscribe(childCtx)
+      })
+      await child
+    }`,
+  )
+  const otherSetting = writeConsumer('story-a', 'export default function (ctx) { subscribe(ctx) }')
+  const plugins = await loadHostPlugins(
+    [nestedSetting, otherSetting],
+    {},
+    {},
+    { gameplayIds: ['stage-cue', 'story-a'] },
+  )
+  cleanup.push(() => plugins.close())
+  const consumers = plugins.seams.worldEventConsumers!
+  expect(consumers.map(consumer => consumer.plugin)).toEqual(['stage-cue', 'story-a'])
+  const [nestedConsumer, otherConsumer] = consumers
+  expect(nestedConsumer!.active()).toBe(true)
+  expect(otherConsumer!.active()).toBe(true)
 
-  const f = await fixture(1, [{ id: 'second-outage', round: 2 }])
+  type ConsumerProbe = { received: string[]; signal: AbortSignal | undefined }
+  const nested = (await import(pathToFileURL(nestedSetting.path).href)) as ConsumerProbe & {
+    parentClosed: boolean
+    subscribeLate(): unknown
+    disposeChild(): Promise<void>
+  }
+  const other = (await import(pathToFileURL(otherSetting.path).href)) as ConsumerProbe
+  expect(nested.subscribeLate).toThrow('during plugin startup')
+
+  const f = await fixture(1, [{ id: 'second-outage', round: 2 }], false, undefined, false, undefined, pack => {
+    const file = join(pack, 'world-events.json')
+    const book = JSON.parse(readFileSync(file, 'utf8'))
+    book.grants.push(grants[1])
+    writeFileSync(file, JSON.stringify(book))
+  })
   const mounted = new WorldEventRuntime(
     new WorldStore(join(f.runtime.dataDirectory, 'world.sqlite')),
     f.runtime.address,
     'pack:multiple-activities',
-    { rules: [], grants: [{ plugin: 'stage-cue', type, mode: 'live' }] },
+    { rules: [], grants },
     consumers,
     undefined,
     new Set(),
@@ -2112,15 +2169,28 @@ it('seals startup registration and cancels an open handler when its fiber is dis
   mounted.select()
   await f.runtime.perform(wait)
   mounted.flushLive()
-  expect(receive).toHaveBeenCalledTimes(1)
-  expect(signal?.aborted).toBe(false)
 
-  await fiber.dispose()
-  expect(consumer!.active()).toBe(false)
-  expect(signal?.aborted).toBe(true)
+  expect(nested.signal?.aborted).toBe(false)
+  expect(other.signal?.aborted).toBe(false)
+  expect(nested.received).toEqual([expect.any(String)])
+  expect(other.received).toEqual(nested.received)
+
+  await nested.disposeChild()
+  expect(nestedConsumer!.active()).toBe(false)
+  expect(nested.signal?.aborted).toBe(true)
+  expect(nested.parentClosed).toBe(false)
+  expect(otherConsumer!.active()).toBe(true)
+  expect(other.signal?.aborted).toBe(false)
+
   await f.runtime.perform(wait)
   mounted.flushLive()
-  expect(receive).toHaveBeenCalledTimes(1)
+  expect(nested.received).toHaveLength(1)
+  expect(other.received).toHaveLength(2)
+  expect(other.received[1]).not.toBe(other.received[0])
+
+  await plugins.close()
+  expect(nested.parentClosed).toBe(true)
+  expect(other.signal?.aborted).toBe(true)
 })
 
 it('surfaces a failed committed-record verification without delivering an unverified envelope', async () => {

@@ -287,6 +287,83 @@ it('skips a failing plugin, unwinds only its own registrations and keeps the res
   expect(await readFile(join(file.root, 'disposed'), 'utf8')).toBe('yes')
 })
 
+it('revokes a skipped plugin and its child registrations even while a Cordis task delays cleanup', async () => {
+  captureConsole()
+  const healthy = await moduleFile(`
+    export let deliveries = 0
+    export default ctx => { ctx.effect(() => ctx.playerFeed.subscribe(() => { deliveries++ })) }
+  `)
+  await moduleManifest(healthy, ['playerFeed'])
+  const failed = await moduleFile(`
+    const gate = Promise.withResolvers()
+    export const release = gate.resolve
+    export let deliveries = 0, started = false, disposed = false
+    export let subscribe, registerScheduler, subscribeWorldEvents
+    export default async function(ctx) {
+      ctx.effect(() => ctx.frontendServices.registerSpeech(async () => ({
+        contentType: 'audio/wav', bytes: new Uint8Array([1])
+      })))
+      await ctx.plugin(child => {
+        child.effect(() => child.frontendServices.registerBgm({
+          tracks: [{ id: 'calm', title: 'Calm', contentType: 'audio/wav', bytes: new Uint8Array([1]) }],
+          selectTrack: () => 'calm'
+        }))
+        subscribe = child.playerFeed.subscribe
+        registerScheduler = () => child.scheduler.register({ id: 'late-core', version: '1', open: async () => ({}) })
+        subscribeWorldEvents = () => child.worldEvents.subscribe({
+          type: 'power.outage@1', mode: 'live', open: () => () => {}
+        })
+        child.effect(() => subscribe(() => { deliveries++ }))
+        child.effect(() => child.capabilities.register({ id: 'half-done', version: '1', methods: {
+          ping: { arguments: { type: 'object' }, result: { type: 'object' }, effect: 'read' } },
+          async open() { throw new Error('skipped provider must not open') }
+        }))
+      })
+      ctx.effect(() => () => { disposed = true })
+      void ctx.fiber.task(() => gate.promise)
+      started = true
+      throw new Error('failed after registration')
+    }`)
+  await moduleManifest(failed, ['frontendServices', 'playerFeed', 'capabilities'])
+  // Run after the skip, before the official bundle can occupy the scheduler slot.
+  const next = await moduleFile(`
+    import assert from 'node:assert/strict'
+    import { registerScheduler, subscribeWorldEvents } from ${JSON.stringify(pathToFileURL(failed.path).href)}
+    export default function() {
+      assert.throws(registerScheduler, /插件已跳过/)
+      assert.throws(subscribeWorldEvents, /插件已跳过/)
+    }`)
+  const fixture = await import(pathToFileURL(failed.path).href)
+  const peer = await import(pathToFileURL(healthy.path).href)
+  try {
+    const session = await loadHostPlugins(
+      [
+        { id: 'healthy', path: healthy.path, nativeAllowed: true, enabled: true },
+        { id: 'failed', path: failed.path, nativeAllowed: true, enabled: true },
+        { id: 'next', path: next.path, nativeAllowed: true, enabled: true },
+      ],
+      {},
+      {},
+      { initializationTimeoutMs: 300, cleanupTimeoutMs: 50 },
+    )
+    sessions.push(session)
+    expect(fixture.started).toBe(true)
+    expect(fixture.disposed).toBe(false)
+    expect(session.skipped).toEqual([{ id: 'failed', reason: 'apply' }])
+    expect(session.seams.scheduler.id).not.toBe('late-core')
+    expect(() => fixture.subscribe(() => {})).toThrow('插件已跳过')
+    session.playerFeed.publish([])
+    await new Promise(done => setImmediate(done))
+    expect(peer.deliveries).toBe(1)
+    expect(fixture.deliveries).toBe(0)
+    expect(session.services.synthesizeSpeech).toBeUndefined()
+    expect(session.services.bgm).toBeUndefined()
+    expect(session.capabilities.list()).toEqual([])
+  } finally {
+    fixture.release()
+  }
+})
+
 it('fails closed when a falsely peripheral plugin occupied a core seam before throwing', async () => {
   const file = await moduleFile(`export default function (ctx) {
     ctx.effect(() => ctx.scheduler.register({ id: 'hidden-core', version: '1.0.0', open: async () => ({
