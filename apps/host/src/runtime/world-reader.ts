@@ -46,22 +46,27 @@ export function createWorldReader(worldPath: string, address: WorldAddress) {
   }
 
   // Private Host/Core optimization. SDK readers keep their original full-prefix contract.
-  function sourceDelta(actor: CharacterId, through: number, after: number, epoch: number) {
+  function sourceDelta(actor: CharacterId, through: number, after: number, epoch: number, priorHash?: string) {
     return withStore(store => {
       const memory = new AuthorizedSourceStore(join(dirname(worldPath), 'memory.sqlite'), store)
       try {
         memory.synchronize(address, actor, through, 'authorized-sources')
         const current = memory.watermark(address, actor)!
-        const start = current.memoryEpoch === epoch && after <= through ? after : 0
+        const start =
+          current.memoryEpoch === epoch &&
+          after <= through &&
+          (priorHash === undefined || priorHash === store.eventHashAt(address, after))
+            ? after
+            : 0
         const sources = memory.sources(address, actor, through, start)
         const ticks = sources.length ? store.readEventTicks(address, through, start) : []
-        return { start, epoch: current.memoryEpoch, sources, ticks }
+        return { start, epoch: current.memoryEpoch, hash: store.eventHashAt(address, through)!, sources, ticks }
       } finally {
         memory.close()
       }
     })
   }
-  function sourceStatus(through?: number) {
+  function sourceStatus(through?: number, actor?: CharacterId) {
     return withStore(store => {
       const head = store.head(address)
       const epoch = store.runtimeEpoch(address)
@@ -71,7 +76,22 @@ export function createWorldReader(worldPath: string, address: WorldAddress) {
           : through === 0
             ? 'genesis'
             : store.readEventsRange(address, through - 1, through)[0]?.eventHash
-      return { epoch, hash, revoked: [...store.revokedSources(address)] }
+      return {
+        epoch,
+        hash,
+        revoked: [...store.revokedSources(address)],
+        headSeq: head.headSeq,
+        ...(actor === undefined
+          ? {}
+          : {
+              capturedThroughSeq: AuthorizedSourceStore.capturedThrough(
+                join(dirname(worldPath), 'memory.sqlite'),
+                store,
+                address,
+                actor,
+              ),
+            }),
+      }
     })
   }
   return { ...reader, sourceDelta, sourceStatus }

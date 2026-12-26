@@ -348,7 +348,7 @@ describe('optional web Core memory', () => {
       try {
         await builder.refresh([id], AbortSignal.timeout(5000), () => {})
         const archives = builder.snapshotArchives([id])
-        const rows = ((archives[id] as WorldJsonObject).archive as WorldJsonObject).sources as WorldJsonObject[]
+        const rows = ((archives[id] as WorldJsonObject).archive as WorldJsonObject).sources as Record<string, unknown>[]
         expect(rows.length).toBeGreaterThan(0)
         if (kind === 'partial-reported') {
           expect(rows.some(row => row.attribution !== undefined && Number(row.worldSeq) > first)).toBe(true)

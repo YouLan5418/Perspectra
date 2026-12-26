@@ -1,5 +1,6 @@
 import { publicationSegments, publicationSourceText } from '@perspectra/sdk/contracts'
-import type { DatabaseSync } from 'node:sqlite'
+import { DatabaseSync } from 'node:sqlite'
+import { existsSync } from 'node:fs'
 import {
   canonicalizeWorldJson,
   compareWorldText,
@@ -19,19 +20,44 @@ import {
   type WorldJsonObject,
   type WorldJsonValue,
 } from '@perspectra/sdk/contracts'
-import { openMemoryDatabase } from './memory-schema.ts'
+import { openMemoryDatabase, MEMORY_APPLICATION_ID, MEMORY_SCHEMA_VERSION } from './memory-schema.ts'
 import {
   CognitionProjectionRebuilder,
   CharacterViewBuilder,
   parseStoredExpressionSegments,
   parseWorldJson,
   rollbackAndThrow,
+  readPragmaInteger,
   type WorldStore,
   worldJsonText,
 } from '@perspectra/core/store'
 
 function namespace(address: WorldAddress, characterId: CharacterId): string {
   return `${worldAddressKey(address)}\u001f${characterId}`
+}
+
+function captureRow(db: DatabaseSync, address: WorldAddress, characterId: CharacterId) {
+  return db
+    .prepare(
+      `
+      SELECT verified_through_seq, captured_through_seq, memory_epoch, source_map_hash, captured_event_hash
+      FROM cognitive_memory_v2_namespaces WHERE namespace_key = ?
+    `,
+    )
+    .get(namespace(address, characterId)) as
+    | {
+        verified_through_seq: number
+        captured_through_seq: number
+        memory_epoch: number
+        source_map_hash: WorldHash
+        captured_event_hash: WorldHash | null
+      }
+    | undefined
+}
+function belongsToWorld(world: WorldStore, address: WorldAddress, row: NonNullable<ReturnType<typeof captureRow>>) {
+  return (
+    row.captured_through_seq === 0 || row.captured_event_hash === world.eventHashAt(address, row.captured_through_seq)
+  )
 }
 
 interface CognitiveSourceCandidate {
@@ -153,6 +179,24 @@ export class AuthorizedSourceStore {
     this.#db = openMemoryDatabase(path)
     this.#worldStore = worldStore
     this.#viewBuilder = new CharacterViewBuilder(worldStore)
+  }
+
+  /** An inspection cannot migrate a v9 file or trust a height unbound to this World. */
+  static capturedThrough(path: string, world: WorldStore, address: WorldAddress, characterId: CharacterId): number {
+    if (!existsSync(path)) return 0
+    const db = new DatabaseSync(path, { readOnly: true })
+    try {
+      const kind = readPragmaInteger(db, 'application_id'),
+        version = readPragmaInteger(db, 'user_version')
+      if (!kind && !version && !db.prepare('SELECT 1 FROM sqlite_schema LIMIT 1').get()) return 0
+      if (kind !== MEMORY_APPLICATION_ID) throw new Error('SQLite memory application_id mismatch')
+      if (version < 10) return 0
+      if (version > MEMORY_SCHEMA_VERSION) throw new Error('SQLite memory user_version mismatch')
+      const row = captureRow(db, address, characterId)
+      return row && belongsToWorld(world, address, row) ? row.captured_through_seq : 0
+    } finally {
+      db.close()
+    }
   }
 
   /** Recompute capture identities from stored content, including metadata, without changing the watermark. */
@@ -373,28 +417,9 @@ export class AuthorizedSourceStore {
     characterId: CharacterId,
     rebind: boolean,
   ): CognitiveMemoryWatermark | undefined {
-    const row = this.#db
-      .prepare(
-        `
-      SELECT verified_through_seq, captured_through_seq, memory_epoch, source_map_hash, captured_event_hash
-      FROM cognitive_memory_v2_namespaces WHERE namespace_key = ?
-    `,
-      )
-      .get(namespace(address, characterId)) as
-      | {
-          verified_through_seq: number
-          captured_through_seq: number
-          memory_epoch: number
-          source_map_hash: WorldHash
-          captured_event_hash: WorldHash | null
-        }
-      | undefined
+    const row = captureRow(this.#db, address, characterId)
     // Never expose unbound rows to a cached reader. Only a capture may discard and regenerate them.
-    if (
-      row &&
-      row.captured_through_seq > 0 &&
-      row.captured_event_hash !== this.#worldStore.eventHashAt(address, row.captured_through_seq)
-    ) {
+    if (row && !belongsToWorld(this.#worldStore, address, row)) {
       if (!rebind) return undefined
       this.#resetNamespace(address, characterId)
       return this.watermark(address, characterId)

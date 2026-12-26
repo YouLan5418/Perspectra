@@ -3510,10 +3510,10 @@ export class WorldHostCore implements HostRuntime {
         eventTicks: throughSeq => callback(() => reader.eventTicks(throughSeq)),
         ...(id === CORE_MEMORY_ID
           ? {
-              sourceStatus: (through?: number) =>
+              sourceStatus: (...args: Parameters<typeof reader.sourceStatus>) =>
                 callback(() => {
                   if (!this.#runtimeCurrent()) throw new Error('branch runtime expired')
-                  return reader.sourceStatus(through)
+                  return reader.sourceStatus(...args)
                 }),
               sourceDelta: (...args: Parameters<typeof reader.sourceDelta>) =>
                 callback(() => reader.sourceDelta(...args)),
