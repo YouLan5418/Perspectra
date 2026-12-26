@@ -2,6 +2,8 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
 import { basename, isAbsolute, relative, resolve, sep } from 'node:path'
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
+import { officialPolicies } from '../official-bundle.ts'
+import { loadReflectionConfig } from '../runtime/reflection-source.ts'
 import { loadAutonomySource, loadCommunicationSource } from '../runtime/gameplay-source.ts'
 import { lockedPackAsset } from '../runtime/pack-modules.ts'
 import { generatedActivity } from './activity-graph.ts'
@@ -215,10 +217,10 @@ export type FlowTrigger = {
   key?: string
   statusKey?: string
   to?: unknown
-  actors?: string[]
+  actors?: readonly string[] | 'present' | 'witnesses'
   definitionId?: string
   actionType?: string
-  channels?: string[]
+  channels?: readonly string[]
   minimumObservations?: number
 }
 type Schema = {
@@ -791,9 +793,19 @@ function scan(root: string, pack?: CompiledWorldPackV5) {
   const assets = new Set(pack ? pack.assets.map(asset => asset.path) : manifest.assetFiles)
   const enabled = (id: string) => !selected || !!plugins?.[id]
   const declared = (file: string) => !selected || assets.has(file)
+  // Keep an incomplete configuration visible as a diagnostic. Never substitute an old default file.
+  function configOrNote<T extends object>(file: string, loadConfig: () => T | undefined): T {
+    try {
+      return loadConfig() ?? ({} as T)
+    } catch (error) {
+      if (!(error instanceof SyntaxError || error instanceof TypeError)) throw error
+      notes.push(file + ' · ' + (error instanceof SyntaxError ? '无法解析 JSON' : error.message))
+      return {} as T
+    }
+  }
   const assetJson = <T extends object>(file: string): T => {
     if (!declared(file)) return {} as T
-    return pack ? (JSON.parse(lockedPackAsset(root, pack, file)) as T) : json<T>(file)
+    return pack ? configOrNote(file, () => JSON.parse(lockedPackAsset(root, pack, file)) as T) : json<T>(file)
   }
   const world =
     pack?.content.world ?? json<{ title?: string; description?: string }>(manifest.worldFile ?? 'world.json')
@@ -1100,11 +1112,15 @@ function scan(root: string, pack?: CompiledWorldPackV5) {
     }[]
   }
   const autonomy: FlowAutonomy = pack
-    ? ((loadAutonomySource(root, pack)?.config ?? {}) as FlowAutonomy)
+    ? configOrNote(autonomyFile, () => loadAutonomySource(root, pack)?.config as FlowAutonomy | undefined)
     : enabled('official-autonomy')
       ? assetJson(autonomyFile)
       : {}
-  const reflection = assetJson<{ triggers?: FlowTrigger[] }>('cognition-reflection.json')
+  const reflectionFile = 'cognition-reflection.json'
+  const reflection: { triggers?: readonly FlowTrigger[]; maxCallsPerCycle?: number } =
+    pack && declared(reflectionFile)
+      ? configOrNote(reflectionFile, () => loadReflectionConfig(root, pack, officialPolicies.parseReflectionConfig))
+      : assetJson(reflectionFile)
   const wakes = (autonomy.characters ?? []).flatMap(c =>
     (c.triggers ?? []).map((t, i) => ({ ...t, actor: c.characterId, index: i })),
   )
@@ -1369,10 +1385,14 @@ function scan(root: string, pack?: CompiledWorldPackV5) {
     pack?.content.presentation ??
     json<{ locale?: string; style?: string }>(manifest.presentationFiles?.[0] ?? 'presentation.json')
   type FlowCommunication = { medium?: string; contacts?: Table<string[]> }
+  const communicationFile = plugins?.['official-communication']?.config ?? 'communication.json'
   const communication: FlowCommunication = pack
-    ? ((loadCommunicationSource(root, pack)?.config ?? {}) as FlowCommunication)
+    ? configOrNote(
+        communicationFile,
+        () => loadCommunicationSource(root, pack)?.config as FlowCommunication | undefined,
+      )
     : enabled('official-communication')
-      ? assetJson(plugins?.['official-communication']?.config ?? 'communication.json')
+      ? assetJson(communicationFile)
       : {}
   const memory = {
     characters: pack
