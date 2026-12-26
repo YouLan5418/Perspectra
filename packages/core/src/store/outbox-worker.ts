@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { localProcessExited } from './local-process.ts'
 import { readOutboxPayload } from './outbox-payload.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import {
@@ -75,7 +76,7 @@ export class WorldOutbox {
     private readonly faultInjector?: FaultInjector,
     options: WorldOutboxOptions = {},
   ) {
-    this.#workerId = options.workerId ?? `outbox-worker:${randomUUID()}`
+    this.#workerId = options.workerId ?? `outbox-worker:local-v1:${process.pid}:${randomUUID()}`
     this.#claimTtlMs = options.claimTtlMs ?? 30_000
     this.#now = options.now ?? Date.now
     this.#createClaimToken = options.createClaimToken ?? randomUUID
@@ -84,6 +85,13 @@ export class WorldOutbox {
       throw new RangeError('claimTtlMs must be a positive safe integer')
     }
     this.#db = openWorldDatabase(path)
+    // Evaluate only unexpired in-flight candidates of the default local worker. Custom owners keep their TTL.
+    const local = options.workerId === undefined
+    this.#db.function('outbox_worker_exited', { directOnly: true }, owner => {
+      if (!local || typeof owner !== 'string') return 0
+      const match = /^outbox-worker:local-v1:([1-9]\d*):[0-9a-f-]{36}$/.exec(owner)
+      return localProcessExited(match?.[1]) ? 1 : 0
+    })
   }
 
   claimNext(address: WorldAddress): ClaimedOutboxDelivery | undefined {
@@ -95,10 +103,10 @@ export class WorldOutbox {
         .prepare(
           `
         SELECT o.delivery_id, o.session_id, o.payload_hash, o.payload_json, o.critical,
-          o.attempt_count, o.session_delivery_seq, o.first_attempt_at_ms
+          o.attempt_count, o.session_delivery_seq, o.first_attempt_at_ms, o.claim_token
         FROM outbox o
         WHERE o.address_key = ? AND ((o.delivery_status = 'pending' AND o.next_attempt_at_ms <= ?)
-          OR (o.delivery_status = 'inflight' AND (o.claim_token IS NULL OR o.claim_expires_at_ms <= ?)))
+          OR (o.delivery_status = 'inflight' AND (o.claim_token IS NULL OR o.claim_expires_at_ms <= ? OR outbox_worker_exited(o.claim_owner_id))))
           AND NOT EXISTS (
             SELECT 1 FROM outbox earlier
             WHERE earlier.address_key = o.address_key AND earlier.session_id = o.session_id
@@ -125,6 +133,7 @@ export class WorldOutbox {
             attempt_count: number
             session_delivery_seq: number | null
             first_attempt_at_ms: number | null
+            claim_token: string | null
           }
         | undefined
       if (row === undefined) {
@@ -158,14 +167,15 @@ export class WorldOutbox {
       const firstAttemptAtMs = row.first_attempt_at_ms ?? now
       const claimToken = `outbox-claim:${this.#createClaimToken()}`
       const claimExpiresAtMs = now + this.#claimTtlMs
-      this.#db
+      // The IMMEDIATE transaction selected an eligible row. Replace the exact previous claim only.
+      const updated = this.#db
         .prepare(
           `
         UPDATE outbox SET delivery_status = 'inflight', attempt_count = ?, first_attempt_at_ms = ?,
           session_delivery_seq = ?, last_error = NULL,
           claim_owner_id = ?, claim_token = ?, claim_expires_at_ms = ?
         WHERE address_key = ? AND delivery_id = ? AND ((delivery_status = 'pending' AND next_attempt_at_ms <= ?)
-          OR (delivery_status = 'inflight' AND (claim_token IS NULL OR claim_expires_at_ms <= ?)))
+          OR (delivery_status = 'inflight' AND claim_token IS ?))
       `,
         )
         .run(
@@ -178,8 +188,9 @@ export class WorldOutbox {
           addressKey,
           row.delivery_id,
           now,
-          now,
+          row.claim_token,
         )
+      if (updated.changes !== 1) throw new Error('Outbox claim changed before it could be replaced')
       this.#db.exec('COMMIT')
       return {
         address,

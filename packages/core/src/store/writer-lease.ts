@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { localProcessExited } from './local-process.ts'
 import { assertProtocolString, failWorld, worldAddressKey, type WorldAddress } from '@perspectra/sdk/contracts'
 import { openWorldDatabase } from './world-schema.ts'
 import { rollbackAndThrow } from './sqlite.ts'
@@ -11,15 +12,7 @@ function abandonedCoordinator(held: string, incoming: string): boolean {
   const match = /^([1-9]\d*):.+:instance:[0-9a-f-]{36}:branch:sha256:[0-9a-f]{64}$/.exec(
     held.slice(localCoordinator.length),
   )
-  if (!match) return false
-  const pid = Number(match[1])
-  if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) return false
-  try {
-    process.kill(pid, 0)
-    return false
-  } catch (error) {
-    return error instanceof Error && 'code' in error && error.code === 'ESRCH'
-  }
+  return localProcessExited(match?.[1])
 }
 
 export interface WriterLease {

@@ -198,6 +198,10 @@ it.each(['received', 'committed', 'outbox-claim', 'session-applied'] as const)(
       await exit
     }
     expect(f.speech()).toEqual(phase === 'received' ? [] : [text])
+    // Delivery follows the original response cycle. A cold open must never schedule that cycle again.
+    const beforeReopen = [...f.provider.calls]
+    if (phase === 'received' || phase === 'committed') expect(beforeReopen).toHaveLength(0)
+    else expect(beforeReopen.length).toBeGreaterThan(0)
     const interrupted = f.session()
     if (phase === 'session-applied') expect(interrupted).toHaveLength(before.length + 1)
     else expect(interrupted).toEqual(before)
@@ -213,8 +217,10 @@ it.each(['received', 'committed', 'outbox-claim', 'session-applied'] as const)(
     const again = await f.open()
     expect(assertSettled(f.root, f.address)).toEqual(settled)
     expect(f.session()).toEqual(delivered)
-    expect(f.provider.calls).toHaveLength(0)
+    expect(f.provider.calls).toEqual(beforeReopen)
     await again.submit(text, key)
+    expect(f.speech()).toEqual([text])
+    expect(f.session()).toEqual(delivered)
     await again.submit('重启后的新发言', 'next')
     expect(f.speech()).toEqual([text, '重启后的新发言'])
   },
