@@ -3892,9 +3892,7 @@ export class WorldHostCore implements HostRuntime {
     observers: readonly CharacterId[],
   ): void {
     const items = this.#visibleItems(events, observers)
-    const held = new Set(items.filter(item => item.where === 'held').map(item => item.id))
-    const custody = new Map<string, { seq: number; pickup: boolean }>()
-    const update = this.#readout.prepare(view, events, !held.size && !this.#llm.display)
+    const update = this.#readout.prepare(view, events, !this.#llm.display)
     const transcript = playerTranscript(
       update.view,
       this.#names,
@@ -3904,9 +3902,7 @@ export class WorldHostCore implements HostRuntime {
         locationNames: this.#locationNames,
         ...update.labels,
       },
-      (id, seq, pickup) => {
-        if (held.has(id) && seq > (custody.get(id)?.seq ?? -1)) custody.set(id, { seq, pickup })
-      },
+      update.onCustodyLine,
     )
     const lines = this.#withPauses(transcript, update.tail)
     this.#messages = this.#gameplay.communication
@@ -3920,8 +3916,8 @@ export class WorldHostCore implements HostRuntime {
       : []
     this.#transcript = update.publish(this.#transcript, lines)
     this.#items = items.map(item => {
-      const result = custody.get(item.id)
-      return result?.pickup ? { ...item, pickupResultSeq: result.seq } : item
+      const pickupResultSeq = item.where === 'held' ? update.pickupResultSeq(item.id) : undefined
+      return pickupResultSeq === undefined ? item : { ...item, pickupResultSeq }
     })
   }
 

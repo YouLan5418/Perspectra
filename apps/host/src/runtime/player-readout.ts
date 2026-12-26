@@ -19,6 +19,7 @@ type Prefix = {
   count: number
   receipts: Map<string, string>
   transitions: Set<string>
+  custody: Map<string, { seq: number; pickup: boolean }>
   generation: Generation
 }
 
@@ -85,6 +86,9 @@ export class PlayerReadout {
     const all = prior?.receipts ?? (tail === delta ? receipts : activityTransitionReceipts(events))
     if (prior) for (const [id, text] of receipts) all.set(id, text)
     const transitions = prior?.transitions ?? new Set<string>()
+    // Keep the latest visible transfer even if the player no longer holds that item.
+    // A rebuilt observation set discards these links together with the old transcript.
+    const custody: Prefix['custody'] = prior?.custody ?? new Map()
     const generation = prior?.generation ?? {}
     const append = !!prior
     return {
@@ -92,6 +96,13 @@ export class PlayerReadout {
       append,
       view: append ? { characterId: view.characterId, observations: added! } : view,
       labels: { activityTransitionReceipts: all, onTransition: (id: string) => transitions.add(id) },
+      onCustodyLine: (id: string, seq: number, pickup: boolean) => {
+        if (seq > (custody.get(id)?.seq ?? -1)) custody.set(id, { seq, pickup })
+      },
+      pickupResultSeq: (id: string) => {
+        const lastTransfer = custody.get(id)
+        return lastTransfer?.pickup ? lastTransfer.seq : undefined
+      },
       publish: (previous: Transcript, lines: Transcript) => {
         // Only Host-created rows can carry the append hint. Freeze nested expression segments as well.
         for (const line of lines) {
@@ -113,6 +124,7 @@ export class PlayerReadout {
             count: view.observations.length,
             receipts: all,
             transitions,
+            custody,
             generation,
           }
           generations.set(transcript, generation)
