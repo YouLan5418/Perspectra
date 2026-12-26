@@ -14,7 +14,7 @@ const view = (title: string): PlayerView => ({
 const flush = () => new Promise<void>(resolve => setImmediate(resolve))
 
 /** Exercise the generated shell and SDK. Only the browser transports and DOM are stand-ins. */
-async function stage(initial = view('初始')) {
+async function stage(initial = view('初始'), failure?: unknown) {
   const nodes = new Map<string, ReturnType<typeof makeNode>>()
   const makeNode = () => ({ dataset: {}, setAttribute() {}, onload() {}, contentWindow: {} })
   function node(id: string) {
@@ -43,7 +43,8 @@ async function stage(initial = view('初始')) {
         }),
       }
     if (url.endsWith('/view')) return { ok: true, json: () => get.promise }
-    if (url.endsWith('/action')) return { ok: true, json: () => action.promise }
+    if (url.endsWith('/action'))
+      return failure ? { ok: false, status: 500, json: () => failure } : { ok: true, json: () => action.promise }
     if (url.endsWith('/api/state')) return { ok: true, json: () => ({ transcript: [] }) }
     if (!url.includes('/init')) throw new Error(url)
     return {
@@ -79,7 +80,7 @@ async function stage(initial = view('初始')) {
       ready: Promise<unknown>
       subscribe(fn: (event: { type: string }) => void): void
       getView(): Promise<PlayerView>
-      speak(text: string): Promise<PlayerView>
+      speak(text: string, actionId?: string): Promise<PlayerView>
     },
   }
   runInNewContext(HOST_ACTIVITY_PAGE.match(/<script>([\s\S]+?)<\/script>/)![1]!, {
@@ -237,6 +238,12 @@ it('forwards an aligned SSE append without serializing the old transcript again'
   expect(s.ui.render.mock.calls.at(-1)?.[0].history).toEqual([first, second])
   expect(s.serialized).not.toContain('长记录')
   expect(raw.history).toEqual([first])
+})
+
+it('passes a nonretryable HTTP failure receipt through the shell and SDK', async () => {
+  const actionReceipt = { actionId: 'a:message', committed: true, steps: [{ kind: 'speech', status: 'committed' }] }
+  const s = await stage(view('初始'), { error: '确认前中断', retryable: false, actionReceipt })
+  await expect(s.api.speak('出发', 'a:message')).rejects.toMatchObject({ retryable: false, actionReceipt })
 })
 
 it('reconciles an HTTP baseline already containing the new row before forwarding the next stream append', async () => {
