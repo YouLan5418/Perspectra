@@ -108,6 +108,17 @@ it('sends each validated archive once across alternating roles and reloads a res
     expect(
       replies.every(reply => reply.deliveryTrace && !('baselineRetrieval' in reply) && !('admission' in reply)),
     ).toBe(true)
+    // A failed replacement must not displace the second role in just one of the processes.
+    const selected = archives[actors[0]!]!
+    const invalid = { ...selected, index: { ...selected.index, links: [['missing', 'other', 'semantic', 1, null]] } }
+    adapter.restoreArchives({ [actors[0]!]: invalid }, [actors[0]!])
+    await expect(project(actors[0]!)).rejects.toThrow('Invalid or foreign graph edge')
+    expect((await project(actors[1]!)).context.memories).toEqual([])
+    expect(send.mock.calls.at(-1)![0].input).not.toHaveProperty('index')
+    const thread = send.mock.contexts[send.mock.calls.findIndex(([frame]) => frame.type === 'run')] as Worker
+    await thread.terminate()
+    expect((await project(actors[1]!)).context.memories).toEqual([])
+    expect(send.mock.calls.filter(([frame]) => frame.type === 'run').at(-1)![0].input).toHaveProperty('index')
   } finally {
     send.mockRestore()
     await adapter.close()

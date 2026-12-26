@@ -5,6 +5,7 @@ import { assertCoreAssets, coreAssetDirectory, coreE5WorkerEntry, coreWorkerEntr
 import type { CoreRuntimeConfig } from './runtime.ts'
 import type { EmbeddingTarget } from './embedding.ts'
 import type { MemoryModel } from './utility.ts'
+import { recallSlots, recallSnapshot } from './recall-transfer.ts'
 
 export type CoreRunner = (
   input: WorldJsonObject,
@@ -91,13 +92,15 @@ export function coreRunner(environment: NodeJS.ProcessEnv = {}, options: CoreWor
   }
 }
 
-/** A lazy, reusable Core thread for recalls; every request carries its own authorized snapshot. */
+/** A lazy, reusable Core thread. A new worker always starts with empty slots. */
 export function createCoreWorker(environment: NodeJS.ProcessEnv = {}, options: CoreWorkerOptions = {}) {
   const config = { ...runtimeConfig(environment), ...(options.embedding && { embedding: options.embedding }) },
     entry = options.entry ?? coreWorkerEntry(),
     buildTimeoutMs = positiveTimeout(options.buildTimeoutMs, 600_000, 'build timeout'),
     recallTimeoutMs = positiveTimeout(options.recallTimeoutMs, 120_000, 'recall timeout'),
     closeGraceMs = positiveTimeout(options.closeGraceMs, 400, 'close grace')
+  const installed: WorldJsonObject[] = []
+  let replacement = 0
   let worker: Worker | undefined,
     pending:
       | {
@@ -159,6 +162,8 @@ export function createCoreWorker(environment: NodeJS.ProcessEnv = {}, options: C
       env: {},
       execArgv: workerExecArgv(entry),
     })
+    installed.length = 0
+    replacement = 0
     worker = current
     current.on('message', (value: unknown) => {
       if (value !== null && typeof value === 'object' && (value as WorkerReply).type === 'closed') {
@@ -219,10 +224,31 @@ export function createCoreWorker(environment: NodeJS.ProcessEnv = {}, options: C
         },
         abort = () => terminate(abortError('Core 记忆处理已取消。')),
         timer = setTimeout(() => terminate(new Error('Core 记忆处理超时。')), timeout)
-      pending = { id, resolve: resolveResult, reject: rejectResult, cleanup }
+      const file = options.entry === undefined ? recallSnapshot(input) : undefined
+      const hit = file ? installed.indexOf(file) : -1
+      const slot = hit >= 0 ? hit : replacement
+      // At most one request runs at once. Publish the new slot only on a
+      // successful reply so cancellation or a rejected archive cannot desync it.
+      pending = {
+        id,
+        resolve: result => {
+          if (file && hit < 0) {
+            installed[slot] = file
+            replacement = (slot + 1) % recallSlots
+          }
+          resolveResult(result)
+        },
+        reject: rejectResult,
+        cleanup,
+      }
       signal.addEventListener('abort', abort, { once: true })
       try {
-        current.postMessage({ type: 'run', id, input })
+        const payload = { ...input }
+        if (hit >= 0) {
+          delete payload.archive
+          delete payload.index
+        }
+        current.postMessage({ type: 'run', id, input: payload, ...(file && { slot }) })
       } catch {
         terminate(new Error('Core 记忆请求发送失败。'))
       }
@@ -232,6 +258,7 @@ export function createCoreWorker(environment: NodeJS.ProcessEnv = {}, options: C
   return {
     run,
     async close(): Promise<void> {
+      installed.length = 0
       if (closed) {
         if (stopping) await stopping
         return

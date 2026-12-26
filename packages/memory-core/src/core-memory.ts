@@ -21,6 +21,7 @@ import type { WorldReader } from '@perspectra/sdk'
 import type { MemoryRequest } from '@perspectra/sdk'
 import { identityEntry } from './alias-history.ts'
 import type { CoreRunner } from './node/worker-client.ts'
+import { recallInput } from './node/recall-transfer.ts'
 
 function appendTrace(path: string, line: string) {
   const limit = 4 * 1024 * 1024
@@ -501,16 +502,13 @@ export class CoreMemoryAdapter {
         },
       }
       result = await (this.#runFor?.(actor)?.recall ?? this.run)(
-        {
-          operation: 'recall',
-          archive: cached.archive!,
-          index: cached.index!,
+        recallInput(cached, {
           request: queryRequest,
           tick: snapshot.tick,
           observations: true,
           deliveryMode: 'minimal',
           deliveryBudget: this.deliveryBudget,
-        },
+        }),
         signal,
         checkSources,
       )

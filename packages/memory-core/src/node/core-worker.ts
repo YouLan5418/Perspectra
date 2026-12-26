@@ -1,9 +1,11 @@
 /** Core CPU and request worker. Only the model-specific config crosses into this thread. */
 import { parentPort, workerData } from 'node:worker_threads'
+import { recallSlots } from './recall-transfer.ts'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { createCoreRuntime, type CoreRuntimeConfig } from './runtime.ts'
 
 if (!parentPort) throw new Error('Core worker requires a parent thread')
+const snapshots = new Map<number, WorldJsonObject>()
 const port = parentPort,
   runtime = createCoreRuntime((workerData as { runtimeConfig: CoreRuntimeConfig }).runtimeConfig),
   controllers = new Map<number, AbortController>()
@@ -12,7 +14,7 @@ let running = false,
 
 port.on('message', async (message: unknown) => {
   if (message === null || typeof message !== 'object') return
-  const request = message as { type?: string; id?: number; input?: WorldJsonObject }
+  const request = message as { type?: string; id?: number; input?: WorldJsonObject; slot?: number }
   if (request.type === 'abort' && Number.isSafeInteger(request.id)) {
     controllers.get(request.id!)?.abort(new Error('Core request cancelled'))
     return
@@ -36,8 +38,27 @@ port.on('message', async (message: unknown) => {
   const controller = new AbortController()
   controllers.set(id, controller)
   try {
-    const result = await runtime.run(request.input, controller.signal)
-    if (!controller.signal.aborted) port.postMessage({ type: 'result', id, result })
+    const { slot, input } = request
+    let pair: WorldJsonObject | undefined
+    if (slot !== undefined) {
+      if (input.operation !== 'recall' || !Number.isSafeInteger(slot) || slot < 0 || slot >= recallSlots)
+        throw new Error('Invalid recall slot')
+      pair =
+        input.archive !== undefined && input.index !== undefined
+          ? { archive: input.archive, index: input.index }
+          : snapshots.get(slot)
+      if (!pair) throw new Error('Missing recall snapshot')
+    }
+    // Runtime still verifies the archive, actor, scope and evidence for each request.
+    const result = await runtime.run(pair ? { ...input, ...pair } : input, controller.signal)
+    if (!controller.signal.aborted) {
+      port.postMessage({
+        type: 'result',
+        id,
+        result: pair ? { delivery: result.delivery, deliveryTrace: result.deliveryTrace } : result,
+      })
+      if (slot !== undefined && pair) snapshots.set(slot, pair)
+    }
   } catch (error) {
     if (!controller.signal.aborted)
       port.postMessage({
