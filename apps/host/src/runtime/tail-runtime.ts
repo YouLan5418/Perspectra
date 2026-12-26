@@ -2,6 +2,7 @@ import { boardCommand, type BoardOperation } from './notice-commission.ts'
 import type { NoticeRegistration } from './notice-registration.ts'
 import { readPacingPreference } from './pacing-preference.ts'
 import { tailRuntimeIdentity } from '../tail-runtime-identity.ts'
+import { tailEnvironmentIdentity } from './tail-environment-identity.ts'
 import { randomUUID } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import { realpathSync } from 'node:fs'
@@ -18,8 +19,7 @@ import {
   type TailRecord,
   type TailSelection,
 } from '../tail-storage.ts'
-import { canonicalizeWorldJson, interactionPackageDescription, type WorldJsonObject } from '@perspectra/sdk/contracts'
-import type { SeamProvider } from '@perspectra/sdk'
+import { interactionPackageDescription, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { loadPackContent } from './pack-content.ts'
 import {
@@ -33,13 +33,10 @@ import {
 } from './http-server.ts'
 import type { WorldHostOptions, WorldHostCore } from './world-runtime.ts'
 import { ExternalTurnNotAdmitted, type ExternalCharacterControl } from './external-character-control.ts'
-import type { RuntimeModel, RuntimeRole } from '../model-connections.ts'
 import type { ActivityRequest } from '@perspectra/sdk/contracts'
 
 type Factory = (options: WorldHostOptions) => Promise<WorldHostCore>
 
-// Bump when executable rules/context interpretation change incompatibly. Pack lock already covers declared script bytes.
-const runtimeRevision = 'tail-round-2026-10-08/v1'
 const loadedRuntimeIdentity = tailRuntimeIdentity()
 
 /** Small session owner around the existing executor; candidate databases are never served before selection. */
@@ -394,69 +391,20 @@ export class TailRoundRuntime {
     this.#runtime.setTailAnchored(!!previous.tail)
   }
   async #environment(): Promise<string> {
-    const pack = await compileWorldPackSource(
-      resolve(this.options.packPath),
-      this.options.composition!.interactionPackages.map(interactionPackageDescription),
-    )
+    const { interactionPackages, mechanisms } = this.options.composition!
+    const path = resolve(this.options.packPath)
+    const pack = (await compileWorldPackSource(
+      path,
+      interactionPackages.map(interactionPackageDescription),
+    )) as CompiledWorldPackV5
     if (pack.packHash !== this.#runtime.packHash) throw new TypeError('世界包环境已改变，请结束并重新启动。')
     if (tailRuntimeIdentity() !== loadedRuntimeIdentity) throw new TypeError('运行代码已改变，请结束并重新启动。')
-    // Call targets without their keys: a key change is not an environment change, a target change is.
-    const target = ({ apiKey: _key, ...rest }: RuntimeModel) => rest
-    const role = (r: RuntimeRole) => ({ decision: target(r.decision), memory: target(r.memory) })
-    const provider = (value: SeamProvider<unknown> | undefined) =>
-      value
-        ? {
-            id: value.id,
-            version: value.version,
-            identity:
-              value.identity === undefined ? null : Buffer.from(canonicalizeWorldJson(value.identity)).toString('utf8'),
-          }
-        : null
-    const content = loadPackContent(
-      resolve(this.options.packPath),
-      pack as CompiledWorldPackV5,
-      this.options.composition!.mechanisms.content,
-      this.options.composition!.mechanisms.packPlugins,
-    )
-    const gameplayDigests = content?.hashes ?? null
-    content?.close()
-    return JSON.stringify({
-      runtimeRevision,
-      executable: loadedRuntimeIdentity,
-      packHash: pack.packHash,
-      assets: pack.assets,
-      interaction: this.options.composition!.interactionPackages.map(interactionPackageDescription),
-      models: {
-        default: role(this.options.models.default),
-        characters: Object.fromEntries(Object.entries(this.options.models.characters).map(([id, r]) => [id, role(r)])),
-      },
-      preset: this.options.preset ?? {},
-      presetMapping: this.options.presetMapping ?? {},
-      serialScheduling: !!this.options.serialScheduling,
-      stagedAutonomy: !!this.options.stagedAutonomy,
-      ...(this.options.habitExecution ? { habitExecution: this.options.habitExecution.lowRiskInteractions ?? [] } : {}),
-      continueAfterPublish: !!this.options.continueAfterPublish,
-      beforeActionExpression: !!this.options.beforeActionExpression,
-      ...(this.options.recentExecutionEvidence ? { recentExecutionEvidence: true } : {}),
-      playSettings: this.options.playSettings ?? null,
-      tuning: this.options.tuning ?? null,
-      schedulerProvider: provider(this.options.plugins?.scheduler),
-      knowledgeProvider: provider(this.options.plugins?.knowledge),
-      statusProvider: provider(this.options.plugins?.status),
-      activitiesProvider: provider(this.options.plugins?.activities),
-      communicationProvider: provider(this.options.plugins?.communication),
-      autonomyProvider: provider(this.options.plugins?.autonomy),
-      pacingProvider: provider(this.options.plugins?.pacing),
-      diceProvider: provider(this.options.plugins?.dice),
-      characterLoopProvider: provider(this.options.plugins?.characterLoop),
-      memoryProvider: provider(this.options.plugins?.memory),
-      llmProvider: provider(this.options.plugins?.llm),
-      llmTransportProvider: provider(this.options.plugins?.llmTransport),
-      decisionOrder: this.options.plugins?.decisionOrder ?? null,
-      decisionProviders: (this.options.plugins?.decisions ?? []).map(provider),
-      ruleProviders: (this.options.plugins?.rules ?? []).map(provider),
-      gameplayDigests,
-    })
+    const content = loadPackContent(path, pack, mechanisms.content, mechanisms.packPlugins)
+    try {
+      return tailEnvironmentIdentity(this.options, pack, content, loadedRuntimeIdentity)
+    } finally {
+      content?.close()
+    }
   }
   async #run(input: TailRecord['input'], idempotencyKey?: string, onCommitted?: () => void): Promise<HostState> {
     this.#begin()

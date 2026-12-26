@@ -1,4 +1,4 @@
-import type { CharacterId, WorldJsonObject } from '@perspectra/sdk/contracts'
+import { hashWorldJson, type CharacterId, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import type { MemoryRequest } from '@perspectra/sdk'
 import type { MemoryInstance, SeamProvider } from '@perspectra/sdk'
 import { CoreMemoryAdapter, type MemoryBuildOptions, type MemoryContextBudget } from './core-memory.ts'
@@ -35,6 +35,46 @@ export interface CoreProviderOptions {
   readonly contextBudget?: MemoryContextBudget
 }
 
+/** A provider can use different models and budgets from the Host's defaults.
+ * Keep endpoints private and never include connection keys, even as hash inputs. */
+function memoryIdentity({
+  models,
+  embedding,
+  settings,
+  contextBudget,
+  buildConcurrency,
+}: CoreProviderOptions): WorldJsonObject {
+  const target = ({ protocol, endpoint, model }: MemoryModel) => ({ protocol, endpoint, model })
+  const budget = contextBudget ?? {
+    triggerTokens: settings.memoryTriggerTokens,
+    compactTokens: settings.memoryCompactTokens,
+    minimumRecentTokens: settings.memoryRecentTokens,
+  }
+  return {
+    memoryContextBudget: { ...budget, minimumRecentTokens: budget.minimumRecentTokens ?? 16_000 },
+    maxItems: settings.memoryMaxItems,
+    maxJsonChars: settings.memoryMaxJsonChars,
+    roleConcurrency: buildConcurrency?.roleConcurrency ?? 2,
+    retainConcurrency: buildConcurrency?.retainConcurrency ?? 2,
+    models: hashWorldJson('core-memory/models', {
+      default: target(models.default.memory),
+      characters: Object.fromEntries(Object.entries(models.characters).map(([id, role]) => [id, target(role.memory)])),
+    }),
+    embedding: embedding
+      ? hashWorldJson('core-memory/embedding', {
+          provider:
+            typeof embedding.provider === 'string'
+              ? embedding.provider
+              : { endpoint: embedding.provider.endpoint, model: embedding.provider.model },
+          // World JSON accepts only integer numbers. Preserve fractional similarity thresholds exactly.
+          parameters: Object.fromEntries(
+            Object.entries(embedding.parameters).map(([name, value]) => [name, String(value)]),
+          ),
+        })
+      : null,
+  }
+}
+
 /** Long-term memory that distills each character's authorized experience through the Node Core. */
 export function coreMemoryProvider(options: CoreProviderOptions): SeamProvider<MemoryInstance> {
   // The default runners use Node worker threads; injected runners (tests, studies) bring their own. Check
@@ -44,7 +84,7 @@ export function coreMemoryProvider(options: CoreProviderOptions): SeamProvider<M
   return {
     id: CORE_MEMORY_ID,
     version: '1.0.0',
-    identity: { memoryContextBudget: (options.contextBudget ?? null) as WorldJsonObject | null },
+    identity: memoryIdentity(options),
     open: async world => {
       const { settings } = options
       const groups = coreRunnerGroups(world.instanceDirectory, options.runners, options.embedding)
