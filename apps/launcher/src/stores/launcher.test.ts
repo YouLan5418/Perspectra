@@ -792,3 +792,35 @@ it.each(['remove', 'path', 'id', 'replace'])(
     expect(store.pluginSecretsStored.tts).toBeUndefined()
   },
 )
+
+it('A35 ignores an old plugin status reply after a path change', async () => {
+  const store = useLauncherStore()
+  const plugin = { id: 'tts', path: 'D:/plugins/tts.mjs', nativeAllowed: true, enabled: true }
+  bridge.request.mockResolvedValue({ ...snapshot(), preferences: { hostPlugins: [plugin] } })
+  await store.initialize()
+  store.resetPreferencesDraft()
+  const reply = Promise.withResolvers<string[]>()
+  bridge.secretStatus.mockReturnValue(reply.promise)
+  const saved = store.refreshPluginSecrets('tts', ['apiKey'])
+  store.preferencesDraft.hostPlugins[0]!.path = 'D:/plugins/new.mjs'
+  reply.resolve(['apiKey'])
+  await saved
+  expect(store.pluginSecretsStored.tts).toBeUndefined()
+})
+
+it('A35 only writes fields captured for the plugin path actually submitted', async () => {
+  const store = useLauncherStore()
+  await store.initialize()
+  store.resetPreferencesDraft()
+  const plugin = { id: 'tts', path: 'D:/plugins/tts.mjs', nativeAllowed: true, enabled: true }
+  store.preferencesDraft.hostPlugins.push(plugin)
+  store.pluginSecretDrafts.tts = { apiKey: 'fixture-old' }
+  const reply = Promise.withResolvers<unknown>()
+  bridge.request.mockReturnValue(reply.promise)
+  const saving = store.applyPreferences()
+  store.preferencesDraft.hostPlugins[0]!.path = 'D:/plugins/new.mjs'
+  store.pluginSecretDrafts.tts = { apiKey: 'fixture-new' }
+  reply.resolve({ ...snapshot(), preferences: { hostPlugins: [{ ...plugin, path: 'D:/plugins/tts.mjs' }] } })
+  expect(await saving).toBe(true)
+  expect(bridge.setSecret).not.toHaveBeenCalled()
+})
