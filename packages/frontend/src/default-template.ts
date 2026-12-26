@@ -243,7 +243,7 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
      const restore=stageReadingKey!==null&&root.contains(document.activeElement);
      if(stageReadingKey!==null){activityStage.clear();stageReadingKey=null}
      try{
-       const phase=pending&&!posting?'unconfirmed':['expired','rejected'].includes(requestIssue?.kind)?'error':latest.status==='busy'?(latest.responders?.length?'responding':'processing'):posting?'submitting':latest.status==='error'?'error':'ready';
+       const phase=pending&&!posting?'unconfirmed':['expired','rejected','partial'].includes(requestIssue?.kind)?'error':latest.status==='busy'?(latest.responders?.length?'responding':'processing'):posting?'submitting':latest.status==='error'?'error':'ready';
        const resources=stagePresentation?(latest.statusBar||[]).filter(row=>row.self&&row.current&&stagePresentation.selfStatusKeys.includes(row.key)):[];
        const presentation=stagePresentation?{
          phase,resources:resources.map(row=>row.label+' '+(row.valueText??String(row.value))),
@@ -483,7 +483,11 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
  history.onscroll=chatScroll.onscroll=event=>{if(event.target===scrollSurface())node('latest').hidden=nearBottom(event.target)};
  node('latest').onclick=bottom;
  ${GAMEPLAY_WIDGETS}
- function committedInput(view,request){return !!request&&view.inputProgress?.committed===true&&view.inputProgress.actionId===request.actionId}
+ function committedInput(view,request){
+   if(!request||view.inputProgress?.committed!==true||view.inputProgress.actionId!==request.actionId)return false;
+   if(!view.actionReceipt)return !request.payload?.say;
+   return classifyReply(request.method,view,undefined,request.actionId).kind==='acknowledged';
+ }
  function render(view){
    renderPluginControls(view);
    waitOption=view.actions.find(option=>option.id==='wait');
@@ -1127,6 +1131,8 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    if(text&&successFeedback.announce(receiptId))node('success-announcement').textContent=text;
  }
  function requestCopy(issue){
+   if(issue.kind==='partial')return ['部分已提交',issue.reason];
+   if(issue.kind==='unknown'&&issue.reason)return ['结果未确认',issue.reason];
    if(issue.kind==='unknown'&&issue.checked==='pending')return ['仍在处理','主机还在处理原操作。稍后可再检查结果。'];
    if(issue.kind==='unknown'&&issue.checked==='unmatched')return ['结果未确认','当前记录无法确认这次操作。请先核对记录，再选择继续游戏。'];
    if(issue.kind==='unknown'&&issue.request.battleCommitted)return ['结算结果未确认','主机已确认提交这次出招。请勿重发，可只读检查结果。'];
@@ -1150,7 +1156,7 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    check.hidden=issue.kind!=='unknown';
    check.disabled=checking;
    check.textContent=checking?'正在检查…':'检查结果';
-   const withDraft=!!requestLine(issue.request);
+   const withDraft=!issue.speechCommitted&&!!requestLine(issue.request);
    review.hidden=issue.kind==='confirmed'||(issue.kind==='unknown'&&(!withDraft||!node('composer').hidden));
    review.textContent=withDraft?(issue.kind==='unknown'?'查看草稿':'核对草稿'):'重新选择';
    if(!withDraft&&['regenerate','selectCandidate'].includes(issue.request.method))review.textContent='返回阅读';
@@ -1163,7 +1169,11 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    const wasUnknown=requestIssue?.kind==='unknown';
    pending=null;posting=false;
    requestIssue=wasUnknown?{kind:'confirmed',request}:null;
-   const line=requestLine(request);
+   clearSubmittedDraft(request,true,true);
+   if(openingHalted&&!wasUnknown)resumeOpening();
+ }
+ function clearSubmittedDraft(request,speech,action){
+   const line=speech&&requestLine(request);
    if(line&&request.index){
      if(node('index-text').value.trim()===line.text)node('index-text').value='';
      node('index-talk').open=false;
@@ -1173,11 +1183,13 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
      if(!(node('input').value||node('narration').value))composerExpanded=false;
    }
    const message=node('message-text');
-   if(request.message&&message.value.trim()===request.payload.arguments?.text)message.value='';
+   if(action&&request.message&&message.value.trim()===request.payload.arguments?.text)message.value='';
    if(request.method==='perform'&&attached?.option.id===request.payload.optionId)detach();
-   if(openingHalted&&!wasUnknown)resumeOpening();
  }
  function setRequestIssue(request,outcome){
+   if(outcome.kind==='confirmed'){
+     finishRequest(request);requestIssue={kind:'confirmed',request};return;
+   }
    posting=false;
    if(outcome.kind!=='unknown')pending=null;
    if(outcome.kind==='expired'){
@@ -1185,6 +1197,7 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
      else expiredTail=request.payload.tailId;
    }
    requestIssue={...outcome,request};
+   if(outcome.speechCommitted||outcome.actionCommitted)clearSubmittedDraft(request,outcome.speechCommitted,outcome.actionCommitted);
    node('notice').textContent='';
    if(openingSeen)haltOpening();
  }
@@ -1200,8 +1213,8 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    const version=++requestVersion;
    posting=true;controls();
    let outcome,reply;
-   try{reply=await api.request(request.method,request.payload,request.actionId);outcome=classifyReply(request.method,reply)}
-   catch(error){outcome=classifyReply(request.method,undefined,error||{})}
+   try{reply=await api.request(request.method,request.payload,request.actionId);outcome=classifyReply(request.method,reply,undefined,request.actionId)}
+   catch(error){outcome=classifyReply(request.method,undefined,error||{},request.actionId)}
    if(request.battleSkill&&outcome.kind==='acknowledged'){
      if(committedInput(reply,request))request.battleCommitted=true;
      if(reply.activityStage?.activityId===request.battleSkill.id&&reply.activityStage.revision===request.battleSkill.revision)outcome={kind:'unknown'};
@@ -1232,10 +1245,10 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
      if(pending!==request||requestIssue?.kind!=='unknown')return;
      if(!result||!refreshed){requestIssue.checked='unreachable';return}
      if(result.state==='pending'){requestIssue.checked='pending';return}
-     const outcome=classifyReply(request.method,result.reply,result.failure);
-     if(outcome.kind==='acknowledged'||(outcome.kind==='unknown'&&result.committed)){finishRequest(request);return}
-     if(outcome.kind==='expired'||outcome.kind==='rejected'){setRequestIssue(request,outcome);return}
-     requestIssue.checked='unmatched';
+     const outcome=classifyReply(request.method,result.reply,result.failure,request.actionId,result);
+     if(outcome.kind==='acknowledged'||(!result.steps&&outcome.kind==='unknown'&&result.committed)){finishRequest(request);return}
+     if(outcome.kind!=='unknown'||result.steps)setRequestIssue(request,outcome);
+     if(outcome.kind==='unknown')requestIssue.checked='unmatched';
    }finally{
      checking=false;controls();
      if(restore&&(document.activeElement===document.body||document.activeElement===button)){
@@ -1251,7 +1264,7 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    if(request.index&&request.method==='speak'){
      drawer('action-panel');node('index-talk').open=true;controls();(node('index-text').hidden?node('index-choices'):node('index-text')).focus();return;
    }
-   if(requestLine(request)){
+   if(!issue.speechCommitted&&requestLine(request)){
      if(issue.kind==='expired'&&attached)detach();
      drawer(null);composerExpanded=true;activityOpen=false;controls();node('input').focus({preventScroll:true});
    }else if(request.method==='perform'){

@@ -185,7 +185,9 @@ body:has(#activity-page) #game{display:none}
     const basis={epoch,streamController,playerView};
     const response=await fetch('/frontend-api/v1/'+path,{method:payload===undefined?'GET':'POST',
       headers:{'x-playtest-token':token,'content-type':'application/json'},...(payload===undefined?{}:{body:JSON.stringify(payload)})});
-    const value=await response.json();if(!response.ok){const error=new Error(value.error||'公开接口请求失败');error.status=response.status;throw error}
+    const value=await response.json();if(!response.ok){const error=new Error(value.error||'公开接口请求失败');error.status=response.status;
+      if(value.actionReceipt){error.actionReceipt=value.actionReceipt;error.retryable=value.retryable}
+      throw error}
     if(path==='view'||path==='action')responseBasis.set(value,basis);
     return value;
   }
@@ -278,7 +280,7 @@ body:has(#activity-page) #game{display:none}
         }
         const view=await publicApi('action',{requestId:r.requestId,actionId:r.actionId,operation:r.method,payload:r.payload});
         applyView(view);reply({ok:true,view});
-      }catch(error){reply({ok:false,error:error.message||'前端操作失败',retryable:error.status!==400})}
+      }catch(error){reply({ok:false,error:error.message||'前端操作失败',retryable:error.retryable??(error.status!==400),...(error.actionReceipt&&{actionReceipt:error.actionReceipt})})}
     };
     port.start();
     frame.contentWindow.postMessage({type:'frontend-connect',apiVersion:1},init.frontendMode==='trusted'?init.frontendOrigin:'*',[channel.port2]);

@@ -23,7 +23,7 @@ export const FRONTEND_SDK = String.raw`/** API v1: the only connection is a host
         const work=pending.get(data.requestId);if(!work)return;
         pending.delete(data.requestId);clearTimeout(work.timer);
         if(data.ok){if(work.method==='view')view=data.result??data.view;work.resolve(data.result??data.view)}
-        else {const error=new Error(data.error||'请求失败');error.retryable=data.retryable!==false;work.reject(error)};
+        else {const error=new Error(data.error||'请求失败');error.retryable=data.retryable!==false;if(data.actionReceipt)error.actionReceipt=data.actionReceipt;work.reject(error)};
       }
     };
     port.start();
