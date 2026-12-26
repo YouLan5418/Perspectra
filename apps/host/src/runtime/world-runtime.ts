@@ -2423,15 +2423,32 @@ export class WorldHostCore implements HostRuntime {
     try {
       await this.#application.yieldWriter(this.#address)
       onCommitted?.step?.(0, 'unknown')
-      await this.#worldEvents.applyBoardAction(
-        resolve(this.#dataDirectory, 'world.sqlite'),
-        this.#playerId,
-        occurrenceId,
-        operation,
-        beforeCommit,
-      )
-      onCommitted?.step?.(0, 'committed')
-      onCommitted?.()
+      const owner = 'notice-board:' + randomUUID()
+      const accepted = () => {
+        onCommitted?.step?.(0, 'committed')
+        onCommitted?.()
+      }
+      try {
+        await this.#worldEvents.applyBoardAction(
+          resolve(this.#dataDirectory, 'world.sqlite'),
+          this.#playerId,
+          occurrenceId,
+          operation,
+          owner,
+          beforeCommit,
+        )
+      } catch (error) {
+        // This command can commit without a player action event. Only its own
+        // committed round proves that the board advanced before the exception.
+        if (this.#refreshStore.committedRound(this.#address, brandId(owner, 'TransactionId'))) {
+          accepted()
+          this.#error = true
+          this.#notice = '告示操作已提交，请查看当前结果，不要重复提交。'
+          await this.#refresh()
+        } else if (error instanceof TypeError || error instanceof RangeError) onCommitted?.step?.(0, 'rejected')
+        throw error
+      }
+      accepted()
       this.#error = false
       this.#notice = operation === 'read' ? '已查看告示。' : operation === 'enroll' ? '已报名。' : '已放弃报名。'
       await this.#refresh()

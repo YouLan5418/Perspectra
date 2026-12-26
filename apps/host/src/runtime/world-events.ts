@@ -790,6 +790,7 @@ export class WorldEventRuntime {
     actorId: string,
     occurrenceId: string,
     operation: BoardOperation,
+    owner: string,
     beforeCommit?: () => void,
   ) {
     if (operation !== 'read' && !this.store.noticeCommissionsEnabled())
@@ -801,7 +802,7 @@ export class WorldEventRuntime {
           store: this.store,
           leases,
           address: this.address,
-          owner: 'notice-board:' + randomUUID(),
+          owner,
           actorId,
           captureCognition: this.captureCognition,
         },
