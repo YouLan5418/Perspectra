@@ -665,6 +665,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
     if (kind === 'character' && generation.prompt?.trim())
       sources.splice(1, 0, { source: 'preset', name: '附加角色提示', original: generation.prompt })
     const contextIndex = sources.findIndex(source => source.source === 'context')
+    if (transcript?.window && contextIndex >= 0) messages[contextIndex] = transcript.window
     const inspection =
       kind === 'character' && prepared.inspection
         ? {

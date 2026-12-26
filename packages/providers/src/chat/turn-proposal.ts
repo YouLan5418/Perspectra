@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import type { AssistantMessage, Message, ToolCall } from '@earendil-works/pi-ai'
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
 import { objectValue } from './value.ts'
-import type { ChatCall } from './wire.ts'
+import type { ChatCall, ChatMessage } from './wire.ts'
 
 export type ToolProtocolMode = 'legacy_single' | 'batch_single' | 'native_multi'
 export const nativeReminder =
@@ -112,7 +112,41 @@ export function nativeProposal(
 
 // The activation signal is unique even for simultaneous candidates of the same role.
 // No pi-ai message is attached to the logical request, the loop or the inspector.
-type Transcript = { owner: string; messages: Message[]; pending: ToolCall[]; batch: boolean }
+type Transcript = {
+  owner: string
+  messages: Message[]
+  pending: ToolCall[]
+  batch: boolean
+  windowIndex?: number
+  closedReceipts?: string
+}
+
+// Native IDs are scoped to a single response. A batch has one outer tool ID
+// and optional operation IDs inside it. A synthetic skipped result proves nothing.
+function coversReceipts(turn: Transcript, receipts: readonly WorldJsonObject[]) {
+  if (!receipts.length || receipts.some(r => typeof r.status !== 'string')) return false
+  if (!turn.batch)
+    return turn.pending.length === receipts.length && turn.pending.every((call, i) => call.id === receipts[i]!.callId)
+  const ops = turn.pending[0]?.arguments.ops
+  return (
+    turn.pending.length === 1 &&
+    Array.isArray(ops) &&
+    ops.length === receipts.length &&
+    ops.every((op, i) => objectValue(op)?.callId === receipts[i]!.callId)
+  )
+}
+
+// Restrict compaction to the provider's marked, complete decision window.
+// Keep other user messages, preset nodes and the original logical request intact.
+function decisionWindow(message: ChatMessage | undefined, closed?: string) {
+  if (message?.role !== 'user' || !message.content.startsWith('{"context":')) return
+  if (!closed || !message.content.includes('"operationReceipts":')) return message
+  const request = JSON.parse(message.content) as { context: WorldJsonObject }
+  const { operationReceipts, ...context } = request.context
+  if (JSON.stringify(operationReceipts) !== closed) return message
+  return { ...message, content: JSON.stringify({ ...request, context }) }
+}
+
 // WorldInstanceScope creates a fresh cancellation signal for every plugin call.
 // Keep that signal for HTTP cancellation, and use the parent only for transcript identity.
 const dispatch = new AsyncLocalStorage<{
@@ -160,6 +194,16 @@ export function completeTurnTools(
       timestamp: Date.now(),
     })
   }
+  if (!formatError) {
+    // A repair still needs its original window. Once the step closes, keep
+    // the user/assistant/result ordering without replaying an obsolete scene.
+    if (!invalidate && coversReceipts(turn, receipts)) {
+      turn.closedReceipts = JSON.stringify(receipts)
+      if (turn.windowIndex !== undefined)
+        turn.messages[turn.windowIndex] = { role: 'user', content: '此前步骤的工具调用与回执，已处理。', timestamp: 0 }
+    } else delete turn.closedReceipts
+    delete turn.windowIndex
+  }
   turn.pending = []
   if (invalidate) turns.delete(signal)
 }
@@ -177,11 +221,13 @@ export function turnTranscript(signal: AbortSignal, owner: string, call: ChatCal
     signal.addEventListener('abort', () => completeTurnTools(signal, [], true), { once: true })
   }
   const state = turn
+  const context = call.messages.find((_, i) => call.inspection?.sources[i]?.source === 'context')
+  const window = decisionWindow(context, state.closedReceipts)
   const user = call.formatRepair
     ? call.messages.at(-1)
-    : (call.messages.find((_, i) => call.inspection?.sources[i]?.source === 'context') ??
-      call.messages.findLast(m => m.role === 'user'))
+    : (window ?? context ?? call.messages.findLast(m => m.role === 'user'))
   return {
+    window,
     history: state.messages,
     check: activation?.check,
     append(message: AssistantMessage) {
@@ -189,12 +235,10 @@ export function turnTranscript(signal: AbortSignal, owner: string, call: ChatCal
       state.pending = message.content.filter(block => block.type === 'toolCall')
       // Frozen turns always supply the complete authorized window on the next step.
       // Retain signed assistant traffic and tool receipts, never superseded user snapshots.
-      if (user && !call.historySeqs)
-        state.messages.push({
-          role: 'user',
-          content: user.content,
-          timestamp: 0,
-        })
+      if (user && !call.historySeqs) {
+        if (window && !call.formatRepair) state.windowIndex = state.messages.length
+        state.messages.push({ role: 'user', content: user.content, timestamp: 0 })
+      }
       state.messages.push(message)
     },
   }
