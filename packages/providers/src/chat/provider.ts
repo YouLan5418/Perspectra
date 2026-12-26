@@ -354,7 +354,8 @@ function payloadOf(
       .map(block => (block.type === 'text' ? block.text : ''))
       .join('')
       .trim()
-    return !text || text === 'abstain' || text === '"abstain"' || /^\{\s*"abstain"\s*:\s*true\s*\}$/.test(text)
+    if (!text) throw new ChatTransportError('模型接口未返回有效文本。')
+    return text === 'abstain' || text === '"abstain"' || /^\{\s*"abstain"\s*:\s*true\s*\}$/.test(text)
       ? { abstain: true, ops: [] }
       : text
   }
@@ -776,8 +777,8 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
       if (message.stopReason === 'aborted') signal?.throwIfAborted()
       if (message.stopReason === 'error' || message.stopReason === 'aborted') throw failure(message, exchange)
       if (message.stopReason === 'length') throw new ChatTransportError('模型输出超过 token 上限。')
-      transcript?.append(message)
       const payload = payloadOf(message, toolName, prepared, requireNative)
+      transcript?.append(message)
       const usage = sdkUsage(message, exchange)
       options.inspector?.finish(inspectionId, 'ok', elapsed(), inspected(message, !!transcript), {
         httpStatus: exchange.httpStatus ?? 200,

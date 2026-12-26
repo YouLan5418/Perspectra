@@ -90,7 +90,10 @@ export function validateActivityDecision(
   publicationCharacters: number,
 ): void {
   if (decision.decision === 'publish') {
-    if (Object.keys(decision).some(k => !['decision', 'segments', 'scope', 'addresseeIds'].includes(k)))
+    if (
+      Object.keys(decision).some(k => !['decision', 'segments', 'scope', 'addresseeIds', 'endTurn'].includes(k)) ||
+      (decision.endTurn !== undefined && typeof decision.endTurn !== 'boolean')
+    )
       throw new TypeError('非法混合输出整包拒绝')
     checkExpressionPolicy(parseExpressionSegments(decision.segments, publicationCharacters), policy)
   } else if (decision.decision === 'perform') {
