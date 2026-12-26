@@ -333,7 +333,18 @@ export class ActivityRuntime {
     if (!state?.game.active || !state.participants.includes(actorId)) return context
     const policy = this.policy(state, actorId)
     // A read projection cannot regrant an operation removed by an outer role rule.
-    const allowed = (context.affordances as unknown as ActionAffordance[]).flatMap(offer => offer.interactions ?? [])
+    const key = (option: WorldJsonObject) =>
+      json({
+        bindingId: option.bindingId ?? null,
+        definitionRef: option.definitionRef ?? null,
+        targetRef: option.targetRef ?? null,
+        arguments: option.arguments ?? {},
+      })
+    const allowed = new Map(
+      (context.affordances as unknown as ActionAffordance[])
+        .flatMap(offer => offer.interactions ?? [])
+        .map(option => [key(option), option]),
+    )
     const projected = this.filterAffordances(
       context.affordances as unknown as ActionAffordance[],
       state,
@@ -346,14 +357,7 @@ export class ActivityRuntime {
         : {
             ...offer,
             interactions: (offer.interactions ?? []).flatMap(option => {
-              const original = allowed.find(
-                candidate =>
-                  candidate.bindingId === option.bindingId &&
-                  object(candidate.definitionRef).id === object(option.definitionRef).id &&
-                  object(candidate.definitionRef).version === object(option.definitionRef).version &&
-                  object(candidate.targetRef).kind === object(option.targetRef).kind &&
-                  object(candidate.targetRef).id === object(option.targetRef).id,
-              )
+              const original = allowed.get(key(option))
               return original ? [original] : []
             }),
           },
