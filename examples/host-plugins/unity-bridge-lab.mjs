@@ -1,7 +1,7 @@
 import { once } from 'node:events'
 import { createConnection } from 'node:net'
 
-export const hostApi = '2.0'
+export const hostApi = '2.13'
 
 const frameBytes = 8192
 const requestTimeout = 2500

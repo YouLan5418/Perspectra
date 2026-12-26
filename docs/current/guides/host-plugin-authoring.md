@@ -149,16 +149,26 @@ export default function (ctx) {
 Provider 的 `id`、`version`、公开 `identity` 与其他接缝含义相同；`open(world, signal)` 返回 `{ run(activation), close?() }`。每个世界、重生候选和节点重开都有独立实例。一次 run 的临时状态放在函数内，因为不同角色可能并发使用同一实例。打开失败会拒绝开世界，运行失败保留玩家输入与已提交行动。
 
 ~~~js
-export const hostApi = '2.4'
+export const hostApi = '2.13'
 export default function(ctx) {
   ctx.effect(() => ctx.characterLoop.register({
     id: 'reply-once', version: '1.0.0',
     open: async () => ({
       async run(activation) {
-        activation.prepare({ canPerform: false, continuation: activation.continuation })
-        const result = await activation.submit(await activation.decide(() => false))
-        return result.decision === 'abstain' ? 'abstained'
-          : result.status === 'accepted' ? 'published' : 'failed'
+        let continuation = activation.continuation
+        while (activation.calls < activation.maxModelCalls) {
+          activation.signal.throwIfAborted()
+          activation.prepare({ canPerform: false, continuation })
+          const result = await activation.submit(await activation.decide(() => false))
+          if (result.exhausted) return 'budget_exhausted'
+          if (result.readStep) {
+            continuation = true
+            continue
+          }
+          if (result.needsDecision || result.status !== 'accepted') return 'failed'
+          return result.decision === 'abstain' ? 'abstained' : 'published'
+        }
+        return 'budget_exhausted'
       },
     }),
   }))
@@ -245,7 +255,14 @@ export default async function myBgm(ctx) {
 
 ## 宿主提供哪些接口
 
-当前宿主 API 为 `2.3`（既有 2.0、2.1 插件仍可加载），插件须导出 `export const hostApi = '2.0'`。装载器在调用插件之前比较版本：主版本必须相同，宿主次版本不低于声明值；未声明或不兼容时跳过并提示。2.0 中，同一个调度器也负责自主和活动处理；旧 1.x 插件需核对接口并更新声明，不会自动回退到旧调度行为。其他服务的调用形状未在本次改变，但也须更新主版本声明。
+当前宿主 API 为 `2.13`。插件在入口导出所需的最低版本，例如 `export const hostApi = '2.13'`。宿主在调用插件前要求主版本相同、宿主次版本不低于声明值。未声明或不兼容的插件会跳过并提示。只依赖旧接口的 2.x 插件可以保留原声明，1.x 插件需先适配。
+
+| 插件需要的能力 | 最低声明 | 运行时检查 |
+| --- | --- | --- |
+| 独立世界事件消费 | `2.12` | 按注册的消费接口处理已提交事件 |
+| 多步角色循环 | `2.13` | 先检查 `exhausted`，遇到 `readStep` 则继续准备。按 `needsDecision`、`controlledAttempts`、`endTurn` 处理批次和续写 |
+| 自主机会调度 | `2.13` | 读取 `round.wakeups?.() ?? []` 和 `round.opportunityLimits`。活动阶段使用 `round.activity` |
+| 异步动作回执 | `2.13` | 在 `open` 中确认 `world.submitActionReceipt` 可用。需要核对排队动作时还要检查 `world.isActionQueued`。世界包仍须显式授权 |
 
 所有接口类型集中在 [@perspectra/sdk](../../../packages/sdk/src/index.ts)：`HostServices` 列出服务，`SchedulerRound` 等定义参数与事件形状。宿主直接引用这些类型。该包尚未发布到 npm，也不随便携包附带；仓库外开发时可参照源码或复制类型。
 
@@ -274,7 +291,7 @@ export default async function myBgm(ctx) {
 插件向 `ctx.scheduler` 注册一个 Provider：
 
 ```js
-export const hostApi = '2.0'
+export const hostApi = '2.13'
 
 export default function (ctx) {
   ctx.effect(() =>
@@ -288,9 +305,9 @@ export default function (ctx) {
 ```
 
 - `open` 在每个世界实例打开时调用一次，包括重新生成的候选，所以不要把每局状态放在模块顶层。
-- `round.phase` 区分 `scene`、`autonomy` 与 `activity`。普通场景可能同时携带 `round.autonomy`：你的实现决定先后或交错执行；`autonomy.staged` 是官方分段选项，第三方可自行组织。活动后单独的自主机会使用 `autonomy` 阶段。
+- `round.phase` 区分 `scene`、`opportunity` 与 `activity`。普通场景与独立机会阶段都可通过 `round.wakeups?.() ?? []` 取得已合并的提名。按 `round.opportunityLimits` 分配机会预算。示例先运行普通回应，同一角色已回应时扣除一次提名机会。
 - `round.observationsSince(afterSeq, throughSeq)` 告诉你谁有新观察。`round.turn(id, { signal, stimulusSeqs, maxCalls })` 让角色处理一次。你只按序号指定观察，内容由宿主取出，序号不属于该角色时会被拒绝。
-- `round.observationSeqs(id, afterSeq, throughSeq)` 返回该角色授权视图中的全部观察序号，顺序沿用视图，不保证数值递增。官方活动将它们排序后取最近 8 条；自主机会沿用视图顺序。自主处理用 `round.turn(id, { kind: 'autonomous', ... })`，合法行动继续由宿主裁定。
+- `round.observationSeqs(id, afterSeq, throughSeq)` 返回该角色授权视图中的全部观察序号，顺序沿用视图，不保证数值递增。官方活动将它们排序后取最近 8 条。自主机会可将同一角色获提名的 `stimulusSeqs` 合并去重后交给 `round.turn`。合法行动继续由宿主裁定。
 - `round.activity.next()` 给出当前合法参与者；你可以不给机会、只处理一次或继续处理。每次 `turn` 前宿主重查参与者，完成后用真实结果推进活动。不能跳过法定次序、伪造 outcome，或同时执行两个活动参与者。`resultUnknown()` 为真时应停止。
 - 返回 `{ calls, wave, terminalReason, activations }`。`failed`、`interrupted`、`call_limit`、`wave_limit`、`character_limit` 有各自的玩家提示，其他值都显示为本轮已结束。
 - 只需要补充角色唤醒来源而不替换整个调度器时，可在声明 `services: ['scheduler']` 后调用 `ctx.effect(() => ctx.scheduler.registerWakeup({ id: 'my-wakeup', version: '1.0.0', open: async world => ({ nominate: input => [...] }) }))`。提名只表达角色机会与已属于该角色的观察序号；可选唤醒源抛错或返回越权刺激时会被跳过并告警，其他唤醒源与正常反应继续运行。
