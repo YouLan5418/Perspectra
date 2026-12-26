@@ -3,6 +3,7 @@ import {
   activityOperationId,
   hashWorldJson,
   statusOperationId,
+  worldAddressKey,
   type AutonomousRole,
   type WorldAddress,
   type StoredWorldEvent,
@@ -35,12 +36,26 @@ function object(value: unknown): WorldJsonObject {
 /** Extract committed action metadata; the selected policy decides frequency, never writes facts. */
 export class AutonomyRuntime {
   readonly roles: readonly AutonomousRole[]
+  readonly #definitionTypes = new Set<string>()
+  #history:
+    | {
+        address: string
+        playerId: string
+        through: number
+        hash: string
+        actions: AutonomyAction[]
+      }
+    | undefined
   constructor(
     readonly mechanism: AutonomyInstance,
     source: AutonomySource,
     playerId: string,
   ) {
     this.roles = validateAutonomyRoles(mechanism.roles, source, playerId)
+    for (const role of this.roles)
+      for (const trigger of role.triggers)
+        if ('definitionId' in trigger && trigger.definitionId !== undefined)
+          this.#definitionTypes.add(trigger.actionType)
   }
   get instruction() {
     return this.mechanism.instruction
@@ -120,18 +135,25 @@ export class AutonomyRuntime {
         statusTransitions.some(change => change.characterId === role.characterId),
     )
   }
-  /** Count each matching player transaction once; agent ticks, failed actions and management do not count.
-   * Deriving from the committed prefix gives nodes/replays the same frequency without extra storage. */
-  due(
+  /** Cache just the committed action summaries consumed by this policy. Parameters and authority stay local
+   * to this read. An as-of prefix may even end inside an activity handoff transaction. */
+  #actions(
     store: WorldStore,
     address: WorldAddress,
     playerId: string,
-    afterSeq: number,
-    beforeSeq: number,
-    resume?: (id: string) => boolean,
-  ): AutonomousRole[] {
-    if (!this.roles.some(role => role.triggers.some(trigger => !('statusKey' in trigger)))) return []
-    const events = store.readEvents(address, beforeSeq)
+    history: readonly StoredWorldEvent[],
+  ): AutonomyAction[] {
+    const key = worldAddressKey(address)
+    const prior = this.#history
+    const cached =
+      prior &&
+      prior.address === key &&
+      prior.playerId === playerId &&
+      history[prior.through - 1]?.eventHash === prior.hash &&
+      history[prior.through]?.transactionId !== history[prior.through - 1]?.transactionId
+        ? prior
+        : undefined
+    const events = history.slice(cached?.through ?? 0)
     // A round the player let pass is their turn too, whatever the role's triggers: it is how they yield time.
     const pause = (e: StoredWorldEvent) =>
       e.eventType === 'status.updated' &&
@@ -145,11 +167,14 @@ export class AutonomyRuntime {
           object(e.data).actorId === playerId &&
           object(e.data).accepted === true),
     )
-    const activity = new Map(
-      events
-        .filter(e => e.eventType === 'activity.updated')
-        .map(e => [String(object(e.data).actionId), object(e.data)]),
-    )
+    const activities = new Map<string, Map<string, WorldJsonObject>>()
+    for (const event of events) {
+      if (event.eventType !== 'activity.updated') continue
+      const data = object(event.data)
+      let transaction = activities.get(event.transactionId)
+      if (!transaction) activities.set(event.transactionId, (transaction = new Map()))
+      transaction.set(String(data.actionId), data)
+    }
     const authority = new Map<string, WorldJsonObject>()
     const parameters = (event: StoredWorldEvent): WorldJsonObject => {
       let record = authority.get(event.transactionId)
@@ -170,24 +195,18 @@ export class AutonomyRuntime {
         return { definitionRef: { id: statusOperationId(request.operation) } }
       return record.action === undefined ? {} : object(object(record.action).parameters)
     }
-    const records: AutonomyAction[] = actions.flatMap<AutonomyAction>(event => {
+    const added = actions.flatMap<AutonomyAction>(event => {
       if (pause(event)) return [{ transactionId: event.transactionId, seq: event.seq, pause: true }]
       // A single transaction may finish a normal operation and start a successor.
       // Match the update belonging to this specific player action before filtering management.
       const data = object(event.data),
-        update = activity.get(String(data.actionId)),
+        update = activities.get(event.transactionId)?.get(String(data.actionId)),
         operation = update?.operation
       if (typeof operation === 'string' && management.has(operation)) return []
-      const needsDefinition = this.roles.some(role =>
-        role.triggers.some(
-          trigger =>
-            'definitionId' in trigger && trigger.definitionId !== undefined && trigger.actionType === data.actionType,
-        ),
-      )
       const definitionId =
         update && typeof operation === 'string'
           ? activityOperationId(operation)
-          : needsDefinition
+          : this.#definitionTypes.has(String(data.actionType))
             ? (parameters(event).definitionRef as WorldJsonObject | undefined)?.id
             : undefined
       return [
@@ -202,6 +221,28 @@ export class AutonomyRuntime {
         },
       ]
     })
+    const summaries = cached?.actions ?? []
+    for (const summary of added) summaries.push(summary)
+    const last = history.at(-1)
+    if (last)
+      this.#history = { address: key, playerId, through: history.length, hash: last.eventHash, actions: summaries }
+    else this.#history = undefined
+    // Keep plugin input owned by this call, including for a custom policy.
+    return summaries.map(summary => ({ ...summary }))
+  }
+  /** Count each matching player transaction once; agent ticks, failed actions and management do not count.
+   * Deriving from the committed prefix gives nodes/replays the same frequency without extra storage. */
+  due(
+    store: WorldStore,
+    address: WorldAddress,
+    playerId: string,
+    afterSeq: number,
+    beforeSeq: number,
+    resume?: (id: string) => boolean,
+  ): AutonomousRole[] {
+    if (!this.roles.some(role => role.triggers.some(trigger => !('statusKey' in trigger)))) return []
+    const events = store.readEventPrefix(address, beforeSeq)
+    const records = this.#actions(store, address, playerId, events)
     const selected = this.mechanism.due({ actions: records, afterSeq })
     if (
       !Array.isArray(selected) ||
