@@ -181,3 +181,145 @@ it('rejects required version mismatch and closes earlier services when a later a
   )
   expect(closed).toBe(1)
 })
+
+type TestService = Awaited<ReturnType<CapabilityProvider['open']>>
+const companion = { ...requirement, id: 'companion' }
+function readProvider(id: string, open: CapabilityProvider['open']): CapabilityProvider {
+  return { id, version: '1', methods: { read: { arguments: schema, result: schema, effect: 'read' } }, open }
+}
+function readService(close = async () => {}): TestService {
+  return { invoke: async () => ({ completion: 'completed', data: {} }), close }
+}
+
+it('owns the service before probing availability, revoking its callbacks even if the probe throws', async () => {
+  const catalog = fixture()
+  const close = vi.fn(async () => {})
+  let bound!: CapabilityWorld
+  catalog.register(
+    readProvider('fixture', async scope => {
+      bound = scope
+      return {
+        ...readService(close),
+        availability() {
+          throw new TypeError('probe failed')
+        },
+      }
+    }),
+  )
+  const activity = { id: 'active', epoch: 1, participants: requirement.characters }
+  const contexts = [{ key: 'menu', scope: 'public' as const, characters: [], maxAgeMs: 1000, schema }]
+  await expect(
+    catalog.attach({ ...world('world:test'), contextActivity: () => activity }, [{ ...requirement, contexts }]),
+  ).rejects.toThrow()
+  expect(close).toHaveBeenCalledOnce()
+  expect(bound.contextActivity!()).toBeUndefined()
+  await expect(bound.requestCharacter('character:companion')).rejects.toThrow('closed')
+})
+
+it('attempts every close and forgets all bindings even if one close throws synchronously', async () => {
+  const catalog = fixture()
+  const first = vi.fn(() => {
+    throw new Error('synchronous close failure')
+  })
+  const second = vi.fn(async () => {})
+  catalog.register(readProvider('fixture', async () => readService(first)))
+  catalog.register(readProvider('companion', async () => readService(second)))
+  const session = await catalog.attach(world('world:test'), [requirement, companion])
+  await expect(session.close()).rejects.toThrow()
+  expect(first).toHaveBeenCalledOnce()
+  expect(second).toHaveBeenCalledOnce()
+  expect(session.operatorMethods()).toEqual([])
+})
+
+it('does not publish a session when a required provider was unloaded while opening the next one', async () => {
+  const catalog = fixture()
+  const first = vi.fn(async () => {})
+  const second = vi.fn(async () => {})
+  const started = Promise.withResolvers<void>()
+  const pending = Promise.withResolvers<TestService>()
+  const unregister = catalog.register(readProvider('fixture', async () => readService(first)))
+  catalog.register(
+    readProvider('companion', () => {
+      started.resolve()
+      return pending.promise
+    }),
+  )
+  const attached = expect(catalog.attach(world('world:test'), [requirement, companion])).rejects.toThrow()
+  await started.promise
+  await unregister()
+  pending.resolve(readService(second))
+  await attached
+  expect(first).toHaveBeenCalledOnce()
+  expect(second).toHaveBeenCalledOnce()
+})
+
+it.each(['unregister', 'dispose', 'timeout'])(
+  'interrupts a pending open on %s, revokes access immediately and closes a late service once',
+  async reason => {
+    vi.useFakeTimers()
+    const ctx = new Context()
+    const catalog = new HostCapabilities(ctx)
+    const close = vi.fn(async () => {})
+    const pending = Promise.withResolvers<TestService>()
+    const started = Promise.withResolvers<CapabilityWorld>()
+    const unregister = catalog.register(
+      readProvider('fixture', scope => {
+        started.resolve(scope)
+        return pending.promise
+      }),
+    )
+    const states: string[] = []
+    const attached = catalog.attach(world('world:test'), [requirement]).then(
+      () => states.push('opened'),
+      () => states.push('failed'),
+    )
+    try {
+      const scope = await started.promise
+      if (reason === 'unregister') await unregister()
+      if (reason === 'dispose') await ctx.fiber.dispose()
+      await vi.advanceTimersByTimeAsync(reason === 'timeout' ? 10_001 : 0)
+      expect(states).toEqual(['failed'])
+      await expect(scope.requestCharacter('character:companion')).rejects.toThrow('closed')
+    } finally {
+      pending.resolve(readService(close))
+      await attached
+      await vi.advanceTimersByTimeAsync(0)
+      vi.useRealTimers()
+      if (reason !== 'dispose') await ctx.fiber.dispose()
+    }
+    expect(close).toHaveBeenCalledOnce()
+  },
+)
+
+it.each(['close', 'unregister'])('bounds a stalled %s without closing the same service twice', async reason => {
+  const catalog = fixture()
+  const pending = Promise.withResolvers<void>()
+  const close = vi.fn(() => pending.promise)
+  const otherClose = vi.fn(async () => {})
+  const unregister = catalog.register(readProvider('fixture', async () => readService(close)))
+  catalog.register(readProvider('companion', async () => readService(otherClose)))
+  const session = await catalog.attach(world('world:test'), [requirement, companion])
+  vi.useFakeTimers()
+  try {
+    const errors: unknown[] = []
+    const closing = (reason === 'unregister' ? [unregister()] : [session.close(), session.close()]).map(work =>
+      work.catch(error => errors.push(error)),
+    )
+    await vi.advanceTimersByTimeAsync(2_001)
+    expect(errors).toHaveLength(closing.length)
+    for (const error of errors) expect(error).toBeInstanceOf(Error)
+    expect(close).toHaveBeenCalledOnce()
+    expect(session.has('fixture', 'read')).toBe(false)
+    if (reason === 'unregister') {
+      await expect(session.invoke('companion', 'read', {}, 'character:companion')).resolves.toMatchObject({
+        completion: 'completed',
+      })
+      await session.close()
+    }
+    expect(otherClose).toHaveBeenCalledOnce()
+    await Promise.all(closing)
+  } finally {
+    pending.resolve()
+    vi.useRealTimers()
+  }
+})
