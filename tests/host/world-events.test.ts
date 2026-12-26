@@ -1,3 +1,4 @@
+import { seedWakeHistory } from '../support/wake-history.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { afterEach, expect, it, vi } from 'vitest'
 import {
@@ -27,6 +28,7 @@ import type { StoredWorldEvent } from '@perspectra/sdk/contracts'
 import { WorldEventRuntime } from '../../apps/host/src/runtime/world-events.ts'
 import { CharacterTurn, BranchOperationCoordinator, executeWorldRound, WorldExecutionEngine } from '@perspectra/core'
 import {
+  CharacterRuntimeAvailabilityService,
   CharacterViewBuilder,
   BranchAdministration,
   WriterLeaseService,
@@ -72,7 +74,7 @@ async function fixture(
   sharedLocation = false,
   pacing?: { keys: string[]; cooldown?: number; legacyBeat?: boolean; managedCook?: boolean },
   calendar = false,
-  wakes?: { recipients: string[]; failModel?: boolean; ordinary?: boolean },
+  wakes?: { recipients: string[]; failModel?: boolean; ordinary?: boolean; model?: string; prior?: boolean },
   configurePack?: (pack: string) => void,
   respondReflection?: (input: WorldJsonObject) => unknown,
 ) {
@@ -242,14 +244,32 @@ async function fixture(
       g.id === officialWorldEvents.id && replace ? { ...g, identity: 'inactive', generate: () => ({}) } : g,
     )
     return WorldHostRuntime.create({
-      models: fakeModels(stub.endpoint),
+      models: fakeModels(stub.endpoint, 'openai', wakes?.model),
       ...(wakes
         ? { playSettings: playSettings({ autonomyOpportunities: wakes.ordinary ? 2 : 0, autonomyNpcCalls: 2 }) }
         : {}),
       packPath: pack,
       dataDirectory: directory,
       ...(pacing || calendar || wakes ? { storyNodes: true } : {}),
-      plugins: { ...plugins.seams, content },
+      plugins: {
+        ...plugins.seams,
+        content,
+        ...(wakes?.prior && {
+          decisions: [
+            {
+              id: 'two-attempts',
+              version: '1',
+              open: async () => ({
+                decide: async (request, next) => {
+                  // A real short request is sent before the full history is rejected locally.
+                  await next({ ...request, context: { ...request.context, observations: [] } })
+                  return next(request)
+                },
+              }),
+            },
+          ],
+        }),
+      },
     })
   }
   let runtime = await open()
@@ -2320,6 +2340,61 @@ it('does not dispatch during candidate generation or replay a completed decision
   expect(wakeTransitions(f)).toEqual(['claimed', 'completed'])
   await f.runtime.perform(wait)
   expect(f.stub.calls).toHaveLength(1)
+})
+
+it.each([false, true])(
+  'requeues a local capacity failure only if the entire wake had no dispatch (prior=%s)',
+  async prior => {
+    const settings = { ...wakeCompanion, model: 'gpt-4', prior }
+    const f = await fixture(1, [], false, undefined, false, settings)
+    await seedWakeHistory(f.runtime, 'character:companion')
+    const state = await f.runtime.perform(wait)
+    expect(state.debug.lastProviderCall).toMatchObject({ status: 'failed', httpAttempts: 0, preflightLimit: 'context' })
+    expect(f.stub.calls).toHaveLength(prior ? 1 : 0)
+    expect(wakeTransitions(f)).toEqual(prior ? ['claimed'] : ['claimed', 'pending'])
+    settings.model = 'fixture'
+    await f.reopen()
+    await f.runtime.perform(wait)
+    await f.runtime.perform(wait)
+    expect(wakeTransitions(f)).toEqual(prior ? ['claimed'] : ['claimed', 'pending', 'claimed', 'completed'])
+    expect(f.stub.calls).toHaveLength(1)
+    expect(JSON.parse(f.stub.calls[0]!.userText).context.character.characterId).toBe('character:companion')
+  },
+)
+
+it('leaves disabled wakeups pending without charging them against a different witness', async () => {
+  const companion = brandId('character:companion', 'CharacterId')
+  const friend = brandId('character:friend', 'CharacterId')
+  const more = Array.from({ length: 3 }, (_, i) => ({
+    id: 'companion-' + i,
+    observation: '提醒 ' + i,
+    wakeCharacters: [companion],
+  }))
+  const f = await fixture(
+    1,
+    [...more, { id: 'elsewhere', audience: 'global', observation: '电台通知', wakeCharacters: [friend] }],
+    false,
+    undefined,
+    false,
+    { recipients: [companion] },
+  )
+  const availability = new CharacterRuntimeAvailabilityService(join(f.runtime.dataDirectory, 'world.sqlite'))
+  const actors = () => f.stub.calls.map(call => JSON.parse(call.userText).context.character.characterId)
+  try {
+    availability.set(f.runtime.address, companion, 'disabled', 'fixture')
+    await f.runtime.perform(wait)
+    expect(actors()).toEqual([friend])
+    await f.reopen()
+    await f.runtime.perform(wait)
+    expect(actors()).toEqual([friend])
+    expect(wakeTransitions(f)).toEqual(['claimed', 'completed'])
+    availability.set(f.runtime.address, companion, 'ready', null)
+    await f.runtime.perform(wait)
+    expect(actors()).toEqual([friend, companion, companion, companion, companion])
+    expect(wakeTransitions(f).filter(state => state === 'completed')).toHaveLength(5)
+  } finally {
+    availability.close()
+  }
 })
 
 it('reserves each occurrence separately and leaves excess work pending to the next window', async () => {

@@ -1,3 +1,4 @@
+import { seedWakeHistory } from '../support/wake-history.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import type { SeamProvider, StatusInstance } from '@perspectra/sdk'
 import { StatusScripts } from '@perspectra/providers/status'
@@ -12,8 +13,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { setTimeout as delay } from 'node:timers/promises'
 import { brandId, hashWorldJson, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { compileWorldPackSource } from '@perspectra/world-pack'
-import { WorldStore, WriterLeaseService } from '@perspectra/core/store'
-import { CharacterTurn } from '@perspectra/core'
+import { CharacterRuntimeAvailabilityService, WorldStore, WriterLeaseService } from '@perspectra/core/store'
+import { CharacterTurn, WorldExecutionEngine } from '@perspectra/core'
 import { playerViewPatch } from '@perspectra/frontend'
 import { RulebookRegistry } from '@perspectra/core/kernel'
 import { WorldEventRuntime } from '../../apps/host/src/runtime/world-events.ts'
@@ -68,6 +69,7 @@ async function fixture(
   options: {
     provider?: CapabilityProvider
     otherProvider?: CapabilityProvider
+    model?: string
     modelReply?: (input: WorldJsonObject, signal: AbortSignal) => Promise<WorldJsonObject>
     status?: SeamProvider<StatusInstance>
     modify?: (path: string) => void
@@ -147,7 +149,7 @@ async function fixture(
     models: fakeModels(
       'http://127.0.0.1:' + (server.address() as { port: number }).port + '/api/chat',
       'openai',
-      'fixture',
+      options.model,
     ),
     timeoutMs: 5000,
   })
@@ -616,6 +618,55 @@ const idleMessage = (id: string, target = ALLY) => ({
   stimulateCharacterIds: [target],
 })
 const modelRole = (request: WorldJsonObject) => obj(obj(request.context).character).characterId
+
+it.each(['disabled', 'full'] as const)(
+  'does not cycle idle claims for an unavailable witness (%s)',
+  async reason => {
+    const f = await fixture({
+      provider: provider(async () => ({ completion: 'rejected', data: null })),
+      modify: path => patchExternalV2(path, idlePolicy),
+      model: reason === 'full' ? 'gpt-4' : 'fixture',
+    })
+    const availability = new CharacterRuntimeAvailabilityService(join(f.runtime.dataDirectory, 'world.sqlite'))
+    try {
+      if (reason === 'disabled')
+        availability.set(f.runtime.address, brandId(ALLY, 'CharacterId'), 'disabled', 'fixture')
+      else await seedWakeHistory(f.runtime, ALLY)
+      const begin = vi.spyOn(WorldExecutionEngine.prototype, 'beginRequest')
+      expect(await f.scope().submitObservation!(idleMessage('blocked'))).toMatchObject({ admission: 'accepted' })
+      const transitions = () =>
+        f
+          .authorities()
+          .filter(row => row.wakeKey)
+          .map(row => row.to)
+      if (reason === 'full') {
+        await vi.waitFor(() => expect(transitions()).toEqual(['claimed', 'pending']), { timeout: 5000 })
+        expect((await f.runtime.state()).debug.lastProviderCall).toMatchObject({
+          httpAttempts: 0,
+          preflightLimit: 'context',
+        })
+      }
+      await delay(450)
+      expect(begin).toHaveBeenCalledTimes(reason === 'full' ? 1 : 0)
+      // A later observation prompts another idle scan after both cooldowns.
+      const now = Date.now
+      vi.spyOn(Date, 'now').mockImplementation(() => now() + 12_000)
+      expect(await f.scope().submitObservation!(idleMessage('available', OTHER))).toMatchObject({
+        admission: 'accepted',
+      })
+      await vi.waitFor(() => expect(f.requests.map(modelRole)).toEqual([OTHER]), { timeout: 5000 })
+      await vi.waitFor(() =>
+        expect(transitions()).toEqual(
+          reason === 'full' ? ['claimed', 'pending', 'claimed', 'completed'] : ['claimed', 'completed'],
+        ),
+      )
+      expect(begin).toHaveBeenCalledTimes(reason === 'full' ? 2 : 1)
+    } finally {
+      availability.close()
+    }
+  },
+  14_000,
+)
 
 it('reschedules an existing timer when another character can wake sooner than the cooled-down head', async () => {
   const f = await fixture({
