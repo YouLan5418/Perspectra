@@ -239,7 +239,9 @@ function applyRecord(
   state[kind].set(id, versions)
 }
 
-function applyReflection(state: CognitionState, event: StoredWorldEvent): void {
+type RevocationsAt = (through: number) => ReadonlySet<number>
+
+function applyReflection(state: CognitionState, event: StoredWorldEvent, revokedAt: RevocationsAt): void {
   const path = `character.reflect@${event.seq}`
   const data = object(event.data, path)
   const actorId = text(data.actorId, `${path}.actorId`) as CharacterId
@@ -293,17 +295,38 @@ function applyReflection(state: CognitionState, event: StoredWorldEvent): void {
     const previous = versions.at(-1)
     const actualStateHash =
       previous === undefined ? null : hashCognitionRecordState(kind, id, previous.characterId, previous.value)
-    if (actualStateHash !== expectedStateHash)
-      throw new Error(`${operationPath}.expectedStateHash diverges from the event prefix`)
+    if (actualStateHash !== expectedStateHash) {
+      // Legacy writers allocated a new reflection from the filtered view. Only that writer's
+      // null create, after *every* prior generation was withdrawn at its own read prefix,
+      // may reuse a physical id. Later withdrawals must never heal a stale write.
+      const through = reflectionSource.sourceSeq
+      const legacyCreate =
+        expectedStateHash === null &&
+        previous?.characterId === actorId &&
+        /^reflection:[0-9a-f]{64}$/u.test(id) &&
+        contextReceiptId === 'context-receipt:' + String(reflectionSource.sourceHash).slice(7) &&
+        data.contextThroughSeq === through &&
+        Number.isSafeInteger(through) &&
+        Array.isArray(data.contextSources) &&
+        versions.every(
+          row =>
+            row.validFromSeq <= through &&
+            row.sourceRef.sourceId.startsWith('event:' + row.validFromSeq + ':operation:'),
+        )
+      if (!legacyCreate) throw new Error(`${operationPath}.expectedStateHash diverges from the event prefix`)
+      const revoked = revokedAt(through)
+      if (!versions.every(row => revoked.has(row.validFromSeq)))
+        throw new Error(`${operationPath}.expectedStateHash diverges from the event prefix`)
+    }
     if (previous !== undefined && previous.characterId !== actorId)
       throw new Error(`${operationPath} cannot change another character's cognition`)
     applyRecord(state, event, kind, id, actorId, value, operationPath, operationId)
   }
 }
 
-function apply(state: CognitionState, event: StoredWorldEvent): void {
+function apply(state: CognitionState, event: StoredWorldEvent, revokedAt: RevocationsAt): void {
   if (event.eventType === 'character.reflect') {
-    applyReflection(state, event)
+    applyReflection(state, event, revokedAt)
     return
   }
   const kind = EVENT_KIND.get(event.eventType)!
@@ -364,23 +387,57 @@ export class CognitionProjectionRebuilder {
   }
 
   historyAt(address: WorldAddress, asOfWorldSeq: number, heartbeat?: () => void): readonly CognitionProjectionRecord[] {
+    return this.reflectionSnapshotAt(address, asOfWorldSeq, heartbeat).records
+  }
+
+  /** Keep physical identities private to the writer, even after their evidence is withdrawn. */
+  reflectionSnapshotAt(address: WorldAddress, asOfWorldSeq: number, heartbeat?: () => void) {
     if (!Number.isSafeInteger(asOfWorldSeq) || asOfWorldSeq < 0)
       throw new RangeError('asOfWorldSeq must be a non-negative safe integer')
     if (asOfWorldSeq > this.worldStore.head(address).headSeq)
       throw new RangeError('asOfWorldSeq cannot be later than the branch head')
     const state = emptyState()
+    const revokedAt = (through: number) => this.worldStore.revokedSources(address, through)
     for (const [index, event] of this.worldStore
       .readEventsRange(address, 0, asOfWorldSeq, COGNITION_EVENT_TYPES)
       .entries()) {
       if (index % 128 === 0) heartbeat?.()
-      apply(state, event)
+      apply(state, event, revokedAt)
     }
     heartbeat?.()
     const history = orderedHistory(state)
     assertUniqueClaims(history)
-    if (!history.length) return history
-    const revoked = this.worldStore.revokedSources(address, asOfWorldSeq)
-    return history.filter(record => !revoked.has(record.sourceRef.sourceSeq))
+    const revoked = history.length ? revokedAt(asOfWorldSeq) : new Set<number>()
+    return {
+      records: history.filter(record => !revoked.has(record.validFromSeq)),
+      recordId(
+        actor: CharacterId,
+        kind: CognitionProjectionKind,
+        id: string,
+        expected: string | null,
+      ): string | undefined {
+        const reserved = state[kind]
+        if (expected !== null) {
+          const last = reserved.get(id)?.at(-1)
+          return last?.characterId === actor &&
+            !revoked.has(last.validFromSeq) &&
+            expected === hashCognitionRecordState(kind, id, actor, last.value)
+            ? id
+            : undefined
+        }
+        // Follow the same successor chain on every proposal. A live or retired record
+        // still occupies its id, including when it is outside the prompt window.
+        for (let generation = 0; generation <= reserved.size; generation++) {
+          const versions = reserved.get(id)
+          if (!versions) return id
+          const previous = versions.at(-1)!
+          if (previous.characterId !== actor || versions.some(row => !revoked.has(row.validFromSeq))) return
+          id =
+            'reflection:' +
+            hashWorldJson('reflection-successor/v1', { id, previousSeq: previous.validFromSeq }).slice(7)
+        }
+      },
+    }
   }
 
   rebuildAt(address: WorldAddress, asOfWorldSeq: number, heartbeat?: () => void): CognitionProjectionBundle {

@@ -158,7 +158,7 @@ export async function settleReflections(input: {
   const maximumCalls = Math.min(input.policy.maxCallsPerCycle, input.remainingActivations)
   if (maximumCalls <= 0 || !input.pending.size) return initialHead
   const eventBySeq = new Map(events.map(event => [event.seq, event]))
-  const records = new CognitionProjectionRebuilder(store).historyAt(address, initialHead)
+  const { records, recordId } = new CognitionProjectionRebuilder(store).reflectionSnapshotAt(address, initialHead)
   const viewBuilder = new CharacterViewBuilder(store)
   const known = (before: readonly StoredWorldEvent[], id: CharacterId) => input.knownStatus?.(before, id) ?? []
   let sent = 0
@@ -274,13 +274,18 @@ export async function settleReflections(input: {
         sourceSeq: initialHead,
         sourceHash: receiptHash,
       }
-      // Record IDs are reserved across the entire history, including other actors and retired records.
-      const conflict = proposals.operations.some(
-        op => op.expectedStateHash === null && records.some(row => row.kind === op.kind && row.id === op.recordId),
-      )
-      const operations = conflict
-        ? []
-        : proposals.operations.map(op => ({ ...op, value: { ...op.value, basisRefs: op.basisRefs, source } }))
+      const operations: ReflectionOperation[] = []
+      for (const op of proposals.operations) {
+        const key = recordId(id, op.kind, op.recordId, op.expectedStateHash)
+        if (
+          !key ||
+          operations.some(row => row.operationId === op.operationId || (row.kind === op.kind && row.recordId === key))
+        ) {
+          operations.length = 0
+          break
+        }
+        operations.push({ ...op, recordId: key, value: { ...op.value, basisRefs: op.basisRefs, source } })
+      }
       const habits = proposals.habits.flatMap(({ evidenceSeq, ...proposal }) => {
         const row = evidence.find(entry => entry.sourceSeq === evidenceSeq && entry.sourceKind === 'observation')
         if (!row) return []
