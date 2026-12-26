@@ -70,6 +70,69 @@ it.each([false, true])(
   },
 )
 
+it('filters balances on a retired v3 battle even after its map stops spawning enemies', async () => {
+  const { root, pack, data } = copyRpgFixture({
+    places,
+    config(raw) {
+      raw.maps[0].scripted = []
+      raw.stats[1].locations = ['location:ruin-2']
+      raw.stats[1].label = '秘能'
+      raw.characters[player].stats.mp = 1
+    },
+  })
+  onTestFinished(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }))
+  const open = (legacy: boolean) =>
+    openRpgWorld(pack, data, {
+      composition: assembleRoleplay({
+        content: [
+          {
+            ...officialRpgContent,
+            identity: { legacy },
+            generate(value, book) {
+              const raw = structuredClone(value) as Json
+              if (legacy) delete raw.stats[1].locations
+              else raw.maps[0].enemies = []
+              return officialRpgContent.generate(raw, book)
+            },
+          },
+        ],
+      }),
+    })
+  const first = await open(true)
+  let previous: ReturnType<typeof first.events>
+  try {
+    await first.runtime.submit('准备战斗。')
+    const activity = (await first.runtime.state()).activity!
+    await first.runtime.activityAction({
+      activityKey: 'rpg-map-ruin-1',
+      activityId: activity.id!,
+      revision: activity.revision!,
+      operation: 'flee',
+      parameters: {},
+      requestId: 'legacy-flee',
+    })
+    previous = first.events()
+    const prior = (previous.findLast(e => e.eventType === 'activity.updated')!.data as Json).state.game
+    expect(prior.active).toBe(false)
+    expect(prior.public.队伍).toContain('秘能 1')
+  } finally {
+    await first.close()
+  }
+  const reopened = await open(false)
+  try {
+    const view = projectPlayerView(await reopened.runtime.state())
+    const ended = view.activities!.find(entry => entry.key === 'rpg-map-ruin-1')!
+    expect(ended.active).toBe(false)
+    const pub = ended.public as Json
+    expect(pub.units.find((unit: Json) => unit.id === player).stats).not.toHaveProperty('mp')
+    expect(pub.队伍).not.toContain('秘能')
+    expect(rpgView(view)).toBeUndefined()
+    expect(reopened.events()).toEqual(previous)
+  } finally {
+    await reopened.close()
+  }
+})
+
 it.each([true, false])(
   'projects a pre-filter v3 battle at cold open without changing its committed facts (hidden HP=%s)',
   async hiddenHp => {
