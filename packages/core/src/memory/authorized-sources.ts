@@ -1,4 +1,4 @@
-import { publicationSegments, publicationSourceText, parseExpressionSegments } from '@perspectra/sdk/contracts'
+import { publicationSegments, publicationSourceText } from '@perspectra/sdk/contracts'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   canonicalizeWorldJson,
@@ -23,6 +23,7 @@ import { openMemoryDatabase } from './memory-schema.ts'
 import {
   CognitionProjectionRebuilder,
   CharacterViewBuilder,
+  parseStoredExpressionSegments,
   parseWorldJson,
   rollbackAndThrow,
   type WorldStore,
@@ -527,7 +528,7 @@ export class AuthorizedSourceStore {
           const speech = objectValue(speechValue, `observation.upsert@${event.seq}.value.content.speech`)
           if (typeof speech.characterId !== 'string') throw new Error('communication observation requires characterId')
           const segments =
-            speech.segments === undefined ? publicationSegments(speech) : parseExpressionSegments(speech.segments)
+            speech.segments === undefined ? publicationSegments(speech) : parseStoredExpressionSegments(speech.segments)
           memoryKind = 'communication'
           epistemicKind = 'reported_speech'
           text =
