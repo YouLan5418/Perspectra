@@ -30,7 +30,7 @@ const action = { kind: 'action', status: 'committed' }
 const line = { text: '我要买一个。', scope: 'scene_public', addresseeIds: [] }
 
 async function fixture(
-  mode: 'normal' | 'throw' | 'quick' | 'quick-ok' | 'wait-hook' = 'normal',
+  mode: 'normal' | 'throw' | 'quick' | 'quick-ok' | 'wait-hook' | 'memo' = 'normal',
   noHook = false,
   alternatives = false,
 ) {
@@ -45,7 +45,12 @@ async function fixture(
   delete manifest.scripts
   manifest.assetFiles = ['scripts/status.js']
   const script = readFileSync('tests/fixtures/status-market.js', 'utf8')
-  const market = noHook ? script.slice(0, script.indexOf('  onRoundEnd(')) + '}' : script
+  const market =
+    mode === 'memo'
+      ? script.replace('properties: { price:', "properties: { memo: { type: 'string' }, price:")
+      : noHook
+        ? script.slice(0, script.indexOf('  onRoundEnd(')) + '}'
+        : script
   writeFileSync(
     join(packPath, 'scripts/status.js'),
     mode === 'throw'
@@ -157,6 +162,35 @@ it('withholds retries when an external failure reaches the HTTP route without a 
     retryable: false,
     error: expect.stringContaining('EXTERNAL_RESULT_UNKNOWN'),
   })
+})
+
+it('accepts Chinese arguments at the frontend JSON limit over the real action endpoint', async () => {
+  const { runtime, ui, option } = await fixture('memo')
+  const make = (n: number) => ({
+    requestId: 'req:memo',
+    actionId: 'act:memo',
+    operation: 'perform',
+    payload: { optionId: option('购买'), arguments: { price: 1, memo: '字'.repeat(n) } },
+  })
+  const allowance = 16384 - JSON.stringify(make(0).payload.arguments).length
+  const valid = frontendActionRequest(make(allowance))
+  expect(JSON.stringify(valid.payload.arguments)).toHaveLength(16384)
+  expect(() => frontendActionRequest(make(allowance + 1))).toThrow('行动参数过长')
+  const server = createHostServer(runtime, 'a'.repeat(64), undefined, undefined, { frontendActions: ui })
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
+  dispose.push(async () => {
+    server.closeAllConnections()
+    await new Promise<void>(done => server.close(() => done()))
+  })
+  const url = 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/frontend-api/v1/action'
+  const headers = { 'x-playtest-token': 'a'.repeat(64), 'content-type': 'application/json' }
+  const post = (v: unknown) => fetch(url, { headers, method: 'POST', body: JSON.stringify(v) })
+  const bad = await post(make(allowance + 1))
+  expect(bad.status).toBe(400)
+  expect.soft(await bad.json()).toMatchObject({ error: '行动参数过长' })
+  const result = await post(valid)
+  expect(result.status, JSON.stringify(await result.json())).toBe(200)
+  expect(ui.actionResult('act:memo')).toMatchObject({ committed: true, steps: [action] })
 })
 
 it('returns the same partial receipt over HTTP, result lookup and same-id retry after a later plugin exception', async () => {

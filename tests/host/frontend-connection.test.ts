@@ -14,7 +14,7 @@ const view = (title: string): PlayerView => ({
 const flush = () => new Promise<void>(resolve => setImmediate(resolve))
 
 /** Exercise the generated shell and SDK. Only the browser transports and DOM are stand-ins. */
-async function stage(initial = view('初始'), failure?: unknown) {
+async function stage(initial = view('初始'), failure?: unknown, frontend: 'default' | 'custom' = 'default') {
   const nodes = new Map<string, ReturnType<typeof makeNode>>()
   const makeNode = () => ({ dataset: {}, setAttribute() {}, onload() {}, contentWindow: {} })
   function node(id: string) {
@@ -49,7 +49,7 @@ async function stage(initial = view('初始'), failure?: unknown) {
     if (!url.includes('/init')) throw new Error(url)
     return {
       ok: true,
-      json: () => ({ view: initial, frontend: 'default', capabilities: ['subscribe', 'view', 'speak'] }),
+      json: () => ({ view: initial, frontend, capabilities: ['subscribe', 'view', 'speak', 'perform'] }),
     }
   })
   class Channel {
@@ -80,6 +80,7 @@ async function stage(initial = view('初始'), failure?: unknown) {
       ready: Promise<unknown>
       subscribe(fn: (event: { type: string }) => void): void
       getView(): Promise<PlayerView>
+      perform(id: string, actionId: string, npcIds: undefined, extra: object): Promise<PlayerView>
       speak(text: string, actionId?: string): Promise<PlayerView>
     },
   }
@@ -99,6 +100,7 @@ async function stage(initial = view('初始'), failure?: unknown) {
     document: { getElementById: node, documentElement: node('html'), body: node('body') },
     URLSearchParams,
     TextDecoder,
+    TextEncoder,
     AbortController,
     fetch,
     MessageChannel: Channel,
@@ -160,6 +162,42 @@ async function stage(initial = view('初始'), failure?: unknown) {
     },
   }
 }
+
+it('restores a subscribed custom frame when the new snapshot is unchanged', async () => {
+  const s = await stage(view('定制'), undefined, 'custom')
+  const signals: string[] = []
+  s.api.subscribe(event => signals.push(event.type))
+  await s.disconnect()
+  await s.retry()
+  await s.snapshot(s.initial)
+  expect(signals).toEqual(['disconnected', 'presentation', 'reconnected'])
+  expect(s.ui.connected).toBe(true)
+})
+
+it('holds back a lagging stream append until it reaches the published HTTP prefix but still accepts replacements', async () => {
+  const rows = ['甲', '乙', '丙', '丁'].map((text, i) => ({ text, seq: i + 1, speaker: '旅人', player: false }))
+  const initial = { ...view('初始'), history: rows.slice(0, 1) }
+  const s = await stage(initial)
+  const ahead = { ...initial, history: rows.slice(0, 3) }
+  s.get.resolve(ahead)
+  expect(await s.api.getView()).toEqual(ahead)
+  await s.emit({ type: 'view-patch', changes: { historyAppend: [rows[1]] } })
+  expect(s.ui.render.mock.calls.at(-1)?.[0]).toEqual(ahead)
+  await s.emit({ type: 'view-patch', changes: { historyAppend: [rows[2]] } })
+  await s.emit({ type: 'view-patch', changes: { historyAppend: [rows[3]] } })
+  expect(s.ui.render.mock.calls.at(-1)?.[0].history).toEqual(rows)
+  await s.emit({ type: 'view-patch', changes: { history: initial.history } })
+  expect(s.ui.render.mock.calls.at(-1)?.[0].history).toEqual(initial.history)
+})
+
+it('forwards a full legal action argument from the SDK through the shell', async () => {
+  const s = await stage()
+  s.action.resolve(view('完成'))
+  const extra = { arguments: { memo: '语'.repeat(16373) } }
+  expect(JSON.stringify(extra.arguments)).toHaveLength(16384)
+  await expect(s.api.perform('field', 'action:note', undefined, extra)).resolves.toEqual(view('完成'))
+  expect(s.fetch).toHaveBeenCalledWith('/frontend-api/v1/action', expect.anything())
+})
 
 it('unlocks the default stage on a fresh snapshot even when the view is unchanged', async () => {
   const s = await stage()
