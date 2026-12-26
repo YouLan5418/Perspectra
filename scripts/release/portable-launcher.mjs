@@ -1,3 +1,4 @@
+import { verifyShutdown } from './verified-shutdown.mjs'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
@@ -35,8 +36,7 @@ export async function withPortableLauncher(runtime, data, env, run) {
       queue.shift()?.(JSON.parse(line))
     }
   })
-  let stderr = ''
-  child.stderr.on('data', chunk => (stderr += chunk))
+  child.stderr.resume()
   child.on('error', e => {
     throw e
   })
@@ -54,8 +54,7 @@ export async function withPortableLauncher(runtime, data, env, run) {
   try {
     return await run(request)
   } finally {
-    child.stdin.end()
-    if (child.exitCode === null && child.signalCode == null) await new Promise(resolve => child.once('exit', resolve))
+    await verifyShutdown(child, 'Launcher', () => child.stdin.end())
   }
 }
 

@@ -1,3 +1,4 @@
+import { verifyShutdown } from './verified-shutdown.mjs'
 import { verifyOffline, releaseEnvironment } from './offline-model.mjs'
 import { writeFixture } from '../../tests/fixtures/world-source.ts'
 import assert from 'node:assert/strict'
@@ -215,11 +216,7 @@ for (const layout of layouts) {
       try {
         return { layout: layout.name, ...worker, host: started.host }
       } finally {
-        if (started.child.exitCode === null && started.child.signalCode === null) {
-          const exited = once(started.child, 'exit')
-          started.child.send({ type: 'shutdown' })
-          await exited
-        }
+        await verifyShutdown(started.child, layout.name + ' Host', () => started.child.send({ type: 'shutdown' }))
       }
     }),
   )
