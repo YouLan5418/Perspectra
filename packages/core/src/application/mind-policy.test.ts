@@ -863,6 +863,69 @@ it('projects a blocked habit for its owner in the baseline and suffix, then clea
   expect(mindProjection(input, events(), actorId, 0).activeHabits).toEqual(current())
 })
 
+it.each(['completed', 'failed', 'cancelled'])(
+  'updates blocked feedback only on delayed success (%s)',
+  async outcome => {
+    const { input, events, settle, install, publish, store, address, habit } = await local()
+    const activity = (active: boolean) =>
+      publish({
+        eventType: 'activity.updated',
+        eventVersion: 1,
+        data: { state: { id: 'activity:busy', revision: 1, game: { active } } },
+      })
+    const current = () => mindContext(input, store.readEventPrefix(address), actorId).mindPolicies!.activeHabits
+    await install({ ...walk, delay: 2 })
+    await activity(true)
+    expect(await settle()).toBe(1)
+    const blocked = current()
+    expect(blocked).toMatchObject([{ lastBlocked: { cycle: 0 } }])
+    const through = events().length
+
+    await activity(false)
+    await advanceLogicalTime(input, 10)
+    expect(await settle()).toBe(1)
+    const handle = actionHandles(input).find(row => row.kind === 'independent')
+    expect(handle?.status).toBe('running')
+    expect(current()).toEqual(blocked)
+    const started = store.readEventPrefix(address)
+    expect(mindProjection(input, started, actorId, through).changes).toEqual([])
+
+    if (outcome === 'cancelled') {
+      expect(await finishAction(input, handle!.id, 'cancelled')).toBe(true)
+    } else {
+      if (outcome === 'failed') await activity(true)
+      await advanceLogicalTime(input, 12)
+      expect(await settle()).toBe(1)
+    }
+    const history = events()
+    const receipt = history.at(-2)!
+    expect(receipt).toMatchObject({ eventType: 'world.deferred-work', data: { op: 'finish', id: handle!.id, outcome } })
+    const { habitId, version, summary } = habit
+    const cleared = { habitId, version, summary }
+    const expected = outcome === 'completed' ? [cleared] : blocked
+    expect.soft(current()).toEqual(expected)
+    const frozen = mindProjection(input, history, actorId, started.length)
+    expect.soft(frozen.activeHabits).toEqual(expected)
+    expect
+      .soft(frozen.changes)
+      .toEqual(outcome === 'completed' ? [{ sourceSeq: receipt.seq, value: { op: 'upsert_habit', ...cleared } }] : [])
+    expect(mindProjection(input, history, other, started.length).changes).toEqual([])
+    expect(mindProjection(input, history, actorId, history.length).changes).toEqual([])
+    expect(mindProjection(input, started, actorId, through).activeHabits).toEqual(blocked)
+    expect(await settle()).toBe(0)
+
+    if (outcome === 'completed') {
+      await upsertHabit(input, { ...habit, version: 2, trigger: period, actionTemplate: walk })
+      await activity(true)
+      expect(await settle()).toBe(1)
+      expect(current()).toMatchObject([{ version: 2, lastBlocked: { cycle: 1 } }])
+      const revised = mindProjection(input, events(), actorId, started.length)
+      expect(revised.activeHabits).toEqual(current())
+      expect(revised.changes.some(row => row.sourceSeq === receipt.seq)).toBe(false)
+    }
+  },
+)
+
 it('skips idle leases but checks the ordered clock and fences an eligible move', async () => {
   const { install, settle, input, leases, address, position } = await local()
   await install(walk, { period: 10, from: 2, until: 5 })
