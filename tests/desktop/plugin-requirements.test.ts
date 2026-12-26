@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { packFixture } from '../support/pack-fixture.ts'
 import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -290,6 +291,43 @@ describe('game process', () => {
     }
   })
 })
+
+it('checks the required range of a selected native rule at installed and CLI validation', async () => {
+  const pack = await packWith([{ id: 'locked-room', version: '>=1.0.0' }])
+  const sourceFile = join(pack, 'worldpack.source.json')
+  const source = JSON.parse(await readFile(sourceFile, 'utf8'))
+  source.plugins['locked-room'] = { version: '0.1.0' }
+  const settings = [
+    { id: 'slot', path: LOCKED, nativeAllowed: true, enabled: true, config: { locationId: 'location:front-room' } },
+  ]
+  const settingsFile = join(pack, 'plugins-test.json')
+  await writeFile(settingsFile, JSON.stringify(settings))
+  await writeFile(sourceFile, JSON.stringify(source))
+  const cli = () =>
+    spawnSync(
+      process.execPath,
+      [
+        '--disable-warning=ExperimentalWarning',
+        '--import',
+        'tsx',
+        'apps/host/src/cli/worldpack.ts',
+        'validate',
+        pack,
+        '--plugins',
+        settingsFile,
+      ],
+      { encoding: 'utf8', windowsHide: true },
+    )
+  const rejected = cli()
+  expect.soft(rejected.status, rejected.stderr).toBe(1)
+  expect.soft(rejected.stderr).toMatch(/locked-room.*1\.0\.0/u)
+  await expect.soft(validateInstalledPack(pack, settings)).rejects.toThrow(/locked-room.*1\.0\.0/u)
+  source.requiresPlugins[0].optional = true
+  await writeFile(sourceFile, JSON.stringify(source))
+  await expect(validateInstalledPack(pack, settings)).resolves.toMatch(/locked-room.*1\.0\.0/u)
+  const accepted = cli()
+  expect(accepted.status, accepted.stderr).toBe(0)
+}, 30000)
 
 it('A33 the shipped locked-room rule survives installed-pack validation and formal gameplay selection', async () => {
   const pack = await packWith([{ id: 'locked-room', version: '^0.1.0' }])

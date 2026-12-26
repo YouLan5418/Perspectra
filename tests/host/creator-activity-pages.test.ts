@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process'
+import { validatePackCandidate } from '../../apps/host/src/pack-candidate.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -23,6 +25,35 @@ beforeEach(() => {
   cpSync(packFixture('porch-note'), source, { recursive: true })
 })
 afterEach(() => rmSync(temp, { recursive: true, force: true }))
+
+it('checks page bindings using the active catalog in the CLI and the full staged configuration', async () => {
+  const run = () =>
+    spawnSync(
+      process.execPath,
+      [
+        '--disable-warning=ExperimentalWarning',
+        '--import',
+        'tsx',
+        'apps/host/src/cli/worldpack.ts',
+        'validate',
+        source,
+      ],
+      { encoding: 'utf8', windowsHide: true },
+    )
+  const ok = run()
+  expect(ok.status, ok.stderr).toBe(0)
+  const file = join(source, 'frontend/activity-pages.json')
+  const content = readFileSync(file, 'utf8')
+  expect(content).toContain('activity:ask-alin')
+  const changed = content.replaceAll('activity:ask-alin', 'activity:removed')
+  writeFileSync(file, changed)
+  const rejected = run()
+  expect.soft(rejected.status, rejected.stderr).toBe(1)
+  expect.soft(rejected.stderr).toContain('activity:removed')
+  await expect.soft(validatePackCandidate(source, [], () => [])).rejects.toThrow('activity:removed')
+  await expect(validateExportedPages(source)).rejects.toThrow('activity:removed')
+  expect(readFileSync(file, 'utf8')).toBe(changed)
+}, 30000)
 
 it('binds a map button to a declared destination and validates it on export', async () => {
   const candidates = await activityPageCandidates(source, { key })
