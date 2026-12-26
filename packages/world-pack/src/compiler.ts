@@ -1,5 +1,5 @@
 import type { WorldPackComposition } from './contracts.ts'
-import { createHash } from 'node:crypto'
+import { rawHash } from './asset-hash.ts'
 import { lstat, readFile, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import {
@@ -92,10 +92,6 @@ interface SourceBudget {
 }
 
 const compareText = compareWorldText
-
-function rawHash(bytes: Uint8Array): WorldHash {
-  return `sha256:${createHash('sha256').update(bytes).digest('hex')}`
-}
 
 interface UnsignedCompiledWorldPackV5 extends WorldPackComposition {
   readonly compiledSchemaVersion: typeof WORLD_PACK_COMPILED_SCHEMA_VERSION_V5

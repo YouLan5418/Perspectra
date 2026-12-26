@@ -24,6 +24,7 @@ import type { CompiledWorldPackV5 } from './contracts.ts'
 import { WorldPackContractError } from './diagnostics.ts'
 import { PackCompositionError, validatePackComposition, type PackPluginDescriptor } from './composition.ts'
 import { worldPackErrorCode } from './schema.ts'
+import { rawHash } from './asset-hash.ts'
 
 export type WorldPackCliInvocation =
   | { readonly command: 'help' }
@@ -135,11 +136,20 @@ export function validatePackAuthoring(
   read: (file: string) => string,
   options: WorldPackCliOptions,
 ): void {
-  validatePackComposition(pack, options.content ?? [], read)
-  options.validateStatus?.(pack, read)
+  const assets = new Map(pack.assets.map(asset => [asset.path, asset]))
+  const readCompiledAsset = (file: string) => {
+    const lock = assets.get(file)
+    if (!lock) throw new TypeError('Undeclared authoring asset: ' + file)
+    const text = read(file)
+    if (Buffer.byteLength(text) !== lock.size || rawHash(text) !== lock.contentHash)
+      throw new TypeError('Authoring asset changed during validation: ' + file)
+    return text
+  }
+  validatePackComposition(pack, options.content ?? [], readCompiledAsset)
+  options.validateStatus?.(pack, readCompiledAsset)
   if (pack.scripts?.gameplay) {
     if (!options.validateScript) throw new TypeError('This entry has no common gameplay script validator')
-    options.validateScript(read(pack.scripts.gameplay.entry), pack.scripts.gameplay.config ?? {}, pack)
+    options.validateScript(readCompiledAsset(pack.scripts.gameplay.entry), pack.scripts.gameplay.config ?? {}, pack)
   }
 }
 
