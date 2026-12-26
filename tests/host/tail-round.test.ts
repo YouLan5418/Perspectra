@@ -791,6 +791,7 @@ it('deduplicates regeneration and does not return an old history after a world r
   expect(actions.actionResult('action:original')).toEqual({
     state: 'complete',
     committed: true,
+    steps: [{ kind: 'speech', status: 'committed' }],
     reply: { status: original.status, ...(original.feedback && { feedback: original.feedback }) },
   })
   expect(() => f.runtime.regenerate(a.tailRound!.id!, requestId)).toThrow('同一请求不能改变目标回合')
