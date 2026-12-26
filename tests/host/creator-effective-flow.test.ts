@@ -4,6 +4,9 @@ import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { compileWorldPackSource } from '@perspectra/world-pack'
 import { editorCommand } from '../../apps/host/src/editor/commands.ts'
+import { flowContent } from '../../apps/launcher/src/creator/pack-flow-model.ts'
+import { loadReflectionConfig } from '../../apps/host/src/runtime/reflection-source.ts'
+import { parseReflectionConfig } from '@perspectra/providers/mind'
 import { scanPackFlow, type PackFlowReport } from '../../apps/host/src/editor/pack-flow.ts'
 import { validateInstalledPack } from '../../apps/host/src/pack-validation.ts'
 import { loadAutonomySource, loadCommunicationSource } from '../../apps/host/src/runtime/gameplay-source.ts'
@@ -84,4 +87,51 @@ it('does not execute unselected author scripts or include unlisted reflection wh
   const { result } = await f.report()
   expect(result.reflections).toEqual([])
   expect(result.operations).toEqual([])
+})
+
+it('expands the supported beat-to-NPC reflection shorthand exactly like the Host', async () => {
+  const f = fixture()
+  const file = 'cognition-reflection.json'
+  f.manifest.assetFiles.push(file)
+  f.put(file, { arrival: ['character:companion'] })
+  const { result, pack } = await f.report()
+  const effective = loadReflectionConfig(f.root, pack, parseReflectionConfig)
+  expect(effective.triggers).toHaveLength(1)
+  expect(result.reflections).toEqual(effective.triggers.map((row, index) => ({ ...row, index })))
+  const { roles } = flowContent(result)
+  expect(roles.find(r => r.id === 'character:companion')?.children?.some(row => row.kind === '反思')).toBe(true)
+})
+
+it.each([
+  ['present', '在场'],
+  ['witnesses', '目击'],
+  [undefined, '目击'],
+] as const)(
+  'renders the dynamic reflection audience %s without treating it as a fixed character list',
+  async (actors, label) => {
+    const f = fixture()
+    const file = 'cognition-reflection.json'
+    f.manifest.assetFiles.push(file)
+    f.put(file, { triggers: [{ kind: 'conversation', actors, channels: ['message'] }] })
+    const { result, pack } = await f.report()
+    const { roles } = flowContent(result)
+    const npc = roles.find(r => r.id === 'character:companion')!,
+      player = roles.find(r => r.id === result.playerId)!
+    expect(result.reflections[0]).toMatchObject(loadReflectionConfig(f.root, pack, parseReflectionConfig).triggers[0]!)
+    expect(npc.children?.find(row => row.kind === '反思')?.lines.join()).toContain(label)
+    expect(player.children?.some(row => row.kind === '反思')).toBe(false)
+  },
+)
+
+it('keeps an invalid selected communication asset visible as a diagnostic without showing the old default', async () => {
+  const f = fixture()
+  f.manifest.plugins['official-communication'] = { config: 'cfg/phone.json' }
+  f.manifest.assetFiles.push('cfg/phone.json')
+  f.put('worldpack.source.json', f.manifest)
+  writeFileSync(join(f.root, 'cfg/phone.json'), '{')
+  await expect(validateInstalledPack(f.root, [])).rejects.toThrow()
+  const report = (await editorCommand(f.root, { operation: 'pack-flow' })) as PackFlowReport
+  expect(report.communication).toEqual({})
+  expect(report.audit.notes.join()).toContain('cfg/phone.json')
+  expect(report.playerId).toBe('character:player')
 })
