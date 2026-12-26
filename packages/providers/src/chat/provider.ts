@@ -13,10 +13,16 @@ import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completio
 import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
 import { randomUUID } from 'node:crypto'
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
-import { piModel, usesDeepSeekThinking, type ModelTarget } from './pi-model.ts'
+import { hasCatalogLimits, piModel, usesDeepSeekThinking, type ModelTarget } from './pi-model.ts'
 import { providerProtocol, type ProviderProtocol } from './protocol.ts'
 import { FrozenContext, type EpochOptions } from '../contexts/frozen.ts'
-import type { ContextSegments, InspectedUsage, PresetOrigin, RequestInspector } from './request-inspector.ts'
+import {
+  estimateRequestTokens,
+  type ContextSegments,
+  type InspectedUsage,
+  type PresetOrigin,
+  type RequestInspector,
+} from './request-inspector.ts'
 import {
   effectivePromptCacheMode,
   promptCacheMode,
@@ -28,7 +34,13 @@ import {
 import { rolePreset, type RolePreset } from './preset.ts'
 import type { ThinkingLevel } from './thinking.ts'
 import { objectValue, textValue } from './value.ts'
-import { nativeProposal, nativeReminder, turnTranscript } from './turn-proposal.ts'
+import {
+  beforeTransportRetry,
+  nativeProposal,
+  nativeReminder,
+  observeTurnInput,
+  turnTranscript,
+} from './turn-proposal.ts'
 import { attentionGrants, intentCall, type ChatCall, type ChatMessage } from './wire.ts'
 
 /** What one call did, for a caller that shows or budgets its own provider traffic. Never content. */
@@ -37,6 +49,7 @@ export interface ChatCallObservation {
   readonly usage?: InspectedUsage
   readonly cacheMode?: EffectivePromptCacheMode
   readonly httpAttempts?: number
+  readonly preflightLimit?: 'context' | 'output'
   readonly usageReported?: boolean
   readonly invalidUsage?: boolean
   readonly kind: 'character' | 'intent'
@@ -86,6 +99,13 @@ export interface ChatProviderOptions {
 /** A call the endpoint did not answer with a payload at all. That is a provider failure, not a proposal. */
 export class ChatTransportError extends Error {}
 export class ToolProtocolError extends ChatTransportError {}
+class CapacityError extends ChatTransportError {
+  readonly limit: 'context' | 'output'
+  constructor(limit: 'context' | 'output', message: string) {
+    super(message)
+    this.limit = limit
+  }
+}
 
 const APIS: Record<ProviderProtocol, () => ProviderStreams> = {
   openai: openAICompletionsApi,
@@ -291,6 +311,66 @@ function decisionPayload(
   return next
 }
 
+// Model the SDK's JSON body without changing the actual call. Share the message
+// arrays so frozen rendering can still replace the current context in place.
+function decisionRequestBody(protocol: ProviderProtocol, payload: Record<string, unknown>): Record<string, unknown> {
+  if (protocol === 'anthropic') {
+    // The SDK turns betas into the anthropic-beta header.
+    const { betas: _betas, ...body } = payload
+    return body
+  }
+  if (protocol !== 'google') return payload
+  // Google moves the model to the URL and splits config into top-level fields.
+  const {
+    systemInstruction,
+    tools,
+    toolConfig,
+    abortSignal: _signal,
+    ...generationConfig
+  } = payload.config as Record<string, unknown>
+  return {
+    contents: payload.contents,
+    systemInstruction:
+      typeof systemInstruction === 'string'
+        ? { parts: [{ text: systemInstruction }], role: 'user' }
+        : systemInstruction,
+    tools,
+    toolConfig,
+    generationConfig,
+  }
+}
+
+// pi-ai can reduce the reservation after applying the preset and thinking floor.
+function measureDecision(
+  model: Model<Api>,
+  wire: Record<string, unknown>,
+  maximum: number,
+  segments: ContextSegments | undefined,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted()
+  const input = segments?.requestTokens ?? estimateRequestTokens(JSON.stringify(wire))
+  const output = Number(
+    wire.max_completion_tokens ?? wire.max_tokens ?? objectValue(wire.generationConfig)?.maxOutputTokens ?? maximum,
+  )
+  const capacity = hasCatalogLimits(model) ? model.contextWindow - output : undefined
+  observeTurnInput(input, capacity)
+  signal?.throwIfAborted()
+  if (capacity !== undefined) {
+    if (output > model.maxTokens)
+      throw new CapacityError(
+        'output',
+        `本次请求容量估算中的输出预留为 ${output} tokens，超过模型输出上限 ${model.maxTokens}。`,
+      )
+    if (input > capacity)
+      throw new CapacityError(
+        'context',
+        `本次请求估算输入 ${input} tokens，预留输出 ${output}，超过模型上下文容量 ${model.contextWindow}。`,
+      )
+  }
+  return input
+}
+
 /** Use the same model-authored arguments for Host validation and the inspector, including invalid JSON. */
 function toolArguments(call: ToolCall): WorldJsonValue {
   const broken = call.argumentsError
@@ -354,7 +434,8 @@ function payloadOf(
       .map(block => (block.type === 'text' ? block.text : ''))
       .join('')
       .trim()
-    return !text || text === 'abstain' || text === '"abstain"' || /^\{\s*"abstain"\s*:\s*true\s*\}$/.test(text)
+    if (!text) throw new ChatTransportError('模型接口未返回有效文本。')
+    return text === 'abstain' || text === '"abstain"' || /^\{\s*"abstain"\s*:\s*true\s*\}$/.test(text)
       ? { abstain: true, ops: [] }
       : text
   }
@@ -379,7 +460,9 @@ interface Exchange {
   usageObserved?: boolean
   httpStatus?: number
   detail?: string
+  rejectedTools?: boolean
   notStreamed?: boolean
+  stopped?: { reason: unknown }
 }
 
 function validCount(value: unknown): value is number {
@@ -413,16 +496,36 @@ function observingFetch(
 ): typeof globalThis.fetch {
   return (async (input, init) => {
     // A redirect could carry the key to another host; the old adapter refused them and so does this one.
-    exchange.httpAttempts = (exchange.httpAttempts ?? 0) + 1
+    if (exchange.stopped) throw exchange.stopped.reason
+    const ordinal = (exchange.httpAttempts ?? 0) + 1
+    try {
+      init?.signal?.throwIfAborted()
+      check?.()
+      // The channel already reserved the first send. A retry has to use the current reader's budget.
+      if (ordinal > 1) beforeTransportRetry()
+      onAttempt?.(ordinal)
+      // An attempt observer may synchronously cancel or replace the mounted world.
+      init?.signal?.throwIfAborted()
+      check?.()
+    } catch (reason) {
+      // pi-ai normalizes thrown fetch errors. Keep the caller's stop separate from an endpoint failure.
+      exchange.stopped = { reason }
+      throw reason
+    }
+    exchange.httpAttempts = ordinal
     exchange.usageObserved = false
     exchange.invalidUsage = false
     exchange.notStreamed = false
-    onAttempt?.(exchange.httpAttempts)
-    check?.()
     const response = await base(input, { ...init, redirect: 'error' })
     exchange.httpStatus = response.status
-    if (!response.ok) exchange.detail = (await response.clone().text()).slice(0, 512)
-    else if (!(response.headers.get('content-type') ?? '').includes('text/event-stream')) {
+    if (!response.ok) {
+      const detail = await response.clone().text()
+      exchange.detail = detail.slice(0, 512)
+      // A clipped JSON envelope is invalid. Classify it while the full body is
+      // available, keeping only the verdict and the existing diagnostic prefix.
+      if (response.status === 400 || response.status === 422)
+        exchange.rejectedTools = rejectsToolProtocol(detail.trimStart().startsWith('{') ? detail : exchange.detail)
+    } else if (!(response.headers.get('content-type') ?? '').includes('text/event-stream')) {
       exchange.notStreamed = true
       throw new ChatTransportError(NOT_STREAMED)
     }
@@ -488,6 +591,46 @@ function singleToolSchema(schema: WorldJsonObject, omitOpsLimit = false): WorldJ
   return schema.properties ? { ...schema, properties: fields } : schema
 }
 
+// A word like "invalid" elsewhere in a request error says nothing about tool support.
+// Match a direct rejection of the protocol, its selection policy or its definition.
+function rejectsToolProtocol(detail: string) {
+  let message = detail.trim()
+  if (message.startsWith('{')) {
+    try {
+      const body = objectValue(JSON.parse(message))
+      const error = objectValue(body?.error) ?? body
+      if (
+        error?.code === 'unsupported_parameter' &&
+        /^(tools|tool_choice|parallel_tool_calls|functions|function_call|function_declarations)$/.test(
+          String(error.param),
+        )
+      )
+        return true
+      message = textValue(error?.message) ?? textValue(body?.error) ?? ''
+    } catch {
+      // An incomplete error envelope is not evidence of an unsupported protocol.
+      return false
+    }
+  }
+  const text = message
+    .toLowerCase()
+    .replace(/["']/g, '')
+    .replace(/[_\s]+/g, ' ')
+  return (
+    /\b(?:tools?|tool call(?:s|ing)|tool choice|functions?|function call(?:s|ing)?|function declarations?|(?:tool|function) (?:schema|definition)s?) (?:is |are )?(?:not supported|unsupported|not allowed|too complex)\b/.test(
+      text,
+    ) ||
+    /\b(?:unsupported|not support|unknown parameter:?|unsupported parameter:?) (?:multiple |parallel )?(?:tools|tool calling|tool calls|tool choice|functions|function calling|function declarations)\b/.test(
+      text,
+    ) ||
+    /\b(?:invalid|unsupported) (?:(?:tool|function) (?:schema|definition)s?|schema for (?:tool|function)|tool choice|parallel tool calls)\b/.test(
+      text,
+    ) ||
+    /\b(?:only (?:one|a single) tool|too many tools)\b/.test(text) ||
+    /(?:不支持|不允许)(?:多个|并行)?工具(?:调用|定义|选择)?|工具(?:调用|定义|选择)(?:不支持|不允许|无效)/.test(text)
+  )
+}
+
 function failure(message: AssistantMessage, exchange: Exchange): ChatTransportError {
   if (exchange.notStreamed) return new ChatTransportError(NOT_STREAMED)
   const status = exchange.httpStatus ?? Number(/\b([45]\d\d)\b/.exec(message.errorMessage ?? '')?.[1] ?? NaN)
@@ -496,14 +639,7 @@ function failure(message: AssistantMessage, exchange: Exchange): ChatTransportEr
     const detail = exchange.detail ?? message.errorMessage ?? ''
     // Requests always stream; a gateway that refuses the stream fields should say so in the player's language.
     const hint = status === 400 && /stream/i.test(detail) ? '（接口可能不支持流式响应或 stream_options）' : ''
-    const rejectedTools =
-      (status === 400 || status === 422) &&
-      /\b(?:tools?|tool_choice|tool_calls?|parallel_tool_calls|functions?|function_call(?:ing)?|function_?declarations|input_schema)\b|工具调用|工具定义/i.test(
-        detail,
-      ) &&
-      /\b(?:unsupported|not support(?:ed)?|invalid|not allowed|unknown|only (?:one|a single)|too (?:many|complex))\b|不支持|不允许/i.test(
-        detail,
-      )
+    const rejectedTools = (status === 400 || status === 422) && (exchange.rejectedTools ?? rejectsToolProtocol(detail))
     const Failure = rejectedTools ? ToolProtocolError : ChatTransportError
     return new Failure(`chat endpoint returned HTTP ${status}${hint}${detail ? `: ${detail.slice(0, 512)}` : ''}`)
   }
@@ -649,6 +785,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
     if (kind === 'character' && generation.prompt?.trim())
       sources.splice(1, 0, { source: 'preset', name: '附加角色提示', original: generation.prompt })
     const contextIndex = sources.findIndex(source => source.source === 'context')
+    if (transcript?.window && contextIndex >= 0) messages[contextIndex] = transcript.window
     const inspection =
       kind === 'character' && prepared.inspection
         ? {
@@ -719,10 +856,12 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
             kind === 'character' ? cacheMode : 'passive',
             cacheKey,
           )
+          const decision = kind === 'character' && !privateCall
+          const wire = decision ? decisionRequestBody(protocol, payload) : payload
           if (frozen && prepared.historySeqs && inspection) {
             if (inspection.asOfWorldSeq === undefined) throw new TypeError('Missing decision cutoff')
             segments = frozen.render(
-              payload,
+              wire,
               messages,
               contextIndex,
               inspection.characterId,
@@ -731,13 +870,25 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
               prepared.stimulusSeqs,
             )
           }
+          let inputTokens: number | undefined
+          if (decision) {
+            try {
+              inputTokens = measureDecision(model, wire, maximum, segments, signal)
+            } catch (reason) {
+              // Keep preflight and cancellation errors intact across stream normalization.
+              exchange.stopped = { reason }
+              exchange.httpAttempts ??= 0
+              throw reason
+            }
+          }
           // The wire history contains opaque signatures and private reasoning. Inspect only the logical request.
           if (!privateCall)
             inspectionId = options.inspector?.begin(
-              transcript ? { model: modelId, messages, tools: payload.tools ?? prepared.tools } : payload,
+              transcript ? { model: modelId, messages, tools: wire.tools ?? prepared.tools } : wire,
               segments && inspection ? { ...inspection, segments } : inspection,
               messages,
               modelId,
+              inputTokens,
             )
           return payload
         },
@@ -771,13 +922,14 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
           streamOptions,
         )
         .result())
+      if (exchange.stopped) throw exchange.stopped.reason
       // Preserve the caller's cancellation identity across the streaming adapter.
       // A provider timeout or an independent failure still uses the transport error.
       if (message.stopReason === 'aborted') signal?.throwIfAborted()
       if (message.stopReason === 'error' || message.stopReason === 'aborted') throw failure(message, exchange)
       if (message.stopReason === 'length') throw new ChatTransportError('模型输出超过 token 上限。')
-      transcript?.append(message)
       const payload = payloadOf(message, toolName, prepared, requireNative)
+      transcript?.append(message)
       const usage = sdkUsage(message, exchange)
       options.inspector?.finish(inspectionId, 'ok', elapsed(), inspected(message, !!transcript), {
         httpStatus: exchange.httpStatus ?? 200,
@@ -826,9 +978,10 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
         model: modelId,
         durationMs: elapsed(),
         status: 'failed',
+        ...(exchange.stopped?.reason instanceof CapacityError ? { preflightLimit: exchange.stopped.reason.limit } : {}),
         ...(exchange.httpStatus === undefined ? {} : { httpStatus: exchange.httpStatus }),
       })
-      throw error
+      throw exchange.stopped ? exchange.stopped.reason : error
     }
   }
 

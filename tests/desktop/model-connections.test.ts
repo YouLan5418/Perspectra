@@ -112,6 +112,56 @@ describe('model connections', () => {
       expect(() => modelConnection({ ...dedicated, endpoint })).toThrow()
     expect(() => embeddingPreferences({ memory: { ...selected, apiKey: 'test' }, attention: 'off' })).toThrow()
   })
+  it.each([
+    { title: 'official OpenAI', base: openai, endpoint: 'https://opencode.ai/inference/go/openai/v1/chat/completions' },
+    { title: 'official Anthropic', base: anthropic, endpoint: 'https://opencode.ai/zen/go/v1/messages' },
+    {
+      title: 'official Google',
+      base: google,
+      endpoint: 'https://opencode.ai/inference/go/google/v1beta/models/fixture:generateContent',
+    },
+    {
+      title: 'explicit proxy',
+      base: openai,
+      endpoint: 'https://proxy.example.test/v1/chat/completions',
+      cacheMode: 'opencode-go',
+    },
+  ])('carries the required Go session mode to memory workers via Launcher and source entry ($title)', entry => {
+    const configured = modelConnection({
+      ...entry.base,
+      endpoint: entry.endpoint,
+      ...('cacheMode' in entry ? { cacheMode: entry.cacheMode } : {}),
+    })
+    const choices = { decision: { connectionId: id, model: 'fixture' } }
+    const env = modelEnvironment(choices, [configured], {})
+    const runtime = runtimeRoleModels(JSON.parse(env.PERSPECTRA_ROLE_MODELS), JSON.parse(env.PERSPECTRA_MODEL_KEYS))
+    const source = environmentRoleModels({
+      PERSPECTRA_MODEL_ENDPOINT: entry.endpoint,
+      PERSPECTRA_MODEL_PROTOCOL: entry.base.protocol,
+      PERSPECTRA_MODEL: 'fixture',
+      ...('cacheMode' in entry ? { PERSPECTRA_MODEL_CACHE_MODE: entry.cacheMode } : {}),
+    })
+    expect([runtime.default.memory.cacheMode, source.default.memory.cacheMode]).toEqual(['opencode-go', 'opencode-go'])
+    expect(runtime.default.memory).not.toHaveProperty('thinkingLevel')
+  })
+  it('keeps Go metadata local to the selected memory connection and exact provider route', () => {
+    const third = {
+      ...openai,
+      id: '8a7e8f13-224a-4a00-a1a2-5fcddf576ec0',
+      endpoint: 'https://opencode.ai/zen/go/v1/chat/completions',
+    }
+    const base = { ...openai, endpoint: 'https://elsewhere.example.test/zen/go/v1/chat/completions' }
+    const choices = {
+      decision: { connectionId: id, model: 'base' },
+      characters: { 'character:friend': { memory: { connectionId: third.id, model: 'alt' } } },
+    }
+    const env = modelEnvironment(choices, [base, third], {})
+    const runtime = runtimeRoleModels(JSON.parse(env.PERSPECTRA_ROLE_MODELS), {})
+    expect(runtime.default.memory).not.toHaveProperty('cacheMode')
+    expect(runtime.characters['character:friend']!.decision).not.toHaveProperty('cacheMode')
+    expect(runtime.characters['character:friend']!.memory.cacheMode).toBe('opencode-go')
+  })
+
   it('preserves explicit cache settings across the process boundary for decisions only', () => {
     const configured = modelConnection({ ...openai, cacheMode: 'prompt-key' })
     const choices = { decision: { connectionId: id, model: 'fixture' } }

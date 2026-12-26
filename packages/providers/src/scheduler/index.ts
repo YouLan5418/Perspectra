@@ -156,6 +156,7 @@ async function runSceneSchedule(round: OpportunityRound, options: ScheduleOption
   const counts = new Map<CharacterId, number>(round.initialCounts)
   const inactive = new Set<CharacterId>()
   let calls = 0,
+    sends = 0,
     wave = 0,
     hitCharacterLimit = false
   const candidates = (afterSeq: number, rootStimulus = false) => {
@@ -195,17 +196,20 @@ async function runSceneSchedule(round: OpportunityRound, options: ScheduleOption
     for (const characterId of order) {
       if (signal.aborted) return { calls, wave, terminalReason: 'interrupted', activations }
       // Reserve the result-aware reply slot; a second operation is offered only with a third slot reserved.
-      if (calls >= limits.maximumNpcCalls) return { calls, wave, terminalReason: 'call_limit', activations }
+      const remaining = limits.maximumNpcCalls - Math.max(calls, sends)
+      if (remaining <= 0) return { calls, wave, terminalReason: 'call_limit', activations }
       const result = await round.turn(characterId, {
         signal,
         stimulusSeqs: pending.get(characterId)!,
-        ...(options.strictCallBudget || calls + 1 === limits.maximumNpcCalls
-          ? { maxModelCalls: limits.maximumNpcCalls - calls }
-          : {}),
-        maxCalls: calls + 3 <= limits.maximumNpcCalls ? 3 : calls + 2 <= limits.maximumNpcCalls ? 2 : 1,
+        ...(options.strictCallBudget || remaining === 1 ? { maxModelCalls: remaining } : {}),
+        beforeModelCall: () => {
+          sends++
+        },
+        maxCalls: remaining >= 3 ? 3 : remaining >= 2 ? 2 : 1,
       })
       calls += result.calls
       activations.push({ characterId, result })
+      if (result.status === 'budget_exhausted') return { calls, wave, terminalReason: 'call_limit', activations }
       if (result.status === 'inactive') {
         inactive.add(characterId)
         continue
@@ -268,6 +272,8 @@ async function runDynamicActivations(round: OpportunityRound, options: ScheduleO
     limits: phaseLimits,
     signal: phaseSignal,
     calls: 0,
+    sends: 0,
+    exhausted: false,
     reserved: 0,
     wave: 0,
     activations: [] as Activation[],
@@ -291,7 +297,14 @@ async function runDynamicActivations(round: OpportunityRound, options: ScheduleO
   const counts = new Map<CharacterId, number>(round.initialCounts),
     stopped = new Set<CharacterId>()
   const consecutiveStale = new Map<CharacterId, number>()
-  const running = new Map<CharacterId, { promise: Promise<Completed>; job: Job; reserve: number }>()
+  // A live task holds its whole reservation. On completion only its actual
+  // charges remain; neither overbooking nor counting in-flight sends twice is safe.
+  const available = (phase: typeof phases.ordinary) =>
+    phase.limits.maximumNpcCalls - Math.max(phase.calls, phase.sends) - phase.reserved
+  const running = new Map<
+    CharacterId,
+    { promise: Promise<Completed>; job: Job; reserve: number; sends: () => number }
+  >()
   const completed: Completed[] = []
   let cursor = round.afterSeq
   let notify!: () => void, changed: Promise<void>
@@ -397,6 +410,8 @@ async function runDynamicActivations(round: OpportunityRound, options: ScheduleO
     if ('error' in completion) throw completion.error
     const result = completion.result
     current.calls += result.calls
+    current.sends += task.sends()
+    current.exhausted ||= result.status === 'budget_exhausted'
     current.activations.push({ characterId: completion.id, result })
     return { task, current, result }
   }
@@ -411,7 +426,7 @@ async function runDynamicActivations(round: OpportunityRound, options: ScheduleO
         ? 'interrupted'
         : current.failed
           ? 'failed'
-          : hasPending
+          : current.exhausted || hasPending
             ? 'call_limit'
             : current.characterLimit
               ? 'character_limit'
@@ -523,8 +538,7 @@ async function runDynamicActivations(round: OpportunityRound, options: ScheduleO
           !entry.continuationKind &&
           job.kind !== 'autonomous' &&
           entry.depths.autonomous !== undefined &&
-          (current.limits.maximumNpcCalls - current.calls - current.reserved <= 0 ||
-            (counts.get(id) ?? 0) >= current.limits.maximumCallsPerCharacter)
+          (available(current) <= 0 || (counts.get(id) ?? 0) >= current.limits.maximumCallsPerCharacter)
         ) {
           job = { ...job, kind: 'autonomous', depth: 0 }
           current = phases.autonomous
@@ -547,14 +561,12 @@ async function runDynamicActivations(round: OpportunityRound, options: ScheduleO
           !present.has(id) &&
           ([...pending].some(([other, entry]) => present.has(other) && jobFor(entry).kind === job.kind) ||
             [...running].some(([other, task]) => present.has(other) && task.job.kind === job.kind))
-        const reserve = Math.min(
-          job.continuationOf ? 1 : competing ? 2 : 3,
-          current.limits.maximumNpcCalls - current.calls - current.reserved,
-        )
+        const reserve = Math.min(job.continuationOf ? 1 : competing ? 2 : 3, available(current))
         if (reserve < (job.kind === 'autonomous' && !job.continuationOf ? 2 : 1)) continue
         pending.delete(id)
         current.reserved += reserve
         current.wave = Math.max(current.wave, job.depth)
+        let sends = 0
         const promise = round
           .turn(id, {
             signal: current.signal,
@@ -562,6 +574,9 @@ async function runDynamicActivations(round: OpportunityRound, options: ScheduleO
             stimulusSeqs: [...new Set(job.observations.map(entry => entry.seq))],
             maxCalls: reserve === 1 ? 1 : job.kind === 'autonomous' ? 2 : reserve === 3 ? 3 : 2,
             maxModelCalls: reserve,
+            beforeModelCall: () => {
+              sends++
+            },
             ...(job.continuationOf ? { continuationOf: job.continuationOf } : {}),
             onCommitted: through => {
               discardConsumed(id, through)
@@ -580,7 +595,7 @@ async function runDynamicActivations(round: OpportunityRound, options: ScheduleO
             wake()
             return result
           })
-        running.set(id, { promise, job, reserve })
+        running.set(id, { promise, job, reserve, sends: () => sends })
         started = true
       }
       if (!running.size) break
@@ -608,8 +623,8 @@ async function runDynamicActivations(round: OpportunityRound, options: ScheduleO
         ? {
             autonomy: {
               activations: autonomous.activations,
-              autonomousCalls: autonomous.calls,
-              reactionCalls: reactions.calls,
+              autonomousCalls: Math.max(autonomous.calls, phases.autonomous.sends),
+              reactionCalls: Math.max(reactions.calls, phases.autonomyReaction.sends),
               reactions,
               terminalReason: terminalReason(autonomous.terminalReason, reactions.terminalReason),
             },

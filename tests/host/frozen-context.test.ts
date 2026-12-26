@@ -1,5 +1,5 @@
 import { packFixture } from '../support/pack-fixture.ts'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { it, expect, onTestFinished } from 'vitest'
@@ -40,8 +40,19 @@ function samePrefix(a: FakeProviderCall, b: FakeProviderCall) {
   const bytes = prefix(a)
   expect(prefix(b).subarray(0, bytes.length).equals(bytes)).toBe(true)
 }
-async function fixture(softLimitTokens = 30000, recentObservations = 100) {
-  const dataDirectory = mkdtempSync(join(tmpdir(), 'epoch-'))
+async function fixture(softLimitTokens = 30000, recentObservations = 100, initialAttention?: string[]) {
+  const root = mkdtempSync(join(tmpdir(), 'epoch-'))
+  const dataDirectory = initialAttention ? join(root, 'world') : root
+  let packPath = packFixture('prototype-g1')
+  if (initialAttention) {
+    const copy = join(root, 'authored')
+    cpSync(packPath, copy, { recursive: true })
+    const file = join(copy, 'cognition.json')
+    const data = JSON.parse(readFileSync(file, 'utf8'))
+    data.characters.find((c: { characterId: string }) => c.characterId === actorId).initialAttention = initialAttention
+    writeFileSync(file, JSON.stringify(data))
+    packPath = copy
+  }
   const mode = { retire: false, repair: false }
   const provider = await startFakeProvider('openai', (call, raw) => {
     bodies.set(call, raw)
@@ -57,7 +68,7 @@ async function fixture(softLimitTokens = 30000, recentObservations = 100) {
   })
   const host = await createRoleplayCore({
     dataDirectory,
-    packPath: packFixture('prototype-g1'),
+    packPath,
     models: fakeModels(provider.endpoint),
     tuning: { ...DEFAULT_RUNTIME_TUNING, recentObservations },
     preset: { prompt: '保持自然。'.repeat(40) },
@@ -73,7 +84,7 @@ async function fixture(softLimitTokens = 30000, recentObservations = 100) {
     store.close()
     await host.close()
     await provider.close()
-    rmSync(dataDirectory, { recursive: true, force: true })
+    rmSync(root, { recursive: true, force: true })
   })
   const write = (...events: WorldEventDraft[]) =>
     executeWorldRound({ ...input, owner: 'test:' + store.head(address).headSeq }, () => ({
@@ -122,18 +133,55 @@ async function fixture(softLimitTokens = 30000, recentObservations = 100) {
   return { host, input, write, detail, seed, send, mode, calls: provider.calls }
 }
 
+it('preserves authored interests and retirements without exposing scanner rules in frozen windows', async () => {
+  const { input, seed, send, detail } = await fixture(30000, 100, ['PRIVATE_AUTHORED', 'PRIVATE_REVISED_BY_SCANNER'])
+  const [authored, revised] = detail().mind.sentinels
+  const first = await send()
+  expect(context(first).mindPolicies.activeSentinels).toEqual([
+    { sentinelId: authored!.sentinelId, version: 1, summary: 'PRIVATE_AUTHORED' },
+    { sentinelId: revised!.sentinelId, version: 1, summary: 'PRIVATE_REVISED_BY_SCANNER' },
+  ])
+  const { sentinel } = await seed()
+  const next = await send()
+  expect(detail().mind.sentinels).toContainEqual(expect.objectContaining({ summary: 'PRIVATE_SENTINEL' }))
+  expect(JSON.stringify(next.body)).not.toMatch(/PRIVATE_SENTINEL|sentinel:PRIVATE_B/)
+  samePrefix(first, next)
+  await upsertSentinel(input, {
+    ...sentinel,
+    sentinelId: revised!.sentinelId,
+    version: 2,
+    summary: 'PRIVATE_REPLACEMENT',
+  })
+  const replaced = await send()
+  expect(context(replaced).mindPolicies.activeSentinels).toEqual([
+    { sentinelId: authored!.sentinelId, version: 1, summary: 'PRIVATE_AUTHORED' },
+  ])
+  expect(JSON.stringify(replaced.body)).not.toMatch(
+    /PRIVATE_REVISED_BY_SCANNER|PRIVATE_REPLACEMENT|PRIVATE_SENTINEL|sentinel:PRIVATE_B/,
+  )
+  await retireSentinel(input, actorId, authored!.sentinelId, 1)
+  const retired = await send()
+  expect(context(retired).deltas).toContainEqual({ op: 'retire_sentinel', sentinelId: authored!.sentinelId })
+  expect(JSON.stringify(retired.body)).not.toMatch(/PRIVATE_SENTINEL|sentinel:PRIVATE_B/)
+})
+
 it('freezes the wire prefix, appends policy edits and retirements and isolates creator metrics', async () => {
   const { seed, send, input, write, mode, detail, host, calls } = await fixture()
   const first = await send()
   const { habit, sentinel } = await seed()
   const second = await send('下雨了。')
   samePrefix(first, second)
-  expect(context(second).deltas).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({ op: 'upsert_habit' }),
-      expect.objectContaining({ op: 'upsert_sentinel' }),
-    ]),
+  expect(context(second).deltas).toContainEqual(expect.objectContaining({ op: 'upsert_habit', version: 1 }))
+  // Learned rules are still persisted and evaluated. They are not part of the model's policy window.
+  const policyEvents = () =>
+    input.store
+      .readEvents(input.address)
+      .filter(event => event.eventType === 'character.mind-policy')
+      .map(event => event.data)
+  expect(policyEvents()).toContainEqual(
+    expect.objectContaining({ op: 'upsert_sentinel', sentinelId, version: 1, summary: 'PRIVATE_SENTINEL' }),
   )
+  expect(JSON.stringify(second.body)).not.toMatch(/upsert_sentinel|PRIVATE_SENTINEL|sentinel:PRIVATE_B/)
   await upsertHabit(input, { ...habit, version: 2, summary: 'PRIVATE_REVISION' })
   await upsertSentinel(input, { ...sentinel, version: 2 })
   await write(
@@ -164,11 +212,12 @@ it('freezes the wire prefix, appends policy edits and retirements and isolates c
   expect(pair[0]!.body.tools).toEqual(repaired.body.tools)
   expect(JSON.stringify(repaired.body)).toContain('habitId 请填写')
   samePrefix(second, pair[0]!)
-  expect(context(repaired).deltas).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({ op: 'upsert_habit', version: 2 }),
-      expect.objectContaining({ op: 'retire_sentinel' }),
-    ]),
+  expect(context(repaired).deltas).toContainEqual(expect.objectContaining({ op: 'upsert_habit', version: 2 }))
+  expect(policyEvents()).toContainEqual(
+    expect.objectContaining({ op: 'retire_sentinel', sentinelId, expectedVersion: 2 }),
+  )
+  expect(JSON.stringify(repaired.body)).not.toMatch(
+    /retire_sentinel|upsert_sentinel|PRIVATE_SENTINEL|sentinel:PRIVATE_B/,
   )
   const snapshot = detail()
   expect(snapshot.mind).toMatchObject({
@@ -220,7 +269,9 @@ it.each(['remove', 'replace'])('rebuilds S1/S2/S3 on %s and never resurrects wit
   const first = await send()
   expect(context(first).criticalHistory).toContain('PRIVATE_NOTICE')
   expect(JSON.stringify(context(first).cognition)).toContain('PRIVATE_COGNITION')
-  expect(JSON.stringify(context(first).mindPolicies)).toContain('PRIVATE_SENTINEL')
+  expect(JSON.stringify(context(first).mindPolicies)).toContain('PRIVATE_HABIT')
+  expect(detail().mind.sentinels).toContainEqual(expect.objectContaining({ sentinelId, summary: 'PRIVATE_SENTINEL' }))
+  expect(JSON.stringify(first.body)).not.toMatch(/PRIVATE_SENTINEL|sentinel:PRIVATE_B/)
   await write(observation('delta', 'PRIVATE_DELTA'))
   await remember('PRIVATE_REVISED')
   const second = await send()
@@ -235,6 +286,7 @@ it.each(['remove', 'replace'])('rebuilds S1/S2/S3 on %s and never resurrects wit
     ),
   )
   const fresh = await send()
+  expect(detail().mind.sentinels).toEqual([])
   expect(fresh.body.tools).toEqual(first.body.tools)
   expect((fresh.body.messages as unknown[])[0]).toEqual((first.body.messages as unknown[])[0])
   expect(detail().mind.decision?.segments).toMatchObject({ epoch: 2, rotation: 'invalidated', deltaCount: 0 })

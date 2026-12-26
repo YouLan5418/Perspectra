@@ -100,9 +100,55 @@ interface Evidence {
   readonly value: WorldJsonValue
 }
 
+// Restrict text references to an unambiguous spoken address or a full name leading a clause.
+// Short aliases often coincide with ordinary words. Require an explicit address for those.
+function namedInSpeech(name: string, clauses: readonly string[]) {
+  if (!name) return false
+  return clauses.some(
+    clause =>
+      clause === '@' + name ||
+      ([...name].length >= 3 &&
+        (clause === name || (clause.startsWith(name) && /^\p{Script=Han}/u.test(clause.slice(name.length))))),
+  )
+}
+
+function participants(
+  row: Evidence,
+  excerpt: string,
+  characters: CompiledWorldManifest['characters'],
+  self: CharacterId,
+) {
+  const content = object(row.kind === 'observation' ? object(row.value)?.content : row.value)
+  const speech = object(content?.speech)
+  const participants = new Set([
+    content?.actorId,
+    speech?.characterId,
+    ...(Array.isArray(speech?.addresseeIds) ? speech.addresseeIds : []),
+  ])
+  const spoken = Array.isArray(speech?.segments)
+    ? speech.segments
+        .map(object)
+        .filter(segment => segment?.type === 'speech')
+        .map(segment => segment?.text)
+    : [speech?.text]
+  const clauses = spoken.flatMap(text =>
+    typeof text === 'string' ? text.slice(0, excerpt.length).split(/[，,：:、。！？!?；;\s]+/u) : [],
+  )
+  return characters
+    .filter(target => {
+      if (target.characterId === self) return false
+      if (participants.has(target.characterId) && excerpt.includes(JSON.stringify(target.characterId))) return true
+      if (!excerpt.includes(target.name) || !namedInSpeech(target.name, clauses)) return false
+      return !characters.some(
+        other => other !== target && other.name.includes(target.name) && excerpt.includes(other.name),
+      )
+    })
+    .map(target => ({ id: target.characterId, name: target.name }))
+}
+
 function selectEvidence(rows: readonly Evidence[], anchors: readonly number[]) {
   let remaining = 8_000
-  const selected = new Map<number, { seq: number; id: string; kind: string; excerpt: string }>()
+  const selected = new Map<number, { row: Evidence; excerpt: string }>()
   for (const row of [
     ...rows.filter(row => anchors.includes(row.seq)),
     ...rows.slice(0, 6),
@@ -112,10 +158,55 @@ function selectEvidence(rows: readonly Evidence[], anchors: readonly number[]) {
     if (selected.has(row.seq)) continue
     const excerpt = [...JSON.stringify(row.value)].slice(0, Math.min(900, remaining)).join('')
     remaining -= excerpt.length
-    selected.set(row.seq, { seq: row.seq, id: row.id, kind: row.kind, excerpt })
+    selected.set(row.seq, { row, excerpt })
     if (remaining < 60 || selected.size >= 28) break
   }
-  return [...selected.values()].sort((a, b) => a.seq - b.seq)
+  return [...selected.values()].sort((a, b) => a.row.seq - b.row.seq)
+}
+
+// Reserve most of the window for the newest cognition. Old, unfinished goals can
+// re-enter when an authorized source mentions them, and one rotates even without a word match.
+function reviewWindow(
+  records: readonly CognitionProjectionRecord[],
+  evidence: readonly { excerpt: string }[],
+  reflectionIndex: number,
+  reviewedAt?: ReadonlyMap<string, number>,
+) {
+  const limit = 20
+  const recent = records
+    .filter(record => Object.hasOwn(statuses, record.kind))
+    .sort((a, b) => b.validFromSeq - a.validFromSeq)
+  if (recent.length <= limit) return recent
+  const older = recent.slice(limit - 4).filter(record => {
+    const status = object(record.value)?.status
+    return record.kind === 'character-goal' && (status === 'active' || status === 'blocked')
+  })
+  if (!older.length) return recent.slice(0, limit)
+  const text = evidence.map(row => row.excerpt).join('\n')
+  const selected = new Set<CognitionProjectionRecord>()
+  for (const record of older) {
+    const value = object(record.value)!
+    const objective = object(value.objective)?.value
+    const mentions = (key: WorldJsonValue) => typeof key === 'string' && text.includes(JSON.stringify(key))
+    if (
+      mentions(record.id) ||
+      (Array.isArray(value.targetKeys) && value.targetKeys.some(mentions)) ||
+      (typeof objective === 'string' &&
+        objective.trim().length > 0 &&
+        text.includes(JSON.stringify(objective).slice(1, -1)))
+    )
+      selected.add(record)
+    if (selected.size === 3) break
+  }
+  const last = (record: CognitionProjectionRecord) => reviewedAt?.get(record.sourceRef.sourceId) ?? 0
+  older.sort((a, b) => last(a) - last(b) || a.validFromSeq - b.validFromSeq)
+  selected.add(older[reflectionIndex % older.length]!)
+  for (const record of recent) {
+    if (selected.size === limit) break
+    selected.add(record)
+  }
+  // Keep ordering, rendered records, edit grants, and revocation sources in lockstep.
+  return recent.filter(record => selected.has(record))
 }
 
 function prepare(input: {
@@ -127,34 +218,20 @@ function prepare(input: {
   rows: readonly Evidence[]
   anchors: readonly number[]
   records: readonly CognitionProjectionRecord[]
+  reflectionIndex?: number
+  reviewedAt?: ReadonlyMap<string, number>
   activeHabits: readonly { habitId: string; version: number; summary: string }[]
   retiredHabitIds: readonly string[]
   automaticHabits: boolean
 }) {
   const { id, characters, name, locationId, knownStatus, rows, anchors, records, activeHabits, retiredHabitIds } = input
-  const evidence = selectEvidence(rows, anchors)
-  if (!evidence.length) return
+  const selected = selectEvidence(rows, anchors)
+  if (!selected.length) return
+  const evidence = selected.map(({ row, excerpt }) => ({ seq: row.seq, id: row.id, kind: row.kind, excerpt }))
   const truncate = (value: WorldJsonValue, length: number) => [...JSON.stringify(value)].slice(0, length).join('')
-  const current = records
-    .filter(record => Object.hasOwn(statuses, record.kind))
-    .sort((a, b) => b.validFromSeq - a.validFromSeq)
-    .slice(0, 20)
+  const current = reviewWindow(records, evidence, input.reflectionIndex ?? 0, input.reviewedAt)
   const targetsByEvidence = new Map(
-    evidence.map(row => [
-      row.seq,
-      characters
-        .filter(
-          target =>
-            target.characterId !== id &&
-            (row.excerpt.includes(JSON.stringify(target.characterId)) ||
-              (target.name.length >= 2 &&
-                row.excerpt.includes(target.name) &&
-                characters.every(
-                  other => other === target || !other.name.includes(target.name) || !row.excerpt.includes(other.name),
-                ))),
-        )
-        .map(target => ({ id: target.characterId, name: target.name })),
-    ]),
+    selected.map(({ row, excerpt }) => [row.seq, participants(row, excerpt, characters, id)]),
   )
   const context = {
     activeHabits,

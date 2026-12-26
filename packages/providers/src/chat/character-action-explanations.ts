@@ -13,16 +13,26 @@ export function characterActionExplanations(context: WorldJsonObject): WorldJson
   for (const entry of Array.isArray(context.affordances) ? context.affordances : []) {
     const offer = object(entry)
     if (offer.actionType === 'move') {
+      let explanation: WorldJsonObject | undefined
       for (const value of Array.isArray(offer.destinations) ? offer.destinations : []) {
         const destination = object(value)
         if (typeof destination.locationId !== 'string') continue
+        // The ordered list in affordances already gives every destination's name and ID.
+        if (explanation) {
+          explanation = {
+            meaning: '移动',
+            description: `你现在可以请求离开${current}，从 context.affordances 中 move 选项的 destinations 选一个目的地，照抄其 locationId。成功后你会抵达该处，不表示其他人与你同行。`,
+          }
+          break
+        }
         const name = typeof destination.name === 'string' ? destination.name : destination.locationId
-        options.push({
+        explanation = {
           meaning: `前往${name}`,
           description: `你现在可以请求离开${current}，实际移动到${name}。成功后，你的位置会发生变化；不表示其他人与你同行。`,
           operation: { decision: 'perform', actionType: 'move', parameters: { locationId: destination.locationId } },
-        })
+        }
       }
+      if (explanation) options.push(explanation)
     } else if (offer.actionType === 'interact') {
       for (const value of Array.isArray(offer.interactions) ? offer.interactions : []) {
         const option = object(value),

@@ -6,7 +6,12 @@ import { PacingRuntime } from '../../../apps/host/src/runtime/pacing-runtime.ts'
 import type { WorldEventRuntime } from '../../../apps/host/src/runtime/world-events.ts'
 import { frozenInteractionWorld } from '../../fixtures/frozen-interaction-world.ts'
 import type { CompiledWorldManifest, RulebookEvent } from '@perspectra/core/kernel'
-import { beatStimulusTargets, pacingHistory, parseBeatResult } from '../../../apps/host/src/gameplay/pacing-state.ts'
+import {
+  beatStimulusTargets,
+  pacingHistory,
+  PacingHistoryIndex,
+  parseBeatResult,
+} from '../../../apps/host/src/gameplay/pacing-state.ts'
 
 let seq = 0
 const event = (eventType: string, data: WorldJsonObject, transactionId = 'tx:' + seq): RoundCountEvent => ({
@@ -67,6 +72,39 @@ it('counts declared progress only, and ignores the initial values', () => {
   expect(pacingHistory(unrelated, 0, scope).lastProgressRound).toBe(0)
 })
 
+it('records a repeated beat value as a firing without resetting progress', () => {
+  seq = 0
+  const money = { holderId: null, key: 'money', value: 1 }
+  const paid = { ...money, value: 2 }
+  const events = [
+    status({ kind: 'initial' }, [money]),
+    player(),
+    status({ kind: 'operation', operation: 'pay', actorId: 'p' }, [paid]),
+    player(),
+    status({ kind: 'beat', beatId: 'knock' }, [paid]),
+  ]
+  expect(pacingHistory(events, seq, scope)).toMatchObject({
+    lastProgressRound: 1,
+    fired: [{ kind: 'beat', key: 'knock', round: 2 }],
+  })
+})
+
+it('compares the final committed value per holder regardless of object key order', () => {
+  seq = 0
+  const a = { holderId: 'a', key: 'money', value: { coins: 2, notes: [1] } }
+  const b = { holderId: 'b', key: 'money', value: { coins: 1, notes: [1] } }
+  const operation = { kind: 'operation', operation: 'pay', actorId: 'p' }
+  const paid = { ...a, value: b.value }
+  const events = [
+    status({ kind: 'initial' }, [a, b]),
+    player(),
+    status(operation, [paid, { ...a, value: { notes: [1], coins: 2 } }]),
+  ]
+  expect(pacingHistory(events, seq, scope).lastProgressRound).toBe(0)
+  events.push(player(), status(operation, [paid]), player(), status(operation, [b]))
+  expect(pacingHistory(events, seq, scope).lastProgressRound).toBe(2)
+})
+
 it('counts a declared activity finishing as progress, not its moves', () => {
   seq = 0
   const moved = [player(), activity('battle', 'strike'), player()]
@@ -80,6 +118,23 @@ it('reads the current round with the turn in progress counted once', () => {
   seq = 0
   const events = [player(), player(), player()]
   expect(pacingHistory(events, 1, scope).round).toBe(2)
+})
+
+it('keeps tracked values across suffixes and round markers, and resets them on prefix replacement', () => {
+  const index = new PacingHistoryIndex(scope)
+  const read = (events: (RoundCountEvent & { eventHash: string })[]) =>
+    index.snapshot(index.advance(events, events.at(-1)!.seq)).lastProgressRound
+  const change = (value: number) =>
+    status({ kind: 'operation', operation: 'pay', actorId: 'p' }, [{ holderId: null, key: 'money', value }])
+  seq = 0
+  const start = [player(), change(7)].map(row => ({ ...row, eventHash: 'first:' + row.seq }))
+  expect(read(start)).toBe(1)
+  const extra = [status({ kind: 'round', round: 1 }), player(), change(7)]
+  expect(read([...start, ...extra.map(row => ({ ...row, eventHash: 'more:' + row.seq }))])).toBe(1)
+  seq = 0
+  const replaced = [player(), player(), change(7)].map(row => ({ ...row, eventHash: 'other:' + row.seq }))
+  expect(read(replaced)).toBe(2)
+  expect(read(start)).toBe(1)
 })
 
 it('visits a linear number of sequence positions even when many beats and managed starts are present', () => {

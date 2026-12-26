@@ -3,6 +3,7 @@ import { CharacterViewBuilder, type WorldStore } from '@perspectra/core/store'
 import {
   isJsonObject,
   type ContextSourceRef,
+  type ProjectionRecord,
   type WorldAddress,
   type WorldJsonObject,
   type WorldJsonValue,
@@ -10,6 +11,12 @@ import {
 
 const MAX_LIMIT = 10
 const DEFAULT_LIMIT = 5
+const MAX_TEXT_POINTS = 240
+
+// Character projections are ordered by observation ID. Recall uses the latest live source for each ID.
+function newestFirst(observations: readonly ProjectionRecord[]) {
+  return observations.toSorted((left, right) => right.sourceSeq - left.sourceSeq)
+}
 
 function clampLimit(value: WorldJsonValue | undefined): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) return DEFAULT_LIMIT
@@ -22,13 +29,27 @@ function cleanQuery(value: WorldJsonValue | undefined): string | undefined {
   return trimmed.length ? trimmed : undefined
 }
 
+function excerpt(text: string): string {
+  if (text.length <= MAX_TEXT_POINTS) return text
+  let offset = 0
+  let count = 0
+  for (const point of text) {
+    if (++count === MAX_TEXT_POINTS) return offset + point.length === text.length ? text : text.slice(0, offset) + '…'
+    offset += point.length
+  }
+  return text
+}
+
 function extractText(value: WorldJsonValue): string {
   if (typeof value === 'string') return value
   if (Array.isArray(value)) return value.map(extractText).filter(Boolean).join(' ')
   if (!isJsonObject(value)) return ''
   const speech = isJsonObject(value.speech) ? value.speech : undefined
   if (speech) {
-    if (typeof speech.text === 'string' && speech.text.trim()) return speech.text.trim()
+    // Match the player's publication order, including legacy records with only one field.
+    const narration = typeof speech.narration === 'string' ? speech.narration.trim() : ''
+    const dialogue = typeof speech.text === 'string' ? speech.text.trim() : ''
+    if (narration || dialogue) return [narration, dialogue].filter(Boolean).join(' ')
     if (Array.isArray(speech.segments)) {
       return speech.segments
         .map(seg => (isJsonObject(seg) && typeof seg.text === 'string' ? seg.text.trim() : ''))
@@ -77,8 +98,8 @@ export function createCharacterRecallQueries(store: WorldStore, address: WorldAd
       const items: WorldJsonObject[] = []
       const sourceRefs: ContextSourceRef[] = []
 
-      for (let i = view.observations.length - 1; i >= 0 && items.length < limit; i--) {
-        const record = view.observations[i]!
+      for (const record of newestFirst(view.observations)) {
+        if (items.length >= limit) break
         const value = isJsonObject(record.value) ? record.value : undefined
         const content = value && isJsonObject(value.content) ? value.content : undefined
         if (content?.contentVisibility === 'occurrence_only') continue
@@ -89,7 +110,13 @@ export function createCharacterRecallQueries(store: WorldStore, address: WorldAd
             : typeof content?.actorId === 'string'
               ? content.actorId
               : undefined
-        if (fromId && speakerId !== fromId && !JSON.stringify(record.value).includes(fromId)) continue
+        if (
+          fromId &&
+          speakerId !== fromId &&
+          content?.actorId !== fromId &&
+          !(Array.isArray(speech?.addresseeIds) && speech.addresseeIds.includes(fromId))
+        )
+          continue
         const text = extractText(record.value)
         if (!text) continue
         if (keyword && !text.toLowerCase().includes(keyword)) continue
@@ -100,7 +127,7 @@ export function createCharacterRecallQueries(store: WorldStore, address: WorldAd
           seq: record.sourceSeq,
           ...(speakerId ? { actorId: speakerId } : {}),
           ...(typeof speech?.scope === 'string' ? { scope: speech.scope } : {}),
-          text: text.length <= 240 ? text : text.slice(0, 239) + '…',
+          text: excerpt(text),
         })
       }
 
@@ -134,8 +161,8 @@ export function createCharacterRecallQueries(store: WorldStore, address: WorldAd
       const items: WorldJsonObject[] = []
       const sourceRefs: ContextSourceRef[] = []
 
-      for (let i = view.observations.length - 1; i >= 0 && items.length < limit; i--) {
-        const record = view.observations[i]!
+      for (const record of newestFirst(view.observations)) {
+        if (items.length >= limit) break
         const value = isJsonObject(record.value) ? record.value : undefined
         const content = value && isJsonObject(value.content) ? value.content : undefined
         if (content?.contentVisibility === 'occurrence_only') continue
@@ -159,7 +186,7 @@ export function createCharacterRecallQueries(store: WorldStore, address: WorldAd
           ...(typeof speech?.medium === 'string' ? { medium: speech.medium } : {}),
           ...(senderId ? { from: senderId } : {}),
           to: recipients,
-          text: text.length <= 240 ? text : text.slice(0, 239) + '…',
+          text: excerpt(text),
         })
       }
 

@@ -210,7 +210,12 @@ it('preserves publication and action when the third output is malformed and ther
 })
 
 function fixture(
-  decide: (request: CharacterTurnRequest, signal: AbortSignal, reserveFormatRetry?: () => boolean) => Promise<unknown>,
+  decide: (
+    request: CharacterTurnRequest,
+    signal: AbortSignal,
+    reserveFormatRetry?: () => boolean,
+    beforeModelCall?: () => void,
+  ) => Promise<unknown>,
   extra: WorldEventDraft[] = [],
   limits: {
     publicationCharacters?: number
@@ -1365,6 +1370,94 @@ it('keeps local interaction versions numeric, and leaves a wrong version to the 
 const sayOp = { kind: 'express', segments: repairedSpeech.segments }
 const takeOp = { kind: 'world_action', actionType: 'interact', parameters: take.parameters }
 const moveOp = { kind: 'world_action', actionType: 'move', parameters: { locationId: 'location:next' } }
+
+it.each([false, true])(
+  'does not commit an action when middleware used the last physical send (batch=%s)',
+  async batch => {
+    let sends = 0
+    const f = fixture(async (_request, _signal, _reserve, send) => {
+      send?.()
+      send?.()
+      return batch ? { ops: [takeOp] } : take
+    })
+    const before = f.store.head(f.address)
+    const result = await f.turn.run(npc, {
+      maxModelCalls: 2,
+      beforeModelCall: () => {
+        sends++
+      },
+    })
+    expect(sends).toBe(2)
+    expect(result).toMatchObject({ status: 'budget_exhausted', controlledCommitted: false, calls: 1 })
+    expect(f.store.head(f.address)).toEqual(before)
+  },
+)
+
+it.each([
+  {
+    ops: [moveOp, moveOp, sayOp],
+    statuses: ['rejected', 'rejected', 'skipped'],
+    reason: 'conflicting_moves',
+    ticks: 0,
+  },
+  { ops: [takeOp, takeOp, sayOp], statuses: ['accepted', 'rejected', 'skipped'], reason: 'budget_exceeded', ticks: 1 },
+])('does not publish a dependent claim after preflight $reason', async ({ ops, statuses, reason, ticks }) => {
+  const receipts: WorldJsonObject[] = []
+  const f = fixture(async request => (request.continuation ? { decision: 'abstain' } : { ops }), [], {
+    onReceipts: (_, rows) => receipts.push(...rows),
+  })
+  const before = f.store.head(f.address)
+  const result = await f.turn.run(npc, { maxModelCalls: 2 })
+  expect(result).toMatchObject({ calls: 2, status: 'abstained', publicationCommitted: false })
+  expect(receipts.map(row => row.status)).toEqual(statuses)
+  expect(receipts.at(-1)).toMatchObject({ status: 'skipped', reason })
+  expect(f.store.head(f.address).tick - before.tick).toBe(ticks)
+  expect(f.store.readEvents(f.address).some(row => row.eventType === 'character.speak')).toBe(false)
+})
+
+it('distinguishes an exhausted batch after format repair from an explicit choice to abstain', async () => {
+  const receipts: WorldJsonObject[] = []
+  let attempts = 0
+  const f = fixture(
+    async (request, signal, reserve) =>
+      decideWithFormatRetry(
+        gatewayTurnCall({ ...request, toolProtocolMode: 'batch_single' }),
+        async () => (++attempts === 1 ? { ops: [{ kind: 'express', segments: [] }] } : { ops: [takeOp] }),
+        signal,
+        characterTurnCall(request).schema,
+        reserve,
+      ),
+    [],
+    { onReceipts: (_, rows) => receipts.push(...rows) },
+  )
+  const before = f.store.head(f.address)
+  expect(await f.turn.run(npc, { maxModelCalls: 2 })).toMatchObject({
+    status: 'budget_exhausted',
+    calls: 2,
+    controlledCommitted: false,
+    publicationCommitted: false,
+  })
+  expect(attempts).toBe(2)
+  expect(receipts).toMatchObject([{ status: 'rejected', reason: 'budget_exceeded' }])
+  expect(f.store.head(f.address)).toEqual(before)
+  const quiet = fixture(async () => ({ abstain: true, ops: [] }))
+  expect(await quiet.turn.run(npc, { maxModelCalls: 1 })).toMatchObject({ status: 'abstained', calls: 1 })
+})
+
+it.each([1, 2, 8])(
+  'uses at most one additional decision for an unreachable batched whisper (budget=%s)',
+  async budget => {
+    const { decision: _decision, ...speech } = unreachableSpeech
+    const f = fixture(async () => ({ ops: [{ kind: 'express', ...speech }] }), playerElsewhere)
+    expect(await f.turn.run(npc, { maxModelCalls: budget })).toMatchObject({
+      status: 'failed',
+      calls: Math.min(2, budget),
+    })
+    const events = f.store.readEvents(f.address)
+    expect(events.filter(row => row.eventType === 'action.rejected')).toHaveLength(Math.min(2, budget))
+    expect(events.some(row => row.eventType === 'character.speak')).toBe(false)
+  },
+)
 
 it.each([
   { ops: [sayOp, { ...sayOp, segments: [] }] },

@@ -49,6 +49,69 @@ async function fixture(sourceIds = ['event:0', 'event:1']): Promise<WorldJsonObj
   }))
   return { ...data, episodes: grouped.episodes!, observations: obs.observations! }
 }
+it('delivers authorized stance, intention status and conversation scope in both direct and supporting evidence', async () => {
+  const sources = [
+    { epistemicKind: 'subjective_inference', text: '桥已封闭。', attribution: { stance: 'doubted' } },
+    { epistemicKind: 'self_intention', text: '去车站。', attribution: { status: 'abandoned' } },
+    {
+      epistemicKind: 'reported_speech',
+      text: 'character:player said: 我明天来喝茶。',
+      attribution: {
+        speakerId: 'character:player',
+        scope: 'private',
+        medium: 'whisper',
+        addresseeIds: [scope.characterId],
+        segments: [{ type: 'speech', text: '我明天来喝茶。' }],
+      },
+    },
+  ].map((row, i) => ({
+    ...row,
+    sourceId: 'event:' + i,
+    sourceHash: 'hash:' + i,
+    worldSeq: i,
+    knownTick: i,
+    characterId: scope.characterId,
+    worldAddress: scope.worldAddress,
+  }))
+  const data = await retain({ scope, sources }, async () => ({ atoms: [] }))
+  const ids = rows(data.facts).map(a => text(a.id))
+  const grouped = await group(data, async () => ({ groups: [{ episode_id: null, label: '交谈', atom_ids: ids }] }))
+  const obs = await consolidate({ ...data, episodes: grouped.episodes! }, async () => ({
+    observations: ids.map((id, i) => ({
+      observation_id: null,
+      text: '重提约定。' + i,
+      supporting_atom_ids: [id],
+      contradicting_atom_ids: [],
+    })),
+  }))
+  const archive = { ...data, episodes: grouped.episodes!, observations: obs.observations! }
+  const direct = deliver(
+    archive,
+    ids.map(id => ({ id })),
+    request,
+    10,
+    query,
+    6,
+    12000,
+  )
+  // Each observation deliberately shows one supporting excerpt. Use one per distinct source.
+  const supporting = deliver(
+    archive,
+    rows(obs.observations).map(row => ({ id: row.id! })),
+    request,
+    10,
+    query,
+    6,
+    12000,
+  )
+  for (const material of [rows(direct.memories), rows(supporting.memories).flatMap(row => rows(row.keyEvidence))]) {
+    expect(material).toHaveLength(3)
+    const body = material.map(e => text(e.text)).join(' ')
+    for (const term of ['doubted', 'abandoned', 'character:player', 'private', 'whisper', scope.characterId])
+      expect(body).toContain(term)
+  }
+})
+
 it('delivers a revisable understanding with visible counter-evidence without modifying the archive', async () => {
   const data = await fixture(),
     before = structuredClone(data),
@@ -146,6 +209,29 @@ it('rejects a scored atom outside the matched episode evidence', async () => {
   ).toThrow('Foreign candidate evidence score')
 })
 
+it('uses code points at the minimal delivery boundary for mixed Chinese, English and astral text', async () => {
+  const source = {
+    sourceId: 'event:4',
+    sourceHash: 'hash:4',
+    worldSeq: 4,
+    knownTick: 4,
+    characterId: scope.characterId,
+    worldAddress: scope.worldAddress,
+    epistemicKind: 'reported_speech',
+    text: 'character:player said: 车票 ticket ' + '🗝'.repeat(650),
+  }
+  const data = await retain({ scope, sources: [source] }, async () => ({ atoms: [] }))
+  const id = rows(data.facts)[0]!.id!
+  const items = (max: number) => rows(deliver(data, [{ id }], request, 10, query, 1, max).memories)
+  const out = items(1000)
+  expect(out).toHaveLength(1)
+  const chars = [...JSON.stringify(out)].length
+  expect(chars).toBeLessThanOrEqual(1000)
+  expect(JSON.stringify(out).length).toBeGreaterThan(1000)
+  expect(items(chars - 1)).toEqual([])
+  expect(items(chars)).toEqual(out)
+})
+
 it('uses code-point ID order for tied evidence under a one-item budget', async () => {
   const data = await fixture(['event:2', 'event_a']),
     atoms = rows(data.facts),
@@ -235,6 +321,55 @@ it('explicit object candidacy does not import unrelated visible objects or use t
   )
   expect(result).toMatchObject({ entityIds: ['entity:key'], mode: 'explicit-object' })
 })
+it.each(['skip', 'search'])(
+  'visits each authorized memory view a bounded number of times for %s admission',
+  async mode => {
+    const size = 32
+    const localScope = { ...scope, asOfWorldSeq: size }
+    const sources = Array.from({ length: size }, (_, i) => ({
+      sourceId: 'event:' + i,
+      sourceHash: 'hash:' + i,
+      worldSeq: i + 1,
+      knownTick: i + 1,
+      characterId: scope.characterId,
+      worldAddress: scope.worldAddress,
+      epistemicKind: 'reported_speech',
+      text: 'character:player said: 茶票' + i,
+    }))
+    const data = await retain({ scope: localScope, sources }, async () => ({ atoms: [] }))
+    let reads = 0
+    const units = rows(data.facts).map((atom, i) => ({
+      id: 'view:' + i,
+      get memoryId() {
+        reads++
+        return text(atom.id)
+      },
+      atomIds: [atom.id!],
+      sourceRefs: atom.sourceRefs!,
+      entities: ['location:tea'],
+    }))
+    expect(units).toHaveLength(size)
+    const rawScores = units.map(({ id }, i) => ({ id, relevance: i, accepted: false }))
+    const { candidates, trace } = admit(
+      data,
+      { scope: localScope, units },
+      { scope: localScope, results: [], rawScores },
+      request,
+      { ...query, mode },
+    )
+    expect(reads).toBeLessThanOrEqual(size * 3)
+    expect(trace.units).toHaveLength(size)
+    if (mode === 'skip') expect(candidates).toEqual([])
+    else {
+      expect(candidates).toHaveLength(size)
+      expect(candidates[0]).toMatchObject({
+        id: rows(data.facts).at(-1)!.id,
+        matches: [{ representationId: 'view:31', atomScores: [{ accepted: true }] }],
+      })
+    }
+  },
+)
+
 it('refuses projection evidence that does not belong to the represented memory', async () => {
   const data = await fixture(),
     first = rows(data.facts)[0]!,

@@ -85,6 +85,22 @@ it('removes high events during recovery, and stays out if nothing else is left',
   })
 })
 
+it('preserves high recovery across an intervening low beat without changing the draws', () => {
+  const fired = [
+    { ...storm, round: 10 },
+    { ...knock, round: 18 },
+  ]
+  expect(choose([party], history({ fired, round: 19 }), draws())).toMatchObject({
+    kind: 'none',
+    reason: { why: 'cooling' },
+  })
+  const random = draws(0, 0)
+  expect(choose([party], history({ fired }), random)).toMatchObject({ kind: 'none', reason: { why: 'recovering' } })
+  expect(random.used()).toBe(1)
+  expect(choose([party, knock], history({ fired }), draws(0, 0))).toMatchObject(knock)
+  expect(choose([party], history({ fired, round: 21 }), draws(0, 0))).toMatchObject(party)
+})
+
 it('weighs by tension: high at the crest, low at the trough, nothing ever at zero', () => {
   // cycle 16: round 4 is the crest and round 12 the trough; the last draw picks along the weights.
   expect(tensionAt(4, 16)).toBeCloseTo(1)
@@ -134,6 +150,7 @@ it('never breaks a cooldown or recovery over a long run', () => {
   const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647
   const fired: Array<PacingHistory['fired'][number]> = []
   const intensityOf = { knock: 'low', rent: 'medium', storm: 'high' } as const
+  let lastHigh = -Infinity
   for (let round = 1; round <= 10000; round++) {
     const choice = choose([knock, rent, storm], { round, fired, lastProgressRound: round }, random)
     if (choice.kind === 'none') continue
@@ -141,8 +158,10 @@ it('never breaks a cooldown or recovery over a long run', () => {
     if (last) {
       const previous = intensityOf[last.key as keyof typeof intensityOf]
       expect(round - last.round).toBeGreaterThanOrEqual(definition.cooldownRounds[previous])
-      if (previous === 'high' && round - last.round < definition.cooldownRounds.high + definition.recoveryRounds)
-        expect(choice.key).not.toBe('storm')
+    }
+    if (choice.key === 'storm') {
+      expect(round - lastHigh).toBeGreaterThanOrEqual(definition.cooldownRounds.high + definition.recoveryRounds)
+      lastHigh = round
     }
     fired.push({ kind: choice.kind, key: choice.key, round })
   }

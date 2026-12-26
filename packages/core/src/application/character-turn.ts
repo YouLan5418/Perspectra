@@ -85,7 +85,7 @@ export interface CharacterTurnResult {
 const activeCharacters = new WeakMap<object, Set<CharacterId>>()
 
 class ActivationStopped extends Error {
-  constructor(readonly status: 'stale' | 'inactive') {
+  constructor(readonly status: 'stale' | 'inactive' | 'budget_exhausted') {
     super(status)
   }
 }
@@ -337,7 +337,12 @@ export class CharacterTurn {
     // Keep continuations of the same activation together. No lease is held during a model call.
     let order: ReturnType<typeof reserveOrder> | undefined
     const decisionOrder = () => (order ??= reserveOrder(this.options, signal))
-    let calls = 0
+    // Keep logical reservations for progress and diagnostics. Middleware may issue
+    // several sends per decision, or resolve it locally without sending anything.
+    let calls = 0,
+      sends = 0
+    const limit = options.maxModelCalls ?? Infinity
+    const spent = () => (limit === Infinity ? calls : Math.max(calls, sends))
     let performResult: WorldJsonObject | undefined
     let mindOpsCommitted = 0
     let controlledAttempts = 0,
@@ -840,7 +845,7 @@ export class CharacterTurn {
               modelFailure = undefined
               order?.release()
               order = undefined
-              const exhausted = readSteps >= maxReadSteps || calls >= (options.maxModelCalls ?? Infinity)
+              const exhausted = readSteps >= maxReadSteps || spent() >= limit
               if (exhausted) for (const _op of reads) receipts.push({ status: 'rejected', reason: 'budget_exceeded' })
               else {
                 readSteps++
@@ -919,7 +924,7 @@ export class CharacterTurn {
           }
           modelFailure = undefined
           // A repair can spend the last model call after canPerform was prepared.
-          const canObserveResult = calls < (options.maxModelCalls ?? Infinity)
+          const canObserveResult = spent() < limit
           const denied = refusals(
             proposal,
             canObserveResult || decision.decision !== undefined ? remainingActions : 0,
@@ -1074,12 +1079,16 @@ export class CharacterTurn {
               await settleDueEffects({ ...this.options, signal })
             }
             for (const [index, write] of writes.entries()) {
-              if (stop) {
-                receipts.push({ status: 'skipped', reason: stop })
+              const refusal = denied[index]
+              // Both sides of a preflight conflict are refused. Later dependent writes
+              // observe the same stop as a rejection from the rulebook.
+              if (refusal && (!stop || stop === refusal)) {
+                stop = refusal
+                receipts.push({ status: 'rejected', reason: refusal })
                 continue
               }
-              if (denied[index]) {
-                receipts.push({ status: 'rejected', reason: denied[index]! })
+              if (stop) {
+                receipts.push({ status: 'skipped', reason: stop })
                 continue
               }
               assertLive()
@@ -1136,7 +1145,10 @@ export class CharacterTurn {
             controlledCommitted,
             publicationRejected: rejectedPublication !== undefined,
           }
-          return finish(summary, { needsDecision: !!stop || denied.some(Boolean) })
+          return finish(summary, {
+            needsDecision: !!stop || denied.some(Boolean),
+            ...(!canObserveResult && denied.includes('budget_exceeded') ? { exhausted: true } : {}),
+          })
         }
         return structuredClone(request)
       }
@@ -1144,12 +1156,12 @@ export class CharacterTurn {
         characterId,
         signal,
         maxCalls: options.maxCalls ?? 2,
-        maxModelCalls: options.maxModelCalls ?? Infinity,
+        maxModelCalls: limit,
         continuation: options.continuationOf !== undefined,
         continueAfterPublish:
           this.options.continueAfterPublish === true && !options.expressionOnly && !options.publicationOnly,
         get calls() {
-          return calls
+          return spent()
         },
         get performResult() {
           return performResult === undefined ? undefined : structuredClone(performResult)
@@ -1159,7 +1171,7 @@ export class CharacterTurn {
           exclusive(async () => {
             if (!pendingRequest) throw new Error('prepare a character request before deciding')
             checkPrepared()
-            if (calls >= (options.maxModelCalls ?? Infinity)) throw new CharacterLoopError('model budget exhausted')
+            if (spent() >= limit) throw new CharacterLoopError('model budget exhausted')
             const request = structuredClone(pendingRequest)
             const reserved = decisionOrder()
             decisionId = randomUUID()
@@ -1180,7 +1192,7 @@ export class CharacterTurn {
                   if (
                     repaired ||
                     (reason === 'protocol' && fallbacks >= 2) ||
-                    calls >= (options.maxModelCalls ?? Infinity) ||
+                    spent() >= limit ||
                     reserveFormatRetry?.() === false
                   )
                     return false
@@ -1192,8 +1204,10 @@ export class CharacterTurn {
                 },
                 () => {
                   checkPrepared()
+                  if (sends >= limit) throw new ActivationStopped('budget_exhausted')
                   options.beforeModelCall?.()
                   checkPrepared()
+                  sends++
                 },
                 checkPrepared,
                 authorizedView,

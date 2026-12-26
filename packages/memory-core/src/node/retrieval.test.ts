@@ -3,7 +3,7 @@ import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { aliasTable, clean, lexicalTerms, queryProjection } from './queries.ts'
 import { atomSearchText } from './projections.ts'
 import { buildIndex, recallQuality } from './retrieval.ts'
-import { object, sourceRef } from './archive.ts'
+import { object, same, sourceRef } from './archive.ts'
 
 const scope = {
   worldAddress: { tenantId: 't', worldId: 'w', branchId: 'b' },
@@ -61,6 +61,51 @@ function retrievalIndex(): WorldJsonObject {
   }
 }
 
+it('keeps semantic neighbors optional without changing ranking or the selected evidence', async () => {
+  const index = retrievalIndex()
+  const facts = Array.from({ length: 64 }, (_, i) => ({
+    ...(index.units as WorldJsonObject[])[0]!,
+    id: 'view:' + i,
+    memoryId: 'atom:' + i,
+    atomIds: ['atom:' + i],
+    retrievalText: '车站' + i,
+  }))
+  const passages = { scope, sources: [source], facts }
+  const vector = Array.from({ length: 384 }, (_, i) => (i === 0 ? 1 : 0))
+  let componentReads = 0
+  Object.defineProperty(vector, 0, {
+    get() {
+      componentReads++
+      return 1
+    },
+  })
+  const encode = async (values: readonly string[]) => values.map(() => vector)
+  const base = await buildIndex(passages, encode)
+  expect(componentReads).toBeLessThanOrEqual(64 * 2)
+  expect(base.stats).toMatchObject({ semanticEdges: 0 })
+  const diagnostics = await buildIndex(passages, encode, undefined, undefined, { semanticEdges: true })
+  expect(diagnostics.stats).toMatchObject({ semanticEdges: 64 * 8 })
+  const query = { mode: 'search', semanticQuery: '车站', keywordTerms: ['车站'], entitySeeds: [] }
+  const recall = await recallQuality(base, scope, query, encode)
+  const detailed = await recallQuality(diagnostics, scope, query, encode)
+  expect(detailed.expansionPaths).not.toEqual([])
+  expect(recall.results).toHaveLength(32)
+  expect(recall.results).toEqual(detailed.results)
+  expect(recall.rawScores).toEqual(detailed.rawScores)
+})
+
+it('compares canonical UTF-8 bytes without expanding each byte into a JSON property', () => {
+  const left = { z: '中文🗝'.repeat(200), a: 1 }
+  const stringify = vi.spyOn(JSON, 'stringify')
+  try {
+    expect(same(left, { a: 1, z: left.z })).toBe(true)
+    expect(same(left, { a: 2, z: left.z })).toBe(false)
+    expect(stringify.mock.calls.filter(([value]) => value instanceof Uint8Array)).toHaveLength(0)
+  } finally {
+    stringify.mockRestore()
+  }
+})
+
 it('matches Python casefold tokenization and whitespace rules for Unicode text', () => {
   expect(lexicalTerms('Straße ſhade ﬃancée')).toEqual(['strasse', 'shade', 'ffianc', 'e'])
   const aliases: WorldJsonObject = { people: [], characterIds: [] }
@@ -109,6 +154,57 @@ it('encodes repeated retrieval passages once in first-seen order and maps vector
     index = await buildIndex(projected, encode)
   expect(encode).toHaveBeenCalledExactlyOnceWith(['same', 'other'], false)
   expect(index.vectors).toEqual([sameVector, sameVector, otherVector])
+})
+
+it('counts a Han unigram only in documents where it occurs, independently of dense similarity', async () => {
+  const index = retrievalIndex()
+  const units = Array.from({ length: 100 }, (_, i) => ({
+    ...(index.units as WorldJsonObject[])[0]!,
+    id: 'view:' + i,
+    memoryId: 'atom:' + i,
+    atomIds: ['atom:' + i],
+    retrievalText: i === 0 ? '猫' : '狗',
+  }))
+  const vectors = units.map(() => [1, 0])
+  const query = { mode: 'search', semanticQuery: '猫 狗', keywordTerms: ['猫', '狗'], entitySeeds: [] }
+  const result = await recallQuality(
+    { ...index, units, vectors, stats: { embeddingModel: 'fixture', dimensions: 2 } },
+    scope,
+    query,
+    async () => [[0, 1]],
+  )
+  const scores = result.rawScores as WorldJsonObject[]
+  expect(scores[0]).toMatchObject({ matchedTerms: ['猫'], semanticSimilarity: 0, accepted: true })
+  expect(scores[0]!.bm25Score).toBeCloseTo(Math.log(1 + (100 - 1 + 0.5) / (1 + 0.5)), 8)
+  expect(scores[1]!.bm25Score).toBeCloseTo(Math.log(1 + (100 - 99 + 0.5) / (99 + 0.5)), 8)
+  expect(scores[1]!.accepted).toBe(false)
+  expect(result.results).toMatchObject([{ id: 'atom:0' }])
+})
+
+it('counts repeated Han terms once for document frequency and twice for term frequency', async () => {
+  const index = retrievalIndex()
+  const units = ['猫猫', '猫', '狗'].map((retrievalText, i) => ({
+    ...(index.units as WorldJsonObject[])[0]!,
+    id: 'view:' + i,
+    memoryId: 'atom:' + i,
+    atomIds: ['atom:' + i],
+    retrievalText,
+  }))
+  const vectors = units.map(() => [1, 0])
+  const query = { mode: 'search', semanticQuery: '猫', keywordTerms: ['猫'], entitySeeds: [] }
+  const result = await recallQuality(
+    { ...index, units, vectors, stats: { embeddingModel: 'fixture', dimensions: 2 } },
+    scope,
+    query,
+    async () => [[0, 1]],
+  )
+  const scores = result.rawScores as WorldJsonObject[]
+  const idf = Math.log(1 + (3 - 2 + 0.5) / (2 + 0.5))
+  // The first document has one bigram and two occurrences of the requested unigram.
+  const average = (3 + 1 + 1) / 3
+  expect(scores[0]!.bm25Score).toBeCloseTo((idf * 2 * 2.5) / (2 + 1.5 * (0.25 + (0.75 * 3) / average)), 8)
+  expect(scores[1]!.bm25Score).toBeCloseTo((idf * 2.5) / (1 + 1.5 * (0.25 + 0.75 / average)), 8)
+  expect(scores[2]!.bm25Score).toBe(0)
 })
 
 it('keeps one searchable Han character below the Python low-information threshold', () => {

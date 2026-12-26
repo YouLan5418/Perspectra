@@ -29,6 +29,7 @@ type Input = {
   readonly rules: readonly Rule[]
   readonly current: () => boolean
   readonly signal: AbortSignal
+  readonly semanticDeadline?: (ms: number) => AbortSignal
 }
 
 // Settle even if a transport ignores cancellation. Late answers cannot resume the funnel.
@@ -85,7 +86,7 @@ export function createAttention({
   reviewMs = 3000,
   threshold = 0.82,
 }: AttentionOptions) {
-  return async ({ text, rules, current, signal }: Input) => {
+  return async ({ text, rules, current, signal, semanticDeadline }: Input) => {
     const empty = { ruleIds: [] as string[], candidates: 0 }
     if (!rules.length || !current()) return { ...empty, status: 'stale' as const }
     const normalized = text.toLowerCase()
@@ -105,10 +106,16 @@ export function createAttention({
     }
     const tokens = new Set(terms(text))
     const lexical = rules.map(rule => terms(rule.queryText).some(word => tokens.has(word)))
+    if (!embedding && !semanticMatch && !lexical.some(Boolean)) return { ...empty, status: 'miss' as const }
+    // Only remote/semantic work shares a cycle deadline. Local phrases and hard
+    // matches above continue to work after a slow model has used that time.
+    const deadline = semanticDeadline?.(embeddingMs)
+    if (deadline?.aborted) return { ...empty, status: 'deferred' as const }
+    const stageSignal = deadline ? AbortSignal.any([signal, deadline]) : signal
     let candidates: readonly Rule[]
     try {
       if (embedding || semanticMatch) {
-        const scores = await bounded(signal, embeddingMs, async stage => {
+        const scores = await bounded(stageSignal, embeddingMs, async stage => {
           const score = async (provider: EmbeddingProvider) => {
             if (!current()) return []
             const [passage] = await provider.encode([text], false, stage)
@@ -162,7 +169,7 @@ export function createAttention({
     if (!current()) return { ...empty, status: 'stale' as const }
     try {
       attentionGrants.set(request, current)
-      const answer = await bounded(signal, reviewMs, stage => reviewer.decide(request, stage))
+      const answer = await bounded(stageSignal, reviewMs, stage => reviewer.decide(request, stage))
       if (!current()) return { ...empty, status: 'stale' as const }
       if (
         isJsonObject(answer) &&

@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest'
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
 import { consolidate, retain } from './episodes.ts'
 import { rows, text } from './archive.ts'
+import { queryProjection } from './queries.ts'
 import { createCoreRuntime, reprojectArchive } from './runtime.ts'
 
 const scope = {
@@ -50,6 +51,42 @@ function recallInput(cognition?: WorldJsonObject, retrievalAliases?: WorldJsonVa
     deliveryBudget: { maxItems: 6, maxJsonChars: 12000 },
   }
 }
+
+it('searches the same authorized speech from NPC segments and player fields without reading hidden content', () => {
+  const project = (speech: WorldJsonObject, restricted = false) =>
+    queryProjection(
+      {
+        context: {
+          stimulus: [
+            {
+              value: {
+                content: {
+                  speech: { characterId: 'character:singer', ...speech },
+                  ...(restricted ? { contentVisibility: 'occurrence_only' } : {}),
+                },
+              },
+            },
+          ],
+        },
+      },
+      undefined,
+      value => value.length,
+    )
+  const player = project({ text: '记得车站的约定吗？' })
+  expect(player.mode).toBe('search')
+  expect(project({ segments: [{ type: 'speech', text: '记得车站的约定吗？' }] })).toEqual(player)
+  const mixed = project({
+    segments: [
+      { type: 'narration', text: '捏紧车票。' },
+      { type: 'speech', text: '我到了。' },
+    ],
+  })
+  expect(mixed.semanticQuery).toBe('外显叙述：捏紧车票。 我到了。')
+  expect(project({ segments: [{ type: 'speech', text: '隐藏内容' }] }, true)).toMatchObject({
+    mode: 'skip',
+    entitySeeds: [],
+  })
+})
 
 it('accepts missing and null retrieval aliases on an empty archive, but rejects a null cognition address', async () => {
   const runtime = createCoreRuntime({

@@ -18,12 +18,12 @@ import {
   validateUnits,
 } from './archive.ts'
 import { admit } from './admission.ts'
-import { consolidate, group } from './episodes.ts'
+import { consolidate, group, updateWindow } from './episodes.ts'
 import { queryProjection } from './queries.ts'
 import { bindActivity, retrievalProjection } from './projections.ts'
 import { buildIndex, readIndex, recallQuality, type Encode } from './retrieval.ts'
 import { withEmbedding, type EmbeddingTarget } from './embedding.ts'
-import { retainPrefix } from './retain-prefix.ts'
+import { retainPrefix, validateRetainedPrefix } from './retain-prefix.ts'
 import { createUtility, type MemoryModel } from './utility.ts'
 import { deliver } from './delivery.ts'
 import { createE5Worker } from './e5-client.ts'
@@ -148,25 +148,32 @@ export function createCoreRuntime(config: CoreRuntimeConfig): CoreRuntime {
       scope = checkScope(input),
       previous =
         input.retainedPrefix === undefined || input.retainedPrefix === null ? undefined : object(input.retainedPrefix),
-      identical = Boolean(previous && same(previous.scope!, scope) && same(previous.sources!, original))
+      unchanged = previous !== undefined && rows(previous.sources).length === original.length
     signal.throwIfAborted()
     let data: WorldJsonObject,
       grouping: WorldJsonValue[] = [],
       consolidation: WorldJsonValue[] = []
-    if (identical) {
-      validateUnits(previous!)
-      data = structuredClone(previous!)
+    if (unchanged) {
+      validateRetainedPrefix(previous, scope, original)
+      data = { ...structuredClone(previous), scope }
     } else {
       const retained = await retainPrefix(input, utility('retain', input, signal))
       signal.throwIfAborted()
-      data = { ...retained, memoryGrain: 'episode', episodes: [], observations: [] }
-      const grouped = await group(data, utility('group', input, signal))
+      data = {
+        ...retained,
+        memoryGrain: 'episode',
+        episodes: previous?.episodes ?? [],
+        observations: previous?.observations ?? [],
+      }
+      const window = previous ? updateWindow(data, rows(previous.facts).length) : undefined
+      const grouped = await group(data, utility('group', input, signal), window)
       grouping = rows(grouped.actions)
       data = { ...data, episodes: grouped.episodes! }
       signal.throwIfAborted()
       const integrated = await consolidate(
         { ...data, observationsMission: OBSERVATIONS_MISSION },
         utility('consolidate', input, signal),
+        window,
       )
       consolidation = rows(integrated.actions)
       data = { ...data, observations: integrated.observations! }
@@ -191,7 +198,7 @@ export function createCoreRuntime(config: CoreRuntimeConfig): CoreRuntime {
       index,
       grouping,
       consolidation,
-      reusedIdenticalArchive: identical,
+      reusedIdenticalArchive: unchanged,
     }
   }
 

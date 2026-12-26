@@ -76,6 +76,12 @@ export function piModel(target: ModelTarget): Model<Api> {
   } as Model<Api>
 }
 
+// pi-ai requires numeric defaults for unknown aliases. Only a catalog
+// match supplies limits that can be used for a local capacity check.
+export function hasCatalogLimits(model: Model<Api>): boolean {
+  return entries(model.id).length > 0
+}
+
 /** The thinking levels the Launcher may offer for this target, in escalation order. */
 export function supportedThinkingLevels(target: ModelTarget): ThinkingLevel[] {
   const model = piModel(target)

@@ -89,18 +89,21 @@ export function admit(
     )
   const values = (r: WorldJsonObject) =>
     Object.fromEntries(Object.entries(r).filter(([k]) => !['id', 'memoryId', 'graphScore'].includes(k)))
+  // Validate the complete mapping above even on skip. Group once so both
+  // candidate and supporting-atom lookups preserve the original view order.
+  const byMemory = Map.groupBy(views, view => text(view.memoryId))
   for (const unit of byId.values()) {
     const matched: WorldJsonObject[] = [],
       matches: WorldJsonObject[] = []
-    for (const view of views.filter(v => v.memoryId === unit.id)) {
+    for (const view of query.mode === 'skip' ? [] : (byMemory.get(text(unit.id)) ?? [])) {
       const entities = overlap(view.entities, seeds.entityIds),
         activities = overlap(view.activityIds, seeds.activityIds)
-      if ((!entities.length && !activities.length) || query.mode === 'skip') continue
+      if (!entities.length && !activities.length) continue
       const signal = raw.get(text(view.id))
       if (!signal) throw new Error('ID admission requires score diagnostics')
       const atomScores: WorldJsonObject[] = []
       for (const id of list(view.atomIds).map(text)) {
-        const atomViews = views.filter(v => v.memoryId === id),
+        const atomViews = byMemory.get(id) ?? [],
           signals = atomViews
             .map(v => raw.get(text(v.id)))
             .filter((s): s is Record<string, WorldJsonValue> => s !== undefined)

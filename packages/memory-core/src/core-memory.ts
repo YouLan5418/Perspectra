@@ -21,6 +21,7 @@ import type { WorldReader } from '@perspectra/sdk'
 import type { MemoryRequest } from '@perspectra/sdk'
 import { identityEntry } from './alias-history.ts'
 import type { CoreRunner } from './node/worker-client.ts'
+import { recallInput } from './node/recall-transfer.ts'
 
 function appendTrace(path: string, line: string) {
   const limit = 4 * 1024 * 1024
@@ -42,7 +43,13 @@ function object(value: WorldJsonValue | undefined): WorldJsonObject {
   return value as WorldJsonObject
 }
 const same = (left: WorldJsonValue, right: WorldJsonValue) =>
-  JSON.stringify(canonicalizeWorldJson(left)) === JSON.stringify(canonicalizeWorldJson(right))
+  Buffer.compare(canonicalizeWorldJson(left), canonicalizeWorldJson(right)) === 0
+
+function freezeArchive(value: WorldJsonValue): void {
+  if (value === null || typeof value !== 'object') return
+  for (const child of Array.isArray(value) ? value : Object.values(value)) freezeArchive(child)
+  Object.freeze(value)
+}
 
 export interface MemoryContextBudget {
   readonly triggerTokens: number
@@ -65,6 +72,14 @@ export function estimateContextTokens(text: string): number {
     else other++
   }
   return Math.ceil(ascii / 3 + other)
+}
+
+const needsAttribution = (kind: WorldJsonValue | undefined) =>
+  kind === 'reported_speech' || kind === 'subjective_inference' || kind === 'self_intention'
+
+function lacksAttribution(cached: WorldJsonObject) {
+  const sources = object(cached.archive).sources as WorldJsonObject[]
+  return sources.some(row => needsAttribution(row.epistemicKind) && row.attribution === undefined)
 }
 
 type Snapshot = { scope: WorldJsonObject; sources: WorldJsonObject[]; tick: number }
@@ -102,6 +117,7 @@ interface BuildJob {
 export class CoreMemoryAdapter {
   readonly #sourcePrefixes = new Map<string, { through: number; epoch: number; rows: WorldJsonObject[] }>()
   readonly #directory: string
+  readonly #archives = new Map<string, { version: string; data: WorldJsonObject }>()
   readonly #aliases = new Map<string, WorldJsonObject[]>()
   readonly #pending = new Map<string, number>()
   readonly #jobs = new Map<string, BuildJob>()
@@ -187,9 +203,18 @@ export class CoreMemoryAdapter {
   }
   #load(actor: string): WorldJsonObject | undefined {
     const path = this.#path(actor)
-    if (!existsSync(path)) return undefined
-    const cached = JSON.parse(readFileSync(path, 'utf8')) as WorldJsonObject
-    checkArchiveVersion(object(cached))
+    const stat = statSync(path, { bigint: true, throwIfNoEntry: false })
+    if (!stat) {
+      this.#archives.delete(actor)
+      return undefined
+    }
+    // Files are atomically replaced. Include file identity and nanosecond changes
+    // for reinstalls of the same prefix, including replacements from another adapter.
+    const version = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':')
+    const prior = this.#archives.get(actor)
+    const hit = prior?.version === version
+    const cached = hit ? prior.data : object(JSON.parse(readFileSync(path, 'utf8')))
+    if (!hit) checkArchiveVersion(cached)
     // An archive and its index are indivisible. Fall back to the raw authorized
     // tail until the next build rather than delivering a partial summary.
     const status = this.world.sourceStatus?.()
@@ -198,6 +223,21 @@ export class CoreMemoryAdapter {
       if ((object(cached.archive).sources as WorldJsonObject[]).some(row => revoked.has(Number(row.worldSeq))))
         return undefined
     }
+    // Old derived summaries cannot supply the missing perspective. Keep the original
+    // events as the short-term tail until a normal refresh rebuilds the affected role.
+    if (lacksAttribution(cached)) {
+      const snapshot = this.#snapshot(actor, false)
+      // A reset or migrated namespace has no trusted rows until the first sync.
+      // We can discard the obsolete archive after checking its scope. Never reuse
+      // it, import it, or trim raw history on the strength of that check alone.
+      if (snapshot.sources.length === 0) this.#checkedArchive(cached, snapshot.scope)
+      else this.#validate(cached, snapshot, true)
+      return undefined
+    }
+    if (!hit) freezeArchive(cached)
+    this.#archives.delete(actor)
+    if (this.#archives.size >= 4) this.#archives.delete(this.#archives.keys().next().value!)
+    this.#archives.set(actor, { version, data: cached })
     return cached
   }
 
@@ -301,6 +341,9 @@ export class CoreMemoryAdapter {
         characterId: actor,
         worldAddress: { ...this.address },
         text: source.text,
+        ...(needsAttribution(source.epistemicKind)
+          ? { attribution: 'attribution' in source ? object(source.attribution as WorldJsonValue) : {} }
+          : {}),
         knownTick: tick,
       }
     })
@@ -312,27 +355,35 @@ export class CoreMemoryAdapter {
       sources: rows,
     }
   }
-  #validate(
-    cached: WorldJsonObject,
-    snapshot: { scope: WorldJsonObject; sources: WorldJsonObject[]; tick: number },
-  ): void {
+  #checkedArchive(cached: WorldJsonObject, expectedScope: WorldJsonObject) {
     checkArchiveVersion(cached)
     const archive = object(cached.archive),
       scope = object(archive.scope),
       index = object(cached.index)
     if (
-      !same(scope.worldAddress!, snapshot.scope.worldAddress!) ||
-      scope.characterId !== snapshot.scope.characterId ||
+      !same(scope.worldAddress!, expectedScope.worldAddress!) ||
+      scope.characterId !== expectedScope.characterId ||
       !Number.isSafeInteger(scope.asOfWorldSeq) ||
-      Number(scope.asOfWorldSeq) > Number(snapshot.scope.asOfWorldSeq) ||
+      Number(scope.asOfWorldSeq) > Number(expectedScope.asOfWorldSeq) ||
       !same(index.scope!, scope)
     )
       throw new Error('memory archive belongs to another role, world or future prefix')
+    return { archive, scope }
+  }
+  #validate(
+    cached: WorldJsonObject,
+    snapshot: { scope: WorldJsonObject; sources: WorldJsonObject[]; tick: number },
+    legacy = false,
+  ): void {
+    const { archive, scope } = this.#checkedArchive(cached, snapshot.scope)
     const expected = snapshot.sources.filter(s => Number(s.worldSeq) <= Number(scope.asOfWorldSeq))
-    if (!same(archive.sources!, expected)) throw new Error('memory source prefix changed')
+    const original = legacy ? expected.map(({ attribution: _attribution, ...row }) => row) : expected
+    if (!same(archive.sources!, original)) throw new Error('memory source prefix changed')
   }
   archivePrefix(actor: string): number {
-    const cached = this.#load(actor)
+    return this.#prefix(actor, this.#load(actor))
+  }
+  #prefix(actor: string, cached: WorldJsonObject | undefined): number {
     if (!cached) return 0
     const scope = object(object(cached.archive).scope)
     if (
@@ -345,9 +396,9 @@ export class CoreMemoryAdapter {
     return Number(scope.asOfWorldSeq)
   }
   shortTermAfterSeq(actor: string): number {
-    const prefix = this.archivePrefix(actor),
-      cached = this.#load(actor)
+    const cached = this.#load(actor)
     if (!cached) return 0
+    const prefix = this.#prefix(actor, cached)
     // A small overlapping raw tail prevents a manual refresh from clearing all recent experience.
     let tokens = 0,
       afterSeq = prefix
@@ -373,16 +424,20 @@ export class CoreMemoryAdapter {
     return this.#pending.size > 0
   }
 
-  /** Count the rendered system/user context plus tool schema; queue only complete, chronological source groups. */
-  observeContext<T extends MemoryRequest>(request: T, promptText: string): void {
+  /** The Host supplies the final payload size without transferring tool signatures or reasoning. */
+  observeContext<T extends MemoryRequest>(
+    request: T & { readonly providerWindow?: { readonly inputTokens: number; readonly inputCapacity?: number } },
+    promptText: string,
+  ): void {
     if (this.#closed) return
     const actor = String(object(request.context.character).characterId)
-    const tokens = estimateContextTokens(promptText) + 512 // provider framing margin
-    if (
-      tokens < this.budget.triggerTokens ||
-      this.#pending.has(actor) ||
-      [...this.#jobs.values()].some(job => job.actor === actor)
-    )
+    const { inputTokens, inputCapacity } = request.providerWindow ?? {}
+    const tokens = (inputTokens ?? estimateContextTokens(promptText)) + 512 // provider framing margin
+    const triggerTokens =
+      inputCapacity !== undefined && inputCapacity > 0
+        ? Math.min(this.budget.triggerTokens, inputCapacity)
+        : this.budget.triggerTokens
+    if (tokens < triggerTokens || this.#pending.has(actor) || [...this.#jobs.values()].some(job => job.actor === actor))
       return
     const afterSeq = this.archivePrefix(actor),
       groups = new Map<number, number>()
@@ -415,7 +470,7 @@ export class CoreMemoryAdapter {
         selectedHistoryTokens: selectedTokens,
         afterSeq,
         cutoff,
-        triggerTokens: this.budget.triggerTokens,
+        triggerTokens,
         compactTokens: this.budget.compactTokens,
         status: 'queued',
       }) + '\n',
@@ -460,24 +515,23 @@ export class CoreMemoryAdapter {
         },
       }
       result = await (this.#runFor?.(actor)?.recall ?? this.run)(
-        {
-          operation: 'recall',
-          archive: cached.archive!,
-          index: cached.index!,
+        recallInput(cached, {
           request: queryRequest,
           tick: snapshot.tick,
           observations: true,
           deliveryMode: 'minimal',
           deliveryBudget: this.deliveryBudget,
-        },
+        }),
         signal,
+        checkSources,
       )
       checkSources()
       memories = result.delivery as WorldJsonObject[]
       if (
         !Array.isArray(memories) ||
         memories.length > this.deliveryBudget.maxItems ||
-        JSON.stringify(memories).length > this.deliveryBudget.maxJsonChars
+        // Worker delivery is budgeted in Unicode code points of the serialized JSON.
+        [...JSON.stringify(memories)].length > this.deliveryBudget.maxJsonChars
       )
         throw new Error('memory delivery budget exceeded')
       const sources = new Map(snapshot.sources.map(s => [String(s.sourceId), s]))
@@ -517,8 +571,10 @@ export class CoreMemoryAdapter {
         tick: snapshot.tick,
         headSeq: snapshot.scope.asOfWorldSeq,
         memoryPrefix: cached ? object(object(cached.archive).scope).asOfWorldSeq : null,
-        request,
-        result: result ?? null,
+        // Keep the identity fallback for older directories and the delivered
+        // evidence. The model trace already holds the original request.
+        request: { context: { character: { characterId: actor }, scene: { people: identity.people } } },
+        result: result ? { delivery: memories, deliveryTrace: result.deliveryTrace } : null,
         status: cached ? 'core' : 'not-yet-consolidated',
       }) + '\n',
     )
@@ -592,7 +648,7 @@ export class CoreMemoryAdapter {
         const cached = this.#load(actor)
         if (!cached) return []
         this.#validate(cached, this.#snapshot(actor))
-        return [[actor, cached]]
+        return [[actor, structuredClone(cached)]]
       }),
     )
   }
@@ -639,13 +695,14 @@ export class CoreMemoryAdapter {
     for (const actor of actors) {
       const cached = archives[actor]
       if (cached !== undefined) {
-        this.#validate(object(cached), this.#snapshot(actor))
+        this.#validate(object(cached), this.#snapshot(actor), lacksAttribution(object(cached)))
         this.#restoreAliases(actor, this.#snapshot(actor).scope, object(cached))
       }
     }
     for (const actor of actors) {
       const cached = archives[actor],
         path = this.#path(actor)
+      this.#archives.delete(actor)
       if (cached === undefined) {
         if (existsSync(path)) unlinkSync(path)
       } else {
@@ -665,6 +722,7 @@ export class CoreMemoryAdapter {
   }
   async close(): Promise<void> {
     this.#sourcePrefixes.clear()
+    this.#archives.clear()
     this.#closed = true
     this.cancelBackground()
     this.releaseInstallation()
@@ -705,7 +763,7 @@ export class CoreMemoryAdapter {
       cached = this.#load(actor)
     if (cached) this.#validate(cached, current)
     const prefix = cutoff ?? Number(current.scope.asOfWorldSeq)
-    if (prefix <= this.archivePrefix(actor)) return
+    if (prefix <= this.#prefix(actor, cached)) return
     if (!Number.isSafeInteger(prefix) || prefix > Number(current.scope.asOfWorldSeq))
       throw new Error('invalid compaction prefix')
     const key = actor + ':' + prefix
@@ -797,7 +855,7 @@ export class CoreMemoryAdapter {
             throw new Error('memory build did not cover the requested prefix')
           signal.throwIfAborted()
           const installed = this.#load(job.actor),
-            installedPrefix = this.archivePrefix(job.actor)
+            installedPrefix = this.#prefix(job.actor, installed)
           if (installedPrefix >= job.prefix) {
             this.#counts.discarded++
             return 'discarded'
@@ -815,6 +873,7 @@ export class CoreMemoryAdapter {
             }),
           )
           renameSync(path + '.tmp', path)
+          this.#archives.delete(job.actor)
           this.#counts.completed++
           return 'installed'
         })

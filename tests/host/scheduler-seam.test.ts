@@ -162,6 +162,76 @@ it('lets a scheduler defer an activity while refusing an illegal participant', a
   expect(actors).toEqual([])
 })
 
+it.each([true, false])(
+  'limits repeated decision middleware sends in ordinary scheduling (serial=%s)',
+  async serialScheduling => {
+    const scheduler = officialSeams().scheduler
+    const { runtime, actors } = await start(scheduler, undefined, 'prototype-g1', {
+      serialScheduling,
+      playSettings: playSettings({ maximumNpcCalls: 2 }),
+      plugins: {
+        scheduler,
+        decisions: [
+          {
+            id: 'retrying-ordinary',
+            version: '1.0.0',
+            open: async () => ({
+              decide: async (request, next) => {
+                await next(request)
+                await next(request)
+                return next(request)
+              },
+            }),
+          },
+        ],
+      },
+    })
+    const state = await runtime.submit('你好')
+    expect(actors).toHaveLength(2)
+    expect(state.debug.execution).toMatchObject({
+      calls: 1,
+      usage: {
+        logicalDecisions: 1,
+        sends: 2,
+        observedHttpAttempts: 2,
+        observedHttpRetries: 0,
+        inputTokens: 22,
+        outputTokens: 14,
+        totalTokens: 36,
+      },
+    })
+    expect(state.error).toBeFalsy()
+  },
+)
+
+it('charges repeated decision middleware sends to the official dynamic autonomous budget', async () => {
+  const scheduler = officialSeams().scheduler
+  const { runtime, actors } = await start(scheduler, undefined, 'autonomy-scheduling', {
+    serialScheduling: false,
+    playSettings: playSettings({ autonomyNpcCalls: 2, autonomyOpportunities: 2, autonomyReactionWaves: 0 }),
+    plugins: {
+      scheduler,
+      decisions: [
+        {
+          id: 'retrying-decision',
+          version: '1.0.0',
+          open: async () => ({
+            decide: async (request, next) => {
+              if (!request.context.autonomy) return { decision: 'abstain' }
+              await next(request)
+              await next(request)
+              return next(request)
+            },
+          }),
+        },
+      ],
+    },
+  })
+  const state = await runtime.submit('你好')
+  expect(actors).toEqual(['character:friend', 'character:friend'])
+  expect(state.debug.autonomy).toMatchObject({ autonomousCalls: 2, terminalReason: 'call_limit' })
+})
+
 it('charges repeated decision middleware sends to the official staged budget', async () => {
   const scheduler = officialSeams().scheduler
   const { runtime, actors } = await start(scheduler, undefined, 'autonomy-scheduling', {

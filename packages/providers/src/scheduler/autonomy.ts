@@ -50,8 +50,8 @@ export async function runAutonomousSchedule(
       calls += result.calls
       activations.push({ characterId: role.characterId, result })
       counts.set(role.characterId, (counts.get(role.characterId) ?? 0) + 1)
-      if (result.status === 'failed' || result.status === 'interrupted') {
-        reason = exhausted ? 'call_limit' : result.status
+      if (result.status === 'failed' || result.status === 'interrupted' || result.status === 'budget_exhausted') {
+        reason = exhausted || result.status === 'budget_exhausted' ? 'call_limit' : result.status
         break outer
       }
     }
@@ -72,7 +72,14 @@ export async function runAutonomousSchedule(
         ...autonomy.reactionLimits,
         reactionDeadlineSeconds: autonomy.reactionLimits.reactionDeadlineSeconds ?? autonomy.deadlineSeconds,
       },
-      turn: (id, options) => round.turn(id, { ...options, beforeModelCall: spend }),
+      turn: (id, options) =>
+        round.turn(id, {
+          ...options,
+          beforeModelCall: () => {
+            spend()
+            options.beforeModelCall?.()
+          },
+        }),
     })
     if (exhausted) reason = 'call_limit'
     else if (reactions.terminalReason !== 'quiescent') reason = reactions.terminalReason

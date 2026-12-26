@@ -52,7 +52,16 @@ export function choosePaced(
   if (lastIntensity !== undefined && since < definition.cooldownRounds[lastIntensity]) return none('cooling')
   if (random() >= chance) return none('not-this-round')
   // Recovery follows the high event's own cooldown: other events may return first, another high one may not.
-  const recovering = lastIntensity === 'high' && since < definition.cooldownRounds.high + definition.recoveryRounds
+  const highGap = definition.cooldownRounds.high + definition.recoveryRounds
+  let recovering = false
+  for (let i = history.fired.length - 1; i >= 0; i--) {
+    const event = history.fired[i]!
+    if (round - event.round >= highGap) break
+    if (intensityOf(event) === 'high') {
+      recovering = true
+      break
+    }
+  }
   const open = recovering ? fresh.filter(candidate => intensityOf(candidate) !== 'high') : fresh
   if (!open.length) return none('recovering')
   const weights = open.map(candidate => {

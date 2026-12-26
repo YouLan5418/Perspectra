@@ -1,5 +1,5 @@
 import { expect, it, onTestFinished } from 'vitest'
-import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { brandId, type ActivityPolicy, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import {
   RequestInspector,
   completeTurnTools,
@@ -7,8 +7,9 @@ import {
   type ToolProtocolMode,
 } from '@perspectra/providers/chat'
 import { officialLlmProvider } from '@perspectra/providers/llm'
+import { validateActivityDecision } from '../../apps/host/src/gameplay/activity-projection.ts'
 import { runDecision } from '../../apps/host/src/runtime/character-decision.ts'
-import { fakeModels, startFakeProvider, type FakeAnswer } from '../support/fake-provider.ts'
+import { fakeModels, startFakeProvider, type FakeAnswer, type FakeProviderCall } from '../support/fake-provider.ts'
 
 const expression = { segments: [{ type: 'speech', text: '雨停了。' }] }
 const express = { kind: 'express', ...expression }
@@ -18,10 +19,15 @@ const signature = 'cHJpdmF0ZXNpZ25hdHVyZQ=='
 async function setup(
   protocol: ProviderProtocol,
   mode: ToolProtocolMode | undefined,
-  answer: () => FakeAnswer,
+  answer: (call: FakeProviderCall) => FakeAnswer | Promise<FakeAnswer>,
   model?: string,
+  frozen = false,
 ) {
-  const server = await startFakeProvider(protocol, answer)
+  const raw: string[] = []
+  const server = await startFakeProvider(protocol, (call, body) => {
+    raw.push(body)
+    return answer(call)
+  })
   onTestFinished(server.close)
   const models = fakeModels(server.endpoint, protocol, model)
   const { toolProtocolMode: _fixture, ...target } = models.default.decision
@@ -30,6 +36,22 @@ async function setup(
   const channel = officialLlmProvider({
     models: { default: { decision: mode ? { ...target, toolProtocolMode: mode } : target }, characters: {} },
     inspector,
+    ...(frozen
+      ? {
+          epoch: {
+            softLimitTokens: 40000,
+            read: () => ({
+              scope: 'scene',
+              sources: [],
+              changes: [],
+              activeHabits: [],
+              activeSentinels: [],
+              invalidated: false,
+              valid: () => true,
+            }),
+          },
+        }
+      : {}),
     settings: { publicationCharacters: 2000, modelTimeoutSeconds: 30 },
     onCall: () => {},
     onRoleCall: () => {},
@@ -44,7 +66,7 @@ async function setup(
   )
   const recorded: unknown[] = []
   let spent = 0
-  const decide = (continuation = false, extra: WorldJsonObject = {}, retry = true) =>
+  const decide = (continuation = false, extra: WorldJsonObject = {}, retry = true, owner = signal) =>
     runDecision(
       {
         llm,
@@ -59,17 +81,263 @@ async function setup(
         trace: (...args) => recorded.push(args),
       },
       { context: { character: { characterId: actor }, ...extra }, canExpressBeforeAction: true, continuation },
-      signal,
+      owner,
       () => retry,
     )
   return {
     signal,
     decide,
+    raw,
     calls: server.calls,
     spent: () => spent,
     diagnostics: () => JSON.stringify([inspector.snapshot(), recorded]),
   }
 }
+
+// Read the actual serialized HTTP body. The last user message can be a repair,
+// a tool result or a resume prompt, and the inspector omits signed history.
+function windows(raw: string) {
+  const { messages, contents } = JSON.parse(raw)
+  const texts: string[] = []
+  for (const message of messages ?? contents) {
+    if (message.role !== 'user') continue
+    if (typeof message.content === 'string') texts.push(message.content)
+    else for (const part of message.parts ?? message.content) if (part.text) texts.push(part.text)
+  }
+  return texts.filter(text => text.startsWith('{"context":')).map(text => JSON.parse(text))
+}
+
+function sharedBytes(a: string, b: string) {
+  const first = Buffer.from(a)
+  const next = Buffer.from(b)
+  let i = 0
+  while (i < first.length && first[i] === next[i]) i++
+  return i
+}
+
+function wireSample(raw: string[]) {
+  return raw.map((body, i) => ({
+    bytes: Buffer.byteLength(body),
+    windows: windows(body).length,
+    prefix: i ? sharedBytes(raw[i - 1]!, body) : 0,
+  }))
+}
+
+it.each([
+  ['openai', 'native_multi', false],
+  ['openai', 'batch_single', false],
+  ['openai', 'native_multi', true],
+  ['google', 'legacy_single', false],
+] as const)('keeps every move on the %s %s wire with one explanation (frozen=%s)', async (protocol, mode, frozen) => {
+  const destinations = Array.from({ length: 195 }, (_, i) => ({
+    locationId: 'location:room-' + String(i + 1).padStart(3, '0'),
+    name: i % 2 ? '东侧走廊' : '大厅',
+  }))
+  let count = 1
+  const f = await setup(
+    protocol,
+    mode,
+    () => {
+      const parameters = frozen ? { choice: count } : { locationId: destinations[count - 1]!.locationId }
+      if (mode === 'native_multi') return { calls: [{ name: 'move', args: parameters }] }
+      if (mode === 'batch_single') return { tool: { ops: [{ kind: 'world_action', actionType: 'move', parameters }] } }
+      return { tool: { decision: 'perform', actionType: 'move', parameters } }
+    },
+    undefined,
+    frozen,
+  )
+
+  for (count of [1, destinations.length]) {
+    const offered = destinations.slice(0, count)
+    const move = { actionType: 'move', parameters: { locationId: offered.at(-1)!.locationId } }
+    const output = await f.decide(false, {
+      character: { characterId: 'npc', locationId: 'location:home' },
+      cognition: { asOfWorldSeq: 1 },
+      scene: { name: '起点' },
+      affordances: [{ actionType: 'move', destinations: offered }],
+    })
+    expect(output).toMatchObject(mode === 'legacy_single' ? move : { ops: [move] })
+    completeTurnTools(f.signal, [], true)
+    const view = windows(f.raw.at(-1)!)[0].context
+    expect(view.affordances[0].destinations).toEqual(
+      frozen ? offered.map((d, i) => [i + 1, d.name, d.locationId]) : offered,
+    )
+  }
+  const sample = wireSample(f.raw)
+  console.info('move wire', protocol, mode, frozen, sample)
+  expect(sample.map(s => s.windows)).toEqual([1, 1])
+  if (mode !== 'legacy_single') {
+    expect(f.calls[0]!.body.tools).toEqual(f.calls[1]!.body.tools)
+    expect(sample[1]!.prefix).toBeGreaterThan(0)
+  }
+  const context = windows(f.raw[1]!)[0].context
+  if (frozen) expect(context.actionExplanations).toBeUndefined()
+  else {
+    expect(context.actionExplanations).toHaveLength(1)
+    const explanation = JSON.stringify(context.actionExplanations)
+    expect(explanation).toContain('locationId')
+    expect(explanation).toContain('同行')
+    expect(explanation).not.toContain('location:room-')
+  }
+})
+
+const lookup = {
+  name: 'inspect_view',
+  description: '读取可见线索。',
+  schema: { type: 'object', properties: { clue: { type: 'string' } }, required: ['clue'], additionalProperties: false },
+}
+const signs = [signature, Buffer.from('second signature').toString('base64')]
+const query = (i: number) => ({ name: lookup.name, args: { clue: 'ASK_' + i }, signature: signs[i]! })
+const step = (i: number, operationReceipts?: WorldJsonObject[]) => ({
+  character: { characterId: 'npc', profile: '角色经历'.repeat(500) },
+  cognition: { asOfWorldSeq: 1 },
+  turnQueries: [lookup],
+  remainingReadSteps: 2 - i,
+  stimulus: [{ content: { text: 'LIVE_' + i } }],
+  ...(operationReceipts ? { operationReceipts } : {}),
+})
+
+it.each([
+  ['openai', 'native_multi', false],
+  ['anthropic', 'native_multi', false],
+  ['google', 'native_multi', false],
+  ['openai', 'batch_single', false],
+  ['openai', 'native_multi', true],
+  ['openai', 'batch_single', true],
+] as const)(
+  'keeps one current window and pairs each %s %s result with its original call (frozen=%s)',
+  async (protocol, mode, frozen) => {
+    const native = mode === 'native_multi'
+    let n = 0
+    const f = await setup(
+      protocol,
+      mode,
+      () => {
+        if (n === 2) return native ? { text: 'abstain' } : { tool: { abstain: true } }
+        const call = query(n++)
+        if (native) return { thinking: secret, calls: [call] }
+        return { tool: { ops: [{ kind: 'query', tool: call.name, args: call.args, callId: 'same' }] } }
+      },
+      undefined,
+      frozen,
+    )
+    let receipts: WorldJsonObject[] | undefined
+    for (let i = 0; i < 2; i++) {
+      const result = (await f.decide(i > 0, step(i, receipts))) as { ops: { callId: string }[] }
+      expect(result).toMatchObject({ ops: [{ kind: 'query', callId: expect.any(String) }] })
+      receipts = [{ status: 'accepted', value: 'FOUND_' + i, callId: result.ops[0]!.callId }]
+      completeTurnTools(f.signal, structuredClone(receipts))
+    }
+    expect(await f.decide(true, step(2, receipts))).toEqual({ abstain: true, ops: [] })
+    const sample = wireSample(f.raw)
+    console.info('query wire', protocol, mode, frozen, sample)
+    expect(f.spent()).toBe(3)
+    const first = f.raw[0]!
+    const boundary = first.indexOf(JSON.stringify(frozen ? '"deltas":[' : '{"context":').slice(1, -1))
+    expect(boundary).toBeGreaterThan(0)
+    for (const item of sample.slice(1))
+      expect(item.prefix).toBeGreaterThanOrEqual(Buffer.byteLength(first.slice(0, boundary)))
+    for (const [i, raw] of f.raw.entries()) {
+      const { messages, contents } = JSON.parse(raw)
+      expect(f.calls[i]!.body.tools).toEqual(f.calls[0]!.body.tools)
+      expect(raw).toContain('LIVE_' + i)
+      expect(raw).not.toContain('No result provided')
+      // The local fixture reuses an id across steps. Check adjacent pairs in order.
+      let pairs = 0
+      const rows = messages ?? contents
+      for (const [index, row] of rows.entries()) {
+        if (row.role !== 'assistant' && row.role !== 'model') continue
+        const next = rows[index + 1]
+        expect(JSON.stringify(row)).toContain('ASK_' + pairs)
+        expect(JSON.stringify(next)).toContain('FOUND_' + pairs)
+        if (protocol === 'openai') {
+          expect(next).toMatchObject({ role: 'tool', tool_call_id: row.tool_calls[0].id })
+          if (native) expect(row.reasoning_content).toBe(secret)
+        } else if (protocol === 'anthropic') {
+          expect(next.content[0]).toMatchObject({ type: 'tool_result', tool_use_id: row.content[0].id })
+        } else {
+          expect(row.parts[0].thoughtSignature).toBe(signs[pairs])
+          expect(next.parts[0].functionResponse.name).toBe(row.parts[0].functionCall.name)
+        }
+        pairs++
+      }
+      expect(pairs).toBe(i)
+      if (!frozen && i) expect(raw.lastIndexOf('FOUND_' + (i - 1))).toBeLessThan(raw.indexOf('LIVE_' + i))
+    }
+    for (const token of [secret, ...signs]) expect(f.diagnostics()).not.toContain(token)
+    expect(sample.map(s => s.windows)).toEqual([1, 1, 1])
+    for (const [i, raw] of f.raw.entries()) {
+      for (let previous = 0; previous < i; previous++) {
+        expect(raw).not.toContain('LIVE_' + previous)
+        expect(raw.split('FOUND_' + previous)).toHaveLength(2)
+      }
+    }
+  },
+)
+
+it.each(['unclosed', 'revoked', 'partial', 'changed', 'wrong id', 'closed'])(
+  'keeps current receipts unless both native responses actually cover them (%s)',
+  async state => {
+    let n = 0
+    const f = await setup('openai', 'native_multi', () => (n++ ? { text: 'abstain' } : { calls: [query(0), query(1)] }))
+    await f.decide(false, step(0))
+    const receipts: WorldJsonObject[] = [
+      { callId: 'call_0', status: 'accepted', value: 'PRIVATE_RESULT' },
+      { callId: state === 'wrong id' ? 'call_other' : 'call_1', status: 'rejected', reason: 'query_failed' },
+    ]
+    if (state !== 'unclosed')
+      completeTurnTools(f.signal, state === 'partial' ? receipts.slice(0, 1) : receipts, state === 'revoked')
+    const current =
+      state === 'revoked' ? receipts.map(({ status }) => ({ status: status! })) : structuredClone(receipts)
+    if (state === 'changed') current[1] = { callId: 'call_1', status: 'skipped' }
+    await f.decide(true, step(1, current))
+    const raw = f.raw[1]!
+    expect(windows(raw).at(-1).context.operationReceipts).toEqual(state === 'closed' ? undefined : current)
+    if (state === 'revoked' || state === 'unclosed') expect(raw).not.toContain('tool_call_id')
+    if (state === 'revoked') expect(raw).not.toContain('PRIVATE_RESULT')
+  },
+)
+
+it('preserves next-window receipts after a text-only batch without any tool result', async () => {
+  let n = 0
+  const f = await setup('openai', 'batch_single', () =>
+    n++
+      ? { tool: { abstain: true } }
+      : { text: JSON.stringify({ ops: [{ kind: 'query', tool: lookup.name, args: query(0).args }] }) },
+  )
+  await f.decide(false, step(0))
+  const receipts = [{ status: 'accepted', value: 'ONLY_IN_CONTEXT' }]
+  completeTurnTools(f.signal, receipts)
+  await f.decide(true, step(1, receipts))
+  expect(windows(f.raw[1]!).at(-1).context.operationReceipts).toEqual(receipts)
+  expect(f.raw[1]).not.toContain('tool_call_id')
+})
+
+it('keeps the current window through a format repair without repeating a prior closed result', async () => {
+  const replies = [
+    { calls: [query(0)] },
+    { calls: [{ name: lookup.name, args: {} }] },
+    { calls: [query(1)] },
+    { text: 'abstain' },
+  ]
+  const f = await setup('openai', 'native_multi', () => replies.shift()!)
+  const receipt = (i: number) => [{ status: 'accepted', callId: 'call_0', value: 'FOUND_' + i }]
+  await f.decide(false, step(0))
+  completeTurnTools(f.signal, receipt(0))
+  await f.decide(true, step(1, receipt(0)))
+  completeTurnTools(f.signal, receipt(1))
+  await f.decide(true, step(2, receipt(1)))
+  expect(f.spent()).toBe(4)
+  const retry = f.raw[2]!
+  expect(retry).toContain('LIVE_1')
+  expect(retry).toContain('format_error')
+  expect(retry).toContain('上次整批未执行')
+  expect(windows(retry)).toHaveLength(1)
+  expect(retry.split('FOUND_0')).toHaveLength(2)
+  expect(windows(f.raw[3]!)).toHaveLength(1)
+  expect(f.raw[3]).not.toContain('LIVE_1')
+  expect(f.raw[3]!.split('FOUND_1')).toHaveLength(2)
+})
 
 it.each(['legacy_single', 'batch_single'] as const)(
   'keeps forced %s schemas small on the wire and on repair',
@@ -131,6 +399,29 @@ it('keeps the 16-operation limit in the Host when Gemini needs an unbounded arra
   }
 })
 
+const fixedDialogue = { speech: 'choices' as const, speechChoices: ['是'], narration: false }
+const activityPolicy: ActivityPolicy = { ...fixedDialogue, move: false, interactions: [], operations: [] }
+const activitySpeech = { decision: 'publish', segments: [{ type: 'speech', text: '是' }] }
+
+it.each([false, true])('accepts an activity publication with endTurn=%s through final validation', async endTurn => {
+  const proposal = { ...activitySpeech, endTurn }
+  const f = await setup('openai', undefined, () => ({ tool: proposal }))
+  const decision = await f.decide(false, { activity: {}, expressionPolicy: fixedDialogue })
+  expect(f.calls[0]!.body.tools).toHaveProperty('0.function.parameters.properties.endTurn.type', 'boolean')
+  expect(f.spent()).toBe(1)
+  expect(decision).toEqual(proposal)
+  expect(() => validateActivityDecision(decision as WorldJsonObject, activityPolicy, 2000)).not.toThrow()
+})
+
+it('keeps activity expression policy and the single decision boundary when accepting endTurn', () => {
+  const validate = (fields: WorldJsonObject) =>
+    validateActivityDecision({ ...activitySpeech, ...fields }, activityPolicy, 2000)
+  expect(() => validate({})).not.toThrow()
+  expect(() => validate({ endTurn: 'false' })).toThrow(TypeError)
+  expect(() => validate({ endTurn: false, actionType: 'move' })).toThrow(TypeError)
+  expect(() => validate({ endTurn: true, segments: expression.segments })).toThrow(TypeError)
+})
+
 it('preserves the one-segment fixed dialogue limit on an activity', async () => {
   const f = await setup('openai', undefined, () => ({ tool: { decision: 'abstain' } }))
   await f.decide(false, {
@@ -177,7 +468,104 @@ it('rebuilds each rejected protocol once and remembers the fallback for this rol
 })
 
 it.each([
+  'invalid tool schema',
+  'Invalid schema for function "move": unsupported property',
+  'Only one tool is allowed',
+  'unknown parameter: tool_choice',
+  '{"error":{"code":"unsupported_parameter","param":"parallel_tool_calls"}}',
+] as const)('probes a compatible protocol for an explicit 422 rejection (%s)', async body => {
+  let n = 0
+  const f = await setup('openai', undefined, () => (n++ ? { tool: { abstain: true } } : { status: 422, body }))
+  expect(await f.decide()).toMatchObject({ abstain: true })
+  expect(f.spent()).toBe(2)
+  expect(f.calls[1]!.body.tools).toHaveProperty('0.function.parameters.properties.ops')
+})
+
+it.each([
+  ['explicit parameter', { code: 'unsupported_parameter', param: 'parallel_tool_calls' }, true],
+  ['explicit schema', { message: 'invalid tool schema' }, true],
+  ['ordinary arguments', { message: 'invalid tool arguments' }, false],
+  ['ordinary capacity', { message: 'invalid context length for messages and tools' }, false],
+] as const)('classifies a long 422 JSON envelope before clipping diagnostics (%s)', async (_, error, retry) => {
+  const marker = 'TRAILING_PROVIDER_DETAIL'
+  const trace = 'x'.repeat(600)
+  const body = JSON.stringify(
+    'code' in error ? { error, trace, marker } : { trace, error, note: 'tools not supported', marker },
+  )
+  let n = 0
+  const f = await setup('openai', undefined, () => (n++ ? { tool: { abstain: true } } : { status: 422, body }))
+  if (retry) {
+    await expect(f.decide()).resolves.toMatchObject({ abstain: true })
+    expect(f.calls[1]!.body.tools).toHaveProperty('0.function.parameters.properties.ops')
+  } else {
+    await expect(f.decide()).rejects.toMatchObject({
+      message: 'chat endpoint returned HTTP 422: ' + body.slice(0, 512),
+    })
+  }
+  expect(f.spent()).toBe(retry ? 2 : 1)
+  expect(f.diagnostics()).not.toContain(marker)
+})
+
+it.each(['transport', 'format', 'cancel', 'legacy'] as const)(
+  'does not remember an unsuccessful fallback after %s failure',
+  async kind => {
+    const owner = new AbortController()
+    let n = 0
+    const f = await setup('openai', undefined, call => {
+      n++
+      if (n === 1 || (kind === 'legacy' && n === 2)) return unsupported
+      if (kind === 'format' && n <= 3) return { tool: { ops: [] } }
+      if (kind === 'cancel' && n === 2) owner.abort(new Error('stop trial'))
+      if ((kind === 'transport' && n === 2) || (kind === 'legacy' && n === 3))
+        return { status: 503, body: 'retry later' }
+      return call.body.tool_choice === 'auto' ? { text: 'abstain' } : { tool: { decision: 'abstain' } }
+    })
+    await expect(f.decide(false, {}, true, owner.signal)).rejects.toThrow(
+      kind === 'cancel' ? 'stop trial' : kind === 'format' ? '角色输出无效' : 'HTTP 503',
+    )
+    const spent = kind === 'format' || kind === 'legacy' ? 3 : 2
+    expect(f.spent()).toBe(spent)
+    await f.decide()
+    expect(f.calls[spent]!.body.tool_choice).toBe('auto')
+    expect(f.spent()).toBe(spent + 1)
+  },
+)
+
+it('keeps a fallback local to its decision until a valid repaired answer succeeds', async () => {
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let n = 0
+  const f = await setup('openai', undefined, async () => {
+    if (++n === 1) return unsupported
+    if (n === 2) return { tool: { ops: [] } }
+    if (n === 3) {
+      started.resolve()
+      await release.promise
+      return { tool: { abstain: true } }
+    }
+    return { text: '{"abstain":true}' }
+  })
+  const first = f.decide()
+  try {
+    await Promise.race([started.promise, first])
+    await f.decide(false, {}, true, new AbortController().signal)
+  } finally {
+    release.resolve()
+  }
+  await first
+  await f.decide(false, {}, true, new AbortController().signal)
+  expect(f.calls[3]!.body.tool_choice).toBe('auto')
+  expect(f.calls[4]!.body.tools).toHaveProperty('0.function.parameters.properties.ops')
+  expect(f.spent()).toBe(5)
+})
+
+it.each([
   [undefined, true, 429, 'tools not supported'],
+  [undefined, true, 400, 'invalid context length for messages and tools'],
+  [undefined, true, 400, 'too many input tokens including tools'],
+  [undefined, true, 422, 'invalid tool arguments'],
+  [undefined, true, 400, 'unknown tool call id'],
+  [undefined, true, 400, '{"error":{"message":"invalid temperature","param":"tools"}}'],
   [undefined, true, 400, 'invalid model'],
   [undefined, true, 400, '{"type":"invalid_request_error","message":"context overflow with tools"}'],
   [undefined, false, 400, unsupported.body],
@@ -300,6 +688,35 @@ it.each(['native_multi', 'batch_single'] as const)(
       })
   },
 )
+
+it.each(['openai', 'anthropic', 'google'] as const)(
+  'rejects an empty native %s stop without inventing a decision or retrying',
+  async protocol => {
+    const f = await setup(protocol, 'native_multi', () => ({ text: '' }))
+    await expect(f.decide()).rejects.toThrow('模型接口未返回有效文本')
+    expect(f.spent()).toBe(1)
+    expect(f.calls).toHaveLength(1)
+  },
+)
+
+it('does not interpret private reasoning and whitespace as a silent decision', async () => {
+  const f = await setup('openai', 'native_multi', () => ({ thinking: secret, text: ' \n\t ' }))
+  await expect(f.decide()).rejects.toThrow('模型接口未返回有效文本')
+  expect(f.spent()).toBe(1)
+  expect(f.diagnostics()).not.toContain(secret)
+})
+
+it.each(['abstain', '"abstain"', '{"abstain": true}'])('keeps explicit native silence %s', async text => {
+  const f = await setup('openai', 'native_multi', () => ({ text }))
+  await expect(f.decide()).resolves.toEqual({ abstain: true, ops: [] })
+  expect(f.spent()).toBe(1)
+})
+
+it('refuses a truncated native response even if its text looks like explicit silence', async () => {
+  const f = await setup('openai', 'native_multi', () => ({ text: 'abstain', stop: 'length' }))
+  await expect(f.decide()).rejects.toThrow('模型输出超过 token 上限')
+  expect(f.spent()).toBe(1)
+})
 
 it.each([{ text: '我已经到家了。' }, { calls: [{ name: 'other', args: {} }] }])(
   'never publishes or silently accepts invalid auto output',

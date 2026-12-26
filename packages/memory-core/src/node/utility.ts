@@ -12,6 +12,7 @@ export interface MemoryModel {
   readonly endpoint: string
   readonly model: string
   readonly apiKey?: string
+  readonly cacheMode?: string
 }
 
 export interface UtilityTraceRecord extends WorldJsonObject {
@@ -31,6 +32,11 @@ type UtilityRequest = { endpoint: string; headers: Record<string, string>; body:
 
 export function utilityRequest(model: MemoryModel, system: string, user: string, limit: number): UtilityRequest {
   const headers: Record<string, string> = { 'content-type': 'application/json' }
+  // The Host resolves Go routes. This session belongs to one utility call, including its retries.
+  if (model.cacheMode === 'opencode-go') {
+    headers['x-opencode-session'] = randomUUID()
+    headers['User-Agent'] = 'Perspectra'
+  }
   let endpoint = model.endpoint,
     body: WorldJsonObject
   if (model.protocol === 'openai') {
@@ -160,12 +166,10 @@ export function createUtility(
         combined = AbortSignal.any([signal, timeout]),
         start = performance.now(),
         atMs = Date.now()
-      let failure: unknown,
+      let failure: 'TransportError' | 'HttpError' | 'InvalidResponse' | undefined,
         httpStatus: number | undefined,
         headersMs: number | undefined,
-        bodyReadMs: number | undefined,
-        invalidJson = false,
-        timedOut = false
+        bodyReadMs: number | undefined
       recordAttempt(options, {
         ...startedMetadata,
         event: 'started',
@@ -191,19 +195,25 @@ export function createUtility(
           } catch {
             // Keep the transport status as the diagnostic cause.
           }
-          failure = new Error('HTTP failure')
+          failure = 'HttpError'
         } else {
+          // A disconnect while reading the body is a transport failure. Only classify
+          // a complete response as invalid JSON once all bytes have arrived.
           const bodyStart = performance.now()
+          let raw: string
           try {
-            response = asObject((await http.json()) as WorldJsonValue)
-          } catch (error) {
-            invalidJson = true
-            failure = error
+            raw = await http.text()
+          } finally {
+            bodyReadMs = performance.now() - bodyStart
           }
-          bodyReadMs = performance.now() - bodyStart
+          try {
+            response = asObject(JSON.parse(raw) as WorldJsonValue)
+          } catch {
+            failure = 'InvalidResponse'
+          }
         }
-      } catch (error) {
-        failure = error
+      } catch {
+        failure = 'TransportError'
       }
 
       if (signal.aborted) {
@@ -222,9 +232,13 @@ export function createUtility(
         })
         throw cancelled()
       }
-      timedOut = timeout.aborted
       if (failure !== undefined) {
-        const retry = !invalidJson && (gemini ? timedOut : true) && attempt + 1 < attempts
+        const timedOut = failure === 'TransportError' && timeout.aborted
+        const temporary =
+          failure === 'TransportError' ||
+          (failure === 'HttpError' && (httpStatus === 408 || httpStatus === 429 || (httpStatus ?? 0) >= 500))
+        // The OpenAI-compatible Gemini fallback changes thinking mode only after a timeout.
+        const retry = (gemini ? timedOut : temporary) && attempt + 1 < attempts
         recordAttempt(options, {
           ...startedMetadata,
           event: 'finished',
@@ -233,7 +247,7 @@ export function createUtility(
           durationMs: performance.now() - start,
           status: 'failed',
           timedOut,
-          errorType: invalidJson ? 'InvalidResponse' : httpStatus === undefined ? 'TransportError' : 'HttpError',
+          errorType: failure,
           httpStatus: httpStatus ?? null,
           headersMs: headersMs ?? null,
           bodyReadMs: bodyReadMs ?? null,
@@ -242,11 +256,11 @@ export function createUtility(
         })
         if (!retry)
           throw new Error(
-            invalidJson
+            failure === 'InvalidResponse'
               ? 'Memory model returned invalid JSON'
               : timedOut
                 ? 'Memory model timed out'
-                : httpStatus === undefined
+                : failure === 'TransportError'
                   ? 'Memory model request failed'
                   : 'Memory model HTTP failure',
           )

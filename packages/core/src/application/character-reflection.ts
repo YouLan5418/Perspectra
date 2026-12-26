@@ -26,7 +26,7 @@ import type { ExecutionCycleControl } from './execution-engine.ts'
 import { beforeObservation, commitReflectionRound } from './world-round-execution.ts'
 import { extendSources } from '../store/projection.ts'
 import { observationSource } from './deferred-work.ts'
-import { reflectionHabits, habitChange, type Habit } from './mind-policy.ts'
+import { reflectionHabits, visiblePolicies, habitChange, type Habit } from './mind-policy.ts'
 import { mindPolicyEvent, SettlementClosedError } from '../store/world-store.ts'
 
 type Send = (
@@ -80,6 +80,8 @@ interface ReflectionPolicy {
     rows: readonly Evidence[]
     anchors: readonly number[]
     records: readonly CognitionProjectionRecord[]
+    reflectionIndex: number
+    reviewedAt: ReadonlyMap<string, number>
     activeHabits: readonly { habitId: string; version: number; summary: string }[]
     retiredHabitIds: readonly string[]
     automaticHabits: boolean
@@ -97,6 +99,29 @@ interface ReflectionPolicy {
           | undefined
       }
     | undefined
+}
+
+// Read only receipts for the actor's live grants. One reflection can emit several
+// events sharing a single receipt. Stop as soon as all selected grants are known.
+function lastReviews(reflections: readonly StoredWorldEvent[], wanted: Set<string>) {
+  const last = new Map<string, number>()
+  // Each window reserves at least one rotating slot. Treat a grant absent
+  // throughout a full pass as unseen instead of scanning the entire archive.
+  let receipts = wanted.size
+  let previous: number | undefined
+  for (let i = reflections.length - 1; i >= 0 && wanted.size && receipts > 0; i--) {
+    const data = object(reflections[i]!.data)
+    const through = data?.contextThroughSeq
+    if (typeof through !== 'number' || through === previous || !Array.isArray(data?.contextSources)) continue
+    previous = through
+    receipts--
+    for (const source of data.contextSources) {
+      const ref = object(source)
+      if (ref?.sourceKind === 'world_event' && typeof ref.sourceId === 'string' && wanted.delete(ref.sourceId))
+        last.set(ref.sourceId, through)
+    }
+  }
+  return last
 }
 
 /** Host-only reflection uses one NPC's authorized projection and the existing execution budget. */
@@ -158,7 +183,7 @@ export async function settleReflections(input: {
   const maximumCalls = Math.min(input.policy.maxCallsPerCycle, input.remainingActivations)
   if (maximumCalls <= 0 || !input.pending.size) return initialHead
   const eventBySeq = new Map(events.map(event => [event.seq, event]))
-  const records = new CognitionProjectionRebuilder(store).historyAt(address, initialHead)
+  const { records, recordId } = new CognitionProjectionRebuilder(store).reflectionSnapshotAt(address, initialHead)
   const viewBuilder = new CharacterViewBuilder(store)
   const known = (before: readonly StoredWorldEvent[], id: CharacterId) => input.knownStatus?.(before, id) ?? []
   let sent = 0
@@ -211,7 +236,25 @@ export async function settleReflections(input: {
           ]
         : []
     })
-    const { activeHabits, retiredHabitIds, sources } = reflectionHabits(input, events, id)
+    const live = records.filter(record => record.characterId === id && record.validToSeq === null)
+    const policies = visiblePolicies(input, events, id)
+    const wanted = new Set<string>()
+    if (live.length > 20) for (const row of live) if (row.kind === 'character-goal') wanted.add(row.sourceRef.sourceId)
+    if (policies.length > 20)
+      for (const [, row] of policies) if (row.status === 'active') wanted.add('event:' + row.sourceSeq)
+    const observations = view.observations.filter(
+      row => object(object(row.value)?.content)?.contentVisibility !== 'occurrence_only',
+    )
+    // No-op replies write no receipt. Advance within the unsettled, authorized
+    // evidence interval without introducing an extra clock or a synthetic event.
+    const preceding = (row: { sourceSeq: number }) => row.sourceSeq > afterSeq && row.sourceSeq < trigger.triggerSeq
+    let reflectionIndex = 0
+    if (wanted.size) {
+      for (const row of observations) if (preceding(row)) reflectionIndex++
+      for (const row of view.selfObservations) if (preceding(row)) reflectionIndex++
+    }
+    const reviewedAt = lastReviews(reflections, wanted)
+    const { activeHabits, retiredHabitIds, sources } = reflectionHabits(policies, events, reflectionIndex, reviewedAt)
     // Bind the grant to the mode used when asking this character, before the model call.
     const automaticHabits = input.automaticHabits === true
     const prepared = input.policy.prepare({
@@ -220,14 +263,14 @@ export async function settleReflections(input: {
       name: character.name,
       locationId: view.locationId,
       knownStatus: known(events, id),
-      records: records.filter(record => record.characterId === id && record.validToSeq === null),
+      records: live,
+      reflectionIndex,
+      reviewedAt,
       activeHabits,
       retiredHabitIds,
       automaticHabits,
       rows: [
-        ...view.observations
-          .filter(row => object(object(row.value)?.content)?.contentVisibility !== 'occurrence_only')
-          .map(row => ({ seq: row.sourceSeq, id: row.id, kind: 'observation', value: row.value })),
+        ...observations.map(row => ({ seq: row.sourceSeq, id: row.id, kind: 'observation', value: row.value })),
         ...view.selfObservations.map(row => ({
           seq: row.sourceSeq,
           id: row.observationId,
@@ -274,13 +317,18 @@ export async function settleReflections(input: {
         sourceSeq: initialHead,
         sourceHash: receiptHash,
       }
-      // Record IDs are reserved across the entire history, including other actors and retired records.
-      const conflict = proposals.operations.some(
-        op => op.expectedStateHash === null && records.some(row => row.kind === op.kind && row.id === op.recordId),
-      )
-      const operations = conflict
-        ? []
-        : proposals.operations.map(op => ({ ...op, value: { ...op.value, basisRefs: op.basisRefs, source } }))
+      const operations: ReflectionOperation[] = []
+      for (const op of proposals.operations) {
+        const key = recordId(id, op.kind, op.recordId, op.expectedStateHash)
+        if (
+          !key ||
+          operations.some(row => row.operationId === op.operationId || (row.kind === op.kind && row.recordId === key))
+        ) {
+          operations.length = 0
+          break
+        }
+        operations.push({ ...op, recordId: key, value: { ...op.value, basisRefs: op.basisRefs, source } })
+      }
       const habits = proposals.habits.flatMap(({ evidenceSeq, ...proposal }) => {
         const row = evidence.find(entry => entry.sourceSeq === evidenceSeq && entry.sourceKind === 'observation')
         if (!row) return []

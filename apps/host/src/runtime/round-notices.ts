@@ -74,20 +74,28 @@ export function reactionNotice(
     const failedCall = activation === undefined ? undefined : roleCalls.get(String(activation.characterId))
     const committed = relevant?.performResult !== undefined
     const failedPlugin = activation === undefined ? undefined : pluginFailures.get(String(activation.characterId))
+    const limit =
+      failedCall?.status === 'failed' && (failedPlugin === undefined || failedPlugin === 'official-llm')
+        ? failedCall.preflightLimit
+        : undefined
     const cause =
       terminal === 'interrupted'
         ? '角色处理被打断或超时'
         : relevant?.failure === 'preset_failed'
           ? '角色预设处理失败，请检查提示节点与文本规则'
-          : failedPlugin !== undefined
-            ? failedCall?.status === 'failed' && failedCall.httpStatus !== undefined
-              ? `插件 ${failedPlugin}：${providerFailureNotice(failedCall.httpStatus)}`
-              : `插件 ${failedPlugin} 出错，请在启动器设置中检查插件配置或停用该插件`
-            : relevant?.failure === 'invalid_output'
-              ? '角色返回格式无效'
-              : relevant?.failure === 'provider_failed'
-                ? providerFailureNotice(failedCall?.status === 'failed' ? failedCall.httpStatus : undefined)
-                : '角色处理失败'
+          : limit === 'context'
+            ? '角色请求估算超过模型上下文容量，尚未发送。请缩短上下文或改用更大窗口的模型'
+            : limit === 'output'
+              ? '角色预设的输出预留超过模型上限，尚未发送。请调低最大输出 token 数'
+              : failedPlugin !== undefined
+                ? failedCall?.status === 'failed' && failedCall.httpStatus !== undefined
+                  ? `插件 ${failedPlugin}：${providerFailureNotice(failedCall.httpStatus)}`
+                  : `插件 ${failedPlugin} 出错，请在启动器设置中检查插件配置或停用该插件`
+                : relevant?.failure === 'invalid_output'
+                  ? '角色返回格式无效'
+                  : relevant?.failure === 'provider_failed'
+                    ? providerFailureNotice(failedCall?.status === 'failed' ? failedCall.httpStatus : undefined)
+                    : '角色处理失败'
     status.set(undefined, true)
     status.set(
       `玩家输入已提交；${cause}。${

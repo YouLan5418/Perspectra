@@ -5,8 +5,14 @@ import { assertCoreAssets, coreAssetDirectory, coreE5WorkerEntry, coreWorkerEntr
 import type { CoreRuntimeConfig } from './runtime.ts'
 import type { EmbeddingTarget } from './embedding.ts'
 import type { MemoryModel } from './utility.ts'
+import { recallSlots, recallSnapshot } from './recall-transfer.ts'
 
-export type CoreRunner = (input: WorldJsonObject, signal: AbortSignal) => Promise<WorldJsonObject>
+export type CoreRunner = (
+  input: WorldJsonObject,
+  signal: AbortSignal,
+  /** Host-side prefix check after a wait. Never sent to the worker. */
+  recheckAfterWait?: () => void,
+) => Promise<WorldJsonObject>
 
 export interface MemoryRunners {
   readonly recall: CoreRunner
@@ -56,6 +62,7 @@ function runtimeConfig(environment: NodeJS.ProcessEnv = {}): CoreRuntimeConfig {
       endpoint,
       model,
       ...(apiKey ? { apiKey } : {}),
+      ...(environment.HCW_MODEL_CACHE_MODE === 'opencode-go' ? { cacheMode: 'opencode-go' } : {}),
     },
     assetDirectory = environment.HCW_HINDSIGHT_ONNX_DIR
       ? resolve(environment.HCW_HINDSIGHT_ONNX_DIR)
@@ -86,13 +93,15 @@ export function coreRunner(environment: NodeJS.ProcessEnv = {}, options: CoreWor
   }
 }
 
-/** A lazy, reusable Core thread for recalls; every request carries its own authorized snapshot. */
+/** A lazy, reusable Core thread. A new worker always starts with empty slots. */
 export function createCoreWorker(environment: NodeJS.ProcessEnv = {}, options: CoreWorkerOptions = {}) {
   const config = { ...runtimeConfig(environment), ...(options.embedding && { embedding: options.embedding }) },
     entry = options.entry ?? coreWorkerEntry(),
     buildTimeoutMs = positiveTimeout(options.buildTimeoutMs, 600_000, 'build timeout'),
     recallTimeoutMs = positiveTimeout(options.recallTimeoutMs, 120_000, 'recall timeout'),
     closeGraceMs = positiveTimeout(options.closeGraceMs, 400, 'close grace')
+  const installed: WorldJsonObject[] = []
+  let replacement = 0
   let worker: Worker | undefined,
     pending:
       | {
@@ -154,6 +163,8 @@ export function createCoreWorker(environment: NodeJS.ProcessEnv = {}, options: C
       env: {},
       execArgv: workerExecArgv(entry),
     })
+    installed.length = 0
+    replacement = 0
     worker = current
     current.on('message', (value: unknown) => {
       if (value !== null && typeof value === 'object' && (value as WorkerReply).type === 'closed') {
@@ -184,14 +195,16 @@ export function createCoreWorker(environment: NodeJS.ProcessEnv = {}, options: C
     return current
   }
 
-  const run: CoreRunner = async (input, signal) => {
+  const run: CoreRunner = async (input, signal, recheckAfterWait) => {
     if (closed) throw new Error('Core 记忆会话已关闭。')
     if (signal.aborted) throw abortError('Core 记忆处理已取消。')
     if (pending) throw new Error('请等待当前记忆处理完成。')
-    if (stopping) await stopping
+    const restart = stopping
+    if (restart) await restart
     if (closed) throw new Error('Core 记忆会话已关闭。')
     if (signal.aborted) throw abortError('Core 记忆处理已取消。')
     if (pending) throw new Error('请等待当前记忆处理完成。')
+    if (restart) recheckAfterWait?.()
     const current = worker ?? startWorker(),
       id = ++nextId,
       timeout = input.operation === 'build' ? buildTimeoutMs : recallTimeoutMs
@@ -212,10 +225,31 @@ export function createCoreWorker(environment: NodeJS.ProcessEnv = {}, options: C
         },
         abort = () => terminate(abortError('Core 记忆处理已取消。')),
         timer = setTimeout(() => terminate(new Error('Core 记忆处理超时。')), timeout)
-      pending = { id, resolve: resolveResult, reject: rejectResult, cleanup }
+      const file = options.entry === undefined ? recallSnapshot(input) : undefined
+      const hit = file ? installed.indexOf(file) : -1
+      const slot = hit >= 0 ? hit : replacement
+      // At most one request runs at once. Publish the new slot only on a
+      // successful reply so cancellation or a rejected archive cannot desync it.
+      pending = {
+        id,
+        resolve: result => {
+          if (file && hit < 0) {
+            installed[slot] = file
+            replacement = (slot + 1) % recallSlots
+          }
+          resolveResult(result)
+        },
+        reject: rejectResult,
+        cleanup,
+      }
       signal.addEventListener('abort', abort, { once: true })
       try {
-        current.postMessage({ type: 'run', id, input })
+        const payload = { ...input }
+        if (hit >= 0) {
+          delete payload.archive
+          delete payload.index
+        }
+        current.postMessage({ type: 'run', id, input: payload, ...(file && { slot }) })
       } catch {
         terminate(new Error('Core 记忆请求发送失败。'))
       }
@@ -225,6 +259,7 @@ export function createCoreWorker(environment: NodeJS.ProcessEnv = {}, options: C
   return {
     run,
     async close(): Promise<void> {
+      installed.length = 0
       if (closed) {
         if (stopping) await stopping
         return
@@ -232,6 +267,57 @@ export function createCoreWorker(environment: NodeJS.ProcessEnv = {}, options: C
       closed = true
       failPending(new Error('Core 记忆会话已关闭。'))
       await stopWorker(true)
+    },
+  }
+}
+
+/** The scheduler admits two actors. Share one worker per model, with one cancellable waiting slot. */
+function queueRecalls(runners: MemoryRunners): MemoryRunners {
+  let active = false
+  let closed = false
+  let waiting: ((error?: Error) => void) | undefined
+  const check = (signal: AbortSignal) => {
+    if (closed) throw new Error('Core 记忆会话已关闭。')
+    if (signal.aborted) throw abortError('Core 记忆处理已取消。')
+  }
+  const release = () => {
+    // Transfer the slot directly so a later caller cannot overtake the resumed actor.
+    if (waiting) waiting()
+    else active = false
+  }
+  return {
+    build: runners.build,
+    async recall(input, signal, recheckAfterWait) {
+      check(signal)
+      const queued = active
+      if (queued) {
+        if (waiting) throw new Error('Core 记忆召回队列已满。')
+        await new Promise<void>((resolveWait, rejectWait) => {
+          const abort = () => finish(abortError('Core 记忆处理已取消。'))
+          const finish = (error?: Error) => {
+            signal.removeEventListener('abort', abort)
+            waiting = undefined
+            if (error) rejectWait(error)
+            else resolveWait()
+          }
+          waiting = finish
+          signal.addEventListener('abort', abort, { once: true })
+        })
+      } else active = true
+      try {
+        if (queued) {
+          check(signal)
+          recheckAfterWait?.()
+        }
+        return await runners.recall(input, signal, recheckAfterWait)
+      } finally {
+        release()
+      }
+    },
+    async close() {
+      closed = true
+      waiting?.(new Error('Core 记忆会话已关闭。'))
+      await runners.close?.()
     },
   }
 }
@@ -255,16 +341,19 @@ export function coreRunnerGroups(
   return {
     runnersFor(target: MemoryModel): MemoryRunners {
       if (closed) throw new Error('Core memory runner groups are closed')
-      const key = JSON.stringify([target.protocol, target.endpoint, target.model, target.apiKey ?? ''])
+      const cacheMode = target.cacheMode === 'opencode-go' ? target.cacheMode : undefined
+      const key = JSON.stringify([target.protocol, target.endpoint, target.model, target.apiKey ?? '', cacheMode])
       let runners = groups.get(key)
       if (runners === undefined) {
-        runners = open({
+        const opened = open({
           HCW_LOCAL_MODEL: target.model,
           HCW_LOCAL_ENDPOINT: target.endpoint,
           HCW_MODEL_PROTOCOL: target.protocol,
+          ...(cacheMode ? { HCW_MODEL_CACHE_MODE: cacheMode } : {}),
           HCW_LOCAL_API_KEY: target.apiKey ?? '',
           HCW_HINDSIGHT_UTILITY_ATTEMPTS: resolve(dataDirectory, 'memory-core', 'utility-attempts.jsonl'),
         })
+        runners = queueRecalls(opened)
         groups.set(key, runners)
       }
       return runners

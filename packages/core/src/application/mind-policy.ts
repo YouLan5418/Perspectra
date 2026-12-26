@@ -7,7 +7,8 @@ import {
   type WorldJsonObject,
 } from '@perspectra/sdk/contracts'
 import { foldEvents } from '../store/event-read-scope.ts'
-import { mindPolicyEvent } from '../store/world-store.ts'
+import { deferredEvent, mindPolicyEvent } from '../store/world-store.ts'
+import type { DeferredChange } from './deferred-state.ts'
 import { assertObservationSources } from './deferred-work.ts'
 import { inOrder, type BranchInput } from './logical-order.ts'
 import { commitMindPolicy, type ClockInput, type WorldRoundSnapshot } from './world-round-execution.ts'
@@ -31,6 +32,8 @@ export type AttentionCheckpoint = {
   readonly actorId: CharacterId
   readonly cursor: number
   readonly retry: readonly number[]
+  /** Scan-relative waits. Older checkpoints retry immediately without this field. */
+  readonly backoff?: readonly { seq: number; failures: number; wait: number }[]
   readonly input_rejected: readonly number[]
   readonly counts: { l0: number; l1a: number; l1b: number; retries: number }
 }
@@ -78,18 +81,62 @@ type Policy = Extract<MindPolicyChange, { op: 'upsert_habit' }> & {
   suspension?: { seq: number; since: number; waitingFor?: string } | undefined
   progress?: { cycle: number; completed: number; blocked: boolean; note?: string }
 }
-const policies = foldEvents<Map<CharacterId, Map<string, Policy>>, StoredWorldEvent>((previous, events, start) => {
-  const actors = new Map(previous)
+type PolicyState = {
+  actors: Map<CharacterId, Map<string, Policy>>
+  pending: Map<string, Pick<Policy, 'actorId' | 'habitId' | 'sourceSeq'>>
+}
+const policyState = foldEvents<PolicyState, StoredWorldEvent>((previous, events, start) => {
+  const actors = new Map(previous?.actors)
+  const pending = new Map(previous?.pending)
+  const writable = (actorId: CharacterId) => {
+    let habits = actors.get(actorId)
+    if (!habits || habits === previous?.actors.get(actorId)) {
+      habits = new Map(habits)
+      actors.set(actorId, habits)
+    }
+    return habits
+  }
   for (let i = start; i < events.length; i++) {
     const event = events[i]!
+    if (event.eventType === deferredEvent) {
+      const work = event.data as DeferredChange
+      if (work.op === 'start' && work.habitSeq !== undefined) {
+        const grant = events[work.habitSeq - 1]?.data as MindPolicyChange | undefined
+        if (grant?.op !== 'upsert_habit' || grant.actorId !== work.characterId) continue
+        const { actorId, habitId } = grant
+        const habit = actors.get(actorId)?.get(habitId)
+        if (habit?.sourceSeq === work.habitSeq && habit.progress?.blocked)
+          pending.set(work.id, { actorId, habitId, sourceSeq: work.habitSeq })
+      } else if (work.op === 'finish') {
+        const attempt = pending.get(work.id)
+        if (!attempt) continue
+        pending.delete(work.id)
+        if (work.outcome !== 'completed') continue
+        // The grant identifies this exact version. Delayed completions are already
+        // counted by the executor, so only clear the owner's visible feedback.
+        const { actorId, habitId, sourceSeq } = attempt
+        const prior = actors.get(actorId)?.get(habitId)
+        if (prior?.sourceSeq !== sourceSeq || prior.status !== 'active' || !prior.progress?.blocked) continue
+        const { cycle, completed } = prior.progress
+        writable(actorId).set(habitId, {
+          ...prior,
+          feedbackSeq: event.seq,
+          progress: { cycle, completed, blocked: false },
+        })
+      }
+      continue
+    }
     if (event.eventType !== mindPolicyEvent) continue
     const change = event.data as MindPolicyChange
     if (!('habitId' in change)) continue
     const { actorId, habitId } = change
-    let habits = actors.get(actorId)
-    if (!habits || habits === previous?.get(actorId)) {
-      habits = new Map(habits)
-      actors.set(actorId, habits)
+    const habits = writable(actorId)
+    // Replacement and retirement implicitly cancel the old handle without a finish event.
+    if (pending.size && (change.op === 'upsert_habit' || change.op === 'retire_habit')) {
+      const replaced = habits.get(habitId)?.sourceSeq
+      for (const [id, attempt] of pending) {
+        if (attempt.sourceSeq === replaced) pending.delete(id)
+      }
     }
     if (change.op === 'upsert_habit') {
       habits.set(habitId, { ...change, status: 'active', sourceSeq: event.seq })
@@ -123,12 +170,20 @@ const policies = foldEvents<Map<CharacterId, Map<string, Policy>>, StoredWorldEv
       habits.set(habitId, { ...prior, status: 'retired', version: prior.version + 1 })
     }
   }
-  return actors
+  return { actors, pending }
 })
+
+function policies(events: readonly StoredWorldEvent[]) {
+  return policyState(events).actors
+}
 
 // The grant follows the original upsert even after retirement. Revoking it hides the id
 // from future prompts without removing the permanent tombstone from the policy fold.
-function visiblePolicies({ store, address }: BranchInput, events: readonly StoredWorldEvent[], actorId: CharacterId) {
+export function visiblePolicies(
+  { store, address }: BranchInput,
+  events: readonly StoredWorldEvent[],
+  actorId: CharacterId,
+) {
   const habits = policies(events).get(actorId)
   if (!habits) return []
   const revoked = store.revokedSources(address, events.at(-1)!.seq)
@@ -211,8 +266,42 @@ function validText(value: unknown): value is string {
   return typeof value === 'string' && !!value.trim() && value.isWellFormed() && [...value].length <= 240
 }
 
-export function reflectionHabits(input: BranchInput, events: readonly StoredWorldEvent[], actorId: CharacterId) {
-  const visible = visiblePolicies(input, events, actorId)
+// Limit only the private reflection prompt. Execution and version checks use the full policy fold.
+function habitWindow(
+  visible: ReturnType<typeof visiblePolicies>,
+  reflectionIndex: number,
+  reviewedAt: ReadonlyMap<string, number>,
+) {
+  const limit = 20
+  if (visible.length <= limit) return visible
+  const recent = [...visible].sort(([, a], [, b]) => b.sourceSeq - a.sourceSeq)
+  const active = recent.filter(([, policy]) => policy.status === 'active')
+  const retired = recent.filter(([, policy]) => policy.status === 'retired')
+  // Reserve 16 active and 4 retired entries, lending unused slots in either direction.
+  const retiredCount = Math.min(retired.length, Math.max(4, limit - active.length))
+  const activeCount = limit - retiredCount
+  if (active.length > activeCount) {
+    // Prefer grants the last committed windows did not show. A fixed step in
+    // insertion order can stay pinned when a full batch arrives each time.
+    const rotating = 4
+    const last = (policy: Policy) => reviewedAt.get('event:' + policy.sourceSeq) ?? 0
+    const older = active
+      .splice(activeCount - rotating)
+      .sort(([, a], [, b]) => last(a) - last(b) || a.sourceSeq - b.sourceSeq)
+    for (let i = 0; i < rotating; i++) active.push(older[(reflectionIndex * rotating + i) % older.length]!)
+  }
+  const selected = new Set([...active, ...retired.slice(0, retiredCount)])
+  return visible.filter(row => selected.has(row))
+}
+
+export function reflectionHabits(
+  policies: ReturnType<typeof visiblePolicies>,
+  events: readonly StoredWorldEvent[],
+  reflectionIndex: number,
+  reviewedAt: ReadonlyMap<string, number>,
+) {
+  // Render and bind exactly the same grants in their original order.
+  const visible = habitWindow(policies, reflectionIndex, reviewedAt)
   return {
     activeHabits: activeSummaries(visible),
     retiredHabitIds: visible.flatMap(([habitId, policy]) => (policy.status === 'retired' ? [habitId] : [])),
@@ -374,19 +463,41 @@ export function mindProjection(
   const habits = new Map(visiblePolicies(input, events, actorId))
   const revoked = input.store.revokedSources(input.address, events.at(-1)!.seq)
   const rules = new Map(
-    [...(sentinelPolicies(events).get(actorId)?.rules ?? [])].filter(([, rule]) => !revoked.has(rule.sourceSeq)),
+    // As in mindContext, learned rules are private scanner state, even when a prompt is frozen.
+    [...(sentinelPolicies(events).get(actorId)?.rules ?? [])].filter(
+      ([, rule]) => !rule.sourceRefs.length && !revoked.has(rule.sourceSeq),
+    ),
   )
   const changes: { sourceSeq: number; value: WorldJsonObject }[] = []
+  const feedback = new Map<number, Policy>()
+  for (const habit of habits.values())
+    if (habit.status === 'active' && habit.feedbackSeq !== undefined) feedback.set(habit.feedbackSeq, habit)
   let invalidated = false
+  let previousRules: SentinelState['rules'] | undefined
   for (let i = afterSeq; i < events.length; i++) {
     const row = events[i]!
+    if (row.eventType !== mindPolicyEvent && row.eventType !== deferredEvent) continue
+    const habit = feedback.get(row.seq)
+    if (habit) {
+      changes.push({ sourceSeq: row.seq, value: { op: 'upsert_habit', ...decisionSummary(habit) } })
+      continue
+    }
     if (row.eventType !== mindPolicyEvent) continue
     const change = row.data as MindPolicyChange
-    if (change.actorId !== actorId || change.op === 'attention' || change.op === 'habit_suspended') continue
-    if (change.op === 'habit_result') {
-      const habit = habits.get(change.habitId)
-      if (habit?.status === 'active' && habit.feedbackSeq === row.seq)
-        changes.push({ sourceSeq: row.seq, value: { op: 'upsert_habit', ...decisionSummary(habit) } })
+    if (
+      change.actorId !== actorId ||
+      change.op === 'attention' ||
+      change.op === 'habit_suspended' ||
+      change.op === 'habit_result'
+    )
+      continue
+    if (change.op === 'upsert_sentinel' && change.sourceRefs.length) {
+      // Only version one can be authored at genesis. If it was in the frozen baseline,
+      // remove it by rebuilding without disclosing the learned replacement or its ID.
+      if (afterSeq > 0 && change.version === 2 && !invalidated) {
+        previousRules ??= sentinelPolicies(events.slice(0, afterSeq)).get(actorId)?.rules ?? new Map()
+        if (previousRules.get(change.sentinelId)?.sourceRefs.length === 0) invalidated = true
+      }
       continue
     }
     // A revision may have been written and withdrawn entirely between sends.

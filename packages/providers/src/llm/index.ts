@@ -1,4 +1,9 @@
-import { reserveToolFallback, toolProtocolMode, type ToolProtocolMode } from '../chat/turn-proposal.ts'
+import {
+  fallbackCandidate,
+  reserveToolFallback,
+  toolProtocolMode,
+  type ToolProtocolMode,
+} from '../chat/turn-proposal.ts'
 import { ToolProtocolError } from '../chat/provider.ts'
 import { ActionMenu, expandActionChoices } from '../chat/action-menu.ts'
 import { transportSend } from './transport.ts'
@@ -98,7 +103,7 @@ export function officialLlmProvider(
             transport?.id === 'lens-scripted-transport' ||
             (transport && !connection.toolProtocolMode)
               ? 'legacy_single'
-              : (fallbackModes.get(characterId) ?? toolProtocolMode(connection.toolProtocolMode))
+              : (fallbackCandidate() ?? fallbackModes.get(characterId) ?? toolProtocolMode(connection.toolProtocolMode))
           if (mode === 'legacy_single' && projected.context.turnLimits) {
             // A fallback reuses the authorized view, but the single decision has no query tools or batch budget.
             const {
@@ -159,11 +164,11 @@ export function officialLlmProvider(
                 !(error instanceof ToolProtocolError) ||
                 !mode ||
                 prepared.formatRepair ||
-                connectionFor(characterId).toolProtocolMode !== undefined ||
-                !reserveToolFallback()
+                connectionFor(characterId).toolProtocolMode !== undefined
               )
                 throw error
-              fallbackModes.set(characterId, mode === 'native_multi' ? 'batch_single' : 'legacy_single')
+              const next = mode === 'native_multi' ? 'batch_single' : 'legacy_single'
+              if (!reserveToolFallback(next, () => fallbackModes.set(characterId, next))) throw error
               return undefined
             }
           }
