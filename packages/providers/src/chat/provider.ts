@@ -49,6 +49,7 @@ export interface ChatCallObservation {
   readonly usage?: InspectedUsage
   readonly cacheMode?: EffectivePromptCacheMode
   readonly httpAttempts?: number
+  readonly preflightLimit?: 'context' | 'output'
   readonly usageReported?: boolean
   readonly invalidUsage?: boolean
   readonly kind: 'character' | 'intent'
@@ -98,6 +99,13 @@ export interface ChatProviderOptions {
 /** A call the endpoint did not answer with a payload at all. That is a provider failure, not a proposal. */
 export class ChatTransportError extends Error {}
 export class ToolProtocolError extends ChatTransportError {}
+class CapacityError extends ChatTransportError {
+  readonly limit: 'context' | 'output'
+  constructor(limit: 'context' | 'output', message: string) {
+    super(message)
+    this.limit = limit
+  }
+}
 
 const APIS: Record<ProviderProtocol, () => ProviderStreams> = {
   openai: openAICompletionsApi,
@@ -350,11 +358,13 @@ function measureDecision(
   signal?.throwIfAborted()
   if (capacity !== undefined) {
     if (output > model.maxTokens)
-      throw new ChatTransportError(
+      throw new CapacityError(
+        'output',
         `本次请求容量估算中的输出预留为 ${output} tokens，超过模型输出上限 ${model.maxTokens}。`,
       )
     if (input > capacity)
-      throw new ChatTransportError(
+      throw new CapacityError(
+        'context',
         `本次请求估算输入 ${input} tokens，预留输出 ${output}，超过模型上下文容量 ${model.contextWindow}。`,
       )
   }
@@ -968,6 +978,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
         model: modelId,
         durationMs: elapsed(),
         status: 'failed',
+        ...(exchange.stopped?.reason instanceof CapacityError ? { preflightLimit: exchange.stopped.reason.limit } : {}),
         ...(exchange.httpStatus === undefined ? {} : { httpStatus: exchange.httpStatus }),
       })
       throw exchange.stopped ? exchange.stopped.reason : error
