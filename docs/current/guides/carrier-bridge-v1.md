@@ -27,7 +27,8 @@ node --import tsx examples/unity-carrier-bridge/run-demo.ts
 
 由客户端第一条文本消息报 `session.hello`：`protocolVersion:1`、`instanceId`、`worldId`、`branchId`、`playerId`、`capabilities:[]`、`client:{name,version}`。成功后 `session.ready` 确认实际权限和连接／视图世代。新连接通过验权后接管；旧帧不能继续读写。已入玩家处理的原输入可完成，但不再从旧连接回传。
 
-- **读取**：`view.snapshot` 携带 `viewEpoch`、`version` 和 `view`；`view.patch` 携带 `viewEpoch`、`fromVersion`、`toVersion` 和 `patch`。只在同世代的对应基线上应用；`historyAppend` 是追加，`history` 是替换，字段 `null` 清掉旧值。缺口发 `{"type":"view.resync"}` 后等待新快照。重连也只取现状：最多最近 256 条历史，遇字节预算进一步缩短，不回放演出。只用正式玩家投影，非 Core 快照、原始事件、NPC 认知或调试数据。
+- **读取**：`view.snapshot` 携带 `viewEpoch`、`version` 和 `view`；`view.patch` 携带 `viewEpoch`、`fromVersion`、`toVersion` 和 `patch`。只在同世代的对应基线上应用；`historyAppend` 是追加，`history` 是替换，字段 `null` 清掉旧值。缺口发 `{"type":"view.resync"}` 后等待新快照。重连时发送当前玩家投影，不回放演出。历史和通信各自最多保留最新 256 条，共用单帧 UTF-8 字节预算。
+- **向前翻页**。快照和补丁的顶层 `older` 给出仍有早期内容的栏目及其游标。例如收到 `{"older":{"history":146,"messages":12}}` 后，可以发 `{"type":"view.page","id":"p1","section":"messages","before":12,"viewEpoch":"当前世代","version":1}`。用快照的 `version` 或最新补丁的 `toVersion`。同一视图的 `view.page_result` 返回关联字段和正序排列的 `rows`，可放到该栏目开头。继续沿返回的 `before` 翻页，缺少该字段即已到头。补丁、重同步或重连后丢弃原游标，收到 `stale-view` 时从最新视图重新读取。翻页只读取同一正式玩家投影中已有的数据，不读取 Core 快照、原始事件、NPC 认知或调试数据。
 - **输入**：`player.input` 带短 `id`（本次关联）和稳定 `inputId`（同一个请求，最多 60 个 ASCII 字母、数字、冒号或短线）。`kind:"speak"` 的 `payload` 与网页结构化表达一致，如 `{"text":"你好"}`；以 `/` 开头也是字面文本。`kind:"perform"` 用当前候选里的 `optionId`，可带 `arguments`、`npcIds`、`say`、`order`。不接受原始世界动作，也不开放暂停、逃生、尾轮操作、玩法设置或活动管理按钮。
 - **结果**：`player.ack.status` 有 `received`、`busy`、`rejected`，“收到”不等于已写世界。等 `player.result` 或发 `player.query`（含 `id`、`inputId`）读 `player.status`。状态 `pending`、`complete`、`failed`、`missing` 中，只有 `committed:true` 提供正式提交证据。同一运行的 Host 中，同键同内容返回当前状态、不同内容拒绝。断线先查，不自动重发。Host 换代、切档或重新授予不沿用旧请求；旧结果无法确认时保留未知。Web 与原生载体走同一个正式玩家输入服务。
 
