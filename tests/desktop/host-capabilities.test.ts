@@ -1,4 +1,11 @@
 import { Context } from '@deepseek-ai/cordis'
+import Ajv from 'ajv'
+import {
+  checkedActionReceipt,
+  externalReceiptFingerprint,
+} from '../../apps/host/src/runtime/external-action-receipts.ts'
+import { FrontendActions } from '../../apps/host/src/runtime/frontend-adapter.ts'
+import type { HostState } from '../../apps/host/src/runtime/http-server.ts'
 import { afterEach, expect, it, vi } from 'vitest'
 import { brandId } from '@perspectra/sdk/contracts'
 import {
@@ -321,5 +328,215 @@ it.each(['close', 'unregister'])('bounds a stalled %s without closing the same s
   } finally {
     pending.resolve()
     vi.useRealTimers()
+  }
+})
+
+const actor = 'character:companion'
+const writeMethod = { arguments: schema, result: schema, effect: 'external' as const }
+
+it.each([
+  { native: new TypeError('PRIVATE_TYPE_ERROR'), code: 'PRIVATE_UNLISTED_CODE' },
+  { native: new RangeError('PRIVATE_RANGE_ERROR'), code: 'ENGINE_REQUEST_FAILED' },
+])('keeps native $native.name details out of the immediate and saved player failure', async ({ native, code }) => {
+  const catalog = fixture()
+  const invoke = vi.fn(async () => {
+    throw Object.assign(native, { publicCode: code })
+  })
+  catalog.register({
+    id: 'fixture',
+    version: '1',
+    methods: { run: writeMethod },
+    open: async () => ({ invoke, close: async () => {} }),
+  })
+  const session = await catalog.attach(world('world:test'), [requirement])
+  const state = async (): Promise<HostState> => ({
+    busy: false,
+    paused: false,
+    error: false,
+    notice: '',
+    phaseLabel: '',
+    transcript: [],
+    debug: {},
+    world: { title: 'test', playerName: 'player', npcNames: [] },
+    availableActions: [
+      {
+        actionType: 'interact',
+        actionVersion: 1,
+        interactions: [
+          {
+            targetRef: { kind: 'character', id: actor },
+            definitionRef: { id: 'status:fixture-run', version: 1 },
+            bindingId: 'status',
+          },
+        ],
+      },
+    ],
+  })
+  const reserve = vi.fn(() => true)
+  const actions = new FrontendActions({
+    state,
+    submit: state,
+    pause: state,
+    resume: state,
+    close: () => session.close(),
+    perform: async (_action, _line, id) => {
+      await session.invoke('fixture', 'run', {}, actor, undefined, id, reserve)
+      return state()
+    },
+  })
+  const optionId = (await actions.view()).actions[0]!.id
+  const send = () =>
+    actions.perform({ requestId: 'request:test', actionId: 'action:test', operation: 'perform', payload: { optionId } })
+  const failure = send()
+  await expect(failure).rejects.not.toThrow('PRIVATE_')
+  await expect(failure).rejects.toThrow('EXTERNAL_RESULT_UNKNOWN')
+  const result = actions.actionResult('action:test')
+  expect(result).toMatchObject({ state: 'failed', failure: { retryable: false } })
+  expect(JSON.stringify(result)).not.toContain('PRIVATE_')
+  if (code === 'ENGINE_REQUEST_FAILED') expect(JSON.stringify(result)).toContain(code)
+  await expect(send()).rejects.toThrow('EXTERNAL_RESULT_UNKNOWN')
+  expect(reserve).toHaveBeenCalledOnce()
+  expect(invoke).toHaveBeenCalledOnce()
+})
+
+it.each(['availability', 'permitsActor', 'readContext', 'invoke'])(
+  'contains native failures from provider %s',
+  async operation => {
+    const catalog = fixture()
+    let armed = false
+    const fail = () => {
+      throw new RangeError('PRIVATE_PROVIDER_BODY')
+    }
+    const invoke = vi.fn(async () => fail())
+    catalog.register(
+      readProvider('fixture', async () => ({
+        ...readService(),
+        availability: () => (armed && operation === 'availability' ? fail() : 'online'),
+        permitsActor: () => (operation === 'permitsActor' ? fail() : true),
+        readContext: fail,
+        invoke,
+      })),
+    )
+    const session = await catalog.attach(world('world:test'), [requirement])
+    armed = true
+    const attempt = async () =>
+      operation === 'readContext'
+        ? session.readContext('fixture', 'menu', actor, 'active')
+        : session.invoke('fixture', 'read', {}, actor)
+    const result = attempt()
+    await expect(result).rejects.toThrow()
+    await expect(result).rejects.not.toThrow('PRIVATE_PROVIDER_BODY')
+    expect(invoke).toHaveBeenCalledTimes(operation === 'invoke' ? 1 : 0)
+  },
+)
+
+it.each(['completed', 'queued'] as const)('limits the complete %s envelope to 64 KiB of UTF-8', async completion => {
+  const catalog = fixture()
+  const room = 65_536 - Buffer.byteLength(JSON.stringify({ completion, data: '' }))
+  const exact = '界'.repeat(Math.floor(room / 3)) + 'x'.repeat(room % 3)
+  let data = exact
+  const invoke = vi.fn(async () => ({ completion, data }))
+  catalog.register({
+    id: 'fixture',
+    version: '1',
+    methods: {
+      run: { arguments: schema, result: { type: 'string' }, effect: completion === 'queued' ? 'external' : 'read' },
+    },
+    open: async () => ({ invoke, close: async () => {} }),
+  })
+  const session = await catalog.attach(world('world:test'), [requirement])
+  const run = (id: string) => session.invoke('fixture', 'run', {}, actor, undefined, id)
+  expect(Buffer.byteLength(JSON.stringify({ completion, data }))).toBe(65_536)
+  await expect(run('exact')).resolves.toEqual({ completion, data: exact })
+  data += 'x'
+  const oversized = run('too-large').then(result => result.completion)
+  await expect(oversized).rejects.toThrow()
+  if (completion === 'queued') await expect(oversized).rejects.toThrow('EXTERNAL_RESULT_UNKNOWN')
+  expect(invoke).toHaveBeenCalledTimes(2)
+})
+
+it('reuses registration validators across worlds without weakening admission, rejection or result checks', async () => {
+  const catalog = fixture()
+  const compile = vi.spyOn(Ajv.prototype, 'compile')
+  const invoke = vi
+    .fn<TestService['invoke']>()
+    .mockResolvedValueOnce({ completion: 'rejected', data: null })
+    .mockResolvedValueOnce({ completion: 'completed', data: {} })
+    .mockResolvedValueOnce({ completion: 'completed', data: { extra: true } })
+  const reserve = vi.fn(() => true)
+  try {
+    catalog.register({
+      id: 'fixture',
+      version: '1',
+      methods: { run: writeMethod },
+      open: async () => ({ invoke, close: async () => {} }),
+    })
+    expect(compile).toHaveBeenCalled()
+    compile.mockClear()
+    const first = await catalog.attach(world('world:one'), [requirement])
+    const second = await catalog.attach(world('world:two'), [requirement])
+    await expect(first.invoke('fixture', 'run', {}, 'character:other', undefined, 'unbound', reserve)).rejects.toThrow(
+      'not bound',
+    )
+    await expect(first.invoke('fixture', 'run', { extra: true }, actor, undefined, 'invalid', reserve)).rejects.toThrow(
+      'schema',
+    )
+    const denied = new TypeError('Host reservation declined')
+    await expect(
+      first.invoke('fixture', 'run', {}, actor, undefined, 'blocked', () => {
+        throw denied
+      }),
+    ).rejects.toBe(denied)
+    expect(reserve).not.toHaveBeenCalled()
+    expect(invoke).not.toHaveBeenCalled()
+    await expect(first.invoke('fixture', 'run', {}, actor, undefined, 'refused', reserve)).resolves.toEqual({
+      completion: 'rejected',
+      data: null,
+    })
+    await expect(second.invoke('fixture', 'run', {}, actor, undefined, 'ok', reserve)).resolves.toEqual({
+      completion: 'completed',
+      data: {},
+    })
+    await expect(second.invoke('fixture', 'run', {}, actor, undefined, 'bad-result', reserve)).rejects.toThrow()
+    expect(invoke).toHaveBeenCalledTimes(3)
+    expect(reserve).toHaveBeenCalledTimes(3)
+    expect(compile).not.toHaveBeenCalled()
+  } finally {
+    compile.mockRestore()
+  }
+})
+
+it('B09 reuses the bound async receipt schema and rejects oversized UTF-8 before hashing', async () => {
+  const catalog = fixture()
+  catalog.register({ id: 'fixture', version: '1', methods: { run: writeMethod }, open: async () => readService() })
+  const session = await catalog.attach(world('world:test'), [
+    {
+      ...requirement,
+      asyncReceipts: [
+        {
+          method: 'run',
+          wakeCharacter: false,
+          dataSchema: {
+            type: 'object',
+            required: ['note'],
+            additionalProperties: false,
+            properties: { note: { type: 'string' } },
+          },
+        },
+      ],
+    },
+  ])
+  const policy = session.receiptPolicy('fixture', 'run')!.policy
+  const receipt = (data: Record<string, string>) =>
+    checkedActionReceipt({ actionId: 'action:original', outcome: 'applied', data })
+  const compile = vi.spyOn(Ajv.prototype, 'compile')
+  try {
+    const fingerprint = externalReceiptFingerprint(receipt({ note: '通过' }), policy)
+    expect(externalReceiptFingerprint(receipt({ note: '通过' }), policy)).toBe(fingerprint)
+    expect(() => externalReceiptFingerprint(receipt({ wrong: '额外' }), policy)).toThrow('schema')
+    expect(() => externalReceiptFingerprint(receipt({ note: '字'.repeat(24000) }), policy)).toThrow('size')
+    expect(compile).not.toHaveBeenCalled()
+  } finally {
+    compile.mockRestore()
   }
 })
