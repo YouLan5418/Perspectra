@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createWorldReader } from '../../apps/host/src/runtime/world-reader.ts'
-import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { brandId, hashWorldJson, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { CharacterViewBuilder, WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import { AuthorizedSourceStore } from '@perspectra/core/memory'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
@@ -703,6 +703,7 @@ describe('optional web Core memory', () => {
         ? built(input)
         : {
             ...empty,
+            query: { mode: 'search', semanticQuery: extra, originalText: extra },
             baselineRetrieval: { rawScores: [{ explanation: extra }] },
             admission: { units: [{ reason: extra }] },
           }
@@ -727,6 +728,11 @@ describe('optional web Core memory', () => {
     const line = readFileSync(join(dir, 'recall-trace.jsonl'), 'utf8').trim().split('\n').at(-1)!
     expect(Buffer.byteLength(line)).toBeLessThan(2000)
     expect(JSON.parse(line)).toMatchObject({ actor, status: 'core', result: { delivery: [] } })
+    expect(JSON.parse(line).result.query).toEqual({
+      mode: 'search',
+      originalHash: hashWorldJson('core-memory/query', extra),
+    })
+    expect(line).not.toContain('旧观察')
     rmSync(join(dir, 'aliases.index'))
     const reopened = coreAdapter(f.data, f.runtime.address, run)
     try {

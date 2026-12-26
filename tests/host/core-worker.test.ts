@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve, basename, sep } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Worker } from 'node:worker_threads'
-import type { WorldJsonObject } from '@perspectra/sdk/contracts'
+import { hashWorldJson, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { CoreMemoryAdapter } from '../../packages/memory-core/src/core-memory.ts'
 import { coreRunnerGroups, createCoreWorker } from '../../packages/memory-core/src/node/worker-client.ts'
 
@@ -108,6 +108,15 @@ it('sends each validated archive once across alternating roles and reloads a res
     expect(
       replies.every(reply => reply.deliveryTrace && !('baselineRetrieval' in reply) && !('admission' in reply)),
     ).toBe(true)
+    for (const reply of replies) {
+      expect(reply.query).toEqual({
+        mode: 'skip',
+        semanticQuery: '',
+        tokenCount: 0,
+        truncated: false,
+        originalHash: hashWorldJson('core-memory/query', ''),
+      })
+    }
     // A failed replacement must not displace the second role in just one of the processes.
     const selected = archives[actors[0]!]!
     const invalid = { ...selected, index: { ...selected.index, links: [['missing', 'other', 'semantic', 1, null]] } }
