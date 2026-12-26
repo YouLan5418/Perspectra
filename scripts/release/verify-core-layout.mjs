@@ -1,4 +1,4 @@
-import { verifyOffline } from './offline-model.mjs'
+import { verifyOffline, releaseEnvironment } from './offline-model.mjs'
 import { writeFixture } from '../../tests/fixtures/world-source.ts'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
@@ -92,30 +92,7 @@ const sourceProbe = join(evidenceDirectory, 'core-layout-probe.mjs')
 await writeFile(sourceProbe, probeSource)
 
 function environment(runtimeRoot, assetDirectory, endpoint) {
-  const env = { ...process.env }
-  for (const name of [
-    'PERSPECTRA_RUNTIME_ROOT',
-    'HCW_HINDSIGHT_PYTHON',
-    'HCW_HINDSIGHT_CORE_DIR',
-    'HF_HUB_OFFLINE',
-    'TRANSFORMERS_OFFLINE',
-    'PYTHONHOME',
-    'PYTHONPATH',
-    'PYTHONNOUSERSITE',
-    'PYTHONDONTWRITEBYTECODE',
-    'HCW_LOCAL_MODEL',
-    'HCW_LOCAL_ENDPOINT',
-    'HCW_LOCAL_API_KEY',
-    'HCW_MODEL_PROTOCOL',
-    'PERSPECTRA_ROLE_MODELS',
-    'PERSPECTRA_MODEL_KEYS',
-    'PERSPECTRA_MODEL_ENDPOINT',
-    'PERSPECTRA_MODEL',
-    'PERSPECTRA_MODEL_API_KEY',
-    'PERSPECTRA_MODEL_PROTOCOL',
-    'PERSPECTRA_THINKING_LEVEL',
-  ])
-    delete env[name]
+  const env = releaseEnvironment(evidenceDirectory)
   env.HCW_HINDSIGHT_ONNX_DIR = assetDirectory
   env.PERSPECTRA_ROLE_MODELS = ''
   env.PERSPECTRA_MODEL_ENDPOINT = endpoint

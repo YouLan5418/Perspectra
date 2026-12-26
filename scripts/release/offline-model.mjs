@@ -1,6 +1,15 @@
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 
+/** Run packaged processes without development plugins, model keys or a shared SQLite temp directory. */
+export function releaseEnvironment(scratch) {
+  const env = { TEMP: scratch, TMP: scratch, TMPDIR: scratch }
+  for (const key of ['SystemRoot', 'WINDIR', 'ComSpec', 'PATHEXT', 'PATH', 'LANG']) {
+    if (process.env[key] !== undefined) env[key] = process.env[key]
+  }
+  return env
+}
+
 /** Count requests at the configured model endpoint through shutdown. Never read or log request bodies. */
 export async function verifyOffline(run) {
   let modelRequests = 0
