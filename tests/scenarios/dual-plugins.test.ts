@@ -1373,3 +1373,106 @@ it('prepares native actions through the selected status mechanism using authoriz
   expect(calls).toBe(1)
   expect(f.truth().characters[PLAYER]!['greetings-count']).toBe(1)
 })
+
+it('A28 keeps compound step IDs disjoint from standalone IDs and deduplicates a real retry', async () => {
+  const f = await fixture()
+  const toggle = await f.action('切换设备可用状态')
+  await f.runtime.perform(toggle, { speech: { text: '先说再做' }, order: 'before' }, 'job')
+  expect(f.truth().public['greetings-enabled']).toBe(false)
+  await f.runtime.perform(toggle, undefined, 'job:1')
+  expect(f.truth().public['greetings-enabled']).toBe(true)
+  await f.runtime.perform(toggle, undefined, 'job:1')
+  expect(f.truth().public['greetings-enabled']).toBe(true)
+}, 30_000)
+
+it('A28 never settles a lost queue from a different accepted status operation with the same key', async () => {
+  const f = await fixture({
+    provider: provider(async () => {
+      throw new Error('lost acknowledgement')
+    }),
+    modify: path =>
+      patchExternalV2(
+        path,
+        { asyncReceipts: [{ method: 'queue', onReceipt: true, dataSchema: empty }] },
+        `onReceipt(_truth, actor) { return { status: {
+        changes: [{ holderId: actor, key: 'greetings-count', value: 9 }],
+        reveals: [], description: 'incorrect reward', audience: 'self' } } }`,
+      ),
+  })
+  await expect(f.runtime.perform(await f.action('排队请求设备'), undefined, 'reuse')).rejects.toThrow()
+  const entry = f.runtime.externalActionLedger().at(-1)!
+  expect(entry.dispatch).toBe('intent')
+  await f.runtime.perform(await f.action('切换设备可用状态'), undefined, 'reuse')
+  expect(f.truth().public['greetings-enabled']).toBe(false)
+  await expect(
+    f.scope().submitActionReceipt!({ actionId: entry.actionId, outcome: 'applied', data: {} }),
+  ).resolves.toMatchObject({ settlement: 'failed' })
+  expect(f.runtime.externalActionLedger().at(-1)).toMatchObject({
+    dispatch: 'terminal',
+    errorCode: 'EXTERNAL_RECEIPT_ORIGINAL_ACTION_UNCOMMITTED',
+  })
+  expect(f.truth().characters[PLAYER]!['greetings-count']).toBe(0)
+}, 30_000)
+
+it('A28 a local commit cannot clear an unrelated unresolved inline completion with the same key', async () => {
+  const f = await fixture({
+    provider: provider(async () => ({ completion: 'completed', data: { confirmed: false } })),
+  })
+  await expect(f.runtime.perform(await f.action('请求设备确认'), undefined, 'reuse')).rejects.toThrow('设备没有确认')
+  expect(f.runtime.externalActionLedger().at(-1)).toMatchObject({ settlement: 'pending', terminalSource: 'invoke' })
+  await f.runtime.perform(await f.action('切换设备可用状态'), undefined, 'reuse')
+  expect(f.truth().public['greetings-enabled']).toBe(false)
+  expect(f.runtime.externalActionLedger().at(-1)).toMatchObject({ settlement: 'pending' })
+  expect((await f.view()).externalCapabilityNotice).toContain('demo-device')
+}, 30_000)
+
+it.each(['changes', 'reveals'])(
+  'A28 refuses receipt %s in an overlapping module namespace',
+  async field => {
+    const f = await fixture({
+      provider: provider(async () => ({ completion: 'queued', data: {} })),
+      modify(path) {
+        sharedCapabilityModules(path)
+        const file = join(path, 'plugins.json')
+        const declaration = JSON.parse(readFileSync(file, 'utf8'))
+        declaration.modules[1].id = 'greetings-market'
+        declaration.modules[1].capabilities = []
+        const script = join(path, 'plugins/second.js')
+        writeFileSync(
+          script,
+          `globalThis.packPlugin = {
+        definition: { statuses: [
+          {key: 'greetings-market-count', label: '市场交易数', type: 'number', owner: 'character'}
+        ], actions: [] },
+        initialize(ids) { return { public: {}, characters: Object.fromEntries(ids.map(id => [id, {'greetings-market-count': 0}])) } },
+        policy() { return { operations: [] } },
+        resolve() { throw new Error('No actions') }
+      }`,
+        )
+        writeFileSync(file, JSON.stringify(declaration))
+        const foreign = { holderId: PLAYER, key: 'greetings-market-count' }
+        const status = {
+          changes: field === 'changes' ? [{ ...foreign, value: 7 }] : [],
+          reveals: field === 'reveals' ? [{ ...foreign, observerId: PLAYER, holderId: ALLY }] : [],
+          description: 'wrong owner',
+          audience: 'self',
+        }
+        patchExternalV2(
+          path,
+          { asyncReceipts: [{ method: 'queue', onReceipt: true, dataSchema: empty }] },
+          'onReceipt() { return ' + JSON.stringify({ status }) + ' }',
+        )
+      },
+    })
+    await f.act('排队请求设备')
+    const { actionId } = f.runtime.externalActionLedger().at(-1)!
+    const before = f.events()
+    await expect(f.scope().submitActionReceipt!({ actionId, outcome: 'applied', data: {} })).resolves.toMatchObject({
+      settlement: 'failed',
+    })
+    expect(f.runtime.externalActionLedger().at(-1)).toMatchObject({ errorCode: 'EXTERNAL_RECEIPT_STATUS_SCOPE' })
+    expect(f.truth().characters[PLAYER]!['greetings-market-count']).toBe(0)
+    expect(f.events()).toEqual(before)
+  },
+  30_000,
+)
