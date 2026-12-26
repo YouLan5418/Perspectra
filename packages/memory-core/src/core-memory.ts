@@ -471,6 +471,7 @@ export class CoreMemoryAdapter {
           deliveryBudget: this.deliveryBudget,
         },
         signal,
+        checkSources,
       )
       checkSources()
       memories = result.delivery as WorldJsonObject[]

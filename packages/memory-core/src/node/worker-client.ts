@@ -6,7 +6,12 @@ import type { CoreRuntimeConfig } from './runtime.ts'
 import type { EmbeddingTarget } from './embedding.ts'
 import type { MemoryModel } from './utility.ts'
 
-export type CoreRunner = (input: WorldJsonObject, signal: AbortSignal) => Promise<WorldJsonObject>
+export type CoreRunner = (
+  input: WorldJsonObject,
+  signal: AbortSignal,
+  /** Host-side prefix check after a wait. Never sent to the worker. */
+  recheckAfterWait?: () => void,
+) => Promise<WorldJsonObject>
 
 export interface MemoryRunners {
   readonly recall: CoreRunner
@@ -184,14 +189,16 @@ export function createCoreWorker(environment: NodeJS.ProcessEnv = {}, options: C
     return current
   }
 
-  const run: CoreRunner = async (input, signal) => {
+  const run: CoreRunner = async (input, signal, recheckAfterWait) => {
     if (closed) throw new Error('Core 记忆会话已关闭。')
     if (signal.aborted) throw abortError('Core 记忆处理已取消。')
     if (pending) throw new Error('请等待当前记忆处理完成。')
-    if (stopping) await stopping
+    const restart = stopping
+    if (restart) await restart
     if (closed) throw new Error('Core 记忆会话已关闭。')
     if (signal.aborted) throw abortError('Core 记忆处理已取消。')
     if (pending) throw new Error('请等待当前记忆处理完成。')
+    if (restart) recheckAfterWait?.()
     const current = worker ?? startWorker(),
       id = ++nextId,
       timeout = input.operation === 'build' ? buildTimeoutMs : recallTimeoutMs
@@ -236,6 +243,57 @@ export function createCoreWorker(environment: NodeJS.ProcessEnv = {}, options: C
   }
 }
 
+/** The scheduler admits two actors. Share one worker per model, with one cancellable waiting slot. */
+function queueRecalls(runners: MemoryRunners): MemoryRunners {
+  let active = false
+  let closed = false
+  let waiting: ((error?: Error) => void) | undefined
+  const check = (signal: AbortSignal) => {
+    if (closed) throw new Error('Core 记忆会话已关闭。')
+    if (signal.aborted) throw abortError('Core 记忆处理已取消。')
+  }
+  const release = () => {
+    // Transfer the slot directly so a later caller cannot overtake the resumed actor.
+    if (waiting) waiting()
+    else active = false
+  }
+  return {
+    build: runners.build,
+    async recall(input, signal, recheckAfterWait) {
+      check(signal)
+      const queued = active
+      if (queued) {
+        if (waiting) throw new Error('Core 记忆召回队列已满。')
+        await new Promise<void>((resolveWait, rejectWait) => {
+          const abort = () => finish(abortError('Core 记忆处理已取消。'))
+          const finish = (error?: Error) => {
+            signal.removeEventListener('abort', abort)
+            waiting = undefined
+            if (error) rejectWait(error)
+            else resolveWait()
+          }
+          waiting = finish
+          signal.addEventListener('abort', abort, { once: true })
+        })
+      } else active = true
+      try {
+        if (queued) {
+          check(signal)
+          recheckAfterWait?.()
+        }
+        return await runners.recall(input, signal, recheckAfterWait)
+      } finally {
+        release()
+      }
+    },
+    async close() {
+      closed = true
+      waiting?.(new Error('Core 记忆会话已关闭。'))
+      await runners.close?.()
+    },
+  }
+}
+
 /** One runner group per memory model; each worker receives only that model's credentials. */
 export function coreRunnerGroups(
   dataDirectory: string,
@@ -258,13 +316,14 @@ export function coreRunnerGroups(
       const key = JSON.stringify([target.protocol, target.endpoint, target.model, target.apiKey ?? ''])
       let runners = groups.get(key)
       if (runners === undefined) {
-        runners = open({
+        const opened = open({
           HCW_LOCAL_MODEL: target.model,
           HCW_LOCAL_ENDPOINT: target.endpoint,
           HCW_MODEL_PROTOCOL: target.protocol,
           HCW_LOCAL_API_KEY: target.apiKey ?? '',
           HCW_HINDSIGHT_UTILITY_ATTEMPTS: resolve(dataDirectory, 'memory-core', 'utility-attempts.jsonl'),
         })
+        runners = queueRecalls(opened)
         groups.set(key, runners)
       }
       return runners
