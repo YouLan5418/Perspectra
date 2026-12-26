@@ -1,5 +1,7 @@
 /** Native model protocol transport. Credentials stay in the model-specific Core worker. */
 import { appendFileSync } from 'node:fs'
+import { basename } from 'node:path'
+import { appendTrace } from './trace.ts'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
@@ -114,7 +116,12 @@ export function utilityResponse(
 }
 
 function recordAttempt(options: UtilityOptions, row: UtilityTraceRecord): void {
-  if (options.tracePath) appendFileSync(options.tracePath, JSON.stringify(row) + '\n')
+  if (options.tracePath) {
+    const line = JSON.stringify(row) + '\n'
+    // User-supplied export paths retain their append-only behavior.
+    if (basename(options.tracePath) === 'utility-attempts.jsonl') appendTrace(options.tracePath, line)
+    else appendFileSync(options.tracePath, line)
+  }
   options.onTrace?.(row)
 }
 

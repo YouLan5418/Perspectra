@@ -1,13 +1,4 @@
-import {
-  statSync,
-  unlinkSync,
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from 'node:fs'
+import { unlinkSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
@@ -22,13 +13,7 @@ import type { MemoryRequest } from '@perspectra/sdk'
 import { identityEntry } from './alias-history.ts'
 import type { CoreRunner } from './node/worker-client.ts'
 
-function appendTrace(path: string, line: string) {
-  const limit = 4 * 1024 * 1024
-  if (Buffer.byteLength(line) > limit) line = '{"status":"oversize"}\n'
-  if (existsSync(path) && statSync(path).size + Buffer.byteLength(line) > limit)
-    renameSync(path, path.slice(0, -6) + '.prev.jsonl')
-  appendFileSync(path, line)
-}
+import { appendTrace } from './node/trace.ts'
 
 function checkArchiveVersion(value: WorldJsonObject) {
   if (typeof value.schemaVersion === 'number' && value.schemaVersion > 1)

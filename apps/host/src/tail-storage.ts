@@ -644,7 +644,7 @@ export function retireTailResults(root: string, old: TailRecord, current: TailSe
             if (
               !archiveName.test('memory-core/' + name) &&
               name !== 'aliases.index' &&
-              !/^(?:background-builds|(?:recall|compaction|model)-trace)(?:\.prev)?\.jsonl$/.test(name)
+              !/^(?:background-builds|utility-attempts|(?:recall|compaction|model)-trace)(?:\.prev)?\.jsonl$/.test(name)
             )
               return false
           } else if (
