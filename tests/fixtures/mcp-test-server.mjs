@@ -66,7 +66,8 @@ for await (const line of createInterface({ input: process.stdin })) {
         continue
       }
       const notes = [{ title: '值班登记', excerpt: args.query === 'echo' ? internal : '夜班表已更新。' }]
-      send(request.id, { content: [{ type: 'text', text: internal }], structuredContent: { items: notes, internal } })
+      const structuredContent = startup === 'invalid-wire-result' ? { items: notes } : { items: notes, internal }
+      send(request.id, { content: [{ type: 'text', text: internal }], structuredContent })
       continue
     }
     if (args.title === 'decline') {
@@ -91,7 +92,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       send(request.id, { content: [], structuredContent: { wrong: true } })
       continue
     }
-    send(request.id, { content: [{ type: 'text', text: internal }], structuredContent: { ok: true } })
+    const structuredContent = startup === 'invalid-wire-result' ? { ok: true, extra: true } : { ok: true }
+    send(request.id, { content: [{ type: 'text', text: internal }], structuredContent })
   } else if (typeof request.id === 'number') {
     process.stdout.write(
       JSON.stringify({
