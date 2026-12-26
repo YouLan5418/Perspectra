@@ -3,7 +3,7 @@ import { coreAdapter } from '../support/core-adapter.ts'
 import { createRuntimeWithCore } from '../support/core-memory-options.ts'
 import { type Server } from 'node:http'
 import { once } from 'node:events'
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -42,6 +42,7 @@ async function fixture(
     playSettings?: import('../../apps/host/src/play-settings.ts').PlaySettings
     memoryContextBudget?: MemoryContextBudget
     publish?: boolean
+    directOnly?: boolean
     model?: string
   } = {},
 ) {
@@ -85,9 +86,20 @@ async function fixture(
   await once(provider, 'listening')
   const address = provider.address()
   if (!address || typeof address === 'string') throw new Error('no port')
+  let packPath = packFixture('ai-girls-hosted-guess')
+  if (options.directOnly) {
+    const copy = mkdtempSync(join(tmpdir(), 'memory-web-test-'))
+    roots.push(copy)
+    cpSync(packPath, copy, { recursive: true })
+    const filename = join(copy, 'cognition.json')
+    const input = JSON.parse(readFileSync(filename, 'utf8'))
+    for (const character of input.characters) character.goals = []
+    writeFileSync(filename, JSON.stringify(input))
+    packPath = copy
+  }
   const runtime = await createRuntimeWithCore({
     dataDirectory: data,
-    packPath: packFixture('ai-girls-hosted-guess'),
+    packPath,
     models: fakeModels(`http://127.0.0.1:${address.port}/v1/chat/completions`, 'openai', options.model ?? 'fixture'),
     memoryCore: true,
     memoryCoreRun: run,
@@ -321,6 +333,103 @@ describe('optional web Core memory', () => {
       await adapter.close()
     }
   })
+  it.each(['v9-direct', 'partial-reported'] as const)(
+    'holds an archive back while authorized rows are incomplete (%s)',
+    async kind => {
+      const f = await fixture(async () => empty, { directOnly: kind === 'v9-direct' })
+      const id = brandId('character:claude', 'CharacterId')
+      if (kind === 'partial-reported') await f.runtime.submit('蓝色的票在前门。')
+      const first = f.head()
+      if (kind === 'partial-reported') await f.runtime.submit('绿色的票在后门。')
+      const before = f.head()
+      const builder = coreAdapter(f.data, f.runtime.address, async input =>
+        input.operation === 'build' ? built(input) : empty,
+      )
+      try {
+        await builder.refresh([id], AbortSignal.timeout(5000), () => {})
+        const archives = builder.snapshotArchives([id])
+        const rows = ((archives[id] as WorldJsonObject).archive as WorldJsonObject).sources as WorldJsonObject[]
+        expect(rows.length).toBeGreaterThan(0)
+        if (kind === 'partial-reported') {
+          expect(rows.some(row => row.attribution !== undefined && Number(row.worldSeq) > first)).toBe(true)
+          for (const row of rows) delete row.attribution
+          builder.restoreArchives(archives, [id])
+        } else {
+          expect(
+            rows.every(row => row.epistemicKind === 'direct_observation' || row.epistemicKind === 'observed_action'),
+          ).toBe(true)
+        }
+      } finally {
+        await builder.close()
+      }
+      const path = join(f.data, 'memory.sqlite')
+      const file = join(f.data, 'memory-core', Buffer.from(id).toString('base64url') + '.json')
+      const original = readFileSync(file, 'utf8')
+      if (kind === 'v9-direct') {
+        const { DatabaseSync } = await import('node:sqlite')
+        const db = new DatabaseSync(path)
+        try {
+          db.exec('ALTER TABLE cognitive_memory_v2_namespaces DROP COLUMN captured_event_hash; PRAGMA user_version=9')
+        } finally {
+          db.close()
+        }
+      } else {
+        const world = new WorldStore(join(f.data, 'world.sqlite'))
+        const memory = new AuthorizedSourceStore(path, world)
+        try {
+          memory.reset(f.runtime.address, id)
+          memory.synchronize(f.runtime.address, id, first, 'first')
+          expect(memory.sources(f.runtime.address, id, first).length).toBeGreaterThan(0)
+          expect(memory.watermark(f.runtime.address, id)?.capturedThroughSeq).toBe(first)
+          expect(first).toBeLessThan(before)
+        } finally {
+          memory.close()
+          world.close()
+        }
+      }
+      const sync = vi.spyOn(AuthorizedSourceStore.prototype, 'synchronize')
+      const run = vi.fn<CoreRunner>(async () => empty)
+      const adapter = coreAdapter(f.data, f.runtime.address, run)
+      try {
+        expect(adapter.inspectArchive(id, 0, 1).archivePrefix).toBeNull()
+        expect(adapter.shortTermAfterSeq(id)).toBe(0)
+        expect(adapter.archivePrefix(id)).toBe(0)
+        expect(adapter.snapshotAliases([id])).toHaveProperty(id)
+        expect(adapter.snapshotArchives([id])).toEqual({})
+        expect(sync).not.toHaveBeenCalled()
+        expect(run).not.toHaveBeenCalled()
+        expect(readFileSync(file, 'utf8')).toBe(original)
+        if (kind === 'v9-direct') {
+          const { DatabaseSync } = await import('node:sqlite')
+          const unchanged = new DatabaseSync(path, { readOnly: true })
+          try {
+            expect(unchanged.prepare('PRAGMA user_version').get()?.user_version).toBe(9)
+          } finally {
+            unchanged.close()
+          }
+        } else {
+          const corrupt = JSON.parse(original)
+          corrupt.archive.sources[0].text = 'invalid known prefix'
+          writeFileSync(file, JSON.stringify(corrupt))
+          expect(() => adapter.inspectArchive(id, 0, 1)).toThrow('memory source prefix changed')
+          writeFileSync(file, original)
+        }
+        const request = { context: { character: { characterId: id }, scene: { people: [] } }, continuation: false }
+        const projected = await adapter.project(request, AbortSignal.timeout(5000))
+        expect(projected.context.memories).toEqual([])
+        expect(sync).toHaveBeenCalledTimes(1)
+        expect(adapter.inspectArchive(id, 0, 1).archivePrefix).toBe(kind === 'v9-direct' ? before : null)
+        expect(f.head()).toBe(before)
+        const changed = JSON.parse(original)
+        changed.archive.sources[0].text = 'changed authorized source'
+        writeFileSync(file, JSON.stringify(changed))
+        expect(() => adapter.inspectArchive(id, 0, 1)).toThrow('memory source prefix changed')
+      } finally {
+        await adapter.close()
+      }
+    },
+  )
+
   it('inspects installed memory without catch-up, model work or world changes and rejects corrupt sources', async () => {
     let calls = 0
     const f = await fixture(async input => {

@@ -5,7 +5,8 @@ import { brandId } from '@perspectra/sdk/contracts'
 import { createWorldReader } from '../../apps/host/src/runtime/world-reader.ts'
 import { copyFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { coreAdapter } from '../support/core-adapter.ts'
 import { expect, it, onTestFinished } from 'vitest'
 import { WorldApplication } from '@perspectra/core'
 import { basicInteractionPackage } from '../fixtures/frozen-interaction-world.ts'
@@ -50,6 +51,72 @@ function fixture() {
 }
 
 const npc = brandId('character:npc', 'CharacterId')
+
+it.each(['catchUp', 'synchronize'] as const)(
+  'keeps a foreign capture and its receipts intact until %s replaces them atomically',
+  async method => {
+    const a = fixture(),
+      b = fixture()
+    await a.say(a.initial, 'future-A')
+    await b.say(b.initial, 'future-B')
+    const left = await a.initial.head(a.address)
+    const right = await b.initial.head(b.address)
+    expect(left.headSeq).toBe(right.headSeq)
+    expect(left.eventHash).not.toBe(right.eventHash)
+    await a.initial.close()
+    await b.initial.close()
+    const seedWorld = new WorldStore(a.options.worldPath)
+    const seed = new AuthorizedSourceStore(a.options.memoryPath, seedWorld)
+    const epoch = (() => {
+      try {
+        return seed.catchUp(a.address, npc, left.headSeq).watermark.memoryEpoch
+      } finally {
+        seed.close()
+        seedWorld.close()
+      }
+    })()
+    copyFileSync(a.options.memoryPath, b.options.memoryPath)
+    const rows = () => {
+      const db = new DatabaseSync(b.options.memoryPath, { readOnly: true })
+      try {
+        return {
+          namespaces: db.prepare('SELECT * FROM cognitive_memory_v2_namespaces').all(),
+          sources: db.prepare('SELECT * FROM cognitive_memory_v2_sources').all(),
+          receipts: db.prepare('SELECT * FROM cognitive_memory_v2_receipts').all(),
+        }
+      } finally {
+        db.close()
+      }
+    }
+    const before = rows()
+    expect(before.receipts.length).toBeGreaterThan(0)
+    expect(JSON.stringify(before.sources)).toContain('future-A')
+    const world = new WorldStore(b.options.worldPath)
+    let fault = true
+    const memory = new AuthorizedSourceStore(b.options.memoryPath, world, {
+      hit(point) {
+        if (fault && point === 'memory.before-catchup') throw new Error('stop before replacement')
+      },
+    })
+    try {
+      const capture = () => memory[method](b.address, npc, right.headSeq, 'replace')
+      expect(() => capture()).toThrow('stop before replacement')
+      expect(memory.watermark(b.address, npc)).toBeUndefined()
+      expect(memory.sources(b.address, npc, right.headSeq)).toEqual([])
+      expect(rows()).toEqual(before)
+      fault = false
+      capture()
+      capture()
+      expect(memory.watermark(b.address, npc)?.memoryEpoch).toBe(epoch + 1)
+      const content = JSON.stringify(memory.sources(b.address, npc, right.headSeq))
+      expect(content).not.toContain('future-A')
+      expect(content).toContain('future-B')
+    } finally {
+      memory.close()
+      world.close()
+    }
+  },
+)
 it.each(['mount', 'reader', 'delta', 'cached', 'receipt', 'v9', 'extension'] as const)(
   'does not re-use a different future at the same address and height (%s)',
   async access => {
@@ -115,6 +182,51 @@ it.each(['mount', 'reader', 'delta', 'cached', 'receipt', 'v9', 'extension'] as 
     expect(JSON.stringify(current)).toContain('next')
   },
 )
+
+it('rejects a hot prefix after a complete world and memory pair changes at the same height and epoch', async () => {
+  const a = fixture(),
+    b = fixture()
+  await a.say(a.initial, 'future-A')
+  await b.say(b.initial, 'future-B')
+  const left = await a.initial.head(a.address)
+  const right = await b.initial.head(b.address)
+  await a.initial.close()
+  await b.initial.close()
+  expect(left.headSeq).toBe(right.headSeq)
+  expect(left.eventHash).not.toBe(right.eventHash)
+  const prime = (f: ReturnType<typeof fixture>) =>
+    createWorldReader(f.options.worldPath, f.address).sourceDelta(npc, left.headSeq, 0, 0)
+  const old = prime(a),
+    current = prime(b)
+  expect(old.epoch).toBe(current.epoch)
+  expect(JSON.stringify(old.sources)).toContain('future-A')
+  expect(JSON.stringify(current.sources)).toContain('future-B')
+  let captured = ''
+  const adapter = coreAdapter(dirname(a.options.worldPath), a.address, async input => {
+    if (input.operation !== 'build') throw new Error('only a synthetic build was requested')
+    captured = JSON.stringify(input.sources)
+    return {
+      archive: { scope: input.scope!, sources: input.sources!, facts: [], episodes: [], observations: [] },
+      index: { scope: input.scope!, units: [], vectors: [] },
+    }
+  })
+  try {
+    await adapter.project(
+      { context: { character: { characterId: npc }, scene: { people: [] } }, continuation: false },
+      AbortSignal.timeout(5000),
+    )
+    // Both readers release their handles. Simulate mounting another verified pair
+    // in this isolated folder, with no mutation to either database's internals.
+    copyFileSync(b.options.worldPath, a.options.worldPath)
+    copyFileSync(b.options.memoryPath, a.options.memoryPath)
+    expect(prime(a).sources).toEqual(current.sources)
+    await adapter.refresh([npc], AbortSignal.timeout(5000), () => {})
+    expect(captured).toContain('future-B')
+    expect(captured).not.toContain('future-A')
+  } finally {
+    await adapter.close()
+  }
+})
 
 it('rebinds a cache from a longer future exactly once, keeping subsequent deltas incremental', async () => {
   const a = fixture(),

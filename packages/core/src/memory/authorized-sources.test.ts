@@ -820,6 +820,7 @@ describe('Cognitive Memory v2', () => {
             ' FROM seed.cognitive_memory_v2_namespaces',
         )
         legacy.exec('INSERT INTO cognitive_memory_v2_sources SELECT * FROM seed.cognitive_memory_v2_sources')
+        legacy.exec('INSERT INTO cognitive_memory_v2_receipts SELECT * FROM seed.cognitive_memory_v2_receipts')
         expect(legacy.prepare('SELECT count(*) AS n FROM cognitive_memory_v2_sources').get()!.n).toBe(4)
       } finally {
         legacy.close()
@@ -831,11 +832,25 @@ describe('Cognitive Memory v2', () => {
         },
       })
       try {
+        const db = new DatabaseSync(file, { readOnly: true })
+        const snapshot = (handle: DatabaseSync) =>
+          ['cognitive_memory_v2_namespaces', 'cognitive_memory_v2_sources', 'cognitive_memory_v2_receipts'].map(table =>
+            handle.prepare('SELECT * FROM ' + table).all(),
+          )
+        const before = (() => {
+          try {
+            return snapshot(db)
+          } finally {
+            db.close()
+          }
+        })()
+        expect(before[2]!.length).toBeGreaterThan(0)
         for (const method of ['catchUp', 'synchronize'] as const) {
           expect(() => interrupted[method](address(), alice, 8, 'interruption')).toThrow('stop before rebind')
           expect(interrupted.watermark(address(), alice)).toBeUndefined()
           const pending = new DatabaseSync(file, { readOnly: true })
           try {
+            expect(snapshot(pending)).toEqual(before)
             expect(pending.prepare('SELECT count(*) AS n FROM cognitive_memory_v2_sources').get()!.n).toBe(4)
             expect(pending.prepare('SELECT memory_epoch FROM cognitive_memory_v2_namespaces').get()!.memory_epoch).toBe(
               1,
