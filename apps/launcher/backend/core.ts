@@ -1,6 +1,7 @@
 import { extractPack } from './zip-pack.ts'
 import { importRevision, retireImport, storedImport, type ManagedImport } from './managed-import.ts'
 import { validateInstalledPack } from '../../host/src/pack-validation.ts'
+import { storyValidationComposition } from '../../host/src/authoring-installation.ts'
 import {
   playSettings,
   embeddingParameters,
@@ -1202,6 +1203,7 @@ export class LauncherCore {
           },
           text(request.path, '备份路径'),
           pack.path,
+          await storyValidationComposition(pack.path, this.#index.preferences.hostPlugins),
         )
         return this.snapshot()
       }
@@ -1215,6 +1217,7 @@ export class LauncherCore {
           join(this.root, 'instances'),
           pack.path,
           pack.hash,
+          await storyValidationComposition(pack.path, this.#index.preferences.hostPlugins),
         )
         const instance: Instance = {
           ...imported.tree,
@@ -1267,6 +1270,7 @@ export class LauncherCore {
           nodeId,
           text(request.path, '导出路径'),
           pack.path,
+          await storyValidationComposition(pack.path, this.#index.preferences.hostPlugins),
         )
         return this.snapshot()
       }
@@ -1280,6 +1284,7 @@ export class LauncherCore {
           join(this.root, 'instances'),
           pack.path,
           pack.hash,
+          await storyValidationComposition(pack.path, this.#index.preferences.hostPlugins),
         )
         const instance: Instance = {
           id: imported.id,
