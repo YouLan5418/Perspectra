@@ -385,14 +385,31 @@ export class TailRoundRuntime {
     this.#selection = selection
     this.#retryBase = undefined
   }
-  async #reopenPrevious(previous: TailSelection) {
-    this.#runtime = await this.factory({
-      ...this.options,
-      dataDirectory: resolve(this.options.dataDirectory, previous.directory),
-      logicalDirectory: this.options.dataDirectory,
-      worldVersion: previous.version,
-    })
-    this.#runtime.setTailAnchored(!!previous.tail)
+  #installCandidate(selection: TailSelection, feed: { open(): void }): void {
+    const candidate = this.#candidate
+    if (!candidate) throw new Error('缺少待切换的候选实例。')
+    // Keep the durable decision, mounted instance and its feed together before any fallible post-commit work.
+    this.#write(selection)
+    this.#runtime = candidate
+    this.#candidate = undefined
+    feed.open()
+  }
+  async #candidateFailure(previous: TailSelection, oldClosed: boolean, error: unknown): Promise<never> {
+    if (this.#selection !== previous) {
+      this.#notice = '已切换回合候选，但后续处理未完成。请重新打开故事线。'
+      throw new TypeError(this.#notice, { cause: error })
+    }
+    if (oldClosed && !this.#closed) {
+      this.#runtime = await this.factory({
+        ...this.options,
+        dataDirectory: resolve(this.options.dataDirectory, previous.directory),
+        logicalDirectory: this.options.dataDirectory,
+        worldVersion: previous.version,
+      })
+      this.#runtime.setTailAnchored(!!previous.tail)
+    }
+    this.#notice = error instanceof Error ? error.message : '候选处理失败，原结果保留。'
+    throw error
   }
   async #environment(): Promise<string> {
     const pack = await compileWorldPackSource(
@@ -724,8 +741,7 @@ export class TailRoundRuntime {
     const previous = this.#selection,
       version = randomUUID(),
       directory = '.tail/results/' + version
-    let oldClosed = false,
-      selected = false
+    let oldClosed = false
     this.#runtime.holdCognition()
     try {
       if ((await this.#runtime.state()).paused) throw new HostBusyError('请先恢复 NPC。')
@@ -788,32 +804,29 @@ export class TailRoundRuntime {
       oldClosed = true
       if (this.#cancelled || this.#closed) throw new TypeError('重新生成已取消，原结果保留。')
       const candidateId = randomUUID()
-      this.#write({
-        directory,
-        version,
-        tail: {
-          ...tail,
-          activityRandom: drawn.length > tail.activityRandom.length ? drawn : tail.activityRandom,
-          id: candidateId,
-          selected: candidateId,
-          ...end,
-          candidates: [...this.#candidates(), { id: candidateId, directory, ...end }],
+      this.#installCandidate(
+        {
+          directory,
+          version,
+          tail: {
+            ...tail,
+            activityRandom: drawn.length > tail.activityRandom.length ? drawn : tail.activityRandom,
+            id: candidateId,
+            selected: candidateId,
+            ...end,
+            candidates: [...this.#candidates(), { id: candidateId, directory, ...end }],
+          },
         },
-      })
-      selected = true // no awaits between the durable commit point and installing the matching runtime
-      this.#runtime = this.#candidate
-      this.#candidate = undefined
+        feed,
+      )
       await this.#keepPacingChoice()
       this.#runtime.selectWorldEventBranch()
-      feed.open()
       this.#runtime.publishPlayerFeed()
       this.#regenerating = false
       this.#runtime.releaseCognition()
       this.#notice = '已生成新候选，原结果仍可切换。'
     } catch (error) {
-      if (!selected && oldClosed && !this.#closed) await this.#reopenPrevious(previous)
-      this.#notice = error instanceof Error ? error.message : '重新生成失败，原结果保留。'
-      throw error
+      await this.#candidateFailure(previous, oldClosed, error)
     } finally {
       await this.#candidate?.close()
       this.#candidate = undefined
@@ -880,22 +893,20 @@ export class TailRoundRuntime {
       if (tail.environment !== (await this.#environment())) throw new TypeError('切换期间环境已改变。')
       flushTailData(path)
       if (this.#cancelled || this.#closed) throw new TypeError('候选切换已取消，原结果保留。')
-      this.#write({
-        directory: target.directory,
-        version,
-        tail: { ...tail, id: randomUUID(), selected: target.id, candidates, ...head },
-      })
-      this.#runtime = this.#candidate
-      this.#candidate = undefined
+      this.#installCandidate(
+        {
+          directory: target.directory,
+          version,
+          tail: { ...tail, id: randomUUID(), selected: target.id, candidates, ...head },
+        },
+        feed,
+      )
       this.#runtime.selectWorldEventBranch()
-      feed.open()
       this.#runtime.publishPlayerFeed()
       this.#regenerating = false
       this.#notice = '已切换回合候选。'
     } catch (error) {
-      if (oldClosed && !this.#closed) await this.#reopenPrevious(previous)
-      this.#notice = error instanceof Error ? error.message : '候选切换失败，原结果保留。'
-      throw error
+      await this.#candidateFailure(previous, oldClosed, error)
     } finally {
       await this.#candidate?.close()
       this.#candidate = undefined
