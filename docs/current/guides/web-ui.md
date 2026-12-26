@@ -77,7 +77,7 @@
 {"apiVersion":1,"capabilities":["view","history","speak","perform","subscribe","resources"]}
 ```
 
-只支持 API 1 和表中六种能力；未知能力不授予。入口引用 `/frontend/sdk.js`，再引用 `/frontend/custom/app.js`、CSS、图片等。默认沙箱不能使用内联脚本、外部脚本、fetch 或 WebSocket；社区模板由不允许同源权限的 iframe 承载。已明确授权的受信任模式使用独立来源并开放网络与浏览器存储，详见授权交付。示例见 [AI 美少女前端](../../../examples/world-packs/ai-girls-awaken-v10/frontend/index.html)。
+当前使用 API 1。上例申请六种能力，另可按需申请 `regenerate`、`speech` 和 `bgm`。未知能力不授予。入口引用 `/frontend/sdk.js`，再引用 `/frontend/custom/app.js`、CSS、图片等。默认沙箱不能使用内联脚本、外部脚本、fetch 或 WebSocket；社区模板由不允许同源权限的 iframe 承载。已明确授权的受信任模式使用独立来源并开放网络与浏览器存储，详见授权交付。最小页面和清单见[测试夹具](../../../tests/fixtures/author-hooks.ts)的 `launcher-demo` 分支。
 
 包内文件快照最多 2048 个、单文件 64 MiB、总计 512 MiB；不跟随符号链接或目录连接。缺少目录时默认回退；除上述只改默认舞台的资源外，存在目录但入口或 manifest 不合规则启动失败。支持 HTML、CSS、JS/MJS、JSON、常见图片、字体和音频；准确扩展名见 [加载器](../../../apps/host/src/runtime/pack-frontend.ts)。
 
@@ -106,7 +106,10 @@ const { url } = await api.resource("assets/banner.svg");
 | getHistory | 同一公开转录，不含角色私有 Context |
 | speak | 玩家发言或已有显式命令；仍走既有 Core 输入边界 |
 | perform | `perform(optionId, actionId, npcIds?, extra?)`。引用当前 optionId；宿主提供固定参数并裁定。动态活动开始选项可传 npcIds 选人；带 `argumentSchema` 的选项用 `extra.arguments` 填写开放字段（不能覆盖固定字段）；`extra.say`（与 speak 相同的 text、narration、scope、addresseeIds）加 `extra.order`（`before` 默认／`after`）让一句话和这个行动成为同一回合。活动管理选项不接受 say |
-| setPacing | `setPacing(enabled, actionId?)`，需要 perform 能力。世界有剧情节奏时，视图带 `pacing: { enabled }`，没有时不带这个字段，调用会被拒绝。从下一轮起生效，本轮进行中会被拒绝 |
+| setPluginControl | 根据 `view.pluginControls` 中已有的控件提交值。节奏开关示例为 `api.setPluginControl('runtime:pacing', enabled, actionId)`，需要 perform 能力 |
+| regenerate / selectCandidate / cancelRegeneration | 重新生成末轮、选择候选或取消重生成，需要 regenerate 能力 |
+| synthesizeSpeech | 合成语音，需要 speech 能力 |
+| selectBgm / getBgmAudio | 选择背景音乐与获取音频，需要 bgm 能力 |
 | subscribe | 公共视图变化，含 historyAppend；断连后重新获取快照 |
 | resource | 当前包内已加载前端素材 URL |
 
@@ -116,7 +119,7 @@ const { url } = await api.resource("assets/banner.svg");
 
 ## 从示例开始
 
-复制 [launcher-demo 的 frontend 目录](../../../examples/world-packs/launcher-demo/frontend)，保留 manifest、SDK 加载和宿主通信方式，再修改布局与展示。该目录随 v5 源包一起加载；不要用双击 index.html 的结果替代真实宿主验收，SDK 的 ready 需要宿主建立通道。
+在源包的 `frontend/` 下保存上面的 `manifest.json`，创建 `index.html` 并依次引用 `/frontend/sdk.js` 和 `/frontend/custom/app.js`，把调用代码放在 `app.js` 的异步函数内。`ready` 需要宿主建立通道，请在宿主中打开页面。可对照 [SDK 实现](../../../packages/frontend/src/client.ts)与[授权映射](../../../apps/host/src/runtime/host-page.ts)。
 
 先在默认沙箱完成发言、历史刷新和当前选项操作，再测试受信任模式与撤销。异步动作期间禁用重复提交，处理 paused/error 状态；社区界面失去响应时玩家仍可通过宿主进入官方界面。活动管理、预设编辑、故事线与私有请求检查不属于当前公共 SDK。
 
@@ -174,7 +177,7 @@ view.actions 包含当前活动操作及开始／暂停／继续／放弃与再�
 
 默认舞台等待时只显示“正在回复中”，但公共视图的 `responders` 仍可能包含场内正在处理的角色名；社区前端和浏览器开发者工具都能读取。隐藏回合只通过活动授权视图保护其他角色的信息，尚未对玩家隐藏这一调度信息；活动 revision 也可能暴露操作次数。不要把不显示人名当成接口层面的秘密隔离，详见[活动与状态指南](activity-and-variables.md)。
 
-[官方试玩前端](../../../examples/world-packs/model-girls-official/frontend/index.html) 使用该接口逐项演出与快进，结束后提供公开、定向、私密和仅自己的原有表达范围。连接失败时保留同一 actionId 重试；活动已提交但 NPC 当前节点待发表时，可刷新视图后使用“恢复当前活动节点”。不要通过改本地 DOM 或伪造对白推进权威游标。
+前端可使用该接口逐项演出与快进，结束后再提供公开、定向、私密和仅自己的表达范围。连接失败时保留同一 actionId 重试；活动已提交但 NPC 当前节点待发表时，可刷新视图后使用“恢复当前活动节点”。不要通过改本地 DOM 或伪造对白推进权威游标。
 
 活动视图与转录、当前操作一样在已有刷新点投影，公开订阅只读取该投影，避免末端回合快照期间轮询重新打开迁移写事务。活动实际操作仍重新校验当前权威版本；忙碌期间显示上一次提交完成的视图。
 
@@ -186,7 +189,7 @@ view.actions 包含当前活动操作及开始／暂停／继续／放弃与再�
 
 官方试玩包保持默认沙箱权限，发送按钮直接调用 SDK，不依赖浏览器 form 默认提交。真实系统浏览器中，缺少 allow-forms 会在 submit 事件前阻止默认表单提交；因此点击与 Enter 都走同一 compose 方法，不扩大沙箱权限。
 
-包内接收者列表仅在可选角色变化时重建，普通刷新保持选择和下拉选项节点。启动器与真实系统浏览器的复验结果及未覆盖范围见[玩家界面试玩记录](../../../examples/world-packs/model-girls-official/PLAYER-VALIDATION.md)。
+包内接收者列表仅在可选角色变化时重建，普通刷新保持选择和下拉选项节点。当时的启动器与系统浏览器复验记录随试玩包单独存放。
 
 ## 试玩包底部输入栏
 
@@ -206,4 +209,4 @@ view.actions 包含当前活动操作及开始／暂停／继续／放弃与再�
 
 ### 配置官方舞台组件
 
-使用官方舞台的世界包可通过 `frontend/components.json`（version 1）安排背包、周围物品、发送与受众、身份牌，以及地点、历史、活动入口和精简状态栏。配置只影响官方控件外观和有限的位置，动作依旧使用原有授权链。要让玩家从顶栏查看邀约、在窄屏回到对白旁，参见[多活动包的配置示例和位置表](../../../examples/world-packs/multiple-activities/README.md)。[集市示例](../../../examples/world-packs/status-market/README.md)说明前四项和字段回退规则。
+使用官方舞台的世界包可通过 `frontend/components.json`（version 1）安排背包、周围物品、发送与受众、身份牌，以及地点、历史、活动入口和精简状态栏。配置只影响官方控件外观和有限的位置，动作依旧使用原有授权链。要让玩家从顶栏查看邀约、在窄屏回到对白旁，参见[组件字段说明](creator-fields-presentation.md)和[位置与回退用例](../../../tests/host/pack-components.test.ts)。

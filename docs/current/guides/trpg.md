@@ -3,7 +3,7 @@
 2026-11-09 当前源码（分支 `feat/rpg-plugin`）：官方跑团机制 [official-trpg](../../../packages/plugins/src/trpg) 按世界包里的 `trpg.json` 生成一个叫 `trpg` 的活动：玩家请一名 AI 角色当主持人，其余角色保留各自的性格参与。验证范围分开看：
 
 - **源码已接通**：配置校验、活动脚本（筹备、邀请、提出行动、检定、主持人工具、聚光、结束）、可信掷骰、私密点数进记忆、宿主载入与存档摘要与 `worldpack validate`。
-- **自动测试范围**：上述各项有单元测试和真实宿主测试，见第 7 节；验收包 [雨夜古宅](../../../examples/world-packs/rainy-manor/README.md) 的三份推演通过。
+- **自动测试范围**：上述各项有单元测试和真实宿主测试，见第 7 节；历史验收包“雨夜古宅”的三份推演通过。
 - **真实体验验收**：只有一次 GLM-5.3-Flash 的脚本化试玩（两局，玩家一方是脚本），见[雨夜古宅试玩记录](../../archive/studies/2026-11-09-rainy-manor-playtest.md)。主持人都接下了，7 次检定的讲述都和点数一致；但主持人几乎只用说话讲结果、很少用“宣布结果”，于是待处理行动堆积，聚光几乎不转。此后改为：有待处理行动时，主持人对全桌说出结果也算一次宣布（自动测试覆盖，尚未重新试玩）。没有真人试玩。
 - **发行包**：未重建，随程序发行的是否包含此机制以发行说明为准。
 
@@ -17,11 +17,11 @@
 
 哪些由程序保证，哪些由角色决定：点数由程序掷出，写进提交的事件，只发给该看的人；暗骰不出现在公开部分；主持人的私密笔记和“只有主持人知道”的内容别人读不到。检定要不要做、难度多少、结果怎么宣布、故事往哪里走，由主持人这个角色自己决定，程序不检查宣布的结果和点数是否一致。参与者说什么、做什么，也是各自的决定。
 
-完整的可运行例子是[雨夜古宅](../../../examples/world-packs/rainy-manor/README.md)，下面的字段以它的 [trpg.json](../../../examples/world-packs/rainy-manor/trpg.json) 为例。
+下文以[雨夜古宅配置](../../../packages/plugins/src/trpg/fixtures/rainy-manor.trpg.json)为例，接入方式见[宿主载入用例](../../../tests/host/trpg-pack.test.ts)。
 
 ## 2. 它怎么接入
 
-- 在 `worldpack.source.json` 的 `assetFiles` 里登记 `trpg.json`。没有登记的世界里没有跑团。
+- 在 `worldpack.source.json` 的 `plugins` 中选择 `official-trpg` 和 `official-dice`，在 `assetFiles` 里登记 `trpg.json`。
 - 宿主打开世界时读 `trpg.json`，生成一个活动（键 `trpg`），不写回包目录。代码入口：[配置解析](../../../packages/plugins/src/trpg/config.ts)、[内容生成](../../../packages/plugins/src/trpg/content.ts)、[活动脚本](../../../packages/plugins/src/trpg/activity.ts)；取舍见[决策记录](../../superpowers/specs/2026-11-08-trpg-decisions.md)，设计见[跑团活动设计](../../superpowers/specs/2026-11-08-trpg-activity-design.md)。
 - 包里不能再有叫 `trpg` 的活动，重名会拒绝。包里必须有玩家角色。
 - 程序没有跑团机制或版本不同，包在世界创建前就失败（和 `rpg.json` 一样的提示）。没有 `trpg.json` 的包行为不变。
@@ -122,6 +122,6 @@
 ## 7. 验证了什么，没验证什么
 
 - 自动测试：[config.test.ts](../../../packages/plugins/src/trpg/config.test.ts)；真实宿主：`tests/host/trpg-activity.test.ts`（可见范围、暗骰、主持人错误、重新生成重放同一点数、聚光）、`tests/host/trpg-pack.test.ts`（载入与坏配置）、`tests/host/trpg-memory.test.ts`（记忆里标明是游戏）、`tests/host/trpg-dice-agreement.test.ts`（骰子语法一致）。
-- 验收包：[雨夜古宅](../../../examples/world-packs/rainy-manor/README.md) 的三份推演通过（剧本局、题目局、暗骰）。
+- 历史验收包“雨夜古宅”的三份推演通过（剧本局、题目局、暗骰）。
 - 真实模型：[雨夜古宅试玩记录](../../archive/studies/2026-11-09-rainy-manor-playtest.md)，两局，玩家一方是脚本。
 - **未验证**：真人试玩；主持人用错工具后的恢复，`note`、`content`、`set-stat` 的实际使用；主持人拒绝邀请；待处理行动排满之后；Launcher 窗口里的实际观感；发行包。

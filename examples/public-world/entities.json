@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "worldpack-entities/v2",
+  "entities": [
+    {
+      "entityId": "entity:opener",
+      "kind": "tool",
+      "name": "开信刀",
+      "locationId": "location:start"
+    }
+  ]
+}

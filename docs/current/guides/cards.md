@@ -17,7 +17,7 @@ node --import tsx tests/experiments/cards-preview.ts --identity
 
 打开终端的本机地址。此入口使用临时 SQLite、确定性 NPC 和回环测试 provider，不读取模型密钥；退出进程清理临时世界。普通起始页面可在「行动」中选择三个活动。读完开场后可在牌桌点击合法选择；宿主工具栏支持保存、中止和切回默认界面，默认界面的活动卡支持暂停与继续。
 
-正式内容在 [card-table](../../../examples/world-packs/card-table)。源清单只启用 `official-cards`，并把 `cards.json` 列入 `assetFiles`。配置 `npcIds` 为参与角色，`npcMode` 可为 `deterministic` 或 `model`；省略为确定性模式。`model` 模式角色仍按自己的授权上下文决定，收费与模型自然度不在本次验收范围。可选整数 `seed` 用于复现；未指定时用 Host 已记录的一次随机抽取种子。
+[牌桌配置](../../../tests/fixtures/plugin-options.ts)中的 `card-table` 提供了一个示例。源清单只启用 `official-cards`，并把 `cards.json` 列入 `assetFiles`。配置 `npcIds` 为参与角色，`npcMode` 可为 `deterministic` 或 `model`；省略为确定性模式。`model` 模式角色仍按自己的授权上下文决定，收费与模型自然度不在本次验收范围。可选整数 `seed` 用于复现；未指定时用 Host 已记录的一次随机抽取种子。
 
 三席是样板包配置，不是纯引擎限制。身份战至少三席，接龙由规则决定顺序，竞价要求恰好三席。配置额外角色时，三席竞价会在开始校验中拒绝，其他活动仍可独立使用。
 

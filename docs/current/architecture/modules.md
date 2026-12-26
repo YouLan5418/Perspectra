@@ -18,7 +18,7 @@
 | [experiments](../../../experiments) | 冻结研究与历史证据 | [索引](../../../experiments/README.md) |
 | [scripts/build](../../../scripts/build) | Node 产物、CLI 与独立资源复制 | [backend](../../../scripts/build/build-backend.mjs)、[CLI](../../../scripts/build/build-worldpack-cli.mjs)、[Node 记忆资源](../../../scripts/build/copy-memory-runtime.mjs) |
 | [scripts/release](../../../scripts/release) | Windows 便携包组装与检查 | [构建说明](../../../scripts/release/BUILD.md)，B10 不运行 B11 发行验收 |
-| [世界包示例](../../../examples/world-packs) | 显式选择玩法的作者内容 | [搜证场景](../../../examples/world-packs/investigation/scenario.json) |
+| [世界包示例](../../../examples/public-world/README.md) | 显式选择玩法的作者内容 | [拿刀拆信场景](../../../examples/public-world/opener.scenario.json) |
 | [作者 Skill](../../../skills/perspectra-creator) | 随程序提供的创作指导与工具 | [入口](../../../skills/perspectra-creator/SKILL.md) |
 
 ## 软件包与公开出口

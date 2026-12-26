@@ -125,7 +125,7 @@ perform 请求经过 Rulebook；[Core](../../../packages/core/src/application/ex
 | 预设 | 实例默认、角色组、专属与请求／输出／显示处理 | [preset-runtime.ts](../../../packages/providers/src/chat/preset-runtime.ts)、[预设说明](../model-presets.md) |
 | 社区前端 | 默认沙箱，授权后受信任模式；公共玩家接口 | [授权实现](../../../apps/host/src/frontend-authorization.ts)、[资产服务](../../../apps/host/src/runtime/frontend-server.ts)、[授权说明](../frontend-authorization.md) |
 | 故事线 | 完整节点、独立分叉与单节点文件分享 | [story-nodes.ts](../../../apps/host/src/story-nodes.ts)、[story-share.ts](../../../apps/host/src/story-share.ts)、[使用边界](../storylines.md) |
-| 动态角色调度与插话 | 跨地点有限并发、串行事实提交、角色视图过期检查及玩家中断 | [动态调度实验](../../archive/studies/dynamic-scheduling-20261011.md)、[官方调度器](../../../packages/providers/src/scheduler/index.ts)、[对照驱动](../../../tests/experiments/dynamic-scheduling.ts)、[样例包](../../../examples/world-packs/dynamic-scheduling/README.md) |
+| 动态角色调度与插话 | 跨地点有限并发、串行事实提交、角色视图过期检查及玩家中断 | [动态调度实验](../../archive/studies/dynamic-scheduling-20261011.md)、[官方调度器](../../../packages/providers/src/scheduler/index.ts)、[对照驱动](../../../tests/experiments/dynamic-scheduling.ts)、[跨场景样例定义](../../../tests/fixtures/fixture-spec.ts)（`dynamic-scheduling`） |
 | 末端重新生成 | 完整起点、隔离重演与候选选择 | [TailRoundRuntime](../../../apps/host/src/runtime/tail-runtime.ts)、[tail-storage.ts](../../../apps/host/src/tail-storage.ts)、[详细说明](../tail-round-regeneration.md) |
 
 ## 8. 解释基于什么

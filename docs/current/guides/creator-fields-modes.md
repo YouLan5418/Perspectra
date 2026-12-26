@@ -6,7 +6,7 @@
 
 ## RPG
 
-在源清单的 `plugins` 选择 `official-rpg`、`official-dice`，把配置文件列入 `assetFiles`。默认文件名是 `rpg.json`，可用 `plugins.official-rpg.config` 指定包内路径。[插件声明](../../../packages/plugins/src/rpg/content.ts) · [遗迹示例](../../../examples/world-packs/hill-ruins/rpg.json)
+在源清单的 `plugins` 选择 `official-rpg`、`official-dice`，把配置文件列入 `assetFiles`。默认文件名是 `rpg.json`，可用 `plugins.official-rpg.config` 指定包内路径。[插件声明](../../../packages/plugins/src/rpg/content.ts) · [遗迹示例](../../../packages/plugins/src/rpg/fixtures/reference.json)
 
 | 对象 | 必填 | 选填或条件 | 创作含义 |
 | --- | --- | --- | --- |

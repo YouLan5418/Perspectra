@@ -21,7 +21,7 @@
 
 ## 状态脚本 `scripts/status.js`
 
-入口对象需要 `definition`、`initialize` 和 `resolve`；`policy`、`onRoundEnd` 可省略。运行时在独立调用上下文执行它们，不应靠全局变量保存进度。[示例](../../../examples/world-packs/status-market/scripts/status.js) · [状态校验](../../../apps/host/src/gameplay/status-state.ts)
+入口对象需要 `definition`、`initialize` 和 `resolve`；`policy`、`onRoundEnd` 可省略。运行时在独立调用上下文执行它们，不应靠全局变量保存进度。[示例](../../../tests/fixtures/hooks/quest.js.txt) · [状态校验](../../../apps/host/src/gameplay/status-state.ts)
 
 ### `definition`
 
@@ -93,7 +93,7 @@
 
 试玩请求的 `take` 和 `world` 都是选填。省略时按包内开局进入活动。见[编辑和试玩步骤](activity-editor.md#让展开便笺同时检查物品和灯光)。
 
-`globalThis.activityScript` 的基本钩子为 `definition`、`initialize`、`policy`、`resolve`、`schedule`、`onOutcome`。可选钩子为 `canStart`、`autoStart`、`resume`、`simulate`、`onPublished`、`advance`。模拟脚本可按需选用。[示例](../../../examples/world-packs/launcher-demo/scripts/activity.js) · [活动字段校验](../../../apps/host/src/gameplay/activity-state.ts) · [返回校验](../../../apps/host/src/gameplay/activity-projection.ts)
+`globalThis.activityScript` 的基本钩子为 `definition`、`initialize`、`policy`、`resolve`、`schedule`、`onOutcome`。可选钩子为 `canStart`、`autoStart`、`resume`、`simulate`、`onPublished`、`advance`。模拟脚本可按需选用。[示例](../../../examples/public-world/scripts/activities/read-note.js) · [活动字段校验](../../../apps/host/src/gameplay/activity-state.ts) · [返回校验](../../../apps/host/src/gameplay/activity-projection.ts)
 
 ### `definition`
 
@@ -164,7 +164,7 @@
 
 `autoStart` 对象封闭，必填 `when`，可选 `notice`、`sceneNotice`；动态选人活动还**必须**写 `npcIds`，固定 NPC 活动不能写。`when` 为 1–32 项布尔或 `[标签, 布尔]`，标签 1–80 字符，全部为真才合格；两种提示各为非空白、最多 500 字符。`notice` 给玩家，`sceneNotice` 给同场观察者。未交由节奏管理的合格活动按条件数量最多优先，同数时随机选一个。
 
-固定演出可返回以下决策对象。表达与可尝试的操作仍受本步权限限制。[决策 Schema](../../../packages/providers/src/chat/character-turn-call.ts) · [固定演出实例](../../../examples/world-packs/scripted-performance/scripts/activity.js)
+固定演出可返回以下决策对象。表达与可尝试的操作仍受本步权限限制。[决策 Schema](../../../packages/providers/src/chat/character-turn-call.ts) · [固定演出实例](../../../tests/fixtures/hooks/performance.js.txt)
 
 | `simulate` 返回分支 | 必填 | 选填或条件 |
 | --- | --- | --- |
@@ -179,7 +179,7 @@
 
 ## 剧情节奏 `scripts/pacing.js`
 
-`globalThis.pacingScript` 包含 `definition`，以及在声明节拍时必需的 `beats` 对象；`definition.beats` 与 `beats` 中的 key 必须一一对应。[解析器](../../../packages/plugins/src/pacing/definition.ts) · [完整示例](../../../examples/world-packs/model-girls-sweet-days/scripts/pacing.js) · [节奏指南](story-pacing.md)
+`globalThis.pacingScript` 包含 `definition`，以及在声明节拍时必需的 `beats` 对象；`definition.beats` 与 `beats` 中的 key 必须一一对应。[解析器](../../../packages/plugins/src/pacing/definition.ts) · [节拍脚本用例](../../../tests/scenarios/pacing-beats.test.ts) · [节奏指南](story-pacing.md)
 
 | `definition` 字段 | 必填 | 限制／默认 |
 | --- | --- | --- |
@@ -224,7 +224,7 @@
 
 配置解析时对 `activity:`／`status:` 和短信 ID 的检查不证明相应操作已安装，实际可用性仍取决于当前包和运行时。单项写了频率的触发分别计数；其余触发及玩家静观共享角色级频率，同一玩家事务只计一次。
 
-自主机会只让角色依据自身认知决定行动或弃权，不预写台词；行动仍需通过正常权限和场景规则。角色的普通 `speak` 不受 `locationIds` 限制；`interact` 受 `interactions` 和可选 `targetIds` 限制。[解析器](../../../packages/providers/src/scheduler/autonomy-policy.ts) · [示例](../../../examples/world-packs/character-autonomy/autonomy.json)
+自主机会只让角色依据自身认知决定行动或弃权，不预写台词；行动仍需通过正常权限和场景规则。角色的普通 `speak` 不受 `locationIds` 限制；`interact` 受 `interactions` 和可选 `targetIds` 限制。[解析器](../../../packages/providers/src/scheduler/autonomy-policy.ts) · [示例](../../../tests/fixtures/plugin-options.ts)
 
 例如玩家在前室聊天，同伴本次只能在前室答话，后室的朋友就可以先拿起自己够得着的钥匙。如果同伴也能走进后室，朋友要等同伴作出决定，避免漏掉目击者。若两人争最后一张票，在规则中检查同一份余票，以实际裁定回执决定谁拿到票。模型先答完不会取得优先权。
 
@@ -232,7 +232,7 @@
 
 ## 世界事件 `world-events.json`
 
-根对象封闭：`rules` 必填，最多 32 项；`grants` 可选，默认 `[]`，最多 64 项。所有规则 ID 不重复。当前官方插件读取此文件并提出规则 ID；具体执行仍由宿主核对。[解析器](../../../packages/sdk/src/world-events.ts) · [示例](../../../examples/world-packs/model-girls-sweet-days/world-events.json) · [事件语义](../architecture/world-events.md)
+根对象封闭：`rules` 必填，最多 32 项；`grants` 可选，默认 `[]`，最多 64 项。所有规则 ID 不重复。当前官方插件读取此文件并提出规则 ID；具体执行仍由宿主核对。[解析器](../../../packages/sdk/src/world-events.ts) · [示例](../../../tests/host/world-events.test.ts) · [事件语义](../architecture/world-events.md)
 
 | `rules[]` 字段 | 必填 | 限制／默认 |
 | --- | --- | --- |

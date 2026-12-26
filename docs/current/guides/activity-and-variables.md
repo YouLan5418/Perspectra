@@ -6,11 +6,11 @@
 
 2026-10-26：可用[包内插件模块](dual-plugin-entrypoints.md)组合现有状态与操作，并声明所需的本地 Cordis 异步能力。规则仍通过同一状态／交互裁定，活动 policy 继续限制模块操作；外部只确认排队时不修改数值。它补充原脚本入口，不要求重写活动或状态文件。
 
-2026-10-26 新增[包内回合战斗示例](../../../examples/world-packs/rpg-turn-battle/README.md)：玩家与同伴轮流攻击守卫，支持 HP / MP、治疗、防御、药水与胜败奖励；只新增包内容，未修改宿主。完整宿主自动化通过，真实模型与浏览器体验未验收，边界见[评估记录](../../archive/studies/2026-10-26_gameplay-rpg-report.md)。
+2026-10-26 新增[包内回合战斗脚本](../../../tests/fixtures/hooks/turns.js.txt)：玩家与同伴轮流攻击守卫，支持 HP / MP、治疗、防御、药水与胜败奖励；只新增包内容，未修改宿主。完整宿主自动化通过，真实模型与浏览器体验未验收，边界见[评估记录](../../archive/studies/2026-10-26_gameplay-rpg-report.md)。
 
 2026-10-22 核对：例如角色拿起保温杯后把它交给同伴，拿／放／给由包内作者脚本定义；本节更新了目标物品、候选筛选、物品结果和调试入口。旧日期的活动与状态验收保留当时范围，不代表当前物品模板已重验。
 
-当前玩法桥由实验宿主加载可信本地脚本。先复制 [launcher-demo](../../../examples/world-packs/launcher-demo) 或 [主持猜数字示例](../../../examples/world-packs/ai-girls-hosted-guess)，逐步修改并真实试玩。完整运行时边界见 [创作者运行时](../architecture/creator-runtime.md)。
+当前玩法桥由实验宿主加载可信本地脚本。先复制[门廊便笺](../../../examples/public-world/README.md)整个目录，逐步修改并试玩。多角色玩法可参考[主持猜数字脚本](../../../tests/fixtures/hooks/hosted.js.txt)。完整运行时边界见 [创作者运行时](../architecture/creator-runtime.md)。
 
 ## 1. 文件和信任范围
 
@@ -20,7 +20,7 @@
 
 ## 2. 活动生命周期
 
-固定入口为 `globalThis.activityScript`。定义和 hook 的完整形式以 [演示脚本](../../../examples/world-packs/launcher-demo/scripts/activity.js) 与 [当前活动桥](../../../apps/host/src/runtime/activity-runtime.ts) 为准。
+固定入口为 `globalThis.activityScript`。定义和 hook 的完整形式以 [演示脚本](../../../examples/public-world/scripts/activities/read-note.js) 与 [当前活动桥](../../../apps/host/src/runtime/activity-runtime.ts) 为准。
 
 | 部分 | 职责 |
 | --- | --- |
@@ -57,7 +57,7 @@
 
 动态开始请求使用 `parameters: { npcIds: ['character:friend'] }`。宿主在写入前重新校验人数（1 至 8）、重复对象、作者白名单、角色存在性、非玩家身份和当前场景授权。initialize 的 npcIds 是这次实际选中的名单；state.participants 保存玩家和选定 NPC，之后不动态增减，暂停和恢复保留同一名单。调度、许可、模拟响应与私有变量归属均按这次名单检查。
 
-选择对象不等于获得对方同意。[约会邀请示例](../../../examples/world-packs/multiple-activities/scripts/activities/invite.js) 先进入 invited 阶段，由目标 NPC 执行 respond 接受或拒绝；玩家不能代替目标回应。接受才进入 date，仍不会自动移动或执行出行。作者可以用同样方式声明其他邀请流程，不新增 Core 动作类型。
+选择对象不等于获得对方同意。[约会邀请示例](../../../tests/fixtures/hooks/invite.js.txt) 先进入 invited 阶段，由目标 NPC 执行 respond 接受或拒绝；玩家不能代替目标回应。接受才进入 date，仍不会自动移动或执行出行。作者可以用同样方式声明其他邀请流程，不新增 Core 动作类型。
 
 ### 非参与者怎样知情
 
@@ -115,9 +115,9 @@ resume 的 view 已恢复 active 与此前 turn，但尚未提交，也尚未重
 
 玩家可以放弃指定暂停进度，保留已提交经历，之后重新开始该玩法。逃生只中止当前正在运行的活动，不清除其他暂停活动。暂停／继续／放弃的管理提示只投递给玩家，不能把另一场的秘密交给当前角色。
 
-参照 [多活动示例](../../../examples/world-packs/multiple-activities/README.md)。宿主面板支持各活动选择，公共 SDK 通过当前版本绑定的 perform 选项提供开始／暂停／继续／放弃。view.activities 只含标识、标题、active、suspended、phase、public。retry 是再次请求当前角色处理，与恢复暂停活动的 resume 不同。
+参照 [多活动组装示例](../../../tests/fixtures/author-hooks.ts)中的 `multiple-activities`。宿主面板支持各活动选择，公共 SDK 通过当前版本绑定的 perform 选项提供开始／暂停／继续／放弃。`view.activities` 的每项包含 key、title、active、suspended、phase、public 和玩家本人的 private。retry 是再次请求当前角色处理，与恢复暂停活动的 resume 不同。
 
-自动化覆盖独立进度、秘密隔离、旧操作拒绝、条件失败、暂停提交失败及完整节点分叉。2026-10-10 使用 8046 的 gemini-3.8-flash 完成“猜数字 → 暂停 → 周末讨论 → 恢复猜数字”短链，两场都有真实角色操作提交，恢复身份、公开进度和换手一致；未验证恢复后的下一轮模型回应、前端人工操作或长期试玩。记录、服务失败情况和复跑命令见[示例说明](../../../examples/world-packs/multiple-activities/README.md)。源码能力尚未重新打包进已有便携发行包。
+自动化覆盖独立进度、秘密隔离、旧操作拒绝、条件失败、暂停提交失败及完整节点分叉。2026-10-10 使用 8046 的 gemini-3.8-flash 完成“猜数字 → 暂停 → 周末讨论 → 恢复猜数字”短链，两场都有真实角色操作提交，恢复身份、公开进度和换手一致；未验证恢复后的下一轮模型回应、前端人工操作或长期试玩。这次记录随当时的试玩包单独存放，当前自动化覆盖见[宿主活动测试](../../../tests/host/pack-activities.test.ts)。源码能力尚未重新打包进已有便携发行包。
 
 ### 按条件自动开始（2026-10-21，当前源码）
 
@@ -165,7 +165,7 @@ autoStart(truth, world, previous) {
 
 猜数字的答案可以留在 internal，若主持角色需要知道答案则写进该角色 private。
 
-隐藏回合的做法见[狼人杀实验包](../../../examples/world-packs/model-girls-werewolf/scripts/activities/werewolf.js)：夜里公开的 turn 停在一个整夜不变的中性座位，真正的行动者记在 internal，并在本人 private 里标“轮到你”；policy 读这个标记，夜间操作声明不消耗回合（requiresTurn: false），resolve 自己核对是否轮到；schedule 读 internal 叫醒对的人。宿主的活动 revision 仍会随每次操作增加，模型可据此推断有几次操作；公共 PlayerView 的 `responders` 也仍列出正在处理的角色（默认舞台只显示“正在回复”，不显示名字），玩家用开发者工具或社区前端可以读到。这两点包内无法隐藏。不要先把秘密写进 public，再试图用结果收件人 self 补救；操作 description 也应检查是否泄密。
+隐藏回合可以沿用狼人杀实验包的设计。夜里公开的 turn 停在一个整夜不变的中性座位，真正的行动者记在 internal，并在本人 private 里标“轮到你”；policy 读这个标记，夜间操作声明不消耗回合（requiresTurn: false），resolve 自己核对是否轮到；schedule 读 internal 叫醒对的人。宿主的活动 revision 仍会随每次操作增加，模型可据此推断有几次操作；公共 PlayerView 的 `responders` 也仍列出正在处理的角色（默认舞台只显示“正在回复”，不显示名字），玩家用开发者工具或社区前端可以读到。这两点包内无法隐藏。不要先把秘密写进 public，再试图用结果收件人 self 补救；操作 description 也应检查是否泄密。
 
 Activity 收紧局部玩法许可；默认由模型决定扮演内容，作者也可显式提供局部固定演出输出。活动状态沿 activity.updated 提交；位置和物品仍走已有规则路径。宿主限定角色调用次数和链路耗时；耗尽或失败保留已提交结果，玩家可重试或逃生，未提交机会不保证精确恢复。
 
@@ -179,15 +179,15 @@ Activity 收紧局部玩法许可；默认由模型决定扮演内容，作者�
 
 正常活动结束操作的最后一次续写也支持模拟，其身份来自已有执行结果元数据；后续普通互动恢复模型。结束后已解除活动许可，最后续写和普通模型一样采用正常角色表达权限。退出或逃生不触发额外固定演出。开启 Core 记忆整理、模型预设处理或实验发布复核时，那些独立模型任务仍按原机制运行；已有发布复核的角色修正请求也会再次选择 simulate 或模型响应；simulate 只替换当前角色的决策响应，不是全宿主断网开关。
 
-示例：[雨夜来信](../../../examples/world-packs/scripted-performance/scripts/activity.js)。开场两名角色依次通过 `perform → 实际结果 → publish` 演出，等待玩家 `choose` 的 hear / leave 选择，再播放对应结尾。阶段保存在已有活动状态中；本次链路失败不继续调度下一名角色，不新增协议或演出状态机。自由对白不被自动解析为分支选择，需要执行已声明的 choose 操作。
+示例：[雨夜来信](../../../tests/fixtures/hooks/performance.js.txt)。开场两名角色依次通过 `perform → 实际结果 → publish` 演出，等待玩家 `choose` 的 hear / leave 选择，再播放对应结尾。阶段保存在已有活动状态中；本次链路失败不继续调度下一名角色，不新增协议或演出状态机。自由对白不被自动解析为分支选择，需要执行已声明的 choose 操作。
 
-独立无模型实验：`node --import tsx tests/experiments/scripted-performance.ts`。默认创建新的 `.tmp/scripted-performance-<时间戳>` 数据目录，保存两个分支的转录、事件和 summary；模型地址故意不可用，任何误调用都会导致实验失败。人工试玩可将 `examples/world-packs/scripted-performance` 作为源包导入并创建新实例，开始活动，选择回应后恢复自由互动。
+[固定演出实验](../../../tests/experiments/scripted-performance.ts)依赖另行提供的源包。仓库内保留了演出脚本及[合成夹具的接入方式](../../../tests/fixtures/author-hooks.ts)，搜索 `scripted-performance` 可查看它如何登记为活动。
 
 ## 3. 状态（2026-10-19，当前源码）
 
 2026-10-24 创作边界澄清：作者也可以用角色专属状态引导心情或剧情。例如收到礼物后记下“对这份关照有些在意”，随后让角色结合人设与经历表达；作者同样可以明确编排更强的反应。完全自主的感情发展是创作选项，不是所有世界包的硬要求。此类状态要按作者意图限制知情范围，不能把一间房里的秘密写入全员始终可知的公共键，也不能用感情文案代替正式物品转移或移动。
 
-例如玩家钱袋里有 100。同行者趁人多执行“偷窃”，作者脚本裁定成功：真实余额变成 70，结果只告诉同行者。玩家的状态栏和角色上下文仍是 100，但立刻标为“上次确认”（current=false）：玩家知道钱袋有了变化，却不知道现在是多少、是谁动的。执行“查看钱包”或付账后，才看到 70。旁边的留守者从头到尾不知道两人的余额。完整样例见 [集市钱袋](../../../examples/world-packs/status-market/README.md)。
+例如玩家钱袋里有 100。同行者趁人多执行“偷窃”，作者脚本裁定成功：真实余额变成 70，结果只告诉同行者。玩家的状态栏和角色上下文仍是 100，但立刻标为“上次确认”（current=false）：玩家知道钱袋有了变化，却不知道现在是多少、是谁动的。执行“查看钱包”或付账后，才看到 70。旁边的留守者从头到尾不知道两人的余额。状态定义和裁定示例见[集市脚本](../../../tests/fixtures/status-market.js)。
 
 状态是作者用代码声明、经过裁定的常驻客观值：金钱、HP、游戏时间、剧情阶段等。真实值只以 `status.updated` 世界事件提交，和对话、行动走同一次原子提交；每个观察者（NPC 与玩家相同）只知道告知过自己的值。它替代了已退役的包变量（`scripts/variables.js`、`pack-variables.json`、`/vars` 已删除）。实现在 [状态桥](../../../apps/host/src/runtime/status-runtime.ts)，设计见[状态栏设计](../../superpowers/specs/2026-10-18-status-bar-design.md)。
 
@@ -244,11 +244,11 @@ policy(known) {
 
 这里“完成后才出现领奖选项”与“实际允许领奖”分开检查：宿主在生成玩家／NPC 候选时调用 policy，执行前再次用最新已知状态检查，旧选项或伪造请求不能绕过。policy 抛错或返回非法结果时，生成候选这一步只对该角色隐藏全部状态操作，会话和 NPC 回合照常进行，错误按角色记在 `debug.statusPolicyError`，该角色的 policy 下次成功时清除；执行操作时 policy 失败仍按作者错误抛出，什么都不提交。resolve 仍须检查最新 truth 中确实完成且尚未领奖，并一次提交加钱和 claimed 标志。状态、操作的活动范围及活动自身 policy 继续有效。
 
-状态本身只做条件筛选：领奖等变化仍由显式操作／活动裁定或每轮钩子提交，不自动决定 NPC 是否行动。唯一的自动衔接是玩家回合结束后按条件开始一场活动（[按条件自动开始](#按条件自动开始2026-10-21当前源码)），每轮至多一步，不形成递归事件链。知识条目可用 `when` JSON Schema 按同一份已知状态筛选，见[世界设定指南](world-knowledge.md#按已知状态筛选)。完整的领取、完成、领奖和条件知识样例见[集市脚本](../../../examples/world-packs/status-market/scripts/status.js)。
+状态本身只做条件筛选：领奖等变化仍由显式操作／活动裁定或每轮钩子提交，不自动决定 NPC 是否行动。唯一的自动衔接是玩家回合结束后按条件开始一场活动（[按条件自动开始](#按条件自动开始2026-10-21当前源码)），每轮至多一步，不形成递归事件链。知识条目可用 `when` JSON Schema 按同一份已知状态筛选，见[世界设定指南](world-knowledge.md#按已知状态筛选)。领取、完成和领奖见[集市脚本](../../../tests/fixtures/hooks/quest.js.txt)，条件知识见[知识条目](../../../tests/fixtures/authoring.ts)。
 
 ### 对物品做的操作（2026-10-22，当前源码）
 
-例如角色想拿起钥匙，再交给同伴：作者使用[物品规则模板](../../../examples/templates/item-rules.js)，在自己包的 `scripts/status.js` 顶部用 `ITEM_RULES` 列出可拿、可放、可给的物品。模板中的 `itemOperations` 并入 definition.operations，`itemTargets` 并入 policy 的目标筛选，resolve 对 take／drop／give 调用 `resolveItem`；完整接法可看[官方包脚本](../../../examples/world-packs/model-girls-official/scripts/status.js)。所有 v5 示例包已采用这一写法，宿主不再内置拿／放／给规则。
+例如角色想拿起钥匙，再交给同伴：作者使用[物品规则模板](../../../examples/templates/item-rules.js)，在自己包的 `scripts/status.js` 顶部用 `ITEM_RULES` 列出可拿、可放、可给的物品。模板中的 `itemOperations` 并入 definition.operations，`itemTargets` 并入 policy 的目标筛选，resolve 对 take／drop／give 调用 `resolveItem`；完整接法可看[便笺物品脚本](../../../examples/public-world/scripts/status.js)。宿主不再内置拿／放／给规则。
 
 料理也用同一接口。例如厨房有生米和电饭煲，作者可以声明“煮饭”，成功后把同一物品改为熟饭。以下为脚本中的操作与 resolve 结果片段，不是一次真实模型验收记录：
 
@@ -268,7 +268,7 @@ return { changes: [], reveals: [], items: [{ entityId: targetId, kind: 'cooked-r
 - 只给满足已声明条件的目标：`policy(known, actorId, place)` 的第三个参数是 `{ locationId, items }`，`items` 给出行动者拿着或脚下的物品现状（entityId、kind、holderId、locationId），也包括未列为操作目标的工具，例如电饭煲；不含别人手里的物品。返回值可多写 `targets: { 操作ID: [物品ID] }`，只能收窄该操作已声明的目标；空数组隐藏该操作的全部物品选项。执行时宿主用最新输入再检查，伪造或失效请求不能绕过。模板据此只对地上物品提供拿起，只对自己持有的物品提供放下／交给；官方包和晚宴包还筛选料理／修理条件。policy 没有检查的条件仍须在 resolve 中检查，不能把“出现选项”当成成功保证。
 - 模板的“交给”每件物品只提供一个选项，以 `characterParameters: ['recipientId']` 和参数 schema 声明“交给谁”，不按接收者展开选项。宿主要求接收者在当前授权场景中，模板再拒绝交给自己。
 - 玩家调试命令写作 `/status <操作>@<物品ID> <JSON 参数>`，例如 `/status take@entity:brass-key {}`、`/status drop@entity:brass-key {}`、`/status give@entity:brass-key {"recipientId":"character:companion"}`。须以包内实际物品和角色 ID 为准；`/take`、`/give`、`/drop` 已删除。活动 policy 与 `autonomy.json` 用 `status:take`／`status:drop`／`status:give` 等定义 ID 引用操作。
-- 这取代了内置拿／放／给，以及核心里的煮饭、吃饭、修理、三种做菜；`home.ts`、`dinner.ts` 已删除。牵手／松手由世界包的 `scripts/gameplay.cjs` 提供，宿主不再安装基础交互包。见[晚宴规则](../../../examples/world-packs/model-girls-dinner-v2/scripts/status.js)与[分阶段设计记录](../../superpowers/specs/2026-10-22-author-item-rules-design.md)。旧版物品规则只在[测试夹具](../../../tests/fixtures/item-custody-package.ts)中保留，宿主不安装它，不能作为作者继续使用旧定义的入口。
+- 这取代了内置拿／放／给，以及核心里的煮饭、吃饭、修理、三种做菜；`home.ts`、`dinner.ts` 已删除。牵手／松手由世界包的 `scripts/gameplay.cjs` 提供，宿主不再安装基础交互包。见[牵手模板](../../../examples/templates/hand-contact.cjs)与[分阶段设计记录](../../superpowers/specs/2026-10-22-author-item-rules-design.md)。旧版物品规则只在[测试夹具](../../../tests/fixtures/item-custody-package.ts)中保留，宿主不安装它，不能作为作者继续使用旧定义的入口。
 
 ### 作者物品规则的验证范围
 
@@ -325,7 +325,7 @@ onRoundEnd 拿到真实值和轮次，拿不到角色上下文或模型输出；
 
 ## 5. 序章和条件生活事件
 
-[官方序章脚本](../../../examples/world-packs/model-girls-official/scripts/activity.js) 是新增能力的完整示例：
+[厨房示例](../../../tests/fixtures/kitchen.ts)演示了序章和深夜活动的自动开始条件。编写这类活动时还需注意以下接口。
 
 - initialize 的 `world` 为玩家当前授权场景，`previous` 为上次活动的玩家视图，用于继续已有序章或进入生活菜单。`truth` 仅供可信活动脚本裁定，包含同一时刻的公共状态与本次参与者的角色状态，无状态机制时为 null。
 - resolve 的第五参数 `world` 为操作主体当前授权事实，包含 locationId、arrivedAtSeq（最近一次移动的事件序号，没移动过为 0）、characterIds 与 items.current / lastObserved。lastObserved 仅是目击记录，不能当作当前归属。
@@ -337,7 +337,7 @@ onRoundEnd 拿到真实值和轮次，拿不到角色上下文或模型输出；
 - resolve 返回 `{ rejectReason: "条件说明" }` 会拒绝操作且不提交；不能与成功字段混用。
 - 可选 onPublished(state, actorId, expression) 返回 game 或 null。角色发表和游标推进同事务，不要在先前操作中提前跳过尚未发表的台词。
 
-公共 SDK 的 view.activity 只包含 title、active、phase、public。无额外参数的活动操作及绑定当前版本的开始／恢复节点选项进入 view.actions，可用普通 perform；不能伪造参数、读取 internal/private 或调用任意管理脚本。有额外输入参数的活动操作仍用宿主表单，退出、逃生和管理功能仍在宿主。
+公共 SDK 的 [view.activity](../../../packages/frontend/src/player-view.ts) 包含 title、active、phase、public 和玩家自己的 private，可选字段有 key、id 和 revision。其他角色的 private 与 internal 不会交给玩家。使用 `perform` 提交当前 `view.actions` 提供的选项，有 `argumentSchema` 的选项可用 `extra.arguments` 填写开放字段。详见[公共玩家接口](web-ui.md#公共玩家接口)。
 
 快进和跳过须逐项执行同一正式路径，只压缩展示时间，不能省略角色经历。完整无角色模型序章实验：`node --import tsx tests/experiments/official-prologue-offline.ts`，新建独立 .tmp 数据，检查 112 条表达、5 条玩家输入、最后收留问题和自由交接。此实验不证明后续真实模型或长期记忆体验。
 

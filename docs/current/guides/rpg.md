@@ -44,15 +44,15 @@
 
 哪些由程序裁定，哪些由角色决定：伤害、生命、钥匙掉落、锁门、战败传送回家由程序按 `rpg.json` 裁定；澄是否入队、没写死时她用什么技能、说什么，由她自己决定；阿茹不在场，只收到“玩家和澄离开了客厅”。作者写死的演出（上面的火球和那句话）是作者的选择，写进 `rpg.json` 的 `scripted`，程序照做。
 
-完整的可运行例子是[山脚遗迹](../../../examples/world-packs/hill-ruins/README.md)，下面所有字段都以它的 [rpg.json](../../../examples/world-packs/hill-ruins/rpg.json) 为例。
+下文以山脚遗迹为例。仓库提供[基础配置](../../../packages/plugins/src/rpg/fixtures/reference.json)和[合成包的配置覆盖](../../../tests/fixtures/plugin-options.ts)，可以配合[宿主推演测试](../../../tests/host/simulation-rpg.test.ts)阅读。
 
 ## 2. 它怎么接入
 
-- 在 `worldpack.source.json` 的 `assetFiles` 里登记 `rpg.json`，同时登记[物品规则脚本](activity-and-variables.md)（`scripts/status.js`，用 Skill 的 `status-items.js` 模板）：宝箱和掉落物都靠包自己的“拿起”取走。
+- 在 `worldpack.source.json` 的 `plugins` 中选择 `official-rpg` 和 `official-dice`。在 `assetFiles` 里登记 `rpg.json`。示例还选择 `pack-scripts` 并登记[物品规则脚本](../../../examples/templates/item-rules.js)（`scripts/status.js`）：宝箱和掉落物都靠包自己的“拿起”取走。
 - 宿主在打开世界时读 `rpg.json`，生成一个状态模块（模块 ID `rpg`）、一个规则层，以及每张地图一个活动 `rpg-map-<地点ID去掉 location: 前缀>`。生成的内容不写回包目录。代码入口：[生成器](../../../packages/plugins/src/rpg/content.ts)（经 `ctx.content` 注册，宿主用通用的[包内容载入](../../../apps/host/src/runtime/pack-content.ts)）、[配置解析](../../../packages/plugins/src/rpg/config.ts)、[状态模块](../../../packages/plugins/src/rpg/status-module.ts)、[地图活动](../../../packages/plugins/src/rpg/map-activity.ts)、[规则层](../../../packages/plugins/src/rpg/rules.ts)；取舍见[决策记录](../../superpowers/specs/2026-11-08-rpg-plugin-decisions.md)。
 - 包里不能再有叫 `rpg` 的模块或叫 `rpg-map-*` 的活动，重名会拒绝。
 - 程序没有 RPG 机制，或版本不同，包在世界创建前就失败：“这个包的 rpg.json 需要插件 official-rpg 1，当前组合没有提供”；版本不同时是“rpg.json 需要插件 official-rpg 2，当前程序提供 official-rpg 1”。
-- 没有 `rpg.json` 的包行为不变。
+- 未选择 `official-rpg` 的包不会自动启用 RPG。使用其他配置文件名时，设置 `plugins.official-rpg.config` 并登记对应资产。
 
 玩家看到的状态和操作：`rpg-<属性键>`（当前值）、`rpg-<属性键>-max`（上限）、`rpg-equipment`、`rpg-party`；状态操作 `status:rpg-rest`、`rpg-use`、`rpg-equip`、`rpg-unequip`、`rpg-join`、`rpg-leave`；战斗中的活动操作“使用技能”“防御”“撤退”，`engage: optional` 的地图在待命阶段另有“开战”“离开”。
 
@@ -217,7 +217,7 @@
 - `worldpack.cmd validate '<源目录>'`：检查字段名、引用的角色/地点/物品/敌人/技能，以及掉落、宝箱、出口规则；RPG 配置生成原生状态与活动定义，并检查活动和状态的运行限额；不再拼接地图脚本文本。
 - 在[包编辑器](world-workbench.md)的 RPG 玩法中查看角色、敌人、装备、地图及出口条件。
 - 在仓库根目录运行 `node --import tsx tests/experiments/hill-ruins-combat-effects.ts`。把打印出的新目录载入 Launcher，拿起并装备客厅里的抗火护甲，邀请澄同行，再去遗迹一层。这个实验配置关闭了遗迹一层的固定技能。
-- 推演：`worldpack simulate '<源目录>' <脚本>.json`。山脚遗迹的三份脚本在 `scenarios/`。常用写法：`npcPlans` 让澄 `{ "kind": "perform", "interact": "status:rpg-join" }`；`{ "activity": "rpg-map-ruin-1", "operation": "skill", "parameters": { "skill": "火球术", "target": "遗迹守卫" } }` 走玩家的战斗回合；`start.status.characters` 改初始生命造出失败场景；`knows` / `doesNotKnow` 检查阿茹有没有收到战斗内容。推演里同伴的战斗回合不能用 `npcPlans` 指定技能，用 `scripted` 的 `turn` 演出让它确定。推演不是试玩。
+- 推演：`worldpack simulate '<源目录>' <脚本>.json`。推演语法可参考[遗迹用例](../../../tests/host/simulation-rpg.test.ts)。常用写法：`npcPlans` 让澄 `{ "kind": "perform", "interact": "status:rpg-join" }`；`{ "activity": "rpg-map-ruin-1", "operation": "skill", "parameters": { "skill": "火球术", "target": "遗迹守卫" } }` 走玩家的战斗回合；`start.status.characters` 改初始生命造出失败场景；`knows` / `doesNotKnow` 检查阿茹有没有收到战斗内容。推演里同伴的战斗回合不能用 `npcPlans` 指定技能，用 `scripted` 的 `turn` 演出让它确定。推演不是试玩。
 
 ## 6. 已知限制
 
@@ -244,7 +244,7 @@
 ## 7. 验证了什么，没验证什么
 
 - 自动测试：[config.test.ts](../../../packages/plugins/src/rpg/config.test.ts)、[status-module.test.ts](../../../packages/plugins/src/rpg/status-module.test.ts)、[map-activity.test.ts](../../../packages/plugins/src/rpg/map-activity.test.ts)；真实宿主：`tests/host/rpg-map-activity.test.ts`、`rpg-perform-path.test.ts`、`rpg-party.test.ts`、`rpg-pack.test.ts`、`simulation-rpg.test.ts`、`rpg-story-share.test.ts`。
-- 验收包：[山脚遗迹](../../../examples/world-packs/hill-ruins/README.md) 的三份推演通过（通关并回家睡觉、战败回家、阿茹不知道战斗细节）。
+- 历史验收包“山脚遗迹”的三份推演通过（通关并回家睡觉、战败回家、阿茹不知道战斗细节）。
 - 2026-11-16 [B11 真实试玩](../../superpowers/plans/2026-11-16-composable-engine-b11-acceptance.md)：本机 8025 DeepSeek Flash 实际选择破甲、护盾、持续伤害／再生、压制、怒击、唤雨与雨中火球，核对正式状态及结果续写。专属／默认舞台在隔离便携程序中显示同一数值，玩家施法后同伴和敌人回合正常收束。
 - **未验证**：完整一局的平衡、长期决策稳定性、同伴入队意愿与固定演出自然度；原生 Launcher 窗口和干净机器。短夹具试玩通过不替代这些体验验收。
 

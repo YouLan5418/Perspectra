@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "worldpack-scenes/v2",
+  "scenes": [
+    {
+      "sceneId": "scene:start",
+      "locationId": "location:start",
+      "lifecycle": "active",
+      "participantIds": [
+        "character:companion",
+        "character:player"
+      ]
+    },
+    {
+      "sceneId": "scene:library",
+      "locationId": "location:library",
+      "lifecycle": "created",
+      "participantIds": []
+    }
+  ]
+}

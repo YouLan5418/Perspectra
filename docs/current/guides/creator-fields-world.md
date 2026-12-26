@@ -165,7 +165,7 @@
 
 `assertionFiles` 中每个 JSON 根对象必须有 `schemaVersion: "worldpack-assertions/v1"`、`assertions` 数组。每项必填 `assertionId`、`assertionType`、`parameters`（JSON 值），ID 不能重复。[`worldpack test`](../../../packages/world-pack/src/tooling.ts#L79) 当前编译并生成断言计划，`assertionsExecuted` 为 0，不能把它当成实际执行了断言或真实试玩。
 
-包的源清单和上述文件是输入；编译结果会生成 `compiledSchemaVersion`、`packHash`、`compiler`、插件／词表／注册表锁、`content.markdown` 的路径和内容摘要以及 `assets` 的路径／大小／摘要，并收录作者声明的断言。测试命令再生成断言计划摘要；适配世界时生成运行时 Manifest、玩家绑定、Genesis 事件和各自摘要。这些均是派生输出，不要作为作者源字段回填。世界包示例可从[前室原型](../../../examples/world-packs/prototype-g1/worldpack.source.json)和[知识配置](../../../examples/world-packs/status-market/knowledge.json)查阅。
+包的源清单和上述文件是输入；编译结果会生成 `compiledSchemaVersion`、`packHash`、`compiler`、插件／词表／注册表锁、`content.markdown` 的路径和内容摘要以及 `assets` 的路径／大小／摘要，并收录作者声明的断言。测试命令再生成断言计划摘要；适配世界时生成运行时 Manifest、玩家绑定、Genesis 事件和各自摘要。这些均是派生输出，不要作为作者源字段回填。世界包示例可从[便笺源清单](../../../examples/public-world/worldpack.source.json)和[集市知识条目](../../../tests/fixtures/authoring.ts)查阅。
 
 ## 7. 反应、外显表现和交互选择
 

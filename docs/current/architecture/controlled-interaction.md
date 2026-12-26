@@ -18,7 +18,7 @@
 
 ## 一锅白米饭
 
-玩家或 NPC 在厨房对那锅米选择“用电饭煲煮一锅白米饭”：作者在官方包 [status.js](../../../examples/world-packs/model-girls-official/scripts/status.js) 里检查米仍是 raw-rice-kit、电饭煲就放在这里，成功后同一物品的外观变成 cooked-rice；“把这锅饭吃完”只接受熟饭，变成 empty-meal-container。对白说“饭好了”不能使这些变化成立。
+玩家或 NPC 在厨房对那锅米选择“用电饭煲煮一锅白米饭”：作者在该样例的 `scripts/status.js` 里检查米仍是 raw-rice-kit、电饭煲就放在这里，成功后同一物品的外观变成 cooked-rice；“把这锅饭吃完”只接受熟饭，变成 empty-meal-container。对白说“饭好了”不能使这些变化成立。
 
 2026-10-22 起，料理、修理和拿起／放下／交给都由各包的 `scripts/status.js` 定义。原 `package:home-meal`、`package:dinner-party` 及内置 `base:take`、`base:drop`、`base:give` 已移除；牵手与松手也已在 2026-11-17 迁入世界包的 `scripts/gameplay.cjs`，官方基础交互包已删除。所有 v5 示例包已改用[物品规则模板](../../../examples/templates/item-rules.js)，在各自脚本顶部的 `ITEM_RULES` 列出可拿、可放、可给的物品。引用已删除定义的旧包需先修改，不能按旧规则继续编译。
 
@@ -30,7 +30,7 @@
 
 例如玩家牵起同行者的手，同行者可以随后自行松手；玩家走到另一地点时，这次移动与双方解除牵手的状态在同一事务提交。台词不会直接修改关系。
 
-[牵手模板](../../../examples/templates/hand-contact.cjs)和 [hand-in-hand 的脚本](../../../examples/world-packs/hand-in-hand/scripts/gameplay.cjs)复用现有 GameplayDefinition：`contact-partners` 保存每个角色的客观牵手名单，`contact-may-initiate` 表达作者授予的操作资格；`contact:hold-hand`／`contact:end-contact` 自描述参数、候选、裁定、NPC 用途和玩家标签；`restrictions` 复核同地点、共享场景和参与资格；`afterAction` 根据主结果快照解除失去接触条件的关系。
+[牵手模板](../../../examples/templates/hand-contact.cjs)和[合成包中的角色绑定](../../../tests/fixtures/world-source.ts)复用现有 GameplayDefinition：`contact-partners` 保存每个角色的客观牵手名单，`contact-may-initiate` 表达作者授予的操作资格；`contact:hold-hand`／`contact:end-contact` 自描述参数、候选、裁定、NPC 用途和玩家标签；`restrictions` 复核同地点、共享场景和参与资格；`afterAction` 根据主结果快照解除失去接触条件的关系。
 
 当前模板沿用玩家主动牵手、任一方可以松手的策略，接触不代表喜欢或同意。作者可以直接修改初始化和目标名单，允许 NPC 主动发起。双方名单必须对称，状态与派生效果复用现有校验和原子提交。角色只收到自己的名单，同场目击者收到结果观察，房外角色不获得这次互动。
 

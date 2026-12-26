@@ -33,7 +33,7 @@
 | `locale` | 选填 | `"en"` 或 `"zh-CN"`；缺省 `"en"`。编译后保存为展示配置，不是角色文风预设；不能据此断言默认舞台语言会切换。 |
 | `style` | 选填 | 目前只能为 `"plain"`；缺省 `"plain"`。 |
 
-不接受其他字段。确定性展示器本身接受独立的 `locale` / `style` 选项，由调用方显式传入，不自动读取该包字段。见[解析实现](../../../packages/world-pack/src/schema.ts)、[展示器](../../../packages/providers/src/presentation/presenter.ts)、[会话观察示例](../../../tests/integration/observation-session.test.ts)及[示例](../../../examples/world-packs/launcher-demo/presentation.json)。
+不接受其他字段。确定性展示器本身接受独立的 `locale` / `style` 选项，由调用方显式传入，不自动读取该包字段。见[解析实现](../../../packages/world-pack/src/schema.ts)、[展示器](../../../packages/providers/src/presentation/presenter.ts)、[会话观察示例](../../../tests/integration/observation-session.test.ts)及[示例](../../../examples/public-world/presentation.json)。
 
 ## 官方舞台：素材与 `stage.json`
 
@@ -41,7 +41,7 @@
 
 `theme.css` 可覆盖官方样式、CSS 变量和规则；无 JSON 字段。样式在默认舞台样式之后加载。开发者工具中切换纯官方模板时，包的主题和素材一起停用。样例及美术尺寸建议见[主题模板](../../../skills/perspectra-creator/assets/theme.css)、[前端指南](web-ui.md)和[立绘要求](portrait-art.md)。
 
-`stage.json` 整个文件选填；一旦提供，加载时严格检查，字段未知、格式错误、差分图片缺失或引用越界会失败。即使包含自定义 `index.html`，文件存在时加载器也会先解析它；自定义页面本身不使用此配置。路径相对 `frontend/`，差分、拼合图和姿势图片必须在 `portraits/` 下，扩展名为 PNG 或 WebP，文件须存在且路径不能含 `..`。名称规则为小写字母或数字开头，其后仅小写字母、数字、`-`、`_`，最多 40 字符。来源：[舞台配置解析](../../../apps/host/src/runtime/pack-frontend.ts)、[默认舞台](../../../packages/frontend/src/default-template.ts)、[示例](../../../examples/world-packs/model-girls-sweet-days/frontend/stage.json)。
+`stage.json` 整个文件选填；一旦提供，加载时严格检查，字段未知、格式错误、差分图片缺失或引用越界会失败。即使包含自定义 `index.html`，文件存在时加载器也会先解析它；自定义页面本身不使用此配置。路径相对 `frontend/`，差分、拼合图和姿势图片必须在 `portraits/` 下，扩展名为 PNG 或 WebP，文件须存在且路径不能含 `..`。名称规则为小写字母或数字开头，其后仅小写字母、数字、`-`、`_`，最多 40 字符。来源：[舞台配置解析](../../../apps/host/src/runtime/pack-frontend.ts)、[默认舞台](../../../packages/frontend/src/default-template.ts)、[示例](../../../tests/host/creator-stage.test.ts)。
 
 | 字段 | 必填性 | 约束 / 缺省值 |
 | --- | --- | --- |
@@ -67,7 +67,7 @@
 
 ## 官方舞台组件：`frontend/components.json`
 
-整个文件选填，仅作用于官方舞台。它最多 8 KiB；超过、无法解析或顶层结构不对时记录警告并使用默认组件。未知组件、未知或无效字段按项忽略并警告，其余有效配置继续使用。见[解析器](../../../apps/host/src/runtime/pack-components.ts)、[组件运行代码](../../../packages/frontend/src/stage-components.ts)与[完整示例](../../../examples/world-packs/multiple-activities/frontend/components.json)。
+整个文件选填，仅作用于官方舞台。它最多 8 KiB；超过、无法解析或顶层结构不对时记录警告并使用默认组件。未知组件、未知或无效字段按项忽略并警告，其余有效配置继续使用。见[解析器](../../../apps/host/src/runtime/pack-components.ts)、[组件运行代码](../../../packages/frontend/src/stage-components.ts)与[组件配置用例](../../../tests/host/pack-components.test.ts)。
 
 | 字段 | 必填性 | 内容 |
 | --- | --- | --- |
@@ -125,7 +125,7 @@
 
 ## 包推荐：`model-preset.json`
 
-文件内容是**裸 `RolePreset` 对象**，不是带 `format`、`schemaVersion` 的预设库交换封套。所有顶层字段均选填，未知字段拒绝；`{}` 合法。它影响角色模型请求，不配置模型服务、凭证、角色权限或权威规则。格式校验不能证明文风有效或模型会遵守。来源：[校验和类型](../../../packages/providers/src/chat/preset.ts)、[Provider](../../../packages/providers/src/chat/provider.ts)、[示例](../../../examples/world-packs/launcher-demo/model-preset.json)。
+文件内容是**裸 `RolePreset` 对象**，不是带 `format`、`schemaVersion` 的预设库交换封套。所有顶层字段均选填，未知字段拒绝；`{}` 合法。它影响角色模型请求，不配置模型服务、凭证、角色权限或权威规则。格式校验不能证明文风有效或模型会遵守。来源：[校验和类型](../../../packages/providers/src/chat/preset.ts)、[Provider](../../../packages/providers/src/chat/provider.ts)、[示例](../../../tests/fixtures/author-hooks.ts)。
 
 | 字段 | 必填性 | 类型、约束和作用 |
 | --- | --- | --- |
@@ -169,7 +169,7 @@
 
 ## 随包角色与角色组：`role-presets.json`
 
-文件整个选填，只接受下面两个顶层字段，至少有一个非空。Launcher 载入时会校验格式与引用，并提供一键分配；分配是复制到实例，不会随包更新而自动同步。来源：[加载和校验](../../../apps/host/src/model-presets.ts)、[Launcher 的角色引用检查](../../../apps/launcher/backend/core.ts)、[分配逻辑](../../../packages/providers/src/chat/preset.ts)、[示例](../../../examples/world-packs/model-girls-sweet-days/role-presets.json)。
+文件整个选填，只接受下面两个顶层字段，至少有一个非空。Launcher 载入时会校验格式与引用，并提供一键分配；分配是复制到实例，不会随包更新而自动同步。来源：[加载和校验](../../../apps/host/src/model-presets.ts)、[Launcher 的角色引用检查](../../../apps/launcher/backend/core.ts)、[分配逻辑](../../../packages/providers/src/chat/preset.ts)、[示例](../../../tests/desktop/model-presets.test.ts)。
 
 | 字段 | 必填性 | 约束 |
 | --- | --- | --- |

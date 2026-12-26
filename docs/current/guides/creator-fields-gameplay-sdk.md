@@ -2,7 +2,7 @@
 
 例如创作者想让玩家搜查房间并消耗精力，可以在包内共同玩法脚本里声明精力状态、搜查操作和玩家面板。状态、操作和展示使用同一份定义；角色是否选择搜查仍由角色决定。这个入口与 [status／activity 脚本](creator-fields-gameplay.md)可以同时存在，但状态键、操作、活动等注册标识不能冲突。
 
-以下按当前 [SDK 定义](../../../packages/sdk/src/gameplay.ts)、[共同执行器](../../../apps/host/src/gameplay/gameplay-runtime.ts)和[脚本加载器](../../../packages/providers/src/activities/gameplay-script.ts)整理。**必填**指定义所在对象出现时必须提供；`?` 为可选。下面的输入字段是宿主传给函数的数据，不是要另写在清单中的配置。[搜证示例](../../../examples/world-packs/investigation/scripts/gameplay.cjs)和[牵手模板](../../../examples/templates/hand-contact.cjs)可直接查看可运行写法。
+以下按当前 [SDK 定义](../../../packages/sdk/src/gameplay.ts)、[共同执行器](../../../apps/host/src/gameplay/gameplay-runtime.ts)和[脚本加载器](../../../packages/providers/src/activities/gameplay-script.ts)整理。**必填**指定义所在对象出现时必须提供；`?` 为可选。下面的输入字段是宿主传给函数的数据，不是要另写在清单中的配置。[搜证示例](../../../examples/gameplay/investigation.cjs)和[牵手模板](../../../examples/templates/hand-contact.cjs)可直接查看可运行写法。
 
 ## 如何启用
 

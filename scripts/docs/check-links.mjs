@@ -13,6 +13,8 @@ function markdownFiles(directory) {
 }
 const files = [
   resolve(root, 'README.md'),
+  resolve(root, 'README.en.md'),
+  resolve(root, 'examples/public-world/README.md'),
   resolve(root, 'docs/README.md'),
   ...markdownFiles(resolve(root, 'docs/current')),
 ]

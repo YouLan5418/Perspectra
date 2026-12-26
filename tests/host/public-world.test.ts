@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { executeWorldPackCli } from '@perspectra/world-pack'
+import { readProject } from '../../apps/host/src/editor/project.ts'
 import { officialPackPlugins } from '../../apps/host/src/official-pack-metadata.ts'
 import { authoringValidators } from '../../apps/host/src/pack-validation.ts'
 import { parseScenario, runScenario } from '../../apps/host/src/simulation/scenario.ts'
@@ -20,6 +21,9 @@ it('validates, compiles and adapts the documented public pack without any local 
   const root = mkdtempSync(join(tmpdir(), 'public-world-'))
   onTestFinished(() => rmSync(root, { recursive: true, force: true }))
   const output = join(root, 'pack.json')
+  const project = readProject(source)
+  expect(project.items).toContainEqual({ id: 'entity:opener', name: '开信刀' })
+  expect(project.graphs.map(graph => graph.key)).toContain('read-note')
   await loadBoundFrontend(source)
   const options = { interactionPackages: [], content: officialPackPlugins, ...authoringValidators(source) }
   const cli = async (command: string, ...args: string[]) =>
@@ -35,22 +39,26 @@ it('validates, compiles and adapts the documented public pack without any local 
 it.each([
   ['empty', 2],
   ['opener', 3],
-] as const)('executes the public %s scenario in a temporary Host', async (name, stepCount) => {
-  const source = resolve('examples/public-world')
-  const scenario = parseScenario(JSON.parse(readFileSync(join(source, name + '.scenario.json'), 'utf8')))
-  // Keep the simulator's stale-copy sweep local to the test.
-  const root = mkdtempSync(join(tmpdir(), 'public-scenario-'))
-  try {
-    for (const key of ['TMP', 'TEMP', 'TMPDIR']) vi.stubEnv(key, root)
-    const result = await runScenario(source, scenario)
-    expect(result.passed, JSON.stringify(result.steps.map(step => step.expectations))).toBe(true)
-    expect(result.steps).toHaveLength(stepCount)
-    for (const step of result.steps) expect(step.expectations?.length ?? 0).toBeGreaterThan(0)
-  } finally {
-    vi.unstubAllEnvs()
-    rmSync(root, { recursive: true, force: true })
-  }
-}, 30_000)
+] as const)(
+  'executes the public %s scenario in a temporary Host',
+  async (name, stepCount) => {
+    const source = resolve('examples/public-world')
+    const scenario = parseScenario(JSON.parse(readFileSync(join(source, name + '.scenario.json'), 'utf8')))
+    // Keep the simulator's stale-copy sweep local to the test.
+    const root = mkdtempSync(join(tmpdir(), 'public-scenario-'))
+    try {
+      for (const key of ['TMP', 'TEMP', 'TMPDIR']) vi.stubEnv(key, root)
+      const result = await runScenario(source, scenario)
+      expect(result.passed, JSON.stringify(result.steps.map(step => step.expectations))).toBe(true)
+      expect(result.steps).toHaveLength(stepCount)
+      for (const step of result.steps) expect(step.expectations?.length ?? 0).toBeGreaterThan(0)
+    } finally {
+      vi.unstubAllEnvs()
+      rmSync(root, { recursive: true, force: true })
+    }
+  },
+  30_000,
+)
 
 it('keeps documented SQLite versions aligned with the migration owners', () => {
   const rows = readFileSync('docs/current/architecture/versions.md', 'utf8')
@@ -64,6 +72,11 @@ it('keeps documented SQLite versions aligned with the migration owners', () => {
     'session.sqlite': SESSION_SCHEMA_VERSION,
     运维审计库: AUDIT_SCHEMA_VERSION,
   })) {
-    expect.soft(rows.filter(row => row[1] === name).map(row => row[2]), name).toEqual([String(version)])
+    expect
+      .soft(
+        rows.filter(row => row[1] === name).map(row => row[2]),
+        name,
+      )
+      .toEqual([String(version)])
   }
 })
