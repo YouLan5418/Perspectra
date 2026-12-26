@@ -9,7 +9,7 @@ import {
 import { officialLlmProvider } from '@perspectra/providers/llm'
 import { validateActivityDecision } from '../../apps/host/src/gameplay/activity-projection.ts'
 import { runDecision } from '../../apps/host/src/runtime/character-decision.ts'
-import { fakeModels, startFakeProvider, type FakeAnswer } from '../support/fake-provider.ts'
+import { fakeModels, startFakeProvider, type FakeAnswer, type FakeProviderCall } from '../support/fake-provider.ts'
 
 const expression = { segments: [{ type: 'speech', text: '雨停了。' }] }
 const express = { kind: 'express', ...expression }
@@ -19,14 +19,14 @@ const signature = 'cHJpdmF0ZXNpZ25hdHVyZQ=='
 async function setup(
   protocol: ProviderProtocol,
   mode: ToolProtocolMode | undefined,
-  answer: () => FakeAnswer,
+  answer: (call: FakeProviderCall) => FakeAnswer | Promise<FakeAnswer>,
   model?: string,
   frozen = false,
 ) {
   const raw: string[] = []
-  const server = await startFakeProvider(protocol, (_call, body) => {
+  const server = await startFakeProvider(protocol, (call, body) => {
     raw.push(body)
-    return answer()
+    return answer(call)
   })
   onTestFinished(server.close)
   const models = fakeModels(server.endpoint, protocol, model)
@@ -66,7 +66,7 @@ async function setup(
   )
   const recorded: unknown[] = []
   let spent = 0
-  const decide = (continuation = false, extra: WorldJsonObject = {}, retry = true) =>
+  const decide = (continuation = false, extra: WorldJsonObject = {}, retry = true, owner = signal) =>
     runDecision(
       {
         llm,
@@ -81,7 +81,7 @@ async function setup(
         trace: (...args) => recorded.push(args),
       },
       { context: { character: { characterId: actor }, ...extra }, canExpressBeforeAction: true, continuation },
-      signal,
+      owner,
       () => retry,
     )
   return {
@@ -468,7 +468,79 @@ it('rebuilds each rejected protocol once and remembers the fallback for this rol
 })
 
 it.each([
+  'invalid tool schema',
+  'Invalid schema for function "move": unsupported property',
+  'Only one tool is allowed',
+  'unknown parameter: tool_choice',
+  '{"error":{"code":"unsupported_parameter","param":"parallel_tool_calls"}}',
+] as const)('probes a compatible protocol for an explicit 422 rejection (%s)', async body => {
+  let n = 0
+  const f = await setup('openai', undefined, () => (n++ ? { tool: { abstain: true } } : { status: 422, body }))
+  expect(await f.decide()).toMatchObject({ abstain: true })
+  expect(f.spent()).toBe(2)
+  expect(f.calls[1]!.body.tools).toHaveProperty('0.function.parameters.properties.ops')
+})
+
+it.each(['transport', 'format', 'cancel', 'legacy'] as const)(
+  'does not remember an unsuccessful fallback after %s failure',
+  async kind => {
+    const owner = new AbortController()
+    let n = 0
+    const f = await setup('openai', undefined, call => {
+      n++
+      if (n === 1 || (kind === 'legacy' && n === 2)) return unsupported
+      if (kind === 'format' && n <= 3) return { tool: { ops: [] } }
+      if (kind === 'cancel' && n === 2) owner.abort(new Error('stop trial'))
+      if ((kind === 'transport' && n === 2) || (kind === 'legacy' && n === 3))
+        return { status: 503, body: 'retry later' }
+      return call.body.tool_choice === 'auto' ? { text: 'abstain' } : { tool: { decision: 'abstain' } }
+    })
+    await expect(f.decide(false, {}, true, owner.signal)).rejects.toThrow(
+      kind === 'cancel' ? 'stop trial' : kind === 'format' ? '角色输出无效' : 'HTTP 503',
+    )
+    const spent = kind === 'format' || kind === 'legacy' ? 3 : 2
+    expect(f.spent()).toBe(spent)
+    await f.decide()
+    expect(f.calls[spent]!.body.tool_choice).toBe('auto')
+    expect(f.spent()).toBe(spent + 1)
+  },
+)
+
+it('keeps a fallback local to its decision until a valid repaired answer succeeds', async () => {
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let n = 0
+  const f = await setup('openai', undefined, async () => {
+    if (++n === 1) return unsupported
+    if (n === 2) return { tool: { ops: [] } }
+    if (n === 3) {
+      started.resolve()
+      await release.promise
+      return { tool: { abstain: true } }
+    }
+    return { text: '{"abstain":true}' }
+  })
+  const first = f.decide()
+  try {
+    await Promise.race([started.promise, first])
+    await f.decide(false, {}, true, new AbortController().signal)
+  } finally {
+    release.resolve()
+  }
+  await first
+  await f.decide(false, {}, true, new AbortController().signal)
+  expect(f.calls[3]!.body.tool_choice).toBe('auto')
+  expect(f.calls[4]!.body.tools).toHaveProperty('0.function.parameters.properties.ops')
+  expect(f.spent()).toBe(5)
+})
+
+it.each([
   [undefined, true, 429, 'tools not supported'],
+  [undefined, true, 400, 'invalid context length for messages and tools'],
+  [undefined, true, 400, 'too many input tokens including tools'],
+  [undefined, true, 422, 'invalid tool arguments'],
+  [undefined, true, 400, 'unknown tool call id'],
+  [undefined, true, 400, '{"error":{"message":"invalid temperature","param":"tools"}}'],
   [undefined, true, 400, 'invalid model'],
   [undefined, true, 400, '{"type":"invalid_request_error","message":"context overflow with tools"}'],
   [undefined, false, 400, unsupported.body],
