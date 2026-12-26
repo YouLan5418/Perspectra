@@ -61,6 +61,17 @@ async function layoutProbe(root: string) {
     process.send({type:'ready',port:http.address().port,token:'fixture'})
   `,
   )
+  writeFileSync(
+    join(root, 'worker.mjs'),
+    `
+    if(process.env.PROBE_ATTEMPT==='worker'&&process.env.HCW_LOCAL_ENDPOINT){
+      const endpoint=new URL(process.env.HCW_LOCAL_ENDPOINT)
+      if(endpoint.hostname!=='127.0.0.1') throw Error('probe must be local')
+      await fetch(endpoint,{method:'POST',body:'{}',signal:AbortSignal.timeout(1000)}).catch(()=>{})
+    }
+    console.log('{}')
+  `,
+  )
   const bundle = await build({
     entryPoints: ['scripts/release/verify-core-layout.mjs'],
     write: false,
@@ -80,14 +91,14 @@ async function layoutProbe(root: string) {
           )
           api.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
             contents: `
-        import { spawn as launch } from 'child_process'
+        import { spawn as launch, spawnSync as launchSync } from 'child_process'
         import { writeFile } from 'node:fs/promises'
         import { resolve } from 'node:path'
         export const backendBundleOptions={}
         export const build=({outfile})=>writeFile(outfile,'')
         export const copyMemoryAssets=()=>{},copyMemoryRuntime=()=>{},writeFixture=()=>{}
-        export const spawnSync=()=>({status:0,stdout:'{}'})
-        export const spawn=(_node,_args,options)=>launch(process.execPath,[resolve('host.mjs')],options)
+        export const spawnSync=(_node,_args,options)=>launchSync(process.execPath,[resolve('worker.mjs')],options)
+        export const spawn=(_node,_args,options)=>launch(process.execPath,[resolve(options.stdio?.includes('ipc')?'host.mjs':'worker.mjs')],options)
       `,
           }))
         },
@@ -115,7 +126,7 @@ it('counts actual model requests through Host shutdown, even if the Host recover
   const report = JSON.parse(idle.stdout)
   expect(report.defaultCoreHttp).toHaveLength(3)
   expect(report.modelRequests).toBe(0)
-  for (const phase of ['open', 'close']) {
+  for (const phase of ['worker', 'open', 'close']) {
     const attempt = check(phase)
     expect.soft(attempt.status, phase + ': ' + attempt.stdout).toBe(1)
     expect.soft(attempt.stderr).toMatch(/unexpected model requests?: 1/i)
