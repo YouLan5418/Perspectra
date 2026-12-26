@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { expect, it } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
+import { rmSync } from 'node:fs'
+import { assembleRoleplay, officialRpgContent } from '../../apps/host/src/official-bundle.ts'
+import { GameplayRuntime } from '../../apps/host/src/gameplay/gameplay-runtime.ts'
+import type { CharacterId } from '@perspectra/sdk/contracts'
 import { FrontendActions, projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
-import { openRpgFixture, type RpgFixture } from '../support/rpg-fixture.ts'
+import { copyRpgFixture, openRpgWorld, openRpgFixture, type RpgFixture } from '../support/rpg-fixture.ts'
 import { rpgView } from '../support/rpg-stage-view.ts'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 
@@ -62,6 +66,105 @@ it.each([false, true])(
       }
     } finally {
       await f.close()
+    }
+  },
+)
+
+it.each([true, false])(
+  'projects a pre-filter v3 battle at cold open without changing its committed facts (hidden HP=%s)',
+  async hiddenHp => {
+    const { root, pack, data } = copyRpgFixture({
+      places,
+      config(raw) {
+        raw.maps[0].scripted = []
+        if (hiddenHp) raw.stats[0].locations = ['location:ruin-2']
+        raw.stats[1].locations = ['location:ruin-2']
+        raw.stats[1].label = '秘能'
+        raw.characters[player].stats.hp = 21
+        raw.characters[player].stats.mp = 1
+        raw.characters[companion].speed = 1
+      },
+    })
+    onTestFinished(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }))
+    // A data-v3 writer published all balances. Produce that layout through normal
+    // gameplay without changing the package, store, or the reader under test.
+    const first = await openRpgWorld(pack, data, {
+      composition: assembleRoleplay({
+        content: [
+          {
+            ...officialRpgContent,
+            identity: { legacyBalances: true },
+            generate(value, pack) {
+              const raw = structuredClone(value) as Json
+              for (const stat of raw.stats) delete stat.locations
+              return officialRpgContent.generate(raw, pack)
+            },
+          },
+        ],
+      }),
+    })
+    let previous: ReturnType<typeof first.events>
+    try {
+      await first.runtime.submit('准备战斗。')
+      previous = first.events()
+      const prior = (previous.findLast(e => e.eventType === 'activity.updated')!.data as Json).state.game.public
+      expect(prior.队伍).toContain('秘能 1')
+      expect(prior.units.find((u: Json) => u.id === player)).toMatchObject({ hp: 21, stats: { mp: 1 } })
+    } finally {
+      await first.close()
+    }
+    // Capture the Host's live native projection service without replacing its behavior.
+    const reading = vi.spyOn(GameplayRuntime.prototype, 'playerView')
+    onTestFinished(() => reading.mockRestore())
+    const reopened = await openRpgWorld(pack, data)
+    try {
+      const before = await reopened.runtime.state()
+      const view = projectPlayerView(before)
+      expect(view.activity?.active).toBe(true)
+      const selected = view.activities!.find(row => row.active)!
+      const native = reading.mock.contexts.at(-1)!
+      const npc = native.projectContext(reopened.events(), companion as CharacterId, {}) as Json
+      expect(npc.activity.game.private).not.toHaveProperty('unavailableSkills')
+      for (const pub of [
+        view.activity!.public,
+        selected.public,
+        (before.activity!.game as Json).public,
+        npc.activity.game.public,
+      ] as Json[]) {
+        const own = pub.units.find((u: Json) => u.id === player)
+        expect.soft(own.stats).not.toHaveProperty('mp')
+        expect.soft(pub.队伍).not.toContain('秘能')
+        if (hiddenHp) {
+          expect.soft(own.hp).toBeNull()
+          expect.soft(own.maxHp).toBeNull()
+          expect.soft(own.standing).toBe(true)
+          expect.soft(own.stats).not.toHaveProperty('hp')
+          expect.soft(pub.队伍).not.toContain('21/')
+        } else expect(own.hp).toBe(21)
+        expect(pub.units.find((u: Json) => u.team === 'enemy').hp).toBeGreaterThan(0)
+      }
+      expect.soft(view.activity!.private).toMatchObject({ unavailableSkills: expect.arrayContaining(['fire']) })
+      if (hiddenHp) expect.soft(rpgView(view)).toBeUndefined()
+      else
+        expect.soft(rpgView(view)?.skills.find(s => s.name === '火球术')).toMatchObject({ unavailable: '当前不可用' })
+      expect(reopened.events()).toEqual(previous)
+      expect(reopened.inputs).toHaveLength(0)
+      const guard = view.actions.find(a => a.label.includes('防御'))!
+      await new FrontendActions(reopened.runtime).perform({
+        requestId: randomUUID(),
+        actionId: randomUUID(),
+        operation: 'perform',
+        payload: { optionId: guard.id },
+      })
+      expect(
+        reopened
+          .events()
+          .filter(e => e.eventType === 'status.updated')
+          .flatMap(e => (e.data as Json).changes),
+      ).toContainEqual({ holderId: player, key: 'rpg-hp', value: 17 })
+      expect(reopened.events().slice(0, previous.length)).toEqual(previous)
+    } finally {
+      await reopened.close()
     }
   },
 )
