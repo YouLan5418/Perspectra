@@ -133,6 +133,93 @@ it('enforces operation timeouts and close rejects in-flight and future requests'
   await expect(worker.run({ operation: 'recall' }, AbortSignal.timeout(5000))).rejects.toThrow('已关闭')
 })
 
+it('serializes same-model recalls on the real single-flight worker without mixing role snapshots', async () => {
+  const worker = fixture()
+  const groups = coreRunnerGroups('D:/memory-data', () => ({
+    recall: worker.run,
+    build: async () => ({}),
+    close: worker.close,
+  }))
+  const model = { protocol: 'openai', endpoint: 'http://127.0.0.1', model: 'fixture' }
+  const signal = AbortSignal.timeout(5000)
+  try {
+    const a = groups.runnersFor(model)
+    const b = groups.runnersFor({ ...model })
+    const [first, second] = await Promise.all([
+      a.recall({ operation: 'slow', scope: { characterId: 'character:a' } }, signal),
+      b.recall({ operation: 'recall', scope: { characterId: 'character:b' } }, signal),
+    ])
+    expect(first).toMatchObject({ count: 1, scope: { characterId: 'character:a' } })
+    expect(second).toMatchObject({ threadId: first.threadId, count: 2, scope: { characterId: 'character:b' } })
+    const failed = a.recall({ operation: 'reject' }, signal)
+    const next = b.recall({ operation: 'recall' }, signal)
+    await Promise.all([
+      expect(failed).rejects.toThrow('fixture rejected'),
+      expect(next).resolves.toMatchObject({ count: 4 }),
+    ])
+  } finally {
+    await groups.close()
+  }
+})
+
+it('bounds the wait, frees a cancelled slot immediately and leaves other models and builds independent', async () => {
+  const gate = Promise.withResolvers<void>()
+  const seen: string[] = []
+  const groups = coreRunnerGroups('D:/memory-data', () => ({
+    recall: async input => {
+      seen.push(String(input.actor))
+      if (input.actor === 'a') await gate.promise
+      return { actor: input.actor! }
+    },
+    build: async () => ({ built: true }),
+  }))
+  const model = { protocol: 'openai', endpoint: 'http://127.0.0.1', model: 'fixture' }
+  const shared = groups.runnersFor(model)
+  const other = groups.runnersFor({ ...model, model: 'other' })
+  const signal = AbortSignal.timeout(5000)
+  const cancel = new AbortController()
+  const active = shared.recall({ actor: 'a' }, signal)
+  try {
+    const removed = shared.recall({ actor: 'b' }, cancel.signal)
+    cancel.abort()
+    await expect(removed).rejects.toMatchObject({ name: 'AbortError' })
+    const next = shared.recall({ actor: 'c' }, signal)
+    await expect(shared.recall({ actor: 'overflow' }, signal)).rejects.toThrow('队列已满')
+    await expect(other.recall({ actor: 'd' }, signal)).resolves.toEqual({ actor: 'd' })
+    await expect(shared.build({}, signal)).resolves.toEqual({ built: true })
+    expect(seen).toEqual(['a', 'd'])
+    gate.resolve()
+    await expect(Promise.all([active, next])).resolves.toEqual([{ actor: 'a' }, { actor: 'c' }])
+    expect(seen).toEqual(['a', 'd', 'c'])
+  } finally {
+    gate.resolve()
+    await active
+    await groups.close()
+  }
+})
+
+it('closes both active and waiting recalls and rejects calls through a previously acquired group', async () => {
+  const worker = fixture()
+  const groups = coreRunnerGroups('D:/memory-data', () => ({
+    recall: worker.run,
+    build: async () => ({}),
+    close: worker.close,
+  }))
+  const shared = groups.runnersFor({ protocol: 'openai', endpoint: 'http://127.0.0.1', model: 'fixture' })
+  const signal = AbortSignal.timeout(5000)
+  const pending = Promise.allSettled([
+    shared.recall({ operation: 'slow' }, signal),
+    shared.recall({ operation: 'recall' }, signal),
+  ])
+  await groups.close()
+  for (const result of await pending)
+    expect(result).toMatchObject({
+      status: 'rejected',
+      reason: expect.objectContaining({ message: expect.stringContaining('已关闭') }),
+    })
+  await expect(shared.recall({ operation: 'recall' }, signal)).rejects.toThrow('已关闭')
+})
+
 it('makes runner groups terminal after close and closes each model group once', async () => {
   const started: NodeJS.ProcessEnv[] = []
   let closes = 0

@@ -20,7 +20,7 @@ import {
 } from '../../packages/memory-core/src/core-memory.ts'
 import { createHostServer } from '../../apps/host/src/runtime/http-server.ts'
 import { parseHostLaunchArguments } from '../../apps/host/src/runtime/launch-arguments.ts'
-import type { CoreRunner } from '../../packages/memory-core/src/node/worker-client.ts'
+import { coreRunnerGroups, type CoreRunner } from '../../packages/memory-core/src/node/worker-client.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
 
 const roots: string[] = [],
@@ -1055,6 +1055,55 @@ it.each(['takeover', 'withdrawal'])('blocks a late archive install after %s', as
     await adapter.close()
   }
 })
+
+it.each([false, true])(
+  'rechecks the original source prefix before dispatch of a waiting recall (withdrawal=%s)',
+  async withdrawal => {
+    const f = await fixture(async () => empty)
+    if (withdrawal) await changeObservation(f, false)
+    const gate = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    const seen: string[] = []
+    const groups = coreRunnerGroups(f.data, () => ({
+      build: async input => built(input),
+      recall: async input => {
+        const scope = (input.archive as WorldJsonObject).scope as WorldJsonObject
+        seen.push(String(scope.characterId))
+        started.resolve()
+        await gate.promise
+        return empty
+      },
+    }))
+    const runners = groups.runnersFor({ protocol: 'openai', endpoint: 'http://127.0.0.1', model: 'fixture' })
+    const adapter = coreAdapter(f.data, f.runtime.address, runners.recall, undefined, { run: runners.build })
+    const signal = AbortSignal.timeout(5000)
+    const project = (characterId: string) =>
+      adapter.project({ context: { character: { characterId }, scene: { people: [] } }, continuation: false }, signal)
+    try {
+      await adapter.refresh(['character:gpt', actor], signal, () => {})
+      const first = project('character:gpt')
+      await started.promise
+      const results = Promise.allSettled([first, project(actor)])
+      await changeObservation(f, withdrawal)
+      const beforeRelease = [...seen]
+      gate.resolve()
+      const [active, waiting] = await results
+      expect(beforeRelease).toEqual(['character:gpt'])
+      expect(active.status).toBe('fulfilled')
+      if (withdrawal) {
+        expect(waiting).toMatchObject({ status: 'rejected', reason: new Error('memory source revoked') })
+        expect(seen).toEqual(['character:gpt'])
+      } else {
+        expect(waiting.status).toBe('fulfilled')
+        expect(seen).toEqual(['character:gpt', actor])
+      }
+    } finally {
+      gate.resolve()
+      await adapter.close()
+      await groups.close()
+    }
+  },
+)
 
 it('does not send the pending HTTP request when the grant expires during recall', async () => {
   let withdrawn = false
