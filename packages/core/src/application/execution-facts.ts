@@ -8,6 +8,8 @@ export interface ExecutionResultInput {
   readonly manifest: CompiledWorldManifest
   readonly events: readonly RulebookEvent[]
   readonly actorId: CharacterId
+  /** Omitted when the actor is reading its own result. */
+  readonly observerId?: CharacterId
   readonly action: { readonly actionType: string; readonly parameters: WorldJsonValue }
   readonly status: string
   readonly reason: string | null
@@ -48,7 +50,7 @@ export function executionFacts(input: ExecutionResultInput) {
       return (
         index > lastChange &&
         event.eventType === 'observation.upsert' &&
-        value?.observerId === input.actorId &&
+        value?.observerId === (input.observerId ?? input.actorId) &&
         transfer?.entityId === target.id &&
         transfer?.toHolderId === state?.holderId
       )
