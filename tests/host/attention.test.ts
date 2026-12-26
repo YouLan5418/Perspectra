@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { brandId, type WorldEventDraft } from '@perspectra/sdk/contracts'
+import { brandId, hashWorldJson, type WorldEventDraft } from '@perspectra/sdk/contracts'
 import { FrozenInteractionRulebook, WorldBootstrap } from '@perspectra/core/kernel'
 import { CharacterViewBuilder, WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import { upsertSentinel, retireSentinel, createSchedulerRound } from '@perspectra/core'
@@ -19,14 +19,30 @@ import { advanceLogicalTime, executeWorldRound } from '../../packages/core/src/a
 import { basicInteractionPackage, frozenInteractionWorld } from '../fixtures/frozen-interaction-world.ts'
 
 const a = brandId('character:npc', 'CharacterId'),
-  b = brandId('character:bob', 'CharacterId')
+  b = brandId('character:bob', 'CharacterId'),
+  c = brandId('character:carol', 'CharacterId')
 const signal = new AbortController().signal
-function fixture() {
+function threeNpcWorld() {
+  const base = frozenInteractionWorld()
+  const actor = { ...base.manifest.characters[0]!, characterId: c, name: 'Carol' }
+  const manifest = { ...base.manifest, characters: [...base.manifest.characters, actor] }
+  const manifestHash = hashWorldJson('compiled-world-manifest', manifest)
+  const genesisEvents = [
+    ...base.genesisEvents.map(event =>
+      event.eventType === 'world.manifest-locked'
+        ? { ...event, data: { manifestHash, genesisPlanHash: manifest.genesisPlanHash } }
+        : event,
+    ),
+    { eventType: 'character.created', eventVersion: 1, data: { ...actor, lifecycleState: 'active' } },
+  ]
+  return { manifest, manifestHash, genesisEvents, genesisHash: hashWorldJson('world-genesis-plan', genesisEvents) }
+}
+
+function fixture(world = frozenInteractionWorld()) {
   const root = mkdtempSync(join(tmpdir(), 'attention-'))
   const path = join(root, 'world.sqlite')
   const store = new WorldStore(path),
     leases = new WriterLeaseService(path)
-  const world = frozenInteractionWorld()
   new WorldBootstrap(store, false, new FrozenInteractionRulebook([basicInteractionPackage])).activate(world)
   const address = world.manifest.address
   store.takeControl(address)
@@ -37,7 +53,10 @@ function fixture() {
     store.close()
     rmSync(root, { recursive: true, force: true })
   })
-  const input = { store, address, leases, signal, characterIds: [a, b] }
+  const characterIds = world.manifest.characters
+    .filter(actor => actor.controllerClass === 'scripted')
+    .map(actor => actor.characterId)
+  const input = { store, address, leases, signal, characterIds }
   const head = () => store.head(address).headSeq
   const publish = (event: WorldEventDraft) =>
     executeWorldRound({ ...input, owner: 'test:' + head() }, () => ({ events: [event], authority: { source: 'test' } }))
@@ -258,6 +277,33 @@ it('shares retry slots across actors before retrying the first actor twice', asy
   expect(pass?.read(b)).toEqual([{ source: other, ruleId: 'rain' }])
   expect(checkpoint(a)?.retry).toEqual([second.sourceSeq])
   expect(checkpoint(b)?.retry).toEqual([])
+})
+
+it('rotates the first semantic retry through three continuously backlogged actors with two slots per scan', async () => {
+  const { input, seed, observe, checkpoint } = fixture(threeNpcWorld())
+  const actors = [a, b, c]
+  for (const actor of actors) {
+    await seed(actor)
+    await observe(actor + '.one', 'slow', actor)
+    await observe(actor + '.two', 'slow', actor)
+  }
+  await settleAttention({ ...input, evaluate: async () => ({ status: 'retry', ruleIds: [], candidates: 0 }) })
+  const first: string[] = []
+  for (let cycle = 0; cycle < actors.length; cycle++) {
+    const attempts: string[] = []
+    await settleAttention({
+      ...input,
+      evaluate: async ({ rules }) => {
+        attempts.push(rules[0]!.summary)
+        return { status: attempts.length === 1 ? 'retry' : 'deferred', ruleIds: [], candidates: 0 }
+      },
+    })
+    expect(attempts).toHaveLength(2)
+    expect(new Set(attempts).size).toBe(2)
+    for (const actor of actors) expect(checkpoint(actor)?.retry).toHaveLength(2)
+    first.push(attempts[0]!)
+  }
+  expect(new Set(first)).toEqual(new Set(actors.map(actor => 'PRIVATE_' + actor)))
 })
 
 it('does not redeliver a retried grant if a stale decision already committed a controlled action', async () => {
