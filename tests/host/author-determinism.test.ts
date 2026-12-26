@@ -16,6 +16,7 @@ const input = { truth: null, world: {} } as never
 it.each(['Math.random()', 'Date.now()'])('A43 legacy hooks reject unrecorded %s', expression => {
   const act = new ActivityScript({
     key: 'test',
+    entry: 'scripts/activities/test.js',
     source: `globalThis.activityScript={
     definition:{}, initialize(){return Math.random()}, resolve(){return ${expression}}}`,
   })
@@ -43,6 +44,7 @@ it.each(['Math.random()', 'Date.now()'])('A43 legacy hooks reject unrecorded %s'
 it('A43 retains the supplied recorded draws for activity initialization and beat application', () => {
   const act = new ActivityScript({
     key: 'test',
+    entry: 'scripts/activities/test.js',
     source: 'globalThis.activityScript={definition:{},initialize(){return Math.random()}}',
   })
   expect(act.initialize({}, () => 0.25)).toBe(0.25)

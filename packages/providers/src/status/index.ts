@@ -1,4 +1,5 @@
 import { Script, createContext } from 'node:vm'
+import { prepareAuthorScript } from '../author-script.ts'
 import {
   SCRIPT_SOURCE_LIMIT,
   STATUS_CALL_LIMIT as CALL_LIMIT,
@@ -59,6 +60,7 @@ class BaseStatusScript {
     })
     let output: unknown
     try {
+      prepareAuthorScript(context)
       output = this.#script.runInContext(context, { timeout: 100 })
     } catch (error) {
       throw new TypeError('状态脚本执行失败或超时：' + (error instanceof Error ? error.message : String(error)))
