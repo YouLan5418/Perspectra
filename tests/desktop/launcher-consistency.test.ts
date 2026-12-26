@@ -133,3 +133,16 @@ it.each(['stage', 'settings'])('A35 serializes index changes when %s writes firs
   expect(reopened.snapshot().preferences).toMatchObject({ largeText: true, theme: 'dark', audio: { volume: 35 } })
   expect(core.snapshot().preferences).toEqual(reopened.snapshot().preferences)
 })
+
+it('A35 rejects a failed save without publishing its changes or poisoning the next write', async () => {
+  const { core } = await setup()
+  vi.mocked(rename).mockRejectedValueOnce(new Error('fixture rename failure'))
+  const failed = core.handle({ operation: 'settings', largeText: true })
+  const next = core.handle({ operation: 'preferences', theme: 'light', largeText: false, memoryNone: true })
+  await expect(failed).rejects.toThrow('fixture rename failure')
+  await next
+  expect(core.snapshot().preferences).toMatchObject({ largeText: false, theme: 'light', memoryNone: true })
+  expect(JSON.parse(await readFile(join(core.root, 'launcher.json'), 'utf8')).preferences).toEqual(
+    core.snapshot().preferences,
+  )
+})

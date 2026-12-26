@@ -606,7 +606,7 @@ export class LauncherCore {
         join(this.root, 'launcher.json'),
         join(this.root, 'launcher.backup-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json'),
       )
-      await this.#save(this.#index)
+      await this.#save(current => current)
     }
     await this.#presets.load()
     await this.#presets.loadLibrary()
@@ -640,7 +640,15 @@ export class LauncherCore {
     if ([...Object.keys(choice.characters ?? {}), ...Object.keys(choice.memberships ?? {})].some(id => !ids.has(id)))
       throw new Error('预设引用了此包之外或不可调用的角色。')
   }
-  async #save(next: Index): Promise<void> {
+  // IPC requests and child messages can overlap. Compute each update only after its
+  // predecessor has committed (or failed), never from an earlier snapshot.
+  #writes = Promise.resolve()
+  #save(update: (current: Index) => Index): Promise<void> {
+    const saved = this.#writes.then(() => this.#persist(update(this.#index)))
+    this.#writes = saved.catch(() => {}) // Report the error to this caller, but keep the queue usable.
+    return saved
+  }
+  async #persist(next: Index): Promise<void> {
     if (this.#configBlocked) throw new Error('配置尚未成功读取，拒绝覆盖。')
     const retained = new Map<string, Record<string, unknown>>()
     const extensions = (key: string) => {
@@ -820,7 +828,7 @@ export class LauncherCore {
     } catch {
       return
     }
-    await this.#save({ ...this.#index, preferences: { ...this.#index.preferences, ...next } }).catch(() => {})
+    await this.#save(current => ({ ...current, preferences: { ...current.preferences, ...next } })).catch(() => {})
   }
 
   async handle(value: unknown): Promise<unknown> {
@@ -873,9 +881,9 @@ export class LauncherCore {
     }
     // Directory changes never retarget an existing instance or silently change its package ID.
     if (!previous) {
-      await this.#save({ ...this.#index, packs: [...this.#index.packs.filter(p => p.id !== pack.id), pack] })
+      await this.#save(current => ({ ...current, packs: [...current.packs.filter(p => p.id !== pack.id), pack] }))
     } else if (pack.hash !== previous.hash || pack.title !== previous.title || pack.version !== previous.version) {
-      await this.#save({ ...this.#index, packs: this.#index.packs.map(p => (p.id === pack.id ? pack : p)) })
+      await this.#save(current => ({ ...current, packs: current.packs.map(p => (p.id === pack.id ? pack : p)) }))
     }
     this.#recommended[pack.id] = recommended
     this.#characters[pack.id] = characters
@@ -891,21 +899,25 @@ export class LauncherCore {
         return { packageId: request.packageId, dataUrl: this.#covers[text(request.packageId, '包 ID', 200)] ?? null }
       case 'connection-save': {
         const connection = modelConnection(request.connection)
-        const exists = this.#index.connections.find(c => c.id === connection.id)
-        if (exists && (exists.endpoint !== connection.endpoint || exists.protocol !== connection.protocol))
-          this.#checkEmbeddingUse(connection.id)
-        await this.#save({
-          ...this.#index,
-          connections: exists
-            ? this.#index.connections.map(c => (c.id === connection.id ? connection : c))
-            : [...this.#index.connections, connection],
+        await this.#save(current => {
+          const exists = current.connections.find(c => c.id === connection.id)
+          if (exists && (exists.endpoint !== connection.endpoint || exists.protocol !== connection.protocol))
+            this.#checkEmbeddingUse(connection.id)
+          return {
+            ...current,
+            connections: exists
+              ? current.connections.map(c => (c.id === connection.id ? connection : c))
+              : [...current.connections, connection],
+          }
         })
         return this.snapshot()
       }
       case 'connection-remove': {
-        const id = this.#connection(request.connectionId).id
-        this.#checkEmbeddingUse(id)
-        await this.#save({ ...this.#index, connections: this.#index.connections.filter(c => c.id !== id) })
+        await this.#save(current => {
+          const id = this.#connection(request.connectionId).id
+          this.#checkEmbeddingUse(id)
+          return { ...current, connections: current.connections.filter(c => c.id !== id) }
+        })
         return this.snapshot()
       }
       case 'list-models': {
@@ -1139,7 +1151,7 @@ export class LauncherCore {
         try {
           const models = this.#newModels(undefined, pack.id)
           if (models) instance.models = models
-          await this.#save({ ...this.#index, instances: [...this.#index.instances, instance] })
+          await this.#save(current => ({ ...current, instances: [...current.instances, instance] }))
         } catch (error) {
           await rm(join(this.root, 'instances', imported.id), { recursive: true, force: true })
           throw error
@@ -1208,19 +1220,19 @@ export class LauncherCore {
         }
         const models = this.#newModels(undefined, pack.id)
         if (models) instance.models = models
-        await this.#save({ ...this.#index, instances: [...this.#index.instances, instance] })
+        await this.#save(current => ({ ...current, instances: [...current.instances, instance] }))
         return this.snapshot()
       }
       case 'story-select': {
         this.#idle()
         const instance = this.#instance(request.instanceId)
         if (!instance.storylines.some(l => l.id === request.storylineId)) throw new Error('故事线不存在。')
-        await this.#save({
-          ...this.#index,
-          instances: this.#index.instances.map(i =>
-            i === instance ? { ...i, currentStorylineId: String(request.storylineId) } : i,
+        await this.#save(current => ({
+          ...current,
+          instances: current.instances.map(i =>
+            i.id === instance.id ? { ...i, currentStorylineId: String(request.storylineId) } : i,
           ),
-        })
+        }))
         return this.snapshot()
       }
       case 'story-fork': {
@@ -1254,7 +1266,12 @@ export class LauncherCore {
         }
         const next = { ...instance, currentStorylineId: line.id, storylines: [...instance.storylines, line] }
         restoreStoryNode(source, nodeId, this.#storyDirectory(next), instance.packHash)
-        await this.#save({ ...this.#index, instances: this.#index.instances.map(i => (i === instance ? next : i)) })
+        await this.#save(current => ({
+          ...current,
+          instances: current.instances.map(i =>
+            i.id === instance.id ? { ...i, currentStorylineId: line.id, storylines: [...i.storylines, line] } : i,
+          ),
+        }))
         return this.snapshot()
       }
       case 'create': {
@@ -1274,7 +1291,7 @@ export class LauncherCore {
         }
         const models = this.#newModels(request.models, pack.id)
         if (models) instance.models = models
-        await this.#save({ ...this.#index, instances: [...this.#index.instances, instance] })
+        await this.#save(current => ({ ...current, instances: [...current.instances, instance] }))
         return this.snapshot()
       }
       case 'instance-remove': {
@@ -1282,7 +1299,7 @@ export class LauncherCore {
         const instance = this.#instance(request.instanceId)
         if (request.confirmed !== true) throw new Error('删除实例需要先确认。')
         // The index goes first: if removing files fails halfway, no listed instance points at a broken save.
-        await this.#save({ ...this.#index, instances: this.#index.instances.filter(i => i.id !== instance.id) })
+        await this.#save(current => ({ ...current, instances: current.instances.filter(i => i.id !== instance.id) }))
         if (instance.id in this.#presets.instances) {
           const { [instance.id]: _removed, ...rest } = this.#presets.instances
           await this.#presets.save(this.#presets.global, rest)
@@ -1294,10 +1311,10 @@ export class LauncherCore {
       case 'play-settings': {
         const pack = this.#index.packs.find(pack => pack.id === request.packageId)
         if (!pack) throw new Error('请先载入游戏包。')
-        await this.#save({
-          ...this.#index,
-          playSettings: { ...this.#index.playSettings, [pack.id]: playSettings(request.settings) },
-        })
+        await this.#save(current => ({
+          ...current,
+          playSettings: { ...current.playSettings, [pack.id]: playSettings(request.settings) },
+        }))
         return this.snapshot()
       }
       case 'preferences': {
@@ -1309,30 +1326,28 @@ export class LauncherCore {
           typeof request.largeText !== 'boolean'
         )
           throw new TypeError('外观设置无效。')
-        const hostPlugins =
+        const { memoryNone, largeText } = request
+        const plugins =
           request.hostPlugins === undefined
             ? undefined
-            : await checkedPluginConfig(
-                preserveHostPluginConsent(
-                  this.#index.preferences.hostPlugins ?? [],
-                  hostPluginSettings(request.hostPlugins),
-                ),
-              )
-        await this.#save({
-          ...this.#index,
+            : await checkedPluginConfig(hostPluginSettings(request.hostPlugins))
+        await this.#save(current => ({
+          ...current,
           preferences: {
-            ...this.#index.preferences,
+            ...current.preferences,
             ...(request.embeddings === undefined
               ? {}
-              : { embeddings: embeddingPreferences(request.embeddings, this.#index.connections) }),
+              : { embeddings: embeddingPreferences(request.embeddings, current.connections) }),
             theme: request.theme as 'system' | 'light' | 'dark',
-            ...(request.memoryNone === undefined ? {} : { memoryNone: request.memoryNone }),
-            largeText: request.largeText,
+            ...(memoryNone === undefined ? {} : { memoryNone }),
+            largeText,
             ...(request.reading === undefined ? {} : { reading: readingPreferences(request.reading) }),
             ...(request.audio === undefined ? {} : { audio: audioPreferences(request.audio) }),
-            ...(hostPlugins === undefined ? {} : { hostPlugins }),
+            ...(plugins === undefined
+              ? {}
+              : { hostPlugins: preserveHostPluginConsent(current.preferences.hostPlugins ?? [], plugins) }),
           },
-        })
+        }))
         await this.#readPluginManifests()
         return this.snapshot()
       }
@@ -1345,13 +1360,11 @@ export class LauncherCore {
       case 'settings': {
         if (request.largeText !== undefined && typeof request.largeText !== 'boolean')
           throw new TypeError('字体设置无效。')
-        await this.#save({
-          ...this.#index,
-          preferences: {
-            ...this.#index.preferences,
-            largeText: request.largeText === undefined ? this.#index.preferences.largeText : request.largeText,
-          },
-        })
+        const { largeText } = request
+        await this.#save(current => ({
+          ...current,
+          preferences: { ...current.preferences, largeText: largeText ?? current.preferences.largeText },
+        }))
         return this.snapshot()
       }
       case 'configure': {
@@ -1361,11 +1374,11 @@ export class LauncherCore {
           this.#index.connections,
           (this.#characters[instance.packageId] ?? []).map(c => c.id),
         )
-        await this.#save({
-          ...this.#index,
+        await this.#save(current => ({
+          ...current,
           lastModels: { decision: models.decision, ...(models.memory ? { memory: models.memory } : {}) },
-          instances: this.#index.instances.map(i => (i === instance ? { ...i, models } : i)),
-        })
+          instances: current.instances.map(i => (i.id === instance.id ? { ...i, models } : i)),
+        }))
         return this.snapshot()
       }
       case 'start': {
@@ -1407,10 +1420,12 @@ export class LauncherCore {
           if (preflight.kind === 'resume')
             throw new Error('这个实例创建于世界包修改之前，已有进度不能在改过的包上继续；请新建实例，或恢复原包。')
           instance = { ...instance, packHash: preflight.packHash, packageVersion: pack.version }
-          await this.#save({
-            ...this.#index,
-            instances: this.#index.instances.map(i => (i.id === instance.id ? instance : i)),
-          })
+          await this.#save(current => ({
+            ...current,
+            instances: current.instances.map(i =>
+              i.id === instance.id ? { ...i, packHash: instance.packHash, packageVersion: instance.packageVersion } : i,
+            ),
+          }))
         }
         this.#optionalPluginNote = await this.checkPackPlugins(pack.path)
         try {
@@ -1538,12 +1553,12 @@ export class LauncherCore {
               child.once('error', failed)
             },
           )
-          await this.#save({
-            ...this.#index,
-            instances: this.#index.instances.map(i =>
+          await this.#save(current => ({
+            ...current,
+            instances: current.instances.map(i =>
               i.id === instance.id ? { ...i, lastPlayedAt: new Date().toISOString() } : i,
             ),
-          })
+          }))
           child.on('message', value => void this.#stagePreferences(child, value))
           this.#active = {
             instanceId: instance.id,
@@ -1608,6 +1623,7 @@ export class LauncherCore {
     try {
       await this.stop()
     } finally {
+      await this.#writes
       await this.#closeEditorServers()
     }
   }
