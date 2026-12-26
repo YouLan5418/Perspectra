@@ -1,9 +1,10 @@
-import type {
-  RoundCountEvent,
-  StatusChange,
-  StatusEventData,
-  WorldEventDraft,
-  WorldJsonObject,
+import {
+  canonicalizeWorldJson,
+  type RoundCountEvent,
+  type StatusChange,
+  type StatusEventData,
+  type WorldEventDraft,
+  type WorldJsonObject,
 } from '@perspectra/sdk/contracts'
 import { currentCharacterLifecycle, type CompiledWorldManifest, type RulebookEvent } from '@perspectra/core/kernel'
 import type { PacingHistory, PacingInstance } from '@perspectra/sdk'
@@ -12,6 +13,12 @@ import { sceneEventObservations } from './activity-lifecycle.ts'
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('回合记录损坏')
   return value as Record<string, unknown>
+}
+
+function sameStatusValue(before: StatusChange['value'] | undefined, after: StatusChange['value']) {
+  if (before === after) return true
+  if (typeof before !== 'object' || before === null || typeof after !== 'object' || after === null) return false
+  return Buffer.from(canonicalizeWorldJson(before)).equals(canonicalizeWorldJson(after))
 }
 
 type Scope = Pick<PacingInstance, 'managedActivities' | 'progress'>
@@ -23,6 +30,7 @@ type Occurrence = { readonly seq: number; readonly key: string; readonly round: 
 export class PacingHistoryIndex {
   readonly #managed: ReadonlySet<string>
   readonly #statuses: ReadonlySet<string>
+  readonly #values = new Map<string, StatusChange['value']>()
   readonly #activities: ReadonlySet<string>
   readonly #fired: (Occurrence & { kind: 'activity' | 'beat' })[] = []
   readonly #transactions = new Map<string, number>()
@@ -77,8 +85,16 @@ export class PacingHistoryIndex {
       if (source.kind === 'round') this.#recordRound(seq, source.round as number)
       const round = this.#recorded + this.#transactions.size
       if (source.kind === 'beat') this.#fired.push({ seq, kind: 'beat', key: String(source.beatId), round })
-      if (source.kind !== 'initial' && data.changes.some(change => this.#statuses.has(change.key)))
-        this.#progress = round
+      if (!this.#statuses.size || !data.changes.length) return
+      // A committed status event exposes only the final value of each holder's key.
+      const writes = new Map<string, StatusChange['value']>()
+      for (const { holderId, key, value } of data.changes as readonly StatusChange[]) {
+        if (this.#statuses.has(key)) writes.set(JSON.stringify([holderId, key]), value)
+      }
+      for (const [slot, value] of writes) {
+        if (source.kind !== 'initial' && !sameStatusValue(this.#values.get(slot), value)) this.#progress = round
+        this.#values.set(slot, value)
+      }
     }
   }
 
@@ -86,6 +102,7 @@ export class PacingHistoryIndex {
     if (!this.#hash || events[this.#size - 1]?.eventHash !== this.#hash) {
       this.#recordRound(0, 0)
       this.#fired.length = 0
+      this.#values.clear()
       this.#size = 0
       this.#progress = 0
     }
