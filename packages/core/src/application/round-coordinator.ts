@@ -1,3 +1,4 @@
+import { SCHEDULABLE_AVAILABILITY_STATES } from './runtime-availability.ts'
 import { branchScope } from '../store/world-store.ts'
 import { inOrder, mountedWriter } from './logical-order.ts'
 import { hasDueEffects, settleDueEffects } from './world-round-execution.ts'
@@ -260,11 +261,14 @@ export class RoundCoordinator {
       () => this.#renewLease(),
     )
     for (const failure of result.failed) {
+      const state = this.options.availability.get(this.#address, failure.characterId)?.state
+      if (state === undefined || !SCHEDULABLE_AVAILABILITY_STATES.includes(state)) continue
       this.options.availability.set(
         this.#address,
         failure.characterId,
         'session_lag',
         `Cognitive Memory worker failed: ${failure.error}`,
+        state,
       )
     }
     return { completed: result.completed, failed: result.failed.length }
@@ -273,18 +277,7 @@ export class RoundCoordinator {
   submit(request: SubmitCoordinatedRoundRequest): Promise<PlayerRoundResult> {
     if (this.#closed) return Promise.reject(new Error('RoundCoordinator is closed'))
     const queued = this.#enqueue(request)
-    return this.#orderedRound(async () => {
-      const prior = this.options.inbox.readStatus(this.#address, { idempotencyKey: request.idempotencyKey })
-      if (prior?.status === 'failed') {
-        const fault = prior.result as WorldJsonObject
-        if (typeof fault.pluginId !== 'string' || typeof fault.operation !== 'string')
-          throw new TypeError('failed round diagnostic is malformed')
-        throw new PluginFaultError(fault.pluginId, fault.operation, fault.invalidResult === true)
-      }
-      const completed = this.options.inbox.readCompleted(this.#address, request.idempotencyKey)
-      if (completed !== undefined) return parsePlayerRoundResult(completed)
-      return this.#drainUntil(queued.inboxSeq, request.correlationId)
-    })
+    return this.#orderedRound(() => this.#drainUntil(queued.inboxSeq, request.idempotencyKey, request.correlationId))
   }
 
   accept(request: SubmitCoordinatedRoundRequest): RoundAcceptedResult {
@@ -389,8 +382,32 @@ export class RoundCoordinator {
     }
   }
 
-  async #drainUntil(targetSeq: number, correlationId: string): Promise<PlayerRoundResult> {
+  async #drainUntil(targetSeq: number, idempotencyKey: string, correlationId: string): Promise<PlayerRoundResult> {
     while (true) {
+      // Awaiting an earlier item may have let a cancellation settle this request.
+      const prior = this.options.inbox.readStatus(this.#address, { idempotencyKey })
+      if (prior?.status === 'cancelled' || prior?.status === 'failed') {
+        const fault = prior.result as WorldJsonObject
+        if (
+          prior.status === 'cancelled' ||
+          (typeof fault.failureId === 'string' && typeof fault.errorCode === 'string')
+        ) {
+          failWorld({
+            errorCode: 'INVALID_REQUEST',
+            category: 'admission',
+            retryable: false,
+            address: this.#address,
+            correlationId,
+            roundId: prior.roundId,
+            message: 'admitted Round is already ' + prior.status,
+          })
+        }
+        if (typeof fault.pluginId !== 'string' || typeof fault.operation !== 'string')
+          throw new TypeError('failed round diagnostic is malformed')
+        throw new PluginFaultError(fault.pluginId, fault.operation, fault.invalidResult === true)
+      }
+      if (prior?.status === 'committed')
+        return parsePlayerRoundResult(this.options.inbox.readCompleted(this.#address, idempotencyKey)!)
       this.#refreshLease()
       const claimed = this.options.inbox.claimNext(this.#address, this.options.ownerId, this.#lease.fencingToken)
       if (claimed === undefined) throw new Error(`Round Inbox lost admitted item ${targetSeq}`)

@@ -24,6 +24,11 @@ import { worldJsonText } from './sqlite.ts'
 import { foldEvents, isCommittedPrefix, eventReadScope, type EventReadPrefix } from './event-read-scope.ts'
 import { freezeEventValue, matchProjectionRead, type WorldStore } from './world-store.ts'
 
+/** The limit for persisted segments covers every legal publication, independent of current turn policy. */
+export function parseStoredExpressionSegments(value: unknown) {
+  return parseExpressionSegments(value, 16_000)
+}
+
 const CHARACTER_VIEW_EVENT_TYPES = [
   'action.rejected',
   'character.created',
@@ -143,7 +148,7 @@ function selfState(
           ...(typeof data.medium === 'string' ? { medium: data.medium } : {}),
           ...(typeof data.text === 'string' ? { text: data.text } : {}),
           ...(typeof data.narration === 'string' ? { narration: data.narration } : {}),
-          ...(data.segments === undefined ? {} : { segments: parseExpressionSegments(data.segments) }),
+          ...(data.segments === undefined ? {} : { segments: parseStoredExpressionSegments(data.segments) }),
         },
       })
     }

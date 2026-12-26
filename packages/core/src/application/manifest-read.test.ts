@@ -60,6 +60,36 @@ it('validates fresh JSON without re-encoding it, but fully checks any escaped va
   expect(readRuntimeManifest(store, address)).toStrictEqual(old)
 })
 
+it('requires the complete activation before a child may inherit its manifest', () => {
+  const { address, open } = fixture()
+  const store = open()
+  const head = store.head(address)
+  for (const cut of [0, 1, head.headSeq - 1]) {
+    const child = { ...address, branchId: contracts.brandId('branch:partial-' + cut, 'BranchId') }
+    expect(() => store.forkBranch(address, child, cut)).toThrow(/activation|transaction/)
+    expect(store.readManifest(child)).toBeUndefined()
+  }
+  expect(store.readEventsRange(address, 0, 1)).toHaveLength(1)
+})
+
+it('rejects an old child that inherits a manifest without its activation facts', () => {
+  const { address, worldPath, open } = fixture()
+  const store = open()
+  const child = { ...address, branchId: contracts.brandId('branch:legacy-cut', 'BranchId') }
+  store.forkBranch(address, child, store.head(address).headSeq)
+  const db = new DatabaseSync(worldPath)
+  try {
+    db.prepare('UPDATE branches SET fork_seq=0 WHERE address_key=?').run(contracts.worldAddressKey(child))
+    db.prepare("UPDATE heads SET head_seq=0,tick=0,event_hash='genesis' WHERE address_key=?").run(
+      contracts.worldAddressKey(child),
+    )
+  } finally {
+    db.close()
+  }
+  expect(store.readEvents(child)).toEqual([])
+  expect(() => store.verifyBranchIntegrity(child)).toThrow(/activation|transaction/)
+})
+
 it('follows inherited branch activation, reopening and missing-branch semantics', () => {
   const { address, open, worldPath } = fixture()
   const child = { ...address, branchId: contracts.brandId('branch:child', 'BranchId') }
@@ -97,6 +127,39 @@ it('preserves full durable JSON validation, runtime policy and registry failures
     expect(() => readRuntimeManifest(store, address)).toThrow(error)
   }
 })
+
+it.each(['replay', 'mount', 'audit', 'inherited', 'missing'] as const)(
+  'checks the stored manifest against its digest on %s',
+  async operation => {
+    const { app, address, open, worldPath } = fixture()
+    const store = open()
+    const target =
+      operation === 'inherited' ? { ...address, branchId: contracts.brandId('branch:inherited', 'BranchId') } : address
+    if (operation === 'inherited') store.forkBranch(address, target, store.head(address).headSeq)
+    const db = new DatabaseSync(worldPath)
+    try {
+      const { manifest, manifestHash } = store.readManifest(address)!
+      if (operation === 'missing') {
+        db.exec('PRAGMA foreign_keys=OFF')
+        expect(db.prepare('DELETE FROM world_manifests WHERE manifest_hash=?').run(manifestHash).changes).toBe(1)
+      } else {
+        const edited = structuredClone(manifest) as { characters: Array<{ name: string }> }
+        edited.characters[0]!.name = 'Edited name'
+        expect(
+          db
+            .prepare('UPDATE world_manifests SET manifest_json=? WHERE manifest_hash=?')
+            .run(JSON.stringify(edited), manifestHash).changes,
+        ).toBe(1)
+      }
+    } finally {
+      db.close()
+    }
+    const mismatch = { envelope: { errorCode: 'BUNDLE_HASH_MISMATCH' } }
+    if (operation === 'replay') expect(() => app.activate(frozenInteractionWorld())).toThrow(/manifest/i)
+    else if (operation === 'mount') await expect(app.head(address)).rejects.toMatchObject(mismatch)
+    else expect(() => store.verifyBranchIntegrity(target)).toThrow(/manifest/i)
+  },
+)
 
 it('does not reuse player authorization from a previous successful view or action list', async () => {
   const { app, address } = fixture()

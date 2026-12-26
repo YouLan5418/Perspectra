@@ -1,4 +1,6 @@
 import { reflectionPolicy } from '@perspectra/providers/mind'
+import { officialCharacterLoop } from '@perspectra/providers/character-loop'
+import { createCoreRulebookRegistry } from '@perspectra/core/kernel'
 import type { ExecutionSchedulerRound } from './scheduler-round.ts'
 import type { SchedulerRound, SchedulerResult } from '@perspectra/sdk'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -156,6 +158,159 @@ it('rejects a foreign application scope before mounting a world', async () => {
   cleanup.push(() => other.close())
   const scope = await other.createInstanceScope()
   await expect(app.createExecutionEngine({ scope, address })).rejects.toThrow('another application')
+})
+
+it.each(['disabled', 'offline', 'provisioning'] as const)(
+  'blocks %s participants before activation or model work',
+  async state => {
+    const { app, address, scope, request } = await fixture()
+    await app.admin.setCharacterAvailability(address, npc, state, 'manual')
+    const before = await app.head(address)
+    const decide = vi.fn(async () => ({ decision: 'publish', segments: [{ type: 'speech', text: '不应出现' }] }))
+    await app.withExecutionResources({ address, scope }, async ({ createTurn }) => {
+      const turn = createTurn({
+        loop: officialCharacterLoop,
+        rulebooks: createCoreRulebookRegistry({ interactionPackages: [basicInteractionPackage] }),
+        decide,
+      })
+      expect.soft(await turn.run(npc)).toMatchObject({ status: 'inactive', calls: 0, publicationCommitted: false })
+      const run = vi.fn(async () => turn.run(npc))
+      const cycle = request.openCycle()
+      expect.soft(await cycle.control.activate(npc, run)).toMatchObject({ status: 'inactive', calls: 0 })
+      await cycle.complete()
+      expect(run).not.toHaveBeenCalled()
+      expect(request.snapshot().usedActivations).toBe(0)
+    })
+    expect(decide).not.toHaveBeenCalled()
+    expect(await app.head(address)).toEqual(before)
+  },
+)
+
+it('respects an administrator disabling a character while the model is deciding, then allows explicit reactivation', async () => {
+  const { app, address, scope } = await fixture()
+  const before = await app.head(address)
+  await app.withExecutionResources({ address, scope }, async ({ createTurn }) => {
+    const decide = vi
+      .fn(async () => ({ decision: 'publish', segments: [{ type: 'speech', text: '再次尝试' }] }))
+      .mockImplementationOnce(async () => {
+        await app.admin.setCharacterAvailability(address, npc, 'disabled', 'manual')
+        await app.yieldWriter(address)
+        return { decision: 'publish', segments: [{ type: 'speech', text: '禁止发布' }] }
+      })
+    const turn = createTurn({
+      loop: officialCharacterLoop,
+      rulebooks: createCoreRulebookRegistry({ interactionPackages: [basicInteractionPackage] }),
+      decide,
+    })
+    expect(await turn.run(npc)).toMatchObject({ status: 'inactive', publicationCommitted: false })
+    expect(await app.head(address)).toEqual(before)
+    await app.admin.setCharacterAvailability(address, npc, 'ready', null)
+    await app.yieldWriter(address)
+    expect(await turn.run(npc)).toMatchObject({ status: 'published', publicationCommitted: true })
+  })
+})
+
+it.each(['scene', 'opportunity'] as const)(
+  'enforces the %s roster at both custom scheduler entry points',
+  async phase => {
+    const { app, address, scope, request } = await fixture()
+    const other = brandId('character:bob', 'CharacterId')
+    const run = vi.fn(async () => ({
+      status: 'abstained' as const,
+      calls: 0,
+      controlledCommitted: false,
+      publicationCommitted: false,
+    }))
+    const options = { stimulusSeqs: [], maxCalls: 1 as const, signal: request.signal }
+    await app.withExecutionResources({ address, scope }, async ({ store }) => {
+      const round = createSchedulerRound({
+        store,
+        address,
+        phase,
+        turn: { run },
+        characterIds: [npc],
+        afterSeq: 0,
+        signal: request.signal,
+        allowConcurrent: false,
+        limits: { maximumWaves: 2, maximumNpcCalls: 4, maximumCallsPerCharacter: 2 },
+        world: {
+          readEvents: () => [],
+          characterObservations: () => [],
+          head: () => store.head(address),
+          eventTicks: () => [],
+          authorizedSources: () => [],
+        },
+      })
+      expect.soft(() => round.validateTurn(other, options)).toThrow(/round/)
+      await expect(round.turn(other, options)).rejects.toThrow(/round/)
+      expect(run).not.toHaveBeenCalled()
+      await round.turn(npc, options)
+      expect(run).toHaveBeenCalledOnce()
+    })
+  },
+)
+
+it('retains an explicit administrative block through failed and successful cognitive catch-up', async () => {
+  const { app: initial, root, address } = await fixture()
+  await initial.admin.setCharacterAvailability(address, npc, 'disabled', 'manual')
+  await initial.close()
+  let failing = false
+  const app = new WorldApplication({
+    worldPath: join(root, 'world.sqlite'),
+    sessionPath: join(root, 'session.sqlite'),
+    memoryPath: join(root, 'memory.sqlite'),
+    interactionPackages: [basicInteractionPackage],
+    faultInjector: {
+      hit(point) {
+        if (failing && point === 'memory.after-catchup-commit') throw new Error('temporary memory failure')
+      },
+    },
+  })
+  cleanup.push(() => app.close())
+  await app.head(address)
+  const store = new WorldStore(join(root, 'world.sqlite'))
+  cleanup.push(async () => store.close())
+  failing = true
+  await app.submitText(address, {
+    text: '检查记忆',
+    principalId: 'principal:player',
+    idempotencyKey: 'memory',
+    correlationId: 'memory',
+  })
+  expect(store.readCognitiveJobs(address).length).toBeGreaterThan(0)
+  expect(await app.read.characterAvailability(address, npc)).toMatchObject({ state: 'disabled', reason: 'manual' })
+  failing = false
+  await app.yieldWriter(address)
+  await app.deliver(address, 'retry')
+  expect(store.readCognitiveJobs(address)).toHaveLength(0)
+  expect(await app.read.characterAvailability(address, npc)).toMatchObject({ state: 'disabled', reason: 'manual' })
+})
+
+it('rechecks the current mount when an execution engine spans maintenance and explicit reactivation', async () => {
+  const { app, address, engine, scope } = await fixture()
+  await app.admin.enterMaintenance(address, 'checkpoint', 'maint')
+  await app.admin.exitMaintenance(address, 'done', 'resume')
+  const run = vi.fn(async () => ({
+    status: 'abstained' as const,
+    calls: 0,
+    publicationCommitted: false,
+    controlledCommitted: false,
+  }))
+  for (const state of ['offline', 'ready'] as const) {
+    await app.admin.setCharacterAvailability(address, npc, state, null)
+    await app.withExecutionResources({ address, scope }, async () => {
+      const request = engine.beginRequest()
+      const cycle = request.openCycle()
+      try {
+        expect((await cycle.control.activate(npc, run)).status).toBe(state === 'ready' ? 'abstained' : 'inactive')
+        expect(request.snapshot().usedActivations).toBe(state === 'ready' ? 1 : 0)
+      } finally {
+        await cycle.complete()
+        request.close()
+      }
+    })
+  }
+  expect(run).toHaveBeenCalledOnce()
 })
 
 it('drives real bound CharacterTurns with an installed scheduler through the public headless cycle entry', async () => {

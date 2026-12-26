@@ -557,6 +557,8 @@ export function openWorldDatabase(path: string): DatabaseSync {
     ACTIVE_INPUT_INDEX +
       `
     CREATE INDEX IF NOT EXISTS round_inbox_active ON round_inbox(address_key,inbox_seq) WHERE status IN ('pending','claimed');
+    CREATE INDEX IF NOT EXISTS outbox_unsettled_session ON outbox(session_id,session_delivery_seq)
+      WHERE session_delivery_seq IS NOT NULL AND delivery_status IN ('pending','inflight','dead_letter');
   `,
   )
   return db

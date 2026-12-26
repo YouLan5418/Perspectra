@@ -66,25 +66,50 @@ describe('SessionOutboxWorker', () => {
     const path = paths('branch-scope')
     const other = { ...address(), branchId: brandId('branch:other', 'BranchId') }
     await seed(path.world, [{ id: 'delivery:main', session: 'session:shared', critical: true }])
-    await seed(path.world, [{ id: 'delivery:other', session: 'session:shared', critical: true }], other)
-    const outbox = new WorldOutbox(path.world)
-    const failing: SessionDeliveryPort = {
-      appendIfAbsent: async () => {
-        throw new Error('main unavailable')
-      },
-    }
-    const mainWorker = new SessionOutboxWorker(outbox, failing, address(), 1)
-    await expect(mainWorker.runOnce('branch:main-failure')).resolves.toEqual({
-      status: 'dead_letter',
-      deliveryId: 'delivery:main',
-    })
-    expect(outbox.deadLetters(other)).toEqual([])
-    expect(outbox.claimNext(other)).toMatchObject({ address: other, deliveryId: 'delivery:other' })
-    expect(outbox.deadLetters(address())).toMatchObject([{ deliveryId: 'delivery:main' }])
-    expect(() => outbox.retryDeadLetter(other, brandId('delivery:main', 'DeliveryId'), 'wrong-branch')).toThrow(
-      'for this branch',
+    await seed(
+      path.world,
+      [
+        { id: 'delivery:other', session: 'session:shared', critical: true },
+        { id: 'delivery:other-local', session: 'session:local', critical: true },
+      ],
+      other,
     )
-    outbox.close()
+    const outbox = new WorldOutbox(path.world)
+    const session = new SessionDeliveryAdapter(path.session)
+    try {
+      const failing: SessionDeliveryPort = {
+        appendIfAbsent: async () => {
+          throw new Error('main unavailable')
+        },
+      }
+      const mainWorker = new SessionOutboxWorker(outbox, failing, address(), 1)
+      await expect(mainWorker.runOnce('branch:main-failure')).resolves.toEqual({
+        status: 'dead_letter',
+        deliveryId: 'delivery:main',
+      })
+      expect(outbox.deadLetters(other)).toEqual([])
+      // Only this Session must wait for its missing sequence. Another Session can still progress.
+      const otherWorker = new SessionOutboxWorker(outbox, session, other)
+      await expect(otherWorker.runOnce()).resolves.toEqual({ status: 'delivered', deliveryId: 'delivery:other-local' })
+      expect(outbox.claimNext(other)).toBeUndefined()
+      expect(outbox.deadLetters(address())).toMatchObject([{ deliveryId: 'delivery:main' }])
+      expect(() => outbox.retryDeadLetter(other, brandId('delivery:main', 'DeliveryId'), 'wrong-branch')).toThrow(
+        'for this branch',
+      )
+      outbox.retryDeadLetter(address(), brandId('delivery:main', 'DeliveryId'), 'retry')
+      await expect(new SessionOutboxWorker(outbox, session, address()).runOnce()).resolves.toEqual({
+        status: 'delivered',
+        deliveryId: 'delivery:main',
+      })
+      const claimed = outbox.claimNext(other)!
+      expect(claimed).toMatchObject({ address: other, deliveryId: 'delivery:other', sessionDeliverySeq: 2 })
+      await session.appendIfAbsent({ ...claimed, observationEvent: claimed.payload, correlationId: 'other' })
+      await outbox.recordDelivered(claimed)
+      expect(session.cursor(brandId('session:shared', 'SessionId'))).toBe(2)
+    } finally {
+      session.close()
+      outbox.close()
+    }
   })
 
   it('delivers FIFO per Session, records receipts, and runs Sessions independently', async () => {
@@ -108,6 +133,31 @@ describe('SessionOutboxWorker', () => {
     session.close()
     outbox.close()
   })
+
+  it.each(['audit', 'claim'] as const)(
+    'checks a well-formed payload replacement before %s without advancing delivery',
+    async operation => {
+      const path = paths('payload-' + operation)
+      await seed(path.world, [{ id: 'delivery:changed', session: 'session:changed', critical: true }])
+      const outbox = new WorldOutbox(path.world)
+      const store = new WorldStore(path.world)
+      const db = new DatabaseSync(path.world)
+      try {
+        db.prepare('UPDATE outbox SET payload_json=?').run(JSON.stringify({ delivery: 'wrong' }))
+        expect(() =>
+          operation === 'audit' ? store.verifyBranchIntegrity(address()) : outbox.claimNext(address()),
+        ).toThrow(/payload/i)
+        expect(db.prepare('SELECT session_delivery_seq,delivery_status,attempt_count FROM outbox').get()).toMatchObject(
+          { session_delivery_seq: null, delivery_status: 'pending', attempt_count: 0 },
+        )
+        expect(db.prepare('SELECT count(*) AS n FROM outbox_session_counters').get()?.n).toBe(0)
+      } finally {
+        db.close()
+        store.close()
+        outbox.close()
+      }
+    },
+  )
 
   it('verifies Outbox payload and receipt authority for recovery', async () => {
     const path = paths('delivery-ledger')

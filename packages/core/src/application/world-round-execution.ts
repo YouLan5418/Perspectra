@@ -1,6 +1,7 @@
 import {
   brandId,
   deterministicId,
+  hashWorldJson,
   type OutboxDraft,
   type RulebookEvent,
   type StoredRoundAuthority,
@@ -357,10 +358,11 @@ async function commitWorldRound(
     }
     validateWorldRoundEffects(snapshot, effects, input.actorId)
     const roundId = brandId(owner, 'InteractionRoundId')
-    await store.commitRound(
+    const transactionId = brandId(owner, 'TransactionId')
+    const commit = store.commitRound(
       {
         address,
-        transactionId: brandId(owner, 'TransactionId'),
+        transactionId,
         roundId,
         expectedHeadSeq: head.headSeq,
         expectedTick: head.tick,
@@ -393,6 +395,23 @@ async function commitWorldRound(
       effects.externalSettlement,
       clock ? clockCommit : typeof internal === 'object' ? internal.permission : internal,
     )
+    try {
+      await commit
+    } catch (error) {
+      // Only an exact local claim can return its original token after losing the commit acknowledgement.
+      // Never retry the transaction, and never apply this recovery to an external dispatch.
+      if (internal !== deferredCommit || effects.authority.op !== 'claim') throw error
+      const entry = store.committedRound(address, transactionId)?.events[0]
+      if (
+        !entry ||
+        entry.seq !== head.headSeq + 1 ||
+        entry.previousHash !== head.eventHash ||
+        entry.eventType !== deferredEvent ||
+        entry.eventVersion !== effects.events[0]!.eventVersion ||
+        hashWorldJson('deferred-claim', entry.data) !== hashWorldJson('deferred-claim', effects.events[0]!.data)
+      )
+        throw error
+    }
     return { afterSeq: head.headSeq }
   } finally {
     leases.release(address, owner, lease.fencingToken)

@@ -176,6 +176,79 @@ describe('BranchQuarantineService', () => {
     store.close()
   })
 
+  it('scopes reused diagnostic ids by branch and recovery lifetime without accepting a changed open diagnostic', () => {
+    const { path, address } = fixture()
+    const sibling = { ...address, branchId: brandId('branch:sibling', 'BranchId') }
+    const store = new WorldStore(path)
+    const inbox = new RoundInbox(path, () => 1000)
+    const admin = new BranchAdministration(path)
+    let now = 1000
+    const quarantine = new BranchQuarantineService(path, () => ++now)
+    const isolate = (branch: WorldAddress, message: string) =>
+      quarantine.quarantine({
+        address: branch,
+        error: integrityError(branch, message),
+        source: 'same-operation',
+      })
+    try {
+      store.createBranch(address)
+      store.createBranch(sibling)
+      const first = isolate(address, 'initial')
+      inbox.enqueue(
+        {
+          address: sibling,
+          idempotencyKey: 'peer',
+          principalId: 'principal:player',
+          input: { actionType: 'speak', parameters: { text: 'peer' } },
+          correlationId: 'peer',
+        },
+        4,
+      )
+      const peer = isolate(sibling, 'different world')
+      expect(peer.failureId).not.toBe(first.failureId)
+      expect(inbox.readStatus(sibling, { idempotencyKey: 'peer' })).toMatchObject({
+        status: 'failed',
+        result: { failureId: peer.failureId },
+      })
+      expect(admin.readAudit(sibling)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            operation: 'branch.quarantined',
+            details: expect.objectContaining({ failureId: peer.failureId }),
+          }),
+        ]),
+      )
+      expect(isolate(sibling, 'different world')).toMatchObject({
+        status: 'already_quarantined',
+        failureId: peer.failureId,
+      })
+      expect(() => isolate(sibling, 'changed while open')).toThrow('another ErrorEnvelope')
+      expect(quarantine.explain(sibling)).toMatchObject({
+        runtimePhase: 'quarantined',
+        failures: [{ failureId: peer.failureId, status: 'open' }],
+      })
+      quarantine.recover(address, 'verified', () => ({ verified: true }))
+      const later = isolate(address, 'new occurrence')
+      expect(later.failureId).not.toBe(first.failureId)
+      expect(isolate(address, 'new occurrence')).toMatchObject({
+        status: 'already_quarantined',
+        failureId: later.failureId,
+      })
+      expect(quarantine.explain(address).failures).toMatchObject([
+        { failureId: first.failureId, status: 'recovered', recoveryCorrelationId: 'verified' },
+        { failureId: later.failureId, status: 'open' },
+      ])
+      expect(quarantine.explain(sibling).failures).toMatchObject([{ failureId: peer.failureId, status: 'open' }])
+      quarantine.recover(sibling, 'peer-only', () => ({ verified: true }))
+      expect(quarantine.explain(address).runtimePhase).toBe('quarantined')
+    } finally {
+      admin.close()
+      inbox.close()
+      quarantine.close()
+      store.close()
+    }
+  })
+
   it('only reopens through maintenance after validation and remains quarantined after failure', () => {
     const { path, address } = fixture()
     const store = new WorldStore(path)
@@ -223,14 +296,22 @@ describe('BranchQuarantineService', () => {
     ).toMatchObject({
       status: 'quarantined',
     })
-    expect(quarantine.explain(address)).toMatchObject({
-      runtimePhase: 'quarantined',
-      failures: [{ status: 'open' }, { status: 'recovered' }],
-    })
-    administration.close()
-
-    quarantine.close()
-    store.close()
+    try {
+      const again = quarantine.explain(address)
+      expect(again).toMatchObject({
+        runtimePhase: 'quarantined',
+        failures: [
+          { status: 'recovered', recoveryCorrelationId: 'recover:verified' },
+          { status: 'recovered', recoveryCorrelationId: 'recover:verified' },
+          { status: 'open', error: { errorCode: 'BUNDLE_HASH_MISMATCH' } },
+        ],
+      })
+      expect(again.failures[0]!.failureId).not.toBe(again.failures[2]!.failureId)
+    } finally {
+      administration.close()
+      quarantine.close()
+      store.close()
+    }
   })
 
   it('restores the pre-quarantine admission intent and supports legacy maintenance without an audit hint', () => {
@@ -372,6 +453,73 @@ describe('BranchQuarantineService', () => {
     expect(faulting.explain(address).failures).toHaveLength(failureCount)
     faulting.close()
     store.close()
+  })
+
+  it.each(['quarantine-recovery.after-maintenance-commit', 'quarantine-recovery.before-commit'] as const)(
+    'requires verified recovery after %s, while retaining normal maintenance for a healthy branch',
+    point => {
+      const { path, address } = fixture()
+      const store = new WorldStore(path)
+      const admin = new BranchAdministration(path)
+      const quarantine = new BranchQuarantineService(path)
+      const faulting = new BranchQuarantineService(path, Date.now, new ThrowingFaultInjector(point))
+      const inbox = new RoundInbox(path)
+      const enqueue = () =>
+        inbox.enqueue(
+          {
+            address,
+            idempotencyKey: 'after',
+            principalId: 'principal:player',
+            input: { actionType: 'wait' },
+            correlationId: 'admit',
+          },
+          4,
+        )
+      try {
+        store.createBranch(address)
+        quarantine.quarantine({ address, error: integrityError(address), source: 'recovery:setup' })
+        expect(() => faulting.recover(address, 'interrupted', () => ({ verified: true }))).toThrow('simulated fault')
+        const held = admin.status(address)
+        expect(held).toMatchObject({ runtimePhase: 'maintenance', admissionState: 'draining', runtimeEpoch: 0 })
+        expect(() => admin.exitMaintenance(address, 'ordinary exit', 'skip')).toThrow(/quarantine/)
+        expect(admin.status(address)).toEqual(held)
+        expect(quarantine.explain(address).failures).toMatchObject([{ status: 'open' }])
+        expect(enqueue).toThrow('maintenance')
+        expect(quarantine.recover(address, 'verified', () => ({ verified: true }))).toMatchObject({ runtimeEpoch: 1 })
+        expect(quarantine.explain(address).failures).toMatchObject([{ status: 'recovered' }])
+        admin.setAdmission(address, 'draining', 'backup', 'drain')
+        admin.enterMaintenance(address, 'backup', 'begin')
+        expect(admin.exitMaintenance(address, 'backup complete', 'end')).toMatchObject({ runtimeEpoch: 2 })
+        expect(enqueue()).toMatchObject({ status: 'enqueued' })
+      } finally {
+        inbox.close()
+        faulting.close()
+        quarantine.close()
+        admin.close()
+        store.close()
+      }
+    },
+  )
+
+  it('does not accept ordinary maintenance as a pending quarantine recovery', () => {
+    const { path, address } = fixture()
+    const store = new WorldStore(path)
+    const admin = new BranchAdministration(path)
+    const quarantine = new BranchQuarantineService(path)
+    try {
+      store.createBranch(address)
+      admin.setAdmission(address, 'draining', 'upgrade', 'drain')
+      const held = admin.enterMaintenance(address, 'upgrade', 'begin')
+      expect(() => quarantine.recover(address, 'wrong recovery', () => ({ verified: true }))).toThrow(
+        'requires a quarantined branch',
+      )
+      expect(admin.status(address)).toEqual(held)
+      expect(admin.exitMaintenance(address, 'upgrade complete', 'end')).toMatchObject({ runtimeEpoch: 1 })
+    } finally {
+      quarantine.close()
+      admin.close()
+      store.close()
+    }
   })
 
   it.each([

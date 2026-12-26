@@ -30,6 +30,14 @@ export const SCHEDULABLE_AVAILABILITY_STATES: readonly RuntimeAvailabilityState[
   ...PROVIDER_QUALITY_AVAILABILITY_STATES,
 ]
 
+/** Low-level turns can run before the first Application mount initializes the availability table. */
+export function canActivateCharacter(
+  state: RuntimeAvailabilityState | undefined,
+  initial: RuntimeAvailabilityState,
+): boolean {
+  return SCHEDULABLE_AVAILABILITY_STATES.includes(state ?? initial)
+}
+
 /**
  * Whether any path may attempt this participant without an extra backoff signal: `ready`, plus the states
  * whose cause clears on its own. Paths that cannot consult the Provider quality backoff use only this rule,

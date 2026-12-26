@@ -261,7 +261,14 @@ describe('World schema v22', () => {
     expect(raw.prepare("SELECT sql FROM sqlite_schema WHERE name='round_inbox_active'").get()?.sql).toBe(
       "CREATE INDEX round_inbox_active ON round_inbox(address_key,inbox_seq) WHERE status IN ('pending','claimed')",
     )
+    expect(raw.prepare("SELECT sql FROM sqlite_schema WHERE name='outbox_unsettled_session'").get()?.sql).toBe(
+      "CREATE INDEX outbox_unsettled_session ON outbox(session_id,session_delivery_seq)\n      WHERE session_delivery_seq IS NOT NULL AND delivery_status IN ('pending','inflight','dead_letter')",
+    )
     for (const [sql, index] of [
+      [
+        "SELECT 1 FROM outbox WHERE session_id=? AND session_delivery_seq IS NOT NULL AND delivery_status IN ('pending','inflight','dead_letter')",
+        'outbox_unsettled_session',
+      ],
       [
         "SELECT 1 FROM round_inbox INDEXED BY round_inbox_active WHERE address_key=? AND status IN ('pending','claimed') ORDER BY inbox_seq LIMIT 1",
         'round_inbox_active',
@@ -295,6 +302,7 @@ describe('World schema v22', () => {
           row =>
             row.name !== 'player_input_jobs_active' &&
             row.name !== 'round_inbox_active' &&
+            row.name !== 'outbox_unsettled_session' &&
             !String(row.name).startsWith('external_action_'),
         ),
       ),
@@ -311,6 +319,7 @@ describe('World schema v22', () => {
       PRAGMA application_id = ${WORLD_APPLICATION_ID};
       PRAGMA user_version = 15;
       CREATE TABLE round_inbox(address_key TEXT NOT NULL, inbox_seq INTEGER NOT NULL,status TEXT NOT NULL,PRIMARY KEY(address_key,inbox_seq)) STRICT;
+      CREATE TABLE outbox(session_id TEXT NOT NULL,session_delivery_seq INTEGER,delivery_status TEXT NOT NULL) STRICT;
       CREATE TABLE branches(address_key TEXT PRIMARY KEY) STRICT;
       CREATE TABLE round_commits(
         transaction_id TEXT PRIMARY KEY,
@@ -1319,6 +1328,105 @@ describe('WorldStore and temporal projections', () => {
     recovered.close()
   })
 
+  it('rejects writable cuts inside a reward transaction, preserving read-only historical prefixes', async () => {
+    const store = new WorldStore(database('transaction-cut.sqlite'))
+    const parent = fixtureAddress('parent')
+    try {
+      store.createBranch(parent)
+      const seed = fixtureCommitRequest(parent)
+      await store.commitRound({ ...seed, outbox: [] })
+      const grant = async (address: WorldAddress, key: string) => {
+        if (store.readEvents(address).some(event => event.eventType === 'reward.claimed')) return false
+        const head = store.head(address)
+        await store.commitRound({
+          ...seed,
+          address,
+          expectedHeadSeq: head.headSeq,
+          expectedTick: head.tick,
+          nextTick: head.tick + 1,
+          transactionId: brandId(key, 'TransactionId'),
+          roundId: brandId(key, 'InteractionRoundId'),
+          outbox: [],
+          events: [
+            { eventType: 'reward.granted', eventVersion: 1, data: { points: 1 } },
+            { eventType: 'reward.claimed', eventVersion: 1, data: { id: 'once' } },
+            { eventType: 'world.tick-advanced', eventVersion: 1, data: { tick: head.tick + 1 } },
+          ],
+          authority: { source: 'fixture', id: 'once' },
+        })
+        return true
+      }
+      expect(await grant(parent, 'reward')).toBe(true)
+      expect(store.readEventsRange(parent, 1, 2).map(event => event.eventType)).toEqual(['reward.granted'])
+      for (const cut of [2, 3]) {
+        const child = fixtureAddress('partial-' + cut)
+        expect(() => store.forkBranch(parent, child, cut)).toThrow(/transaction/)
+        expect(() => store.head(child)).toThrow()
+      }
+      for (const cut of [1, 4]) {
+        const child = fixtureAddress('valid-' + cut)
+        store.forkBranch(parent, child, cut)
+        expect(await grant(child, 'retry-' + cut)).toBe(cut === 1)
+        expect(store.readEvents(child).filter(event => event.eventType === 'reward.granted')).toHaveLength(1)
+        expect(store.verifyBranchIntegrity(child).headSeq).toBe(4)
+      }
+    } finally {
+      store.close()
+    }
+  })
+
+  it('detects an inherited partial transaction in an old save without losing its read-only prefix', async () => {
+    const file = database('legacy-cut.sqlite')
+    const parent = fixtureAddress('parent')
+    const child = fixtureAddress('child')
+    const setup = new WorldStore(file)
+    try {
+      setup.createBranch(parent)
+      await setup.commitRound({
+        ...fixtureCommitRequest(parent),
+        outbox: [],
+        events: [
+          { eventType: 'reward.granted', eventVersion: 1, data: { points: 1 } },
+          { eventType: 'reward.claimed', eventVersion: 1, data: { id: 'once' } },
+        ],
+      })
+      setup.forkBranch(parent, child, 2)
+      const first = setup.readEvents(parent, 1)[0]!
+      const raw = new DatabaseSync(file)
+      try {
+        raw.prepare('UPDATE branches SET fork_seq=1 WHERE address_key=?').run(worldAddressKey(child))
+        raw
+          .prepare('UPDATE heads SET head_seq=1,event_hash=? WHERE address_key=?')
+          .run(first.eventHash, worldAddressKey(child))
+      } finally {
+        raw.close()
+      }
+    } finally {
+      setup.close()
+    }
+    const reopened = new WorldStore(file)
+    try {
+      expect(reopened.readEvents(child).map(row => row.eventType)).toEqual(['reward.granted'])
+      expect(() => reopened.verifyBranchIntegrity(child)).toThrow(/transaction/)
+      expect(reopened.verifyBranchIntegrity(parent).headSeq).toBe(2)
+      await expect(
+        reopened.commitRound({
+          ...fixtureCommitRequest(child),
+          transactionId: brandId('transaction:second-grant', 'TransactionId'),
+          roundId: brandId('round:second-grant', 'InteractionRoundId'),
+          events: [{ eventType: 'reward.granted', eventVersion: 1, data: { points: 1 } }],
+          expectedHeadSeq: 1,
+          expectedTick: 1,
+          nextTick: 2,
+          outbox: [],
+        }),
+      ).rejects.toThrow(/transaction/)
+      expect(reopened.head(child).headSeq).toBe(1)
+    } finally {
+      reopened.close()
+    }
+  })
+
   it('rebuilds a child at forkSeq without parent future canaries', async () => {
     const store = new WorldStore(database('fork.sqlite'))
     const parent = fixtureAddress('parent')
@@ -1426,7 +1534,7 @@ describe('WorldStore and temporal projections', () => {
       await append(root, 'ticks-root-future-1')
       await append(root, 'ticks-root-future-2')
       await append(child, 'ticks-child-local', 2)
-      store.forkBranch(child, grandchild, 3)
+      store.forkBranch(child, grandchild, 4)
       await append(child, 'ticks-child-future')
       await append(grandchild, 'ticks-grandchild-local')
       expect(store.readEventTicks(child, 4)).toEqual([
@@ -1435,20 +1543,22 @@ describe('WorldStore and temporal projections', () => {
         { seq: 3, tick: 2 },
         { seq: 4, tick: 2 },
       ])
-      expect(store.readEventTicks(grandchild, 4)).toEqual([
+      expect(store.readEventTicks(grandchild, 5)).toEqual([
         { seq: 1, tick: 1 },
         { seq: 2, tick: 1 },
         { seq: 3, tick: 2 },
-        { seq: 4, tick: 3 },
+        { seq: 4, tick: 2 },
+        { seq: 5, tick: 3 },
       ])
       expect(store.readEventTicks(grandchild, 2)).toEqual([
         { seq: 1, tick: 1 },
         { seq: 2, tick: 1 },
       ])
-      expect(store.readEventTicks(grandchild, 4)).toEqual(
-        store.readEvents(grandchild, 4).map(({ seq, tick }) => ({ seq, tick })),
-      )
-      for (const prefix of [-1, 0.5, 5]) expect(() => store.readEventTicks(grandchild, prefix)).toThrow(RangeError)
+      for (const prefix of [3, 4, 5])
+        expect(store.readEventTicks(grandchild, prefix)).toEqual(
+          store.readEvents(grandchild, prefix).map(({ seq, tick }) => ({ seq, tick })),
+        )
+      for (const prefix of [-1, 0.5, 6]) expect(() => store.readEventTicks(grandchild, prefix)).toThrow(RangeError)
     } finally {
       store.close()
     }

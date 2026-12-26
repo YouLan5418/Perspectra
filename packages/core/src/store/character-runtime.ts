@@ -65,6 +65,8 @@ export class CharacterRuntimeAvailabilityService {
     characterId: CharacterId,
     state: RuntimeAvailabilityState,
     reason: string | null,
+    // A derived status must not overwrite a concurrent administrator decision.
+    expectedState?: RuntimeAvailabilityState,
   ): CharacterRuntimeAvailability {
     if (!STATES.has(state)) throw new TypeError('invalid Runtime Availability state')
     if (reason !== null && (reason.length === 0 || reason.trim() !== reason))
@@ -76,9 +78,20 @@ export class CharacterRuntimeAvailabilityService {
       UPDATE character_runtime_availability
       SET state = ?, reason = ?, changed_at_ms = ?, revision = revision + 1
       WHERE address_key = ? AND character_id = ? AND (state <> ? OR reason IS NOT ?)
+        AND (? IS NULL OR state = ?)
     `,
       )
-      .run(state, reason, changedAtMs, worldAddressKey(address), characterId, state, reason)
+      .run(
+        state,
+        reason,
+        changedAtMs,
+        worldAddressKey(address),
+        characterId,
+        state,
+        reason,
+        expectedState ?? null,
+        expectedState ?? null,
+      )
     if (result.changes === 1) return { address, characterId, state, reason, changedAtMs }
     const current = this.get(address, characterId)
     if (current === undefined) throw new Error(`runtime availability is not initialized for ${characterId}`)

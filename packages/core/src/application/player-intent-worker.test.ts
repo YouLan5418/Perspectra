@@ -8,11 +8,12 @@ import { brandId, hashWorldJson } from '@perspectra/sdk/contracts'
 import { PlayerIntentCallStore } from '@perspectra/core/agents'
 import { PlayerIntentWorker, type PlayerIntentWorkerOptions } from './player-intent-worker.ts'
 import { preparePlayerIntent } from './player-intent-preparation.ts'
+import { WorldApplication } from './world-application.ts'
 import { FrozenInteractionRulebook, createCoreRulebookRegistry, WorldBootstrap } from '@perspectra/core/kernel'
 import { frozenIntentWorld } from '../../../../tests/fixtures/player-intent-world.ts'
 import { basicInteractionPackage } from '../../../../tests/fixtures/frozen-interaction-world.ts'
 
-function fixture() {
+function fixture(principal = 'p') {
   const root = mkdtempSync(join(tmpdir(), 'intent-worker-'))
   const worldPath = join(root, 'world.sqlite')
   const contextPath = join(root, 'context.sqlite')
@@ -24,7 +25,7 @@ function fixture() {
   const jobs = new PlayerInputJobs(worldPath)
   const leases = new WriterLeaseService(worldPath)
   const lease = leases.acquire(address, 'worker', 1000)
-  const job = jobs.receive(address, 'p', 'input', { text: 'hi' }, 2)
+  const job = jobs.receive(address, principal, 'input', { text: 'hi' }, 2)
   const options: PlayerIntentWorkerOptions = {
     worldPath,
     contextPath,
@@ -65,6 +66,7 @@ function fixture() {
     job,
     lease,
     options,
+    release: () => leases.release(address, lease.ownerId, lease.fencingToken),
     close() {
       jobs.close()
       leases.close()
@@ -130,6 +132,58 @@ it.each([
     s.close()
   }
 })
+
+it.each([false, true])(
+  'recovers old work without a configured interpreter, preserving dispatch uncertainty (started=%s)',
+  async started => {
+    const s = fixture('principal:player')
+    try {
+      await expect(
+        new PlayerIntentWorker({
+          ...s.options,
+          faultInjector: {
+            hit(point) {
+              if (point === 'player-input.after-prepared') throw new Error('cut')
+            },
+          },
+        }).processNext(),
+      ).rejects.toThrow('cut')
+      const job = s.jobs.read(s.job.address, 'input')!
+      const callId = (job.records.prepared as { modelCallId: string }).modelCallId
+      const calls = new PlayerIntentCallStore(s.options.contextPath)
+      try {
+        if (started) {
+          s.jobs.advance(job, s.lease, 'dispatch_started', { modelCallId: callId })
+          expect(calls.start(callId)).toBe(true)
+        }
+        expect(s.release()).toBe(true)
+        const app = new WorldApplication({
+          worldPath: s.options.worldPath,
+          contextPath: s.options.contextPath,
+          sessionPath: join(s.root, 'session.sqlite'),
+          memoryPath: join(s.root, 'memory.sqlite'),
+          interactionPackages: [basicInteractionPackage],
+        })
+        try {
+          expect(await app.processNextBranchWork(s.job.address, 'recover')).toMatchObject({
+            status: 'player_input',
+            inputStatus: started ? 'timed_out_ambiguous' : 'clarification_required',
+            round: null,
+          })
+          expect(calls.read(callId)?.state).toBe(started ? 'timed_out_ambiguous' : 'prepared')
+          expect(await app.processNextBranchWork(s.job.address, 'idle')).toEqual({ status: 'idle' })
+          expect((await app.head(s.job.address)).tick).toBe(0)
+        } finally {
+          await app.close()
+        }
+      } finally {
+        calls.close()
+      }
+    } finally {
+      s.close()
+    }
+  },
+)
 
 it('aborts on lease loss and leaves the durable dispatch ambiguous for recovery', async () => {
   const s = fixture()

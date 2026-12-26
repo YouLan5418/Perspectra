@@ -1,4 +1,4 @@
-import { packRecord, unpackRecord } from './sqlite.ts'
+import { packRecord, unpackRecord, parseWorldJson } from './sqlite.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   assertProtocolString,
@@ -123,6 +123,142 @@ export function verifyPlayerInputs(db: DatabaseSync, key: string): void {
   }
 }
 
+/** All three admission paths reserve the same branch-local key, in the caller's write transaction. */
+export function assertUnusedPlayerKey(
+  db: DatabaseSync,
+  address: WorldAddress,
+  idempotencyKey: string,
+  correlationId: string,
+) {
+  const key = worldAddressKey(address)
+  const existing = db
+    .prepare(
+      `
+    SELECT 1 FROM player_input_jobs WHERE address_key = ? AND idempotency_key = ?
+    UNION ALL SELECT 1 FROM round_inbox WHERE address_key = ? AND idempotency_key = ?
+    UNION ALL SELECT 1 FROM round_clarifications WHERE address_key = ? AND idempotency_key = ?
+    LIMIT 1`,
+    )
+    .get(key, idempotencyKey, key, idempotencyKey, key, idempotencyKey)
+  if (existing)
+    failWorld({
+      errorCode: 'IDEMPOTENCY_KEY_CONFLICT',
+      category: 'admission',
+      retryable: false,
+      address,
+      correlationId,
+      message: 'idempotencyKey is already bound to another player input',
+    })
+}
+
+export interface InputRoundIdentity {
+  readonly idempotency_key: string
+  readonly principal_id: string
+  readonly input_hash: WorldHash
+}
+
+export function roundBindsInput(job: PlayerInputJob | undefined, row: InputRoundIdentity): boolean {
+  return (
+    job !== undefined &&
+    (job.status === 'validated' || job.status === 'round_enqueued') &&
+    job.idempotencyKey === row.idempotency_key &&
+    job.principalId === row.principal_id &&
+    row.input_hash ===
+      hashWorldJson('player-round-input', { principalId: job.principalId, input: { playerInputId: job.inputId } })
+  )
+}
+
+/** The Inbox and its job share a transaction for non-commit outcomes. Committed work is replayed from proof. */
+function endInput(
+  db: DatabaseSync,
+  job: PlayerInputJob,
+  status: 'failed' | 'cancelled',
+  evidence: WorldJsonValue,
+): PlayerInputJob {
+  const next = { ...job, status, records: { ...job.records, [status]: evidence } }
+  const updated = db
+    .prepare(
+      `
+    UPDATE player_input_jobs SET status = ?, job_json = ?, state_hash = ?
+    WHERE address_key = ? AND input_seq = ? AND state_hash = ?
+  `,
+    )
+    .run(
+      status,
+      packRecord(worldJsonText(next)),
+      hashWorldJson('player-input-state/v1', next),
+      worldAddressKey(job.address),
+      job.inputSeq,
+      hashWorldJson('player-input-state/v1', job),
+    )
+  if (updated.changes !== 1) throw new Error('stale bound player input')
+  return next
+}
+
+export function endBoundInput(
+  db: DatabaseSync,
+  key: string,
+  round: InputRoundIdentity,
+  status: 'failed' | 'cancelled',
+  evidence: WorldJsonValue,
+) {
+  const row = db
+    .prepare(
+      `SELECT * FROM player_input_jobs WHERE address_key = ? AND idempotency_key = ?
+    AND status IN ('validated','round_enqueued')`,
+    )
+    .get(key, round.idempotency_key) as PlayerInputRow | undefined
+  if (!row) return
+  const job = readPlayerInputRow(row)
+  if (roundBindsInput(job, round)) endInput(db, job, status, evidence)
+}
+
+/** Older stores may have persisted only the Inbox half of a cancellation or failure. */
+function reconcileInput(db: DatabaseSync, job: PlayerInputJob): PlayerInputJob | undefined {
+  if (job.status !== 'validated' && job.status !== 'round_enqueued' && job.status !== 'received') return
+  const row = db
+    .prepare(
+      `SELECT idempotency_key, principal_id, input_hash, input_json, status, result_hash, result_json, commit_transaction_id
+    FROM round_inbox WHERE address_key = ? AND idempotency_key = ?`,
+    )
+    .get(worldAddressKey(job.address), job.idempotencyKey) as
+    | (InputRoundIdentity & {
+        input_json: string
+        status: string
+        result_json: string | null
+        result_hash: string | null
+        commit_transaction_id: string | null
+      })
+    | undefined
+  if (!row) return
+  if (!roundBindsInput(job, row)) {
+    // Old admission could accept an unrelated job with a direct Round's key. Never complete it with that Round.
+    const input = parseWorldJson(row.input_json)
+    if (
+      job.status !== 'round_enqueued' &&
+      input !== null &&
+      typeof input === 'object' &&
+      Object.hasOwn(input, 'actionType') &&
+      hashWorldJson('player-round-input', { principalId: row.principal_id, input }) === row.input_hash
+    )
+      return endInput(db, job, 'failed', { errorCode: 'IDEMPOTENCY_KEY_CONFLICT' })
+  } else {
+    if (row.status !== 'failed' && row.status !== 'cancelled') return
+    if (row.commit_transaction_id === null && row.result_json !== null) {
+      const result = parseWorldJson(row.result_json)
+      if (hashWorldJson('player-round-result', result) === row.result_hash) return endInput(db, job, row.status, result)
+    }
+  }
+  failWorld({
+    errorCode: 'BUNDLE_HASH_MISMATCH',
+    category: 'integrity',
+    retryable: false,
+    address: job.address,
+    correlationId: 'player-input:reconcile',
+    message: 'player input and Round binding diverged',
+  })
+}
+
 export const ACTIVE_INPUT_QUERY =
   'SELECT * FROM player_input_jobs INDEXED BY player_input_jobs_active WHERE address_key = ? AND ' +
   ACTIVE_INPUT_PREDICATE +
@@ -180,6 +316,7 @@ export class PlayerInputJobs {
         this.#db.exec('COMMIT')
         return old
       }
+      assertUnusedPlayerKey(this.#db, address, idempotencyKey, 'player-input')
       const control = this.#db
         .prepare('SELECT admission_state, runtime_phase, lifecycle_state FROM branch_controls WHERE address_key = ?')
         .get(key) as { admission_state: string; runtime_phase: string; lifecycle_state: string } | undefined
@@ -209,7 +346,16 @@ export class PlayerInputJobs {
       if (accepted === undefined)
         this.#fail('BRANCH_DRAINING', address, 'player input branch has no active Manifest or Head')
       const queue = scanPlayerInputs(this.#db, key)
-      if (queue.pending >= queueLimit) this.#fail('ROUND_QUEUE_FULL', address, 'player input queue is full')
+      // Only the FIFO head can have crossed from validated into the Inbox. Its slot is already counted.
+      const rounds = this.#db
+        .prepare(
+          `
+        SELECT idempotency_key, principal_id, input_hash FROM round_inbox INDEXED BY round_inbox_active
+        WHERE address_key = ? AND status IN ('pending','claimed')`,
+        )
+        .all(key) as unknown as InputRoundIdentity[]
+      const occupied = queue.pending + rounds.filter(round => !roundBindsInput(queue.first, round)).length
+      if (occupied >= queueLimit) this.#fail('ROUND_QUEUE_FULL', address, 'player input queue is full')
       const last = this.#db
         .prepare('SELECT input_seq FROM player_input_jobs WHERE address_key = ? ORDER BY input_seq DESC LIMIT 1')
         .get(key)
@@ -278,6 +424,11 @@ export class PlayerInputJobs {
     try {
       this.#lease(address, lease)
       const next = scanPlayerInputs(this.#db, worldAddressKey(address)).first
+      const terminal = next && reconcileInput(this.#db, next)
+      if (terminal) {
+        this.#db.exec('COMMIT')
+        return terminal
+      }
       if (next !== undefined)
         this.#db
           .prepare(

@@ -82,6 +82,7 @@ export class CycleHookFault extends Error implements PluginFault {
 export interface WorldExecutionEngineOptions {
   readonly scope: WorldInstanceScope
   readonly characters: readonly CharacterId[]
+  readonly canActivate?: (id: CharacterId) => boolean
   readonly defaults?: Partial<ExecutionCycleBudget>
   /** The application binds branch identity, validation, the writer lease and the atomic commit. */
   readonly settle: (
@@ -390,7 +391,7 @@ export class WorldExecutionCycle {
         if (this.#closed || generation !== this.#generation)
           return Promise.reject(new Error('execution cycle has ended'))
         this.request.engine.assertCharacter(id)
-        const denied = this.request.reserve()
+        const denied = this.request.engine.options.canActivate?.(id) === false ? 'inactive' : this.request.reserve()
         const result: ExecutionCycleActivationResult = {
           characterId: id,
           status: denied ?? 'abstained',

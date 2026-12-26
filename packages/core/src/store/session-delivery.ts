@@ -274,6 +274,7 @@ export class SessionDeliveryAdapter {
     }
     if (
       quickCheck.quick_check !== 'ok' ||
+      this.#db.prepare('SELECT count(*) AS count FROM session_events').get()?.count !== rows.length ||
       cursors.length !== expected.size ||
       cursors.some(cursor => expected.get(cursor.session_id) !== cursor.last_delivery_seq)
     ) {

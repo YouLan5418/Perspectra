@@ -120,6 +120,79 @@ it('orders mixed durable work by time then creation seq after reopen and across 
   for (const { address } of [parent, child]) reopened.verifyBranchIntegrity(address)
 })
 
+it.each(['direct', 'dispatch'] as const)(
+  'retains the exact wake claim when the acknowledgment is interrupted (%s)',
+  async mode => {
+    let armed = false,
+      cuts = 0
+    const input = fixture({
+      hit(point) {
+        if (armed && point === 'store.after-commit') {
+          armed = false
+          cuts++
+          throw new Error('lost claim acknowledgment')
+        }
+      },
+    })
+    const id = await scheduleWake(input, alarm('interrupted'))
+    await advanceLogicalTime(input, 5)
+    const head = input.store.head(input.address)
+    armed = true
+    const seen: string[] = []
+    if (mode === 'direct') {
+      const claim = await claimWake(input, id)
+      expect(claim?.read()).toMatchObject({ id, status: 'claimed' })
+      expect(await claimWake(input, id)).toBeUndefined()
+      seen.push(claim!.read()!.id)
+      expect(await claim!.complete()).toBe(true)
+      expect(await claim!.complete()).toBe(false)
+    } else {
+      expect(
+        await deliverDueWakes(input, async wake => {
+          seen.push(wake.id)
+        }),
+      ).toEqual([])
+    }
+    expect(cuts).toBe(1)
+    expect(
+      await deliverDueWakes(input, async wake => {
+        seen.push(wake.id)
+      }),
+    ).toEqual([])
+    expect(seen).toEqual([id])
+    expect(wakeEnvelopes(input)).toMatchObject([{ id, status: 'completed', claim: null }])
+    const events = input.store.readEventsRange(input.address, head.headSeq, input.store.head(input.address).headSeq)
+    expect(events.map(event => (event.data as WorldJsonObject).op).filter(Boolean)).toEqual(['claim', 'complete'])
+    input.store.verifyBranchIntegrity(input.address)
+  },
+)
+
+it('propagates pre-commit failures and does not misread a completion as a claim acknowledgement', async () => {
+  let fault: string | undefined
+  const input = fixture({
+    hit(point) {
+      if (point === fault) {
+        fault = undefined
+        throw new Error('interrupted ' + point)
+      }
+    },
+  })
+  const id = await scheduleWake(input, alarm('control'))
+  await advanceLogicalTime(input, 5)
+  const head = input.store.head(input.address)
+  fault = 'store.before-commit'
+  await expect(claimWake(input, id)).rejects.toThrow('interrupted store.before-commit')
+  expect(input.store.head(input.address)).toEqual(head)
+  expect(wakeEnvelopes(input)).toMatchObject([{ id, status: 'pending', claim: null }])
+  const claim = await claimWake(input, id)
+  expect(claim?.read()?.id).toBe(id)
+  fault = 'store.after-commit'
+  await expect(claim!.complete()).rejects.toThrow('interrupted store.after-commit')
+  expect(wakeEnvelopes(input)).toMatchObject([{ id, status: 'completed', claim: null }])
+  expect(await claimWake(input, id)).toBeUndefined()
+  input.store.verifyBranchIntegrity(input.address)
+})
+
 it('recovers an overdue alarm before observation and fences claims on takeover and fork', async () => {
   const f = fixture()
   await advanceLogicalTime(f, 8)

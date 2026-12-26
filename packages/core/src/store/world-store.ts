@@ -1,3 +1,4 @@
+import { readOutboxPayload } from './outbox-payload.ts'
 import { initialAttentionEvents } from './initial-attention.ts'
 import { extendSources } from './projection.ts'
 import { packRecord, unpackRecord } from './sqlite.ts'
@@ -29,7 +30,7 @@ import {
 } from '@perspectra/sdk/contracts'
 import { readPragmaInteger, parseWorldJson, rollbackAndThrow, worldJsonText } from './sqlite.ts'
 import { jsonColumn, jsonText } from './sqlite-json.ts'
-import { verifyPlayerInputs } from './player-input-jobs.ts'
+import { assertUnusedPlayerKey, verifyPlayerInputs } from './player-input-jobs.ts'
 import { OperationalAuditLog } from './operational-audit.ts'
 import { extendCommitted, eventReadScope, type EventReadPrefix, type EventReadScope } from './event-read-scope.ts'
 import {
@@ -606,6 +607,7 @@ export class WorldStore {
             address: request.address,
           })
         }
+        this.#verifyManifest(request.address, request.manifestHash)
         const committed = this.#db
           .prepare(
             `
@@ -764,30 +766,90 @@ export class WorldStore {
     return store.#readManifestByKey(worldAddressKey(address))
   }
 
+  #verifyManifest(address: WorldAddress, expectedHash?: WorldHash): void {
+    const stored = this.#readManifestByKey(worldAddressKey(address), address)
+    if (
+      (expectedHash !== undefined && stored?.manifestHash !== expectedHash) ||
+      (stored && hashWorldJson('compiled-world-manifest', stored.manifest) !== stored.manifestHash)
+    )
+      this.#invalidBranchIntegrity(address, 'compiled manifest hash is divergent')
+  }
+
   #readManifestByKey(
     addressKey: string,
+    validateForksFor?: WorldAddress,
   ): { readonly manifest: WorldJsonValue; readonly manifestHash: WorldHash } | undefined {
     const row = this.#db
       .prepare(
         `
       SELECT a.manifest_hash, m.manifest_json
-      FROM branch_activations a JOIN world_manifests m ON m.manifest_hash = a.manifest_hash
+      FROM branch_activations a LEFT JOIN world_manifests m ON m.manifest_hash = a.manifest_hash
       WHERE a.address_key = ?
     `,
       )
-      .get(addressKey) as { manifest_hash: WorldHash; manifest_json: string } | undefined
-    if (row !== undefined) return { manifest: parseWorldJson(row.manifest_json), manifestHash: row.manifest_hash }
-    const branch = this.#db.prepare(`SELECT parent_address_key FROM branches WHERE address_key = ?`).get(addressKey) as
-      | {
-          parent_address_key: string | null
-        }
-      | undefined
-    return branch?.parent_address_key === null || branch === undefined
-      ? undefined
-      : this.#readManifestByKey(branch.parent_address_key)
+      .get(addressKey) as { manifest_hash: WorldHash; manifest_json: string | null } | undefined
+    if (row !== undefined) {
+      if (row.manifest_json === null) {
+        if (validateForksFor) this.#invalidBranchIntegrity(validateForksFor, 'activation manifest is missing')
+        return undefined
+      }
+      return { manifest: parseWorldJson(row.manifest_json), manifestHash: row.manifest_hash }
+    }
+    const branch = this.#db
+      .prepare('SELECT parent_address_key, fork_seq FROM branches WHERE address_key = ?')
+      .get(addressKey) as Pick<BranchRow, 'parent_address_key' | 'fork_seq'> | undefined
+    if (branch === undefined || branch.parent_address_key === null) return undefined
+    const inherited = this.#readManifestByKey(branch.parent_address_key, validateForksFor)
+    // A legacy child can have a consistent hash chain but only half of an atomic transaction.
+    // Keep raw history readable, and check its cut before writes (including direct store use) or verification.
+    if (validateForksFor) {
+      const seq = branch.fork_seq!
+      if (seq === 0) {
+        if (inherited) this.#invalidBranchIntegrity(validateForksFor, 'inherited prefix omits activation')
+      } else {
+        const last = this.#readEventsByKey(branch.parent_address_key, seq - 1, seq)[0]
+        if (!last || !this.#isTransactionEnd(last))
+          this.#invalidBranchIntegrity(validateForksFor, 'inherited prefix splits a transaction')
+      }
+    }
+    return inherited
   }
 
-  /** Create a child branch whose effective history stops exactly at forkSeq. */
+  /** Admission has already succeeded. Recovery and branch barriers must agree about unfinished work. */
+  hasAcceptedPlayerWork(address: WorldAddress): boolean {
+    const key = worldAddressKey(address)
+    return (
+      this.#db
+        .prepare(
+          `
+        SELECT 1 FROM round_inbox WHERE address_key = ? AND status IN ('pending', 'claimed')
+        UNION ALL SELECT 1 FROM player_input_jobs WHERE address_key = ?
+          AND status IN ('received','prepared','dispatch_started','response_received','validated','round_enqueued') LIMIT 1
+      `,
+        )
+        .get(key, key) !== undefined
+    )
+  }
+
+  hasPendingCriticalDelivery(address: WorldAddress): boolean {
+    return (
+      this.#db
+        .prepare(
+          `SELECT 1 FROM outbox WHERE address_key=? AND critical=1 AND delivery_status IN ('pending','inflight') LIMIT 1`,
+        )
+        .get(worldAddressKey(address)) !== undefined
+    )
+  }
+
+  #isTransactionEnd(event: StoredWorldEvent): boolean {
+    return (
+      this.#db
+        .prepare('SELECT 1 FROM round_commits WHERE transaction_id = ? AND address_key = ? AND head_seq = ?')
+        .get(event.transactionId, worldAddressKey(event.address), event.seq) !== undefined
+    )
+  }
+
+  /** A writable child inherits complete transactions. Historical reads can still stop at any event. */
   forkBranch(parent: WorldAddress, child: WorldAddress, forkSeq: number, noticeCursor?: NoticeCursor): void {
     this.#forkBranch(parent, child, forkSeq, 'open', noticeCursor)
   }
@@ -854,16 +916,7 @@ export class WorldStore {
           address: parent,
         })
       }
-      const unfinishedRound = this.#db
-        .prepare(
-          `
-        SELECT 1 AS present FROM round_inbox WHERE address_key = ? AND status IN ('pending', 'claimed')
-        UNION ALL SELECT 1 FROM player_input_jobs WHERE address_key = ?
-          AND status IN ('received','prepared','dispatch_started','response_received','validated','round_enqueued') LIMIT 1
-      `,
-        )
-        .get(parentKey, parentKey)
-      if (unfinishedRound !== undefined) {
+      if (this.hasAcceptedPlayerWork(parent)) {
         failWorld({
           errorCode: 'BRANCH_DRAINING',
           category: 'admin',
@@ -879,10 +932,14 @@ export class WorldStore {
       }
       if (requestedCut === 'latest' && forkSeq !== parentHead.head_seq) throw new Error('分叉时当前游戏头已改变。')
       const noticeCursor = resolveForkNoticeCursor(this.#db, parentKey, forkSeq, requestedCut)
-      const forkEvent =
-        forkSeq === 0 ? undefined : this.#readEventsByKey(parentKey, 0, forkSeq).find(event => event.seq === forkSeq)
+      const forkEvent = forkSeq === 0 ? undefined : this.#readEventsByKey(parentKey, forkSeq - 1, forkSeq)[0]
       if (forkSeq !== 0 && forkEvent === undefined) throw new Error(`fork event ${forkSeq} is missing`)
-      if (noticeCursor && forkEvent) assertNoticeForkBoundary(this.#db, forkEvent.transactionId, forkSeq)
+      if (forkEvent && !this.#isTransactionEnd(forkEvent)) {
+        if (noticeCursor) assertNoticeForkBoundary(this.#db, forkEvent.transactionId, forkSeq)
+        throw new RangeError('forkSeq must end a complete transaction')
+      }
+      const inherited = this.#readManifestByKey(parentKey, parent)
+      if (forkSeq === 0 && inherited) throw new Error('a fork must include the complete activation')
       if (this.#branchDepth(parentKey) >= 8) {
         failWorld({
           errorCode: 'BRANCH_DEPTH_LIMIT',
@@ -953,7 +1010,7 @@ export class WorldStore {
     if (new Set(cognitiveJobs.map(job => job.characterId)).size !== cognitiveJobs.length) {
       throw new TypeError('cognitive job characterId values must be unique within one Round')
     }
-    const activeManifest = this.#readManifestByKey(addressKey)
+    const activeManifest = this.#readManifestByKey(addressKey, request.address)
     if (activeManifest !== undefined) assertManifestEvents(activeManifest.manifest, request.events)
     if (internal !== mindPolicyCommit && request.events.some(event => event.eventType === mindPolicyEvent))
       throw new TypeError('mind policy is owned by the core')
@@ -1213,6 +1270,21 @@ export class WorldStore {
     const key = worldAddressKey(address)
     const row = this.#headRow(key)
     return { headSeq: row.head_seq, tick: row.tick, eventHash: row.event_hash }
+  }
+
+  /** Resolve just the hash that binds a derived cache to its effective prefix, without parsing prior event bodies. */
+  eventHashAt(address: WorldAddress, seq: number): WorldHash | 'genesis' | undefined {
+    if (!Number.isSafeInteger(seq) || seq < 0) return undefined
+    const head = this.head(address)
+    if (seq === head.headSeq) return head.eventHash
+    if (seq > head.headSeq) return undefined
+    if (seq === 0) return 'genesis'
+    const [owner] = this.#eventRangesByKey(worldAddressKey(address), seq - 1, seq)
+    const row = this.#db
+      .prepare('SELECT event_hash FROM events WHERE address_key=? AND seq=?')
+      .get(owner!.addressKey, seq)
+    if (!row) this.#invalidBranchIntegrity(address, 'effective prefix event is missing')
+    return row.event_hash as WorldHash
   }
 
   /** Read effective inherited history through asOfSeq. */
@@ -1557,6 +1629,7 @@ export class WorldStore {
         this.#db.exec('COMMIT')
         return stored
       }
+      assertUnusedPlayerKey(this.#db, address, idempotencyKey, correlationId)
       this.#assertAdmissionOpen(addressKey, correlationId, address)
       const now = this.operationalNow()
       this.#db
@@ -1844,6 +1917,7 @@ export class WorldStore {
     if (events.length !== head.headSeq || previousHash !== head.eventHash || tick !== head.tick) {
       this.#invalidBranchIntegrity(address, 'Branch Head does not match the effective Event chain')
     }
+    this.#verifyManifest(address)
     verifyPlayerInputs(this.#db, addressKey)
     const transactions = this.#db
       .prepare(
@@ -1852,11 +1926,27 @@ export class WorldStore {
     `,
       )
       .all(addressKey) as Array<{ transaction_id: TransactionId }>
-    // Read only the audit columns once. Grouping preserves the delivery order used in each bundle hash.
+    // Stream payloads once. Keep only the small audit columns, in the order used in each bundle.
     const deliveries = this.#db
-      .prepare('SELECT transaction_id, world_seq, payload_hash FROM outbox WHERE address_key = ? ORDER BY rowid')
-      .all(addressKey) as unknown as Array<RoundDelivery & { transaction_id: TransactionId }>
-    const byTransaction = Map.groupBy(deliveries, item => item.transaction_id)
+      .prepare(
+        'SELECT transaction_id, world_seq, payload_hash, payload_json FROM outbox WHERE address_key = ? ORDER BY rowid',
+      )
+      .iterate(addressKey) as unknown as Iterable<
+      RoundDelivery & { transaction_id: TransactionId; payload_json: string }
+    >
+    const byTransaction = new Map<TransactionId, RoundDelivery[]>()
+    for (const row of deliveries) {
+      readOutboxPayload(
+        row,
+        address,
+        'branch-integrity:' + addressKey,
+        'World Outbox payload differs from the digest bound into the Round bundle hash',
+      )
+      const item = { world_seq: row.world_seq, payload_hash: row.payload_hash }
+      const group = byTransaction.get(row.transaction_id)
+      if (group) group.push(item)
+      else byTransaction.set(row.transaction_id, [item])
+    }
     for (const { transaction_id } of transactions) {
       this.#committedRound(address, transaction_id, byTransaction.get(transaction_id) ?? [])
     }

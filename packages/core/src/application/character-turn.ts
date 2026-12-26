@@ -16,6 +16,7 @@ import type {
   LastDecisionOutcome,
 } from '@perspectra/sdk'
 import { characterVisibleItems } from './character-visible-items.ts'
+import { canActivateCharacter } from './runtime-availability.ts'
 import { randomUUID } from 'node:crypto'
 import {
   hashWorldJson,
@@ -240,13 +241,16 @@ export class CharacterTurn {
       readonly history: readonly StoredWorldEvent[]
       readonly view: ReturnType<CharacterViewBuilder['readFieldsFromEvents']>
     },
-  ): string {
+  ) {
     const history = prepared?.history ?? this.options.store.readEventPrefix(this.options.address, asOfWorldSeq)
     const { asOfWorldSeq: _viewSeq, ...view } =
       prepared?.view ?? this.#view.readFieldsFromEvents(this.options.address, characterId, asOfWorldSeq, history)
-    const { asOfWorldSeq: _cognitionSeq, ...cognition } = new CognitionProjectionRebuilder(
-      this.options.store,
-    ).characterFields(this.options.address, characterId, asOfWorldSeq)
+    const fields = new CognitionProjectionRebuilder(this.options.store).characterFields(
+      this.options.address,
+      characterId,
+      asOfWorldSeq,
+    )
+    const { asOfWorldSeq: _cognitionSeq, ...cognition } = fields
     const scene = this.#scene.decideFromEvents(this.options.address, characterId, history, asOfWorldSeq)
     const rules = this.options.rulebooks.resolve(
       this.#manifest.rulebook.rulebookId,
@@ -254,27 +258,30 @@ export class CharacterTurn {
       'turn-view',
       this.options.address,
     )
-    const affordances = rules
-      .affordances({
-        manifest: this.#manifest,
-        manifestHash: this.#manifestHash,
-        events: history,
-        characterId,
-        asOfWorldSeq,
-        publicationCharacters: this.options.publicationCharacters ?? 2000,
-        resolutionAuthority: resolutionAuthority('agent', 'standard'),
-      })
-      .filter(value => canPerform || value.actionType === 'speak')
-    return hashWorldJson('turn-visible-state', {
+    const offered = rules.affordances({
+      manifest: this.#manifest,
+      manifestHash: this.#manifestHash,
+      events: history,
+      characterId,
+      asOfWorldSeq,
+      publicationCharacters: this.options.publicationCharacters ?? 2000,
+      resolutionAuthority: resolutionAuthority('agent', 'standard'),
+    })
+    const affordances = offered.filter(value => canPerform || value.actionType === 'speak')
+    const policies = mindContext(this.options, history, characterId)
+    const items = characterVisibleItems(this.#manifest, history, characterId, scene.observerIds)
+    const gameplayContext = this.options.projectGameplayContext?.(history, characterId)
+    const hash = hashWorldJson('turn-visible-state', {
       logicalTime: this.options.store.logicalTime(this.options.address, asOfWorldSeq),
       view,
       cognition,
-      ...mindContext(this.options, history, characterId),
+      ...policies,
       people: scene.observerIds,
       affordances,
-      items: characterVisibleItems(this.#manifest, this.#authorizedHistory(history), characterId, scene.observerIds),
-      gameplayContext: this.options.projectGameplayContext?.(history, characterId) ?? null,
+      items,
+      gameplayContext: gameplayContext ?? null,
     } as unknown as WorldJsonObject)
+    return { hash, fields, scene, items, offered, policies, gameplayContext }
   }
 
   async run(
@@ -385,6 +392,13 @@ export class CharacterTurn {
       signal.throwIfAborted()
       if (closed) throw new Error('character activation has ended')
       if (!this.#current()) throw new ActivationStopped('stale')
+      if (
+        !canActivateCharacter(
+          this.options.availability.get(this.options.address, characterId)?.state,
+          this.#manifest.runtimePolicy.npcInitialAvailability,
+        )
+      )
+        throw new ActivationStopped('inactive')
     }
     const exclusive = <T>(work: () => Promise<T>): Promise<T> => {
       assertLive()
@@ -403,6 +417,7 @@ export class CharacterTurn {
       return pending
     }
     try {
+      assertLive()
       const settlement = beforeObservation({ ...this.options, signal })
       if (settlement) await settlement
       if (options.continuationOf !== undefined) {
@@ -440,17 +455,18 @@ export class CharacterTurn {
         const initialView = this.options.allowUnrelatedCommits
           ? this.#view.readFieldsFromEvents(this.options.address, characterId, head.headSeq, history)
           : undefined
-        const state =
+        const projection =
           initialView === undefined
             ? undefined
             : this.#visibleState(characterId, head.headSeq, mayPerform, { history, view: initialView })
+        const state = projection?.hash
         const prefix = head
         const isCurrent = () => {
           if (!this.#current(prefix)) return false
           const current = this.options.store.head(this.options.address).headSeq
           return (
             current === prefix.headSeq ||
-            (state !== undefined && state === this.#visibleState(characterId, current, mayPerform))
+            (state !== undefined && state === this.#visibleState(characterId, current, mayPerform).hash)
           )
         }
         if (currentCharacterLifecycle(history, characterId) !== 'active') throw new ActivationStopped('inactive')
@@ -471,14 +487,15 @@ export class CharacterTurn {
         }
         const view =
           initialView ?? this.#view.readFieldsFromEvents(this.options.address, characterId, head.headSeq, history)
-        let scene = this.#scene.decideFromEvents(this.options.address, characterId, history, head.headSeq)
+        let scene =
+          projection?.scene ?? this.#scene.decideFromEvents(this.options.address, characterId, history, head.headSeq)
         const { store, address } = this.options
         if (checkContinuation && !checkContinuation()) {
           previousReceipts = undefined
           checkContinuation = undefined
           this.options.onReceipts?.(signal, [], true)
         }
-        const offered = rules.affordances(ruleContext)
+        const offered = projection?.offered ?? rules.affordances(ruleContext)
         const expressionOnly = options.expressionOnly || options.publicationOnly
         const conversationChoices =
           options.expressionOnly && !options.publicationOnly && mayPerform
@@ -555,11 +572,13 @@ export class CharacterTurn {
             !!this.options.appendAfterSeq,
           ),
           ...(focused ? { focusObservationSeq: focused.sourceSeq } : {}),
-          cognition: new CognitionProjectionRebuilder(this.options.store).characterFields(
-            this.options.address,
-            characterId,
-            head.headSeq,
-          ),
+          cognition:
+            projection?.fields ??
+            new CognitionProjectionRebuilder(this.options.store).characterFields(
+              this.options.address,
+              characterId,
+              head.headSeq,
+            ),
           scene: {
             locationId: view.locationId,
             name:
@@ -600,7 +619,7 @@ export class CharacterTurn {
           selfObservations: recentSelfObservations,
           claims: view.claims,
           goals: view.goals,
-          items: characterVisibleItems(this.#manifest, authorizedHistory, characterId, scene.observerIds),
+          items: projection?.items ?? characterVisibleItems(this.#manifest, history, characterId, scene.observerIds),
           affordances: (expressionOnly
             ? [
                 ...offered.filter(value => value.actionType === 'speak'),
@@ -617,8 +636,11 @@ export class CharacterTurn {
         }
         context = this.options.projectContext?.(context, canPerform) ?? context
         if (this.options.projectGameplayContext)
-          context = { ...context, ...this.options.projectGameplayContext(history, characterId) }
-        const policies = mindContext(this.options, history, characterId)
+          context = {
+            ...context,
+            ...(projection?.gameplayContext ?? this.options.projectGameplayContext(history, characterId)),
+          }
+        const policies = projection?.policies ?? mindContext(this.options, history, characterId)
         if (policies.mindPolicies) context = { ...context, ...policies }
         const batchEnabled = context.activity === undefined && this.options.batchEnabled?.(characterId) === true
         const remainingActions = Math.max(1, (options.maxCalls ?? 2) - 1) - controlledAttempts

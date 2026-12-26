@@ -1,13 +1,6 @@
-import type { CharacterId, WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
-import {
-  currentEntityState,
-  currentLocation,
-  type CompiledWorldManifest,
-  type RulebookEvent,
-} from '@perspectra/core/kernel'
-
-const object = (value: WorldJsonValue | undefined): WorldJsonObject =>
-  value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as WorldJsonObject) : {}
+import type { CharacterId, WorldJsonObject } from '@perspectra/sdk/contracts'
+import { interactionFacts, type CompiledWorldManifest, type RulebookEvent } from '@perspectra/core/kernel'
+import { itemObservations } from './item-observations.ts'
 
 /** A conservative scene view, never a global inventory or an inference from dialogue. */
 export function characterVisibleItems(
@@ -16,37 +9,16 @@ export function characterVisibleItems(
   actorId: CharacterId,
   observerIds: readonly CharacterId[],
 ): WorldJsonObject {
-  const locationId = currentLocation(events, actorId)
+  const facts = interactionFacts(events)
+  const locationId = facts.location(actorId)
+  const present = new Set(observerIds)
+  const { changes, observations } = itemObservations(events, actorId)
   const current: WorldJsonObject[] = [],
     lastObserved: WorldJsonObject[] = []
   for (const entity of manifest.entities) {
-    const state = currentEntityState(events, entity.entityId)
-    let lastChange = -1
-    let observed: { index: number; transfer: WorldJsonObject; description?: string } | undefined
-    events.forEach((event, index) => {
-      const data = object(event.data)
-      if (
-        ['entity.upsert', 'entity.transferred', 'entity.taken'].includes(event.eventType) &&
-        data.entityId === entity.entityId
-      )
-        lastChange = index
-      const value = object(data.value),
-        content = object(value.content),
-        transfer = object(content.interaction)
-      if (
-        event.eventType === 'observation.upsert' &&
-        value.observerId === actorId &&
-        content.status === 'accepted' &&
-        transfer.entityId === entity.entityId &&
-        'toHolderId' in transfer
-      ) {
-        observed = {
-          index,
-          transfer,
-          ...(typeof content.resultDescription === 'string' ? { description: content.resultDescription } : {}),
-        }
-      }
-    })
+    const state = facts.entity(entity.entityId)
+    const lastChange = changes.get(entity.entityId) ?? -1
+    const observed = observations.get(entity.entityId)
     const ownOrGround =
       state !== undefined &&
       (state.holderId === actorId ||
@@ -56,9 +28,9 @@ export function characterVisibleItems(
       observed !== undefined &&
       observed.index > lastChange &&
       observed.transfer.toHolderId === state.holderId &&
-      observerIds.includes(state.holderId as CharacterId) &&
+      present.has(state.holderId as CharacterId) &&
       locationId !== undefined &&
-      currentLocation(events, state.holderId) === locationId
+      facts.location(state.holderId) === locationId
     if (state !== undefined && (ownOrGround || witnessedHolder)) {
       current.push({
         entityId: state.entityId,

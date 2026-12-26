@@ -215,9 +215,11 @@ export const MEMORY_MIGRATIONS = [
   { version: 7, sql: MEMORY_COGNITIVE_V2_HYBRID_SCHEMA },
   { version: 8, sql: MEMORY_COGNITIVE_V2_DIGEST_SCHEMA },
   { version: 9, sql: MEMORY_AUTHORIZED_SOURCES_SCHEMA },
+  // A legacy height cannot prove which World supplied its rows. Rebind each namespace on first capture.
+  { version: 10, sql: 'ALTER TABLE cognitive_memory_v2_namespaces ADD COLUMN captured_event_hash TEXT;' },
 ]
 
-export const MEMORY_SCHEMA_VERSION = 9
+export const MEMORY_SCHEMA_VERSION = 10
 
 export function openMemoryDatabase(path: string): DatabaseSync {
   return openMigratedDatabase(path, MEMORY_APPLICATION_ID, MEMORY_MIGRATIONS)

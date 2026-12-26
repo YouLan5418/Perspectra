@@ -105,14 +105,7 @@ export function characterActionEffects({
       ? []
       : scene.audienceForAction(address, characterId, withDrafts(history, events), headSeq + events.length)
           .fullContentCharacterIds
-  const feedback = (executionResult ?? statusOnly)({
-    manifest,
-    events: withDrafts(history, resolution.events),
-    actorId: characterId,
-    action,
-    status: resolution.status,
-    reason: resolution.reason ?? null,
-  })
+  const resultPrefix = withDrafts(history, resolution.events)
   const observed = actionObservations({
     roundId,
     actionId,
@@ -125,21 +118,31 @@ export function characterActionEffects({
     },
     ...(route === undefined ? {} : { route }),
     shared: {
-      ...('observationMetadata' in feedback && feedback.observationMetadata !== undefined
-        ? { resultMetadata: feedback.observationMetadata }
-        : {}),
       ...(speech === undefined ? {} : { speech: speech.data }),
       ...(transfer === undefined ? {} : { interaction: transfer.data }),
     },
-    perObserver: observerId =>
-      feedback.description === undefined
-        ? {}
-        : {
-            resultDescription: String(feedback.description).replaceAll(
-              '你',
-              observerId === characterId ? '你' : '行动者',
-            ),
-          },
+    perObserver: observerId => {
+      const feedback = (executionResult ?? statusOnly)({
+        manifest,
+        events: resultPrefix,
+        actorId: characterId,
+        observerId,
+        action,
+        status: resolution.status,
+        reason: resolution.reason ?? null,
+      })
+      return {
+        ...(feedback.observationMetadata === undefined ? {} : { resultMetadata: feedback.observationMetadata }),
+        ...(feedback.description === undefined
+          ? {}
+          : {
+              resultDescription: String(feedback.description).replaceAll(
+                '你',
+                observerId === characterId ? '你' : '行动者',
+              ),
+            }),
+      }
+    },
     playerBindings: manifest.playerBindings,
   })
   // Those a rule moved along with the actor, such as a follower, are seen going and coming too.

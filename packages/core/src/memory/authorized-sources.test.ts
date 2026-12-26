@@ -611,6 +611,38 @@ describe('Cognitive Memory v2', () => {
     world.close()
   })
 
+  it('keeps a matching ancestral anchor across a nested fork without recapturing prior sources', async () => {
+    const { world, memory } = await fixture()
+    const child = address('child')
+    const nested = address('nested')
+    const note = (id: string) => ({
+      eventType: 'observation.upsert',
+      eventVersion: 1,
+      data: { id, value: { observerId: alice, content: id } },
+    })
+    try {
+      world.forkBranch(address(), child, 8)
+      world.forkBranch(child, nested, 8)
+      const first = memory.catchUp(nested, alice, 8)
+      await commit(world, 'child', [note('child-private')], child)
+      await commit(world, 'parent', [note('parent-private')])
+      await commit(world, 'nested', [note('nested-first'), note('nested-visible')], nested)
+      expect(world.eventHashAt(nested, 8)).toBe(world.eventHashAt(address(), 8))
+      const ranges = vi.spyOn(world, 'readEventsRange')
+      try {
+        memory.synchronize(nested, alice, 10, 'nested')
+        expect(ranges.mock.calls.every(([, after]) => after === 8)).toBe(true)
+        expect(memory.watermark(nested, alice)).toEqual({ ...first.watermark, capturedThroughSeq: 10 })
+        expect(memory.sources(nested, alice, 10, 8).map(s => s.text)).toEqual(['nested-first', 'nested-visible'])
+      } finally {
+        ranges.mockRestore()
+      }
+    } finally {
+      memory.close()
+      world.close()
+    }
+  })
+
   it('fails closed on backward, divergent, malformed, unverified, and conflicting derived state', async () => {
     const { path, world, memory } = await fixture()
     expect(() => memory.catchUp(address(), alice, -1, 'negative')).toThrow(RangeError)
@@ -726,12 +758,16 @@ describe('Cognitive Memory v2', () => {
     world.close()
   })
 
-  it('reads a memory database written by the previous version', async () => {
+  it('reads a memory database written by v8 before the removal of legacy recall tables', async () => {
     const { path, world, memory } = await fixture()
     memory.close()
     // The previous schema with one row of everything the migration removes, plus a source and a receipt it keeps.
     rmSync(path.memory, { force: true })
-    const old = openMigratedDatabase(path.memory, MEMORY_APPLICATION_ID, MEMORY_MIGRATIONS.slice(0, -1))
+    const old = openMigratedDatabase(
+      path.memory,
+      MEMORY_APPLICATION_ID,
+      MEMORY_MIGRATIONS.filter(migration => migration.version <= 8),
+    )
     const key = `${worldAddressKey(address())}\u001f${alice}`
     old
       .prepare('INSERT INTO cognitive_memory_v2_fts(namespace_key, memory_id, text_value) VALUES (?, ?, ?)')

@@ -61,12 +61,12 @@ import {
   WorldStore,
   WriterLeaseService,
   type DeadLetterRecord,
-  type PlayerInputJob,
   type PlayerInputStatus,
 } from '@perspectra/core/store'
 import { randomUUID } from 'node:crypto'
 import { PlayerInputInterpreter, type PlayerInputInterpretation } from './player-input.ts'
-import { preparePlayerIntent } from './player-intent-preparation.ts'
+import { preparePlayerSubmission, speechParameterError } from './player-intent-preparation.ts'
+import { canActivateCharacter } from './runtime-availability.ts'
 import { PlayerIntentWorker, type PlayerIntentProfile } from './player-intent-worker.ts'
 import {
   RoundCoordinator,
@@ -122,8 +122,10 @@ class GameplayRulebooks extends BaseRulebookRegistry {
   override resolve(id: string, version: number, correlationId: string, address?: WorldAddress): RulebookResolver {
     const base = this.base.resolve(id, version, correlationId, address)
     return {
-      affordances: context => (this.gameplay(context.manifest.address)?.resolver(base) ?? base).affordances(context),
-      resolve: context => (this.gameplay(context.manifest.address)?.resolver(base) ?? base).resolve(context),
+      // Inherited manifests retain their original address. The execution lane owns the bindings.
+      affordances: context =>
+        (this.gameplay(address ?? context.manifest.address)?.resolver(base) ?? base).affordances(context),
+      resolve: context => (this.gameplay(address ?? context.manifest.address)?.resolver(base) ?? base).resolve(context),
     }
   }
 }
@@ -335,7 +337,7 @@ export class WorldBranchComponentFactory implements BranchComponentFactory {
   ) {
     const label = options.runtimeOwnerId ?? 'application'
     assertProtocolString(label, 'runtimeOwnerId diagnostic label')
-    this.#runtimeOwnerId = `${label}:instance:${randomUUID()}`
+    this.#runtimeOwnerId = WriterLeaseService.localCoordinatorId(`${label}:instance:${randomUUID()}`)
   }
 
   create(scope: BranchExecutionLane) {
@@ -360,6 +362,12 @@ export class WorldBranchComponentFactory implements BranchComponentFactory {
         : new AuthorizedSourceStore(this.options.memoryPath!, store.store, this.options.faultInjector)
       // Mount (including a restored branch) is the trust boundary, not each transient reader or lease.
       store.store.verifyBranchIntegrity(scope.address)
+      store.outbox.verifySession(
+        scope.address,
+        `session-runtime:${worldAddressKey(scope.address)}`,
+        store.session,
+        manifest.playerBindings.map(binding => binding.sessionId),
+      )
       if (cognitiveMemory) {
         for (const { characterId } of manifest.characters) cognitiveMemory.verifyIntegrity(scope.address, characterId)
       }
@@ -420,7 +428,8 @@ export type BranchWorkStep =
 export class WorldApplication {
   readonly #inputTails = new Map<string, Promise<unknown>>()
   readonly #root = new Context()
-  readonly #branches = new Map<string, Promise<MountedBranch>>()
+  // An engine can survive a maintenance remount. Its synchronous admission check must use the current handle.
+  readonly #branches = new Map<string, { pending: Promise<MountedBranch>; current?: MountedBranch }>()
   readonly #instanceScopes = new Set<WorldInstanceScope>()
   readonly #rulebooks: RulebookRegistry
   readonly #gameplay = new Map<string, GameplayHandle>()
@@ -610,9 +619,21 @@ export class WorldApplication {
     const players = new Set(manifest.playerBindings.map(row => row.characterId))
     branch.kernel.yieldWriter()
     const hookContext = createPluginCallContext(options.scope, options.callbacks)
+    const key = worldAddressKey(address)
     const engine = new WorldExecutionEngine({
       scope: options.scope,
       characters: manifest.characters.filter(row => !players.has(row.characterId)).map(row => row.characterId),
+      canActivate: id => {
+        const live = this.#branches.get(key)?.current
+        return (
+          live !== undefined &&
+          live.store.store.runtimeGuard(address, options.scope.signal)() &&
+          canActivateCharacter(
+            live.store.availability.get(address, id)?.state,
+            manifest.runtimePolicy.npcInitialAvailability,
+          )
+        )
+      },
       ...(options.defaults === undefined ? {} : { defaults: options.defaults }),
       settle: async (hook, cycleId, signal) => {
         this.#assertOpen()
@@ -837,7 +858,10 @@ export class WorldApplication {
           message: 'principal has no PlayerBinding in this world',
         })
       }
-      if (action !== undefined) parsePlayerActionInput(action)
+      if (action !== undefined) {
+        const error = speechParameterError(parsePlayerActionInput(action))
+        if (error) throw new TypeError(error)
+      }
       const received = jobs.receive(
         address,
         request.principalId,
@@ -848,11 +872,22 @@ export class WorldApplication {
       this.options.faultInjector?.hit('player-input.after-received')
       let current = jobs.read(address, received.idempotencyKey)!
       while (PLAYER_INPUT_TRANSITIONS[current.status].length > 0) {
-        await this.#queueNextPlayerInput(address, request.correlationId)
+        await this.#queueNextPlayerInput(address, request.correlationId, received.idempotencyKey)
         current = jobs.read(address, received.idempotencyKey)!
       }
       if (current.status === 'failed') {
         const fault = current.records.failed as WorldJsonObject
+        if (typeof fault.failureId === 'string' && typeof fault.errorCode === 'string')
+          return { status: 'service_failed', reason: 'failed' }
+        if (fault.errorCode === 'IDEMPOTENCY_KEY_CONFLICT')
+          failWorld({
+            errorCode: 'IDEMPOTENCY_KEY_CONFLICT',
+            category: 'admission',
+            retryable: false,
+            address,
+            correlationId: request.correlationId,
+            message: 'input key was already used by a different Round',
+          })
         if (typeof fault.pluginId !== 'string' || typeof fault.operation !== 'string')
           throw new TypeError('failed input diagnostic is malformed')
         throw new PluginFaultError(fault.pluginId, fault.operation, fault.invalidResult === true)
@@ -888,18 +923,47 @@ export class WorldApplication {
     }
   }
 
-  #queueNextPlayerInput(address: WorldAddress, correlationId: string): Promise<PlayerInputJob | undefined> {
+  #queueNextPlayerInput(address: WorldAddress, correlationId: string, waitingFor?: string): Promise<BranchWorkStep> {
     const key = worldAddressKey(address)
     const previous = this.#inputTails.get(key) ?? Promise.resolve()
     const run = previous
       .catch(() => undefined)
       .then(() =>
-        this.#integrityGuard(address, 'player-input.process', async branch => {
+        this.#integrityGuard(address, 'player-input.process', async (branch): Promise<BranchWorkStep> => {
           // A due clock batch hands off the coordinator lease. Drain before the FIFO
           // worker claims an input so completion still uses its original fencing token.
           const pending = beforeObservation({ address, store: branch.store.store, leases: branch.store.leases })
           if (pending) await pending
-          return this.#playerIntentWorker(branch, address, correlationId).processNext()
+          const inbox = branch.store.inbox
+          if (waitingFor !== undefined) {
+            const target = inbox.readPlayerInput(address, waitingFor)
+            if (target && PLAYER_INPUT_TRANSITIONS[target.status].length === 0) return { status: 'idle' }
+          }
+          const earlier = inbox.nextIndependentKey(address)
+          if (earlier !== undefined) {
+            try {
+              const round = await branch.kernel.processNextAcceptedStep(correlationId)
+              return round === undefined ? { status: 'idle' } : { ...round, status: 'player_round' }
+            } catch (error) {
+              // Only the caller awaiting a later, unrelated input may continue past this terminal fault.
+              if (
+                waitingFor !== undefined &&
+                earlier !== waitingFor &&
+                isPluginFault(error) &&
+                inbox.readStatus(address, { idempotencyKey: earlier })?.status === 'failed'
+              )
+                return { status: 'idle' }
+              throw error
+            }
+          }
+          const input = await this.#playerIntentWorker(branch, address, correlationId).processNext()
+          if (input === undefined) return { status: 'idle' }
+          return {
+            status: 'player_input',
+            inputId: input.inputId,
+            inputStatus: input.status,
+            round: input.status === 'completed' ? parsePlayerRoundResult(input.records.completed!) : null,
+          }
         }),
       )
     this.#inputTails.set(key, run)
@@ -909,12 +973,12 @@ export class WorldApplication {
   }
 
   #playerIntentWorker(branch: MountedBranch, address: WorldAddress, correlationId: string): PlayerIntentWorker {
+    const legacy = this.options.playerIntent
     return new PlayerIntentWorker({
       worldPath: this.options.worldPath,
       contextPath: contextPathFor(this.options) ?? `${this.options.worldPath}.context.sqlite`,
       address,
-      // The worker renews this as its heartbeat, starting before the interpretation is dispatched, so
-      // this is where a Host that was idle takes its lease back rather than failing the player's turn.
+      // Renew even after an idle Host has yielded its lease.
       renewLease: () => {
         branch.kernel.refreshWriterLease()
         return branch.kernel.writerLease
@@ -944,28 +1008,22 @@ export class WorldApplication {
             message: 'player input accepted Head no longer matches World Event authority',
           })
         }
-        const prepared = preparePlayerIntent(
+        return preparePlayerSubmission(
           job,
           current,
           history,
           this.#rulebooks.resolve(current.rulebook.rulebookId, current.rulebook.version, correlationId, address),
-          this.options.playerIntent?.profile,
-          this.options.modelBudgetTokens ?? 0,
           stored.manifestHash,
           job.acceptedHeadSeq,
         )
-        return 'request' in prepared
-          ? {
-              ...prepared,
-              request: {
-                body: prepared.request,
-                asOfWorldSeq: job.acceptedHeadSeq,
-                baseHeadHash: job.acceptedHeadHash,
-              },
-            }
-          : prepared
       },
-      dispatch: (input, profile, signal) => this.options.playerIntent!.dispatch(input, profile, signal),
+      // Only previously prepared inputs can need a legacy provider.
+      ...(legacy
+        ? {
+            dispatch: (input: WorldJsonValue, profile: PlayerIntentProfile, signal: AbortSignal) =>
+              legacy.dispatch(input, profile, signal),
+          }
+        : {}),
       enqueue: job => {
         const manifest = requireRuntimeManifest(branch.store.store, address).manifest
         return branch.store.inbox.enqueue(
@@ -1055,18 +1113,7 @@ export class WorldApplication {
 
   /** Execute one FIFO player input or accepted player Round, else return idle. */
   async processNextBranchWork(address: WorldAddress, correlationId: string): Promise<BranchWorkStep> {
-    const input = await this.#queueNextPlayerInput(address, correlationId)
-    if (input !== undefined)
-      return {
-        status: 'player_input',
-        inputId: input.inputId,
-        inputStatus: input.status,
-        round: input.status === 'completed' ? parsePlayerRoundResult(input.records.completed!) : null,
-      }
-    return this.#integrityGuard(address, 'round.process', async branch => {
-      const round = await branch.kernel.processNextAcceptedStep(correlationId)
-      return round === undefined ? { status: 'idle' } : { ...round, status: 'player_round' }
-    })
+    return this.#queueNextPlayerInput(address, correlationId)
   }
 
   async processAcceptedRounds(address: WorldAddress, correlationId: string): Promise<number> {
@@ -1252,18 +1299,18 @@ export class WorldApplication {
 
   /** Yield only the writer lease; the next write operation resumes the same branch components. */
   async yieldWriter(address: WorldAddress): Promise<void> {
-    const pending = this.#branches.get(worldAddressKey(address))
-    if (pending === undefined) return
-    const branch = await pending
+    const slot = this.#branches.get(worldAddressKey(address))
+    if (slot === undefined) return
+    const branch = await slot.pending
     branch.kernel.yieldWriter()
   }
 
   async release(address: WorldAddress): Promise<void> {
     const key = worldAddressKey(address)
-    const pending = this.#branches.get(key)
-    if (pending === undefined) return
+    const slot = this.#branches.get(key)
+    if (slot === undefined) return
     this.#branches.delete(key)
-    const branch = await pending
+    const branch = await slot.pending
     branch.store.store.retireRuntime()
     await branch.lease.dispose()
   }
@@ -1277,7 +1324,7 @@ export class WorldApplication {
   }
 
   async #finishClose(scopeClosings: readonly Promise<void>[]): Promise<void> {
-    const pending = [...this.#branches.values()]
+    const pending = [...this.#branches.values()].map(slot => slot.pending)
     await Promise.allSettled(this.#inputTails.values())
     this.#branches.clear()
     const [scopeResults, branchResults] = await Promise.all([
@@ -1366,14 +1413,15 @@ export class WorldApplication {
     this.#assertOpen()
     const key = worldAddressKey(address)
     const existing = this.#branches.get(key)
-    const pending = existing ?? this.#mount(address)
-    if (!existing) this.#branches.set(key, pending)
-    const branch = await pending.catch(error => {
-      if (this.#branches.get(key) === pending) this.#branches.delete(key)
+    const slot = existing ?? { pending: this.#mount(address) }
+    if (!existing) this.#branches.set(key, slot)
+    const branch = await slot.pending.catch(error => {
+      if (this.#branches.get(key) === slot) this.#branches.delete(key)
       throw error
     })
     this.#assertOpen()
-    if (this.#branches.get(key) !== pending) throw new Error('branch runtime released')
+    if (this.#branches.get(key) !== slot) throw new Error('branch runtime released')
+    slot.current = branch
     if (!resumeWriter) {
       if (!existing) branch.kernel.yieldWriter()
       return branch

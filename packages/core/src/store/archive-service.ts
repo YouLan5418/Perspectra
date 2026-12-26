@@ -1,5 +1,16 @@
 import { createHash } from 'node:crypto'
-import { existsSync, linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  constants,
+  copyFileSync,
+  existsSync,
+  linkSync,
+  lstatSync,
+  unlinkSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
 import { canonicalizeWorldJson, failWorld, type WorldHash, type WorldJsonObject } from '@perspectra/sdk/contracts'
@@ -55,29 +66,34 @@ export class WorldArchiveService {
   restore(backupPath: string, targetPath: string, expectedHash: WorldHash, correlationId: string): WorldBackupArtifact {
     this.#audit('archive.restore.requested', correlationId, { backupPath, targetPath, expectedHash })
     this.#guardNewTarget(targetPath, correlationId)
-    const artifact = this.#inspect(backupPath, correlationId, 'RESTORE_VALIDATION_FAILED')
-    if (artifact.fileHash !== expectedHash) {
-      failWorld({
-        errorCode: 'RESTORE_VALIDATION_FAILED',
-        category: 'integrity',
-        message: 'backup hash does not match restore request',
-        retryable: false,
-        correlationId,
-      })
-    }
-    writeFileSync(targetPath, readFileSync(backupPath), { flag: 'wx' })
-    this.#prepareRecoveryTarget(targetPath)
-    const restored = this.#inspect(targetPath, correlationId, 'RESTORE_VALIDATION_FAILED')
-    const provenance = {
-      sourcePath: resolve(this.sourcePath),
-      backupPath: resolve(backupPath),
-      expectedHash,
-      recoveryMode: 'redeliver-outbox',
-      artifact: restored,
-    }
-    this.#auditAt(targetPath, 'archive.restore.completed', correlationId, provenance)
-    this.#audit('archive.restore.completed', correlationId, { targetPath, artifact: restored })
-    return restored
+    return this.#publishRecoveryTarget(
+      targetPath,
+      correlationId,
+      { backupPath: resolve(backupPath), expectedHash },
+      staged => {
+        try {
+          copyFileSync(backupPath, staged, constants.COPYFILE_EXCL)
+        } catch (error: unknown) {
+          failWorld({
+            errorCode: 'RESTORE_VALIDATION_FAILED',
+            category: 'persistence',
+            message: `archive copy failed: ${String(error)}`,
+            retryable: false,
+            correlationId,
+          })
+        }
+        const artifact = this.#inspect(staged, correlationId, 'RESTORE_VALIDATION_FAILED')
+        if (artifact.fileHash !== expectedHash) {
+          failWorld({
+            errorCode: 'RESTORE_VALIDATION_FAILED',
+            category: 'integrity',
+            message: 'backup hash does not match restore request',
+            retryable: false,
+            correlationId,
+          })
+        }
+      },
+    )
   }
 
   async exportPortable(exportPath: string, correlationId: string): Promise<WorldBackupArtifact> {
@@ -135,10 +151,7 @@ export class WorldArchiveService {
         correlationId,
       })
     }
-    const temporary = mkdtempSync(join(dirname(targetPath), '.world-import-'))
-    let imported: WorldBackupArtifact
-    try {
-      const staged = join(temporary, 'world.sqlite')
+    return this.#publishRecoveryTarget(targetPath, correlationId, { exportPath: resolve(exportPath) }, staged => {
       writeFileSync(staged, bytes, { flag: 'wx' })
       const verified = this.#inspect(staged, correlationId, 'BACKUP_INVALID')
       if (verified.schemaVersion !== envelope.backup.schemaVersion) {
@@ -150,21 +163,51 @@ export class WorldArchiveService {
           correlationId,
         })
       }
+    })
+  }
+
+  /** Prepare a private sibling database. The final name appears only after validation, without overwriting a concurrent target. */
+  #publishRecoveryTarget(
+    targetPath: string,
+    correlationId: string,
+    origin: { backupPath: string; expectedHash: WorldHash } | { exportPath: string },
+    stage: (path: string) => void,
+  ) {
+    const temporary = mkdtempSync(join(dirname(targetPath), '.world-restore-'))
+    try {
+      const staged = join(temporary, 'world.sqlite')
+      stage(staged)
       this.#prepareRecoveryTarget(staged)
-      imported = this.#inspect(staged, correlationId, 'BACKUP_INVALID')
+      const restore = 'backupPath' in origin
+      const artifact = this.#inspect(staged, correlationId, restore ? 'RESTORE_VALIDATION_FAILED' : 'BACKUP_INVALID')
+      const operation = restore ? 'archive.restore.completed' : 'archive.import.completed'
       linkSync(staged, targetPath)
+      try {
+        this.#auditAt(targetPath, operation, correlationId, {
+          sourcePath: resolve(this.sourcePath),
+          ...origin,
+          recoveryMode: 'redeliver-outbox',
+          artifact,
+        })
+        this.#audit(operation, correlationId, { targetPath, artifact })
+        return artifact
+      } catch (error) {
+        // Undo only our unchanged link. Leave a competing replacement or a newly opened World alone.
+        const original = lstatSync(staged, { bigint: true })
+        const target = lstatSync(targetPath, { bigint: true, throwIfNoEntry: false })
+        if (
+          target &&
+          original.dev === target.dev &&
+          original.ino === target.ino &&
+          !['-wal', '-shm', '-journal'].some(suffix => existsSync(targetPath + suffix)) &&
+          hashBytes(readFileSync(staged)) === artifact.fileHash
+        )
+          unlinkSync(targetPath)
+        throw error
+      }
     } finally {
       rmSync(temporary, { recursive: true, force: true })
     }
-    const provenance = {
-      sourcePath: resolve(this.sourcePath),
-      exportPath: resolve(exportPath),
-      recoveryMode: 'redeliver-outbox',
-      artifact: imported,
-    }
-    this.#auditAt(targetPath, 'archive.import.completed', correlationId, provenance)
-    this.#audit('archive.import.completed', correlationId, { targetPath, artifact: imported })
-    return imported
   }
 
   #guardNewTarget(targetPath: string, correlationId: string): void {

@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { brandId, type CommitRoundRequest, type WorldAddress, type WorldHash } from '@perspectra/sdk/contracts'
 import { WorldArchiveService } from './archive-service.ts'
 import { OperationalAuditLog } from './operational-audit.ts'
@@ -63,6 +63,74 @@ afterEach(() => {
 })
 
 describe('WorldArchiveService', () => {
+  it.each(['restore', 'import'] as const)(
+    'allows a same-name retry if target audit recording fails during %s',
+    async operation => {
+      const { directory, source, address } = fixture()
+      await populate(source, address)
+      const service = new WorldArchiveService(source)
+      const backup = join(directory, 'backup.sqlite')
+      const portable = join(directory, 'world.json')
+      const artifact = await service.backup(backup, 'audit:backup')
+      if (operation === 'import') await service.exportPortable(portable, 'audit:export')
+      const target = join(directory, 'destination.sqlite')
+      const auditPath = target + '.audit.sqlite'
+      new OperationalAuditLog(auditPath).close()
+      const trigger = (sql: string) => {
+        const audit = new DatabaseSync(auditPath)
+        try {
+          audit.exec(sql)
+        } finally {
+          audit.close()
+        }
+      }
+      trigger(
+        "CREATE TRIGGER reject_provenance BEFORE INSERT ON operational_audit_events BEGIN SELECT RAISE(FAIL,'cannot record provenance'); END;",
+      )
+      const publish = () =>
+        operation === 'import'
+          ? service.importPortable(portable, target, 'audit:import')
+          : service.restore(backup, target, artifact.fileHash, 'audit:restore')
+      expect(publish).toThrow('cannot record provenance')
+      expect(existsSync(target)).toBe(false)
+      trigger('DROP TRIGGER reject_provenance')
+      expect(publish()).toMatchObject({ format: 'world-sqlite-backup/v1' })
+      const audit = new OperationalAuditLog(auditPath)
+      try {
+        expect(audit.read().map(event => event.operation)).toEqual(['archive.' + operation + '.completed'])
+      } finally {
+        audit.close()
+      }
+    },
+  )
+
+  it('preserves a competing file if publication fails after the destination was replaced', async () => {
+    const { directory, source, address } = fixture()
+    await populate(source, address)
+    const service = new WorldArchiveService(source)
+    const backup = join(directory, 'backup.sqlite')
+    const artifact = await service.backup(backup, 'audit:backup')
+    const target = join(directory, 'destination.sqlite')
+    const record = OperationalAuditLog.prototype.record
+    const audit = vi.spyOn(OperationalAuditLog.prototype, 'record').mockImplementation(function (
+      this: OperationalAuditLog,
+      ...args
+    ) {
+      if (args[1] === 'archive.restore.completed') {
+        renameSync(target, join(directory, 'moved.sqlite'))
+        writeFileSync(target, 'other destination', { flag: 'wx' })
+        throw new Error('interrupted audit')
+      }
+      return record.apply(this, args)
+    })
+    try {
+      expect(() => service.restore(backup, target, artifact.fileHash, 'audit:restore')).toThrow('interrupted audit')
+      expect(readFileSync(target, 'utf8')).toBe('other destination')
+    } finally {
+      audit.mockRestore()
+    }
+  })
+
   it('backs up, restores, exports, and imports an exact validated World database', async () => {
     const { directory, source, address } = fixture()
     await populate(source, address)
@@ -291,6 +359,8 @@ describe('WorldArchiveService', () => {
       service.importPortable(sameLengthPath, join(directory, 'same-length.sqlite'), 'import:same-length'),
     ).toThrow('payload hash')
 
+    const validBackup = join(directory, 'known-good.sqlite')
+    const validArtifact = await service.backup(validBackup, 'backup:known-good')
     const blocked = new DatabaseSync(source)
     blocked.exec(`
       UPDATE outbox SET delivery_status = 'delivered', session_delivery_seq = 1 WHERE delivery_id = 'delivery:archive:one';
@@ -310,5 +380,22 @@ describe('WorldArchiveService', () => {
         'restore:blocked-cleanup',
       ),
     ).toThrow('blocked recovery cleanup')
+    const target = join(directory, 'blocked-restore.sqlite')
+    expect(existsSync(target)).toBe(false)
+    expect(
+      readdirSync(directory).filter(name => name.startsWith('.world-restore-') || name.startsWith('.world-import-')),
+    ).toEqual([])
+    expect(service.restore(validBackup, target, validArtifact.fileHash, 'restore:retry')).toMatchObject({
+      format: 'world-sqlite-backup/v1',
+    })
+    const restored = new WorldStore({ readOnly: target })
+    try {
+      expect(restored.verifyBranchIntegrity(address).headSeq).toBeGreaterThan(0)
+    } finally {
+      restored.close()
+    }
+    expect(() => service.restore(validBackup, target, validArtifact.fileHash, 'restore:conflict')).toThrow(
+      'already exists',
+    )
   })
 })
