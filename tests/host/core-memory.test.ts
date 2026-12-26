@@ -437,6 +437,122 @@ describe('optional web Core memory', () => {
     foreign = true
     await expect(adapter.project(request, AbortSignal.timeout(2000))).rejects.toThrow('excerpt source is unauthorized')
   })
+  it('reads one immutable archive across the short-term cutoff and recall, revalidating replacements', async () => {
+    const run: CoreRunner = async input => (input.operation === 'build' ? built(input) : empty)
+    const f = await fixture(run)
+    await f.runtime.submit('请记住蓝色车票。')
+    const actor = 'character:claude'
+    const builder = coreAdapter(f.data, f.runtime.address, run)
+    await builder.refresh([actor], AbortSignal.timeout(5000), () => {})
+    await builder.close()
+    const path = join(f.data, 'memory-core', Buffer.from(actor).toString('base64url') + '.json')
+    const original = readFileSync(path, 'utf8')
+    const adapter = coreAdapter(f.data, f.runtime.address, run)
+    const query = { context: { character: { characterId: actor }, scene: { people: [] } }, continuation: false }
+    try {
+      const parse = vi.spyOn(JSON, 'parse')
+      adapter.shortTermAfterSeq(actor)
+      await adapter.project(query, AbortSignal.timeout(5000))
+      expect(parse.mock.calls.filter(([s]) => s === original)).toHaveLength(1)
+      parse.mockRestore()
+      const copy = adapter.snapshotArchives([actor])
+      const source = (
+        ((copy[actor] as WorldJsonObject).archive as WorldJsonObject).sources as Record<string, unknown>[]
+      )[0]!
+      source.text = 'detached'
+      await adapter.project(query, AbortSignal.timeout(5000))
+      const changed = JSON.parse(original)
+      const beforeText = changed.archive.sources[0].text as string
+      changed.archive.sources[0].text = 'unexpected'
+      expect(beforeText).not.toBe(changed.archive.sources[0].text)
+      writeFileSync(path, JSON.stringify(changed))
+      await expect(adapter.project(query, AbortSignal.timeout(5000))).rejects.toThrow('source prefix changed')
+    } finally {
+      await adapter.close()
+    }
+  })
+
+  it('keeps diagnostic recall rows proportional to delivered evidence, preserving alias recovery', async () => {
+    const actor = 'character:claude'
+    const extra = '旧观察'.repeat(5000)
+    const f = await fixture(async () => empty)
+    const run: CoreRunner = async input =>
+      input.operation === 'build'
+        ? built(input)
+        : {
+            ...empty,
+            baselineRetrieval: { rawScores: [{ explanation: extra }] },
+            admission: { units: [{ reason: extra }] },
+          }
+    const adapter = coreAdapter(f.data, f.runtime.address, run)
+    try {
+      await adapter.refresh([actor], AbortSignal.timeout(5000), () => {})
+      await adapter.project(
+        {
+          context: {
+            character: { characterId: actor, name: '甲' },
+            scene: { people: [{ characterId: 'character:bob', name: '乙' }] },
+            observations: [{ text: extra }],
+          },
+          continuation: false,
+        },
+        AbortSignal.timeout(5000),
+      )
+    } finally {
+      await adapter.close()
+    }
+    const dir = join(f.data, 'memory-core')
+    const line = readFileSync(join(dir, 'recall-trace.jsonl'), 'utf8').trim().split('\n').at(-1)!
+    expect(Buffer.byteLength(line)).toBeLessThan(2000)
+    expect(JSON.parse(line)).toMatchObject({ actor, status: 'core', result: { delivery: [] } })
+    rmSync(join(dir, 'aliases.index'))
+    const reopened = coreAdapter(f.data, f.runtime.address, run)
+    try {
+      expect(reopened.snapshotAliases([actor])[actor]).toEqual([
+        expect.objectContaining({
+          people: [
+            { characterId: actor, name: '甲' },
+            { characterId: 'character:bob', name: '乙' },
+          ],
+        }),
+      ])
+    } finally {
+      await reopened.close()
+    }
+  })
+
+  it('keeps installed evidence immutable for direct runners on every projection', async () => {
+    const f = await fixture(async () => empty)
+    const actor = 'character:claude'
+    const archives: WorldJsonObject[] = []
+    const run: CoreRunner = async input => {
+      if (input.operation === 'build') return built(input)
+      const archive = input.archive as WorldJsonObject
+      archives.push(archive)
+      expect(Object.isFrozen(archive)).toBe(true)
+      expect(Object.isFrozen((archive.sources as WorldJsonObject[])[0])).toBe(true)
+      expect(Object.isFrozen(input.index)).toBe(true)
+      return empty
+    }
+    const adapter = coreAdapter(f.data, f.runtime.address, run)
+    const query = { context: { character: { characterId: actor }, scene: { people: [] } }, continuation: false }
+    try {
+      await adapter.refresh([actor], AbortSignal.timeout(5000), () => {})
+      await adapter.project(query, AbortSignal.timeout(5000))
+      await adapter.project(query, AbortSignal.timeout(5000))
+      expect(archives).toHaveLength(2)
+      expect(archives[0]).toBe(archives[1])
+      const copy = adapter.snapshotArchives([actor])
+      adapter.restoreArchives({}, [actor])
+      expect(adapter.archivePrefix(actor)).toBe(0)
+      adapter.restoreArchives(copy, [actor])
+      await adapter.project(query, AbortSignal.timeout(5000))
+      expect(archives[2]).not.toBe(archives[0])
+    } finally {
+      await adapter.close()
+    }
+  })
+
   it('accepts the widened delivery and still rejects exceeding its host budget', async () => {
     let count = 6
     const run: CoreRunner = async input => {

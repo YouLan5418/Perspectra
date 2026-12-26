@@ -3,7 +3,7 @@ import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { aliasTable, clean, lexicalTerms, queryProjection } from './queries.ts'
 import { atomSearchText } from './projections.ts'
 import { buildIndex, recallQuality } from './retrieval.ts'
-import { object, sourceRef } from './archive.ts'
+import { object, same, sourceRef } from './archive.ts'
 
 const scope = {
   worldAddress: { tenantId: 't', worldId: 'w', branchId: 'b' },
@@ -92,6 +92,18 @@ it('keeps semantic neighbors optional without changing ranking or the selected e
   expect(recall.results).toHaveLength(32)
   expect(recall.results).toEqual(detailed.results)
   expect(recall.rawScores).toEqual(detailed.rawScores)
+})
+
+it('compares canonical UTF-8 bytes without expanding each byte into a JSON property', () => {
+  const left = { z: '中文🗝'.repeat(200), a: 1 }
+  const stringify = vi.spyOn(JSON, 'stringify')
+  try {
+    expect(same(left, { a: 1, z: left.z })).toBe(true)
+    expect(same(left, { a: 2, z: left.z })).toBe(false)
+    expect(stringify.mock.calls.filter(([value]) => value instanceof Uint8Array)).toHaveLength(0)
+  } finally {
+    stringify.mockRestore()
+  }
 })
 
 it('matches Python casefold tokenization and whitespace rules for Unicode text', () => {
