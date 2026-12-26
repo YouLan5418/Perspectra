@@ -1,6 +1,6 @@
 import type { GeneratedActivity } from '@perspectra/sdk'
 import { createRpgMapBattleHooks } from './battle.ts'
-import type { RpgConfig } from './config.ts'
+import { ConfigInputError, type RpgConfig } from './config.ts'
 
 const ACTIVITY_KEY = /^[a-z][a-z0-9-]{0,40}$/u
 const MAP_CONFIG_LIMIT = 256 * 1024
@@ -15,18 +15,19 @@ export interface MapActivityOptions {
 /** `rpg-map-<location id without location:>`，地图原生活动的唯一标识。 */
 export const mapActivityKey = (locationId: string) => 'rpg-map-' + locationId.replace(/^location:/u, '')
 
-/** 为每张地图构造原生 TypeScript 探索与战斗活动定义，不再拼接脚本文本。 */
-export function generateMapActivities(config: RpgConfig, options: MapActivityOptions = {}): GeneratedActivity[] {
+/** Resolve and check the exact generated payload without constructing any activity hooks. */
+export function prepareMapActivities(config: RpgConfig, options: MapActivityOptions) {
   const playerId = options.playerId ?? config.party?.leader
   if (playerId === undefined || !(playerId in config.characters))
-    throw new TypeError('characters：需要配置玩家角色的数值（或在 party.leader 指明玩家）')
+    throw new ConfigInputError('characters', '需要配置玩家角色的数值（或在 party.leader 指明玩家）')
   const names = options.names ?? {}
   const npcIds = Object.keys(config.characters).filter(id => id !== playerId)
   return config.maps.map((map, i) => {
     const key = mapActivityKey(map.locationId)
     if (!ACTIVITY_KEY.test(key))
-      throw new TypeError(
-        `maps[${i}].locationId：地点 ID 去掉 location: 后需要是小写字母开头的小写字母、数字、连字符，至多 33 字符`,
+      throw new ConfigInputError(
+        `maps[${i}].locationId`,
+        '地点 ID 去掉 location: 后需要是小写字母开头的小写字母、数字、连字符，至多 33 字符',
       )
     // Reserve template IDs up front. A later template such as golem-2 must keep its
     // own identity, and a template named like a character must never shadow that actor.
@@ -74,9 +75,16 @@ export function generateMapActivities(config: RpgConfig, options: MapActivityOpt
       lockDuringBattle: config.party?.lockDuringBattle ?? true,
     }
     if (Buffer.byteLength(JSON.stringify(mapConfig)) > MAP_CONFIG_LIMIT)
-      throw new RangeError(`maps[${i}]：地图活动配置超过 256 KiB`)
-    // Visibility belongs to the player projection, outside the per-map rule payload budget.
-    const activity = createRpgMapBattleHooks({ ...mapConfig, stats: config.stats })
-    return { key, activity }
+      throw new ConfigInputError(`maps[${i}]`, '地图活动配置超过 256 KiB')
+    return { key, mapConfig }
   })
+}
+
+/** 为每张地图构造原生 TypeScript 探索与战斗活动定义，不再拼接脚本文本。 */
+export function generateMapActivities(config: RpgConfig, options: MapActivityOptions = {}): GeneratedActivity[] {
+  return prepareMapActivities(config, options).map(({ key, mapConfig }) => ({
+    key,
+    // Visibility belongs to the player projection, outside the per-map rule payload budget.
+    activity: createRpgMapBattleHooks({ ...mapConfig, stats: config.stats }),
+  }))
 }

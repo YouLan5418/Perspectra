@@ -6,7 +6,7 @@ import type { ContentGenerator } from '@perspectra/sdk'
 import { nativeGameplay } from '@perspectra/sdk'
 import type { WorldJsonObject, StatusTruth } from '@perspectra/sdk/contracts'
 import { parseRpgConfig } from './config.ts'
-import { generateMapActivities } from './map-activity.ts'
+import { generateMapActivities, prepareMapActivities } from './map-activity.ts'
 import {
   OFFICIAL_RPG_DATA_VERSION,
   OFFICIAL_RPG_ID,
@@ -27,7 +27,7 @@ export const officialRpgContent: ContentGenerator = {
   configSchema,
   validateConfig(raw, pack) {
     try {
-      parseRpgConfig(raw, pack)
+      prepareMapActivities(parseRpgConfig(raw, pack), pack)
       return []
     } catch (error) {
       if (error instanceof ConfigInputError) return [{ path: error.path, message: error.message }]
@@ -37,10 +37,7 @@ export const officialRpgContent: ContentGenerator = {
   generate(raw, pack) {
     const config = parseRpgConfig(raw, pack)
     const status = generateStatusModule(config)
-    const activities = generateMapActivities(config, {
-      ...(pack.playerId === undefined ? {} : { playerId: pack.playerId }),
-      names: pack.names,
-    })
+    const activities = generateMapActivities(config, pack)
     const definition = nativeGameplay({
       id: OFFICIAL_RPG_ID,
       version: OFFICIAL_RPG_VERSION,

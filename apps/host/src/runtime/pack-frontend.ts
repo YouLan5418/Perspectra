@@ -314,7 +314,7 @@ export async function loadPackWeb(packPath: string): Promise<PackWeb | undefined
     }
   }
   if (!entry || !source)
-    throw new Error(
+    throw new TypeError(
       'frontend/ 必须包含 index.html 与 manifest.json；默认舞台可只放 theme.css、stage.json、components.json、portraits/、backgrounds/、activity-pages.json 和 activities/。',
     )
   const data = JSON.parse(source.bytes.toString('utf8')) as Record<string, unknown>

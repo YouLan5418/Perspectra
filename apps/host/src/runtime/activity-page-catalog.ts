@@ -1,12 +1,10 @@
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
 import { ActivityStateRules } from '../gameplay/activity-state.ts'
 import type { PackContent } from './pack-content.ts'
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { officialPackContent, officialPackPlugins, readActivityDefinition } from '../official-pack-metadata.ts'
 import { loadActivitySource } from './activity-source.ts'
 import { loadPackWeb } from './pack-frontend.ts'
-import { activityPagesFile, type ActivityPage } from './activity-pages.ts'
+import type { ActivityPage } from './activity-pages.ts'
 
 import { readPageElements } from './activity-page-elements.ts'
 
@@ -79,13 +77,7 @@ export function checkPageOperations(
   }
 }
 // CLI authoring validation reads static frontend assets without instantiating gameplay.
-export async function loadBoundFrontend(root: string) {
-  if (
-    ![activityPagesFile, 'frontend/stage.json', 'frontend/components.json'].some(file => existsSync(join(root, file)))
-  )
-    return undefined
-  return loadPackWeb(root)
-}
+export const loadBoundFrontend = loadPackWeb
 export async function validateExportedPages(root: string) {
   const frontend = await loadBoundFrontend(root)
   if (!frontend) return
