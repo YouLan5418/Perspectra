@@ -4,9 +4,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
-import { WorldApplication } from '@perspectra/core'
-import { WorldOutbox, WorldStore, WriterLeaseService } from '@perspectra/core/store'
-import type { WorldJsonObject } from '@perspectra/sdk/contracts'
+import { executeWorldRound, WorldApplication } from '@perspectra/core'
+import {
+  CharacterViewBuilder,
+  CognitionProjectionRebuilder,
+  WorldOutbox,
+  WorldStore,
+  WriterLeaseService,
+} from '@perspectra/core/store'
+import { brandId, publicationSourceText, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { playSettings } from '../../apps/host/src/play-settings.ts'
+import { createWorldReader } from '../../apps/host/src/runtime/world-reader.ts'
 import { WorldHostCore, WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { assertSettled } from '../../apps/host/src/tail-storage.ts'
 import { writeFixture } from '../fixtures/world-source.ts'
@@ -14,7 +22,7 @@ import { fakeModels, startFakeProvider } from '../support/fake-provider.ts'
 
 afterEach(() => vi.restoreAllMocks())
 
-async function fixture(legacy: boolean, history: boolean, native = false) {
+async function fixture(legacy: boolean, history: boolean, native = false, reflect = false) {
   const root = mkdtempSync(join(tmpdir(), 'host-accepted-'))
   const packPath = join(root, 'pack')
   writeFixture(packPath, 'prototype-g1')
@@ -25,6 +33,15 @@ async function fixture(legacy: boolean, history: boolean, native = false) {
     delete source.scripts
     source.plugins = {}
     source.assetFiles = []
+    if (reflect) {
+      source.assetFiles.push('cognition-reflection.json')
+      writeFileSync(
+        join(packPath, 'cognition-reflection.json'),
+        JSON.stringify({
+          triggers: [{ kind: 'conversation', minimumObservations: 2, actors: ['character:companion'] }],
+        }),
+      )
+    }
     writeFileSync(path, JSON.stringify(source))
   }
   if (legacy) {
@@ -34,7 +51,9 @@ async function fixture(legacy: boolean, history: boolean, native = false) {
     writeFileSync(file, JSON.stringify(world))
   }
   if (!history) vi.spyOn(WorldHostCore.prototype, 'supportsHistoryRestore').mockReturnValue(false)
-  const provider = await startFakeProvider('openai', async () => ({ tool: { decision: 'abstain' } }))
+  const provider = await startFakeProvider('openai', async call => ({
+    tool: reflect && Array.isArray(JSON.parse(call.userText).evidence) ? { updates: [] } : { decision: 'abstain' },
+  }))
   const hosts: WorldHostRuntime[] = []
   onTestFinished(async () => {
     for (const host of hosts.reverse()) await host.close()
@@ -123,10 +142,114 @@ async function fixture(legacy: boolean, history: boolean, native = false) {
   return { root, address, provider, open, stop, session, speech }
 }
 
+// Continue on the same World, Session and Memory files after the two cold opens, using the
+// official native channel for speech and the Host's conversation trigger for both reflections.
+async function checkRecoveredCognition(root: string, change: 'remove' | 'replace', length: number) {
+  const companion = brandId('character:companion', 'CharacterId')
+  const text = '雨'.repeat(length - 1) + '晴'
+  const segments = [{ type: 'speech', text }]
+  const objective = '明天归还钥匙'
+  const evidence: number[] = []
+  const decisions: string[] = []
+  let published = false
+  const provider = await startFakeProvider('openai', call => {
+    const request = JSON.parse(call.userText)
+    if (Array.isArray(request.evidence)) {
+      const observations = request.evidence.filter((row: { kind: string }) => row.kind === 'observation')
+      const seq = Math.max(...observations.map((row: { seq: number }) => row.seq))
+      if (!Number.isSafeInteger(seq) || evidence.length >= 2) return { tool: { updates: [] } }
+      evidence.push(seq)
+      return { tool: { updates: [{ kind: 'character-goal', status: 'active', text: objective, evidenceSeq: seq }] } }
+    }
+    const actor = request.context.character.characterId
+    decisions.push(actor)
+    if (actor !== companion || published) return { text: 'abstain' }
+    published = true
+    return { calls: [{ name: 'express', args: { segments, endTurn: true } }] }
+  })
+  const open = (limit: number) =>
+    WorldHostRuntime.create({
+      dataDirectory: root,
+      packPath: join(root, 'pack'),
+      models: fakeModels(provider.endpoint, 'openai', 'fixture', 'fixture-key', 'official'),
+      playSettings: playSettings({ publicationCharacters: limit }),
+    })
+  const file = join(root, 'world.sqlite')
+  let host: WorldHostRuntime | undefined
+  try {
+    host = await open(16000)
+    const { address, playerId } = host
+    const result = await host.submit('钥匙还在吗？', 'long-answer')
+    expect(result.transcript.filter(row => row.text === text)).toHaveLength(1)
+    expect(evidence).toHaveLength(1)
+    const store = new WorldStore(file)
+    const leases = new WriterLeaseService(file)
+    try {
+      const history = () =>
+        new CognitionProjectionRebuilder(store)
+          .historyAt(address, store.head(address).headSeq)
+          .filter(row => row.kind === 'character-goal' && JSON.stringify(row.value).includes(objective))
+      const previous = history()
+      expect(previous).toHaveLength(1)
+      const source = store.readEvents(address).find(row => row.seq === evidence[0])!
+      expect(source.eventType).toBe('observation.upsert')
+      const { id } = source.data as WorldJsonObject
+      expect(typeof id).toBe('string')
+      const event =
+        change === 'remove'
+          ? { eventType: 'observation.remove', eventVersion: 1, data: { id: id! } }
+          : {
+              eventType: 'observation.upsert',
+              eventVersion: 1,
+              data: { id: id!, value: { observerId: companion, content: { text: '更正此前的消息。' } } },
+            }
+      await executeWorldRound({ store, leases, address, owner: 'test:correct-evidence' }, () => ({
+        events: [event],
+        authority: { source: 'test' },
+      }))
+      expect(history()).toEqual([])
+      await host.submit('我重新确认过了。', 'confirm-goal')
+      await host.submit('明天可以还我钥匙吗？', 'renew-goal')
+      expect(evidence).toHaveLength(2)
+      expect(evidence[1]!).toBeGreaterThan(source.seq)
+      const next = history()
+      expect(next).toHaveLength(1)
+      expect(next[0]!.id).not.toBe(previous[0]!.id)
+      expect(next[0]!.value).toMatchObject({ basisRefs: [{ sourceSeq: evidence[1] }] })
+      await host.close()
+      host = await open(2000)
+      const seq = store.head(address).headSeq
+      const self = new CharacterViewBuilder(store).rebuildAt(address, companion, seq).selfObservations
+      expect(self).toContainEqual(expect.objectContaining({ content: expect.objectContaining({ segments }) }))
+      expect(createWorldReader(file, address).authorizedSources(playerId, seq)).toContainEqual(
+        expect.objectContaining({
+          epistemicKind: 'reported_speech',
+          text: publicationSourceText({ characterId: companion, segments }),
+        }),
+      )
+      expect(history()).toEqual(next)
+      const offset = decisions.length
+      const resumed = await host.submit('大家都听到了吗？', 'after-renewal')
+      expect(decisions.slice(offset)).toEqual(expect.arrayContaining([companion, 'character:friend']))
+      expect(resumed.transcript.filter(row => row.text === text)).toHaveLength(1)
+      expect(history()).toEqual(next)
+      store.verifyBranchIntegrity(address)
+      assertSettled(root, address)
+    } finally {
+      leases.close()
+      store.close()
+    }
+  } finally {
+    await host?.close()
+    await provider.close()
+  }
+}
+
 it.each(['received', 'committed', 'outbox-claim', 'session-applied'] as const)(
   'cold-opens the active Host after a killed player submission at %s',
   async phase => {
-    const f = await fixture(false, true)
+    const withCognition = phase === 'received' || phase === 'committed'
+    const f = await fixture(false, true, false, withCognition)
     const text = '意外中断的玩家发言'
     const key = 'crash-input'
     const before = f.session()
@@ -223,6 +346,11 @@ it.each(['received', 'committed', 'outbox-claim', 'session-applied'] as const)(
     expect(f.session()).toEqual(delivered)
     await again.submit('重启后的新发言', 'next')
     expect(f.speech()).toEqual([text, '重启后的新发言'])
+    if (withCognition) {
+      await again.close()
+      if (phase === 'received') await checkRecoveredCognition(f.root, 'remove', 2001)
+      else await checkRecoveredCognition(f.root, 'replace', 16000)
+    }
   },
   90000,
 )
