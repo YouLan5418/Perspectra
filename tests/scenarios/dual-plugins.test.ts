@@ -26,6 +26,7 @@ import { statusFromSource } from '../support/status-runtime.ts'
 import { PackModules } from '../../apps/host/src/runtime/pack-modules.ts'
 import { readStoryNodes, restoreStoryNode, saveStoryNode } from '../../apps/host/src/story-nodes.ts'
 import { assertSettled } from '../../apps/host/src/tail-storage.ts'
+import * as tailStorage from '../../apps/host/src/tail-storage.ts'
 import {
   HostCapabilities,
   MissingCapabilityError,
@@ -1541,6 +1542,7 @@ it('A29 refuses a previously saved node containing an unresolved external dispat
   const address = f.runtime.address,
     directory = f.runtime.dataDirectory
   await f.runtime.close()
+  const paired = await saveStoryNode(directory, address, 'fixture', 'before legacy', {})
   const node = await saveStoryNode(directory, address, 'fixture', 'legacy', {})
   const origin = join(directory, 'story-nodes', node.id)
   const path = join(origin, 'world.sqlite')
@@ -1575,6 +1577,50 @@ it('A29 refuses a previously saved node containing an unresolved external dispat
   const target = join(directory, 'restored')
   expect(() => restoreStoryNode(directory, node.id, target, 'fixture')).toThrow('外部状态')
   expect(existsSync(join(target, 'world.sqlite'))).toBe(false)
+  const latest = await saveStoryNode(directory, address, 'fixture', 'after legacy', {})
+  expect(latest.parentNodeId).toBe(paired.id)
+  expect(readStoryNodes(directory).map(row => row.id)).toEqual([paired.id, node.id, latest.id])
+}, 30_000)
+
+it('B12 refuses activation when the first device identity cannot be persisted and can retry opening', async () => {
+  const mounted: string[] = []
+  const paths = files()
+  const pointer = join(paths.dataDirectory, 'current-world.json')
+  const f = await fixture({
+    provider: provider(async (_method, _args, actorId) => {
+      mounted.push(JSON.parse(readFileSync(pointer, 'utf8')).version)
+      return { completion: 'completed', data: { confirmed: true, actorId } }
+    }),
+  })
+  await f.runtime.close()
+  f.setMode('perform')
+  const { plugins: _composed, ...options } = f.runtime.options
+  const open = () => WorldHostRuntime.create({ ...options, ...paths })
+  const write = tailStorage.durableJson
+  const fault = vi.spyOn(tailStorage, 'durableJson').mockImplementation((file, value) => {
+    if (file === pointer) throw new Error('synthetic pointer write failure')
+    write(file, value)
+  })
+  try {
+    await expect(open()).rejects.toThrow('synthetic pointer write failure')
+    expect(existsSync(pointer)).toBe(false)
+    expect(mounted).toEqual([])
+  } finally {
+    fault.mockRestore()
+  }
+  const retried = await open()
+  runtimes.push(retried)
+  const identity = retried.worldVersion
+  expect(JSON.parse(readFileSync(pointer, 'utf8')).version).toBe(identity)
+  await expect(
+    retried.externalCharacterControl([ALLY]).request(ALLY, new AbortController().signal),
+  ).resolves.toMatchObject({ status: 'published' })
+  expect(mounted).toEqual([identity])
+  await retried.close()
+  const reopened = await open()
+  runtimes.push(reopened)
+  expect(reopened.worldVersion).toBe(identity)
+  expect(mounted).toEqual([identity])
 }, 30_000)
 
 it('B12 persists the device identity before the first NPC-only external dispatch', async () => {
