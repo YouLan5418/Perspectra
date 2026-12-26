@@ -3,7 +3,7 @@ import type { CompiledWorldPackV5, PackPluginDescriptor } from '@perspectra/worl
 import type { ContentGenerator } from '@perspectra/sdk'
 import type { HostPluginSettings } from './host-plugin-settings.ts'
 import { loadHostPlugins } from './host-plugins.ts'
-import { officialPackPlugins } from './official-pack-metadata.ts'
+import { officialPackContent, officialPackPlugins } from './official-pack-metadata.ts'
 import { packValidationCatalog, resolvePackPlugins } from './pack-validation.ts'
 import { manifest } from './pack-source.ts'
 import { assembleRoleplay, remainingOfficialContent } from './official-bundle.ts'
@@ -55,16 +55,33 @@ function isGenerator(descriptor: PackPluginDescriptor): descriptor is ContentGen
   )
 }
 
+export type AuthoringSelection = Awaited<ReturnType<typeof resolvePackPlugins>>
+
+/** Resolve only pure content generators from the approved installation. A rules
+ * descriptor with a similarly named function is not a content registration. */
+function authoringGenerators({ approved }: AuthoringSelection, requireSavedData: boolean) {
+  const generators = approved.flatMap(({ manifest, descriptor }) => {
+    if (!manifest.services.includes('content')) return []
+    if (isGenerator(descriptor)) return [descriptor]
+    if (requireSavedData)
+      throw new TypeError(descriptor.id + ' 需在 packPlugin 导出纯内容生成器，才能离线核验存档数据兼容性')
+    return []
+  })
+  return [...generators, ...remainingOfficialContent(generators)]
+}
+
+export async function authoringPageContent(pack: CompiledWorldPackV5, selection?: AuthoringSelection) {
+  const settings = authoringPlugins()
+  const selected = selection ?? (settings.length ? await resolvePackPlugins(pack, settings) : undefined)
+  return selected
+    ? { generators: authoringGenerators(selected, false), catalog: selected.content }
+    : { generators: officialPackContent, catalog: officialPackPlugins }
+}
+
 /** Reconstruct the saved gameplay contract from approved pure generators. Never call a
  * plugin's Cordis installer or open a game session to export or import a save. */
 export async function storyValidationComposition(root: string, settings: readonly HostPluginSettings[] = []) {
   if (!settings.length) return
-  const { content, approved } = await resolvePackPlugins(manifest(root), settings)
-  const generators = approved.flatMap(({ manifest, descriptor }) => {
-    if (!manifest.services.includes('content')) return []
-    if (!isGenerator(descriptor))
-      throw new TypeError(descriptor.id + ' 需在 packPlugin 导出纯内容生成器，才能离线核验存档数据兼容性')
-    return [descriptor]
-  })
-  return assembleRoleplay({ packPlugins: content, content: [...generators, ...remainingOfficialContent(generators)] })
+  const selected = await resolvePackPlugins(manifest(root), settings)
+  return assembleRoleplay({ packPlugins: selected.content, content: authoringGenerators(selected, true) })
 }

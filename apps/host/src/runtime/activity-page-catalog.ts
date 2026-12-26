@@ -1,8 +1,8 @@
 import { ActivityStateRules } from '../gameplay/activity-state.ts'
 import type { PackContent } from './pack-content.ts'
-import { compileWorldPackSource, type CompiledWorldPackV5, type PackPluginDescriptor } from '@perspectra/world-pack'
-import { authoringCatalog } from '../authoring-installation.ts'
-import { officialPackContent, readActivityDefinition } from '../official-pack-metadata.ts'
+import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
+import { authoringPageContent, type AuthoringSelection } from '../authoring-installation.ts'
+import { readActivityDefinition } from '../official-pack-metadata.ts'
 import { loadActivitySource } from './activity-source.ts'
 import { inspectPackWeb, loadPackWeb, type PackWebInspection } from './pack-frontend.ts'
 import type { ActivityPage } from './activity-pages.ts'
@@ -47,10 +47,11 @@ export function readActivityMenus(root: string, pack: CompiledWorldPackV5, conte
   for (const menu of menus.values()) menu.destinations = destinations
   return menus
 }
-export async function packActivityCatalog(root: string, catalog?: readonly PackPluginDescriptor[]) {
+export async function packActivityCatalog(root: string, selection?: AuthoringSelection) {
   const pack = await compileWorldPackSource(root, [])
   const { loadPackContent } = await import('./pack-content.ts')
-  const content = loadPackContent(root, pack, officialPackContent, catalog ?? (await authoringCatalog(pack)))
+  const { generators, catalog } = await authoringPageContent(pack, selection)
+  const content = loadPackContent(root, pack, generators, catalog)
   try {
     return readActivityMenus(root, pack, content)
   } finally {
@@ -87,7 +88,7 @@ export async function validateExportedPages(root: string) {
 export async function validatePageBindings(
   root: string,
   frontend: PackWebInspection | undefined,
-  catalog?: readonly PackPluginDescriptor[],
+  selection?: AuthoringSelection,
 ) {
   if (!frontend) return
   const stage = frontend.stage
@@ -98,7 +99,7 @@ export async function validatePageBindings(
   }
   const entries = Object.entries(frontend.activityPages ?? {})
   if (!entries.length && !stage?.autoplay) return
-  const menus = await packActivityCatalog(root, catalog)
+  const menus = await packActivityCatalog(root, selection)
   if (
     stage?.autoplay &&
     !menus.get(stage.autoplay.activity)?.operations.some(op => op.id === 'activity:' + stage.autoplay!.operation)

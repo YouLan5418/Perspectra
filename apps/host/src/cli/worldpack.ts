@@ -1,5 +1,5 @@
 import { inspectPackWeb } from '../runtime/pack-frontend.ts'
-import { authoringValidators, packValidationCatalog } from '../pack-validation.ts'
+import { authoringValidators, resolvePackPlugins } from '../pack-validation.ts'
 import { hostPluginSettings, type HostPluginSettings } from '../host-plugin-settings.ts'
 import { parseWorldPackSourceManifestV5 } from '@perspectra/world-pack'
 import { join } from 'node:path'
@@ -25,7 +25,7 @@ const interactionPackages = interactionImplementations.map(interactionPackageDes
 
 try {
   const args = process.argv.slice(2)
-  let catalog = officialPackPlugins
+  let selection: Awaited<ReturnType<typeof resolvePackPlugins>> | undefined
   const settingsIndex = args.indexOf('--plugins')
   let settings: readonly HostPluginSettings[] = []
   if (settingsIndex !== -1) {
@@ -43,14 +43,14 @@ try {
       const source = parseWorldPackSourceManifestV5(
         JSON.parse(await readFile(join(args[1]!, 'worldpack.source.json'), 'utf8')),
       )
-      catalog = await packValidationCatalog(source, settings)
+      selection = await resolvePackPlugins(source, settings)
     }
   }
   if (args[1] && ['validate', 'compile', 'test'].includes(args[0] ?? '')) {
     const frontend = await inspectPackWeb(args[1])
     if (frontend) {
       const { validatePageBindings } = await import('../runtime/activity-page-catalog.ts')
-      await validatePageBindings(args[1], frontend, catalog)
+      await validatePageBindings(args[1], frontend, selection)
     }
   }
   if (args.length === 1 && (args[0] === '--version' || args[0] === 'version')) {
@@ -173,7 +173,7 @@ try {
       await executeWorldPackCli(args, {
         interactionPackages,
         interactionImplementations,
-        content: catalog,
+        content: selection?.content ?? officialPackPlugins,
         ...authoringValidators(args[1]!),
       }),
     )
