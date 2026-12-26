@@ -2128,9 +2128,11 @@ export class GameplayRuntime {
     } = {},
   ): RulebookResolver {
     // Core binds gameplay again at createTurn. Preserve this instance's complete Host chain, including role limits.
-    if (this.#boundRules.has(base)) return base
+    const bound = this.#boundRules.has(base)
+    if (bound && options.interactions === undefined && !options.permissions) return base
     // An activity's own controls have separate turn, operation and revision checks in #activityAdmission.
-    const allowed = (operation: Operation) =>
+    const allowed = (operation: Operation | undefined) =>
+      !operation ||
       operation.definition.activity !== undefined ||
       options.interactions === undefined ||
       options.interactions.includes(operation.definition.id)
@@ -2138,6 +2140,16 @@ export class GameplayRuntime {
       affordances: context => {
         this.#ready()
         const actorId = brandId(String(context.characterId), 'CharacterId')
+        // A stricter explicit binding can only remove existing choices, never regenerate them.
+        if (bound) {
+          return base.affordances(context).flatMap((offer): ActionAffordance[] => {
+            if (offer.actionType !== 'interact') return [offer]
+            const interactions = (offer.interactions ?? []).filter(option =>
+              allowed(this.#operations.get(String(statusObject(option.definitionRef).id))),
+            )
+            return interactions.length ? [{ ...offer, interactions }] : []
+          })
+        }
         // All offers in this query share the same event snapshot and observer.
         const projections = new Map<Module, WorldJsonObject>()
         let world: WorldJsonObject | undefined
@@ -2239,26 +2251,30 @@ export class GameplayRuntime {
           operationId.startsWith('activity:') && active
             ? 'activity:' + active[0] + ':' + operationId.slice(9)
             : operationId
-        const operation = this.#operations.get(alias) ?? this.#operations.get(operationId)
-        if (operation && !allowed(operation))
+        const control = this.#operations.get(alias)
+        if (!allowed(control ?? this.#operations.get(operationId)))
           return this.#reject({ code: 'GAMEPLAY_ACTIVITY_PERMISSION', message: '活动期间禁止此交互' })
-        if (
-          context.action.actionType === 'interact' &&
-          this.#operations.has(alias) &&
-          (parameters.bindingId === 'status' || (active && parameters.bindingId === active[1].id))
-        ) {
+        if (bound) return base.resolve(context)
+        // Only a declared control can use its Host envelope. Ordinary operations must recheck the exact offered target.
+        const statusControl =
+          control?.definition.status !== undefined && alias === operationId && parameters.bindingId === 'status'
+        const binding = control?.definition.activity
+        const activityControl =
+          active !== undefined &&
+          binding !== undefined &&
+          binding.key === active[0] &&
+          operationId === 'activity:' + binding.operationId &&
+          parameters.bindingId === active[1].id
+        if (context.action.actionType === 'interact' && (statusControl || activityControl)) {
           const target = statusObject(parameters.targetRef),
             args = statusObject(parameters.arguments)
           if (
             reference?.version !== 1 ||
-            (target.kind !== 'entity' && !(target.kind === 'character' && target.id === actorId))
+            (!(statusControl && target.kind === 'entity') && !(target.kind === 'character' && target.id === actorId))
           )
             return this.#reject({ code: 'GAMEPLAY_OPERATION_BINDING_INVALID', message: '当前操作绑定无效或已过期。' })
           const { activityId, revision, ...activityArgs } = args
-          if (
-            alias.startsWith('activity:') &&
-            (!active || activityId !== active[1].id || revision !== active[1].revision)
-          )
+          if (activityControl && (activityId !== active[1].id || revision !== active[1].revision))
             return this.#reject({ code: 'GAMEPLAY_ACTIVITY_NOT_AVAILABLE', message: '活动请求已失效，请刷新。' })
           const resolveSpeech = (speech: WorldJsonObject) => {
             const actionId = (context.actionId ?? randomUUID()) + ':scripted-player'
@@ -2286,7 +2302,7 @@ export class GameplayRuntime {
             context.events,
             actorId,
             alias,
-            alias.startsWith('activity:') ? activityArgs : args,
+            activityControl ? activityArgs : args,
             context.actionId,
             undefined,
             target.kind === 'entity' ? String(target.id) : undefined,
@@ -2412,9 +2428,9 @@ export class GameplayRuntime {
         return completed
       },
     }
-    const bound = options.permissions?.(resolver) ?? resolver
-    this.#boundRules.add(bound)
-    return bound
+    const result = options.permissions?.(resolver) ?? resolver
+    this.#boundRules.add(result)
+    return result
   }
 
   #derive(
