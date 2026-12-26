@@ -122,6 +122,8 @@ export class RequestInspector {
     info?: CallInspection,
     logicalMessages?: readonly ChatMessage[],
     model?: string,
+    // The final request may include signed history that cannot enter a snapshot.
+    estimatedBodyTokens?: number,
   ): number | undefined {
     if (!this.#enabled || !info) return undefined
     const serialized = JSON.stringify(body)
@@ -142,7 +144,7 @@ export class RequestInspector {
       body: null,
       messages: [],
       contextParts: [],
-      estimatedBodyTokens: estimateRequestTokens(serialized),
+      estimatedBodyTokens: estimatedBodyTokens ?? estimateRequestTokens(serialized),
       estimatedToolTokens: estimateRequestTokens(JSON.stringify(body.tools ?? body.format ?? body.schema ?? {})),
     }
     // Retain at most four calls, each <= 1M UTF-16 characters. Oversized requests are explicit omissions.

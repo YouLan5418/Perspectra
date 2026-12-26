@@ -13,10 +13,16 @@ import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completio
 import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
 import { randomUUID } from 'node:crypto'
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
-import { piModel, usesDeepSeekThinking, type ModelTarget } from './pi-model.ts'
+import { hasCatalogLimits, piModel, usesDeepSeekThinking, type ModelTarget } from './pi-model.ts'
 import { providerProtocol, type ProviderProtocol } from './protocol.ts'
 import { FrozenContext, type EpochOptions } from '../contexts/frozen.ts'
-import type { ContextSegments, InspectedUsage, PresetOrigin, RequestInspector } from './request-inspector.ts'
+import {
+  estimateRequestTokens,
+  type ContextSegments,
+  type InspectedUsage,
+  type PresetOrigin,
+  type RequestInspector,
+} from './request-inspector.ts'
 import {
   effectivePromptCacheMode,
   promptCacheMode,
@@ -28,7 +34,13 @@ import {
 import { rolePreset, type RolePreset } from './preset.ts'
 import type { ThinkingLevel } from './thinking.ts'
 import { objectValue, textValue } from './value.ts'
-import { beforeTransportRetry, nativeProposal, nativeReminder, turnTranscript } from './turn-proposal.ts'
+import {
+  beforeTransportRetry,
+  nativeProposal,
+  nativeReminder,
+  observeTurnInput,
+  turnTranscript,
+} from './turn-proposal.ts'
 import { attentionGrants, intentCall, type ChatCall, type ChatMessage } from './wire.ts'
 
 /** What one call did, for a caller that shows or budgets its own provider traffic. Never content. */
@@ -289,6 +301,64 @@ function decisionPayload(
     }
   }
   return next
+}
+
+// Model the SDK's JSON body without changing the actual call. Share the message
+// arrays so frozen rendering can still replace the current context in place.
+function decisionRequestBody(protocol: ProviderProtocol, payload: Record<string, unknown>): Record<string, unknown> {
+  if (protocol === 'anthropic') {
+    // The SDK turns betas into the anthropic-beta header.
+    const { betas: _betas, ...body } = payload
+    return body
+  }
+  if (protocol !== 'google') return payload
+  // Google moves the model to the URL and splits config into top-level fields.
+  const {
+    systemInstruction,
+    tools,
+    toolConfig,
+    abortSignal: _signal,
+    ...generationConfig
+  } = payload.config as Record<string, unknown>
+  return {
+    contents: payload.contents,
+    systemInstruction:
+      typeof systemInstruction === 'string'
+        ? { parts: [{ text: systemInstruction }], role: 'user' }
+        : systemInstruction,
+    tools,
+    toolConfig,
+    generationConfig,
+  }
+}
+
+// pi-ai can reduce the reservation after applying the preset and thinking floor.
+function measureDecision(
+  model: Model<Api>,
+  wire: Record<string, unknown>,
+  maximum: number,
+  segments: ContextSegments | undefined,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted()
+  const input = segments?.requestTokens ?? estimateRequestTokens(JSON.stringify(wire))
+  const output = Number(
+    wire.max_completion_tokens ?? wire.max_tokens ?? objectValue(wire.generationConfig)?.maxOutputTokens ?? maximum,
+  )
+  const capacity = hasCatalogLimits(model) ? model.contextWindow - output : undefined
+  observeTurnInput(input, capacity)
+  signal?.throwIfAborted()
+  if (capacity !== undefined) {
+    if (output > model.maxTokens)
+      throw new ChatTransportError(
+        `本次请求容量估算中的输出预留为 ${output} tokens，超过模型输出上限 ${model.maxTokens}。`,
+      )
+    if (input > capacity)
+      throw new ChatTransportError(
+        `本次请求估算输入 ${input} tokens，预留输出 ${output}，超过模型上下文容量 ${model.contextWindow}。`,
+      )
+  }
+  return input
 }
 
 /** Use the same model-authored arguments for Host validation and the inspector, including invalid JSON. */
@@ -769,10 +839,12 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
             kind === 'character' ? cacheMode : 'passive',
             cacheKey,
           )
+          const decision = kind === 'character' && !privateCall
+          const wire = decision ? decisionRequestBody(protocol, payload) : payload
           if (frozen && prepared.historySeqs && inspection) {
             if (inspection.asOfWorldSeq === undefined) throw new TypeError('Missing decision cutoff')
             segments = frozen.render(
-              payload,
+              wire,
               messages,
               contextIndex,
               inspection.characterId,
@@ -781,13 +853,25 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
               prepared.stimulusSeqs,
             )
           }
+          let inputTokens: number | undefined
+          if (decision) {
+            try {
+              inputTokens = measureDecision(model, wire, maximum, segments, signal)
+            } catch (reason) {
+              // Keep preflight and cancellation errors intact across stream normalization.
+              exchange.stopped = { reason }
+              exchange.httpAttempts ??= 0
+              throw reason
+            }
+          }
           // The wire history contains opaque signatures and private reasoning. Inspect only the logical request.
           if (!privateCall)
             inspectionId = options.inspector?.begin(
-              transcript ? { model: modelId, messages, tools: payload.tools ?? prepared.tools } : payload,
+              transcript ? { model: modelId, messages, tools: wire.tools ?? prepared.tools } : wire,
               segments && inspection ? { ...inspection, segments } : inspection,
               messages,
               modelId,
+              inputTokens,
             )
           return payload
         },

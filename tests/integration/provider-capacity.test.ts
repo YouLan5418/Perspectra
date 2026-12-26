@@ -102,7 +102,7 @@ it.each(['openai', 'anthropic', 'google'] as const)(
   },
 )
 
-it.each(['openai', 'google'] as const)(
+it.each(['openai', 'anthropic', 'google'] as const)(
   'uses the final frozen %s window after dropping optional history, even without inspection',
   async protocol => {
     const f = await fixture(protocol, {

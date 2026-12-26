@@ -156,12 +156,14 @@ export interface ToolFallbackTrial {
 
 // WorldInstanceScope creates a fresh cancellation signal for every plugin call.
 // Keep that signal for HTTP cancellation, and use the parent only for transcript identity.
+type InputObserver = (inputTokens: number, inputCapacity?: number) => void
 const dispatch = new AsyncLocalStorage<{
   signal: AbortSignal
   check: (() => void) | undefined
   candidate?: ToolProtocolMode
   reserveFallback: ((trial: ToolFallbackTrial) => boolean) | undefined
   beforeRetry: (() => void) | undefined
+  observeInput: InputObserver | undefined
 }>()
 export function withTurnDispatch<T>(
   signal: AbortSignal,
@@ -169,8 +171,12 @@ export function withTurnDispatch<T>(
   send: () => Promise<T>,
   reserveFallback?: (trial: ToolFallbackTrial) => boolean,
   beforeRetry?: () => void,
+  observeInput?: InputObserver,
 ) {
-  return dispatch.run({ signal, check, reserveFallback, beforeRetry }, send)
+  return dispatch.run({ signal, check, reserveFallback, beforeRetry, observeInput }, send)
+}
+export function observeTurnInput(input: number, capacity?: number) {
+  dispatch.getStore()?.observeInput?.(input, capacity)
 }
 export function beforeTransportRetry() {
   dispatch.getStore()?.beforeRetry?.()
