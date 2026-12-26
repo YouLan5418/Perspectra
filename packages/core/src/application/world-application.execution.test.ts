@@ -221,7 +221,7 @@ it.each(['scene', 'opportunity'] as const)(
       controlledCommitted: false,
       publicationCommitted: false,
     }))
-    const options = { stimulusSeqs: [], maxCalls: 1, signal: request.signal }
+    const options = { stimulusSeqs: [], maxCalls: 1 as const, signal: request.signal }
     await app.withExecutionResources({ address, scope }, async ({ store }) => {
       const round = createSchedulerRound({
         store,
@@ -284,6 +284,33 @@ it('retains an explicit administrative block through failed and successful cogni
   await app.deliver(address, 'retry')
   expect(store.readCognitiveJobs(address)).toHaveLength(0)
   expect(await app.read.characterAvailability(address, npc)).toMatchObject({ state: 'disabled', reason: 'manual' })
+})
+
+it('rechecks the current mount when an execution engine spans maintenance and explicit reactivation', async () => {
+  const { app, address, engine, scope } = await fixture()
+  await app.admin.enterMaintenance(address, 'checkpoint', 'maint')
+  await app.admin.exitMaintenance(address, 'done', 'resume')
+  const run = vi.fn(async () => ({
+    status: 'abstained' as const,
+    calls: 0,
+    publicationCommitted: false,
+    controlledCommitted: false,
+  }))
+  for (const state of ['offline', 'ready'] as const) {
+    await app.admin.setCharacterAvailability(address, npc, state, null)
+    await app.withExecutionResources({ address, scope }, async () => {
+      const request = engine.beginRequest()
+      const cycle = request.openCycle()
+      try {
+        expect((await cycle.control.activate(npc, run)).status).toBe(state === 'ready' ? 'abstained' : 'inactive')
+        expect(request.snapshot().usedActivations).toBe(state === 'ready' ? 1 : 0)
+      } finally {
+        await cycle.complete()
+        request.close()
+      }
+    })
+  }
+  expect(run).toHaveBeenCalledOnce()
 })
 
 it('drives real bound CharacterTurns with an installed scheduler through the public headless cycle entry', async () => {
