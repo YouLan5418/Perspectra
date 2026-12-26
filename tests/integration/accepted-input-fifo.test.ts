@@ -11,7 +11,7 @@ import {
   WorldStore,
   WriterLeaseService,
 } from '@perspectra/core/store'
-import { createErrorEnvelope, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { createErrorEnvelope, hashWorldJson, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { basicInteractionPackage, frozenInteractionWorld } from '../fixtures/frozen-interaction-world.ts'
 import { frozenIntentWorld } from '../fixtures/player-intent-world.ts'
 
@@ -157,6 +157,51 @@ it('does not count a validated job twice during the enqueue crash window', async
   expect(() => jobs.receive(address, principalId, 'five', { text: 'five' }, 4)).toThrow(/queue is full/)
   expect(await app.processAcceptedRounds(address, 'resume')).toBe(4)
   expect(speech()).toEqual(['first', 'two', 'three', 'four'])
+})
+
+it('finishes an older conflicting job without replacing or replaying a direct Round', async () => {
+  const { app, address, jobs, request, direct, principalId, worldPath, speech } = fixture()
+  await app.acceptRound(address, direct('same'))
+  const old = jobs.receive(address, principalId, 'later', { text: 'later' }, 4)
+  // Old releases admitted this second producer under the same key. Its input identity is otherwise intact.
+  const job = { ...old, idempotencyKey: 'same' }
+  const db = new DatabaseSync(worldPath)
+  try {
+    db.prepare('UPDATE player_input_jobs SET idempotency_key=?, job_json=?, state_hash=? WHERE input_seq=?').run(
+      job.idempotencyKey,
+      JSON.stringify(job),
+      hashWorldJson('player-input-state/v1', job),
+      job.inputSeq,
+    )
+  } finally {
+    db.close()
+  }
+  expect(await app.processAcceptedRounds(address, 'resume')).toBe(1)
+  expect(jobs.read(address, 'same')).toMatchObject({
+    status: 'failed',
+    records: { failed: { errorCode: 'IDEMPOTENCY_KEY_CONFLICT' } },
+  })
+  await expect(app.submitText(address, request('same', 'later'))).rejects.toMatchObject(conflict)
+  expect((await app.submitText(address, request('fresh'))).status).toBe('submitted')
+  expect(speech()).toEqual(['same', 'fresh'])
+})
+
+it('replays a quarantined direct Round as a terminal failure without taking a new claim', async () => {
+  const { app, open, address, direct, speech, quarantine } = fixture('', true)
+  await app.acceptRound(address, direct('a'))
+  await app.processNextBranchWork(address, 'finish-first')
+  await app.acceptRound(address, direct('halt'))
+  await app.close()
+  expect(quarantine().abortedRoundCount).toBe(1)
+  const reopened = open()
+  await reopened.admin.quarantineRecover(address, 'recover')
+  await reopened.acceptRound(address, direct('b'))
+  await expect(reopened.submit(address, direct('halt'))).rejects.toMatchObject({
+    envelope: { category: 'admission', retryable: false },
+  })
+  expect(speech()).toEqual(['a'])
+  expect(await reopened.processAcceptedRounds(address, 'drain')).toBe(1)
+  expect(speech()).toEqual(['a', 'b'])
 })
 
 const conflict = { envelope: { errorCode: 'IDEMPOTENCY_KEY_CONFLICT' } }
