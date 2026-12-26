@@ -15,6 +15,8 @@ export async function runActivitySchedule(round: SchedulerRound): Promise<Schedu
     const result = await round.turn(id, {
       signal,
       maxCalls: 2,
+      // Two decisions, each with room for one format correction.
+      maxModelCalls: 4,
       stimulusSeqs: round
         .observationSeqs(id, 0, round.headSeq())
         .toSorted((a, b) => a - b)

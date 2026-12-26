@@ -119,7 +119,11 @@ export class OffsceneInference {
                 if (!entry.check) throw new Error('off-scene decision has no active reader')
                 entry.check()
               },
-              () => dispatchBudget.run(() => entry.spend?.(), () => dispatch(deadline)),
+              () =>
+                dispatchBudget.run(
+                  () => entry.spend?.(),
+                  () => dispatch(deadline),
+                ),
             ),
           )
           .catch(error => {
