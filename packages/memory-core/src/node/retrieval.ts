@@ -61,6 +61,7 @@ export async function buildIndex(
   encode: Encode,
   identity: EmbeddingIdentity = E5,
   parameters?: EmbeddingParameters,
+  diagnostics?: { semanticEdges: boolean },
 ): Promise<WorldJsonObject> {
   const sources = new Map(checkSources(projected).map(s => [text(s.sourceId), s]))
   const units: (WorldJsonObject & { knownTickStart: number; knownTickEnd: number })[] = [
@@ -95,14 +96,18 @@ export async function buildIndex(
     links: WorldJsonValue[][] = []
   for (const kind of ['fact', 'episode', 'observation']) {
     const positions = units.map((u, i) => ({ u, i })).filter(({ u }) => u.kind === kind)
-    for (const { u, i } of positions) {
-      const candidates = positions
-        .filter(p => p.i !== i)
-        .map(p => ({ id: p.u.id!, score: cosine(vectors[i]!, vectors[p.i]!) }))
-        .filter(p => p.score >= (parameters?.edgeMin ?? 0.8))
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 8)
-      for (const c of candidates) links.push([u.id!, c.id, 'semantic', Math.min(1, Math.max(0, c.score)), null])
+    // These neighbors explain a diagnostic path only. Ranking and admission
+    // use the passage vectors directly, without an all-pairs graph.
+    if (diagnostics?.semanticEdges) {
+      for (const { u, i } of positions) {
+        const candidates = positions
+          .filter(p => p.i !== i)
+          .map(p => ({ id: p.u.id!, score: cosine(vectors[i]!, vectors[p.i]!) }))
+          .filter(p => p.score >= (parameters?.edgeMin ?? 0.8))
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 8)
+        for (const c of candidates) links.push([u.id!, c.id, 'semantic', Math.min(1, Math.max(0, c.score)), null])
+      }
     }
     const temporal = positions.toSorted((a, b) => a.u.knownTickEnd - b.u.knownTickEnd),
       pending: WorldJsonValue[][] = []
