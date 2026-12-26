@@ -39,6 +39,7 @@ export class AutonomyRuntime {
   readonly #definitionTypes = new Set<string>()
   #history:
     | {
+        store: WorldStore
         address: string
         playerId: string
         through: number
@@ -147,6 +148,8 @@ export class AutonomyRuntime {
     const prior = this.#history
     const cached =
       prior &&
+      // Event hashes do not cover separately stored action parameters.
+      prior.store === store &&
       prior.address === key &&
       prior.playerId === playerId &&
       history[prior.through - 1]?.eventHash === prior.hash &&
@@ -225,7 +228,14 @@ export class AutonomyRuntime {
     for (const summary of added) summaries.push(summary)
     const last = history.at(-1)
     if (last)
-      this.#history = { address: key, playerId, through: history.length, hash: last.eventHash, actions: summaries }
+      this.#history = {
+        store,
+        address: key,
+        playerId,
+        through: history.length,
+        hash: last.eventHash,
+        actions: summaries,
+      }
     else this.#history = undefined
     // Keep plugin input owned by this call, including for a custom policy.
     return summaries.map(summary => ({ ...summary }))
