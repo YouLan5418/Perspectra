@@ -216,6 +216,10 @@ export class ActivityRuntime {
   scoped(state: ActivityState, actorId: string): WorldJsonObject {
     return this.#rules.scoped(state, actorId)
   }
+  #projectView(state: ActivityState, actorId: string) {
+    const scoped = this.scoped(state, actorId)
+    return this.#bindings.native?.projectActivityView(this.key, actorId, scoped) ?? scoped
+  }
   policy(
     state: ActivityState,
     actorId: string,
@@ -321,7 +325,7 @@ export class ActivityRuntime {
       ...(selection ? { participantSelection: selection } : {}),
       ...(state && member
         ? {
-            ...this.scoped(state, actorId),
+            ...this.#projectView(state, actorId),
             policy,
             options: policy ? activityOperationOptions(state, policy, this.#rules.operations, actorId) : [],
           }
@@ -365,7 +369,7 @@ export class ActivityRuntime {
     )
     return {
       ...context,
-      activity: this.scoped(state, actorId),
+      activity: this.#projectView(state, actorId),
       expressionPolicy: {
         speech: policy.speech,
         speechChoices: policy.speechChoices,

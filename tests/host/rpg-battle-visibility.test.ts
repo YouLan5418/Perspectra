@@ -122,9 +122,11 @@ it.each([true, false])(
       const view = projectPlayerView(before)
       expect(view.activity?.active).toBe(true)
       const selected = view.activities!.find(row => row.active)!
-      const native = reading.mock.contexts.at(-1)!
+      const native = reading.mock.contexts.at(-1)
+      if (!(native instanceof GameplayRuntime)) throw new Error('native projection service was not called')
       const npc = native.projectContext(reopened.events(), companion as CharacterId, {}) as Json
       expect(npc.activity.game.private).not.toHaveProperty('unavailableSkills')
+      expect(native.projectActivityView(selected.key, companion, npc.activity)).toEqual(npc.activity)
       for (const pub of [
         view.activity!.public,
         selected.public,

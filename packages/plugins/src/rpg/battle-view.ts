@@ -6,19 +6,27 @@ import {
   type RpgValueRef,
 } from './battle-values.ts'
 import { onlyHealing, skillTargetSide } from './combat-effects.ts'
-import type { ActivityHooks } from '@perspectra/sdk'
+import type { ActivityHooks, GameplayActivityDefinition } from '@perspectra/sdk'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import type { OfficialRpgBattleView } from './battle-presentation.ts'
 import type { MapBattleConfig } from './battle.ts'
 
 // Object identity, not a pack-supplied title, key or claimed mode. Weak keys follow the native instance lifetime.
-const officialBattles = new WeakMap<ActivityHooks, { config: MapBattleConfig; labels: ReadonlyMap<string, string> }>()
+type BattleProjection = NonNullable<GameplayActivityDefinition<WorldJsonObject>['projectScoped']>
+const officialBattles = new WeakMap<
+  ActivityHooks,
+  { config: MapBattleConfig; labels: ReadonlyMap<string, string>; projectScoped?: BattleProjection }
+>()
+export function battleProjection(hooks: ActivityHooks) {
+  return officialBattles.get(hooks)?.projectScoped
+}
 export function registerOfficialBattle(
   hooks: ActivityHooks,
   config: MapBattleConfig,
   labels: ReadonlyMap<string, string>,
+  projectScoped?: BattleProjection,
 ): void {
-  if (config.enemies.length) officialBattles.set(hooks, { config, labels })
+  if (config.enemies.length) officialBattles.set(hooks, { config, labels, ...(projectScoped ? { projectScoped } : {}) })
 }
 
 /** No truth/internal input: the Host supplies the player's already scoped view and visible company. */

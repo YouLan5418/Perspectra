@@ -244,6 +244,13 @@ export interface GameplayActivityDefinition<TOutcome extends WorldJsonValue> {
   /** Converts an operation outcome into this recipient's typed activity result. Missing projections stay private. */
   readonly projectResult?: (input: GameplayActivityOutcomeInput) => TOutcome | undefined
   readonly formatResult: (result: GameplayActivityResultProjection<TOutcome>) => string
+  /** Pure presentation of a stored state, after participant scoping. This receives only
+   * the actor's own fields and public data. It cannot change the state used by the rules. */
+  readonly projectScoped?: (input: {
+    readonly actorId: string
+    readonly public: WorldJsonObject
+    readonly private: WorldJsonObject
+  }) => { readonly public: WorldJsonObject; readonly private: WorldJsonObject }
   /** Common computation hooks; operation resolution remains in the module's registered operations. */
   readonly behavior?: Omit<ActivityHooks, 'resolve'>
 }

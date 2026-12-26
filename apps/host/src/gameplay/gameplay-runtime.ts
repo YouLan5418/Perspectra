@@ -767,12 +767,33 @@ export class GameplayRuntime {
     if (!player) throw new TypeError('principal is not bound to this world')
     return player
   }
-  #activity(key: string) {
+  #findActivity(key: string) {
     for (const module of this.#modules.values()) {
       const definition = module.definition.activities?.find(activity => activity.key === key)
       if (definition) return { module, definition }
     }
-    throw new TypeError('GAMEPLAY_ACTIVITY_MISSING: ' + key)
+  }
+  #activity(key: string) {
+    const entry = this.#findActivity(key)
+    if (!entry) throw new TypeError('GAMEPLAY_ACTIVITY_MISSING: ' + key)
+    return entry
+  }
+  /** Apply the registered read projection only after the actor's private slice has been selected. */
+  projectActivityView(key: string, actorId: string, scoped: WorldJsonObject): WorldJsonObject {
+    const entry = this.#findActivity(key)
+    const projectScoped = entry?.definition.projectScoped
+    if (!entry || !projectScoped) return scoped
+    const game = scoped.game as WorldJsonObject
+    const fields = this.#call(entry.module, 'projectScoped', () =>
+      projectScoped({
+        actorId,
+        public: copy(game.public as WorldJsonObject),
+        private: copy(game.private as WorldJsonObject),
+      }),
+    )
+    const pub = statusObject(fields.public),
+      own = statusObject(fields.private)
+    return { ...scoped, game: { ...game, public: copy(pub) as WorldJsonObject, private: copy(own) as WorldJsonObject } }
   }
   #policyInput(
     rules: ActivityStateRules,
@@ -1180,12 +1201,16 @@ export class GameplayRuntime {
             if (!state || !state.game.active || !state.participants.includes(playerId)) return []
             return [
               {
-                ...new ActivityStateRules(
-                  definition.behavior?.definition ?? { title: definition.title, operations: definition.operations },
-                  this.#player(),
+                ...this.projectActivityView(
                   definition.key,
-                  definition.behavior?.phases,
-                ).scoped(state, playerId),
+                  playerId,
+                  new ActivityStateRules(
+                    definition.behavior?.definition ?? { title: definition.title, operations: definition.operations },
+                    this.#player(),
+                    definition.key,
+                    definition.behavior?.phases,
+                  ).scoped(state, playerId),
+                ),
                 presentParticipants: state.participants.filter(
                   id => id === playerId || this.#scene(snapshot.events, playerId).includes(id),
                 ),
@@ -1261,7 +1286,7 @@ export class GameplayRuntime {
         key,
         definition.behavior?.phases,
       )
-      activity = rules.scoped(state, actorId)
+      activity = this.projectActivityView(key, actorId, rules.scoped(state, actorId))
     }
     return copy({ ...context, gameplay: modules as unknown as WorldJsonValue, ...(activity ? { activity } : {}) })
   }

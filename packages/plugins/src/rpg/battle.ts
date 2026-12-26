@@ -316,16 +316,28 @@ export function createRpgMapBattleHooks(config: MapBattleConfig): ActivityHooks 
   const isAlive = (unit: BattleUnit): boolean =>
     unit.team === 'party' && unit.hp === null ? (unit.standing ?? true) : (unit.hp ?? 0) > 0
 
-  // Only the mutable calculation snapshot has all balances. At the hook boundary publish
-  // a location-scoped projection, never the balances used for adjudication.
-  const project = (game: MapBattleGameState): WorldJsonObject => {
-    if (visibleStats.length !== config.stats.length) {
-      for (const unit of game.public.units) {
-        if (unit.team !== 'party' || unit.hp === null) continue
-        if (
-          unit.id === playerId &&
-          config.stats.some(stat => !visibleLabels.has(stat.key) && Object.hasOwn(unit.stats, stat.key))
-        ) {
+  const partySummary = (pub: MapBattlePublicState) =>
+    pub.units
+      .filter((unit): unit is PartyUnit => unit.team === 'party' && (unit.hp !== null || unit.standing !== undefined))
+      .map(unit => {
+        const fields = visibleStats
+          .filter(stat => stat.key !== 'hp')
+          .map(stat => `${stat.label} ${unit.stats[stat.key] ?? 0}`)
+        if (showHp) fields.unshift(`生命 ${unit.hp}/${unit.maxHp}`)
+        else if (!isAlive(unit)) fields.unshift('倒下')
+        return fields.length ? unit.name + '：' + fields.join('，') : unit.name
+      })
+      .join('；')
+
+  // Keep only locally visible balances. An actor projection can update its own
+  // availability hint but never receives another participant's private fields.
+  const filterBalances = (pub: MapBattlePublicState, own?: MapBattleGameState['private'][string]) => {
+    let filtered = false
+    if (visibleStats.length === config.stats.length) return filtered
+    for (const unit of pub.units) {
+      if (unit.team !== 'party') continue
+      if (config.stats.some(stat => !visibleLabels.has(stat.key) && Object.hasOwn(unit.stats, stat.key))) {
+        if (unit.id === playerId && own) {
           const unavailable = skills.filter(
             skill =>
               config.characters[playerId]!.skills.includes(skill.id) &&
@@ -333,15 +345,31 @@ export function createRpgMapBattleHooks(config: MapBattleConfig): ActivityHooks 
                 ([key, cost]) => !visibleLabels.has(key) && costShortfall(unit.stats[key] ?? 0, cost) > 0,
               ),
           )
-          game.private[playerId] = unavailable.length ? { unavailableSkills: unavailable.map(skill => skill.id) } : {}
+          if (unavailable.length) own.unavailableSkills = unavailable.map(skill => skill.id)
+          else delete own.unavailableSkills
         }
-        unit.stats = Object.fromEntries(visibleStats.map(stat => [stat.key, unit.stats[stat.key]!]))
-        if (!showHp) {
-          unit.standing = unit.hp > 0
-          unit.hp = unit.maxHp = null
-        }
+        unit.stats = Object.fromEntries(Object.entries(unit.stats).filter(([key]) => visibleLabels.has(key)))
+        filtered = true
+      }
+      if (!showHp && unit.hp !== null) {
+        unit.standing = unit.hp > 0
+        unit.hp = unit.maxHp = null
+        filtered = true
       }
     }
+    return filtered
+  }
+
+  // A previous v3 writer stored full balances and interpolated them into free
+  // text. Rebuild the summary from authorized fields, discard the stale result.
+  const projectLegacy = (pub: MapBattlePublicState, own?: MapBattleGameState['private'][string]) => {
+    if (filterBalances(pub, own)) {
+      pub.队伍 = partySummary(pub)
+      pub.lastResult = ''
+    }
+  }
+  const project = (game: MapBattleGameState): WorldJsonObject => {
+    filterBalances(game.public, game.private[playerId])
     return game as unknown as WorldJsonObject
   }
 
@@ -386,17 +414,7 @@ export function createRpgMapBattleHooks(config: MapBattleConfig): ActivityHooks 
         ),
       ].join('；')
     }
-    pub['队伍'] = pub.units
-      .filter((unit): unit is PartyUnit => unit.team === 'party' && (unit.hp !== null || unit.standing !== undefined))
-      .map(unit => {
-        const fields = visibleStats
-          .filter(stat => stat.key !== 'hp')
-          .map(stat => `${stat.label} ${unit.stats[stat.key] ?? 0}`)
-        if (showHp) fields.unshift(`生命 ${unit.hp}/${unit.maxHp}`)
-        else if (!isAlive(unit)) fields.unshift('倒下')
-        return fields.length ? unit.name + '：' + fields.join('，') : unit.name
-      })
-      .join('；')
+    pub['队伍'] = partySummary(pub)
     pub['敌人'] = pub.units
       .filter((unit): unit is EnemyUnit => unit.team === 'enemy')
       .map(unit => `${unit.name}：生命 ${unit.hp}/${unit.maxHp}${unit.hp <= 0 ? '（倒下）' : ''}`)
@@ -1116,6 +1134,7 @@ export function createRpgMapBattleHooks(config: MapBattleConfig): ActivityHooks 
     onPublished(state, actorId) {
       const game = cloneGame(state.game)
       const pub = game.public
+      projectLegacy(pub, game.private[playerId])
       if (!game.active || game.turn !== actorId) return null
       if (CUE_PHASES.has(game.phase)) {
         const cue = cueAt(pub.pending[0])
@@ -1197,6 +1216,16 @@ export function createRpgMapBattleHooks(config: MapBattleConfig): ActivityHooks 
       }
     },
   }
-  registerOfficialBattle(hooks, config, labels)
+  registerOfficialBattle(
+    hooks,
+    config,
+    labels,
+    visibleStats.length === config.stats.length
+      ? undefined
+      : ({ actorId, public: pub, private: own }) => {
+          projectLegacy(pub as unknown as MapBattlePublicState, actorId === playerId ? own : undefined)
+          return { public: pub, private: own }
+        },
+  )
   return hooks
 }

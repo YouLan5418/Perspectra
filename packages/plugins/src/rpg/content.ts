@@ -1,5 +1,5 @@
 import { battleKnowledge } from './battle-knowledge.ts'
-import { officialRpgBattleView } from './battle-view.ts'
+import { officialRpgBattleView, battleProjection } from './battle-view.ts'
 import configSchema from './config-schema.json' with { type: 'json' }
 import { ConfigInputError } from './config.ts'
 import type { ContentGenerator } from '@perspectra/sdk'
@@ -48,6 +48,11 @@ export const officialRpgContent: ContentGenerator = {
     })
     const gameplay = {
       ...definition,
+      activities: (definition.activities ?? []).map(def => {
+        const entry = activities.find(candidate => candidate.key === def.key)
+        const projectScoped = entry && battleProjection(entry.activity)
+        return projectScoped ? { ...def, projectScoped } : def
+      }),
       projectState: ({ actorId, state }: Parameters<NonNullable<typeof definition.projectState>>[0]) =>
         ({
           ...state,
