@@ -824,10 +824,39 @@ describe('Cognitive Memory v2', () => {
       } finally {
         legacy.close()
       }
+      // An interrupted v10 capture must not reset the legacy namespace before committing its replacement.
+      const interrupted = new AuthorizedSourceStore(file, world, {
+        hit(point) {
+          if (point === 'memory.before-catchup') throw new Error('stop before rebind')
+        },
+      })
+      try {
+        for (const method of ['catchUp', 'synchronize'] as const) {
+          expect(() => interrupted[method](address(), alice, 8, 'interruption')).toThrow('stop before rebind')
+          expect(interrupted.watermark(address(), alice)).toBeUndefined()
+          const pending = new DatabaseSync(file, { readOnly: true })
+          try {
+            expect(pending.prepare('SELECT count(*) AS n FROM cognitive_memory_v2_sources').get()!.n).toBe(4)
+            expect(pending.prepare('SELECT memory_epoch FROM cognitive_memory_v2_namespaces').get()!.memory_epoch).toBe(
+              1,
+            )
+          } finally {
+            pending.close()
+          }
+        }
+      } finally {
+        interrupted.close()
+      }
       const next = new AuthorizedSourceStore(file, world)
       try {
         expect(next.watermark(address(), alice)).toBeUndefined()
         expect(next.sources(address(), alice, 8)).toEqual([])
+        expect(() =>
+          next.synchronize(address(), alice, 8, 'lost-lease', () => {
+            throw new Error('lost lease')
+          }),
+        ).toThrow('lost lease')
+        expect(next.watermark(address(), alice)).toBeUndefined()
         expect(next.catchUp(address(), alice, 8, 'rebind').watermark.memoryEpoch).toBe(2)
         const rows = next.sources(address(), alice, 8)
         expect(rows.map(x => x.sourceSeq)).toEqual([4, 5, 7, 8])
