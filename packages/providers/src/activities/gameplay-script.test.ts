@@ -88,3 +88,68 @@ it.each([
   await new Promise(resolve => setImmediate(resolve))
   script.close()
 })
+
+it('A43 evaluating a preview cannot mutate the result of a subsequent adjudication', () => {
+  const script = new GameplayScript(`
+    let previews = 0
+    module.exports={operations:[{id:'room:visit',
+      offer(){ previews++; return [] },
+      resolve(){ return { status:'accepted', outcome: previews, effects: [] } }
+    }]}
+  `)
+  try {
+    const op = script.definition.operations[0]!
+    const first = op.resolve({} as never)
+    op.offer!({ actorId: 'character:host' as never, state: {}, candidates: [] })
+    op.offer!({ actorId: 'character:host' as never, state: {}, candidates: [] })
+    expect(op.resolve({} as never)).toEqual(first)
+  } finally {
+    script.close()
+  }
+})
+
+it('A43 does not carry script globals into the next hook and keeps method references call-scoped', () => {
+  const script = new GameplayScript(`
+    const method = { id:'room:compute', resolve() { return {status:'accepted',outcome:2,effects:[]} } }
+    module.exports={methods:[method],operations:[{id:'room:visit',
+      offer(){globalThis.previewCount=(globalThis.previewCount??0)+1;return []},
+      resolve(input){const before=globalThis.previewCount??0; const value=input.compute(method,{}); return {status:'accepted',outcome:before+value.outcome,effects:[]}}
+    }]}
+  `)
+  try {
+    const op = script.definition.operations[0]!
+    op.offer!({ actorId: 'character:host' as never, state: {}, candidates: [] })
+    const compute = (method: typeof op) => {
+      expect(method).toBe(script.definition.methods![0])
+      return method.resolve({} as never)
+    }
+    expect(op.resolve({ compute } as never)).toMatchObject({ outcome: 2 })
+  } finally {
+    script.close()
+  }
+})
+
+it('A43 can diagnose an impure preview during authoring without replaying its recorded callbacks', () => {
+  const script = new GameplayScript(
+    `
+    let count=0
+    module.exports={operations:[{id:'room:visit',
+      offer(){return [{parameters:{},label:String(++count)}]},
+      resolve(input){return {status:'accepted',outcome:input.random(),effects:[]}}
+    }]}
+  `,
+    'scripts/gameplay.js',
+    { checkPurity: true },
+  )
+  try {
+    const op = script.definition.operations[0]!
+    expect(() => op.offer!({ actorId: 'character:host' as never, state: {}, candidates: [] })).toThrow(
+      /deterministic|pure/i,
+    )
+    let draws = 0
+    expect(op.resolve({ random: () => ++draws } as never)).toMatchObject({ outcome: 1 })
+    expect(draws).toBe(1)
+  } finally {
+    script.close()
+  }
+})
