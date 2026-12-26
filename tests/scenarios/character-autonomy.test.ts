@@ -502,6 +502,88 @@ it.each([false, true])(
   60000,
 )
 
+it('reuses exact autonomy action metadata only on a matching committed prefix', async () => {
+  const prepare = (_role: WorldJsonObject, pack: string) => {
+    dayToEvening(pack, true)
+    const path = join(pack, 'scripts/status.js')
+    writeFileSync(
+      path,
+      readFileSync(path, 'utf8') +
+        `
+      statusScript.definition.operations.push({ ...statusScript.definition.operations[0], id:'set-other', label:'另一个操作' })
+    `,
+    )
+  }
+  const f = await fixture(prepare)
+  const compiled = await compileWorldPackSource(f.pack, [])
+  const policy = (definitionId?: string) =>
+    parseAutonomy(
+      {
+        characters: [
+          {
+            characterId: 'character:friend',
+            triggers: [{ actionType: 'interact', ...(definitionId ? { definitionId } : {}) }],
+            opportunities: 1,
+            everyPlayerTurns: 2,
+            interactions: [],
+            locationIds: ['location:back-room'],
+          },
+        ],
+      },
+      compiled,
+      'character:player',
+    )
+  const exact = policy('status:set-slot'),
+    broad = policy()
+  const marks = [(await f.runtime.state()).debug.headSeq as number]
+  for (let i = 0; i < 4; i++) {
+    const state = await f.runtime.submit('/status set-slot {}')
+    marks.push(state.debug.headSeq as number)
+  }
+  const store = new WorldStore(join(f.runtime.dataDirectory, 'world.sqlite'))
+  try {
+    const reads = vi.spyOn(store, 'readRoundAuthority')
+    const due = (mode: typeof exact, index: number) =>
+      mode
+        .due(store, f.runtime.address, 'character:player', marks[index - 1]!, marks[index]!)
+        .map(role => role.characterId)
+    expect(due(broad, 4)).toEqual(['character:friend'])
+    expect(reads).not.toHaveBeenCalled()
+    expect(due(exact, 3)).toEqual([])
+    reads.mockClear()
+    expect(due(exact, 4)).toEqual(['character:friend'])
+    expect(reads.mock.calls.length).toBeLessThanOrEqual(1)
+    reads.mockClear()
+    expect(due(exact, 4)).toEqual(['character:friend'])
+    expect(reads).not.toHaveBeenCalled()
+    expect(due(exact, 1)).toEqual([])
+    expect(due(exact, 2)).toEqual(['character:friend'])
+    // Same compiled pack, address and height, but the second interaction on the alternate history is different.
+    const other = await fixture(prepare)
+    const first = await other.runtime.submit('/status set-slot {}')
+    const second = await other.runtime.submit('/status set-other {}')
+    const alternate = new WorldStore(join(other.runtime.dataDirectory, 'world.sqlite'))
+    try {
+      expect(other.runtime.address).toEqual(f.runtime.address)
+      expect(second.debug.headSeq).toBe(marks[2])
+      expect(
+        exact.due(
+          alternate,
+          other.runtime.address,
+          'character:player',
+          Number(first.debug.headSeq),
+          Number(second.debug.headSeq),
+        ),
+      ).toEqual([])
+      expect(due(exact, 2)).toEqual(['character:friend'])
+    } finally {
+      alternate.close()
+    }
+  } finally {
+    store.close()
+  }
+}, 60_000)
+
 it('shares one autonomous call budget between player-action and late status triggers', async () => {
   const f = await fixture(
     (role, pack) => {
