@@ -6,8 +6,9 @@ import { ScriptedModel } from '@perspectra/providers/scripted-model'
 import { canonicalizeWorldJson, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { afterEach, expect, it, vi } from 'vitest'
 import { assembleCoreMemory } from '../../apps/host/src/memory-composition.ts'
-import { assembleRoleplay } from '../../apps/host/src/official-bundle.ts'
-import { defaultEmbeddingParameters } from '../../apps/host/src/play-settings.ts'
+import { assembleRoleplay, officialContextOrder } from '../../apps/host/src/official-bundle.ts'
+import { defaultEmbeddingParameters, DEFAULT_PLAY_SETTINGS } from '../../apps/host/src/play-settings.ts'
+import { DEFAULT_RUNTIME_TUNING } from '../../apps/host/src/runtime/runtime-tuning.ts'
 import { WorldHostRuntime, type WorldHostOptions } from '../../apps/host/src/runtime/world-runtime.ts'
 import { tailRuntimeIdentity } from '../../apps/host/src/tail-runtime-identity.ts'
 import { readTailSelection } from '../../apps/host/src/tail-storage.ts'
@@ -110,6 +111,19 @@ it.each(changes)('refuses regeneration before dispatch when the %s changes', asy
   await expect(reopened.regenerate(tail.id, randomUUID())).rejects.toThrow('环境已改变')
   expect(model.inputs).toHaveLength(calls)
   expect(readTailSelection(dataDirectory)!.tail).toEqual(tail)
+})
+
+it('accepts an equivalent explicit configuration of the default Host', async () => {
+  const { open, tail } = await round()
+  const compatible = await open({
+    playSettings: DEFAULT_PLAY_SETTINGS,
+    tuning: { ...DEFAULT_RUNTIME_TUNING, reactionDeadlineSeconds: DEFAULT_PLAY_SETTINGS.reactionDeadlineSeconds },
+    timeoutMs: DEFAULT_PLAY_SETTINGS.modelTimeoutSeconds * 1000,
+    maxReadSteps: 2,
+    executionBudget: { maxConcurrentActivations: 2 },
+    plugins: { decisionOrder: officialContextOrder },
+  })
+  expect((await compatible.regenerate(tail.id, randomUUID())).tailRound?.candidateIds).toHaveLength(2)
 })
 
 it('checks attention settings on candidate switch, while keys, object order and UI preferences can change', async () => {
