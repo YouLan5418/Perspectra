@@ -1575,3 +1575,29 @@ it('A29 refuses a previously saved node containing an unresolved external dispat
   expect(() => restoreStoryNode(directory, node.id, target, 'fixture')).toThrow('外部状态')
   expect(existsSync(join(target, 'world.sqlite'))).toBe(false)
 }, 30_000)
+
+it('B12 persists the device identity before the first NPC-only external dispatch', async () => {
+  const mounted: (string | null)[] = []
+  let pointer = ''
+  const f = await fixture({
+    provider: provider(async (_method, _args, actorId) => {
+      mounted.push(existsSync(pointer) ? JSON.parse(readFileSync(pointer, 'utf8')).version : null)
+      return { completion: 'completed', data: { confirmed: true, actorId } }
+    }),
+  })
+  pointer = join(f.dataDirectory, 'current-world.json')
+  f.setMode('perform')
+  const original = f.runtime.worldVersion
+  await expect(
+    f.runtime.externalCharacterControl([ALLY]).request(ALLY, new AbortController().signal),
+  ).resolves.toMatchObject({ status: 'published' })
+  expect.soft(mounted).toEqual([original])
+  expect(f.truth().characters[ALLY]!['greetings-count']).toBe(1)
+  await f.runtime.close()
+  const { plugins: _composed, ...options } = f.runtime.options
+  const reopened = await WorldHostRuntime.create(options)
+  runtimes.push(reopened)
+  expect.soft(reopened.worldVersion).toBe(original)
+  expect(reopened.externalActionLedger()).toMatchObject([{ actorId: ALLY, settlement: 'settled' }])
+  expect.soft(mounted).toEqual([original])
+}, 30_000)
