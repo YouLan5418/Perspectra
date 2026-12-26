@@ -262,8 +262,35 @@ function validText(value: unknown): value is string {
   return typeof value === 'string' && !!value.trim() && value.isWellFormed() && [...value].length <= 240
 }
 
-export function reflectionHabits(input: BranchInput, events: readonly StoredWorldEvent[], actorId: CharacterId) {
-  const visible = visiblePolicies(input, events, actorId)
+// Limit only the private reflection prompt. Execution and version checks use the full policy fold.
+function habitWindow(visible: ReturnType<typeof visiblePolicies>, reflectionIndex: number) {
+  const limit = 20
+  if (visible.length <= limit) return visible
+  const recent = [...visible].sort(([, a], [, b]) => b.sourceSeq - a.sourceSeq)
+  const active = recent.filter(([, policy]) => policy.status === 'active')
+  const retired = recent.filter(([, policy]) => policy.status === 'retired')
+  // Reserve 16 active and 4 retired entries, lending unused slots in either direction.
+  const retiredCount = Math.min(retired.length, Math.max(4, limit - active.length))
+  const activeCount = limit - retiredCount
+  if (active.length > activeCount) {
+    // Rotate relative to the recent end. Counting from the oldest can pin the same
+    // four grants when every reflection adds a full batch.
+    const rotating = 4
+    const older = active.splice(activeCount - rotating)
+    for (let i = 0; i < rotating; i++) active.push(older[(reflectionIndex * rotating + i) % older.length]!)
+  }
+  const selected = new Set([...active, ...retired.slice(0, retiredCount)])
+  return visible.filter(row => selected.has(row))
+}
+
+export function reflectionHabits(
+  input: BranchInput,
+  events: readonly StoredWorldEvent[],
+  actorId: CharacterId,
+  reflectionIndex: number,
+) {
+  // Render and bind exactly the same grants in their original order.
+  const visible = habitWindow(visiblePolicies(input, events, actorId), reflectionIndex)
   return {
     activeHabits: activeSummaries(visible),
     retiredHabitIds: visible.flatMap(([habitId, policy]) => (policy.status === 'retired' ? [habitId] : [])),

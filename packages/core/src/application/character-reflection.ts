@@ -220,7 +220,7 @@ export async function settleReflections(input: {
       if (through !== lastThrough) reflectionIndex++
       lastThrough = through
     }
-    const { activeHabits, retiredHabitIds, sources } = reflectionHabits(input, events, id)
+    const { activeHabits, retiredHabitIds, sources } = reflectionHabits(input, events, id, reflectionIndex)
     // Bind the grant to the mode used when asking this character, before the model call.
     const automaticHabits = input.automaticHabits === true
     const prepared = input.policy.prepare({
