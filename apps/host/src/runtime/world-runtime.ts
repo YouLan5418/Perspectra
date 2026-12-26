@@ -2062,17 +2062,18 @@ export class WorldHostCore implements HostRuntime {
             }
           : undefined,
       )
-      const result = await settled?.finally(async () => {
-        // The reserved window can itself be preempted while returning a claim.
-        if (wakeDelivery) await wakeDelivery
-        if (this.#closing || this.#escaping || !this.#runtimeCurrent()) return
-        // An earlier hook can commit even when a later one fails before the normal refresh.
-        try {
-          if (compositeStart !== undefined) await this.#recordCompositeTurn(compositeStart)
-        } finally {
-          if (this.#debug.headSeq !== this.#refreshStore.head(this.#address).headSeq) await this.#refresh()
-        }
-      })
+      // Drain any preempted claim before updating the view, even if its actor threw.
+      const result = await settled
+        ?.finally(() => wakeDelivery)
+        .finally(async () => {
+          if (this.#closing || this.#escaping || !this.#runtimeCurrent()) return
+          // An earlier hook can commit even when a later one fails before the normal refresh.
+          try {
+            if (compositeStart !== undefined) await this.#recordCompositeTurn(compositeStart)
+          } finally {
+            if (this.#debug.headSeq !== this.#refreshStore.head(this.#address).headSeq) await this.#refresh()
+          }
+        })
       if (result?.status === 'failed' && !this.#error) {
         this.#error = true
         this.#notice = '本次执行周期失败；已提交事实保留，未完成的操作和后续处理已停止。'
