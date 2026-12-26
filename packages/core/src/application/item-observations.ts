@@ -1,4 +1,4 @@
-import type { CharacterId, WorldJsonObject } from '@perspectra/sdk/contracts'
+import { hashWorldJson, type CharacterId, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { worldJsonObject, type RulebookEvent } from '@perspectra/core/kernel'
 import { foldEvents } from '../store/event-read-scope.ts'
 
@@ -7,6 +7,7 @@ interface Witness {
   observerId: string
   entityId: string
   transfer: WorldJsonObject
+  feedbackOnly: boolean
   description?: string
 }
 
@@ -14,6 +15,7 @@ interface ItemEvidence {
   changes: Map<string, number>
   grants: Map<string, Witness>
   byObserver: Map<string, Map<string, Witness>>
+  feedback: Map<string, Map<string, Witness>>
 }
 
 // Only immutable store prefixes inherit checkpoints. Copy on the first relevant change so ordinary
@@ -50,11 +52,29 @@ const evidence = foldEvents<ItemEvidence>((previous, events, start) => {
     const value = worldJsonObject(data.value)
     if (typeof value?.observerId !== 'string' || value.content === undefined) continue
     const content = worldJsonObject(value.content)
-    if (content?.status !== 'accepted' || content.interaction === undefined) continue
+    if (
+      !content ||
+      (content.status !== undefined && content.status !== 'accepted') ||
+      content.interaction === undefined
+    )
+      continue
     const transfer = worldJsonObject(content.interaction)
     if (!transfer || typeof transfer.entityId !== 'string' || !('toHolderId' in transfer)) continue
+    const feedbackOnly = content.status === undefined
+    if (feedbackOnly) {
+      // Older observers recorded the witnessed transfer without the result
+      // envelope. Only an exact copy of the latest fact is valid evidence.
+      const changed = changes.get(transfer.entityId)
+      const fact = changed === undefined ? undefined : events[changed]
+      if (
+        fact?.eventType !== 'entity.transferred' ||
+        hashWorldJson('transfer', fact.data) !== hashWorldJson('transfer', transfer)
+      )
+        continue
+    }
     if (grants === previous?.grants) grants = new Map(grants)
     grants.set(data.id, {
+      feedbackOnly,
       index,
       observerId: value.observerId,
       entityId: transfer.entityId,
@@ -62,19 +82,21 @@ const evidence = foldEvents<ItemEvidence>((previous, events, start) => {
       ...(typeof content.resultDescription === 'string' ? { description: content.resultDescription } : {}),
     })
   }
-  if (previous && grants === previous.grants) return { changes, grants, byObserver: previous.byObserver }
+  if (previous && grants === previous.grants) return { ...previous, changes }
   const byObserver = new Map<string, Map<string, Witness>>()
+  const feedback = new Map<string, Map<string, Witness>>()
   for (const grant of grants.values()) {
-    let rows = byObserver.get(grant.observerId)
-    if (!rows) byObserver.set(grant.observerId, (rows = new Map()))
+    const index = grant.feedbackOnly ? feedback : byObserver
+    let rows = index.get(grant.observerId)
+    if (!rows) index.set(grant.observerId, (rows = new Map()))
     rows.set(grant.entityId, grant)
   }
-  return { changes, grants, byObserver }
+  return { changes, grants, byObserver, feedback }
 })
 
 /** Keep authoritative custody changes separate from replaceable, actor-specific evidence. */
 export function itemObservations(events: readonly RulebookEvent[], observerId: CharacterId) {
-  const { changes, byObserver } = evidence(events)
+  const { changes, byObserver, feedback } = evidence(events)
   const observations = byObserver.get(observerId) ?? new Map<string, Witness>()
-  return { changes, observations }
+  return { changes, observations, feedback: feedback.get(observerId) }
 }

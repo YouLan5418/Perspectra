@@ -37,8 +37,9 @@ export function executionFacts(input: ExecutionResultInput) {
   }
   if (target?.kind === 'entity' && typeof target.id === 'string') {
     const state = currentEntityState(input.events, target.id)
-    const { changes, observations } = itemObservations(input.events, input.observerId ?? input.actorId)
-    const observed = observations.get(target.id)
+    const { changes, observations, feedback } = itemObservations(input.events, input.observerId ?? input.actorId)
+    const direct = feedback?.get(target.id)
+    const observed = direct && direct.index > (changes.get(target.id) ?? -1) ? direct : observations.get(target.id)
     const knowsHolder =
       observed !== undefined &&
       observed.index > (changes.get(target.id) ?? -1) &&
