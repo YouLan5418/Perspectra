@@ -171,12 +171,17 @@ it('freezes the wire prefix, appends policy edits and retirements and isolates c
   const { habit, sentinel } = await seed()
   const second = await send('下雨了。')
   samePrefix(first, second)
-  expect(context(second).deltas).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({ op: 'upsert_habit' }),
-      expect.objectContaining({ op: 'upsert_sentinel' }),
-    ]),
+  expect(context(second).deltas).toContainEqual(expect.objectContaining({ op: 'upsert_habit', version: 1 }))
+  // Learned rules are still persisted and evaluated. They are not part of the model's policy window.
+  const policyEvents = () =>
+    input.store
+      .readEvents(input.address)
+      .filter(event => event.eventType === 'character.mind-policy')
+      .map(event => event.data)
+  expect(policyEvents()).toContainEqual(
+    expect.objectContaining({ op: 'upsert_sentinel', sentinelId, version: 1, summary: 'PRIVATE_SENTINEL' }),
   )
+  expect(JSON.stringify(second.body)).not.toMatch(/upsert_sentinel|PRIVATE_SENTINEL|sentinel:PRIVATE_B/)
   await upsertHabit(input, { ...habit, version: 2, summary: 'PRIVATE_REVISION' })
   await upsertSentinel(input, { ...sentinel, version: 2 })
   await write(
@@ -207,11 +212,12 @@ it('freezes the wire prefix, appends policy edits and retirements and isolates c
   expect(pair[0]!.body.tools).toEqual(repaired.body.tools)
   expect(JSON.stringify(repaired.body)).toContain('habitId 请填写')
   samePrefix(second, pair[0]!)
-  expect(context(repaired).deltas).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({ op: 'upsert_habit', version: 2 }),
-      expect.objectContaining({ op: 'retire_sentinel' }),
-    ]),
+  expect(context(repaired).deltas).toContainEqual(expect.objectContaining({ op: 'upsert_habit', version: 2 }))
+  expect(policyEvents()).toContainEqual(
+    expect.objectContaining({ op: 'retire_sentinel', sentinelId, expectedVersion: 2 }),
+  )
+  expect(JSON.stringify(repaired.body)).not.toMatch(
+    /retire_sentinel|upsert_sentinel|PRIVATE_SENTINEL|sentinel:PRIVATE_B/,
   )
   const snapshot = detail()
   expect(snapshot.mind).toMatchObject({
@@ -263,7 +269,9 @@ it.each(['remove', 'replace'])('rebuilds S1/S2/S3 on %s and never resurrects wit
   const first = await send()
   expect(context(first).criticalHistory).toContain('PRIVATE_NOTICE')
   expect(JSON.stringify(context(first).cognition)).toContain('PRIVATE_COGNITION')
-  expect(JSON.stringify(context(first).mindPolicies)).toContain('PRIVATE_SENTINEL')
+  expect(JSON.stringify(context(first).mindPolicies)).toContain('PRIVATE_HABIT')
+  expect(detail().mind.sentinels).toContainEqual(expect.objectContaining({ sentinelId, summary: 'PRIVATE_SENTINEL' }))
+  expect(JSON.stringify(first.body)).not.toMatch(/PRIVATE_SENTINEL|sentinel:PRIVATE_B/)
   await write(observation('delta', 'PRIVATE_DELTA'))
   await remember('PRIVATE_REVISED')
   const second = await send()
@@ -278,6 +286,7 @@ it.each(['remove', 'replace'])('rebuilds S1/S2/S3 on %s and never resurrects wit
     ),
   )
   const fresh = await send()
+  expect(detail().mind.sentinels).toEqual([])
   expect(fresh.body.tools).toEqual(first.body.tools)
   expect((fresh.body.messages as unknown[])[0]).toEqual((first.body.messages as unknown[])[0])
   expect(detail().mind.decision?.segments).toMatchObject({ epoch: 2, rotation: 'invalidated', deltaCount: 0 })

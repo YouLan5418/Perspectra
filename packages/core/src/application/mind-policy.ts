@@ -425,13 +425,17 @@ export function mindProjection(
   const habits = new Map(visiblePolicies(input, events, actorId))
   const revoked = input.store.revokedSources(input.address, events.at(-1)!.seq)
   const rules = new Map(
-    [...(sentinelPolicies(events).get(actorId)?.rules ?? [])].filter(([, rule]) => !revoked.has(rule.sourceSeq)),
+    // As in mindContext, learned rules are private scanner state, even when a prompt is frozen.
+    [...(sentinelPolicies(events).get(actorId)?.rules ?? [])].filter(
+      ([, rule]) => !rule.sourceRefs.length && !revoked.has(rule.sourceSeq),
+    ),
   )
   const changes: { sourceSeq: number; value: WorldJsonObject }[] = []
   const feedback = new Map<number, Policy>()
   for (const habit of habits.values())
     if (habit.status === 'active' && habit.feedbackSeq !== undefined) feedback.set(habit.feedbackSeq, habit)
   let invalidated = false
+  let previousRules: SentinelState['rules'] | undefined
   for (let i = afterSeq; i < events.length; i++) {
     const row = events[i]!
     if (row.eventType !== mindPolicyEvent && row.eventType !== deferredEvent) continue
@@ -449,6 +453,15 @@ export function mindProjection(
       change.op === 'habit_result'
     )
       continue
+    if (change.op === 'upsert_sentinel' && change.sourceRefs.length) {
+      // Only version one can be authored at genesis. If it was in the frozen baseline,
+      // remove it by rebuilding without disclosing the learned replacement or its ID.
+      if (afterSeq > 0 && change.version === 2 && !invalidated) {
+        previousRules ??= sentinelPolicies(events.slice(0, afterSeq)).get(actorId)?.rules ?? new Map()
+        if (previousRules.get(change.sentinelId)?.sourceRefs.length === 0) invalidated = true
+      }
+      continue
+    }
     // A revision may have been written and withdrawn entirely between sends.
     // Its superseded predecessor must not stay active in the frozen baseline.
     if (revoked.has(row.seq)) {
