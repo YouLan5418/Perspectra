@@ -58,7 +58,7 @@ export class PlayerIntentWorker {
     }
     try {
       job = jobs.claim(this.options.address, this.options.renewLease())
-      if (job === undefined) return undefined
+      if (job === undefined || job.status === 'failed' || job.status === 'cancelled') return job
       if (job.status === 'received') {
         const prepared = this.options.prepare(job)
         if ('clarification' in prepared) {
@@ -233,7 +233,12 @@ export class PlayerIntentWorker {
       advance('completed', result)
       return job
     } catch (error) {
-      if (isPluginFault(error) && job !== undefined && job.status !== 'completed')
+      if (
+        isPluginFault(error) &&
+        job !== undefined &&
+        job.status !== 'completed' &&
+        jobs.read(job.address, job.idempotencyKey)?.status !== 'failed'
+      )
         advance('failed', {
           origin: error.origin,
           pluginId: error.pluginId,

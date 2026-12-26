@@ -9,12 +9,20 @@ import {
 import {
   parsePlayerActionInput,
   type CompiledWorldManifest,
+  type PlayerActionInput,
   type RulebookEvent,
   type RulebookResolver,
 } from '@perspectra/core/kernel'
 import type { PlayerInputJob } from '@perspectra/core/store'
 import { PlayerInputInterpreter } from './player-input.ts'
 import type { PlayerIntentProfile, PreparedPlayerIntent } from './player-intent-worker.ts'
+
+/** Other action types can deliberately accept a scalar or an array. */
+export function speechParameterError(action: PlayerActionInput): string | undefined {
+  const value = action.parameters
+  if (action.actionType === 'speak' && (value === null || typeof value !== 'object' || Array.isArray(value)))
+    return 'speak parameters must be an object'
+}
 
 /** Called only after PlayerBinding authorization, on the head selected by the durable input FIFO. */
 export function preparePlayerIntent(
@@ -44,6 +52,8 @@ export function preparePlayerIntent(
     ? { status: 'resolved' as const, action: parsePlayerActionInput(input.action!) }
     : new PlayerInputInterpreter().interpret(sourceText, afforded)
   if (explicit.status === 'clarification_required') return { clarification: explicit.reason }
+  const error = speechParameterError(explicit.action)
+  if (error) return { clarification: error }
   // A player input carries no version of its own, so it takes the one the affordance it exercises
   // is offered at. Plain text is always speech; only commands select controlled operations.
   const offered = afforded.find(value => value.actionType === explicit.action.actionType)

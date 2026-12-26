@@ -15,7 +15,15 @@ import {
 } from '@perspectra/sdk/contracts'
 import { openWorldDatabase } from './world-schema.ts'
 import { parseWorldJson, rollbackAndThrow, worldJsonText } from './sqlite.ts'
-import { scanPlayerInputs, readPlayerInputRow, type PlayerInputJob, type PlayerInputRow } from './player-input-jobs.ts'
+import {
+  assertUnusedPlayerKey,
+  endBoundInput,
+  roundBindsInput,
+  scanPlayerInputs,
+  readPlayerInputRow,
+  type PlayerInputJob,
+  type PlayerInputRow,
+} from './player-input-jobs.ts'
 
 export interface EnqueueRoundRequest {
   readonly playerInputId?: string
@@ -115,6 +123,20 @@ export class RoundInbox {
     this.#db = openWorldDatabase(path)
   }
 
+  /** Direct rounds that predate the oldest input must be consumed before that input can enqueue. */
+  nextIndependentKey(address: WorldAddress): string | undefined {
+    const row = this.#db
+      .prepare(
+        `
+      SELECT idempotency_key, principal_id, input_hash FROM round_inbox INDEXED BY round_inbox_active
+      WHERE address_key = ? AND status IN ('pending','claimed') ORDER BY inbox_seq LIMIT 1
+    `,
+      )
+      .get(worldAddressKey(address)) as Pick<InboxRow, 'idempotency_key' | 'principal_id' | 'input_hash'> | undefined
+    if (!row || roundBindsInput(this.readPlayerInput(address, row.idempotency_key), row)) return undefined
+    return row.idempotency_key
+  }
+
   enqueue(request: EnqueueRoundRequest, queueLimit: number): EnqueueRoundResult {
     this.#validateText(request.idempotencyKey, 'idempotencyKey')
     this.#validateText(request.principalId, 'principalId')
@@ -152,6 +174,8 @@ export class RoundInbox {
         }
       }
       this.#assertNotQuarantined(request.address, key, request.correlationId)
+      if (request.playerInputId === undefined)
+        assertUnusedPlayerKey(this.#db, request.address, request.idempotencyKey, request.correlationId)
       const pendingInput = scanPlayerInputs(this.#db, key).first
       if (
         pendingInput !== undefined &&
@@ -167,12 +191,12 @@ export class RoundInbox {
         })
       }
       const acceptedInput =
-        pendingInput !== undefined &&
-        pendingInput.inputId === request.playerInputId &&
-        pendingInput.idempotencyKey === request.idempotencyKey &&
-        pendingInput.principalId === request.principalId &&
-        hashWorldJson('player-input-round-binding', request.input) ===
-          hashWorldJson('player-input-round-binding', { playerInputId: pendingInput.inputId })
+        request.playerInputId !== undefined &&
+        roundBindsInput(pendingInput, {
+          idempotency_key: request.idempotencyKey,
+          principal_id: request.principalId,
+          input_hash: inputHash,
+        })
       if (request.playerInputId !== undefined && !acceptedInput)
         throw new TypeError('invalid durable player input binding')
       this.#assertAdmissionOpen(request.address, key, request.correlationId, acceptedInput)
@@ -405,6 +429,7 @@ export class RoundInbox {
           "UPDATE round_inbox SET status = 'failed', result_hash = ?, result_json = ? WHERE address_key = ? AND inbox_seq = ?",
         )
         .run(hashWorldJson('player-round-result', failure), worldJsonText(failure), key, inboxSeq)
+      endBoundInput(this.#db, key, row, 'failed', failure)
       this.#db.exec('COMMIT')
     } catch (error) {
       rollbackAndThrow(this.#db, error)
@@ -528,6 +553,7 @@ export class RoundInbox {
       `,
         )
         .run(hashWorldJson('player-round-result', result), worldJsonText(result), key, row.inbox_seq)
+      endBoundInput(this.#db, key, row, 'cancelled', result)
       this.#db
         .prepare(
           `

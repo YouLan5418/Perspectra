@@ -61,12 +61,11 @@ import {
   WorldStore,
   WriterLeaseService,
   type DeadLetterRecord,
-  type PlayerInputJob,
   type PlayerInputStatus,
 } from '@perspectra/core/store'
 import { randomUUID } from 'node:crypto'
 import { PlayerInputInterpreter, type PlayerInputInterpretation } from './player-input.ts'
-import { preparePlayerIntent } from './player-intent-preparation.ts'
+import { preparePlayerIntent, speechParameterError } from './player-intent-preparation.ts'
 import { PlayerIntentWorker, type PlayerIntentProfile } from './player-intent-worker.ts'
 import {
   RoundCoordinator,
@@ -837,7 +836,10 @@ export class WorldApplication {
           message: 'principal has no PlayerBinding in this world',
         })
       }
-      if (action !== undefined) parsePlayerActionInput(action)
+      if (action !== undefined) {
+        const error = speechParameterError(parsePlayerActionInput(action))
+        if (error) throw new TypeError(error)
+      }
       const received = jobs.receive(
         address,
         request.principalId,
@@ -848,11 +850,22 @@ export class WorldApplication {
       this.options.faultInjector?.hit('player-input.after-received')
       let current = jobs.read(address, received.idempotencyKey)!
       while (PLAYER_INPUT_TRANSITIONS[current.status].length > 0) {
-        await this.#queueNextPlayerInput(address, request.correlationId)
+        await this.#queueNextPlayerInput(address, request.correlationId, received.idempotencyKey)
         current = jobs.read(address, received.idempotencyKey)!
       }
       if (current.status === 'failed') {
         const fault = current.records.failed as WorldJsonObject
+        if (typeof fault.failureId === 'string' && typeof fault.errorCode === 'string')
+          return { status: 'service_failed', reason: 'failed' }
+        if (fault.errorCode === 'IDEMPOTENCY_KEY_CONFLICT')
+          failWorld({
+            errorCode: 'IDEMPOTENCY_KEY_CONFLICT',
+            category: 'admission',
+            retryable: false,
+            address,
+            correlationId: request.correlationId,
+            message: 'input key was already used by a different Round',
+          })
         if (typeof fault.pluginId !== 'string' || typeof fault.operation !== 'string')
           throw new TypeError('failed input diagnostic is malformed')
         throw new PluginFaultError(fault.pluginId, fault.operation, fault.invalidResult === true)
@@ -888,18 +901,47 @@ export class WorldApplication {
     }
   }
 
-  #queueNextPlayerInput(address: WorldAddress, correlationId: string): Promise<PlayerInputJob | undefined> {
+  #queueNextPlayerInput(address: WorldAddress, correlationId: string, waitingFor?: string): Promise<BranchWorkStep> {
     const key = worldAddressKey(address)
     const previous = this.#inputTails.get(key) ?? Promise.resolve()
     const run = previous
       .catch(() => undefined)
       .then(() =>
-        this.#integrityGuard(address, 'player-input.process', async branch => {
+        this.#integrityGuard(address, 'player-input.process', async (branch): Promise<BranchWorkStep> => {
           // A due clock batch hands off the coordinator lease. Drain before the FIFO
           // worker claims an input so completion still uses its original fencing token.
           const pending = beforeObservation({ address, store: branch.store.store, leases: branch.store.leases })
           if (pending) await pending
-          return this.#playerIntentWorker(branch, address, correlationId).processNext()
+          const inbox = branch.store.inbox
+          if (waitingFor !== undefined) {
+            const target = inbox.readPlayerInput(address, waitingFor)
+            if (target && PLAYER_INPUT_TRANSITIONS[target.status].length === 0) return { status: 'idle' }
+          }
+          const earlier = inbox.nextIndependentKey(address)
+          if (earlier !== undefined) {
+            try {
+              const round = await branch.kernel.processNextAcceptedStep(correlationId)
+              return round === undefined ? { status: 'idle' } : { ...round, status: 'player_round' }
+            } catch (error) {
+              // Only the caller awaiting a later, unrelated input may continue past this terminal fault.
+              if (
+                waitingFor !== undefined &&
+                earlier !== waitingFor &&
+                isPluginFault(error) &&
+                inbox.readStatus(address, { idempotencyKey: earlier })?.status === 'failed'
+              )
+                return { status: 'idle' }
+              throw error
+            }
+          }
+          const input = await this.#playerIntentWorker(branch, address, correlationId).processNext()
+          if (input === undefined) return { status: 'idle' }
+          return {
+            status: 'player_input',
+            inputId: input.inputId,
+            inputStatus: input.status,
+            round: input.status === 'completed' ? parsePlayerRoundResult(input.records.completed!) : null,
+          }
         }),
       )
     this.#inputTails.set(key, run)
@@ -1055,18 +1097,7 @@ export class WorldApplication {
 
   /** Execute one FIFO player input or accepted player Round, else return idle. */
   async processNextBranchWork(address: WorldAddress, correlationId: string): Promise<BranchWorkStep> {
-    const input = await this.#queueNextPlayerInput(address, correlationId)
-    if (input !== undefined)
-      return {
-        status: 'player_input',
-        inputId: input.inputId,
-        inputStatus: input.status,
-        round: input.status === 'completed' ? parsePlayerRoundResult(input.records.completed!) : null,
-      }
-    return this.#integrityGuard(address, 'round.process', async branch => {
-      const round = await branch.kernel.processNextAcceptedStep(correlationId)
-      return round === undefined ? { status: 'idle' } : { ...round, status: 'player_round' }
-    })
+    return this.#queueNextPlayerInput(address, correlationId)
   }
 
   async processAcceptedRounds(address: WorldAddress, correlationId: string): Promise<number> {

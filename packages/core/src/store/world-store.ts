@@ -29,7 +29,7 @@ import {
 } from '@perspectra/sdk/contracts'
 import { readPragmaInteger, parseWorldJson, rollbackAndThrow, worldJsonText } from './sqlite.ts'
 import { jsonColumn, jsonText } from './sqlite-json.ts'
-import { verifyPlayerInputs } from './player-input-jobs.ts'
+import { assertUnusedPlayerKey, verifyPlayerInputs } from './player-input-jobs.ts'
 import { OperationalAuditLog } from './operational-audit.ts'
 import { extendCommitted, eventReadScope, type EventReadPrefix, type EventReadScope } from './event-read-scope.ts'
 import {
@@ -1557,6 +1557,7 @@ export class WorldStore {
         this.#db.exec('COMMIT')
         return stored
       }
+      assertUnusedPlayerKey(this.#db, address, idempotencyKey, correlationId)
       this.#assertAdmissionOpen(addressKey, correlationId, address)
       const now = this.operationalNow()
       this.#db

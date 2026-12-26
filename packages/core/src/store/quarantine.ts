@@ -15,6 +15,7 @@ import {
   type WorldJsonValue,
 } from '@perspectra/sdk/contracts'
 import { openWorldDatabase } from './world-schema.ts'
+import { endBoundInput, type InputRoundIdentity } from './player-input-jobs.ts'
 import { parseWorldJson, rollbackAndThrow, worldJsonText } from './sqlite.ts'
 
 export interface QuarantineRequest {
@@ -160,12 +161,12 @@ export function applyBranchQuarantine(
   const rounds = db
     .prepare(
       `
-    SELECT inbox_seq FROM round_inbox
+    SELECT inbox_seq, idempotency_key, principal_id, input_hash FROM round_inbox
     WHERE address_key = ? AND status IN ('pending', 'claimed') AND commit_transaction_id IS NULL
     ORDER BY inbox_seq
   `,
     )
-    .all(key) as Array<{ inbox_seq: number }>
+    .all(key) as unknown as Array<InputRoundIdentity & { inbox_seq: number }>
   for (const round of rounds) {
     const result = {
       status: 'failed',
@@ -178,6 +179,7 @@ export function applyBranchQuarantine(
       WHERE address_key = ? AND inbox_seq = ? AND status IN ('pending', 'claimed') AND commit_transaction_id IS NULL
     `,
     ).run(hashWorldJson('player-round-result', result), worldJsonText(result), key, round.inbox_seq)
+    endBoundInput(db, key, round, 'failed', result)
   }
   db.prepare(`DELETE FROM writer_leases WHERE address_key = ?`).run(key)
   db.prepare(
