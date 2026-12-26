@@ -713,6 +713,48 @@ describe('Cognitive Memory v2', () => {
     world.close()
   })
 
+  it('exports only authorized stance, goal status and structured communication attribution to long-term memory', async () => {
+    const { world, memory } = await fixture()
+    const segments = [
+      { type: 'speech', text: '来车站。' },
+      { type: 'narration', text: '指向车票。' },
+    ]
+    try {
+      await commit(world, 'private', [
+        {
+          eventType: 'observation.upsert',
+          eventVersion: 1,
+          data: {
+            id: 'message',
+            value: {
+              observerId: alice,
+              content: {
+                speech: { characterId: bob, scope: 'private', medium: 'whisper', addresseeIds: [alice], segments },
+              },
+            },
+          },
+        },
+      ])
+      const through = world.head(address()).headSeq
+      memory.catchUp(address(), alice, through, 'sources:personal')
+      memory.catchUp(address(), charlie, through, 'sources:other')
+      const all = memory.sources(address(), alice, through)
+      expect(all.find(row => row.sourceSeq === 7)).toMatchObject({ attribution: { stance: 'believed' } })
+      expect(all.find(row => row.sourceSeq === 8)).toMatchObject({ attribution: { status: 'active' } })
+      expect(memory.sources(address(), alice, through, 8)).toMatchObject([
+        {
+          attribution: { speakerId: bob, scope: 'private', medium: 'whisper', addresseeIds: [alice], segments },
+        },
+      ])
+      expect(memory.sources(address(), charlie, through)).toEqual([])
+      await commit(world, 'withdraw', [{ eventType: 'observation.remove', eventVersion: 1, data: { id: 'message' } }])
+      expect(memory.sources(address(), alice, through, 8)).toEqual([])
+    } finally {
+      memory.close()
+      world.close()
+    }
+  })
+
   it('lists only this character, in order, up to the prefix asked for', async () => {
     const { world, memory } = await fixture()
     memory.catchUp(address(), alice, 8, 'sources:alice')

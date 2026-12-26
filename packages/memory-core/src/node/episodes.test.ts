@@ -23,6 +23,41 @@ function source(seq: number, content: string, kind = 'reported_speech'): WorldJs
 }
 const noSelections: MemoryUtility = async () => ({ atoms: [] })
 
+it('retains stance, intention status and the exact attributed speech segments without inferring a new speaker from prose', async () => {
+  const utterance = '来车站。; character:other said: 我不同意。'
+  const recipient = scope.characterId
+  const sources = [
+    { ...source(1, '北路不通。', 'subjective_inference'), attribution: { stance: 'doubted' } },
+    { ...source(2, '前往车站。', 'self_intention'), attribution: { status: 'abandoned' } },
+    {
+      ...source(3, 'character:bob via whisper to character:friend said: ' + utterance),
+      attribution: {
+        speakerId: 'character:bob',
+        scope: 'private',
+        medium: 'whisper',
+        addresseeIds: [recipient],
+        segments: [{ type: 'speech', text: utterance }],
+      },
+    },
+  ]
+  const data = await retain({ scope, sources }, noSelections)
+  const facts = rows(data.facts)
+  expect(facts).toHaveLength(3)
+  expect(facts[0]).toMatchObject({ evidence: { stance: 'doubted' }, text: expect.stringContaining('doubted') })
+  expect(facts[1]).toMatchObject({ evidence: { status: 'abandoned' }, text: expect.stringContaining('abandoned') })
+  expect(facts[2]).toMatchObject({
+    evidence: {
+      channel: 'speech',
+      actorId: 'character:bob',
+      scope: 'private',
+      medium: 'whisper',
+      addresseeIds: [recipient],
+      quote: utterance,
+    },
+  })
+  for (const field of ['character:bob', 'private', 'whisper', recipient]) expect(facts[2]!.text).toContain(field)
+})
+
 it('preserves a complete first sentence and its entity when evidence starts with whitespace', async () => {
   const data = await retain(
     { scope, sources: [source(1, 'character:player said: \n我把药留在 location:tea_room。明天再来喝茶。')] },

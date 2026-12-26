@@ -171,6 +171,43 @@ describe('optional web Core memory', () => {
     }
   })
 
+  it('passes authorized communication to the build and keeps raw experience available during legacy archive refresh', async () => {
+    const f = await fixture(async () => empty)
+    const actor = 'character:claude'
+    const inputs: WorldJsonObject[] = []
+    await f.runtime.submit('我把蓝色车票放在旧车站了。')
+    const adapter = coreAdapter(f.data, f.runtime.address, async input => {
+      inputs.push(input)
+      return input.operation === 'build' ? built(input) : empty
+    })
+    try {
+      await adapter.refresh([actor], AbortSignal.timeout(5000), () => {})
+      const sources = inputs[0]!.sources as WorldJsonObject[]
+      const speech = sources.find(
+        row => row.epistemicKind === 'reported_speech' && String(row.text).includes('蓝色车票'),
+      )
+      expect(speech).toBeDefined()
+      expect(speech?.attribution).toMatchObject({
+        speakerId: expect.any(String),
+        segments: expect.arrayContaining([
+          expect.objectContaining({ type: 'speech', text: expect.stringContaining('蓝色车票') }),
+        ]),
+      })
+      const legacy = adapter.snapshotArchives([actor])
+      const rows = ((legacy[actor] as WorldJsonObject).archive as WorldJsonObject).sources as Record<string, unknown>[]
+      for (const row of rows) delete row.attribution
+      adapter.restoreArchives(legacy, [actor])
+      expect(adapter.shortTermAfterSeq(actor)).toBe(0)
+      expect(adapter.archivePrefix(actor)).toBe(0)
+      await adapter.refresh([actor], AbortSignal.timeout(5000), () => {})
+      expect(inputs).toHaveLength(2)
+      expect(inputs[1]!.retainedPrefix).toBeUndefined()
+      expect(adapter.archivePrefix(actor)).toBe(f.head())
+    } finally {
+      await adapter.close()
+    }
+  })
+
   it('inspects installed memory without catch-up, model work or world changes and rejects corrupt sources', async () => {
     let calls = 0
     const f = await fixture(async input => {
