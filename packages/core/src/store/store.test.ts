@@ -161,6 +161,31 @@ describe('SQLite ownership helpers', () => {
     memory.close()
   })
 
+  it.each([251, 252, 275])('migrates a long SQLite path (%i) and keeps its original pre-migration backup', limit => {
+    // Even if the database fits, the journal or the temporary VACUUM target may not.
+    const dir = database(join('存档', 'a'.repeat(70)))
+    const path = join(dir, 'v.sqlite'.padStart(limit - dir.length - 1, 'b'))
+    expect(path.length).toBeGreaterThanOrEqual(limit)
+    const original = { version: 1, sql: 'CREATE TABLE saved(value INTEGER); INSERT INTO saved VALUES (7);' }
+    openMigratedDatabase(path, 5678, [original]).close()
+    const next = openMigratedDatabase(path, 5678, [original, { version: 2, sql: 'UPDATE saved SET value=9;' }])
+    try {
+      expect(next.prepare('SELECT value FROM saved').get()?.value).toBe(9)
+      expect(readPragmaInteger(next, 'user_version')).toBe(2)
+    } finally {
+      next.close()
+    }
+    const backup = path + '.pre-v2.bak'
+    expect(existsSync(backup)).toBe(true)
+    const copy = openMigratedDatabase(backup, 5678, [original])
+    try {
+      expect(copy.prepare('SELECT value FROM saved').get()?.value).toBe(7)
+      expect(readPragmaInteger(copy, 'user_version')).toBe(1)
+    } finally {
+      copy.close()
+    }
+  })
+
   it('applies contiguous migrations once and rejects invalid migration catalogs', () => {
     expect(() => openMigratedDatabase(':memory:', 1234, [])).toThrow('contiguous')
     expect(() => openMigratedDatabase(':memory:', 1234, [{ version: 2, sql: '' }])).toThrow('contiguous')

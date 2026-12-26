@@ -9,6 +9,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   truncateSync,
   unlinkSync,
@@ -23,6 +24,8 @@ import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import type { CoreRunner } from '../../packages/memory-core/src/node/worker-client.ts'
 import { readStoryNodes, restoreStoryNode, saveStoryNode } from '../../apps/host/src/story-nodes.ts'
+import { currentWorldDirectory } from '../../apps/host/src/tail-storage.ts'
+import { readStoryExcerpt } from '../../apps/host/src/story-excerpt-export.ts'
 import { exportStoryNode } from '../../apps/host/src/story-share.ts'
 import { LauncherCore } from '../../apps/launcher/backend/core.ts'
 import { knownTime, statusMarketWithoutRoundHook } from '../fixtures/status-market-no-hook.ts'
@@ -112,7 +115,7 @@ async function fixture() {
     memoryCoreRun: run,
     memoryCoreBuildRun: run,
   }
-  const create = async (directory = data, extra: Partial<typeof options> = {}) => {
+  const create = async (directory = data, extra: Partial<typeof options> & { storyParentNodeId?: string } = {}) => {
     const runtime = await createRuntimeWithCore({ ...options, ...extra, dataDirectory: directory })
     runtimes.push(runtime)
     return runtime
@@ -291,6 +294,76 @@ it('rejects future or foreign node memory before opening a fork and retains the 
     expect(JSON.stringify(f.events())).toBe(original)
   }
 }, 15_000)
+
+it('saves, reopens and transfers a Launcher fork whose SQLite paths exceed MAX_PATH', async () => {
+  const f = await fixture()
+  const pad = Math.max(12, 163 - f.root.length)
+  const root = join(f.root, '故事 100%#'.padEnd(pad, 's'))
+  const exports = join(f.root, '保存'.padEnd(pad, 'e'))
+  mkdirSync(exports)
+  const core = new LauncherCore(resolve('.'), root)
+  await core.initialize()
+  try {
+    await core.handle({ operation: 'load', path: f.pack })
+    const packageId = core.snapshot().packs[0]!.id
+    await core.handle({ operation: 'create', packageId, name: '同行' })
+    const instanceId = core.snapshot().instances[0]!.id
+    const directory = join(root, 'instances', instanceId)
+    const main = await f.create(directory)
+    const origin = await main.saveNode('共同起点')
+    await main.close()
+    await core.handle({ operation: 'story-fork', instanceId, nodeId: origin.id, name: '后续' })
+    const lineId = core.snapshot().instances[0]!.currentStorylineId
+    const fork = join(directory, 'storylines', lineId)
+    expect(join(fork, 'world.sqlite').length).toBeGreaterThan(260)
+    const child = await f.create(fork, { storyParentNodeId: origin.id })
+    const first = await child.saveNode('选择')
+    expect(first.parentNodeId).toBe(origin.id)
+    await child.submit('一起回去吧。')
+    const current = join(currentWorldDirectory(fork), 'world.sqlite')
+    expect(existsSync(current + '-wal')).toBe(true)
+    expect(readStoryExcerpt(root, instanceId, { nodeId: first.id }).materials.map(row => row.text)).toContain(
+      '一起回去吧。',
+    )
+    const next = await child.saveNode('回去')
+    await child.close()
+    expect(next.parentNodeId).toBe(first.id)
+    expect(next.headSeq).toBeGreaterThan(first.headSeq)
+    const saved = join(fork, 'story-nodes', first.id)
+    const before = readdirSync(saved).sort()
+    expect(existsSync(current + '-wal')).toBe(false)
+    expect(existsSync(current + '-shm')).toBe(false)
+    const excerpt = readStoryExcerpt(root, instanceId, { nodeId: first.id })
+    expect(excerpt.range).toMatchObject({ lineId, afterSeq: first.headSeq, headSeq: next.headSeq })
+    expect(readdirSync(saved).sort()).toEqual(before)
+    expect(existsSync(current + '-wal')).toBe(false)
+    expect(existsSync(current + '-shm')).toBe(false)
+    writeFileSync(current + '-wal', '', { flag: 'wx' })
+    try {
+      expect(() => readStoryExcerpt(root, instanceId)).toThrow('正在切换日志')
+    } finally {
+      unlinkSync(current + '-wal')
+    }
+
+    const single = join(exports, '选择.perspectra-story')
+    await core.handle({ operation: 'story-export', instanceId, nodeId: first.id, path: single })
+    expect(readFileSync(single).length).toBeGreaterThan(0)
+    const path = join(exports, '同行.perspectra-backup')
+    await core.handle({ operation: 'tree-backup', instanceId, path })
+    await core.handle({ operation: 'tree-restore', packageId, path, name: '重新打开' })
+    const restored = core.snapshot().instances.at(-1)!
+    expect(restored.id).not.toBe(instanceId)
+    expect(restored.currentStorylineId).toBe(lineId)
+    const runtime = await f.create(join(root, 'instances', restored.id, 'storylines', lineId), {
+      storyParentNodeId: origin.id,
+    })
+    expect((await runtime.state()).transcript.some(line => line.text.includes('一起回去吧。'))).toBe(true)
+    expect((await runtime.saveNode('继续')).parentNodeId).toBe(next.id)
+    await runtime.close()
+  } finally {
+    await core.close()
+  }
+}, 30000)
 
 it('persists real line selection and restricts forks to reachable saved nodes; Launcher returns no private snapshot data', async () => {
   const f = await fixture(),
