@@ -182,6 +182,11 @@ function skippedPlugins(value: unknown): SkippedPlugin[] {
     }))
 }
 class NewerConfigError extends Error {}
+class PackIdentityError extends Error {
+  constructor() {
+    super('目录中的世界包 ID 已改变；请恢复原包或将新包单独重新载入。')
+  }
+}
 export function launcherError(error: unknown): string {
   if (!(error instanceof Error)) return 'Launcher 本机操作失败。'
   if (!('code' in error)) return error instanceof SyntaxError ? '文件格式无效，请检查所选文件。' : error.message
@@ -611,20 +616,8 @@ export class LauncherCore {
   async #recommendations() {
     for (const pack of this.#index.packs) {
       try {
-        const recommended = await packPreset(pack.path)
-        const bundled = await packRolePresets(pack.path)
-        const compiled = (await compileWorldPackSource(pack.path, [])) as CompiledWorldPackV5
-        await this.#describe(pack, compiled)
-        // The author edited the pack since it was loaded: new instances follow the files as they are now.
-        if (compiled.packHash !== pack.hash)
-          await this.#save({
-            ...this.#index,
-            packs: this.#index.packs.map(p => (p.id === pack.id ? { ...p, hash: compiled.packHash } : p)),
-          })
-        this.#recommended[pack.id] = recommended
-        this.#characters[pack.id] = packCharacters(compiled)
-        this.#setBundled(pack.id, bundled)
-      } catch {
+        await this.#indexDirectory(pack.path, pack)
+      } catch (error) {
         // Package files are external to the index; one unavailable package must
         // not hide other games or leave stale author metadata available.
         delete this.#recommended[pack.id]
@@ -634,7 +627,10 @@ export class LauncherCore {
         this.#details[pack.id] = {
           description: '',
           hasCover: false,
-          error: '世界包无法读取或校验，可能已移动、缺失或损坏；请恢复包文件后重新载入。',
+          error:
+            error instanceof PackIdentityError
+              ? error.message
+              : '世界包无法读取或校验，可能已移动、缺失或损坏；请恢复包文件后重新载入。',
         }
       }
     }
@@ -856,8 +852,14 @@ export class LauncherCore {
   }
 
   async #loadDirectory(path: string) {
+    await this.#indexDirectory(path)
+    return this.snapshot()
+  }
+  async #indexDirectory(path: string, previous?: Pack, expectedHash?: string): Promise<Pack> {
     const compiled = (await compileWorldPackSource(path, [])) as CompiledWorldPackV5
-    await loadPackWeb(path)
+    if (previous && compiled.packId !== previous.id) throw new PackIdentityError()
+    if (expectedHash && expectedHash !== compiled.packHash) throw new Error('世界包在检查期间已改变，请重新载入。')
+    if (!previous || previous.hash !== compiled.packHash) await loadPackWeb(path)
     const recommended = await packPreset(path)
     const characters = packCharacters(compiled)
     const bundled = await packRolePresets(path)
@@ -869,13 +871,17 @@ export class LauncherCore {
       path,
       hash: compiled.packHash,
     }
-    // Reloading an edited pack replaces its record; instances keep the hash they were played on.
-    await this.#save({ ...this.#index, packs: [...this.#index.packs.filter(p => p.id !== pack.id), pack] })
+    // Directory changes never retarget an existing instance or silently change its package ID.
+    if (!previous) {
+      await this.#save({ ...this.#index, packs: [...this.#index.packs.filter(p => p.id !== pack.id), pack] })
+    } else if (pack.hash !== previous.hash || pack.title !== previous.title || pack.version !== previous.version) {
+      await this.#save({ ...this.#index, packs: this.#index.packs.map(p => (p.id === pack.id ? pack : p)) })
+    }
     this.#recommended[pack.id] = recommended
     this.#characters[pack.id] = characters
     this.#setBundled(pack.id, bundled)
     await this.#describe(pack, compiled)
-    return this.snapshot()
+    return pack
   }
   async #dispatch(request: ReturnType<typeof object>): Promise<unknown> {
     switch (request.operation) {
@@ -1253,8 +1259,9 @@ export class LauncherCore {
       }
       case 'create': {
         this.#idle()
-        const pack = this.#index.packs.find(p => p.id === request.packageId)
-        if (!pack) throw new Error('请先载入世界包。')
+        const previous = this.#index.packs.find(p => p.id === request.packageId)
+        if (!previous) throw new Error('请先载入世界包。')
+        const pack = await this.#indexDirectory(previous.path, previous)
         const instance: Instance = {
           currentStorylineId: 'main',
           storylines: [{ id: 'main', name: '主故事线', parentStorylineId: null, parentNodeId: null }],
@@ -1391,14 +1398,15 @@ export class LauncherCore {
           this.#index.connections,
           (this.#characters[instance.packageId] ?? []).map(c => c.id),
         )
-        const pack = this.#index.packs.find(p => p.id === instance.packageId)!
+        let pack = this.#index.packs.find(p => p.id === instance.packageId)!
         const directory = this.#storyDirectory(instance)
         const preflight = await preflightSave(pack.path, directory)
+        if (preflight.packHash !== pack.hash) pack = await this.#indexDirectory(pack.path, pack, preflight.packHash)
         if (preflight.packHash !== instance.packHash) {
           // An instance that has never been played has no world yet, so it simply takes the pack as it is now.
           if (preflight.kind === 'resume')
             throw new Error('这个实例创建于世界包修改之前，已有进度不能在改过的包上继续；请新建实例，或恢复原包。')
-          instance = { ...instance, packHash: preflight.packHash }
+          instance = { ...instance, packHash: preflight.packHash, packageVersion: pack.version }
           await this.#save({
             ...this.#index,
             instances: this.#index.instances.map(i => (i.id === instance.id ? instance : i)),
