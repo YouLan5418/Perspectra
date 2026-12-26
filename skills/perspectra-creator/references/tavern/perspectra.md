@@ -4,11 +4,11 @@
 
 | 体验 | 优先查看 | 核查要点 |
 | --- | --- | --- |
-| 人物/信息差 | `packages/core/src/application/character-turn.ts`、`packages/core/src/agents`、`examples/world-packs/model-girls-dinner/cognition.json` | 按谁构建Context、初始认知的来源、谁能收到秘密 |
+| 人物/信息差 | `packages/core/src/application/character-turn.ts`、`packages/core/src/agents`、`examples/public-world/cognition.json` | 按谁构建Context、初始认知的来源、谁能收到秘密 |
 | 作者知识 | `packages/providers/src/knowledge/selection.ts`、`tests/scenarios/pack-story-slice.test.ts` | audience→when→关键词→预算，扫描输入、正文是否插值 |
 | 长期记忆 | `packages/memory-core/src/core-memory.ts`、`docs/current/architecture/cognition-memory.md` | 原生/Core入口、授权Source、整理/召回、分支前缀、成本 |
 | 物品/交互 | `apps/host/src/runtime/status-runtime.ts`、`examples/templates/item-rules.js`、`packages/core/src/kernel/rulebook.ts` | 候选过滤和执行重查、可达/归属、受众、原子提交、实际安装能力 |
-| 变量/任务/时间 | `examples/world-packs/status-market`、`tests/host/pack-status-runtime.test.ts` | schema对象/数组、truth/known/current、policy/resolve/onRoundEnd、失败不提交与一次领奖 |
+| 变量/任务/时间 | `examples/public-world/scripts/status.js`、`tests/host/pack-status-runtime.test.ts` | schema对象/数组、truth/known/current、policy/resolve/onRoundEnd、失败不提交与一次领奖 |
 | 活动/演出 | `apps/host/src/runtime/activity-runtime.ts`、`apps/host/src/gameplay/gameplay-runtime.ts`、官方包活动示例 | 实际hook、成员/操作限制、public/private/internal、状态同事务、暂停恢复 |
 | 条件剧情 | `WorldHostRuntime` autoStart链、`tests/scenarios/activity-auto-start.test.ts` | 检查时机、一次一场、资格、notice与观察的区别 |
 | 自主行动 | `packages/providers/src/scheduler/autonomy.ts`、`world-runtime.ts`、`tests/scenarios/character-autonomy.test.ts` | 触发、独立预算、区域/白名单、场外机会、取消 |
