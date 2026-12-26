@@ -56,6 +56,39 @@ it('counts declared progress only, and ignores the initial values', () => {
   expect(pacingHistory(unrelated, 0, scope).lastProgressRound).toBe(0)
 })
 
+it('records a repeated beat value as a firing without resetting progress', () => {
+  seq = 0
+  const money = { holderId: null, key: 'money', value: 1 }
+  const paid = { ...money, value: 2 }
+  const events = [
+    status({ kind: 'initial' }, [money]),
+    player(),
+    status({ kind: 'operation', operation: 'pay', actorId: 'p' }, [paid]),
+    player(),
+    status({ kind: 'beat', beatId: 'knock' }, [paid]),
+  ]
+  expect(pacingHistory(events, seq, scope)).toMatchObject({
+    lastProgressRound: 1,
+    fired: [{ kind: 'beat', key: 'knock', round: 2 }],
+  })
+})
+
+it('compares the final committed value per holder regardless of object key order', () => {
+  seq = 0
+  const a = { holderId: 'a', key: 'money', value: { coins: 2, notes: [1] } }
+  const b = { holderId: 'b', key: 'money', value: { coins: 1, notes: [1] } }
+  const operation = { kind: 'operation', operation: 'pay', actorId: 'p' }
+  const paid = { ...a, value: b.value }
+  const events = [
+    status({ kind: 'initial' }, [a, b]),
+    player(),
+    status(operation, [paid, { ...a, value: { notes: [1], coins: 2 } }]),
+  ]
+  expect(pacingHistory(events, seq, scope).lastProgressRound).toBe(0)
+  events.push(player(), status(operation, [paid]), player(), status(operation, [b]))
+  expect(pacingHistory(events, seq, scope).lastProgressRound).toBe(2)
+})
+
 it('counts a declared activity finishing as progress, not its moves', () => {
   seq = 0
   const moved = [player(), activity('battle', 'strike'), player()]
