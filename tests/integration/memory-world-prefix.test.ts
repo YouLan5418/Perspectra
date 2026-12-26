@@ -228,6 +228,74 @@ it('rejects a hot prefix after a complete world and memory pair changes at the s
   }
 })
 
+it.each(['hot', 'cold', 'trace', 'archive'] as const)(
+  'separates aliases and raw history on complete same-height pair replacement (%s)',
+  async mode => {
+    const a = fixture(),
+      b = fixture()
+    await a.say(a.initial, 'pair-A')
+    await b.say(b.initial, 'pair-B')
+    const left = await a.initial.head(a.address),
+      right = await b.initial.head(b.address)
+    await a.initial.close()
+    await b.initial.close()
+    expect(left.headSeq).toBe(right.headSeq)
+    expect(left.eventHash).not.toBe(right.eventHash)
+    const root = dirname(a.options.worldPath)
+    let history = ''
+    const open = () =>
+      coreAdapter(
+        root,
+        a.address,
+        async input => {
+          if (input.operation !== 'build') throw new Error('unexpected recall')
+          history = JSON.stringify(input.aliasHistory)
+          return {
+            archive: { scope: input.scope!, sources: input.sources!, facts: [], episodes: [], observations: [] },
+            index: { scope: input.scope!, units: [], vectors: [] },
+          }
+        },
+        { triggerTokens: 10000, compactTokens: 1000, minimumRecentTokens: 0 },
+      )
+    let adapter = open()
+    try {
+      await adapter.project(
+        {
+          context: {
+            character: { characterId: npc },
+            scene: { people: [{ characterId: 'character:player', name: 'left-only-name' }] },
+          },
+          continuation: false,
+        },
+        AbortSignal.timeout(5000),
+      )
+      expect(JSON.stringify(adapter.snapshotAliases([npc]))).toContain('left-only-name')
+      if (mode === 'archive') {
+        await adapter.refresh([npc], AbortSignal.timeout(5000), () => {})
+        expect(adapter.shortTermAfterSeq(npc)).toBe(left.headSeq)
+      }
+      if (mode === 'cold' || mode === 'trace') {
+        await adapter.close()
+        if (mode === 'trace') rmSync(join(root, 'memory-core', 'aliases.index'))
+        adapter = open()
+      }
+      copyFileSync(b.options.worldPath, a.options.worldPath)
+      copyFileSync(b.options.memoryPath, a.options.memoryPath)
+      createWorldReader(a.options.worldPath, a.address).sourceDelta(npc, right.headSeq, 0, 0)
+      if (mode === 'archive') {
+        expect(() => adapter.shortTermAfterSeq(npc)).toThrow('memory source prefix changed')
+        expect(() => adapter.archivePrefix(npc)).toThrow('memory source prefix changed')
+        return
+      }
+      expect(JSON.stringify(adapter.snapshotAliases([npc]))).not.toContain('left-only-name')
+      await adapter.refresh([npc], AbortSignal.timeout(5000), () => {})
+      expect(history).not.toContain('left-only-name')
+    } finally {
+      await adapter.close()
+    }
+  },
+)
+
 it('rebinds a cache from a longer future exactly once, keeping subsequent deltas incremental', async () => {
   const a = fixture(),
     b = fixture()
