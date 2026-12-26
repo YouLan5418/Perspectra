@@ -128,6 +128,39 @@ it('preserves full durable JSON validation, runtime policy and registry failures
   }
 })
 
+it.each(['replay', 'mount', 'audit', 'inherited', 'missing'] as const)(
+  'checks the stored manifest against its digest on %s',
+  async operation => {
+    const { app, address, open, worldPath } = fixture()
+    const store = open()
+    const target =
+      operation === 'inherited' ? { ...address, branchId: contracts.brandId('branch:inherited', 'BranchId') } : address
+    if (operation === 'inherited') store.forkBranch(address, target, store.head(address).headSeq)
+    const db = new DatabaseSync(worldPath)
+    try {
+      const { manifest, manifestHash } = store.readManifest(address)!
+      if (operation === 'missing') {
+        db.exec('PRAGMA foreign_keys=OFF')
+        expect(db.prepare('DELETE FROM world_manifests WHERE manifest_hash=?').run(manifestHash).changes).toBe(1)
+      } else {
+        const edited = structuredClone(manifest) as { characters: Array<{ name: string }> }
+        edited.characters[0]!.name = 'Edited name'
+        expect(
+          db
+            .prepare('UPDATE world_manifests SET manifest_json=? WHERE manifest_hash=?')
+            .run(JSON.stringify(edited), manifestHash).changes,
+        ).toBe(1)
+      }
+    } finally {
+      db.close()
+    }
+    const mismatch = { envelope: { errorCode: 'BUNDLE_HASH_MISMATCH' } }
+    if (operation === 'replay') expect(() => app.activate(frozenInteractionWorld())).toThrow(/manifest/i)
+    else if (operation === 'mount') await expect(app.head(address)).rejects.toMatchObject(mismatch)
+    else expect(() => store.verifyBranchIntegrity(target)).toThrow(/manifest/i)
+  },
+)
+
 it('does not reuse player authorization from a previous successful view or action list', async () => {
   const { app, address } = fixture()
   const player = contracts.brandId('character:player', 'CharacterId')

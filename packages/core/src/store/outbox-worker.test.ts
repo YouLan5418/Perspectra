@@ -134,6 +134,31 @@ describe('SessionOutboxWorker', () => {
     outbox.close()
   })
 
+  it.each(['audit', 'claim'] as const)(
+    'checks a well-formed payload replacement before %s without advancing delivery',
+    async operation => {
+      const path = paths('payload-' + operation)
+      await seed(path.world, [{ id: 'delivery:changed', session: 'session:changed', critical: true }])
+      const outbox = new WorldOutbox(path.world)
+      const store = new WorldStore(path.world)
+      const db = new DatabaseSync(path.world)
+      try {
+        db.prepare('UPDATE outbox SET payload_json=?').run(JSON.stringify({ delivery: 'wrong' }))
+        expect(() =>
+          operation === 'audit' ? store.verifyBranchIntegrity(address()) : outbox.claimNext(address()),
+        ).toThrow(/payload/i)
+        expect(db.prepare('SELECT session_delivery_seq,delivery_status,attempt_count FROM outbox').get()).toMatchObject(
+          { session_delivery_seq: null, delivery_status: 'pending', attempt_count: 0 },
+        )
+        expect(db.prepare('SELECT count(*) AS n FROM outbox_session_counters').get()?.n).toBe(0)
+      } finally {
+        db.close()
+        store.close()
+        outbox.close()
+      }
+    },
+  )
+
   it('verifies Outbox payload and receipt authority for recovery', async () => {
     const path = paths('delivery-ledger')
     await seed(path.world, [{ id: 'delivery:ledger', session: 'session:ledger', critical: true }])
