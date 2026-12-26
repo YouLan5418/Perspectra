@@ -243,6 +243,7 @@ export async function decideWithFormatRetry(
       '请核对 actionType 和当前行动编号。parameters 里移动只填 choice，交互须填 choice 和 arguments，禁止修改固定值。'
   const revised: ChatCall = {
     ...call,
+    formatRepair: true,
     schema: call.historySeqs ? call.schema : (numericBounds(retrySchema) as WorldJsonObject),
     messages: [
       ...call.messages,
