@@ -1559,6 +1559,8 @@ export class LauncherCore {
               i.id === instance.id ? { ...i, lastPlayedAt: new Date().toISOString() } : i,
             ),
           }))
+          // The exit handler or a stop may have released this child while the index was being written.
+          if (this.#child !== child) throw new Error(this.#error || '游戏启动已取消。')
           child.on('message', value => void this.#stagePreferences(child, value))
           this.#active = {
             instanceId: instance.id,
@@ -1567,7 +1569,7 @@ export class LauncherCore {
           }
           return this.snapshot()
         } catch (error) {
-          await this.stop()
+          if (this.#child === child) await this.stop()
           throw error
         }
       }
