@@ -213,8 +213,11 @@ export async function recallQuality(
   const bags = units.map(u => {
     const bag = new Map<string, number>()
     for (const term of lexicalTerms(text(u.retrievalText ?? u.text))) bag.set(term, (bag.get(term) ?? 0) + 1)
-    for (const term of list(query.keywordTerms).map(text))
-      if (/^[\u3400-\u9fff]$/.test(term)) bag.set(term, text(u.retrievalText ?? u.text).split(term).length - 1)
+    for (const term of list(query.keywordTerms).map(text)) {
+      if (!/^[\u3400-\u9fff]$/.test(term)) continue
+      const frequency = text(u.retrievalText ?? u.text).split(term).length - 1
+      if (frequency > 0) bag.set(term, frequency)
+    }
     return bag
   })
   const df = new Map<string, number>()
