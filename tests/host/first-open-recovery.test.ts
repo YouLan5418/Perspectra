@@ -100,6 +100,27 @@ it('allows a pre-activation plugin to leave its own directory without stranding 
   expect(readFileSync(join(dataDirectory, 'plugins/test-memory/local.txt'), 'utf8')).toBe('retain')
 })
 
+it('distinguishes an unactivated store opened by a plugin reader from a missing record on a live world', async () => {
+  const { packPath, dataDirectory, open } = fixture()
+  await expect(
+    open({
+      plugins: {
+        memory: {
+          id: 'reading-memory',
+          version: '1',
+          open: async world => {
+            world.world.head()
+            throw new Error('memory unavailable')
+          },
+        },
+      },
+    }),
+  ).rejects.toThrow()
+  await expect(preflightSave(packPath, dataDirectory)).resolves.toMatchObject({ kind: 'new' })
+  await open()
+  expect((await preflightSave(packPath, dataDirectory)).kind).toBe('resume')
+})
+
 it('fails before activation for an invalid reflection beat and allows the corrected pack', async () => {
   const { packPath, dataDirectory, open } = fixture()
   const source = join(packPath, 'worldpack.source.json')
