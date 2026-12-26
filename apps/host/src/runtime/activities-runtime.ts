@@ -556,8 +556,9 @@ export class ActivitiesRuntime {
   }
   executionResult = (...args: Parameters<typeof characterExecutionResult>) =>
     this.#selected()?.executionResult(...args) ?? characterExecutionResult(...args)
-  rulebooks(external?: RulebookResolver, includeGameplay = true): RulebookRegistry {
-    const base = external ?? this.coreRules.resolve('builtin:speak-move', 2, 'activities', this.address)
+  rulebooks(external?: RulebookResolver, includeGameplay = true, ordinary?: RulebookResolver): RulebookRegistry {
+    // A running activity binds gameplay with its own policy. Outside it use the ordinary gameplay resolver.
+    const base = ordinary ?? external ?? this.coreRules.resolve('builtin:speak-move', 2, 'activities', this.address)
     const resolverFor = (events: readonly RulebookEvent[]) => {
       const entry = this.#selected(events)
       return entry?.state(events)?.game.active

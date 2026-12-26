@@ -205,6 +205,7 @@ export class GameplayRuntime {
   #initialized = false
   #closed = false
   readonly #completed = new WeakSet<object>()
+  readonly #boundRules = new WeakSet<RulebookResolver>()
 
   constructor(private readonly options: GameplayRuntimeOptions) {
     this.#context = createPluginCallContext(options.scope)
@@ -2119,8 +2120,21 @@ export class GameplayRuntime {
     })
   }
 
-  resolver(base: RulebookResolver): RulebookResolver {
-    return {
+  resolver(
+    base: RulebookResolver,
+    options: {
+      readonly permissions?: (resolver: RulebookResolver) => RulebookResolver
+      readonly interactions?: readonly string[]
+    } = {},
+  ): RulebookResolver {
+    // Core binds gameplay again at createTurn. Preserve this instance's complete Host chain, including role limits.
+    if (this.#boundRules.has(base)) return base
+    // An activity's own controls have separate turn, operation and revision checks in #activityAdmission.
+    const allowed = (operation: Operation) =>
+      operation.definition.activity !== undefined ||
+      options.interactions === undefined ||
+      options.interactions.includes(operation.definition.id)
+    const resolver: RulebookResolver = {
       affordances: context => {
         this.#ready()
         const actorId = brandId(String(context.characterId), 'CharacterId')
@@ -2140,7 +2154,7 @@ export class GameplayRuntime {
         const baseOffers = this.#baseOffers(base, context, views)
         const choices: WorldJsonObject[] = []
         for (const operation of this.#operations.values()) {
-          if (this.#activityAdmission(operation, context.events, actorId)) continue
+          if (!allowed(operation) || this.#activityAdmission(operation, context.events, actorId)) continue
           const offers = this.#offers(operation, context.events, actorId, baseOffers, views)
           for (const offer of offers) {
             const parameters = operation.contract.parseOfferParameters(offer.parameters) as WorldJsonObject
@@ -2184,7 +2198,6 @@ export class GameplayRuntime {
           }
         }
         const interact = baseOffers.find(offer => offer.actionType === 'interact')
-        // Host adapters and the public execution entrance can both wrap this resolver.
         // Identical offers describe one proposal; keep distinct bindings, parameters and targets.
         const interactions = [
           ...new Map(
@@ -2226,6 +2239,9 @@ export class GameplayRuntime {
           operationId.startsWith('activity:') && active
             ? 'activity:' + active[0] + ':' + operationId.slice(9)
             : operationId
+        const operation = this.#operations.get(alias) ?? this.#operations.get(operationId)
+        if (operation && !allowed(operation))
+          return this.#reject({ code: 'GAMEPLAY_ACTIVITY_PERMISSION', message: '活动期间禁止此交互' })
         if (
           context.action.actionType === 'interact' &&
           this.#operations.has(alias) &&
@@ -2396,6 +2412,9 @@ export class GameplayRuntime {
         return completed
       },
     }
+    const bound = options.permissions?.(resolver) ?? resolver
+    this.#boundRules.add(bound)
+    return bound
   }
 
   #derive(
