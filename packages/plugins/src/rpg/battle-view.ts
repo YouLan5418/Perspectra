@@ -26,7 +26,9 @@ export function registerOfficialBattle(
   labels: ReadonlyMap<string, string>,
   projectScoped?: BattleProjection,
 ): void {
-  if (config.enemies.length) officialBattles.set(hooks, { config, labels, ...(projectScoped ? { projectScoped } : {}) })
+  // Even a peaceful map can retain a completed battle written by an earlier generator.
+  if (config.enemies.length || projectScoped)
+    officialBattles.set(hooks, { config, labels, ...(projectScoped ? { projectScoped } : {}) })
 }
 
 /** No truth/internal input: the Host supplies the player's already scoped view and visible company. */
@@ -37,7 +39,7 @@ export function officialRpgBattleView(
   present: readonly string[],
 ): OfficialRpgBattleView | undefined {
   const battle = officialBattles.get(hooks)
-  if (!battle || actorId !== battle.config.playerId || scoped.suspended) return
+  if (!battle?.config.enemies.length || actorId !== battle.config.playerId || scoped.suspended) return
   const { config, labels } = battle
   const game = scoped.game as WorldJsonObject | undefined
   if (!game || game.active !== true || game.phase !== 'fighting') return

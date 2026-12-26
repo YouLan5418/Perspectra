@@ -102,7 +102,7 @@ it('filters balances on a retired v3 battle even after its map stops spawning en
   let previous: ReturnType<typeof first.events>
   try {
     await first.runtime.submit('准备战斗。')
-    const activity = (await first.runtime.state()).activity!
+    const activity = projectPlayerView(await first.runtime.state()).activity!
     await first.runtime.activityAction({
       activityKey: 'rpg-map-ruin-1',
       activityId: activity.id!,
