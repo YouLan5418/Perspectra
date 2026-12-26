@@ -80,7 +80,7 @@ export async function settleAttention(input: AttentionInput) {
   // Rules and checkpoints describe the same prefix as the observations. Only
   // eligibility, revocations and the commit guard advance while we await work.
   const retryLimit = 2
-  const candidates: { seq: number; rank: number }[] = []
+  const queue: { actor: CharacterId; checkpointSeq: number; ready: number[] }[] = []
   type Backoff = { seq: number; failures: number; wait: number }
   const delays = new Map<number, Backoff>()
   const revokedAtStart = store.revokedSources(address)
@@ -93,21 +93,28 @@ export async function settleAttention(input: AttentionInput) {
         .map(rule => rule.sourceSeq),
     )
     for (const delay of state.checkpoint.backoff ?? []) delays.set(delay.seq, delay)
-    let rank = 0
+    const ready: number[] = []
     for (const seq of state.checkpoint.retry) {
       if (seq <= floor || revokedAtStart.has(seq) || delays.get(seq)?.wait) continue
-      candidates.push({ seq, rank: rank++ })
-      if (rank === retryLimit) break
+      ready.push(seq)
+      if (ready.length === retryLimit) break
+    }
+    if (ready.length) queue.push({ actor, checkpointSeq: state.checkpoint.seq, ready })
+  }
+  // Checkpoint order records the previous pass. Rotate the whole ready queue so
+  // the same actor cannot spend the shared deadline before other retries run.
+  queue.sort((a, b) => a.checkpointSeq - b.checkpointSeq)
+  if (queue.length > 1) queue.push(queue.shift()!)
+  const selected = new Set<number>()
+  for (let rank = 0; rank < retryLimit && selected.size < retryLimit; rank++) {
+    for (const { ready } of queue) {
+      const seq = ready[rank]
+      if (seq !== undefined) selected.add(seq)
+      if (selected.size === retryLimit) break
     }
   }
-  // Offer a first retry to each actor before considering a second one.
-  const selected = new Set(
-    candidates
-      .sort((a, b) => a.rank - b.rank || a.seq - b.seq)
-      .slice(0, retryLimit)
-      .map(c => c.seq),
-  )
-  for (const actorId of input.characterIds) {
+  const actors = new Set([...queue.map(row => row.actor), ...input.characterIds])
+  for (const actorId of actors) {
     if (!mounted(prefix)) return
     refresh()
     const state = batch.get(actorId)
