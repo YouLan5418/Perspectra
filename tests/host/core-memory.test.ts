@@ -274,6 +274,53 @@ describe('optional web Core memory', () => {
     }
   })
 
+  it('keeps an unbound legacy archive out of the cutoff before the first post-upgrade projection', async () => {
+    const f = await fixture(async () => empty)
+    const actor = 'character:claude'
+    await f.runtime.submit('我把绿色车票放在新的站台。')
+    const builder = coreAdapter(f.data, f.runtime.address, async input =>
+      input.operation === 'build' ? built(input) : empty,
+    )
+    try {
+      await builder.refresh([actor], AbortSignal.timeout(5000), () => {})
+      const archives = builder.snapshotArchives([actor])
+      const rows = ((archives[actor] as WorldJsonObject).archive as WorldJsonObject).sources as Record<
+        string,
+        unknown
+      >[]
+      expect(rows.some(row => row.attribution !== undefined)).toBe(true)
+      for (const row of rows) delete row.attribution
+      builder.restoreArchives(archives, [actor])
+    } finally {
+      await builder.close()
+    }
+    const before = f.head()
+    const path = join(f.data, 'memory.sqlite')
+    const { DatabaseSync } = await import('node:sqlite')
+    const old = new DatabaseSync(path)
+    try {
+      expect(old.prepare('PRAGMA user_version').get()!.user_version).toBe(10)
+      old.exec('ALTER TABLE cognitive_memory_v2_namespaces DROP COLUMN captured_event_hash; PRAGMA user_version=9')
+    } finally {
+      old.close()
+    }
+    const adapter = coreAdapter(f.data, f.runtime.address, async () => {
+      throw new Error('legacy archive must not be recalled')
+    })
+    try {
+      expect(adapter.shortTermAfterSeq(actor)).toBe(0)
+      expect(adapter.archivePrefix(actor)).toBe(0)
+      expect(adapter.inspectArchive(actor, 0, 1).archivePrefix).toBeNull()
+      expect(f.head()).toBe(before)
+      const projected = await adapter.project(
+        { context: { character: { characterId: actor }, scene: { people: [] } }, continuation: false },
+        AbortSignal.timeout(5000),
+      )
+      expect(projected.context.memories).toEqual([])
+    } finally {
+      await adapter.close()
+    }
+  })
   it('inspects installed memory without catch-up, model work or world changes and rejects corrupt sources', async () => {
     let calls = 0
     const f = await fixture(async input => {

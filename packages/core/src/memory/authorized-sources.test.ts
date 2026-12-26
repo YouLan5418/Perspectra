@@ -787,6 +787,134 @@ describe('Cognitive Memory v2', () => {
     }
   })
 
+  it('isolated A15/A19: populated v9 read is gated until rebind, then long private speech and cognition survive v10', async () => {
+    const { path, world, memory } = await fixture()
+    const file = path.memory + '.v9'
+    try {
+      try {
+        memory.catchUp(address(), alice, 8, 'seed')
+      } finally {
+        memory.close()
+      }
+      const legacy = openMigratedDatabase(
+        file,
+        MEMORY_APPLICATION_ID,
+        MEMORY_MIGRATIONS.filter(m => m.version <= 9),
+      )
+      try {
+        expect(legacy.prepare('PRAGMA user_version').get()!.user_version).toBe(9)
+        expect(
+          legacy
+            .prepare('PRAGMA table_info(cognitive_memory_v2_namespaces)')
+            .all()
+            .map(x => x.name),
+        ).not.toContain('captured_event_hash')
+        legacy.prepare('ATTACH DATABASE ? AS seed').run(path.memory)
+        const cols =
+          'namespace_key, verified_through_seq, captured_through_seq, memory_epoch, source_map_hash, source_bundle_hash'
+        legacy.exec(
+          'INSERT INTO cognitive_memory_v2_namespaces (' +
+            cols +
+            ') SELECT ' +
+            cols +
+            ' FROM seed.cognitive_memory_v2_namespaces',
+        )
+        legacy.exec('INSERT INTO cognitive_memory_v2_sources SELECT * FROM seed.cognitive_memory_v2_sources')
+        expect(legacy.prepare('SELECT count(*) AS n FROM cognitive_memory_v2_sources').get()!.n).toBe(4)
+      } finally {
+        legacy.close()
+      }
+      const next = new AuthorizedSourceStore(file, world)
+      try {
+        expect(next.watermark(address(), alice)).toBeUndefined()
+        expect(next.sources(address(), alice, 8)).toEqual([])
+        expect(next.catchUp(address(), alice, 8, 'rebind').watermark.memoryEpoch).toBe(2)
+        const rows = next.sources(address(), alice, 8)
+        expect(rows.map(x => x.sourceSeq)).toEqual([4, 5, 7, 8])
+        expect(rows[2]).toMatchObject({ attribution: { stance: 'believed' } })
+        expect(rows[3]).toMatchObject({ attribution: { status: 'active' } })
+        const check = new DatabaseSync(file, { readOnly: true })
+        try {
+          expect(check.prepare('PRAGMA user_version').get()!.user_version).toBe(10)
+          expect(check.prepare('SELECT captured_event_hash AS h FROM cognitive_memory_v2_namespaces').get()!.h).toBe(
+            world.eventHashAt(address(), 8),
+          )
+        } finally {
+          check.close()
+        }
+        const segments = [
+          { type: 'speech', text: '雨'.repeat(15999) },
+          { type: 'narration', text: '停' },
+        ]
+        await commit(world, 'private-long', [
+          {
+            eventType: 'observation.upsert',
+            eventVersion: 1,
+            data: {
+              id: 'private-long',
+              value: {
+                observerId: alice,
+                content: {
+                  speech: { characterId: bob, scope: 'private', medium: 'whisper', addresseeIds: [alice], segments },
+                },
+              },
+            },
+          },
+        ])
+        next.catchUp(address(), alice, 9, 'long:alice')
+        next.catchUp(address(), charlie, 9, 'long:charlie')
+        expect(next.sources(address(), alice, 9, 8)).toMatchObject([
+          { attribution: { speakerId: bob, scope: 'private', medium: 'whisper', addresseeIds: [alice], segments } },
+        ])
+        expect(next.sources(address(), charlie, 9)).toEqual([])
+      } finally {
+        next.close()
+      }
+      const again = new AuthorizedSourceStore(file, world)
+      try {
+        expect(again.watermark(address(), alice)?.capturedThroughSeq).toBe(9)
+        expect(again.sources(address(), alice, 9).length).toBe(5)
+      } finally {
+        again.close()
+      }
+      const alternate = new WorldStore(path.world + '.alternate')
+      try {
+        alternate.createBranch(address())
+        await commit(alternate, 'other', [
+          {
+            eventType: 'character.created',
+            eventVersion: 1,
+            data: { characterId: alice, locationId: 'location:road' },
+          },
+          ...Array.from({ length: 8 }, (_, i) => ({
+            eventType: 'observation.upsert' as const,
+            eventVersion: 1,
+            data: {
+              id: 'new:' + i,
+              value: { observerId: alice, content: 'other ' + i, epistemicKind: 'direct_observation' },
+            },
+          })),
+        ])
+        expect(alternate.head(address()).headSeq).toBe(9)
+        expect(alternate.eventHashAt(address(), 9)).not.toBe(world.eventHashAt(address(), 9))
+        const foreign = new AuthorizedSourceStore(file, alternate)
+        try {
+          expect(foreign.watermark(address(), alice)).toBeUndefined()
+          expect(foreign.sources(address(), alice, 9)).toEqual([])
+          foreign.catchUp(address(), alice, 9, 'other-rebind')
+          expect(foreign.sources(address(), alice, 9).map(x => x.text)).toEqual(
+            Array.from({ length: 8 }, (_, i) => 'other ' + i),
+          )
+        } finally {
+          foreign.close()
+        }
+      } finally {
+        alternate.close()
+      }
+    } finally {
+      world.close()
+    }
+  })
   it('lists only this character, in order, up to the prefix asked for', async () => {
     const { world, memory } = await fixture()
     memory.catchUp(address(), alice, 8, 'sources:alice')
