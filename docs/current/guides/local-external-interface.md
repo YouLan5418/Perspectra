@@ -35,10 +35,10 @@ node scripts/external-interface.mjs result '<同一个 instanceId>' first-turn
 | 方法 | 路径 | 含义 |
 | --- | --- | --- |
 | GET | `/external/v1/capabilities` | 查看被授权操作及该分支当前可用的角色。 |
-| POST | `/external/v1/characters/requests` | JSON 只含 `requestId` 和 `characterId`。202 / `accepted` 仅表示已登记，不代表 NPC 已回应。200 / `duplicate` 不再执行。不同内容复用 ID 返回 409。 |
+| POST | `/external/v1/characters/requests` | JSON 只含 `requestId` 和 `characterId`。请求 ID 可含 1 至 96 个 ASCII 字母、数字、点、下划线、冒号或连字符，单独的 `.` 和 `..` 会被 URL 规范化，不能用作 ID。202 / `accepted` 仅表示已登记，不代表 NPC 已回应。200 / `duplicate` 不再执行。不同内容复用 ID 返回 409。 |
 | GET | `/external/v1/characters/requests/<requestId>` | 需要独立的 `read-result` 权限。结果只有执行状态、角色本轮的调用计数和已进入玩家可见会话记录的本次 NPC 新表达；不返回角色上下文、私下说给他人的原文、系统或创作者调试信息。 |
 
 - 结果 `pending`：等待同一 ID。结果 `completed`：查看引擎状态；可能是沉默、无表达或没有合法动作，不代表角色必然说话。
 - 结果 `not-admitted`：Host 确认没有进入角色回合，如暂时暂停、忙碌或有前台活动。保持原 ID 可查到同一结果，就绪后可有意发起一个新的请求。HTTP 409 且 `admitted:false` 表示此次未登记，可在同一实例用原 ID 再提交；先确认不是 `request-id-conflict`。
-- 结果 `unknown`、请求连接中断或旧实例失效：不要为这一次改用新的请求 ID 或新实例重发。网络失去应答时，优先在原实例查询原 ID；无法访问原实例时，由玩家先核对游戏记录。当前只维护有界会话请求表（一次在途、最多 512 个登记），不保存跨进程执行账本，也不保证恰好一次。
+- 结果 `unknown`、请求连接中断或旧实例失效：不要为这一次改用新的请求 ID 或新实例重发。网络失去应答时，优先在原实例查询原 ID；无法访问原实例时，由玩家先核对游戏记录。当前只维护有界会话请求表（一次在途、最多 512 个登记，满额时发现结果报告 `session-request-limit`，仍可查询原结果或确认同 ID 重复登记），不保存跨进程执行账本，也不保证恰好一次。
 - 不接收任意世界写入，不加入世界事件订阅，不支持公网、MCP、运行时创作或 Unity/MZ 配对存档。旧的 provider 能力、世界包和现有前端不需要更换协议。

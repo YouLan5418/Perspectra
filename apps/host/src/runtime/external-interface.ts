@@ -10,7 +10,8 @@ import {
 
 const operations = ['capabilities', 'request-character', 'read-result'] as const
 type Operation = (typeof operations)[number]
-const requestIdPattern = /^[A-Za-z0-9._:-]{1,96}$/
+// A request ID must round-trip as one URL path segment in the native client.
+const requestIdPattern = /^(?!\.{1,2}$)[A-Za-z0-9._:-]{1,96}$/
 const rolePattern = /^[A-Za-z0-9._:-]{1,128}$/
 const tokenPattern = /^[0-9a-f]{64}$/
 const maxBody = 2048
@@ -134,6 +135,8 @@ export async function startExternalInterface(settings: ExternalInterfaceSettings
   let port = 0
 
   const scopeLive = () => !lifetime.signal.aborted && control.live()
+  const admissionBlock = () =>
+    inFlight ? 'host-busy' : entries.size >= maxRequests ? 'session-request-limit' : undefined
   const route = async (request: IncomingMessage, send: Reply): Promise<void> => {
     if (
       request.socket.remoteAddress !== '127.0.0.1' ||
@@ -149,6 +152,8 @@ export async function startExternalInterface(settings: ExternalInterfaceSettings
     if (request.method === 'GET' && path === '/external/v1/capabilities') {
       if (!granted.has('capabilities')) return send(403, { error: 'not-granted' })
       const availability = control.inspect()
+      const blocked =
+        admissionBlock() ?? availability.blocked ?? (!availability.characterIds.length ? 'role-inactive' : null)
       return send(200, {
         version: 1,
         instanceId,
@@ -157,11 +162,9 @@ export async function startExternalInterface(settings: ExternalInterfaceSettings
         characterIds: availability.characterIds,
         requestCharacter: !granted.has('request-character')
           ? { available: false, reason: 'not-granted' }
-          : inFlight
-            ? { available: false, reason: 'host-busy' }
-            : availability.blocked || !availability.characterIds.length
-              ? { available: false, reason: availability.blocked ?? 'role-inactive' }
-              : { available: true },
+          : blocked
+            ? { available: false, reason: blocked }
+            : { available: true },
       })
     }
     const isSubmit = request.method === 'POST' && path === requestsPath
@@ -183,8 +186,8 @@ export async function startExternalInterface(settings: ExternalInterfaceSettings
         ? send(200, { requestId: job.requestId, receipt: 'duplicate' })
         : send(409, { error: 'request-id-conflict' })
     }
-    if (inFlight) return send(409, { error: 'host-busy', admitted: false })
-    if (entries.size >= maxRequests) return send(429, { error: 'session-request-limit', admitted: false })
+    const blocked = admissionBlock()
+    if (blocked) return send(blocked === 'host-busy' ? 409 : 429, { error: blocked, admitted: false })
     const entry: Entry = { characterId: job.characterId, state: { state: 'pending' } }
     entries.set(job.requestId, entry)
     // Connection lifetime is not turn lifetime. Reserve the ID before any invocation, even if the reply is lost.
