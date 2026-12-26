@@ -80,6 +80,7 @@ interface ReflectionPolicy {
     rows: readonly Evidence[]
     anchors: readonly number[]
     records: readonly CognitionProjectionRecord[]
+    reflectionIndex: number
     activeHabits: readonly { habitId: string; version: number; summary: string }[]
     retiredHabitIds: readonly string[]
     automaticHabits: boolean
@@ -211,6 +212,14 @@ export async function settleReflections(input: {
           ]
         : []
     })
+    // One settled reflection can produce several consecutive events with the same receipt.
+    let reflectionIndex = 0
+    let lastThrough: WorldJsonValue | undefined
+    for (const event of reflections) {
+      const through = object(event.data)?.contextThroughSeq
+      if (through !== lastThrough) reflectionIndex++
+      lastThrough = through
+    }
     const { activeHabits, retiredHabitIds, sources } = reflectionHabits(input, events, id)
     // Bind the grant to the mode used when asking this character, before the model call.
     const automaticHabits = input.automaticHabits === true
@@ -221,6 +230,7 @@ export async function settleReflections(input: {
       locationId: view.locationId,
       knownStatus: known(events, id),
       records: records.filter(record => record.characterId === id && record.validToSeq === null),
+      reflectionIndex,
       activeHabits,
       retiredHabitIds,
       automaticHabits,

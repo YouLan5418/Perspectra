@@ -705,13 +705,22 @@ it.each([
       operations: [{ recordId: targetId, value: { status: 'completed' } }],
       contextSources: expect.arrayContaining([expect.objectContaining({ sourceSeq: targetSeq })]),
     })
-    const history = () =>
-      new CognitionProjectionRebuilder(store)
-        .historyAt(address, store.head(address).headSeq)
-        .filter(record => record.id === targetId && record.validToSeq === null)
-    expect(history()).toMatchObject([{ value: { status: 'completed' } }])
+    const history = (through = store.head(address).headSeq) =>
+      new CognitionProjectionRebuilder(store).historyAt(address, through).filter(record => record.id === targetId)
+    const initialStatus = count > 21 ? 'blocked' : 'active'
+    expect(history()).toMatchObject([
+      { validFromSeq: targetSeq, validToSeq: commit!.seq, value: { status: initialStatus } },
+      { validFromSeq: commit!.seq, validToSeq: null, value: { status: 'completed' } },
+    ])
     await publish({ eventType: 'observation.remove', eventVersion: 1, data: { id: 'fresh' } })
-    expect(history()).toMatchObject([{ value: { status: count > 21 ? 'blocked' : 'active' } }])
+    // A withdrawn revision does not reopen a superseded goal. Its old prefix remains readable.
+    expect(history()).toMatchObject([
+      { validFromSeq: targetSeq, validToSeq: commit!.seq, value: { status: initialStatus } },
+    ])
+    expect(history(seq)).toMatchObject([
+      { validFromSeq: targetSeq, validToSeq: null, value: { status: initialStatus } },
+    ])
+    expect(store.revokedSources(address)).toContain(commit!.seq)
     store.verifyBranchIntegrity(address)
   },
 )

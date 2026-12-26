@@ -164,6 +164,48 @@ function selectEvidence(rows: readonly Evidence[], anchors: readonly number[]) {
   return [...selected.values()].sort((a, b) => a.row.seq - b.row.seq)
 }
 
+// Reserve most of the window for the newest cognition. Old, unfinished goals can
+// re-enter when an authorized source mentions them, and one rotates even without a word match.
+function reviewWindow(
+  records: readonly CognitionProjectionRecord[],
+  evidence: readonly { excerpt: string }[],
+  reflectionIndex: number,
+) {
+  const limit = 20
+  const recent = records
+    .filter(record => Object.hasOwn(statuses, record.kind))
+    .sort((a, b) => b.validFromSeq - a.validFromSeq)
+  if (recent.length <= limit) return recent
+  const older = recent.slice(limit - 4).filter(record => {
+    const status = object(record.value)?.status
+    return record.kind === 'character-goal' && (status === 'active' || status === 'blocked')
+  })
+  if (!older.length) return recent.slice(0, limit)
+  const text = evidence.map(row => row.excerpt).join('\n')
+  const selected = new Set<CognitionProjectionRecord>()
+  for (const record of older) {
+    const value = object(record.value)!
+    const objective = object(value.objective)?.value
+    const mentions = (key: WorldJsonValue) => typeof key === 'string' && text.includes(JSON.stringify(key))
+    if (
+      mentions(record.id) ||
+      (Array.isArray(value.targetKeys) && value.targetKeys.some(mentions)) ||
+      (typeof objective === 'string' &&
+        objective.trim().length > 0 &&
+        text.includes(JSON.stringify(objective).slice(1, -1)))
+    )
+      selected.add(record)
+    if (selected.size === 3) break
+  }
+  selected.add(older[older.length - 1 - (reflectionIndex % older.length)]!)
+  for (const record of recent) {
+    if (selected.size === limit) break
+    selected.add(record)
+  }
+  // Keep ordering, rendered records, edit grants, and revocation sources in lockstep.
+  return recent.filter(record => selected.has(record))
+}
+
 function prepare(input: {
   id: CharacterId
   characters: CompiledWorldManifest['characters']
@@ -173,6 +215,7 @@ function prepare(input: {
   rows: readonly Evidence[]
   anchors: readonly number[]
   records: readonly CognitionProjectionRecord[]
+  reflectionIndex?: number
   activeHabits: readonly { habitId: string; version: number; summary: string }[]
   retiredHabitIds: readonly string[]
   automaticHabits: boolean
@@ -182,10 +225,7 @@ function prepare(input: {
   if (!selected.length) return
   const evidence = selected.map(({ row, excerpt }) => ({ seq: row.seq, id: row.id, kind: row.kind, excerpt }))
   const truncate = (value: WorldJsonValue, length: number) => [...JSON.stringify(value)].slice(0, length).join('')
-  const current = records
-    .filter(record => Object.hasOwn(statuses, record.kind))
-    .sort((a, b) => b.validFromSeq - a.validFromSeq)
-    .slice(0, 20)
+  const current = reviewWindow(records, evidence, input.reflectionIndex ?? 0)
   const targetsByEvidence = new Map(
     selected.map(({ row, excerpt }) => [row.seq, participants(row, excerpt, characters, id)]),
   )
