@@ -733,22 +733,28 @@ export class LauncherCore {
     const root = join(this.root, 'instances', instance.id)
     return lineId === 'main' ? root : join(root, 'storylines', storyId(lineId))
   }
-  // Nodes are published by directory rename. Include file metadata as well so
-  // in-place corrections, missing files and corruption become visible on the next poll.
+  // The host publishes immutable nodes by directory rename. An idle poll needs
+  // just the names. Details and regular snapshots also check in-place edits.
   #storyCache = new WeakMap<Storyline, { versions: string[]; nodes: ReturnType<typeof readStoryNodes> }>()
-  #displayNodes(line: Storyline, directory: string) {
+  #displayNodes(line: Storyline, directory: string, poll: boolean) {
     const root = join(directory, 'story-nodes')
     if (!existsSync(root)) {
       this.#storyCache.delete(line)
       return []
     }
-    const versions = readdirSync(root)
-      .filter(id => !id.startsWith('.'))
-      .map(id => {
-        const file = statSync(join(root, storyId(id), 'node.json'), { bigint: true })
-        return [id, file.ino, file.size, file.mtimeNs, file.ctimeNs].join('/')
-      })
+    const ids = readdirSync(root).filter(id => !id.startsWith('.'))
     const previous = this.#storyCache.get(line)
+    if (
+      poll &&
+      previous &&
+      previous.versions.length === ids.length &&
+      previous.versions.every((version, i) => version.startsWith(ids[i] + '/'))
+    )
+      return previous.nodes
+    const versions = ids.map(id => {
+      const file = statSync(join(root, storyId(id), 'node.json'), { bigint: true })
+      return [id, file.ino, file.size, file.mtimeNs, file.ctimeNs].join('/')
+    })
     if (
       previous &&
       previous.versions.length === versions.length &&
@@ -760,11 +766,14 @@ export class LauncherCore {
     this.#storyCache.set(line, { versions, nodes })
     return nodes
   }
-  #storyHistory(instance: Instance, display = false) {
+  #storyHistory(instance: Instance, display?: 'full' | 'poll') {
     // Export and fork always validate against current files independently of the display cache.
     const lines = instance.storylines.map(line => {
       const directory = this.#storyDirectory(instance, line.id)
-      return { line, own: display ? this.#displayNodes(line, directory) : readStoryNodes(directory) }
+      return {
+        line,
+        own: display ? this.#displayNodes(line, directory, display === 'poll') : readStoryNodes(directory),
+      }
     })
     const nodes = lines.flatMap(({ own }) => own)
     const ownerOf = (id: string) => lines.find(({ own }) => own.some(node => node.id === id))?.line
@@ -796,10 +805,11 @@ export class LauncherCore {
     }
     return { history, ownerOf }
   }
-  #storySnapshot(instance: Instance) {
+  #storySnapshot(instance: Instance, poll: boolean) {
     try {
-      return { ...this.#storyHistory(instance, true).history, storyError: undefined }
+      return { ...this.#storyHistory(instance, poll ? 'poll' : 'full').history, storyError: undefined }
     } catch (error) {
+      for (const line of instance.storylines) this.#storyCache.delete(line)
       return {
         currentStorylineId: instance.currentStorylineId,
         nodes: [],
@@ -821,12 +831,12 @@ export class LauncherCore {
       }
     }
   }
-  snapshot() {
+  snapshot(options: { poll?: boolean; inspectId?: unknown } = {}) {
     return {
       ...this.#index,
       instances: this.#index.instances.map(i => ({
         ...i,
-        ...this.#storySnapshot(i),
+        ...this.#storySnapshot(i, options.poll === true && options.inspectId !== i.id),
         needsModel: !i.models,
         brokenConnection: i.models ? brokenModels(i.models, this.#index.connections) : false,
       })),
@@ -956,7 +966,7 @@ export class LauncherCore {
   async #dispatch(request: ReturnType<typeof object>): Promise<unknown> {
     switch (request.operation) {
       case 'snapshot':
-        return this.snapshot()
+        return this.snapshot({ poll: request.poll === true, inspectId: request.inspectId })
       case 'pack-cover':
         return { packageId: request.packageId, dataUrl: this.#covers[text(request.packageId, '包 ID', 200)] ?? null }
       case 'connection-save': {

@@ -1064,13 +1064,16 @@ export const useLauncherStore = defineStore('launcher', () => {
     return true
   }
   let polling = false
-  async function refresh() {
+  async function refresh(mode: 'idle' | 'details' = 'idle') {
     if (!real || !initialized.value || busy.value || polling) return
     polling = true
     // 轮询发出后如果已切线、创建或删除实例，旧响应不能复原过期的选择。
     const request = revision
     try {
-      const snapshot = await coreRequest('snapshot')
+      const snapshot = await coreRequest('snapshot', {
+        poll: true,
+        ...(mode === 'details' ? { inspectId: selectedInstanceId.value } : {}),
+      })
       if (!busy.value && request === revision) {
         applySnapshot(snapshot)
         if (notice.value.startsWith('后台连接中断')) notice.value = ''

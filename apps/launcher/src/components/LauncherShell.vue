@@ -22,7 +22,7 @@ let poll: ReturnType<typeof setInterval> | undefined
 onMounted(async () => {
   await store.initialize()
   poll = setInterval(() => {
-    void store.refresh()
+    void store.refresh(panel.value === 'settings' ? 'details' : 'idle')
   }, 2500)
 })
 onUnmounted(() => {
@@ -50,6 +50,9 @@ watch(
 )
 const dismissedSkipped = ref('')
 const panel = ref<'settings' | 'package' | null>(null)
+watch([panel, () => store.selectedInstanceId], ([current]) => {
+  if (current === 'settings') void store.refresh('details')
+})
 const initial = ref<SessionSection | 'connections'>('connections')
 function settings(section?: SessionSection | 'connections') {
   initial.value = section ?? (store.selectedPackage ? 'instances' : 'connections')
