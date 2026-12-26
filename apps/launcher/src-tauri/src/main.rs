@@ -313,6 +313,10 @@ fn dispatch_with_store(
             let plugin = request["pluginId"].as_str().ok_or("插件标识无效。")?;
             let field = request["field"].as_str().ok_or("插件密钥标识无效。")?;
             let value = request["value"].as_str().ok_or("插件密钥无效。")?;
+            if !value.is_empty() {
+                let current = core.request(json!({"operation":"snapshot"}))?;
+                plugin_secrets::record_slot(&core.root, &current, plugin, field)?;
+            }
             store(plugin, field, value)?;
             return Ok(json!({ "saved": true }));
         }

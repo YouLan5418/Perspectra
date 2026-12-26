@@ -102,6 +102,7 @@ fn stale(before: &[Binding], after: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
+const FIELDS: &str = "plugin-field-owners.json";
 const PENDING: &str = "plugin-cleanup.pending.json";
 const UNAVAILABLE: &str = "插件设置变更尚待核对，暂不能使用相关密钥。";
 
@@ -109,20 +110,63 @@ pub fn pending(root: &Path) -> Result<bool, String> {
     root.join(PENDING).try_exists().map_err(|_| UNAVAILABLE.into())
 }
 
-pub fn prepare(root: &Path, before: &Value, requested: &Value) -> Result<bool, String> {
-    let old: Vec<_> = bindings(before).into_iter()
-        .filter(|(id, path, _)| !retained(id, path, requested))
-        .collect();
-    if old.is_empty() { return Ok(false); }
-    let target = root.join(PENDING);
-    let tmp = root.join(format!("plugin-cleanup-{}.tmp", std::process::id()));
+fn write_bindings(root: &Path, name: &str, entries: &[Binding]) -> Result<(), String> {
+    let target = root.join(name);
+    let tmp = root.join(format!("{name}-{}.tmp", std::process::id()));
     let mut file = std::fs::File::create_new(&tmp).map_err(|_| UNAVAILABLE)?;
-    let written = serde_json::to_writer(&mut file, &old).is_ok() && file.sync_all().is_ok();
+    let written = serde_json::to_writer(&mut file, entries).is_ok() && file.sync_all().is_ok();
     drop(file);
     if !written || std::fs::rename(&tmp, target).is_err() {
         let _ = std::fs::remove_file(tmp);
         return Err(UNAVAILABLE.into());
     }
+    Ok(())
+}
+
+fn recorded(root: &Path) -> Result<Vec<Binding>, String> {
+    match std::fs::read(root.join(FIELDS)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE.into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(_) => Err(UNAVAILABLE.into()),
+    }
+}
+
+fn include_slot(entries: &mut Vec<Binding>, plugin: &str, path: &str, name: &str) -> bool {
+    if let Some((_, _, fields)) = entries.iter_mut().find(|(id, file, _)| id == plugin && file == path) {
+        if fields.iter().any(|field| field == name) { return false; }
+        fields.push(name.to_string());
+    } else {
+        entries.push((plugin.to_string(), path.to_string(), vec![name.to_string()]));
+    }
+    true
+}
+
+/// The old module may be gone by the time its installation is replaced.
+/// Before storing a value, remember only the slot and its confirmed owner.
+pub fn record_slot(root: &Path, snapshot: &Value, plugin: &str, name: &str) -> Result<(), String> {
+    if !valid_plugin(plugin) || !valid_field(name) { return Err("插件密钥标识无效。".into()); }
+    let (_, path, _, _) = plugins(snapshot).into_iter()
+        .find(|(id, path, _, fields)| id == plugin && !path.is_empty() && fields.iter().any(|field| field == name))
+        .ok_or("当前插件未声明此密钥字段，请刷新插件设置。")?;
+    let mut known = recorded(root)?;
+    if include_slot(&mut known, plugin, &path, name) {
+        write_bindings(root, FIELDS, &known)?;
+    }
+    Ok(())
+}
+
+pub fn prepare(root: &Path, before: &Value, requested: &Value) -> Result<bool, String> {
+    let mut known = bindings(before);
+    for (id, path, fields) in recorded(root)? {
+        if retained(&id, &path, &before["preferences"]["hostPlugins"]) {
+            for field in fields { include_slot(&mut known, &id, &path, &field); }
+        }
+    }
+    let old: Vec<_> = known.into_iter()
+        .filter(|(id, path, _)| !retained(id, path, requested))
+        .collect();
+    if old.is_empty() { return Ok(false); }
+    write_bindings(root, PENDING, &old)?;
     Ok(true)
 }
 
@@ -144,6 +188,13 @@ pub fn reconcile(
         .map_err(|_| UNAVAILABLE)?;
     for (plugin, field) in stale(&old, snapshot) {
         store(&plugin, &field, "")?;
+    }
+    let mut known = recorded(root)?;
+    let count = known.len();
+    known.retain(|(id, file, _)| retained(id, file, &snapshot["preferences"]["hostPlugins"]));
+    if known.len() != count {
+        if known.is_empty() { std::fs::remove_file(root.join(FIELDS)).map_err(|_| UNAVAILABLE)?; }
+        else { write_bindings(root, FIELDS, &known)?; }
     }
     std::fs::remove_file(path).map_err(|_| UNAVAILABLE.into())
 }
