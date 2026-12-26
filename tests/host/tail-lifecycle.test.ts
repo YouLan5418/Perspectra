@@ -191,6 +191,15 @@ it.each(['close', 'cancelRegeneration', 'cancelOpening', 'cancelSelection'] as c
         const result = Promise.allSettled([turn])
         try {
           await bounded(entered.promise, 'display entry')
+          if (operation === 'cancelSelection') {
+            await expect.soft(host.submit('切换时不能抢写。')).rejects.toThrow('等待')
+            const displayed = await bounded(host.state(), 'state during selection')
+            expect(displayed).toMatchObject({
+              busy: true,
+              tailRound: { id: current!.tailRound!.id, regenerating: true },
+            })
+            expect(displayed.transcript).toEqual(current!.transcript)
+          }
           if (first) {
             await host.cancelRegeneration()
             const [cancelled] = await bounded(result, 'regeneration')
