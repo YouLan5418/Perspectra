@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { WorldApplication } from '@perspectra/core'
-import { WorldStore } from '@perspectra/core/store'
+import { WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { WorldHostCore, WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { assertSettled } from '../../apps/host/src/tail-storage.ts'
@@ -40,8 +40,13 @@ async function fixture(legacy: boolean, history: boolean, native = false) {
     await provider.close()
     rmSync(root, { recursive: true, force: true })
   })
-  const open = async () => {
-    const host = await WorldHostRuntime.create({ dataDirectory: root, packPath, models: fakeModels(provider.endpoint) })
+  const open = async (candidate = false) => {
+    const host = await WorldHostRuntime.create({
+      dataDirectory: root,
+      packPath,
+      models: fakeModels(provider.endpoint),
+      candidate,
+    })
     hosts.push(host)
     return host
   }
@@ -116,6 +121,57 @@ async function fixture(legacy: boolean, history: boolean, native = false) {
   }
   return { root, address, provider, open, stop, session, speech }
 }
+
+it('keeps pending input untouched in a candidate and resumes only on the active mount', async () => {
+  const f = await fixture(false, true)
+  const request = await f.stop('player-input.after-received')
+  const candidate = await f.open(true)
+  expect(f.speech()).toEqual([])
+  expect(() => assertSettled(f.root, f.address)).toThrow('尚未完成')
+  await candidate.close()
+  await f.open()
+  expect(f.speech()).toEqual([request.text])
+  expect(() => assertSettled(f.root, f.address)).not.toThrow()
+}, 30000)
+
+it('does not retry an external action of unknown outcome when unrelated player input resumes', async () => {
+  const f = await fixture(false, true)
+  const path = join(f.root, 'world.sqlite')
+  const store = new WorldStore(path)
+  const leases = new WriterLeaseService(path)
+  const owner = 'test:external'
+  const lease = leases.acquire(f.address, owner)
+  const intent = {
+    actionId: 'previous-unknown',
+    capability: 'device',
+    version: '1',
+    method: 'switch',
+    actorId: 'character:player',
+    operation: 'external:switch',
+    argumentsHash: 'hash',
+    baseSeq: store.head(f.address).headSeq,
+    deadlineMs: Date.now() + 60000,
+    asyncReceipt: true,
+  }
+  try {
+    expect(
+      await store.withExternalActionFence(f.address, lease.fencingToken, () =>
+        store.reserveExternalAction(f.address, intent),
+      ),
+    ).toBe(true)
+  } finally {
+    leases.release(f.address, owner, lease.fencingToken)
+    leases.close()
+    store.close()
+  }
+  const request = await f.stop('player-input.after-round-enqueue')
+  const active = await f.open()
+  expect(f.speech()).toEqual([request.text])
+  expect(active.externalActionLedger()).toMatchObject([
+    { actionId: intent.actionId, dispatch: 'intent', settlement: 'none', attempt: 0 },
+  ])
+  expect(f.provider.calls).toHaveLength(0)
+}, 30000)
 
 it('recovers a native player command after the gameplay resolver is installed', async () => {
   const f = await fixture(false, true, true)
