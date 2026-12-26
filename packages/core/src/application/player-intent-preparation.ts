@@ -24,7 +24,7 @@ export function speechParameterError(action: PlayerActionInput): string | undefi
     return 'speak parameters must be an object'
 }
 
-/** Called only after PlayerBinding authorization, on the head selected by the durable input FIFO. */
+/** Older replay tools call this internal signature. Neither profile nor budget affects a submission. */
 export function preparePlayerIntent(
   job: PlayerInputJob,
   manifest: CompiledWorldManifest,
@@ -35,6 +35,18 @@ export function preparePlayerIntent(
   manifestHash: WorldHash,
   asOfWorldSeq: number,
 ): PreparedPlayerIntent | { directSubmission: PlayerSubmissionV2 } | { clarification: string } {
+  return preparePlayerSubmission(job, manifest, events, resolver, manifestHash, asOfWorldSeq)
+}
+
+/** Called only after PlayerBinding authorization, on the head selected by the durable input FIFO. */
+export function preparePlayerSubmission(
+  job: PlayerInputJob,
+  manifest: CompiledWorldManifest,
+  events: readonly RulebookEvent[],
+  resolver: RulebookResolver,
+  manifestHash: WorldHash,
+  asOfWorldSeq: number,
+): { directSubmission: PlayerSubmissionV2 } | { clarification: string } {
   const actor = manifest.playerBindings.find(value => value.principalId === job.principalId)
   if (actor === undefined) throw new TypeError('player input lost its PlayerBinding')
   const input = job.input as WorldJsonObject

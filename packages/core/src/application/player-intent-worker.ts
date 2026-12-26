@@ -45,13 +45,18 @@ export interface PlayerIntentWorkerOptions {
   readonly faultInjector?: FaultInjector
 }
 
+type WorkerOptions = Omit<PlayerIntentWorkerOptions, 'dispatch'> & {
+  readonly dispatch?: PlayerIntentWorkerOptions['dispatch']
+}
+
 /** Resumes a World-authoritative interpretation without repeating an ambiguous external dispatch. */
 export class PlayerIntentWorker {
-  constructor(private readonly options: PlayerIntentWorkerOptions) {}
+  constructor(private readonly options: WorkerOptions) {}
 
   async processNext(): Promise<PlayerInputJob | undefined> {
     const jobs = new PlayerInputJobs(this.options.worldPath)
-    const calls = new PlayerIntentCallStore(this.options.contextPath)
+    let callStore: PlayerIntentCallStore | undefined
+    const legacyCalls = () => (callStore ??= new PlayerIntentCallStore(this.options.contextPath))
     let job: PlayerInputJob | undefined
     const advance = (status: PlayerInputJob['status'], evidence: WorldJsonValue) => {
       job = jobs.advance(job!, this.options.renewLease(), status, evidence)
@@ -99,13 +104,14 @@ export class PlayerIntentWorker {
             profile,
             binding: { ...source, interpretationReceiptHash: receiptHash },
           }
-          const call = calls.prepare(job.address, job.inputId, frozen as unknown as WorldJsonValue)
+          const call = legacyCalls().prepare(job.address, job.inputId, frozen as unknown as WorldJsonValue)
           this.options.faultInjector?.hit('player-input.after-call-prepared')
           advance('prepared', { ...(frozen as unknown as WorldJsonObject), modelCallId: call.modelCallId })
           this.options.faultInjector?.hit('player-input.after-prepared')
         }
       }
       if (job.status === 'prepared' || job.status === 'dispatch_started' || job.status === 'response_received') {
+        const calls = legacyCalls()
         const prepared = job.records.prepared as unknown as PreparedPlayerIntent & { modelCallId: string }
         let call = calls.read(prepared.modelCallId)
         if (call === undefined) {
@@ -133,15 +139,20 @@ export class PlayerIntentWorker {
           })
         }
         if (job.status === 'prepared') {
+          const dispatch = this.options.dispatch
+          if (call.state === 'prepared' && !dispatch) {
+            advance('clarification_required', { reason: 'legacy_player_intent_unavailable', candidates: [] })
+            return job
+          }
           advance('dispatch_started', { modelCallId: call.modelCallId })
-          if (call.state === 'prepared' && calls.start(call.modelCallId)) {
+          if (call.state === 'prepared' && dispatch && calls.start(call.modelCallId)) {
             this.options.faultInjector?.hit('player-input.after-dispatch')
             const controller = new AbortController()
             let timer: ReturnType<typeof setTimeout> | undefined
             const modelCallId = call.modelCallId
             // Late callbacks open their own short-lived Context connection after this worker closes.
             const response = Promise.resolve()
-              .then(() => this.options.dispatch(prepared.request, prepared.profile, controller.signal))
+              .then(() => dispatch.call(this.options, prepared.request, prepared.profile, controller.signal))
               .then(
                 value => {
                   const lateCalls = new PlayerIntentCallStore(this.options.contextPath)
@@ -247,7 +258,7 @@ export class PlayerIntentWorker {
         })
       throw error
     } finally {
-      calls.close()
+      callStore?.close()
       jobs.close()
     }
   }

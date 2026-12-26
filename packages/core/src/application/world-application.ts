@@ -65,7 +65,7 @@ import {
 } from '@perspectra/core/store'
 import { randomUUID } from 'node:crypto'
 import { PlayerInputInterpreter, type PlayerInputInterpretation } from './player-input.ts'
-import { preparePlayerIntent, speechParameterError } from './player-intent-preparation.ts'
+import { preparePlayerSubmission, speechParameterError } from './player-intent-preparation.ts'
 import { canActivateCharacter } from './runtime-availability.ts'
 import { PlayerIntentWorker, type PlayerIntentProfile } from './player-intent-worker.ts'
 import {
@@ -973,12 +973,12 @@ export class WorldApplication {
   }
 
   #playerIntentWorker(branch: MountedBranch, address: WorldAddress, correlationId: string): PlayerIntentWorker {
+    const legacy = this.options.playerIntent
     return new PlayerIntentWorker({
       worldPath: this.options.worldPath,
       contextPath: contextPathFor(this.options) ?? `${this.options.worldPath}.context.sqlite`,
       address,
-      // The worker renews this as its heartbeat, starting before the interpretation is dispatched, so
-      // this is where a Host that was idle takes its lease back rather than failing the player's turn.
+      // Renew even after an idle Host has yielded its lease.
       renewLease: () => {
         branch.kernel.refreshWriterLease()
         return branch.kernel.writerLease
@@ -1008,28 +1008,22 @@ export class WorldApplication {
             message: 'player input accepted Head no longer matches World Event authority',
           })
         }
-        const prepared = preparePlayerIntent(
+        return preparePlayerSubmission(
           job,
           current,
           history,
           this.#rulebooks.resolve(current.rulebook.rulebookId, current.rulebook.version, correlationId, address),
-          this.options.playerIntent?.profile,
-          this.options.modelBudgetTokens ?? 0,
           stored.manifestHash,
           job.acceptedHeadSeq,
         )
-        return 'request' in prepared
-          ? {
-              ...prepared,
-              request: {
-                body: prepared.request,
-                asOfWorldSeq: job.acceptedHeadSeq,
-                baseHeadHash: job.acceptedHeadHash,
-              },
-            }
-          : prepared
       },
-      dispatch: (input, profile, signal) => this.options.playerIntent!.dispatch(input, profile, signal),
+      // Only previously prepared inputs can need a legacy provider.
+      ...(legacy
+        ? {
+            dispatch: (input: WorldJsonValue, profile: PlayerIntentProfile, signal: AbortSignal) =>
+              legacy.dispatch(input, profile, signal),
+          }
+        : {}),
       enqueue: job => {
         const manifest = requireRuntimeManifest(branch.store.store, address).manifest
         return branch.store.inbox.enqueue(
