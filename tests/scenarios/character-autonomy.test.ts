@@ -676,6 +676,61 @@ it('with two calls still reserves the result-aware continuation', async () => {
   expect(state.debug.autonomy).toMatchObject({ autonomousCalls: 2 })
 }, 60_000)
 
+it('nominates the ending operation exactly once when its transaction also starts a successor', async () => {
+  const f = await fixture((role, pack) => {
+    role.triggers = [{ activityKey: 'source', operation: 'quit' }]
+    role.everyPlayerTurns = 1
+    role.opportunities = 1
+    const script = readFileSync(packFixture('launcher-demo', 'scripts/activity.js'), 'utf8').replace(
+      '1 + Math.floor(Math.random() * 100)',
+      '73',
+    )
+    mkdirSync(join(pack, 'scripts/activities'), { recursive: true })
+    const manifestPath = join(pack, 'worldpack.source.json')
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    for (const key of ['source', 'target']) {
+      const file = 'scripts/activities/' + key + '.js'
+      manifest.assetFiles.push(file)
+      writeFileSync(
+        join(pack, file),
+        script +
+          (key === 'source'
+            ? "\nactivityScript.definition.handoff={phase:'playing',finish:'quit',target:'target',label:'进入下一场'};"
+            : ''),
+      )
+    }
+    writeFileSync(manifestPath, JSON.stringify(manifest))
+  })
+  const start = await f.runtime.activityAction({
+    activityKey: 'source',
+    activityId: null,
+    revision: 0,
+    operation: 'start',
+    parameters: {},
+    requestId: randomUUID(),
+  })
+  expect(autonomous(f.requests)).toHaveLength(0)
+  const enter = {
+    activityKey: 'source',
+    activityId: String(start.activity!.id),
+    revision: Number(start.activity!.revision),
+    operation: 'host:handoff',
+    parameters: {},
+    requestId: randomUUID(),
+  }
+  const state = await f.runtime.activityAction(enter)
+  expect(state.activity?.activityKey).toBe('target')
+  const transitions = f
+    .events()
+    .filter(e => e.eventType === 'activity.updated')
+    .slice(-2)
+  expect(transitions.map(e => object(e.data).operation)).toEqual(['quit', 'start'])
+  expect(new Set(transitions.map(e => e.transactionId)).size).toBe(1)
+  expect(autonomous(f.requests).map(actor)).toEqual(['character:friend'])
+  await f.runtime.activityAction(enter)
+  expect(autonomous(f.requests).map(actor)).toEqual(['character:friend'])
+}, 60000)
+
 it('counts declared activity operations across starts without waking the role on management actions', async () => {
   const f = await fixture((role, pack) => {
     role.triggers = [{ activityKey: 'default', operation: 'quit' }]
