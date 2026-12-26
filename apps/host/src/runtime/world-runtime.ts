@@ -3680,21 +3680,13 @@ export class WorldHostCore implements HostRuntime {
     // A composed model channel has no provider ID until its transport is ready.
     if (!full) storage.reserve('llm', provider)
     if (this.#requiredLlmId) assertServiceRequirements({ services: { llm: this.#requiredLlmId } }, { llm: provider })
-    const providerToOpen =
-      adapter && transport
-        ? {
-            ...provider,
-            open: async (services: WorldServices, signal: AbortSignal) => {
-              const { close: _close, ...instance } = await provider.open(services, signal)
-              return instance
-            },
-          }
-        : provider
+    // guardedLlmTransport lends only send and metadata. Open the original channel so
+    // prototype methods keep their receiver and its own close remains registered.
     const opened = await callPluginOpen(
       context,
       'llm',
       provider.id,
-      providerToOpen,
+      provider,
       this.#services(provider.id, context),
       AbortSignal.timeout(30_000),
     )

@@ -182,6 +182,7 @@ it('keeps prototype methods and separate lifetimes in a composed channel with a 
   calls.length = 0
   const result = await runtime.submit(MOVE_FRONT)
   expect(result.error).toBeFalsy()
+  expect((await runtime.submit('有人听见我吗？')).error).toBeFalsy()
   expect(calls).toEqual(expect.arrayContaining(['send:channel', 'transport', 'display:channel']))
   await runtime.close()
   await runtime.close()
