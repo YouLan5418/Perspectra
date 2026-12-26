@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { ActivityHooks, ContentGenerator, StatusModuleHooks } from '@perspectra/sdk'
+import { nativeGameplay, type ActivityHooks, type ContentGenerator, type StatusModuleHooks } from '@perspectra/sdk'
+import { compileWorldPackSource } from '@perspectra/world-pack'
+import { loadPackContent } from '../../apps/host/src/runtime/pack-content.ts'
 import { assembleRoleplay } from '../../apps/host/src/official-bundle.ts'
 import { copyRpgFixture, openRpgWorld } from '../support/rpg-fixture.ts'
 
@@ -179,7 +181,7 @@ describe('a content generator registered through the composition', () => {
     expect(existsSync(join(data, 'world.sqlite'))).toBe(false)
   })
 
-  it('opens an existing save after a compatible copy/logic fix, and diagnoses incompatible data semantics clearly', async () => {
+  it('A34 opens an existing save after a compatible copy/logic fix, and diagnoses incompatible data semantics clearly', async () => {
     const { pack, data } = copy(withCardsJson)
     const first = await open(pack, data, withCards())
     await first.close()
@@ -203,9 +205,14 @@ describe('a content generator registered through the composition', () => {
     await backwardCompatible.close()
     worlds.splice(worlds.indexOf(backwardCompatible), 1)
 
+    // A34 能读取现有格式不证明任何持久状态经过迁移。
+    expect(readJson(join(data, 'plugin-set.json')).gameplayData['test-cards'].dataVersion).toBe(1)
+    await expect(open(pack, data, withCards(cards({ dataVersion: 3, supportedDataVersions: [2, 3] })))).rejects.toThrow(
+      'test-cards 插件的数据版本与存档不兼容（存档 dataVersion 1，当前支持 2, 3）',
+    )
     // 破坏性 dataVersion、状态类型变更或移除已声明活动阶段时，读档返回点名诊断。
     await expect(open(pack, data, withCards(cards({ dataVersion: 3, supportedDataVersions: [3] })))).rejects.toThrow(
-      'test-cards 插件的数据版本与存档不兼容（存档 dataVersion 2，当前支持 3）',
+      'test-cards 插件的数据版本与存档不兼容（存档 dataVersion 1，当前支持 3）',
     )
     await expect(
       open(pack, data, withCards(cards({ dataVersion: 2, supportedDataVersions: [1, 2], statusType: 'string' }))),
@@ -238,4 +245,67 @@ describe('a content generator registered through the composition', () => {
     expect(installed.runtime.activityDefinitions().map(d => d.activityKey)).not.toContain('cards-table')
     expect(readJson(join(plain.data, 'plugin-set.json'))).toEqual(readJson(join(before.data, 'plugin-set.json')))
   })
+})
+
+it('A34 records both extra legacy products of a mixed generator and refuses their removal', async () => {
+  const { pack, data } = copy(withCardsJson)
+  const legacy = cards()
+  const mixed = (extra: boolean): ContentGenerator => ({
+    ...legacy,
+    generate(config, facts) {
+      return {
+        ...(extra ? legacy.generate(config, facts) : {}),
+        gameplay: [nativeGameplay({ id: 'test-cards', version: '1', dataVersion: 1, activities: [] })],
+      }
+    },
+  })
+  const world = await open(pack, data, withCards(mixed(true)))
+  expect(world.runtime.statusDefinition().statuses.map(s => s.key)).toContain('cards-deck')
+  expect(world.runtime.activityDefinitions().map(a => a.activityKey)).toContain('cards-table')
+  await world.close()
+  worlds.splice(worlds.indexOf(world), 1)
+  const saved = readJson(join(data, 'plugin-set.json')).gameplayData['test-cards']
+  expect(saved.statuses).toEqual([{ key: 'cards-deck', type: 'number', owner: 'public' }])
+  expect(saved.activities).toEqual([{ key: 'cards-table', phases: ['playing', 'ended'] }])
+  await expect(open(pack, data, withCards(mixed(false)))).rejects.toThrow('cards-deck')
+})
+
+it.each(['same', 'status', 'activity'])('A34 only coalesces matching native product mirrors (%s)', async kind => {
+  const { pack } = copy(withCardsJson)
+  const source = await compileWorldPackSource(pack, [])
+  const legacy = cards()
+  const mixed: ContentGenerator = {
+    ...legacy,
+    generate(config, facts) {
+      const original = legacy.generate(config, facts)
+      const mirror = cards({
+        statusType: kind === 'status' ? 'string' : 'number',
+        phases: kind === 'activity' ? ['other'] : ['playing', 'ended'],
+      }).generate(config, facts)
+      return {
+        ...original,
+        gameplay: [
+          nativeGameplay({
+            id: legacy.id,
+            version: legacy.version,
+            dataVersion: legacy.dataVersion,
+            status: mirror.statusModules![0]!,
+            activities: mirror.activities!,
+          }),
+        ],
+      }
+    },
+  }
+  const load = () => loadPackContent(pack, source, [mixed])!
+  if (kind !== 'same') {
+    expect(load).toThrow(kind === 'status' ? 'cards-deck' : 'cards-table')
+    return
+  }
+  const content = load()
+  try {
+    expect(content.gameplayData['test-cards']!.statuses).toHaveLength(1)
+    expect(content.gameplayData['test-cards']!.activities).toHaveLength(1)
+  } finally {
+    content.close()
+  }
 })
