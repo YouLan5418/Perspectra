@@ -6,16 +6,15 @@ import type { HostPluginSettings } from './host-plugin-settings.ts'
 import { validateInstalledPack } from './pack-validation.ts'
 import { inspectPackWeb } from './runtime/pack-frontend.ts'
 
-/** Validate the exact bytes to be published. Copy only declared inputs, never the surrounding workspace. */
-export async function validatePackCandidate(
+/** Resolve the edit against a complete snapshot, then validate and verify the same declared bytes. */
+export async function validatePackCandidate<T extends readonly { file: string; text: string }[]>(
   source: string,
-  edits: ReadonlyMap<string, string>,
   settings: readonly HostPluginSettings[],
+  propose: (snapshot: string) => T | Promise<T>,
 ) {
   const root = realpathSync(source)
   const files = declaredSourceFiles(manifest(root))
   files.add(manifestFile)
-  for (const name of edits.keys()) if (!files.has(name)) throw new TypeError('未声明的源包文件：' + name)
   const originals = new Map<string, Buffer>()
   const stage = mkdtempSync(join(tmpdir(), 'perspectra-candidate-'))
   try {
@@ -24,17 +23,25 @@ export async function validatePackCandidate(
       originals.set(name, before)
       const target = packPath(stage, name)
       mkdirSync(dirname(target), { recursive: true })
-      writeFileSync(target, edits.get(name) ?? before, { flag: 'wx' })
+      writeFileSync(target, before, { flag: 'wx' })
+    }
+    const edits = await propose(stage)
+    for (const { file, text } of edits) {
+      if (!files.has(file)) throw new TypeError('未声明的源包文件：' + file)
+      writeFileSync(packPath(stage, file), text)
     }
     await validateInstalledPack(stage, settings)
     // Frontend resources are local to the source, outside the compiler's immutable file list.
     await inspectPackWeb(root)
+    return {
+      edits,
+      verifySource() {
+        for (const [name, before] of originals)
+          if (!before.equals(readFileSync(packPath(root, name))))
+            throw new TypeError('源包已被其他编辑修改，请重新载入：' + name)
+      },
+    }
   } finally {
     rmSync(stage, { recursive: true, force: true })
-  }
-  return () => {
-    for (const [name, before] of originals)
-      if (!before.equals(readFileSync(packPath(root, name))))
-        throw new TypeError('源包已被其他编辑修改，请重新载入：' + name)
   }
 }

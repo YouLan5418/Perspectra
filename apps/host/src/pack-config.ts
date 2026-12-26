@@ -12,6 +12,7 @@ import type { HostPluginSettings } from './host-plugin-settings.ts'
 import { authoringValidators, packValidationCatalog } from './pack-validation.ts'
 import { GameplayScript } from './official-bundle.ts'
 import { validatePackCandidate } from './pack-candidate.ts'
+import { lockedPackAsset } from './runtime/pack-modules.ts'
 
 export interface PackConfigEntry {
   readonly id: string
@@ -57,11 +58,11 @@ export async function readPackConfiguration(
       title: id,
       path: file,
       schema: structuredClone(descriptor.configSchema) as WorldJsonObject,
-      text: readAsset(packPath, file),
+      text: lockedPackAsset(packPath, pack, file),
     })
   }
   if (pack.scripts?.gameplay) {
-    const script = new GameplayScript(readAsset(packPath, pack.scripts.gameplay.entry))
+    const script = new GameplayScript(lockedPackAsset(packPath, pack, pack.scripts.gameplay.entry))
     try {
       entries.push({
         id: 'scripts/gameplay',
@@ -76,7 +77,7 @@ export async function readPackConfiguration(
   }
   let validation = ''
   try {
-    validatePackAuthoring(pack, file => readAsset(packPath, file), {
+    validatePackAuthoring(pack, file => lockedPackAsset(packPath, pack, file), {
       content: catalog,
       ...authoringValidators(packPath),
     })
@@ -106,30 +107,35 @@ export async function savePackConfiguration(
     throw error
   }
   try {
-    const { pack, catalog } = await inspect(packPath, settings)
-    if (pack.packHash !== input.packHash) throw new TypeError('源包已被其他编辑修改，请重新载入配置。')
-    if (!input.value || typeof input.value !== 'object' || Array.isArray(input.value))
-      throw new TypeError('配置须为 JSON 对象。')
-    const content = JSON.stringify(input.value, null, 2) + '\n'
-    if (Buffer.byteLength(content) > PACK_CONFIG_BYTE_LIMIT) throw new TypeError('配置超过 1 MiB。')
-    let file: string, serialized: string
-    if (input.id === 'scripts/gameplay') {
-      if (!pack.scripts?.gameplay) throw new TypeError('包内玩法脚本未启用。')
-      file = 'worldpack.source.json'
-      const source = JSON.parse(readAsset(packPath, file))
-      source.scripts.gameplay.config = input.value
-      serialized = JSON.stringify(source, null, 2) + '\n'
-    } else {
-      const descriptor = catalog.find(plugin => plugin.id === input.id)
-      if (!descriptor || !Object.hasOwn(pack.plugins ?? {}, input.id) || !descriptor.configSchema)
-        throw new TypeError('该配置不属于当前启用的玩法。')
-      const selected = selectedPluginConfig(pack, descriptor)
-      if (!selected || !pack.assets.some(asset => asset.path === selected))
-        throw new TypeError('配置文件未登记在包内资产中。')
-      file = selected
-      serialized = content
-    }
-    const verifySource = await validatePackCandidate(packPath, new Map([[file, serialized]]), settings)
+    const {
+      edits: [{ file, text: serialized }],
+      verifySource,
+    } = await validatePackCandidate(packPath, settings, async snapshot => {
+      const { pack, catalog } = await inspect(snapshot, settings)
+      if (pack.packHash !== input.packHash) throw new TypeError('源包已被其他编辑修改，请重新载入配置。')
+      if (!input.value || typeof input.value !== 'object' || Array.isArray(input.value))
+        throw new TypeError('配置须为 JSON 对象。')
+      const content = JSON.stringify(input.value, null, 2) + '\n'
+      if (Buffer.byteLength(content) > PACK_CONFIG_BYTE_LIMIT) throw new TypeError('配置超过 1 MiB。')
+      let file: string, serialized: string
+      if (input.id === 'scripts/gameplay') {
+        if (!pack.scripts?.gameplay) throw new TypeError('包内玩法脚本未启用。')
+        file = 'worldpack.source.json'
+        const source = JSON.parse(readAsset(snapshot, file))
+        source.scripts.gameplay.config = input.value
+        serialized = JSON.stringify(source, null, 2) + '\n'
+      } else {
+        const descriptor = catalog.find(plugin => plugin.id === input.id)
+        if (!descriptor || !Object.hasOwn(pack.plugins ?? {}, input.id) || !descriptor.configSchema)
+          throw new TypeError('该配置不属于当前启用的玩法。')
+        const selected = selectedPluginConfig(pack, descriptor)
+        if (!selected || !pack.assets.some(asset => asset.path === selected))
+          throw new TypeError('配置文件未登记在包内资产中。')
+        file = selected
+        serialized = content
+      }
+      return [{ file, text: serialized }] as const
+    })
     const target = inside(packPath, join(packPath, file))
     // The source path is selected by the server, not by the renderer. Keep the rename on the same filesystem.
     const temporary = join(dirname(target), '.config-' + randomUUID() + '.tmp')

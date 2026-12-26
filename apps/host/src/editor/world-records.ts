@@ -226,11 +226,7 @@ export async function saveEditorRecord(source: string, body: Record<string, unkn
     const pending: PlayerEdit[] = []
     const result = saveRecordLocked(root, body, pending)
     if (pending.length) {
-      const verifySource = await validatePackCandidate(
-        root,
-        new Map(pending.map(({ file, text }) => [file, text])),
-        authoringPlugins(),
-      )
+      const { verifySource } = await validatePackCandidate(root, authoringPlugins(), () => pending)
       verifySource()
       publishPlayerSelection(root, pending)
     }
