@@ -1400,6 +1400,19 @@ describe('WorldStore and temporal projections', () => {
       expect(reopened.readEvents(child).map(row => row.eventType)).toEqual(['reward.granted'])
       expect(() => reopened.verifyBranchIntegrity(child)).toThrow(/transaction/)
       expect(reopened.verifyBranchIntegrity(parent).headSeq).toBe(2)
+      await expect(
+        reopened.commitRound({
+          ...fixtureCommitRequest(child),
+          transactionId: brandId('transaction:second-grant', 'TransactionId'),
+          roundId: brandId('round:second-grant', 'InteractionRoundId'),
+          events: [{ eventType: 'reward.granted', eventVersion: 1, data: { points: 1 } }],
+          expectedHeadSeq: 1,
+          expectedTick: 1,
+          nextTick: 2,
+          outbox: [],
+        }),
+      ).rejects.toThrow(/transaction/)
+      expect(reopened.head(child).headSeq).toBe(1)
     } finally {
       reopened.close()
     }

@@ -72,6 +72,24 @@ it('requires the complete activation before a child may inherit its manifest', (
   expect(store.readEventsRange(address, 0, 1)).toHaveLength(1)
 })
 
+it('rejects an old child that inherits a manifest without its activation facts', () => {
+  const { address, worldPath, open } = fixture()
+  const store = open()
+  const child = { ...address, branchId: contracts.brandId('branch:legacy-cut', 'BranchId') }
+  store.forkBranch(address, child, store.head(address).headSeq)
+  const db = new DatabaseSync(worldPath)
+  try {
+    db.prepare('UPDATE branches SET fork_seq=0 WHERE address_key=?').run(contracts.worldAddressKey(child))
+    db.prepare("UPDATE heads SET head_seq=0,tick=0,event_hash='genesis' WHERE address_key=?").run(
+      contracts.worldAddressKey(child),
+    )
+  } finally {
+    db.close()
+  }
+  expect(store.readEvents(child)).toEqual([])
+  expect(() => store.verifyBranchIntegrity(child)).toThrow(/activation|transaction/)
+})
+
 it('follows inherited branch activation, reopening and missing-branch semantics', () => {
   const { address, open, worldPath } = fixture()
   const child = { ...address, branchId: contracts.brandId('branch:child', 'BranchId') }
