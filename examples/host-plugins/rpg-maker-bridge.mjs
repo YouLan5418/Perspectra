@@ -1,7 +1,7 @@
 import { createRpgMakerBridge, RpgMakerPreflightRejection } from './rpg-maker/transport.mjs'
 
 // The lowest host API this plugin needs (packages/plugin-sdk); an older or newer-major host skips it.
-export const hostApi = '2.0'
+export const hostApi = '2.13'
 
 // Desktop MZ and this trusted host plugin share only a per-launch token, never model credentials.
 export default async function rpgMakerBridge(ctx) {
