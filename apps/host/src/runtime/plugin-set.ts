@@ -14,6 +14,7 @@ export interface SavedPluginDataActivity {
 
 export interface SavedPluginDataRecord {
   readonly pluginVersion: string
+  /** Format of the stored data. A compatible reader can have a newer version without migrating it. */
   readonly dataVersion: number
   readonly statuses: readonly SavedPluginDataState[]
   readonly activities: readonly SavedPluginDataActivity[]

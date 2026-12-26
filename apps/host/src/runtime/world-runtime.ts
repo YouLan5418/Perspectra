@@ -35,7 +35,7 @@ import type {
 import { loadAutonomySource, loadCommunicationSource } from './gameplay-source.ts'
 import { guardedActivities } from './activity-service.ts'
 import { loadActivitySource } from './activity-source.ts'
-import { assertSavedPackContent, loadPackContent, type PackContent } from './pack-content.ts'
+import { bindSavedPackContent, loadPackContent, type PackContent } from './pack-content.ts'
 import { loadStatusSource } from './status-source.ts'
 import { loadPacingSource } from './pacing-source.ts'
 import { loadReflectionConfig } from './reflection-source.ts'
@@ -1089,15 +1089,14 @@ export class WorldHostCore implements HostRuntime {
         ),
       ) as Record<string, { id: string }>,
     )
-    const generated = loadPackContent(
-      options.packPath,
-      pack,
-      options.composition.mechanisms.content,
-      options.composition.mechanisms.packPlugins,
-    )
-    assertSavedPackContent(
+    const generated = bindSavedPackContent(
+      loadPackContent(
+        options.packPath,
+        pack,
+        options.composition.mechanisms.content,
+        options.composition.mechanisms.packPlugins,
+      ),
       readPluginSet(options.logicalDirectory ?? options.dataDirectory),
-      generated?.compatibility ?? {},
     )
     const modules = PackModules.load(options.packPath, pack, options.capabilities, generated?.statusModules)
     const activitySource = loadActivitySource(options.packPath, pack, generated?.activities)
