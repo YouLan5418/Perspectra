@@ -1,5 +1,5 @@
 import type { CompiledWorldManifest, WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
-import { playerTurnKey, publicationSegments } from '@perspectra/sdk/contracts'
+import { publicationSegments } from '@perspectra/sdk/contracts'
 import { currentLocation, currentSceneDecisionStates, sceneObserverIds } from '@perspectra/core/kernel'
 
 export interface ExcerptEvent {
@@ -48,9 +48,8 @@ export function excerptRoundStarts(events: readonly ExcerptEvent[], unsealedLive
       if (!player && event.eventType === 'action.resolved' && data.sourceRole === 'player') {
         player = true
         if (typeof data.playerTurnId === 'string') {
-          const key = playerTurnKey(event)
-          if (groups.has(key)) paired = true
-          groups.add(key)
+          if (groups.has(data.playerTurnId)) paired = true
+          groups.add(data.playerTurnId)
         }
       }
       if (event.eventType === 'status.updated' && obj(data.source).kind === 'round') marker = obj(data.source)

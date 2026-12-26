@@ -1,9 +1,3 @@
-import type { WorldHash } from './world-json.ts'
-
-export function assertPlayerTurnId(value: unknown): asserts value is WorldHash {
-  if (typeof value !== 'string' || !/^sha256:[0-9a-f]{64}$/u.test(value)) throw new TypeError('invalid playerTurnId')
-}
-
 /** The committed facts round counting reads. */
 export interface RoundCountEvent {
   readonly seq: number
@@ -26,7 +20,7 @@ function roundSource(event: RoundCountEvent): Record<string, unknown> | undefine
 
 /** A compound input keeps the same turn identity in every committed step, even if the
  * final status marker never arrives. Legacy records continue to use the transaction. */
-export function playerTurnKey(event: RoundCountEvent): string {
+function playerTurnKey(event: RoundCountEvent): string {
   const id = record(event.data).playerTurnId
   return typeof id === 'string' ? 'turn:' + id : 'tx:' + event.transactionId
 }

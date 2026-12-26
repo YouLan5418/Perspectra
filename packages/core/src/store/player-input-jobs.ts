@@ -2,7 +2,6 @@ import { packRecord, unpackRecord, parseWorldJson } from './sqlite.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   assertProtocolString,
-  assertPlayerTurnId,
   deterministicId,
   failWorld,
   hashWorldJson,
@@ -16,6 +15,10 @@ import { openWorldDatabase } from './world-schema.ts'
 import { rollbackAndThrow, worldJsonText } from './sqlite.ts'
 import { ACTIVE_INPUT_PREDICATE } from './player-input-schema.ts'
 import type { WriterLease } from './writer-lease.ts'
+
+export function assertPlayerTurnId(value: unknown): asserts value is WorldHash {
+  if (typeof value !== 'string' || !/^sha256:[0-9a-f]{64}$/u.test(value)) throw new TypeError('invalid playerTurnId')
+}
 
 export const PLAYER_INPUT_TRANSITIONS = {
   received: ['prepared', 'validated', 'clarification_required', 'cancelled', 'failed'],

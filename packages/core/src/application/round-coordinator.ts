@@ -1,5 +1,6 @@
 import { SCHEDULABLE_AVAILABILITY_STATES } from './runtime-availability.ts'
 import { branchScope } from '../store/world-store.ts'
+import { assertPlayerTurnId } from '../store/player-input-jobs.ts'
 import { inOrder, mountedWriter } from './logical-order.ts'
 import { hasDueEffects, settleDueEffects } from './world-round-execution.ts'
 import { withDrafts } from '../store/event-read-scope.ts'
@@ -7,7 +8,6 @@ import { isPluginFault, PluginFaultError } from '@perspectra/core/runtime'
 import { parseManifestationProposal } from '@perspectra/core/agents'
 import {
   assertProtocolString,
-  assertPlayerTurnId,
   brandId,
   canonicalizeWorldJson,
   compareWorldText,

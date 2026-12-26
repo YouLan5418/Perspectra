@@ -1,6 +1,5 @@
 import {
   canonicalizeWorldJson,
-  playerTurnKey,
   type RoundCountEvent,
   type StatusChange,
   type StatusEventData,
@@ -14,6 +13,12 @@ import { sceneEventObservations } from './activity-lifecycle.ts'
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('回合记录损坏')
   return value as Record<string, unknown>
+}
+
+// Index compound identities separately from legacy transaction IDs. A cut
+// can land between two committed actions before a round marker exists.
+function turnKey(data: Record<string, unknown>, transactionId: string) {
+  return typeof data.playerTurnId === 'string' ? 'turn:' + data.playerTurnId : 'tx:' + transactionId
 }
 
 function sameStatusValue(before: StatusChange['value'] | undefined, after: StatusChange['value']) {
@@ -68,7 +73,7 @@ export class PacingHistoryIndex {
     const { seq, transactionId } = event
     if (event.eventType === 'action.resolved') {
       if (data.sourceRole === 'player') {
-        const turn = playerTurnKey(event)
+        const turn = turnKey(data, transactionId)
         if (!this.#transactions.has(turn)) this.#transactions.set(turn, seq)
         // Immediate actions publish effects before their player resolution in the same transaction.
         if (this.#progressTransaction === transactionId) this.#progress = this.#recorded + this.#transactions.size
@@ -79,7 +84,7 @@ export class PacingHistoryIndex {
       if (typeof data.requestId === 'string') {
         if (data.operation === 'start') {
           if (data.quickStart !== false)
-            this.#starts.set(data.requestId, { id: state.id, transactionId: playerTurnKey(event) })
+            this.#starts.set(data.requestId, { id: state.id, transactionId: turnKey(data, transactionId) })
         } else {
           const start = this.#starts.get(data.requestId + ':start')
           if (start && start.id === state.id) this.#transactions.delete(start.transactionId)
@@ -134,8 +139,10 @@ export class PacingHistoryIndex {
     for (let i = events.length - 1; i >= 0; i--) {
       const event = events[i]!
       if (event.seq <= floor) break
-      if (event.eventType !== 'action.resolved' || record(event.data).sourceRole !== 'player') continue
-      const first = this.#transactions.get(playerTurnKey(event))
+      if (event.eventType !== 'action.resolved') continue
+      const data = record(event.data)
+      if (data.sourceRole !== 'player') continue
+      const first = this.#transactions.get(turnKey(data, event.transactionId))
       if (first === undefined || first <= floor) continue
       current = true
       if (first === event.seq) round--
