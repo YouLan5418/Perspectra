@@ -13,6 +13,18 @@ export function playerInputKey(requestId: string, index: number, count: number):
   return stepPrefix + hashWorldJson('player-input-step', [requestId, count, index])
 }
 
+// Preserve the :start pairing used by the history folds, but keep both steps outside caller IDs.
+const quickPrefix = 'quick/v1/'
+export function quickActivityKeys(requestId: string) {
+  const operation = quickPrefix + hashWorldJson('activity-quick', requestId)
+  return { start: operation + ':start', operation }
+}
+export function ordinaryActivityKey(requestId: string): string {
+  return requestId.startsWith(quickPrefix)
+    ? quickPrefix + 'single/' + hashWorldJson('activity-single', requestId)
+    : requestId
+}
+
 export interface GameplayInputOutcome {
   readonly accepted: boolean
   readonly react: boolean

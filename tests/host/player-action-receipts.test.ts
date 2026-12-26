@@ -6,10 +6,14 @@ import { randomBytes } from 'node:crypto'
 import { ExternalResultUnknownError } from '../../apps/host/src/host-capabilities.ts'
 import { startCarrierGateway } from '../../apps/host/src/runtime/carrier-gateway.ts'
 import { carrierClient } from '../support/carrier-client.ts'
+import { excerptRoundStarts } from '../../apps/host/src/story-excerpt.ts'
+import { pacingHistory } from '../../apps/host/src/gameplay/pacing-state.ts'
+import { playerRoundNumber } from '@perspectra/sdk/contracts'
 import { WorldStore } from '@perspectra/core/store'
 import { frontendActionRequest, playerViewPatch } from '@perspectra/frontend'
 import { FrontendActions } from '../../apps/host/src/runtime/frontend-adapter.ts'
-import { playerInputKey } from '../../apps/host/src/runtime/player-input.ts'
+import * as inputKeys from '../../apps/host/src/runtime/player-input.ts'
+import { playerInputKey, quickActivityKeys } from '../../apps/host/src/runtime/player-input.ts'
 import { createHostServer } from '../../apps/host/src/runtime/http-server.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { writeFixture } from '../fixtures/world-source.ts'
@@ -25,7 +29,7 @@ const speech = { kind: 'speech', status: 'committed' }
 const action = { kind: 'action', status: 'committed' }
 const line = { text: '我要买一个。', scope: 'scene_public', addresseeIds: [] }
 
-async function fixture(mode: 'normal' | 'throw' | 'quick' | 'quick-ok' | 'wait-hook' = 'normal') {
+async function fixture(mode: 'normal' | 'throw' | 'quick' | 'quick-ok' | 'wait-hook' = 'normal', noHook = false) {
   const root = mkdtempSync(join(tmpdir(), 'action-receipts-'))
   dispose.push(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }))
   const packPath = join(root, 'pack')
@@ -36,7 +40,8 @@ async function fixture(mode: 'normal' | 'throw' | 'quick' | 'quick-ok' | 'wait-h
   const manifest = JSON.parse(readFileSync(source, 'utf8'))
   delete manifest.scripts
   manifest.assetFiles = ['scripts/status.js']
-  const market = readFileSync('tests/fixtures/status-market.js', 'utf8')
+  const script = readFileSync('tests/fixtures/status-market.js', 'utf8')
+  const market = noHook ? script.slice(0, script.indexOf('  onRoundEnd(')) + '}' : script
   writeFileSync(
     join(packPath, 'scripts/status.js'),
     mode === 'throw'
@@ -372,8 +377,116 @@ it.each([
   }
 })
 
+it.each([1, 2])('recovers exactly %i quick commits after a lost acknowledgement', async count => {
+  const { ui, option, events } = await fixture('quick-ok')
+  const request = frontendActionRequest({
+    requestId: 'req:quick',
+    actionId: 'batch:start',
+    operation: 'perform',
+    payload: { optionId: option('认输') },
+  })
+  const commit = WorldStore.prototype.commitRound
+  let remaining = count
+  vi.spyOn(WorldStore.prototype, 'commitRound').mockImplementation(async function (this: WorldStore, ...args) {
+    const result = await commit.apply(this, args)
+    if (args[0].events.some(e => e.eventType === 'activity.updated') && --remaining === 0)
+      throw new Error('quick acknowledgement dropped')
+    return result
+  })
+  await expect(ui.perform(request)).rejects.toThrow('quick acknowledgement dropped')
+  const updates = events().filter(e => e.eventType === 'activity.updated')
+  expect(updates).toHaveLength(count)
+  expect(ui.actionResult(request.actionId)).toMatchObject({
+    state: 'failed',
+    committed: true,
+    steps: [action, count === 2 ? action : { kind: 'action', status: 'not_attempted' }],
+    failure: { retryable: false },
+  })
+  // Neither submitted ID from a second legitimate quick request may be occupied.
+  const ids = updates.map(e => (e.data as { requestId: string }).requestId)
+  expect(ids).not.toContain(request.actionId)
+  expect(ids).not.toContain(request.actionId + ':start')
+})
+
+it.each(['complete', 'interrupted'])('continues an old %s quick request without a second start', async mode => {
+  const { runtime, events } = await fixture('quick-ok')
+  const request = {
+    requestId: 'legacy',
+    activityKey: 'default',
+    activityId: null,
+    revision: 0,
+    operation: 'yield',
+    parameters: {},
+  }
+  // Fixture uses only the previous two keys. The Host still writes and verifies both real transactions.
+  const keys = vi
+    .spyOn(inputKeys, 'quickActivityKeys')
+    .mockImplementation(operation => ({ operation, start: operation + ':start' }))
+  if (mode === 'interrupted') {
+    const commit = WorldStore.prototype.commitRound
+    const cut = vi.spyOn(WorldStore.prototype, 'commitRound').mockImplementation(async function (
+      this: WorldStore,
+      ...args
+    ) {
+      const result = await commit.apply(this, args)
+      if (args[0].events.some(e => e.eventType === 'activity.updated'))
+        throw new Error('interrupted legacy quick operation')
+      return result
+    })
+    await expect(runtime.activityAction(request)).rejects.toThrow('interrupted legacy quick operation')
+    cut.mockRestore()
+  } else await runtime.activityAction(request)
+  keys.mockRestore()
+  const recorded = () =>
+    events()
+      .filter(e => e.eventType === 'activity.updated')
+      .map(e => (e.data as { requestId: string }).requestId)
+  expect(recorded()).toEqual(mode === 'complete' ? ['legacy:start', 'legacy'] : ['legacy:start'])
+  await runtime.activityAction(request)
+  expect(recorded()).toEqual(['legacy:start', 'legacy'])
+  await runtime.activityAction({ ...request, requestId: 'legacy:start' })
+  expect(recorded()).toHaveLength(4)
+  expect(new Set(recorded()).size).toBe(4)
+})
+
+it('never folds two manual player requests into a quick pair just because of their suffix', async () => {
+  const { runtime, events } = await fixture('quick-ok', true)
+  const start = {
+    requestId: 'same:start',
+    activityKey: 'default',
+    activityId: null,
+    revision: 0,
+    operation: 'start',
+    parameters: {},
+  }
+  await runtime.activityAction(start)
+  const opened = events().find(e => e.eventType === 'activity.updated')!.data as {
+    state: { id: string; revision: number }
+  }
+  await runtime.activityAction({
+    ...start,
+    activityId: opened.state.id,
+    revision: opened.state.revision,
+    operation: 'yield',
+    requestId: 'same',
+  })
+  const rows = events()
+  const through = rows.at(-1)!.seq
+  expect(rows.filter(e => e.eventType === 'activity.updated')).toHaveLength(2)
+  expect.soft(playerRoundNumber(rows, through, false).round).toBe(2)
+  expect
+    .soft(pacingHistory(rows, through, { managedActivities: [], progress: { statuses: [], activities: [] } }).round)
+    .toBe(2)
+  expect.soft(excerptRoundStarts(rows)).toHaveLength(2)
+  // This independently requested manual start must not be mistaken for a legacy quiet start.
+  await runtime.activityAction({ ...start, requestId: 'same', operation: 'yield' })
+  const repeated = events()
+  expect(repeated.filter(e => e.eventType === 'activity.updated')).toHaveLength(4)
+  expect(playerRoundNumber(repeated, repeated.at(-1)!.seq, false).round).toBe(3)
+})
+
 it('distinguishes the quiet start of a quick activity from its failing operation', async () => {
-  const { ui, option, events } = await fixture('quick')
+  const { ui, option, events, runtime } = await fixture('quick')
   const request = frontendActionRequest({
     requestId: 'req:quick',
     actionId: 'act:quick',
@@ -388,7 +501,11 @@ it('distinguishes the quiet start of a quick activity from its failing operation
     steps: [action, { kind: 'action', status: 'unknown' }],
     failure: { retryable: false },
   })
-  expect(events().find(e => e.eventType === 'activity.updated')!.data).toMatchObject({ requestId: 'act:quick:start' })
+  expect(events().find(e => e.eventType === 'activity.updated')!.data).toMatchObject({
+    requestId: quickActivityKeys('act:quick').start,
+    operation: 'start',
+    input: { actorId: runtime.playerId },
+  })
 })
 
 it('publishes ordered progress to the player view without replaying private text', async () => {

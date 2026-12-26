@@ -138,7 +138,7 @@ import { guardedRules, layeredCoreRules } from './rule-layers.ts'
 import { WorldAdapters } from './world-adapters.ts'
 import { pluginSetChanges, readPluginSet, writePluginSet } from './plugin-set.ts'
 import { creatorHistorySnapshot, creatorInspectionSnapshot, type CreatorQueryHost } from './creator-queries.ts'
-import { playerInputKey, routeGameplayInput } from './player-input.ts'
+import { ordinaryActivityKey, playerInputKey, quickActivityKeys, routeGameplayInput } from './player-input.ts'
 import { projectStatus, withMessageActions } from './gameplay-projection.ts'
 import { createActivityRound } from './activity-round.ts'
 import { createAutonomyRound, autonomyWakeupSource } from './autonomy-round.ts'
@@ -2217,8 +2217,9 @@ export class WorldHostCore implements HostRuntime {
           ['activity.updated'],
         )
         const has = (id: string) => updates.some(event => (event.data as WorldJsonObject).requestId === id)
-        const started = has(request.requestId + ':start')
-        const applied = has(request.requestId)
+        const quick = quickActivityKeys(request.requestId)
+        const started = has(quick.start)
+        const applied = has(ordinaryActivityKey(request.requestId)) || has(quick.operation)
         if (started) onCommitted?.step?.(0, 'committed')
         if (applied) onCommitted?.step?.(index, 'committed')
         else if ((!started || index > 0) && (error instanceof TypeError || error instanceof RangeError))

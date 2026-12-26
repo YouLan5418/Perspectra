@@ -70,8 +70,9 @@ export class PacingHistoryIndex {
       const key = String(data.activityKey ?? 'default')
       const state = record(data.state ?? {})
       if (typeof data.requestId === 'string') {
-        if (data.operation === 'start') this.#starts.set(data.requestId, { id: state.id, transactionId })
-        else {
+        if (data.operation === 'start') {
+          if (data.quickStart !== false) this.#starts.set(data.requestId, { id: state.id, transactionId })
+        } else {
           const start = this.#starts.get(data.requestId + ':start')
           if (start && start.id === state.id) this.#transactions.delete(start.transactionId)
         }

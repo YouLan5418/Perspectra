@@ -41,8 +41,10 @@ export function playerRoundNumber(
     if (event.seq <= since || event.eventType !== 'activity.updated') continue
     const data = record(event.data)
     if (typeof data.requestId !== 'string') continue
-    if (data.operation === 'start') starts.set(data.requestId, event)
-    else {
+    if (data.operation === 'start') {
+      // Older records have only the paired keys. A new manual start is never half of a shortcut.
+      if (data.quickStart !== false) starts.set(data.requestId, event)
+    } else {
       const start = starts.get(data.requestId + ':start')
       if (start && record(record(start.data).state).id === record(data.state).id) {
         playerRounds.delete(start.transactionId)

@@ -1,4 +1,5 @@
 import { rejectionReasonText } from '@perspectra/providers/chat'
+import { ordinaryActivityKey, quickActivityKeys } from './player-input.ts'
 import { characterExecutionResult } from './execution-feedback.ts'
 import { receiptActivityRevision } from './external-action-receipts.ts'
 import { randomUUID } from 'node:crypto'
@@ -1348,22 +1349,65 @@ export class ActivityRuntime {
       // Two ordinary commits: a management start, then the counted operation. A retry reuses both request IDs.
       // The player made one action, so only the operation's own result is shown.
       if (request.revision !== 0 || Object.keys(request.parameters).length) throw new TypeError('快捷操作请求已失效')
-      const startId = request.requestId + ':start'
-      const startedNow = await this.apply({ ...request, operation: 'start', requestId: startId }, undefined, true)
-      onQuickStart?.()
       const store = new WorldStore(this.worldPath)
-      let started: ActivityState
       try {
+        const { start, operation } = this.#quickKeys(store, request)
+        const startedNow = await this.#commit({ ...request, operation: 'start', requestId: start }, undefined, true)
+        onQuickStart?.()
         const update = store
-          .readEvents(this.address)
-          .findLast(e => e.eventType === 'activity.updated' && object(e.data).requestId === startId)
+          .readEventsRange(this.address, 0, store.head(this.address).headSeq, ['activity.updated'])
+          .findLast(e => object(e.data).requestId === start)
         if (!update) throw new TypeError('快捷操作的活动没有开始')
-        started = object(update.data).state as unknown as ActivityState
+        const started = object(update.data).state as unknown as ActivityState
+        return (
+          (await this.#commit({
+            ...request,
+            requestId: operation,
+            activityId: started.id,
+            revision: started.revision,
+          })) || startedNow
+        )
       } finally {
         store.close()
       }
-      return (await this.apply({ ...request, activityId: started.id, revision: started.revision })) || startedNow
     }
+    return this.#commit({ ...request, requestId: ordinaryActivityKey(request.requestId) }, auto, quiet)
+  }
+
+  #quickKeys(store: WorldStore, request: ActivityRequest) {
+    const operation = request.requestId
+    const keys = quickActivityKeys(operation)
+    const head = store.head(this.address).headSeq
+    const updates = store.readEventsRange(this.address, 0, head, ['activity.updated'])
+    const start = operation + ':start'
+    const prior = updates.findLast(e => object(e.data).requestId === start)
+    if (!prior || ordinaryActivityKey(operation) !== operation) return keys
+    // Legacy shortcuts committed a quiet start under <id>:start. A normal, independently
+    // requested start always writes an opening observation for its actor in that transaction.
+    const data = object(prior.data)
+    if (
+      data.operation !== 'start' ||
+      data.quickStart === false ||
+      data.actorId !== this.playerId ||
+      data.activityKey !== this.key ||
+      data.source === 'auto'
+    )
+      return keys
+    const opening = String(data.actionId) + ':' + this.playerId
+    if (
+      store
+        .readEventsRange(this.address, prior.seq, head, ['observation.upsert'])
+        .some(e => e.transactionId === prior.transactionId && object(e.data).id === opening)
+    )
+      return keys
+    return { start, operation }
+  }
+
+  async #commit(
+    request: ActivityRequest,
+    auto?: { notice?: string; sceneNotice?: string },
+    quiet = false,
+  ): Promise<boolean> {
     const store = new WorldStore(this.worldPath),
       leases = new WriterLeaseService(this.worldPath),
       owner = 'activity:' + request.requestId
@@ -1508,6 +1552,7 @@ export class ActivityRuntime {
               requestId: request.requestId,
               input,
               ...(auto ? { source: 'auto' } : {}),
+              ...(operation === 'start' ? { quickStart: quiet } : {}),
             },
           }
           // An author's opening (the automatic notice first, then the declared opening) replaces the fixed line for

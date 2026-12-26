@@ -48,8 +48,9 @@ export function excerptRoundStarts(events: readonly ExcerptEvent[], unsealedLive
       if (event.eventType === 'status.updated' && obj(data.source).kind === 'round') marker = obj(data.source)
       if (event.eventType === 'activity.updated' && typeof data.requestId === 'string') {
         const activity = obj(data.state).id
-        if (data.operation === 'start') quick.set(data.requestId, { seq: first.seq, activity })
-        else {
+        if (data.operation === 'start') {
+          if (data.quickStart !== false) quick.set(data.requestId, { seq: first.seq, activity })
+        } else {
           const start = quick.get(data.requestId + ':start')
           if (start && start.seq === starts.at(-1) && start.activity === activity) paired = true
         }
