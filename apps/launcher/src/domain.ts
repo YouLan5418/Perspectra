@@ -3,6 +3,7 @@ import type {
   ModelConfiguration,
   ModelProfile,
   StoryNode,
+  Storyline,
   StorylineShare,
   ExportScope,
   GamePackage,
@@ -26,11 +27,33 @@ export function historyTo(nodes: readonly StoryNode[], currentId: string): Story
     visited.add(next)
     const node = indexed.get(next)
     if (!node) throw new Error('故事历史节点缺失。')
-    result.unshift(node)
+    result.push(node)
     next = node.parentNodeId
   }
-  return result
+  return result.reverse()
 }
+
+/** Load and export may select any local save, plus the actual ancestors inherited at the fork.
+ * Excerpts continue to use historyTo(), which follows a single causal history. */
+export function reachableSaves(
+  nodes: readonly StoryNode[],
+  line: Pick<Storyline, 'id' | 'currentNodeId' | 'parentNodeId'>,
+): StoryNode[] {
+  const path = historyTo(nodes, line.currentNodeId)
+  const fork = line.parentNodeId === null ? -1 : path.findIndex(node => node.id === line.parentNodeId)
+  if (line.parentNodeId !== null && fork < 0) throw new Error('故事历史节点缺失。')
+  const inherited = path.slice(0, fork + 1)
+  const current = path.at(-1)
+  if (!current || current.id === line.parentNodeId) return inherited
+  const local = new Set(path.slice(fork + 1).map(node => node.id))
+  const others = nodes.filter(
+    node =>
+      node.id !== current.id &&
+      (node.storylineId === line.id || (node.storylineId === undefined && local.has(node.id))),
+  )
+  return [...inherited, ...others, current]
+}
+
 /** Only seeded mock metadata can reach this preview. Never serialize a store or settings object. */
 export function createSharePreview(instance: GameInstance, pack: GamePackage, scope: ExportScope): StorylineShare {
   const selected = instance.storylines.find(line => line.id === instance.currentStorylineId)

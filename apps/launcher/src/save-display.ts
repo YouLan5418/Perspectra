@@ -24,23 +24,50 @@ export interface SavePoint {
   column: number
 }
 
-// 从各线末尾回溯到分岔处。共同经历只占一个点，刚分出来、尚未存过档的线没有自己的点。
+// 按各保存点真实的父节点连线。同一条故事线的多个候选末端可以占据多行。
 export function storyMap(instance: GameInstance) {
   const nodes = new Map(instance.nodes.map(n => [n.id, n]))
   const positions = new Map<string, SavePoint>()
-  const rows = instance.storylines.map(line => {
-    const own: StoryNode[] = []
-    let node = nodes.get(line.currentNodeId)
-    while (node && node.id !== line.parentNodeId && own.length < nodes.size) {
-      own.push(node)
-      node = nodes.get(node.parentNodeId ?? '')
+  const owned = new Map<string, StoryNode[]>()
+  for (const node of instance.nodes) {
+    if (node.storylineId === undefined) continue
+    if (!owned.has(node.storylineId)) owned.set(node.storylineId, [])
+    owned.get(node.storylineId)!.push(node)
+  }
+  const rows = instance.storylines.flatMap(line => {
+    const placed = new Set<string>()
+    // The current path keeps its row. Each additional tip extends back only to
+    // the first shared node. The physical storyline is unchanged.
+    function segment(tipId: string) {
+      const own: StoryNode[] = []
+      let node = nodes.get(tipId)
+      while (node && node.id !== line.parentNodeId && !placed.has(node.id)) {
+        placed.add(node.id)
+        own.push(node)
+        node = nodes.get(node.parentNodeId ?? '')
+      }
+      return {
+        key: JSON.stringify([line.id, tipId]),
+        line,
+        tipId,
+        parentId: node?.id ?? line.parentNodeId,
+        own: own.reverse(),
+        points: [] as SavePoint[],
+        start: undefined as SavePoint | undefined,
+      }
     }
-    return { line, own: own.reverse(), points: [] as SavePoint[], start: undefined as SavePoint | undefined }
+    const segments = [segment(line.currentNodeId)]
+    const local = owned.get(line.id) ?? []
+    for (let i = local.length - 1; i >= 0; i--) {
+      const id = local[i]!.id
+      if (!placed.has(id)) segments.push(segment(id))
+    }
+    return segments
   })
   // 继承来的点也能再次分岔，按保存点的实际归属排布，避免把分支接到同名或同时刻的点上。
   const children = new Map<string, typeof rows>()
   for (const row of rows) {
-    const id = row.line.parentNodeId ?? ''
+    const id = row.parentId ?? ''
     if (!children.has(id)) children.set(id, [])
     children.get(id)!.push(row)
   }
@@ -49,7 +76,7 @@ export function storyMap(instance: GameInstance) {
   let columns = 0
   while (pending.length) {
     const row = pending.pop()!
-    row.start = positions.get(row.line.parentNodeId ?? '')
+    row.start = positions.get(row.parentId ?? '')
     let column = row.start ? row.start.column + 1 : 0
     for (const node of row.own) {
       if (positions.has(node.id)) continue

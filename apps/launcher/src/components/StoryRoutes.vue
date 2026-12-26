@@ -96,27 +96,30 @@ function trace(index: number) {
         <div class="board" :style="{ width: label + span + 'px', height: height + 'px', '--pitch': pitch + 'px' }">
           <div class="labels">
             <button
-              v-for="{ line } in graph.rows"
-              :key="line.id"
+              v-for="{ line, key, tipId } in graph.rows"
+              :key="key"
               :class="{ active: line.id === active }"
-              :title="line.name + ' · 查看最后的保存点'"
-              :aria-label="line.name + ' · 定位保存点'"
-              @click="pick(line.id, line.currentNodeId, true)"
+              :title="line.name + ' · ' + (graph.positions.get(tipId)?.node.title ?? '定位保存点')"
+              :aria-label="line.name + ' · 定位保存点 ' + (graph.positions.get(tipId)?.node.title ?? '')"
+              @click="pick(line.id, tipId, true)"
             >
-              <Play v-if="line.id === active" :size="11" fill="currentColor" /><span>{{ line.name }}</span>
+              <Play v-if="line.id === active && tipId === line.currentNodeId" :size="11" fill="currentColor" /><span
+                >{{ line.name
+                }}{{ tipId === line.currentNodeId ? '' : ' · ' + graph.positions.get(tipId)?.node.title }}</span
+              >
             </button>
           </div>
           <div class="points" role="group" aria-label="全部保存点">
             <svg aria-hidden="true" :width="span" :height="height">
               <path
-                v-for="({ line, points }, i) in graph.rows"
-                :key="line.id"
+                v-for="({ line, key, points }, i) in graph.rows"
+                :key="key"
                 :d="trace(i)"
                 :class="{ active: line.id === active }"
                 :stroke-dasharray="points.length ? undefined : '4 4'"
               />
             </svg>
-            <template v-for="({ line, points, start }, i) in graph.rows" :key="line.id">
+            <template v-for="({ line, key, points, start }, i) in graph.rows" :key="key">
               <button
                 v-for="p in points"
                 :key="p.node.id"

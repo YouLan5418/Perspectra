@@ -37,6 +37,35 @@ it('anchors a nested branch at the actual shared point even with duplicate title
   expect(map.positions.get('other')?.column).toBe(2)
 })
 
+it('renders sibling candidates on the same line and loads the older future without leaking it into a child', async () => {
+  setActivePinia(createPinia())
+  const store = useLauncherStore()
+  const game = store.currentInstance!
+  const main = store.currentStoryline!
+  const base = store.currentHistory[1]!
+  const sibling = { ...base, id: 'other-future', parentNodeId: base.id, storylineId: main.id, title: '蓝' }
+  game.nodes.push(sibling)
+  const child = {
+    ...main,
+    id: 'blue-branch',
+    name: '从蓝分出',
+    parentStorylineId: main.id,
+    parentNodeId: sibling.id,
+    currentNodeId: sibling.id,
+  }
+  game.storylines.push(child)
+  const map = storyMap(game)
+  expect(map.positions.size).toBe(game.nodes.length)
+  const point = map.positions.get(sibling.id)!
+  expect(point.line.id).toBe(main.id)
+  expect(map.rows[point.row]!.start?.node.id).toBe(base.id)
+  expect(map.rows.find(row => row.line.id === child.id)?.start?.node.id).toBe(sibling.id)
+  expect(await store.loadPoint(child.id, main.currentNodeId)).toBe(false)
+  expect(await store.loadPoint(main.id, sibling.id)).toBe(true)
+  expect(store.currentStoryline).toMatchObject({ parentStorylineId: main.id, parentNodeId: sibling.id })
+  expect(store.currentHistory.map(row => row.id)).not.toContain(main.currentNodeId)
+})
+
 it('loads the exact point from another line, retains both futures and locks further loads while playing', async () => {
   setActivePinia(createPinia())
   const store = useLauncherStore()

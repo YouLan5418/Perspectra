@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { Archive, BookOpen, Bookmark, Download, FileText, Play, Plus, Route, Search } from '@lucide/vue'
 import { useLauncherStore } from '../stores/launcher.ts'
-import { historyTo } from '../domain.ts'
+import { reachableSaves } from '../domain.ts'
 import { saveDate, saveTurn, storyMap } from '../save-display.ts'
 import StoryRoutes from './StoryRoutes.vue'
 import NameDialog from './NameDialog.vue'
@@ -33,10 +33,9 @@ async function load() {
   if (await store.loadPoint(line.value.id, node.value.id)) emit('started')
 }
 const history = computed(() => {
-  const head = line.value?.currentNodeId
   const instance = store.currentInstance
-  if (!instance || instance.storyError || !head) return []
-  return current.value ? store.currentHistory : historyTo(instance.nodes, head)
+  if (!instance || instance.storyError || !line.value?.currentNodeId) return []
+  return current.value ? store.currentSavePoints : reachableSaves(instance.nodes, line.value)
 })
 const latest = computed(() => history.value.at(-1))
 const results = computed(() => {
@@ -84,7 +83,7 @@ function relationship(id: string) {
 }
 const sourceNode = ref('')
 const sourceLine = ref('')
-const source = computed(() => store.currentHistory.find(n => n.id === sourceNode.value))
+const source = computed(() => store.currentSavePoints.find(n => n.id === sourceNode.value))
 
 function beginFork(id: string) {
   if (!store.currentStoryline || store.running || store.busy) return

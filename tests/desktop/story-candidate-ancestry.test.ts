@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { LauncherCore } from '../../apps/launcher/backend/core.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, it, onTestFinished } from 'vitest'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
@@ -98,6 +99,66 @@ it('saves divergent tail candidates under their shared prefix and restores both 
     repeated.id,
   ])
   expect(readStoryNodes(backupLineDirectory(directory, forkId))[0]!.parentNodeId).toBe(blue.id)
+  // The same archive must expose both futures through the installed Launcher as well.
+  const launcherRoot = join(root, 'launcher')
+  const core = new LauncherCore(resolve('.'), launcherRoot)
+  try {
+    await core.initialize()
+    await core.handle({ operation: 'load', path: packPath })
+    const packageId = core.snapshot().packs[0]!.id
+    await core.handle({ operation: 'tree-restore', packageId, path: archive, name: '恢复候选' })
+    const instance = core.snapshot().instances[0]!
+    expect(instance.currentStorylineId).toBe('main')
+    expect(instance.nodes.filter(n => n.id === red.id || n.id === blue.id).map(n => n.storylineId)).toEqual([
+      'main',
+      'main',
+    ])
+    for (const node of [red, blue]) {
+      const path = join(root, node.id + '.perspectra-story')
+      await core.handle({ operation: 'story-export', instanceId: instance.id, nodeId: node.id, path })
+      expect(readFileSync(path).length).toBeGreaterThan(0)
+      await core.handle({
+        operation: 'story-fork',
+        instanceId: instance.id,
+        nodeId: node.id,
+        name: '载入' + node.title,
+      })
+      const snapshot = core.snapshot().instances[0]!
+      const line = snapshot.storylines.find(row => row.id === snapshot.currentStorylineId)!
+      expect(line).toMatchObject({ parentNodeId: node.id, currentNodeId: node.id })
+      const mounted = await open(backupLineDirectory(join(launcherRoot, 'instances', instance.id), line.id), node.id)
+      try {
+        const transcript = (await mounted.state()).transcript.map(row => row.text).join('\n')
+        expect(transcript).toContain(node === red ? '选择红色。' : '选择蓝色。')
+        expect(transcript).not.toContain(node === red ? '选择蓝色。' : '选择红色。')
+      } finally {
+        await mounted.close()
+      }
+      const inaccessible = node === red ? blue : red
+      await expect(
+        core.handle({
+          operation: 'story-export',
+          instanceId: instance.id,
+          nodeId: inaccessible.id,
+          path: join(root, 'other.perspectra-story'),
+        }),
+      ).rejects.toThrow('历史节点')
+      await core.handle({ operation: 'story-select', instanceId: instance.id, storylineId: 'main' })
+    }
+    const second = join(root, 'tree-2.perspectra-backup')
+    await core.handle({ operation: 'tree-backup', instanceId: instance.id, path: second })
+    await core.handle({ operation: 'tree-restore', packageId, path: second, name: '再次恢复候选' })
+    const reloaded = core.snapshot().instances.at(-1)!
+    expect(reloaded.id).not.toBe(instance.id)
+    await core.handle({
+      operation: 'story-export',
+      instanceId: reloaded.id,
+      nodeId: blue.id,
+      path: join(root, 'again.perspectra-story'),
+    })
+  } finally {
+    await core.close()
+  }
   // Direct Host callers may save the two candidates without ever saving their common starting point.
   const noBase = join(root, 'without-base')
   for (const [node, wanted, absent] of [

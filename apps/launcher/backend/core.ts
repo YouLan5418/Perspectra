@@ -40,6 +40,7 @@ import {
 import { exportStoryTree, importStoryTree } from '../../host/src/story-backup.ts'
 import { exportStoryExcerpt } from '../../host/src/story-excerpt-export.ts'
 import { exportStoryNode, importStoryNode } from '../../host/src/story-share.ts'
+import { reachableSaves } from '../src/domain.ts'
 import { readStoryNodes, restoreStoryNode, storyId } from '../../host/src/story-nodes.ts'
 import {
   ModelPresets,
@@ -776,12 +777,25 @@ export class LauncherCore {
         own: display ? this.#displayNodes(line, directory, display === 'poll') : readStoryNodes(directory),
       }
     })
-    const nodes = lines.flatMap(({ own }) => own)
-    const ownerOf = (id: string) => lines.find(({ own }) => own.some(node => node.id === id))?.line
+    const owners = new Map<string, Storyline>()
+    const broken = new Set<string>()
+    const nodes = lines.flatMap(({ line, own }) => {
+      // A line can contain siblings. Only the fork point and earlier saves
+      // on this same physical line may be parents of a new save.
+      const earlier = new Set([line.parentNodeId])
+      for (const node of own) {
+        if (owners.has(node.id)) throw new Error('故事历史关系损坏。')
+        if (!earlier.has(node.parentNodeId)) broken.add(line.id)
+        owners.set(node.id, line)
+        earlier.add(node.id)
+      }
+      return own
+    })
     const history = {
       currentStorylineId: instance.currentStorylineId,
       nodes: nodes.map(n => ({
         id: n.id,
+        storylineId: owners.get(n.id)!.id,
         parentNodeId: n.parentNodeId,
         turn: n.tick,
         title: n.title,
@@ -804,7 +818,32 @@ export class LauncherCore {
         }
       }),
     }
-    return { history, ownerOf }
+    // A damaged unrelated branch cannot invalidate its healthy siblings. Check
+    // the selected lineage and its inherited fork points before resolving a save.
+    const selected = history.storylines.find(line => line.id === instance.currentStorylineId)
+    const visited = new Set<string>()
+    let current = selected
+    while (current) {
+      if (broken.has(current.id) || visited.has(current.id)) throw new Error('故事历史关系损坏。')
+      visited.add(current.id)
+      if (current.parentStorylineId === null) {
+        if (current.parentNodeId !== null) throw new Error('故事历史关系损坏。')
+        break
+      }
+      const { parentStorylineId, parentNodeId } = current
+      const parent = history.storylines.find(line => line.id === parentStorylineId)
+      if (!parent || !reachableSaves(history.nodes, parent).some(node => node.id === parentNodeId))
+        throw new Error('故事历史节点缺失。')
+      current = parent
+    }
+    const resolveNode = (nodeId: string) => {
+      if (!selected || !reachableSaves(history.nodes, selected).some(node => node.id === nodeId))
+        throw new Error('请选择当前线路的历史节点。')
+      const owner = owners.get(nodeId)
+      if (!owner) throw new Error('故事节点不存在。')
+      return owner
+    }
+    return { history, resolveNode }
   }
   #storySnapshot(instance: Instance, poll: boolean) {
     try {
@@ -1253,17 +1292,7 @@ export class LauncherCore {
       case 'story-export': {
         const instance = this.#instance(request.instanceId),
           nodeId = storyId(request.nodeId)
-        const { history, ownerOf } = this.#storyHistory(instance)
-        const reachable = new Set<string>()
-        let current = history.storylines.find(line => line.id === instance.currentStorylineId)!.currentNodeId
-        while (current) {
-          if (reachable.has(current)) throw new Error('故事历史关系损坏。')
-          reachable.add(current)
-          current = history.nodes.find(node => node.id === current)?.parentNodeId ?? ''
-        }
-        if (!reachable.has(nodeId)) throw new Error('请选择当前线路的历史节点。')
-        const owner = ownerOf(nodeId)
-        if (!owner) throw new Error('故事节点不存在。')
+        const owner = this.#storyHistory(instance).resolveNode(nodeId)
         const pack = this.#index.packs.find(pack => pack.id === instance.packageId)!
         await exportStoryNode(
           this.#storyDirectory(instance, owner.id),
@@ -1320,18 +1349,7 @@ export class LauncherCore {
         const instance = this.#instance(request.instanceId),
           name = text(request.name, '故事线名称', 80)
         const nodeId = storyId(request.nodeId)
-        const { history, ownerOf } = this.#storyHistory(instance)
-        const selected = history.storylines.find(l => l.id === instance.currentStorylineId)!
-        const reachable = new Set<string>()
-        let current = selected.currentNodeId
-        while (current) {
-          if (reachable.has(current)) throw new Error('故事历史关系损坏。')
-          reachable.add(current)
-          current = history.nodes.find(n => n.id === current)?.parentNodeId ?? ''
-        }
-        if (!reachable.has(nodeId)) throw new Error('请选择当前线路的历史节点。')
-        const owner = ownerOf(nodeId)
-        if (!owner) throw new Error('故事节点不存在。')
+        const owner = this.#storyHistory(instance).resolveNode(nodeId)
         const pack = this.#index.packs.find(p => p.id === instance.packageId)!
         const source = this.#storyDirectory(instance, owner.id)
         await this.checkPackPlugins(pack.path)

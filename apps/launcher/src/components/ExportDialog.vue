@@ -10,7 +10,7 @@ const store = useLauncherStore()
 const nodeId = ref(''),
   error = ref(''),
   choosing = ref(false)
-const selectedNode = computed(() => store.currentHistory.find(node => node.id === nodeId.value))
+const selectedNode = computed(() => store.currentSavePoints.find(node => node.id === nodeId.value))
 const unavailable = computed(() => {
   if (!store.real) return '浏览器仅作界面预览；请启动桌面版导出真实存档。'
   if (store.currentInstance?.storyError) return store.currentInstance.storyError
@@ -57,7 +57,7 @@ async function save() {
     <div class="form-field">
       <label for="export-story-node">选择完整节点</label
       ><select id="export-story-node" v-model="nodeId" :disabled="store.busy || choosing">
-        <option v-for="node in store.currentHistory" :key="node.id" :value="node.id">
+        <option v-for="node in store.currentSavePoints" :key="node.id" :value="node.id">
           时刻 {{ node.turn }} · {{ node.title }}
         </option>
       </select>

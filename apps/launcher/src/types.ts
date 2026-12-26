@@ -50,6 +50,8 @@ export interface StorylineSource {
 }
 export interface StoryNode {
   readonly id: string
+  /** Physical owner, omitted in older Launcher previews. */
+  readonly storylineId?: string
   readonly parentNodeId: string | null
   readonly turn: number
   readonly title: string

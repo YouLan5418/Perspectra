@@ -43,7 +43,7 @@ import {
   createFreshInstance,
   mockCharacters,
 } from '../mock.ts'
-import { availableModel, historyTo } from '../domain.ts'
+import { availableModel, historyTo, reachableSaves } from '../domain.ts'
 import type { CoreStatus, GamePackage } from '../types.ts'
 
 export type DrawerSection = 'story' | 'model' | 'preset' | 'frontend' | 'play' | 'editor' | 'pack-config'
@@ -152,6 +152,11 @@ export const useLauncherStore = defineStore('launcher', () => {
       ? historyTo(currentInstance.value.nodes, currentStoryline.value.currentNodeId)
       : [],
   )
+  const currentSavePoints = computed(() =>
+    currentInstance.value && currentStoryline.value && !currentInstance.value.storyError
+      ? reachableSaves(currentInstance.value.nodes, currentStoryline.value)
+      : [],
+  )
   const gameInstances = computed(() =>
     instances.value.filter(instance => instance.packageId === selectedPackageId.value),
   )
@@ -239,7 +244,7 @@ export const useLauncherStore = defineStore('launcher', () => {
   function forkAt(nodeId: string, name: string) {
     const instance = currentInstance.value
     const parent = currentStoryline.value
-    const node = currentHistory.value.find(node => node.id === nodeId)
+    const node = currentSavePoints.value.find(node => node.id === nodeId)
     if (!instance || !parent || !node) throw new Error('请选择当前故事历史中的节点。')
     const id = crypto.randomUUID()
     instance.storylines.push({
@@ -942,7 +947,7 @@ export const useLauncherStore = defineStore('launcher', () => {
       busy.value ||
       !name.trim() ||
       currentInstance.value?.storyError ||
-      !currentHistory.value.some(node => node.id === nodeId)
+      !currentSavePoints.value.some(node => node.id === nodeId)
     )
       return false
     if (!real) {
@@ -968,9 +973,9 @@ export const useLauncherStore = defineStore('launcher', () => {
       stageSummary.value.blockedReason
     )
       return false
-    const node = historyTo(instance.nodes, line.currentNodeId).find(n => n.id === nodeId)
+    const node = reachableSaves(instance.nodes, line).find(n => n.id === nodeId)
     if (!node) return false
-    const switchLine = !currentHistory.value.some(n => n.id === nodeId)
+    const switchLine = !currentSavePoints.value.some(n => n.id === nodeId)
     if (switchLine && !(await selectStoryline(lineId))) return false
     const name = '载入 ' + (instance.storylines.length + 1) + ' · ' + Array.from(node.title).slice(0, 30).join('')
     if (!(await forkStory(nodeId, name))) {
@@ -1176,6 +1181,7 @@ export const useLauncherStore = defineStore('launcher', () => {
     currentNode,
     currentModel,
     currentHistory,
+    currentSavePoints,
     gameInstances,
     selectPackage,
     selectInstance,
