@@ -110,3 +110,21 @@ it('parses standalone legacy /act input as one JSON value, keeping command-like 
     expect(current.transcript).toEqual(state.transcript)
   })
 }, 30000)
+
+it.each([
+  ['LF', '一行\n二行'],
+  ['TAB', '前项\t后项'],
+])(
+  'preserves unscoped speech with %s via the normal Host and regeneration',
+  async (key, text) => {
+    await inWorld('prototype-g1', async actions => {
+      const speech = request('speak', { text }, key)
+      const reply = await actions.perform(speech)
+      expect(actions.actionResult(speech.actionId)).toMatchObject({ state: 'complete', committed: true })
+      expect(reply.history.filter(row => row.player && row.text === text)).toHaveLength(1)
+      const replay = await actions.perform(request('regenerate', { tailId: reply.tailRound?.id }, 'again'))
+      expect(replay.history.filter(row => row.player && row.text === text)).toHaveLength(1)
+    })
+  },
+  30000,
+)
