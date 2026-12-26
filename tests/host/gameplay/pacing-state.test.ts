@@ -2,6 +2,7 @@ import { expect, it } from 'vitest'
 import { playerRoundNumber, type RoundCountEvent, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import type { PacingHistory } from '@perspectra/sdk'
 import type { WorldRoundSnapshot } from '@perspectra/core'
+import { excerptRoundStarts } from '../../../apps/host/src/story-excerpt.ts'
 import { PacingRuntime } from '../../../apps/host/src/runtime/pacing-runtime.ts'
 import type { WorldEventRuntime } from '../../../apps/host/src/runtime/world-events.ts'
 import { frozenInteractionWorld } from '../../fixtures/frozen-interaction-world.ts'
@@ -221,6 +222,27 @@ it('agrees with committed player counts through every prefix, including quick ac
     const prefix = rows.slice(0, i)
     for (let start = 0; start <= i; start++) {
       expect(pacingHistory(prefix, start, scope).round).toBe(playerRoundNumber(prefix, start, false).round)
+    }
+  }
+})
+
+it('matches the SDK and saved excerpts at every cut through a compound input without its round marker', () => {
+  const id = 'sha256:' + 'a'.repeat(64)
+  const events = ['speech', 'move', id].map((transactionId, i) => ({
+    eventType: 'action.resolved',
+    transactionId,
+    eventHash: 'h' + i,
+    seq: i + 1,
+    data: { sourceRole: 'player', ...(i < 2 ? { playerTurnId: id } : {}) },
+  }))
+  const index = new PacingHistoryIndex(scope)
+  for (let end = 1; end <= events.length; end++) {
+    const prefix = events.slice(0, end)
+    expect(excerptRoundStarts(prefix)).toEqual(end < 3 ? [1] : [1, 3])
+    for (let cut = 0; cut <= end; cut++) {
+      const expected = playerRoundNumber(prefix, cut, false)
+      expect(index.advance(prefix, cut)).toBe(expected.round)
+      expect(pacingHistory(prefix, cut, scope).round).toBe(expected.round)
     }
   }
 })
