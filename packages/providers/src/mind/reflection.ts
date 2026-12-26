@@ -100,9 +100,55 @@ interface Evidence {
   readonly value: WorldJsonValue
 }
 
+// Restrict text references to an unambiguous spoken address or a full name leading a clause.
+// Short aliases often coincide with ordinary words. Require an explicit address for those.
+function namedInSpeech(name: string, clauses: readonly string[]) {
+  if (!name) return false
+  return clauses.some(
+    clause =>
+      clause === '@' + name ||
+      ([...name].length >= 3 &&
+        (clause === name || (clause.startsWith(name) && /^\p{Script=Han}/u.test(clause.slice(name.length))))),
+  )
+}
+
+function participants(
+  row: Evidence,
+  excerpt: string,
+  characters: CompiledWorldManifest['characters'],
+  self: CharacterId,
+) {
+  const content = object(row.kind === 'observation' ? object(row.value)?.content : row.value)
+  const speech = object(content?.speech)
+  const participants = new Set([
+    content?.actorId,
+    speech?.characterId,
+    ...(Array.isArray(speech?.addresseeIds) ? speech.addresseeIds : []),
+  ])
+  const spoken = Array.isArray(speech?.segments)
+    ? speech.segments
+        .map(object)
+        .filter(segment => segment?.type === 'speech')
+        .map(segment => segment?.text)
+    : [speech?.text]
+  const clauses = spoken.flatMap(text =>
+    typeof text === 'string' ? text.slice(0, excerpt.length).split(/[，,：:、。！？!?；;\s]+/u) : [],
+  )
+  return characters
+    .filter(target => {
+      if (target.characterId === self) return false
+      if (participants.has(target.characterId) && excerpt.includes(JSON.stringify(target.characterId))) return true
+      if (!excerpt.includes(target.name) || !namedInSpeech(target.name, clauses)) return false
+      return !characters.some(
+        other => other !== target && other.name.includes(target.name) && excerpt.includes(other.name),
+      )
+    })
+    .map(target => ({ id: target.characterId, name: target.name }))
+}
+
 function selectEvidence(rows: readonly Evidence[], anchors: readonly number[]) {
   let remaining = 8_000
-  const selected = new Map<number, { seq: number; id: string; kind: string; excerpt: string }>()
+  const selected = new Map<number, { row: Evidence; excerpt: string }>()
   for (const row of [
     ...rows.filter(row => anchors.includes(row.seq)),
     ...rows.slice(0, 6),
@@ -112,10 +158,10 @@ function selectEvidence(rows: readonly Evidence[], anchors: readonly number[]) {
     if (selected.has(row.seq)) continue
     const excerpt = [...JSON.stringify(row.value)].slice(0, Math.min(900, remaining)).join('')
     remaining -= excerpt.length
-    selected.set(row.seq, { seq: row.seq, id: row.id, kind: row.kind, excerpt })
+    selected.set(row.seq, { row, excerpt })
     if (remaining < 60 || selected.size >= 28) break
   }
-  return [...selected.values()].sort((a, b) => a.seq - b.seq)
+  return [...selected.values()].sort((a, b) => a.row.seq - b.row.seq)
 }
 
 function prepare(input: {
@@ -132,29 +178,16 @@ function prepare(input: {
   automaticHabits: boolean
 }) {
   const { id, characters, name, locationId, knownStatus, rows, anchors, records, activeHabits, retiredHabitIds } = input
-  const evidence = selectEvidence(rows, anchors)
-  if (!evidence.length) return
+  const selected = selectEvidence(rows, anchors)
+  if (!selected.length) return
+  const evidence = selected.map(({ row, excerpt }) => ({ seq: row.seq, id: row.id, kind: row.kind, excerpt }))
   const truncate = (value: WorldJsonValue, length: number) => [...JSON.stringify(value)].slice(0, length).join('')
   const current = records
     .filter(record => Object.hasOwn(statuses, record.kind))
     .sort((a, b) => b.validFromSeq - a.validFromSeq)
     .slice(0, 20)
   const targetsByEvidence = new Map(
-    evidence.map(row => [
-      row.seq,
-      characters
-        .filter(
-          target =>
-            target.characterId !== id &&
-            (row.excerpt.includes(JSON.stringify(target.characterId)) ||
-              (target.name.length >= 2 &&
-                row.excerpt.includes(target.name) &&
-                characters.every(
-                  other => other === target || !other.name.includes(target.name) || !row.excerpt.includes(other.name),
-                ))),
-        )
-        .map(target => ({ id: target.characterId, name: target.name })),
-    ]),
+    selected.map(({ row, excerpt }) => [row.seq, participants(row, excerpt, characters, id)]),
   )
   const context = {
     activeHabits,
