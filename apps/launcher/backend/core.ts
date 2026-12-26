@@ -1,4 +1,5 @@
 import { extractPack } from './zip-pack.ts'
+import { importRevision, retireImport, storedImport, type ManagedImport } from './managed-import.ts'
 import { validateInstalledPack } from '../../host/src/pack-validation.ts'
 import {
   playSettings,
@@ -85,6 +86,7 @@ interface Pack {
   title: string
   path: string
   hash: string
+  managedImport?: ManagedImport
 }
 interface Storyline {
   id: string
@@ -463,14 +465,16 @@ export class LauncherCore {
       if (new Set(connections.map(c => c.id)).size !== connections.length) throw new Error('connections')
       const packs = parsed.packs.map(value => {
         const p = object(value)
+        const managedImport = storedImport(p.managedImport)
         const pack = {
+          ...(managedImport ? { managedImport } : {}),
           id: text(p.id, '包 ID'),
           version: text(p.version, '包版本'),
           title: text(p.title, '包名称'),
           path: text(p.path, '包路径'),
           hash: text(p.hash, '包 Hash'),
         }
-        retain('pack:' + pack.id, p, Object.keys(pack))
+        retain('pack:' + pack.id, p, [...Object.keys(pack), 'managedImport'])
         return pack
       })
       const instances = parsed.instances.map(value => {
@@ -617,7 +621,7 @@ export class LauncherCore {
   async #recommendations() {
     for (const pack of this.#index.packs) {
       try {
-        await this.#indexDirectory(pack.path, pack)
+        await this.#indexDirectory(pack.path, { previous: pack })
       } catch (error) {
         // Package files are external to the index; one unavailable package must
         // not hide other games or leave stale author metadata available.
@@ -893,11 +897,32 @@ export class LauncherCore {
     }
   }
 
-  async #loadDirectory(path: string) {
-    await this.#indexDirectory(path)
+  async #loadDirectory(path: string, archive?: { source: string; ownership: ManagedImport }) {
+    const before = this.#index.packs
+    const pack = await this.#indexDirectory(path, archive ? { managedImport: archive.ownership } : {})
+    const replaced = before.find(p => p.id === pack.id)
+    if (
+      replaced?.managedImport &&
+      replaced.path !== path &&
+      !this.#index.instances.some(
+        instance =>
+          instance.packageId === replaced.id && instance.packHash === replaced.hash && instance.packHash !== pack.hash,
+      )
+    ) {
+      await retireImport(this.root, replaced, [
+        ...this.#index.packs.map(p => p.path),
+        ...[...this.#editorServers.values()].map(editor => editor.packPath),
+        ...(this.#index.preferences.hostPlugins ?? []).map(plugin => plugin.path).filter(Boolean),
+        ...(archive ? [archive.source] : []),
+      ])
+    }
     return this.snapshot()
   }
-  async #indexDirectory(path: string, previous?: Pack, expectedHash?: string): Promise<Pack> {
+  async #indexDirectory(
+    path: string,
+    options: { previous?: Pack; expectedHash?: string; managedImport?: ManagedImport } = {},
+  ): Promise<Pack> {
+    const { previous, expectedHash } = options
     const compiled = (await compileWorldPackSource(path, [])) as CompiledWorldPackV5
     if (previous && compiled.packId !== previous.id) throw new PackIdentityError()
     if (expectedHash && expectedHash !== compiled.packHash) throw new Error('世界包在检查期间已改变，请重新载入。')
@@ -906,7 +931,10 @@ export class LauncherCore {
     const characters = packCharacters(compiled)
     const bundled = await packRolePresets(path)
     if (bundled) checkBundled(characters, bundled)
+    const managedImport =
+      options.managedImport ?? this.#index.packs.find(p => p.id === compiled.packId && p.path === path)?.managedImport
     const pack: Pack = {
+      ...(managedImport ? { managedImport } : {}),
       id: compiled.packId,
       version: compiled.packVersion,
       title: compiled.content.world.title,
@@ -1133,12 +1161,16 @@ export class LauncherCore {
         this.#idle()
         const path = resolve(text(request.path, '世界包目录'))
         if (path.toLowerCase().endsWith('.zip')) {
-          const target = join(this.root, 'imported-packs', randomUUID())
+          const id = randomUUID()
+          const target = join(this.root, 'imported-packs', id)
           await mkdir(join(this.root, 'imported-packs'), { recursive: true })
           await mkdir(target)
           try {
             const directory = await extractPack(path, target)
-            return await this.#loadDirectory(directory)
+            return await this.#loadDirectory(directory, {
+              source: path,
+              ownership: { id, revision: await importRevision(target) },
+            })
           } catch (error) {
             if (!this.#index.packs.some(p => p.path === target || dirname(p.path) === target))
               await rm(target, { recursive: true, force: true })
@@ -1310,7 +1342,7 @@ export class LauncherCore {
         this.#idle()
         const previous = this.#index.packs.find(p => p.id === request.packageId)
         if (!previous) throw new Error('请先载入世界包。')
-        const pack = await this.#indexDirectory(previous.path, previous)
+        const pack = await this.#indexDirectory(previous.path, { previous })
         const instance: Instance = {
           currentStorylineId: 'main',
           storylines: [{ id: 'main', name: '主故事线', parentStorylineId: null, parentNodeId: null }],
@@ -1446,7 +1478,8 @@ export class LauncherCore {
         let pack = this.#index.packs.find(p => p.id === instance.packageId)!
         const directory = this.#storyDirectory(instance)
         const preflight = await preflightSave(pack.path, directory)
-        if (preflight.packHash !== pack.hash) pack = await this.#indexDirectory(pack.path, pack, preflight.packHash)
+        if (preflight.packHash !== pack.hash)
+          pack = await this.#indexDirectory(pack.path, { previous: pack, expectedHash: preflight.packHash })
         if (preflight.packHash !== instance.packHash) {
           // An instance that has never been played has no world yet, so it simply takes the pack as it is now.
           if (preflight.kind === 'resume')
