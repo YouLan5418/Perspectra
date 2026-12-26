@@ -493,12 +493,14 @@ it.each(['scene', 'opportunity', 'activity'] as const)(
     expect(new Set(actors).size).toBe(1)
     if (phase === 'opportunity')
       expect(state.debug.autonomy).toMatchObject({ autonomousCalls: 2, terminalReason: 'call_limit' })
-    else
+    else {
+      expect(state.debug.activationCycle).toMatchObject({ calls: 2, terminalReason: 'call_limit' })
       expect(state.debug.execution).toMatchObject({
-        calls: 2,
-        terminalReason: 'call_limit',
+        status: 'budget_exhausted',
+        calls: 1,
         usage: { logicalDecisions: 1, sends: 2 },
       })
+    }
   },
 )
 

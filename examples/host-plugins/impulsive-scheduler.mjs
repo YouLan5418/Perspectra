@@ -5,7 +5,15 @@
 // advice and does not enforce them on a third-party scheduler: spending is the author's responsibility.
 export const hostApi = '2.13'
 
-const version = '0.3.0'
+const version = '0.3.1'
+
+// An activation may simulate a decision or invoke the model more than once through
+// middleware. Charge the greater count and let the turn enforce the send ceiling.
+async function chargedTurn(round, id, options) {
+  let sends = 0
+  const outcome = await round.turn(id, { ...options, beforeModelCall: () => { sends++ } })
+  return { outcome, charge: Math.max(outcome.calls, sends) }
+}
 
 async function activity(round) {
   const activations = []
@@ -13,11 +21,12 @@ async function activity(round) {
   for (let n = 0; n < round.activity.opportunities && round.activity.next(); n++) {
     if (round.signal.aborted) break
     const id = round.activity.next()
-    const outcome = await round.turn(id, { signal: round.signal, maxCalls: 2,
+    const { outcome, charge } = await chargedTurn(round, id, { signal: round.signal, maxCalls: 2, maxModelCalls: 4,
       stimulusSeqs: round.observationSeqs(id, 0, round.headSeq()).toSorted((a, b) => a - b).slice(-8) })
-    calls += outcome.calls
+    calls += charge
     activations.push({ characterId: id, result: outcome })
-    if (round.activity.resultUnknown()) break
+    if (round.activity.resultUnknown()) return { calls, wave: activations.length, terminalReason: 'result_unknown', activations }
+    if (outcome.status === 'budget_exhausted') return { calls, wave: activations.length, terminalReason: 'call_limit', activations }
   }
   return { calls, wave: activations.length, terminalReason: round.signal.aborted ? 'interrupted' : 'quiescent', activations }
 }
@@ -33,13 +42,14 @@ async function autonomous(round, priority, roles) {
       if (round.signal.aborted) return result('interrupted')
       if (maximum-calls<2) return result('call_limit')
       const id=role.characterId
-      const outcome=await round.turn(id,{
+      const {outcome,charge}=await chargedTurn(round,id,{
         signal:round.signal,
         stimulusSeqs:[...new Set([...role.stimulusSeqs,...round.observationSeqs(id, round.afterSeq, round.headSeq())])],
         maxCalls:2, maxModelCalls:maximum-calls,
       })
-      calls+=outcome.calls
+      calls+=charge
       activations.push({characterId:id,result:outcome})
+      if(outcome.status==='budget_exhausted')return result('call_limit')
       if(outcome.status==='failed'||outcome.status==='interrupted')return result(outcome.status)
       if(outcome.status==='inactive'||outcome.status==='stale')break
     }
@@ -88,19 +98,20 @@ async function scene(round, priority, roles) {
       if (round.signal.aborted) return result('interrupted')
       if (calls + 2 > maximumNpcCalls) return result('call_limit')
       const role=roles.get(id)
-      const outcome = await round.turn(id, {
+      const { outcome, charge } = await chargedTurn(round, id, {
         signal: round.signal,
         stimulusSeqs:role?[...new Set([...stimulusSeqs,...role.stimulusSeqs.filter(seq=>seq>round.afterSeq)])]:stimulusSeqs,
         maxCalls: 2,
         maxModelCalls: maximumNpcCalls - calls,
       })
-      calls += outcome.calls
+      calls += charge
       activations.push({ characterId: id, result: outcome })
       counts.set(id, (counts.get(id) ?? 0) + 1)
       if(role) {
         if(outcome.status==='inactive'||outcome.status==='stale'||role.opportunities<=1) roles.delete(id)
         else roles.set(id,{...role,opportunities:role.opportunities-1,stimulusSeqs:[]})
       }
+      if (outcome.status === 'budget_exhausted') return result('call_limit')
       if (outcome.status === 'failed') return result('failed')
       if (outcome.status === 'interrupted') return result('interrupted')
     }
