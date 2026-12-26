@@ -57,7 +57,8 @@ export class TailRoundRuntime {
   #escaping = false
   #candidate: WorldHostCore | undefined
   #candidateAbort: AbortController | undefined
-  #detached = false
+  /** Until a candidate is installed, readers still see the last durably selected view. */
+  #detached: HostState | undefined
   readonly #holds = new Set<WorldHostCore>()
   #regenerating = false
   #done: Promise<void> = Promise.resolve()
@@ -304,7 +305,8 @@ export class TailRoundRuntime {
     return this.#runtime.characterAffordances(characterId)
   }
   async state(): Promise<HostState> {
-    const state = await this.#runtime.state()
+    if (this.#detached && !this.#regenerating) throw new HostBusyError('故事线无法恢复，请重新打开。')
+    const state = this.#detached ? structuredClone(this.#detached) : await this.#runtime.state()
     const canInterrupt =
       state.canInterrupt === true && !this.#interrupting && !this.#regenerating && !this.#closed && !this.#escaping
     return {
@@ -367,6 +369,7 @@ export class TailRoundRuntime {
   }
 
   #begin(): void {
+    if (this.#detached) throw new HostBusyError('故事线尚未就绪，请等待切换完成或重新打开。')
     if (this.#busy || this.#closed || this.#escaping) throw new HostBusyError('请等待当前行动完成。')
     this.#drainRetirement()
     this.#busy = true
@@ -409,7 +412,7 @@ export class TailRoundRuntime {
     this.#runtime = candidate
     this.#candidate = undefined
     this.#candidateAbort = undefined
-    this.#detached = false
+    this.#detached = undefined
     feed.open()
   }
   async #discardCandidate(): Promise<void> {
@@ -422,9 +425,9 @@ export class TailRoundRuntime {
       await candidate.close()
     }
   }
-  async #detachRuntime(): Promise<void> {
+  async #detachRuntime(state: HostState): Promise<void> {
     this.#release(this.#runtime)
-    this.#detached = true
+    this.#detached = state
     await this.#runtime.close()
   }
   async #changeCandidate(work: (signal: AbortSignal) => Promise<void>): Promise<HostState> {
@@ -466,7 +469,7 @@ export class TailRoundRuntime {
         // A cancelled replacement must not cancel rollback. Only shutdown can interrupt this first display.
         candidateDisplaySignal: this.#shutdown.signal,
       })
-      this.#detached = false
+      this.#detached = undefined
       this.#runtime.setTailAnchored(!!previous.tail)
     }
     this.#notice = error instanceof Error ? error.message : '候选处理失败，原结果保留。'
@@ -651,6 +654,7 @@ export class TailRoundRuntime {
   async #interruptIfBusy(nextPlayerInput = false): Promise<void> {
     if (this.#interrupting) throw new HostBusyError('正在受理新的输入，请稍候。')
     if (!this.#busy) return
+    if (this.#regenerating) throw new HostBusyError('请等待当前操作完成。')
     this.#interrupting = true
     try {
       const state = await this.#runtime.state()
@@ -810,7 +814,8 @@ export class TailRoundRuntime {
     return this.#changeCandidate(async signal => {
       const version = randomUUID(),
         directory = '.tail/results/' + version
-      if ((await this.#runtime.state()).paused) throw new HostBusyError('请先恢复 NPC。')
+      const selectedState = await this.#runtime.state()
+      if (selectedState.paused) throw new HostBusyError('请先恢复 NPC。')
       if (tail.environment !== (await this.#environment()))
         throw new TypeError('世界包、脚本、规则或模型环境已改变，拒绝重新生成。')
       const head = await this.#runtime.settleRound()
@@ -868,7 +873,7 @@ export class TailRoundRuntime {
         throw new TypeError('候选恢复改变了世界，拒绝重新生成。')
       flushTailData(resolve(this.options.dataDirectory, directory))
       signal.throwIfAborted()
-      await this.#detachRuntime()
+      await this.#detachRuntime(selectedState)
       signal.throwIfAborted()
       const candidateId = randomUUID()
       this.#installCandidate(
@@ -910,7 +915,8 @@ export class TailRoundRuntime {
     }
     return this.#changeCandidate(async signal => {
       const version = randomUUID()
-      if ((await this.#runtime.state()).paused) throw new HostBusyError('请先恢复 NPC。')
+      const selectedState = await this.#runtime.state()
+      if (selectedState.paused) throw new HostBusyError('请先恢复 NPC。')
       if (tail.environment !== (await this.#environment())) throw new TypeError('环境已改变，拒绝切换候选。')
       const current = await this.#runtime.settleRound()
       if (current.headSeq !== tail.headSeq || current.tick !== tail.tick)
@@ -922,7 +928,7 @@ export class TailRoundRuntime {
         throw new TypeError('候选世界已改变，拒绝切换。')
       // Finish the old world's jobs before opening an existing candidate with a fresh task version.
       signal.throwIfAborted()
-      await this.#detachRuntime()
+      await this.#detachRuntime(selectedState)
       signal.throwIfAborted()
       flushTailData(this.dataDirectory)
       const feed = this.#candidateFeed()
