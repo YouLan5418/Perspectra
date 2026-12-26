@@ -17,7 +17,7 @@ export function text(value: WorldJsonValue | undefined): string {
   return value
 }
 export const same = (a: WorldJsonValue, b: WorldJsonValue): boolean =>
-  JSON.stringify(canonicalizeWorldJson(a)) === JSON.stringify(canonicalizeWorldJson(b))
+  Buffer.compare(canonicalizeWorldJson(a), canonicalizeWorldJson(b)) === 0
 export const compareText = (a: string, b: string): number => {
   const left = [...a],
     right = [...b]

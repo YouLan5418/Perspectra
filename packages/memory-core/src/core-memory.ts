@@ -42,7 +42,13 @@ function object(value: WorldJsonValue | undefined): WorldJsonObject {
   return value as WorldJsonObject
 }
 const same = (left: WorldJsonValue, right: WorldJsonValue) =>
-  JSON.stringify(canonicalizeWorldJson(left)) === JSON.stringify(canonicalizeWorldJson(right))
+  Buffer.compare(canonicalizeWorldJson(left), canonicalizeWorldJson(right)) === 0
+
+function freezeArchive(value: WorldJsonValue): void {
+  if (value === null || typeof value !== 'object') return
+  for (const child of Array.isArray(value) ? value : Object.values(value)) freezeArchive(child)
+  Object.freeze(value)
+}
 
 export interface MemoryContextBudget {
   readonly triggerTokens: number
@@ -110,6 +116,7 @@ interface BuildJob {
 export class CoreMemoryAdapter {
   readonly #sourcePrefixes = new Map<string, { through: number; epoch: number; rows: WorldJsonObject[] }>()
   readonly #directory: string
+  readonly #archives = new Map<string, { version: string; data: WorldJsonObject }>()
   readonly #aliases = new Map<string, WorldJsonObject[]>()
   readonly #pending = new Map<string, number>()
   readonly #jobs = new Map<string, BuildJob>()
@@ -195,9 +202,18 @@ export class CoreMemoryAdapter {
   }
   #load(actor: string): WorldJsonObject | undefined {
     const path = this.#path(actor)
-    if (!existsSync(path)) return undefined
-    const cached = JSON.parse(readFileSync(path, 'utf8')) as WorldJsonObject
-    checkArchiveVersion(object(cached))
+    const stat = statSync(path, { bigint: true, throwIfNoEntry: false })
+    if (!stat) {
+      this.#archives.delete(actor)
+      return undefined
+    }
+    // Files are atomically replaced. Include file identity and nanosecond changes
+    // for reinstalls of the same prefix, including replacements from another adapter.
+    const version = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':')
+    const prior = this.#archives.get(actor)
+    const hit = prior?.version === version
+    const cached = hit ? prior.data : object(JSON.parse(readFileSync(path, 'utf8')))
+    if (!hit) checkArchiveVersion(cached)
     // An archive and its index are indivisible. Fall back to the raw authorized
     // tail until the next build rather than delivering a partial summary.
     const status = this.world.sourceStatus?.()
@@ -212,6 +228,10 @@ export class CoreMemoryAdapter {
       this.#validate(cached, this.#snapshot(actor, false), true)
       return undefined
     }
+    if (!hit) freezeArchive(cached)
+    this.#archives.delete(actor)
+    if (this.#archives.size >= 4) this.#archives.delete(this.#archives.keys().next().value!)
+    this.#archives.set(actor, { version, data: cached })
     return cached
   }
 
@@ -351,7 +371,9 @@ export class CoreMemoryAdapter {
     if (!same(archive.sources!, original)) throw new Error('memory source prefix changed')
   }
   archivePrefix(actor: string): number {
-    const cached = this.#load(actor)
+    return this.#prefix(actor, this.#load(actor))
+  }
+  #prefix(actor: string, cached: WorldJsonObject | undefined): number {
     if (!cached) return 0
     const scope = object(object(cached.archive).scope)
     if (
@@ -364,9 +386,9 @@ export class CoreMemoryAdapter {
     return Number(scope.asOfWorldSeq)
   }
   shortTermAfterSeq(actor: string): number {
-    const prefix = this.archivePrefix(actor),
-      cached = this.#load(actor)
+    const cached = this.#load(actor)
     if (!cached) return 0
+    const prefix = this.#prefix(actor, cached)
     // A small overlapping raw tail prevents a manual refresh from clearing all recent experience.
     let tokens = 0,
       afterSeq = prefix
@@ -538,8 +560,10 @@ export class CoreMemoryAdapter {
         tick: snapshot.tick,
         headSeq: snapshot.scope.asOfWorldSeq,
         memoryPrefix: cached ? object(object(cached.archive).scope).asOfWorldSeq : null,
-        request,
-        result: result ?? null,
+        // Keep the identity fallback for older directories and the delivered
+        // evidence. The model trace already holds the original request.
+        request: { context: { character: { characterId: actor }, scene: { people: identity.people } } },
+        result: result ? { delivery: memories, deliveryTrace: result.deliveryTrace } : null,
         status: cached ? 'core' : 'not-yet-consolidated',
       }) + '\n',
     )
@@ -613,7 +637,7 @@ export class CoreMemoryAdapter {
         const cached = this.#load(actor)
         if (!cached) return []
         this.#validate(cached, this.#snapshot(actor))
-        return [[actor, cached]]
+        return [[actor, structuredClone(cached)]]
       }),
     )
   }
@@ -667,6 +691,7 @@ export class CoreMemoryAdapter {
     for (const actor of actors) {
       const cached = archives[actor],
         path = this.#path(actor)
+      this.#archives.delete(actor)
       if (cached === undefined) {
         if (existsSync(path)) unlinkSync(path)
       } else {
@@ -686,6 +711,7 @@ export class CoreMemoryAdapter {
   }
   async close(): Promise<void> {
     this.#sourcePrefixes.clear()
+    this.#archives.clear()
     this.#closed = true
     this.cancelBackground()
     this.releaseInstallation()
@@ -726,7 +752,7 @@ export class CoreMemoryAdapter {
       cached = this.#load(actor)
     if (cached) this.#validate(cached, current)
     const prefix = cutoff ?? Number(current.scope.asOfWorldSeq)
-    if (prefix <= this.archivePrefix(actor)) return
+    if (prefix <= this.#prefix(actor, cached)) return
     if (!Number.isSafeInteger(prefix) || prefix > Number(current.scope.asOfWorldSeq))
       throw new Error('invalid compaction prefix')
     const key = actor + ':' + prefix
@@ -818,7 +844,7 @@ export class CoreMemoryAdapter {
             throw new Error('memory build did not cover the requested prefix')
           signal.throwIfAborted()
           const installed = this.#load(job.actor),
-            installedPrefix = this.archivePrefix(job.actor)
+            installedPrefix = this.#prefix(job.actor, installed)
           if (installedPrefix >= job.prefix) {
             this.#counts.discarded++
             return 'discarded'
@@ -836,6 +862,7 @@ export class CoreMemoryAdapter {
             }),
           )
           renameSync(path + '.tmp', path)
+          this.#archives.delete(job.actor)
           this.#counts.completed++
           return 'installed'
         })
