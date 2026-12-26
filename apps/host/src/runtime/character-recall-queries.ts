@@ -46,8 +46,10 @@ function extractText(value: WorldJsonValue): string {
   if (!isJsonObject(value)) return ''
   const speech = isJsonObject(value.speech) ? value.speech : undefined
   if (speech) {
-    if (typeof speech.text === 'string' && speech.text.trim()) return speech.text.trim()
-    if (typeof speech.narration === 'string' && speech.narration.trim()) return speech.narration.trim()
+    // Match the player's publication order, including legacy records with only one field.
+    const narration = typeof speech.narration === 'string' ? speech.narration.trim() : ''
+    const dialogue = typeof speech.text === 'string' ? speech.text.trim() : ''
+    if (narration || dialogue) return [narration, dialogue].filter(Boolean).join(' ')
     if (Array.isArray(speech.segments)) {
       return speech.segments
         .map(seg => (isJsonObject(seg) && typeof seg.text === 'string' ? seg.text.trim() : ''))
