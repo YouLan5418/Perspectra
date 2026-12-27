@@ -104,6 +104,8 @@ corepack pnpm@11.7.0 experience:web `
 
 打开「规则与玩法 → [工程能力](docs/current/guides/world-workbench.md#查询工程能力)」，可以按来源查找活动、操作和状态，查看版本和直接依赖，并跳转到对应配置页。命令行用 `worldpack editor capabilities <源包目录>` 查询同一份目录。运行时仍需按角色和世界状态裁定操作。
 
+「工程能力」里的[核对报告](docs/current/guides/world-workbench.md#核对覆盖和升级兼容性)会列出漏登记的能力。用 `worldpack catalog coverage` 核对引擎内置声明，升级前后可保存目录快照并比较。运行中的世界可从创作者检查器查看实际装配与玩家候选。
+
 外部创作助手可以直接调用 `worldpack editor assistant-capabilities <源包目录> --query 积分`，也可加 `--activity <活动键>` 限定范围。命令返回[精简的查询结果](docs/current/guides/world-workbench.md#让外部助手从命令行查询)，无需启动模型。
 
 在「规则与玩法 → [插件配置](docs/current/guides/world-workbench.md#编辑已选插件的配置)」查看当前作品可编辑的插件。纸牌可以直接选参与角色、调整决策方式和竞价奖励。其他提供配置声明的玩法共用字段表单，也可以编辑完整 JSON。

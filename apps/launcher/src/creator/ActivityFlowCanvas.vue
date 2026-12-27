@@ -2,8 +2,7 @@
 import StudioSplitter from './StudioSplitter.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { Plus, Network } from '@lucide/vue'
-import { rulingTargets } from '@perspectra/world-pack/editor-fields'
-import { handoffTargets } from '@perspectra/host/editor/activity-references'
+import { handoffTargets, nodeDefinitions } from '@perspectra/host/editor/activity-references'
 import type { EditorGraphV2 } from '../../../host/src/editor/activity-graph.ts'
 import type { EditorProject } from '../../../host/src/editor/project.ts'
 import type { playActivity } from '../../../host/src/editor/export.ts'
@@ -13,11 +12,10 @@ import {
   coordinate,
   curve,
   entryLabel,
-  kinds,
   nodeWidth,
   phaseTitle,
   outputs,
-  uniqueId,
+  createFlowNode,
   type FlowNode,
   type Point,
 } from './activity-flow-model.ts'
@@ -134,24 +132,7 @@ function link(e: PointerEvent, id: string, port: string) {
 }
 function add(kind: FlowNode['kind']) {
   const graph = props.graph
-  const base = { id: uniqueId(kind, [...graph.nodes, ...(graph.layout ?? [])]), title: '新' + kinds[kind] }
-  let n: FlowNode
-  if (kind === 'stage') n = { ...base, kind, description: '', ports: [] }
-  else if (kind === 'ruling') {
-    const v = rulingTargets(props.project.rules.variables, graph.variables ?? [], graph.key).find(
-      v => v.type === 'number',
-    )
-    n = {
-      ...base,
-      kind,
-      ruling: {
-        kind: 'cost',
-        target: { kind: v?.kind ?? 'local', ref: v?.key ?? '' },
-        amount: 1,
-        rejectReason: '数值不足。',
-      },
-    }
-  } else n = { ...base, kind, description: '' }
+  const n = createFlowNode(graph, kind, props.project.rules.variables)
   const p = viewport.value!.middle()
   const pos = { x: coordinate(p.x - nodeWidth / 2), y: coordinate(p.y - 55) }
   while (
@@ -215,7 +196,15 @@ defineExpose({ focus, revealSelection, dragging: computed(() => !!moving.value |
   <div class="canvas-layout">
     <section class="canvas-column">
       <div v-if="!simulating" class="strip">
-        <button v-for="(name, kind) in kinds" :key="kind" @click="add(kind)"><Plus />{{ name }}</button>
+        <button
+          v-for="(node, kind) in nodeDefinitions"
+          :key="kind"
+          :title="node.description"
+          :disabled="kind === 'auto' && graph.nodes.filter(n => n.kind === 'auto').length >= 32"
+          @click="add(kind)"
+        >
+          <Plus />{{ node.title }}
+        </button>
         <button @click="tidy"><Network />自动整理</button>
       </div>
       <div v-else class="strip">
@@ -254,7 +243,9 @@ defineExpose({ focus, revealSelection, dragging: computed(() => !!moving.value |
           @pointerdown.stop="!simulating && choose(n.id)"
         >
           <header @pointerdown.stop="move($event, n.id)">
-            <i class="pin input" /><small>{{ n.id === graph.entryStageId ? '入口' : kinds[n.kind] }}</small
+            <i class="pin input" /><small>{{
+              n.id === graph.entryStageId ? '入口' : nodeDefinitions[n.kind].title
+            }}</small
             ><b>{{ n.title }}</b>
           </header>
           <button

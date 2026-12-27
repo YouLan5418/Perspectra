@@ -42,6 +42,11 @@ const dtos = [
   'apps/launcher/src/core-types.ts',
   'apps/host/src/model-connections.ts',
   'apps/host/src/host-plugin-settings.ts',
+  'apps/host/src/authoring-registry.ts',
+  'apps/host/src/authoring-report.ts',
+  'apps/host/src/gameplay-declarations.ts',
+  'apps/host/src/plugin-views.ts',
+  'apps/host/src/runtime/creator-capabilities.ts',
   'apps/host/src/play-settings.ts',
   'apps/host/src/simulation/acceptance.ts',
   'apps/host/src/simulation/scenario.ts',
@@ -270,6 +275,7 @@ async function ops(rows, desktop) {
       if (switches[0].has(op) || op === 'interaction-preview') form.push('<源目录>')
       if (switches[1].has(op) || ['activity-page-preview', 'rpg-preview'].includes(op))
         form.push('<源目录> <request.json>')
+      if (op === 'capabilities') form = ['<源目录> [完整能力标识]']
       if (op === 'export') form = ['<源目录> <新目录>']
       if (form.length)
         manual.push('CLI　' + form.map(args => code('worldpack editor ' + op + ' ' + args)).join(' 或 ') + '。')
@@ -297,9 +303,14 @@ manual.push(
 await ops(desktopOps, true)
 section('catalog', '9 · 创作能力、版本和运行配置')
 manual.push(
-  '以下是随包 CLI 实际返回的版本和创作能力详情。目录返回 coverage=partial，收录的是带机器可读描述的能力；完整原生接口请查类型附录。',
+  '以下版本和内置声明由随包工具生成。附带配置示例的功能另列详情。要查看作品选用的内容，请在工程中运行 `editor capability-docs`。',
 )
 manual.push(fence('json', JSON.stringify(version, null, 2)))
+const inventory = run('catalog', 'coverage')
+if (inventory.missing.length || inventory.issues.length || inventory.total !== inventory.matched)
+  throw Error('Incomplete bundled capability inventory')
+manual.push(run('catalog', 'docs').markdown)
+manual.push('### 创作配置示例', '以下示例取自 `catalog list`。它只收录带完整配置范例的功能。')
 const catalog = run('catalog', 'list')
 for (const item of catalog.capabilities) {
   manual.push('### ' + item.title + ' · ' + code(item.id), item.summary)
@@ -414,7 +425,8 @@ console.log(
     workbenchExtra: 5,
     launcherDispatcher: desktopOps.length,
     launcherNativeExtra: 7,
-    capabilities: catalog.capabilities.length,
+    capabilities: inventory.total,
+    recipes: catalog.capabilities.length,
     declarationFiles: seen.size,
     bytes: Buffer.byteLength(doc),
   }),

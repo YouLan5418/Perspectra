@@ -131,10 +131,13 @@ $view.status
 | `test <源目录> [--plugins <设置.json>]` | 编译并适配；`assertionsExecuted` 为 0。需要实际断言时用 `simulate` 或 `accept`。 |
 | `activate <worldpack.json> --data-dir <数据目录>` | 初始化本地世界、会话、记忆数据库并返回地址及路径。该命令不启动游戏进程。 |
 | `preset validate <文件> [--pack]` | 默认检查原生预设交换文件，加 `--pack` 则检查裸 `RolePreset`。返回 `mode` 及条目名称、节点数、文本规则数。上限 100 万字符。 |
-| `catalog definitions` | 列出本构建内置的插件和创作功能声明，包括版本、来源和直接依赖。查询不打开工程。 |
+| `catalog definitions` | 列出本构建的内置声明、版本、来源、直接依赖与覆盖报告，查询不打开工程。 |
+| `catalog coverage`、`editor capability-report <源目录>` | 核对来源清单、登记条数、分类与缺项。登记异常或缺项时仍向标准输出写报告，退出码为 2。 |
+| `catalog docs`、`editor capability-docs <源目录>` | 从当前目录生成手册，返回 JSON 的 `markdown` 字段。 |
+| `catalog check <引擎基线.json>`、`editor capability-check <源目录> <工程基线.json>` | 用之前保存的完整 `catalog definitions` 或同一作品的 `editor capabilities` 结果核对。声明不兼容返回 2，仅需复核或兼容返回 0。仍需验证实际读档与玩法。 |
 | `editor assistant-capabilities <源目录> [--query <关键词>] [--activity <活动键>] [--plugins <设置文件>]` | 供外部助手查询的只读摘要。返回最多 32 项、4 KiB 的条目，包含可复查的完整标识。未匹配时返回空列表，读取失败时退出码为 1。 |
 | `editor capabilities <源目录> [完整标识] [--plugins <设置文件>]` | 查询工程收录的插件、功能、活动、状态和操作。可追加返回的完整标识查询单项。草稿有独立来源，查询不授予执行权限。 |
-| `catalog list`、`catalog detail <id>` | 前者列本构建收录的创作能力，后者返回该能力的字段、约束与示例。此目录只描述构建定义，实际可用性取决于作品选择和宿主。 |
+| `catalog list`、`catalog detail <id>` | 前者列本构建带配置示例的创作功能，后者返回该能力的字段、约束与示例。此目录只描述构建定义，实际可用性取决于作品选择和宿主。 |
 | `simulate <源目录> <scenario.json>` | 用脚本化模型在宿主运行断言，返回结果和耗时；成功 0，断言未通过 2，输入错误 1。场景结构见类型附录。 |
 | `accept <导出目录> <manifest.json> [--only <case-id> …]` | 逐项执行验收；0 为选定检查通过，1 为输入或宿主错误，2 为验收失败。仅完整运行可判定交付通过。 |
 | `excerpt <启动器数据目录> <实例ID> --out <新.md或.json> [--rounds <N> 或 --from-node <ID>] [--perspective player 或 world]` | 从已提交故事导出摘录。两种截取起点互斥。区分玩家可见与世界视角；`excerpt --help` 返回参数说明。 |
@@ -224,7 +227,7 @@ export default function apply(ctx, config) {}
 
 对应清单示例 `{"id":"example-api","name":"API 示例","version":"1.0.0","services":[]}`。插件在获得的 Cordis Context 上访问 `frontendServices, capabilities, playerFeed, knowledge, status, activities, communication, autonomy, pacing, dice, scheduler, characterLoop, memory, llm, decisions, rules, worldEvents, content`。每个服务的注册参数、回调、返回值和相关数据形状见 `@perspectra/sdk` 附录。`@perspectra/sdk/contracts` 另含事件、行动、呈现、观察和世界数据契约。类型中的 `readonly` 表示只读；`?` 表示可省略；`null` 与缺省须按各字段声明区分。
 
-游戏包使用 `worldpack.source.json` 显式选择玩法、脚本与内容。源格式 `worldpack-source/v5`，编译产物 `worldpack/v5`；完整字段见 `WorldPackSourceManifestV5` 及引用的记录类型。包内玩法脚本与安装在 Host 的原生插件入口不同。创作者应从能力目录的定义、作用范围、读写字段和示例选取实际所需的能力。权威状态变化需经过行动、规则和事件提交；对白文本不能直接写数据库。`--plugins` 仅用于 CLI 的 validate/compile/test，运行中的宿主从 `PERSPECTRA_HOST_PLUGINS` 获取已启用插件设置。另见随包 `skills/perspectra-creator/references/` 中的创作流程和脚本示例。
+游戏包使用 `worldpack.source.json` 显式选择玩法、脚本与内容。源格式 `worldpack-source/v5`，编译产物 `worldpack/v5`；完整字段见 `WorldPackSourceManifestV5` 及引用的记录类型。包内玩法脚本与安装在 Host 的原生插件入口不同。创作者应从能力目录的定义、作用范围、读写字段和示例选取实际所需的能力。权威状态变化需经过行动、规则和事件提交；对白文本不能直接写数据库。`--plugins` 可作为 validate、compile、test 和 editor 的末尾选项，运行中的宿主从 `PERSPECTRA_HOST_PLUGINS` 获取已启用插件设置。另见随包 `skills/perspectra-creator/references/` 中的创作流程和脚本示例。
 
 ### 包内玩法定义、静态活动页和预设格式
 

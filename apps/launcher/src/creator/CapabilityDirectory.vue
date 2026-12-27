@@ -24,7 +24,12 @@ const {
   plugins,
   activities,
   provider,
+  details,
+  reason,
   destination,
+  destinationId,
+  categories,
+  toggleKind,
   clearFilters,
   reload,
   cancel,
@@ -48,12 +53,56 @@ onBeforeUnmount(cancel)
     </div>
     <template v-if="book">
       <p v-for="warning in book.warnings" :key="warning" role="alert">{{ warning }}</p>
+      <details v-if="book.coverage || book.dataVersions?.length" class="report">
+        <summary>
+          <strong>核对报告</strong>
+          <template v-if="book.coverage">
+            <span>已登记 {{ book.coverage.total }} 项</span>
+            <span>清单已覆盖 {{ book.coverage.matched }} / {{ book.coverage.expected }} 项</span>
+            <span v-if="book.coverage.missing.length" class="warning">缺少 {{ book.coverage.missing.length }} 项</span>
+            <span v-if="book.coverage.issues.length" class="warning">{{ book.coverage.issues.length }} 个问题</span>
+          </template>
+          <span v-if="book.dataVersions?.length">数据版本 {{ book.dataVersions.length }} 组</span>
+        </summary>
+        <div class="report-body">
+          <template v-if="book.coverage">
+            <p class="note">
+              已登记数包含本工程的全部声明。覆盖数只计算核对清单中已登记的标识。报告中的数量不随筛选变化。
+            </p>
+            <ul v-if="book.coverage.missing.length || book.coverage.issues.length" class="warning">
+              <li v-for="id in book.coverage.missing" :key="id">
+                缺少声明 · <code>{{ id }}</code>
+              </li>
+              <li v-for="issue in book.coverage.issues" :key="issue">{{ issue }}</li>
+            </ul>
+            <div v-if="categories.length" class="categories" role="group" aria-label="按类别筛选">
+              <button
+                v-for="item in categories"
+                :key="item.key"
+                type="button"
+                :aria-pressed="kind === item.key"
+                @click="toggleKind(item.key)"
+              >
+                {{ item.title }} · {{ item.count }}
+              </button>
+            </div>
+          </template>
+          <div v-if="book.dataVersions?.length">
+            <strong>工程数据版本</strong>
+            <div class="versions" v-for="record in book.dataVersions" :key="record.id">
+              <code>{{ record.id }}</code>
+              <span>当前版本 {{ record.version }}</span>
+              <span>支持版本 {{ record.supported.join('、') || '未声明' }}</span>
+            </div>
+          </div>
+        </div>
+      </details>
       <div class="filters">
         <label class="search"
           ><Search /><input
             v-model="query"
             type="search"
-            placeholder="搜索名称、标识、插件或所属活动"
+            placeholder="搜索名称、标识、字段或使用场景"
             aria-label="搜索工程能力"
         /></label>
         <select v-model="kind" aria-label="能力类别">
@@ -65,7 +114,7 @@ onBeforeUnmount(cancel)
           <option v-for="(title, key) in sourceLabels" :key="key" :value="key">{{ title }}</option>
         </select>
         <button v-if="query || kind || source" type="button" @click="clearFilters">清除筛选</button>
-        <small role="status">{{ matches.length }} / {{ book.entries.length }} 项</small>
+        <small role="status">显示 {{ matches.length }} / {{ book.entries.length }} 项声明</small>
       </div>
       <p v-if="!book.entries.length">当前工程没有可显示的能力声明。</p>
       <p v-else-if="!current">没有匹配的能力，试试更换关键词或清除筛选。</p>
@@ -112,6 +161,10 @@ onBeforeUnmount(cancel)
               <dt>状态归属</dt>
               <dd>{{ current.owner === 'character' ? '角色' : '公共' }}</dd>
             </template>
+            <template v-for="field in details" :key="field.label">
+              <dt>{{ field.label }}</dt>
+              <dd>{{ field.text }}</dd>
+            </template>
             <dt>依赖插件</dt>
             <dd>
               <span v-if="!current.dependencies.length">无声明</span>
@@ -120,15 +173,21 @@ onBeforeUnmount(cancel)
               </div>
             </dd>
           </dl>
-          <p v-if="provider?.reason" class="note">无法在「插件配置」中修改。{{ provider.reason }}</p>
+          <details v-if="current.signature">
+            <summary>字段与参数约束指纹</summary>
+            <code>{{ current.signature }}</code>
+          </details>
+          <p v-if="reason" class="note">无法在「插件配置」中修改。{{ reason }}</p>
+          <p v-else-if="current.route === 'capabilities'" class="note">你正在查看此页面。</p>
           <button
             v-else-if="destination"
             type="button"
             class="primary"
-            @click="emit('open', destination, destination === 'plugins' ? provider?.key : undefined)"
+            @click="emit('open', destination, destinationId)"
           >
             打开{{ capabilityDestinations[destination] }}
           </button>
+          <p v-else class="note">此声明未提供可打开的编辑入口。</p>
         </article>
       </div>
     </template>
@@ -163,7 +222,39 @@ h3 {
 .category {
   color: var(--work-muted);
 }
-.filters {
+.report {
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--work-line);
+  border-radius: 4px;
+  background: var(--bar);
+}
+.report summary span {
+  display: inline-block;
+  margin-left: 1rem;
+}
+.report-body {
+  display: grid;
+  gap: 0.55rem;
+  margin-top: 0.55rem;
+  max-height: 32dvh;
+  overflow: auto;
+  padding: 3px;
+}
+.report-body ul {
+  padding-left: 1.25rem;
+}
+.categories,
+.versions {
+  display: flex;
+  gap: 0.35rem;
+}
+.versions {
+  column-gap: 1.1rem;
+  padding-top: 0.25rem;
+}
+.filters,
+.categories,
+.versions {
   flex-wrap: wrap;
 }
 .filters select {
@@ -193,7 +284,7 @@ h3 {
 .listing button {
   flex: none;
   display: grid;
-  grid-template-columns: 4.3em minmax(0, 1fr);
+  grid-template-columns: 6.1em minmax(0, 1fr);
   gap: 0.1rem 0.35rem;
   text-align: left;
 }

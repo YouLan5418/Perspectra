@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import StudioSplitter from './StudioSplitter.vue'
+import { audiences, destinations, interactionEffects } from '@perspectra/host/editor/activity-references'
 import { computed, ref } from 'vue'
 import type { InteractionsDraft } from '../../../host/src/editor/interaction-compiler.ts'
 import type { EditorProject } from '../../../host/src/editor/project.ts'
@@ -188,7 +189,7 @@ const value = (e: Event) => (e.target as HTMLInputElement).value
         </details>
         <details open>
           <summary>出现条件</summary>
-          <ConditionBuilder v-model="action.when" :variables="variables" :project="project" />
+          <ConditionBuilder context="interaction" v-model="action.when" :variables="variables" :project="project" />
         </details>
         <details open>
           <summary>执行效果</summary>
@@ -199,45 +200,65 @@ const value = (e: Event) => (e.target as HTMLInputElement).value
                 :value="effect.kind"
                 @change="setEffect(i, value($event) as Effect['kind'])"
               >
-                <option value="set-world-var" :disabled="!variables.length">公共变量赋值</option>
-                <option value="emit-observation">发送观察</option>
-                <option value="transfer-item" :disabled="!project.items.length">移动物品</option>
+                <option
+                  v-for="(definition, key) in interactionEffects"
+                  :key="key"
+                  :value="key"
+                  :disabled="
+                    (key === 'set-world-var' && !variables.length) || (key === 'transfer-item' && !project.items.length)
+                  "
+                >
+                  {{ definition.title }}
+                </option>
               </select>
               <button @click="action.effects.splice(i, 1)">移除</button>
             </div>
-            <template v-if="effect.kind === 'set-world-var'">
-              <label
+            <template v-for="field in interactionEffects[effect.kind].fields" :key="field">
+              <label v-if="field === 'ref' && 'ref' in effect"
                 >变量<select :value="effect.ref" @change="setEffect(i, 'set-world-var', value($event))">
+                  <option v-if="!variables.some(v => v.key === effect.ref)" :value="effect.ref" disabled>
+                    失效 · {{ effect.ref }}
+                  </option>
                   <option v-for="v in variables" :key="v.key" :value="v.key">{{ v.label }}</option>
                 </select></label
               >
-              <label v-if="variables.some(v => v.key === effect.ref)"
+              <label v-if="field === 'value' && 'value' in effect && variables.some(v => v.key === effect.ref)"
                 >写入值<ScalarField :definition="variables.find(v => v.key === effect.ref)!" v-model="effect.value"
               /></label>
-            </template>
-            <template v-else-if="effect.kind === 'emit-observation'"
-              ><label
+              <label v-if="field === 'audience' && 'audience' in effect"
                 >受众<select v-model="effect.audience">
-                  <option value="self">仅自己</option>
-                  <option value="scene">同场角色</option>
+                  <option v-for="(label, key) in audiences" :key="key" :value="key">{{ label }}</option>
                 </select></label
-              ><label>观察内容<textarea v-model="effect.text" maxlength="2000" /></label>
-              <small>写入所选角色的感知记录。玩家舞台可能只显示操作完成，请用离线试玩核对。</small>
-            </template>
-            <template v-else
-              ><label
+              >
+              <label v-if="field === 'text' && 'text' in effect"
+                >观察内容<textarea v-model="effect.text" maxlength="2000" />
+              </label>
+              <label v-if="field === 'entityId' && 'entityId' in effect"
                 >物品<select v-model="effect.entityId">
+                  <option
+                    v-if="!project.items.some(item => item.id === effect.entityId)"
+                    :value="effect.entityId"
+                    disabled
+                  >
+                    失效 · {{ effect.entityId }}
+                  </option>
                   <option v-for="item in project.items" :key="item.id" :value="item.id">{{ item.name }}</option>
                 </select></label
               >
-              <label
+              <label v-if="field === 'to' && 'to' in effect"
                 >去向<select v-model="effect.to">
-                  <option value="self">自己</option>
-                  <option value="target" :disabled="action.targetKind !== 'scene-character'">目标角色</option>
-                  <option value="ground">地面</option>
+                  <option
+                    v-for="(label, key) in destinations"
+                    :key="key"
+                    :value="key"
+                    :disabled="key === 'target' && action.targetKind !== 'scene-character'"
+                  >
+                    {{ label }}
+                  </option>
                 </select></label
-              ></template
-            >
+              >
+            </template>
+            <small>{{ interactionEffects[effect.kind].description }}</small>
           </div>
           <button @click="setEffect(action.effects.length, 'emit-observation')">添加效果</button>
         </details></template
@@ -270,7 +291,12 @@ const value = (e: Event) => (e.target as HTMLInputElement).value
         </details>
         <details open>
           <summary>通行条件</summary>
-          <ConditionBuilder v-model="lock.condition" :variables="variables" :project="project" /></details
+          <ConditionBuilder
+            context="travelLock"
+            v-model="lock.condition"
+            :variables="variables"
+            :project="project"
+          /></details
       ></template>
       <VariableFields v-else-if="draft.variables?.[index]" v-model="draft.variables[index]!" />
       <button v-if="rows.length" @click="remove">删除{{ tabs[tab] }}</button>

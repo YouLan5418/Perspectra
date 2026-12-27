@@ -10,6 +10,7 @@ import {
   requestStatus,
 } from './format.ts'
 import { useCreatorStore } from './store.ts'
+import RuntimeCapabilities from './RuntimeCapabilities.vue'
 
 const store = useCreatorStore()
 const recent = computed(() =>
@@ -54,6 +55,10 @@ const publicStatuses = computed(() => Object.entries(asRecord(store.world?.statu
         >
       </div>
       <p v-if="!store.characters.length" class="cr-muted">尚未读取角色。</p>
+    </section>
+
+    <section v-if="store.world?.runtimeCapabilities?.length && !store.pollError && !store.error" class="cr-section">
+      <RuntimeCapabilities :entries="store.world.runtimeCapabilities" />
     </section>
 
     <section class="cr-section">

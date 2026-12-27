@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { assignmentDefinitions, rulings } from '@perspectra/host/editor/activity-references'
 import { computed, ref } from 'vue'
 import { acceptsVariableValue, rulingTargets, type Scalar } from '@perspectra/world-pack/editor-fields'
 import type { EditorChoice, EditorGraph } from '../../../host/src/editor/activity-graph.ts'
@@ -83,7 +84,7 @@ function parameter(key: string, value: Scalar) {
         @change="choose(($event.target as HTMLSelectElement).value)"
       >
         <option v-if="!required" value="">直接执行结果</option>
-        <option value="cost" :disabled="!targets.some(v => v.type === 'number')">消耗数值</option>
+        <option value="cost" :disabled="!targets.some(v => v.type === 'number')">{{ rulings.cost.title }}</option>
         <option v-if="rule?.kind === 'script' && !script" :value="selected">失效的脚本 · {{ rule.script }}</option>
         <option
           v-for="s in scripts"
@@ -95,6 +96,7 @@ function parameter(key: string, value: Scalar) {
         </option>
       </select></label
     >
+    <small v-if="rule">{{ rulings[rule.kind].description }}</small>
     <small v-if="!targets.length">先在活动或世界变量表中声明可读写的变量，即可绑定裁定。</small>
     <template v-if="rule"
       ><label
@@ -108,7 +110,7 @@ function parameter(key: string, value: Scalar) {
             失效的引用 · {{ targetKey }}
           </option>
           <option v-for="v in options" :key="v.kind + '/' + v.key" :value="v.kind + '/' + v.key">
-            {{ v.kind === 'world' ? '世界' : '本活动' }} · {{ v.label }}
+            {{ assignmentDefinitions[v.kind].scope }} · {{ v.label }}
           </option>
         </select></label
       >

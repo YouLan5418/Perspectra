@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import type { PluginConfigBook } from '../../../host/src/editor/plugin-config.ts'
+import PluginEditorView from './PluginEditorView.vue'
 import ModeConfigFields from './ModeConfigFields.vue'
 import { usePackPlugins } from './pack-plugins.ts'
 
@@ -25,6 +26,15 @@ const {
 } = usePackPlugins(props.packId, props.initialPlugin)
 const unconfigured = computed(() => Object.entries(book.value?.unavailable ?? {}))
 const discard = ref(false)
+const panel = ref(true)
+watch(
+  () => entry.value?.id,
+  () => (panel.value = true),
+)
+function chooseForm(special: boolean) {
+  panel.value = special
+  source.value = false
+}
 watch(text, () => (discard.value = false))
 defineExpose({ dirty, flush })
 onMounted(reload)
@@ -77,17 +87,41 @@ onMounted(reload)
           <small>{{ entry.id }} · {{ entry.path }}</small>
         </div>
         <div class="row">
-          <button :disabled="source && !canUseForm" :aria-pressed="!source" @click="source = false">字段表单</button>
+          <button
+            v-if="entry.editorView"
+            :disabled="source && !canUseForm"
+            :aria-pressed="!source && panel"
+            @click="chooseForm(true)"
+          >
+            专用面板
+          </button>
+          <button
+            :disabled="source && !canUseForm"
+            :aria-pressed="!source && (!entry.editorView || !panel)"
+            @click="chooseForm(false)"
+          >
+            字段表单
+          </button>
           <button :aria-pressed="source" @click="source = true">完整 JSON</button>
           <button class="primary" :disabled="!dirty || !value" @click="save">保存插件配置</button>
           <span v-if="dirty">有未保存修改</span>
         </div>
         <small>切换插件或离开本页时自动保存并校验。已有存档不会随配置改写。</small>
+        <p v-for="message in entry.viewWarnings" :key="message" role="alert">{{ message }}</p>
         <template v-if="source">
           <p v-if="!value" role="alert">请填写有效的 JSON 对象。</p>
           <p v-else-if="!canUseForm">当前结构无法用表单完整表示，请直接编辑 JSON。</p>
           <textarea aria-label="插件配置 JSON" spellcheck="false" v-model="text" :aria-invalid="!value" rows="18" />
         </template>
+        <PluginEditorView
+          v-else-if="entry.editorView && panel"
+          :key="entry.id"
+          :view="entry.editorView"
+          :records="{ ...book, hints: entry.hints }"
+          :schema="entry.schema"
+          :config="value"
+          @change="v => (text = JSON.stringify(v, null, 2))"
+        />
         <ModeConfigFields
           v-else
           :key="entry.id"

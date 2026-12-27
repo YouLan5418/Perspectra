@@ -127,23 +127,7 @@ type WorkSection =
   | 'autonomy'
   | 'stage'
   | 'setup'
-const sectionLabels: Record<WorkSection, string> = {
-  ...sections,
-  ...capabilityDestinations,
-  capabilities: '工程能力',
-  map: '空间沙盘',
-  overview: '作品总览',
-  flow: '流程地图',
-  tests: '自动化测试',
-  setup: '世界与角色开局',
-  activity: '活动画布',
-  interactions: '日常交互',
-  scripts: '规则脚本',
-  knowledge: '知识库',
-  presets: '文风与模型预设',
-  stage: '舞台与美术',
-  pages: '活动专属页面',
-}
+const sectionLabels: Record<WorkSection, string> = capabilityDestinations
 const tabs = [
   { title: '作品总览', main: 'overview', icon: PanelsTopLeft, entries: ['overview'] },
   { title: '流程地图', main: 'flow', icon: Route, entries: ['flow'] },

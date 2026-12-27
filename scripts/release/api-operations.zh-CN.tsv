@@ -1,3 +1,6 @@
+capabilities	读取工程能力、覆盖报告或指定标识的详情
+plugin-configs	读取已选插件、配置表单和专用编辑面板
+plugin-config-save	校验并保存选定插件的配置
 tests-book	读取作品的场景测试清单
 tests-save	保存场景测试
 tests-delete	删除选定的场景测试

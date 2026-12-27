@@ -38,6 +38,7 @@ Perspectra 是以角色为中心的 AI 原生游戏引擎，核心能力与可�
 | 游戏页面怎样获授权 | [前端授权](../frontend-authorization.md) |
 | 怎样切换聊天视图与 Galgame 舞台，阅读对白和参与活动 | [官方玩家前端](../frontend-stage.md) |
 | 启动器怎样选择 Cordis 宿主插件、注册语音与 BGM 服务 | [宿主插件](../host-plugins.md)、[插件制作指南](../guides/host-plugin-authoring.md) |
+| 如何核对内置声明、工程快照与已挂载的运行能力 | [定义来源](../../../apps/host/src/authoring-builtins.ts)、[检查与文档](../../../apps/host/src/authoring-report.ts)、[运行投影](../../../apps/host/src/runtime/creator-capabilities.ts) |
 | 编辑器和创作工具如何发现同一工程的可用声明 | [创作能力注册中心](../../../apps/host/src/authoring-registry.ts)、[工程装配](../../../apps/host/src/editor/capability-content.ts)、[查询说明](../guides/world-workbench.md#查询工程能力) |
 | 第三方插件能替换哪些模块，世界包怎样依赖插件 | [插件能替换什么](../guides/plugin-seams.md) |
 | 创作者用前端插件能做到什么、还缺什么 | [前端表现插件的能力边界](../../archive/studies/frontend-plugin-capability-boundary.md) |

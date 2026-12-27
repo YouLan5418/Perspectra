@@ -26,7 +26,7 @@ description: 把构想、角色卡或大纲做成可试玩的 Perspectra v5 世�
 
 创作只需要能写文件。运行 skill 中的 .mjs 工具可用系统 Node 或程序内 runtime/node.exe。需要校验时，使用目标程序的 worldpack.cmd，先看 --version、--help；编辑器命令另查 editor --help。目标源格式为 worldpack-source/v5，编译制品为 worldpack/v5。多个程序可能共用版本号，按实际可用命令和运行结果交付。只有 skill 时可完成源包，注明尚缺哪些运行验证。
 
-目标构建的 `--help` 提供 `catalog` 时，先用 `worldpack.cmd catalog list` 找能力，再用 `catalog detail <id>` 查提供者版本、配置字段、依赖、示例和验证命令。示例清单片段合并到原包，按本包稳定 ID 补齐所列条件。目录只覆盖部分随构建提供的定义；包内候选按详情里的 `editor` 查询，并在正式导出目录验证。旧构建没有目录或查不到 ID 时，按本版帮助、随包参考和实际运行记录支持范围，未经核对的能力记为待确认。
+目标构建的 `--help` 提供 `catalog` 时，先用 `worldpack.cmd catalog definitions` 查内置声明，用 `worldpack.cmd catalog list` 找配置示例，再用 `catalog detail <id>` 查提供者版本、配置字段、依赖、示例和验证命令。示例清单片段合并到原包，按本包稳定 ID 补齐所列条件。示例只覆盖部分内置定义。包内候选按详情里的 `editor` 查询，并在正式导出目录验证。旧构建没有目录或查不到 ID 时，按本版帮助、随包参考和实际运行记录支持范围，未经核对的能力记为待确认。
 
 ## 创作或修改
 
@@ -57,6 +57,8 @@ description: 把构想、角色卡或大纲做成可试玩的 Perspectra v5 世�
 已有工程时优先调用 `worldpack editor assistant-capabilities <包目录> [--query <关键词>] [--activity <活动键>]`。使用返回的完整标识查单项详情，结果不完整时缩小范围。第三方插件需要在命令末尾添加 `--plugins <本机设置.json>`。命令失败时不要复用上次结果，不要把本机设置送给模型。
 
 目标构建支持时，用 `worldpack catalog definitions` 查看内置插件和功能。打开作品后改用「规则与玩法 → 工程能力」或 `worldpack editor capabilities <包目录>` 核对已选插件、状态归属和活动操作。单项查询追加返回的完整标识。草稿需要导出推演，当前角色能否执行要查当时的候选和裁定。
+
+升级前保存完整目录快照。使用 `worldpack catalog check <引擎基线.json>` 或 `worldpack editor capability-check <包目录> <工程基线.json>` 核对声明和历史数据版本。用 `catalog coverage`、`editor capability-report <包目录>` 查缺项。退出码 2 代表报告发现问题，复核项另看 `review`。需要手册时取 `catalog docs`、`editor capability-docs <包目录>` 返回的 `markdown`。运行时提供方和玩家候选从创作者检查器「世界 → 运行能力」核对。
 
 用「规则与玩法 → 插件配置」或 `worldpack editor plugin-configs <包目录>` 确认本工程可修改的条目和专页。编辑已授权插件、保留扩展字段和处理冲突见[玩法插件说明](references/gameplay-plugins.md#用工作台编辑插件配置)。
 

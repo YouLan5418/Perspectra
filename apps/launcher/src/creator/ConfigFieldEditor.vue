@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import type { PluginEditorField } from '../../../host/src/plugin-views.ts'
+import { computed, ref, watch, useId } from 'vue'
 import {
   configObject,
   configAt,
@@ -31,7 +32,9 @@ const props = defineProps<{
   config: ConfigObject
   records: ConfigRecords
   uniqueItems?: boolean | undefined
+  control?: PluginEditorField['control']
 }>()
+const controlId = useId()
 const emit = defineEmits<{ change: [value: ConfigValue] }>()
 function fieldLabel(key: string) {
   const choices = fieldHint(props.records, props.path)?.choices
@@ -339,6 +342,23 @@ const inputs = computed(() => ({ mode: props.mode, records: props.records, confi
     </template>
     <span v-else-if="field.type === 'null'">空值</span>
     <span v-else-if="field.const !== undefined">{{ fieldLabel(String(field.const)) }}</span>
+    <div
+      v-else-if="control === 'radio' && field.enum && !options"
+      role="radiogroup"
+      class="actions"
+      :aria-label="label"
+    >
+      <label v-for="option in field.enum" :key="String(option)">
+        <input
+          type="radio"
+          :name="controlId"
+          :value="option"
+          :checked="value === option"
+          @change="emit('change', option)"
+        />
+        {{ fieldLabel(String(option)) }}
+      </label>
+    </div>
     <select
       v-else-if="field.enum && !(mode === 'plugin' && options)"
       :aria-label="label"
@@ -374,6 +394,18 @@ const inputs = computed(() => ({ mode: props.mode, records: props.records, confi
         @change="emit('change', ($event.target as HTMLInputElement).checked)"
       />{{ label }}</label
     >
+    <label v-else-if="control === 'slider' && field.type === 'integer'">
+      <output>{{ value }}</output>
+      <input
+        type="range"
+        :min="field.minimum"
+        :max="field.maximum"
+        step="1"
+        :value="value"
+        :aria-label="label"
+        @input="emit('change', ($event.target as HTMLInputElement).valueAsNumber)"
+      />
+    </label>
     <input
       v-else-if="field.type === 'number' || field.type === 'integer'"
       :aria-label="label"
@@ -392,6 +424,7 @@ const inputs = computed(() => ({ mode: props.mode, records: props.records, confi
     <textarea
       v-else-if="
         free ||
+        control === 'multiline' ||
         (mode !== 'plugin' &&
           ([
             'truth',
@@ -441,7 +474,7 @@ legend {
   font-size: 0.85rem;
   color: #555;
 }
-input:not([type='checkbox']),
+input:not([type='checkbox']):not([type='radio']),
 select,
 textarea {
   box-sizing: border-box;

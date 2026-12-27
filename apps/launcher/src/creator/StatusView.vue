@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { asRecord, inlineJson } from './format.ts'
+import PluginDebugView from './PluginDebugView.vue'
 import { useCreatorStore } from './store.ts'
 
 const store = useCreatorStore()
@@ -21,6 +22,15 @@ function select(path: string, label: string) {
 
 <template>
   <div class="cr-scroll">
+    <template v-if="store.world && !store.pollError && !store.error">
+      <PluginDebugView
+        v-for="view in store.world.pluginDebugViews"
+        :key="view.pluginId"
+        :view="view"
+        :truth="store.world.statusTruth"
+        :label="store.label"
+      />
+    </template>
     <section v-if="catalog" class="cr-section">
       <h2>状态操作 · {{ catalog.operations.length }} / {{ catalog.limit }}</h2>
       <p>玩家最近一次候选中有 {{ catalog.operations.filter(op => op.offeredToPlayer).length }} 个不同的状态操作。</p>

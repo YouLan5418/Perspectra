@@ -1,18 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, nextTick } from 'vue'
+import { assignmentDefinitions, audiences, nodeDefinitions } from '@perspectra/host/editor/activity-references'
 import { variableCandidates, type VariableUse } from '@perspectra/world-pack/editor-fields'
 import type { EditorProject } from '../../../host/src/editor/project.ts'
 import type { EditorGraphV2 } from '../../../host/src/editor/activity-graph.ts'
-import {
-  addPort,
-  kinds,
-  removeNode,
-  removePort,
-  outputs,
-  uniqueId,
-  type FlowNode,
-  type Edge,
-} from './activity-flow-model.ts'
+import { addPort, removeNode, removePort, outputs, uniqueId, type FlowNode, type Edge } from './activity-flow-model.ts'
 import ChoiceRuling from './ChoiceRuling.vue'
 import ScalarField from './ScalarField.vue'
 import VariableFields from './VariableFields.vue'
@@ -57,11 +49,11 @@ function assign(node: Extract<FlowNode, { kind: 'effect' | 'auto' }>, index: num
 }
 const count = computed(() => props.graph.nodes.reduce((n, x) => n + (x.kind === 'stage' ? x.ports.length : 0), 0))
 const root = ref<HTMLElement>(),
-  ruling = ref<InstanceType<typeof ChoiceRuling>>()
+  ruling = ref<InstanceType<typeof ChoiceRuling>[]>([])
 async function focus(id: string, field: string) {
   await nextTick()
   if (field === 'ruling' || field === 'script') {
-    ruling.value?.focus(field)
+    ruling.value[0]?.focus(field)
     return
   }
   const index = Number(field.split('/')[1] ?? 0)
@@ -101,7 +93,7 @@ defineExpose({ focus })
 <template>
   <aside class="studio-inspector" ref="root">
     <h3>
-      检查器 <small>{{ node ? kinds[node.kind] + ' · ' + node.id : edge ? '连线' : graph.key }}</small>
+      检查器 <small>{{ node ? nodeDefinitions[node.kind].title + ' · ' + node.id : edge ? '连线' : graph.key }}</small>
     </h3>
     <details open>
       <summary>活动属性</summary>
@@ -126,8 +118,8 @@ defineExpose({ focus })
         <ConditionBuilder
           v-model="graph.autoStart.condition"
           :project="project"
-          :variables="readers.filter(v => v.kind === 'world')"
-          activity
+          :variables="readers"
+          context="autoStart"
         />
         <label
           >仅自动触发一次<input
@@ -159,97 +151,103 @@ defineExpose({ focus })
     </details>
     <template v-else-if="node">
       <details open :key="node.id">
-        <summary>{{ kinds[node.kind] }}属性</summary>
+        <summary>{{ nodeDefinitions[node.kind].title }}属性</summary>
+        <small>{{ nodeDefinitions[node.kind].description }}</small>
         <label>标题<input v-model="node.title" maxlength="80" /></label>
-        <label v-if="node.kind !== 'ruling'"
-          >{{ node.kind === 'end' ? '结局描述' : '描述'
-          }}<textarea v-model="node.description" rows="3" maxlength="2000" />
-        </label>
-        <template v-if="node.kind === 'end'">
-          <label data-handoff
-            >结束后接力到活动
-            <select
-              :value="node.nextActivity ?? ''"
-              :aria-invalid="!!node.nextActivity && !target"
-              @change="setTarget(($event.target as HTMLSelectElement).value)"
-            >
-              <option value="">无 · 回到日常</option>
-              <option v-if="node.nextActivity && !target" :value="node.nextActivity" disabled>
-                失效 · {{ node.nextActivity }}
-              </option>
-              <option v-for="g in others" :key="g.key" :value="g.key">{{ g.title }} · {{ g.key }}</option>
-            </select>
+        <template v-for="field in nodeDefinitions[node.kind].fields" :key="field">
+          <label v-if="field === 'description' && node.kind !== 'ruling'"
+            >{{ node.kind === 'end' ? '结局描述' : '描述'
+            }}<textarea v-model="node.description" rows="3" maxlength="2000" />
           </label>
-          <button v-if="target" @click="emit('open', target.key)">打开目标活动</button>
-          <small v-else-if="node.nextActivity" class="invalid">接力目标已失效，请重新选择。</small>
-        </template>
-        <template v-else-if="node.kind === 'stage'">
-          <label
+          <template v-else-if="field === 'nextActivity' && node.kind === 'end'">
+            <label data-handoff
+              >结束后接力到活动
+              <select
+                :value="node.nextActivity ?? ''"
+                :aria-invalid="!!node.nextActivity && !target"
+                @change="setTarget(($event.target as HTMLSelectElement).value)"
+              >
+                <option value="">无 · 回到日常</option>
+                <option v-if="node.nextActivity && !target" :value="node.nextActivity" disabled>
+                  失效 · {{ node.nextActivity }}
+                </option>
+                <option v-for="g in others" :key="g.key" :value="g.key">{{ g.title }} · {{ g.key }}</option>
+              </select>
+            </label>
+            <button v-if="target" @click="emit('open', target.key)">打开目标活动</button>
+            <small v-else-if="node.nextActivity" class="invalid">接力目标已失效，请重新选择。</small>
+          </template>
+          <label v-else-if="field === 'freeTalk' && node.kind === 'stage'"
             >自由发言<input
               type="checkbox"
               :checked="node.freeTalk !== false"
               @change="node.freeTalk = ($event.target as HTMLInputElement).checked"
           /></label>
-          <details v-for="(port, i) in node.ports" :key="port.id" :data-port="port.id" :open="i === 0">
-            <summary>
-              {{ i + 1 }} · {{ port.label }} <small>{{ port.id }}</small>
-            </summary>
-            <label>选项文案<input v-model="port.label" maxlength="80" /></label>
-            <label
-              >玩家发言<input
-                v-model="port.speech"
-                maxlength="2000"
-                :disabled="node.freeTalk === false && !port.speech"
+          <template v-else-if="field === 'ports' && node.kind === 'stage'">
+            <details v-for="(port, i) in node.ports" :key="port.id" :data-port="port.id" :open="i === 0">
+              <summary>
+                {{ i + 1 }} · {{ port.label }} <small>{{ port.id }}</small>
+              </summary>
+              <label>选项文案<input v-model="port.label" maxlength="80" /></label>
+              <label
+                >玩家发言<input
+                  v-model="port.speech"
+                  maxlength="2000"
+                  :disabled="node.freeTalk === false && !port.speech"
+              /></label>
+              <ConditionBuilder v-model="port.condition" :project="project" :variables="readers" context="activity" />
+              <button :disabled="!i" @click="node.ports.splice(i - 1, 0, ...node.ports.splice(i, 1))">上移</button>
+              <button @click="removePort(graph, node, port)">移除选项</button>
+            </details>
+            <button :disabled="count >= 16" @click="addPort(graph, node)">添加选项 · {{ count }}/16</button>
+          </template>
+          <template v-else-if="field === 'ruling' && node.kind === 'ruling'">
+            <ChoiceRuling
+              ref="ruling"
+              required
+              :choice="node"
+              :graph="graph"
+              :project="project"
+              @change="
+                r => {
+                  if (r && node?.kind === 'ruling') node.ruling = r
+                }
+              "
+              @open="id => emit('script', 'ruling/' + id)"
+            />
+            <small>拒绝端口留空时，裁定失败会保留当前阶段。</small>
+          </template>
+          <template v-else-if="node.kind === 'auto' || node.kind === 'effect'">
+            <label v-if="field === 'audience'"
+              >受众<select
+                :value="node.audience ?? 'self'"
+                @change="node.audience = ($event.target as HTMLSelectElement).value === 'scene' ? 'scene' : 'self'"
+              >
+                <option v-for="(name, audience) in audiences" :key="audience" :value="audience">{{ name }}</option>
+              </select></label
+            >
+            <label v-else-if="field === 'speech' && node.kind === 'effect'"
+              >玩家发言<input v-model="node.speech" maxlength="2000"
             /></label>
-            <ConditionBuilder v-model="port.condition" :project="project" :variables="readers" activity />
-            <button :disabled="!i" @click="node.ports.splice(i - 1, 0, ...node.ports.splice(i, 1))">上移</button>
-            <button @click="removePort(graph, node, port)">移除选项</button>
-          </details>
-          <button :disabled="count >= 16" @click="addPort(graph, node)">添加选项 · {{ count }}/16</button>
-        </template>
-        <template v-else-if="node.kind === 'ruling'">
-          <ChoiceRuling
-            ref="ruling"
-            required
-            :choice="node"
-            :graph="graph"
-            :project="project"
-            @change="
-              r => {
-                if (r && node?.kind === 'ruling') node.ruling = r
-              }
-            "
-            @open="id => emit('script', 'ruling/' + id)"
-          />
-          <small>拒绝端口留空时，裁定失败会保留当前阶段。</small>
-        </template>
-        <template v-else-if="node.kind === 'auto' || node.kind === 'effect'">
-          <label
-            >受众<select
-              :value="node.audience ?? 'self'"
-              @change="node.audience = ($event.target as HTMLSelectElement).value === 'scene' ? 'scene' : 'self'"
-            >
-              <option value="self">仅自己</option>
-              <option value="scene">同场角色</option>
-            </select></label
-          >
-          <label v-if="node.kind === 'effect'">玩家发言<input v-model="node.speech" maxlength="2000" /></label>
-          <div v-for="(effect, i) in node.effects" :key="i" class="line" :data-effect="i">
-            <select
-              aria-label="结果变量"
-              :value="writers.indexOf(definition(effect)!)"
-              @change="assign(node, i, Number(($event.target as HTMLSelectElement).value))"
-            >
-              <option v-if="!definition(effect)" :value="-1">失效 · {{ effect.ref }}</option>
-              <option v-for="(v, j) in writers" :key="v.kind + v.key" :value="j">
-                {{ v.kind === 'world' ? '世界' : '本活动' }} · {{ v.label }}
-              </option>
-            </select>
-            <ScalarField v-if="definition(effect)" v-model="effect.value" :definition="definition(effect)!" />
-            <button @click="node.effects?.splice(i, 1)">移除</button>
-          </div>
-          <button :disabled="!writers.length" @click="assign(node, node.effects?.length ?? 0, 0)">添加赋值</button>
-          <small v-if="!writers.length">请先声明可写变量</small>
+            <template v-else-if="field === 'effects'">
+              <div v-for="(effect, i) in node.effects" :key="i" class="line" :data-effect="i">
+                <select
+                  aria-label="结果变量"
+                  :value="writers.indexOf(definition(effect)!)"
+                  @change="assign(node, i, Number(($event.target as HTMLSelectElement).value))"
+                >
+                  <option v-if="!definition(effect)" :value="-1">失效 · {{ effect.ref }}</option>
+                  <option v-for="(v, j) in writers" :key="v.kind + v.key" :value="j">
+                    {{ assignmentDefinitions[v.kind].scope }} · {{ v.label }}
+                  </option>
+                </select>
+                <ScalarField v-if="definition(effect)" v-model="effect.value" :definition="definition(effect)!" />
+                <button @click="node.effects?.splice(i, 1)">移除</button>
+              </div>
+              <button :disabled="!writers.length" @click="assign(node, node.effects?.length ?? 0, 0)">添加赋值</button>
+              <small v-if="!writers.length">请先声明可写变量</small>
+            </template>
+          </template>
         </template>
         <button
           v-if="node.id !== graph.entryStageId"

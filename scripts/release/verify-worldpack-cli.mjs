@@ -56,11 +56,11 @@ const run = async args => {
       child.once('error', reject)
       child.once('close', done)
     })
-    const line = code === 0 ? stdout : stderr
+    const line = code === 0 || code === 2 ? stdout : stderr
     assert.notEqual(line.trim(), '', `CLI exited with code ${code} without JSON output`)
     assert.equal(line.trim().split('\n').length, 1, `Expected one JSON line: ${line}`)
     const result = JSON.parse(line)
-    if (code !== 0) assert.equal(stdout, '', 'Failures must not look like successful JSON output')
+    if (code !== 0 && code !== 2) assert.equal(stdout, '', 'Failures must not look like successful JSON output')
     return { code, result }
   } finally {
     clearTimeout(timer)
@@ -84,6 +84,30 @@ assert.ok(project.entries.some(e => e.kind === 'state'))
 assert.ok(!project.entries.some(e => e.id === 'plugin/official-cards'))
 const selected = project.entries.find(e => e.kind === 'state')
 assert.deepEqual((await success(['editor', 'capabilities', source, selected.id])).entries, [selected])
+for (const [book, docs, report, check] of [
+  [definitions, ['catalog', 'docs'], ['catalog', 'coverage'], ['catalog', 'check']],
+  [
+    project,
+    ['editor', 'capability-docs', source],
+    ['editor', 'capability-report', source],
+    ['editor', 'capability-check', source],
+  ],
+]) {
+  const snapshot = join(work, '能力快照.json')
+  const inventory = await success(report)
+  assert.deepEqual(inventory.missing, [])
+  assert.deepEqual(inventory.issues, [])
+  assert.equal(inventory.matched, book.entries.length)
+  assert.ok((await success(docs)).markdown.includes('tool/express'))
+  await writeFile(snapshot, JSON.stringify(book))
+  assert.equal((await success([...check, snapshot])).status, 'compatible')
+  const previous = structuredClone(book)
+  previous.entries.find(row => row.kind === 'node').fields.push('retiredField')
+  await writeFile(snapshot, JSON.stringify(previous))
+  const incompatible = await run([...check, snapshot])
+  assert.equal(incompatible.code, 2)
+  assert.equal(incompatible.result.status, 'incompatible')
+}
 const summary = await success(['editor', 'assistant-capabilities', source, '--query', selected.id])
 assert.ok(summary.entries.some(e => e.id === selected.id))
 assert.ok(Buffer.byteLength(JSON.stringify(summary.entries)) <= 4096)
@@ -145,6 +169,8 @@ console.log(
       'version',
       'help',
       'catalog-definitions',
+      'catalog-docs-coverage-check',
+      'editor-capability-docs-report-check',
       'editor-capabilities',
       'assistant-capabilities',
       'validate',

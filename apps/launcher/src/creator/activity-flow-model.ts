@@ -1,9 +1,11 @@
+import { nodeDefinitions, flowOutputs as outputs } from '@perspectra/host/editor/activity-references'
+import { rulingTargets, type WorldVariable } from '@perspectra/world-pack/editor-fields'
 import type { EditorGraph, EditorGraphV2, StagePort } from '../../../host/src/editor/activity-graph.ts'
 
 export type FlowNode = EditorGraphV2['nodes'][number]
 export type Edge = EditorGraphV2['edges'][number]
 export type Point = { x: number; y: number }
-export const kinds = { stage: '阶段', ruling: '裁定', effect: '提交', auto: '自动步', end: '结束' }
+export { outputs }
 export const nodeWidth = 212
 export function phaseTitle(graph: EditorGraphV2, phase: string) {
   return phase === 'ended' ? '已结束' : graph.nodes.find(n => n.id === phase)?.title || phase
@@ -12,20 +14,24 @@ export function entryLabel(graph: EditorGraphV2, others: EditorGraphV2[]) {
   const sources = others.filter(g => g.nodes.some(n => n.kind === 'end' && n.nextActivity === graph.key))
   return [...(graph.autoStart ? ['自动开始'] : []), ...sources.map(g => '由 ' + g.title + ' 接力')].join(' · ')
 }
-export function outputs(node: FlowNode) {
-  switch (node.kind) {
-    case 'stage':
-      return node.ports
-    case 'ruling':
-      return [
-        { id: 'pass', label: '通过' },
-        { id: 'reject', label: '拒绝' },
-      ]
-    case 'end':
-      return []
-    default:
-      return [{ id: 'next', label: '下一步' }]
+export function createFlowNode(graph: EditorGraphV2, kind: FlowNode['kind'], world: WorldVariable[]): FlowNode {
+  const base = {
+    id: uniqueId(kind, [...graph.nodes, ...(graph.layout ?? [])]),
+    title: '新' + nodeDefinitions[kind].title,
   }
+  if (kind === 'stage') return { ...base, kind, ...nodeDefinitions.stage.initial, ports: [] }
+  if (kind === 'ruling') {
+    const v = rulingTargets(world, graph.variables ?? [], graph.key).find(v => v.type === 'number')
+    return {
+      ...base,
+      kind,
+      ruling: {
+        ...nodeDefinitions.ruling.initial,
+        target: { kind: v?.kind ?? 'local', ref: v?.key ?? '' },
+      },
+    }
+  }
+  return { ...base, kind, ...nodeDefinitions[kind].initial }
 }
 export function uniqueId(prefix: string, rows: { id: string }[]) {
   let i = 1

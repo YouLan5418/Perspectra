@@ -102,6 +102,8 @@ See also: [Model protocols](docs/current/model-protocols.md) · [Launcher README
 
 Use **World Pack v5** to define characters, locations, initial knowledge, rules, activities, and the stage. Open the creator workbench from the Launcher to start a project, or choose Edit World Pack to edit the selected pack. Press `Ctrl+K` to find objects, place characters on the map, and turn activity walkthroughs into test cases. Offline previews use scripted responses. Model playtests call the model configured on the host. You can also run `corepack pnpm@11.7.0 worldpack editor serve`.
 
+Run `worldpack catalog coverage` to check the built-in inventory. The [project report](docs/current/guides/world-workbench.md#核对覆盖和升级兼容性) lists missing declarations and supports snapshot comparisons across upgrades. The live world inspector shows mounted providers and the most recent player offers.
+
 Open **Rules and Gameplay → [Project capabilities](docs/current/guides/world-workbench.md#查询工程能力)** to find activities, operations and states by source. Select an entry to inspect versions and direct dependencies or open its configuration page. Run `worldpack editor capabilities <source-directory>` to query the same catalog. The runtime still checks each action against the actor and current world state.
 
 External assistants can run `worldpack editor assistant-capabilities <source-directory> --query <keyword>` and optionally restrict the search with `--activity <key>`. This read-only command returns compact JSON without starting a model.

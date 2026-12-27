@@ -18,7 +18,14 @@ import type { EditorGraphV2 } from '../../../host/src/editor/activity-graph.ts'
 import ActivityCanvas from './ActivityCanvas.vue'
 import FlowGroupForm from './FlowGroupForm.vue'
 import ActivityReferences from './ActivityReferences.vue'
-import { activityReferences, type ActivityReference } from '@perspectra/host/editor/activity-references'
+import {
+  activityReferences,
+  assignmentDefinitions,
+  conditionChoices,
+  conditionGroups,
+  conditionValueKey,
+  type ActivityReference,
+} from '@perspectra/host/editor/activity-references'
 import type { LayoutNode } from '../../../host/src/editor/activity-graph.ts'
 const props = defineProps<{ active?: boolean }>()
 import ChoiceRuling from './ChoiceRuling.vue'
@@ -555,29 +562,19 @@ const effectControl = ref<HTMLSelectElement>()
 const conditions = computed(() => {
   const q = search.value.trim().toLowerCase(),
     p = project.value
-  const rows = [
-    ...(!addingCondition.value && leaves.value.length === 1 ? [{ value: 'always', label: '始终可选', key: '' }] : []),
-    { value: 'alone', label: '玩家独自在场', key: '' },
-    ...(p?.characters ?? []).map(c => ({ value: 'present/' + c.id, label: c.name + '在场', key: c.id })),
-    ...(p?.characters ?? []).map(c => ({ value: '!present/' + c.id, label: c.name + '不在场', key: c.id })),
-    ...(p?.partyCharacters ?? []).map(c => ({ value: 'party/' + c.id, label: c.name + '在场且随队', key: c.id })),
-    ...(p?.locations ?? []).flatMap(l => [
-      { value: 'location/' + l.id, label: '玩家在' + l.name, key: l.id },
-      { value: '!location/' + l.id, label: '玩家不在' + l.name, key: l.id },
-    ]),
-    ...variableRows('condition').map(v => ({
-      value: v.kind + '/' + v.key,
-      label: (v.kind === 'world' ? '世界' : '本活动') + ' · ' + v.label,
-      key: v.key,
-    })),
-    ...(p?.items ?? []).map(i => ({ value: 'held/' + i.id, label: '玩家持有' + i.name, key: i.id })),
-  ]
+  if (!p) return []
+  const rows = conditionChoices(
+    p,
+    variableRows('condition'),
+    'activity',
+    addingCondition.value || leaves.value.length !== 1,
+  )
   return rows.filter(r => r.value === conditionValue.value || (r.label + ' ' + r.key).toLowerCase().includes(q))
 })
 const conditionValue = computed(() => {
   if (addingCondition.value) return ''
   const c = activeLeaf.value
-  return c && 'ref' in c ? ('negate' in c && c.negate ? '!' : '') + c.kind + '/' + c.ref : (c?.kind ?? 'always')
+  return c ? conditionValueKey(c) : 'always'
 })
 function writeCondition(leaf: ConditionLeaf) {
   const c = choice.value
@@ -606,16 +603,8 @@ function beginCondition() {
 }
 function setCondition(value: string) {
   if (!choice.value) return
-  const [kind, ...id] = value.split('/')
-  if (kind === 'world' || kind === 'local') {
-    selectVariable(value, 'condition')
-    return
-  }
-  if (kind === 'always' || kind === 'alone') writeCondition({ kind })
-  else if (kind === '!location' || kind === '!present')
-    writeCondition({ kind: kind === '!location' ? 'location' : 'present', negate: true, ref: id.join('/') })
-  else if (kind === 'held' || kind === 'present' || kind === 'location' || kind === 'party')
-    writeCondition({ kind, ref: id.join('/') })
+  const leaf = conditions.value.find(c => c.value === value)?.leaf
+  if (leaf) writeCondition({ ...leaf })
 }
 function assignmentLabel(use: NonNullable<EditorChoice['effect']>) {
   const v = variableRows('effect').find(r => r.kind === use.kind && r.key === use.ref)
@@ -1073,8 +1062,7 @@ onMounted(() => {
             <legend>组合条件</legend>
             <label
               >匹配方式<select v-model="choice.condition.kind" aria-label="匹配方式">
-                <option value="all">全部满足</option>
-                <option value="any">满足任一项</option>
+                <option v-for="(group, key) in conditionGroups" :key="key" :value="key">{{ group.title }}</option>
               </select></label
             >
             <button
@@ -1137,7 +1125,7 @@ onMounted(() => {
               </option>
               <option value="">不改变变量</option>
               <option v-for="v in variableRows('effect')" :key="v.kind + v.key" :value="v.kind + '/' + v.key">
-                {{ v.kind === 'world' ? '世界' : '本活动' }} · {{ v.label }} · {{ v.key }}
+                {{ assignmentDefinitions[v.kind].scope }} · {{ v.label }} · {{ v.key }}
               </option>
             </select></label
           >

@@ -18,6 +18,57 @@
 
 插件可在导出的 `packPlugin` 上给出独立的字段提示。例如 `editorFields: [{ path: ['people', '*'], title: '同行者', reference: 'npc' }]` 会在同行者列表中选择非玩家角色。仍须由插件校验实际引用和数量。
 
+### 给搜证插件增加专用面板和调试视图
+
+按[原生插件接入步骤](#做成可供多个包选用的原生插件)准备搜证示例，把本地副本 `investigation.mjs` 的内容替换为下面的代码。保留同目录下的清单和玩法定义。这里把生成器直接导出，工程检查和实际开档都能看到同一份状态声明。
+
+```js
+import investigation from './investigation.cjs'
+
+export const hostApi = '2.12'
+export const packPlugin = {
+  id: investigation.id,
+  version: investigation.version,
+  dataVersion: investigation.dataVersion,
+  configFile: 'investigation.json',
+  configSchema: investigation.configSchema,
+  editorView: {
+    title: '搜证设置',
+    groups: [{
+      title: '开局资源',
+      fields: [{ key: 'energy', control: 'slider', help: '每次搜查消耗 1 点精力。' }],
+    }],
+  },
+  debugView: {
+    title: '搜证进度',
+    fields: [
+      { key: 'energy', label: '剩余精力', display: 'meter', max: 20 },
+      { key: 'search-enabled', label: '允许搜查', display: 'badge' },
+    ],
+  },
+  generate() {
+    return { gameplay: [investigation] }
+  },
+}
+
+export default function apply(ctx) {
+  ctx.effect(() => ctx.content.register(packPlugin))
+}
+```
+
+两份视图均可省略。视图中只写数据。工作台用自己的控件展示文字，拒绝回调、取值函数和额外属性。生成器仍是有宿主权限的原生代码，只授权可信插件。作品只选择插件、提供配置，不能借配置或保存请求替换视图。
+
+| 声明 | 写法与限制 |
+| --- | --- |
+| 编辑分组 `editorView.groups` | 1 至 16 组，每组 1 至 32 个字段。每个 `key` 必须对应对象配置结构 `configSchema.properties` 中的顶层字段，跨组也不能重复。未列出的字段仍可在「字段表单」或「完整 JSON」编辑。 |
+| 控件 `control` | 省略或填 `auto` 时沿用字段表单。`slider` 需要整数类型和明确的安全整数上下限，下限须小于上限。`radio` 需要 1 至 12 个枚举选项。`multiline` 用于自由文本。滑块和多行框不接受枚举。常量、`oneOf` 或 `anyOf` 字段只用自动控件。 |
+| 调试字段 `debugView.fields` | 1 至 32 项，键不能重复。每项写状态键 `key` 和标签 `label`。展示方式 `display` 默认是原值 `value`，也可选徽章 `badge`。只有数值状态可用仪表 `meter`，此时必须填有限正数上限 `max`，其他方式省略上限。 |
+| 文字和标识 | 面板标题、组标题和调试标签各为 1 至 80 个字符。可选的字段帮助 `help` 最多 240 个字符。键为 1 至 128 个字符，不能有首尾空白，禁用 `__proto__`、`prototype`、`constructor`。 |
+
+调试视图仅能选择这个生成器实际产出的玩法状态和状态模块字段。宿主按声明确定公共或角色归属，跳过其他来源的键和类型不匹配的仪表。创作者检查器从当前实例的已提交状态只读展示，有值才显示。玩家和角色的可见范围保持不变。声明格式无效时，工作台提示并停用相应视图，仍可用普通表单或完整 JSON 修复配置。
+
+验证时把「初始精力」调到 2，保存并重新读取。用新档搜查一次，在创作者检查器的「状态 → 搜证进度」核对玩家剩余精力为 1。再试把完整配置改为 `{"energy":0}`，保存应被拒绝，源文件仍为 2。撤销原生插件授权后重新读取，应无法沿用旧面板保存或启动新的搜证实例。
+
 ## 在作品中直接写玩法
 
 复制示例为 `scripts/gameplay.cjs`，把这个路径加入源清单的 `assetFiles`，并合并 `"scripts":{"gameplay":{"entry":"scripts/gameplay.cjs","config":{"energy":1}}}`。这个入口接收一个自包含的 CommonJS 定义，以 `module.exports` 导出。普通包脚本在同步 VM 内运行，示例中的 `import('@perspectra/sdk')` 是 JSDoc 类型标注。运行时直接使用宿主传入的参数。
