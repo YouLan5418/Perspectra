@@ -1,6 +1,6 @@
 # 模型接口协议
 
-日期：2026-11-06。角色决策调用统一经由 [pi-ai](https://github.com/earendil-works/pi)（`@earendil-works/pi-ai` 1.4.0，锁定版本）发出，支持 OpenAI 兼容、Anthropic Messages 和 Google Gemini Developer API；按角色选择决策和记忆整理模型。旧的 `local` / `--deepseek` / `--ollama` 三个入口已删除，DeepSeek、Ollama 只是普通地址。设计与取舍见[统一 Provider 适配器设计](../superpowers/specs/2026-10-27-unified-provider-adapter-design.md)。自动测试已覆盖三种协议；真实模型试玩范围见文末验证。
+角色决策与玩家意图经 [pi-ai](https://github.com/earendil-works/pi) 发出，支持 OpenAI 兼容 Chat Completions、OpenAI Responses、Anthropic Messages 和 Google Gemini Developer API。按连接指定协议，按角色选择决策和记忆整理模型。原有 `openai` 连接沿用 Chat Completions。
 
 ## 配置
 
@@ -10,23 +10,24 @@ Launcher 设置窗口（右上角 ⚙）的“模型接口”管理多条模型�
 
 嵌入连接在[全局设置 → 嵌入模型](guides/player-playtest.md#嵌入模型)中单独选择。OpenAI 兼容连接将 `/chat/completions` 换成 `/embeddings`，也可填完整的 `/embeddings` 地址作为专用连接。使用 HTTPS，本机回环地址还可使用 HTTP。测试和实际调用都发送文本数组，读取按 `index` 排序的浮点向量。输出维度填 0 时省略 `dimensions`。本机 Ollama 模式单独探测 `/api/tags`，仅向已安装并标为本地嵌入模型的 `/api/embed` 发送文本。请求失败或向量不完整时游戏尝试回退 E5，测试按钮直接报告首选服务的错误。
 
-可以填完整地址，也可选厂商预设或填基址。OpenAI 兼容的根地址补全 `/v1/chat/completions`，已有 `/v1` 时仅补全操作路径。Anthropic 根地址补全 `/v1/messages`。Google 根地址默认使用 `/v1beta/models`，请求时按模型选择补全。
+可以填完整地址，也可选厂商预设或填基址。OpenAI 兼容 Chat 的根地址补全 `/v1/chat/completions`，OpenAI Responses 的根地址补全 `/v1/responses`。已有 `/v1` 时只补操作路径，保留网关前缀。Anthropic 根地址补全 `/v1/messages`。Google 根地址默认使用 `/v1beta/models`，请求时按模型选择补全。
 
-列模型的地址由完整请求地址推导：OpenAI 兼容把末尾 `/chat/completions` 换成 `/models`；Anthropic 把 `/messages` 换成 `/models` 并跟随分页；Google 取 `/models/模型:generateContent` 前的 `/models` 并只保留支持 `generateContent` 的模型。网关不提供列表时会提示失败，仍可直接输入模型标识。
+列模型的地址由完整请求地址推导：两种 OpenAI 协议分别把末尾 `/chat/completions` 或 `/responses` 换成 `/models`；Anthropic 把 `/messages` 换成 `/models` 并跟随分页；Google 取 `/models/模型:generateContent` 前的 `/models` 并只保留支持 `generateContent` 的模型。网关不提供列表时会提示失败，仍可直接输入模型标识。
 
 | 协议 | 完整请求地址示例 | pi-ai API | 认证 |
 | --- | --- | --- | --- |
-| OpenAI 兼容 | `https://服务地址/v1/chat/completions` | `openai-completions` | Bearer |
+| OpenAI 兼容 Chat（`openai`） | `https://服务地址/v1/chat/completions` | `openai-completions` | Bearer |
+| OpenAI Responses（`openai-responses`） | `https://api.openai.com/v1/responses` | `openai-responses` | Bearer |
 | Anthropic Messages | `https://api.anthropic.com/v1/messages` | `anthropic-messages` | x-api-key |
 | Google Gemini | `https://generativelanguage.googleapis.com/v1beta/models/模型标识:generateContent` | `google-generative-ai` | x-goog-api-key |
 
 DeepSeek 官方填 `https://api.deepseek.com/chat/completions`（OpenAI 兼容）或 `https://api.deepseek.com/anthropic/v1/messages`（Anthropic）；Ollama 填 `http://127.0.0.1:11434/v1/chat/completions`。pi-ai 需要 SDK 式的基础地址，适配层按协议去掉末尾操作路径；Anthropic 补全后须以 `/v1/messages` 结尾，保存连接时就拒绝其他路径，避免保存成功后才在调用时失败。Google 的实际 URL 模型段以模型标识字段为准；地址中不允许 API Key 查询参数。Google 只支持 Developer API 的 API Key 认证，没有接入 Vertex AI / OAuth；Google 协议的连接必须填写 Key。
 
-源码网页入口不读取 Launcher 配置，由环境变量拼出一个默认目标：`PERSPECTRA_MODEL_ENDPOINT`（完整地址）、`PERSPECTRA_MODEL`、可选 `PERSPECTRA_MODEL_PROTOCOL=openai|anthropic|google`（默认 openai）、`PERSPECTRA_MODEL_API_KEY`、`PERSPECTRA_THINKING_LEVEL`。地址或模型缺失时直接报错，不再回退到内置默认地址。Launcher 启动游戏时只传 `PERSPECTRA_ROLE_MODELS`（全部解析后的目标，不含 Key）与 `PERSPECTRA_MODEL_KEYS`（仅被引用到的连接 Key），游戏进程读取后立即从环境删除 Key。
+源码网页入口不读取 Launcher 配置，由环境变量拼出一个默认目标：`PERSPECTRA_MODEL_ENDPOINT`（完整地址）、`PERSPECTRA_MODEL`、可选 `PERSPECTRA_MODEL_PROTOCOL=openai|openai-responses|anthropic|google`（默认 openai）、`PERSPECTRA_MODEL_API_KEY`、`PERSPECTRA_THINKING_LEVEL`。地址或模型缺失时直接报错，不再回退到内置默认地址。Launcher 启动游戏时只传 `PERSPECTRA_ROLE_MODELS`（全部解析后的目标，不含 Key）与 `PERSPECTRA_MODEL_KEYS`（仅被引用到的连接 Key），游戏进程读取后立即从环境删除 Key。
 
 ## 角色工具调用
 
-官方模型通道在连接未指定 `toolProtocolMode` 时使用 `native_multi`。当接口返回 HTTP 400 或 422 且错误信息明确指出工具定义或选择方式不兼容时，依次尝试 `batch_single` 和 `legacy_single`。每次发送占用一次模型调用预算。当前世界实例为该角色记住降级结果，重启后重新尝试默认模式。显式指定模式的连接沿用指定值。
+官方模型通道在连接未指定 `toolProtocolMode` 时使用 `native_multi`。当接口返回 HTTP 400 或 422 且错误信息明确指出工具定义或选择方式不兼容时，依次尝试 `batch_single` 和 `legacy_single`。每次发送占用一次模型调用预算。当前世界实例为该角色记住降级结果，重启后重新尝试默认模式。显式指定模式的连接沿用指定值。工具格式切换始终使用原来的接口协议和地址。
 
 | 模式 | 一次回复可以提交的内容 |
 | --- | --- |
@@ -35,6 +36,15 @@ DeepSeek 官方填 `https://api.deepseek.com/chat/completions`（OpenAI 兼容�
 | `legacy_single` | 一次提交一个决策，允许时可在行动前附带表达 |
 
 前两种模式可以单独查询角色本人有权回忆的经历和私信。临时活动沿用单决策，自定义模型通道和传输插件沿用自己的协议。认证失败、限流、超时、模型输出格式错误和游戏规则拒绝不会触发协议降级。连接测试只检查文本响应，验证工具兼容性还需要实际运行角色回合。
+
+### OpenAI Responses
+
+在 Launcher 的「模型接口」选择「OpenAI Responses」。源码入口设置 `PERSPECTRA_MODEL_PROTOCOL=openai-responses`，例如将 `PERSPECTRA_MODEL_ENDPOINT` 设为 `http://127.0.0.1:8025/v1/responses`，并把 `PERSPECTRA_MODEL` 设为网关实际列出的模型 ID。连接测试与角色决策均需 SSE 流式响应。记忆整理跟随该连接时还需支持非流式 JSON，嵌入模型仍单独配置。
+
+- 按[函数调用规范](https://developers.openai.com/api/docs/guides/function-calling/)在 `tools` 直接声明 `name` 和 `parameters`。显式使用 `strict: false` 保留可选参数，沿用 Host 的完整校验。`native_multi` 使用 `tool_choice: "auto"`，两种单工具模式指定 `submit_actions` 并关闭并行调用。
+- 每次请求发送 `input`、`store: false` 和 `max_output_tokens`，不引用服务端 `previous_response_id`。原生多工具和批量工具续步按 `call_id` 回传 `function_call_output`，传统单决策沿用上下文中的行动结果。需要回送的[加密推理项](https://developers.openai.com/api/docs/guides/reasoning/)只在当前角色本次唤醒内使用，不进入检查器或下次唤醒。
+- 等待响应完成再接纳工具提案。流中断、拒答、未完成、调用 ID 缺失或重复时整次失败。网关的 HTTP 错误保留状态码与工具拒绝分类，避免把响应原文中的敏感内容转交给玩家。
+- 缓存用量读取 `usage.input_tokens_details.cached_tokens`。官方地址自动使用 `prompt_cache_key`，未知网关默认不加缓存字段。Responses 不自动追加上次唤醒的工具历史。
 
 ## 角色缓存适配与观测
 
@@ -47,16 +57,16 @@ Launcher 连接编辑器的“高级设置 → 缓存适配”默认为自动。
 | auto | 按接口地址和协议选择以下策略；不凭模型名字识别服务商 |
 | passive | 不主动添加字段或缓存点；不能关闭上游隐式缓存 |
 | deepseek-user | DeepSeek Chat 顶层 user_id；其 Messages 接口为 metadata.user_id。仅手动选择：auto 对 DeepSeek 官方解析为 passive |
-| prompt-key | 给确认支持的 OpenAI 兼容接口发送 prompt_cache_key；包括 OpenAI 官方与方舟 Chat |
+| prompt-key | 给支持的接口发送 prompt_cache_key，包括 OpenAI 官方 Chat 和 Responses，以及方舟 Chat |
 | prefix | 在系统前缀末尾放一个短 TTL 的 cache_control，不给动态 user 上下文尾部打点；自动识别 Claude 官方及已核对百炼地址 |
 | openrouter | Chat 发送 session_id；Messages 发送 x-session-id 头。对规范 Claude 模型 ID 和官方文档列出的部分百炼模型，额外标记稳定系统前缀；未知别名只传会话标识 |
-| opencode-go | 三种协议发送 x-opencode-session 及 Perspectra User-Agent；保留上游自动缓存，不强制插入模型专属缓存点 |
+| opencode-go | 发送 x-opencode-session 及 Perspectra User-Agent；保留上游自动缓存，不强制插入模型专属缓存点 |
 
 OpenCode Go 同时识别 /inference/go 下的协议路径与已使用的 /zen/go/v1 地址；不改写接口地址。OpenRouter 默认路径为 /api/v1/chat/completions 或 /api/v1/messages。自定义二级代理可显式选对应策略，但需要代理透传字段/请求头。供应商仍可能因失败、容量、过期或路由变化未命中，固定标识不等于固定机器。依据：[OpenCode Go](https://opencode.ai/v2/docs/console/go/)、[OpenRouter 会话与缓存](https://openrouter.ai/docs/guides/best-practices/prompt-caching)。
 
 DeepSeek 自动不加 user_id（2026-11-07 调整）：例如玩家点“重新生成”，新运行实例的角色会拿到新 UUID；DeepSeek 按 user_id 隔离 KVCache，这时连原回合几乎相同的前缀和角色间共用的系统说明都读不到。官方直连对照中有无 user_id 的预热后读取都是 90.23%，显式组首次请求均为 0，被动组首次已能读到公共前缀，所以默认改为 passive。多人共用同一 Key 需要隔离时再手动选择。
 
-源码入口可设置 PERSPECTRA_MODEL_CACHE_MODE，值与表中策略相同。Launcher 的 cacheMode 从连接经过目标解析与进程环境进入角色 Provider，只用于角色决策；Core Python 记忆、连接测试、玩家意图调用和第三方替换通道不会自动获得这些设置。每个角色已经独立建立 Provider，标识就在该 Provider 内生成，无需新增世界身份或缓存持久化文件；重开实例/候选后重新预热。
+源码入口可设置 PERSPECTRA_MODEL_CACHE_MODE，值与表中策略相同。Launcher 的 cacheMode 从连接经过目标解析与进程环境进入角色 Provider，只用于角色决策；Core 记忆整理、连接测试、玩家意图调用和第三方替换通道不会自动获得这些设置。每个角色已经独立建立 Provider，标识就在该 Provider 内生成，无需新增世界身份或缓存持久化文件；重开实例/候选后重新预热。
 
 轻量 onCall 回调与现有运行时诊断的 lastProviderCall 携带 SDK 用量，不需要开启正文捕获。创作者请求页在已捕获请求中展示实际策略、总输入、非缓存输入、缓存读写、输出及合计。总输入是 SDK 的 input + cacheRead + cacheWrite，而不是只计 SDK 的非缓存 input。SDK 的零值可能表示上游未报告，不能据此断言真实未命中；读取比例也不等于费用节省比例。
 
@@ -74,26 +84,28 @@ DeepSeek 自动不加 user_id（2026-11-07 调整）：例如玩家点“重新�
 ## 调用边界
 
 - 复用现有 ChatCall、授权角色上下文和决策 Schema。适配器只转换请求与响应；perform 仍经过 Host / Rulebook / Event 提交。
-- OpenAI 兼容和 Anthropic 协议使用扁平决策 Schema 生成工具，避免兼容网关把根 `oneOf` 只解释为首个 `abstain` 分支。OpenAI 兼容单工具请求不把对白字符预算用作分段数组上限，固定单段选项仍保留上限。Host 继续按原始角色协议检查输出。
+- 两种 OpenAI 协议和 Anthropic 协议使用扁平决策 Schema 生成工具，避免兼容网关把根 `oneOf` 只解释为首个 `abstain` 分支。OpenAI 兼容单工具请求不把对白字符预算用作分段数组上限，固定单段选项仍保留上限。Host 继续按原始角色协议检查输出。
 - 通过 OpenAI 兼容接口调用 Gemini 时，`batch_single` 的普通上下文使用完整交互参数。为避免接口拒绝这类工具定义，发送时省略 `ops.maxItems`。冻结上下文使用编号选项，保留该字段。两种上下文都由 Host 和 Core 校验每批最多 16 项，超限时整批不执行。
 - `native_multi` 通常使用自动工具选择，允许一次返回多个原生调用。DeepSeek 官方接口在关闭思考且使用编号行动时可要求必须调用工具。两种单工具模式只声明 `submit_actions`，OpenAI 兼容一般强制指定该工具，Anthropic 通过提示要求调用并禁用并行，Google 使用 ANY 并限定函数名。
 - 未设置思考强度时请求不含任何思考字段（包括 OpenRouter 的 `reasoning`；pi-ai 默认会写入“关闭”，适配层剥掉），唯一例外是 DeepSeek 思考格式的角色决策沿用 `thinking: disabled`。显式“关闭”由 pi-ai 按协议发送；OpenAI 兼容模型没有声明关闭映射时，适配层补默认 `off: none`，使普通兼容接口收到 `reasoning_effort: none`，目录里的禁用档位与供应商映射仍优先。低、中、高交给 pi-ai 换算，开启思考时输出上限至少提到 8192 / 16384 / 32768。
 - 没有继承到兼容声明的地址，按改造前的请求形状发送：OpenAI 兼容保留 system 角色和位置、用 `max_tokens`、不发 `store`；Anthropic 不发 eager 工具流；缓存字段和标记由连接的缓存适配决定；未知地址的 auto 与显式 passive 不主动添加。
 - pi-ai 总是流式请求（OpenAI 兼容带 `stream_options.include_usage`）。接口返回非 SSE 时明确报“未返回流式响应”。传输层的 `maxRetries` 为 0。上层的工具协议降级与输出格式修正分别计入调用预算。
-- OpenAI 兼容与 Anthropic 请求拒绝跟随重定向，避免 Key 随跳转发往其他主机；pi-ai 的 Google 实现不能注入请求函数，这一防护对 Google 协议不生效，是已知限制。工具参数不是合法 JSON 时，模型原文交给 Host 校验与检查器，不当作空对象。OpenAI 兼容协议下，后置的 system 预设节点在 DeepSeek 等目录内模型上同样保持原位。
+- 两种 OpenAI 协议与 Anthropic 请求拒绝跟随重定向，避免 Key 随跳转发往其他主机；pi-ai 的 Google 实现不能注入请求函数，这一防护对 Google 协议不生效，是已知限制。工具参数不是合法 JSON 时，模型原文交给 Host 校验与检查器，不当作空对象。OpenAI 兼容协议下，后置的 system 预设节点在 DeepSeek 等目录内模型上同样保持原位。
 - Anthropic 总是走 SDK 的 beta 客户端（请求地址带 `?beta=true` 并附 beta 头），这一点无法关闭。
-- Core 记忆的 Python utility_llm 仍自己发请求（未经 pi-ai），使用该角色生效的记忆模型、协议、地址和连接 Key；未覆盖的角色沿用实例默认记忆选择；角色单独选择决策模型且未指定记忆模型时，记忆跟随该角色决策。决策思考强度不传给记忆 Utility。
-- 请求检查器记录 pi-ai 最终发出的请求体（Google 为 SDK 参数形状），按转换前消息保留来源标签；响应为 pi-ai 组装后的文本、工具调用、思考摘要与用量，不再是供应商原始 JSON。检查器不接收认证头。
+- 当前 Node 记忆整理通过 [utility.ts](../../packages/memory-core/src/node/utility.ts) 直接请求该角色生效的记忆模型。Responses 使用 `store: false` 和 [`text.format.type: json_object`](https://developers.openai.com/api/docs/guides/structured-outputs/)，仅解析已完成的助手消息中的 `output_text`。决策思考强度不传给记忆整理。
+- 请求检查器按转换前消息保留来源标签。有工具历史时只记录逻辑请求，避免保存签名和私有推理。其他请求记录 pi-ai 发出的请求体（Google 为 SDK 参数形状）。检查器不接收认证头。
 
 ## 预设与已接受限制
 
-system/developer 预设节点在 OpenAI 兼容协议下保持原位置；原生协议汇集为系统指令，before/afterContext 位置不再代表交错会话位置。原生请求必须以 user 结束；末尾 assistant 预填明确报错。
+system/developer 预设节点在两种 OpenAI 协议下保持原位置。Anthropic 和 Google 汇集为系统指令，before/afterContext 位置不再代表交错会话位置。这两种协议须以 user 结束，末尾 assistant 预填会明确报错。
 
-OpenAI 兼容协议的 topP、penalty 与 stop 原样传递；Anthropic 传 topP 与 stop，设置 penalty 时明确拒绝，开启思考时去掉 temperature / top_p；Google 映射到 generationConfig。不同模型可能进一步限制这些参数，建议首次连接使用空采样参数的预设。
+OpenAI 兼容 Chat 的 topP、penalty 与 stop 原样传递。Responses 不支持 stop、presencePenalty 与 frequencyPenalty，配置后会在发送前报错。显式开启思考时使用 `reasoning.effort`，省略 temperature 和 top_p。Anthropic 传 topP 与 stop，设置 penalty 时明确拒绝，开启思考时去掉 temperature / top_p；Google 映射到 generationConfig。不同模型可能进一步限制这些参数，建议首次连接使用空采样参数的预设。
 
 发行包体积：后端包 `playtest.mjs` 由约 1.8 MB 增至约 6.3 MB（pi-ai 带入 OpenAI、Anthropic、Google GenAI SDK；未打入 Bedrock）。pi-ai 升级可能改变目录声明或请求形状，视为需要真实模型复验的变更。连接测试只验证文本响应，不证明完整 Schema 被供应商接受。
 
 ## 验证
+
+本机 8025 网关的 `openai/gpt-6.1-terra` 经 `/v1/responses` 验证了三种固定工具格式。合成世界中，取走和归还钥匙分别产生一次保管变更。先发言再行动的复合要求受角色选择和后续调用预算影响，允许发言后再行动时三种格式均完成了该样例。另验证了文本连接测试、原生双调用逐项回执与记忆 JSON。样本限本机网关与短回合，未直连 OpenAI 官方服务。
 
 2026-11-06 缓存改动：边界、类型、Lint 和格式检查通过；默认回归 1963 项中 1945 项通过，另外 18 项受沙箱 taskkill 限制，随后在允许结束测试自建子进程的环境复验对应两份文件，38 项全部通过。Launcher 类型检查与 99 项单测通过，三个前端生产目标构建通过。Mock 浏览器核对连接识别/保存和缓存用量展示。
 

@@ -36,6 +36,78 @@ it('sends OpenAI-compatible JSON requests and parses their utility object', asyn
   })
 })
 
+const responsesModel = {
+  protocol: 'openai-responses',
+  endpoint: 'https://api.example/v1/responses',
+  model: 'fixture',
+  apiKey: 'TEST_API_KEY',
+}
+
+it('uses stateless Responses JSON mode for memory and only joins assistant output text', async () => {
+  const trace: UtilityTraceRecord[] = []
+  const send: typeof fetch = async (url, init) => {
+    expect(url).toBe(responsesModel.endpoint)
+    expect(init?.redirect).toBe('error')
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer TEST_API_KEY')
+    expect(JSON.parse(String(init?.body))).toEqual({
+      model: 'fixture',
+      store: false,
+      input: [
+        { role: 'system', content: expect.stringMatching(/^system.*\n.*JSON/) },
+        { role: 'user', content: 'authorized input' },
+      ],
+      text: { format: { type: 'json_object' } },
+      max_output_tokens: 128,
+    })
+    return jsonResponse({
+      status: 'completed',
+      output: [
+        { type: 'reasoning', encrypted_content: 'private reasoning' },
+        {
+          type: 'message',
+          role: 'assistant',
+          status: 'completed',
+          content: [
+            { type: 'output_text', text: '{"atoms":' },
+            { type: 'output_text', text: '[]}' },
+          ],
+        },
+      ],
+      usage: { input_tokens: 12, output_tokens: 4 },
+    })
+  }
+  const utility = createUtility(responsesModel, new AbortController().signal, send, { onTrace: row => trace.push(row) })
+  expect(await utility('system', 'authorized input', 128)).toEqual({ atoms: [] })
+  expect(trace.at(-1)?.usage).toEqual({ input_tokens: 12, output_tokens: 4 })
+  expect(JSON.stringify(trace)).not.toMatch(/private reasoning|authorized input|TEST_API_KEY/)
+})
+
+it.each(['incomplete', 'failed', 'refusal', 'unfinished message'])(
+  'rejects even valid memory JSON after Responses %s',
+  async kind => {
+    const send = async () =>
+      jsonResponse({
+        status: kind === 'incomplete' || kind === 'failed' ? kind : 'completed',
+        incomplete_details: kind === 'incomplete' ? { reason: 'max_output_tokens' } : null,
+        output: [
+          {
+            type: 'message',
+            role: 'assistant',
+            status: kind === 'unfinished message' ? 'in_progress' : 'completed',
+            content: [
+              { type: 'output_text', text: '{"atoms":[]}' },
+              ...(kind === 'refusal' ? [{ type: 'refusal' }] : []),
+            ],
+          },
+        ],
+      })
+    const utility = createUtility(responsesModel, new AbortController().signal, send)
+    await expect(utility('system', 'evidence', 128)).rejects.toThrow(
+      kind === 'incomplete' ? 'exceeded output budget' : 'Invalid memory',
+    )
+  },
+)
+
 it('sends Anthropic system and key headers and extracts text blocks', async () => {
   let headers: Record<string, string> = {},
     body: Record<string, unknown> = {}

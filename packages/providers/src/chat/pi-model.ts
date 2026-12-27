@@ -10,7 +10,12 @@ export interface ModelTarget {
   readonly model: string
 }
 
-const API = { openai: 'openai-completions', anthropic: 'anthropic-messages', google: 'google-generative-ai' } as const
+const API = {
+  openai: 'openai-completions',
+  'openai-responses': 'openai-responses',
+  anthropic: 'anthropic-messages',
+  google: 'google-generative-ai',
+} as const
 const LEVELS: readonly ThinkingLevel[] = ['off', 'low', 'medium', 'high']
 
 /** SDK-style base address: each protocol's SDK appends its own operation path. */
@@ -19,12 +24,10 @@ export function piBaseUrl(endpoint: URL, protocol: ProviderProtocol): string {
   const path = url.pathname
   if (protocol === 'anthropic' && !path.endsWith('/v1/messages'))
     throw new TypeError('Anthropic 接口须以 /v1/messages 结尾。')
-  url.pathname =
-    protocol === 'openai'
-      ? path.replace(/\/chat\/completions$/, '')
-      : protocol === 'anthropic'
-        ? path.replace(/\/v1\/messages$/, '')
-        : path.replace(/\/models\/[^/]+:generateContent$/, '')
+  if (protocol === 'openai') url.pathname = path.replace(/\/chat\/completions$/, '')
+  else if (protocol === 'openai-responses') url.pathname = path.replace(/\/responses$/, '')
+  else if (protocol === 'anthropic') url.pathname = path.replace(/\/v1\/messages$/, '')
+  else url.pathname = path.replace(/\/models\/[^/]+:generateContent$/, '')
   return url.href.replace(/\/$/, '')
 }
 

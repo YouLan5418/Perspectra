@@ -4,7 +4,7 @@
 
 Windows 本机工作区启动问题（2026-10-24）：若从受限开发工作区的 dist/portable 目录直接运行时没有窗口，日志出现 WebView2 `0x800700AA`，可能是 EXE 继承了工作区的 Low Mandatory Level 标签。请把原 ZIP 完整重新解压到普通用户目录后运行；本次同一 candidate4 ZIP 在普通目录已打开完整界面。无需修改系统安全设置或删除启动器配置、存档。它不代表所有 0x800700AA 错误都有同一原因。
 
-本包自带 Node、固定 WebView2 与离线 E5 记忆编码模型。启动游戏和运行记忆 Core 不要求安装或携带 Python，也不需要安装 Rust、Cargo 或 Node。模型对话仍需要你自己的 OpenAI 兼容、Anthropic 或 Google 模型服务和网络。
+本包自带 Node、固定 WebView2 与离线 E5 记忆编码模型。启动游戏和运行记忆 Core 不要求安装或携带 Python，也不需要安装 Rust、Cargo 或 Node。模型对话仍需要你自己的 OpenAI 兼容 Chat Completions、OpenAI Responses、Anthropic 或 Google 模型服务和网络。
 
 「全局设置 → 嵌入模型」可分别选择长期记忆和注意力使用的服务，展开「高级设置」调整参数。安装包只附带 E5。长期记忆优先尝试本机已运行的 Ollama 和已安装的 `embeddinggemma-2:latest`，不可用时回退 E5，不会自动下载权重。注意力默认只匹配本地词语。使用云端时先在「模型接口」添加 OpenAI 兼容连接，再选择连接和嵌入模型。云端会收到对应的记忆检索文本或观察与关注内容，可能收费。应用后下次启动生效。
 
@@ -12,7 +12,7 @@ Windows 本机工作区启动问题（2026-10-24）：若从受限开发工作�
 
 ## 第一次运行
 
-1. 点右上角 ⚙，在“模型接口”添加连接，选择协议，填写完整请求地址（OpenAI `/v1/chat/completions`、Anthropic `/v1/messages`、Google `/v1beta/models/模型:generateContent`）及需要的 API Key，保存连接。
+1. 点右上角 ⚙，在“模型接口”添加连接，选择协议，填写完整请求地址（OpenAI 兼容 `/v1/chat/completions`、OpenAI Responses `/v1/responses`、Anthropic `/v1/messages`、Google `/v1beta/models/模型:generateContent`）及需要的 API Key，保存连接。
 2. 查看模型并测试连接。这会实际发出请求；当前源码的角色决策和连接测试统一经 pi-ai 使用流式通道，模型服务须支持相应流式响应。成功不代表模型一定遵循游戏 JSON 协议。在实例的模型设置选择连接和模型，可为角色单独配置。
 3. 选择另行取得或自己创作的完整 `worldpack-source/v5` 源目录，校验、载入并创建实例。
 4. 开始游戏会在系统默认浏览器打开本机网页；Launcher 保持独立窗口。

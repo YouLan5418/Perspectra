@@ -77,10 +77,13 @@ export function modelEndpoint(endpoint: string, protocol: ProviderProtocol, mode
     else if (path.endsWith('/v1')) url.pathname = path + '/messages'
     else if (path.endsWith('/v1/messages')) url.pathname = path
     else throw new Error('Anthropic 接口须为基址或以 /v1/messages 结尾。')
-  } else if (!path) url.pathname = '/v1/chat/completions'
-  else if (/\/v\d+$/.test(path)) url.pathname = path + '/chat/completions'
-  else if (path.endsWith('/chat/completions')) url.pathname = path
-  else throw new Error('接口地址须为基址或包含 /chat/completions。')
+  } else {
+    const operation = protocol === 'openai-responses' ? '/responses' : '/chat/completions'
+    if (!path) url.pathname = '/v1' + operation
+    else if (/\/v\d+$/.test(path)) url.pathname = path + operation
+    else if (path.endsWith(operation)) url.pathname = path
+    else throw new Error('接口地址须为基址或以 ' + operation + ' 结尾。')
+  }
   return url
 }
 
@@ -116,8 +119,8 @@ export function modelConnection(value: unknown): ModelConnection {
 export function modelsListUrl(connection: ModelConnection): URL {
   const url = new URL(connection.endpoint)
   url.pathname =
-    connection.protocol === 'openai'
-      ? url.pathname.replace(/\/(?:chat\/completions|embeddings)$/, '/models')
+    connection.protocol === 'openai' || connection.protocol === 'openai-responses'
+      ? url.pathname.replace(/\/(?:chat\/completions|responses|embeddings)$/, '/models')
       : connection.protocol === 'anthropic'
         ? url.pathname.replace(/\/messages$/, '/models')
         : url.pathname.replace(/\/models\/[^/]+:generateContent$/, '/models')

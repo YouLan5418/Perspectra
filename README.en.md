@@ -90,7 +90,7 @@ corepack pnpm@11.7.0 experience:web `
   --data-dir .tmp/my-playtest
 ```
 
-OpenAI-compatible, Anthropic Messages, and Google Gemini protocols are supported via `pi-ai`. Pass API keys via `PERSPECTRA_MODEL_API_KEY`—never commit keys to packs or scripts, and never share the local URL with its access token printed in the terminal. For offline debugging without local E5 memory assets, append `--memory-none`.
+The default protocol is OpenAI-compatible Chat Completions. To use the OpenAI Responses API, set `PERSPECTRA_MODEL_PROTOCOL` to `openai-responses` and point `PERSPECTRA_MODEL_ENDPOINT` at `/v1/responses`. Anthropic Messages and Google Gemini are also supported. See [model protocols](docs/current/model-protocols.md). Pass API keys via `PERSPECTRA_MODEL_API_KEY`—never commit keys to packs or scripts, and never share the local URL with its access token printed in the terminal. For offline debugging without local E5 memory assets, append `--memory-none`.
 
 In the Launcher, open **Global settings → Embedding models** to choose separate providers and advanced settings for long-term memory and attention. Memory tries the installed `embeddinggemma-2:latest` via local Ollama and falls back to bundled E5. Attention defaults to local term matching. Both can use an OpenAI-compatible embedding endpoint. Selecting a remote service sends the relevant text to that service. See the [player guide](docs/current/guides/player-playtest.md#嵌入模型).
 

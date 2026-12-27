@@ -13,7 +13,7 @@ export interface FakeAnswer {
   readonly tool?: unknown
   readonly calls?: readonly { name: string; args: unknown; signature?: string }[]
   readonly text?: string
-  /** OpenAI only: returned as `reasoning_content`. */
+  /** OpenAI Chat reasoning_content or a Responses reasoning item. */
   readonly thinking?: string
   readonly stop?: 'length'
   readonly status?: number
@@ -28,6 +28,7 @@ export interface FakeAnswer {
 
 const PATHS = {
   openai: '/v1/chat/completions',
+  'openai-responses': '/v1/responses',
   anthropic: '/v1/messages',
   google: '/v1beta/models/fixture:generateContent',
 } as const
@@ -43,7 +44,7 @@ function userText(protocol: ProviderProtocol, body: Record<string, unknown>): st
     const contents = (body.contents ?? []) as { role?: string; parts?: unknown }[]
     return plain(contents.findLast(c => c.role !== 'model')?.parts)
   }
-  const messages = (body.messages ?? []) as { role: string; content: unknown }[]
+  const messages = (body.messages ?? body.input ?? []) as { role: string; content: unknown }[]
   return plain(messages.findLast(m => m.role === 'user')?.content)
 }
 
@@ -101,6 +102,61 @@ function openaiStream(answer: FakeAnswer): string {
     ],
     true,
   )
+}
+
+function responsesStream(answer: FakeAnswer, request: number): string {
+  const events: [string, unknown][] = []
+  const emit = (type: string, data: object) => events.push([type, { type, sequence_number: events.length, ...data }])
+  const response = { id: 'resp_' + request, object: 'response', model: 'fixture' }
+  const output: object[] = []
+  emit('response.created', { response: { ...response, status: 'in_progress', output: [] } })
+  const done = (item: object) => {
+    emit('response.output_item.done', { output_index: output.length, item })
+    output.push(item)
+  }
+  if (answer.thinking) {
+    const item = { type: 'reasoning', id: 'rs_' + request, summary: [] }
+    emit('response.output_item.added', { output_index: output.length, item })
+    done({ ...item, encrypted_content: answer.thinking })
+  }
+  const calls = answer.calls ?? (answer.tool === undefined ? [] : [{ name: 'submit_actions', args: answer.tool }])
+  for (const [index, call] of calls.entries()) {
+    const suffix = request + '_' + index
+    const item = { type: 'function_call', id: 'fc_' + suffix, call_id: 'call_' + suffix, name: call.name }
+    const fields = { output_index: output.length, item_id: item.id }
+    const args = answer.rawArguments ?? JSON.stringify(call.args)
+    emit('response.output_item.added', {
+      output_index: output.length,
+      item: { ...item, arguments: '', status: 'in_progress' },
+    })
+    emit('response.function_call_arguments.delta', { ...fields, delta: args.slice(0, 1) })
+    emit('response.function_call_arguments.delta', { ...fields, delta: args.slice(1) })
+    emit('response.function_call_arguments.done', { ...fields, arguments: args })
+    done({ ...item, arguments: args, status: 'completed' })
+  }
+  if (!calls.length || answer.text !== undefined) {
+    const item = { type: 'message', id: 'msg_' + request, role: 'assistant' }
+    const fields = { output_index: output.length, item_id: item.id, content_index: 0 }
+    const text = answer.text ?? ''
+    emit('response.output_item.added', {
+      output_index: output.length,
+      item: { ...item, content: [], status: 'in_progress' },
+    })
+    emit('response.output_text.delta', { ...fields, delta: text })
+    emit('response.output_text.done', { ...fields, text })
+    done({ ...item, content: [{ type: 'output_text', text, annotations: [] }], status: 'completed' })
+  }
+  const status = answer.stop === 'length' ? 'incomplete' : 'completed'
+  emit('response.' + status, {
+    response: {
+      ...response,
+      status,
+      output,
+      incomplete_details: answer.stop === 'length' ? { reason: 'max_output_tokens' } : null,
+      usage: { input_tokens: 11, input_tokens_details: { cached_tokens: 4 }, output_tokens: 7, total_tokens: 18 },
+    },
+  })
+  return sse(events)
 }
 
 function anthropicStream(answer: FakeAnswer): string {
@@ -212,7 +268,8 @@ export async function startFakeProvider(
           } else if (result.plainJson) {
             response.writeHead(200, { 'content-type': 'application/json' })
             response.end(JSON.stringify({ message: { content: JSON.stringify(result.tool ?? result.text ?? '') } }))
-          } else
+          } else if (protocol === 'openai-responses') writeSse(response, responsesStream(result, calls.length))
+          else
             writeSse(
               response,
               protocol === 'openai'

@@ -784,7 +784,7 @@ it('tests model connectivity without persisting secrets or echoing provider cont
 
 it('persists native protocols and uses their headers in connection tests', async () => {
   const core = await service()
-  for (const protocol of ['anthropic', 'google'] as const) {
+  for (const protocol of ['openai-responses', 'anthropic', 'google'] as const) {
     const server = await startFakeProvider(protocol, () => ({ text: 'OK' }))
     try {
       const connection = { ...local, protocol, endpoint: server.endpoint.replace('/fixture:', '/old:') }
@@ -801,9 +801,15 @@ it('persists native protocols and uses their headers in connection tests', async
         }),
       ).resolves.toEqual({ message: expect.stringContaining('已响应') })
       const call = server.calls.at(-1)!
-      expect(call.path).toContain(protocol === 'google' ? '/models/selected:streamGenerateContent' : '/messages')
-      if (protocol === 'google') expect(call.body).not.toHaveProperty('systemInstruction')
-      expect(call.headers[protocol === 'google' ? 'x-goog-api-key' : 'x-api-key']).toBe('SESSION_ONLY')
+      if (protocol === 'openai-responses') {
+        expect(call.path).toBe('/v1/responses')
+        expect(call.body).toMatchObject({ model: 'selected', store: false, stream: true })
+        expect(call.headers.authorization).toBe('Bearer SESSION_ONLY')
+      } else {
+        expect(call.path).toContain(protocol === 'google' ? '/models/selected:streamGenerateContent' : '/messages')
+        if (protocol === 'google') expect(call.body).not.toHaveProperty('systemInstruction')
+        expect(call.headers[protocol === 'google' ? 'x-goog-api-key' : 'x-api-key']).toBe('SESSION_ONLY')
+      }
       expect(await readFile(join(core.root, 'launcher.json'), 'utf8')).not.toContain('SESSION_ONLY')
     } finally {
       await server.close()

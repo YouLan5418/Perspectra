@@ -10,6 +10,7 @@ import type {
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy'
 import { googleGenerativeAIApi } from '@earendil-works/pi-ai/api/google-generative-ai.lazy'
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy'
+import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy'
 import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
 import { randomUUID } from 'node:crypto'
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
@@ -109,6 +110,7 @@ class CapacityError extends ChatTransportError {
 
 const APIS: Record<ProviderProtocol, () => ProviderStreams> = {
   openai: openAICompletionsApi,
+  'openai-responses': openAIResponsesApi,
   anthropic: anthropicMessagesApi,
   google: googleGenerativeAIApi,
 }
@@ -123,6 +125,20 @@ const NOT_STREAMED = '模型接口未返回流式响应（SSE）；请确认接�
  */
 function callModel(target: ModelTarget): Model<Api> {
   const declared = piModel(target)
+  if (target.protocol === 'openai-responses') {
+    // Each turn declares one fixed tool set. Keep it at the top level even on models that
+    // support additional_tools, and let pi-ai emit strict:false for our optional fields.
+    return {
+      ...declared,
+      compat: {
+        ...declared.compat,
+        supportsMidConvoSystemMessages: true,
+        supportsStrictMode: true,
+        supportsAdditionalTools: false,
+        supportsToolSearch: false,
+      },
+    } as Model<Api>
+  }
   // pi-ai needs an explicit off mapping for standard reasoning_effort. Catalog restrictions and
   // vendor-specific mappings still win; unset levels have their generated fields stripped below.
   const model: Model<Api> =
@@ -174,6 +190,7 @@ function context(
 ) {
   if (
     protocol !== 'openai' &&
+    protocol !== 'openai-responses' &&
     messages.filter(m => m.role === 'user' || m.role === 'assistant').at(-1)?.role !== 'user'
   )
     throw new TypeError('原生协议请求须以 user 消息结束；请调整末尾 assistant 预设节点。')
@@ -251,6 +268,12 @@ export function thinkingPayload(
   level: ThinkingLevel | undefined,
   kind: 'character' | 'intent',
 ): Record<string, unknown> {
+  if (protocol === 'openai-responses') {
+    // No summary request. A signed reasoning item can still accompany a tool result in this turn.
+    const { reasoning, ...rest } = payload
+    const effort = objectValue(reasoning)?.effort
+    return level === undefined || effort === undefined ? rest : { ...rest, reasoning: { effort } }
+  }
   if (level !== undefined) return payload
   const next = { ...payload }
   if (protocol === 'openai') {
@@ -283,6 +306,14 @@ function decisionPayload(
     } else
       next.tool_choice =
         multi || (enabled && usesDeepSeekThinking(model)) ? 'auto' : { type: 'function', function: { name: toolName } }
+  } else if (protocol === 'openai-responses') {
+    next.tool_choice = multi ? 'auto' : { type: 'function', name: toolName }
+    if (!multi) next.parallel_tool_calls = false
+    if (generation.topP !== undefined) next.top_p = generation.topP
+    if (enabled) {
+      delete next.temperature
+      delete next.top_p
+    }
   } else if (protocol === 'anthropic') {
     next.tool_choice = multi ? { type: 'auto' } : { type: 'auto', disable_parallel_tool_use: true }
     const instruction = '\n请使用 ' + toolName + ' 工具返回本次决策；不要执行其他工具。'
@@ -351,7 +382,11 @@ function measureDecision(
   signal?.throwIfAborted()
   const input = segments?.requestTokens ?? estimateRequestTokens(JSON.stringify(wire))
   const output = Number(
-    wire.max_completion_tokens ?? wire.max_tokens ?? objectValue(wire.generationConfig)?.maxOutputTokens ?? maximum,
+    wire.max_output_tokens ??
+      wire.max_completion_tokens ??
+      wire.max_tokens ??
+      objectValue(wire.generationConfig)?.maxOutputTokens ??
+      maximum,
   )
   const capacity = hasCatalogLimits(model) ? model.contextWindow - output : undefined
   observeTurnInput(input, capacity)
@@ -462,7 +497,54 @@ interface Exchange {
   detail?: string
   rejectedTools?: boolean
   notStreamed?: boolean
+  invalidResponse?: string
   stopped?: { reason: unknown }
+}
+
+// pi-ai flattens refusals into text and represents a call as "call_id|item_id".
+// Check the wire identity before the Host pairs results or accepts any part of a batch.
+function responseEvents(exchange: Exchange) {
+  const callIds = new Set<string>()
+  const started = new Map<unknown, WorldJsonObject>()
+  const checkItem = (value: unknown) => {
+    const item = objectValue(value)
+    if (item?.status !== undefined && item.status !== 'completed') exchange.invalidResponse = '模型输出项未完成。'
+    if (
+      item?.type === 'message' &&
+      Array.isArray(item.content) &&
+      item.content.some(part => objectValue(part)?.type === 'refusal')
+    )
+      exchange.invalidResponse = '模型拒绝了本次请求。'
+  }
+  return (data: unknown) => {
+    const event = objectValue(data)
+    if (event?.type === 'response.completed') {
+      const response = objectValue(event.response)
+      if (response?.status !== 'completed' || response.error) exchange.invalidResponse = '模型响应未完成。'
+      if (Array.isArray(response?.output)) response.output.forEach(checkItem)
+    }
+    if (event?.type === 'response.refusal.done' || event?.type === 'response.refusal.delta')
+      exchange.invalidResponse = '模型拒绝了本次请求。'
+    if (event?.type !== 'response.output_item.added' && event?.type !== 'response.output_item.done') return
+    const item = objectValue(event.item)
+    if (event.type === 'response.output_item.added') {
+      if (item?.type === 'function_call') started.set(event.output_index, item)
+      return
+    }
+    checkItem(item)
+    if (item?.type !== 'function_call') return
+    // pi-ai uses the identity from added and the arguments from done.
+    const first = started.get(event.output_index)
+    const id = textValue(item.call_id)
+    if (
+      !id?.trim() ||
+      id.includes('|') ||
+      callIds.has(id) ||
+      (first && (first.call_id !== id || first.name !== item.name))
+    )
+      exchange.invalidResponse = '工具调用标识缺失、无效或重复。'
+    else callIds.add(id)
+  }
 }
 
 function validCount(value: unknown): value is number {
@@ -471,11 +553,11 @@ function validCount(value: unknown): value is number {
 
 /** pi-ai clamps negative OpenAI cache misses to zero and recomputes totals. Check the original frame first. */
 function validFrameUsage(usage: WorldJsonObject): boolean {
-  const details = objectValue(usage.prompt_tokens_details)
+  const details = objectValue(usage.prompt_tokens_details ?? usage.input_tokens_details)
   const read = details?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? usage.cached_tokens ?? 0
   const write = details?.cache_write_tokens ?? 0
   if (!validCount(read) || !validCount(write)) return false
-  const prompt = usage.prompt_tokens
+  const prompt = usage.prompt_tokens ?? usage.input_tokens
   if (prompt !== undefined && (!validCount(prompt) || read + write > prompt)) return false
   return [
     usage.completion_tokens,
@@ -537,7 +619,7 @@ function observingFetch(
       if (!line.startsWith('data:')) return
       try {
         const frame = JSON.parse(line.slice(5))
-        const usage = frame.usage ?? frame.message?.usage ?? frame.usageMetadata
+        const usage = frame.usage ?? frame.response?.usage ?? frame.message?.usage ?? frame.usageMetadata
         if (usage && Object.values(usage).some(value => typeof value === 'number')) {
           exchange.usageObserved = true
           if (!validFrameUsage(usage)) exchange.invalidUsage = true
@@ -633,6 +715,7 @@ function rejectsToolProtocol(detail: string) {
 
 function failure(message: AssistantMessage, exchange: Exchange): ChatTransportError {
   if (exchange.notStreamed) return new ChatTransportError(NOT_STREAMED)
+  const responses = message.api === 'openai-responses'
   const status = exchange.httpStatus ?? Number(/\b([45]\d\d)\b/.exec(message.errorMessage ?? '')?.[1] ?? NaN)
   if (Number.isFinite(status) && status >= 400) {
     exchange.httpStatus = status
@@ -641,9 +724,19 @@ function failure(message: AssistantMessage, exchange: Exchange): ChatTransportEr
     const hint = status === 400 && /stream/i.test(detail) ? '（接口可能不支持流式响应或 stream_options）' : ''
     const rejectedTools = (status === 400 || status === 422) && (exchange.rejectedTools ?? rejectsToolProtocol(detail))
     const Failure = rejectedTools ? ToolProtocolError : ChatTransportError
+    // A gateway error can echo an API key, prompt or signed item. Only expose the classification.
+    if (responses) return new Failure('OpenAI Responses 接口返回 HTTP ' + status + hint)
     return new Failure(`chat endpoint returned HTTP ${status}${hint}${detail ? `: ${detail.slice(0, 512)}` : ''}`)
   }
-  return new ChatTransportError(message.errorMessage ?? 'chat endpoint failed')
+  return new ChatTransportError(
+    responses ? 'OpenAI Responses 请求失败或流式响应中断。' : (message.errorMessage ?? 'chat endpoint failed'),
+  )
+}
+
+function checkCompletion(message: AssistantMessage, exchange: Exchange) {
+  if (message.stopReason === 'error' || message.stopReason === 'aborted') throw failure(message, exchange)
+  if (message.stopReason === 'length') throw new ChatTransportError('模型输出超过 token 上限。')
+  if (exchange.invalidResponse) throw new ChatTransportError(exchange.invalidResponse)
 }
 
 /** Key handling shared by decisions and the connection test: a keyless connection sends no auth header. */
@@ -683,13 +776,14 @@ export async function testTextCall(
         maxTokens: 128,
         maxRetries: 0,
         cacheRetention: 'none',
+        ...(target.protocol === 'openai-responses' ? { onProviderStreamEvent: responseEvents(exchange) } : {}),
         ...(target.protocol === 'google' ? {} : { fetch: observingFetch(globalThis.fetch, exchange) }),
         onPayload: payload =>
           thinkingPayload(model, target.protocol, payload as Record<string, unknown>, undefined, 'intent'),
       },
     )
     .result()
-  if (message.stopReason === 'error' || message.stopReason === 'aborted') throw failure(message, exchange)
+  checkCompletion(message, exchange)
   const text = message.content.map(block => (block.type === 'text' ? block.text : '')).join('')
   if (!text.trim()) throw new ChatTransportError('模型接口未返回有效文本。')
   return text
@@ -742,6 +836,11 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
     }
     const generation = kind === 'character' && !privateCall ? preset : {}
     if (
+      protocol === 'openai-responses' &&
+      (generation.frequencyPenalty !== undefined || generation.presencePenalty !== undefined || generation.stop?.length)
+    )
+      throw new TypeError('OpenAI Responses 不支持 frequencyPenalty / presencePenalty / stop，请清空这些预设参数。')
+    if (
       protocol === 'anthropic' &&
       (generation.frequencyPenalty !== undefined || generation.presencePenalty !== undefined)
     )
@@ -774,7 +873,10 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
       options.endpoint.hostname === 'api.deepseek.com' &&
       !enabled &&
       !prepared.tools?.some(t => t.name === abstainTool.name)
-    const temperature = generation.temperature ?? options.temperature ?? (protocol === 'anthropic' ? undefined : 0.3)
+    const temperature =
+      generation.temperature ??
+      options.temperature ??
+      (protocol === 'anthropic' || protocol === 'openai-responses' ? undefined : 0.3)
     const sampling = {
       ...(generation.topP === undefined ? {} : { top_p: generation.topP }),
       ...(generation.frequencyPenalty === undefined ? {} : { frequency_penalty: generation.frequencyPenalty }),
@@ -825,6 +927,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
         maxRetries: privateCall ? 0 : (options.maxRetries ?? 0),
         maxTokens: maximum,
         cacheRetention: 'none',
+        ...(protocol === 'openai-responses' ? { onProviderStreamEvent: responseEvents(exchange) } : {}),
         ...(temperature === undefined ? {} : { temperature }),
         ...(enabled ? { reasoning: level } : {}),
         ...(protocol === 'openai' && Object.keys(sampling).length ? { samplingParams: sampling } : {}),
@@ -909,7 +1012,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
                     name: toolName,
                     description: prepared.description,
                     schema:
-                      protocol === 'openai' && kind === 'character' && !privateCall
+                      (protocol === 'openai' || protocol === 'openai-responses') && kind === 'character' && !privateCall
                         ? singleToolSchema(prepared.schema, omitOpsLimit)
                         : prepared.schema,
                   },
@@ -926,8 +1029,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
       // Preserve the caller's cancellation identity across the streaming adapter.
       // A provider timeout or an independent failure still uses the transport error.
       if (message.stopReason === 'aborted') signal?.throwIfAborted()
-      if (message.stopReason === 'error' || message.stopReason === 'aborted') throw failure(message, exchange)
-      if (message.stopReason === 'length') throw new ChatTransportError('模型输出超过 token 上限。')
+      checkCompletion(message, exchange)
       const payload = payloadOf(message, toolName, prepared, requireNative)
       transcript?.append(message)
       const usage = sdkUsage(message, exchange)
@@ -954,7 +1056,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
         inspectionId,
         'failed',
         elapsed(),
-        answered ? inspected(assembled!, !!transcript) : undefined,
+        answered && !exchange.invalidResponse ? inspected(assembled!, !!transcript) : undefined,
         {
           ...(usage ? { usage } : {}),
           ...(exchange.httpStatus === undefined ? {} : { httpStatus: exchange.httpStatus }),

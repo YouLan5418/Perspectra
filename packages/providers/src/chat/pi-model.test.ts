@@ -8,6 +8,8 @@ describe('piBaseUrl', () => {
   it.each([
     ['openai', 'https://api.deepseek.com/chat/completions', 'https://api.deepseek.com'],
     ['openai', 'http://127.0.0.1:8045/v1/chat/completions', 'http://127.0.0.1:8045/v1'],
+    ['openai-responses', 'https://api.openai.com/v1/responses', 'https://api.openai.com/v1'],
+    ['openai-responses', 'http://localhost:8080/proxy/v1/responses', 'http://localhost:8080/proxy/v1'],
     ['anthropic', 'https://api.anthropic.com/v1/messages', 'https://api.anthropic.com'],
     ['anthropic', 'https://api.deepseek.com/anthropic/v1/messages', 'https://api.deepseek.com/anthropic'],
     ['google', googleApi.href, 'https://generativelanguage.googleapis.com/v1beta'],

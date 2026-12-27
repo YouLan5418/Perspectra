@@ -160,7 +160,7 @@ API Key 不进入索引、包、参数列表或分享对象。启动时 Rust 桥
 - 本轮没有重建 Tauri Launcher EXE 或完整发行包；需要使用包含本次 Rust 与 Node payload 改动的构建产物，不能仅替换随包文档来升级运行时。
 - 只接受 v5 世界包源目录，不接受 ZIP；不自动迁移旧世界。2026-10-25 起同 ID 的包内容变了（作者改了包文件）时，启动器启动或重新载入会更新记录的包指纹：还没玩过的实例开始时直接采用当前包；已有进度的实例拒绝开始，提示新建实例或恢复原包。
 - 每个实例一个主分支；历史分叉、故事线导入导出、角色独立模型映射与独立连接测试均未接入。
-- 已接通 OpenAI 兼容、Anthropic Messages 与 Google Gemini 原生协议；配置、预设差异和真实模型验收限制见[模型接口协议](model-protocols.md)。Launcher 未接入 Ollama 专用协议、Vertex AI 或 OAuth。
+- 已接通 OpenAI 兼容 Chat Completions、OpenAI Responses、Anthropic Messages 与 Google Gemini 原生协议；配置、预设差异和真实模型验收限制见[模型接口协议](model-protocols.md)。Launcher 未接入 Ollama 专用协议、Vertex AI 或 OAuth。
 - 全局模型变更只影响新实例；同一会话密钥按接口匹配，不保存到系统凭证库，重启需重新填写。
 - 页面元数据的最后游玩时间表示最近成功启动；不等同于最后一次世界事件提交时间。
 - 本次模型验证只有一轮，未重新验收连续 G3 玩法、跨地点认知隔离、后台整理高水位与长时间性能。

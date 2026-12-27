@@ -3,13 +3,15 @@ import type { Api, Model, ProviderStreams } from '@earendil-works/pi-ai'
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy'
 import { googleGenerativeAIApi } from '@earendil-works/pi-ai/api/google-generative-ai.lazy'
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy'
+import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy'
 import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
-import { piModel } from '@perspectra/providers/chat'
+import { piModel, type ProviderProtocol } from '@perspectra/providers/chat'
 import { describe, expect, it } from 'vitest'
 import { startFakeProvider } from '../support/fake-provider.ts'
 
-const apis: Record<'openai' | 'anthropic' | 'google', () => ProviderStreams> = {
+const apis: Record<ProviderProtocol, () => ProviderStreams> = {
   openai: openAICompletionsApi,
+  'openai-responses': openAIResponsesApi,
   anthropic: anthropicMessagesApi,
   google: googleGenerativeAIApi,
 }
@@ -41,7 +43,7 @@ describe('the streaming fake provider', () => {
     }
   })
 
-  for (const protocol of ['openai', 'anthropic', 'google'] as const) {
+  for (const protocol of Object.keys(apis) as ProviderProtocol[]) {
     it(`${protocol}: pi-ai reads its tool call and the fake reads the user text`, async () => {
       const server = await startFakeProvider(protocol, () => ({ tool: { decision: 'abstain' } }))
       try {

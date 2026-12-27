@@ -56,6 +56,18 @@ export function utilityRequest(model: MemoryModel, system: string, user: string,
         : { thinking: { type: 'disabled' } }),
     }
     if (model.apiKey) headers.authorization = 'Bearer ' + model.apiKey
+  } else if (model.protocol === 'openai-responses') {
+    if (model.apiKey) headers.authorization = 'Bearer ' + model.apiKey
+    body = {
+      model: model.model,
+      store: false,
+      input: [
+        { role: 'system', content: system + '\n只返回所要求的 JSON 对象，不要 Markdown 或解释。' },
+        { role: 'user', content: user },
+      ],
+      text: { format: { type: 'json_object' } },
+      max_output_tokens: limit,
+    }
   } else if (model.protocol === 'anthropic') {
     headers['anthropic-version'] = '2023-06-01'
     if (model.apiKey) headers['x-api-key'] = model.apiKey
@@ -97,6 +109,25 @@ export function utilityResponse(
         ...(response.usage === undefined ? {} : { usage: response.usage }),
       }
     return result
+  }
+  if (protocol === 'openai-responses') {
+    const usage = response.usage === undefined ? {} : { usage: response.usage }
+    if (response.status === 'incomplete' && record(response.incomplete_details).reason === 'max_output_tokens')
+      return { value: undefined, finish: 'max_output_tokens', ...usage }
+    if (response.status !== 'completed' || response.error) throw new Error('Incomplete memory response')
+    const parts = list(response.output)
+      .map(object)
+      .filter(item => item.type === 'message' && item.role === 'assistant')
+      .flatMap(item => {
+        if (item.status !== undefined && item.status !== 'completed') throw new Error('Incomplete memory message')
+        return list(item.content).map(object)
+      })
+    if (parts.some(part => part.type === 'refusal')) throw new Error('Memory request refused')
+    const value = parts
+      .filter(part => part.type === 'output_text')
+      .map(part => text(part.text))
+      .join('')
+    return { value, finish: response.status, ...usage }
   }
   if (protocol === 'anthropic')
     return {
@@ -314,7 +345,7 @@ export function createUtility(
       const result = utilityResponse(response, model.protocol)
       parsed = result.value
       finish = result.finish
-      if (['length', 'max_tokens', 'MAX_TOKENS'].includes(String(finish)))
+      if (['length', 'max_tokens', 'max_output_tokens', 'MAX_TOKENS'].includes(String(finish)))
         throw new Error('Memory utility JSON exceeded output budget')
       if (typeof parsed !== 'string') throw new Error('Empty memory utility JSON')
       return asObject(

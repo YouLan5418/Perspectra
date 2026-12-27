@@ -1,6 +1,6 @@
 # Perspectra Launcher
 
-Tauri 2 + Vue 3 本机启动器。当前已接通 v5 世界包目录、独立实例、OpenAI 兼容、Anthropic 和 Google 模型接口、Core 记忆、系统浏览器游戏页、停止与继续、前端授权、角色预设、完整节点保存与故事线分叉。单节点导出导入、末端回合重新生成和四档思考强度已接入。
+Tauri 2 + Vue 3 本机启动器。当前已接通 v5 世界包目录、独立实例、OpenAI 兼容 Chat Completions、OpenAI Responses、Anthropic 和 Google 模型接口、Core 记忆、系统浏览器游戏页、停止与继续、前端授权、角色预设、完整节点保存与故事线分叉。单节点导出导入、末端回合重新生成和四档思考强度已接入。
 
 运行实例后点「打开创作者页面」，在系统浏览器中边玩边查。点击左侧角色名查看其授权观察，点旁边的漏斗筛选记录。需要检查模型输入时，先在「模型请求」中启用采集。详见[创作者试玩指南](../../docs/current/guides/creator-playtest.md#2-用-launcher-测试)。
 
@@ -42,7 +42,7 @@ corepack pnpm@11.7.0 --filter @perspectra/launcher tauri icon "D:/DeepSeek Harne
 
 在「全局设置 → 模型接口」配置连接，再从左栏导入游戏包。选好实例和游玩模型后即可开始。
 
-本机验证使用过 `http://127.0.0.1:8046/v1/chat/completions` 与 `gemini-3.7-flash`，请按自己的服务修改。连接测试不保证模型稳定遵循角色输出协议。API Key 仅在本次会话保留；数据目录在设置中显示。关闭 Launcher 会停止它启动的 Core。
+本机验证使用过 `http://127.0.0.1:8046/v1/chat/completions` 与 `gemini-3.7-flash`，请按自己的服务修改。连接测试不保证模型稳定遵循角色输出协议。使用 Responses 时选择「OpenAI Responses」并填写 `/v1` 基址或完整的 `/v1/responses` 地址。API Key 按连接保存在 Windows 凭据管理器中。数据目录在设置中显示。关闭 Launcher 会停止它启动的 Core。
 
 保存完整节点后，停止游戏即可从历史节点分叉；新线路恢复节点当时的长期档案与授权原文，校验时间和来源边界，不触发模型重建；无档案的旧节点保留授权原文。前端默认沙箱，受信任模式需要明确授权。更多操作见 [试玩说明](../../scripts/release/README.zh-CN.md)。
 

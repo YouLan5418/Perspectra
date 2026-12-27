@@ -93,7 +93,7 @@ function excerpts(history: WorldJsonObject[]) {
 // pi-ai has already applied protocol-specific wrappers. Replace only the exact current
 // user block, never tool results, assistant reasoning, schema literals or preset text.
 function contextSlot(payload: Record<string, unknown>, content: string) {
-  const messages = (payload.messages ?? payload.contents) as Record<string, unknown>[]
+  const messages = (payload.messages ?? payload.input ?? payload.contents) as Record<string, unknown>[]
   for (const message of messages.toReversed()) {
     if (message.role !== 'user') continue
     if (message.content === content)

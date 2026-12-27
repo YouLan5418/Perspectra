@@ -41,8 +41,10 @@ export function effectivePromptCacheMode(
   endpoint: URL,
   mode: PromptCacheMode = 'auto',
 ): EffectivePromptCacheMode {
-  if (mode === 'prompt-key' && protocol !== 'openai')
+  if (mode === 'prompt-key' && protocol !== 'openai' && protocol !== 'openai-responses')
     throw new TypeError('缓存路由标识仅适用于确认支持 prompt_cache_key 的 OpenAI 兼容接口。')
+  if (protocol === 'openai-responses' && (mode === 'deepseek-user' || mode === 'prefix' || mode === 'openrouter'))
+    throw new TypeError('OpenAI Responses 不支持该缓存适配，请选择自动、不主动优化或缓存路由标识。')
   if ((mode === 'deepseek-user' || mode === 'prefix') && protocol === 'google')
     throw new TypeError('Google 接口暂不支持该缓存适配；请选择自动或不主动优化。')
   if (mode === 'openrouter' && protocol === 'google')
@@ -54,6 +56,7 @@ export function effectivePromptCacheMode(
   if (endpoint.protocol !== 'https:' || endpoint.port) return 'passive'
   const host = endpoint.hostname,
     path = endpoint.pathname
+  if (protocol === 'openai-responses' && host === 'api.openai.com' && path === '/v1/responses') return 'prompt-key'
   if (
     ['openrouter.ai', 'us.openrouter.ai', 'eu.openrouter.ai'].includes(host) &&
     ((protocol === 'openai' && path === '/api/v1/chat/completions') ||

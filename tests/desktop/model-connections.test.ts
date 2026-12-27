@@ -36,6 +36,44 @@ const google: ModelConnection = {
 }
 
 describe('model connections', () => {
+  it('resolves Responses bases and preserves the selected API and credentials across launcher and source entry', async () => {
+    const protocol = 'openai-responses'
+    const connection = modelConnection({ ...openai, protocol, endpoint: 'https://api.openai.com' })
+    expect(connection.endpoint).toBe('https://api.openai.com/v1/responses')
+    expect(modelConnection(connection)).toEqual(connection)
+    expect(modelConnection({ ...connection, endpoint: 'https://proxy.test/gateway/v1/' }).endpoint).toBe(
+      'https://proxy.test/gateway/v1/responses',
+    )
+    expect(modelsListUrl(connection).href).toBe('https://api.openai.com/v1/models')
+    const models = await listModels(connection, 'test-only', async (url, init) => {
+      expect(String(url)).toBe('https://api.openai.com/v1/models')
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-only')
+      expect(init?.redirect).toBe('error')
+      return Response.json({ data: [{ id: 'fixture' }] })
+    })
+    expect(models).toEqual(['fixture'])
+    const env = modelEnvironment(
+      { decision: { connectionId: id, model: 'fixture', thinkingLevel: 'low' } },
+      [connection],
+      { [id]: 'test-only' },
+    )
+    expect(env.PERSPECTRA_ROLE_MODELS).not.toContain('test-only')
+    const target = { protocol, endpoint: connection.endpoint, model: 'fixture', apiKey: 'test-only' }
+    const roles = runtimeRoleModels(JSON.parse(env.PERSPECTRA_ROLE_MODELS), JSON.parse(env.PERSPECTRA_MODEL_KEYS))
+    expect(roles.default).toEqual({ decision: { ...target, thinkingLevel: 'low' }, memory: target })
+    expect(
+      environmentRoleModels({
+        PERSPECTRA_MODEL_PROTOCOL: protocol,
+        PERSPECTRA_MODEL_ENDPOINT: 'https://api.openai.com/v1',
+        PERSPECTRA_MODEL: 'fixture',
+        PERSPECTRA_THINKING_LEVEL: 'low',
+        PERSPECTRA_MODEL_API_KEY: 'test-only',
+      }),
+    ).toEqual(roles)
+    expect(() => modelConnection({ ...openai, protocol })).toThrow('/responses')
+    expect(() => modelConnection({ ...connection, endpoint: connection.endpoint + '?key=private' })).toThrow('认证')
+    expect(() => modelConnection({ ...connection, protocol: 'openai' })).toThrow('/chat/completions')
+  })
   it('round trips per-module advanced options and validates them before starting', () => {
     const memory = {
       ollamaEndpoint: 'http://127.0.0.1:8123/',

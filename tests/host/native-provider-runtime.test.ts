@@ -8,7 +8,7 @@ import { WorldStore } from '@perspectra/core/store'
 import { currentEntityState } from '@perspectra/core/kernel'
 import { fakeModels, startFakeProvider } from '../support/fake-provider.ts'
 
-for (const protocol of ['openai', 'anthropic', 'google'] as const) {
+for (const protocol of ['openai', 'openai-responses', 'anthropic', 'google'] as const) {
   it(`${protocol}: real HTTP carries executed results into continuation; private world effects still commit through Rulebook`, async () => {
     const root = await mkdtemp(join(tmpdir(), 'native-runtime-'))
     let calls = 0

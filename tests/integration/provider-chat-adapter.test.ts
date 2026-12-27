@@ -27,7 +27,7 @@ const call = {
   },
 }
 const proposal = { decision: 'abstain' }
-const protocols = ['openai', 'anthropic', 'google'] as const
+const protocols = ['openai', 'openai-responses', 'anthropic', 'google'] as const
 const closers: (() => Promise<void>)[] = []
 afterEach(async () => {
   while (closers.length) await closers.pop()!()
@@ -230,7 +230,7 @@ describe('the pi-ai adapter on the wire', () => {
     expect(JSON.stringify(body)).not.toContain('secret-value')
   })
 
-  for (const protocol of ['openai', 'anthropic'] as const)
+  for (const protocol of ['openai', 'openai-responses', 'anthropic'] as const)
     it(`${protocol}: a keyless connection sends no auth header`, async () => {
       const { chat, server } = await provider(protocol, () => ({ tool: proposal }))
       expect(await decide(chat)).toEqual(proposal)
@@ -249,6 +249,7 @@ describe('the pi-ai adapter on the wire', () => {
       const body = server.calls[0]!.body
       expect(body.thinking).toBeUndefined()
       expect(body.reasoning_effort).toBeUndefined()
+      expect(body.reasoning).toBeUndefined()
       expect(body.enable_thinking).toBeUndefined()
       expect((body.generationConfig as Record<string, unknown> | undefined)?.thinkingConfig).toBeUndefined()
     })
@@ -257,6 +258,90 @@ describe('the pi-ai adapter on the wire', () => {
     const { chat, server } = await provider('anthropic', () => ({ tool: proposal }), { thinkingLevel: 'off' })
     await decide(chat)
     expect((server.calls[0]!.body.thinking as { type: string }).type).toBe('disabled')
+  })
+
+  it('sends a stateless Responses request with a flat function, preserves preset order and reports cached usage', async () => {
+    const inspector = new RequestInspector()
+    inspector.configure(true)
+    const { chat, server, observations } = await provider('openai-responses', () => ({ tool: proposal }), {
+      inspector,
+      apiKey: 'test-only',
+      cacheMode: 'prompt-key',
+      preset: { topP: 0.7, temperature: 0.4 },
+      thinkingLevel: 'off',
+    })
+    const messages = [...call.messages, { role: 'system', content: 'after user' }, { role: 'user', content: 'go' }]
+    expect(await chat.decide({ ...call, messages }, new AbortController().signal)).toEqual(proposal)
+    const { body, headers, path } = server.calls[0]!
+    expect(path).toBe('/v1/responses')
+    expect(headers.authorization).toBe('Bearer test-only')
+    expect(body).toMatchObject({
+      stream: true,
+      store: false,
+      max_output_tokens: 512,
+      tool_choice: { type: 'function', name: 'submit_actions' },
+      parallel_tool_calls: false,
+      tools: [{ type: 'function', name: 'submit_actions', strict: false, parameters: call.schema }],
+      reasoning: { effort: 'none' },
+      temperature: 0.4,
+      top_p: 0.7,
+      prompt_cache_key: expect.any(String),
+    })
+    expect((body.input as { role: string }[]).map(m => m.role)).toEqual(['developer', 'user', 'developer', 'user'])
+    for (const key of ['messages', 'max_tokens', 'stream_options', 'previous_response_id', 'conversation'])
+      expect(body).not.toHaveProperty(key)
+    expect(observations[0]).toMatchObject({
+      usageReported: true,
+      httpAttempts: 1,
+      usage: { inputTokens: 11, uncachedInputTokens: 7, cacheReadTokens: 4, outputTokens: 7, totalTokens: 18 },
+    })
+    expect(inspector.snapshot().requests[0]?.usage).toEqual(observations[0]?.usage)
+    expect(JSON.stringify([body, inspector.snapshot(), observations])).not.toContain('test-only')
+  })
+
+  it('keeps tools at the top level on catalog Responses models and separates intent from character settings', async () => {
+    const server = await startFakeProvider('openai-responses', () => ({ tool: proposal }))
+    closers.push(server.close)
+    const chat = createChatProvider({
+      protocol: 'openai-responses',
+      endpoint: new URL('https://api.openai.com/v1/responses'),
+      model: 'gpt-5.4',
+      preset: { temperature: 0.8, topP: 0.9 },
+      thinkingLevel: 'low',
+      fetch: (url, init) => {
+        expect(String(url)).toBe('https://api.openai.com/v1/responses')
+        expect(init?.redirect).toBe('error')
+        return fetch(server.endpoint, init)
+      },
+    })
+    await decide(chat)
+    const body = server.calls[0]!.body
+    expect(body).toMatchObject({
+      reasoning: { effort: 'low' },
+      include: ['reasoning.encrypted_content'],
+      max_output_tokens: 8192,
+      tools: [{ type: 'function', name: 'submit_actions', strict: false }],
+      prompt_cache_key: expect.any(String),
+    })
+    expect(body).not.toHaveProperty('temperature')
+    expect(body).not.toHaveProperty('top_p')
+    expect(JSON.stringify(body.input)).not.toContain('additional_tools')
+    await chat.dispatch(
+      { sourceText: 'hello', responseSchema: call.schema },
+      { modelId: 'gpt-4.1', timeoutMs: 5000 },
+      new AbortController().signal,
+    )
+    const intent = server.calls[1]!.body
+    expect(intent).toMatchObject({ model: 'gpt-4.1', max_output_tokens: 1024, store: false })
+    for (const key of ['prompt_cache_key', 'reasoning', 'temperature', 'top_p']) expect(intent).not.toHaveProperty(key)
+  })
+
+  it('rejects unsupported Responses preset fields before sending', async () => {
+    for (const preset of [{ presencePenalty: 0.2 }, { frequencyPenalty: 0.1 }, { stop: ['END'] }]) {
+      const { chat, server } = await provider('openai-responses', () => ({ tool: proposal }), { preset })
+      await expect(decide(chat)).rejects.toThrow('OpenAI Responses')
+      expect(server.calls).toHaveLength(0)
+    }
   })
 
   it('explicit off sends reasoning_effort none for an unknown OpenAI-compatible model', async () => {
@@ -355,17 +440,19 @@ describe('the pi-ai adapter on the wire', () => {
     })
   }
 
-  for (const protocol of ['openai', 'anthropic'] as const) {
+  for (const protocol of ['openai', 'openai-responses', 'anthropic'] as const) {
     it(`${protocol}: a non-streaming answer names streaming`, async () => {
       const { chat } = await provider(protocol, () => ({ tool: proposal, plainJson: true }))
       await expect(decide(chat)).rejects.toThrow('流式')
     })
-    it(`${protocol}: a refusal reports its HTTP status and the endpoint's words`, async () => {
+    it(`${protocol}: a refusal reports its HTTP status and follows the protocol's disclosure rules`, async () => {
       const { chat, observations } = await provider(protocol, () => ({ status: 401 }))
       const failure = await decide(chat).catch((error: unknown) => error)
       expect(failure).toBeInstanceOf(ChatTransportError)
       expect(String((failure as Error).message)).toContain('401')
-      expect(String((failure as Error).message)).toContain('fake provider refused')
+      if (protocol === 'openai-responses')
+        expect(String((failure as Error).message)).not.toContain('fake provider refused')
+      else expect(String((failure as Error).message)).toContain('fake provider refused')
       expect(observations.at(-1)).toMatchObject({ status: 'failed', httpStatus: 401 })
     })
   }
@@ -454,14 +541,17 @@ describe('review fixes', () => {
     expect(elsewhere.calls).toHaveLength(0)
   })
 
-  it('returns the model’s own text when its tool arguments are not JSON', async () => {
-    const inspector = new RequestInspector()
-    inspector.configure(true)
-    const rawArguments = '{"decision": "publish", oops'
-    const { chat } = await provider('openai', () => ({ tool: {}, rawArguments }), { inspector })
-    expect(await decide(chat)).toBe(rawArguments)
-    expect(inspector.snapshot().requests[0]!.response?.toolCalls[0]?.arguments).toBe(rawArguments)
-  })
+  it.each(['openai', 'openai-responses'] as const)(
+    '%s returns the model’s own text when its tool arguments are not JSON',
+    async protocol => {
+      const inspector = new RequestInspector()
+      inspector.configure(true)
+      const rawArguments = '{"decision": "publish", oops'
+      const { chat } = await provider(protocol, () => ({ tool: {}, rawArguments }), { inspector })
+      expect(await decide(chat)).toBe(rawArguments)
+      expect(inspector.snapshot().requests[0]!.response?.toolCalls[0]?.arguments).toBe(rawArguments)
+    },
+  )
 
   it('names streaming when a gateway refuses stream_options', async () => {
     const { chat } = await provider('openai', () => ({

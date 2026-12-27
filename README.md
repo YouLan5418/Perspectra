@@ -92,7 +92,7 @@ corepack pnpm@11.7.0 experience:web `
   --data-dir .tmp/my-playtest
 ```
 
-支持 OpenAI 兼容、Anthropic Messages 与 Google Gemini 协议（经 `pi-ai` 统一适配）。如需密钥，请通过 `PERSPECTRA_MODEL_API_KEY` 环境变量传入，切勿写入世界包、脚本或公开终端输出中带访问令牌的本机 URL。无本地 E5 记忆资产时可加 `--memory-none` 进行纯离线调试。
+默认走 OpenAI 兼容 Chat Completions。使用 Responses API 时把 `PERSPECTRA_MODEL_PROTOCOL` 设为 `openai-responses`，将 `PERSPECTRA_MODEL_ENDPOINT` 指向 `/v1/responses`。另支持 Anthropic Messages 与 Google Gemini，详见[模型接口协议](docs/current/model-protocols.md)。如需密钥，请通过 `PERSPECTRA_MODEL_API_KEY` 环境变量传入，切勿写入世界包、脚本或公开终端输出中带访问令牌的本机 URL。无本地 E5 记忆资产时可加 `--memory-none` 进行纯离线调试。
 
 参考：[模型接口协议](docs/current/model-protocols.md) · [Launcher 说明](apps/launcher/README.md) · [创作者与真实模型试玩指南](docs/current/guides/creator-playtest.md)
 

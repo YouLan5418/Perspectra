@@ -97,9 +97,9 @@ async function setup(
 // Read the actual serialized HTTP body. The last user message can be a repair,
 // a tool result or a resume prompt, and the inspector omits signed history.
 function windows(raw: string) {
-  const { messages, contents } = JSON.parse(raw)
+  const { messages, contents, input } = JSON.parse(raw)
   const texts: string[] = []
-  for (const message of messages ?? contents) {
+  for (const message of messages ?? contents ?? input) {
     if (message.role !== 'user') continue
     if (typeof message.content === 'string') texts.push(message.content)
     else for (const part of message.parts ?? message.content) if (part.text) texts.push(part.text)
@@ -125,6 +125,9 @@ function wireSample(raw: string[]) {
 
 it.each([
   ['openai', 'native_multi', false],
+  ['openai-responses', 'native_multi', false],
+  ['openai-responses', 'batch_single', false],
+  ['openai-responses', 'legacy_single', false],
   ['openai', 'batch_single', false],
   ['openai', 'native_multi', true],
   ['google', 'legacy_single', false],
@@ -199,6 +202,10 @@ const step = (i: number, operationReceipts?: WorldJsonObject[]) => ({
 
 it.each([
   ['openai', 'native_multi', false],
+  ['openai-responses', 'native_multi', false],
+  ['openai-responses', 'native_multi', true],
+  ['openai-responses', 'batch_single', false],
+  ['openai-responses', 'batch_single', true],
   ['anthropic', 'native_multi', false],
   ['google', 'native_multi', false],
   ['openai', 'batch_single', false],
@@ -238,21 +245,25 @@ it.each([
     for (const item of sample.slice(1))
       expect(item.prefix).toBeGreaterThanOrEqual(Buffer.byteLength(first.slice(0, boundary)))
     for (const [i, raw] of f.raw.entries()) {
-      const { messages, contents } = JSON.parse(raw)
+      const { messages, contents, input } = JSON.parse(raw)
       expect(f.calls[i]!.body.tools).toEqual(f.calls[0]!.body.tools)
       expect(raw).toContain('LIVE_' + i)
       expect(raw).not.toContain('No result provided')
       // The local fixture reuses an id across steps. Check adjacent pairs in order.
       let pairs = 0
-      const rows = messages ?? contents
+      const rows = messages ?? contents ?? input
       for (const [index, row] of rows.entries()) {
-        if (row.role !== 'assistant' && row.role !== 'model') continue
+        if (row.role !== 'assistant' && row.role !== 'model' && row.type !== 'function_call') continue
         const next = rows[index + 1]
         expect(JSON.stringify(row)).toContain('ASK_' + pairs)
         expect(JSON.stringify(next)).toContain('FOUND_' + pairs)
         if (protocol === 'openai') {
           expect(next).toMatchObject({ role: 'tool', tool_call_id: row.tool_calls[0].id })
           if (native) expect(row.reasoning_content).toBe(secret)
+        } else if (protocol === 'openai-responses') {
+          expect(row).toMatchObject({ type: 'function_call', call_id: 'call_' + (pairs + 1) + '_0' })
+          expect(next).toMatchObject({ type: 'function_call_output', call_id: row.call_id })
+          if (native) expect(rows[index - 1]).toMatchObject({ type: 'reasoning', encrypted_content: secret })
         } else if (protocol === 'anthropic') {
           expect(next.content[0]).toMatchObject({ type: 'tool_result', tool_use_id: row.content[0].id })
         } else {
@@ -448,24 +459,28 @@ it('uses native calls by default and falls back to an ordinary Gemini batch on e
   expect(f.spent()).toBe(2)
 })
 
-it('rebuilds each rejected protocol once and remembers the fallback for this role', async () => {
-  let n = 0
-  const f = await setup('openai', undefined, () =>
-    ++n <= 2 ? unsupported : { tool: { decision: 'publish', ...expression } },
-  )
-  expect(await f.decide(false, { turnLimits: { readSteps: 2 }, turnQueries: [] })).toMatchObject({
-    decision: 'publish',
-  })
-  expect(await f.decide()).toMatchObject({ decision: 'publish' })
-  expect(f.spent()).toBe(4)
-  expect(f.calls[0]!.body.tools).toHaveProperty('0.function.name', 'express')
-  expect(f.calls[1]!.body.tools).toHaveProperty('0.function.parameters.properties.ops')
-  for (const { body } of f.calls.slice(2)) {
-    expect(JSON.stringify(body.messages)).not.toContain('turnQueries')
-    expect(body.tools).toHaveProperty('0.function.name', 'submit_actions')
-    expect(body.tools).not.toHaveProperty('0.function.parameters.properties.ops')
-  }
-})
+it.each(['openai', 'openai-responses'] as const)(
+  '%s rebuilds each rejected protocol once and remembers the fallback for this role',
+  async protocol => {
+    let n = 0
+    const path = protocol === 'openai' ? '0.function' : '0'
+    const f = await setup(protocol, undefined, () =>
+      ++n <= 2 ? unsupported : { tool: { decision: 'publish', ...expression } },
+    )
+    expect(await f.decide(false, { turnLimits: { readSteps: 2 }, turnQueries: [] })).toMatchObject({
+      decision: 'publish',
+    })
+    expect(await f.decide()).toMatchObject({ decision: 'publish' })
+    expect(f.spent()).toBe(4)
+    expect(f.calls[0]!.body.tools).toHaveProperty(path + '.name', 'express')
+    expect(f.calls[1]!.body.tools).toHaveProperty(path + '.parameters.properties.ops')
+    for (const { body } of f.calls.slice(2)) {
+      expect(JSON.stringify(body.messages ?? body.input)).not.toContain('turnQueries')
+      expect(body.tools).toHaveProperty(path + '.name', 'submit_actions')
+      expect(body.tools).not.toHaveProperty(path + '.parameters.properties.ops')
+    }
+  },
+)
 
 it.each([
   'invalid tool schema',
@@ -593,7 +608,7 @@ it('repairs a premature endTurn before any operation and preserves a valid choic
   expect(JSON.stringify(f.calls[1]!.body.messages)).toContain('最后一项')
 })
 
-it.each(['openai', 'anthropic', 'google'] as const)(
+it.each(['openai', 'openai-responses', 'anthropic', 'google'] as const)(
   'closes every native call and keeps %s transcript private',
   async protocol => {
     let first = true
@@ -632,6 +647,28 @@ it.each(['openai', 'anthropic', 'google'] as const)(
           expect.objectContaining({ role: 'tool', tool_call_id: 'call_1' }),
         ]),
       )
+    } else if (protocol === 'openai-responses') {
+      expect(body.tool_choice).toBe('auto')
+      expect(body.parallel_tool_calls).not.toBe(false)
+      expect(body).not.toHaveProperty('previous_response_id')
+      expect(body.store).toBe(false)
+      expect(body.input).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ type: 'reasoning', encrypted_content: secret }),
+          expect.objectContaining({ type: 'function_call', name: 'express', id: 'fc_1_0', call_id: 'call_1_0' }),
+          expect.objectContaining({ type: 'function_call', name: 'move', id: 'fc_1_1', call_id: 'call_1_1' }),
+          expect.objectContaining({
+            type: 'function_call_output',
+            call_id: 'call_1_0',
+            output: expect.stringContaining('accepted'),
+          }),
+          expect.objectContaining({
+            type: 'function_call_output',
+            call_id: 'call_1_1',
+            output: expect.stringContaining('skipped'),
+          }),
+        ]),
+      )
     } else if (protocol === 'anthropic') {
       expect(body.tool_choice).toEqual({ type: 'auto' })
       expect(json).not.toContain('不要执行其他工具')
@@ -649,7 +686,7 @@ it.each(['openai', 'anthropic', 'google'] as const)(
     completeTurnTools(f.signal, [], true)
     await f.decide(true)
     expect(JSON.stringify(f.calls[2]!.body)).not.toMatch(
-      /test_skip|PRIVATE_REASONING|functionResponse|tool_use_id|tool_call_id/,
+      /test_skip|PRIVATE_REASONING|functionResponse|tool_use_id|tool_call_id|function_call_output|encrypted_content/,
     )
   },
 )
@@ -689,7 +726,7 @@ it.each(['native_multi', 'batch_single'] as const)(
   },
 )
 
-it.each(['openai', 'anthropic', 'google'] as const)(
+it.each(['openai', 'openai-responses', 'anthropic', 'google'] as const)(
   'rejects an empty native %s stop without inventing a decision or retrying',
   async protocol => {
     const f = await setup(protocol, 'native_multi', () => ({ text: '' }))

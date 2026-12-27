@@ -15,15 +15,22 @@ const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 const store = useLauncherStore()
 const confirmation = ref<InstanceType<typeof ConfirmAction>>()
-const protocolLabel = { openai: 'OpenAI 兼容', anthropic: 'Anthropic', google: 'Google Gemini' } as const
+const protocolLabel = {
+  openai: 'OpenAI 兼容（Chat Completions）',
+  'openai-responses': 'OpenAI Responses',
+  anthropic: 'Anthropic Messages',
+  google: 'Google Gemini',
+} as const
 const quickConnections = [
   { name: 'DeepSeek', protocol: 'openai', endpoint: 'https://api.deepseek.com' },
-  { name: 'OpenAI', protocol: 'openai', endpoint: 'https://api.openai.com/v1' },
+  { name: 'OpenAI Chat', protocol: 'openai', endpoint: 'https://api.openai.com/v1' },
+  { name: 'OpenAI Responses', protocol: 'openai-responses', endpoint: 'https://api.openai.com/v1/responses' },
   { name: 'Anthropic', protocol: 'anthropic', endpoint: 'https://api.anthropic.com' },
   { name: 'Google Gemini', protocol: 'google', endpoint: 'https://generativelanguage.googleapis.com/v1beta' },
 ] as const
 const placeholder = {
   openai: 'http://127.0.0.1:8046/v1/chat/completions',
+  'openai-responses': 'https://api.openai.com/v1/responses',
   anthropic: 'https://api.anthropic.com/v1/messages',
   google: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash:generateContent',
 } as const
@@ -62,12 +69,27 @@ const expanded = ref<string | null>(null)
 const testModel = ref(''),
   testing = ref(false),
   testNotice = ref('')
+const supportsPromptKey = computed(() => draft.protocol === 'openai' || draft.protocol === 'openai-responses')
+const supportsPrefix = computed(() => draft.protocol === 'openai' || draft.protocol === 'anthropic')
 watch(
   () => draft.protocol,
-  protocol => {
+  (protocol, previous) => {
     if (
-      (protocol === 'google' && !['auto', 'passive', 'opencode-go'].includes(draft.cacheMode)) ||
-      (protocol !== 'openai' && draft.cacheMode === 'prompt-key')
+      supportsPromptKey.value &&
+      (previous === 'openai' || previous === 'openai-responses') &&
+      URL.canParse(draft.endpoint)
+    ) {
+      const url = new URL(draft.endpoint)
+      const path = url.pathname
+      url.pathname =
+        protocol === 'openai'
+          ? path.replace(/\/responses\/*$/, '/chat/completions')
+          : path.replace(/\/chat\/completions\/*$/, '/responses')
+      if (url.pathname !== path) draft.endpoint = url.href
+    }
+    if (
+      (!supportsPrefix.value && ['deepseek-user', 'prefix', 'openrouter'].includes(draft.cacheMode)) ||
+      (!supportsPromptKey.value && draft.cacheMode === 'prompt-key')
     )
       draft.cacheMode = 'auto'
   },
@@ -277,9 +299,7 @@ async function test(id: string) {
       <div class="form-field">
         <label for="connection-protocol">接口协议</label
         ><select id="connection-protocol" v-model="draft.protocol">
-          <option value="openai">OpenAI 兼容</option>
-          <option value="anthropic">Anthropic Messages</option>
-          <option value="google">Google Gemini</option>
+          <option v-for="(label, protocol) in protocolLabel" :key="protocol" :value="protocol">{{ label }}</option>
         </select>
       </div>
       <div class="form-field">
@@ -293,9 +313,14 @@ async function test(id: string) {
           autocomplete="off"
         />
       </div>
-      <p class="muted">可填写厂商基址或完整请求地址。使用 Google 基址时按所选模型自动补全。请单独填写 API Key。</p>
-      <p v-if="draft.protocol === 'openai'" class="muted">
-        嵌入专用连接可填写 https://服务地址/v1/embeddings。使用 /v1 基址可同时配置对话和嵌入模型。
+      <p v-if="draft.protocol === 'openai-responses'" class="muted">
+        可填写 /v1 基址或完整的 /v1/responses 地址。游戏需要接口支持流式响应和函数调用。请单独填写 API Key。
+      </p>
+      <p v-else-if="draft.protocol === 'openai'" class="muted">
+        可填写 /v1 基址或完整的 /chat/completions 地址。嵌入专用连接可填写 /v1/embeddings 地址。请单独填写 API Key。
+      </p>
+      <p v-else class="muted">
+        可填写厂商基址或完整请求地址。使用 Google 基址时按所选模型自动补全。请单独填写 API Key。
       </p>
       <div class="form-field">
         <label for="connection-key">API Key</label>
@@ -323,12 +348,10 @@ async function test(id: string) {
           <select id="connection-cache" v-model="draft.cacheMode">
             <option value="auto">自动（默认）</option>
             <option value="passive">不主动优化</option>
-            <option v-if="draft.protocol !== 'google'" value="deepseek-user">DeepSeek 角色隔离</option>
-            <option v-if="draft.protocol === 'openai'" value="prompt-key">缓存路由标识（需接口支持）</option>
-            <option v-if="draft.protocol !== 'google'" value="prefix">
-              前缀缓存标记（需接口支持，可能有写入费用）
-            </option>
-            <option v-if="draft.protocol !== 'google'" value="openrouter">OpenRouter 角色会话</option>
+            <option v-if="supportsPrefix" value="deepseek-user">DeepSeek 角色隔离</option>
+            <option v-if="supportsPromptKey" value="prompt-key">缓存路由标识（需接口支持）</option>
+            <option v-if="supportsPrefix" value="prefix">前缀缓存标记（需接口支持，可能有写入费用）</option>
+            <option v-if="supportsPrefix" value="openrouter">OpenRouter 角色会话</option>
             <option value="opencode-go">OpenCode Go 角色会话</option>
           </select>
           <small class="muted"

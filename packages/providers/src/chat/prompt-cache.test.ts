@@ -1,6 +1,17 @@
 import { expect, it } from 'vitest'
 import { effectivePromptCacheMode, promptCacheMode, promptCachePayload } from './prompt-cache.ts'
 
+it('uses only compatible cache fields for Responses and recognizes the exact OpenAI route', () => {
+  const endpoint = new URL('https://api.openai.com/v1/responses')
+  expect(effectivePromptCacheMode('openai-responses', endpoint)).toBe('prompt-key')
+  expect(effectivePromptCacheMode('openai-responses', endpoint, 'passive')).toBe('passive')
+  const proxy = new URL('https://api.openai.com.example/v1/responses')
+  expect(effectivePromptCacheMode('openai-responses', proxy)).toBe('passive')
+  expect(effectivePromptCacheMode('openai-responses', proxy, 'prompt-key')).toBe('prompt-key')
+  for (const mode of ['prefix', 'deepseek-user', 'openrouter'] as const)
+    expect(() => effectivePromptCacheMode('openai-responses', proxy, mode)).toThrow('Responses')
+})
+
 it('recognizes checked routes without treating a model name, lookalike host or arbitrary path as an upstream', () => {
   expect(effectivePromptCacheMode('openai', new URL('https://api.deepseek.com/chat/completions'))).toBe('passive')
   expect(effectivePromptCacheMode('anthropic', new URL('https://api.deepseek.com/anthropic/v1/messages'))).toBe(
