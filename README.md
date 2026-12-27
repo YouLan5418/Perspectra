@@ -102,6 +102,8 @@ corepack pnpm@11.7.0 experience:web `
 
 创作者用 **World Pack v5** 定义角色、地点、初始认知、规则、活动和舞台。打开 Launcher 的「创作工作台」可以新建或打开作品，也可以点「编辑世界包」直接编辑当前包。按 `Ctrl+K` 找对象，在地图上安排角色，推演活动路径并保存成测试用例。离线试玩无需模型连接，模型试玩使用宿主配置的真实模型。命令行入口为 `corepack pnpm@11.7.0 worldpack editor serve`。
 
+在「规则与玩法 → [插件配置](docs/current/guides/world-workbench.md#编辑已选插件的配置)」查看当前作品可编辑的插件。纸牌可以直接选参与角色、调整决策方式和竞价奖励。其他提供配置声明的玩法共用字段表单，也可以编辑完整 JSON。
+
 仓库自带[门廊便笺](examples/public-world/README.md)，可直接载入或离线推演。以下其他示例需另行准备，已有对应本地目录时可对照使用。
 
 - `examples/world-packs/model-girls-official`：官方序章与晚餐、私密交流、跨日回访等基础日常。

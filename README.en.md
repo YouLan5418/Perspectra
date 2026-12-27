@@ -102,6 +102,8 @@ See also: [Model protocols](docs/current/model-protocols.md) · [Launcher README
 
 Use **World Pack v5** to define characters, locations, initial knowledge, rules, activities, and the stage. Open the creator workbench from the Launcher to start a project, or choose Edit World Pack to edit the selected pack. Press `Ctrl+K` to find objects, place characters on the map, and turn activity walkthroughs into test cases. Offline previews use scripted responses. Model playtests call the model configured on the host. You can also run `corepack pnpm@11.7.0 worldpack editor serve`.
 
+Open **Rules and Gameplay → [Plugin configuration](docs/current/guides/world-workbench.md#编辑已选插件的配置)** to edit the selected pack. For example, you can pick card players, change how they make decisions, and set auction rewards. Plugins with a configuration schema can use the shared form or the full JSON editor.
+
 The [Porch Note starter pack](examples/public-world/README.md) ships with the source and includes two offline scenarios. The following additional examples are distributed separately.
 
 - `examples/world-packs/model-girls-official`: Official prologue plus dinner, private chats, and cross-day follow-ups.

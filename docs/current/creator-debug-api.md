@@ -89,7 +89,8 @@ const detail = await response.json()
 | busy / paused / captureEnabled | 当前宿主状态及实际请求采集开关 |
 | characters | 全部声明角色的位置、场景、生命周期和最近移动事件；processing.transport 是最近捕获请求的传输状态，lastActivation 是最近已完成反应周期中的角色结果 |
 | entities | 事件日志重建的受追踪实体状态、最近变更。holderId 表示保管或携带，未单独追踪法律所有权。effectiveLocationId 可以来自保管者位置，locationBasis 明示推导来源；不能据此宣称精确姿态或桌面位置 |
-| statusTruth | 已安装的状态机制从事件日志推导出的真实值 `{ public, characters }`，未安装时为 null。玩家和角色只看到各自上次确认的值 |
+| statusTruth | 从已提交事件推导的状态真值 `{ public, characters }`，也包含仅声明原生玩法状态的工程。未提供状态时为 null。玩家和角色只看到各自上次确认的值 |
+| gameplayOperations | 独立玩法操作的标识、名称、来源模块和是否出现在最近刷新的玩家候选中。活动和状态操作各由原目录负责。读取不调用玩法钩子，列表不包含私有参数或执行授权。 |
 | statusOperations | 状态机制已加载的操作目录，未安装时为 null。含组合容量上限、每项的 ID、名称、适用角色、是否出现在玩家最近一次刷新的候选中，以及按角色记录的许可错误 |
 | pacing | 当前宿主最近一次节奏判定，含选择种类、可选的键和原因。未产生判定时为 null，重启后从新判定开始记录 |
 | worldEvents | 当前包的事件规则、最近一次实际条件检查和本故事分支已提交的发生记录。个人通知按发生 ID、事务和接收者关联，带原文、观察序号和唤醒进度；插件授权按实时／持久投递分别显示 |

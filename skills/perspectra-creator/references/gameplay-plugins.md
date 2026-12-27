@@ -2,6 +2,14 @@
 
 玩家点「搜查房间」，扣 1 点精力，得到只有自己知道的线索。玩法的关键代码是同一份 [investigation.cjs](../assets/investigation.cjs)。只在某个作品使用，就把它放进包里。若要让多个包选用同一个已安装的玩法、各自配置初始精力，就给它加原生插件入口。
 
+## 用工作台编辑插件配置
+
+执行 `worldpack editor plugin-configs <包目录>` 查看当前工程可写的条目、专页、未开放原因和整包诊断。原生第三方插件要由本机先授权，读取和保存命令末尾都加 `--plugins <本机设置.json>`。无需启动模型。遇到专页管理的配置时走各自的命令。
+
+把条目 `text` 解析为完整对象，只修改需要的字段，保留其他数据。写一份请求文件，包含条目的 `id`、本次读取的 `packHash` 和修改后的完整对象 `value`。调用 `worldpack editor plugin-config-save <包目录> <请求.json>`，再重新读取并导出推演。发生版本冲突时保留草稿，先核对最新版并合并变化。勿仅替换摘要强行重试。
+
+插件可在导出的 `packPlugin` 上给出独立的字段提示。例如 `editorFields: [{ path: ['people', '*'], title: '同行者', reference: 'npc' }]` 会在同行者列表中选择非玩家角色。仍须由插件校验实际引用和数量。
+
 ## 在作品中直接写玩法
 
 复制示例为 `scripts/gameplay.cjs`，把这个路径加入源清单的 `assetFiles`，并合并 `"scripts":{"gameplay":{"entry":"scripts/gameplay.cjs","config":{"energy":1}}}`。这个入口接收一个自包含的 CommonJS 定义，以 `module.exports` 导出。普通包脚本在同步 VM 内运行，示例中的 `import('@perspectra/sdk')` 是 JSDoc 类型标注。运行时直接使用宿主传入的参数。
@@ -30,7 +38,7 @@
 worldpack.cmd validate "<源包目录>" --plugins "<本地设置.json>"
 ```
 
-示例填 `energy:1` 时，应能搜查一次并看到精力变为 0，再次搜查应提示「精力不足」。把配置改成 `energy:0` 应在 `validate` 就报错。`--plugins` 是 `validate`、`compile`、`test` 的末尾选项；当前 `simulate` 和编辑器 CLI 没有加载这份原生插件设置的选项。
+示例填 `energy:1` 时，应能搜查一次并看到精力变为 0，再次搜查应提示「精力不足」。把配置改成 `energy:0` 应在 `validate` 就报错。`--plugins` 是 `validate`、`compile`、`test` 和 `editor` 的末尾选项，`simulate` 不接收这个选项。
 
 **只用命令行试玩原生插件。** 在新的 PowerShell 会话中，先按[正式 Host 试玩步骤](tavern/validation.md#用命令行做真实模型试玩)设置模型地址、标识和运行目录，再把静态校验用过的同一份设置读入 `PERSPECTRA_HOST_PLUGINS`。该环境变量的值是 JSON 数组正文。启动 Host 后从玩家页面或玩家 HTTP 接口实际选择操作，检查第二次调用和重新开档的表现。
 

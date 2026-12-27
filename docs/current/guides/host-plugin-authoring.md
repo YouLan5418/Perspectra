@@ -1,8 +1,27 @@
 # 编写并加载自己的 Cordis 宿主插件
 
-B8 共同 GameplayDefinition 可提供通用操作、面板与绑定正式操作的控件；configSchema 可由 Launcher 编辑。参见[展示与配置指南](gameplay-presentation.md)，无需编写默认舞台组件。
+B8 共同 GameplayDefinition 可提供通用操作、面板与绑定正式操作的控件；声明配置结构后可在启动器或[创作工作台](world-workbench.md#编辑已选插件的配置)编辑。参见[展示与配置指南](gameplay-presentation.md)，无需编写默认舞台组件。
 
 宿主 API 为 `2.13`，共用的 Cordis 版本为 `4.3.0`。升级插件前请先看[迁移说明](#已有插件迁移到-cordis-430)。按[共同契约](../architecture/mechanism-contracts.md)区分核心、内部机制、包内脚本与交付适配。请从 SDK 公开入口导入。显式组合、透视与分享选择见[装配说明](../architecture/mechanism-contracts.md#5-默认组合与显式停用)。
+
+## 让工作台识别角色、地点和物品
+
+已选插件的纯描述 `packPlugin` 同时提供配置文件与配置结构时，工作台会尝试生成表单。优先在字段结构里写 `title` 和 `description`。引用对象类型、枚举显示名等额外提示写在描述对象的可选属性 `editorFields` 中，与 `configSchema` 平级。它是工作台的展示提示，独立于 SDK 的运行接口、严格结构校验和世界包里的配置值。可先定义完整描述对象，再交给内容注册函数。
+
+假设 `people` 是不重复的字符串列表，`venue` 是地点，`mode` 的合法取值为 `fixed` 和 `random`，提示可写为下面的数组。
+
+```js
+editorFields: [
+  { path: ['people'], title: '同行者' },
+  { path: ['people', '*'], reference: 'npc', title: '同行角色' },
+  { path: ['venue'], reference: 'location', title: '集合地点' },
+  { path: ['mode'], title: '排序方式', choices: { fixed: '固定', random: '随机' } },
+]
+```
+
+路径里的 `*` 匹配一层列表下标或字典键。引用可选 `character`（角色）、`npc`（非玩家角色）、`location`（地点）和 `item`（物品）。列表在配置结构中声明 `uniqueItems: true` 后，会排除其他位置已选的引用。提示只影响展示，请用结构和 `validateConfig` 校验实际输入。编辑器不会因提示而授予安装或行动权限。
+
+开发时运行 `corepack pnpm@11.7.0 test:creator-coverage`。检查会对照官方描述与已选工程，检查可创作插件的入口，再用纸牌、调查脚本和临时插件验证保存、导出、推演和观察等环节。新增可创作的官方插件时，在[覆盖测试](../../../tests/host/creator-coverage.test.ts)加入选用了它的样例。常规回归也会执行这些检查。
 
 ## 消费已提交世界事件（2.12）
 
@@ -47,7 +66,7 @@ export default function (ctx) {
 
 - 包要在 `assetFiles` 登记 `cards.json`，并在顶层写 `"plugin": { "id": "my-cards", "version": "1" }`；缺字段、版本不对、或写了 `plugin` 却没有插件读它，世界都不打开，错误会说明缺哪个插件。
 - 生成的活动和包内 `scripts/activities/<key>.js` 用法一样，状态模块和 `plugins.json` 里的模块一样；与包内或其他插件生成的重名时，世界不打开。生成内容不写回包目录。
-- `generate` 抛出的错误前面会加上 `cards.json 的 `，所以消息以 JSON 路径开头（如 `deck：需要是数字`）。`worldpack validate` 只带官方 RPG 生成器，第三方插件的配置要到打开世界或透视推演时才检查。
+- `generate` 抛出的错误前面会加上 `cards.json 的 `，所以消息以 JSON 路径开头（如 `deck：需要是数字`）。用 `worldpack validate <源包目录> --plugins <本机安装设置.json>` 检查已授权插件的结构和自定义校验。生成结果还需在使用该内容的编辑页或推演中核对。
 - `generate` 要是确定的：存档按插件 id 记下配置和全部生成内容的摘要，之后变了就拒绝打开这个存档（“my-cards 插件生成的规则与存档不一致”）。
 - 每个配置文件只能有一个插件读。玩家插件注册了读 `rpg.json` 的生成器时，官方 RPG 不再注册。
 
