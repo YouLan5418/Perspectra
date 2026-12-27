@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { isJsonObject } from '@perspectra/sdk/contracts'
 import { gameplayOperationList } from '../official-pack-metadata.ts'
 import { LensSimulation } from '../simulation/simulation.ts'
+import { assistantCapabilities } from './assistant-capabilities.ts'
 import { runEditorAgent } from './assistant.ts'
 import { buildSource } from './export.ts'
 import { manifest, manifestFile, packPath, EditConflict } from './project.ts'
@@ -271,7 +272,12 @@ export async function assistInteractionScript(
     provider,
     [
       '按作者要求修改这个世界包的 CommonJS 玩法脚本，仅返回完整的同步 JavaScript 源码。只声明作者需要的操作，保留其他已有定义和标识。module.exports.operations 各项有带命名空间的 id、argumentSchema、resultSchema、offer、resolve，可含 npc、ui。offer 只读已授权的视图，resolve 返回 {status:"accepted",outcome,effects} 或 {status:"rejected",rejection:{code,message}}。需要改变事实时使用正式效果。禁止外部依赖。',
-      JSON.stringify({ source, request: prompt, config: body.config ?? {} }),
+      JSON.stringify({
+        source,
+        request: prompt,
+        config: body.config ?? {},
+        capabilities: await assistantCapabilities(root, prompt, signal),
+      }),
     ].join('\n'),
     signal,
   )

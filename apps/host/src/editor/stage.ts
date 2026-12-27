@@ -1,12 +1,10 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { configCandidates, configObject, type ConfigObject } from '@perspectra/world-pack/editor-config'
-import { ACTIVITY_MANAGEMENT_OPERATIONS } from '@perspectra/sdk/contracts'
 import { stageConfig } from '../runtime/pack-frontend.ts'
 import { readPackComponents } from '../runtime/pack-components.ts'
-import { packActivityCatalog } from '../runtime/activity-page-catalog.ts'
-import { withDraftActivities } from './activity-pages.ts'
-import { EditConflict, packPath, readProject } from './project.ts'
+import { activityChoices, capabilityContent } from './capability-content.ts'
+import { EditConflict, packPath } from './project.ts'
 import { acquireSourceLock, writeAtomic } from './source-files.ts'
 import { worldRecords } from './world-records.ts'
 import { stageSchema, componentsSchema } from './stage-schema.ts'
@@ -30,10 +28,8 @@ function readConfig(root: string, kind: 'stage' | 'components') {
 export async function stageBook(source: string, body: Record<string, unknown> = {}) {
   const root = realpathSync(source),
     kind = stageKind(body.kind)
-  const menus =
-    kind === 'stage'
-      ? withDraftActivities(root, await packActivityCatalog(root), readProject(root))
-      : new Map<never, never>()
+  const activityMenus =
+    kind === 'stage' ? activityChoices((await capabilityContent(root, { scope: 'activities' })).menus) : []
   const records = worldRecords(root).records
   const options = (kind: 'character' | 'location') =>
     records.filter(r => r.kind === kind).map(({ id, name }) => ({ id, name }))
@@ -61,13 +57,7 @@ export async function stageBook(source: string, body: Record<string, unknown> = 
     customPage: existsSync(packPath(root, 'frontend/index.html')),
     warnings,
     ...(warnings.length ? { usableLayout: { version: 1, components: components ?? {} } as ConfigObject } : {}),
-    activityMenus: [...menus].map(([id, m]) => ({
-      id,
-      name: m.title,
-      operations: m.operations
-        .filter(op => op.id.startsWith('activity:') && !ACTIVITY_MANAGEMENT_OPERATIONS.has(op.id.slice(9)))
-        .map(op => ({ id: op.id.slice(9), name: op.label })),
-    })),
+    activityMenus,
     files,
     images: files
       .filter(path => path.startsWith('frontend/portraits/') && /\.(?:png|webp)$/iu.test(path))

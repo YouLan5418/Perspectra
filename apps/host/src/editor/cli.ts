@@ -1,3 +1,4 @@
+import { queryAssistantCapabilities } from './assistant-capabilities.ts'
 import { readFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import { startEditorServer } from './server.ts'
@@ -15,11 +16,29 @@ export function runEditorCli(args: string[], settings: readonly HostPluginSettin
 
 async function executeEditorCli(args: string[], settings: readonly HostPluginSettings[]) {
   const [command, source, arg, extra] = args
+  const assistantUsage =
+    'worldpack editor assistant-capabilities <pack> [--query <text>] [--activity <key>] [--plugins <settings.json>]'
+  if (command === 'assistant-capabilities') {
+    if (source === '--help' && args.length === 2) return { usage: assistantUsage }
+    if (!source || source.startsWith('--')) throw new TypeError(assistantUsage)
+    let query: string | undefined, activity: string | undefined
+    for (let i = 2; i < args.length; i += 2) {
+      const name = args[i],
+        value = args[i + 1]?.trim()
+      if (!value || value.startsWith('--')) throw new TypeError(assistantUsage)
+      if (name === '--query' && query === undefined) query = value
+      else if (name === '--activity' && activity === undefined) activity = value
+      else throw new TypeError(assistantUsage)
+    }
+    return queryAssistantCapabilities(source, query, activity)
+  }
   const usage =
-    'worldpack editor serve [pack] [--no-open] | create <new-dir> <opening.json> | world-setup <pack> [request.json] | interactions-draft/interaction-script/interaction-preview/stage/autonomy/communication/trpg/gameplay/plugin-configs/scripts/activity-pages/overview/activity-references/open/records/pack-flow/event-candidates/knowledge/knowledge-fields/knowledge-candidates/presets/preset-candidates/preset-validate <pack> | interaction-script-save/interaction-script-draft/interaction-script-assist/stage-save/stage-candidates/stage-art-import/stage-art-preview/autonomy-enable/autonomy-save/communication-enable/communication-save/world-setup-save/world-setup-candidates/mode-candidates/trpg-enable/trpg-save/plugin-config-save/item-uses/item-actions-save/rpg-cue-candidates/rpg-cue-play/rpg-journey-play/rpg-item-play/rpg-exit-play/rpg-enable/rpg-save/rpg-play/rpg-preview/script-read/script-save/script-assist/ruling-candidates/activity-page-candidates/activity-page-save/activity-page-import/activity-page-preview/preset-save/preset-assist/preset-play/preset-sample/preset-references/knowledge-save/knowledge-budget/knowledge-condition/event-references/knowledge-references/knowledge-assist/knowledge-play/save/play/assist/rule-save/rule-assist/rule-candidates/rule-references/rule-play/record-save/place-character/location-opening-active/interactions-draft-save/interactions-eject/location-opening-save/record-assist/candidates/references/opening <pack> <request.json> | export <pack> <new-dir>'
+    'worldpack editor serve [pack] [--no-open] | capabilities <pack> [id] | create <new-dir> <opening.json> | world-setup <pack> [request.json] | interactions-draft/interaction-script/interaction-preview/stage/autonomy/communication/trpg/gameplay/plugin-configs/scripts/activity-pages/overview/activity-references/open/records/pack-flow/event-candidates/knowledge/knowledge-fields/knowledge-candidates/presets/preset-candidates/preset-validate <pack> | interaction-script-save/interaction-script-draft/interaction-script-assist/stage-save/stage-candidates/stage-art-import/stage-art-preview/autonomy-enable/autonomy-save/communication-enable/communication-save/world-setup-save/world-setup-candidates/mode-candidates/trpg-enable/trpg-save/plugin-config-save/item-uses/item-actions-save/rpg-cue-candidates/rpg-cue-play/rpg-journey-play/rpg-item-play/rpg-exit-play/rpg-enable/rpg-save/rpg-play/rpg-preview/script-read/script-save/script-assist/ruling-candidates/activity-page-candidates/activity-page-save/activity-page-import/activity-page-preview/preset-save/preset-assist/preset-play/preset-sample/preset-references/knowledge-save/knowledge-budget/knowledge-condition/event-references/knowledge-references/knowledge-assist/knowledge-play/save/play/assist/rule-save/rule-assist/rule-candidates/rule-references/rule-play/record-save/place-character/location-opening-active/interactions-draft-save/interactions-eject/location-opening-save/record-assist/candidates/references/opening <pack> <request.json> | export <pack> <new-dir>'
   if (!command || command === '--help')
     return {
       usage:
+        assistantUsage +
+        ' | ' +
         usage +
         ' | tables/tests-book <pack> | tables-save/tables-preview/tests-save/tests-delete <pack> <request.json> | tests-run/interaction-preview <pack> [request.json] | tests-export <pack> <new-dir> [--plugins <settings.json>]',
     }
@@ -76,6 +95,7 @@ async function executeEditorCli(args: string[], settings: readonly HostPluginSet
     return { closed: true }
   }
   if (!source) throw new TypeError(usage)
+  if (command === 'capabilities') return editorCommand(source, { operation: command, id: arg })
   if (command === 'tests-run') {
     const request = arg ? JSON.parse((await readFile(arg, 'utf8')).replace(/^\uFEFF/, '')) : {}
     const controller = new AbortController()

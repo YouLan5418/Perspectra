@@ -76,6 +76,17 @@ const packageJson = JSON.parse(await readFile('package.json', 'utf8'))
 assert.equal(version.version, packageJson.version)
 assert.equal(version.sourceSchemaVersion, 'worldpack-source/v5')
 assert.equal((await success(['--help'])).command, 'help')
+const definitions = await success(['catalog', 'definitions'])
+assert.ok(definitions.entries.some(e => e.id === 'plugin/official-cards'))
+const project = await success(['editor', 'capabilities', source])
+assert.equal(project.packId, 'pack:hand-in-hand')
+assert.ok(project.entries.some(e => e.kind === 'state'))
+assert.ok(!project.entries.some(e => e.id === 'plugin/official-cards'))
+const selected = project.entries.find(e => e.kind === 'state')
+assert.deepEqual((await success(['editor', 'capabilities', source, selected.id])).entries, [selected])
+const summary = await success(['editor', 'assistant-capabilities', source, '--query', selected.id])
+assert.ok(summary.entries.some(e => e.id === selected.id))
+assert.ok(Buffer.byteLength(JSON.stringify(summary.entries)) <= 4096)
 const statusPath = join(source, 'scripts/status.js')
 const statusScript = await readFile(statusPath, 'utf8')
 await writeFile(statusPath, 'throw new Error("invalid status definition")\n')
@@ -133,6 +144,9 @@ console.log(
     checks: [
       'version',
       'help',
+      'catalog-definitions',
+      'editor-capabilities',
+      'assistant-capabilities',
       'validate',
       'test',
       'compile',

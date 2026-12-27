@@ -8,6 +8,7 @@ import { configCandidates } from '../../packages/world-pack/src/editor-config.ts
 import { withAuthoringPlugins } from '../../apps/host/src/authoring-installation.ts'
 import { activityPages } from '../../apps/host/src/editor/activity-pages.ts'
 import { autonomyBook } from '../../apps/host/src/editor/autonomy.ts'
+import { projectCapabilities } from '../../apps/host/src/editor/capabilities.ts'
 import { editorCommand } from '../../apps/host/src/editor/commands.ts'
 import { eventOptions } from '../../apps/host/src/editor/event-options.ts'
 import { exportProject } from '../../apps/host/src/editor/export.ts'
@@ -63,7 +64,12 @@ it('requires exactly one editing route for every official authorable plugin, usi
   writeFileSync(path, JSON.stringify(manifest))
   writeFileSync(join(pack, 'world-events.json'), JSON.stringify({ rules: [], grants: [] }))
   const samples = ['card-table', 'hill-ruins', 'trpg-pack', 'cross-scene-sms', 'character-autonomy']
-  const projects = await Promise.all([pack, ...samples.map(name => packFixture(name))].map(pluginConfigBook))
+  const projects = await Promise.all(
+    [pack, ...samples.map(name => packFixture(name))].map(async source => ({
+      ...(await pluginConfigBook(source)),
+      directory: await projectCapabilities(source),
+    })),
+  )
   for (const plugin of officialPackPlugins) {
     if (!plugin.configFile && !plugin.authoring?.length) {
       report.push('| ' + plugin.id + ' | 无配置文件或创作声明 | 不适用 |')
@@ -73,6 +79,10 @@ it('requires exactly one editing route for every official authorable plugin, usi
     await verify(plugin.id, '工程发现与编辑入口', async () => {
       expect(selected.length, plugin.id + ' 缺少已启用的样例工程').toBeGreaterThan(0)
       for (const book of selected) {
+        expect(book.directory.packHash).toBe(book.packHash)
+        expect(book.directory.entries.filter(e => e.id === 'plugin/' + plugin.id)).toMatchObject([
+          { route: book.dedicated.find(page => page.id === plugin.id)?.section ?? 'plugins' },
+        ])
         const routes = [...book.dedicated, ...book.entries].filter(page => page.id === plugin.id)
         expect(routes, book.packId + ' › ' + plugin.id + ' 必须有且仅有一个编辑入口').toHaveLength(1)
       }
@@ -268,6 +278,14 @@ it('uses an unknown authorized generator from editing through simulation, then r
         book.player,
       )
       await saveAndReopen(pack, id, value)
+      const directory = await projectCapabilities(pack)
+      for (const key of ['plugin/' + id, 'state/notebook-stamp', 'operation/status:notebook-read']) {
+        expect(
+          directory.entries.find(e => e.id === key),
+          key,
+        ).toMatchObject({ source: { kind: 'plugin', ...plugin } })
+      }
+      expect(JSON.stringify(directory)).not.toContain(root)
       expect((await eventOptions(pack)).operations.map(op => op.id)).toContain('notebook-read')
     })
     await verify(sample, '导出、隔离推演与观察', async () => {
@@ -285,6 +303,7 @@ it('uses an unknown authorized generator from editing through simulation, then r
     withAuthoringPlugins([{ ...setting, nativeAllowed: false }], async () => {
       const before = readFileSync(file, 'utf8')
       await expect(pluginConfigBook(pack)).rejects.toThrow('not allowed')
+      await expect(projectCapabilities(pack)).rejects.toThrow('not allowed')
       await expect(eventOptions(pack)).rejects.toThrow('not allowed')
       await expect(
         editorCommand(pack, { operation: 'plugin-config-save', id, packHash: current, value: original }),

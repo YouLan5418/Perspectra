@@ -12,9 +12,7 @@ import {
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { setImmediate as yieldToRequests } from 'node:timers/promises'
-import { compileWorldPackSource, WorldPackContractError } from '@perspectra/world-pack'
-import { loadAuthoringContent } from '../authoring-installation.ts'
-import { readActivityMenus } from '../runtime/activity-page-catalog.ts'
+import { WorldPackContractError } from '@perspectra/world-pack'
 import { summarizeCase, type AcceptanceCase } from '../simulation/acceptance.ts'
 import { digest } from '../simulation/acceptance-identity.ts'
 import {
@@ -25,10 +23,9 @@ import {
   type StructuredAssertionDetail,
 } from '../simulation/scenario.ts'
 import { LensSimulation } from '../simulation/simulation.ts'
-import { withDraftActivities } from './activity-pages.ts'
-import { editorStatusOperations } from './event-options.ts'
+import { MESSAGE_DEFINITION_ID } from '@perspectra/sdk/contracts'
+import { capabilityContent } from './capability-content.ts'
 import { buildSource } from './export.ts'
-import { interactionSource } from './interaction-compiler.ts'
 import { EditConflict, inside, manifestFile, packPath, readProject } from './project.ts'
 import { locked, writeAtomic } from './source-files.ts'
 
@@ -61,55 +58,32 @@ export async function testsBook(source: string) {
   const cases = snapshot(root)
   const project = readProject(root)
   const { characters, locations, items, scenes } = project
-  const pack = await compileWorldPackSource(root, [])
-  const content = await loadAuthoringContent(root, pack)
-  try {
-    const menus = withDraftActivities(root, readActivityMenus(root, pack, content), project)
-    const status = editorStatusOperations(root, pack, content)
-    const gameplay = (content?.gameplay ?? []).flatMap(definition =>
-      definition.operations
-        .filter(operation => !operation.activity)
-        .map(operation => ({
-          id: operation.id,
-          label: operation.ui?.label ?? operation.id,
-          schema: operation.argumentSchema,
-        })),
-    )
-    const states = status.statuses
-    const draft = interactionSource(root).draft
-    const candidates = {
-      characters,
-      locations,
-      items,
-      scenes,
-      playerId: pack.content.playerSlots[0]?.characterId,
-      activities: [...menus].map(([key, m]) => ({
-        key,
-        title: m.title,
-        operations: ['start', ...m.operations.filter(o => o.id.startsWith('activity:')).map(o => o.id.slice(9))],
-      })),
-      interactionParameters: gameplay,
-      interactions: [
-        ...new Set([
-          ...pack.interactions.definitions.map(d => d.ref.id),
-          ...gameplay.map(o => o.id),
-          ...status.operations.map(o => 'status:' + o.id),
-          ...(draft?.interactions.map(o => o.id) ?? []),
-        ]),
-      ],
-      publicKeys: [
-        ...new Set([
-          ...project.rules.variables.map(v => v.key),
-          ...states.filter(s => s.owner === 'public').map(s => s.key),
-          ...(draft?.variables?.map(v => v.key) ?? []),
-        ]),
-      ],
-      characterKeys: [...new Set(states.filter(s => s.owner === 'character').map(s => s.key))],
-    }
-    return { cases, candidates, warning: status.warning }
-  } finally {
-    content?.close()
+  const { pack, registry, menus, interactionParameters, status } = await capabilityContent(root, { project })
+  const states = registry.list('state')
+  const candidates = {
+    characters,
+    locations,
+    items,
+    scenes,
+    playerId: pack.content.playerSlots[0]?.characterId,
+    activities: [...menus].map(([key, m]) => ({
+      key,
+      title: m.title,
+      operations: ['start', ...m.operations.filter(o => o.id.startsWith('activity:')).map(o => o.id.slice(9))],
+    })),
+    interactionParameters,
+    interactions: registry
+      .list('operation')
+      .filter(
+        o =>
+          o.operationKind !== 'activity' &&
+          !(o.key === MESSAGE_DEFINITION_ID && o.source.id === 'official-communication'),
+      )
+      .map(o => o.key),
+    publicKeys: states.filter(s => s.owner === 'public').map(s => s.key),
+    characterKeys: states.filter(s => s.owner === 'character').map(s => s.key),
   }
+  return { cases, candidates, warning: status.warning }
 }
 function checkBase(root: string, body: Record<string, unknown>) {
   const path = file(body.id)

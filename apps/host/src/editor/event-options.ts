@@ -1,56 +1,31 @@
-import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
-import { MissingCapabilityError } from '../host-capabilities.ts'
-import { loadAuthoringContent } from '../authoring-installation.ts'
-import { statusAuthorFields } from '../official-pack-metadata.ts'
-import { PackModules } from '../runtime/pack-modules.ts'
-import { loadStatusSource } from '../runtime/status-source.ts'
-import type { PackContent } from '../runtime/pack-content.ts'
+import { capabilityContent } from './capability-content.ts'
 import { ruleSources, type RuleRow } from './rule-source.ts'
 import { worldRecords } from './world-records.ts'
 import { manifest } from './project.ts'
 import { eventVariables } from '@perspectra/world-pack/editor-fields'
-export function editorStatusOperations(root: string, pack: CompiledWorldPackV5, content: PackContent | undefined) {
-  let modules: PackModules | undefined,
-    warning = ''
-  try {
-    modules = PackModules.load(root, pack, undefined, content?.statusModules)
-  } catch (e) {
-    if (!(e instanceof MissingCapabilityError)) throw e
-    warning = '部分模块操作需要宿主能力：' + e.capability
-  }
-  const fields = statusAuthorFields(loadStatusSource(root, pack, modules?.sources))
-  // A plugin can mirror the same state through both APIs. Notice sources still require a status operation.
-  const statuses = new Map(fields.statuses.map(state => [state.key, state]))
-  for (const module of content?.gameplay ?? [])
-    for (const state of module.states ?? []) if (!statuses.has(state.key)) statuses.set(state.key, state)
-  return { operations: fields.operations, statuses: [...statuses.values()], warning }
-}
 export async function eventOptions(root: string) {
-  const pack = await compileWorldPackSource(root, []),
-    content = await loadAuthoringContent(root, pack)
-  try {
-    const { variables, events, eventBook } = ruleSources(root),
-      { operations, warning } = editorStatusOperations(root, pack, content)
-    const all = worldRecords(root).records,
-      player = all.find(r => r.kind === 'slot')?.values.characterId
-    const choices = (kind: string) => all.filter(r => r.kind === kind).map(({ id, name }) => ({ id, name }))
-    const grants = eventBook.grants ?? []
-    return {
-      grants,
-      plugins: [...new Set([...Object.keys(pack.plugins ?? {}), ...grants.map(g => g.plugin)])],
-      locations: choices('location'),
-      items: choices('item'),
-      actors: choices('character').filter(r => r.id !== player),
-      types: [...new Set([...events.map(r => r.type), ...grants.map(g => g.type)])],
-      writes: eventVariables(variables),
-      days: variables.filter(v => !v.activities && v.type === 'number'),
-      periods: variables.filter(v => !v.activities && v.type === 'string'),
-      clocks: events.flatMap(e => (e.when ? [e.when.crossesPackTime] : [])),
-      operations,
-      warning,
-    }
-  } finally {
-    content?.close()
+  const {
+    pack,
+    status: { operations, warning },
+  } = await capabilityContent(root, { scope: 'status' })
+  const { variables, events, eventBook } = ruleSources(root)
+  const all = worldRecords(root).records,
+    player = all.find(r => r.kind === 'slot')?.values.characterId
+  const choices = (kind: string) => all.filter(r => r.kind === kind).map(({ id, name }) => ({ id, name }))
+  const grants = eventBook.grants ?? []
+  return {
+    grants,
+    plugins: [...new Set([...Object.keys(pack.plugins ?? {}), ...grants.map(g => g.plugin)])],
+    locations: choices('location'),
+    items: choices('item'),
+    actors: choices('character').filter(r => r.id !== player),
+    types: [...new Set([...events.map(r => r.type), ...grants.map(g => g.type)])],
+    writes: eventVariables(variables),
+    days: variables.filter(v => !v.activities && v.type === 'number'),
+    periods: variables.filter(v => !v.activities && v.type === 'string'),
+    clocks: events.flatMap(e => (e.when ? [e.when.crossesPackTime] : [])),
+    operations,
+    warning,
   }
 }
 export async function checkNoticeOperations(root: string, body: Record<string, unknown>) {

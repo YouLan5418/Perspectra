@@ -19,6 +19,7 @@ import { readActivityDefinition } from '../official-pack-metadata.ts'
 import { EditConflict, packPath, manifest, readProject } from './project.ts'
 import { parseRuleSource, type RuleDeclaration } from './adjudication.ts'
 import { editorKey } from './activity-graph.ts'
+import { assistantCapabilities } from './assistant-capabilities.ts'
 import { runEditorAgent } from './assistant.ts'
 
 export const rulingFolder = 'scripts/adjudications'
@@ -130,7 +131,12 @@ export async function assistRulingScript(
       hand
         ? '返回修改后的完整活动 JavaScript，只输出源码。保留 globalThis.activityScript 的声明、操作参数、初始化、策略、裁定和调度契约。只改变作者要求的部分。'
         : '根据作者要求返回完整的 JavaScript 裁定脚本，不加 Markdown。首行为 // @perspectra-rule 加 JSON 对象，含 title、type（number/string/boolean）、parameters 数组。每项参数有 key、label、type、initial，可选 options。随后 export default function(value, parameters) 返回 {value:同类型的新标量} 或 {rejectReason:玩家可读文字}。不使用外部依赖和异步操作。请沿用仍适用的参数键。',
-      JSON.stringify({ key, source, request: prompt }),
+      JSON.stringify({
+        key,
+        source,
+        request: prompt,
+        ...(hand ? { capabilities: await assistantCapabilities(root, prompt, signal, key) } : {}),
+      }),
     ].join('\n'),
     signal,
   )

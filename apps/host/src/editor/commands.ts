@@ -1,3 +1,4 @@
+import { queryCapabilities } from './capabilities.ts'
 import { pluginConfigBook, savePluginConfig } from './plugin-config.ts'
 import { scanEffectivePackFlow } from './pack-flow.ts'
 import { readHandActivity, readRulingScript, saveRulingScript, assistRulingScript } from './adjudication-files.ts'
@@ -70,6 +71,8 @@ export async function editorCommand(
   assertWritable?: () => void,
 ) {
   switch (body.operation) {
+    case 'capabilities':
+      return queryCapabilities(root, body.id)
     case 'tests-book':
       return testsBook(root)
     case 'tests-save':

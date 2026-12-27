@@ -1,3 +1,4 @@
+import { assistantCapabilities } from './assistant-capabilities.ts'
 import { variableCandidates } from '@perspectra/world-pack/editor-fields'
 import { spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -178,6 +179,7 @@ export async function assistActivity(
     '可配置 ruling 为 {kind:"cost",target:{kind:"local"或"world",ref:变量键},amount:正整数,rejectReason:精力不足的提示}，或 {kind:"script",target,script:脚本键,parameters:按声明填写}。必须选择同时可读写的变量，不能与 effect 指向同一变量。',
     'result 是已发生的选择结果。speech 是玩家自己说的话。next 取 end 或 stay。求助只写玩家发出请求，角色自行决定回应。',
     JSON.stringify({
+      capabilities: await assistantCapabilities(source, body.prompt, signal, base.key),
       rulingScripts: project.adjudications,
       conditionCandidates: variableCandidates(project.rules.variables, base.variables ?? [], base.key, 'condition'),
       effectCandidates: variableCandidates(project.rules.variables, base.variables ?? [], base.key, 'effect'),

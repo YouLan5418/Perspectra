@@ -1,4 +1,3 @@
-import { graphPorts, graphPhases } from './activity-graph.ts'
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
 import { locked, writeAtomic } from './source-files.ts'
 import { isDeepStrictEqual } from 'node:util'
@@ -10,9 +9,9 @@ import {
   activityPagesFile,
   readActivityPages,
 } from '../runtime/activity-pages.ts'
-import { packActivityCatalog, checkPageOperations } from '../runtime/activity-page-catalog.ts'
+import { checkPageOperations } from '../runtime/activity-page-catalog.ts'
 import { EditConflict, packPath, readProject } from './project.ts'
-import { addDraftTableMenus } from './encounter-tables.ts'
+import { capabilityContent } from './capability-content.ts'
 
 export function pageBindings(root: string) {
   const file = packPath(root, activityPagesFile)
@@ -30,29 +29,10 @@ function pageFiles(root: string) {
   if (existsSync(packPath(root, 'frontend/activities'))) visit('activities')
   return files.sort()
 }
-export function withDraftActivities(
-  root: string,
-  menus: Awaited<ReturnType<typeof packActivityCatalog>>,
-  project: ReturnType<typeof readProject>,
-) {
-  addDraftTableMenus(
-    root,
-    menus,
-    project.locations.map(l => l.id),
-  )
-  for (const g of project.graphs)
-    menus.set(g.key, {
-      title: g.title,
-      destinations: project.locations.map(l => l.id),
-      phases: graphPhases(g),
-      operations: graphPorts(g).map(c => ({ id: 'activity:' + c.id, label: c.label })),
-    })
-  return menus
-}
 export async function activityPages(source: string) {
   const root = realpathSync(source),
     project = readProject(root),
-    menus = withDraftActivities(root, await packActivityCatalog(root), project)
+    { menus } = await capabilityContent(root, { scope: 'activities', project })
   return {
     activities: [...menus].map(([key, menu]) => ({ key, title: menu.title })),
     declarations: Object.fromEntries(menus),

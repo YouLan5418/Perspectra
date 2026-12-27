@@ -1,14 +1,9 @@
 import { realpathSync } from 'node:fs'
-import { compileWorldPackSource } from '@perspectra/world-pack'
-import { ACTIVITY_MANAGEMENT_OPERATIONS, MESSAGE_DEFINITION_ID, activityOperationId } from '@perspectra/sdk/contracts'
+import { activityChoices, capabilityContent } from './capability-content.ts'
+import { activityOperationId } from '@perspectra/sdk/contracts'
 import { configCandidates, configObject, type ConfigField } from '@perspectra/world-pack/editor-config'
-import { loadAuthoringContent } from '../authoring-installation.ts'
 import { AutonomyPolicy, officialPackPlugins } from '../official-pack-metadata.ts'
-import { readActivityMenus } from '../runtime/activity-page-catalog.ts'
-import { editorStatusOperations } from './event-options.ts'
 import { pluginBook, saveModeSource } from './mode-source.ts'
-import { readProject } from './project.ts'
-import { withDraftActivities } from './activity-pages.ts'
 const descriptor = officialPackPlugins.find(p => p.id === 'official-autonomy')!
 const interval: ConfigField = { type: 'integer', minimum: 1, maximum: 100 },
   text: ConfigField = { type: 'string' },
@@ -65,35 +60,18 @@ const schema: ConfigField = {
 export async function autonomyBook(source: string) {
   const root = realpathSync(source),
     book = pluginBook(root, descriptor),
-    pack = await compileWorldPackSource(root, [])
-  const content = await loadAuthoringContent(root, pack, { repairAutonomy: true })
-  try {
-    const menus = withDraftActivities(root, readActivityMenus(root, pack, content), readProject(root)),
-      operations = new Map<string, string>()
-    const activities = [...menus].map(([id, menu]) => ({
-      id,
-      name: menu.title,
-      operations: menu.operations
-        .filter(o => o.id.startsWith('activity:') && !ACTIVITY_MANAGEMENT_OPERATIONS.has(o.id.slice(9)))
-        .map(o => ({ id: o.id.slice(9), name: o.label })),
-    }))
-    for (const d of pack.interactions.definitions) operations.set(d.ref.id, d.ref.id)
-    for (const d of content?.gameplay ?? [])
-      for (const op of d.operations) if (!op.activity) operations.set(op.id, op.ui?.label ?? op.id)
-    if (pack.plugins?.['official-communication']) operations.set(MESSAGE_DEFINITION_ID, '发送消息')
-    for (const a of activities) for (const op of a.operations) operations.set(activityOperationId(op.id), op.name)
-    const { operations: status, statuses, warning } = editorStatusOperations(root, pack, content)
-    for (const op of status) operations.set('status:' + op.id, op.label)
-    return {
-      ...book,
-      schema,
-      activityMenus: activities,
-      statusKeys: statuses.map(definition => ({ id: definition.key, name: definition.label })),
-      operations: [...operations].map(([id, name]) => ({ id, name })),
-      warning,
-    }
-  } finally {
-    content?.close()
+    { registry, menus, status } = await capabilityContent(root, { repairAutonomy: true })
+  const activities = activityChoices(menus)
+  const operations = new Map<string, string>()
+  for (const op of registry.list('operation')) if (op.operationKind !== 'activity') operations.set(op.key, op.title)
+  for (const a of activities) for (const op of a.operations) operations.set(activityOperationId(op.id), op.name)
+  return {
+    ...book,
+    schema,
+    activityMenus: activities,
+    statusKeys: registry.list('state').map(s => ({ id: s.key, name: s.title })),
+    operations: [...operations].map(([id, name]) => ({ id, name })),
+    warning: status.warning,
   }
 }
 export async function autonomyCandidates(source: string, body: Record<string, unknown>) {

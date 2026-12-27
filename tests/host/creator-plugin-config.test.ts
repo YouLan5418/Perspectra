@@ -168,9 +168,18 @@ it('accepts only host-authorized descriptors and rechecks editing rights before 
     return { status: response.status, body: await response.json() }
   }
   try {
+    const lookup = { operation: 'capabilities', id: 'plugin/studio-rule' }
+    expect((await command(lookup)).status).toBe(400)
     const request = { operation: 'plugin-configs' }
     expect((await command(request)).status).toBe(400)
     settings = installed
+    const directory = await command(lookup)
+    expect(directory).toMatchObject({
+      status: 200,
+      body: { entries: [{ id: lookup.id, title: '工作室规则', route: 'plugins' }] },
+    })
+    expect(JSON.stringify(directory)).not.toContain(root)
+    expect(JSON.stringify(directory)).not.toContain('installation-only')
     const response = await command(request)
     expect(response.status).toBe(200)
     const book = response.body as PluginConfigBook
@@ -195,6 +204,7 @@ it('accepts only host-authorized descriptors and rechecks editing rights before 
     expect(await command(change)).toMatchObject({ status: 400, body: { error: expect.stringContaining('设置有变') } })
     revokeDuringSave = false
     settings = []
+    expect((await command(lookup)).status).toBe(400)
     expect((await command(change)).status).toBe(400)
     expect(JSON.parse(read('studio.json'))).toEqual({ people: [] })
     settings = installed
