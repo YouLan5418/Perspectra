@@ -4,16 +4,16 @@ import { createCharacterRecallQueries } from './character-recall-queries.ts'
 import { characterExecutionResult } from './execution-feedback.ts'
 import { boardCommand, type BoardOperation } from './notice-commission.ts'
 import { prepareWorld, type PreparedWorld } from './world-preparation.ts'
-import { assertServiceRequirements } from '@perspectra/world-pack'
 import { createWorldCast } from './world-cast.ts'
 import { beginSaveInitialization, finishSaveInitialization } from '../save-preflight.ts'
-import { openWorldProviders, type OpenedMechanisms } from './world-providers.ts'
-import type {
-  ExecutionCycleBudget,
-  ExecutionCycleResult,
-  CharacterLoopActivation,
-  KnowledgeInstance,
-} from '@perspectra/sdk'
+import {
+  openWorldProviders,
+  openWorldModel,
+  openCharacterLoop,
+  type OpenWorldProvider,
+  type OpenedMechanisms,
+} from './world-providers.ts'
+import type { ExecutionCycleBudget, ExecutionCycleResult, KnowledgeInstance } from '@perspectra/sdk'
 import type { PackContent } from './pack-content.ts'
 import { loadReflectionConfig } from './reflection-source.ts'
 import { readPacingPreference, writePacingPreference } from './pacing-preference.ts'
@@ -66,7 +66,6 @@ import {
   withActivationObservation,
   canActivateCharacter,
   mindProjection,
-  CharacterLoopError,
   characterVisibleItems,
   recentExecutionContext,
   createSchedulerRound,
@@ -95,8 +94,6 @@ import { activityWorldFromEvents, type ActivityWorld } from '../gameplay/world-v
 import type { ActivityRequest } from '@perspectra/sdk/contracts'
 import {
   guardedDecision,
-  guardedLlm,
-  guardedLlmTransport,
   guardedMemory,
   dispatchGuard,
   runDecision,
@@ -176,16 +173,12 @@ import { playerSchedulerSummary } from './scheduler-result.ts'
 import { createWorldReader } from './world-reader.ts'
 import type { WorldInstanceScope } from '@perspectra/core/runtime'
 import {
-  callPluginForValueAsync,
   callPluginOpen,
   callPluginSync,
-  clonePluginValue,
   createPluginCallContext,
   HostCallbackErrors,
   hostCallback,
   hostCallbackAsync,
-  hostCapability,
-  hostCapabilityAsync,
   invalidPluginResult,
   isPluginFault,
   publicPluginFailure,
@@ -943,8 +936,8 @@ export class WorldHostCore implements HostRuntime {
       typeof location === 'string' &&
       this.#currentScene?.locationId !== undefined &&
       location !== this.#currentScene.locationId &&
-      !this.#options.plugins?.llm &&
-      !this.#options.plugins?.llmTransport &&
+      !this.#options.plugins.llm &&
+      !this.#options.plugins.llmTransport &&
       !this.#options.frozenContext &&
       !this.#options.stagedAutonomy &&
       this.#allowInterruption &&
@@ -970,7 +963,7 @@ export class WorldHostCore implements HostRuntime {
     const parts: DecisionParts = {
       llm: this.#llm,
       memory: this.#memory,
-      presetsPrepare: this.#options.plugins?.llm === undefined,
+      presetsPrepare: this.#options.plugins.llm === undefined,
       simulate: visible => (useActivitySimulation ? this.#gameplay.activity?.simulate(visible) : undefined),
       ...(checkPrepared ? { checkPrepared } : {}),
       ...(independent
@@ -1044,6 +1037,20 @@ export class WorldHostCore implements HostRuntime {
     }
   }
 
+  readonly #openProvider: OpenWorldProvider = async (binding, provider, source) => {
+    const context = createPluginCallContext(this.#scope, this.#callbackErrors)
+    const services = this.#services(provider.id, context)
+    const opened = await callPluginOpen(
+      context,
+      binding,
+      provider.id,
+      provider,
+      source ? { ...services, ...source() } : services,
+      AbortSignal.timeout(30_000),
+    )
+    return { opened: requirePluginObject(context, provider.id, 'open', opened), context }
+  }
+
   async #openProviders(prepared: PreparedWorld) {
     const { pack, generated, recovered, initializing } = prepared
     const options = this.#options
@@ -1054,10 +1061,8 @@ export class WorldHostCore implements HostRuntime {
       options.composition.mechanisms,
       prepared,
       {
-        scope: this.#scope,
-        callbacks: this.#callbackErrors,
+        open: this.#openProvider,
         playerId: String(this.#playerId),
-        services: (id, context) => this.#services(id, context),
         report: this.#reportPlugin,
         inForce: (name, id, version) => {
           this.#modulesInForce[name] = [{ id, version }]
@@ -1825,7 +1830,7 @@ export class WorldHostCore implements HostRuntime {
         !this.#activityStepLimit && this.#eventWakeWindow && (this.#cycleSettlementEnabled || this.#retryClockOnly)
       let wakeDelivery: Promise<void> | undefined
       const settled = cycle?.completeScheduled(
-        { scheduler: this.#scheduler, pluginId: this.#options.plugins!.scheduler!.id, context: this.#schedulerContext },
+        { scheduler: this.#scheduler, pluginId: this.#options.plugins.scheduler!.id, context: this.#schedulerContext },
         async (afterSeq, runRound) => {
           const priorNotice = this.#notice,
             priorAutonomy = this.#autonomyCycle
@@ -2044,7 +2049,7 @@ export class WorldHostCore implements HostRuntime {
     this.#statusRoundError = result.ok ? undefined : result.error
     this.#statusSettledBeforeReactions = true
     this.#cyclePlayerTurn = true
-    if (!result.ok) throw new PluginFaultError(this.#options.plugins!.status!.id, 'onCycleEnd', false)
+    if (!result.ok) throw new PluginFaultError(this.#options.plugins.status!.id, 'onCycleEnd', false)
     return true
   }
 
@@ -2054,7 +2059,7 @@ export class WorldHostCore implements HostRuntime {
     if (activities?.hasNestedActivities)
       this.#scope.context.effect(() =>
         this.#execution.registerCoreCycleEndHook({
-          pluginId: this.#options.plugins!.activities!.id,
+          pluginId: this.#options.plugins.activities!.id,
           hookId: 'nested-activity-return',
           order: -25,
           resolve: (snapshot, cycleId) => coreRead(() => activities.prepareNestedReturn(snapshot, cycleId)),
@@ -2064,7 +2069,7 @@ export class WorldHostCore implements HostRuntime {
     if (activities?.hasAutomaticEntries)
       this.#scope.context.effect(() =>
         this.#execution.registerCoreCycleEndHook({
-          pluginId: this.#options.plugins!.activities!.id,
+          pluginId: this.#options.plugins.activities!.id,
           hookId: 'nested-activity-entry',
           order: -12,
           resolve: (snapshot, cycleId) =>
@@ -2076,7 +2081,7 @@ export class WorldHostCore implements HostRuntime {
     if (this.#gameplay.status)
       this.#scope.context.effect(() =>
         this.#execution.registerCoreCycleEndHook({
-          pluginId: this.#options.plugins!.status!.id,
+          pluginId: this.#options.plugins.status!.id,
           hookId: 'status-cycle',
           order: -20,
           resolve: (snapshot, cycleId) => {
@@ -2115,7 +2120,7 @@ export class WorldHostCore implements HostRuntime {
     if (this.#gameplay.pacing || this.#gameplay.activity)
       this.#scope.context.effect(() =>
         this.#execution.registerCoreCycleEndHook({
-          pluginId: this.#gameplay.pacing ? this.#options.plugins!.pacing!.id : this.#options.plugins!.activities!.id,
+          pluginId: this.#gameplay.pacing ? this.#options.plugins.pacing!.id : this.#options.plugins.activities!.id,
           hookId: 'pacing-cycle',
           order: -10,
           resolve: (snapshot, cycleId) => {
@@ -2132,9 +2137,7 @@ export class WorldHostCore implements HostRuntime {
                       ? error
                       : invalidPluginResult(
                           createPluginCallContext(this.#scope),
-                          kind === 'activity'
-                            ? this.#options.plugins!.activities!.id
-                            : this.#options.plugins!.pacing!.id,
+                          kind === 'activity' ? this.#options.plugins.activities!.id : this.#options.plugins.pacing!.id,
                           'nominate',
                         ),
                   ),
@@ -2159,7 +2162,7 @@ export class WorldHostCore implements HostRuntime {
                     ? error
                     : invalidPluginResult(
                         createPluginCallContext(this.#scope),
-                        this.#options.plugins!.activities!.id,
+                        this.#options.plugins.activities!.id,
                         'nominate',
                       ),
                 ),
@@ -3087,11 +3090,11 @@ export class WorldHostCore implements HostRuntime {
           return (
             mode === 'batch_single' ||
             mode === 'native_multi' ||
-            (mode === undefined && !this.#options.plugins?.llm && !this.#options.plugins?.llmTransport)
+            (mode === undefined && !this.#options.plugins.llm && !this.#options.plugins.llmTransport)
           )
         },
         onLoopFailure: (characterId, error) =>
-          this.#reportPlugin(this.#options.plugins!.characterLoop!.id, characterId, error),
+          this.#reportPlugin(this.#options.plugins.characterLoop!.id, characterId, error),
         publicationCharacters: this.#playSettings.publicationCharacters,
         activationTimeoutMs: this.#playSettings.activationTimeoutSeconds * 1000,
         rulebooks: base,
@@ -3157,7 +3160,7 @@ export class WorldHostCore implements HostRuntime {
       !this.#options.serialScheduling && !this.#gameplay.activity?.current()?.game.active && !this.#serialDecisions
     const wakeupSources: WakeupSource[] = [
       ...(due.length > 0
-        ? [autonomyWakeupSource(this.#options.plugins!.autonomy!.id, due, this.#playSettings.autonomyOpportunities)]
+        ? [autonomyWakeupSource(this.#options.plugins.autonomy!.id, due, this.#playSettings.autonomyOpportunities)]
         : []),
       ...extraWakeups,
     ]
@@ -3345,34 +3348,9 @@ export class WorldHostCore implements HostRuntime {
 
   /** A player's story must not silently go to a different model, so a channel that cannot open stops the world. */
   async #openLlm(storage: PluginStorageOwners, requiredLlmId: string | undefined): Promise<void> {
-    const full = this.#options.plugins?.llm
-    const adapter = this.#options.plugins?.llmTransport
-    if (full && adapter) throw new TypeError('完整模型通道与发送适配器不能同时启用。')
-    let transport: LlmTransportInstance | undefined
-    if (adapter) {
-      const context = createPluginCallContext(this.#scope, this.#callbackErrors)
-      const opened = await callPluginOpen(
-        context,
-        'llmTransport',
-        adapter.id,
-        adapter,
-        this.#services(adapter.id, context),
-        AbortSignal.timeout(30_000),
-      )
-      transport = requirePluginObject(context, adapter.id, 'open', opened)
-      if (
-        !transport ||
-        typeof transport.model !== 'string' ||
-        !transport.model.trim() ||
-        !['native', 'gateway'].includes(transport.schemaMode) ||
-        typeof transport.send !== 'function'
-      )
-        throw invalidPluginResult(context, adapter.id, 'open')
-      transport = guardedLlmTransport(transport, adapter.id, context, this.#reportPlugin)
-    }
-    const provider =
-      full ??
-      this.#options.composition!.modelChannel!({
+    const adapter = this.#options.plugins.llmTransport
+    const compose = (transport: LlmTransportInstance | undefined) =>
+      this.#options.composition.modelChannel!({
         ...this.#options,
         settings: this.#playSettings,
         inspector: this.#inspector,
@@ -3419,9 +3397,7 @@ export class WorldHostCore implements HostRuntime {
           recordExecutionModelObservation({
             ...(observation.invalidUsage ? { invalidUsage: true } : {}),
             ...(observation.httpAttempts === 0 ? { httpAttempts: 0 } : {}),
-            ...(!adapter &&
-            this.#options.composition?.modelChannel === composeModelChannel &&
-            observation.preflightLimit
+            ...(!adapter && this.#options.composition.modelChannel === composeModelChannel && observation.preflightLimit
               ? { capacityRejected: true }
               : {}),
             ...(observation.usageReported && observation.usage ? { usage: observation.usage } : {}),
@@ -3434,49 +3410,27 @@ export class WorldHostCore implements HostRuntime {
           this.#roleCalls.set(characterId, observation)
         },
       })
-    const context = createPluginCallContext(this.#scope, this.#callbackErrors)
-    // A composed model channel has no provider ID until its transport is ready.
-    if (!full) storage.reserve('llm', provider)
-    if (requiredLlmId) assertServiceRequirements({ services: { llm: requiredLlmId } }, { llm: provider })
-    // guardedLlmTransport lends only send and metadata. Open the original channel so
-    // prototype methods keep their receiver and its own close remains registered.
-    const opened = await callPluginOpen(
-      context,
-      'llm',
-      provider.id,
-      provider,
-      this.#services(provider.id, context),
-      AbortSignal.timeout(30_000),
-    )
-    requirePluginObject(context, provider.id, 'open', opened)
-    if (typeof opened.send !== 'function') throw invalidPluginResult(context, provider.id, 'open')
-    this.#modulesInForce.llm = [
-      { id: provider.id, version: provider.version },
-      ...(adapter ? [{ id: adapter.id, version: adapter.version }] : []),
-    ]
-    const displaySignal = AbortSignal.any([
-      context.scope.signal,
-      this.#displayAbort.signal,
-      ...(this.#options.candidateDisplaySignal ? [this.#options.candidateDisplaySignal] : []),
-    ])
-    this.#llm = guardedLlm(opened, provider.id, context, this.#reportPlugin, displaySignal)
-    if (transport) this.#model = transport.model
+    const { channel, model, inForce } = await openWorldModel(this.#options.plugins, {
+      open: this.#openProvider,
+      storage,
+      requiredLlmId,
+      report: this.#reportPlugin,
+      displaySignals: [
+        this.#displayAbort.signal,
+        ...(this.#options.candidateDisplaySignal ? [this.#options.candidateDisplaySignal] : []),
+      ],
+      compose,
+    })
+    this.#modulesInForce.llm = inForce
+    this.#llm = channel
+    if (model !== undefined) this.#model = model
   }
 
   /** A rule the player chose must hold, so one that cannot open stops the world. */
   async #openRules(): Promise<void> {
-    const providers = [...(this.#options.plugins?.rules ?? []), ...(this.#generated?.rules ?? [])]
+    const providers = [...(this.#options.plugins.rules ?? []), ...(this.#generated?.rules ?? [])]
     for (const [index, provider] of providers.entries()) {
-      const context = createPluginCallContext(this.#scope, this.#callbackErrors)
-      const opened = await callPluginOpen(
-        context,
-        `rules:${index}`,
-        provider.id,
-        provider,
-        this.#services(provider.id, context),
-        AbortSignal.timeout(30_000),
-      )
-      requirePluginObject(context, provider.id, 'open', opened)
+      const { opened, context } = await this.#openProvider(`rules:${index}`, provider)
       this.#ruleLayers.push(guardedRules(opened, provider.id, context, this.#reportPlugin))
       ;(this.#modulesInForce.rules ??= []).push({ id: provider.id, version: provider.version })
     }
@@ -3484,17 +3438,8 @@ export class WorldHostCore implements HostRuntime {
 
   /** Whoever asked to take part in decisions expects to, so one that cannot open stops the world. */
   async #openDecisions(): Promise<void> {
-    for (const [index, provider] of (this.#options.plugins!.decisions ?? []).entries()) {
-      const context = createPluginCallContext(this.#scope, this.#callbackErrors)
-      const opened = await callPluginOpen(
-        context,
-        `decisions:${index}`,
-        provider.id,
-        provider,
-        this.#services(provider.id, context),
-        AbortSignal.timeout(30_000),
-      )
-      requirePluginObject(context, provider.id, 'open', opened)
+    for (const [index, provider] of (this.#options.plugins.decisions ?? []).entries()) {
+      const { opened, context } = await this.#openProvider(`decisions:${index}`, provider)
       if (
         opened.shortTermAfterSeq &&
         ((!opened.context && !opened.decide) || this.#decisions.some(decision => decision.shortTermAfterSeq))
@@ -3511,20 +3456,11 @@ export class WorldHostCore implements HostRuntime {
   }
 
   async #openMemory(): Promise<void> {
-    const provider = this.#options.plugins!.memory!
+    const provider = this.#options.plugins.memory
     if (!provider) return
     this.#memoryIsCore = provider.id === CORE_MEMORY_ID
     this.#memoryId = provider.id
-    const context = createPluginCallContext(this.#scope, this.#callbackErrors)
-    const opened = await callPluginOpen(
-      context,
-      'memory',
-      provider.id,
-      provider,
-      this.#services(provider.id, context),
-      AbortSignal.timeout(30_000),
-    )
-    requirePluginObject(context, provider.id, 'open', opened)
+    const { opened, context } = await this.#openProvider('memory', provider)
     this.#memory = guardedMemory(
       opened,
       provider.id,
@@ -3542,17 +3478,8 @@ export class WorldHostCore implements HostRuntime {
 
   /** Each world instance gets its own selected scheduler; opening never switches implementation. */
   async #openScheduler(): Promise<void> {
-    const provider = this.#options.plugins!.scheduler!
-    const context = createPluginCallContext(this.#scope, this.#callbackErrors)
-    const opened = await callPluginOpen(
-      context,
-      'scheduler',
-      provider.id,
-      provider,
-      this.#services(provider.id, context),
-      AbortSignal.timeout(30_000),
-    )
-    requirePluginObject(context, provider.id, 'open', opened)
+    const provider = this.#options.plugins.scheduler!
+    const { opened, context } = await this.#openProvider('scheduler', provider)
     if (typeof opened.run !== 'function') throw invalidPluginResult(context, provider.id, 'open:run')
     this.#scheduler = opened
     this.#schedulerContext = context
@@ -3560,19 +3487,10 @@ export class WorldHostCore implements HostRuntime {
   }
 
   async #openWakeups(): Promise<void> {
-    for (const [index, provider] of (this.#options.plugins?.wakeups ?? []).entries()) {
-      if (provider.id === this.#options.plugins?.autonomy?.id)
+    for (const [index, provider] of (this.#options.plugins.wakeups ?? []).entries()) {
+      if (provider.id === this.#options.plugins.autonomy?.id)
         throw new Error(`唤醒来源 ${provider.id} 与自主策略标识冲突`)
-      const context = createPluginCallContext(this.#scope, this.#callbackErrors)
-      const opened = await callPluginOpen(
-        context,
-        `wakeup:${index}`,
-        provider.id,
-        provider,
-        this.#services(provider.id, context),
-        AbortSignal.timeout(30_000),
-      )
-      requirePluginObject(context, provider.id, 'open', opened)
+      const { opened, context } = await this.#openProvider(`wakeup:${index}`, provider)
       if ((opened.id !== undefined && opened.id !== provider.id) || typeof opened.nominate !== 'function')
         throw invalidPluginResult(context, provider.id, 'open')
       const dispose = this.#execution.registerWakeupSource({
@@ -3585,80 +3503,9 @@ export class WorldHostCore implements HostRuntime {
   }
 
   async #openCharacterLoop(): Promise<void> {
-    const provider = this.#options.plugins!.characterLoop!
-    const context = createPluginCallContext(this.#scope, this.#callbackErrors)
-    const opened = await callPluginOpen(
-      context,
-      'characterLoop',
-      provider.id,
-      provider,
-      this.#services(provider.id, context),
-      AbortSignal.timeout(30_000),
-    )
-    requirePluginObject(context, provider.id, 'open', opened)
-    if (typeof opened.run !== 'function') throw invalidPluginResult(context, provider.id, 'open:run')
+    const provider = this.#options.plugins.characterLoop!
+    this.#characterLoop = await openCharacterLoop(this.#openProvider, provider)
     this.#modulesInForce.characterLoop = [{ id: provider.id, version: provider.version }]
-    this.#characterLoop = {
-      run: async activation => {
-        const source = activation as CharacterLoopActivation & {
-          readonly context?: WorldJsonObject
-          readonly result?: WorldJsonObject
-        }
-        try {
-          const status = await callPluginForValueAsync(
-            context,
-            provider.id,
-            'run',
-            activation.signal,
-            operationSignal =>
-              opened.run({
-                ...activation,
-                ...(source.context === undefined ? {} : { context: structuredClone(source.context) }),
-                ...(source.result === undefined ? {} : { result: structuredClone(source.result) }),
-                signal: operationSignal,
-                get calls() {
-                  return activation.calls
-                },
-                get performResult() {
-                  return structuredClone(activation.performResult)
-                },
-                prepare: options =>
-                  clonePluginValue(
-                    context,
-                    provider.id,
-                    'prepare',
-                    hostCapability(context, activation.prepare)(structuredClone(options)),
-                  ),
-                decide: reserve =>
-                  hostCapabilityAsync(
-                    context,
-                    operationSignal,
-                    activation.decide,
-                  )(
-                    reserve === undefined
-                      ? undefined
-                      : () => {
-                          this.#scope.assertActive(operationSignal)
-                          return callPluginSync(context, provider.id, 'reserveFormatRetry', reserve)
-                        },
-                  ),
-                submit: decision =>
-                  hostCapabilityAsync(
-                    context,
-                    operationSignal,
-                    activation.submit,
-                  )(clonePluginValue(context, provider.id, 'submit', decision)),
-              }),
-          )
-          if (!['published', 'abstained', 'budget_exhausted', 'failed'].includes(status))
-            throw invalidPluginResult(context, provider.id, 'run')
-          return status
-        } catch (error) {
-          if (activation.signal.aborted || !isPluginFault(error)) throw error
-          throw new CharacterLoopError('character loop failed', { cause: error })
-        }
-      },
-    }
   }
 
   #worldReader() {
@@ -3671,7 +3518,7 @@ export class WorldHostCore implements HostRuntime {
       round,
       control: this.#executionControl,
       scheduler: this.#scheduler,
-      pluginId: this.#options.plugins!.scheduler!.id,
+      pluginId: this.#options.plugins.scheduler!.id,
       context: this.#schedulerContext,
     })
   }
@@ -3741,7 +3588,7 @@ export class WorldHostCore implements HostRuntime {
               round,
               control,
               scheduler: this.#scheduler,
-              pluginId: this.#options.plugins!.scheduler!.id,
+              pluginId: this.#options.plugins.scheduler!.id,
               context: this.#schedulerContext,
             }),
           {
@@ -3789,7 +3636,7 @@ export class WorldHostCore implements HostRuntime {
         world: this.#worldReader(),
         turn: this.#track(createTurn()),
         due,
-        ...(this.#options.plugins?.autonomy ? { autonomySourceId: this.#options.plugins.autonomy.id } : {}),
+        ...(this.#options.plugins.autonomy ? { autonomySourceId: this.#options.plugins.autonomy.id } : {}),
         extraWakeupSources: extraWakeups,
         onWakeupWarning: fault => this.#reportWakeupWarning(fault),
         isCoreError: error => this.#callbackErrors.has(error),
