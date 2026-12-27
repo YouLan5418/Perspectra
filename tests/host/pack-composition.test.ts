@@ -19,6 +19,8 @@ import { officialPackPlugins } from '../../apps/host/src/official-pack-metadata.
 import { packValidationCatalog, validateInstalledPack } from '../../apps/host/src/pack-validation.ts'
 import { copyRpgFixture, openRpgWorld } from '../support/rpg-fixture.ts'
 import { readTailSelection } from '../../apps/host/src/tail-storage.ts'
+import { beginSaveInitialization, pendingSaveInitialization } from '../../apps/host/src/save-preflight.ts'
+import { PLUGIN_SET_FILE } from '../../apps/host/src/runtime/plugin-set.ts'
 
 const cleanup: (() => void | Promise<void>)[] = []
 afterEach(async () => {
@@ -37,6 +39,101 @@ function manifest(pack: string, change: (value: any) => void) {
 }
 const compile = (pack: string) =>
   compileWorldPackSource(pack, defaultInteractionPackages().map(interactionPackageDescription))
+
+it('rejects unsupported native gameplay service requirements before initializing a save', async () => {
+  const f = fixture()
+  manifest(f.pack, value => {
+    value.plugins = { 'service-probe': { config: 'service-probe.json' } }
+    value.assetFiles.push('service-probe.json')
+  })
+  writeFileSync(join(f.pack, 'service-probe.json'), '{}')
+  const composition = (service: 'communication' | 'dice') =>
+    assembleRoleplay({
+      content: [
+        {
+          id: 'service-probe',
+          version: '1',
+          dataVersion: 1,
+          configFile: 'service-probe.json',
+          generate: () => ({
+            gameplay: [
+              {
+                id: 'service-probe',
+                version: '1',
+                dataVersion: 1,
+                requiredServices: [service],
+                configSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+                operations: [],
+              },
+            ],
+          }),
+        },
+      ],
+    })
+  const unsupported = composition('communication')
+  expect(unsupported.mechanisms.communication?.id).toBe('official-communication')
+  const unsupportedDiagnostic = 'GAMEPLAY_SERVICE_MISSING: service-probe (unsupported: communication)'
+  await expect(openRpgWorld(f.pack, f.data, { composition: unsupported })).rejects.toThrow(unsupportedDiagnostic)
+  const supported = composition('dice')
+  const { dice: _dice, ...mechanisms } = supported.mechanisms
+  await expect(openRpgWorld(f.pack, f.data, { composition: { ...supported, mechanisms } })).rejects.toThrow(
+    'GAMEPLAY_SERVICE_MISSING: service-probe (not provided: dice)',
+  )
+  const packId = 'pack:rpg-fixture'
+  expect({
+    pending: pendingSaveInitialization(f.data, packId),
+    pluginSet: existsSync(join(f.data, PLUGIN_SET_FILE)),
+    database: existsSync(join(f.data, 'world.sqlite')),
+  }).toEqual({ pending: undefined, pluginSet: false, database: false })
+  beginSaveInitialization(f.data, packId)
+  await expect(openRpgWorld(f.pack, f.data, { composition: unsupported })).rejects.toThrow(unsupportedDiagnostic)
+  expect(pendingSaveInitialization(f.data, packId)).toBe('new')
+  expect(existsSync(join(f.data, PLUGIN_SET_FILE))).toBe(false)
+  expect(existsSync(join(f.data, 'world.sqlite'))).toBe(false)
+
+  const world = await openRpgWorld(f.pack, f.data, { composition: supported })
+  const initialEvents = world.events()
+  try {
+    expect(pendingSaveInitialization(f.data, packId)).toBeUndefined()
+    expect(initialEvents.filter(event => event.eventType === 'world.manifest-locked')).toHaveLength(1)
+  } finally {
+    await world.close()
+  }
+  const pluginSet = readFileSync(join(f.data, PLUGIN_SET_FILE), 'utf8')
+  await expect(openRpgWorld(f.pack, f.data, { composition: unsupported })).rejects.toThrow(unsupportedDiagnostic)
+  expect(readFileSync(join(f.data, PLUGIN_SET_FILE), 'utf8')).toBe(pluginSet)
+  const reopened = await openRpgWorld(f.pack, f.data, { composition: supported })
+  cleanup.push(() => reopened.close())
+  expect(reopened.events()).toEqual(initialEvents)
+})
+
+it('validates author gameplay service support offline', async () => {
+  const f = fixture()
+  const entry = 'gameplay.cjs'
+  manifest(f.pack, value => {
+    value.plugins = {}
+    value.assetFiles.push(entry)
+    value.scripts = { gameplay: { entry } }
+  })
+  const writeScript = (service: string) =>
+    writeFileSync(
+      join(f.pack, entry),
+      `module.exports = ${JSON.stringify({
+        id: 'script-probe',
+        version: '1',
+        dataVersion: 1,
+        requiredServices: [service],
+        configSchema: { type: 'object', properties: {}, additionalProperties: false },
+        operations: [],
+      })}`,
+    )
+  writeScript('communication')
+  await expect(validateInstalledPack(f.pack, [])).rejects.toThrow(
+    'GAMEPLAY_SERVICE_MISSING: script-probe (unsupported: communication)',
+  )
+  writeScript('dice')
+  await validateInstalledPack(f.pack, [])
+})
 
 it('shares recorded dice draws with a native module when the activity directory is empty', async () => {
   const f = fixture()

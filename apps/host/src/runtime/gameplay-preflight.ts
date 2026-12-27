@@ -3,9 +3,10 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Context } from '@deepseek-ai/cordis'
 import { GameplayRuntime } from '../gameplay/gameplay-runtime.ts'
+import { assertGameplayServices, type GameplayService } from '../gameplay/required-services.ts'
 import { WorldExecutionEngine, type WorldRoundSnapshot } from '@perspectra/core'
 import { StatusState } from '../gameplay/status-state.ts'
-import type { StatusSource, SeamProvider, StatusInstance, WorldReader, HostServices } from '@perspectra/sdk'
+import type { StatusSource, SeamProvider, StatusInstance, WorldReader } from '@perspectra/sdk'
 import { createWorldCast } from './world-cast.ts'
 import {
   createWorldInstanceScope,
@@ -20,15 +21,18 @@ import { sqliteFilePath, noticeCursorAt, noticeStorageEnabled } from '@perspectr
 import { readPluginSet } from './plugin-set.ts'
 import { assertSavedPackContent, type PackContent } from './pack-content.ts'
 
-/** Uses the same registered core against a read-only prefix. No initialization effects may be persisted here. */
+/** Check gameplay services even for a new save. Existing saves also run the registered core against a read-only prefix. */
 export async function preflightGameplay(
   directory: string,
   recordDirectory: string,
   content: PackContent | undefined,
-  availableServices: readonly (keyof HostServices)[],
+  availableServices: readonly GameplayService[],
+  options: { readonly skipHistory?: boolean } = {},
 ): Promise<WorldRoundSnapshot | undefined> {
-  const saved = readPluginSet(recordDirectory)
+  const saved = options.skipHistory ? undefined : readPluginSet(recordDirectory)
   assertSavedPackContent(saved, content?.compatibility ?? {})
+  for (const definition of content?.gameplay ?? []) assertGameplayServices(definition, availableServices)
+  if (options.skipHistory) return
   const file = join(directory, 'world.sqlite')
   if (!existsSync(file)) return
   if (!saved) throw new Error('已有世界缺少 plugin-set.json 插件数据兼容记录，当前版本不能自动迁移此实验存档。')

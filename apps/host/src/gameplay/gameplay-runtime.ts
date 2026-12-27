@@ -1,4 +1,5 @@
 import type { GameplayPlayerView } from '@perspectra/sdk'
+import { assertGameplayServices, type GameplayService } from './required-services.ts'
 import Ajv, { type ValidateFunction } from 'ajv'
 import { Context } from '@deepseek-ai/cordis'
 import { randomUUID } from 'node:crypto'
@@ -25,7 +26,6 @@ import {
   type GameplayComputation,
   type GameplayDefinition,
   type GameplayEffect,
-  type HostServices,
   type OperationDefinition,
   type OperationResolution,
   type DiceRoll,
@@ -145,7 +145,7 @@ export interface GameplayRuntimeOptions extends GameplayAccess {
   }
   readonly scope: WorldInstanceScope
   readonly engine: WorldExecutionEngine
-  readonly availableServices: readonly (keyof HostServices)[]
+  readonly availableServices: readonly GameplayService[]
   readonly projectWorld?: (events: readonly RulebookEvent[], actorId: string) => WorldJsonObject
   /** Full actor-authorized status for a shared status provider; authored state projections remain owned. */
   readonly projectKnownStatus?: (events: readonly RulebookEvent[], actorId: string) => WorldJsonObject
@@ -399,8 +399,7 @@ export class GameplayRuntime {
     if (this.#modules.has(definition.id)) throw new TypeError('GAMEPLAY_DUPLICATE_MODULE: ' + definition.id)
     const ajv = new Ajv({ strict: true, coerceTypes: false, removeAdditional: false })
     if (!ajv.compile(definition.configSchema)(config)) throw new TypeError('GAMEPLAY_CONFIG_INVALID: ' + definition.id)
-    if (definition.requiredServices.some(service => !this.options.availableServices.includes(service)))
-      throw new TypeError('GAMEPLAY_SERVICE_MISSING: ' + definition.id)
+    assertGameplayServices(definition, this.options.availableServices)
     // Heterogeneous callbacks are erased only at this checked registration boundary. Author tuples remain typed.
     const raw = definition as unknown as RuntimeDefinition
     const data: RuntimeDefinition = {

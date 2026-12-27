@@ -1,4 +1,5 @@
 import { createGameplayRuntime } from '../gameplay/index.ts'
+import { availableGameplayServices } from '../gameplay/required-services.ts'
 import type { ReflectionConfig } from '@perspectra/providers/mind'
 import { createCharacterRecallQueries } from './character-recall-queries.ts'
 import { characterExecutionResult } from './execution-feedback.ts'
@@ -1097,14 +1098,13 @@ export class WorldHostCore implements HostRuntime {
     const activitySource = loadActivitySource(options.packPath, pack, generated?.activities)
     const statusSource = loadStatusSource(options.packPath, pack, modules?.sources)
     const initializing = !options.candidate && pendingSaveInitialization(options.dataDirectory, pack.packId)
-    const recovered =
-      initializing === 'new'
-        ? undefined
-        : await preflightGameplay(options.dataDirectory, options.logicalDirectory ?? options.dataDirectory, generated, [
-            ...(options.composition.mechanisms.status ? ['status' as const] : []),
-            ...(options.composition.mechanisms.activities ? ['activities' as const] : []),
-            ...(options.composition.mechanisms.dice ? ['dice' as const] : []),
-          ])
+    const recovered = await preflightGameplay(
+      options.dataDirectory,
+      options.logicalDirectory ?? options.dataDirectory,
+      generated,
+      availableGameplayServices(options.composition.mechanisms),
+      { skipHistory: initializing === 'new' },
+    )
     if (
       recovered &&
       generated?.worldEvents?.rules.some(rule => rule.crossesPackTime) &&
@@ -1286,11 +1286,11 @@ export class WorldHostCore implements HostRuntime {
                 },
               }
             : {}),
-          availableServices: [
-            ...(runtime.#status ? ['status' as const] : []),
-            ...(runtime.#activities ? ['activities' as const] : []),
-            ...(runtime.#dice ? ['dice' as const] : []),
-          ],
+          availableServices: availableGameplayServices({
+            status: runtime.#status,
+            activities: runtime.#activities,
+            dice: runtime.#dice,
+          }),
           ...(status
             ? {
                 projectKnownStatus: (

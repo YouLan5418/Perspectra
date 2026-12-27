@@ -5,6 +5,7 @@ import { StatusScripts } from '@perspectra/providers/status'
 import { PacingScript } from '@perspectra/plugins/pacing'
 import { CommunicationRules } from './gameplay/communication-state.ts'
 import { StatusState } from './gameplay/status-state.ts'
+import { assertGameplayServices } from './gameplay/required-services.ts'
 import type { StatusDefinition } from '@perspectra/sdk/contracts'
 export function baseStatusFields(script: string) {
   const rules = new StatusScripts({ script, modules: [] })
@@ -175,6 +176,7 @@ export function validatePackScript(source: string, config: WorldJsonObject, pack
   const script = new GameplayScript(source)
   try {
     const definition = script.definition
+    assertGameplayServices(definition)
     for (const [id, roles] of Object.entries(pack.scripts?.gameplay.responders ?? {})) {
       if (!definition.operations.some(op => op.id === id)) throw new TypeError('未知回应配置操作：' + id)
       for (const role of roles)

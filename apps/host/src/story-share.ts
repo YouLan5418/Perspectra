@@ -21,6 +21,7 @@ import { interactionPackageDescription } from '@perspectra/sdk/contracts'
 import { CORE_MEMORY_ID } from './official-bundle.ts'
 import { createWorldReader } from './runtime/world-reader.ts'
 import { ActivityStateRules } from './gameplay/activity-state.ts'
+import { availableGameplayServices } from './gameplay/required-services.ts'
 import { loadStatusSource } from './runtime/status-source.ts'
 import { preflightGameplay, preflightStatus } from './runtime/gameplay-preflight.ts'
 import { assertSavedPackContent, generatedStatusModuleSources, loadPackContent } from './runtime/pack-content.ts'
@@ -150,11 +151,12 @@ export async function validateStorySnapshot(
   const generated = loadPackContent(packPath, pack, composition.mechanisms.content, composition.mechanisms.packPlugins)
   let playerSessions: readonly SessionId[]
   try {
-    const recovered = await preflightGameplay(directory, directory, generated, [
-      ...(composition.mechanisms.status ? ['status' as const] : []),
-      ...(composition.mechanisms.activities ? ['activities' as const] : []),
-      ...(composition.mechanisms.dice ? ['dice' as const] : []),
-    ])
+    const recovered = await preflightGameplay(
+      directory,
+      directory,
+      generated,
+      availableGameplayServices(composition.mechanisms),
+    )
     playerSessions = recovered?.manifest.playerBindings.map(binding => binding.sessionId) ?? []
     await preflightStatus(
       recovered,
