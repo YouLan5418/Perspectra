@@ -334,8 +334,8 @@ export class WorldHostCore implements HostRuntime {
       activationCycle: this.#activationCycle,
       executionResult: this.#lastExecutionResult,
       statusOperations: () => this.#gameplay.status?.inspectOperations(this.#availableActions) ?? null,
-      hasRpgParty:
-        this.#generated?.gameplayData['official-rpg']?.statuses.some(status => status.key === 'rpg-party') ?? false,
+      hasGameplayStatus: (pluginId, key) =>
+        this.#generated?.gameplayData[pluginId]?.statuses.some(status => status.key === key) ?? false,
       statusTruth: events => this.#gameplay.status?.truth(events),
       activityStates: events => this.#gameplay.activity?.debugStates(events) ?? [],
       pacing: () => this.#gameplay.pacing?.lastDecision ?? null,

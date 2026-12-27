@@ -145,8 +145,9 @@ export function creatorHistory(
   address: WorldAddress,
   worldVersion: string,
   query: CreatorHistoryQuery,
-  hasRpgParty: boolean,
+  hasGameplayStatus: (pluginId: string, key: string) => boolean,
 ): CreatorHistorySnapshot {
+  const hasRpgParty = hasGameplayStatus('official-rpg', 'rpg-party')
   const head = store.head(address),
     events = store.readEvents(address, head.headSeq),
     limit = query.limit ?? 50

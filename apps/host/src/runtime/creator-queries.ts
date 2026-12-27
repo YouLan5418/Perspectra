@@ -39,7 +39,7 @@ export interface CreatorQueryHost {
   readonly inspector: RequestInspector
   readonly decisions: ReadonlyMap<string, import('./creator-inspection.ts').DecisionMetrics>
   readonly records: CreatorRecords
-  readonly hasRpgParty: boolean
+  readonly hasGameplayStatus: (pluginId: string, key: string) => boolean
   statusOperations(): CreatorInspectionSnapshot['statusOperations']
   statusTruth(events: readonly RulebookEvent[]): StatusTruth | undefined
   activityStates(events: readonly RulebookEvent[]): readonly WorldJsonObject[]
@@ -63,7 +63,7 @@ export function creatorHistorySnapshot(host: CreatorQueryHost, input: CreatorHis
     )
       throw new TypeError('未知物品')
     return {
-      ...creatorHistory(store, host.address, host.worldVersion, query, host.hasRpgParty),
+      ...creatorHistory(store, host.address, host.worldVersion, query, host.hasGameplayStatus),
       scope: structuredClone(host.records.scope),
     }
   } finally {
