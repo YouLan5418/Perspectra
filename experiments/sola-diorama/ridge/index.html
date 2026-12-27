@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#315456" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; base-uri 'none'"
+    />
+    <title>未名之梦 · 山海漫游</title>
+    <!--CSS-->
+  </head>
+  <body>
+    <canvas id="stage" aria-label="第三人称山海地形试玩。WASD 移动，按住右键拖动镜头，R 自动环游，M 地图。"></canvas>
+    <div id="loading" role="status">
+      <div><b>山海漫游</b><span id="loadingText">正在铺设山道与海岸…</span></div>
+    </div>
+    <main id="hud">
+      <div class="status">
+        <button id="radar" title="区域地图 (M)" aria-label="打开区域地图">
+          <canvas width="320" height="320" id="mini"></canvas><i>北</i>
+        </button>
+        <div class="location"><span id="region"></span><strong id="place"></strong><small id="height"></small></div>
+      </div>
+      <div class="top-actions">
+        <button id="map" title="大地图与快速移动"><i data-icon="atlas"></i>地图 <kbd>M</kbd></button>
+        <button id="overview" title="切换全境鸟瞰"><i data-icon="view"></i><span>鸟瞰</span> <kbd>V</kbd></button>
+        <button id="tour" class="primary" title="从附近环线开始，移动可接管">
+          <i data-icon="walk"></i><span>自动环游</span> <kbd>R</kbd>
+        </button>
+      </div>
+      <section class="journey" hidden>
+        <div><strong id="destination"></strong><span id="distance"></span></div>
+        <div class="rail"><div id="bar"></div></div>
+      </section>
+      <div id="names"></div>
+      <div class="controls">
+        <label class="picker"
+          ><i data-icon="face"></i
+          ><select id="avatar" aria-label="切换团子"></select
+          ><i data-icon="down"></i
+        ></label>
+        <button id="time" title="切换晴昼与暮色"><i data-icon="sun"></i><span>晴昼</span><kbd>T</kbd></button>
+        <button id="tide" title="切换潮位。涨潮时滩涂会淹没，水中的角色会回到岸边">
+          <i data-icon="wave"></i><span>低潮</span><kbd>Q</kbd>
+        </button>
+        <button id="clay" title="分色地形与素白材质"><i data-icon="block"></i><span>分色</span><kbd>P</kbd></button>
+      </div>
+      <div id="keys"></div>
+      <div id="mobile">
+        <div id="stick"><b></b></div>
+        <button id="sprint"><i data-icon="walk"></i>奔跑</button>
+        <button id="lens"><i data-icon="view"></i>视角</button>
+      </div>
+    </main>
+    <button id="restore" hidden>显示界面</button>
+    <div id="notice" role="status" hidden></div>
+    <dialog id="atlas" aria-labelledby="title">
+      <header>
+        <div>
+          <small>第二索拉　/　山海漫游</small>
+          <h1 id="title">区域地图</h1>
+        </div>
+        <button id="close" aria-label="关闭地图"><i data-icon="close"></i></button>
+      </header>
+      <div id="maparea">
+        <div id="atlasPanel">
+          <canvas id="chart" width="1800" height="1350"></canvas>
+          <div id="pins"></div>
+        </div>
+        <aside>
+          <h2>快速移动</h2>
+          <div id="destinations"></div>
+        </aside>
+      </div>
+      <footer>
+        <div><b></b> 我的团子　 <em></em> 环游路线</div>
+        <span id="mapcaption"></span>
+      </footer>
+    </dialog>
+    <!--JS-->
+  </body>
+</html>

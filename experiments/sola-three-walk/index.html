@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#214d59" />
+    <title>夏日漫游 · 第二索拉 未名之梦</title>
+    <!--STYLE-->
+  </head>
+  <body>
+    <svg aria-hidden="true" class="symbols" xmlns="http://www.w3.org/2000/svg">
+      <symbol id="i-sun" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="4.6" />
+        <path d="M12 1v2.5M12 20.5V23M1 12h2.5m17 0H23M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2" />
+      </symbol>
+      <symbol id="i-rain" viewBox="0 0 24 24">
+        <path d="M6 15a4.25 4.25 0 0 1-.73-8.4A6.6 6.6 0 0 1 18 8a3.5 3.5 0 1 1 0 7H6ZM7.5 18l-1 2m6-2-2 4m7-4-1 2" />
+      </symbol>
+      <symbol id="i-eve" viewBox="0 0 24 24">
+        <path d="M2 15h20M4 18.5h16M9 22h6M6.5 15a5.5 5.5 0 0 1 11 0M12 6V3M2.5 7l2 2M21 7l-2 2M9 4l3-3 3 3" />
+      </symbol>
+      <symbol id="i-map" viewBox="0 0 24 24">
+        <path d="m2.3 5.1 6.5-2.5 6.4 2.5 6.5-2.5v16.3l-6.5 2.5-6.4-2.5-6.5 2.5zM8.8 2.6v16.3m6.4-13.8v16.3" />
+      </symbol>
+      <symbol id="i-help" viewBox="0 0 24 24">
+        <path d="M8.5 8.5a3.5 3.5 0 1 1 5.2 3c-1.3.76-1.7 1.16-1.7 2.45M12 17.6h.05" stroke-width="2.4" />
+        <circle cx="12" cy="12" r="9.5" />
+      </symbol>
+      <symbol id="i-fit" viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5m0 6v5h-5M8 20H3v-5" /></symbol>
+      <symbol id="i-eye" viewBox="0 0 24 24">
+        <path d="M2 12s3.25-7 10-7 10 7 10 7-3.25 7-10 7-10-7-10-7Z" />
+        <circle cx="12" cy="12" r="3.25" />
+      </symbol>
+      <symbol id="i-back" viewBox="0 0 24 24"><path d="m9 5-6 6 6 6M3 11h12a6 6 0 0 1 6 6v2" /></symbol>
+      <symbol id="i-next" viewBox="0 0 24 24"><path d="m8 5 7 7-7 7" /></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="M5 5l14 14M5 19 19 5" /></symbol>
+      <symbol id="i-house" viewBox="0 0 24 24"><path d="m2 11 10-9 10 9M4.5 9v12h5V14H14v7h5.5V9" /></symbol>
+      <symbol id="i-cafe" viewBox="0 0 24 24">
+        <path d="M3 8h14v5a6 6 0 0 1-6 6H9a6 6 0 0 1-6-6V8Zm14 1h2a3 3 0 1 1 0 6h-2M2 22h17M7 5V2m5 3V2" />
+      </symbol>
+      <symbol id="i-hall" viewBox="0 0 24 24">
+        <rect x="2" y="4" width="20" height="16" rx="2" />
+        <path d="M7 5v14m5-14v14m5-14v14" />
+        <path d="M7 5v7m5-7v7m5-7v7" stroke-width="3" />
+      </symbol>
+      <symbol id="i-lane" viewBox="0 0 24 24">
+        <path d="m4 13 5-10 5 10H4Zm5 1v6M14 8l2-4 5 10h-4m0 0v6M2 21h20" />
+      </symbol>
+      <symbol id="i-door" viewBox="0 0 24 24"><path d="M4 21h16M5 21V4l12-2v19m0-16h2v16m-6-8h.1" /></symbol>
+      <symbol id="i-talk" viewBox="0 0 24 24">
+        <path d="M4 16.5C.5 12 2 3.5 12 3.5S23.5 12 20 16.5c-2.5 3-7.3 3.6-11 2.4L4 21Z" />
+        <path d="M8 11.5h.05m3.95 0h.05m3.9 0H16" stroke-width="2.65" />
+      </symbol>
+      <symbol id="i-spark" viewBox="0 0 24 24">
+        <path d="M12 1Q13 11 22.5 12 13 13 12 23 11 13 1.5 12 11 11 12 1Z" fill="currentColor" stroke="none" />
+      </symbol>
+      <symbol id="i-focus" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9.5" />
+        <circle cx="12" cy="12" r="5" />
+        <circle cx="12" cy="12" r=".9" />
+      </symbol>
+      <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14" /></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14" /></symbol>
+      <symbol id="i-fruit" viewBox="0 0 24 24">
+        <path
+          d="M5 7a7.5 7.5 0 0 1 13 4c.6 5.5-5 11-11 10L3 21 3 17C2 13 2 10 5 7ZM13 5q3-4 8-2-2 4.5-6 4M6 14q-.6-3 2-5"
+        />
+      </symbol>
+    </svg>
+    <main id="play">
+      <canvas id="world" aria-label="海风小径与三个室内场景，点地面移动，点人物交谈"></canvas>
+      <div id="hud">
+        <div id="markers"></div>
+        <header class="top">
+          <button class="place paper" data-action="weather" aria-label="切换光线与天气" title="切换光线与天气 (T)">
+            <svg class="weather"><use href="#i-sun" /></svg>
+            <span><b id="where">阿布家门前</b><span id="when">晴朗的午后</span></span>
+          </button>
+          <nav aria-label="漫游工具">
+            <button class="paper" data-action="map" aria-haspopup="dialog" title="地点 (M)">
+              <svg><use href="#i-map" /></svg><span>地点</span>
+            </button>
+            <button class="round paper" data-action="clean" aria-label="隐藏界面" title="隐藏界面 (H)">
+              <svg><use href="#i-eye" /></svg>
+            </button>
+            <button class="round paper" data-action="fullscreen" aria-label="全屏" title="全屏 (F)">
+              <svg><use href="#i-fit" /></svg>
+            </button>
+            <button
+              class="round paper"
+              data-action="help"
+              aria-label="操作说明"
+              aria-haspopup="dialog"
+              title="操作说明 (?)"
+            >
+              <svg><use href="#i-help" /></svg>
+            </button>
+          </nav>
+        </header>
+        <aside id="companions" aria-label="自主漫游" hidden>
+          <button id="company" class="paper" aria-controls="roster" aria-expanded="false" title="同伴动向 (J)">
+            <i></i><span>同伴动向</span><svg><use href="#i-eye" /></svg>
+          </button>
+          <section id="roster" hidden>
+            <div id="friends"></div>
+            <div id="routine-controls">
+              <button id="habits" aria-pressed="true" title="没遇到新情况时，允许同伴连续沿用自己提出的习惯">
+                <i></i>习惯
+              </button>
+              <span id="decisions" title="累计自主请求和按习惯完成的行动，不含近景交谈"></span>
+            </div>
+            <footer>
+              <span id="budget"></span><button id="extend" hidden>再给 24 次</button><button id="pause-ai"></button>
+            </footer>
+          </section>
+        </aside>
+        <button id="return" class="paper" hidden></button>
+        <button id="pocket" class="paper" data-action="pocket" hidden>
+          <svg><use href="#i-fruit" /></svg><span></span>
+        </button>
+        <div id="tip">点击地面或用 <b>W A S D</b> 移动</div>
+        <button id="use" class="paper" hidden><kbd>E</kbd><span></span></button>
+        <div id="zoom" class="paper">
+          <button data-action="out" aria-label="拉远镜头" title="拉远镜头 (−)">
+            <svg><use href="#i-minus" /></svg>
+          </button>
+          <button data-action="reset" title="还原镜头" aria-label="还原镜头">100%</button>
+          <button data-action="in" aria-label="拉近镜头" title="拉近镜头 (+)">
+            <svg><use href="#i-plus" /></svg>
+          </button>
+        </div>
+      </div>
+      <section id="reader" aria-label="近景演出" inert>
+        <img id="portrait" alt="" draggable="false" />
+        <div class="top">
+          <button class="paper" data-action="back" title="返回原地 (Esc)">
+            <svg><use href="#i-back" /></svg>返回探索
+          </button>
+          <nav aria-label="演出工具">
+            <button class="round paper" data-action="weather" title="切换光线与天气 (T)" aria-label="切换光线与天气">
+              <svg class="weather"><use href="#i-sun" /></svg>
+            </button>
+            <button class="paper" data-action="blur" title="切换虚化强度 (B)">
+              <svg><use href="#i-focus" /></svg><span id="blur-label">虚化 · 中</span>
+            </button>
+            <button class="round paper" data-action="clean" aria-label="隐藏文字" title="隐藏文字 (H)">
+              <svg><use href="#i-eye" /></svg>
+            </button>
+          </nav>
+        </div>
+        <div id="choices" role="group" aria-label="选择回应"></div>
+        <article id="page">
+          <h1 id="speaker"></h1>
+          <div id="ai-tools" hidden>
+            <span id="ai-status" role="status"></span>
+            <button id="retry" hidden>重试</button>
+            <button id="recall" type="button">回顾</button>
+          </div>
+          <div id="echo"></div>
+          <p id="line" aria-live="polite"></p>
+          <form id="talk" hidden autocomplete="off">
+            <button type="button" id="offer" hidden>递出苏打</button>
+            <input type="text" id="say" maxlength="360" aria-label="对角色说话" enterkeyhint="send" />
+            <button id="send" type="submit" disabled>发送</button>
+          </form>
+          <button id="advance" aria-label="继续" title="继续 (空格)">
+            <svg><use href="#i-next" /></svg>
+          </button>
+          <div class="page-trim"></div>
+        </article>
+      </section>
+      <div id="toast" role="status" hidden></div>
+      <div id="curtain" aria-hidden="true"></div>
+      <div id="loading" role="status">
+        <svg><use href="#i-lane" /></svg>
+        <p>正在布置海风小径…</p>
+      </div>
+      <noscript>请允许此本地文件运行 JavaScript，再重新打开。</noscript>
+      <dialog id="map" aria-labelledby="map-title">
+        <div class="panel-head">
+          <h2 id="map-title">去哪里？</h2>
+          <button class="round" data-action="close" aria-label="收起地点">
+            <svg><use href="#i-close" /></svg>
+          </button>
+        </div>
+        <div class="stops">
+          <button data-jump="home">
+            <svg><use href="#i-house" /></svg><span>阿布家<small>阿布 · 客厅</small></span
+            ><kbd>1</kbd>
+          </button>
+          <button data-jump="cafe">
+            <svg><use href="#i-cafe" /></svg><span>家庭餐厅<small>千咲 · 吧台</small></span
+            ><kbd>2</kbd>
+          </button>
+          <button data-jump="hall">
+            <svg><use href="#i-hall" /></svg><span>管弦乐排练室<small>夏空 · 三角钢琴旁</small></span
+            ><kbd>3</kbd>
+          </button>
+          <button data-jump="lane">
+            <svg><use href="#i-lane" /></svg><span>海风小径<small>沿着海岸散步</small></span
+            ><kbd>0</kbd>
+          </button>
+        </div>
+        <p>可以直接前往，也可以沿街走。餐厅在阿布家右边，过桥就是排练室。</p>
+      </dialog>
+      <dialog id="memory" aria-labelledby="log-title">
+        <div class="panel-head">
+          <h2 id="log-title">交谈回顾</h2>
+          <button class="round" data-action="close" aria-label="关闭回顾">
+            <svg><use href="#i-close" /></svg>
+          </button>
+        </div>
+        <ol id="log-lines"></ol>
+      </dialog>
+      <dialog id="help" aria-labelledby="help-title">
+        <div class="panel-head">
+          <h2 id="help-title">漫游手册</h2>
+          <button class="round" data-action="close" aria-label="收起手册">
+            <svg><use href="#i-close" /></svg>
+          </button>
+        </div>
+        <p>头顶小箭头的蓝团子是你。点地面走路，点同伴、门或亮点，会自动走近并互动。</p>
+        <dl>
+          <dt>移动 / 跑步</dt>
+          <dd>WASD 或方向键，按住 Shift 跑</dd>
+          <dt>互动 / 翻页</dt>
+          <dd>E、空格或点击画面</dd>
+          <dt>返回探索</dt>
+          <dd>Esc 或近景左上角的返回按钮</dd>
+          <dt>切换地点</dt>
+          <dd>M 打开地点，0 至 3 直接前往</dd>
+          <dt>调整镜头</dt>
+          <dd>滚轮缩放，B 切换近景虚化</dd>
+          <dt>光线与天气</dt>
+          <dd>T 切换晴天、黄昏和雨天</dd>
+          <dt>隐藏界面</dt>
+          <dd>H 隐藏，再按一次或轻点恢复</dd>
+          <dt>全屏</dt>
+          <dd>F 切换，? 打开手册</dd>
+        </dl>
+        <p>试试看，从阿布家门口的果箱拿一颗香柠，去餐厅调一杯苏打，再带去排练室。</p>
+        <p class="note">《第二索拉 · 未名之梦》场景试演。对白为离线演出样例，刷新后重置，不读写学年日历存档。</p>
+      </dialog>
+    </main>
+    <!--CREDIT-->
+    <!--CODE-->
+  </body>
+</html>

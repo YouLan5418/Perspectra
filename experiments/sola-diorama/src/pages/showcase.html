@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#e1f2ec" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self' blob: data:; img-src 'self' blob: data:; base-uri 'none'; form-action 'none'"
+    />
+    <title>团子展台 · 未名之梦</title>
+    <!--STYLE-->
+  </head>
+  <body class="showcase">
+    <div class="sky-pattern" aria-hidden="true"></div>
+    <canvas id="stage" tabindex="0" aria-label="团子旋转展台，拖动查看不同角度，滚轮缩放"></canvas>
+    <div id="loading" role="status">正在布置展台…</div>
+    <header class="toolbar hud" id="toolbar"></header>
+    <main class="hud showcase-ui">
+      <nav id="modes" class="paper switcher" aria-label="展示模式">
+        <button data-mode="solo" aria-pressed="true">单人精览</button>
+        <button data-mode="group" aria-pressed="false">全员合影</button>
+        <button data-mode="stack" aria-pressed="false">叠叠乐</button>
+      </nav>
+      <aside class="paper collection" aria-label="角色名册">
+        <div class="section-head"><strong>团子名册</strong><span>13 / 13</span></div>
+        <div id="roster"></div>
+      </aside>
+      <section class="paper inspector">
+        <div class="profile">
+          <div class="section-head"><small id="number"></small><span class="flourish">✦</span></div>
+          <h1 id="name"></h1>
+          <p id="role"></p>
+          <div id="tags"></div>
+        </div>
+        <div id="solo-panel">
+          <fieldset>
+            <legend>表情</legend>
+            <div class="expression-row" id="expressions"></div>
+          </fieldset>
+          <fieldset>
+            <legend>演示动作</legend>
+            <div class="action-row" id="actions">
+              <button data-action="idle" aria-pressed="true">待机呼吸</button>
+              <button data-action="walk" aria-pressed="false">Q 弹跳走</button>
+              <button data-action="warp" aria-pressed="false">共鸣传送</button>
+            </div>
+          </fieldset>
+        </div>
+        <div id="group-panel" hidden>
+          <h2>今天也全员到齐</h2>
+          <p>点一点团子，看看谁会向你挥手。</p>
+          <button id="all" class="primary wide">全员挥手欢呼</button>
+        </div>
+        <div id="stack-panel" hidden>
+          <div class="section-head">
+            <strong>叠几层</strong>
+            <div id="counts" class="segmented">
+              <button data-count="3">3</button><button data-count="4">4</button><button data-count="5">5</button>
+            </div>
+          </div>
+          <div id="layers"></div>
+          <button id="shuffle" class="primary wide">换一座团子塔</button>
+        </div>
+        <div class="options">
+          <label><input type="checkbox" id="outline" checked />轻描边</label>
+          <label><input type="checkbox" id="spin" />自动旋转</label>
+        </div>
+        <button class="text-link" id="model-source" aria-label="当前模型来源，打开模型替换面板"></button>
+      </section>
+      <div class="camera-hint paper">
+        <span>拖动旋转 · 滚轮缩放</span>
+        <button id="reset-view">复位镜头</button>
+      </div>
+    </main>
+    <!--CODE-->
+  </body>
+</html>

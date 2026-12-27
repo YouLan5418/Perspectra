@@ -16,7 +16,13 @@ const character = id => 'character:' + id
 const location = id => 'location:' + id
 const rules = new SpeakMoveRulebook()
 
-export async function compileWalk({ roster = names, locations = places, starts = spawns } = {}) {
+export async function compileWalk({
+  roster = names,
+  locations = places,
+  starts = spawns,
+  points = sites,
+  portrayals = {},
+} = {}) {
   const source = mkdtempDisposableSync(join(tmpdir(), 'sola-map-'))
   try {
     const files = {
@@ -63,7 +69,7 @@ export async function compileWalk({ roster = names, locations = places, starts =
           controllerClass: id === 'player' ? 'manual' : 'scripted',
           pronouns: id === 'player' ? '你' : displayName,
           initialLocationId: location(starts[id].place),
-          portrayal: {
+          portrayal: portrayals[id] ?? {
             summary: displayName + '在海边度过一个自由的午后。',
             speakingStyle: id === 'player' ? '由玩家决定。' : '沿用本人在学年日历中的说话方式。',
           },
@@ -73,7 +79,7 @@ export async function compileWalk({ roster = names, locations = places, starts =
         schemaVersion: 'worldpack-locations/v1',
         locations: [
           ...Object.entries(locations).map(([id, name]) => ({ locationId: location(id), name })),
-          ...Object.entries(sites).map(([id, spot]) => ({
+          ...Object.entries(points).map(([id, spot]) => ({
             locationId: landmark(id),
             name: places[spot.place] + ' · ' + spot.text,
           })),
@@ -117,17 +123,28 @@ export function observation(owner, index, actor, audience, entry) {
     roundId: owner,
     actionId: owner + ':' + index,
     actorId: character(actor),
-    actionType: entry.to ? 'speak' : 'interact',
+    actionType: entry.to || entry.segments ? 'speak' : 'interact',
     status: 'accepted',
     audience: { fullContentCharacterIds: audience.map(character), occurrenceOnlyCharacterIds: [] },
-    shared: { walk: entry },
+    shared: entry.segments
+      ? {
+          speech: {
+            characterId: character(actor),
+            segments: entry.segments,
+            scope: entry.scope,
+            addresseeIds: entry.addresseeIds,
+          },
+          walkPlace: entry.place,
+        }
+      : { walk: entry },
     playerBindings: [],
   }).events
 }
 
 export class WalkWorld {
-  static async open(spec) {
+  static async open(spec, map = { sites, activities, spotAt, canLink: localVisit, describe }) {
     const world = new WalkWorld()
+    world.map = map
     world.dir = mkdtempDisposableSync(join(tmpdir(), 'sola-walk-'))
     const path = join(world.dir.path, 'world.sqlite')
     try {
@@ -184,7 +201,16 @@ export class WalkWorld {
           if (row.holderId === null && Object.hasOwn(this.board, row.key)) this.board[row.key] = row.value
       } else if (event.eventType === 'observation.upsert') {
         const { observerId, content } = event.data.value
-        if (content.walk) {
+        if (content.speech?.segments) {
+          const { characterId, segments, addresseeIds, scope } = content.speech
+          this.history[observerId].push({
+            actor: characterId.slice(10),
+            to: addresseeIds[0]?.slice(10),
+            text: segments.map(s => s.text).join(''),
+            place: content.walkPlace,
+            scope,
+          })
+        } else if (content.walk) {
           this.history[observerId].push(content.walk)
           if (content.walk.site) this.lastVisit.set(observerId, event.seq)
         }
@@ -194,8 +220,8 @@ export class WalkWorld {
         if (!this.routines.has(actorId)) this.routines.set(actorId, new Map())
         const map = this.routines.get(actorId)
         if (op === 'upsert_habit') {
-          const to = spotAt.get(actionTemplate.locationId)
-          if (localVisit(habitId.slice(6), to)) map.set(habitId, { habitId, to, version })
+          const to = this.map.spotAt.get(actionTemplate.locationId)
+          if (this.map.canLink(habitId.slice(6), to)) map.set(habitId, { habitId, to, version })
         } else if (op === 'retire_habit') map.delete(habitId)
         else if (op === 'habit_result' && outcome === 'completed') {
           // Project the committed receipt. No second action or duplicate observation is submitted.
@@ -204,10 +230,10 @@ export class WalkWorld {
           this.habitCount++
           this.history[actorId].push({
             actor: actorId.slice('character:'.length),
-            place: sites[site].place,
+            place: this.map.sites[site].place,
             site,
             source: 'habit',
-            text: describe(site, this.board.note),
+            text: this.map.describe(site, this.board.note),
           })
         }
       }
@@ -215,7 +241,7 @@ export class WalkWorld {
   }
   place(actor) {
     const point = this.facts.location(character(actor))
-    return sites[spotAt.get(point)]?.place ?? point.slice('location:'.length)
+    return this.map.sites[this.map.spotAt.get(point)]?.place ?? point.slice('location:'.length)
   }
   memory(actor) {
     return this.history[character(actor)].slice(-16)
@@ -247,6 +273,7 @@ export class WalkWorld {
   // An adopted preference is backed by one of the actor's own completed, observable actions.
   // A refused or invalid proposal does not roll back the independent visit.
   async visit(actor, site, suggestion, repeat = false) {
+    const { sites, activities, describe, canLink } = this.map
     if (!Object.hasOwn(sites, site) || this.place(actor) !== sites[site].place) throw Error('当前无法到达该交互点')
     const id = character(actor),
       point = landmark(site),
@@ -266,7 +293,7 @@ export class WalkWorld {
         ...observation(owner, 0, actor, [actor], { actor, place, site, text: describe(site, this.board.note) }),
       ]
     })
-    if (!localVisit(site, suggestion)) return
+    if (!canLink(site, suggestion)) return
     const triggerSeq = this.lastVisit.get(id)
     // A round trip is opt-in. Both directions refer to this actor's actual visit to
     // the starting point. Neither the proposal nor its approval counts as a trip.
@@ -285,8 +312,7 @@ export class WalkWorld {
           period: 1,
           from: 0,
           until: 1,
-          locationId: landmark(from),
-          knownStatus: { key: 'atPoint', value: landmark(to) },
+          ...this.arrivalCondition(from, to),
         },
         actionTemplate: { kind: 'move', locationId: landmark(to) },
       })
@@ -304,7 +330,7 @@ export class WalkWorld {
           policy: reflectionPolicy({ triggers: [], maxCallsPerCycle: 1 }),
           pending: new Map([[id, { triggerSeq, afterSeq: triggerSeq - 1, anchors: [triggerSeq] }]]),
           lastAttempted: new Map(),
-          // Gemini already offered the routine with its normal decision. Reflection reuses it locally.
+          // The character already offered the routine with its normal decision. Reflection reuses it locally.
           send: async (who, _call, _signal, check) => {
             check()
             if (who !== id) throw Error('不属于该角色的习惯')
@@ -327,17 +353,30 @@ export class WalkWorld {
   active(actor) {
     return inspectMind(this.context, this.store.readEventPrefix(address), character(actor)).activeHabits
   }
+  // A walk across town has already committed the exit and the next entrance.
+  // Bind the final step to both endpoints so two trips ending at the same
+  // chair cannot satisfy one another's arrival sensor.
+  arrivalCondition(from, to) {
+    const { sites } = this.map
+    const travel = sites[from].place !== sites[to].place
+    return {
+      locationId: travel ? location(sites[to].place) : landmark(from),
+      knownStatus: { key: 'atPoint', value: travel ? from + '>' + to : landmark(to) },
+    }
+  }
   async arrive(actor, from, to, version) {
     const id = character(actor)
+    if (!this.map.canLink(from, to)) return false
+    const condition = this.arrivalCondition(from, to)
     const entry = this.usual(actor, from)
     if (
-      !localVisit(from, to) ||
-      this.facts.location(id) !== landmark(from) ||
+      this.facts.location(id) !== condition.locationId ||
+      this.history[id].findLast(row => row.site)?.site !== from ||
       entry?.to !== to ||
       (version !== undefined && version !== entry.version)
     )
       return false
-    this.arrival = { id, point: landmark(to) }
+    this.arrival = { id, point: condition.knownStatus.value }
     try {
       await this.clock.materializeAt(this.store.logicalTime(address) + 1)
     } finally {
@@ -376,10 +415,10 @@ export class WalkWorld {
   // Both sides of a face-to-face exchange (including a gift) succeed or fail together.
   async converse(actor, to, lines, gift) {
     const place = this.place(actor)
-    if (actor === to || this.place(to) !== place) throw Error('不在一起')
+    if (actor === to || (to !== undefined && this.place(to) !== place)) throw Error('不在一起')
     return this.commit('speak', (snap, owner) => {
       const sceneId = 'scene:meeting-' + (snap.head.headSeq + 1)
-      const pair = [actor, to]
+      const pair = to === undefined ? [actor] : [actor, to]
       const events = [
         // The pair can stand at different landmarks in the same room. Life has checked hearing distance.
         { eventType: 'scene.created', eventVersion: 1, data: { sceneId, locationId: null } },
@@ -394,14 +433,26 @@ export class WalkWorld {
         const from = line.actor
         if (!pair.includes(from) || !line.text.trim()) return
         const target = from === actor ? to : actor
+        const scope = line.scope ?? 'direct'
+        const addressed = scope === 'direct' || scope === 'private'
+        if (addressed && !target) return
+        const addresseeIds = addressed ? [character(target)] : []
         const result = rules.resolve(snap.manifest, [...snap.events, ...events], character(from), {
           actionType: 'speak',
-          parameters: { text: line.text, scope: 'direct', addresseeIds: [character(target)] },
+          parameters: { ...(line.segments ? { segments: line.segments } : { text: line.text }), scope, addresseeIds },
         })
         if (result.status !== 'accepted') return
         events.push(
           ...result.events,
-          ...observation(owner, i, from, pair, { actor: from, to: target, place, text: line.text }),
+          ...observation(
+            owner,
+            i,
+            from,
+            scope === 'self' ? [from] : pair,
+            line.segments
+              ? { actor: from, place, segments: line.segments, scope, addresseeIds }
+              : { actor: from, to: target, place, text: line.text },
+          ),
         )
       }
       if (gift) {

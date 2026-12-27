@@ -1,0 +1,55 @@
+<aside id="companions" aria-label="同伴动向" hidden>
+  <button id="company" aria-expanded="false" aria-controls="roster" title="同伴动向 (J)">
+    <i data-icon="face"></i><span>同伴动向</span><kbd>J</kbd>
+  </button>
+  <section id="roster" hidden>
+    <div id="friends"></div>
+    <div class="counts">
+      <span id="decisions" title="自主决策请求和已抵达的习惯行动，近景交谈单独统计"></span><span id="dialogues"></span>
+    </div>
+    <details id="cache">
+      <summary>输入缓存 <span id="cache-rate"></span></summary>
+      <p id="cache-decisions"></p>
+      <p id="cache-talk"></p>
+      <small>首行为累计缓存读取量 / 输入 token。消息追加表示完整保留上轮消息，实际命中以接口回报为准。</small>
+    </details>
+    <div class="settings">
+      <button id="habits" aria-pressed="true" title="连续沿用同伴自己的习惯">习惯</button>
+      <span id="budget"></span><button id="extend" hidden>再给 24 次</button><button id="pause-ai"></button>
+    </div>
+  </section>
+</aside>
+<button id="return" hidden></button>
+<div id="approach" hidden></div>
+<div id="startup" role="status">正在连接同伴…</div>
+<!--CLOSEUP-->
+<dialog id="reader" aria-labelledby="speaker" data-model="MODEL_LABEL">
+  <img data-actor="abu" src="portrait:abu" alt="阿布" draggable="false" hidden />
+  <img data-actor="chisa" src="portrait:chisa" alt="千咲" draggable="false" hidden />
+  <img data-actor="summer" src="portrait:summer" alt="夏空" draggable="false" hidden />
+  <button id="back">←　返回探索 <kbd>Esc</kbd></button>
+  <article id="page">
+    <div class="talk-title">
+      <h1 id="speaker"></h1>
+      <span id="meeting-place"></span>
+      <div id="ai-tools" hidden>
+        <span id="ai-status" role="status"></span><button id="retry" hidden>重试</button
+        ><button id="recall">回顾</button>
+      </div>
+    </div>
+    <div id="echo"></div>
+    <p id="line" aria-live="polite"></p>
+    <form id="talk" hidden autocomplete="off">
+      <button type="button" id="offer" hidden>递出苏打</button>
+      <input id="say" type="text" maxlength="360" aria-label="对角色说话" enterkeyhint="send" />
+      <button id="send" type="submit" disabled>发送</button>
+    </form>
+  </article>
+</dialog>
+<dialog id="memory" aria-labelledby="log-title">
+  <header>
+    <h2 id="log-title"></h2>
+    <button id="hide-log" aria-label="收起回顾"><i data-icon="close"></i></button>
+  </header>
+  <ol id="log-lines"></ol>
+</dialog>

@@ -1,0 +1,351 @@
+{
+  "schemaVersion": "sola-diorama-manifest/v1",
+  "conventions": {
+    "unit": "meters",
+    "up": "+Y Up",
+    "forward": "+Z Forward",
+    "tuanziPivot": "bottom-center",
+    "buildingPivot": "footprint-center-at-ground",
+    "faceNodeName": "Face",
+    "doorAnchorName": "DoorAnchor",
+    "headTopSocketName": "HeadTopSocket"
+  },
+  "slots": {
+    "tuanzi:rover-m": {
+      "kind": "tuanzi",
+      "glbUrl": "assets/models/tuanzi/rover-m.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "tuanzi:rover-f": {
+      "kind": "tuanzi",
+      "glbUrl": "assets/models/tuanzi/rover-f.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "tuanzi:abu": {
+      "kind": "tuanzi",
+      "glbUrl": "assets/models/tuanzi/abu.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "tuanzi:cart": {
+      "kind": "tuanzi",
+      "glbUrl": "assets/models/tuanzi/cart.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "tuanzi:summer": {
+      "kind": "tuanzi",
+      "glbUrl": "assets/models/tuanzi/summer.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "tuanzi:changli": {
+      "kind": "tuanzi",
+      "glbUrl": "assets/models/tuanzi/changli.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "tuanzi:chisa": {
+      "kind": "tuanzi",
+      "glbUrl": "assets/models/tuanzi/chisa.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "tuanzi:roccia": {
+      "kind": "tuanzi",
+      "glbUrl": "assets/models/tuanzi/roccia.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "tuanzi:xiangliyao": {
+      "kind": "tuanzi",
+      "glbUrl": "assets/models/tuanzi/xiangliyao.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "tuanzi:verina": {
+      "kind": "tuanzi",
+      "glbUrl": "assets/models/tuanzi/verina.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "tuanzi:galbrena": {
+      "kind": "tuanzi",
+      "glbUrl": "assets/models/tuanzi/galbrena.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "tuanzi:phoebe": {
+      "kind": "tuanzi",
+      "glbUrl": "assets/models/tuanzi/phoebe.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "tuanzi:buling": {
+      "kind": "tuanzi",
+      "glbUrl": "assets/models/tuanzi/buling.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "bldg_plaza": {
+      "kind": "building",
+      "locationId": "location:plaza",
+      "glbUrl": "assets/models/buildings/bldg_plaza.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "bldg_teaching": {
+      "kind": "building",
+      "locationId": "location:teaching-building",
+      "glbUrl": "assets/models/buildings/bldg_teaching.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "bldg_science": {
+      "kind": "building",
+      "locationId": "location:science-classroom",
+      "glbUrl": "assets/models/buildings/bldg_science.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "bldg_class": {
+      "kind": "building",
+      "locationId": "location:class",
+      "glbUrl": "assets/models/buildings/bldg_class.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "bldg_outreach": {
+      "kind": "building",
+      "locationId": "location:outreach-center",
+      "glbUrl": "assets/models/buildings/bldg_outreach.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "bldg_club": {
+      "kind": "building",
+      "locationId": "location:club",
+      "glbUrl": "assets/models/buildings/bldg_club.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "bldg_shop": {
+      "kind": "building",
+      "locationId": "location:shop",
+      "glbUrl": "assets/models/buildings/bldg_shop.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "bldg_field": {
+      "kind": "building",
+      "locationId": "location:field",
+      "glbUrl": "assets/models/buildings/bldg_field.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "bldg_restaurant": {
+      "kind": "building",
+      "locationId": "location:restaurant",
+      "glbUrl": "assets/models/buildings/bldg_restaurant.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "bldg_rehearsal": {
+      "kind": "building",
+      "locationId": "location:rehearsal",
+      "glbUrl": "assets/models/buildings/bldg_rehearsal.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "bldg_home": {
+      "kind": "building",
+      "locationId": "location:home",
+      "glbUrl": "assets/models/buildings/bldg_home.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "bldg_gate": {
+      "kind": "building",
+      "locationId": "location:school-gate",
+      "glbUrl": "assets/models/buildings/bldg_gate.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "bldg_stop": {
+      "kind": "building",
+      "locationId": "location:stop",
+      "glbUrl": "assets/models/buildings/bldg_stop.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "bldg_museum": {
+      "kind": "building",
+      "locationId": "location:museum",
+      "glbUrl": "assets/models/buildings/bldg_museum.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "prop_road": {
+      "kind": "prop",
+      "locationId": "location:road",
+      "glbUrl": "assets/models/props/prop_road.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "bldg_station": {
+      "kind": "building",
+      "locationId": "location:station",
+      "glbUrl": "assets/models/buildings/bldg_station.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "interior_home": {
+      "kind": "interior",
+      "locationId": "location:home",
+      "glbUrl": "assets/models/interiors/interior_home.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "interior_restaurant": {
+      "kind": "interior",
+      "locationId": "location:restaurant",
+      "glbUrl": "assets/models/interiors/interior_restaurant.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "interior_rehearsal": {
+      "kind": "interior",
+      "locationId": "location:rehearsal",
+      "glbUrl": "assets/models/interiors/interior_rehearsal.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "interior_class": {
+      "kind": "interior",
+      "locationId": "location:class",
+      "glbUrl": "assets/models/interiors/interior_class.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "interior_council": {
+      "kind": "interior",
+      "locationId": "location:teaching-building",
+      "glbUrl": "assets/models/interiors/interior_council.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "interior_club": {
+      "kind": "interior",
+      "locationId": "location:club",
+      "glbUrl": "assets/models/interiors/interior_club.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "interior_shop": {
+      "kind": "interior",
+      "locationId": "location:shop",
+      "glbUrl": "assets/models/interiors/interior_shop.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "interior_museum": {
+      "kind": "interior",
+      "locationId": "location:museum",
+      "glbUrl": "assets/models/interiors/interior_museum.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "prop_beacon_small": {
+      "kind": "beacon",
+      "glbUrl": "assets/models/props/prop_beacon_small.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    },
+    "prop_beacon_nexus": {
+      "kind": "beacon",
+      "glbUrl": "assets/models/props/prop_beacon_nexus.glb",
+      "scale": 1,
+      "yOffset": 0,
+      "rotationY": 0,
+      "stylize": "lambert"
+    }
+  }
+}

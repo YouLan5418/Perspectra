@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#285953" />
+    <title>未名之梦 · 开学第一周</title>
+    <link rel="icon" href="data:," />
+    <style>
+      /*CSS*/
+    </style>
+  </head>
+  <body>
+    <canvas id="world" aria-label="海风小径与房间"></canvas>
+    <div id="hud" hidden>
+      <div id="markers"></div>
+      <section id="tools">
+        <button id="when" data-page="day"></button>
+        <nav id="navigation"></nav>
+        <button id="reminder"></button>
+      </section>
+      <button id="use" hidden></button>
+      <aside id="bottom">
+        <div id="where"></div>
+        <button data-page="map" id="map"></button><button id="zoom" title="切换视距" aria-label="切换视距"></button>
+      </aside>
+    </div>
+    <section id="story"></section>
+    <section id="mask" hidden>
+      <img id="actor" alt="" />
+      <section id="paper" role="dialog" aria-modal="true" aria-labelledby="heading"></section>
+    </section>
+    <div id="tip" role="status" hidden></div>
+    <div id="working" hidden></div>
+    <script>
+      /*JS*/
+    </script>
+  </body>
+</html>

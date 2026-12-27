@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#d2f0eb" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self' blob: data:; img-src 'self' blob: data:; base-uri 'none'; form-action 'none'"
+    />
+    <title>箱庭大地图 · 未名之梦</title>
+    <!--STYLE-->
+  </head>
+  <body class="world">
+    <canvas
+      id="stage"
+      tabindex="0"
+      aria-label="全镇箱庭，点击地面移动，右键拖动环视，按 1 至 4 切换地图方案，按 M 打开信标地图，按 V 切换总览"
+    ></canvas>
+    <div id="loading" role="status">正在铺开小镇…</div>
+    <header class="toolbar hud" id="toolbar">
+      <select id="player" aria-label="切换漂泊者"></select>
+    </header>
+    <main class="hud world-ui">
+      <div id="pins"></div>
+      <div id="schemes" class="paper switcher" role="group" aria-label="地图方案，按 1 至 4 切换">
+        <small>地图方案</small>
+      </div>
+      <div class="quick paper">
+        <button id="map-open" data-icon="beacon">信标地图<kbd>M</kbd></button>
+        <button id="overview" data-icon="layers" aria-pressed="false"><span>全镇总览</span><kbd>V</kbd></button>
+        <button id="friends-open" data-icon="users">同伴动向<kbd>J</kbd></button>
+      </div>
+      <section id="position" class="paper">
+        <div class="compass" aria-hidden="true"><span>N</span><i></i></div>
+        <div>
+          <small id="area"></small>
+          <h1 id="place"></h1>
+          <button id="return" class="text-link" hidden></button>
+        </div>
+      </section>
+      <button id="interact" class="primary" hidden><kbd>E</kbd><span></span></button>
+      <div class="hints paper">
+        <span><kbd>WASD</kbd> 移动　<kbd>Shift</kbd> 冲刺　<kbd>E</kbd> 互动</span>
+        <span>点地寻路　右键环视　滚轮缩放</span>
+      </div>
+      <aside class="paper drawer" id="friends" aria-label="同伴动向" hidden>
+        <div class="section-head">
+          <h2>同伴动向</h2>
+          <button class="close" data-icon="close" aria-label="关闭同伴动向"></button>
+        </div>
+        <label class="autonomy"><input type="checkbox" id="autonomy" checked />自主巡游</label>
+        <div id="friend-list"></div>
+      </aside>
+      <dialog id="atlas" class="paper" aria-labelledby="atlas-title">
+        <div class="section-head">
+          <div>
+            <small id="origin"></small>
+            <h2 id="atlas-title">信标地图</h2>
+          </div>
+          <button class="close" data-icon="close" aria-label="关闭信标地图"></button>
+        </div>
+        <div id="chart" aria-label="全镇信标与同伴位置"></div>
+        <div class="legend">
+          <span><i class="beacon"></i>共鸣信标</span><span><i class="beacon nexus"></i>共鸣中枢</span>
+          <span><i class="dot me"></i>你</span><span><i class="dot"></i>同伴</span><span>选择信标直接传送</span>
+        </div>
+        <div id="directory"></div>
+      </dialog>
+    </main>
+    <!--CODE-->
+  </body>
+</html>
