@@ -1393,7 +1393,7 @@ export class WorldHostCore implements HostRuntime {
             runtime.#address,
             pack.packId,
             generated?.worldEvents ?? { rules: [], grants: [] },
-            options.plugins?.worldEventConsumers ?? [],
+            options.composition.mechanisms.worldEventConsumers ?? [],
             status,
             excluded,
             compiled.manifest.plugins.some(plugin => plugin.pluginId === 'builtin:agent-context'),
@@ -4455,13 +4455,11 @@ export class WorldHostCore implements HostRuntime {
 
 /** Public runtime owns one logical storyline and its replaceable tail. */
 export class WorldHostRuntime extends TailRoundRuntime {
-  static async create(options: WorldHostOptions): Promise<WorldHostRuntime> {
-    if (options.composition && options.plugins) throw new TypeError('请在 composition 内选择机制，不要同时传 plugins')
-    const composition = options.composition ?? assembleRoleplay(options.plugins)
-    return TailRoundRuntime.open(
-      { ...options, composition, plugins: composition.mechanisms },
-      (value, persistInitialSelection) =>
-        WorldHostCore.create({ ...value, composition: value.composition! }, persistInitialSelection),
+  static async create({ plugins, ...options }: WorldHostOptions): Promise<WorldHostRuntime> {
+    if (options.composition && plugins) throw new TypeError('请在 composition 内选择机制，不要同时传 plugins')
+    const composition = options.composition ?? assembleRoleplay(plugins)
+    return TailRoundRuntime.open({ ...options, composition }, (value, persistInitialSelection) =>
+      WorldHostCore.create({ ...value, composition: value.composition! }, persistInitialSelection),
     )
   }
 }

@@ -328,6 +328,42 @@ async function fixture(
   }
 }
 
+it.each(['core', 'runtime'])(
+  'delivers live and durable events from an explicit composition through %s',
+  async entry => {
+    const f = await fixture(1)
+    const options = {
+      composition: f.runtime.options.composition!,
+      models: fakeModels(f.stub.endpoint),
+      packPath: f.pack,
+      dataDirectory: join(f.root, 'explicit'),
+    }
+    await f.runtime.close()
+    const open = () => (entry === 'core' ? WorldHostCore.create(options) : WorldHostRuntime.create(options))
+    const world = await open()
+    try {
+      await world.perform(wait)
+      expect(f.log().map(row => row.id)).toEqual(['stage-cue'])
+      await world.perform(wait)
+      await world.perform(wait) // story-b retries its first failed delivery.
+      expect(world.creatorInspection().worldEvents[0]?.occurrence?.deliveries).toEqual([
+        { plugin: 'stage-cue', mode: 'live', receipt: false },
+        { plugin: 'story-a', mode: 'durable', receipt: true },
+        { plugin: 'story-b', mode: 'durable', receipt: true },
+      ])
+    } finally {
+      await world.close()
+    }
+    const reopened = await open()
+    try {
+      await reopened.perform(wait)
+      expect(f.log().map(row => row.id)).toEqual(['stage-cue', 'story-a', 'story-b', 'story-b'])
+    } finally {
+      await reopened.close()
+    }
+  },
+)
+
 it('nominates a remote NPC after a public status change settles during an active activity', async () => {
   const f = await fixture(4, [], false, undefined, false, undefined, pack => {
     const manifestPath = join(pack, 'worldpack.source.json')
