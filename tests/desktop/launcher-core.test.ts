@@ -966,7 +966,9 @@ it('defaults legacy plugin records to denied and clears consent and enabling whe
 it('passes only saved plugin choices at startup and applies changes on the next game launch', async () => {
   const { core, instanceId, log } = await runningService()
   try {
-    const enabled = [{ id: 'tts', path: resolve('uninstalled-tts.mjs'), nativeAllowed: true, enabled: true }]
+    const enabled = [
+      { id: 'local-bgm', path: resolve('examples/host-plugins/demo-bgm.mjs'), nativeAllowed: true, enabled: true },
+    ]
     await core.handle({ operation: 'preferences', theme: 'system', largeText: false, hostPlugins: enabled })
     await core.handle({ operation: 'start', instanceId })
     const disabled = [{ ...enabled[0]!, enabled: false }]
@@ -1052,6 +1054,7 @@ it('reads plugin manifests, checks saved config against them and hands over secr
   await writeFile(
     join(directory, 'tts.plugin.json'),
     JSON.stringify({
+      id: 'fixture-tts',
       name: '语音',
       version: '1.0.0',
       services: ['frontendServices'],
@@ -1096,7 +1099,7 @@ it('reads plugin manifests, checks saved config against them and hands over secr
       { id: 'broken', path: broken, enabled: false },
     ])
     expect(core.snapshot().pluginManifests).toMatchObject({
-      tts: { manifest: { name: '语音' } },
+      tts: { manifest: { id: 'fixture-tts', name: '语音' } },
       plain: { missing: true },
       broken: { error: '插件清单不是有效的 JSON。' },
     })
