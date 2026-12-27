@@ -107,7 +107,13 @@ import { WorldAdapters } from './world-adapters.ts'
 import type { ActivitiesRuntime } from './activities-runtime.ts'
 import { pluginSetChanges, readPluginSet, writePluginSet } from './plugin-set.ts'
 import { creatorHistorySnapshot, creatorInspectionSnapshot, type CreatorQueryHost } from './creator-queries.ts'
-import { ordinaryActivityKey, playerInputKey, quickActivityKeys, routeGameplayInput } from './player-input.ts'
+import {
+  activityEntry,
+  ordinaryActivityKey,
+  playerInputKey,
+  quickActivityKeys,
+  routeGameplayInput,
+} from './player-input.ts'
 import { projectStatus, withMessageActions } from './gameplay-projection.ts'
 import { createActivityRound } from './activity-round.ts'
 import { createAutonomyRound, autonomyWakeupSource } from './autonomy-round.ts'
@@ -2590,70 +2596,14 @@ export class WorldHostCore implements HostRuntime {
       return this.activityAction(handoff, onCommitted)
     }
     if (isWait(action)) return this.turn([], idempotencyKey, onCommitted)
-    if (
-      action.actionType === 'interact' &&
-      (action.parameters.definitionRef as WorldJsonObject | undefined)?.id === 'host:activity-quick'
-    ) {
-      const operation = String(action.parameters.operation)
-      const current = this.#gameplay.activity
-        ?.views(this.#playerId)
-        ?.find(view => view.activityKey === action.parameters.activityKey)
-      if (!current || !(current.quickOperations as WorldJsonObject[] | undefined)?.some(op => op.id === operation))
-        throw new TypeError('活动入口已失效，请刷新')
-      return this.activityAction(
-        {
-          activityKey: String(current.activityKey),
-          activityId: null,
-          revision: 0,
-          operation,
-          parameters: {},
-          requestId: idempotencyKey ?? randomUUID(),
-        },
-        onCommitted,
-      )
-    }
-    if (
-      action.actionType === 'interact' &&
-      [
-        'host:activity-start',
-        'host:activity-retry',
-        'host:activity-suspend',
-        'host:activity-resume',
-        'host:activity-abandon',
-      ].includes(String((action.parameters.definitionRef as WorldJsonObject | undefined)?.id))
-    ) {
-      const current =
-        action.parameters.activityKey === undefined
-          ? this.#gameplay.activity?.view(this.#playerId)
-          : this.#gameplay.activity
-              ?.views(this.#playerId)
-              .find(view => view.activityKey === action.parameters.activityKey)
-      if (
-        !current ||
-        (current.id ?? null) !== action.parameters.previousId ||
-        (current.revision ?? 0) !== action.parameters.previousRevision
-      )
-        throw new TypeError('活动入口已失效，请刷新')
-      const operation = String((action.parameters.definitionRef as WorldJsonObject).id).slice('host:activity-'.length)
-      if (operation !== 'start' && action.parameters.startParameters !== undefined)
-        throw new TypeError('只有开始活动可选择参与者')
-      const startParameters = action.parameters.startParameters
-      if (
-        startParameters !== undefined &&
-        (!startParameters || typeof startParameters !== 'object' || Array.isArray(startParameters))
-      )
-        throw new TypeError('开始参数无效')
-      return this.activityAction(
-        {
-          activityKey: String(current.activityKey),
-          activityId: operation === 'start' ? null : String(current.id),
-          revision: operation === 'start' ? 0 : Number(current.revision),
-          operation,
-          parameters: (startParameters as WorldJsonObject | undefined) ?? {},
-          requestId: idempotencyKey ?? randomUUID(),
-        },
-        onCommitted,
-      )
+    const entry = activityEntry(action, idempotencyKey)
+    if (entry) {
+      const current = entry.useForeground
+        ? this.#gameplay.activity?.view(this.#playerId)
+        : this.#gameplay.activity
+            ?.views(this.#playerId)
+            .find(view => view.activityKey === action.parameters.activityKey)
+      return this.activityAction(entry.request(current), onCommitted)
     }
     return this.submit(actionText(action), idempotencyKey, onCommitted)
   }

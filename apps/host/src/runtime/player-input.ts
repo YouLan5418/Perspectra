@@ -1,7 +1,8 @@
-import { WriterLeaseService } from '@perspectra/core/store'
-import { WorldStore } from '@perspectra/core/store'
-import type { CharacterId, WorldAddress, WorldJsonObject } from '@perspectra/sdk/contracts'
+import { randomUUID } from 'node:crypto'
+import { WriterLeaseService, WorldStore } from '@perspectra/core/store'
+import type { ActivityRequest, CharacterId, WorldAddress, WorldJsonObject } from '@perspectra/sdk/contracts'
 import { brandId, hashWorldJson } from '@perspectra/sdk/contracts'
+import type { HostAction } from './http-server.ts'
 import { isPluginFault } from './plugin-runtime.ts'
 import type { RoundStatus } from './round-notices.ts'
 import type { WorldAdapters } from './world-adapters.ts'
@@ -23,6 +24,61 @@ export function ordinaryActivityKey(requestId: string): string {
   return requestId.startsWith(quickPrefix)
     ? quickPrefix + 'single/' + hashWorldJson('activity-single', requestId)
     : requestId
+}
+
+const activityControls = [
+  'host:activity-start',
+  'host:activity-retry',
+  'host:activity-suspend',
+  'host:activity-resume',
+  'host:activity-abandon',
+]
+
+/** Recognize an entry before interrupting work, then check it against the view after admission. */
+export function activityEntry(action: HostAction, requestId?: string) {
+  if (action.actionType !== 'interact') return
+  const { parameters } = action
+  const id = (parameters.definitionRef as WorldJsonObject | undefined)?.id
+  const quick = id === 'host:activity-quick'
+  if (!quick && !activityControls.includes(String(id))) return
+  return {
+    useForeground: !quick && parameters.activityKey === undefined,
+    request(current: WorldJsonObject | undefined): ActivityRequest {
+      if (!current) throw new TypeError('活动入口已失效，请刷新')
+      if (quick) {
+        const operation = String(parameters.operation)
+        if (!(current.quickOperations as WorldJsonObject[] | undefined)?.some(op => op.id === operation))
+          throw new TypeError('活动入口已失效，请刷新')
+        return {
+          activityKey: String(current.activityKey),
+          activityId: null,
+          revision: 0,
+          operation,
+          parameters: {},
+          requestId: requestId ?? randomUUID(),
+        }
+      }
+      if ((current.id ?? null) !== parameters.previousId || (current.revision ?? 0) !== parameters.previousRevision)
+        throw new TypeError('活动入口已失效，请刷新')
+      const operation = String(id).slice('host:activity-'.length)
+      const start = operation === 'start'
+      const { startParameters } = parameters
+      if (!start && startParameters !== undefined) throw new TypeError('只有开始活动可选择参与者')
+      if (
+        startParameters !== undefined &&
+        (!startParameters || typeof startParameters !== 'object' || Array.isArray(startParameters))
+      )
+        throw new TypeError('开始参数无效')
+      return {
+        ...(current.activityKey === undefined ? {} : { activityKey: String(current.activityKey) }),
+        activityId: start ? null : String(current.id),
+        revision: start ? 0 : Number(current.revision),
+        operation,
+        parameters: (startParameters as WorldJsonObject | undefined) ?? {},
+        requestId: requestId ?? randomUUID(),
+      }
+    },
+  }
 }
 
 export interface GameplayInputOutcome {

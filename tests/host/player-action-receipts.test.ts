@@ -8,14 +8,15 @@ import { startCarrierGateway } from '../../apps/host/src/runtime/carrier-gateway
 import { carrierClient } from '../support/carrier-client.ts'
 import { excerptRoundStarts } from '../../apps/host/src/story-excerpt.ts'
 import { pacingHistory } from '../../apps/host/src/gameplay/pacing-state.ts'
-import { playerRoundNumber } from '@perspectra/sdk/contracts'
+import { playerRoundNumber, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { WorldStore } from '@perspectra/core/store'
 import { frontendActionRequest, playerViewPatch } from '@perspectra/frontend'
 import { FrontendActions } from '../../apps/host/src/runtime/frontend-adapter.ts'
 import * as inputKeys from '../../apps/host/src/runtime/player-input.ts'
 import { playerInputKey, quickActivityKeys } from '../../apps/host/src/runtime/player-input.ts'
 import { createHostServer } from '../../apps/host/src/runtime/http-server.ts'
-import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
+import { WorldHostRuntime, type WorldHostOptions } from '../../apps/host/src/runtime/world-runtime.ts'
+import { createRoleplayCore } from '../support/roleplay-runtime.ts'
 import { writeFixture } from '../fixtures/world-source.ts'
 import { fakeModels } from '../support/fake-provider.ts'
 
@@ -85,14 +86,15 @@ async function fixture(
   }
   writeFileSync(source, JSON.stringify(manifest))
   const send = vi.fn(async () => ({ decision: 'abstain' as const }))
-  const runtime = await WorldHostRuntime.create({
+  const options = {
     packPath,
     dataDirectory,
     models: fakeModels('http://127.0.0.1:1/api/chat', 'openai', 'unused'),
     plugins: {
       llm: { id: 'silent', version: '1', open: async () => ({ send }) },
     },
-  })
+  } satisfies WorldHostOptions
+  const runtime = await WorldHostRuntime.create(options)
   dispose.push(() => runtime.close())
   const ui = new FrontendActions(runtime)
   const view = await ui.view()
@@ -116,8 +118,35 @@ async function fixture(
       store.close()
     }
   }
-  return { runtime, ui, view, option, buy, events, send }
+  return { runtime, options, ui, view, option, buy, events, send }
 }
+
+it('validates the same live activity entries before committing in the core and the tail host', async () => {
+  const { runtime, options } = await fixture('quick-ok')
+  const core = await createRoleplayCore({ ...options, dataDirectory: options.dataDirectory + '-core' })
+  dispose.push(() => core.close())
+  for (const host of [core, runtime]) {
+    const opening = await host.state()
+    const quick = {
+      definitionRef: { id: 'host:activity-quick', version: 1 },
+      activityKey: 'default',
+      operation: 'yield',
+    }
+    const start = { definitionRef: { id: 'host:activity-start', version: 1 }, previousId: null, previousRevision: 0 }
+    const perform = (parameters: WorldJsonObject) =>
+      host.perform({ actionType: 'interact', parameters }, undefined, 'entry')
+    await expect(perform({ ...quick, activityKey: 'missing' })).rejects.toThrow('活动入口已失效')
+    await expect(perform({ ...quick, operation: 'attack' })).rejects.toThrow('活动入口已失效')
+    await expect(perform({ ...start, previousRevision: 1 })).rejects.toThrow('活动入口已失效')
+    await expect(perform({ ...start, startParameters: [] })).rejects.toThrow('开始参数无效')
+    expect((await host.state()).debug.headSeq).toBe(opening.debug.headSeq)
+
+    const committed = await perform(quick)
+    expect(committed.activity?.game).toMatchObject({ active: false, phase: 'finished' })
+    await expect(perform(start)).rejects.toThrow('活动入口已失效')
+    expect((await perform(quick)).debug.headSeq).toBe(committed.debug.headSeq)
+  }
+})
 
 it('withholds retries when an external failure reaches the HTTP route without a progress callback', async () => {
   const { runtime, ui, option } = await fixture()

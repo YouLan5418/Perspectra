@@ -22,6 +22,7 @@ import {
 import { interactionPackageDescription, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { loadPackContent } from './pack-content.ts'
+import { activityEntry } from './player-input.ts'
 import {
   handoffRequest,
   actionText,
@@ -704,69 +705,14 @@ export class TailRoundRuntime {
       await this.#run({ texts: [] }, idempotencyKey, onCommitted)
       return this.state()
     }
-    if (
-      action.actionType === 'interact' &&
-      (action.parameters.definitionRef as WorldJsonObject | undefined)?.id === 'host:activity-quick'
-    ) {
-      if (this.#busy || this.#interrupting) await this.#interruptIfBusy()
-      const operation = String(action.parameters.operation)
-      const current = (await this.state()).activities?.find(view => view.activityKey === action.parameters.activityKey)
-      if (!current || !(current.quickOperations as WorldJsonObject[] | undefined)?.some(op => op.id === operation))
-        throw new TypeError('活动入口已失效，请刷新')
-      return this.activityAction(
-        {
-          activityKey: String(current.activityKey),
-          activityId: null,
-          revision: 0,
-          operation,
-          parameters: {},
-          requestId: idempotencyKey ?? randomUUID(),
-        },
-        onCommitted,
-      )
-    }
-    if (
-      action.actionType === 'interact' &&
-      [
-        'host:activity-start',
-        'host:activity-retry',
-        'host:activity-suspend',
-        'host:activity-resume',
-        'host:activity-abandon',
-      ].includes(String((action.parameters.definitionRef as WorldJsonObject | undefined)?.id))
-    ) {
+    const entry = activityEntry(action, idempotencyKey)
+    if (entry) {
       if (this.#busy || this.#interrupting) await this.#interruptIfBusy()
       const state = await this.state()
-      const current =
-        action.parameters.activityKey === undefined
-          ? state.activity
-          : state.activities?.find(view => view.activityKey === action.parameters.activityKey)
-      if (
-        !current ||
-        (current.id ?? null) !== action.parameters.previousId ||
-        (current.revision ?? 0) !== action.parameters.previousRevision
-      )
-        throw new TypeError('活动入口已失效，请刷新')
-      const operation = String((action.parameters.definitionRef as WorldJsonObject).id).slice('host:activity-'.length)
-      if (operation !== 'start' && action.parameters.startParameters !== undefined)
-        throw new TypeError('只有开始活动可选择参与者')
-      const startParameters = action.parameters.startParameters
-      if (
-        startParameters !== undefined &&
-        (!startParameters || typeof startParameters !== 'object' || Array.isArray(startParameters))
-      )
-        throw new TypeError('开始参数无效')
-      return this.activityAction(
-        {
-          ...(current.activityKey === undefined ? {} : { activityKey: String(current.activityKey) }),
-          activityId: operation === 'start' ? null : String(current.id),
-          revision: operation === 'start' ? 0 : Number(current.revision),
-          operation,
-          parameters: (startParameters as WorldJsonObject | undefined) ?? {},
-          requestId: idempotencyKey ?? randomUUID(),
-        },
-        onCommitted,
-      )
+      const current = entry.useForeground
+        ? state.activity
+        : state.activities?.find(view => view.activityKey === action.parameters.activityKey)
+      return this.activityAction(entry.request(current), onCommitted)
     }
     return this.submit(actionText(action), idempotencyKey, onCommitted)
   }
