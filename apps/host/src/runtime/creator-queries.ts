@@ -40,6 +40,7 @@ export interface CreatorQueryHost {
   readonly decisions: ReadonlyMap<string, import('./creator-inspection.ts').DecisionMetrics>
   readonly records: CreatorRecords
   readonly hasGameplayStatus: (pluginId: string, key: string) => boolean
+  gameplayOperations(): CreatorInspectionSnapshot['gameplayOperations']
   statusOperations(): CreatorInspectionSnapshot['statusOperations']
   statusTruth(events: readonly RulebookEvent[]): StatusTruth | undefined
   activityStates(events: readonly RulebookEvent[]): readonly WorldJsonObject[]
@@ -164,6 +165,7 @@ export function creatorInspectionSnapshot(
       captureEnabled: host.inspector.enabled,
       characters,
       entities,
+      gameplayOperations: host.gameplayOperations(),
       statusOperations: host.statusOperations(),
       statusTruth: truth ? { public: truth.public, characters: truth.characters } : null,
       activities: [...host.activityStates(events)],

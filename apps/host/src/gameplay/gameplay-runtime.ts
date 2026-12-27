@@ -285,6 +285,22 @@ export class GameplayRuntime {
   ownsOperation(id: string): boolean {
     return this.#operations.has(id)
   }
+  /** Project only registered metadata and the last player offers. No policy, handler or view callback runs. */
+  inspectOperations(available: readonly ActionAffordance[]) {
+    const offered = new Set(
+      available.flatMap(action =>
+        (action.interactions ?? []).map(option => (option.definitionRef as WorldJsonObject | undefined)?.id),
+      ),
+    )
+    return [...this.#operations.values()]
+      .filter(({ definition }) => !definition.activity && !definition.status)
+      .map(({ definition, module }) => ({
+        id: definition.id,
+        label: definition.ui?.label ?? definition.id,
+        moduleId: module.definition.id,
+        offeredToPlayer: offered.has(definition.id),
+      }))
+  }
   admitActivityControl(
     events: readonly RulebookEvent[],
     actorId: string,

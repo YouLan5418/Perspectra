@@ -7,6 +7,7 @@ const store = useCreatorStore()
 const publicEntries = computed(() => Object.entries(asRecord(store.world?.statusTruth?.public)))
 const characterEntries = computed(() => Object.entries(asRecord(store.world?.statusTruth?.characters)))
 const catalog = computed(() => store.world?.statusOperations)
+const gameplay = computed(() => store.world?.gameplayOperations ?? [])
 const search = ref('')
 const roles = { player: '玩家', npc: 'NPC', any: '玩家与 NPC' }
 const filtered = computed(() => {
@@ -56,7 +57,29 @@ function select(path: string, label: string) {
         <p v-if="!filtered.length" class="cr-muted">没有匹配的操作。</p>
       </details>
     </section>
-    <p v-else-if="store.world" class="cr-muted">当前实例没有提供状态操作目录。</p>
+    <p v-else-if="store.world && !gameplay.length" class="cr-muted">当前实例没有提供状态操作目录。</p>
+    <section v-if="gameplay.length" class="cr-section">
+      <h2>玩法操作 · {{ gameplay.length }}</h2>
+      <p>这里按玩法模块列出独立操作。玩家候选取自最近一次刷新，实际执行时仍需通过规则判定。</p>
+      <table class="cr-operations">
+        <thead>
+          <tr>
+            <th>操作</th>
+            <th>来源模块</th>
+            <th>玩家候选</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="op in gameplay" :key="op.id">
+            <td>
+              {{ op.label }}<small class="cr-mono">{{ op.id }}</small>
+            </td>
+            <td>{{ op.moduleId }}</td>
+            <td>{{ op.offeredToPlayer ? '已列出' : '未列出' }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
     <section class="cr-section">
       <h2>公开状态</h2>
       <div class="cr-grid">
@@ -75,7 +98,7 @@ function select(path: string, label: string) {
           ><span class="cr-mono">{{ inlineJson(value, 90) || '（空）' }}</span>
         </div>
       </div>
-      <p v-if="!publicEntries.length" class="cr-muted">未安装状态模块时为 null；当前没有可读的公开状态。</p>
+      <p v-if="!publicEntries.length" class="cr-muted">当前没有可读的公开状态。</p>
     </section>
 
     <section v-for="[characterId, values] in characterEntries" :key="characterId" class="cr-section">

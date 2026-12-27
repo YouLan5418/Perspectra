@@ -916,6 +916,7 @@ export function mockDebug(characterId?: string): CreatorInspectionSnapshot {
     captureEnabled: true,
     characters,
     entities,
+    gameplayOperations: [],
     statusOperations: {
       limit: 128,
       operations: [

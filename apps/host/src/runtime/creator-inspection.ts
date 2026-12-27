@@ -108,6 +108,7 @@ export interface CreatorInspectionSnapshot {
   pacing: WorldJsonObject | null
   pacingDiagnostics: { enabled: boolean; managedEvents: readonly string[]; decisions: InspectedPacingDecision[] } | null
   worldEvents: InspectedEventRule[]
+  gameplayOperations: { id: string; label: string; moduleId: string; offeredToPlayer: boolean }[]
   statusOperations: {
     limit: number
     operations: { id: string; label: string; actors: 'player' | 'npc' | 'any'; offeredToPlayer: boolean }[]

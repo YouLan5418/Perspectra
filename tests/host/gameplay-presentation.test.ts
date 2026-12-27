@@ -76,6 +76,12 @@ it('reads native-only state from the creator inspector without publishing privat
   const search = (await f.view()).actions.find(row => row.label === '搜查房间')!
   const inspectPlayer = () => f.runtime.creatorInspection().statusTruth?.characters['character:player']
   expect.soft(inspectPlayer()).toMatchObject({ energy: 2, clues: [] })
+  expect(f.runtime.creatorInspection().gameplayOperations).toContainEqual({
+    id: 'investigation:search',
+    label: '搜查房间',
+    moduleId: 'example-investigation',
+    offeredToPlayer: true,
+  })
   await f.send('perform', { optionId: search.id })
   const head = f.events().length
   const calls = f.inputs.length

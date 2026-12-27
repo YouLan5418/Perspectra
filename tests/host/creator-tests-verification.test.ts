@@ -76,6 +76,16 @@ it('round trips advanced fields, rejects invalid paths and checks both writes an
   expect(cases[0]?.scenario).toEqual(advanced)
   expect(candidates.characterKeys).toContain('energy')
   expect(candidates.interactions).toContain('investigation:search')
+  expect(candidates.interactionParameters.find(op => op.id === 'investigation:set-enabled')).toEqual({
+    id: 'investigation:set-enabled',
+    label: '调整搜查方式',
+    schema: {
+      type: 'object',
+      properties: { enabled: { type: 'boolean', title: '允许搜查' } },
+      required: ['enabled'],
+      additionalProperties: false,
+    },
+  })
   await editorCommand(source, { operation: 'tests-save', ...first, scenario: { ...advanced, title: '最新' } })
   const server = await startEditorServer(source)
   try {

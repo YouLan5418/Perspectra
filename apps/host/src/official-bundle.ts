@@ -20,7 +20,7 @@ import { officialCharacterLoopProvider } from '@perspectra/providers/character-l
 import { officialKnowledgeProvider } from '@perspectra/providers/knowledge'
 import { officialRpgContent } from '@perspectra/plugins/rpg'
 import { officialTrpgContent } from '@perspectra/plugins/trpg'
-import { officialWorldEvents } from '@perspectra/plugins/world-events'
+import { officialPackContent as officialContent } from './official-pack-metadata.ts'
 import type {
   ContentGenerator,
   DecisionInstance,
@@ -123,13 +123,6 @@ export const officialWorldOrder = [
   'scheduler',
   'characterLoop',
 ] as const
-
-const officialContent: readonly ContentGenerator[] = [
-  officialRpgContent,
-  officialTrpgContent,
-  officialCardsContent,
-  officialWorldEvents,
-]
 
 /** Installed content takes precedence by id or config path in live and offline compositions. */
 export function remainingOfficialContent(installed: readonly ContentGenerator[]) {

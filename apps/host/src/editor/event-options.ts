@@ -18,7 +18,12 @@ export function editorStatusOperations(root: string, pack: CompiledWorldPackV5, 
     if (!(e instanceof MissingCapabilityError)) throw e
     warning = '部分模块操作需要宿主能力：' + e.capability
   }
-  return { ...statusAuthorFields(loadStatusSource(root, pack, modules?.sources)), warning }
+  const fields = statusAuthorFields(loadStatusSource(root, pack, modules?.sources))
+  // A plugin can mirror the same state through both APIs. Notice sources still require a status operation.
+  const statuses = new Map(fields.statuses.map(state => [state.key, state]))
+  for (const module of content?.gameplay ?? [])
+    for (const state of module.states ?? []) if (!statuses.has(state.key)) statuses.set(state.key, state)
+  return { operations: fields.operations, statuses: [...statuses.values()], warning }
 }
 export async function eventOptions(root: string) {
   const pack = await compileWorldPackSource(root, []),

@@ -3,6 +3,7 @@ import { computed, ref, shallowRef, onMounted, nextTick } from 'vue'
 import type { LensScenario, LensScenarioStep, LensScenarioExpect } from '../../../host/src/simulation/scenario.ts'
 import type { LensNpcPlan } from '../../../host/src/simulation/simulation.ts'
 import type { exportTests } from '../../../host/src/editor/tests.ts'
+import { configObject } from '@perspectra/world-pack/editor-config'
 import { editorRequest } from './editor-api.ts'
 import {
   outcomes,
@@ -33,6 +34,21 @@ const raw = ref(''),
   error = ref(''),
   working = ref(false)
 const step = computed(() => source.value?.steps[index.value])
+const operation = computed(() => {
+  const current = step.value
+  if (current && 'interact' in current) return c.value?.interactionParameters.find(op => op.id === current.interact)
+})
+const parameters = computed(() => {
+  const schema = operation.value?.schema
+  if (!schema) return []
+  return Object.entries(schema.properties ?? {}).map(([key, field]) => {
+    const { title } = configObject(field)
+    return {
+      name: typeof title === 'string' && title ? title + '（' + key + '）' : key,
+      required: schema.required?.includes(key),
+    }
+  })
+})
 const pretty = (value: unknown) => JSON.stringify(value, null, 2)
 const dirty = computed(
   () =>
@@ -491,6 +507,31 @@ defineExpose({ dirty, flush, locate, scenario: source })
                   placeholder="可选"
                   @input="edit({ target: input($event) || undefined } as Partial<LensScenarioStep>)"
               /></label>
+              <details v-if="operation" class="parameters" open>
+                <summary>交互参数 · {{ operation.label }}</summary>
+                <p v-for="field in parameters" :key="field.name">
+                  {{ field.name }} · {{ field.required ? '必填' : '选填' }}
+                </p>
+                <p
+                  v-if="
+                    !parameters.length &&
+                    operation.schema.additionalProperties === false &&
+                    !operation.schema.patternProperties
+                  "
+                >
+                  此操作没有需要填写的参数。
+                </p>
+                <p v-else>
+                  运行时会带入可用操作的预设值。要补充参数，可在原始 JSON 的第
+                  {{ index + 1 }} 步填写参数对象（<code>arguments</code>）。
+                </p>
+                <pre v-if="step.arguments">当前参数 {{ pretty(step.arguments) }}</pre>
+                <details>
+                  <summary>查看完整参数声明</summary>
+                  <pre>{{ pretty(operation.schema) }}</pre>
+                </details>
+                <button type="button" @click="switchTab('原始 JSON')">打开原始 JSON</button>
+              </details>
             </template>
             <template v-else-if="'activity' in step">
               <label
@@ -706,6 +747,12 @@ h3 {
   grid-template-columns: 30% minmax(0, 1fr);
   align-items: center;
   margin: 6px;
+}
+.parameters pre {
+  max-height: 14rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-family: var(--work-mono);
 }
 .raw {
   height: calc(100% - 32px);

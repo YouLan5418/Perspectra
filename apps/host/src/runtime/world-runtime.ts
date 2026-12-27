@@ -338,6 +338,7 @@ export class WorldHostCore implements HostRuntime {
       decisions: this.#decisionMetrics,
       activationCycle: this.#activationCycle,
       executionResult: this.#lastExecutionResult,
+      gameplayOperations: () => this.#gameplay.native?.inspectOperations(this.#availableActions) ?? [],
       statusOperations: () => this.#gameplay.status?.inspectOperations(this.#availableActions) ?? null,
       hasGameplayStatus: (pluginId, key) =>
         this.#generated?.gameplayData[pluginId]?.statuses.some(status => status.key === key) ?? false,

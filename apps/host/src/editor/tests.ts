@@ -66,8 +66,16 @@ export async function testsBook(source: string) {
   try {
     const menus = withDraftActivities(root, readActivityMenus(root, pack, content), project)
     const status = editorStatusOperations(root, pack, content)
-    const gameplay = content?.gameplay ?? []
-    const states = [...status.statuses, ...gameplay.flatMap(g => g.states ?? [])]
+    const gameplay = (content?.gameplay ?? []).flatMap(definition =>
+      definition.operations
+        .filter(operation => !operation.activity)
+        .map(operation => ({
+          id: operation.id,
+          label: operation.ui?.label ?? operation.id,
+          schema: operation.argumentSchema,
+        })),
+    )
+    const states = status.statuses
     const draft = interactionSource(root).draft
     const candidates = {
       characters,
@@ -80,10 +88,11 @@ export async function testsBook(source: string) {
         title: m.title,
         operations: ['start', ...m.operations.filter(o => o.id.startsWith('activity:')).map(o => o.id.slice(9))],
       })),
+      interactionParameters: gameplay,
       interactions: [
         ...new Set([
           ...pack.interactions.definitions.map(d => d.ref.id),
-          ...gameplay.flatMap(g => g.operations.filter(o => !o.activity).map(o => o.id)),
+          ...gameplay.map(o => o.id),
           ...status.operations.map(o => 'status:' + o.id),
           ...(draft?.interactions.map(o => o.id) ?? []),
         ]),
