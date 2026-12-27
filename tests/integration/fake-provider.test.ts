@@ -7,7 +7,7 @@ import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.l
 import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
 import { piModel, type ProviderProtocol } from '@perspectra/providers/chat'
 import { describe, expect, it } from 'vitest'
-import { startFakeProvider } from '../support/fake-provider.ts'
+import { createChatServer, startFakeProvider } from '../support/fake-provider.ts'
 
 const apis: Record<ProviderProtocol, () => ProviderStreams> = {
   openai: openAICompletionsApi,
@@ -17,6 +17,30 @@ const apis: Record<ProviderProtocol, () => ProviderStreams> = {
 }
 
 describe('the streaming fake provider', () => {
+  it('keeps non-model requests out of both the call log and scenario JSON handlers', async () => {
+    let handled = 0
+    const legacy = createChatServer((request, response) => {
+      handled++
+      request.resume()
+      response.writeHead(200).end()
+    })
+    const provider = await startFakeProvider('openai', () => ({ text: 'ok' }))
+    try {
+      await new Promise<void>(resolve => legacy.listen(0, '127.0.0.1', resolve))
+      const { port } = legacy.address() as { port: number }
+      for (const url of [provider.endpoint, 'http://127.0.0.1:' + port + '/v1/chat/completions']) {
+        expect((await fetch(url)).status).toBe(405)
+        expect((await fetch(url, { method: 'POST' })).status).toBe(400)
+      }
+      expect(handled).toBe(0)
+      expect(provider.calls).toEqual([])
+    } finally {
+      legacy.closeAllConnections()
+      await new Promise<void>(resolve => legacy.close(() => resolve()))
+      await provider.close()
+    }
+  })
+
   it('preserves the exact player text when an HTTP chunk ends inside a UTF-8 character', async () => {
     const server = await startFakeProvider('openai', () => ({ text: 'ok' }))
     try {

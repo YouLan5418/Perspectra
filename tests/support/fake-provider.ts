@@ -232,13 +232,28 @@ function googleStream(answer: FakeAnswer): string {
   ])
 }
 
+function modelServer(handler: RequestListener) {
+  return createServer((request, response) => {
+    if (request.method !== 'POST') {
+      request.resume()
+      response.writeHead(405, { allow: 'POST' }).end()
+      return
+    }
+    // Wait for a first byte or EOF without consuming the JSON, including for chunked requests.
+    request.once('readable', () => {
+      if (request.readableLength === 0) response.writeHead(400).end()
+      else handler(request, response)
+    })
+  })
+}
+
 /** A local endpoint that speaks each protocol's streaming wire format and records what it was asked. */
 export async function startFakeProvider(
   protocol: ProviderProtocol,
   answer: (call: FakeProviderCall, raw: string) => FakeAnswer | Promise<FakeAnswer>,
 ): Promise<{ endpoint: string; calls: FakeProviderCall[]; close(): Promise<void> }> {
   const calls: FakeProviderCall[] = []
-  const server = createServer((request: IncomingMessage, response: ServerResponse) => {
+  const server = modelServer((request: IncomingMessage, response: ServerResponse) => {
     // Scenario days can run synchronously past an idle socket's expiry between two model calls.
     response.setHeader('connection', 'close')
     let raw = ''
@@ -248,7 +263,7 @@ export async function startFakeProvider(
     request.on('end', () => {
       void (async () => {
         try {
-          const body = JSON.parse(raw || '{}') as Record<string, unknown>
+          const body = JSON.parse(raw) as Record<string, unknown>
           const call: FakeProviderCall = {
             path: request.url ?? '',
             headers: Object.fromEntries(Object.entries(request.headers).map(([key, value]) => [key, String(value)])),
@@ -361,7 +376,7 @@ export function fakeModels(
 
 /** `node:http`'s createServer with {@link streamingChat} applied, for scenario tests written against the old shape. */
 export function createChatServer(handler: RequestListener) {
-  return createServer(streamingChat(handler))
+  return modelServer(streamingChat(handler))
 }
 
 /** The streamed answer for one older non-streaming body, or undefined when the body is not a model answer. */
