@@ -55,6 +55,7 @@ import {
 import type { RuntimeRoleModels } from '../model-connections.ts'
 import { readNoticeCatalog, registerNotice, type NoticeRegistration } from './notice-registration.ts'
 import { TailRoundRuntime } from './tail-runtime.ts'
+import { HostRound, type HostRoundKind } from './host-round.ts'
 import { tailEnvironmentIdentity } from './tail-environment-identity.ts'
 import { recoverAcceptedPlayerWork, restoreStoryMemory } from './world-recovery.ts'
 import { assertSettled, snapshotTail, TailSnapshotCache } from '../tail-storage.ts'
@@ -73,8 +74,6 @@ import {
   WorldApplication,
   type ActivationTurn,
   type WorldExecutionEngine,
-  type WorldExecutionRequest,
-  type WorldExecutionCycle,
   type ExecutionCycleControl,
   type ExecutionSchedulerRound,
   type ExecutionRoundRunner,
@@ -403,11 +402,9 @@ export class WorldHostCore implements HostRuntime {
   readonly #displayAbort = new AbortController()
   /** The modules actually in force, which can differ from what was asked for when a scheduler falls back. */
   readonly #modulesInForce: Record<string, { id: string; version: string }[]> = {}
-  #eventWakeWindow = false
   #worldEvents: WorldEventRuntime | undefined
   #externalIdleTimer: ReturnType<typeof setTimeout> | undefined
   #externalIdleDueAt: number | undefined
-  #externalIdleAbort: AbortController | undefined
   #lastExternalIdle = 0
   readonly #externalRoleCooldowns = new Map<string, number>()
   selectWorldEventBranch(): void {
@@ -460,9 +457,12 @@ export class WorldHostCore implements HostRuntime {
     }, dueAt - now)
     this.#externalIdleTimer.unref()
   }
+  get #idleRound(): HostRound | undefined {
+    return this.#round?.kind === 'idle' ? this.#round : undefined
+  }
   async #preemptExternalIdle(): Promise<void> {
-    if (!this.#externalIdleAbort) return
-    this.#externalIdleAbort.abort()
+    if (!this.#idleRound) return
+    this.#idleRound.abort()
     await this.#workDone
   }
   async #runExternalIdle(): Promise<void> {
@@ -478,38 +478,24 @@ export class WorldHostCore implements HostRuntime {
     if (!wake) return this.#scheduleExternalIdle()
     const path = resolve(this.#dataDirectory, 'world.sqlite')
 
-    // Remain preemptible by player admission. Idle does not call the normal #beginWork/#endWork path.
-    const abort = (this.#externalIdleAbort = new AbortController())
-    this.#occupyHost()
+    // A player can preempt idle work. It drains its own activation without running settlement.
+    const round = this.#beginWork('idle')
     this.#lastExternalIdle = Date.now()
     this.#externalRoleCooldowns.set(wake.recipient, this.#lastExternalIdle + 10_000)
-    const request = this.#execution.beginRequest({
-      budget: {
-        maxActivations: 1,
-        maxConcurrentActivations: 1,
-        deadlineMs: this.#playSettings.activationTimeoutSeconds * 1000,
-      },
-      signal: abort.signal,
-    })
-    const cycle = request.openCycle()
-    this.#executionCycle = cycle
     try {
       await this.#application.yieldWriter(this.#address)
       await this.#application.withExecutionResources(
-        { scope: this.#scope, address: this.#address, signal: request.signal },
+        { scope: this.#scope, address: this.#address, signal: round.signal },
         async ({ store, createTurn }) => {
-          const turn = this.#turnFactory(path, store, createTurn, true)
-          await this.#activateEventWake(cycle.control, service, path, wake, turn, true)
+          const turn = this.#turnFactory(round, path, store, createTurn)
+          await this.#activateEventWake(round.cycle.control, service, path, wake, turn, true)
         },
       )
     } finally {
       try {
-        await cycle.completeWithoutSettlement()
+        await round.cycle.completeWithoutSettlement()
         if (!this.#closing) await this.#refresh()
       } finally {
-        request.close()
-        this.#executionCycle = undefined
-        this.#externalIdleAbort = undefined
         this.#releaseHost()
       }
     }
@@ -673,19 +659,19 @@ export class WorldHostCore implements HostRuntime {
       const from = afterSeq ?? head.headSeq
       if (!Number.isSafeInteger(from) || from < 0 || from > head.headSeq)
         throw new TypeError('invalid system stimulus prefix')
-      this.#beginWork()
-      this.#cycleSettlementEnabled = true
+      const round = this.#beginWork()
+      round.settlement = 'normal'
       this.#error = false
       try {
-        this.#clockWindowStart = head.headSeq
-        this.#rootBeforeSeq = from
-        await this.#activateCharacters()
+        round.clockAfterSeq = head.headSeq
+        round.inputAfterSeq = from
+        await this.#activateCharacters(round)
         await this.#refresh()
       } catch (error) {
-        this.#executionControl?.observe('failed')
+        round.cycle.control.observe('failed')
         throw error
       } finally {
-        await this.#endWork()
+        await this.#endWork(round)
       }
       return this.state()
     })
@@ -709,12 +695,12 @@ export class WorldHostCore implements HostRuntime {
       if (this.#busy || this.#escaping || this.#paused || this.#roundHolds > 0)
         throw new HostBusyError('当前实例不能处理新的角色请求。')
     }
-    this.#beginWork(signal, 'character')
+    const round = this.#beginWork('character', signal)
     try {
       const before = (await this.#application.head(this.#address)).headSeq
-      this.#rootBeforeSeq = before
-      this.#clockWindowStart = before
-      const result = await this.#activateCharacters('scene', brandId(characterId, 'CharacterId'), signal)
+      round.inputAfterSeq = before
+      round.clockAfterSeq = before
+      const result = await this.#activateCharacters(round, 'scene', brandId(characterId, 'CharacterId'))
       await this.#refresh()
       const expressions = this.#transcript
         .filter(line => line.seq > before && line.speakerId === characterId)
@@ -730,27 +716,16 @@ export class WorldHostCore implements HostRuntime {
         expressions,
       }
     } catch (error) {
-      this.#executionControl?.observe('failed')
+      round.cycle.control.observe('failed')
       throw error
     } finally {
-      await this.#endWork()
+      await this.#endWork(round)
     }
   }
   /** The pack's SMS contacts; the rule wraps the core resolver anew for every resolver chain. */
   #autonomyCycle: Record<string, unknown> | undefined
-  #autonomyStartedAt: number | undefined
-  readonly #absorbedOpportunities = new Map<CharacterId, number>()
-  #statusAutonomyWindow = false
   #attention?: ReturnType<typeof import('../memory-composition.ts').assembleAttention>
-  #roundWarnings: string[] = []
-  #cyclePlayerTurn = false
-  #statusSettledBeforeReactions = false
-  #retryClockOnly = false
   #activityStepLimit = false
-  // A reused stimulus prefix can predate this work. Only calendar changes committed after admission
-  // qualify for the limited settlement path; maintenance and rejected inputs never open the window.
-  #clockWindowStart: number | undefined
-  #cycleSettlementEnabled = false
   /** The round's notice and error flag, for the code that runs rounds outside this class. */
   readonly #roundStatus: RoundStatus = {
     set: (notice, error) => {
@@ -777,7 +752,6 @@ export class WorldHostCore implements HostRuntime {
   #storyParentNodeId: string | null = null
   #savingNode = false
   #closing = false
-  #abortedWork: 'nextInput' | 'stop' | undefined
   readonly #offscene = new OffsceneInference()
   #closePromise: Promise<void> | undefined
   readonly #playSettings: PlaySettings
@@ -794,7 +768,6 @@ export class WorldHostCore implements HostRuntime {
   #busy = false
   #pacingEnabled = true
   #presentationWarning = ''
-  #allowInterruption = false
   /** Roles whose scheduled activation is running; only the host status reads it. */
   readonly #running = new Map<string, number>()
   #paused = false
@@ -818,13 +791,9 @@ export class WorldHostCore implements HostRuntime {
     this.#pluginFailures.set(characterId, sourceId)
   }
   #lastPlayerIntent: string | null = null
-  #rootBeforeSeq = 0
   readonly #habitContacts?: Omit<NonNullable<Parameters<WorldApplication['settleHabits']>[0]['foreground']>, 'afterSeq'>
-  #continuationController: AbortController | undefined
   #execution!: WorldExecutionEngine
-  #executionRequest: WorldExecutionRequest | undefined
-  #executionCycle: WorldExecutionCycle | undefined
-  #executionControl: ExecutionCycleControl | undefined
+  #round: HostRound | undefined
   #lastExecutionResult: ExecutionCycleResult | undefined
 
   private constructor(options: WorldHostCoreOptions, compiled: PreparedWorld['compiled'], intentEnabled: boolean) {
@@ -948,6 +917,7 @@ export class WorldHostCore implements HostRuntime {
 
   /** One character decision: authorized context projection, preset, model call, format retry and optional audit. */
   async #decide(
+    round: HostRound,
     request: CharacterTurnRequest,
     signal: AbortSignal,
     reserveFormatRetry?: (reason?: 'protocol') => boolean,
@@ -968,7 +938,7 @@ export class WorldHostCore implements HostRuntime {
       !this.#options.plugins.llmTransport &&
       !this.#options.frozenContext &&
       !this.#options.stagedAutonomy &&
-      this.#allowInterruption &&
+      round.interruptible &&
       !request.continuation &&
       !request.afterPublication &&
       !request.expressionOnly &&
@@ -1019,7 +989,7 @@ export class WorldHostCore implements HostRuntime {
       const raw = await dispatchGuard.run(checkPrepared ?? (() => signal.throwIfAborted()), () =>
         runDecision(parts, visible, signal, reserveFormatRetry),
       )
-      if (this.#closing || this.#abortedWork) throw new Error('角色任务世界版本已失效。')
+      if (this.#closing || this.#round !== round || round.interruption) throw new Error('角色任务世界版本已失效。')
       return raw
     }
     const account = new ExecutionModelAccount()
@@ -1338,7 +1308,11 @@ export class WorldHostCore implements HostRuntime {
 
   async state(): Promise<HostState> {
     const canInterrupt =
-      this.#busy && this.#allowInterruption && !this.#abortedWork && !this.#paused && !this.#escaping && !this.#closing
+      this.#round?.interruptible === true &&
+      !this.#round.interruption &&
+      !this.#paused &&
+      !this.#escaping &&
+      !this.#closing
     // The player waits only for roles in their own scene. Off-scene work never names its role.
     const scene = this.#scene
     const present = new Set<string>(scene?.present)
@@ -1379,7 +1353,7 @@ export class WorldHostCore implements HostRuntime {
         phase: this.#phaseLabel,
         message: [this.#notice, externalNotice, warning].filter(Boolean).join(' '),
       },
-      busy: this.#busy && !this.#externalIdleAbort,
+      busy: this.#busy && !this.#idleRound,
       canInterrupt,
       background: canInterrupt && running.length > 0 && responders.length === 0,
       responders,
@@ -1482,7 +1456,7 @@ export class WorldHostCore implements HostRuntime {
     idempotencyKey?: string,
     onCommitted?: PlayerInputProgress,
   ): Promise<HostState> {
-    if (this.#externalIdleAbort) await this.#preemptExternalIdle()
+    if (this.#idleRound) await this.#preemptExternalIdle()
     if (this.#busy || this.#escaping || this.#closing) throw new HostBusyError('请等待当前行动完成。')
     if (this.#paused) {
       this.#notice = 'NPC 已暂停：这次输入没有提交。恢复后再试。'
@@ -1499,27 +1473,27 @@ export class WorldHostCore implements HostRuntime {
         throw new TypeError('活动期间禁止变量调试与未声明命令。')
       if (text.startsWith('/status ') && !this.#gameplay.status) throw new TypeError('本包没有状态脚本')
     }
-    this.#beginWork()
+    const round = this.#beginWork()
     this.#error = false
     this.#notice = ''
     this.#activationCycle = undefined
     this.#capacityBlocked.clear()
     const base = idempotencyKey ?? (inActivity ? randomUUID() : `web-playtest:${randomUUID()}`)
     const playerTurnId = inputs.length > 1 ? hashWorldJson('player-turn/v1', [base, inputs.length]) : undefined
-    let compositeStart: number | undefined
+    let compositePending = false
     let failed = false
     try {
-      this.#rootBeforeSeq = (await this.#application.head(this.#address)).headSeq
-      if (inputs.length > 1) compositeStart = this.#rootBeforeSeq
+      round.inputAfterSeq = (await this.#application.head(this.#address)).headSeq
+      compositePending = inputs.length > 1
       let react = false
       const speechListeners = new Set<string>()
       const operationResponders: ResponseLimit[] = []
       const notices: string[] = []
       let committed = false
-      let stepHead = this.#rootBeforeSeq
+      let stepHead = round.inputAfterSeq
       const recordHead = () => {
         stepHead = this.#refreshStore.head(this.#address).headSeq
-        if (!committed && stepHead > this.#rootBeforeSeq) {
+        if (!committed && stepHead > round.inputAfterSeq) {
           committed = true
           onCommitted?.()
         }
@@ -1528,7 +1502,7 @@ export class WorldHostCore implements HostRuntime {
         const tx = brandId('status-round:wait:' + hashWorldJson('player-wait/v1', base), 'TransactionId')
         onCommitted?.step?.(0, 'unknown')
         try {
-          react = await this.#commitWait(tx)
+          react = await this.#commitWait(round, tx)
         } catch (error) {
           // A throwing hook still records the pause. A lost acknowledgement
           // may also follow a successful commit. Check only this wait's proof.
@@ -1542,7 +1516,7 @@ export class WorldHostCore implements HostRuntime {
         onCommitted?.step?.(0, 'committed')
         if (react) {
           recordHead()
-          this.#clockWindowStart = this.#rootBeforeSeq
+          round.clockAfterSeq = round.inputAfterSeq
         } else this.#notice = '已返回原提交结果，没有再次执行。'
       }
       for (const [index, text] of inputs.entries()) {
@@ -1550,7 +1524,7 @@ export class WorldHostCore implements HostRuntime {
         let outcome: InputOutcome
         onCommitted?.step?.(index, 'unknown')
         try {
-          outcome = await this.#commitInput(text, key, inActivity, playerTurnId)
+          outcome = await this.#commitInput(round, text, key, inActivity, playerTurnId)
         } catch (error: unknown) {
           const refused = error instanceof TypeError || error instanceof RangeError
           const actual = await this.#committedInput(key, text, inActivity, stepHead)
@@ -1572,7 +1546,7 @@ export class WorldHostCore implements HostRuntime {
         const afterSeq = stepHead
         onCommitted?.step?.(index, outcome.accepted ? 'committed' : 'rejected')
         recordHead()
-        if (outcome.accepted) this.#clockWindowStart = this.#rootBeforeSeq
+        if (outcome.accepted) round.clockAfterSeq = round.inputAfterSeq
         react ||= outcome.react
         if (outcome.react && this.#generated?.responders && text.startsWith('/act interact ')) {
           const id = JSON.parse(text.slice('/act interact '.length))?.definitionRef?.id
@@ -1587,15 +1561,16 @@ export class WorldHostCore implements HostRuntime {
         if (outcome.notice !== undefined) notices.push(outcome.notice)
         if (!outcome.accepted) break
       }
-      if (compositeStart !== undefined && !this.#gameplay.status) {
+      if (compositePending && !this.#gameplay.status) {
         // Without a status hook, world events and pacing must already see one turn.
-        await this.#recordCompositeTurn(compositeStart)
-        compositeStart = undefined
+        await this.#recordCompositeTurn(round)
+        compositePending = false
       }
-      this.#cycleSettlementEnabled = committed
+      if (committed) round.settlement = 'normal'
       if (react) {
         await this.#refresh()
         await this.#activateCharacters(
+          round,
           speechListeners.size
             ? { speechListeners: [...speechListeners] }
             : operationResponders.length
@@ -1605,17 +1580,17 @@ export class WorldHostCore implements HostRuntime {
                 : 'scene',
         )
       }
-      if (committed) this.#cyclePlayerTurn = true
+      if (committed) round.playerTurn = true
       if (notices.length) this.#notice = [...notices, this.#notice].filter(Boolean).join(' ')
     } catch (error: unknown) {
       failed = true
-      this.#executionControl?.observe('failed')
+      round.cycle.control.observe('failed')
       throw error
     } finally {
       try {
         await (failed ? this.#refresh().catch(() => {}) : this.#refresh())
       } finally {
-        await this.#endWork(compositeStart)
+        await this.#endWork(round, compositePending)
       }
     }
     return this.state()
@@ -1662,13 +1637,14 @@ export class WorldHostCore implements HostRuntime {
 
   /** Commits one input without letting anyone react. `accepted` is false when the world refused or never took it. */
   async #commitInput(
+    round: HostRound,
     text: string,
     key: string,
     inActivity: boolean,
     playerTurnId?: ReturnType<typeof hashWorldJson>,
   ): Promise<InputOutcome> {
     await this.#application.yieldWriter(this.#address)
-    const routed = await this.#executionCycle!.run(() =>
+    const routed = await round.cycle.run(() =>
       routeGameplayInput({
         gameplay: this.#gameplay,
         status: this.#roundStatus,
@@ -1677,7 +1653,7 @@ export class WorldHostCore implements HostRuntime {
         playerId: this.#playerId,
         manifest: this.#entities,
         publicationCharacters: this.#playSettings.publicationCharacters,
-        signal: this.#continuationController!.signal,
+        signal: round.signal,
         text,
         key,
         inActivity,
@@ -1688,7 +1664,7 @@ export class WorldHostCore implements HostRuntime {
     this.#phaseLabel = text.startsWith('/') ? '正在执行命令' : '正在提交发言'
     this.#lastPlayerIntent = text.startsWith('/') ? 'command' : 'natural-language'
     try {
-      const result = await this.#executionCycle!.run(() =>
+      const result = await round.cycle.run(() =>
         this.#application.submitText(this.#address, {
           text,
           idempotencyKey: key,
@@ -1739,20 +1715,21 @@ export class WorldHostCore implements HostRuntime {
     }
   }
 
-  #beginWork(signal?: AbortSignal, kind: 'interaction' | 'character' | 'maintenance' = 'interaction'): void {
+  #beginWork(kind: HostRoundKind = 'interaction', signal?: AbortSignal): HostRound {
     if (this.#busy || this.#closing) throw new HostBusyError('请等待当前行动完成。')
-    this.#allowInterruption = false
+    const round = new HostRound(this.#execution, kind, this.#playSettings, {
+      gameplay: this.#gameplay,
+      pacingEnabled: this.#pacingEnabled,
+      hasWakeRules: kind === 'interaction' && this.#worldEvents?.hasWakeRules === true,
+      executionBudget: this.#options.executionBudget,
+      signal,
+    })
+    this.#round = round
+    this.#occupyHost()
+    if (kind === 'idle') return round
     this.#autonomyCycle = undefined
-    this.#autonomyStartedAt = undefined
-    this.#absorbedOpportunities.clear()
-    this.#roundWarnings = []
-    this.#cyclePlayerTurn = false
-    this.#statusSettledBeforeReactions = false
     this.#statusRoundError = undefined
-    this.#retryClockOnly = false
     if (kind !== 'maintenance') this.#activityStepLimit = false
-    this.#clockWindowStart = undefined
-    this.#cycleSettlementEnabled = kind === 'character'
     const contacts = this.#habitContacts
     // Some roles can finish before an interrupted cycle skips settlement.
     if (contacts?.seen.size) {
@@ -1762,41 +1739,7 @@ export class WorldHostCore implements HostRuntime {
       }
       contacts.seen.clear()
     }
-    this.#abortedWork = undefined
-    const controller = (this.#continuationController = new AbortController())
-    this.#eventWakeWindow = kind === 'interaction' && this.#worldEvents?.hasWakeRules === true
-    const autonomous =
-      kind === 'interaction' && this.#gameplay.autonomy !== undefined && this.#playSettings.autonomyOpportunities > 0
-    this.#statusAutonomyWindow = autonomous && this.#gameplay.autonomy!.hasStatusTriggers
-    const activity = kind === 'interaction' && this.#gameplay.activity !== undefined
-    const pacing = kind === 'interaction' && this.#pacingEnabled && this.#gameplay.pacing?.needsReactionBudget
-    const configured =
-      kind === 'interaction'
-        ? {
-            maxActivations:
-              this.#playSettings.maximumNpcCalls +
-              (autonomous ? this.#playSettings.autonomyNpcCalls + this.#playSettings.autonomyReactionCalls : 0) +
-              (this.#eventWakeWindow ? eventWakeupsPerWindow : 0) +
-              (activity ? this.#playSettings.activityOpportunities : 0) +
-              (pacing ? this.#playSettings.maximumNpcCalls : 0),
-            deadlineMs:
-              (this.#playSettings.reactionDeadlineSeconds +
-                (autonomous ? this.#playSettings.autonomyDeadlineSeconds : 0) +
-                (this.#eventWakeWindow ? eventWakeupsPerWindow * this.#playSettings.activationTimeoutSeconds : 0) +
-                (activity ? this.#playSettings.activityDeadlineSeconds : 0) +
-                (pacing ? this.#playSettings.reactionDeadlineSeconds : 0)) *
-              1000,
-          }
-        : { maxActivations: 1, deadlineMs: this.#playSettings.activationTimeoutSeconds * 1000 }
-    const request = (this.#executionRequest = this.#execution.beginRequest({
-      budget: { ...configured, ...this.#options.executionBudget },
-      signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
-    }))
-    request.signal.addEventListener('abort', () => controller.abort(request.signal.reason), { once: true })
-    if (request.signal.aborted) controller.abort(request.signal.reason)
-    this.#executionCycle = request.openCycle()
-    this.#executionControl = this.#executionCycle.control
-    this.#occupyHost()
+    return round
   }
   #occupyHost(): void {
     this.#busy = true
@@ -1807,8 +1750,9 @@ export class WorldHostCore implements HostRuntime {
   }
   /** Group the actual player transactions while their request boundary is known.
    * Successful status hooks already record this round. They may fail or be absent. */
-  async #recordCompositeTurn(start: number): Promise<void> {
-    const cycleId = this.#executionCycle!.cycleId
+  async #recordCompositeTurn(round: HostRound): Promise<void> {
+    const start = round.inputAfterSeq
+    const cycleId = round.cycle.cycleId
     const address = this.#address
     const rows = this.#refreshStore.readEventsRange(address, start, this.#refreshStore.head(address).headSeq, [
       'action.resolved',
@@ -1847,49 +1791,48 @@ export class WorldHostCore implements HostRuntime {
     })
   }
 
-  async #endWork(compositeStart?: number): Promise<void> {
+  async #endWork(round: HostRound, compositePending = false): Promise<void> {
     try {
-      if (this.#savingNode) this.#executionControl?.observe('interrupted')
-      const cycle = this.#executionCycle
+      const { cycle } = round
+      if (round.kind === 'maintenance') cycle.control.observe('interrupted')
       const reflectionStart = this.#reflectionThrough
-      const habits = this.#cycleSettlementEnabled && !this.#activityStepLimit && this.#options.habitExecution
-      const statusAutonomyStart = this.#rootBeforeSeq
-      const statusAutonomy = this.#statusAutonomyWindow && (this.#cycleSettlementEnabled || this.#retryClockOnly)
-      const wakeEvents =
-        !this.#activityStepLimit && this.#eventWakeWindow && (this.#cycleSettlementEnabled || this.#retryClockOnly)
+      const settle = round.settlement === 'normal'
+      const habits = settle && !this.#activityStepLimit && this.#options.habitExecution
+      const statusAutonomy = round.statusAutonomyWindow && round.settlement !== 'none'
+      const wakeEvents = !this.#activityStepLimit && round.eventWakeWindow && round.settlement !== 'none'
       let wakeDelivery: Promise<void> | undefined
-      const settled = cycle?.completeScheduled(
+      const settled = cycle.completeScheduled(
         { scheduler: this.#scheduler, pluginId: this.#options.plugins.scheduler!.id, context: this.#schedulerContext },
         async (afterSeq, runRound) => {
           const priorNotice = this.#notice,
             priorAutonomy = this.#autonomyCycle
-          this.#rootBeforeSeq = afterSeq
-          await this.#activateCharacters('scene', undefined, undefined, runRound, true)
+          await this.#activateCharacters(round, 'scene', undefined, { afterSeq, runRound })
           // A resumed NPC can finish the enclosing scene too. Let each returned turn use the same cycle budget.
-          while (cycle.canSettle && !this.#closing && !this.#escaping && !this.#abortedWork) {
+          while (cycle.canSettle && !this.#closing && !this.#escaping && !round.interruption) {
             const resumed = await this.#gameplay.activity?.recoverNestedReturn(
               () => this.#application.yieldWriter(this.#address),
               cycle.cycleId,
             )
             if (!resumed) break
-            this.#rootBeforeSeq = resumed.afterSeq
-            await this.#activateCharacters('activity', undefined, undefined, runRound, true)
+            await this.#activateCharacters(round, 'activity', undefined, { afterSeq: resumed.afterSeq, runRound })
           }
+          if (this.#round !== round) return
           await this.#refresh()
+          if (this.#round !== round) return
           this.#notice = [...new Set([priorNotice, this.#notice].filter(Boolean))].join(' ')
           this.#autonomyCycle = priorAutonomy
         },
-        wakeEvents || statusAutonomy || habits || (reflectionStart !== undefined && this.#cycleSettlementEnabled)
+        wakeEvents || statusAutonomy || habits || (reflectionStart !== undefined && settle)
           ? async control => {
               if (wakeEvents) {
-                wakeDelivery = this.#deliverWorldEventWakes(control)
+                wakeDelivery = this.#deliverWorldEventWakes(round, control)
                 await wakeDelivery
               }
-              if (statusAutonomy) await this.#runStatusAutonomy(statusAutonomyStart, control)
+              if (statusAutonomy) await this.#runStatusAutonomy(round, control)
               if (habits && this.#runtimeCurrent() && !control.signal.aborted) {
                 const committed = await this.#application.settleHabits({
                   ...habits,
-                  ...(this.#habitContacts && { foreground: { ...this.#habitContacts, afterSeq: statusAutonomyStart } }),
+                  ...(this.#habitContacts && { foreground: { ...this.#habitContacts, afterSeq: round.inputAfterSeq } }),
                   evaluateHabit: this.#policies.evaluateHabit,
                   executionResult: characterExecutionResult,
                   address: this.#address,
@@ -1898,9 +1841,9 @@ export class WorldHostCore implements HostRuntime {
                   knownStatus: (events, id) => this.#gameplay.known(events, id),
                   externalOperation: id => this.#gameplay.modules?.has(id) ?? false,
                 })
-                if (committed) await this.#refresh()
+                if (committed && this.#round === round) await this.#refresh()
               }
-              if (reflectionStart === undefined || !this.#cycleSettlementEnabled) return
+              if (reflectionStart === undefined || !settle) return
               const through = await this.#application.settleReflections({
                 address: this.#address,
                 afterSeq: reflectionStart,
@@ -1908,9 +1851,7 @@ export class WorldHostCore implements HostRuntime {
                 automaticHabits: this.#options.habitExecution !== undefined,
                 pending: this.#pendingReflections,
                 lastAttempted: this.#lastReflectionAttempts,
-                remainingActivations: !this.#activityStepLimit
-                  ? (this.#executionRequest?.snapshot().remainingActivations ?? 0)
-                  : 0,
+                remainingActivations: this.#activityStepLimit ? 0 : cycle.request.snapshot().remainingActivations,
                 knownStatus: (events, id) => this.#gameplay.known(events, id),
                 ...(this.#worldEvents
                   ? { occurrences: through => this.#worldEvents!.reflectionOccurrences(through) }
@@ -1919,28 +1860,28 @@ export class WorldHostCore implements HostRuntime {
                 send: (id, call, signal, check) =>
                   dispatchGuard.run(check, () => this.#llm.send(id, call, { context: {} }, signal)),
               })
-              if (cycle === this.#executionCycle && !control.signal.aborted && this.#runtimeCurrent())
+              if (round === this.#round && !control.signal.aborted && this.#runtimeCurrent())
                 this.#reflectionThrough = through
             }
           : undefined,
       )
       // Drain any preempted claim before updating the view, even if its actor threw.
       const result = await settled
-        ?.finally(() => wakeDelivery)
+        .finally(() => wakeDelivery)
         .finally(async () => {
           if (this.#closing || this.#escaping || !this.#runtimeCurrent()) return
           // An earlier hook can commit even when a later one fails before the normal refresh.
           try {
-            if (compositeStart !== undefined) await this.#recordCompositeTurn(compositeStart)
+            if (compositePending) await this.#recordCompositeTurn(round)
           } finally {
             if (this.#debug.headSeq !== this.#refreshStore.head(this.#address).headSeq) await this.#refresh()
           }
         })
-      if (result?.status === 'failed' && !this.#error) {
+      if (result.status === 'failed' && !this.#error) {
         this.#error = true
         this.#notice = '本次执行周期失败；已提交事实保留，未完成的操作和后续处理已停止。'
       }
-      if (result?.failure) {
+      if (result.failure) {
         const failure = result.failure
         this.#error = true
         if (typeof failure === 'object') {
@@ -1954,16 +1895,14 @@ export class WorldHostCore implements HostRuntime {
         (await this.#gameplay.activity?.recoverNestedReturn(() => this.#application.yieldWriter(this.#address)))
       )
         await this.#refresh()
-      if (result) this.#lastExecutionResult = result
-      if (result)
-        this.#debug.execution = {
-          status: result.status,
-          calls: result.calls,
-          usage: result.usage,
-          ...this.#executionRequest?.snapshot(),
-        }
-      if (this.#roundWarnings.length)
-        this.#notice = [this.#notice, ...new Set(this.#roundWarnings)].filter(Boolean).join(' ')
+      this.#lastExecutionResult = result
+      this.#debug.execution = {
+        status: result.status,
+        calls: result.calls,
+        usage: result.usage,
+        ...cycle.request.snapshot(),
+      }
+      if (round.warnings.length) this.#notice = [this.#notice, ...new Set(round.warnings)].filter(Boolean).join(' ')
     } finally {
       try {
         this.#worldEvents?.flushLive()
@@ -1971,16 +1910,13 @@ export class WorldHostCore implements HostRuntime {
         this.#error = true
         this.#notice = '无法核实当前分支的世界事件记录，请检查存档。'
       }
-      this.#executionRequest?.close()
-      this.#executionRequest = undefined
-      this.#executionCycle = undefined
-      this.#executionControl = undefined
-      this.#continuationController = undefined
-      this.#allowInterruption = false
       this.#releaseHost()
     }
   }
   #releaseHost(): void {
+    // Board and observation writes take the host slot without a Core execution request.
+    this.#round?.cycle.request.close()
+    this.#round = undefined
     this.#busy = false
     this.#phaseLabel = this.#paused ? 'NPC 已暂停' : '可以输入'
     this.#finishWork?.()
@@ -1994,14 +1930,14 @@ export class WorldHostCore implements HostRuntime {
     return WorldStore.withEventReadCache(() => this.#activityAction(request, onCommitted))
   }
   async #activityAction(request: ActivityRequest, onCommitted?: PlayerInputProgress): Promise<HostState> {
-    if (this.#externalIdleAbort) await this.#preemptExternalIdle()
+    if (this.#idleRound) await this.#preemptExternalIdle()
     if (this.#busy || this.#escaping || this.#closing) throw new HostBusyError('请等待当前处理完成，或使用逃生按钮。')
     if (this.#paused) throw new TypeError('请先恢复 NPC，或使用逃生按钮。')
     if (!this.#gameplay.activity) throw new TypeError('本包没有安装游戏脚本。')
-    this.#beginWork()
+    const round = this.#beginWork()
     this.#error = false
     try {
-      this.#rootBeforeSeq = (await this.#application.head(this.#address)).headSeq
+      round.inputAfterSeq = (await this.#application.head(this.#address)).headSeq
       await this.#application.yieldWriter(this.#address)
       let index = 0
       onCommitted?.step?.(index, 'unknown')
@@ -2015,7 +1951,7 @@ export class WorldHostCore implements HostRuntime {
       } catch (error) {
         const updates = this.#refreshStore.readEventsRange(
           this.#address,
-          this.#rootBeforeSeq,
+          round.inputAfterSeq,
           this.#refreshStore.head(this.#address).headSeq,
           ['activity.updated'],
         )
@@ -2033,56 +1969,58 @@ export class WorldHostCore implements HostRuntime {
         }
         throw error
       }
-      const committed = (await this.#application.head(this.#address)).headSeq > this.#rootBeforeSeq
-      this.#cycleSettlementEnabled = changed && committed
-      this.#retryClockOnly = changed && !committed && request.operation === 'retry'
+      const committed = (await this.#application.head(this.#address)).headSeq > round.inputAfterSeq
+      if (changed && committed) round.settlement = 'normal'
+      else if (changed && request.operation === 'retry') round.settlement = 'retryClock'
       onCommitted?.step?.(index, 'committed')
       if (committed) onCommitted?.()
       this.#notice = changed ? '游戏操作已提交。' : '已返回原提交结果，没有再次执行。'
       if (changed) {
-        this.#clockWindowStart = this.#rootBeforeSeq
+        round.clockAfterSeq = round.inputAfterSeq
         // Show the operation's result before the next participant spends its model call.
         const store = new WorldStore(resolve(this.#dataDirectory, 'world.sqlite'))
         try {
-          await this.#projectCommitted(store)
+          await this.#projectCommitted(round, store)
         } finally {
           store.close()
         }
-        await this.#activateCharacters('activity')
-        if (committed) this.#cyclePlayerTurn = true
+        await this.#activateCharacters(round, 'activity')
+        if (committed) round.playerTurn = true
       }
     } catch (error) {
-      this.#executionControl?.observe('failed')
+      round.cycle.control.observe('failed')
       throw error
     } finally {
       try {
         await this.#refresh()
       } finally {
-        await this.#endWork()
+        await this.#endWork(round)
       }
     }
     return this.state()
   }
   /** A replay returns its durable receipt without running another hook or reaction. */
-  async #commitWait(transactionId: string): Promise<boolean> {
+  async #commitWait(round: HostRound, transactionId: string): Promise<boolean> {
     if (!this.#gameplay.status || this.#escaping || this.#closing) throw new HostBusyError('静观未开始。')
     await this.#application.yieldWriter(this.#address)
     const result = await this.#gameplay.status.endRound(
       resolve(this.#dataDirectory, 'world.sqlite'),
       this.#address,
-      this.#rootBeforeSeq,
+      round.inputAfterSeq,
       true,
       transactionId,
     )
     if (result.replayed) return false
     this.#statusRoundError = result.ok ? undefined : result.error
-    this.#statusSettledBeforeReactions = true
-    this.#cyclePlayerTurn = true
+    round.statusSettled = true
+    round.playerTurn = true
     if (!result.ok) throw new PluginFaultError(this.#options.plugins.status!.id, 'onCycleEnd', false)
     return true
   }
 
   #installCycleHooks(): void {
+    // Hooks live for the world lifetime. Only the matching request can supply settlement inputs.
+    const owner = (cycleId: string) => (this.#round?.cycle.cycleId === cycleId ? this.#round : undefined)
     const coreRead = <T>(work: () => T): T => hostCallback(this.#callbackErrors, work)
     const activities = this.#gameplay.activity
     if (activities?.hasNestedActivities)
@@ -2101,10 +2039,12 @@ export class WorldHostCore implements HostRuntime {
           pluginId: this.#options.plugins.activities!.id,
           hookId: 'nested-activity-entry',
           order: -12,
-          resolve: (snapshot, cycleId) =>
-            this.#cycleSettlementEnabled && this.#clockWindowStart !== undefined
-              ? coreRead(() => activities.prepareAutomaticEntry(snapshot, this.#clockWindowStart!, cycleId))
-              : undefined,
+          resolve: (snapshot, cycleId) => {
+            const round = owner(cycleId)
+            const start = round?.clockAfterSeq
+            if (round?.settlement !== 'normal' || start === undefined) return
+            return coreRead(() => activities.prepareAutomaticEntry(snapshot, start, cycleId))
+          },
         }),
       )
     if (this.#gameplay.status)
@@ -2114,18 +2054,19 @@ export class WorldHostCore implements HostRuntime {
           hookId: 'status-cycle',
           order: -20,
           resolve: (snapshot, cycleId) => {
-            if (!this.#cycleSettlementEnabled || this.#statusSettledBeforeReactions) return undefined
+            const round = owner(cycleId)
+            if (round?.settlement !== 'normal' || round.statusSettled) return
             const status = this.#gameplay.status!
             const truth = coreRead(() => status.truth(snapshot.events))
             const count = coreRead(() =>
-              playerRoundNumber(snapshot.events as readonly StoredWorldEvent[], this.#rootBeforeSeq, false),
+              playerRoundNumber(snapshot.events as readonly StoredWorldEvent[], round.inputAfterSeq, false),
             )
             return status.cycleEffects({
               events: snapshot.events,
               truth,
               ...count,
               cycleId,
-              playerTurn: this.#cyclePlayerTurn,
+              playerTurn: round.playerTurn,
             })
           },
         }),
@@ -2136,14 +2077,15 @@ export class WorldHostCore implements HostRuntime {
           pluginId: 'host-world-events',
           hookId: 'settle',
           order: -15,
-          resolveOnCallLimit: (snapshot, cycleId) =>
-            this.#clockWindowStart === undefined
-              ? undefined
-              : this.#worldEvents!.settleCurrentClock(snapshot, cycleId, this.#clockWindowStart),
-          resolve: (snapshot, cycleId) =>
-            this.#cycleSettlementEnabled || this.#retryClockOnly
-              ? this.#worldEvents!.settle(snapshot, cycleId, this.#rootBeforeSeq, this.#retryClockOnly)
-              : undefined,
+          resolveOnCallLimit: (snapshot, cycleId) => {
+            const start = owner(cycleId)?.clockAfterSeq
+            if (start !== undefined) return this.#worldEvents!.settleCurrentClock(snapshot, cycleId, start)
+          },
+          resolve: (snapshot, cycleId) => {
+            const round = owner(cycleId)
+            if (!round || round.settlement === 'none') return
+            return this.#worldEvents!.settle(snapshot, cycleId, round.inputAfterSeq, round.settlement === 'retryClock')
+          },
         }),
       )
     if (this.#gameplay.pacing || this.#gameplay.activity)
@@ -2153,15 +2095,17 @@ export class WorldHostCore implements HostRuntime {
           hookId: 'pacing-cycle',
           order: -10,
           resolve: (snapshot, cycleId) => {
-            if (!this.#cycleSettlementEnabled) return undefined
+            const round = owner(cycleId)
+            if (round?.settlement !== 'normal') return
             if (this.#gameplay.pacing && this.#pacingEnabled)
               return this.#gameplay.pacing.prepareCycle(
                 snapshot,
-                this.#rootBeforeSeq,
+                round.inputAfterSeq,
                 cycleId,
                 coreRead,
                 (kind, error) =>
                   this.#reportWakeupWarning(
+                    round,
                     isPluginFault(error)
                       ? error
                       : invalidPluginResult(
@@ -2187,6 +2131,7 @@ export class WorldHostCore implements HostRuntime {
             const ready =
               this.#gameplay.activity?.autoStartCandidates(scoped, error =>
                 this.#reportWakeupWarning(
+                  round,
                   isPluginFault(error)
                     ? error
                     : invalidPluginResult(
@@ -2215,8 +2160,8 @@ export class WorldHostCore implements HostRuntime {
     if (!this.supportsHistoryRestore()) throw new TypeError('当前宿主能力尚不支持外部状态配对保存。')
     if (this.#busy || this.#escaping || this.#closing || this.#paused)
       throw new HostBusyError('请等待当前行动完成并恢复 NPC 后保存节点。')
+    const round = this.#beginWork('maintenance')
     this.#savingNode = true
-    this.#beginWork(undefined, 'maintenance')
     try {
       this.#memory?.cancelBackground?.()
       await this.#memory?.waitForBackground?.()
@@ -2237,7 +2182,7 @@ export class WorldHostCore implements HostRuntime {
       )
     } finally {
       try {
-        await this.#endWork()
+        await this.#endWork(round)
       } finally {
         this.#savingNode = false
       }
@@ -2278,7 +2223,7 @@ export class WorldHostCore implements HostRuntime {
     beforeCommit?: () => void,
     onCommitted?: PlayerInputProgress,
   ) {
-    if (this.#externalIdleAbort) await this.#preemptExternalIdle()
+    if (this.#idleRound) await this.#preemptExternalIdle()
     if (this.#busy || this.#closing || this.#paused || this.#savingNode || this.#escaping)
       throw new HostBusyError('请等待当前行动完成。')
     if (!this.#worldEvents || this.#gameplay.activity?.current()?.game.active)
@@ -2399,7 +2344,7 @@ export class WorldHostCore implements HostRuntime {
   holdCognition(): void {
     clearTimeout(this.#prepareTimer)
     this.#roundHolds++
-    this.#externalIdleAbort?.abort()
+    this.#idleRound?.abort()
     try {
       this.#memory?.holdInstallation?.()
     } catch (error) {
@@ -2451,9 +2396,8 @@ export class WorldHostCore implements HostRuntime {
   abortWork(nextPlayerInput = false): void {
     if (nextPlayerInput) this.#offscene.interrupt()
     else this.#offscene.clear()
-    this.#abortedWork = nextPlayerInput ? 'nextInput' : 'stop'
     this.#capabilities?.cancelPending()
-    this.#continuationController?.abort()
+    this.#round?.abort(nextPlayerInput ? 'nextInput' : 'stop')
   }
   /** Debounce consecutive inputs. No player work, lease or selection is reserved by precomputation. */
   prepareNextRound(): void {
@@ -2469,7 +2413,6 @@ export class WorldHostCore implements HostRuntime {
         this.#escaping ||
         this.#savingNode ||
         this.#roundHolds ||
-        this.#externalIdleAbort ||
         this.#preparing
       )
         return
@@ -2493,7 +2436,7 @@ export class WorldHostCore implements HostRuntime {
   async settleRound(): Promise<ReturnType<typeof assertSettled>>
   async settleRound(snapshotTarget?: string) {
     // TailRoundRuntime reserves player work before entering #turn. Let idle teardown drain here too.
-    if (this.#externalIdleAbort) await this.#preemptExternalIdle()
+    if (this.#idleRound) await this.#preemptExternalIdle()
     clearTimeout(this.#prepareTimer)
     if (this.#preparing) await this.#preparing
     this.#requireRoundIdle()
@@ -2552,9 +2495,8 @@ export class WorldHostCore implements HostRuntime {
     // Set the override before awaiting anything. Late model outputs are cancelled,
     // and the host waits for the in-flight writer to release its lease.
     this.#offscene.clear()
-    this.#externalIdleAbort?.abort()
     this.#capabilities?.cancelPending()
-    this.#continuationController?.abort()
+    this.#round?.abort()
     this.#escaping = (async () => {
       await this.#workDone
       await this.#application.yieldWriter(this.#address)
@@ -2635,9 +2577,8 @@ export class WorldHostCore implements HostRuntime {
   async pause(): Promise<HostState> {
     this.#paused = true
     this.#offscene.clear()
-    this.#externalIdleAbort?.abort()
     this.#capabilities?.cancelPending()
-    this.#continuationController?.abort()
+    this.#round?.abort()
     this.#notice = 'NPC 已暂停：暂停期间的输入不会推进世界。'
     return this.state()
   }
@@ -2664,14 +2605,14 @@ export class WorldHostCore implements HostRuntime {
     this.#tailCache?.close()
     this.#tailCache = undefined
     clearTimeout(this.#externalIdleTimer)
-    this.#externalIdleAbort?.abort()
+    this.#idleRound?.abort()
     // A board write is local and has no execution cycle to abort. Drain it before disposing the store.
-    if (this.#busy && !this.#executionCycle) await this.#workDone
+    if (this.#busy && !this.#round) await this.#workDone
     this.#pluginsReady = false
     this.#inspector.configure(false)
     const scope = this.#scope
     const closingScope = scope?.close()
-    this.#continuationController?.abort()
+    this.#round?.abort()
     this.#capabilities?.cancelPending()
     if (scope) await waitForWorkOrAbort(this.#workDone, scope.signal)
 
@@ -2702,74 +2643,71 @@ export class WorldHostCore implements HostRuntime {
     return this.#coreRegistry
   }
 
-  #reportWakeupWarning(fault: { readonly pluginId: string; readonly message: string }): void {
+  #reportWakeupWarning(round: HostRound, fault: { readonly pluginId: string; readonly message: string }): void {
     console.error(`[插件 ${fault.pluginId}] ${fault.message}`)
-    this.#roundWarnings.push(`插件 ${fault.pluginId} 本次未能提供额外处理机会，其他处理继续。`)
+    round.warnings.push(`插件 ${fault.pluginId} 本次未能提供额外处理机会，其他处理继续。`)
   }
 
-  #dueCandidates(store: WorldStore): AutonomousRole[] {
+  #dueCandidates(round: HostRound, store: WorldStore): AutonomousRole[] {
     try {
       return (
         this.#gameplay.autonomy?.due(
           store,
           this.#address,
           this.#playerId,
-          this.#rootBeforeSeq,
+          round.inputAfterSeq,
           store.head(this.#address).headSeq,
           id => this.#offscene.pending(id) && this.#scene?.present.some(person => person === id) === false,
         ) ?? []
       )
     } catch (error) {
       if (!isPluginFault(error)) throw error
-      this.#reportWakeupWarning(error)
+      this.#reportWakeupWarning(round, error)
       return []
     }
   }
 
   async #activateCharacters(
+    round: HostRound,
     source: 'scene' | 'activity' | ScopedReactions = 'scene',
     requestedCharacter?: CharacterId,
-    requestSignal?: AbortSignal,
-    runRound: ExecutionRoundRunner = round => this.#scheduleRound(round),
-    settlementReactions = false,
+    followUp?: { afterSeq: number; runRound: ExecutionRoundRunner },
   ): Promise<CharacterTurnResult | undefined> {
     await this.#application.yieldWriter(this.#address)
-    if (this.#escaping || this.#closing || this.#abortedWork || this.#activityStepLimit) return
+    if (this.#escaping || this.#closing || this.#round !== round || round.interruption || this.#activityStepLimit)
+      return
     const path = resolve(this.#dataDirectory, 'world.sqlite')
-    const request = this.#executionRequest,
-      controller = this.#continuationController
-    if (!request || !controller) throw new Error('missing execution request')
+    const { cycle, signal } = round
+    const afterSeq = followUp?.afterSeq ?? round.inputAfterSeq
+    const runRound: ExecutionRoundRunner = followUp?.runRound ?? (input => this.#scheduleRound(cycle.control, input))
     const catalog = this.#gameplay.activity
-    const clockWindowStart = this.#cycleSettlementEnabled ? this.#clockWindowStart : undefined
-    const entryAfterSeq = settlementReactions && catalog?.hasAutomaticSteps ? this.#rootBeforeSeq : clockWindowStart
+    const clockWindowStart = round.settlement === 'normal' ? round.clockAfterSeq : undefined
+    const entryAfterSeq = followUp && catalog?.hasAutomaticSteps ? afterSeq : clockWindowStart
     const yieldWriter = () => this.#application.yieldWriter(this.#address)
     const advanceActivity = async (afterSeq: number | undefined, signal: AbortSignal) => {
-      const result = await catalog?.advanceBeforeReactions(afterSeq, this.#executionCycle!.cycleId, signal, yieldWriter)
-      if (result === 'limit') {
+      const result = await catalog?.advanceBeforeReactions(afterSeq, cycle.cycleId, signal, yieldWriter)
+      if (result === 'limit' && this.#round === round) {
         this.#activityStepLimit = true
         this.#notice = '日程已推进一段。选择「继续日程」从当前进度继续。'
       }
       return result ?? 'waiting'
     }
     if (!requestedCharacter && !this.#paused) {
-      await advanceActivity(
-        settlementReactions && !catalog?.hasAutomaticSteps ? undefined : entryAfterSeq,
-        request.signal,
-      )
+      await advanceActivity(followUp && !catalog?.hasAutomaticSteps ? undefined : entryAfterSeq, signal)
       if (this.#activityStepLimit) return
     }
     return this.#application.withExecutionResources(
-      { scope: this.#scope, address: this.#address, signal: request.signal },
+      { scope: this.#scope, address: this.#address, signal },
       async ({ store, createTurn: bindTurn }) => {
         try {
           if (this.#paused) return
-          const createTurn = this.#turnFactory(path, store, bindTurn)
+          const createTurn = this.#turnFactory(round, path, store, bindTurn)
           const turn = createTurn()
           if (requestedCharacter)
-            return await this.#executionControl!.activate(requestedCharacter, (signal, onProgress) =>
+            return await cycle.control.activate(requestedCharacter, (signal, onProgress) =>
               this.#track(turn).run(requestedCharacter, {
                 onProgress,
-                signal: requestSignal ? AbortSignal.any([requestSignal, controller.signal]) : signal,
+                signal,
                 maxCalls: 2,
                 maxModelCalls: this.#playSettings.maximumNpcCalls,
               }),
@@ -2777,12 +2715,10 @@ export class WorldHostCore implements HostRuntime {
           this.#phaseLabel = '角色正在处理场景与行动结果'
           const scheduledActivity = catalog?.current()
           const newActivity = Boolean(
-            settlementReactions &&
+            followUp &&
               scheduledActivity?.game.active &&
               store
-                .readEventsRange(this.#address, this.#rootBeforeSeq, store.head(this.#address).headSeq, [
-                  'activity.updated',
-                ])
+                .readEventsRange(this.#address, afterSeq, store.head(this.#address).headSeq, ['activity.updated'])
                 .some(event => {
                   const data = event.data as WorldJsonObject,
                     source = data.source as WorldJsonObject | undefined
@@ -2790,7 +2726,7 @@ export class WorldHostCore implements HostRuntime {
                     (data.operation === 'start' || data.operation === 'resume') &&
                     (data.state as WorldJsonObject | undefined)?.id === scheduledActivity.id &&
                     source?.kind === 'cycle' &&
-                    source.cycleId === this.#executionCycle?.cycleId
+                    source.cycleId === cycle.cycleId
                   )
                 }),
           )
@@ -2805,7 +2741,7 @@ export class WorldHostCore implements HostRuntime {
               : {}),
             settings: this.#playSettings,
             address: this.#address,
-            signal: controller.signal,
+            signal,
             store,
             turn: {
               run: (id, options) => {
@@ -2816,14 +2752,14 @@ export class WorldHostCore implements HostRuntime {
             world: this.#worldReader(),
             resultUnknown: () => false,
           })
-          if (activity && (!settlementReactions || newActivity)) {
+          if (activity && (!followUp || newActivity)) {
             const result = await runRound(activity)
-            if (this.#activityStepLimit) return
+            if (this.#round !== round || this.#activityStepLimit) return
             activityNotice(this.#roundStatus, result)
             if (
               activityTurns === 0 &&
               activity.activity?.next() !== undefined &&
-              !controller.signal.aborted &&
+              !signal.aborted &&
               !['plugin_failed', 'plugin_invalid', 'interrupted', 'result_unknown'].includes(result.terminalReason)
             ) {
               this.#notice = '当前调度器本次未安排活动角色处理，活动停留在当前轮次；可再次请求处理或更换调度器。'
@@ -2833,41 +2769,51 @@ export class WorldHostCore implements HostRuntime {
           }
           const active = catalog?.current()
           const due =
-            settlementReactions || this.#playSettings.autonomyOpportunities === 0
+            followUp || this.#playSettings.autonomyOpportunities === 0
               ? []
-              : this.#dueCandidates(store).filter(
+              : this.#dueCandidates(round, store).filter(
                   role => !active?.game.active || !active.participants.includes(role.characterId),
                 )
-          this.#allowInterruption =
+          round.interruptible =
             !this.#gameplay.activity?.current()?.game.active && !due.some(role => role.waitForDecision)
-          const extraWakeups = settlementReactions ? [] : [...this.#execution.wakeupSources()]
-          if (!settlementReactions && this.#attention && this.#cycleSettlementEnabled) {
+          const extraWakeups = followUp ? [] : [...this.#execution.wakeupSources()]
+          if (!followUp && this.#attention && round.settlement === 'normal') {
             const attention = await this.#application.settleAttention({
               address: this.#address,
-              signal: AbortSignal.any([controller.signal, request.signal, this.#scope.signal]),
+              signal,
               characterIds: this.#characterIds.filter(id => !active?.game.active || !active.participants.includes(id)),
               evaluate: this.#attention.evaluate,
             })
             if (attention) extraWakeups.push(attention.source)
           }
-          if (source !== 'scene' || (!settlementReactions && due.length > 0 && this.#onlyPassiveResults(store))) {
+          if (source !== 'scene' || (!followUp && due.length > 0 && this.#onlyPassiveResults(store, afterSeq))) {
             const counts = new Map<CharacterId, number>()
             const beforeReactions = store.head(this.#address).headSeq
             if (typeof source === 'object' && !activity) {
               if (!('speechListeners' in source) || active?.game.active) {
-                const replies = await this.#runSceneReactions(store, turn, [], [], active, runRound, source)
-                this.#recordAbsorption(due, replies)
+                const replies = await this.#runSceneReactions(
+                  round,
+                  afterSeq,
+                  store,
+                  turn,
+                  [],
+                  [],
+                  active,
+                  runRound,
+                  source,
+                )
+                round.recordAbsorption(due, replies)
                 for (const { characterId } of replies) counts.set(characterId, (counts.get(characterId) ?? 0) + 1)
               }
             }
             const beforeAutonomy = store.head(this.#address).headSeq
-            await this.#autonomousRound(store, createTurn, due, extraWakeups, counts, runRound)
+            await this.#autonomousRound(round, store, createTurn, due, extraWakeups, counts, runRound)
             // A scene NPC can change facts used by the foreground activity's automatic steps.
             if (
               active?.game.active &&
               catalog?.hasAutomaticSteps &&
               !this.#paused &&
-              !controller.signal.aborted &&
+              !signal.aborted &&
               store.head(this.#address).headSeq > beforeReactions
             ) {
               const sceneInteraction =
@@ -2879,22 +2825,25 @@ export class WorldHostCore implements HostRuntime {
                     const result = event.data as WorldJsonObject
                     return result.sourceRole === 'agent' && result.actionType === 'interact' && result.accepted === true
                   })
-              const afterSeq = sceneInteraction ? beforeReactions : beforeAutonomy
-              if (store.head(this.#address).headSeq > afterSeq) await advanceActivity(afterSeq, controller.signal)
+              const changedAfter = sceneInteraction ? beforeReactions : beforeAutonomy
+              if (store.head(this.#address).headSeq > changedAfter) await advanceActivity(changedAfter, signal)
             }
             return
           }
           await this.#runSceneReactions(
+            round,
+            afterSeq,
             store,
             turn,
             due,
             extraWakeups,
-            settlementReactions && !newActivity ? undefined : active,
+            followUp && !newActivity ? undefined : active,
             runRound,
           )
         } finally {
-          this.#allowInterruption = false
-          if (!this.#paused && !this.#escaping) withoutExecutionObservation(() => this.#memory?.startPending?.())
+          round.interruptible = false
+          if (this.#round === round && !this.#paused && !this.#escaping)
+            withoutExecutionObservation(() => this.#memory?.startPending?.())
         }
       },
     )
@@ -2902,8 +2851,8 @@ export class WorldHostCore implements HostRuntime {
 
   // With only passive results there is no scene wave. Give the author's due roles their
   // ordinary opportunity round, including its original order and per-role reservation.
-  #onlyPassiveResults(store: WorldStore): boolean {
-    const rows = store.readEventsRange(this.#address, this.#rootBeforeSeq, store.head(this.#address).headSeq, [
+  #onlyPassiveResults(store: WorldStore, afterSeq: number): boolean {
+    const rows = store.readEventsRange(this.#address, afterSeq, store.head(this.#address).headSeq, [
       'observation.upsert',
     ])
     if (!rows.length) return false
@@ -2987,7 +2936,7 @@ export class WorldHostCore implements HostRuntime {
 
   /** A separate bounded allowance in the same execution cycle. Pending promises come only
    * from committed facts on the selected branch, including a previous incomplete settlement. */
-  async #deliverWorldEventWakes(control: ExecutionCycleControl): Promise<void> {
+  async #deliverWorldEventWakes(round: HostRound, control: ExecutionCycleControl): Promise<void> {
     if (this.#activityStepLimit) return
     const service = this.#worldEvents!
     const pending = service.pendingWakes()
@@ -2996,7 +2945,7 @@ export class WorldHostCore implements HostRuntime {
     await this.#application.withExecutionResources(
       { scope: this.#scope, address: this.#address, signal: control.signal },
       async ({ store, createTurn }) => {
-        const turn = this.#turnFactory(path, store, createTurn)
+        const turn = this.#turnFactory(round, path, store, createTurn)
         let reserved = 0
         for (const wake of pending) {
           if (reserved >= eventWakeupsPerWindow || control.signal.aborted) break
@@ -3021,11 +2970,12 @@ export class WorldHostCore implements HostRuntime {
 
   /** Every opportunity uses the same rules, context projection and bound CharacterTurn. */
   #turnFactory(
+    round: HostRound,
     path: string,
     store: WorldStore,
     bindTurn: WorldExecutionResources['createTurn'],
-    idle = false,
   ): () => CharacterTurn {
+    const idle = round.kind === 'idle'
     const contextWindow = this.#decisions.find(decision => decision.shortTermAfterSeq)?.shortTermAfterSeq
     const mergedQueries = (() => {
       const defaults = createCharacterRecallQueries(store, this.#address)
@@ -3071,7 +3021,7 @@ export class WorldHostCore implements HostRuntime {
         activationTimeoutMs: this.#playSettings.activationTimeoutSeconds * 1000,
         rulebooks: base,
         decide: (request, signal, reserveFormatRetry, beforeModelCall, checkPrepared, authorizedView) =>
-          this.#decide(request, signal, reserveFormatRetry, beforeModelCall, checkPrepared, authorizedView),
+          this.#decide(round, request, signal, reserveFormatRetry, beforeModelCall, checkPrepared, authorizedView),
         propagateDecisionError: error => !isPluginFault(error) && this.#callbackErrors.has(error),
         onTrace: (kind, characterId, decisionId, data) => {
           if (this.#inspector.enabled) this.#records.trace(kind, characterId, decisionId, data)
@@ -3087,7 +3037,7 @@ export class WorldHostCore implements HostRuntime {
           !this.#gameplay.activity?.current()?.game.active &&
           !this.#serialDecisions,
         onCommitted: async () => {
-          await this.#projectCommitted(store)
+          await this.#projectCommitted(round, store)
         },
         allowUnrelatedCommits: dynamic,
         ...(local
@@ -3117,6 +3067,8 @@ export class WorldHostCore implements HostRuntime {
 
   /** One bounded wave cycle for everyone who observed the committed input, then any autonomy left due. */
   async #runSceneReactions(
+    round: HostRound,
+    afterSeq: number,
     store: WorldStore,
     turn: CharacterTurn,
     due: AutonomousRole[],
@@ -3127,7 +3079,6 @@ export class WorldHostCore implements HostRuntime {
   ) {
     const listeners = scope && 'speechListeners' in scope ? scope.speechListeners : undefined
     let eligible = listeners
-    const controller = this.#continuationController!
     const dynamic =
       !this.#options.serialScheduling && !this.#gameplay.activity?.current()?.game.active && !this.#serialDecisions
     const wakeupSources: WakeupSource[] = [
@@ -3148,19 +3099,19 @@ export class WorldHostCore implements HostRuntime {
           if (!eligible?.includes(id)) throw new TypeError('这名角色不在本次交互的回应范围内')
         },
       }),
-      afterSeq: this.#rootBeforeSeq,
+      afterSeq,
       ...(this.#habitContacts && { contacts: this.#habitContacts }),
       characterIds: this.#characterIds.filter(id =>
         listeners ? listeners.includes(id) : !active?.game.active || !active.participants.includes(id),
       ),
-      signal: controller.signal,
+      signal: round.signal,
       presentCharacterIds: () => this.#scene?.present ?? [],
       allowConcurrent: dynamic,
       locationId: (id: CharacterId) => currentLocation(store.readEvents(this.#address), id) ?? null,
       ...(wakeupSources.length > 0
         ? {
             wakeupSources,
-            onWakeupWarning: fault => this.#reportWakeupWarning(fault),
+            onWakeupWarning: fault => this.#reportWakeupWarning(round, fault),
             isCoreError: error => this.#callbackErrors.has(error),
             opportunityLimits: {
               staged: this.#options.stagedAutonomy === true,
@@ -3178,7 +3129,7 @@ export class WorldHostCore implements HostRuntime {
       limits: this.#tuning,
       world: this.#worldReader(),
     })
-    let round = scene
+    let scheduled = scene
     if (scope && 'operationResponders' in scope) {
       // Only the operation's own observations are scoped. A separate line in either
       // order still reaches its actual listeners, and later reactions keep their own audience.
@@ -3195,14 +3146,15 @@ export class WorldHostCore implements HostRuntime {
       const characterIds = scene.characterIds.filter(id => seen.has(id))
       if (!characterIds.length) return []
       eligible = characterIds
-      round = { ...scene, characterIds, observationsSince }
+      scheduled = { ...scene, characterIds, observationsSince }
     }
-    const { autonomy, ...cycle } = await runRound(round)
-    this.#recordAbsorption(due, cycle.activations)
+    const { autonomy, ...cycle } = await runRound(scheduled)
+    if (this.#round !== round) return []
+    round.recordAbsorption(due, cycle.activations)
     this.#activationCycle = cycle
     this.#autonomyCycle = autonomy
-    if (autonomy?.autonomousCalls) this.#autonomyStartedAt ??= started
-    if (!this.#superseded(cycle.terminalReason)) {
+    if (autonomy?.autonomousCalls) round.autonomyStartedAt ??= started
+    if (!this.#superseded(round, cycle.terminalReason)) {
       reactionNotice(this.#roundStatus, cycle, this.#roleCalls, this.#pluginFailures)
       if (autonomy) autonomyNotice(this.#roundStatus, autonomy.terminalReason)
     }
@@ -3211,8 +3163,8 @@ export class WorldHostCore implements HostRuntime {
 
   // Preserve the interruption in execution diagnostics, but a new player input
   // is an ordinary transition. Keep real failures and deadline errors visible.
-  #superseded(reason: string): boolean {
-    if (reason !== 'interrupted' || this.#abortedWork !== 'nextInput') return false
+  #superseded(round: HostRound, reason: string): boolean {
+    if (reason !== 'interrupted' || round.interruption !== 'nextInput') return false
     if (!this.#error) this.#notice = '已收到新输入，本轮已提交的行动和对白保留。'
     return true
   }
@@ -3440,7 +3392,7 @@ export class WorldHostCore implements HostRuntime {
       this.#reportPlugin,
       this.#memoryIsCore
         ? () =>
-            this.#roundWarnings.push(
+            this.#round?.warnings.push(
               '本轮长期记忆召回超时或服务中断，角色将根据近期经历继续。若反复出现，请重启游戏或在设置中开启轻量模式。',
             )
         : undefined,
@@ -3484,39 +3436,24 @@ export class WorldHostCore implements HostRuntime {
     return createWorldReader(resolve(this.#dataDirectory, 'world.sqlite'), this.#address)
   }
 
-  async #scheduleRound(round: ExecutionSchedulerRound): Promise<SchedulerResult> {
-    if (!this.#executionControl) throw new Error('scheduler requires an execution request')
+  async #scheduleRound(control: ExecutionCycleControl, round: ExecutionSchedulerRound): Promise<SchedulerResult> {
     return executeSchedulerRound({
       round,
-      control: this.#executionControl,
+      control,
       scheduler: this.#scheduler,
       pluginId: this.#options.plugins.scheduler!.id,
       context: this.#schedulerContext,
     })
   }
 
-  // Ordinary replies consume nominations in both scheduler modes, but are absent from
-  // autonomy.activations. Carry only opportunities that were already due into the late window.
-  #recordAbsorption(due: readonly AutonomousRole[], replies: SchedulerResult['activations']): void {
-    if (!this.#statusAutonomyWindow || !due.length || !replies.length) return
-    const offered = new Map(
-      due.map(role => [role.characterId, Math.min(role.opportunities, this.#playSettings.autonomyOpportunities)]),
-    )
-    for (const { characterId, result } of replies) {
-      if (result.status === 'inactive' || result.status === 'stale') continue
-      const used = this.#absorbedOpportunities.get(characterId) ?? 0
-      if (used < (offered.get(characterId) ?? 0)) this.#absorbedOpportunities.set(characterId, used + 1)
-    }
-  }
-
-  async #runStatusAutonomy(afterSeq: number, control: ExecutionCycleControl): Promise<void> {
+  async #runStatusAutonomy(round: HostRound, control: ExecutionCycleControl): Promise<void> {
     const autonomy = this.#gameplay.autonomy
     if (
       (!this.#gameplay.status && !this.#gameplay.native) ||
       !autonomy ||
       this.#paused ||
       this.#activityStepLimit ||
-      this.#abortedWork ||
+      round.interruption ||
       control.signal.aborted
     )
       return
@@ -3526,11 +3463,11 @@ export class WorldHostCore implements HostRuntime {
     const settings = this.#playSettings
     const remaining = settings.autonomyNpcCalls - usedCalls
     const remainingSeconds =
-      this.#autonomyStartedAt === undefined
+      round.autonomyStartedAt === undefined
         ? settings.autonomyDeadlineSeconds
-        : Math.floor(settings.autonomyDeadlineSeconds - (performance.now() - this.#autonomyStartedAt) / 1000)
+        : Math.floor(settings.autonomyDeadlineSeconds - (performance.now() - round.autonomyStartedAt) / 1000)
     if (remaining < 2 || remainingSeconds < 1) return
-    const counts = new Map(this.#absorbedOpportunities)
+    const counts = new Map(round.absorbedOpportunities)
     const previous = (prior?.activations ?? []) as SchedulerResult['activations']
     for (const activation of previous)
       if (activation.result.calls > 0) counts.set(activation.characterId, (counts.get(activation.characterId) ?? 0) + 1)
@@ -3541,28 +3478,22 @@ export class WorldHostCore implements HostRuntime {
       async ({ store, createTurn }) => {
         let due: AutonomousRole[]
         try {
-          due = autonomy.dueForStatus(store, this.#address, afterSeq, this.#gameplay)
+          due = autonomy.dueForStatus(store, this.#address, round.inputAfterSeq, this.#gameplay)
         } catch (error) {
           if (!isPluginFault(error)) throw error
-          this.#reportWakeupWarning(error)
+          this.#reportWakeupWarning(round, error)
           return
         }
         if (!due.length) return
-        const bindTurn = this.#turnFactory(resolve(this.#dataDirectory, 'world.sqlite'), store, createTurn)
+        const bindTurn = this.#turnFactory(round, resolve(this.#dataDirectory, 'world.sqlite'), store, createTurn)
         await this.#autonomousRound(
+          round,
           store,
           bindTurn,
           due,
           [],
           counts,
-          round =>
-            executeSchedulerRound({
-              round,
-              control,
-              scheduler: this.#scheduler,
-              pluginId: this.#options.plugins.scheduler!.id,
-              context: this.#schedulerContext,
-            }),
+          input => this.#scheduleRound(control, input),
           {
             ...settings,
             autonomyNpcCalls: remaining,
@@ -3570,8 +3501,8 @@ export class WorldHostCore implements HostRuntime {
             autonomyReactionCalls: reactionCalls,
             autonomyDeadlineSeconds: remainingSeconds,
           },
-          afterSeq,
         )
+        if (this.#round !== round) return
         const latest = this.#autonomyCycle
         if (prior && latest && latest !== prior)
           this.#autonomyCycle = {
@@ -3586,6 +3517,7 @@ export class WorldHostCore implements HostRuntime {
 
   /** Each due character's own opportunities, then what the round left for the player to read. */
   async #autonomousRound(
+    round: HostRound,
     store: WorldStore,
     createTurn: () => CharacterTurn,
     due: AutonomousRole[],
@@ -3593,35 +3525,34 @@ export class WorldHostCore implements HostRuntime {
     counts: Map<CharacterId, number>,
     runRound: ExecutionRoundRunner,
     settings = this.#playSettings,
-    afterSeq = this.#rootBeforeSeq,
   ): Promise<void> {
-    if ((!due.length && !extraWakeups.length) || this.#paused || this.#abortedWork || !this.#continuationController)
-      return
-    this.#autonomyStartedAt ??= performance.now()
+    if ((!due.length && !extraWakeups.length) || this.#paused || round.interruption || this.#round !== round) return
+    round.autonomyStartedAt ??= performance.now()
     const active = this.#gameplay.activity?.current()
     const result = await runRound(
       createAutonomyRound({
         settings,
         address: this.#address,
-        signal: this.#continuationController.signal,
+        signal: round.signal,
         store,
         world: this.#worldReader(),
         turn: this.#track(createTurn()),
         due,
         ...(this.#options.plugins.autonomy ? { autonomySourceId: this.#options.plugins.autonomy.id } : {}),
         extraWakeupSources: extraWakeups,
-        onWakeupWarning: fault => this.#reportWakeupWarning(fault),
+        onWakeupWarning: fault => this.#reportWakeupWarning(round, fault),
         isCoreError: error => this.#callbackErrors.has(error),
         counts,
-        rootBeforeSeq: afterSeq,
+        rootBeforeSeq: round.inputAfterSeq,
         characterIds: this.#characterIds,
         activeParticipants: active?.game.active ? active.participants : [],
         allowConcurrent: !this.#options.serialScheduling && !active?.game.active && !this.#serialDecisions,
         recipients: () => this.#scene?.present ?? [],
       }),
     )
+    if (this.#round !== round) return
     this.#autonomyCycle = result.autonomy ?? { ...result }
-    if (!this.#superseded(result.terminalReason)) autonomyNotice(this.#roundStatus, result.terminalReason)
+    if (!this.#superseded(round, result.terminalReason)) autonomyNotice(this.#roundStatus, result.terminalReason)
   }
 
   /** What the player can see of the items now, as a character would: in hand, on the ground here, or in the
@@ -3703,7 +3634,8 @@ export class WorldHostCore implements HostRuntime {
   }
 
   /** The active NPC owns the writer lease. Project its committed prefix without remounting the app. */
-  async #projectCommitted(store: WorldStore): Promise<void> {
+  async #projectCommitted(round: HostRound, store: WorldStore): Promise<void> {
+    if (this.#round !== round) return
     const head = store.head(this.#address)
     const events = store.readEventPrefix(this.#address, head.headSeq)
     const builder = new CharacterViewBuilder(store)
@@ -3716,7 +3648,9 @@ export class WorldHostCore implements HostRuntime {
       events,
       head.headSeq,
     )
-    this.#projectPlayerReadout(this.#llm.display ? await this.#llm.display(view) : view, events, scene.observerIds)
+    const displayView = this.#llm.display ? await this.#llm.display(view) : view
+    if (this.#round !== round) return
+    this.#projectPlayerReadout(displayView, events, scene.observerIds)
     if (this.#gameplay.activity)
       this.#projectActivity(
         activityWorldFromEvents(
@@ -3746,6 +3680,7 @@ export class WorldHostCore implements HostRuntime {
   }
 
   async #refresh(): Promise<void> {
+    const owner = this.#round
     const [view, head] = await Promise.all([
       this.#llm.display
         ? this.#application.characterViewForPrincipal(this.#address, this.#principalId, this.#playerId)
@@ -3753,12 +3688,15 @@ export class WorldHostCore implements HostRuntime {
       this.#application.head(this.#address),
     ])
     const displayView = this.#llm.display ? await this.#llm.display(view) : view
-    this.#availableActions = await this.#application.playerAffordancesForPrincipal(
+    const availableActions = await this.#application.playerAffordancesForPrincipal(
       this.#address,
       this.#principalId,
       this.#playerId,
       view.asOfWorldSeq,
     )
+    // A cancelled follow-up can finish its async reads after the next round has already published.
+    if (this.#round !== owner) return
+    this.#availableActions = availableActions
 
     const worldPath = resolve(this.#dataDirectory, 'world.sqlite')
     const world = this.#refreshStore,
@@ -3812,6 +3750,10 @@ export class WorldHostCore implements HostRuntime {
       )
     }
     this.#debug = {
+      // A projection refresh for external intake or idle delivery has no new foreground result.
+      ...((!this.#round || this.#idleRound) && this.#debug.execution !== undefined
+        ? { execution: this.#debug.execution }
+        : {}),
       headSeq: head.headSeq,
       tick: head.tick,
       worldVersion: this.#worldVersion,

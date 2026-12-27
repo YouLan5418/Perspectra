@@ -25,7 +25,13 @@ import { playSettings } from '../../apps/host/src/play-settings.ts'
 import { parseEventBook } from '@perspectra/sdk'
 import type { StoredWorldEvent } from '@perspectra/sdk/contracts'
 import { WorldEventRuntime } from '../../apps/host/src/runtime/world-events.ts'
-import { CharacterTurn, BranchOperationCoordinator, executeWorldRound, WorldExecutionEngine } from '@perspectra/core'
+import {
+  CharacterTurn,
+  BranchOperationCoordinator,
+  executeWorldRound,
+  WorldExecutionEngine,
+  WorldApplication,
+} from '@perspectra/core'
 import {
   CharacterRuntimeAvailabilityService,
   CharacterViewBuilder,
@@ -327,6 +333,105 @@ async function fixture(
     },
   }
 }
+
+async function openWithScheduler(run: (afterSeq: number) => 'quiescent' | 'call_limit') {
+  const f = await fixture(1)
+  const composition = f.runtime.options.composition!
+  await f.runtime.close()
+  const host = await WorldHostCore.create({
+    models: fakeModels(f.stub.endpoint),
+    packPath: f.pack,
+    dataDirectory: join(f.root, 'round-windows'),
+    composition: {
+      ...composition,
+      mechanisms: {
+        ...composition.mechanisms,
+        scheduler: {
+          id: 'check-cursors',
+          version: '1',
+          open: async () => ({
+            run: async round => {
+              return { calls: 0, wave: 0, activations: [], terminalReason: run(round.afterSeq) }
+            },
+          }),
+        },
+      },
+    },
+  })
+  cleanup.push(() => host.close())
+  return host
+}
+
+it('keeps the stimulus prefix, current clock boundary and follow-up reaction cursor separate', async () => {
+  const cursors: number[] = []
+  let limited = true
+  const host = await openWithScheduler(afterSeq => {
+    cursors.push(afterSeq)
+    return limited ? 'call_limit' : 'quiescent'
+  })
+  const clock = vi.spyOn(WorldEventRuntime.prototype, 'settleCurrentClock')
+  const settle = vi.spyOn(WorldEventRuntime.prototype, 'settle')
+  const initial = Number((await host.state()).debug.headSeq)
+  expect(initial).toBeGreaterThan(0)
+  const first = await host.processStimulus(0)
+  expect(first.debug.execution).toMatchObject({ status: 'budget_exhausted' })
+  expect(cursors).toEqual([0])
+  expect(clock.mock.calls.map(([, , start]) => start)).toEqual([initial])
+  expect(first.debug.headSeq).toBe(initial)
+
+  // A real wait earns its own receipt and then the world event. Only the follow-up sees the newer cursor.
+  settle.mockClear()
+  limited = false
+  const next = await host.perform(wait)
+  expect(next.debug.execution).toMatchObject({ status: 'completed' })
+  expect(settle.mock.calls.map(([, , start, clockOnly]) => [start, clockOnly])).toEqual([[initial, false]])
+  expect(clock).toHaveBeenCalledTimes(1)
+  expect(cursors).toHaveLength(3)
+  expect(cursors[1]).toBe(initial)
+  expect(cursors[2]).toBeGreaterThan(initial)
+  expect(cursors[2]).toBeLessThan(Number(next.debug.headSeq))
+})
+
+it('ignores a late follow-up projection after a newer player round has completed', async () => {
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let calls = 0
+  let hold = false
+  const host = await openWithScheduler(() => {
+    if (++calls === 2) hold = true
+    return 'quiescent'
+  })
+  const read = WorldApplication.prototype.playerAffordancesForPrincipal
+  vi.spyOn(WorldApplication.prototype, 'playerAffordancesForPrincipal').mockImplementation(async function (
+    this: WorldApplication,
+    ...args
+  ) {
+    const actions = await read.apply(this, args)
+    if (hold) {
+      hold = false
+      entered.resolve()
+      await release.promise
+    }
+    return actions
+  })
+  try {
+    const first = host.perform(wait)
+    await entered.promise
+    host.abortWork(true)
+    expect((await first).debug.execution).toMatchObject({ status: 'interrupted' })
+    const next = await host.perform(wait)
+    expect(next.debug.execution).toMatchObject({ status: 'completed' })
+    release.resolve()
+    // Drain the continuation of the already-computed projection.
+    await new Promise<void>(done => setImmediate(done))
+    const latest = await host.state()
+    expect(latest.debug.headSeq).toEqual(next.debug.headSeq)
+    expect(latest.transcript).toEqual(next.transcript)
+    expect(latest.debug.execution).toEqual(next.debug.execution)
+  } finally {
+    release.resolve()
+  }
+})
 
 it.each(['core', 'runtime'])(
   'delivers live and durable events from an explicit composition through %s',

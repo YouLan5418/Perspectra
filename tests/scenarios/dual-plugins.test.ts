@@ -620,6 +620,53 @@ const idleMessage = (id: string, target = ALLY) => ({
 })
 const modelRole = (request: WorldJsonObject) => obj(obj(request.context).character).characterId
 
+it('finishes an idle decision after a stale activity choice interrupts the previous round', async () => {
+  const f = await fixture({
+    provider: provider(async () => ({ completion: 'rejected', data: null })),
+    modify: path => patchExternalV2(path, idlePolicy),
+  })
+  const original = CharacterTurn.prototype.run
+  let entered = false
+  vi.spyOn(CharacterTurn.prototype, 'run').mockImplementation(async function (this: CharacterTurn, role, opts) {
+    if (opts?.publicationOnly || !opts?.signal) return original.call(this, role, opts)
+    entered = true
+    if (!opts.signal.aborted)
+      await new Promise<void>(resolve => opts.signal!.addEventListener('abort', () => resolve(), { once: true }))
+    return { status: 'interrupted', calls: 0, controlledCommitted: false, publicationCommitted: false }
+  })
+  const player = f.runtime.submit(
+    '/act speak ' + JSON.stringify({ text: '有人吗？', scope: 'scene_public', addresseeIds: [] }),
+  )
+  await vi.waitFor(() => expect(entered).toBe(true), { timeout: 3500 })
+  await expect(
+    f.runtime.perform({
+      actionType: 'interact',
+      parameters: {
+        definitionRef: { id: 'host:activity-start', version: 1 },
+        activityKey: 'expired',
+        previousId: null,
+        previousRevision: 0,
+      },
+    }),
+  ).rejects.toThrow('活动入口已失效')
+  const interrupted = await player
+  expect(interrupted.debug.execution).toMatchObject({ status: 'interrupted' })
+
+  // No replacement player round is admitted. The next eligible work is a fresh, publication-only request.
+  const idle = vi.spyOn(WorldExecutionEngine.prototype, 'beginRequest')
+  expect(await f.scope().submitObservation!(idleMessage('after-stale-choice'))).toMatchObject({ admission: 'accepted' })
+  await vi.waitFor(() => expect(idle.mock.results[0]?.value?.signal.aborted).toBe(true), { timeout: 5000 })
+  expect(f.requests).toHaveLength(1)
+  expect(f.requests[0]).toMatchObject({ expressionOnly: true, canPerform: false })
+  expect(
+    f
+      .authorities()
+      .filter(row => row.wakeKey)
+      .map(row => row.to),
+  ).toEqual(['claimed', 'completed'])
+  expect((await f.runtime.state()).debug.execution).toEqual(interrupted.debug.execution)
+}, 14_000)
+
 it.each(['disabled', 'full'] as const)(
   'does not cycle idle claims for an unavailable witness (%s)',
   async reason => {
