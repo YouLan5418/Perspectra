@@ -71,9 +71,11 @@ export async function inspectPackConfiguration(
       text: lockedPackAsset(packPath, pack, file),
     })
   }
+  let scriptInfo: { id: string; version: string } | undefined
   if (pack.scripts?.gameplay) {
     const script = new GameplayScript(lockedPackAsset(packPath, pack, pack.scripts.gameplay.entry))
     try {
+      scriptInfo = { id: script.definition.id, version: script.definition.version }
       entries.push({
         id: 'scripts/gameplay',
         title: script.definition.id,
@@ -94,7 +96,7 @@ export async function inspectPackConfiguration(
   } catch (error) {
     validation = error instanceof Error ? error.message : 'Pack validation failed'
   }
-  return { pack, catalog, document: { packId: pack.packId, packHash: pack.packHash, entries, validation } }
+  return { pack, catalog, scriptInfo, document: { packId: pack.packId, packHash: pack.packHash, entries, validation } }
 }
 
 /** Save exactly one declared config, after full pure validation; never alter a running world or its save. */

@@ -84,7 +84,7 @@ export function packPluginRequirementNotices(pack: PackSelection, discovered: re
 /** Resolve selection before executing any author validator. Requirements never grant gameplay consent. */
 export async function resolvePackPlugins(pack: PackSelection, settingsInput: readonly HostPluginSettings[]) {
   const settings = hostPluginSettings([...settingsInput])
-  const catalog = new Map(officialPackPlugins.map(plugin => [plugin.id, plugin]))
+  const catalog = new Map<string, PackPluginDescriptor>(officialPackPlugins.map(plugin => [plugin.id, plugin]))
   const discovered = await Promise.all(
     settings.map(async setting => ({
       setting,

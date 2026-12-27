@@ -38,6 +38,8 @@ export interface PackContent {
   readonly responders?: Readonly<Record<string, readonly string[]>>
   readonly worldEvents?: EventBook
   readonly scriptDefinitions: ReadonlySet<ContentGameplay>
+  /** A gameplay definition can have a different id from the generator that contributed it. */
+  readonly gameplayGenerators: ReadonlyMap<ContentGameplay, string>
   readonly configs: ReadonlyMap<ContentGameplay, import('@perspectra/sdk/contracts').WorldJsonObject>
   close(): void
   readonly gameplay: readonly ContentGameplay[]
@@ -84,7 +86,7 @@ export function loadPackContent(
   generators: readonly ContentGenerator[] = [],
   installed: readonly PackPluginDescriptor[] = [],
 ): PackContent | undefined {
-  const catalog = new Map(
+  const catalog = new Map<string, PackPluginDescriptor>(
     officialPackPlugins.filter(plugin => !('generate' in plugin)).map(plugin => [plugin.id, plugin]),
   )
   for (const plugin of [...installed, ...generators]) catalog.set(plugin.id, plugin)
@@ -126,6 +128,7 @@ function collectPackContent(
 ): PackContent | undefined {
   if (!results.length) return undefined
   const scriptDefinitions = new Set<ContentGameplay>(script ? [script.definition] : [])
+  const gameplayGenerators = new Map<ContentGameplay, string>()
   const configs = new Map<ContentGameplay, import('@perspectra/sdk/contracts').WorldJsonObject>()
   const statusModules: (GeneratedStatusModule & { generator: string })[] = []
   const activities: (GeneratedActivity & { generator: string })[] = []
@@ -158,11 +161,13 @@ function collectPackContent(
     }
     gameplay.push(...(generated.gameplay ?? []))
     for (const definition of generated.gameplay ?? [])
-      if (!configs.has(definition))
+      if (!configs.has(definition)) {
+        gameplayGenerators.set(definition, generator.id)
         configs.set(
           definition,
           generated.gameplayConfig ?? (config as import('@perspectra/sdk/contracts').WorldJsonObject),
         )
+      }
     const supportedDataVersions = resolveSupportedDataVersions(generator, generator.id)
     const modules = generated.statusModules ?? [],
       made = generated.activities ?? []
@@ -255,6 +260,7 @@ function collectPackContent(
     hashes,
     ...(pack.scripts?.gameplay.responders && { responders: pack.scripts.gameplay.responders }),
     scriptDefinitions,
+    gameplayGenerators,
     configs,
     close: () => script?.close(),
   }

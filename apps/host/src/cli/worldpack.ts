@@ -106,10 +106,14 @@ try {
       )
     }
   } else if (args[0] === 'catalog') {
-    const { listAuthoringCapabilities, describeAuthoringCapability } = await import('../authoring-catalog.ts')
-    const usage = 'worldpack catalog list | worldpack catalog detail <id>'
+    const { listAuthoringCapabilities, describeAuthoringCapability, listAuthoringDefinitions } = await import(
+      '../authoring-catalog.ts'
+    )
+    const usage = 'worldpack catalog list | worldpack catalog detail <id> | worldpack catalog definitions'
     let result
     if (args.length === 2 && args[1] === '--help') result = { command: 'catalog.help', usage }
+    else if (args.length === 2 && args[1] === 'definitions')
+      result = { command: 'catalog.definitions', ...listAuthoringDefinitions() }
     else if (args.length === 2 && args[1] === 'list')
       result = { command: 'catalog.list', ...listAuthoringCapabilities() }
     else if (args.length === 3 && args[1] === 'detail')

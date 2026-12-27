@@ -1,21 +1,11 @@
+import { officialPackPlugins } from '../official-pack-metadata.ts'
 import type { ConfigRecords } from '@perspectra/world-pack/editor-config'
 
 export type PluginFieldHint = NonNullable<ConfigRecords['hints']>[number]
 
-const cards: PluginFieldHint[] = [
-  { path: ['npcIds'], title: '参与角色' },
-  { path: ['npcIds', '*'], reference: 'npc', title: '参与角色' },
-  { path: ['seed'], title: '随机种子' },
-  { path: ['npcMode'], title: '角色决策方式', choices: { model: '模型决策', deterministic: '按规则决策' } },
-  { path: ['reward'], title: '竞价奖励' },
-  { path: ['reward', 'rule'], title: '奖励规则', choices: { auction: '密封竞价' } },
-  { path: ['reward', 'amount'], title: '奖励积分' },
-  { path: ['reward', 'minimumBid'], title: '最低出价' },
-]
-
 /** A display-only projection of the selected descriptor. No changes to the validation schema or saved config. */
 export function pluginFieldHints(id: string, input?: unknown): PluginFieldHint[] {
-  if (id === 'official-cards') return structuredClone(cards)
+  input ??= officialPackPlugins.find(plugin => plugin.id === id)?.editorFields
   if (!Array.isArray(input)) return []
   const hints: PluginFieldHint[] = []
   for (const field of input) {

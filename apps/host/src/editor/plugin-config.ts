@@ -1,3 +1,5 @@
+import { officialPackPlugins } from '../official-pack-metadata.ts'
+import { projectRegistry } from '../authoring-registry.ts'
 import { existsSync, realpathSync } from 'node:fs'
 import { selectedPluginConfig } from '@perspectra/world-pack'
 import { authoringPlugins } from '../authoring-installation.ts'
@@ -8,14 +10,7 @@ import { interactionsFile, isGeneratedGameplayScript } from './interaction-compi
 import { pluginFieldHints } from './plugin-fields.ts'
 
 // A dedicated editor owns both the plugin and its selected file, including aliases.
-const pages = [
-  { id: 'official-rpg', section: 'gameplay', title: 'RPG 玩法' },
-  { id: 'official-trpg', section: 'trpg', title: 'TRPG 跑团' },
-  { id: 'official-communication', section: 'communication', title: '角色通讯录' },
-  { id: 'official-world-events', section: 'rules', title: '变量与世界事件' },
-  { id: 'official-dice', section: 'tables', title: '遭遇与委托表' },
-  { id: 'official-autonomy', section: 'autonomy', title: '角色自主机会' },
-] as const
+const pages = officialPackPlugins.flatMap(({ id, title, section }) => (section ? [{ id, title, section }] : []))
 
 function unavailableReason(root: string, { pack, catalog }: PackConfigSelection, id: string, file: string) {
   if (id === 'scripts/gameplay') {
@@ -39,39 +34,38 @@ function unavailableReason(root: string, { pack, catalog }: PackConfigSelection,
   return owner ? '此文件由「' + owner.title + '」专页管理。' : ''
 }
 
+// Saving rechecks ownership against the staged source. Listing never grants permission to write.
+export function pluginEditor(root: string, selection: PackConfigSelection, id: string) {
+  const page = pages.find(p => p.id === id)
+  if (page) return { route: page.section }
+  const descriptor = selection.catalog.find(p => p.id === id)
+  const script = id === 'scripts/gameplay'
+  if (!script && !descriptor?.configSchema) return { reason: '未声明配置结构。' }
+  const file = script ? manifestFile : selectedPluginConfig(selection.pack, descriptor!)
+  if (!file) return { reason: '未指定配置文件。' }
+  const reason = unavailableReason(root, selection, id, file)
+  return reason ? { reason } : { route: 'plugins' as const }
+}
+
 export async function pluginConfigBook(source: string) {
   const root = realpathSync(source)
   const selection = await inspectPackConfiguration(root, authoringPlugins())
-  const { pack, catalog, document } = selection
-  const selectedPlugins = Object.keys(pack.plugins ?? {})
+  const { pack, catalog, document, scriptInfo } = selection
+  // Listing remains available for invalid configs. Generating playable content would block repairs.
+  const registry = projectRegistry(pack, { content: catalog }, scriptInfo)
+  const plugins = registry.list('plugin')
+  const selectedPlugins = plugins.filter(p => p.source.kind !== 'script').map(p => p.key)
   const dedicated = pages.filter(page => selectedPlugins.includes(page.id))
-  const unavailable: Record<string, string> = {}
-  for (const id of selectedPlugins) {
-    if (dedicated.some(page => page.id === id) || document.entries.some(entry => entry.id === id)) continue
-    const descriptor = catalog.find(plugin => plugin.id === id)
-    unavailable[id] = descriptor?.configSchema ? '未指定配置文件。' : '未声明配置结构。'
-  }
+  const editors = new Map(plugins.map(p => [p.key, pluginEditor(root, selection, p.key)]))
+  const unavailable: Record<string, string> = Object.fromEntries(
+    [...editors].flatMap(([id, editor]) => (editor.reason ? [[id, editor.reason]] : [])),
+  )
   const entries = document.entries
-    .filter(entry => {
-      if (dedicated.some(page => page.id === entry.id)) return false
-      const reason = unavailableReason(root, selection, entry.id, entry.path)
-      if (reason) unavailable[entry.id] = reason
-      return !reason
-    })
+    .filter(entry => editors.get(entry.id)?.route === 'plugins')
     .map(entry => {
       const descriptor = catalog.find(plugin => plugin.id === entry.id)
       const fields = descriptor && 'editorFields' in descriptor ? descriptor.editorFields : undefined
-      const title = typeof entry.schema.title === 'string' ? entry.schema.title.trim() : ''
-      return {
-        ...entry,
-        title:
-          entry.id === 'official-cards'
-            ? '纸牌玩法'
-            : entry.id === 'scripts/gameplay'
-              ? '包内玩法脚本 · ' + entry.title
-              : title || entry.title,
-        hints: pluginFieldHints(entry.id, fields),
-      }
+      return { ...entry, title: registry.get('plugin', entry.id)!.title, hints: pluginFieldHints(entry.id, fields) }
     })
   return {
     ...document,

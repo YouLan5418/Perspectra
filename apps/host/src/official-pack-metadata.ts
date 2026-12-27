@@ -1,3 +1,4 @@
+import type { ConfigRecords } from '@perspectra/world-pack/editor-config'
 import { officialCardsContent } from '@perspectra/plugins/cards'
 export { mapActivityKey } from '@perspectra/plugins/rpg'
 export { KnowledgeSelection } from '@perspectra/providers/knowledge'
@@ -18,10 +19,15 @@ export function statusOperations(source: ConstructorParameters<typeof StatusScri
   return statusAuthorFields(source).operations
 }
 export function statusAuthorFields(source: ConstructorParameters<typeof StatusScripts>[0]) {
-  const definition = new StatusScripts(source).definition as
+  const scripts = new StatusScripts(source)
+  const definition = scripts.definition as
     | { statuses?: StatusDefinition[]; operations?: { id: string; label: string; targets?: string[] }[] }
     | undefined
-  return { statuses: definition?.statuses ?? [], operations: definition?.operations ?? [] }
+  return {
+    statuses: definition?.statuses ?? [],
+    operations: definition?.operations ?? [],
+    moduleDefinitions: scripts.moduleDefinitions,
+  }
 }
 import { AutonomyPolicy } from '@perspectra/providers/scheduler'
 export { AutonomyPolicy }
@@ -71,15 +77,44 @@ export {
   readPartyList,
   EQUIPMENT_STATUS,
 } from '@perspectra/plugins/rpg'
-export type AuthoringPackPlugin = PackPluginDescriptor & { readonly authoring?: readonly AuthoringFeature[] }
-export const officialPackContent = [officialRpgContent, officialTrpgContent, officialCardsContent, officialWorldEvents]
+const cards: NonNullable<ConfigRecords['hints']> = [
+  { path: ['npcIds'], title: '参与角色' },
+  { path: ['npcIds', '*'], reference: 'npc', title: '参与角色' },
+  { path: ['seed'], title: '随机种子' },
+  { path: ['npcMode'], title: '角色决策方式', choices: { model: '模型决策', deterministic: '按规则决策' } },
+  { path: ['reward'], title: '竞价奖励' },
+  { path: ['reward', 'rule'], title: '奖励规则', choices: { auction: '密封竞价' } },
+  { path: ['reward', 'amount'], title: '奖励积分' },
+  { path: ['reward', 'minimumBid'], title: '最低出价' },
+]
+
+export type AuthoringPackPlugin = PackPluginDescriptor & {
+  readonly title: string
+  readonly section?: 'gameplay' | 'trpg' | 'communication' | 'rules' | 'tables' | 'autonomy'
+  /** Instance credentials cannot be bound to a durable project action. */
+  readonly instanceOperationPrefix?: string
+  readonly editorFields?: ConfigRecords['hints']
+  readonly authoring?: readonly AuthoringFeature[]
+}
+const bundledContent = [
+  { generator: officialRpgContent, title: 'RPG 玩法', section: 'gameplay' },
+  { generator: officialTrpgContent, title: 'TRPG 跑团', section: 'trpg' },
+  {
+    generator: officialCardsContent,
+    title: '纸牌玩法',
+    editorFields: cards,
+    instanceOperationPrefix: 'activity:choose-',
+  },
+  { generator: officialWorldEvents, title: '变量与世界事件', section: 'rules', authoring: [scheduledNotice] },
+] as const
+export const officialPackContent = bundledContent.map(entry => entry.generator)
 export const officialPackPlugins: readonly AuthoringPackPlugin[] = [
-  ...officialPackContent.map(plugin =>
-    plugin === officialWorldEvents ? { ...plugin, authoring: [scheduledNotice] } : plugin,
-  ),
-  { id: 'official-dice', version: '1', authoring: [encounterTables] },
+  ...bundledContent.map(({ generator, ...metadata }) => ({ ...generator, ...metadata })),
+  { id: 'official-dice', title: '遭遇与委托表', section: 'tables', version: '1', authoring: [encounterTables] },
   {
     id: 'official-autonomy',
+    title: '角色自主机会',
+    section: 'autonomy',
     version: '1',
     configFile: 'autonomy.json',
     validateConfig(config, pack) {
@@ -100,9 +135,11 @@ export const officialPackPlugins: readonly AuthoringPackPlugin[] = [
       }
     },
   },
-  { id: 'official-pacing', version: '1' },
+  { id: 'official-pacing', title: '剧情节奏', version: '1' },
   {
     id: 'official-communication',
+    title: '角色通讯录',
+    section: 'communication',
     authoring: [contacts],
     version: '1',
     configFile: 'communication.json',
@@ -128,7 +165,7 @@ export const officialPackPlugins: readonly AuthoringPackPlugin[] = [
     },
   },
   // Existing source scripts remain explicitly opt-in until their authors migrate.
-  { id: 'pack-scripts', version: '1' },
+  { id: 'pack-scripts', title: '包内插件模块', version: '1' },
 ]
 
 /** Only derive the official RPG status declarations. Runtime content generators stay unopened. */
