@@ -10,6 +10,7 @@ import {
   type Scalar,
   type WorldVariableDefinition,
 } from '@perspectra/world-pack/editor-fields'
+import { allowsCondition, interactionEffects, definitionOf, audiences, destinations } from './flow-definitions.ts'
 import { graphReferences, readCondition } from './activity-graph.ts'
 import { manifest, packPath, type EditorProject } from './project.ts'
 import { worldRecords } from './world-records.ts'
@@ -58,10 +59,10 @@ function text(value: unknown, max = 200) {
   if (typeof value !== 'string' || !value.trim() || value.length > max) throw new TypeError('交互文本或引用无效')
   return value
 }
-function condition(value: unknown) {
+function condition(value: unknown, context: 'interaction' | 'travelLock') {
   const c = readCondition(value)
   for (const p of conditionLeaves(c)) {
-    if (p.kind === 'party' || p.kind === 'local') throw new TypeError('日常交互无法读取队伍或活动局部变量')
+    if (!allowsCondition(p.kind, context)) throw new TypeError('日常交互无法读取队伍或活动局部变量')
     if (
       p.kind === 'world' &&
       !acceptsVariableValue({ type: typeof p.value as WorldVariableDefinition['type'] }, p.value)
@@ -71,9 +72,10 @@ function condition(value: unknown) {
   return c
 }
 function effect(raw: unknown): Effect {
-  const e = fields(raw, ['kind', 'ref', 'value', 'audience', 'text', 'entityId', 'to'])
+  const declaration = definitionOf(interactionEffects, (raw as { kind?: unknown } | null)?.kind)
+  if (!declaration) throw new TypeError('不支持的交互效果')
+  const e = fields(raw, ['kind', ...declaration.fields])
   if (e.kind === 'set-world-var') {
-    fields(e, ['kind', 'ref', 'value'])
     if (
       !['number', 'boolean', 'string'].includes(typeof e.value) ||
       !acceptsVariableValue({ type: typeof e.value as WorldVariableDefinition['type'] }, e.value)
@@ -82,14 +84,12 @@ function effect(raw: unknown): Effect {
     return { kind: e.kind, ref: variableKey(e.ref), value: e.value }
   }
   if (e.kind === 'emit-observation') {
-    fields(e, ['kind', 'audience', 'text'])
-    if (e.audience !== 'self' && e.audience !== 'scene') throw new TypeError('观察受众无效')
-    return { kind: e.kind, audience: e.audience, text: text(e.text, 2000) }
+    if (typeof e.audience !== 'string' || !Object.hasOwn(audiences, e.audience)) throw new TypeError('观察受众无效')
+    return { kind: e.kind, audience: e.audience as keyof typeof audiences, text: text(e.text, 2000) }
   }
   if (e.kind === 'transfer-item') {
-    fields(e, ['kind', 'entityId', 'to'])
-    if (e.to !== 'self' && e.to !== 'target' && e.to !== 'ground') throw new TypeError('物品去向无效')
-    return { kind: e.kind, entityId: text(e.entityId), to: e.to }
+    if (typeof e.to !== 'string' || !Object.hasOwn(destinations, e.to)) throw new TypeError('物品去向无效')
+    return { kind: e.kind, entityId: text(e.entityId), to: e.to as keyof typeof destinations }
   }
   throw new TypeError('不支持的交互效果')
 }
@@ -156,7 +156,7 @@ export function parseInteractionsDraft(value: unknown): InteractionsDraft {
       targetKind: a.targetKind,
       allowNpc: a.allowNpc,
       ...(a.npcHint === undefined ? {} : { npcHint: text(a.npcHint, 2000) }),
-      when: condition(a.when),
+      when: condition(a.when, 'interaction'),
       effects,
       responders: Array.isArray(r) ? r.map(v => text(v)) : r,
     }
@@ -168,7 +168,7 @@ export function parseInteractionsDraft(value: unknown): InteractionsDraft {
       id: id(l.id, false),
       ...(l.fromLocationId === undefined ? {} : { fromLocationId: text(l.fromLocationId) }),
       toLocationId: text(l.toLocationId),
-      condition: condition(l.condition),
+      condition: condition(l.condition, 'travelLock'),
       rejectMessage: text(l.rejectMessage, 2000),
       ...(l.showBlocked === undefined ? {} : { showBlocked: l.showBlocked }),
     }

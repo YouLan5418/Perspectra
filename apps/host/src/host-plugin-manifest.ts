@@ -2,26 +2,27 @@ import type { PluginConfig, PluginConfigField, PluginManifest } from '@perspectr
 
 /** Browser-safe: the launcher page validates its form with the same rules the host applies at launch. */
 
-const SERVICES = [
-  'frontendServices',
-  'capabilities',
-  'playerFeed',
-  'scheduler',
-  'knowledge',
-  'status',
-  'activities',
-  'communication',
-  'autonomy',
-  'pacing',
-  'dice',
-  'characterLoop',
-  'llm',
-  'decisions',
-  'rules',
-  'content',
-  'worldEvents',
-  'memory',
-] as const
+export const hostServiceTitles = Object.freeze({
+  frontendServices: '前端服务',
+  capabilities: '外部能力',
+  playerFeed: '玩家信息流',
+  scheduler: '角色调度与唤醒',
+  knowledge: '设定知识',
+  status: '状态规则',
+  activities: '活动规则',
+  communication: '通信规则',
+  autonomy: '自主策略',
+  pacing: '剧情节奏',
+  dice: '骰子',
+  characterLoop: '角色执行循环',
+  llm: '模型通道',
+  decisions: '角色决策',
+  rules: '世界规则',
+  content: '玩法内容生成',
+  worldEvents: '世界事件',
+  memory: '长期记忆',
+} satisfies Record<PluginManifest['services'][number], string>)
+const SERVICES = Object.keys(hostServiceTitles)
 const FIELD_NAME = /^[a-zA-Z][a-zA-Z0-9_]{0,39}$/u
 const text = (value: unknown, max: number) =>
   typeof value === 'string' && value.trim().length > 0 && value.length <= max

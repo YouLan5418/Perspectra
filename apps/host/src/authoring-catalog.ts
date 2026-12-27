@@ -1,3 +1,4 @@
+import { coverage } from './authoring-report.ts'
 import { definitionRegistry } from './authoring-registry.ts'
 import { WORLD_PACK_COMPILER_VERSION_V5, WORLD_PACK_SOURCE_SCHEMA_VERSION_V5 } from '@perspectra/world-pack'
 import product from '../../../package.json' with { type: 'json' }
@@ -16,7 +17,14 @@ const scope = {
 } as const
 
 export function listAuthoringDefinitions() {
-  return { scope: scope.scope, authority: scope.authority, entries: definitionRegistry().list() }
+  const entries = definitionRegistry().list()
+  return {
+    scope: scope.scope,
+    authority: scope.authority,
+    productVersion: scope.productVersion,
+    entries,
+    coverage: coverage(entries),
+  }
 }
 
 function entries() {

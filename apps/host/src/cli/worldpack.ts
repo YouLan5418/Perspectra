@@ -109,12 +109,23 @@ try {
     const { listAuthoringCapabilities, describeAuthoringCapability, listAuthoringDefinitions } = await import(
       '../authoring-catalog.ts'
     )
-    const usage = 'worldpack catalog list | worldpack catalog detail <id> | worldpack catalog definitions'
+    const { capabilityManual, compareCapabilities } = await import('../authoring-report.ts')
+    const usage =
+      'worldpack catalog list | worldpack catalog detail <id> | worldpack catalog definitions | worldpack catalog docs | worldpack catalog coverage | worldpack catalog check <previous.json>'
     let result
     if (args.length === 2 && args[1] === '--help') result = { command: 'catalog.help', usage }
     else if (args.length === 2 && args[1] === 'definitions')
       result = { command: 'catalog.definitions', ...listAuthoringDefinitions() }
-    else if (args.length === 2 && args[1] === 'list')
+    else if (args.length === 2 && args[1] === 'docs')
+      result = { command: 'catalog.docs', markdown: capabilityManual(listAuthoringDefinitions()) }
+    else if (args.length === 2 && args[1] === 'coverage') {
+      result = { command: 'catalog.coverage', ...listAuthoringDefinitions().coverage }
+      if (result.missing.length || result.issues.length) process.exitCode = 2
+    } else if (args.length === 3 && args[1] === 'check') {
+      const before = JSON.parse((await readFile(args[2]!, 'utf8')).replace(/^\uFEFF/, ''))
+      result = { command: 'catalog.check', ...compareCapabilities(listAuthoringDefinitions(), before) }
+      if (result.status === 'incompatible') process.exitCode = 2
+    } else if (args.length === 2 && args[1] === 'list')
       result = { command: 'catalog.list', ...listAuthoringCapabilities() }
     else if (args.length === 3 && args[1] === 'detail')
       result = { command: 'catalog.detail', ...describeAuthoringCapability(args[2]!) }
@@ -122,7 +133,12 @@ try {
     process.stdout.write(JSON.stringify(result) + '\n')
   } else if (args[0] === 'editor') {
     const { runEditorCli } = await import('../editor/cli.ts')
-    process.stdout.write(JSON.stringify(await runEditorCli(args.slice(1), settings)) + '\n')
+    const result = await runEditorCli(args.slice(1), settings)
+    if (args[1] === 'capability-report' || args[1] === 'capability-check') {
+      const report = result as { status?: string; missing?: string[]; issues?: string[] }
+      if (report.status === 'incompatible' || report.missing?.length || report.issues?.length) process.exitCode = 2
+    }
+    process.stdout.write(JSON.stringify(result) + '\n')
   } else if (args[0] === 'accept') {
     if (!args[1] || !args[2] || (args.length > 3 && (args[3] !== '--only' || args.length === 4)))
       throw new TypeError('usage: worldpack accept <export-dir> <manifest.json> [--only <case-id> ...]')

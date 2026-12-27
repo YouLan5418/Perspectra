@@ -1,3 +1,4 @@
+import { scenarioSteps, scenarioChecks } from './scenario-fields.ts'
 import { projectPlayerView } from '../runtime/frontend-adapter.ts'
 import { setImmediate as yieldToRequests } from 'node:timers/promises'
 import { simulationSource } from './source.ts'
@@ -146,7 +147,7 @@ function parsePlan(value: unknown, path: string): LensNpcPlan {
   return plan as unknown as LensNpcPlan
 }
 
-const STEP_KINDS = ['say', 'move', 'interact', 'activity', 'wait', 'action'] as const
+const STEP_KINDS = Object.keys(scenarioSteps) as (keyof typeof scenarioSteps)[]
 function parseStep(value: unknown, path: string): LensScenarioStep {
   const step = record(value, path)
   const kinds = STEP_KINDS.filter(kind => step[kind] !== undefined)
@@ -176,21 +177,7 @@ function parseStep(value: unknown, path: string): LensScenarioStep {
     if (step[key] !== undefined) record(step[key], `${path}.${key}`)
   if (step.expect !== undefined) {
     const expect = record(step.expect, `${path}.expect`)
-    only(expect, `${path}.expect`, [
-      'started',
-      'notStarted',
-      'status',
-      'knows',
-      'doesNotKnow',
-      'resolution',
-      'offers',
-      'fault',
-      'error',
-      'panelsContain',
-      'panelsExclude',
-      'contextContains',
-      'contextExcludes',
-    ])
+    only(expect, `${path}.expect`, Object.keys(scenarioChecks))
     if (expect.offers !== undefined) {
       if (!Array.isArray(expect.offers) || !expect.offers.length) fail(path + '.expect.offers', '需要候选列表')
       for (const item of expect.offers as unknown[]) {

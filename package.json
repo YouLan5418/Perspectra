@@ -13,7 +13,7 @@
     "format": "prettier --write \"packages/**/*.ts\" \"apps/host/src/**/*.ts\" \"tests/**/*.ts\" \"scripts/**/*.{mjs,ts}\" \"apps/launcher/src/**/*.{ts,vue}\" \"apps/launcher/*.ts\" \"vitest*.ts\" \"apps/launcher/backend/**/*.ts\"",
     "format:check": "prettier --check \"packages/**/*.ts\" \"apps/host/src/**/*.ts\" \"tests/**/*.ts\" \"scripts/**/*.{mjs,ts}\" \"apps/launcher/src/**/*.{ts,vue}\" \"apps/launcher/*.ts\" \"vitest*.ts\" \"apps/launcher/backend/**/*.ts\"",
     "test:games": "vitest run --config vitest.games.config.ts",
-    "test:creator-coverage": "vitest run tests/host/creator-coverage.test.ts --reporter=verbose",
+    "test:creator-coverage": "vitest run tests/host/creator-coverage.test.ts tests/host/authoring-report.test.ts tests/host/authoring-contracts.test.ts --reporter=verbose",
     "test": "vitest run --config vitest.regression.config.ts",
     "desktop:build": "node scripts/build/build-backend.mjs && node scripts/build/copy-frontend-assets.mjs",
     "worldpack": "node --import tsx apps/host/src/cli/worldpack.ts",

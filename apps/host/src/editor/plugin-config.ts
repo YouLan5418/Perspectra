@@ -7,6 +7,7 @@ import { inspectPackConfiguration, savePackConfiguration, type PackConfigSelecti
 import { manifestFile, packPath } from '../pack-source.ts'
 import { lockedPackAsset } from '../runtime/pack-modules.ts'
 import { interactionsFile, isGeneratedGameplayScript } from './interaction-compiler.ts'
+import { pluginViews } from '../plugin-views.ts'
 import { pluginFieldHints } from './plugin-fields.ts'
 
 // A dedicated editor owns both the plugin and its selected file, including aliases.
@@ -65,7 +66,14 @@ export async function pluginConfigBook(source: string) {
     .map(entry => {
       const descriptor = catalog.find(plugin => plugin.id === entry.id)
       const fields = descriptor && 'editorFields' in descriptor ? descriptor.editorFields : undefined
-      return { ...entry, title: registry.get('plugin', entry.id)!.title, hints: pluginFieldHints(entry.id, fields) }
+      const views = descriptor ? pluginViews(descriptor) : undefined
+      return {
+        ...entry,
+        title: registry.get('plugin', entry.id)!.title,
+        hints: pluginFieldHints(entry.id, fields),
+        ...(views?.editor ? { editorView: views.editor } : {}),
+        ...(views?.warnings.length ? { viewWarnings: views.warnings } : {}),
+      }
     })
   return {
     ...document,

@@ -70,6 +70,13 @@ it('requires exactly one editing route for every official authorable plugin, usi
       directory: await projectCapabilities(source),
     })),
   )
+  for (const { directory } of projects) {
+    expect(directory.coverage, directory.packId).toMatchObject({
+      missing: [],
+      issues: [],
+      matched: directory.entries.length,
+    })
+  }
   for (const plugin of officialPackPlugins) {
     if (!plugin.configFile && !plugin.authoring?.length) {
       report.push('| ' + plugin.id + ' | 无配置文件或创作声明 | 不适用 |')

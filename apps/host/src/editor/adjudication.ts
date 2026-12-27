@@ -1,3 +1,4 @@
+import { definitionOf, rulings } from './flow-definitions.ts'
 import { Script } from 'node:vm'
 import {
   parseVariable,
@@ -23,6 +24,9 @@ export interface RuleDeclaration {
 export function readRuling(raw: unknown): ChoiceRuling {
   if (!raw || typeof raw !== 'object') throw new TypeError('请选择裁定方式')
   const r = raw as Record<string, unknown>
+  const declaration = definitionOf(rulings, r.kind)
+  if (!declaration || Object.keys(r).some(key => key !== 'kind' && !declaration.fields.includes(key)))
+    throw new TypeError('请选择有效裁定并核对裁定字段')
   const t = r.target as Partial<RuleTarget> | null
   if (!t || (t.kind !== 'local' && t.kind !== 'world')) throw new TypeError('请选择裁定变量')
   const target = { kind: t.kind, ref: variableKey(t.ref) }

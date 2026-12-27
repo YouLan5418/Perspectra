@@ -1,3 +1,4 @@
+import { bindDebugView, type PluginDebugView } from '../plugin-views.ts'
 import { officialPackPlugins, openPackScript } from '../official-pack-metadata.ts'
 import { createHash } from 'node:crypto'
 import { canonicalizeWorldJson, type WorldJsonValue } from '@perspectra/sdk/contracts'
@@ -37,7 +38,9 @@ export interface LoadedPluginDataCompatibility {
 export interface PackContent {
   readonly responders?: Readonly<Record<string, readonly string[]>>
   readonly worldEvents?: EventBook
+  readonly worldEventGenerator?: string
   readonly scriptDefinitions: ReadonlySet<ContentGameplay>
+  readonly debugViews: PluginDebugView[]
   /** A gameplay definition can have a different id from the generator that contributed it. */
   readonly gameplayGenerators: ReadonlyMap<ContentGameplay, string>
   readonly configs: ReadonlyMap<ContentGameplay, import('@perspectra/sdk/contracts').WorldJsonObject>
@@ -128,6 +131,7 @@ function collectPackContent(
 ): PackContent | undefined {
   if (!results.length) return undefined
   const scriptDefinitions = new Set<ContentGameplay>(script ? [script.definition] : [])
+  const debugViews: PluginDebugView[] = []
   const gameplayGenerators = new Map<ContentGameplay, string>()
   const configs = new Map<ContentGameplay, import('@perspectra/sdk/contracts').WorldJsonObject>()
   const statusModules: (GeneratedStatusModule & { generator: string })[] = []
@@ -140,7 +144,7 @@ function collectPackContent(
   const moduleBy = new Map<string, string>(),
     activityBy = new Map<string, string>()
 
-  let worldEvents: EventBook | undefined
+  let worldEvents: EventBook | undefined, worldEventGenerator: string | undefined
   for (const { generator, config, generated } of results) {
     if (generated.worldEventRules !== undefined) {
       if (worldEvents || (pack.plugins?.[generator.id]?.config ?? generator.configFile) !== 'world-events.json')
@@ -154,6 +158,7 @@ function collectPackContent(
       const ids = new Set(generated.worldEventRules)
       if ([...ids].some(id => !book.rules.some(rule => rule.id === id)))
         throw new TypeError('undeclared world event rule')
+      worldEventGenerator = generator.id
       worldEvents = {
         rules: book.rules.filter(rule => ids.has(rule.id)),
         grants: book.grants.filter(grant => Object.hasOwn(pack.plugins ?? {}, grant.plugin)),
@@ -203,6 +208,11 @@ function collectPackContent(
       ],
       (left, right) => left.type === right.type && left.owner === right.owner,
     )
+    if (!script || !generated.gameplay?.includes(script.definition)) {
+      const descriptor = officialPackPlugins.find(p => p.id === generator.id) ?? generator
+      const debug = bindDebugView(descriptor, statuses)
+      if (debug) debugViews.push(debug)
+    }
     const activityRecords = productIndex<SavedPluginDataActivity>(
       generator.id,
       [
@@ -250,7 +260,7 @@ function collectPackContent(
     hashes[generator.id] = digest
   }
   return {
-    ...(worldEvents ? { worldEvents } : {}),
+    ...(worldEvents && worldEventGenerator ? { worldEvents, worldEventGenerator } : {}),
     gameplay,
     statusModules,
     activities,
@@ -261,6 +271,7 @@ function collectPackContent(
     ...(pack.scripts?.gameplay.responders && { responders: pack.scripts.gameplay.responders }),
     scriptDefinitions,
     gameplayGenerators,
+    debugViews,
     configs,
     close: () => script?.close(),
   }

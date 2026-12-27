@@ -9,6 +9,15 @@ import {
   type LocalVariable,
   type VariableUse,
 } from '@perspectra/world-pack/editor-fields'
+import {
+  allowsCondition,
+  conditionDefinitions,
+  definitionOf,
+  flowOutputs,
+  nodeDefinitions,
+  assignmentDefinitions,
+  audiences,
+} from './flow-definitions.ts'
 import { readRuling, type ChoiceRuling } from './adjudication.ts'
 import { rulingCode, sourcesMarker } from './adjudication-code.ts'
 export type { ChoiceCondition } from '@perspectra/world-pack/editor-fields'
@@ -72,12 +81,16 @@ export function editorKey(value: unknown): string {
   return value
 }
 function variableUse(raw: Record<string, unknown>): VariableUse {
+  const declaration = definitionOf(assignmentDefinitions, raw.kind)
+  if (declaration) row(raw, ['kind', ...declaration.fields])
   if ((raw.kind !== 'local' && raw.kind !== 'world') || !['string', 'number', 'boolean'].includes(typeof raw.value))
     throw new TypeError('变量引用需要范围、键和值')
   return { kind: raw.kind, ref: variableKey(raw.ref), value: raw.value as VariableUse['value'] }
 }
 function readLeaf(value: unknown): ConditionLeaf {
-  const p = row(value, ['kind', 'ref', 'value', 'negate'])
+  const declaration = definitionOf(conditionDefinitions, (value as { kind?: unknown } | null)?.kind)
+  if (!declaration) throw new TypeError('选项条件无效')
+  const p = row(value, ['kind', ...declaration.fields])
   if ((p.kind === 'always' || p.kind === 'alone') && Object.keys(p).length === 1) return { kind: p.kind }
   if (Object.hasOwn(p, 'negate') && (p.negate !== true || (p.kind !== 'present' && p.kind !== 'location')))
     throw new TypeError('只有地点和在场条件可取反')
@@ -91,7 +104,7 @@ function readLeaf(value: unknown): ConditionLeaf {
 export function readCondition(value: unknown): ChoiceCondition {
   if (!value || typeof value !== 'object' || !('kind' in value) || (value.kind !== 'all' && value.kind !== 'any'))
     return readLeaf(value)
-  const group = row(value, ['kind', 'conditions'])
+  const group = row(value, ['kind', ...conditionDefinitions[value.kind].fields])
   if (!Array.isArray(group.conditions) || group.conditions.length < 2) throw new TypeError('组合条件至少需要两项')
   return {
     kind: value.kind,
@@ -178,7 +191,7 @@ function parseFlow(value: unknown, checkSize = true) {
   if (g.autoStart !== undefined) {
     const start = row(g.autoStart, ['condition', 'once'])
     const condition = readCondition(start.condition)
-    if (conditionLeaves(condition).some(c => c.kind === 'local'))
+    if (conditionLeaves(condition).some(c => !allowsCondition(c.kind, 'autoStart')))
       throw new TypeError('自动开始条件不能使用活动局部变量')
     if (start.once !== undefined && typeof start.once !== 'boolean') throw new TypeError('仅自动触发一次须为布尔值')
     autoStart = { condition, ...(start.once === undefined ? {} : { once: start.once }) }
@@ -198,9 +211,10 @@ function parseFlow(value: unknown, checkSize = true) {
   const nodes = g.nodes.map((raw): FlowNode => {
     const n = raw as Record<string, unknown>
     const base = { id: unique(ids, n?.id), title: text(n.title, '节点标题', 80) }
-    const keys = ['kind', 'id', 'title']
+    const declaration = definitionOf(nodeDefinitions, n.kind)
+    if (!declaration) throw new TypeError('未知活动节点类型')
+    row(n, ['kind', 'id', 'title', ...declaration.fields])
     if (n.kind === 'stage') {
-      row(n, [...keys, 'description', 'freeTalk', 'ports'])
       if (!Array.isArray(n.ports) || (n.freeTalk !== undefined && typeof n.freeTalk !== 'boolean'))
         throw new TypeError('阶段选项或自由发言设置无效')
       return {
@@ -220,14 +234,12 @@ function parseFlow(value: unknown, checkSize = true) {
       }
     }
     if (n.kind === 'ruling') {
-      row(n, [...keys, 'ruling'])
       const ruling = readRuling(n.ruling)
       row(n.ruling, Object.keys(ruling))
       row((n.ruling as ChoiceRuling).target, ['kind', 'ref'])
       return { ...base, kind: n.kind, ruling }
     }
     if (n.kind === 'end') {
-      row(n, [...keys, 'description', 'nextActivity'])
       if (n.nextActivity !== undefined && editorKey(n.nextActivity) === g.key)
         throw new TypeError('结束后不能接力到当前活动自身')
       return {
@@ -238,15 +250,15 @@ function parseFlow(value: unknown, checkSize = true) {
       }
     }
     if (n.kind !== 'auto' && n.kind !== 'effect') throw new TypeError('未知活动节点类型')
-    row(n, [...keys, 'description', 'effects', 'audience', ...(n.kind === 'effect' ? ['speech'] : [])])
-    if (n.audience !== undefined && n.audience !== 'self' && n.audience !== 'scene') throw new TypeError('结果受众无效')
+    if (n.audience !== undefined && (typeof n.audience !== 'string' || !Object.hasOwn(audiences, n.audience)))
+      throw new TypeError('结果受众无效')
     if (n.effects !== undefined && !Array.isArray(n.effects)) throw new TypeError('赋值列表无效')
     return {
       ...base,
       kind: n.kind,
       description: text(n.description, '结果', 2000, false),
       ...speech(n.speech),
-      ...(n.audience === undefined ? {} : { audience: n.audience }),
+      ...(n.audience === undefined ? {} : { audience: n.audience as keyof typeof audiences }),
       ...(n.effects === undefined
         ? {}
         : { effects: n.effects.map(e => variableUse(row(e, ['kind', 'ref', 'value']))) }),
@@ -257,14 +269,7 @@ function parseFlow(value: unknown, checkSize = true) {
   const entryStageId = editorKey(g.entryStageId)
   const index = new Map(nodes.map(n => [n.id, n]))
   if (index.get(entryStageId)?.kind !== 'stage') throw new TypeError('入口必须指向已有阶段')
-  const outputs = (node: FlowNode) =>
-    node.kind === 'stage'
-      ? node.ports.map(p => p.id)
-      : node.kind === 'ruling'
-        ? ['pass', 'reject']
-        : node.kind === 'end'
-          ? []
-          : ['next']
+  const outputs = (node: FlowNode) => flowOutputs(node).map(p => p.id)
   const links = new Map<string, FlowNode>(),
     edgeIds = new Set<string>()
   const edges = g.edges.map(raw => {

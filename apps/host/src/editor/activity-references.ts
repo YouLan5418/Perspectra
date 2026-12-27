@@ -1,3 +1,4 @@
+export { kindLabels, sourceLabels, capabilityDestinations } from './capability-labels.ts'
 import {
   acceptsVariableValue,
   conditionLeaves,
@@ -141,3 +142,17 @@ export function activityReferences(project: EditorProject, graphs: (EditorGraph 
   }
   return result
 }
+
+// Browser-safe flow controls share declarations with the authoring catalog and compiler.
+export {
+  nodeDefinitions,
+  flowOutputs,
+  conditionGroups,
+  conditionChoices,
+  conditionValueKey,
+  assignmentDefinitions,
+  interactionEffects,
+  audiences,
+  destinations,
+  rulings,
+} from './flow-definitions.ts'

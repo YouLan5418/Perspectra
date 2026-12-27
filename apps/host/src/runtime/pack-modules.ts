@@ -248,7 +248,12 @@ export class PackModules {
 
   /** All declared operations count, including those whose host capability has not yet been selected. */
   static authoringSources(packPath: string, pack: CompiledWorldPackV5, generated: readonly GeneratedModule[]) {
-    return PackModules.read(packPath, pack, generated)?.sources
+    return PackModules.authoringModules(packPath, pack, generated)?.sources
+  }
+
+  /** Read declarations even when an external capability is unavailable. Never attach a session. */
+  static authoringModules(packPath: string, pack: CompiledWorldPackV5, generated: readonly GeneratedModule[]) {
+    return PackModules.read(packPath, pack, generated)
   }
 
   private static read(

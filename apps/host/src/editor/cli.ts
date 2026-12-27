@@ -1,3 +1,5 @@
+import { capabilityManual, compareCapabilities } from '../authoring-report.ts'
+import { projectCapabilities } from './capabilities.ts'
 import { queryAssistantCapabilities } from './assistant-capabilities.ts'
 import { readFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
@@ -33,7 +35,7 @@ async function executeEditorCli(args: string[], settings: readonly HostPluginSet
     return queryAssistantCapabilities(source, query, activity)
   }
   const usage =
-    'worldpack editor serve [pack] [--no-open] | capabilities <pack> [id] | create <new-dir> <opening.json> | world-setup <pack> [request.json] | interactions-draft/interaction-script/interaction-preview/stage/autonomy/communication/trpg/gameplay/plugin-configs/scripts/activity-pages/overview/activity-references/open/records/pack-flow/event-candidates/knowledge/knowledge-fields/knowledge-candidates/presets/preset-candidates/preset-validate <pack> | interaction-script-save/interaction-script-draft/interaction-script-assist/stage-save/stage-candidates/stage-art-import/stage-art-preview/autonomy-enable/autonomy-save/communication-enable/communication-save/world-setup-save/world-setup-candidates/mode-candidates/trpg-enable/trpg-save/plugin-config-save/item-uses/item-actions-save/rpg-cue-candidates/rpg-cue-play/rpg-journey-play/rpg-item-play/rpg-exit-play/rpg-enable/rpg-save/rpg-play/rpg-preview/script-read/script-save/script-assist/ruling-candidates/activity-page-candidates/activity-page-save/activity-page-import/activity-page-preview/preset-save/preset-assist/preset-play/preset-sample/preset-references/knowledge-save/knowledge-budget/knowledge-condition/event-references/knowledge-references/knowledge-assist/knowledge-play/save/play/assist/rule-save/rule-assist/rule-candidates/rule-references/rule-play/record-save/place-character/location-opening-active/interactions-draft-save/interactions-eject/location-opening-save/record-assist/candidates/references/opening <pack> <request.json> | export <pack> <new-dir>'
+    'worldpack editor serve [pack] [--no-open] | capabilities <pack> [id] | capability-docs <pack> | capability-report <pack> | capability-check <pack> <previous.json> | create <new-dir> <opening.json> | world-setup <pack> [request.json] | interactions-draft/interaction-script/interaction-preview/stage/autonomy/communication/trpg/gameplay/plugin-configs/scripts/activity-pages/overview/activity-references/open/records/pack-flow/event-candidates/knowledge/knowledge-fields/knowledge-candidates/presets/preset-candidates/preset-validate <pack> | interaction-script-save/interaction-script-draft/interaction-script-assist/stage-save/stage-candidates/stage-art-import/stage-art-preview/autonomy-enable/autonomy-save/communication-enable/communication-save/world-setup-save/world-setup-candidates/mode-candidates/trpg-enable/trpg-save/plugin-config-save/item-uses/item-actions-save/rpg-cue-candidates/rpg-cue-play/rpg-journey-play/rpg-item-play/rpg-exit-play/rpg-enable/rpg-save/rpg-play/rpg-preview/script-read/script-save/script-assist/ruling-candidates/activity-page-candidates/activity-page-save/activity-page-import/activity-page-preview/preset-save/preset-assist/preset-play/preset-sample/preset-references/knowledge-save/knowledge-budget/knowledge-condition/event-references/knowledge-references/knowledge-assist/knowledge-play/save/play/assist/rule-save/rule-assist/rule-candidates/rule-references/rule-play/record-save/place-character/location-opening-active/interactions-draft-save/interactions-eject/location-opening-save/record-assist/candidates/references/opening <pack> <request.json> | export <pack> <new-dir>'
   if (!command || command === '--help')
     return {
       usage:
@@ -96,6 +98,15 @@ async function executeEditorCli(args: string[], settings: readonly HostPluginSet
   }
   if (!source) throw new TypeError(usage)
   if (command === 'capabilities') return editorCommand(source, { operation: command, id: arg })
+  if (command === 'capability-docs' || command === 'capability-report' || command === 'capability-check') {
+    if (args.length !== (command === 'capability-check' ? 3 : 2)) throw new TypeError(usage)
+    const book = await projectCapabilities(source)
+    const summary = { packId: book.packId, packHash: book.packHash, warnings: book.warnings }
+    if (command === 'capability-docs') return { ...summary, markdown: capabilityManual(book) }
+    if (command === 'capability-report') return { ...summary, ...book.coverage }
+    const before = JSON.parse((await readFile(arg!, 'utf8')).replace(/^\uFEFF/, ''))
+    return { ...summary, ...compareCapabilities(book, before) }
+  }
   if (command === 'tests-run') {
     const request = arg ? JSON.parse((await readFile(arg, 'utf8')).replace(/^\uFEFF/, '')) : {}
     const controller = new AbortController()

@@ -167,9 +167,9 @@ export async function executeWorldPackCli(args: readonly string[], options: Worl
       command: 'help',
       excerpt: 'worldpack excerpt --help: export a committed story excerpt to a new local Markdown or JSON file.',
       catalog:
-        'worldpack catalog list | worldpack catalog detail <id> | worldpack catalog definitions for bundled declarations. Use editor capabilities for a project.',
+        'worldpack catalog list | worldpack catalog detail <id> | worldpack catalog definitions | worldpack catalog docs | worldpack catalog coverage | worldpack catalog check <previous.json> for bundled declarations. Use editor capabilities for a project.',
       editor:
-        'worldpack editor --help covers authoring and playtests. Use editor assistant-capabilities <pack> for a compact read-only query.',
+        'worldpack editor --help covers authoring and playtests. Use editor capabilities, capability-docs, capability-report and capability-check for project declarations. Use editor assistant-capabilities <pack> for a compact read-only query.',
       usage: USAGE,
       output: 'One JSON line on stdout on success; ErrorEnvelope JSON on stderr and exit code 1 on failure.',
       validation:

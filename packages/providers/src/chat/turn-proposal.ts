@@ -14,6 +14,26 @@ export function toolProtocolMode(value: unknown): ToolProtocolMode {
 }
 export type ToolSpec = { name: string; description: string; schema: WorldJsonObject }
 
+// These names and descriptions also back the read-only creator catalog. No per-turn inputs are published.
+const actionTools = {
+  express: '按顺序表达，共用同一受众。',
+  move: '请求移动到可达的地点。',
+  interact: '请求执行一个可用交互。',
+  retire_habit: '私下停用自己的习惯。',
+}
+export const abstainDeclaration = Object.freeze({
+  name: 'abstain',
+  description: '沉默、等待或结束本次处理。只可单独调用。不发言，不行动。',
+})
+export const defaultSubmissionTool = 'submit_actions'
+export function turnToolDeclarations() {
+  return [
+    ...Object.entries(actionTools).map(([name, description]) => ({ name, description })),
+    { ...abstainDeclaration },
+    { name: defaultSubmissionTool, description: '单工具协议下的默认决策提交入口，实际名称由模型通道决定。' },
+  ]
+}
+
 export function proposalCall(
   flat: ChatCall,
   mode: Exclude<ToolProtocolMode, 'legacy_single'>,
@@ -24,14 +44,13 @@ export function proposalCall(
   const fields = (source: WorldJsonObject, keys: string[]) =>
     Object.fromEntries(keys.filter(key => source[key] !== undefined).map(key => [key, source[key]!]))
   const tool = (
-    name: string,
-    description: string,
+    name: keyof typeof actionTools,
     source: WorldJsonObject,
     required: string[],
     optional: string[] = [],
   ): ToolSpec => ({
     name,
-    description,
+    description: actionTools[name],
     schema: {
       type: 'object',
       additionalProperties: false,
@@ -41,17 +60,14 @@ export function proposalCall(
   })
   const queries = (context.turnQueries ?? []) as ToolSpec[]
   const tools = [
-    tool('express', '按顺序表达，共用同一受众。', properties, ['segments'], ['scope', 'addresseeIds', 'endTurn']),
-    tool('move', '请求移动到可达的地点。', parameters, [flat.actionBindings ? 'choice' : 'locationId']),
+    tool('express', properties, ['segments'], ['scope', 'addresseeIds', 'endTurn']),
+    tool('move', parameters, [flat.actionBindings ? 'choice' : 'locationId']),
     tool(
       'interact',
-      '请求执行一个可用交互。',
       parameters,
       flat.actionBindings ? ['choice', 'arguments'] : ['targetRef', 'bindingId', 'definitionRef', 'arguments'],
     ),
-    ...(properties.habitId
-      ? [tool('retire_habit', '私下停用自己的习惯。', properties, ['habitId'], ['expectedVersion', 'reason'])]
-      : []),
+    ...(properties.habitId ? [tool('retire_habit', properties, ['habitId'], ['expectedVersion', 'reason'])] : []),
     ...queries,
   ]
   const { decision: _decision, before: _before, ...common } = properties

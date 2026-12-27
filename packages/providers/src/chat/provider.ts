@@ -36,7 +36,9 @@ import { rolePreset, type RolePreset } from './preset.ts'
 import type { ThinkingLevel } from './thinking.ts'
 import { objectValue, textValue } from './value.ts'
 import {
+  abstainDeclaration,
   beforeTransportRetry,
+  defaultSubmissionTool,
   nativeProposal,
   nativeReminder,
   observeTurnInput,
@@ -173,8 +175,7 @@ interface DecisionTool {
 // A required tool is only a format constraint. The role must be able to decline the
 // opportunity without a visible expression, a world operation, or even a query.
 const abstainTool: DecisionTool = {
-  name: 'abstain',
-  description: '沉默、等待或结束本次处理。只可单独调用。不发言，不行动。',
+  ...abstainDeclaration,
   schema: { type: 'object', additionalProperties: false, properties: {} },
 }
 
@@ -813,7 +814,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
   const cacheMode = effectivePromptCacheMode(protocol, options.endpoint, promptCacheMode(options.cacheMode))
   // Official role providers are opened per character and per world instance. Nothing is persisted.
   const cacheKey = randomUUID()
-  const toolName = options.toolName ?? 'submit_actions'
+  const toolName = options.toolName ?? defaultSubmissionTool
 
   async function send(
     prepared: ChatCall,

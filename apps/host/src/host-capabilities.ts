@@ -407,6 +407,13 @@ export class CapabilitySession {
     const spec = binding?.provider.methods[method]
     return binding && spec ? { version: binding.provider.version, spec } : undefined
   }
+  /** Creator-facing bindings contain no operator methods or role grants and never probe a device. */
+  creatorBindings() {
+    if (this.closed) return []
+    return [...this.bindings.values()].flatMap(({ provider, lifetime }) =>
+      lifetime.signal.aborted ? [] : [{ id: provider.id, version: provider.version }],
+    )
+  }
   operatorMethods() {
     return [...this.bindings.values()].map(({ provider, service, receiptPolicies }) => ({
       id: provider.id,

@@ -40,6 +40,10 @@ export interface CreatorQueryHost {
   readonly decisions: ReadonlyMap<string, import('./creator-inspection.ts').DecisionMetrics>
   readonly records: CreatorRecords
   readonly hasGameplayStatus: (pluginId: string, key: string) => boolean
+  runtimeCapabilities(
+    activities: readonly WorldJsonObject[],
+  ): NonNullable<CreatorInspectionSnapshot['runtimeCapabilities']>
+  pluginDebugViews(): readonly import('../plugin-views.ts').PluginDebugView[]
   gameplayOperations(): CreatorInspectionSnapshot['gameplayOperations']
   statusOperations(): CreatorInspectionSnapshot['statusOperations']
   statusTruth(events: readonly RulebookEvent[]): StatusTruth | undefined
@@ -151,6 +155,7 @@ export function creatorInspectionSnapshot(
     const nextAfterSeq = selectedEvents.at(-1)?.seq ?? query.afterSeq ?? head.headSeq
     // The creator sees true status values; players and roles only ever get their own known values.
     const truth = host.statusTruth(events)
+    const activities = [...host.activityStates(events)]
     const result: CreatorInspectionSnapshot = {
       capturedAt: new Date().toISOString(),
       address: host.address,
@@ -168,7 +173,9 @@ export function creatorInspectionSnapshot(
       gameplayOperations: host.gameplayOperations(),
       statusOperations: host.statusOperations(),
       statusTruth: truth ? { public: truth.public, characters: truth.characters } : null,
-      activities: [...host.activityStates(events)],
+      activities,
+      runtimeCapabilities: host.runtimeCapabilities(activities),
+      pluginDebugViews: [...host.pluginDebugViews()],
       pacing: host.pacing(),
       pacingDiagnostics: host.pacingDiagnostics(),
       worldEvents: host.worldEvents(head.headSeq),

@@ -9,6 +9,11 @@ import {
   type WorldJsonValue,
 } from '@perspectra/sdk/contracts'
 
+export const recallDeclarations = Object.freeze({
+  recall_observations: '回溯自己过去亲历或听到的历史观察记录（仅限本人授权记忆，按时间倒序）。',
+  recall_messages: '回溯自己收发过的私信或私密/直发对话记录（仅限本人参与的私密消息，按时间倒序）。',
+})
+
 const MAX_LIMIT = 10
 const DEFAULT_LIMIT = 5
 const MAX_TEXT_POINTS = 240
@@ -73,7 +78,7 @@ export function createCharacterRecallQueries(store: WorldStore, address: WorldAd
   const viewBuilder = new CharacterViewBuilder(store)
 
   const recallObservations: TurnQuery = {
-    description: '回溯自己过去亲历或听到的历史观察记录（仅限本人授权记忆，按时间倒序）。',
+    description: recallDeclarations.recall_observations,
     schema: {
       type: 'object',
       additionalProperties: false,
@@ -136,7 +141,7 @@ export function createCharacterRecallQueries(store: WorldStore, address: WorldAd
   }
 
   const recallMessages: TurnQuery = {
-    description: '回溯自己收发过的私信或私密/直发对话记录（仅限本人参与的私密消息，按时间倒序）。',
+    description: recallDeclarations.recall_messages,
     schema: {
       type: 'object',
       additionalProperties: false,
@@ -194,8 +199,9 @@ export function createCharacterRecallQueries(store: WorldStore, address: WorldAd
     },
   }
 
-  return new Map<string, TurnQuery>([
-    ['recall_observations', recallObservations],
-    ['recall_messages', recallMessages],
-  ])
+  const queries = {
+    recall_observations: recallObservations,
+    recall_messages: recallMessages,
+  } satisfies Record<keyof typeof recallDeclarations, TurnQuery>
+  return new Map(Object.entries(queries))
 }

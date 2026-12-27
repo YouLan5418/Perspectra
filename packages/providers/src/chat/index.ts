@@ -1,5 +1,6 @@
 export * from './character-execution-result.ts'
 export {
+  turnToolDeclarations,
   withTurnDispatch,
   completeTurnTools,
   toolProtocolMode,

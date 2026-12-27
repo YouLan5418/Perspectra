@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
 import { gatewayTurnCall } from '../llm/gateway-turn-call.ts'
+import { turnToolDeclarations } from './turn-proposal.ts'
 import { ActionMenu } from './action-menu.ts'
 import { createChatProvider, type ChatProviderOptions } from './provider.ts'
 
@@ -8,6 +9,7 @@ async function decide(
   options: Partial<ChatProviderOptions> = {},
   numbered = true,
   custom = false,
+  withHabit = false,
 ) {
   const bodies: Array<{ tool_choice: string; thinking?: object; tools: { function: { name: string } }[] }> = []
   const provider = createChatProvider({
@@ -35,6 +37,7 @@ async function decide(
   const context = {
     character: { characterId: 'actor' },
     affordances: [],
+    ...(withHabit ? { mindPolicies: { activeHabits: [{ habitId: 'fixture', version: 1 }] } } : {}),
     ...(custom
       ? { turnQueries: [{ name: 'abstain', schema: { type: 'object', properties: {} }, description: 'custom' }] }
       : {}),
@@ -84,4 +87,12 @@ it('keeps auto choice for other endpoints, thinking, ordinary requests and custo
   expect(custom.body.tool_choice).toBe('auto')
   expect(custom.names.filter(n => n === 'abstain')).toHaveLength(1)
   expect(custom.payload).not.toEqual({ abstain: true, ops: [] })
+})
+
+it('lists exactly the native tools in an actual request with optional tools enabled', async () => {
+  const { names } = await decide([['abstain', '{}']], {}, true, false, true)
+  const registered = turnToolDeclarations()
+    .map(t => t.name)
+    .filter(name => name !== 'submit_actions')
+  expect(names.toSorted()).toEqual(registered.toSorted())
 })

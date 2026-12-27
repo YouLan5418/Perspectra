@@ -80,6 +80,7 @@ it('opens separate world services, validates schemas and binds role callbacks to
   ;(metadata[0]!.methods.inspect!.arguments as { type: string }).type = 'string'
   expect(catalog.list()[0]!.methods.inspect!.arguments.type).toBe('object')
   await first.close()
+  expect(first.creatorBindings()).toEqual([])
   await expect(scopes[0]!.requestCharacter('character:companion')).rejects.toThrow('closed')
   expect(second.has('fixture', 'inspect')).toBe(true)
   await second.close()
@@ -102,6 +103,7 @@ it('checks actor binding before availability and policy, and never dispatches a 
   })
   const session = await catalog.attach(world('world:test'), [requirement])
   availability.mockClear()
+  expect(session.creatorBindings()).toEqual([{ id: 'fixture', version: '1' }])
   online = false
   const bound = () => session.invoke('fixture', 'run', {}, 'character:companion', undefined, undefined, beforeDispatch)
   const unbound = session.invoke('fixture', 'run', {}, 'character:other', undefined, undefined, beforeDispatch)
@@ -154,6 +156,7 @@ it('unregister cancels pending work, closes bound services and cannot remove a r
     'EXTERNAL_RESULT_UNKNOWN',
   )
   await unregister()
+  expect(session.creatorBindings()).toEqual([])
   await pending
   finish({ completion: 'completed', data: 'late' })
   expect(cancelled).toBe(true)

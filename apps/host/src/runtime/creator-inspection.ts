@@ -108,6 +108,9 @@ export interface CreatorInspectionSnapshot {
   pacing: WorldJsonObject | null
   pacingDiagnostics: { enabled: boolean; managedEvents: readonly string[]; decisions: InspectedPacingDecision[] } | null
   worldEvents: InspectedEventRule[]
+  /** Mounted declarations and last projected player offers. These grant no execution authority. */
+  runtimeCapabilities?: import('./creator-capabilities.ts').RuntimeCapability[]
+  pluginDebugViews?: import('../plugin-views.ts').PluginDebugView[]
   gameplayOperations: { id: string; label: string; moduleId: string; offeredToPlayer: boolean }[]
   statusOperations: {
     limit: number

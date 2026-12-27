@@ -1,3 +1,5 @@
+export { officialCardRules } from '@perspectra/plugins/cards'
+import { cardPluginViews } from './plugin-views.ts'
 import type { ConfigRecords } from '@perspectra/world-pack/editor-config'
 import { officialCardsContent } from '@perspectra/plugins/cards'
 export { mapActivityKey } from '@perspectra/plugins/rpg'
@@ -93,6 +95,8 @@ export type AuthoringPackPlugin = PackPluginDescriptor & {
   readonly section?: 'gameplay' | 'trpg' | 'communication' | 'rules' | 'tables' | 'autonomy'
   /** Instance credentials cannot be bound to a durable project action. */
   readonly instanceOperationPrefix?: string
+  readonly editorView?: unknown
+  readonly debugView?: unknown
   readonly editorFields?: ConfigRecords['hints']
   readonly authoring?: readonly AuthoringFeature[]
 }
@@ -101,6 +105,7 @@ const bundledContent = [
   { generator: officialTrpgContent, title: 'TRPG 跑团', section: 'trpg' },
   {
     generator: officialCardsContent,
+    ...cardPluginViews,
     title: '纸牌玩法',
     editorFields: cards,
     instanceOperationPrefix: 'activity:choose-',

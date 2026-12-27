@@ -15,7 +15,15 @@ export interface ActivityMenu {
   phases: readonly string[]
   destinations?: readonly string[]
 }
-export function readActivityMenus(root: string, pack: CompiledWorldPackV5, content: PackContent | undefined) {
+export function readActivityMenus(
+  root: string,
+  pack: CompiledWorldPackV5,
+  content: PackContent | undefined,
+  inspectOperation?: (
+    key: string,
+    operation: { id: string; schema: unknown; requiresTurn: boolean; quick: boolean },
+  ) => void,
+) {
   const menus = new Map<string, ActivityMenu>()
   for (const entry of loadActivitySource(root, pack, content?.activities)?.entries ?? []) {
     const native = 'activity' in entry
@@ -26,6 +34,7 @@ export function readActivityMenus(root: string, pack: CompiledWorldPackV5, conte
       entry.key,
       phases,
     )
+    if (inspectOperation) for (const op of rules.operations) inspectOperation(entry.key, op)
     const operations = rules.operations.map(o => ({ id: 'activity:' + o.id, label: o.label }))
     const manualHandoffs = rules.handoffs.filter(entry => !entry.autoEnter)
     if (manualHandoffs.length)
@@ -37,6 +46,7 @@ export function readActivityMenus(root: string, pack: CompiledWorldPackV5, conte
   }
   for (const d of content?.gameplay ?? [])
     for (const a of d.activities ?? []) {
+      if (inspectOperation) for (const op of a.operations) inspectOperation(a.key, op)
       menus.set(a.key, {
         title: a.title,
         phases: a.behavior?.phases ?? [],

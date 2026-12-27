@@ -5,7 +5,7 @@ type Entry = ProjectCapabilities['entries'][number]
 // Third-party plugin titles can come from private configuration schemas. Exclude them from
 // both output and matching, so filtering cannot be used to infer a hidden title.
 function visibleTitle(entry: Entry) {
-  if (entry.kind === 'plugin' && entry.source.kind === 'plugin') return ''
+  if (entry.source.kind === 'plugin' && ['plugin', 'editor', 'debug'].includes(entry.kind)) return ''
   return entry.title.length <= 64 ? entry.title : ''
 }
 
@@ -17,7 +17,7 @@ function summarize(book: ProjectCapabilities, relevant: Entry[], request: string
     if (request.includes(entry.key) || (title && request.includes(title))) return 1
     if (entry.activity || (!activity && entry.operationKind === 'interaction')) return 2
     if (entry.kind === 'state') return 3
-    return 4
+    return entry.source.kind === 'engine' ? 5 : 4
   }
   const entries = []
   let remaining = 4096 - 2
