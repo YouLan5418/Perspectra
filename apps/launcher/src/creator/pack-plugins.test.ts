@@ -149,3 +149,18 @@ it('ignores late responses from the previous workspace and refuses to write into
   await expect(plugin.flush()).rejects.toThrow('工程已更换')
   expect(plugin.requests).toHaveLength(2)
 })
+
+it('opens a specific plugin from the capability directory and never substitutes another after a stale link', async () => {
+  const available = fixture()
+  const next = { ...available, entries: [available.entries[0]!] }
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValueOnce(Response.json(available)).mockResolvedValueOnce(Response.json(next)),
+  )
+  const page = usePackPlugins('garden', 'scripts/gameplay')
+  await page.reload()
+  expect(page.entry.value?.id).toBe('scripts/gameplay')
+  await page.reload()
+  expect(page.entry.value).toBeUndefined()
+  expect(page.error.value).toContain('已不可在此编辑')
+})

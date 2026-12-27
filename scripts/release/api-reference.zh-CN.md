@@ -131,6 +131,9 @@ $view.status
 | `test <源目录> [--plugins <设置.json>]` | 编译并适配；`assertionsExecuted` 为 0。需要实际断言时用 `simulate` 或 `accept`。 |
 | `activate <worldpack.json> --data-dir <数据目录>` | 初始化本地世界、会话、记忆数据库并返回地址及路径。该命令不启动游戏进程。 |
 | `preset validate <文件> [--pack]` | 默认检查原生预设交换文件，加 `--pack` 则检查裸 `RolePreset`。返回 `mode` 及条目名称、节点数、文本规则数。上限 100 万字符。 |
+| `catalog definitions` | 列出本构建内置的插件和创作功能声明，包括版本、来源和直接依赖。查询不打开工程。 |
+| `editor assistant-capabilities <源目录> [--query <关键词>] [--activity <活动键>] [--plugins <设置文件>]` | 供外部助手查询的只读摘要。返回最多 32 项、4 KiB 的条目，包含可复查的完整标识。未匹配时返回空列表，读取失败时退出码为 1。 |
+| `editor capabilities <源目录> [完整标识] [--plugins <设置文件>]` | 查询工程收录的插件、功能、活动、状态和操作。可追加返回的完整标识查询单项。草稿有独立来源，查询不授予执行权限。 |
 | `catalog list`、`catalog detail <id>` | 前者列本构建收录的创作能力，后者返回该能力的字段、约束与示例。此目录只描述构建定义，实际可用性取决于作品选择和宿主。 |
 | `simulate <源目录> <scenario.json>` | 用脚本化模型在宿主运行断言，返回结果和耗时；成功 0，断言未通过 2，输入错误 1。场景结构见类型附录。 |
 | `accept <导出目录> <manifest.json> [--only <case-id> …]` | 逐项执行验收；0 为选定检查通过，1 为输入或宿主错误，2 为验收失败。仅完整运行可判定交付通过。 |

@@ -63,6 +63,8 @@ import StageEditor from './StageEditor.vue'
 import WorldSetupEditor from './WorldSetupEditor.vue'
 import PluginConfigEditor from './PluginConfigEditor.vue'
 import PackPlugins from './PackPlugins.vue'
+import CapabilityDirectory from './CapabilityDirectory.vue'
+import { capabilityDestinations } from './capability-directory.ts'
 import GameplayEditor from './GameplayEditor.vue'
 import ItemUses from './ItemUses.vue'
 import RpgRecordFields from './RpgRecordFields.vue'
@@ -119,6 +121,7 @@ type WorkSection =
   | 'scripts'
   | 'gameplay'
   | 'plugins'
+  | 'capabilities'
   | 'trpg'
   | 'communication'
   | 'autonomy'
@@ -126,23 +129,18 @@ type WorkSection =
   | 'setup'
 const sectionLabels: Record<WorkSection, string> = {
   ...sections,
+  ...capabilityDestinations,
+  capabilities: '工程能力',
   map: '空间沙盘',
   overview: '作品总览',
   flow: '流程地图',
   tests: '自动化测试',
   setup: '世界与角色开局',
-  communication: '角色通讯录',
-  autonomy: '角色自主机会',
   activity: '活动画布',
-  rules: '变量与世界事件',
   interactions: '日常交互',
-  tables: '遭遇与委托表',
   scripts: '规则脚本',
   knowledge: '知识库',
   presets: '文风与模型预设',
-  gameplay: 'RPG 玩法',
-  plugins: '插件配置',
-  trpg: 'TRPG 跑团',
   stage: '舞台与美术',
   pages: '活动专属页面',
 }
@@ -163,7 +161,7 @@ const tabs = [
     title: '规则与玩法',
     main: 'rules',
     icon: SlidersHorizontal,
-    entries: ['rules', 'tables', 'plugins', 'gameplay', 'trpg', 'presets', 'scripts'],
+    entries: ['rules', 'tables', 'capabilities', 'plugins', 'gameplay', 'trpg', 'presets', 'scripts'],
   },
   { title: '测试', main: 'tests', icon: FlaskConical, entries: ['tests'] },
 ] satisfies { title: string; main: WorkSection; icon: typeof Workflow; entries: WorkSection[] }[]
@@ -402,7 +400,8 @@ const setupEditor = ref<InstanceType<typeof WorldSetupEditor>>(),
 const pluginEditor = ref<InstanceType<typeof PluginConfigEditor>>(),
   contactCharacter = ref<string>()
 const gameplayEditor = ref<InstanceType<typeof GameplayEditor>>()
-const packPlugins = ref<InstanceType<typeof PackPlugins>>()
+const packPlugins = ref<InstanceType<typeof PackPlugins>>(),
+  initialPlugin = ref<string>()
 const rpgRecord = ref<InstanceType<typeof RpgRecordFields>>(),
   itemUseVersion = ref(0)
 const workspaceVersion = ref(0)
@@ -596,6 +595,7 @@ const sectionEditors = {
   autonomy: pluginEditor,
   gameplay: gameplayEditor,
   plugins: packPlugins,
+  capabilities: undefined,
   interactions: interactionsEditor,
   tables: tablesEditor,
   scripts: scriptsEditor,
@@ -722,6 +722,7 @@ function view(kind: WorkSection, id?: string, field?: string) {
   initialField.value = field
   if (kind === 'rules') initialEvent.value = id
   if (kind === 'tables') tableKey.value = id
+  if (kind === 'plugins') initialPlugin.value = id
   if (kind === 'setup') setupCharacter.value = id
   if (kind === 'communication') contactCharacter.value = id
   if (kind === 'gameplay') gameplayLocation.value = id
@@ -1339,7 +1340,9 @@ onMounted(() => {
             class="studio-content"
             :class="{
               records: currentFields.length,
-              legacy: !['activity', 'map', 'interactions', 'tests', 'overview', 'flow'].includes(section),
+              legacy: !['activity', 'map', 'interactions', 'tests', 'overview', 'flow', 'capabilities'].includes(
+                section,
+              ),
             }"
           >
             <ScenarioEditor
@@ -1407,7 +1410,19 @@ onMounted(() => {
                 :initial-character="contactCharacter"
               />
             </div>
-            <PackPlugins v-else-if="section === 'plugins'" ref="packPlugins" :pack-id="book.packId" @open="choose" />
+            <CapabilityDirectory
+              v-else-if="section === 'capabilities'"
+              :key="book.packId"
+              :pack-id="book.packId"
+              @open="choose"
+            />
+            <PackPlugins
+              v-else-if="section === 'plugins'"
+              ref="packPlugins"
+              :pack-id="book.packId"
+              :initial-plugin="initialPlugin"
+              @open="choose"
+            />
             <div v-else-if="section === 'gameplay'" class="activities">
               <GameplayEditor
                 :key="gameplayLocation ?? ''"

@@ -14,10 +14,10 @@ function parse(text: string): ConfigObject | undefined {
 }
 
 // The form and source tabs use the same draft. Hiding a field must never drop it from the payload.
-export function usePackPlugins(packId: string) {
+export function usePackPlugins(packId: string, initialPlugin = '') {
   const workspace = currentEditorWorkspace()
   const book = shallowRef<PluginConfigBook>()
-  const id = ref('')
+  const id = ref(initialPlugin)
   const entry = computed(() => book.value?.entries.find(row => row.id === id.value))
   const saved = ref('')
   const text = ref('')
@@ -67,7 +67,12 @@ export function usePackPlugins(packId: string) {
       book.value = undefined
       saved.value = text.value = ''
       conflict.value = false
-      open(await editorRequest<PluginConfigBook>('plugin-configs', {}, workspace), id.value)
+      const next = await editorRequest<PluginConfigBook>('plugin-configs', {}, workspace)
+      if (id.value && !next.entries.some(row => row.id === id.value)) {
+        id.value = ''
+        throw Error('所选插件已不可在此编辑。请重新读取当前工程的配置列表。')
+      }
+      open(next, id.value)
     })
   }
 

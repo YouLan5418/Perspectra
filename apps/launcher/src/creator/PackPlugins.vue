@@ -4,7 +4,7 @@ import type { PluginConfigBook } from '../../../host/src/editor/plugin-config.ts
 import ModeConfigFields from './ModeConfigFields.vue'
 import { usePackPlugins } from './pack-plugins.ts'
 
-const props = defineProps<{ packId: string }>()
+const props = defineProps<{ packId: string; initialPlugin?: string | undefined }>()
 const emit = defineEmits<{ open: [section: PluginConfigBook['dedicated'][number]['section']] }>()
 const {
   book,
@@ -22,7 +22,7 @@ const {
   select,
   flush,
   save,
-} = usePackPlugins(props.packId)
+} = usePackPlugins(props.packId, props.initialPlugin)
 const unconfigured = computed(() => Object.entries(book.value?.unavailable ?? {}))
 const discard = ref(false)
 watch(text, () => (discard.value = false))
