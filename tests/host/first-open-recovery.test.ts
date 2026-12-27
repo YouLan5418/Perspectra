@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { DatabaseSync } from 'node:sqlite'
 import { officialStatusProvider } from '@perspectra/providers/status'
-import type { SeamProvider, StatusInstance } from '@perspectra/sdk'
+import type { DiceInstance, SeamProvider, StatusInstance } from '@perspectra/sdk'
 import { Context } from '@deepseek-ai/cordis'
 import { WorldApplication } from '@perspectra/core'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -73,14 +73,35 @@ it('releases generated content exactly once before, during and after the handoff
   const { dice: _dice, ...mechanisms } = composition.mechanisms
   await expect(open({ composition: { ...composition, mechanisms } })).rejects.toThrow('GAMEPLAY_SERVICE_MISSING')
   expect(closed).toHaveBeenCalledTimes(1)
-  vi.spyOn(WorldApplication.prototype, 'createInstanceScope').mockRejectedValueOnce(new Error('scope unavailable'))
+  const create = WorldApplication.prototype.createInstanceScope
+  const scope = vi
+    .spyOn(WorldApplication.prototype, 'createInstanceScope')
+    .mockRejectedValueOnce(new Error('scope unavailable'))
   await expect(open()).rejects.toThrow('scope unavailable')
   expect(closed).toHaveBeenCalledTimes(2)
-  const world = await open()
-  expect(closed).toHaveBeenCalledTimes(2)
-  await world.close()
-  await world.close()
+  scope.mockImplementationOnce(async function (this: WorldApplication, options) {
+    const created = await create.call(this, options)
+    vi.spyOn(created.context, 'provide').mockImplementationOnce(() => {
+      throw new Error('binding unavailable')
+    })
+    return created
+  })
+  await expect(open()).rejects.toThrow('binding unavailable')
   expect(closed).toHaveBeenCalledTimes(3)
+
+  const closeDice = vi.fn()
+  const invalidDice = {
+    ...composition.mechanisms.dice!,
+    open: async () => ({ close: closeDice }) as unknown as DiceInstance,
+  }
+  await expect(open({ plugins: { dice: invalidDice } })).rejects.toThrow('open:roll')
+  expect(closeDice).toHaveBeenCalledTimes(1)
+  expect(closed).toHaveBeenCalledTimes(4)
+  const world = await open()
+  expect(closed).toHaveBeenCalledTimes(4)
+  await world.close()
+  await world.close()
+  expect(closed).toHaveBeenCalledTimes(5)
 })
 
 it.each(['offline', 'throw'] as const)(

@@ -50,9 +50,16 @@ export async function prepareWorld({
       Object.entries(mechanisms).filter(([, value]) => value && typeof value === 'object' && 'id' in value),
     ) as Record<string, { id: string }>,
   )
-  const content = loadPackContent(packPath, pack, mechanisms.content, mechanisms.packPlugins)
+  let content = loadPackContent(packPath, pack, mechanisms.content, mechanisms.packPlugins)
+  // A failed scope registration can already have scheduled cleanup. Share one release with the caller.
+  const close = () => {
+    const current = content
+    content = undefined
+    current?.close()
+  }
   try {
-    const generated = bindSavedPackContent(content, readPluginSet(logicalDirectory))
+    const bound = bindSavedPackContent(content, readPluginSet(logicalDirectory))
+    const generated = bound && { ...bound, close }
     const modules = PackModules.load(packPath, pack, capabilities, generated?.statusModules)
     const activitySource = loadActivitySource(packPath, pack, generated?.activities)
     const statusSource = loadStatusSource(packPath, pack, modules?.sources)
@@ -97,7 +104,7 @@ export async function prepareWorld({
     }
     return { pack, compiled, generated, modules, sources, initializing, recovered, intentEnabled }
   } catch (error) {
-    content?.close()
+    close()
     throw error
   }
 }
