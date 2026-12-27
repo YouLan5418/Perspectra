@@ -667,6 +667,51 @@ it('finishes an idle decision after a stale activity choice interrupts the previ
   expect((await f.runtime.state()).debug.execution).toEqual(interrupted.debug.execution)
 }, 14_000)
 
+it.each(['before', 'after'] as const)(
+  'does not replay an idle decision in a foreground round when confirmation fails %s its commit',
+  async when => {
+    const f = await fixture({
+      provider: provider(async () => ({ completion: 'rejected', data: null })),
+      modify: path => patchExternalV2(path, idlePolicy),
+    })
+    const turn = vi.spyOn(CharacterTurn.prototype, 'run')
+    const requests = vi.spyOn(WorldExecutionEngine.prototype, 'beginRequest')
+    const write = WorldStore.prototype.commitRound
+    let failed = false
+    const fault = vi.spyOn(WorldStore.prototype, 'commitRound').mockImplementation(async function (
+      this: WorldStore,
+      input,
+    ) {
+      if (!failed && input.authority?.to === 'completed' && input.authority.wakeKey) {
+        failed = true
+        if (when === 'after') await write.call(this, input)
+        throw new Error('lost idle confirmation')
+      }
+      return write.call(this, input)
+    })
+    expect(await f.scope().submitObservation!(idleMessage('lost-confirmation'))).toMatchObject({
+      admission: 'accepted',
+    })
+    await vi.waitFor(() => expect(requests.mock.results[0]?.value?.signal.aborted).toBe(true), { timeout: 5000 })
+    fault.mockRestore()
+    expect(failed).toBe(true)
+    expect(f.requests).toHaveLength(1)
+    const transitions = () =>
+      f
+        .authorities()
+        .filter(row => row.wakeKey)
+        .map(row => row.to)
+    const receipts = when === 'after' ? ['claimed', 'completed'] : ['claimed']
+    expect(transitions()).toEqual(receipts)
+
+    await f.act('切换设备可用状态')
+    expect(f.truth().public['greetings-enabled']).toBe(false)
+    expect(transitions()).toEqual(receipts)
+    expect(turn.mock.calls.filter(([, options]) => options?.focusObservationSeq !== undefined)).toHaveLength(1)
+  },
+  14_000,
+)
+
 it.each(['disabled', 'full'] as const)(
   'does not cycle idle claims for an unavailable witness (%s)',
   async reason => {
