@@ -97,6 +97,57 @@ async function witnessOnly(round: SchedulerRound) {
   return { calls: result.calls, wave: 1, terminalReason: 'quiescent', activations: [{ characterId: WITNESS, result }] }
 }
 
+it.each([
+  {
+    pack: 'dynamic-scheduling',
+    input: MOVE,
+    location: 'location:front-room',
+    expected: ['character:companion', WITNESS],
+    reads: 2,
+  },
+  {
+    pack: 'hidden-cure',
+    input: '你好',
+    location: 'location:inn',
+    expected: ['character:priestess'],
+    reads: 0,
+  },
+])(
+  'keeps the live scheduler on the committed scene when a caller edits the $pack readout',
+  async ({ pack, input, location, expected, reads }) => {
+    const prefixes = vi.spyOn(WorldStore.prototype, 'readEventPrefix')
+    let runtime: WorldHostRuntime
+    const samples: { present: readonly string[]; visible: string[]; location: string | undefined; reads: number }[] = []
+    const scheduler = provider(async round => {
+      const start = prefixes.mock.calls.length
+      const scene = (await runtime.state()).world.currentScene!
+      // An in-process consumer can relabel or filter its own snapshot outside TypeScript.
+      Reflect.set(scene, 'locationId', 'location:elsewhere')
+      Reflect.set(scene, 'recipients', [])
+      const present = round.presentCharacterIds()
+      const polled = (await runtime.state()).world.currentScene!
+      samples.push({
+        present,
+        visible: polled.recipients!.map(person => person.id),
+        location: polled.locationId,
+        reads: prefixes.mock.calls.length - start,
+      })
+      return quiet
+    })
+    runtime = (await start(scheduler, undefined, pack)).runtime
+    const result = await runtime.submit(input)
+    expect(result.error).toBe(false)
+    expect(samples.length).toBeGreaterThan(0)
+    for (const sample of samples) {
+      expect(sample.present).toEqual(expected)
+      expect(sample.visible).toEqual(expected)
+      expect(sample.location).toBe(location)
+      // The native gameplay view reads once per poll. Scene membership adds no other reads.
+      expect(sample.reads).toBe(reads)
+    }
+  },
+)
+
 it('runs the configured scheduler instead of the official one', async () => {
   const { runtime, actors } = await start(provider(witnessOnly))
   const state = await runtime.submit(MOVE)

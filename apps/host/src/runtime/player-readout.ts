@@ -1,12 +1,13 @@
 import { markPlayerHistory, type PlayerView } from '@perspectra/frontend'
 import {
   compareWorldText,
+  type CharacterId,
   type CharacterView,
   type StoredWorldEvent,
   type WorldJsonObject,
 } from '@perspectra/sdk/contracts'
 import type { HostState } from './http-server.ts'
-import { activityTransitionReceipts } from './player-transcript.ts'
+import { activityTransitionReceipts, SceneClock } from './player-transcript.ts'
 
 type ScopedView = Pick<CharacterView, 'characterId' | 'observations'>
 type Transcript = HostState['transcript']
@@ -52,6 +53,27 @@ function appendedRows(view: ScopedView, prior: Prefix, tail: readonly StoredWorl
 /** One cursor per runtime. A receipt arriving after its visible observation can retract that line. */
 export class PlayerReadout {
   #prefix: Prefix | undefined
+  readonly #sceneClock = new SceneClock()
+
+  /** Both live commits and full refreshes already have this authorized prefix. Keep labels out of scheduling. */
+  scene(
+    { characterId, locationId }: Pick<CharacterView, 'characterId' | 'locationId'>,
+    observerIds: readonly CharacterId[],
+    events: readonly StoredWorldEvent[],
+    names: ReadonlyMap<string, string>,
+    locations: ReadonlyMap<string, string>,
+  ) {
+    const present = Object.freeze(observerIds.filter(id => id !== characterId))
+    const recipients = present.map(id => Object.freeze({ id, name: names.get(id) ?? id }))
+    const display = Object.freeze({
+      ...(locationId === null ? {} : { locationId }),
+      changedAt: this.#sceneClock.read(events, characterId),
+      locationName: locationId === null ? '未知地点' : (locations.get(locationId) ?? locationId),
+      recipients: Object.freeze(recipients),
+      presentNpcNames: Object.freeze(recipients.map(person => person.name)),
+    })
+    return { locationId, present, display }
+  }
 
   prepare(view: ScopedView, events: readonly StoredWorldEvent[], incremental: boolean) {
     const last = events.at(-1)

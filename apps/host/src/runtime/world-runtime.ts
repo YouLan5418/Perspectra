@@ -157,7 +157,7 @@ import {
   type PlayerInputProgress,
 } from './http-server.ts'
 import { PlayerReadout } from './player-readout.ts'
-import { modelCharacters, playerMessages, playerTranscript, SceneClock } from './player-transcript.ts'
+import { modelCharacters, playerMessages, playerTranscript } from './player-transcript.ts'
 import { DEFAULT_RUNTIME_TUNING, type RuntimeTuning } from './runtime-tuning.ts'
 import { type EventWake, eventWakeupsPerWindow, WorldEventRuntime } from './world-events.ts'
 import { pluginDirectories, PluginStorageOwners } from './plugin-storage.ts'
@@ -776,7 +776,6 @@ export class WorldHostCore implements HostRuntime {
   #closePromise: Promise<void> | undefined
   readonly #playSettings: PlaySettings
   readonly #tuning: RuntimeTuning
-  #sceneClock = new SceneClock()
   readonly #readout = new PlayerReadout()
   #transcript: HostState['transcript'] = []
   #messages: NonNullable<HostState['messages']> = []
@@ -784,7 +783,7 @@ export class WorldHostCore implements HostRuntime {
   #availableActions: NonNullable<HostState['availableActions']> = []
   #statusBar: HostState['statusBar']
   #statusTruth: HostState['statusTruth']
-  #currentScene: NonNullable<HostState['world']['currentScene']> | undefined
+  #scene: ReturnType<PlayerReadout['scene']> | undefined
   #debug: Record<string, unknown> = {}
   #busy = false
   #pacingEnabled = true
@@ -952,13 +951,13 @@ export class WorldHostCore implements HostRuntime {
   ): Promise<unknown> {
     const characterId = String((request.context.character as WorldJsonObject).characterId)
     const location = (request.context.scene as WorldJsonObject | undefined)?.locationId
-    const present = this.#currentScene?.recipients?.some(person => person.id === characterId)
+    const present = this.#scene?.present.some(id => id === characterId)
     const independent =
       authorizedView !== undefined &&
       checkPrepared &&
       typeof location === 'string' &&
-      this.#currentScene?.locationId !== undefined &&
-      location !== this.#currentScene.locationId &&
+      this.#scene?.locationId != null &&
+      location !== this.#scene.locationId &&
       !this.#options.plugins.llm &&
       !this.#options.plugins.llmTransport &&
       !this.#options.frozenContext &&
@@ -1335,7 +1334,8 @@ export class WorldHostCore implements HostRuntime {
     const canInterrupt =
       this.#busy && this.#allowInterruption && !this.#abortedWork && !this.#paused && !this.#escaping && !this.#closing
     // The player waits only for roles in their own scene. Off-scene work never names its role.
-    const present = new Set((this.#currentScene?.recipients ?? []).map(person => person.id))
+    const scene = this.#scene
+    const present = new Set<string>(scene?.present)
     const running = [...this.#running.keys()]
     const responders = running.filter(id => present.has(id)).map(id => this.#names.get(id) ?? id)
     const warnings: string[] = []
@@ -1427,7 +1427,7 @@ export class WorldHostCore implements HostRuntime {
         title: this.#title,
         playerName: this.#playerName,
         npcNames: this.#npcNames,
-        ...(this.#currentScene === undefined ? {} : { currentScene: this.#currentScene }),
+        ...(scene === undefined ? {} : { currentScene: scene.display }),
       },
       debug: {
         ...this.#debug,
@@ -2766,8 +2766,7 @@ export class WorldHostCore implements HostRuntime {
           this.#playerId,
           this.#rootBeforeSeq,
           store.head(this.#address).headSeq,
-          id =>
-            this.#offscene.pending(id) && this.#currentScene?.recipients?.some(person => person.id === id) === false,
+          id => this.#offscene.pending(id) && this.#scene?.present.some(person => person === id) === false,
         ) ?? []
       )
     } catch (error) {
@@ -3205,8 +3204,7 @@ export class WorldHostCore implements HostRuntime {
         listeners ? listeners.includes(id) : !active?.game.active || !active.participants.includes(id),
       ),
       signal: controller.signal,
-      presentCharacterIds: () =>
-        (this.#currentScene?.recipients ?? []).map(person => brandId(person.id, 'CharacterId')),
+      presentCharacterIds: () => this.#scene?.present ?? [],
       allowConcurrent: dynamic,
       locationId: (id: CharacterId) => currentLocation(store.readEvents(this.#address), id) ?? null,
       ...(wakeupSources.length > 0
@@ -3669,7 +3667,7 @@ export class WorldHostCore implements HostRuntime {
         characterIds: this.#characterIds,
         activeParticipants: active?.game.active ? active.participants : [],
         allowConcurrent: !this.#options.serialScheduling && !active?.game.active && !this.#serialDecisions,
-        recipients: () => (this.#currentScene?.recipients ?? []).map(person => brandId(person.id, 'CharacterId')),
+        recipients: () => this.#scene?.present ?? [],
       }),
     )
     this.#autonomyCycle = result.autonomy ?? { ...result }
@@ -3779,16 +3777,7 @@ export class WorldHostCore implements HostRuntime {
           this.#entities,
         ),
       )
-    this.#currentScene = {
-      ...(view.locationId === null ? {} : { locationId: view.locationId }),
-      changedAt: this.#sceneClock.read(events, this.#playerId),
-      locationName:
-        view.locationId === null ? '未知地点' : (this.#locationNames.get(view.locationId) ?? view.locationId),
-      recipients: scene.observerIds
-        .filter(id => id !== this.#playerId)
-        .map(id => ({ id, name: this.#names.get(id) ?? id })),
-      presentNpcNames: scene.observerIds.filter(id => id !== this.#playerId).map(id => this.#names.get(id) ?? id),
-    }
+    this.#scene = this.#readout.scene(view, scene.observerIds, events, this.#names, this.#locationNames)
     this.#debug = {
       ...this.#debug,
       headSeq: head.headSeq,
@@ -3850,16 +3839,7 @@ export class WorldHostCore implements HostRuntime {
       this.#statusTruth = projected.statusTruth
     }
     this.#projectPlayerReadout(displayView, events, scene.observerIds)
-    this.#currentScene = {
-      ...(view.locationId === null ? {} : { locationId: view.locationId }),
-      changedAt: this.#sceneClock.read(events, this.#playerId),
-      locationName:
-        view.locationId === null ? '未知地点' : (this.#locationNames.get(view.locationId) ?? view.locationId),
-      recipients: scene.observerIds
-        .filter(id => id !== this.#playerId)
-        .map(id => ({ id, name: this.#names.get(id) ?? id })),
-      presentNpcNames: scene.observerIds.filter(id => id !== this.#playerId).map(id => this.#names.get(id) ?? id),
-    }
+    this.#scene = this.#readout.scene(view, scene.observerIds, events, this.#names, this.#locationNames)
     if (this.#gameplay.communication)
       this.#availableActions = withMessageActions(
         this.#gameplay.communication,
