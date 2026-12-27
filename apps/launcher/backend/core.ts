@@ -290,6 +290,8 @@ function apiKeys(value: unknown): Record<string, string> {
 async function terminate(child: ChildProcess): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return
   await new Promise<void>(done => {
+    // Allow two sequential world provider deadlines (5 s each) and Host root cleanup (2 s),
+    // with time left for the reply to Tauri's 15 s stop request.
     const timer = setTimeout(() => {
       if (process.platform === 'win32' && child.pid) {
         const kill = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
@@ -302,7 +304,7 @@ async function terminate(child: ChildProcess): Promise<void> {
         child.kill('SIGKILL')
         done()
       }
-    }, 10_000)
+    }, 13_000)
     child.once('exit', () => {
       clearTimeout(timer)
       done()

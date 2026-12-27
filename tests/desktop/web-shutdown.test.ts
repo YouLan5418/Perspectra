@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { loadPackWeb } from '../../apps/host/src/runtime/pack-frontend.ts'
+import { LauncherCore } from '../../apps/launcher/backend/core.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 
 it.each([
@@ -213,3 +214,99 @@ Server.prototype.listen = function(...args) {
     await closed
   }
 })
+
+it('lets Launcher finish world and host cleanup after two world providers time out', async () => {
+  const pack = packFixture('hand-in-hand')
+  const directory = resolve(pack, '..', 'launcher-stop-timeouts')
+  const plugin = resolve(directory, 'fixture.mjs')
+  await mkdir(directory, { recursive: true })
+  await writeFile(
+    plugin,
+    `import { appendFileSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
+const events = new URL('./events.log', import.meta.url)
+const record = step => appendFileSync(events, step + '\\n')
+const hang = step => {
+  record(step)
+  return new Promise(() => {})
+}
+const version = '1.0.0'
+export const hostApi = '2.8'
+export default function(ctx) {
+  ctx.effect(() => () => record('host-closed'))
+  ctx.effect(() => ctx.scheduler.register({
+    id: 'fixture-scheduler', version,
+    open: async () => ({
+      run: async () => ({calls: 0, wave: 0, terminalReason: 'quiescent', activations: []}),
+      close: () => hang('scheduler-close'),
+    }),
+  }))
+  ctx.effect(() => ctx.knowledge.register({
+    id: 'fixture-knowledge', version,
+    open: async () => ({select: () => undefined, close: () => hang('knowledge-close')}),
+  }))
+  ctx.effect(() => ctx.llm.registerTransport({
+    id: 'fixture-transport', version,
+    open: async () => ({
+      model: 'fixture', schemaMode: 'native', send: async () => ({value: {decision: 'abstain'}}),
+      async close() {
+        // Simulate a bounded transport flush after the later providers have timed out.
+        record('transport-flushing')
+        await delay(1_000)
+        record('transport-closed')
+      },
+    }),
+  }))
+}`,
+  )
+  await writeFile(
+    resolve(directory, 'fixture.plugin.json'),
+    JSON.stringify({
+      id: 'launcher-stop-fixture',
+      name: 'Launcher stop fixture',
+      version: '1.0.0',
+      services: ['llm', 'knowledge', 'scheduler'],
+    }),
+  )
+
+  vi.stubEnv('PERSPECTRA_RUNTIME_ROOT', undefined)
+  const launcher = new LauncherCore(resolve('.'), resolve(directory, 'launcher'))
+  try {
+    await launcher.initialize()
+    const connection = {
+      id: randomUUID(),
+      name: 'Fixture',
+      protocol: 'openai',
+      endpoint: 'http://127.0.0.1:9/v1/chat/completions',
+    }
+    await launcher.handle({ operation: 'connection-save', connection })
+    await launcher.handle({ operation: 'load', path: pack })
+    await launcher.handle({
+      operation: 'create',
+      packageId: launcher.snapshot().packs[0]!.id,
+      name: 'Fixture',
+      models: { decision: { connectionId: connection.id, model: 'fixture' } },
+    })
+    await launcher.handle({
+      operation: 'preferences',
+      theme: 'system',
+      largeText: false,
+      memoryNone: true,
+      hostPlugins: [{ id: 'launcher-stop-fixture', path: plugin, nativeAllowed: true, enabled: true }],
+    })
+    await launcher.handle({ operation: 'start', instanceId: launcher.snapshot().instances[0]!.id })
+    expect(launcher.snapshot().core.state).toBe('running')
+    await launcher.handle({ operation: 'stop' })
+    expect(launcher.snapshot().core.state).toBe('idle')
+    expect((await readFile(resolve(directory, 'events.log'), 'utf8')).trim().split('\n')).toEqual([
+      'scheduler-close',
+      'knowledge-close',
+      'transport-flushing',
+      'transport-closed',
+      'host-closed',
+    ])
+  } finally {
+    vi.unstubAllEnvs()
+    await launcher.close()
+  }
+}, 45_000)
