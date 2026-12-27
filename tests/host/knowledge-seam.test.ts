@@ -1,5 +1,5 @@
 import { packFixture } from '../support/pack-fixture.ts'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -161,4 +161,33 @@ it('opens independent candidate instances, closes each one, and compares public 
   await expect(runtime.regenerate(current.tailRound!.id!, 'knowledge-changed')).rejects.toThrow('环境已改变')
   await runtime.close()
   expect(instances.every(instance => instance.closed)).toBe(true)
+})
+
+it.each(['open', 'reopen', 'detach'])('rejects a changed provider identity during candidate %s', async stage => {
+  const identity = { mode: 1 }
+  let liveCloses = 0
+  const { runtime, root, calls } = await start({
+    id: 'reopening-knowledge',
+    version: '1.0.0',
+    identity,
+    open: async world => {
+      if (world.candidate && stage === 'open') identity.mode = 2
+      return {
+        select: () => undefined,
+        close: () => {
+          if (!world.candidate) liveCloses++
+          if (world.candidate ? stage === 'reopen' : stage === 'detach') identity.mode = 2
+        },
+      }
+    },
+  })
+  const first = await runtime.submit('你好')
+  const before = readFileSync(join(root, 'current-world.json'), 'utf8')
+  const originalCalls = calls.length
+  await expect(runtime.regenerate(first.tailRound!.id!, 'knowledge-' + stage)).rejects.toThrow('环境已改变')
+  expect(identity.mode).toBe(2)
+  if (stage === 'open') expect(calls).toHaveLength(originalCalls)
+  if (stage !== 'detach') expect(liveCloses).toBe(0)
+  expect(readFileSync(join(root, 'current-world.json'), 'utf8')).toBe(before)
+  expect((await runtime.state()).tailRound!.id).toBe(first.tailRound!.id)
 })

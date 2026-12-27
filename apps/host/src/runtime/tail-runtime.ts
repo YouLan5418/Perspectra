@@ -416,9 +416,11 @@ export class TailRoundRuntime {
     this.#selection = selection
     this.#retryBase = undefined
   }
-  #installCandidate(selection: TailSelection, feed: { open(): void }): void {
+  #installCandidate(selection: TailSelection, feed: { open(): void }, pack: CompiledWorldPackV5): void {
     const candidate = this.#candidate
-    if (!candidate) throw new Error('缺少待切换的候选实例。')
+    if (!candidate || !selection.tail) throw new Error('缺少待切换的候选实例。')
+    // Closing a writer or detaching the old world may have changed the providers since the last fresh read.
+    this.#assertMounted(candidate, pack, selection.tail.environment)
     // Keep the durable decision, mounted instance and its feed together before any fallible post-commit work.
     this.#write(selection)
     this.#runtime = candidate
@@ -500,15 +502,21 @@ export class TailRoundRuntime {
     return pack
   }
   /** Regeneration and selection still compare a fresh reading before and after changing candidates. */
-  async #environment(): Promise<string> {
+  async #checkEnvironment(expected: string, message: string): Promise<CompiledWorldPackV5> {
     const pack = await this.#checkedPack()
     const { mechanisms } = this.options.composition!
     const content = loadPackContent(resolve(this.options.packPath), pack, mechanisms.content, mechanisms.packPlugins)
     try {
-      return tailEnvironmentIdentity(this.options, pack, content, loadedRuntimeIdentity)
+      if (tailEnvironmentIdentity(this.options, pack, content, loadedRuntimeIdentity) !== expected)
+        throw new TypeError(message)
+      return pack
     } finally {
       content?.close()
     }
+  }
+  #assertMounted(candidate: WorldHostCore, pack: CompiledWorldPackV5, expected: string): void {
+    if (candidate.packHash !== pack.packHash || candidate.mountedEnvironment(pack, loadedRuntimeIdentity) !== expected)
+      throw new TypeError('候选装配期间环境已改变，原结果保留。')
   }
   async #run(
     input: TailRecord['input'],
@@ -793,8 +801,10 @@ export class TailRoundRuntime {
         directory = '.tail/results/' + version
       const selectedState = await this.#runtime.state()
       if (selectedState.paused) throw new HostBusyError('请先恢复 NPC。')
-      if (tail.environment !== (await this.#environment()))
-        throw new TypeError('世界包、脚本、规则或模型环境已改变，拒绝重新生成。')
+      const initialPack = await this.#checkEnvironment(
+        tail.environment,
+        '世界包、脚本、规则或模型环境已改变，拒绝重新生成。',
+      )
       const head = await this.#runtime.settleRound()
       if (head.headSeq !== tail.headSeq || head.tick !== tail.tick)
         throw new TypeError('末端回合之后已有新的世界变化。')
@@ -820,6 +830,7 @@ export class TailRoundRuntime {
       signal.throwIfAborted()
       this.#candidate = await this.factory(candidateOptions)
       this.#hold(this.#candidate)
+      this.#assertMounted(this.#candidate, initialPack, tail.environment)
       this.#candidate.beginRoundRandom(tail.activityRandom)
       signal.throwIfAborted()
       const result =
@@ -835,7 +846,7 @@ export class TailRoundRuntime {
       // The candidate replayed the record as its prefix; keep any fresh draws after it, so a later regeneration
       // replays them instead of re-rolling.
       const drawn = this.#candidate.roundRandom()
-      if (tail.environment !== (await this.#environment())) throw new TypeError('生成期间环境已改变，原结果保留。')
+      const pack = await this.#checkEnvironment(tail.environment, '生成期间环境已改变，原结果保留。')
       signal.throwIfAborted()
       // Close/checkpoint all candidate writers, then validate a fresh runtime before the atomic selection.
       await this.#discardCandidate()
@@ -848,6 +859,7 @@ export class TailRoundRuntime {
       const restored = assertSettled(resolve(this.options.dataDirectory, directory), this.address)
       if (restored.headSeq !== end.headSeq || restored.tick !== end.tick)
         throw new TypeError('候选恢复改变了世界，拒绝重新生成。')
+      this.#assertMounted(this.#candidate, pack, tail.environment)
       flushTailData(resolve(this.options.dataDirectory, directory))
       signal.throwIfAborted()
       await this.#detachRuntime(selectedState)
@@ -867,6 +879,7 @@ export class TailRoundRuntime {
           },
         },
         feed,
+        pack,
       )
       await this.#keepPacingChoice()
       this.#activateEventBranch()
@@ -894,7 +907,7 @@ export class TailRoundRuntime {
       const version = randomUUID()
       const selectedState = await this.#runtime.state()
       if (selectedState.paused) throw new HostBusyError('请先恢复 NPC。')
-      if (tail.environment !== (await this.#environment())) throw new TypeError('环境已改变，拒绝切换候选。')
+      await this.#checkEnvironment(tail.environment, '环境已改变，拒绝切换候选。')
       const current = await this.#runtime.settleRound()
       if (current.headSeq !== tail.headSeq || current.tick !== tail.tick)
         throw new TypeError('末端回合之后已有新的世界变化。')
@@ -925,7 +938,7 @@ export class TailRoundRuntime {
       if (opened.headSeq !== head.headSeq || opened.tick !== head.tick)
         throw new TypeError('候选恢复改变了世界，拒绝切换。')
       this.#candidate.validateCognition()
-      if (tail.environment !== (await this.#environment())) throw new TypeError('切换期间环境已改变。')
+      const pack = await this.#checkEnvironment(tail.environment, '切换期间环境已改变。')
       flushTailData(path)
       signal.throwIfAborted()
       this.#installCandidate(
@@ -935,6 +948,7 @@ export class TailRoundRuntime {
           tail: { ...tail, id: randomUUID(), selected: target.id, candidates, ...head },
         },
         feed,
+        pack,
       )
       this.#activateEventBranch()
       this.#runtime.publishPlayerFeed()
