@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { officialStatusProvider } from '@perspectra/providers/status'
 import type { SeamProvider, StatusInstance } from '@perspectra/sdk'
 import { Context } from '@deepseek-ai/cordis'
+import { WorldApplication } from '@perspectra/core'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,6 +11,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { HostCapabilities, MissingCapabilityError } from '../../apps/host/src/host-capabilities.ts'
 import { preflightSave } from '../../apps/host/src/save-preflight.ts'
 import * as records from '../../apps/host/src/runtime/plugin-set.ts'
+import * as content from '../../apps/host/src/runtime/pack-content.ts'
+import { assembleRoleplay } from '../../apps/host/src/official-bundle.ts'
 import { WorldHostRuntime, type WorldHostOptions } from '../../apps/host/src/runtime/world-runtime.ts'
 import { fakeModels } from '../support/fake-provider.ts'
 import { packFixture } from '../support/pack-fixture.ts'
@@ -38,6 +41,47 @@ function fixture(name = 'dynamic-scheduling') {
   }
   return { packPath, dataDirectory, open }
 }
+
+it('releases generated content exactly once before, during and after the handoff to the world scope', async () => {
+  const { packPath, open } = fixture()
+  const path = join(packPath, 'worldpack.source.json')
+  const pack = JSON.parse(readFileSync(path, 'utf8'))
+  const entry = 'gameplay.cjs'
+  pack.scripts = { gameplay: { entry } }
+  pack.assetFiles = [...(pack.assetFiles ?? []), entry]
+  writeFileSync(path, JSON.stringify(pack))
+  writeFileSync(
+    join(packPath, entry),
+    `module.exports = {
+    id:'lifetime-test', version:'1', dataVersion:1, requiredServices:['dice'],
+    configSchema:{type:'object',properties:{},additionalProperties:false}, operations:[]
+  }`,
+  )
+  const load = content.loadPackContent
+  const closed = vi.fn()
+  vi.spyOn(content, 'loadPackContent').mockImplementation((...args) => {
+    const generated = load(...args)!
+    return {
+      ...generated,
+      close() {
+        closed(generated)
+        generated.close()
+      },
+    }
+  })
+  const composition = assembleRoleplay()
+  const { dice: _dice, ...mechanisms } = composition.mechanisms
+  await expect(open({ composition: { ...composition, mechanisms } })).rejects.toThrow('GAMEPLAY_SERVICE_MISSING')
+  expect(closed).toHaveBeenCalledTimes(1)
+  vi.spyOn(WorldApplication.prototype, 'createInstanceScope').mockRejectedValueOnce(new Error('scope unavailable'))
+  await expect(open()).rejects.toThrow('scope unavailable')
+  expect(closed).toHaveBeenCalledTimes(2)
+  const world = await open()
+  expect(closed).toHaveBeenCalledTimes(2)
+  await world.close()
+  await world.close()
+  expect(closed).toHaveBeenCalledTimes(3)
+})
 
 it.each(['offline', 'throw'] as const)(
   'retries a required capability that was %s on first open in the same save',

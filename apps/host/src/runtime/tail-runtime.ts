@@ -92,7 +92,7 @@ export class TailRoundRuntime {
       )
       const owner = new TailRoundRuntime({ ...options, dataDirectory: root }, factory, runtime, selection, release)
       try {
-        owner.#startingEnvironment = await owner.#environment()
+        owner.#startingEnvironment = runtime.mountedEnvironment(await owner.#checkedPack(), loadedRuntimeIdentity)
       } catch (error) {
         await runtime.close()
         throw error
@@ -488,8 +488,8 @@ export class TailRoundRuntime {
     this.#notice = error instanceof Error ? error.message : '候选处理失败，原结果保留。'
     throw error
   }
-  async #environment(): Promise<string> {
-    const { interactionPackages, mechanisms } = this.options.composition!
+  async #checkedPack(): Promise<CompiledWorldPackV5> {
+    const { interactionPackages } = this.options.composition!
     const path = resolve(this.options.packPath)
     const pack = (await compileWorldPackSource(
       path,
@@ -497,7 +497,13 @@ export class TailRoundRuntime {
     )) as CompiledWorldPackV5
     if (pack.packHash !== this.#runtime.packHash) throw new TypeError('世界包环境已改变，请结束并重新启动。')
     if (tailRuntimeIdentity() !== loadedRuntimeIdentity) throw new TypeError('运行代码已改变，请结束并重新启动。')
-    const content = loadPackContent(path, pack, mechanisms.content, mechanisms.packPlugins)
+    return pack
+  }
+  /** Regeneration and selection still compare a fresh reading before and after changing candidates. */
+  async #environment(): Promise<string> {
+    const pack = await this.#checkedPack()
+    const { mechanisms } = this.options.composition!
+    const content = loadPackContent(resolve(this.options.packPath), pack, mechanisms.content, mechanisms.packPlugins)
     try {
       return tailEnvironmentIdentity(this.options, pack, content, loadedRuntimeIdentity)
     } finally {
