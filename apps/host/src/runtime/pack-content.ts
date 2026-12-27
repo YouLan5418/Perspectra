@@ -1,5 +1,4 @@
-import { GameplayScript } from '../official-bundle.ts'
-import { officialPackPlugins, validatePackScript } from '../official-pack-metadata.ts'
+import { officialPackPlugins, openPackScript } from '../official-pack-metadata.ts'
 import { createHash } from 'node:crypto'
 import { canonicalizeWorldJson, type WorldJsonValue } from '@perspectra/sdk/contracts'
 import {
@@ -91,17 +90,12 @@ export function loadPackContent(
   for (const plugin of [...installed, ...generators]) catalog.set(plugin.id, plugin)
   validatePackComposition(pack, [...catalog.values()], file => lockedPackAsset(packPath, pack, file))
   const results = generatePackContent(pack, generators, file => lockedPackAsset(packPath, pack, file))
-  const scriptDefinitions = new Set<ContentGameplay>()
-  const configs = new Map<ContentGameplay, import('@perspectra/sdk/contracts').WorldJsonObject>()
-  let script: GameplayScript | undefined
-  if (pack.scripts?.gameplay) {
-    const { entry, config = {} } = pack.scripts.gameplay
-    const source = lockedPackAsset(packPath, pack, entry)
-    validatePackScript(source, config, pack)
-    script = new GameplayScript(source, entry)
+  if (!pack.scripts?.gameplay) return collectPackContent(packPath, pack, results)
+  const { entry, config = {} } = pack.scripts.gameplay
+  const source = lockedPackAsset(packPath, pack, entry)
+  const script = openPackScript(source, config, pack)
+  try {
     const definition = script.definition
-    scriptDefinitions.add(definition)
-    configs.set(definition, config)
     if (results.some(result => result.generator.id === definition.id))
       throw new TypeError('Duplicate gameplay ID: ' + definition.id)
     results.push({
@@ -117,8 +111,22 @@ export function loadPackContent(
       config,
       generated: { gameplay: [definition] },
     })
+    return collectPackContent(packPath, pack, results, script)
+  } catch (error) {
+    script.close()
+    throw error
   }
+}
+
+function collectPackContent(
+  packPath: string,
+  pack: CompiledWorldPackV5,
+  results: ReturnType<typeof generatePackContent<ContentGenerator>>,
+  script?: ReturnType<typeof openPackScript>,
+): PackContent | undefined {
   if (!results.length) return undefined
+  const scriptDefinitions = new Set<ContentGameplay>(script ? [script.definition] : [])
+  const configs = new Map<ContentGameplay, import('@perspectra/sdk/contracts').WorldJsonObject>()
   const statusModules: (GeneratedStatusModule & { generator: string })[] = []
   const activities: (GeneratedActivity & { generator: string })[] = []
   const rules: SeamProvider<RulesInstance>[] = []

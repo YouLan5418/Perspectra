@@ -1,6 +1,7 @@
 import { packFixture } from '../support/pack-fixture.ts'
 import { loadHostPlugins } from '../../apps/host/src/host-plugins.ts'
-import { assembleRoleplay } from '../../apps/host/src/official-bundle.ts'
+import { assembleRoleplay, GameplayScript } from '../../apps/host/src/official-bundle.ts'
+import { loadPackContent } from '../../apps/host/src/runtime/pack-content.ts'
 import { createRequire } from 'node:module'
 import type { ContentGameplay } from '@perspectra/sdk'
 import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs'
@@ -105,6 +106,49 @@ it('rejects unsupported native gameplay service requirements before initializing
   const reopened = await openRpgWorld(f.pack, f.data, { composition: supported })
   cleanup.push(() => reopened.close())
   expect(reopened.events()).toEqual(initialEvents)
+})
+
+it('mounts the script definition it validated and releases it on a later content collision', async () => {
+  const { pack } = fixture()
+  const entry = 'gameplay.cjs'
+  manifest(pack, source => {
+    source.scripts = { gameplay: { entry } }
+    source.assetFiles.push(entry)
+  })
+  const writeScript = (id: string) =>
+    writeFileSync(
+      join(pack, entry),
+      `module.exports = ${JSON.stringify({
+        id,
+        version: '1',
+        dataVersion: 1,
+        requiredServices: [],
+        configSchema: { type: 'object', properties: {}, additionalProperties: false },
+        operations: [],
+      })}`,
+    )
+  const { content } = assembleRoleplay().mechanisms
+  writeScript('script-lifetime')
+  const valid = (await compile(pack)) as CompiledWorldPackV5
+  const close = vi.spyOn(GameplayScript.prototype, 'close')
+  try {
+    const mounted = loadPackContent(pack, valid, content)!
+    try {
+      expect(close).not.toHaveBeenCalled()
+    } finally {
+      mounted.close()
+    }
+    expect(close).toHaveBeenCalledTimes(1)
+    const released = close.mock.contexts[0] as GameplayScript
+    expect(released.definition).toBe([...mounted.scriptDefinitions][0])
+    writeScript('official-rpg')
+    const invalid = (await compile(pack)) as CompiledWorldPackV5
+    close.mockClear()
+    expect(() => loadPackContent(pack, invalid, content)).toThrow('Duplicate gameplay ID: official-rpg')
+    expect(close).toHaveBeenCalledTimes(1)
+  } finally {
+    close.mockRestore()
+  }
 })
 
 it('validates author gameplay service support offline', async () => {

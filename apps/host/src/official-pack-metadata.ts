@@ -171,9 +171,14 @@ function validateStateDefinition(definition: unknown, pack: CompiledWorldPackV5)
   new StatusState(definition, facts.characterIds, pack.content.entities, facts.locationIds)
 }
 
-/** Pure author preflight. Script functions execute in their VM; no world/provider is opened. */
+/** Authoring checks the same definition as the live host, without retaining a mounted VM. */
 export function validatePackScript(source: string, config: WorldJsonObject, pack: CompiledWorldPackV5): void {
-  const script = new GameplayScript(source)
+  openPackScript(source, config, pack).close()
+}
+
+/** The caller takes ownership only when the script and its configuration have passed validation. */
+export function openPackScript(source: string, config: WorldJsonObject, pack: CompiledWorldPackV5): GameplayScript {
+  const script = new GameplayScript(source, pack.scripts?.gameplay.entry)
   try {
     const definition = script.definition
     assertGameplayServices(definition)
@@ -213,7 +218,9 @@ export function validatePackScript(source: string, config: WorldJsonObject, pack
       packContentFacts(pack),
       pack.scripts?.gameplay.entry,
     )
-  } finally {
+    return script
+  } catch (error) {
     script.close()
+    throw error
   }
 }
