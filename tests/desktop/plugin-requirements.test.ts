@@ -212,6 +212,18 @@ describe('launcher', () => {
     },
   )
 
+  it('refuses a legacy enabled plugin without execution consent even when the pack declares no requirements', async () => {
+    const pack = await packWith(undefined)
+    const { core } = await launcherWith(pack)
+    const hostPlugins = [{ id: 'local-slot', path: LOCKED, enabled: true }]
+    await core.handle({ operation: 'preferences', theme: 'system', largeText: false, hostPlugins })
+
+    await expect(core.checkPackPlugins(pack)).resolves.toBe('')
+    const message = '插件 local-slot 尚未允许在本机执行（请先在插件设置中允许在本机执行）'
+    await expect(loadHostPlugins(hostPlugins, {}, {}, { gameplayIds: [] })).rejects.toThrow(message)
+    await expect(core.checkPackPlugins(pack, { startingGame: true })).rejects.toThrow(message)
+  })
+
   it('refuses to launch and lists every problem', async () => {
     const { core, instanceId } = await launcherWith(
       await packWith([
@@ -219,7 +231,15 @@ describe('launcher', () => {
         { id: 'another', version: '^1.0.0' },
       ]),
     )
-    await expect(core.handle({ operation: 'start', instanceId })).rejects.toThrow(/locked-room[\s\S]*another/u)
+    await core.handle({
+      operation: 'preferences',
+      theme: 'system',
+      largeText: false,
+      hostPlugins: [{ id: 'local-slot', path: LOCKED, enabled: true }],
+    })
+    await expect(core.handle({ operation: 'start', instanceId })).rejects.toThrow(
+      /locked-room 尚未允许在本机执行[\s\S]*缺少插件 another/u,
+    )
     expect(core.snapshot().core.state).toBe('idle')
   })
 

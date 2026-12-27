@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { PLUGIN_SKIP_REASON, useLauncherStore } from '../stores/launcher.ts'
 import { filledPluginId } from '../stores/modules.ts'
 import type { HostPluginSettings } from '@perspectra/host/plugin-settings'
@@ -33,35 +33,48 @@ const SERVICE_LABELS: Record<PluginManifest['services'][number], string> = {
 }
 
 const info = ref<PluginManifestInfo>()
-let timer: ReturnType<typeof setTimeout> | undefined
+const manifestRefresh = ref(0)
+const inspectingManifest = ref(false)
 watch(
-  () => props.plugin.path,
-  (path, oldPath) => {
-    if (oldPath !== undefined && path !== oldPath) {
-      props.plugin.nativeAllowed = false
-      props.plugin.enabled = false
+  [() => props.plugin.path, manifestRefresh],
+  ([path], [oldPath], onCleanup) => {
+    const pathChanged = path !== oldPath
+    if (pathChanged) {
+      info.value = undefined
+      if (oldPath !== undefined) {
+        props.plugin.nativeAllowed = false
+        props.plugin.enabled = false
+      }
     }
-    clearTimeout(timer)
-    info.value = undefined
+    inspectingManifest.value = false
     if (!/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(path.trim()) || !/\.(?:mjs|js)$/i.test(path.trim())) return
-    // Wait for typing to settle; the launcher reads the sidecar manifest without running the plugin.
-    timer = setTimeout(async () => {
-      const result = await store.inspectPlugin(path.trim())
-      if (props.plugin.path !== path) return
-      info.value = result
-      emit('inspected', result)
-      if ('manifest' in result)
-        props.plugin.id = filledPluginId(
-          props.plugin.id,
-          result.manifest.id,
-          store.hostPlugins.map(saved => saved.id),
-        )
-      if ('manifest' in result) void store.refreshPluginSecrets(props.plugin.id, secretFields(result.manifest))
-    }, 300)
+    inspectingManifest.value = true
+    let current = true
+    // Debounce edits to the path. An explicit reread can run immediately.
+    const timer = setTimeout(
+      async () => {
+        const result = await store.inspectPlugin(path.trim())
+        if (!current || props.plugin.path !== path) return
+        inspectingManifest.value = false
+        info.value = result
+        emit('inspected', result)
+        if ('manifest' in result)
+          props.plugin.id = filledPluginId(
+            props.plugin.id,
+            result.manifest.id,
+            store.hostPlugins.map(saved => saved.id),
+          )
+        if ('manifest' in result) void store.refreshPluginSecrets(props.plugin.id, secretFields(result.manifest))
+      },
+      pathChanged ? 300 : 0,
+    )
+    onCleanup(() => {
+      current = false
+      clearTimeout(timer)
+    })
   },
   { immediate: true },
 )
-onUnmounted(() => clearTimeout(timer))
 
 const manifest = computed(() => (info.value && 'manifest' in info.value ? info.value.manifest : undefined))
 const launchReady = computed(() => !!manifest.value?.id)
@@ -226,7 +239,7 @@ function setEnabled(checked: boolean) {
         ><input
           type="checkbox"
           :checked="plugin.enabled"
-          :disabled="plugin.nativeAllowed !== true || (!plugin.enabled && !launchReady)"
+          :disabled="!plugin.enabled && (plugin.nativeAllowed !== true || !launchReady)"
           @change="setEnabled(($event.target as HTMLInputElement).checked)"
         />启动游戏时加载此插件</label
       >
@@ -235,6 +248,15 @@ function setEnabled(checked: boolean) {
         <span v-if="manifest">在插件清单中声明稳定的 id 后才能启用。</span>
         <span v-else>启用前请在插件入口旁提供同名的 .plugin.json 清单，并声明稳定的 id。</span>
       </p>
+      <Button
+        v-if="info && !launchReady"
+        class="plugin-refresh"
+        variant="outline"
+        :disabled="inspectingManifest"
+        @click="manifestRefresh++"
+      >
+        {{ inspectingManifest ? '正在读取清单…' : '重新读取清单' }}
+      </Button>
     </div>
     <p v-if="skipped" class="plugin-skipped" role="status">
       上次启动时{{ PLUGIN_SKIP_REASON[skipped.reason] }}，已跳过<span v-if="skipped.detail">：{{ skipped.detail }}</span
@@ -249,7 +271,8 @@ function setEnabled(checked: boolean) {
   display: grid;
   gap: 12px;
 }
-.plugin-remove {
+.plugin-remove,
+.plugin-refresh {
   justify-self: start;
 }
 .plugin-manifest,

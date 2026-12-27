@@ -366,6 +366,13 @@ export class LauncherCore {
       })
       throw new Error('这个世界包需要的插件有问题：' + details.join('；'))
     }
+    if (startingGame) {
+      const unallowedSelection = settings.find(plugin => plugin.enabled && !hostPluginNativeAllowed(plugin))
+      if (unallowedSelection)
+        throw new Error(
+          hostPluginLoadFailureMessage(unallowedSelection.id, 'permission', '请先在插件设置中允许在本机执行'),
+        )
+    }
     return validateInstalledPack(packPath, settings)
   }
   #frontends: Record<
