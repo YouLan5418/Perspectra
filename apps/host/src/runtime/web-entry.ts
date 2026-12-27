@@ -316,16 +316,19 @@ async function main(): Promise<void> {
         : {}),
     },
   )
-  const port = await listenOnSafePort(server)
-  hostOrigin = 'http://127.0.0.1:' + port
-  if (trustedAssets) {
-    policy.origin = 'http://127.0.0.1:' + (await listenOnSafePort(trustedAssets))
-    policy.mode = 'trusted'
+  let binding = true
+  let shutdownRequested = false
+  const onShutdown = () => {
+    if (binding) shutdownRequested = true
+    else requestShutdown()
   }
-  process.on('SIGINT', requestShutdown)
-  process.on('SIGTERM', requestShutdown)
+  process.on('SIGINT', onShutdown)
+  process.on('SIGTERM', onShutdown)
   process.on('message', message => {
     if (closing || message === null || typeof message !== 'object' || !('type' in message)) return
+    if (message.type === 'shutdown') onShutdown()
+    if (binding) return
+
     if (message.type === 'frontend-revoke') {
       policy.mode = 'sandbox'
       policy.revision++
@@ -336,9 +339,19 @@ async function main(): Promise<void> {
       carrier?.revoke()
       process.send?.({ type: 'carrier-revoked' })
     }
-
-    if (message.type === 'shutdown') requestShutdown()
   })
+  // Once the pending bind settles, close any listener it opened before reporting readiness.
+  const port = await listenOnSafePort(server)
+  hostOrigin = 'http://127.0.0.1:' + port
+  if (!shutdownRequested && trustedAssets) {
+    policy.origin = 'http://127.0.0.1:' + (await listenOnSafePort(trustedAssets))
+    policy.mode = 'trusted'
+  }
+  binding = false
+  if (shutdownRequested) {
+    requestShutdown()
+    return
+  }
   const externalInterface = external && { port: external.port, instanceId: external.instanceId }
   const carrierBridge = carrier && {
     port: carrier.port,
