@@ -26,9 +26,13 @@ function keyOf(plugin: HostPluginSettings) {
   }
   return key
 }
-const inspected = reactive(new Map<string, PluginManifestInfo>())
+const inspected = reactive(new Map<string, { path: string; info: PluginManifestInfo }>())
 function infoOf(plugin: HostPluginSettings): PluginManifestInfo | undefined {
-  return inspected.get(keyOf(plugin)) ?? store.pluginManifests[plugin.id]
+  const path = plugin.path.trim()
+  const result = inspected.get(keyOf(plugin))
+  if (result?.path === path) return result.info
+  if (store.hostPlugins.some(saved => saved.id === plugin.id && saved.path === path))
+    return store.pluginManifests[plugin.id]
 }
 const manifestOf = (plugin: HostPluginSettings) => {
   const info = infoOf(plugin)
@@ -43,7 +47,7 @@ const rows = computed(() => {
     const info = infoOf(plugin)
     if (info) manifests[plugin.id] = info
   }
-  return moduleRows(plugins.value, manifests)
+  return moduleRows(plugins.value, manifests, store.preferencesDraft.memoryNone)
 })
 
 const needle = computed(() => query.value.trim().toLowerCase())
@@ -55,7 +59,7 @@ const visibleRows = computed(() =>
   ),
 )
 function pluginVisible(plugin: HostPluginSettings) {
-  return matches(titleOf(plugin), manifestOf(plugin)?.description, plugin.id, plugin.path)
+  return matches(titleOf(plugin), manifestOf(plugin)?.description, manifestOf(plugin)?.id, plugin.id, plugin.path)
 }
 const anyPluginVisible = computed(() => plugins.value.some(pluginVisible))
 
@@ -74,11 +78,13 @@ function moduleBadge(row: ModuleRow) {
     return { text: '有未允许项', tone: 'warn' }
   return row.providers.some(provider => provider.effective)
     ? { text: '插件提供', tone: 'on' }
-    : { text: row.single ? '官方' : '未使用', tone: 'off' }
+    : { text: row.single ? row.defaultLabel : row.effective, tone: 'off' }
 }
 function pluginBadge(plugin: HostPluginSettings) {
   const info = infoOf(plugin)
   if (info && 'error' in info) return { text: '清单有误', tone: 'warn' }
+  if (info && 'missing' in info) return { text: '缺少清单', tone: 'warn' }
+  if (info && 'manifest' in info && !info.manifest.id) return { text: '清单缺少稳定 ID', tone: 'warn' }
   if (plugin.nativeAllowed !== true) return { text: '未允许执行', tone: 'warn' }
   if (plugin.enabled && store.skippedPlugins.some(item => item.id === plugin.id))
     return { text: '上次已跳过', tone: 'warn' }
@@ -158,7 +164,7 @@ function remove(index: number) {
                 @change="choose(row, ($event.target as HTMLSelectElement).value)"
               >
                 <option v-if="row.conflict" value=":conflict:" disabled>请解决冲突</option>
-                <option value="">官方默认</option>
+                <option value="">{{ row.defaultLabel }}</option>
                 <option
                   v-for="provider in row.providers"
                   :key="provider.pluginId"
@@ -236,7 +242,7 @@ function remove(index: number) {
             <PluginSettingsBlock
               :plugin="plugin"
               :index="index"
-              @inspected="info => inspected.set(keyOf(plugin), info)"
+              @inspected="info => inspected.set(keyOf(plugin), { path: plugin.path.trim(), info })"
               @remove="remove(index)"
             />
           </div>

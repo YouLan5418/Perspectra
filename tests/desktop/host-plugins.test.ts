@@ -928,7 +928,10 @@ it('A33 agrees with the launcher that conflicting singletons prevent startup', a
   const rows = moduleRows(
     plugins,
     Object.fromEntries(
-      plugins.map(plugin => [plugin.id, { manifest: { name: plugin.id, version: '1.0.0', services: ['scheduler'] } }]),
+      plugins.map(plugin => [
+        plugin.id,
+        { manifest: { id: plugin.id, name: plugin.id, version: '1.0.0', services: ['scheduler'] } },
+      ]),
     ) as never,
   )
   expect(rows.find(row => row.seam === 'scheduler')).toMatchObject({

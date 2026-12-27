@@ -193,7 +193,7 @@ export default function(ctx) {
 
 ## 先运行一个不需要音频文件的示例
 
-1. 在启动器“全局设置 → 插件”点“添加本地插件”，文件选择 [demo-bgm.mjs](../../../examples/host-plugins/demo-bgm.mjs)的绝对路径，插件 ID 没有自动填上就填 `demo-bgm`。
+1. 将 [demo-bgm.mjs](../../../examples/host-plugins/demo-bgm.mjs) 和 [demo-bgm.plugin.json](../../../examples/host-plugins/demo-bgm.plugin.json) 放到同一目录。在启动器“全局设置 → 插件”点“添加本地插件”，填写入口的绝对路径，确认页面显示清单 ID `demo-bgm`。
 2. 勾选“允许在本机执行此插件”，再勾选“启动游戏时加载此插件”，保存设置，下次启动游戏生效。换路径会撤销旧许可和加载选择。
 3. 在默认舞台内点击一次，解锁浏览器声音。“设置 → 声音”中可关闭背景音乐、调整音量或静音。
 
@@ -247,7 +247,7 @@ export default async function myBgm(ctx) {
 }
 ```
 
-`id` 是可选的小写字母、数字和连字符，世界包声明依赖时按它匹配，想被依赖就要写。插件函数的第二个参数就是玩家填写的值，已补上默认值：把上例的 `input.text.includes('争执')` 换成 `input.text.includes(config.tenseWord)`，函数签名写成 `myBgm(ctx, config)`。需要保存 API Key 之类的值时，给字段加 `"secret": true`，它会存进 Windows 凭据管理器而不是设置文件。字段格式和保存位置见[宿主插件](../host-plugins.md)。
+正式开局要求清单提供稳定的 `id`，使用小写字母、数字和连字符。世界包声明依赖时按清单 ID 匹配。插件函数的第二个参数是宿主合并玩家输入与默认值后的配置。把上例的 `input.text.includes('争执')` 换成 `input.text.includes(config.tenseWord)`，函数签名写成 `myBgm(ctx, config)`。API Key 等带 `"secret": true` 的字段存入 Windows 凭据管理器。字段格式和保存位置见[宿主插件](../host-plugins.md)。
 
 将整个目录交给玩家，在 Launcher 添加 `my-bgm.mjs`，即可使用官方播放器。不要同时启用这个插件和示例 BGM；当前只允许一个插件决定配乐，但可以同时加载 TTS。
 

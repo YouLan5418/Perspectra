@@ -26,10 +26,10 @@
 
 2026-10-26 插件清单与配置：例如你要用自己的语音服务。把语音插件加进启动器后，设置页显示它的名称“HTTP 语音合成”、作者、简介，声明使用“语音与背景音乐”，下方有“语音服务地址”和“API Key”两个输入框；不填地址就启动，这个插件会被跳过，启动器提示“请先填写：语音服务地址”。
 
-- **清单**：插件入口旁的 `<入口名>.plugin.json`，如 `http-speech.mjs` 配 `http-speech.plugin.json`。字段有 `name`、`version`、可选的 `author` / `description`、`services`（`frontendServices` / `capabilities` / `playerFeed` 中用到的项）和可选的 `config`。启动器读取它时不执行插件代码，这与 DSH 读取包元信息的做法相同。没有清单的插件照常加载，启动器显示“未提供插件清单”，插件收到空配置。`services` 是作者的声明，宿主不强制；插件仍是拥有本机权限的可信代码。
+- **清单**是插件入口旁的 `<入口名>.plugin.json`，如 `http-speech.mjs` 配 `http-speech.plugin.json`。正式开局要求清单提供稳定的 `id`，还需声明 `name`、`version` 和 `services`。可选填 `author`、`description` 和 `config`。读取清单不会执行插件。宿主在正式启动时检查实际注册与世界包选用情况。运行的插件拥有游戏进程的本机权限。
 - **配置项**：`config` 是字段名到定义的对象，类型为 `string`、`number`、`integer` 或 `boolean`，可带 `title`（必填）、`description`、`required`、`default`，字符串还可带 `enum`、`maxLength` 和 `secret`，数字可带 `minimum` / `maximum`。启动器按这些定义生成表单。
 - **保存在哪里**：普通值写进 `launcher.json` 的插件设置；`secret` 字段由桌面壳写入 Windows 凭据管理器（`plugin-config/<插件ID>/<字段>`），不经过 Node 后端落盘。插件被移除或改指向别的文件时，桌面壳删除它原来的密钥，与模型 Key 不跟随连接换主机的规则一致。
-- **交给插件**：启动游戏时，桌面壳只为已启用插件读取密钥，经 `PERSPECTRA_PLUGIN_SECRETS` 交给游戏进程；游戏入口读到后立即从环境中删除，再装载插件。装载器在导入模块前合并默认值、保存值和密钥并检查必填项，通过后作为 Cordis 的 `config` 传给插件：`export default function (ctx, config) {}`。清单无效或配置不符时只跳过这一个插件，原因分别为 `manifest` / `config`，启动器显示宿主写的说明（如缺哪一项），不显示配置值。
+- **交给插件**：启动游戏时，桌面壳为已启用的插件读取密钥。启动器后端经 `PERSPECTRA_PLUGIN_SECRETS` 将获准执行的启用项密钥交给游戏进程。游戏入口读到后立即从环境中删除，再装载插件。装载器在导入模块前合并默认值、保存值和密钥并检查必填项，通过后作为 Cordis 的 `config` 传给插件。清单无效会停止正式启动。配置无效时，符合外围功能跳过条件的插件可以报告后跳过，其他插件失败会停止启动。提示只包含宿主生成的诊断。
 - 源码：[清单格式与配置合并](../../apps/host/src/host-plugin-manifest.ts)（启动器页面与宿主共用）、[读取清单文件](../../apps/host/src/plugin-manifest-file.ts)、[凭据存储](../../apps/launcher/src-tauri/src/plugin_secrets.rs)、[设置页插件块](../../apps/launcher/src/components/PluginSettingsBlock.vue)。类型在 [plugin-sdk](../../packages/sdk/src/index.ts) 的 `PluginManifest`、`PluginConfigField`。自动测试覆盖清单解析、配置合并、导入前跳过、启动器保存校验、仅启用插件拿到密钥、密钥晚于设置保存，以及凭据清理规则；没有在 Tauri 桌面版里实际走过一遍保存密钥和启动的流程。
 
 2026-11-04 宿主 API 为 `2.0`：每个插件模块须导出 `hostApi = '2.0'`。装载器在执行插件前比较主次版本，缺失、不兼容或要求更高次版本时跳过，原因为 `version`。本次主版本升级是因为调度器接管了自主和活动处理；旧 1.x 插件不会自动适配。仓库示例已更新，写法见[插件编写指南](guides/host-plugin-authoring.md)。这取代 2026-10-26 的 1.0 声明要求。
@@ -58,7 +58,7 @@ RPG Maker [双端连接骨架](../../examples/rpg-maker/README.md)已注册 `rpg
 ## 在启动器启用
 
 1. 打开全局设置的“插件”，点击“添加本地插件”。
-2. 填写本地 `.mjs` / `.js` 文件的绝对路径。清单写了 `id` 时，插件 ID 会自动填上；没写就自己填一个不重复的，例如 `tts`。
+2. 填写本地 `.mjs` / `.js` 文件的绝对路径，并确认页面显示清单 ID。新插件的本机设置 ID 可由清单 ID 自动填入。世界包按清单 ID 匹配依赖。
 3. 勾选“允许在本机执行此插件”，再勾选“启动游戏时加载此插件”，点击“应用”或“保存”，下次启动游戏生效。
 4. 页面上方的“模块”分组列出角色调度、长期记忆、模型通道、角色决策和世界规则下次启动的预计组合；实际加载失败仍以启动后的提示为准。同一个模块启用了多个插件时，在这里选一个，其余的会被停用。
 
@@ -105,9 +105,9 @@ export default function speechPlugin(ctx, config) {
 
 外置插件通过宿主共用 `@deepseek-ai/cordis@4.3.0`。使用旧 Cordis 接口的插件请参照[已有插件迁移说明](guides/host-plugin-authoring.md#已有插件迁移到-cordis-430)。
 
-- [LauncherCore](../../apps/launcher/backend/core.ts)只保存和传递插件选择，不在启动器后端导入插件。每次启动用 `PERSPECTRA_HOST_PLUGINS` 覆盖传入当前保存的列表。
+- [LauncherCore](../../apps/launcher/backend/core.ts)在启动游戏进程前静态检查清单和依赖，并向游戏进程传入当前保存的列表。包作者校验按安装许可与包内选择导入原生玩法插件的描述符。
 - [游戏入口](../../apps/host/src/runtime/web-entry.ts)在创建世界运行时之前调用 [loadHostPlugins](../../apps/host/src/host-plugins.ts)。装载器创建独立 Context，注册 `frontendServices`、按世界绑定的 `capabilities` 和只读的 `playerFeed`，再按列表顺序 `ctx.plugin()`。只提供有限角色请求回调，没有挂载世界内核或存储写入，也不提供原始 Context。
-- 同时只允许一个合成服务与一个 BGM 服务，两者可以由同一个或不同插件注册。显式核心实现导入、版本、初始化或注册失败时停止启动；清单缺失时保守按必要实现处理。只有清单全部声明为 frontendServices／playerFeed／capabilities 的外围插件可以报告后跳过，再由包的必需能力检查决定能否打开世界。Cordis 撤销其 effect；宿主生成的错误不携带原生异常正文或 cause。导入／初始化默认期限为 10 秒，进程插件清理等待默认为 2 秒；同步可信代码仍不能被抢占。缺失必需能力沿用 MissingCapabilityError，不由默认填补掩盖。
+- 同时只允许一个合成服务与一个 BGM 服务，两者可以由同一个或不同插件注册。显式核心实现导入、版本、初始化或注册失败时停止启动。正式开局在导入前拒绝缺少有效清单或稳定 ID 的候选。只有清单全部声明为 frontendServices／playerFeed／capabilities 的外围插件可以报告后跳过，再由包的必需能力检查决定能否打开世界。Cordis 撤销其 effect；宿主生成的错误不携带原生异常正文或 cause。导入／初始化默认期限为 10 秒，进程插件清理等待默认为 2 秒；同步可信代码仍不能被抢占。缺失必需能力沿用 MissingCapabilityError，不由默认填补掩盖。
 - 服务通过已有 `FrontendHostServices` 交给 [HTTP 宿主](../../apps/host/src/runtime/http-server.ts)。模板声明的能力与实际安装服务共同决定是否授予 `speech`；合成前校验授权文本，合成后重验段落，候选替换后返回 409。未安装服务返回 404，合成失败返回 502。
 - 前端请求断开或服务注销会触发 abort。插件应把信号传给实际请求；即使插件忽略取消，注销后晚到的音频也会被拒绝。关闭游戏时释放插件及其 `ctx.effect()`，不为未完成音频增加恢复机制。
 

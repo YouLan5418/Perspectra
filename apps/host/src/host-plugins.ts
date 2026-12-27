@@ -12,7 +12,7 @@ import {
 } from './host-plugin-settings.ts'
 import type { InstalledPlugin } from './plugin-requirements.ts'
 import { resolvePluginConfig } from './host-plugin-manifest.ts'
-import { readPluginManifest } from './plugin-manifest-file.ts'
+import { PACK_PLUGIN_MANIFEST_ID_REQUIRED, readPluginManifest } from './plugin-manifest-file.ts'
 import type { FrontendHostServices } from '@perspectra/frontend'
 import { validBgmTrack, type FrontendBgmPlugin, type FrontendBgmService } from '@perspectra/frontend'
 import { HostCapabilities, type CapabilityCatalog, type CapabilityProvider } from './host-capabilities.ts'
@@ -693,7 +693,7 @@ export async function loadHostPlugins(
         throw new HostPluginLoadError(plugin.id, 'manifest', detail)
       }
       if (options.gameplayIds && !manifest?.id)
-        throw new HostPluginLoadError(plugin.id, 'manifest', '世界包入口需要有稳定 ID 的静态插件清单')
+        throw new HostPluginLoadError(plugin.id, 'manifest', PACK_PLUGIN_MANIFEST_ID_REQUIRED)
       if (manifest) {
         if (manifest.schedulerMode === 'wakeup') additiveWakeups.add(plugin.id)
         declared.set(plugin.id, {

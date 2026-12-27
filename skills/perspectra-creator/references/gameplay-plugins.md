@@ -17,7 +17,7 @@
 
 ## 做成可供多个包选用的原生插件
 
-1. 把 [investigation.mjs](../assets/investigation.mjs)、[investigation.plugin.json](../assets/investigation.plugin.json) 和 [investigation.cjs](../assets/investigation.cjs) 复制到**同一个本地插件目录**。`.mjs` 导出宿主 API 版本、供 CLI 读取的 `packPlugin`，以及默认 Cordis 函数。该函数通过 `ctx.effect(() => ctx.content.register(generator))` 注册生成器并绑定清理。`.plugin.json` 是启动器可直接读取的清单，与入口同名。新玩法需同步改清单、描述符和作品选择中的 ID 与版本。
+1. 把 [investigation.mjs](../assets/investigation.mjs)、[investigation.plugin.json](../assets/investigation.plugin.json) 和 [investigation.cjs](../assets/investigation.cjs) 复制到**同一个本地插件目录**。`.mjs` 导出宿主 API 版本、供 CLI 读取的 `packPlugin`，以及默认 Cordis 函数。该函数通过 `ctx.effect(() => ctx.content.register(generator))` 注册生成器并绑定清理。正式开局要求入口旁有同名的 `.plugin.json` 清单，清单需声明稳定的 `id`。新玩法需同步改清单、描述符和作品选择中的 ID 与版本。
 2. 在游戏包中新建 `investigation.json`，填 `{"energy":1}`。把该文件加入已有 `assetFiles`，把 `"example-investigation":{"version":"1","config":"investigation.json"}` 加入已有 `plugins`。生成器的 `generate(config, pack)` 可读取本包角色、地点、物品和玩家 ID；本例返回 `{gameplay:[investigation]}`，宿主把作品配置传给定义。**同一个包选择一种接入方式**，同时选用原生搜证并在 `scripts.gameplay` 再声明同 ID 会冲突。
 3. 在启动器的插件设置中选本地 `.mjs`，由玩家允许在本机执行并启用。游戏包只携带选择和配置。第三方原生代码以宿主权限运行，运行插件和 CLI 导入其校验模块都需要这份许可。
 4. 单独用 CLI 核对时，用实际绝对路径写本地设置文件，然后执行下面的命令。静态校验会读取 `packPlugin.configSchema`；跨字段和包内引用可用 `validateConfig(config, pack)` 返回 `[{path,message}]`。用正式宿主开新档才能检验生成器、候选与实际结算。

@@ -164,6 +164,54 @@ describe('world packs', () => {
 })
 
 describe('launcher', () => {
+  it.each([false, true])(
+    'reports a missing stable manifest ID before spawning (sidecar present: %s)',
+    async sidecar => {
+      const { core, instanceId } = await launcherWith(await packWith([]))
+      const path = join(core.root, 'unstable.mjs')
+      const entry = join(core.root, 'playtest.mjs')
+      const spawned = join(core.root, 'spawned')
+      const imported = join(core.root, 'imported')
+      await writeFile(
+        path,
+        `import { writeFileSync } from 'node:fs'
+      writeFileSync(${JSON.stringify(imported)}, '')
+      export const hostApi = '2.0'
+      export default () => {}
+      `,
+      )
+      await writeFile(
+        entry,
+        `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(spawned)}, ''); process.exit(1)`,
+      )
+      if (sidecar)
+        await writeFile(
+          join(core.root, 'unstable.plugin.json'),
+          JSON.stringify({ name: '无稳定 ID', version: '1.0.0', services: [] }),
+        )
+      const hostPlugins = [{ id: 'local-slot', path, nativeAllowed: true, enabled: true }]
+      await core.handle({
+        operation: 'preferences',
+        theme: 'system',
+        largeText: false,
+        hostPlugins,
+      })
+      vi.stubEnv('PERSPECTRA_RUNTIME_ROOT', core.root)
+      await expect
+        .soft(core.handle({ operation: 'start', instanceId }))
+        .rejects.toThrow(/插件 local-slot 清单无效.*稳定 ID/u)
+      await expect(readFile(spawned)).rejects.toMatchObject({ code: 'ENOENT' })
+      await expect(loadHostPlugins(hostPlugins, {}, {}, { gameplayIds: [] })).rejects.toThrow(/稳定 ID/u)
+      await expect(readFile(imported)).rejects.toMatchObject({ code: 'ENOENT' })
+      const standalone = await loadHostPlugins(hostPlugins)
+      try {
+        await expect(readFile(imported, 'utf8')).resolves.toBe('')
+      } finally {
+        await standalone.close()
+      }
+    },
+  )
+
   it('refuses to launch and lists every problem', async () => {
     const { core, instanceId } = await launcherWith(
       await packWith([
@@ -241,9 +289,47 @@ describe('launcher', () => {
 
   it('notes a missing optional plugin without refusing', async () => {
     const { core } = await launcherWith(await packWith([{ id: 'locked-room', version: '^0.1.0', optional: true }]))
-    await expect(core.checkPackPlugins(core.snapshot().packs[0]!.path)).resolves.toContain('locked-room')
+    const note = await core.checkPackPlugins(core.snapshot().packs[0]!.path)
+    expect(note).toContain('可选依赖 locked-room')
+    expect(note.match(/locked-room/gu)).toHaveLength(1)
   })
 })
+
+it('reports unresolved required and optional dependencies during offline author validation', async () => {
+  const pack = await packWith([
+    { id: 'required-elsewhere', version: '^1.0.0' },
+    { id: 'optional-elsewhere', version: '>=2.0.0', optional: true },
+  ])
+  const note = await validateInstalledPack(pack, [])
+  expect.soft(note).toMatch(/尚待宿主核对 requiresPlugins/u)
+  expect.soft(note).toContain('必需依赖 required-elsewhere（需要 ^1.0.0）')
+  expect(note).toContain('可选依赖 optional-elsewhere（需要 >=2.0.0）')
+})
+
+it.each([
+  { nativeAllowed: false, enabled: true, reason: '尚未允许在本机执行' },
+  { nativeAllowed: true, enabled: false, reason: '没有启用' },
+])('distinguishes an unavailable local installation: $reason', async ({ nativeAllowed, enabled, reason }) => {
+  const pack = await packWith([{ id: 'locked-room', version: '^0.1.0' }])
+  const settings = [{ id: 'local-slot', path: LOCKED, nativeAllowed, enabled }]
+  await expect(validateInstalledPack(pack, settings)).resolves.toContain(reason)
+  const { core, instanceId } = await launcherWith(pack)
+  await core.handle({ operation: 'preferences', theme: 'system', largeText: false, hostPlugins: settings })
+  await expect(core.handle({ operation: 'start', instanceId })).rejects.toThrow(reason)
+})
+
+it('keeps offline CLI validation successful and reports unresolved dependencies outside the JSON result', async () => {
+  const pack = await packWith([{ id: 'another-host', version: '^2.0.0' }])
+  const result = spawnSync(
+    process.execPath,
+    ['--disable-warning=ExperimentalWarning', '--import', 'tsx', 'apps/host/src/cli/worldpack.ts', 'validate', pack],
+    { encoding: 'utf8', windowsHide: true },
+  )
+  expect.soft(result.status, result.stderr).toBe(0)
+  expect.soft(result.stdout.trim().split(/\r?\n/u)).toHaveLength(1)
+  expect.soft(JSON.parse(result.stdout)).toMatchObject({ command: 'validate', status: 'valid' })
+  expect(result.stderr).toContain('必需依赖 another-host（需要 ^2.0.0）')
+}, 30_000)
 
 describe('game process', () => {
   it('counts a plugin the loader skipped as not in force', async () => {
@@ -327,6 +413,7 @@ it('checks the required range of a selected native rule at installed and CLI val
   await expect(validateInstalledPack(pack, settings)).resolves.toMatch(/locked-room.*1\.0\.0/u)
   const accepted = cli()
   expect(accepted.status, accepted.stderr).toBe(0)
+  expect(accepted.stderr).toMatch(/可选依赖 locked-room.*1\.0\.0/u)
 }, 30000)
 
 it('A33 the shipped locked-room rule survives installed-pack validation and formal gameplay selection', async () => {

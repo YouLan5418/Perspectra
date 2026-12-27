@@ -96,7 +96,13 @@ export const SEAMS = [
     description: '由游戏包选用的唤醒来源，可与调度器同时使用。',
     official: '',
   },
-  { seam: 'decisions', label: '角色决策', single: false, description: '给决策加内容，或包住整个决策。', official: '' },
+  {
+    seam: 'decisions',
+    label: '角色决策',
+    single: false,
+    description: '使用内置决策流程，也可由插件补充内容或包裹整个决策。',
+    official: '',
+  },
   { seam: 'rules', label: '世界规则', single: false, description: '在官方规则外再加一层裁定。', official: '' },
 ] as const
 export type Seam = (typeof SEAMS)[number]['seam']
@@ -109,6 +115,7 @@ export interface ModuleRow {
   readonly chip: string
   /** Only one plugin can hold this seam; the others stack. */
   readonly single: boolean
+  readonly defaultLabel: string
   readonly providers: readonly {
     readonly pluginId: string
     readonly name: string
@@ -124,12 +131,13 @@ export interface ModuleRow {
 }
 
 function manifestOf(info: ManifestInfo | undefined) {
-  return info && 'manifest' in info ? info.manifest : undefined
+  return info && 'manifest' in info && info.manifest.id ? info.manifest : undefined
 }
 
 export function moduleRows(
   plugins: readonly HostPluginSettings[],
   manifests: Readonly<Record<string, ManifestInfo>>,
+  memoryNone = false,
 ): ModuleRow[] {
   const owners = new Map<string, string>()
   const conflicts = new Set<string>()
@@ -148,6 +156,9 @@ export function moduleRows(
     }
   }
   return SEAMS.map(({ seam, label, single, description, official }) => {
+    const lightweight = seam === 'memory' && memoryNone
+    const defaultChip = lightweight ? 'official-memory-none' : official
+    const defaultLabel = lightweight ? '轻量模式（无长期记忆）' : '官方默认'
     const providers = plugins.flatMap(plugin => {
       const manifest = manifestOf(manifests[plugin.id])
       return manifest && pluginServices(manifest).includes(seam)
@@ -171,20 +182,23 @@ export function moduleRows(
         ? '插件冲突'
         : !enabled.length
           ? single
-            ? '官方默认'
-            : '无'
+            ? defaultLabel
+            : seam === 'decisions'
+              ? '无额外插件'
+              : '无'
           : single
             ? (seam === 'llm' && manifestOf(manifests[enabled[0]!.pluginId])?.llmMode === 'transport'
                 ? '官方预设 + '
                 : '') + enabled[0]!.name
             : enabled.map(provider => provider.name).join('、')
-    const chip = enabled.map(provider => provider.pluginId).join('、') || official
+    const chip = enabled.map(provider => provider.pluginId).join('、') || defaultChip
     return {
       seam,
       label,
       description,
-      chip: single ? (blocked.length ? '' : (enabled[0]?.pluginId ?? official)) : chip,
+      chip: single && blocked.length ? '' : chip,
       single,
+      defaultLabel,
       providers,
       effective,
       blocked,

@@ -16,6 +16,7 @@ import {
 } from '../../host/src/play-settings.ts'
 import {
   hostPluginNativeAllowed,
+  hostPluginLoadFailureMessage,
   isSafeHostPluginFailureMessage,
   hostPluginSettings,
   pluginSecretValues,
@@ -23,7 +24,7 @@ import {
   type HostPluginSettings,
 } from '../../host/src/host-plugin-settings.ts'
 import { savedPluginConfig } from '../../host/src/host-plugin-manifest.ts'
-import { readPluginManifest } from '../../host/src/plugin-manifest-file.ts'
+import { PACK_PLUGIN_MANIFEST_ID_REQUIRED, readPluginManifest } from '../../host/src/plugin-manifest-file.ts'
 import type { PluginManifest } from '@perspectra/sdk'
 import {
   ChatTransportError,
@@ -337,11 +338,16 @@ export class LauncherCore {
     )
   }
   /** Refuses when a required plugin is not in force, listing everything at once; returns what optional ones lack. */
-  async checkPackPlugins(packPath: string): Promise<string> {
+  async checkPackPlugins(packPath: string, { startingGame = false } = {}): Promise<string> {
     await this.#readPluginManifests()
-    const installed = (this.#index.preferences.hostPlugins ?? []).map(plugin => {
+    const settings = this.#index.preferences.hostPlugins ?? []
+    const installed = settings.map(plugin => {
       const info = this.#pluginManifests[plugin.id]
       const manifest = info && 'manifest' in info ? info.manifest : undefined
+      if (startingGame && shouldLoadHostPlugin(plugin) && !manifest?.id) {
+        const detail = info && 'error' in info ? info.error : PACK_PLUGIN_MANIFEST_ID_REQUIRED
+        throw new Error(hostPluginLoadFailureMessage(plugin.id, 'manifest', detail))
+      }
       return {
         id: manifest?.id,
         version: manifest?.version,
@@ -351,9 +357,16 @@ export class LauncherCore {
     })
     const problems = checkPluginRequirements(await readPackRequirements(packPath), installed)
     const required = problems.filter(problem => !problem.optional)
-    if (required.length) throw new Error('这个世界包需要的插件有问题：' + requirementMessage(required))
-    const pending = await validateInstalledPack(packPath, this.#index.preferences.hostPlugins ?? [])
-    return [requirementMessage(problems), pending].filter(Boolean).join('；')
+    if (required.length) {
+      const details = required.map(problem => {
+        if (problem.kind !== 'disabled') return requirementMessage([problem])
+        const allowed = installed.some(plugin => plugin.id === problem.id && plugin.nativeAllowed)
+        const reason = allowed ? '没有启用' : '尚未允许在本机执行'
+        return `插件 ${problem.id} ${reason}（需要 ${problem.version}）`
+      })
+      throw new Error('这个世界包需要的插件有问题：' + details.join('；'))
+    }
+    return validateInstalledPack(packPath, settings)
   }
   #frontends: Record<
     string,
@@ -1543,7 +1556,7 @@ export class LauncherCore {
             ),
           }))
         }
-        this.#optionalPluginNote = await this.checkPackPlugins(pack.path)
+        this.#optionalPluginNote = await this.checkPackPlugins(pack.path, { startingGame: true })
         try {
           await mkdir(directory, { recursive: true })
         } catch (error) {

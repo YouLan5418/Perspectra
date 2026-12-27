@@ -1,5 +1,5 @@
 import { inspectPackWeb } from '../runtime/pack-frontend.ts'
-import { authoringValidators, resolvePackPlugins } from '../pack-validation.ts'
+import { authoringValidators, packPluginRequirementNotices, resolvePackPlugins } from '../pack-validation.ts'
 import { hostPluginSettings, type HostPluginSettings } from '../host-plugin-settings.ts'
 import { parseWorldPackSourceManifestV5 } from '@perspectra/world-pack'
 import { join } from 'node:path'
@@ -169,14 +169,20 @@ try {
       ).toString('utf8')}\n`,
     )
   } else {
-    process.stdout.write(
-      await executeWorldPackCli(args, {
-        interactionPackages,
-        interactionImplementations,
-        content: selection?.content ?? officialPackPlugins,
-        ...authoringValidators(args[1]!),
-      }),
-    )
+    const validators = authoringValidators(args[1]!)
+    let notices = selection?.notices ?? []
+    const result = await executeWorldPackCli(args, {
+      interactionPackages,
+      interactionImplementations,
+      content: selection?.content ?? officialPackPlugins,
+      ...validators,
+      validateStatus(pack, read) {
+        validators.validateStatus(pack, read)
+        if (args[0] === 'validate' && !selection) notices = packPluginRequirementNotices(pack, [])
+      },
+    })
+    process.stdout.write(result)
+    if (args[0] === 'validate' && notices.length) process.stderr.write(notices.join('\n') + '\n')
   }
 } catch (error: unknown) {
   const envelope = worldPackCliErrorEnvelope(error, process.argv.slice(2))

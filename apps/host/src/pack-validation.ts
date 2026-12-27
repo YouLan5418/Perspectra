@@ -2,6 +2,7 @@ import { parseReflectionConfig } from '@perspectra/providers/mind'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import type { PluginManifest } from '@perspectra/sdk'
 import {
   compileWorldPackSource,
   validatePackAuthoring,
@@ -47,6 +48,39 @@ export function authoringValidators(packPath: string) {
 
 type PackSelection = WorldPackComposition & Pick<CompiledWorldPackV5, 'requiresPlugins'>
 
+interface InstalledPackPlugin {
+  readonly setting: HostPluginSettings
+  readonly manifest: PluginManifest | undefined
+}
+
+/** Authoring can verify an enabled installation's manifest. Other environments are checked at launch. */
+export function packPluginRequirementNotices(pack: PackSelection, discovered: readonly InstalledPackPlugin[]) {
+  const gameplayIds = Object.keys(pack.plugins ?? {})
+  const notices: string[] = []
+  for (const requirement of pack.requiresPlugins ?? []) {
+    const matching = discovered.filter(({ manifest }) => manifest?.id === requirement.id)
+    const enabled = matching.filter(({ setting }) => shouldLoadHostPlugin(setting))
+    if (!enabled.length) {
+      const kind = requirement.optional ? '可选依赖' : '必需依赖'
+      const reason = !matching.length
+        ? '当前安装设置中缺少匹配的插件清单'
+        : matching.some(({ setting }) => hostPluginNativeAllowed(setting))
+          ? '插件没有启用'
+          : '插件尚未允许在本机执行'
+      notices.push(`尚待宿主核对 requiresPlugins ${kind} ${requirement.id}（需要 ${requirement.version}）：${reason}`)
+      continue
+    }
+    const selected = enabled.filter(({ manifest }) => pluginSelectedForPack(manifest!, gameplayIds))
+    if (selected.some(({ manifest }) => satisfiesVersion(manifest!.version, requirement.version))) continue
+    const detail = !selected.length
+      ? requirement.id + ' 未在游戏包 plugins 中选用，requiresPlugins 仅声明依赖'
+      : requirement.id + ' 的版本是 ' + selected[0]!.manifest!.version + '，需要 ' + requirement.version
+    if (!requirement.optional) throw new TypeError(detail)
+    notices.push('可选依赖 ' + detail)
+  }
+  return notices
+}
+
 /** Resolve selection before executing any author validator. Requirements never grant gameplay consent. */
 export async function resolvePackPlugins(pack: PackSelection, settingsInput: readonly HostPluginSettings[]) {
   const settings = hostPluginSettings([...settingsInput])
@@ -58,20 +92,7 @@ export async function resolvePackPlugins(pack: PackSelection, settingsInput: rea
     })),
   )
   const gameplayIds = Object.keys(pack.plugins ?? {})
-  const notices: string[] = []
-  for (const requirement of pack.requiresPlugins ?? []) {
-    const enabled = discovered.filter(
-      ({ manifest, setting }) => manifest?.id === requirement.id && shouldLoadHostPlugin(setting),
-    )
-    if (!enabled.length) continue
-    const selected = enabled.filter(({ manifest }) => pluginSelectedForPack(manifest!, gameplayIds))
-    if (selected.some(({ manifest }) => satisfiesVersion(manifest!.version, requirement.version))) continue
-    const detail = !selected.length
-      ? requirement.id + ' 未在游戏包 plugins 中选用，requiresPlugins 仅声明依赖'
-      : requirement.id + ' 的版本是 ' + selected[0]!.manifest!.version + '，需要 ' + requirement.version
-    if (!requirement.optional) throw new TypeError(detail)
-    notices.push(detail)
-  }
+  const notices = packPluginRequirementNotices(pack, discovered)
   const selected = new Set<(typeof discovered)[number]>()
   for (const [id, wanted] of Object.entries(pack.plugins ?? {})) {
     if (catalog.has(id)) continue

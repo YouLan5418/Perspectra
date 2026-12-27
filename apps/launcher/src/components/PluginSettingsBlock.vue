@@ -64,6 +64,7 @@ watch(
 onUnmounted(() => clearTimeout(timer))
 
 const manifest = computed(() => (info.value && 'manifest' in info.value ? info.value.manifest : undefined))
+const launchReady = computed(() => !!manifest.value?.id)
 const fields = computed(() => Object.entries(manifest.value?.config ?? {}))
 function secretFields(value: PluginManifest) {
   return Object.entries(value.config ?? {})
@@ -97,7 +98,7 @@ function setNativeAllowed(checked: boolean) {
   if (!checked) props.plugin.enabled = false
 }
 function setEnabled(checked: boolean) {
-  if (checked && props.plugin.nativeAllowed !== true) return
+  if (checked && (props.plugin.nativeAllowed !== true || !launchReady.value)) return
   props.plugin.enabled = checked
 }
 </script>
@@ -105,7 +106,7 @@ function setEnabled(checked: boolean) {
 <template>
   <div class="plugin-block">
     <div class="form-field">
-      <label :for="`plugin-id-${index}`">插件 ID</label
+      <label :for="`plugin-id-${index}`">本机设置 ID</label
       ><input :id="`plugin-id-${index}`" v-model="plugin.id" maxlength="64" />
     </div>
     <div class="form-field">
@@ -115,6 +116,9 @@ function setEnabled(checked: boolean) {
 
     <div v-if="manifest" class="plugin-manifest">
       <p class="plugin-title">
+        <span v-if="manifest.id"
+          >清单 ID <code>{{ manifest.id }}</code> ·
+        </span>
         <span class="muted">版本 {{ manifest.version }}</span>
         <span v-if="manifest.author" class="muted"> · {{ manifest.author }}</span>
       </p>
@@ -127,9 +131,6 @@ function setEnabled(checked: boolean) {
       </p>
       <p class="muted plugin-note">这是插件作者的声明，宿主不强制；插件是本地代码，拥有与游戏相同的本机权限。</p>
     </div>
-    <p v-else-if="info && 'missing' in info" class="muted">
-      未提供插件清单：名称、作者和所用服务未知，也没有可配置的选项。
-    </p>
     <p v-else-if="info && 'error' in info" class="plugin-skipped" role="status">{{ info.error }}</p>
 
     <div v-if="fields.length" class="plugin-config">
@@ -225,11 +226,15 @@ function setEnabled(checked: boolean) {
         ><input
           type="checkbox"
           :checked="plugin.enabled"
-          :disabled="plugin.nativeAllowed !== true"
+          :disabled="plugin.nativeAllowed !== true || (!plugin.enabled && !launchReady)"
           @change="setEnabled(($event.target as HTMLInputElement).checked)"
         />启动游戏时加载此插件</label
       >
       <p v-if="plugin.nativeAllowed !== true" class="muted field-help">先允许在本机执行，才能选择启动时加载。</p>
+      <p v-if="!launchReady" class="muted field-help">
+        <span v-if="manifest">在插件清单中声明稳定的 id 后才能启用。</span>
+        <span v-else>启用前请在插件入口旁提供同名的 .plugin.json 清单，并声明稳定的 id。</span>
+      </p>
     </div>
     <p v-if="skipped" class="plugin-skipped" role="status">
       上次启动时{{ PLUGIN_SKIP_REASON[skipped.reason] }}，已跳过<span v-if="skipped.detail">：{{ skipped.detail }}</span

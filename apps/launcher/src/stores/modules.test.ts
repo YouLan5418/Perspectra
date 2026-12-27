@@ -4,7 +4,7 @@ import type { PluginManifestInfo } from '../core-types.ts'
 import { filledPluginId, moduleRows, pickProvider } from './modules'
 
 const manifest = (name: string, ...services: string[]) =>
-  ({ manifest: { name, version: '1.0.0', services } }) as unknown as PluginManifestInfo
+  ({ manifest: { id: 'stable-id', name, version: '1.0.0', services } }) as unknown as PluginManifestInfo
 const plugin = (id: string, enabled = true, nativeAllowed = true): HostPluginSettings => ({
   id,
   path: `D:/plugins/${id}.mjs`,
@@ -17,9 +17,23 @@ it('shows the official default when no plugin provides a seam', () => {
   const rows = moduleRows([plugin('tts')], { tts: manifest('语音', 'frontendServices') })
   expect(row(rows, 'scheduler')).toMatchObject({ effective: '官方默认', conflict: false, providers: [] })
   expect(row(rows, 'rules').effective).toBe('无')
+  expect(row(rows, 'decisions').effective).toBe('无额外插件')
   expect(row(rows, 'scheduler').chip).toBe('official-scheduler')
   expect(row(rows, 'characterLoop').chip).toBe('official-character-loop')
   expect(row(rows, 'rules').chip).toBe('')
+})
+
+it('previews lightweight memory when selected and yields to an allowed native memory plugin', () => {
+  const manifests = { memory: manifest('自定义记忆', 'memory') }
+  expect(row(moduleRows([], manifests, true), 'memory')).toMatchObject({
+    defaultLabel: '轻量模式（无长期记忆）',
+    effective: '轻量模式（无长期记忆）',
+    chip: 'official-memory-none',
+  })
+  expect(row(moduleRows([plugin('memory')], manifests, true), 'memory')).toMatchObject({
+    effective: '自定义记忆',
+    chip: 'memory',
+  })
 })
 
 it('selects a character loop and excludes an entire conflicting plugin', () => {
@@ -63,8 +77,12 @@ it('excludes every service of a plugin blocked by a single-provider conflict', (
   expect(row(rows, 'rules').conflict).toBe(true)
 })
 
-it('ignores a plugin whose manifest is missing or invalid', () => {
-  const rows = moduleRows([plugin('a'), plugin('b')], { a: { missing: true }, b: { error: '坏了' } })
+it('ignores a plugin whose manifest is missing, invalid or lacks a stable ID', () => {
+  const rows = moduleRows([plugin('a'), plugin('b'), plugin('c')], {
+    a: { missing: true },
+    b: { error: '坏了' },
+    c: { manifest: { name: '无 ID', services: ['memory'] } },
+  })
   expect(row(rows, 'memory').providers).toEqual([])
 })
 
@@ -122,7 +140,9 @@ it('leaves an id the player typed alone', () => {
 })
 
 it('shows official presets for a transport and conflicts it with a full channel', () => {
-  const transport = { manifest: { name: '发送适配器', services: ['llm'], llmMode: 'transport' as const } }
+  const transport = {
+    manifest: { id: 'transport', name: '发送适配器', services: ['llm'], llmMode: 'transport' as const },
+  }
   const rows = moduleRows([plugin('transport'), plugin('full')], { transport, full: manifest('完整通道', 'llm') })
   expect(row(moduleRows([plugin('transport')], { transport }), 'llm').effective).toBe('官方预设 + 发送适配器')
   expect(row(rows, 'llm').effective).toBe('插件冲突')
@@ -147,7 +167,7 @@ it('A33 an additive wakeup remains enabled while picking a scheduler', () => {
   const plugins = [plugin('a'), plugin('b')]
   const rows = moduleRows(plugins, {
     a: manifest('主调度', 'scheduler'),
-    b: { manifest: { name: '唤醒', services: ['scheduler'], schedulerMode: 'wakeup' } },
+    b: { manifest: { id: 'wakeup', name: '唤醒', services: ['scheduler'], schedulerMode: 'wakeup' } },
   })
   expect(row(rows, 'scheduler')).toMatchObject({ effective: '主调度', conflict: false })
   expect(row(rows, 'wakeups')).toMatchObject({ effective: '唤醒', single: false })
