@@ -115,13 +115,17 @@ export function officialLlmProvider(
             projected = { ...projected, context }
           }
           let menu: ActionMenu | undefined
-          if (options.epoch && !transport && projected.context.activity === undefined) {
+          if (options.epoch && !options.epoch.automatic && !transport && projected.context.activity === undefined) {
             menu = menus.get(characterId) ?? new ActionMenu()
             menus.set(characterId, menu)
           }
           const prepared = presetCall(
             mode !== 'legacy_single' && (!transport || mode === 'batch_single')
-              ? gatewayTurnCall({ ...projected, toolProtocolMode: mode }, menu)
+              ? gatewayTurnCall(
+                  { ...projected, toolProtocolMode: mode },
+                  menu,
+                  !!menu || (!transport && mode === 'native_multi' && options.epoch?.automatic?.(characterId) === true),
+                )
               : (
                     transport
                       ? transport.instance.schemaMode === 'gateway'

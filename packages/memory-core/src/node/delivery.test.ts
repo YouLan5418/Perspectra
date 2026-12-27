@@ -3,7 +3,7 @@ import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { rows, text } from './archive.ts'
 import { retain, group, consolidate } from './episodes.ts'
 import { bindActivity } from './projections.ts'
-import { deliver } from './delivery.ts'
+import { deliver, understandings } from './delivery.ts'
 import { admit, seedsFor } from './admission.ts'
 
 const scope = {
@@ -124,7 +124,48 @@ it('delivers a revisable understanding with visible counter-evidence without mod
   })
   expect(text(item.text)).toContain('不是权威世界事实')
   expect(rows(item.keyEvidence).map(e => e.role)).toEqual(['counter', 'support'])
+  expect(rows(item.keyEvidence).map(e => [e.knownTick, e.sourceAgeTicks])).toEqual([
+    [0, 10],
+    [1, 9],
+  ])
   expect(data).toEqual(before)
+})
+it('links an earlier incident to the later interpretation of that exact evidence, even with one delivery slot', async () => {
+  const data = await fixture()
+  const old = rows(data.facts)[0]!
+  const observation = rows(data.observations)[0]!
+  const index = {
+    scope,
+    units: [
+      {
+        id: 'view:1',
+        memoryId: observation.id!,
+        atomIds: observation.sourceFactIds!,
+        sourceRefs: observation.sourceRefs!,
+        entities: [],
+        activityIds: [],
+      },
+    ],
+  }
+  const retrieval = { scope, results: [{ id: old.id!, score: 1, relevance: 1, matches: [] }] }
+  const { candidates } = admit(data, index, retrieval, request, query)
+  expect(candidates.map(c => c.id)).toEqual([observation.id, old.id])
+  const top = rows(deliver(data, candidates, request, 10, query, 1).memories)
+  expect(top[0]!.text).toContain('改变了计划')
+  expect(admit(data, { scope, units: [] }, retrieval, request, query).candidates.map(c => c.id)).toEqual([old.id])
+})
+it('projects only evidenced long-term views with stable knowledge time and explicit uncertainty', async () => {
+  const data = await fixture()
+  const o = rows(data.observations)[0]!
+  expect(understandings(data, 4, 1600)).toEqual([])
+  Object.assign(o, { perspective: 'relationship', knownTickEnd: 1 })
+  expect(understandings(data, 4, 1600)[0]).toMatchObject({
+    entry: { knownTick: 1, text: o.text, hasUnresolvedCounterEvidence: true },
+    sourceRefs: o.sourceRefs,
+  })
+  expect(understandings(data, 4, 20)).toEqual([])
+  o.sourceRefs = [rows(o.sourceRefs)[0]!]
+  expect(understandings(data, 4, 1600)).toEqual([])
 })
 it('keeps mandatory provenance within budget and marks optional evidence omissions honestly', async () => {
   const data = await fixture(),

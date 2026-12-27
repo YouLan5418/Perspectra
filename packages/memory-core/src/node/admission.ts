@@ -167,14 +167,64 @@ export function admit(
         compareText(text(a.id), text(b.id)),
     )
     .slice(0, 32)
+  // A match to an old incident also recalls the owner's latest reading of
+  // that exact evidence. Do not expand by a shared person or a whole episode.
+  const updates = new Map<string, WorldJsonObject>()
+  for (const o of rows(doc.observations ?? [])) {
+    if (!byMemory.has(text(o.id))) continue // Observation retrieval can be disabled.
+    const end = Math.max(...rows(o.sourceRefs).map(r => Number(r.worldSeq)))
+    for (const ref of rows(o.eventAtoms)) {
+      if (Number(rows(ref.sourceRefs)[0]!.worldSeq) >= end) continue
+      const key = text(ref.id),
+        old = updates.get(key)
+      if (!old || Number(old.end) < end) updates.set(key, { id: o.id!, end })
+    }
+  }
+  const promoted = new Map<string, WorldJsonObject>()
+  for (const hit of selected) {
+    const unit = byId.get(text(hit.id))!
+    if (unit.memoryLevel === 'observation') continue
+    const matches =
+      unit.memoryLevel === 'event_atom'
+        ? [text(hit.id)]
+        : rows(hit.matches ?? []).flatMap(m =>
+            rows(m.atomScores ?? [])
+              .filter(a => a.accepted)
+              .map(a => text(a.atomId)),
+          )
+    const newest = matches
+      .map(id => updates.get(id))
+      .filter(o => o !== undefined)
+      .sort((a, b) => Number(b.end) - Number(a.end))[0]
+    if (!newest) continue
+    const id = text(newest.id)
+    if (!promoted.has(id))
+      promoted.set(
+        id,
+        candidates.get(id) ?? {
+          id,
+          score: 0,
+          sourceRanks: {},
+          fusionRank: null,
+          relevance: hit.relevance!,
+          matches: [],
+        },
+      )
+  }
+  const ordered: WorldJsonObject[] = [...promoted.values(), ...selected.filter(hit => !promoted.has(text(hit.id)))]
+    .slice(0, 32)
     .map((r, i) => ({ ...r, rank: i + 1 }))
-  const ids = selected.map(c => text(c.id))
+  const ids = ordered.map(c => text(c.id))
   for (const detail of details) {
+    if (promoted.has(text(detail.memoryId))) {
+      detail.admitted = true
+      detail.reason = 'later understanding of matched evidence'
+    }
     detail.selected = ids.includes(text(detail.memoryId))
     if (detail.admitted && !detail.selected) detail.reason = 'candidate budget'
   }
   return {
-    candidates: selected,
+    candidates: ordered,
     trace: {
       seeds,
       units: details,
@@ -183,7 +233,8 @@ export function admit(
       selectedIds: ids,
       newSemanticModels: 0,
       familyExpansion: false,
-      ordering: 'unchanged relevance then existing fusion score then ID; no new scoring',
+      linkedUnderstandingIds: [...promoted.keys()],
+      ordering: 'later understanding of matched evidence, then relevance, existing fusion score and ID',
       limits: [
         'scene association is candidacy, not topic applicability or truth',
         'rank fusion is not recomputed for newly admitted rows',

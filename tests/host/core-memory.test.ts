@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createWorldReader } from '../../apps/host/src/runtime/world-reader.ts'
 import { brandId, hashWorldJson, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { CharacterViewBuilder, WorldStore, WriterLeaseService } from '@perspectra/core/store'
+import { executeWorldRound } from '@perspectra/core'
 import { AuthorizedSourceStore } from '@perspectra/core/memory'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import {
@@ -948,6 +949,65 @@ describe('optional web Core memory', () => {
       row => !actor || ((row.context as WorldJsonObject).character as WorldJsonObject).characterId === actor,
     )!
   }
+  it('reflects once on sustained evidence, keeps the raw window and reuses that archive at compression', async () => {
+    const f = await fixture(async () => empty)
+    const path = join(f.data, 'world.sqlite')
+    const store = new WorldStore(path),
+      leases = new WriterLeaseService(path)
+    let builds = 0
+    const adapter = coreAdapter(
+      f.data,
+      f.runtime.address,
+      async input => {
+        if (input.operation !== 'build') return empty
+        builds++
+        return built(input)
+      },
+      { triggerTokens: 170000, compactTokens: 120000, minimumRecentTokens: 0 },
+    )
+    const query = { context: { character: { characterId: actor }, scene: { people: [] } }, continuation: false }
+    const run = async () => {
+      await adapter.project(query, AbortSignal.timeout(5000))
+      adapter.startPending()
+      await adapter.waitForBackground()
+    }
+    try {
+      for (let i = 0; i < 8; i++) {
+        await executeWorldRound({ store, leases, address: f.runtime.address, owner: 'reflect:' + i }, () => ({
+          authority: { source: 'test' },
+          events: [
+            {
+              eventType: 'observation.upsert',
+              eventVersion: 1,
+              data: {
+                id: 'experience' + i,
+                value: {
+                  observerId: actor,
+                  content: {
+                    eventNotice: '第' + i + '晚，二人轮流核对标星记录并及时发现遗漏。暮宁记下了当晚实际发生的情况。',
+                  },
+                },
+              },
+            },
+          ],
+        }))
+      }
+      await run()
+      const prefix = adapter.archivePrefix(actor)
+      expect(prefix).toBeGreaterThan(0)
+      expect(adapter.shortTermAfterSeq(actor)).toBe(0)
+      await run()
+      expect(builds).toBe(1)
+      adapter.startRefresh([actor], prefix)
+      await adapter.waitForBackground()
+      expect(adapter.shortTermAfterSeq(actor)).toBe(prefix)
+      expect(builds).toBe(1)
+    } finally {
+      await adapter.close()
+      leases.close()
+      store.close()
+    }
+  })
   it('keeps more than eight rounds of observations and self expressions without maintenance', async () => {
     let builds = 0
     const f = await fixture(
@@ -1022,6 +1082,46 @@ describe('optional web Core memory', () => {
     const recall = inputs.find(i => i.operation === 'recall')!
     expect(recall.deliveryBudget).toEqual(MEMORY_DELIVERY_BUDGET)
     expect(estimateContextTokens('中文abc')).toBe(3)
+  })
+  it('counts eligible source groups before choosing between replay and compaction', async () => {
+    const f = await fixture(async () => empty)
+    const first = { sourceSeq: 1, text: '经历'.repeat(200) }
+    const self = { sourceSeq: 1, text: '自己的行动'.repeat(50) }
+    const newest = { sourceSeq: 2, text: '仍在发生'.repeat(250) }
+    const size = (row: typeof first) => estimateContextTokens(JSON.stringify(row))
+    const batch = size(first) + size(self)
+    const check = async (current: number, target: number, input = 4000, capacity = 4000, pending = false) => {
+      const adapter = coreAdapter(f.data, f.runtime.address, async () => empty, {
+        triggerTokens: 5000,
+        compactTokens: target,
+      })
+      const currentWindow = { inputTokens: current, selected: false }
+      try {
+        const request = {
+          continuation: false,
+          context: {
+            character: { characterId: 'character:claude' },
+            observations: [first, newest],
+            selfObservations: [self],
+          },
+        }
+        const providerWindow = { inputTokens: input, inputCapacity: capacity }
+        if (pending) adapter.observeContext({ ...request, providerWindow }, '')
+        adapter.observeContext({ ...request, providerWindow: { ...providerWindow, currentWindow } }, '')
+        return [currentWindow.selected, adapter.hasPendingCompaction]
+      } finally {
+        await adapter.close()
+      }
+    }
+    // Even a large last group is not available. The two records at seq 1 count together.
+    expect(await check(3000, batch + 1)).toEqual([true, false])
+    expect(await check(3000, batch)).toEqual([false, true])
+    // An existing background task must not disable local budget relief or get cancelled.
+    expect(await check(3000, batch + 1, 4000, 4000, true)).toEqual([true, true])
+    // A large fresh window still needs a small batch.
+    expect(await check(4000 - 512, batch + 1)).toEqual([false, true])
+    expect(await check(3000, batch + 1, 5000 - 513, 9000)).toEqual([false, false])
+    expect(await check(3000, batch + 1, 5000 - 512, 9000)).toEqual([true, false])
   })
   it('does not advance the short-term boundary on failed, cancelled or incomplete builds', async () => {
     let mode: 'fail' | 'cancel' | 'incomplete' | 'ok' = 'fail'

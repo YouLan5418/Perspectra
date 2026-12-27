@@ -16,6 +16,8 @@ The desktop launcher accepts v5 source directories and ZIP files. Use a provider
 
 Ordinary character turns default to native tool calls. If the endpoint explicitly rejects the tool format, the engine tries a batch in one tool and then a single decision, subject to the remaining call budget. See [model protocols](docs/current/model-protocols.md) (Chinese).
 
+For OpenAI-compatible Chat with native tools, the built-in provider tries to reuse each character’s previous messages across wake-ups. It appends confirmed actions and new observations when the current permissions and preset still allow it. Select the passive cache setting to opt out. See [character prompt caching](docs/current/model-protocols.md#角色缓存适配与观测) (Chinese).
+
 ## How is it different from ordinary AI roleplay?
 
 Suppose the player asks in the living room, "Has anyone seen my keys?" A and B in the living room hear it; C in the kitchen does not—and C just slipped the keys into a pocket.
@@ -35,7 +37,7 @@ Each round flows through action proposal, rule adjudication, location-scoped del
 ## What can you play today?
 
 - **Free dialogue alongside rule-checked actions**: Text typed into the input box is always treated as speech or self-expression; moving, taking, or handing over items goes through adjudicated action options. [Interactions](docs/current/architecture/interaction.md) (Chinese)
-- **Independent cognition and long-term memory**: Each character has an isolated perception view and long-term archive distilled from their own experiences with source and time boundaries. [Knowledge and memory](docs/current/architecture/cognition-memory.md) (Chinese)
+- **Independent cognition and long-term memory**. Characters can revise their understanding of themselves and others based on experiences available to them. Core uses the memory model in the background and preserves the sources and when the character learned about them. [Knowledge and memory](docs/current/architecture/cognition-memory.md) (Chinese)
 - **Composable activities**: Creators can organize a dinner, date, cooking contest, Werewolf game, card table, or turn-based battle into an activity with phases, temporary rules, private views, and resolution, then return to normal daily play. [Activities and state](docs/current/guides/activity-and-variables.md) (Chinese)
 - **What characters notice** Authors can give an NPC a private interest at the start of a new save, such as a missing musician at rehearsal. The NPC can respond to a relevant observation or keep working. Matching runs locally by default. A separate review model is optional. [Example](docs/current/guides/creator-fields-world.md)
 - **Autonomous actions, cross-scene messaging & story pacing** Witnesses observe the player arriving or leaving without automatically taking a turn. Attention matches and story triggers can still prompt a response. When the two actions are independent, a character can pick up a key before someone in another room finishes thinking. The engine resolves competing claims in dispatch order. Characters can send private messages through their contacts. Creators can configure event frequency, calendar events and story beats that players can switch off. [Creator runtime](docs/current/architecture/creator-runtime.md) · [Story pacing](docs/current/guides/story-pacing.md) (Chinese)
@@ -45,7 +47,7 @@ Each round flows through action proposal, rule adjudication, location-scoped del
 >
 > Short real-model playtests have covered daily cohabitation, dinner parties, Who Is the Undercover, Werewolf, date invitations, and multi-character item contests; long-run stability is not yet verified. Because each character calls the model separately, each round issues multiple requests—latency (often 5–47 seconds per round in earlier runs) and token usage are noticeably higher than single-turn chat generation, and live models may still occasionally produce formatting errors, ungrounded claims, or announce actions without executing them. For earlier small-sample validation records, see the [historical status snapshot (2026-10)](docs/archive/snapshots/PROJECT-STATE.en.md).
 
-Hosts built from source can enable [frozen context](docs/current/creator-debug-api.md#角色心智) to append authorized observations and list entries such as forum posts, and to separate action rules from currently available targets. This option is off by default. When the host allows further action after speech, characters can also choose to end their turn as they speak. Compare the first request, subsequent requests and total uncached input across a session.
+[Frozen context](docs/current/creator-debug-api.md#角色心智) appends authorized observations and list entries such as forum posts and separates action rules from current targets. The default path preserves movement and interaction arguments. Hosts built from source can opt into a compact menu with numbered choices. When the host allows further action after speech, characters can also choose to end their turn as they speak. Compare the first request, subsequent requests and total uncached input across a session.
 
 ## External program integration & runtime extensibility (experimental)
 

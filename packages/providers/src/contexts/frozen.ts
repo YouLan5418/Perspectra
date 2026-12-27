@@ -1,18 +1,23 @@
 import { createHash } from 'node:crypto'
 import type { ContextSourceRef, WorldJsonObject } from '@perspectra/sdk/contracts'
 import { estimateRequestTokens, type ContextSegments } from '../chat/request-inspector.ts'
+import type { CommittedTurn } from '../chat/turn-proposal.ts'
 import { objectValue } from '../chat/value.ts'
 import type { ChatMessage } from '../chat/wire.ts'
+import { dialogueHistory, type DialogueHistory, type DialogueTurn } from './dialogue.ts'
 
 type Change = { sourceSeq: number; value: WorldJsonObject }
 export interface EpochOptions {
   softLimitTokens: number
+  automatic?: (actor: string) => boolean
   read(
     actor: string,
     through: number,
     after: number,
   ): {
     scope: string
+    shortTermAfterSeq?: number | undefined
+    dialogue?: DialogueTurn
     sources: readonly ContextSourceRef[]
     activeHabits: readonly WorldJsonObject[]
     activeSentinels: readonly WorldJsonObject[]
@@ -22,6 +27,7 @@ export interface EpochOptions {
   }
 }
 type Epoch = {
+  dialogue?: DialogueHistory
   number: number
   scope: string
   contract: string
@@ -32,6 +38,7 @@ type Epoch = {
   state: WorldJsonObject
   deltas: WorldJsonObject[]
   lastState: string
+  lastUnderstandings: string
   rendered: Map<number, WorldJsonObject>
   referenceHash: string
   gameplayHash: string
@@ -128,12 +135,25 @@ export class FrozenContext {
     through: number,
     seqs: readonly number[],
     stimuli: readonly (number | null)[] = [],
+    outcome?: CommittedTurn,
+    inputCapacity?: number,
+    selectInput?: (proposed: number, measureBaseline: () => number) => number,
   ) {
     const { softLimitTokens } = this.options
     const original = messages[index]!.content
     const replace = contextSlot(payload, original)
     const { context, ...stage } = JSON.parse(original) as { context: WorldJsonObject }
-    const { character, history, cognition, claims, goals, mindPolicies: _policies, stimulus, ...dynamic } = context
+    const {
+      character,
+      history,
+      cognition,
+      claims,
+      goals,
+      understandings,
+      mindPolicies: _policies,
+      stimulus,
+      ...dynamic
+    } = context
     if (!Array.isArray(history) || history.length !== seqs.length || objectValue(character)?.characterId !== actor)
       throw new TypeError('Invalid decision window')
     const rows = history as WorldJsonObject[]
@@ -184,13 +204,18 @@ export class FrozenContext {
     const targetsHash = digest({ affordances })
     const state = { cognition: cognition ?? {}, claims: claims ?? [], goals: goals ?? [] }
     const lastState = JSON.stringify(state)
+    const lastUnderstandings = JSON.stringify(understandings ?? [])
+    // A manual refresh can advance the archive cursor without evicting any
+    // raw observations. Invalidate only when a rendered row left the overlap.
+    const archived = view.shortTermAfterSeq ?? 0
     let rotation: ContextSegments['rotation'] = !previous
       ? 'initial'
       : previous.scope !== view.scope ||
           previous.through > through ||
           view.invalidated ||
+          (previous.lastUnderstandings !== '[]' && lastUnderstandings === '[]') ||
           !view.valid(previous.sources) ||
-          [...previous.rendered.keys()].some(seq => !granted.has(seq))
+          [...previous.rendered.keys()].some(seq => !granted.has(seq) || (seq <= archived && !seqs.includes(seq)))
         ? 'invalidated'
         : previous.contract !== contract ||
             rewritten ||
@@ -204,10 +229,13 @@ export class FrozenContext {
       through,
       baseline: through,
       sources: view.sources,
-      profile: { character: character!, criticalHistory: excerpts(rows) },
+      // Automatic caching preserves the Host's original observation window.
+      // Only the explicit compact profile uses notice excerpts.
+      profile: { character: character!, criticalHistory: this.options.automatic ? [] : excerpts(rows) },
       state: {
         ...state,
-        history: rows.filter(row => notice(row) === undefined).slice(rotation === 'budget' ? -12 : 0),
+        ...(understandings === undefined ? {} : { understandings }),
+        history: this.options.automatic ? rows.slice() : rows.filter(row => notice(row) === undefined),
         mindPolicies: { activeHabits: view.activeHabits, activeSentinels: view.activeSentinels },
       },
       deltas: [],
@@ -220,6 +248,7 @@ export class FrozenContext {
       priorCount: 0,
       rendered: new Map(seqs.map((seq, i) => [seq, rows[i]!])),
       lastState,
+      lastUnderstandings,
     })
     let epoch: Epoch
     if (previous && rotation === 'append') {
@@ -233,6 +262,8 @@ export class FrozenContext {
       }
       const additions = suffix.sort((a, b) => a.sourceSeq - b.sourceSeq).map(row => row.value)
       if (previous.lastState !== lastState) additions.push({ op: 'replaceState', ...state })
+      if (previous.lastUnderstandings !== lastUnderstandings)
+        additions.push({ op: 'replaceUnderstandings', understandings: understandings! })
       // When a later block changes, only move prior additions ahead of the reference if
       // they outweigh its still reusable part. A relationship tick should not invalidate
       // the unchanged lore, nor should an action-only change displace all gameplay.
@@ -255,33 +286,33 @@ export class FrozenContext {
         priorCount: advance ? previous.deltas.length : previous.priorCount,
         through,
         lastState,
+        lastUnderstandings,
         deltas: [...previous.deltas, ...additions],
         sources: [...previous.sources, ...view.sources.filter(ref => ref.sourceSeq > previous.through)],
       }
     } else epoch = baseline()
 
-    let current: WorldJsonObject
-    const layoutLists = () => {
+    const layoutLists = (frame: Epoch) => {
       if (!Array.isArray(gameplayLists) || !gameplayLists.every(row => Array.isArray(objectValue(row)?.entries)))
         return gameplayLists
-      const split = appendLists(gameplayLists as WorldJsonObject[], epoch.listRuns)
-      epoch.listRuns = split.runs
+      const split = appendLists(gameplayLists as WorldJsonObject[], frame.listRuns)
+      frame.listRuns = split.runs
       return split.lists
     }
-    let lists = layoutLists()
-    const write = () => {
-      const priorDeltas = epoch.deltas.slice(0, epoch.priorCount)
-      const deltas = epoch.deltas.slice(epoch.priorCount)
+    const write = (frame: Epoch) => {
+      const lists = layoutLists(frame)
+      const priorDeltas = frame.deltas.slice(0, frame.priorCount)
+      const deltas = frame.deltas.slice(frame.priorCount)
       const trigger = Array.isArray(stimulus)
         ? stimulus.map((item, i) => {
             const seq = stimuli[i]
-            const row = seq == null ? undefined : epoch.rendered.get(seq)
+            const row = seq == null ? undefined : frame.rendered.get(seq)
             const event = objectValue(item)
             if (!event || row?.kind !== 'observed') return item
             const { audienceHint, ...body } = event
             if (JSON.stringify(body) !== JSON.stringify(row.content)) return item
             for (const [name, list] of [
-              ['history', epoch.state.history],
+              ['history', frame.state.history],
               ['priorDeltas', priorDeltas],
               ['deltas', deltas],
             ] as const) {
@@ -295,49 +326,48 @@ export class FrozenContext {
             return item
           })
         : stimulus
-      current = {
-        ...(epoch.targetsAtEnd && affordances !== undefined ? { affordances } : {}),
+      const current = {
+        ...(frame.targetsAtEnd && affordances !== undefined ? { affordances } : {}),
         ...live,
         ...(items === undefined ? {} : { items: itemView ? itemRows : items }),
         ...(trigger === undefined ? {} : { stimulus: trigger }),
       }
       const content = JSON.stringify({
         context: {
-          ...epoch.profile,
-          ...epoch.state,
+          ...frame.profile,
+          ...frame.state,
           priorDeltas,
           ...reference,
           gameplay,
           actionRules,
           gameplayLists: lists,
-          ...(!epoch.targetsAtEnd ? { affordances } : {}),
+          ...(!frame.targetsAtEnd ? { affordances } : {}),
           deltas,
           ...current,
         },
         ...stage,
       })
       replace(content)
-      messages[index] = { role: 'user', content }
-      return tokens(payload)
+      return { frame, lists, current, content, size: tokens(payload) }
     }
-    let requestTokens = write()
-    if (requestTokens > softLimitTokens && rotation === 'append') {
+    const limit = Math.min(softLimitTokens, inputCapacity ?? Infinity)
+    let window = write(epoch)
+    if (window.size > limit && rotation === 'append') {
       rotation = 'budget'
       epoch = baseline()
-      lists = layoutLists()
-      requestTokens = write()
+      window = write(epoch)
     }
     // Reduce optional historical material first. The live turn, tools, policies and
     // contract are mandatory even if the configured soft target is smaller.
     for (const list of [epoch.state.history, epoch.profile.criticalHistory]) {
       if (!Array.isArray(list)) continue
-      while (requestTokens > softLimitTokens && list.length) {
+      while (window.size > softLimitTokens && list.length) {
         // A large first window may exceed the target by just a single observation.
-        let excess = requestTokens - softLimitTokens
+        let excess = window.size - softLimitTokens
         let count = 0
         while (count < list.length && excess > 0) excess -= tokens(list[count++])
         list.splice(0, count)
-        requestTokens = write()
+        window = write(epoch)
       }
     }
     if (rotation !== 'append') {
@@ -347,10 +377,53 @@ export class FrozenContext {
         if (!kept.has(row) && notice(row) === undefined) epoch.rendered.delete(seq)
       }
     }
+    // Compose only after the current window passed grant, contract and budget
+    // checks. The inspector keeps the logical view, Core measures the actual wire.
+    const compose = (last?: DialogueHistory) =>
+      outcome && dialogueHistory(outcome, view.dialogue, last, payload, index, actor, digest, stimulus)
+    let dialogue = compose(epoch.dialogue)
+    const expanded =
+      dialogue && dialogue.messages !== payload.messages
+        ? tokens({ ...payload, messages: dialogue.messages })
+        : undefined
+    const replay = expanded !== undefined && expanded <= limit
+    const proposed = replay ? expanded : window.size
+    const canRebase = rotation === 'append' && epoch.deltas.length > 0
+    let fallback = window
+    const measureBaseline = () => {
+      // A logical window can itself contain many superseded state snapshots.
+      // Probe the same grant only under pressure. Never prune it to make a
+      // candidate win, or let a rejected probe affect the outgoing request.
+      if (canRebase) {
+        const fresh = write(baseline())
+        replace(window.content)
+        if (fresh.size <= window.size) fallback = fresh
+      }
+      return fallback.size
+    }
+    const requestTokens =
+      selectInput && (proposed > window.size || canRebase) ? selectInput(proposed, measureBaseline) : proposed
+    const wireAppended = replay && requestTokens === proposed
+    if (requestTokens !== proposed && fallback !== window) {
+      rotation = 'budget'
+      window = fallback
+      epoch = window.frame
+      replace(window.content)
+      // The next wake must use the new envelope and delta offset.
+      dialogue = compose()
+    }
+    const { current, lists, content } = window
+    messages[index] = { role: 'user', content }
+    delete epoch.dialogue
+    if (dialogue && window.size <= softLimitTokens) {
+      if (wireAppended) payload.messages = dialogue.messages
+      epoch.dialogue = wireAppended ? dialogue : { ...dialogue, messages: payload.messages as unknown[] }
+    }
     this.#epoch = epoch
     const segments: ContextSegments = {
       epoch: epoch.number,
       rotation,
+      ...(wireAppended ? { wireAppended: true } : {}),
       baselineSeq: epoch.baseline,
       throughSeq: through,
       deltaCount: epoch.deltas.length,
@@ -366,7 +439,7 @@ export class FrozenContext {
           ...(!epoch.targetsAtEnd ? { affordances } : {}),
         }),
         S3: tokens(epoch.deltas),
-        S4: tokens([current!, stage, messages.slice(index + 1)]),
+        S4: tokens([current, stage, messages.slice(index + 1)]),
       },
       requestTokens,
       softLimitTokens,

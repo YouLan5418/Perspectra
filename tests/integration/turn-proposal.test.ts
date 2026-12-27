@@ -189,6 +189,62 @@ const lookup = {
   description: '读取可见线索。',
   schema: { type: 'object', properties: { clue: { type: 'string' } }, required: ['clue'], additionalProperties: false },
 }
+
+it('carries only completed native decisions between wakes with the same scene and menu', async () => {
+  const f = await setup(
+    'openai',
+    'native_multi',
+    () => ({
+      thinking: secret,
+      calls: [{ name: 'move', args: { choice: 1 }, signature }],
+    }),
+    undefined,
+    true,
+  )
+  const wake = async (label: string, person = 'neighbour') => {
+    const controller = new AbortController()
+    const answer = (await f.decide(
+      false,
+      {
+        character: { characterId: 'npc', locationId: 'location:home' },
+        cognition: { asOfWorldSeq: 1 },
+        scene: { locationId: 'location:home', people: [{ characterId: person }] },
+        stimulus: [{ content: { eventNotice: label } }],
+        affordances: [{ actionType: 'move', destinations: [{ locationId: 'location:park', name: '公园' }] }],
+      },
+      true,
+      controller.signal,
+    )) as { ops: { callId: string }[] }
+    const receipt = {
+      callId: answer.ops[0]!.callId,
+      kind: 'world_action',
+      status: 'accepted',
+      result: 'PRIVATE_RESULT',
+    }
+    const wire = f.raw.at(-1)!
+    expect(wire).not.toContain(secret)
+    expect(wire).not.toContain(signature)
+    expect(wire).not.toContain('PRIVATE_RESULT')
+    return { controller, receipt, wire }
+  }
+  for (const mode of ['cancelled', 'unsettled', 'rejected', 'mismatched', 'invalidated', 'format', 'accepted']) {
+    const { controller, receipt, wire } = await wake(mode)
+    expect(windows(wire)).toHaveLength(1)
+    if (mode === 'cancelled') controller.abort()
+    if (mode === 'unsettled') continue
+    if (mode === 'rejected') receipt.status = 'rejected'
+    if (mode === 'mismatched') receipt.callId = 'different'
+    completeTurnTools(controller.signal, [receipt], mode === 'invalidated', mode === 'format')
+  }
+  const next = await wake('after')
+  expect(windows(next.wire)).toHaveLength(2)
+  expect(next.wire).toContain('tool_calls')
+  completeTurnTools(next.controller.signal, [next.receipt])
+  const changed = await wake('alone', 'visitor')
+  expect(windows(changed.wire)).toHaveLength(1)
+  expect(changed.wire).not.toContain('neighbour')
+  expect(changed.wire).not.toContain('tool_calls')
+})
 const signs = [signature, Buffer.from('second signature').toString('base64')]
 const query = (i: number) => ({ name: lookup.name, args: { clue: 'ASK_' + i }, signature: signs[i]! })
 const step = (i: number, operationReceipts?: WorldJsonObject[]) => ({

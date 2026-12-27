@@ -44,9 +44,9 @@ function activityArguments(context: WorldJsonObject): WorldJsonObject | undefine
  * where she can go, what she can use and whom she can address are in context.affordances and context.scene, the step's
  * limits are in turnInstructions, and the host and rulebook reject anything outside them.
  */
-export function gatewayTurnCall(request: Parameters<typeof characterTurnCall>[0], menu?: ActionMenu) {
+export function gatewayTurnCall(request: Parameters<typeof characterTurnCall>[0], menu?: ActionMenu, frozen = !!menu) {
   const compact = menu?.prepare(request.context, request.canPerform ?? !request.continuation)
-  const prepared = characterTurnCall(compact ? { ...request, context: compact.context } : request, !!compact)
+  const prepared = characterTurnCall(compact ? { ...request, context: compact.context } : request, frozen)
   const branches = prepared.schema.oneOf as WorldJsonObject[]
   const retire = branches.find(
     branch => ((branch.properties as WorldJsonObject).decision as WorldJsonObject).const === 'retire_habit',

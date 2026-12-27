@@ -33,7 +33,10 @@ const guardedSends = new WeakSet<LlmInstance['send']>()
 
 // Host-private bridge for Core. Replacement memories continue to observe only visible text.
 interface DecisionMemory extends MemoryInstance {
-  observeProviderWindow?(request: MemoryRequest, inputTokens: number, inputCapacity?: number): void
+  observeProviderWindow?(
+    request: MemoryRequest,
+    window: NonNullable<Parameters<CoreMemoryAdapter['observeContext']>[0]['providerWindow']>,
+  ): void
 }
 
 export interface DecisionParts {
@@ -117,14 +120,18 @@ export async function runDecision(
         call.toolProtocolMode ? fallback : undefined,
         () => dispatchBudget.getStore()?.(),
         observeWindow
-          ? (inputTokens, inputCapacity) => {
+          ? (inputTokens, inputCapacity, currentWindow) => {
               const owner = dispatchGuard.getStore()
               if (owner) owner()
               else {
                 signal.throwIfAborted()
                 parts.checkPrepared?.()
               }
-              observeWindow(request, inputTokens, inputCapacity)
+              observeWindow(request, {
+                inputTokens,
+                ...(inputCapacity === undefined ? {} : { inputCapacity }),
+                ...(currentWindow && { currentWindow }),
+              })
             }
           : undefined,
       ),
@@ -262,11 +269,11 @@ export function guardedMemory(
       : {}),
     ...(id === CORE_MEMORY_ID && observeContext
       ? {
-          observeProviderWindow: (request: MemoryRequest, inputTokens: number, inputCapacity?: number) =>
+          observeProviderWindow: (request: MemoryRequest, providerWindow) =>
             syncGuard('observeContext', String((request.context.character as WorldJsonObject).characterId), () => {
               const measured: Parameters<CoreMemoryAdapter['observeContext']>[0] = {
                 ...structuredClone(request),
-                providerWindow: { inputTokens, ...(inputCapacity === undefined ? {} : { inputCapacity }) },
+                providerWindow,
               }
               observeContext.call(instance, measured, '')
             }),

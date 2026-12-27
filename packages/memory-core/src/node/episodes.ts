@@ -38,11 +38,20 @@ const GROUP_PROMPT =
 const CONSOLIDATE_PROMPT =
   'Form revisable SUBJECTIVE Observations for one character (ownerCharacterId) from Episodes and their Event Atoms. ' +
   'Return JSON {"observations":[{"observation_id":null,"text":"subjective understanding",' +
-  '"supporting_atom_ids":["..."],"contradicting_atom_ids":["..."]}]}. ' +
+  '"supporting_atom_ids":["..."],"contradicting_atom_ids":["..."],"perspective":"self|relationship|other"}]}. ' +
   'Always preserve perspective cleanly: identify each actor explicitly by name or ID (never write "我" for character:player or another speaker inside ownerCharacterId\'s observations). ' +
   'An existing observation_id updates that understanding. Re-read its ORIGINAL atoms, not just its old summary. ' +
+  'When newAtomIds is present, cite at least one new ID per observation. For revisions keep all original evidence IDs, reclassifying as needed. ' +
   'Cite only atoms that support or challenge this particular understanding, not an entire Episode. ' +
   'Prefer durable preferences/relationship impressions/promises/items/uncertainties with exact names over vague timeline recaps. ' +
+  'Across different episodes, look for how the owner understands their own preferences, limits or values (self), ' +
+  'and how they see a particular other person (relationship). When warranted, synthesize each thread in the owner’s language. ' +
+  'Revise its existing ID instead of appending parallel verdicts. Keep it concise: earlier view, what changed it, present view and doubts. ' +
+  'Use other for isolated events and commitments. A summary or its repetition is never new evidence. ' +
+  'knownTick orders when the owner learned something, not necessarily when it happened. Preserve stated dates. ' +
+  'Distinguish a real change over time, correction of a misunderstanding, an exception, and still conflicting accounts. ' +
+  'Cite both stages as support for a change or correction. Reserve contradicting_atom_ids for unresolved counterevidence. ' +
+  'An elapsed deadline alone proves neither fulfillment nor failure. ' +
   'Repeated speech/narration/player-input from one source is not independent corroboration or repeated experience. ' +
   'Preserve speakers, negation, uncertainty, reports versus observation, intention versus execution. ' +
   'An Episode never establishes that all its actions happened. No motive or causal assertion without evidence. ' +
@@ -137,6 +146,7 @@ export function utilityPrompt(user: string): string {
       id: a.id!,
       text: a.text!,
       memoryLevel: a.memoryLevel!,
+      ...(a.knownTick === undefined ? {} : { knownTick: a.knownTick }),
       evidence: { channel: object(a.evidence).channel!, actorId: object(a.evidence).actorId! },
       sourceRefs: rows(a.sourceRefs).map(r => ({
         sourceId: r.sourceId!,
@@ -155,6 +165,7 @@ export function utilityPrompt(user: string): string {
     payload.existingObservationsWithEvidence = rows(payload.existingObservationsWithEvidence).map(o => ({
       id: o.id!,
       text: o.text!,
+      ...(o.perspective ? { perspective: o.perspective } : {}),
       supportingAtomIds: o.supportingAtomIds!,
       contradictingAtomIds: o.contradictingAtomIds ?? [],
       eventAtoms: rows(o.eventAtoms).map(a => ({ id: a.id!, evidence: a.evidence! })),
@@ -249,7 +260,7 @@ export async function group(
   const incoming = window?.pending ?? ungrouped(facts, episodes)
   if (!incoming.length) return { scope: doc.scope!, episodes, actions: [] }
   const existingEpisodes = episodes.filter(e => inWindow(e, window))
-  const answer = await utility(GROUP_PROMPT, memoryJson({ newAtoms: incoming, existingEpisodes }), 2300)
+  const answer = await utility(GROUP_PROMPT, memoryJson({ existingEpisodes, newAtoms: incoming }), 2300)
   const byEpisode = new Map(existingEpisodes.map(e => [text(e.id), e])),
     newIds = new Set(incoming.map(a => text(a.id))),
     used = new Set<string>(),
@@ -314,15 +325,14 @@ export async function consolidate(
     existing = structuredClone(rows(doc.observations ?? []))
   if (!facts.length || window?.added.size === 0) return { scope: doc.scope!, observations: existing, actions: [] }
   const supplied = existing.filter(o => inWindow(o, window))
+  const known = new Map(rows(doc.sources).map(s => [s.sourceId, s.knownTick]))
   const answer = await utility(
-    CONSOLIDATE_PROMPT +
-      (window
-        ? ' Cite at least one ID from newAtomIds per observation. For revisions keep all original evidence IDs, reclassifying support and counter-evidence as needed.'
-        : ''),
+    CONSOLIDATE_PROMPT,
     memoryJson({
       ownerCharacterId: object(doc.scope).characterId!,
+      // Older authorized atoms form a reusable prefix even when groupings change.
+      atoms: facts.map(a => ({ ...a, knownTick: known.get(object(a.evidence).sourceId) ?? null })),
       episodes: rows(doc.episodes ?? []).filter(e => inWindow(e, window)),
-      atoms: facts,
       ...(window ? { newAtomIds: [...window.added] } : {}),
       existingObservationsWithEvidence: supplied,
       mission: doc.observationsMission ?? '',
@@ -365,11 +375,13 @@ export async function consolidate(
       editable.delete(ident)
     }
     const cited = evidence.map(i => atoms.get(i)!)
+    const perspective = item.perspective ?? byObs.get(ident as string)?.perspective
     byObs.set(ident as string, {
       id: ident,
       kind: 'observation',
       memoryLevel: 'observation',
       epistemicKind: 'subjective_inference',
+      ...(perspective === 'self' || perspective === 'relationship' ? { perspective } : {}),
       text: '【主观认识，可修正】' + content.trim(),
       supportingAtomIds: supports,
       contradictingAtomIds: counters,

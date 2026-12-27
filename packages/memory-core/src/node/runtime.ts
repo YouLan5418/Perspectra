@@ -25,7 +25,7 @@ import { buildIndex, readIndex, recallQuality, type Encode } from './retrieval.t
 import { withEmbedding, type EmbeddingTarget } from './embedding.ts'
 import { retainPrefix, validateRetainedPrefix } from './retain-prefix.ts'
 import { createUtility, type MemoryModel } from './utility.ts'
-import { deliver } from './delivery.ts'
+import { deliver, understandings } from './delivery.ts'
 import { createE5Worker } from './e5-client.ts'
 import { coreE5WorkerEntry } from '../node-paths.ts'
 
@@ -311,6 +311,9 @@ export function createCoreRuntime(config: CoreRuntimeConfig): CoreRuntime {
       retrieval: { ...baseline, results: admitted.candidates },
       admission: admitted.trace,
       delivery: delivered.memories!,
+      ...(input.observations === true
+        ? { understandings: understandings(data, Number(budget.maxItems), Number(budget.maxJsonChars)) }
+        : {}),
       deliveryTrace: delivered.trace!,
       gateMode: 'none',
       jevCalls: 0,

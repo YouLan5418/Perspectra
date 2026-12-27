@@ -1,5 +1,7 @@
 import { it, expect } from 'vitest'
 import { FrozenContext } from './frozen.ts'
+import type { CommittedTurn } from '../chat/turn-proposal.ts'
+import { estimateRequestTokens } from '../chat/request-inspector.ts'
 import type { ContextSourceRef, WorldJsonObject } from '@perspectra/sdk/contracts'
 import { gameplayText } from './gameplay-text.ts'
 
@@ -101,7 +103,167 @@ it('splits sparse state from definitions using only this grant and drops expired
   expect(render(null, 0)).toEqual(base)
 })
 
-function fixture(limit = 200000) {
+function directDialogue(softLimitTokens = 200000) {
+  const grants = new Map<number, ContextSourceRef>()
+  const past = new Map<number, WorldJsonObject>()
+  const dialogue = { session: Symbol() }
+  let shortTermAfterSeq = 0
+  const renderer = new FrozenContext({
+    softLimitTokens,
+    read: () => ({
+      scope: 'player',
+      shortTermAfterSeq,
+      dialogue,
+      sources: [...grants.values()],
+      valid: refs => refs.every(ref => grants.has(ref.sourceSeq)),
+      activeHabits: [],
+      activeSentinels: [],
+      changes: [],
+      invalidated: false,
+    }),
+  })
+  let seq = 0
+  const add = (row: WorldJsonObject) => {
+    grants.set(++seq, { sourceSeq: seq } as ContextSourceRef)
+    past.set(seq, row)
+  }
+  function send(text: string, preset = 'closing', capacity?: number) {
+    const speech = {
+      characterId: 'player',
+      scope: 'direct',
+      addresseeIds: ['actor'],
+      segments: [{ type: 'speech', text }],
+    }
+    const seqs = [...grants.keys()].filter(n => n > shortTermAfterSeq)
+    const history = seqs.map(n => past.get(n))
+    const content = JSON.stringify({
+      context: {
+        character: { characterId: 'actor' },
+        history,
+        stimulus: [{ content: { speech } }],
+        affordances: [],
+        memories: [],
+      },
+      expressionOnly: true,
+      continuation: false,
+      canPerform: false,
+      toolProtocolMode: 'native_multi',
+    })
+    const messages = [
+      { role: 'system', content: 'rules' },
+      { role: 'user', content },
+      { role: 'system', content: preset },
+    ]
+    const payload = { messages: structuredClone(messages) }
+    const outcome: CommittedTurn = {}
+    const segments = renderer.render(payload, messages, 1, 'actor', seq, seqs, [], outcome, capacity)
+    expect(segments.requestTokens).toBe(estimateRequestTokens(JSON.stringify(payload)))
+    const commit = (reply: string, stated = reply) => {
+      add({
+        kind: 'observed',
+        content: { content: { status: 'accepted', actionType: 'speak', actorId: 'player', speech } },
+      })
+      add({ kind: 'self', content: { actionType: 'speak', segments: [{ type: 'speech', text: reply }] } })
+      outcome.calls = [{ id: 'reply-' + seq, name: 'express', args: { segments: [{ type: 'speech', text: stated }] } }]
+    }
+    return { commit, segments, wire: payload.messages, logical: messages, serialized: JSON.stringify(payload.messages) }
+  }
+  return {
+    send,
+    grants,
+    add,
+    archive(through: number) {
+      shortTermAfterSeq = through
+    },
+  }
+}
+
+it('drops archived exchanges despite valid grants, retains the raw overlap and resumes appending', () => {
+  const { send, archive } = directDialogue()
+  send('first').commit('archived reply')
+  const second = send('recent')
+  expect(second.segments.wireAppended).toBe(true)
+  second.commit('retained reply')
+  archive(2)
+  const third = send('after archive')
+  expect(third.segments.rotation).toBe('invalidated')
+  expect(third.serialized).not.toMatch(/archived reply|first|reply-/)
+  expect(third.serialized).toContain('retained reply')
+  third.commit('recent answer')
+  const fourth = send('newest')
+  expect(fourth.wire.slice(0, -3)).toEqual(third.wire)
+  expect(fourth.serialized).not.toContain('archived reply')
+})
+
+it('replays only granted exchanges and forgets the old wire when a source is revoked', () => {
+  const { send, grants } = directDialogue()
+  const first = send('sensitive')
+  first.commit('confidential')
+  const second = send('visible')
+  expect(second.wire.slice(0, -3)).toEqual(first.wire)
+  expect(second.logical).toHaveLength(3)
+  expect(second.serialized).toContain('reply-2')
+  second.commit('public')
+  grants.delete(1)
+  grants.delete(2)
+  const third = send('next')
+  expect(third.segments.rotation).toBe('invalidated')
+  expect(third.serialized).not.toMatch(/sensitive|confidential|reply-/)
+  expect(third.serialized).toContain('visible')
+  expect(third.wire).toEqual(third.logical)
+})
+
+it('keeps the authorized window if the Host reply, new events or trailing preset disagree', () => {
+  const { send, add } = directDialogue()
+  send('first').commit('approved', 'unapproved replacement')
+  const changed = send('second')
+  expect(changed.serialized).toContain('approved')
+  expect(changed.serialized).not.toMatch(/unapproved|reply-/)
+  changed.commit('another')
+  add({ kind: 'observed', content: { content: { text: 'other speaker' } } })
+  const newEvent = send('third')
+  expect(newEvent.wire).toEqual(newEvent.logical)
+  expect(newEvent.serialized).toContain('other speaker')
+  newEvent.commit('ok')
+  const preset = send('fourth', 'different')
+  expect(preset.wire).toEqual(preset.logical)
+  expect(preset.serialized).not.toContain('closing')
+})
+
+it('drops only the optional transcript if the model fits the grant but not its expanded messages', () => {
+  const sample = directDialogue()
+  sample.send('first').commit('ok')
+  const expanded = sample.send('second')
+  const capacity = expanded.segments.requestTokens - 1
+  const { send } = directDialogue()
+  send('first').commit('ok')
+  const full = send('second', 'closing', capacity)
+  expect(expanded.segments.wireAppended).toBe(true)
+  expect(full.segments.wireAppended).toBeUndefined()
+  expect(full.wire).toEqual(full.logical)
+  expect(full.segments.requestTokens).toBeLessThanOrEqual(capacity)
+  full.commit('yes')
+  const third = send('third')
+  expect(third.segments.wireAppended).toBe(true)
+  expect(third.wire.slice(0, -3)).toEqual(full.wire)
+})
+
+it('never replays the earlier transcript across a budget rotation', () => {
+  const { send } = directDialogue(600)
+  const first = send('small')
+  expect(first.segments.requestTokens).toBeLessThan(600)
+  first.commit('reply')
+  const second = send('short')
+  expect(second.wire).toHaveLength(6)
+  second.commit('石'.repeat(700))
+  const third = send('current')
+  expect(third.segments.rotation).toBe('budget')
+  expect(third.segments.requestTokens).toBeLessThanOrEqual(600)
+  expect(third.wire).toEqual(third.logical)
+  expect(third.serialized).not.toMatch(/reply-|石/)
+})
+
+function fixture(limit = 200000, selectInput?: Parameters<FrozenContext['render']>[9]) {
   const grants = new Map<number, ContextSourceRef>()
   const renderer = new FrozenContext({
     softLimitTokens: limit,
@@ -147,6 +309,9 @@ function fixture(limit = 200000) {
       through,
       rows.map(r => r[0]),
       [focus],
+      undefined,
+      undefined,
+      selectInput,
     )
     const wire = payload.messages[1]!.content
     expect(messages[1]!.content).toEqual(wire)
@@ -154,6 +319,59 @@ function fixture(limit = 200000) {
   }
   return { render, grants }
 }
+
+it('can fold obsolete state without any replay and leaves a rejected baseline probe off the wire', () => {
+  let select = false
+  const { render } = fixture(200000, (input, measure) => {
+    const fresh = measure()
+    expect(fresh).toBeLessThan(input)
+    return select ? fresh : input
+  })
+  const rows: [number, string][] = []
+  const step = (i: number) => {
+    rows.push([i, 'memory-' + i])
+    return render(i, rows, { cognition: { status: 'state-' + i + '海'.repeat(200) } })
+  }
+  step(1)
+  const kept = step(2)
+  expect(kept.segments.rotation).toBe('append')
+  expect(kept.context.cognition.status).toContain('state-1')
+  expect(kept.context.deltas.at(-1).cognition.status).toContain('state-2')
+  expect(kept.context.stimulus[0].observation).toBe('context.deltas[0]')
+  select = true
+  const fresh = step(3)
+  expect(fresh.segments).toMatchObject({ rotation: 'budget', epoch: 2, baselineSeq: 3, deltaCount: 0 })
+  expect(fresh.context.cognition.status).toContain('state-3')
+  expect(fresh.wire).not.toMatch(/state-[12]|replaceState/)
+  expect(fresh.context.history).toHaveLength(3)
+  expect(fresh.context.stimulus[0].observation).toBe('context.history[2]')
+  select = false
+  const after = step(4)
+  expect(after.segments).toMatchObject({ rotation: 'append', epoch: 2, baselineSeq: 3, deltaCount: 2 })
+  expect(after.context.stimulus[0].observation).toBe('context.deltas[0]')
+  expect(after.wire).not.toMatch(/state-[12]/)
+})
+it('keeps the initial subjective view stable, appends a revision once and forgets revoked evidence on rebase', () => {
+  const { render, grants } = fixture()
+  const before = [{ perspective: 'relationship', text: '旧印象' }]
+  const now = [
+    { perspective: 'relationship', text: '修正判断' },
+    { perspective: 'self', text: '自己的偏好' },
+  ]
+  const a = render(1, [[1, 'first']], { understandings: before })
+  const b = render(2, [[2, 'second']], { understandings: now })
+  expect(b.context.understandings).toEqual(a.context.understandings)
+  expect(b.context.deltas.at(-1)).toEqual({ op: 'replaceUnderstandings', understandings: now })
+  const c = render(3, [[3, 'third']], { understandings: now })
+  expect(c.wire.match(/replaceUnderstandings/g)).toHaveLength(1)
+  const fresh = render(4, [[4, 'reload']], { understandings: now }, 4, 'new contract')
+  expect(fresh.context.understandings).toEqual(now)
+  expect(fresh.wire).not.toMatch(/旧印象|replaceUnderstandings/)
+  grants.delete(4)
+  const revoked = render(5, [[5, 'other']])
+  expect(revoked.segments.rotation).toBe('invalidated')
+  expect(revoked.wire).not.toMatch(/修正判断|自己的偏好/)
+})
 it('appends across public and personal lists but rebuilds every visible entry from this grant', () => {
   const { render } = fixture()
   function frame(step: number, posts: string[], notices: string[]) {

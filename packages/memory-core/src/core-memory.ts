@@ -11,6 +11,7 @@ import {
 import type { WorldReader } from '@perspectra/sdk'
 import type { MemoryRequest } from '@perspectra/sdk'
 import { identityEntry } from './alias-history.ts'
+import { segments } from './node/archive.ts'
 import type { CoreRunner } from './node/worker-client.ts'
 import { queryProvenance, recallInput } from './node/recall-transfer.ts'
 
@@ -89,6 +90,8 @@ interface BuildJob {
   readonly id: string
   readonly actor: string
   readonly prefix: number
+  readonly compactedThrough: number
+  readonly reuse?: WorldJsonObject
   readonly snapshot: Snapshot
   readonly worldVersion: string
   readonly input: WorldJsonObject
@@ -111,6 +114,8 @@ export class CoreMemoryAdapter {
   readonly #aliases = new Map<string, WorldJsonObject[]>()
   readonly #verifiedCutoffs = new WeakMap<WorldJsonObject, string>()
   readonly #pending = new Map<string, number>()
+  readonly #reflections = new Map<string, number>()
+  readonly #attempted = new Map<string, number>()
   readonly #jobs = new Map<string, BuildJob>()
   readonly #buildRun: CoreRunner
   readonly #runFor: MemoryBuildOptions['runFor']
@@ -434,14 +439,24 @@ export class CoreMemoryAdapter {
       throw new Error('memory archive belongs to another role or world')
     return Number(scope.asOfWorldSeq)
   }
+  // Reflection may run well before the compression threshold. Only a real
+  // compaction or manual refresh transfers ownership of the raw window.
+  #compacted(actor: string, cached: WorldJsonObject | undefined): number {
+    const prefix = this.#prefix(actor, cached)
+    const end = Number(cached?.compactedThrough ?? prefix)
+    if (!Number.isSafeInteger(end) || end < 0 || end > prefix) throw new Error('invalid memory compaction prefix')
+    return end
+  }
   shortTermAfterSeq(actor: string): number {
     const cached = this.#load(actor, undefined, true)
     if (!cached) return 0
-    const prefix = this.#prefix(actor, cached)
+    const prefix = this.#compacted(actor, cached)
+    if (!prefix) return 0
     // A small overlapping raw tail prevents a manual refresh from clearing all recent experience.
     let tokens = 0,
       afterSeq = prefix
     for (const source of (object(cached.archive).sources as WorldJsonObject[]).toReversed()) {
+      if (Number(source.worldSeq) > prefix) continue
       if (tokens >= (this.budget.minimumRecentTokens ?? 16_000)) break
       tokens += estimateContextTokens(JSON.stringify(source))
       afterSeq = Math.min(afterSeq, Number(source.worldSeq) - 1)
@@ -465,20 +480,26 @@ export class CoreMemoryAdapter {
 
   /** The Host supplies the final payload size without transferring tool signatures or reasoning. */
   observeContext<T extends MemoryRequest>(
-    request: T & { readonly providerWindow?: { readonly inputTokens: number; readonly inputCapacity?: number } },
+    request: T & {
+      readonly providerWindow?: {
+        readonly inputTokens: number
+        readonly inputCapacity?: number
+        readonly currentWindow?: { readonly inputTokens: number; selected: boolean }
+      }
+    },
     promptText: string,
   ): void {
     if (this.#closed) return
     const actor = String(object(request.context.character).characterId)
-    const { inputTokens, inputCapacity } = request.providerWindow ?? {}
-    const tokens = (inputTokens ?? estimateContextTokens(promptText)) + 512 // provider framing margin
+    const { inputTokens, inputCapacity, currentWindow } = request.providerWindow ?? {}
+    const margin = 512 // provider framing
+    const tokens = (inputTokens ?? estimateContextTokens(promptText)) + margin
     const triggerTokens =
       inputCapacity !== undefined && inputCapacity > 0
         ? Math.min(this.budget.triggerTokens, inputCapacity)
         : this.budget.triggerTokens
-    if (tokens < triggerTokens || this.#pending.has(actor) || [...this.#jobs.values()].some(job => job.actor === actor))
-      return
-    const afterSeq = this.archivePrefix(actor),
+    if (tokens < triggerTokens) return
+    const afterSeq = this.#compacted(actor, this.#load(actor, undefined, true)),
       groups = new Map<number, number>()
     for (const record of [
       ...((request.context.observations ?? []) as WorldJsonObject[]),
@@ -489,11 +510,24 @@ export class CoreMemoryAdapter {
       if (seq <= afterSeq) continue // An archive may have advanced while foreground recall was awaiting its worker.
       groups.set(seq, (groups.get(seq) ?? 0) + estimateContextTokens(JSON.stringify(record)))
     }
-    const ordered = [...groups.entries()].sort(([a], [b]) => a - b)
+    // Never archive the newest group. When only optional replay or obsolete
+    // snapshots put us over the trigger, prefer a fresh authorized baseline.
+    // A full batch, or pressure from the current grant itself, still compacts
+    // at the normal trigger, even if a group straddles the target.
+    const eligible = [...groups.entries()].sort(([a], [b]) => a - b).slice(0, -1)
+    if (
+      currentWindow &&
+      eligible.reduce((total, [, size]) => total + size, 0) < this.budget.compactTokens &&
+      currentWindow.inputTokens + margin < triggerTokens
+    ) {
+      currentWindow.selected = true
+      return
+    }
+    // A pending job prevents a second archive, not a local rebase of the request.
+    if (this.#pending.has(actor) || [...this.#jobs.values()].some(job => job.actor === actor)) return
     let selectedTokens = 0,
       cutoff = afterSeq
-    // Always retain the latest source group, even when a single large observation exceeds the target.
-    for (const [seq, size] of ordered.slice(0, -1)) {
+    for (const [seq, size] of eligible) {
       if (selectedTokens > 0 && selectedTokens + size > this.budget.compactTokens) break
       selectedTokens += size
       cutoff = seq
@@ -516,9 +550,46 @@ export class CoreMemoryAdapter {
     )
   }
   startPending(): void {
-    const entries = [...this.#pending.entries()]
+    const entries: [string, number, boolean][] = []
+    for (const [actor, prefix] of this.#pending) entries.push([actor, prefix, false])
+    for (const [actor, prefix] of this.#reflections) {
+      if (this.#pending.has(actor)) continue
+      this.#attempted.set(actor, prefix)
+      entries.push([actor, prefix, true])
+    }
+    this.#reflections.clear()
     this.#pending.clear()
     this.#startJobs(entries)
+  }
+  #considerReflection(actor: string, snapshot: Snapshot, cached: WorldJsonObject | undefined) {
+    if (
+      this.#closed ||
+      this.#pending.has(actor) ||
+      this.#reflections.has(actor) ||
+      [...this.#jobs.values()].some(job => job.actor === actor)
+    )
+      return
+    const after = Math.max(this.#prefix(actor, cached), this.#attempted.get(actor) ?? 0)
+    const distinct = new Set<string>()
+    const ticks = new Set<number>()
+    let tokens = 0
+    for (let i = snapshot.sources.length - 1; i >= 0; i--) {
+      const row = snapshot.sources[i]!
+      if (Number(row.worldSeq) <= after) break
+      // Repeated idle notices, projected beliefs and the owner's own replies
+      // cannot on their own start a new cycle of self-confirmation.
+      if (row.epistemicKind !== 'direct_observation' && row.epistemicKind !== 'reported_speech') continue
+      const parts = segments(row).filter(part => part.actorId !== actor)
+      const body = [...new Set(parts.map(part => String(part.context).trim()))].join('\n')
+      if (!body || distinct.has(body)) continue
+      distinct.add(body)
+      ticks.add(Number(row.knownTick))
+      tokens += estimateContextTokens(body)
+      if (distinct.size >= 8 && ticks.size >= 2 && tokens >= 256) {
+        this.#reflections.set(actor, Number(snapshot.scope.asOfWorldSeq))
+        break
+      }
+    }
   }
   async compactPending(signal: AbortSignal, progress: (index: number, total: number) => void): Promise<void> {
     this.startPending()
@@ -544,6 +615,7 @@ export class CoreMemoryAdapter {
       aliases.push(identity)
     }
     let memories: WorldJsonObject[] = [],
+      understandings: WorldJsonObject[] = [],
       result: WorldJsonObject | undefined
     if (cached !== undefined) {
       const context = request.context
@@ -579,7 +651,16 @@ export class CoreMemoryAdapter {
         throw new Error('memory delivery budget exceeded')
       const sources = new Map(snapshot.sources.map(s => [String(s.sourceId), s]))
       const trace = object(result.deliveryTrace)
+      const impressions = (result.understandings ?? []) as WorldJsonObject[]
+      understandings = impressions.map(row => object(row.entry))
+      if (
+        understandings.length > Math.min(4, this.deliveryBudget.maxItems) ||
+        [...JSON.stringify(understandings)].length > Math.min(1600, this.deliveryBudget.maxJsonChars) ||
+        impressions.some(row => !Array.isArray(row.sourceRefs) || !row.sourceRefs.length)
+      )
+        throw new Error('invalid memory understanding')
       const references = [
+        ...impressions.flatMap(row => row.sourceRefs as WorldJsonObject[]),
         ...(trace.delivered as WorldJsonObject[]).flatMap(t => [
           ...(t.sourceRefs as WorldJsonObject[]),
           ...((t.relationSourceRefs ?? []) as WorldJsonObject[]),
@@ -624,9 +705,10 @@ export class CoreMemoryAdapter {
         status: cached ? 'core' : 'not-yet-consolidated',
       }) + '\n',
     )
+    this.#considerReflection(actor, snapshot, cached)
     return {
       ...request,
-      context: { ...request.context, memories },
+      context: { ...request.context, memories, ...(understandings.length ? { understandings } : {}) },
     }
   }
   recordDecision(request: MemoryRequest, response: unknown): void {
@@ -762,6 +844,7 @@ export class CoreMemoryAdapter {
   }
   cancelBackground(): void {
     this.#pending.clear()
+    this.#reflections.clear()
     for (const job of this.#jobs.values()) job.controller.abort()
     this.releaseInstallation()
     this.#pump()
@@ -780,16 +863,16 @@ export class CoreMemoryAdapter {
       JSON.stringify({ ...row, worldVersion: this.#worldVersion }) + '\n',
     )
   }
-  #startJobs(entries: readonly (readonly [string, number | undefined])[]): void {
+  #startJobs(entries: readonly (readonly [string, number | undefined, boolean?])[]): void {
     if (entries.length === 0 || this.#closed) return
     if (this.#jobs.size === 0) {
       this.#startedAt = Date.now()
       this.#finishedAt = null
       this.#counts = { completed: 0, failed: 0, discarded: 0, cancelled: 0 }
     }
-    for (const [actor, cutoff] of entries) {
+    for (const [actor, cutoff, reflection] of entries) {
       try {
-        this.#enqueue(actor, cutoff)
+        this.#enqueue(actor, cutoff, reflection)
       } catch (error: unknown) {
         // Report this role's failed snapshot without suppressing validation in foreground reads.
         this.#counts.failed++
@@ -803,15 +886,18 @@ export class CoreMemoryAdapter {
     }
     this.#pump()
   }
-  #enqueue(actor: string, cutoff?: number): void {
+  #enqueue(actor: string, cutoff?: number, reflection = false): void {
     if (this.#closed) throw new Error('memory background session is closed')
     const current = this.#snapshot(actor),
       cached = this.#load(actor, current)
     if (cached) this.#validate(cached, current)
-    const prefix = cutoff ?? Number(current.scope.asOfWorldSeq)
-    if (prefix <= this.#prefix(actor, cached)) return
-    if (!Number.isSafeInteger(prefix) || prefix > Number(current.scope.asOfWorldSeq))
+    const requested = cutoff ?? Number(current.scope.asOfWorldSeq)
+    const archived = this.#prefix(actor, cached)
+    const compacted = this.#compacted(actor, cached)
+    if (requested <= (reflection ? archived : compacted)) return
+    if (!Number.isSafeInteger(requested) || requested > Number(current.scope.asOfWorldSeq))
       throw new Error('invalid compaction prefix')
+    const prefix = Math.max(requested, archived)
     const key = actor + ':' + prefix
     if (this.#jobs.has(key)) return
     const snapshot: Snapshot = {
@@ -837,6 +923,8 @@ export class CoreMemoryAdapter {
       id,
       actor,
       prefix,
+      compactedThrough: reflection ? compacted : requested,
+      ...(cached && prefix === archived ? { reuse: cached } : {}),
       snapshot,
       checkSources: this.#guard(snapshot),
       input,
@@ -889,7 +977,7 @@ export class CoreMemoryAdapter {
         .then(() => {
           signal.throwIfAborted()
           job.checkSources()
-          return (this.#runFor?.(job.actor)?.build ?? this.#buildRun)(job.input, signal)
+          return job.reuse ?? (this.#runFor?.(job.actor)?.build ?? this.#buildRun)(job.input, signal)
         })
         .then(async result => {
           if (this.#installationGate) await this.#installationGate
@@ -902,19 +990,29 @@ export class CoreMemoryAdapter {
           signal.throwIfAborted()
           const installed = this.#load(job.actor),
             installedPrefix = this.#prefix(job.actor, installed)
-          if (installedPrefix >= job.prefix) {
+          if (
+            installedPrefix > job.prefix ||
+            (installedPrefix === job.prefix &&
+              (!job.reuse || this.#compacted(job.actor, installed) >= job.compactedThrough))
+          ) {
             this.#counts.discarded++
             return 'discarded'
           }
           if (installed) this.#validate(installed, job.snapshot)
+          // A cache eviction can change object identity without changing the
+          // prefix. Promote only the installed copy, never an older summary.
+          if (job.reuse && (!installed || installedPrefix !== job.prefix))
+            throw new Error('memory archive changed before compaction')
+          const data = job.reuse ? installed! : result
           const path = this.#path(job.actor)
           // Comparison and rename contain no await: a late result cannot replace a newer prefix.
           writeFileSync(
             path + '.tmp',
             JSON.stringify({
               schemaVersion: 1,
-              archive: result.archive,
-              index: result.index,
+              compactedThrough: Math.max(job.compactedThrough, this.#compacted(job.actor, installed)),
+              archive: data.archive,
+              index: data.index,
               aliasHistory: job.input.aliasHistory,
             }),
           )

@@ -69,6 +69,7 @@ port.on('message', async (message: unknown) => {
                   }
                 : undefined,
               delivery: result.delivery,
+              understandings: result.understandings,
               deliveryTrace: result.deliveryTrace,
             }
           : result,

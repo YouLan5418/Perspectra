@@ -372,15 +372,7 @@ function decisionRequestBody(protocol: ProviderProtocol, payload: Record<string,
 }
 
 // pi-ai can reduce the reservation after applying the preset and thinking floor.
-function measureDecision(
-  model: Model<Api>,
-  wire: Record<string, unknown>,
-  maximum: number,
-  segments: ContextSegments | undefined,
-  signal?: AbortSignal,
-) {
-  signal?.throwIfAborted()
-  const input = segments?.requestTokens ?? estimateRequestTokens(JSON.stringify(wire))
+function decisionLimits(model: Model<Api>, wire: Record<string, unknown>, maximum: number) {
   const output = Number(
     wire.max_output_tokens ??
       wire.max_completion_tokens ??
@@ -389,7 +381,18 @@ function measureDecision(
       maximum,
   )
   const capacity = hasCatalogLimits(model) ? model.contextWindow - output : undefined
-  observeTurnInput(input, capacity)
+  return { output, capacity }
+}
+
+function measureDecision(
+  model: Model<Api>,
+  { output, capacity }: ReturnType<typeof decisionLimits>,
+  proposed: number,
+  current: (() => number) | undefined,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted()
+  const input = observeTurnInput(proposed, capacity, current)
   signal?.throwIfAborted()
   if (capacity !== undefined) {
     if (output > model.maxTokens)
@@ -821,12 +824,14 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
     signal?: AbortSignal,
   ): Promise<WorldJsonValue> {
     const multi = prepared.toolProtocolMode === 'native_multi'
+    const windowFirst = !!prepared.historySeqs && !options.epoch?.automatic
     const transcript =
       prepared.toolProtocolMode && signal
         ? turnTranscript(
             signal,
             cacheKey + ':' + prepared.inspection?.characterId + ':' + prepared.toolProtocolMode,
             prepared,
+            windowFirst,
           )
         : undefined
     const authorized = attentionGrants.get(prepared)
@@ -961,6 +966,19 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
           )
           const decision = kind === 'character' && !privateCall
           const wire = decision ? decisionRequestBody(protocol, payload) : payload
+          const limits = decision ? decisionLimits(model, wire, maximum) : undefined
+          let inputTokens: number | undefined
+          const selectInput = (proposed: number, current?: () => number) => {
+            try {
+              inputTokens = measureDecision(model, limits!, proposed, current, signal)
+              return inputTokens
+            } catch (reason) {
+              // Keep preflight and cancellation errors intact across stream normalization.
+              exchange.stopped = { reason }
+              exchange.httpAttempts ??= 0
+              throw reason
+            }
+          }
           if (frozen && prepared.historySeqs && inspection) {
             if (inspection.asOfWorldSeq === undefined) throw new TypeError('Missing decision cutoff')
             segments = frozen.render(
@@ -971,19 +989,15 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
               inspection.asOfWorldSeq,
               prepared.historySeqs,
               prepared.stimulusSeqs,
+              decision && protocol === 'openai' && options.cacheMode !== 'passive' ? transcript?.outcome : undefined,
+              limits?.capacity,
+              limits && selectInput,
             )
           }
-          let inputTokens: number | undefined
-          if (decision) {
-            try {
-              inputTokens = measureDecision(model, wire, maximum, segments, signal)
-            } catch (reason) {
-              // Keep preflight and cancellation errors intact across stream normalization.
-              exchange.stopped = { reason }
-              exchange.httpAttempts ??= 0
-              throw reason
-            }
-          }
+          // Frozen windows may already have run preflight to select their
+          // final input. All other requests take the same check exactly once.
+          if (limits && inputTokens === undefined)
+            selectInput(segments?.requestTokens ?? estimateRequestTokens(JSON.stringify(wire)))
           // The wire history contains opaque signatures and private reasoning. Inspect only the logical request.
           if (!privateCall)
             inspectionId = options.inspector?.begin(
@@ -1020,7 +1034,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
             transcript?.history,
             contextIndex,
             prepared.formatRepair,
-            prepared.historySeqs ? prepared.toolProtocolMode : undefined,
+            windowFirst ? prepared.toolProtocolMode : undefined,
           ),
           streamOptions,
         )

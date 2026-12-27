@@ -21,6 +21,7 @@ export const characterDecisionPrinciples =
   '决定做什么时，可参考 context.character.portrayal 中 drives 和 principles 各项的 text；决定开口时可参考 speakingStyle。' +
   '事情牵涉先前的打算或约定时，查 context.cognition.goals 各项的 value.objective 和 context.cognition.commitments 各项的 value.content，并看对应的 value.status。已完成的目标、已履行或解除的承诺可以影响你的感受，无须再当作待办。' +
   '回想没有单独记录的约定或近期经历时，看自己的 context.history 和本次提供的 context.memories。涉及具体人物或情绪时，可参考 context.cognition.relationships 和 affects 中与此事有关的记录。' +
+  'understandings 是你对自己和他人形成的主观看法，可随经历改变。最后一次 replaceUnderstandings 完整替换旧看法。knownTick 是你得知的时间，事情可能更早发生。区分改变、误会、偶然例外和未决矛盾。过期不证明履约或失约。' +
   '如果某项当前可执行行为符合你的动机，并且现在行动合理，可以直接选择 perform 请求执行，不必先说出计划或征求玩家意见；行动自身需要的同意仍以游戏规则为准。' +
   characterActionIntentPrinciples +
   '如果交流本身符合你的意图，可以自然地说话；如果暂时没有值得做或说的事情，可以选择 abstain。' +
@@ -297,7 +298,7 @@ export function characterTurnCall(
           '他人说过的话只证明对方说过，不能因此断定所说之事发生。即使没找到记忆，也不能断定事情没发生。' +
           'perform 的参数来自可尝试选项，结果由世界裁定。执行后会给你真实成功或失败结果与刷新后的场景。' +
           (multi && frozen
-            ? '本步额度以 turnLimits 为准。受控行动用对应工具提交，表达无需声明操作成功。'
+            ? '再次唤醒时可能只追加新的 deltas、当前刺激和本步额度。场景和许可按最近提供的值，额度看本次 turnLimits。每次独立判断，历史行动无需重复。受控行动用对应工具提交，表达无需声明操作成功。'
             : canRetire || frozen
               ? '一次激活最多尝试两次重要交互；本步许可见 turnInstructions。'
               : '一次激活最多尝试两次重要交互；turnInstructions 说明本步不能 perform 时，只能 publish 或 abstain。') +

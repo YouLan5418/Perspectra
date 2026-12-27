@@ -110,6 +110,42 @@ function fixture() {
   return { build, calls, payload, reply }
 }
 
+it('revises the same self and relationship views using original dated evidence across episodes', async () => {
+  const { build, reply, calls, payload } = fixture()
+  const old = [source(1, '排练时我漏了一段。'), source(2, '她没赴约。')]
+  reply.observations = [
+    { ...observation(null, '一次漏记。', [atom(1)]), perspective: 'self' },
+    { ...observation(null, '未见她来。', [atom(2)]), perspective: 'relationship' },
+  ]
+  const first = await build(2, old)
+  const original = rows(payload('consolidate').atoms)
+  calls.length = 0
+  reply.observations = [
+    { ...observation('obs:1', '分段练习后，我不容易漏记了。', [atom(1), atom(5)]), perspective: 'self' },
+    { ...observation('obs:2', '她其实提前请过假，我后来才知道。', [atom(2), atom(6)]), perspective: 'relationship' },
+  ]
+  const next = await build(
+    6,
+    [...old, source(5, '分段练习没有漏记。'), source(6, '读到她第一天发的请假条。')],
+    first.archive,
+  )
+  const update = payload('consolidate')
+  expect(rows(update.atoms).slice(0, 2)).toEqual(original)
+  expect(rows(update.atoms).map(a => a.knownTick)).toEqual([1, 2, 5, 6])
+  expect(rows(update.existingObservationsWithEvidence).map(o => o.perspective)).toEqual(['self', 'relationship'])
+  expect(rows(object(next.archive).observations)).toMatchObject([
+    { id: 'obs:1', perspective: 'self', episodeIds: ['episode:1', 'episode:3'], knownTickStart: 1, knownTickEnd: 5 },
+    {
+      id: 'obs:2',
+      perspective: 'relationship',
+      episodeIds: ['episode:2', 'episode:4'],
+      knownTickStart: 2,
+      knownTickEnd: 6,
+    },
+  ])
+  expect(calls.map(c => c.stage)).toEqual(['retain', 'group', 'consolidate'])
+})
+
 it('advances the scope without utility calls, but reprojects newly authorized names from the same evidence', async () => {
   const { build, calls } = fixture()
   const sources = [source(8, '小满约在车站见面。')]

@@ -6,6 +6,34 @@ import { sorted, unique } from './queries.ts'
 import { assertRequest } from './admission.ts'
 const chars = (value: WorldJsonValue) => [...JSON.stringify(value)].length
 
+// A small, query-independent view of the installed observations. Keep the actual
+// references for the host's final authorization check, never for the character.
+export function understandings(doc: WorldJsonObject, maxItems: number, maxChars: number) {
+  const candidates = rows(doc.observations ?? [])
+    .filter(
+      o =>
+        (o.perspective === 'self' || o.perspective === 'relationship') &&
+        new Set(rows(o.sourceRefs).map(ref => ref.worldSeq)).size > 1,
+    )
+    .sort((a, b) => Number(b.knownTickEnd) - Number(a.knownTickEnd))
+  const selected: WorldJsonObject[] = []
+  // Reserve room for both perspectives when one dominates the most recent update.
+  const first = new Map<string, WorldJsonObject>()
+  for (const o of candidates) if (!first.has(text(o.perspective))) first.set(text(o.perspective), o)
+  for (const o of new Set([...first.values(), ...candidates])) {
+    if (selected.length >= Math.min(4, maxItems)) break
+    const entry = {
+      perspective: o.perspective!,
+      text: o.text!,
+      knownTick: o.knownTickEnd!,
+      hasUnresolvedCounterEvidence: list(o.contradictingAtomIds).length > 0,
+    }
+    if (chars([...selected.map(s => s.entry!), entry]) <= Math.min(1600, maxChars))
+      selected.push({ entry, sourceRefs: o.sourceRefs!, memoryId: o.id! })
+  }
+  return selected
+}
+
 function evidenceKey(atom: WorldJsonObject, sources: Map<string, WorldJsonObject>): string {
   const e = object(atom.evidence)
   let channel = e.channel,
@@ -74,6 +102,7 @@ export function deliver(
       epistemicKind: unit.epistemicKind!,
       text: '【本角色的可修正认识；不是权威世界事实】\n' + text(unit.text),
       sourceIds: refs.map(r => r.sourceId!),
+      knownTick: Math.max(...refs.map(r => Number(sources.get(text(r.sourceId))!.knownTick))),
       sourceAgeTicks: tick - Math.max(...refs.map(r => Number(sources.get(text(r.sourceId))!.knownTick))),
       sourceTypes: sorted(refs.map(r => text(sources.get(text(r.sourceId))!.epistemicKind))),
       hasUnresolvedCounterEvidence: counters.length > 0,
@@ -101,16 +130,17 @@ export function deliver(
       omitted.push({ memoryId: id, reason: 'Observation body and mandatory provenance exceed budget' })
       continue
     }
+    const latest = (ids: string[]) =>
+      ids.toSorted(
+        (a, b) =>
+          Number(rows(byId.get(b)!.sourceRefs)[0]!.worldSeq) - Number(rows(byId.get(a)!.sourceRefs)[0]!.worldSeq),
+      )
+    const ordered = latest(supports)
     const evidence: WorldJsonObject[] = [],
       choices = unique([
-        ...counters.slice(0, 1),
-        ...supports
-          .toSorted(
-            (a, b) =>
-              Math.max(...rows(byId.get(b)!.sourceRefs).map(r => Number(r.worldSeq))) -
-              Math.max(...rows(byId.get(a)!.sourceRefs).map(r => Number(r.worldSeq))),
-          )
-          .slice(0, 1),
+        ...latest(counters).slice(0, 1),
+        ...ordered.slice(0, 1),
+        ...(counters.length ? [] : ordered.slice(-1)),
       ])
     for (const aid of choices) {
       const atom = byId.get(aid)!,
@@ -120,6 +150,8 @@ export function deliver(
           atomId: aid,
           sourceId: ref.sourceId!,
           role: counters.includes(aid) ? 'counter' : 'support',
+          knownTick: sources.get(text(ref.sourceId))!.knownTick!,
+          sourceAgeTicks: tick - Number(sources.get(text(ref.sourceId))!.knownTick),
           epistemicKind: sources.get(text(ref.sourceId))!.epistemicKind!,
           text: evidenceText(e),
         },
@@ -192,6 +224,7 @@ function rawDelivery(
         text: evidenceText({ ...e, channel: key[1], actorId: key[2] }),
         epistemicKind: sources.get(text(e.sourceId))!.epistemicKind!,
         sourceIds: [e.sourceId!],
+        knownTick: sources.get(text(e.sourceId))!.knownTick!,
         sourceAgeTicks: tick - Number(sources.get(text(e.sourceId))!.knownTick),
       },
       ids: [...keys].filter(([, v]) => v === keys.get(text(atom.id))).map(([id]) => id),
@@ -299,6 +332,7 @@ function rawDelivery(
           text: evidenceText(e),
           epistemicKind: sources.get(text(e.sourceId))!.epistemicKind!,
           sourceIds: [e.sourceId!],
+          knownTick: sources.get(text(e.sourceId))!.knownTick!,
           sourceAgeTicks: tick - Number(sources.get(text(e.sourceId))!.knownTick),
         },
         trace: {

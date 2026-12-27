@@ -24,6 +24,8 @@ role-presets.json 只接受 characters、groups，至少有一项；各 preset �
 
 ## 节点、参数与宏
 
+官方 OpenAI 兼容 Chat 原生多工具默认会尝试跨唤醒追加消息。需要复用前缀时，把长期不变的角色约定留在固定节点，当前感知和临时信息交给角色授权上下文。动态宏、末尾预设或可用行动变化会触发重组。不要把权限敏感的场景信息写成固定预设来提高命中率。
+
 裸 RolePreset 可含 prompt、nodes、textRules、temperature、topP、frequencyPenalty、presencePenalty、maxOutputTokens、stop，不能添加酒馆的 prompts／prompt_order 或未知字段。
 
 - nodes 每项必须有 id、name、enabled、role、position、content。role 是 system/user/assistant；position 只有 beforeContext/afterContext。Core 固定协议仍在首位，授权 Context 是一个固定插槽；assistant 节点是普通消息，不保证 prefill。

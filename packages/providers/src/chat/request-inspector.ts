@@ -34,6 +34,8 @@ export interface MessageSource {
 export interface ContextSegments {
   readonly epoch: number
   readonly rotation: 'initial' | 'append' | 'budget' | 'invalidated' | 'contract'
+  /** True only when every message of the previous wake was retained on the wire. */
+  readonly wireAppended?: boolean
   readonly baselineSeq: number
   readonly throughSeq: number
   readonly deltaCount: number

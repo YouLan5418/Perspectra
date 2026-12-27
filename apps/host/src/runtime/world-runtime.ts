@@ -234,7 +234,7 @@ export interface WorldHostOptions extends Omit<ModelOptions, 'models' | 'playSet
   readonly providerCleanupTimeoutMs?: number
   /** Measurement control: ordinary work stays dynamic, autonomy waits for it to finish. */
   readonly stagedAutonomy?: boolean
-  /** Official chat only. Unset keeps the original window and wire contract. */
+  /** Explicit compact profile with numbered choices. Native OpenAI Chat otherwise keeps the original tools. */
   readonly frozenContext?: { readonly softLimitTokens: number }
   /** Private, explicitly selected reviewer. Independent of the long-term memory provider. */
   readonly attention?: import('../memory-composition.ts').AttentionConfig
@@ -386,6 +386,7 @@ export class WorldHostCore implements HostRuntime {
   #model: string
   readonly #intentModel: string
   readonly #characterIds: readonly CharacterId[]
+  readonly #epochSettings?: { softLimitTokens: number; automatic?: (id: string) => boolean }
   readonly #policies: typeof officialPolicies
   #reflectionConfig: ReflectionConfig = { triggers: [], maxCallsPerCycle: 4 }
   readonly #pendingReflections = new Map<CharacterId, ReflectionCandidate>()
@@ -883,6 +884,28 @@ export class WorldHostCore implements HostRuntime {
     this.#intentModel = this.#model
     const timeoutMs = llmTimeoutMs(options, settings)
     this.#characterIds = characters.map(character => character.actorId)
+    // Preserve explicit numbered menus. On the standard native channel enable
+    // the frozen window without changing any existing action parameters.
+    if (options.frozenContext) this.#epochSettings = options.frozenContext
+    else if (
+      !this.#options.plugins?.llm &&
+      !this.#options.plugins?.llmTransport &&
+      options.composition?.modelChannel === composeModelChannel
+    ) {
+      const automatic = (id: string) => {
+        const connection = options.models.characters[id]?.decision ?? options.models.default.decision
+        return (
+          connection.protocol === 'openai' &&
+          (connection.toolProtocolMode ?? 'native_multi') === 'native_multi' &&
+          connection.cacheMode !== 'passive'
+        )
+      }
+      if (this.#characterIds.some(automatic))
+        this.#epochSettings = {
+          softLimitTokens: this.#playSettings.memoryTriggerTokens + this.#playSettings.memoryRecentTokens,
+          automatic,
+        }
+    }
     this.#npcNames = characters.map(character => character.name)
     // The Host's interpretation profile is a contract with the world, and its deadline ceiling is part of
     // it: a longer call deadline is the adapter's business, not something to state in the profile.
@@ -3132,7 +3155,7 @@ export class WorldHostCore implements HostRuntime {
         ...(this.#habitContacts && { lastMoveConflicts: this.#habitContacts.conflicts }),
         ...this.#gameplay.turnOptions(path),
         ...(contextWindow === undefined ? {} : { shortTermAfterSeq: contextWindow }),
-        ...(this.#options.frozenContext
+        ...(this.#epochSettings
           ? {
               appendAfterSeq: id => this.#decisionMetrics.get(id)?.segments?.throughSeq,
             }
@@ -3354,10 +3377,10 @@ export class WorldHostCore implements HostRuntime {
         ...this.#options,
         settings: this.#playSettings,
         inspector: this.#inspector,
-        ...(this.#options.frozenContext
+        ...(this.#epochSettings
           ? {
               epoch: {
-                ...this.#options.frozenContext,
+                ...this.#epochSettings,
                 read: (id, through, after) => {
                   if (!this.#runtimeCurrent()) throw new Error('branch runtime expired')
                   const store = this.#refreshStore,
@@ -3370,6 +3393,7 @@ export class WorldHostCore implements HostRuntime {
                   return {
                     ...mind,
                     scope: JSON.stringify([this.#worldVersion, address, actor]),
+                    shortTermAfterSeq: this.#memory?.shortTermAfterSeq?.(actor),
                     sources: [...view.sources, ...mind.sources],
                     valid: refs =>
                       refs.every(

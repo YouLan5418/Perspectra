@@ -110,6 +110,13 @@ export function nativeProposal(
   }
 }
 
+// A single-use link from the dispatched window to the Host's settlement.
+// Never retain the assistant message (reasoning, signatures), query output or
+// private operation receipts in a provider's cross-activation history.
+export interface CommittedTurn {
+  calls?: { id: string; name: string; args: WorldJsonObject }[]
+}
+
 // The activation signal is unique even for simultaneous candidates of the same role.
 // No pi-ai message is attached to the logical request, the loop or the inspector.
 type Transcript = {
@@ -119,6 +126,7 @@ type Transcript = {
   batch: boolean
   windowIndex?: number
   closedReceipts?: string
+  outcome?: CommittedTurn
 }
 
 // Native IDs are scoped to a single response. A batch has one outer tool ID
@@ -156,7 +164,13 @@ export interface ToolFallbackTrial {
 
 // WorldInstanceScope creates a fresh cancellation signal for every plugin call.
 // Keep that signal for HTTP cancellation, and use the parent only for transcript identity.
-type InputObserver = (inputTokens: number, inputCapacity?: number) => void
+// Core may choose the smaller authorized window during this synchronous preflight.
+// Only sizes cross this boundary. Neither candidate's messages leave the provider.
+type InputObserver = (
+  inputTokens: number,
+  inputCapacity?: number,
+  currentWindow?: { readonly inputTokens: number; selected: boolean },
+) => void
 const dispatch = new AsyncLocalStorage<{
   signal: AbortSignal
   check: (() => void) | undefined
@@ -175,8 +189,18 @@ export function withTurnDispatch<T>(
 ) {
   return dispatch.run({ signal, check, reserveFallback, beforeRetry, observeInput }, send)
 }
-export function observeTurnInput(input: number, capacity?: number) {
-  dispatch.getStore()?.observeInput?.(input, capacity)
+export function observeTurnInput(input: number, capacity?: number, currentTokens?: () => number) {
+  // Most requests never reach the memory trigger. Only measure an alternative
+  // if Core needs its size, and reuse that measurement when it is selected.
+  let measured: number | undefined
+  const current = currentTokens && {
+    get inputTokens() {
+      return (measured ??= currentTokens())
+    },
+    selected: false,
+  }
+  dispatch.getStore()?.observeInput?.(input, capacity, current)
+  return current?.selected ? current.inputTokens : input
 }
 export function beforeTransportRetry() {
   dispatch.getStore()?.beforeRetry?.()
@@ -202,6 +226,28 @@ export function completeTurnTools(
 ) {
   const turn = turns.get(signal)
   if (!turn) return
+  const covered = !invalidate && !formatError && coversReceipts(turn, receipts)
+  if (turn.outcome) {
+    if (!invalidate && !formatError && !receipts.length && !turn.pending.length) turn.outcome.calls = []
+    else if (
+      covered &&
+      turn.pending.every((call, i) => {
+        const receipt = receipts[i]!
+        return (
+          !call.argumentsError &&
+          receipt.status === 'accepted' &&
+          ((call.name === 'express' && receipt.kind === 'express' && call.arguments.scope !== 'self') ||
+            ((call.name === 'move' || call.name === 'interact') && receipt.kind === 'world_action'))
+        )
+      })
+    )
+      turn.outcome.calls = turn.pending.map(({ id, name, arguments: args }) => ({
+        id,
+        name,
+        args: structuredClone(args) as WorldJsonObject,
+      }))
+    delete turn.outcome
+  }
   for (const [index, call] of turn.pending.entries()) {
     const receipt = formatError
       ? { status: 'format_error' }
@@ -220,7 +266,7 @@ export function completeTurnTools(
   if (!formatError) {
     // A repair still needs its original window. Once the step closes, keep
     // the user/assistant/result ordering without replaying an obsolete scene.
-    if (!invalidate && coversReceipts(turn, receipts)) {
+    if (covered) {
       turn.closedReceipts = JSON.stringify(receipts)
       if (turn.windowIndex !== undefined)
         turn.messages[turn.windowIndex] = { role: 'user', content: '此前步骤的工具调用与回执，已处理。', timestamp: 0 }
@@ -230,7 +276,7 @@ export function completeTurnTools(
   turn.pending = []
   if (invalidate) turns.delete(signal)
 }
-export function turnTranscript(signal: AbortSignal, owner: string, call: ChatCall) {
+export function turnTranscript(signal: AbortSignal, owner: string, call: ChatCall, windowFirst = !!call.historySeqs) {
   const activation = dispatch.getStore()
   signal = activation?.signal ?? signal
   let turn = turns.get(signal)
@@ -244,6 +290,10 @@ export function turnTranscript(signal: AbortSignal, owner: string, call: ChatCal
     signal.addEventListener('abort', () => completeTurnTools(signal, [], true), { once: true })
   }
   const state = turn
+  const outcome: CommittedTurn | undefined =
+    call.historySeqs && call.toolProtocolMode === 'native_multi' && !call.formatRepair && !state.messages.length
+      ? {}
+      : undefined
   const context = call.messages.find((_, i) => call.inspection?.sources[i]?.source === 'context')
   const window = decisionWindow(context, state.closedReceipts)
   const user = call.formatRepair
@@ -251,14 +301,16 @@ export function turnTranscript(signal: AbortSignal, owner: string, call: ChatCal
     : (window ?? context ?? call.messages.findLast(m => m.role === 'user'))
   return {
     window,
+    outcome,
     history: state.messages,
     check: activation?.check,
     append(message: AssistantMessage) {
       signal.throwIfAborted()
+      if (outcome) state.outcome = outcome
       state.pending = message.content.filter(block => block.type === 'toolCall')
-      // Frozen turns always supply the complete authorized window on the next step.
-      // Retain signed assistant traffic and tool receipts, never superseded user snapshots.
-      if (user && !call.historySeqs) {
+      // Explicit compact menus put the fresh window before the signed steps.
+      // In ordinary multi-tool turns retain the current window until settlement.
+      if (user && !windowFirst) {
         if (window && !call.formatRepair) state.windowIndex = state.messages.length
         state.messages.push({ role: 'user', content: user.content, timestamp: 0 })
       }
