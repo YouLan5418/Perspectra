@@ -1,29 +1,22 @@
-import { createGameplayRuntime } from '../gameplay/index.ts'
-import { availableGameplayServices } from '../gameplay/required-services.ts'
+import { initializeGameplay, mountActivitiesAndPacing, prepareGameplayAdapters } from './world-gameplay.ts'
 import type { ReflectionConfig } from '@perspectra/providers/mind'
 import { createCharacterRecallQueries } from './character-recall-queries.ts'
 import { characterExecutionResult } from './execution-feedback.ts'
 import { boardCommand, type BoardOperation } from './notice-commission.ts'
 import { prepareWorld, type PreparedWorld } from './world-preparation.ts'
 import { assertServiceRequirements } from '@perspectra/world-pack'
-import { bindNativeGameplay } from '@perspectra/sdk'
 import { createWorldCast } from './world-cast.ts'
 import { beginSaveInitialization, finishSaveInitialization } from '../save-preflight.ts'
-import { AutonomyRuntime } from './autonomy-runtime.ts'
-import { CommunicationRuntime } from './communication-runtime.ts'
 import { openWorldProviders, type OpenedMechanisms } from './world-providers.ts'
 import type {
   ExecutionCycleBudget,
   ExecutionCycleResult,
   CharacterLoopActivation,
   KnowledgeInstance,
-  PacingInstance,
 } from '@perspectra/sdk'
 import type { PackContent } from './pack-content.ts'
 import { loadReflectionConfig } from './reflection-source.ts'
-import { PacingRuntime } from './pacing-runtime.ts'
 import { readPacingPreference, writePacingPreference } from './pacing-preference.ts'
-import { StatusRuntime } from './status-runtime.ts'
 import {
   addressPriority,
   assembleRoleplay,
@@ -63,7 +56,7 @@ import type { RuntimeRoleModels } from '../model-connections.ts'
 import { readNoticeCatalog, registerNotice, type NoticeRegistration } from './notice-registration.ts'
 import { TailRoundRuntime } from './tail-runtime.ts'
 import { tailEnvironmentIdentity } from './tail-environment-identity.ts'
-import { recoverAcceptedPlayerWork } from './accepted-recovery.ts'
+import { recoverAcceptedPlayerWork, restoreStoryMemory } from './world-recovery.ts'
 import { assertSettled, snapshotTail, TailSnapshotCache } from '../tail-storage.ts'
 import { unpairedExternalHistory } from '../external-history.ts'
 import {
@@ -98,7 +91,6 @@ import {
   type TurnQuery,
 } from '@perspectra/core'
 import { saveStoryNode, readStoryNodes } from '../story-nodes.ts'
-import { existsSync, unlinkSync } from 'node:fs'
 import { activityWorldFromEvents, type ActivityWorld } from '../gameplay/world-view.ts'
 import type { ActivityRequest } from '@perspectra/sdk/contracts'
 import {
@@ -115,6 +107,7 @@ import {
 import { OffsceneInference } from './offscene-inference.ts'
 import { guardedRules, layeredCoreRules } from './rule-layers.ts'
 import { WorldAdapters } from './world-adapters.ts'
+import type { ActivitiesRuntime } from './activities-runtime.ts'
 import { pluginSetChanges, readPluginSet, writePluginSet } from './plugin-set.ts'
 import { creatorHistorySnapshot, creatorInspectionSnapshot, type CreatorQueryHost } from './creator-queries.ts'
 import { ordinaryActivityKey, playerInputKey, quickActivityKeys, routeGameplayInput } from './player-input.ts'
@@ -129,7 +122,6 @@ import {
   type RoundStatus,
 } from './round-notices.ts'
 export { providerFailureNotice } from './round-notices.ts'
-import { ActivitiesRuntime } from './activities-runtime.ts'
 import type { ActivityDefinitionView, AutoStartEvaluation } from '@perspectra/sdk/contracts'
 import { pauseRounds } from '../gameplay/status-state.ts'
 import type { StatusDefinition, StatusOperation } from '@perspectra/sdk/contracts'
@@ -145,7 +137,6 @@ import {
   type CharacterView,
   type StoredWorldEvent,
   playerRoundNumber,
-  knownStatusView,
   type WorldJsonObject,
   type WorldAddress,
 } from '@perspectra/sdk/contracts'
@@ -402,7 +393,6 @@ export class WorldHostCore implements HostRuntime {
   #model: string
   readonly #intentModel: string
   readonly #characterIds: readonly CharacterId[]
-  #pacing: PacingInstance | undefined
   readonly #policies: typeof officialPolicies
   #reflectionConfig: ReflectionConfig = { triggers: [], maxCallsPerCycle: 4 }
   readonly #pendingReflections = new Map<CharacterId, ReflectionCandidate>()
@@ -1085,7 +1075,6 @@ export class WorldHostCore implements HostRuntime {
         characterLoop: () => this.#openCharacterLoop(),
       },
     )
-    this.#pacing = opened.pacing
     this.#packHash = pack.packHash
     this.#actionLabels = Object.fromEntries(
       [...pack.content.entities, ...pack.content.characters].flatMap(target =>
@@ -1098,60 +1087,10 @@ export class WorldHostCore implements HostRuntime {
     return opened
   }
 
-  async #prepareGameplay(
-    { pack, compiled, generated, modules, recovered, initializing, sources }: PreparedWorld,
-    opened: OpenedMechanisms,
-  ) {
+  async #prepareGameplay(prepared: PreparedWorld, opened: OpenedMechanisms) {
     const options = this.#options
-    this.#gameplay.communication =
-      opened.communication?.definition === undefined
-        ? undefined
-        : new CommunicationRuntime(
-            opened.communication,
-            compiled.manifest,
-            this.#coreRules().resolve('builtin:speak-move', 2, 'communication', this.#address),
-            (events, actorId) =>
-              this.#gameplay.status || this.#gameplay.native
-                ? (knownStatusView(this.#gameplay.known(events, actorId), actorId) as unknown as WorldJsonObject)
-                : {},
-          )
-    this.#gameplay.autonomy =
-      sources.autonomySource === undefined
-        ? undefined
-        : new AutonomyRuntime(opened.autonomy!, sources.autonomySource, String(this.#playerId))
-    const status =
-      sources.statusSource === undefined
-        ? undefined
-        : new StatusRuntime(
-            opened.status!,
-            pack.content.characters.map(character => character.characterId),
-            pack.content.entities ?? [],
-            pack.content.locations.map(location => location.locationId),
-          )
-    const declaredStatusKeys = new Set(status?.statuses.map(definition => definition.key))
-    for (const definition of generated?.gameplay ?? []) {
-      const mirrorsStatus = generated!.scriptDefinitions.has(definition)
-        ? pack.scripts?.gameplay.entry === 'scripts/status.js'
-        : definition.statusPolicy !== undefined
-      for (const { key } of definition.states ?? []) {
-        if (declaredStatusKeys.has(key) && !mirrorsStatus) throw new TypeError('玩法状态键重复：' + key)
-        declaredStatusKeys.add(key)
-      }
-    }
-    for (const role of this.#gameplay.autonomy?.roles ?? [])
-      for (const trigger of role.triggers)
-        if ('statusKey' in trigger && !declaredStatusKeys.has(trigger.statusKey))
-          throw new TypeError('自主触发引用了未声明的状态：' + trigger.statusKey)
-    if (modules && status) modules.describe(status)
-    // On a marked first open, native and legacy state can be two separate commits. ensureInitial below
-    // validates their combined snapshot, including any already committed native keys.
-    if (recovered && initializing === 'activated' && recovered.manifest.contentPack?.packHash !== pack.packHash)
-      throw new Error('初始化中的世界须使用创建时的世界包。')
-    if (recovered && !initializing) status?.validateRecovered(recovered.events)
-    for (const trigger of this.#reflectionConfig.triggers)
-      if (trigger.kind === 'beat' && !this.#pacing?.beats.includes(trigger.key!))
-        throw new TypeError('认知反思引用了未声明的剧情节拍：' + trigger.key)
-    this.#gameplay.modules = modules
+    const { modules } = prepared
+    const status = prepareGameplayAdapters(this.#gameplay, prepared, opened, this.#reflectionConfig)
     if (modules) {
       const scope: CapabilityHostWorld = {
         address: this.#address,
@@ -1204,109 +1143,27 @@ export class WorldHostCore implements HostRuntime {
   }
 
   async #initializeGameplay({ generated, initializing }: PreparedWorld, opened: OpenedMechanisms, firstOpen: boolean) {
-    const status = this.#gameplay.status
-    if (generated?.gameplay.length) {
-      const communication = this.#gameplay.communication
-      const native = await createGameplayRuntime(this.#application, {
-        validatePresentation: this.#policies.gameplayPresentation,
-        scope: this.#scope,
-        address: this.#address,
-        engine: this.#execution,
-        ...(communication
-          ? {
-              messageChannel: {
-                contacts: (events, actorId) => communication.activeContacts(events, actorId),
-                resolve: context =>
-                  this.#gameplay
-                    .rulebooks(resolve(this.#dataDirectory, 'world.sqlite'), false)
-                    .resolve('builtin:speak-move', 2, 'gameplay-message', this.#address)
-                    .resolve(context),
-              },
-            }
-          : {}),
-        availableServices: availableGameplayServices(opened),
-        ...(status
-          ? {
-              projectKnownStatus: (
-                events: readonly import('@perspectra/core/kernel').RulebookEvent[],
-                actorId: string,
-              ) => knownStatusView(this.#gameplay.known(events, actorId), actorId) as unknown as WorldJsonObject,
-            }
-          : {}),
-        rollDice: expression => {
-          if (!opened.dice) throw new TypeError('当前组合没有骰子机制')
-          return opened.dice.roll(expression, this.#drawRandom)
-        },
-      })
-      this.#gameplay.native = native
-      for (const definition of generated.gameplay)
-        native.register(
-          generated.scriptDefinitions.has(definition) ? definition : bindNativeGameplay(definition, opened),
-          generated.configs.get(definition) ?? {},
-        )
-      await native.initialize()
-      if (status) status.native = native
-    }
-    await status?.ensureInitial(
-      resolve(this.#dataDirectory, 'world.sqlite'),
-      this.#address,
-      this.#playerId,
-      generated?.gameplay.flatMap(def => def.states?.map(state => state.key) ?? []) ?? [],
-    )
+    await initializeGameplay(this.#gameplay, generated, opened, {
+      application: this.#application,
+      validatePresentation: this.#policies.gameplayPresentation,
+      scope: this.#scope,
+      engine: this.#execution,
+      drawRandom: this.#drawRandom,
+    })
     if (initializing || firstOpen) finishSaveInitialization(this.#dataDirectory)
   }
 
   async #mountWorldServices({ pack, compiled, generated, modules, sources }: PreparedWorld, opened: OpenedMechanisms) {
     const options = this.#options
     const status = this.#gameplay.status
-    const activityRuntime =
-      opened.activities === undefined
-        ? undefined
-        : ActivitiesRuntime.open(
-            opened.activities,
-            resolve(this.#dataDirectory, 'world.sqlite'),
-            this.#address,
-            this.#playerId,
-            status,
-            this.#coreRules(),
-            opened.dice,
-            this.#options.plugins!.activities!.id,
-            error => this.#callbackErrors.has(error),
-            this.#gameplay.native,
-            key =>
-              sources.activitySource?.eventTables.includes(key)
-                ? (actor, through) => this.#worldEvents?.witnessedRules(actor, through) ?? []
-                : undefined,
-            this.#drawRandom,
-          )
-    this.#gameplay.activity =
-      activityRuntime === undefined
-        ? undefined
-        : this.#scope.own('instance:activitiesRuntime', activityRuntime, () => activityRuntime.close())
-    if (modules)
-      this.#gameplay.activity?.setActionResolver((context, adjudicate) =>
-        modules.resolveAction(
-          context,
-          resolve(this.#dataDirectory, 'world.sqlite'),
-          this.#address,
-          this.#gameplay.activity!.signal,
-          adjudicate,
-        ),
-      )
-    this.#gameplay.pacing =
-      this.#pacing &&
-      (this.#pacing.managedActivities.length || this.#pacing.beats.length || this.#pacing.worldEvents?.length)
-        ? new PacingRuntime({
-            mechanism: this.#pacing,
-            drawRandom: this.#drawRandom,
-            worldPath: resolve(this.#dataDirectory, 'world.sqlite'),
-            address: this.#address,
-            playerId: String(this.#playerId),
-            activities: this.#gameplay.activity,
-            status: this.#gameplay.status,
-            ...(this.#gameplay.native ? { nativeTruth: events => this.#gameplay.native!.truth(events) } : {}),
-          })
-        : undefined
+    mountActivitiesAndPacing(this.#gameplay, opened, {
+      scope: this.#scope,
+      activitiesId: options.plugins.activities?.id,
+      isCoreError: error => this.#callbackErrors.has(error),
+      eventTables: sources.activitySource?.eventTables,
+      witnessedRules: (actor, through) => this.#worldEvents?.witnessedRules(actor, through) ?? [],
+      drawRandom: this.#drawRandom,
+    })
     if (this.#gameplay.pacing)
       this.#pacingEnabled =
         options.pacingEnabled ?? readPacingPreference(options.logicalDirectory ?? options.dataDirectory)
@@ -1363,31 +1220,12 @@ export class WorldHostCore implements HostRuntime {
     const options = this.#options
     if (recovered) await recoverAcceptedPlayerWork(options, this.#application, this.#address, this.#refreshStore)
     await this.#refresh()
-    const rebuildPath = resolve(options.dataDirectory, 'rebuild-memory.json')
-    if (existsSync(rebuildPath)) {
-      const rebuild = JSON.parse(readFileSync(rebuildPath, 'utf8')) as {
-        headSeq: number
-        packHash: string
-        memoryProvider?: string
-      }
-      if (rebuild.packHash !== this.#packHash) throw new Error('故事线记忆恢复需要原游戏包。')
-      const head = await this.#application.head(this.#address)
-      if (head.headSeq !== rebuild.headSeq) throw new Error('故事节点的世界前缀不一致。')
-      // Restoring derived archives must not hold a world writer across file installation.
-      await this.#application.yieldWriter(this.#address)
-      if (this.#memory?.restoreArchives) {
-        const memoryPath = resolve(options.dataDirectory, 'core-memory.json')
-        // Archives only mean something to the memory that wrote them; another one starts without them.
-        const written = (rebuild.memoryProvider ?? CORE_MEMORY_ID) === this.#memoryId
-        const archives =
-          written && existsSync(memoryPath) ? (JSON.parse(readFileSync(memoryPath, 'utf8')) as WorldJsonObject) : {}
-        if (!archives || typeof archives !== 'object' || Array.isArray(archives))
-          throw new Error('故事节点记忆快照损坏。')
-        this.#memory.restoreArchives(archives, this.#characterIds)
-        this.#memory.snapshotAliases?.(this.#characterIds)
-      }
-      unlinkSync(rebuildPath)
-    }
+    await restoreStoryMemory(options.dataDirectory, this.#application, this.#address, {
+      packHash: this.#packHash,
+      memory: this.#memory,
+      memoryId: this.#memoryId,
+      characterIds: this.#characterIds,
+    })
     if (await this.#gameplay.activity?.recoverNestedReturn(() => this.#application.yieldWriter(this.#address)))
       await this.#refresh()
     this.#activityStepLimit = this.#gameplay.activity?.hasPendingStepAtLimit() ?? false
@@ -1897,12 +1735,7 @@ export class WorldHostCore implements HostRuntime {
       kind === 'interaction' && this.#gameplay.autonomy !== undefined && this.#playSettings.autonomyOpportunities > 0
     this.#statusAutonomyWindow = autonomous && this.#gameplay.autonomy!.hasStatusTriggers
     const activity = kind === 'interaction' && this.#gameplay.activity !== undefined
-    // Silent world observations require no extra activation or reaction budget.
-    const pacing =
-      kind === 'interaction' &&
-      this.#pacingEnabled &&
-      this.#pacing &&
-      (this.#pacing.beats.length || this.#pacing.managedActivities.length)
+    const pacing = kind === 'interaction' && this.#pacingEnabled && this.#gameplay.pacing?.needsReactionBudget
     const configured =
       kind === 'interaction'
         ? {

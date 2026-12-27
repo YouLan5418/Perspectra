@@ -10,7 +10,7 @@
 
 | 目录 | 当前职责 | 阅读起点 |
 | --- | --- | --- |
-| [apps/host](../../../apps/host) | Node／CLI 装配、HTTP、角色执行适配、玩法裁定与活动、状态、节奏、通信、自主行为编排、端侧资源和授权接入 | [正式 CLI](../../../apps/host/src/cli/worldpack.ts)、[Web 入口](../../../apps/host/src/runtime/web-entry.ts)、[WorldHostRuntime](../../../apps/host/src/runtime/world-runtime.ts)、[场外请求](../../../apps/host/src/runtime/offscene-inference.ts)、[玩法挂载](../../../apps/host/src/gameplay/index.ts)、[玩法裁定](../../../apps/host/src/gameplay/gameplay-runtime.ts)、[默认组合](../../../apps/host/src/official-bundle.ts) |
+| [apps/host](../../../apps/host) | Node／CLI 装配、HTTP、角色执行适配、玩法裁定与活动、状态、节奏、通信、自主行为编排、端侧资源和授权接入 | [正式 CLI](../../../apps/host/src/cli/worldpack.ts)、[Web 入口](../../../apps/host/src/runtime/web-entry.ts)、[WorldHostRuntime](../../../apps/host/src/runtime/world-runtime.ts)、[启动与恢复路径](code-walkthrough.md#2-世界包如何成为可运行世界)、[场外请求](../../../apps/host/src/runtime/offscene-inference.ts)、[玩法挂载](../../../apps/host/src/gameplay/index.ts)、[玩法裁定](../../../apps/host/src/gameplay/gameplay-runtime.ts)、[默认组合](../../../apps/host/src/official-bundle.ts) |
 | [apps/launcher](../../../apps/launcher) | Vue 管理界面、Tauri 桥、本地管理进程、创作者控制台和包编辑器 | [Node 入口](../../../apps/launcher/backend/entry.ts)、[LauncherCore](../../../apps/launcher/backend/core.ts)、[界面状态](../../../apps/launcher/src/stores/launcher.ts)、[创作者](../../../apps/launcher/src/creator/main.ts) |
 | [Host 推演](../../../apps/host/src/simulation) | 临时 SQLite、正式引擎装配、剧本执行与断言 | [simulation](../../../apps/host/src/simulation/simulation.ts)、[scenario](../../../apps/host/src/simulation/scenario.ts) |
 | [tests/support](../../../tests/support) | 回归测试共享装配与夹具 | [说明](../../../tests/support/README.md) |

@@ -36,6 +36,11 @@ export class PacingRuntime {
     this.#managedEvents = new Set(world.mechanism.worldEvents ?? [])
     this.#index = new PacingHistoryIndex(world.mechanism)
   }
+  /** Silent world observations do not cause activations or require an extra reaction budget. */
+  get needsReactionBudget(): boolean {
+    const { beats, managedActivities } = this.world.mechanism
+    return beats.length > 0 || managedActivities.length > 0
+  }
   /** Only for the creator's view. */
   get lastDecision(): WorldJsonObject | null {
     return structuredClone(this.#lastDecision)

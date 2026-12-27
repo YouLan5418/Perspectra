@@ -32,7 +32,7 @@ export class WorldAdapters {
   status: StatusRuntime | undefined
 
   constructor(
-    private readonly world: {
+    readonly world: {
       readonly address: WorldAddress
       readonly playerId: CharacterId
       readonly worldPath: string

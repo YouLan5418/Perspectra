@@ -28,13 +28,18 @@
 
 ## 1. 从哪里启动
 
-package.json 的 experience:web 指向 [web-entry.ts](../../../apps/host/src/runtime/web-entry.ts)。它读取参数与包，创建 WorldHostRuntime 和本机 HTTP 服务。
+package.json 的 experience:web 指向 [web-entry.ts](../../../apps/host/src/runtime/web-entry.ts)。它读取参数与包，创建 WorldHostRuntime 和本机 HTTP 服务。 正常退出和启动失败共用清理路径。先停止接入，取消在途工作，等世界实例按清理期限收尾后，再释放宿主插件。
 
 桌面路径为：Vue Launcher → Tauri 请求桥 → Node LauncherCore → 网页宿主子进程 → 系统浏览器游戏页。对应 [desktop.ts](../../../apps/launcher/src/services/desktop.ts)、[main.rs](../../../apps/launcher/src-tauri/src/main.rs)、[launcher-entry.ts](../../../apps/launcher/backend/entry.ts)、[launcher-core.ts](../../../apps/launcher/backend/core.ts)。Launcher 管理实例和进程，具体游戏仍由网页宿主运行。游戏运行时，同一个网页宿主还托管只读的创作者页面（/creator），由 Launcher 交给系统浏览器打开，见[创作者调试接口](../creator-debug-api.md)。旧 Electron 入口已于 2026-10-21 删除。
 
 ## 2. 世界包如何成为可运行世界
 
-[宿主](../../../apps/host/src/runtime/world-runtime.ts)检查源目录为 worldpack-source/v5，调用 [compileWorldPackSource](../../../packages/world-pack/src/compiler.ts)，用已安装的基础交互能力编译并适配世界。角色处理代码检查激活后的运行时 Manifest 为 v10。源包 v5 和 Manifest v10 描述不同层次，不是版本冲突。
+[WorldHostRuntime.create](../../../apps/host/src/runtime/world-runtime.ts) 接受显式组合，或用插件设置构造默认组合。两项不能同时传入。每个世界实例沿以下路径启动。
+
+1. [准备世界](../../../apps/host/src/runtime/world-preparation.ts)调用 [compileWorldPackSource](../../../packages/world-pack/src/compiler.ts) 编译 worldpack-source/v5，按包声明生成内容并核对已有存档。玩法声明的服务须在宿主支持范围内，且当前组合已提供。新档在写入初始化标记前完成这项检查。
+2. [逐项打开机制](../../../apps/host/src/runtime/world-providers.ts)遵循[官方次序](../../../apps/host/src/official-bundle.ts)。世界实例接管插件资源后才校验返回值。必需设备就绪后，新档先记录数据归属，再由 Core 激活世界。
+3. [挂载玩法](../../../apps/host/src/runtime/world-gameplay.ts)先初始化原生玩法，再补齐旧状态。两者可以分次提交，均完成后才清除初始化标记并挂载活动和节奏。事件消费者来自同一份组合。
+4. 事件服务和周期钩子就绪后，[恢复逻辑](../../../apps/host/src/runtime/world-recovery.ts)处理选中故事线已接受的玩家操作。故事节点的记忆归档要核对世界包、事件前缀和写入者。首次选中的世界版本落盘后，宿主才开放外部输入。
 
 例如角色要把钥匙交给同伴，拿取与交给来自这个包已登记的 `scripts/status.js`，不在基础交互定义里。宿主加载[状态桥](../../../apps/host/src/runtime/status-runtime.ts)，按作者操作与 policy 提供 `status:take`／`status:give` 等候选，执行时重查并裁定物品结果；牵手与松手也由世界包的 `scripts/gameplay.cjs` 提供。完整调用和验证边界见[运行时](runtime.md)与[物品指南](../guides/activity-and-variables.md#作者物品规则的验证范围)。
 
