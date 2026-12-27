@@ -71,6 +71,20 @@ it.each([{ roles: [] }, { roles: ['character:cheng'] }])(
   },
 )
 
+it('reads native-only state from the creator inspector without publishing private clues to the cast', async () => {
+  const f = await open()
+  const search = (await f.view()).actions.find(row => row.label === '搜查房间')!
+  const inspectPlayer = () => f.runtime.creatorInspection().statusTruth?.characters['character:player']
+  expect.soft(inspectPlayer()).toMatchObject({ energy: 2, clues: [] })
+  await f.send('perform', { optionId: search.id })
+  const head = f.events().length
+  const calls = f.inputs.length
+  expect.soft(inspectPlayer()).toMatchObject({ energy: 1, clues: ['clue:letter'] })
+  expect(f.events()).toHaveLength(head)
+  expect(f.inputs).toHaveLength(calls)
+  expect(JSON.stringify(f.inputs)).not.toContain('clue:letter')
+})
+
 it('connects authored labels, open classification, editable parameters, private panels and formally adjudicated controls', async () => {
   const f = await open()
   let view = await f.view()

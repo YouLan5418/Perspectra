@@ -1,7 +1,7 @@
 import { ActivityStateRules } from '../gameplay/activity-state.ts'
 import type { PackContent } from './pack-content.ts'
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
-import { authoringPageContent, type AuthoringSelection } from '../authoring-installation.ts'
+import { loadAuthoringContent, type AuthoringSelection } from '../authoring-installation.ts'
 import { readActivityDefinition } from '../official-pack-metadata.ts'
 import { loadActivitySource } from './activity-source.ts'
 import { inspectPackWeb, loadPackWeb, type PackWebInspection } from './pack-frontend.ts'
@@ -49,9 +49,7 @@ export function readActivityMenus(root: string, pack: CompiledWorldPackV5, conte
 }
 export async function packActivityCatalog(root: string, selection?: AuthoringSelection) {
   const pack = await compileWorldPackSource(root, [])
-  const { loadPackContent } = await import('./pack-content.ts')
-  const { generators, catalog } = await authoringPageContent(pack, selection)
-  const content = loadPackContent(root, pack, generators, catalog)
+  const content = await loadAuthoringContent(root, pack, { selection })
   try {
     return readActivityMenus(root, pack, content)
   } finally {

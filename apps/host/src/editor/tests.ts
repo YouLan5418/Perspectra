@@ -13,10 +13,8 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { setImmediate as yieldToRequests } from 'node:timers/promises'
 import { compileWorldPackSource, WorldPackContractError } from '@perspectra/world-pack'
-import { authoringCatalog } from '../authoring-installation.ts'
-import { officialPackContent } from '../official-pack-metadata.ts'
+import { loadAuthoringContent } from '../authoring-installation.ts'
 import { readActivityMenus } from '../runtime/activity-page-catalog.ts'
-import { loadPackContent } from '../runtime/pack-content.ts'
 import { summarizeCase, type AcceptanceCase } from '../simulation/acceptance.ts'
 import { digest } from '../simulation/acceptance-identity.ts'
 import {
@@ -64,7 +62,7 @@ export async function testsBook(source: string) {
   const project = readProject(root)
   const { characters, locations, items, scenes } = project
   const pack = await compileWorldPackSource(root, [])
-  const content = loadPackContent(root, pack, officialPackContent, await authoringCatalog(pack))
+  const content = await loadAuthoringContent(root, pack)
   try {
     const menus = withDraftActivities(root, readActivityMenus(root, pack, content), project)
     const status = editorStatusOperations(root, pack, content)

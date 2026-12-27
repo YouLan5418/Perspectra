@@ -1,3 +1,7 @@
+import { autonomyBook } from '../../apps/host/src/editor/autonomy.ts'
+import { eventOptions } from '../../apps/host/src/editor/event-options.ts'
+import { knowledgeFields } from '../../apps/host/src/editor/knowledge-fields.ts'
+import { testsBook } from '../../apps/host/src/editor/tests.ts'
 import { spawnSync } from 'node:child_process'
 import { validatePackCandidate } from '../../apps/host/src/pack-candidate.ts'
 import { packFixture } from '../support/pack-fixture.ts'
@@ -50,7 +54,18 @@ it('recognizes a generated activity page without launching the approved content 
     ${script.replace('globalThis.activityScript', 'const note')}
     export const hostApi='2.0'
     export const packPlugin={...${JSON.stringify(plugin)},configFile:'reading.json',dataVersion:1,
-      generate:config=>({activities:[{key:config.key,activity:{...note, phases:['choice','ended']}}]})}
+      generate:(config, facts)=>({
+        activities:[{key:config.key,activity:{...note, phases:['choice','ended']}}],
+        statusModules:[{declaration:{id:'notebook',characters:[facts.playerId]},module:{
+          definition:{
+            statuses:[{key:'notebook-stamp',label:'印章',type:'number',owner:'public',alwaysKnown:true}],
+            actions:[{id:'read',label:'阅读新信件',schema:{type:'object',properties:{},required:[],additionalProperties:false}}]
+          },
+          initialize:ids=>({public:{'notebook-stamp':0},characters:Object.fromEntries(ids.map(id=>[id,{}]))}),
+          policy:()=>({operations:['read']}),
+          resolve:()=>({rejectReason:'只读样例'})
+        }}]
+      })}
     export default function(ctx){writeFileSync(${JSON.stringify(marker)},'open');ctx.effect(()=>ctx.content.register(packPlugin))}
   `,
   )
@@ -65,6 +80,18 @@ it('recognizes a generated activity page without launching the approved content 
   expect.soft(check.status, check.stderr).toBe(0)
   await expect.soft(validatePackCandidate(source, settings, () => [])).resolves.toMatchObject({ edits: [] })
   await expect.soft(withAuthoringPlugins(settings, () => validateExportedPages(source))).resolves.toBeUndefined()
+  await withAuthoringPlugins(settings, async () => {
+    const role = await autonomyBook(source)
+    expect.soft(role.activityMenus.map(m => m.id)).toContain('generated-note')
+    expect.soft(role.statusKeys.map(s => s.id)).toContain('notebook-stamp')
+    const knowledge = await knowledgeFields(source)
+    const activities = knowledge.fields.find(f => f.path.join('.') === 'activity.activityKey')
+    expect.soft(activities?.choices?.map(c => c.value)).toContain('generated-note')
+    const { candidates } = await testsBook(source)
+    expect.soft(candidates.activities.map(a => a.key)).toContain('generated-note')
+    expect.soft(candidates.publicKeys).toContain('notebook-stamp')
+    expect.soft((await eventOptions(source)).operations.map(o => o.id)).toContain('notebook-read')
+  })
   await expect(
     validatePackCandidate(source, settings, () => [
       { file: 'reading.json', text: JSON.stringify({ key: 'changed-note' }) },
@@ -79,6 +106,10 @@ it('recognizes a generated activity page without launching the approved content 
     JSON.stringify({ ...plugin, name: 'Generated activity', services: ['rules'] }),
   )
   await expect(withAuthoringPlugins(settings, () => validateExportedPages(source))).rejects.toThrow('generated-note')
+  await withAuthoringPlugins(settings, async () => {
+    expect((await testsBook(source)).candidates.activities.map(a => a.key)).not.toContain('generated-note')
+    expect((await eventOptions(source)).operations.map(o => o.id)).not.toContain('notebook-read')
+  })
   expect(existsSync(marker)).toBe(false)
 })
 

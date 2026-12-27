@@ -10,9 +10,7 @@ import {
   type KnowledgeField,
   type KnowledgePath,
 } from '@perspectra/world-pack/editor-knowledge'
-import { authoringCatalog } from '../authoring-installation.ts'
-import { officialPackContent } from '../official-pack-metadata.ts'
-import { loadPackContent } from '../runtime/pack-content.ts'
+import { loadAuthoringContent } from '../authoring-installation.ts'
 import { readActivityMenus } from '../runtime/activity-page-catalog.ts'
 import { withDraftActivities } from './activity-pages.ts'
 import { readProject } from './project.ts'
@@ -23,7 +21,7 @@ import { worldRecords } from './world-records.ts'
 
 export async function knowledgeFields(root: string) {
   const pack = await compileWorldPackSource(root, []),
-    content = loadPackContent(root, pack, officialPackContent, await authoringCatalog(pack))
+    content = await loadAuthoringContent(root, pack)
   try {
     const book = knowledgeBook(root),
       project = readProject(root),

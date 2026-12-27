@@ -4,7 +4,7 @@ import type { ContentGenerator } from '@perspectra/sdk'
 import type { HostPluginSettings } from './host-plugin-settings.ts'
 import { loadHostPlugins } from './host-plugins.ts'
 import { officialPackContent, officialPackPlugins } from './official-pack-metadata.ts'
-import { packValidationCatalog, resolvePackPlugins } from './pack-validation.ts'
+import { resolvePackPlugins } from './pack-validation.ts'
 import { manifest } from './pack-source.ts'
 import { assembleRoleplay, remainingOfficialContent } from './official-bundle.ts'
 
@@ -18,12 +18,6 @@ export function withAuthoringPlugins<T>(settings: readonly HostPluginSettings[],
 
 export function authoringPlugins(): readonly HostPluginSettings[] {
   return installation.getStore() ?? []
-}
-
-/** Pure validation descriptors only. Authoring never activates a provider to populate a menu. */
-export async function authoringCatalog(pack: CompiledWorldPackV5) {
-  const settings = authoringPlugins()
-  return settings.length ? packValidationCatalog(pack, settings) : officialPackPlugins
 }
 
 /** A separate installer per scripted run. Never activate the user's other Host modules,
@@ -70,12 +64,24 @@ function authoringGenerators({ approved }: AuthoringSelection, requireSavedData:
   return [...generators, ...remainingOfficialContent(generators)]
 }
 
-export async function authoringPageContent(pack: CompiledWorldPackV5, selection?: AuthoringSelection) {
+// Build every editor menu from the same approved pure generators. No Cordis installer is run.
+// The caller closes the returned content after reading its own projection.
+export async function loadAuthoringContent(
+  root: string,
+  pack: CompiledWorldPackV5,
+  options: { selection?: AuthoringSelection | undefined; repairAutonomy?: boolean } = {},
+) {
+  const { loadPackContent } = await import('./runtime/pack-content.ts')
   const settings = authoringPlugins()
-  const selected = selection ?? (settings.length ? await resolvePackPlugins(pack, settings) : undefined)
-  return selected
+  const selected = options.selection ?? (settings.length ? await resolvePackPlugins(pack, settings) : undefined)
+  const { generators, catalog } = selected
     ? { generators: authoringGenerators(selected, false), catalog: selected.content }
     : { generators: officialPackContent, catalog: officialPackPlugins }
+  // The autonomy form must remain accessible to repair its own invalid configuration.
+  const descriptors = options.repairAutonomy
+    ? catalog.map(p => (p.id === 'official-autonomy' ? { id: p.id, version: p.version, configFile: p.configFile! } : p))
+    : catalog
+  return loadPackContent(root, pack, generators, descriptors)
 }
 
 /** Reconstruct the saved gameplay contract from approved pure generators. Never call a

@@ -1,10 +1,10 @@
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { MissingCapabilityError } from '../host-capabilities.ts'
-import { authoringCatalog } from '../authoring-installation.ts'
-import { officialPackContent, statusAuthorFields } from '../official-pack-metadata.ts'
+import { loadAuthoringContent } from '../authoring-installation.ts'
+import { statusAuthorFields } from '../official-pack-metadata.ts'
 import { PackModules } from '../runtime/pack-modules.ts'
 import { loadStatusSource } from '../runtime/status-source.ts'
-import { loadPackContent, type PackContent } from '../runtime/pack-content.ts'
+import type { PackContent } from '../runtime/pack-content.ts'
 import { ruleSources, type RuleRow } from './rule-source.ts'
 import { worldRecords } from './world-records.ts'
 import { manifest } from './project.ts'
@@ -22,7 +22,7 @@ export function editorStatusOperations(root: string, pack: CompiledWorldPackV5, 
 }
 export async function eventOptions(root: string) {
   const pack = await compileWorldPackSource(root, []),
-    content = loadPackContent(root, pack, officialPackContent, await authoringCatalog(pack))
+    content = await loadAuthoringContent(root, pack)
   try {
     const { variables, events, eventBook } = ruleSources(root),
       { operations, warning } = editorStatusOperations(root, pack, content)
