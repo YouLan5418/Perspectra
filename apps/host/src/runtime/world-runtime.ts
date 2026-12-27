@@ -11,44 +11,24 @@ import { createWorldCast } from './world-cast.ts'
 import { beginSaveInitialization, finishSaveInitialization } from '../save-preflight.ts'
 import { AutonomyRuntime } from './autonomy-runtime.ts'
 import { CommunicationRuntime } from './communication-runtime.ts'
-import {
-  guardedCommunication,
-  guardedAutonomy,
-  guardedDice,
-  guardedPacing,
-  guardedStatus,
-} from './gameplay-services.ts'
+import { openWorldProviders, type OpenedMechanisms } from './world-providers.ts'
 import type {
   ExecutionCycleBudget,
   ExecutionCycleResult,
-  ActivitiesInstance,
-  ActivitySource,
-  AutonomyInstance,
   CharacterLoopActivation,
-  CommunicationInstance,
-  DiceInstance,
   KnowledgeInstance,
   PacingInstance,
-  PacingSource,
-  SeamProvider,
-  StatusInstance,
-  StatusSource,
 } from '@perspectra/sdk'
-import { loadAutonomySource, loadCommunicationSource } from './gameplay-source.ts'
-import { guardedActivities } from './activity-service.ts'
 import type { PackContent } from './pack-content.ts'
-import { loadPacingSource } from './pacing-source.ts'
 import { loadReflectionConfig } from './reflection-source.ts'
 import { PacingRuntime } from './pacing-runtime.ts'
 import { readPacingPreference, writePacingPreference } from './pacing-preference.ts'
 import { StatusRuntime } from './status-runtime.ts'
-import { loadKnowledgeSource } from './knowledge-source.ts'
 import {
   addressPriority,
   assembleRoleplay,
   composeModelChannel,
   officialPolicies,
-  officialWorldOrder,
   type WorldComposition,
 } from '../official-bundle.ts'
 import {
@@ -125,7 +105,6 @@ import {
   guardedDecision,
   guardedLlm,
   guardedLlmTransport,
-  guardedKnowledge,
   guardedMemory,
   dispatchGuard,
   runDecision,
@@ -423,25 +402,13 @@ export class WorldHostCore implements HostRuntime {
   #model: string
   readonly #intentModel: string
   readonly #characterIds: readonly CharacterId[]
-  #requiredLlmId: string | undefined
-  #status!: StatusInstance
-  #communication!: CommunicationInstance
-  #autonomy!: AutonomyInstance
   #pacing: PacingInstance | undefined
-  #dice: DiceInstance | undefined
-  #pacingSource: PacingSource | undefined
   readonly #policies: typeof officialPolicies
   #reflectionConfig: ReflectionConfig = { triggers: [], maxCallsPerCycle: 4 }
   readonly #pendingReflections = new Map<CharacterId, ReflectionCandidate>()
   readonly #lastReflectionAttempts = new Map<CharacterId, number>()
   #reflectionThrough: number | undefined
-  #communicationSource: import('@perspectra/sdk').CommunicationSource | undefined
-  #autonomySource: import('@perspectra/sdk').AutonomySource | undefined
-  #activities!: ActivitiesInstance
-  #activitySource: import('@perspectra/sdk').ActivitySource | undefined
-  #statusSource: import('@perspectra/sdk').StatusSource | undefined
   #knowledge!: KnowledgeInstance
-  #knowledgeSource: import('@perspectra/sdk').KnowledgeSource | undefined
   #llm!: LlmInstance
   readonly #displayAbort = new AbortController()
   /** The modules actually in force, which can differ from what was asked for when a scheduler falls back. */
@@ -1068,11 +1035,11 @@ export class WorldHostCore implements HostRuntime {
         options.providerCleanupTimeoutMs === undefined ? {} : { cleanupTimeoutMs: options.providerCleanupTimeoutMs },
       )
       if (generated) runtime.#generated = runtime.#scope.own('pack:gameplay', generated, () => generated.close())
-      await runtime.#openProviders(prepared)
-      await runtime.#prepareGameplay(prepared)
+      const opened = await runtime.#openProviders(prepared)
+      await runtime.#prepareGameplay(prepared, opened)
       await runtime.#activateWorld(prepared.compiled, firstOpen)
-      await runtime.#initializeGameplay(prepared, firstOpen)
-      await runtime.#mountWorldServices(prepared)
+      await runtime.#initializeGameplay(prepared, opened, firstOpen)
+      await runtime.#mountWorldServices(prepared, opened)
       await runtime.#restoreWorld(Boolean(prepared.recovered), firstOpen)
       await runtime.#enablePlugins(persistInitialSelection)
       return runtime
@@ -1087,38 +1054,38 @@ export class WorldHostCore implements HostRuntime {
     }
   }
 
-  async #openProviders({ pack, generated, activitySource, statusSource, recovered, initializing }: PreparedWorld) {
+  async #openProviders(prepared: PreparedWorld) {
+    const { pack, generated, recovered, initializing } = prepared
     const options = this.#options
-    this.#requiredLlmId = pack.services?.llm
-    this.#communicationSource = loadCommunicationSource(options.packPath, pack)
-    this.#autonomySource = loadAutonomySource(
-      options.packPath,
-      pack,
-      generated?.gameplay.flatMap(definition => definition.operations.map(operation => operation.id)) ?? [],
-    )
-    this.#activitySource = activitySource
-    this.#knowledgeSource = loadKnowledgeSource(options.packPath, pack)
-    this.#statusSource = statusSource
-    this.#pacingSource = loadPacingSource(options.packPath, pack)
     this.#reflectionConfig = loadReflectionConfig(options.packPath, pack, this.#policies.parseReflectionConfig)
     const storage = new PluginStorageOwners(options.dataDirectory, options.composition.mechanisms, generated?.rules)
-    const open = {
-      knowledge: () => this.#openKnowledge(),
-      status: () => this.#openStatus(),
-      activities: () => this.#openActivities(),
-      communication: () => this.#openCommunication(),
-      autonomy: () => this.#openAutonomy(),
-      pacing: () => this.#openPacing(),
-      dice: () => this.#openDice(),
-      llm: () => this.#openLlm(storage),
-      rules: () => this.#openRules(),
-      memory: () => this.#openMemory(),
-      decisions: () => this.#openDecisions(),
-      scheduler: () => this.#openScheduler(),
-      characterLoop: () => this.#openCharacterLoop(),
-    }
     if (!options.candidate && !recovered && !initializing) beginSaveInitialization(options.dataDirectory, pack.packId)
-    for (const service of officialWorldOrder) await open[service]()
+    const opened = await openWorldProviders(
+      options.composition.mechanisms,
+      prepared,
+      {
+        scope: this.#scope,
+        callbacks: this.#callbackErrors,
+        playerId: String(this.#playerId),
+        services: (id, context) => this.#services(id, context),
+        report: this.#reportPlugin,
+        inForce: (name, id, version) => {
+          this.#modulesInForce[name] = [{ id, version }]
+        },
+        knowledgeReady: instance => {
+          this.#knowledge = instance
+        },
+      },
+      {
+        llm: () => this.#openLlm(storage, pack.services?.llm),
+        rules: () => this.#openRules(),
+        memory: () => this.#openMemory(),
+        decisions: () => this.#openDecisions(),
+        scheduler: () => this.#openScheduler(),
+        characterLoop: () => this.#openCharacterLoop(),
+      },
+    )
+    this.#pacing = opened.pacing
     this.#packHash = pack.packHash
     this.#actionLabels = Object.fromEntries(
       [...pack.content.entities, ...pack.content.characters].flatMap(target =>
@@ -1128,15 +1095,19 @@ export class WorldHostCore implements HostRuntime {
       ),
     )
     this.#storyParentNodeId = options.storyParentNodeId ?? null
+    return opened
   }
 
-  async #prepareGameplay({ pack, compiled, generated, modules, recovered, initializing }: PreparedWorld) {
+  async #prepareGameplay(
+    { pack, compiled, generated, modules, recovered, initializing, sources }: PreparedWorld,
+    opened: OpenedMechanisms,
+  ) {
     const options = this.#options
     this.#gameplay.communication =
-      this.#communication?.definition === undefined
+      opened.communication?.definition === undefined
         ? undefined
         : new CommunicationRuntime(
-            this.#communication,
+            opened.communication,
             compiled.manifest,
             this.#coreRules().resolve('builtin:speak-move', 2, 'communication', this.#address),
             (events, actorId) =>
@@ -1145,14 +1116,14 @@ export class WorldHostCore implements HostRuntime {
                 : {},
           )
     this.#gameplay.autonomy =
-      this.#autonomySource === undefined
+      sources.autonomySource === undefined
         ? undefined
-        : new AutonomyRuntime(this.#autonomy!, this.#autonomySource, String(this.#playerId))
+        : new AutonomyRuntime(opened.autonomy!, sources.autonomySource, String(this.#playerId))
     const status =
-      this.#statusSource === undefined
+      sources.statusSource === undefined
         ? undefined
         : new StatusRuntime(
-            this.#status,
+            opened.status!,
             pack.content.characters.map(character => character.characterId),
             pack.content.entities ?? [],
             pack.content.locations.map(location => location.locationId),
@@ -1232,7 +1203,7 @@ export class WorldHostCore implements HostRuntime {
     )
   }
 
-  async #initializeGameplay({ generated, initializing }: PreparedWorld, firstOpen: boolean) {
+  async #initializeGameplay({ generated, initializing }: PreparedWorld, opened: OpenedMechanisms, firstOpen: boolean) {
     const status = this.#gameplay.status
     if (generated?.gameplay.length) {
       const communication = this.#gameplay.communication
@@ -1253,11 +1224,7 @@ export class WorldHostCore implements HostRuntime {
               },
             }
           : {}),
-        availableServices: availableGameplayServices({
-          status: this.#status,
-          activities: this.#activities,
-          dice: this.#dice,
-        }),
+        availableServices: availableGameplayServices(opened),
         ...(status
           ? {
               projectKnownStatus: (
@@ -1267,16 +1234,14 @@ export class WorldHostCore implements HostRuntime {
             }
           : {}),
         rollDice: expression => {
-          if (!this.#dice) throw new TypeError('当前组合没有骰子机制')
-          return this.#dice.roll(expression, this.#drawRandom)
+          if (!opened.dice) throw new TypeError('当前组合没有骰子机制')
+          return opened.dice.roll(expression, this.#drawRandom)
         },
       })
       this.#gameplay.native = native
       for (const definition of generated.gameplay)
         native.register(
-          generated.scriptDefinitions.has(definition)
-            ? definition
-            : bindNativeGameplay(definition, { status: this.#status, activities: this.#activities }),
+          generated.scriptDefinitions.has(definition) ? definition : bindNativeGameplay(definition, opened),
           generated.configs.get(definition) ?? {},
         )
       await native.initialize()
@@ -1291,25 +1256,25 @@ export class WorldHostCore implements HostRuntime {
     if (initializing || firstOpen) finishSaveInitialization(this.#dataDirectory)
   }
 
-  async #mountWorldServices({ pack, compiled, generated, modules, activitySource }: PreparedWorld) {
+  async #mountWorldServices({ pack, compiled, generated, modules, sources }: PreparedWorld, opened: OpenedMechanisms) {
     const options = this.#options
     const status = this.#gameplay.status
     const activityRuntime =
-      this.#activities === undefined
+      opened.activities === undefined
         ? undefined
         : ActivitiesRuntime.open(
-            this.#activities,
+            opened.activities,
             resolve(this.#dataDirectory, 'world.sqlite'),
             this.#address,
             this.#playerId,
             status,
             this.#coreRules(),
-            this.#dice,
+            opened.dice,
             this.#options.plugins!.activities!.id,
             error => this.#callbackErrors.has(error),
             this.#gameplay.native,
             key =>
-              activitySource?.eventTables.includes(key)
+              sources.activitySource?.eventTables.includes(key)
                 ? (actor, through) => this.#worldEvents?.witnessedRules(actor, through) ?? []
                 : undefined,
             this.#drawRandom,
@@ -3546,7 +3511,7 @@ export class WorldHostCore implements HostRuntime {
   }
 
   /** A player's story must not silently go to a different model, so a channel that cannot open stops the world. */
-  async #openLlm(storage: PluginStorageOwners): Promise<void> {
+  async #openLlm(storage: PluginStorageOwners, requiredLlmId: string | undefined): Promise<void> {
     const full = this.#options.plugins?.llm
     const adapter = this.#options.plugins?.llmTransport
     if (full && adapter) throw new TypeError('完整模型通道与发送适配器不能同时启用。')
@@ -3639,7 +3604,7 @@ export class WorldHostCore implements HostRuntime {
     const context = createPluginCallContext(this.#scope, this.#callbackErrors)
     // A composed model channel has no provider ID until its transport is ready.
     if (!full) storage.reserve('llm', provider)
-    if (this.#requiredLlmId) assertServiceRequirements({ services: { llm: this.#requiredLlmId } }, { llm: provider })
+    if (requiredLlmId) assertServiceRequirements({ services: { llm: requiredLlmId } }, { llm: provider })
     // guardedLlmTransport lends only send and metadata. Open the original channel so
     // prototype methods keep their receiver and its own close remains registered.
     const opened = await callPluginOpen(
@@ -3710,191 +3675,6 @@ export class WorldHostCore implements HostRuntime {
 
   get #serialDecisions(): boolean {
     return this.#decisions.some(decision => decision.serial)
-  }
-
-  /** One selected mechanism for this world: pass its declared source, validate it, and close it if that fails. */
-  async #openMechanism<T, S extends object = object>(input: {
-    readonly name: 'communication' | 'autonomy' | 'activities' | 'status' | 'knowledge' | 'pacing' | 'dice'
-    readonly label: string
-    readonly sourceKey: string
-    readonly source: S | undefined
-    readonly cloneSource?: (source: S) => S
-    /** A world that declares this source cannot run without the mechanism. */
-    readonly required: boolean
-    /** Assigned twice: the raw instance first, so a failing guard still leaves it to be closed. */
-    readonly assign: (instance: T) => void
-    readonly guard: (instance: T, id: string, context: PluginCallContext) => T
-  }): Promise<void> {
-    const { name, source } = input
-    const provider = this.#options.plugins![name] as unknown as SeamProvider<T> | undefined
-    if (!provider) {
-      if (input.required && source !== undefined) throw new TypeError(`世界声明的 ${name} 需要对应机制`)
-      return
-    }
-    const context = createPluginCallContext(this.#scope, this.#callbackErrors)
-    const cloneSource = input.cloneSource ?? (value => structuredClone(value))
-    const opened = requirePluginObject(
-      context,
-      provider.id,
-      'open',
-      await callPluginOpen(
-        context,
-        `mechanism:${name}`,
-        provider.id,
-        provider,
-        {
-          ...this.#services(provider.id, context),
-          ...(source === undefined ? {} : { [input.sourceKey]: cloneSource(source) }),
-        },
-        AbortSignal.timeout(30_000),
-      ),
-    )
-    input.assign(opened)
-    input.assign(input.guard(opened, provider.id, context))
-    this.#modulesInForce[name] = [{ id: provider.id, version: provider.version }]
-  }
-  #openCommunication(): Promise<void> {
-    return this.#openMechanism<CommunicationInstance>({
-      name: 'communication',
-      label: '通信',
-      sourceKey: 'communicationSource',
-      source: this.#communicationSource,
-      required: true,
-      assign: instance => (this.#communication = instance),
-      guard: (instance, id, context) =>
-        guardedCommunication(instance, this.#communicationSource !== undefined, id, context, this.#reportPlugin),
-    })
-  }
-  #openAutonomy(): Promise<void> {
-    return this.#openMechanism<AutonomyInstance>({
-      name: 'autonomy',
-      label: '自主',
-      sourceKey: 'autonomySource',
-      source: this.#autonomySource,
-      required: true,
-      assign: instance => (this.#autonomy = instance),
-      guard: (instance, id, context) =>
-        guardedAutonomy(instance, this.#autonomySource !== undefined, id, context, this.#reportPlugin),
-    })
-  }
-  #openPacing(): Promise<void> {
-    return this.#openMechanism<PacingInstance>({
-      name: 'pacing',
-      label: '节奏',
-      sourceKey: 'pacingSource',
-      source: this.#pacingSource,
-      required: true,
-      assign: instance => (this.#pacing = instance),
-      guard: (instance, id, context) =>
-        guardedPacing(
-          instance,
-          {
-            pacedRuleIds: this.#generated?.worldEvents?.rules.filter(r => r.trigger === 'paced').map(r => r.id) ?? [],
-            hasSource: this.#pacingSource !== undefined,
-            id,
-            hasStatus: this.#statusSource !== undefined || (this.#generated?.gameplay.length ?? 0) > 0,
-            statusKeys: [
-              ...((this.#status?.definition as { statuses?: { key: string }[] } | undefined)?.statuses ?? []).map(
-                status => status.key,
-              ),
-              ...(this.#generated?.gameplay.flatMap(g => g.states?.map(s => s.key) ?? []) ?? []),
-            ],
-            activities: this.#activities,
-            report: this.#reportPlugin,
-          },
-          context,
-        ),
-    })
-  }
-  /** No world source: the activity runtime lends it to each resolve with the round's recorded draws. */
-  #openDice(): Promise<void> {
-    return this.#openMechanism<DiceInstance>({
-      name: 'dice',
-      label: '骰子',
-      sourceKey: 'diceSource',
-      source: undefined,
-      required: false,
-      assign: instance => (this.#dice = instance),
-      guard: (instance, id, context) => {
-        if (typeof instance?.roll !== 'function') throw invalidPluginResult(context, id, 'open:roll')
-        return guardedDice(instance, id, context)
-      },
-    })
-  }
-  #openActivities(): Promise<void> {
-    return this.#openMechanism<ActivitiesInstance, ActivitySource>({
-      name: 'activities',
-      label: '活动',
-      sourceKey: 'activitySource',
-      source: this.#activitySource,
-      cloneSource: source => ({
-        entries: source.entries.map(entry =>
-          'source' in entry
-            ? structuredClone(entry)
-            : {
-                key: entry.key,
-                activity: {
-                  ...entry.activity,
-                  definition: structuredClone(entry.activity.definition),
-                  ...(entry.activity.phases ? { phases: [...entry.activity.phases] } : {}),
-                },
-              },
-        ),
-      }),
-      required: true,
-      assign: instance => (this.#activities = instance),
-      guard: (instance, id, context) =>
-        guardedActivities(instance, this.#activitySource, id, context, this.#reportPlugin),
-    })
-  }
-  #openStatus(): Promise<void> {
-    return this.#openMechanism<StatusInstance, StatusSource>({
-      name: 'status',
-      label: '状态',
-      sourceKey: 'statusSource',
-      source: this.#statusSource,
-      cloneSource: source => ({
-        ...(source.script === undefined ? {} : { script: source.script }),
-        modules: source.modules.map(entry =>
-          'source' in entry
-            ? structuredClone(entry)
-            : {
-                id: entry.id,
-                characters: [...entry.characters],
-                unavailableCapabilities: [...entry.unavailableCapabilities],
-                module: {
-                  ...entry.module,
-                  definition: structuredClone(entry.module.definition),
-                },
-              },
-        ),
-      }),
-      required: true,
-      assign: instance => (this.#status = instance),
-      guard: (instance, id, context) =>
-        guardedStatus(
-          instance,
-          this.#statusSource !== undefined,
-          id,
-          String(this.#playerId),
-          context,
-          this.#reportPlugin,
-        ),
-    })
-  }
-  #openKnowledge(): Promise<void> {
-    return this.#openMechanism<KnowledgeInstance>({
-      name: 'knowledge',
-      label: '知识',
-      sourceKey: 'knowledgeSource',
-      source: this.#knowledgeSource,
-      required: false,
-      assign: instance => (this.#knowledge = instance),
-      guard: (instance, id, context) => {
-        if (typeof instance.select !== 'function') throw invalidPluginResult(context, id, 'open:select')
-        return guardedKnowledge(instance, id, context, this.#reportPlugin)
-      },
-    })
   }
 
   async #openMemory(): Promise<void> {

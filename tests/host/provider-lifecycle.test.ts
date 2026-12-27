@@ -88,6 +88,43 @@ async function start(path: string, options: Partial<WorldHostOptions> = {}) {
   return { runtime, server, path }
 }
 
+it('exposes an opened knowledge service to later providers and releases it after its consumers', async () => {
+  const order: string[] = []
+  let projected: unknown
+  const { runtime } = await start(root(), {
+    plugins: {
+      knowledge: {
+        ...knowledge(),
+        open: async () => {
+          order.push('knowledge')
+          return {
+            select: () => ({ marker: 'mounted' }),
+            close: () => {
+              order.push('close:knowledge')
+            },
+          }
+        },
+      },
+      scheduler: {
+        ...scheduler(async () => QUIET),
+        open: async (world, signal) => {
+          order.push('scheduler')
+          projected = await world.contextSources!.knowledge({ context: {} }, signal)
+          return {
+            run: async () => QUIET,
+            close: () => {
+              order.push('close:scheduler')
+            },
+          }
+        },
+      },
+    },
+  })
+  expect(projected).toEqual({ context: { knowledge: { marker: 'mounted' } } })
+  await runtime.close()
+  expect(order).toEqual(['knowledge', 'scheduler', 'close:scheduler', 'close:knowledge'])
+})
+
 function eventCount(path: string, runtime: WorldHostRuntime) {
   const store = new WorldStore(join(path, 'world.sqlite'))
   try {

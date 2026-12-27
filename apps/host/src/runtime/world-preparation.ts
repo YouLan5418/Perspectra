@@ -11,6 +11,9 @@ import { availableGameplayServices } from '../gameplay/required-services.ts'
 import { pendingSaveInitialization } from '../save-preflight.ts'
 import { loadActivitySource } from './activity-source.ts'
 import { preflightGameplay } from './gameplay-preflight.ts'
+import { loadAutonomySource, loadCommunicationSource } from './gameplay-source.ts'
+import { loadKnowledgeSource } from './knowledge-source.ts'
+import { loadPacingSource } from './pacing-source.ts'
 import { bindSavedPackContent, loadPackContent } from './pack-content.ts'
 import { PackModules } from './pack-modules.ts'
 import { readPluginSet } from './plugin-set.ts'
@@ -80,7 +83,19 @@ export async function prepareWorld({
     const intentEnabled =
       (compiled.manifest as { readonly playerInputPolicy?: { readonly version: string } }).playerInputPolicy
         ?.version === 'player-intent/v1'
-    return { pack, compiled, generated, modules, activitySource, statusSource, initializing, recovered, intentEnabled }
+    const sources = {
+      activitySource,
+      statusSource,
+      communicationSource: loadCommunicationSource(packPath, pack),
+      autonomySource: loadAutonomySource(
+        packPath,
+        pack,
+        generated?.gameplay.flatMap(definition => definition.operations.map(operation => operation.id)) ?? [],
+      ),
+      knowledgeSource: loadKnowledgeSource(packPath, pack),
+      pacingSource: loadPacingSource(packPath, pack),
+    }
+    return { pack, compiled, generated, modules, sources, initializing, recovered, intentEnabled }
   } catch (error) {
     content?.close()
     throw error
