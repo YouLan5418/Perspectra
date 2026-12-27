@@ -15,6 +15,7 @@ import { readFileSync, mkdirSync } from 'node:fs'
 import { appendFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { randomBytes } from 'node:crypto'
+import type { Server } from 'node:http'
 import { parseHostLaunchArguments } from './launch-arguments.ts'
 import { WorldHostRuntime, isV5SourcePackDirectory } from './world-runtime.ts'
 import { createHostServer } from './http-server.ts'
@@ -33,6 +34,59 @@ let startupRuntime: WorldHostRuntime | undefined
 let external: Awaited<ReturnType<typeof startExternalInterface>> | undefined
 let carrier: Awaited<ReturnType<typeof startCarrierGateway>> | undefined
 let externalDiagnostics: Awaited<ReturnType<typeof startExternalDiagnostics>> | undefined
+let server: Server | undefined
+let trustedAssets: Server | undefined
+let closing: Promise<void> | undefined
+
+async function stopHttpServer(server: Server | undefined): Promise<void> {
+  if (!server?.listening) return
+  await new Promise<void>((done, fail) => {
+    server.close(error => (error === undefined ? done() : fail(error)))
+    server.closeAllConnections()
+  })
+}
+
+function close(): Promise<void> {
+  return (closing ??= Promise.resolve().then(async () => {
+    // Stop new requests before asking Tail to cancel and drain existing world work.
+    const results = await Promise.allSettled(
+      [
+        () => stopHttpServer(server),
+        () => stopHttpServer(trustedAssets),
+        () => carrier?.close(),
+        () => external?.close(),
+        () => externalDiagnostics?.close(),
+        () => startupRuntime?.close(),
+      ].map(async stop => stop()),
+    )
+    const failure = results.find(result => result.status === 'rejected')
+    // World providers can still use their Host-owned resources during cleanup.
+    try {
+      await hostPlugins?.close()
+    } catch (error) {
+      if (!failure) throw error
+      console.error('宿主插件清理也未完成。')
+    }
+    if (failure) throw failure.reason
+  }))
+}
+
+function requestShutdown(): void {
+  if (closing) return
+  void close()
+    .then(
+      () => {
+        process.exitCode = 0
+      },
+      (error: unknown) => {
+        console.error('本机试玩页关闭失败：', error instanceof Error ? error.message : '未知错误')
+        process.exitCode = 1
+      },
+    )
+    .finally(() => {
+      if (process.connected) process.disconnect?.()
+    })
+}
 
 async function main(): Promise<void> {
   const launch = parseHostLaunchArguments(process.argv.slice(2))
@@ -237,12 +291,12 @@ async function main(): Promise<void> {
     )
   const policy: FrontendPolicy = { mode: 'sandbox', origin: '', revision: 0 }
   const approved = process.env.PERSPECTRA_FRONTEND_APPROVED_SHA256
-  const trustedAssets =
+  trustedAssets =
     approved && packWeb?.digest === approved && process.send
       ? createTrustedFrontendServer(packWeb, policy, () => hostOrigin)
       : undefined
   let hostOrigin = ''
-  const server = createHostServer(
+  server = createHostServer(
     Object.assign(runtime, {
       creatorMeta: () => structuredClone(creatorMeta),
       ...(packWeb
@@ -262,69 +316,29 @@ async function main(): Promise<void> {
         : {}),
     },
   )
-  let closing = false
-  const close = async () => {
-    if (closing) return
-    closing = true
-    const closingResources = Promise.allSettled([
-      carrier?.close(),
-      external?.close(),
-      externalDiagnostics?.close(),
-      runtime.close(),
-      hostPlugins!.close(),
-    ])
-    if (server.listening) {
-      await new Promise<void>((resolveClose, rejectClose) => {
-        server.close(error => (error === undefined ? resolveClose() : rejectClose(error)))
-        server.closeAllConnections()
-      })
-    }
-    if (trustedAssets?.listening) {
-      trustedAssets.closeAllConnections()
-      await new Promise<void>(done => trustedAssets.close(() => done()))
-    }
-    for (const result of await closingResources) if (result.status === 'rejected') throw result.reason
-  }
-  process.once('SIGINT', () => {
-    void close().then(() => {
-      process.exitCode = 0
-    })
-  })
-  process.once('SIGTERM', () => {
-    void close().then(() => {
-      process.exitCode = 0
-    })
-  })
-  process.on('message', message => {
-    if (message !== null && typeof message === 'object' && 'type' in message && message.type === 'frontend-revoke') {
-      policy.mode = 'sandbox'
-      policy.revision++
-      process.send?.({ type: 'frontend-revoked' })
-    }
-
-    if (message !== null && typeof message === 'object' && 'type' in message && message.type === 'carrier-revoke') {
-      carrier?.revoke()
-      process.send?.({ type: 'carrier-revoked' })
-    }
-
-    if (message !== null && typeof message === 'object' && 'type' in message && message.type === 'shutdown') {
-      void close()
-        .then(() => {
-          process.exitCode = 0
-          process.disconnect?.()
-        })
-        .catch(error => {
-          console.error('本机试玩页关闭失败：', error instanceof Error ? error.message : '未知错误')
-          process.exitCode = 1
-        })
-    }
-  })
   const port = await listenOnSafePort(server)
   hostOrigin = 'http://127.0.0.1:' + port
   if (trustedAssets) {
     policy.origin = 'http://127.0.0.1:' + (await listenOnSafePort(trustedAssets))
     policy.mode = 'trusted'
   }
+  process.on('SIGINT', requestShutdown)
+  process.on('SIGTERM', requestShutdown)
+  process.on('message', message => {
+    if (closing || message === null || typeof message !== 'object' || !('type' in message)) return
+    if (message.type === 'frontend-revoke') {
+      policy.mode = 'sandbox'
+      policy.revision++
+      process.send?.({ type: 'frontend-revoked' })
+    }
+
+    if (message.type === 'carrier-revoke') {
+      carrier?.revoke()
+      process.send?.({ type: 'carrier-revoked' })
+    }
+
+    if (message.type === 'shutdown') requestShutdown()
+  })
   const externalInterface = external && { port: external.port, instanceId: external.instanceId }
   const carrierBridge = carrier && {
     port: carrier.port,
@@ -371,25 +385,23 @@ async function main(): Promise<void> {
 try {
   await main()
 } catch (error: unknown) {
-  const cleanup = await Promise.allSettled([
-    carrier?.close(),
-    external?.close(),
-    externalDiagnostics?.close(),
-    hostPlugins?.close(),
-    startupRuntime?.close(),
-  ])
-  if (cleanup.some(result => result.status === 'rejected')) console.error('启动失败后的资源清理未完成。')
+  await close().catch(() => console.error('启动失败后的资源清理未完成。'))
   const message = error instanceof Error ? error.message : '未知错误'
-  process.send?.(
-    {
-      type: 'startup-error',
-      message,
-      skippedPlugins: hostPlugins?.skipped ?? [],
-      ...(error instanceof MissingCapabilityError ? { missingCapability: error.capability } : {}),
-      ...(error instanceof PluginRequirementError ? { pluginRequirement: message } : {}),
-    },
-    () => process.disconnect?.(),
-  )
+  if (process.connected) {
+    process.channel?.ref()
+    process.send?.(
+      {
+        type: 'startup-error',
+        message,
+        skippedPlugins: hostPlugins?.skipped ?? [],
+        ...(error instanceof MissingCapabilityError ? { missingCapability: error.capability } : {}),
+        ...(error instanceof PluginRequirementError ? { pluginRequirement: message } : {}),
+      },
+      () => {
+        if (process.connected) process.disconnect?.()
+      },
+    )
+  }
   console.error('本机试玩页启动失败：', message)
   process.exitCode = 1
 }
