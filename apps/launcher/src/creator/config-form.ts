@@ -1,4 +1,10 @@
-import type { ConfigField, ConfigValue, FormKind } from '@perspectra/world-pack/editor-config'
+import type {
+  ConfigField,
+  ConfigObject,
+  ConfigRecords,
+  ConfigValue,
+  FormKind,
+} from '@perspectra/world-pack/editor-config'
 import { configObject } from '@perspectra/world-pack/editor-config'
 const labels: Record<string, string> = {
   plugin: '玩法声明',
@@ -131,6 +137,7 @@ const labels: Record<string, string> = {
 }
 export const fieldLabel = (key: string) => (Object.hasOwn(labels, key) ? labels[key]! : key)
 export const formNames = {
+  plugin: '玩法配置',
   rpg: 'RPG',
   trpg: '跑团',
   communication: '通讯录',
@@ -276,6 +283,7 @@ const setupLabels: Record<string, string> = {
   expired: '已过期',
 }
 export function formLabel(mode: FormKind, key: string) {
+  if (mode === 'plugin') return key
   if (mode === 'stage' || mode === 'components') {
     const names: Record<string, string> = {
       characters: '角色立绘',
@@ -361,6 +369,104 @@ export function formLabel(mode: FormKind, key: string) {
   }
   return mode !== 'rpg' && mode !== 'trpg' && Object.hasOwn(setupLabels, key) ? setupLabels[key]! : fieldLabel(key)
 }
+export function fieldHint(records: ConfigRecords, path: string[]) {
+  return records.hints?.find(
+    h => h.path.length === path.length && h.path.every((part, i) => part === '*' || part === path[i]),
+  )
+}
+export function fieldTitle(mode: FormKind, records: ConfigRecords, path: string[], field?: ConfigField) {
+  return field?.title?.trim() || fieldHint(records, path)?.title || formLabel(mode, path.at(-1)!)
+}
+
+/** Render only shapes this form can round-trip. The complete JSON editor remains available for other schemas. */
+export function pluginFormSupported(schema: unknown, value?: unknown): boolean {
+  function supports(raw: unknown, current: unknown, root = false): boolean {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+    const field = raw as ConfigField
+    if (
+      [
+        'oneOf',
+        'anyOf',
+        'allOf',
+        '$ref',
+        'if',
+        'then',
+        'else',
+        'not',
+        'patternProperties',
+        'prefixItems',
+        'dependencies',
+      ].some(k => Object.hasOwn(raw, k))
+    )
+      return false
+    if (root && field.type !== 'object') return false
+    if (field.title !== undefined && typeof field.title !== 'string') return false
+    if ((field.type === 'object' || field.type === 'array') && (field.const !== undefined || field.enum)) return false
+    const primitive = (v: unknown) => ['number', 'string', 'boolean'].includes(typeof v)
+    if (field.const !== undefined) return primitive(field.const) && (current === undefined || current === field.const)
+    if (field.enum) {
+      return (
+        Array.isArray(field.enum) &&
+        field.enum.length > 0 &&
+        field.enum.every(primitive) &&
+        new Set(field.enum.map(String)).size === field.enum.length &&
+        (current === undefined || field.enum.some(v => v === current))
+      )
+    }
+    if (field.type === 'object') {
+      if (current !== undefined && configObject(current) !== current) return false
+      const row = configObject(current)
+      const props = field.properties ?? {}
+      const dict = field.additionalProperties
+      if (!Object.keys(props).length && (root || typeof dict !== 'object')) return false
+      if (configObject(props) !== props) return false
+      if (
+        field.required !== undefined &&
+        (!Array.isArray(field.required) || field.required.some(k => typeof k !== 'string' || !Object.hasOwn(props, k)))
+      )
+        return false
+      if (!Object.entries(props).every(([k, child]) => supports(child, Object.hasOwn(row, k) ? row[k] : undefined)))
+        return false
+      if (dict && typeof dict === 'object') {
+        if (root || !supports(dict, undefined)) return false
+        return Object.entries(row).every(([k, v]) => Object.hasOwn(props, k) || supports(dict, v))
+      }
+      return true
+    }
+    if (field.type === 'array') {
+      return (
+        supports(field.items, undefined) &&
+        (current === undefined || (Array.isArray(current) && current.every(v => supports(field.items, v))))
+      )
+    }
+    if (field.type === 'null') return current === undefined || current === null
+    if (!field.type || !['string', 'number', 'integer', 'boolean'].includes(field.type)) return false
+    // Keep the number input mounted while the author clears it to enter a replacement.
+    if (field.type === 'integer' || field.type === 'number')
+      return current === undefined || current === '' || typeof current === 'number'
+    return current === undefined || typeof current === field.type
+  }
+  return supports(schema, value, true)
+}
+
+export function fieldRequired(schema: ConfigField, row: ConfigObject, key: string) {
+  if (schema.required?.includes(key)) return true
+  return (
+    !!schema.properties?.[key]?.requiredForActionTriggers &&
+    Array.isArray(row.triggers) &&
+    row.triggers.some(t => !Object.hasOwn(configObject(t), 'statusKey'))
+  )
+}
+
+/** Apply on new rows and when editing the trigger list, never while rendering imported data. */
+export function withRequiredDefaults(schema: ConfigField, row: ConfigObject): ConfigObject {
+  for (const [key, child] of Object.entries(schema.properties ?? {})) {
+    if (child.requiredForActionTriggers && !Object.hasOwn(row, key) && fieldRequired(schema, row, key))
+      return { ...row, [key]: newField(child) }
+  }
+  return row
+}
+
 export const freeTypes = {
   string: '文字',
   integer: '整数',
@@ -409,7 +515,10 @@ export function newField(schema: ConfigField): ConfigValue {
   if (schema.enum?.length) return schema.enum[0]!
   if (schema.oneOf?.length) return newField(schema.oneOf[0]!)
   if (schema.type === 'object')
-    return Object.fromEntries((schema.required ?? []).map(key => [key, newField(schema.properties![key]!)]))
+    return withRequiredDefaults(
+      schema,
+      Object.fromEntries((schema.required ?? []).map(key => [key, newField(schema.properties![key]!)])),
+    )
   if (schema.type === 'array') return Array.from({ length: schema.minItems ?? 0 }, () => newField(schema.items!))
   if (schema.type === 'boolean') return false
   if (schema.type === 'integer' || schema.type === 'number') return Math.max(0, schema.minimum ?? 0)

@@ -9,7 +9,7 @@ import {
   type FormKind,
 } from '@perspectra/world-pack/editor-config'
 import ConfigFieldEditor from './ConfigFieldEditor.vue'
-import { newField, formLabel, formNames } from './config-form.ts'
+import { newField, fieldTitle, formNames } from './config-form.ts'
 const props = defineProps<{
   mode: FormKind
   schema: unknown
@@ -18,10 +18,12 @@ const props = defineProps<{
   initial?: string
 }>()
 const emit = defineEmits<{ change: [config: ConfigObject] }>()
-const fieldLabel = (key: string) => formLabel(props.mode, key)
 const spec = computed(() => props.schema as ConfigField),
   root = computed(() => configObject(props.config))
-const fields = computed(() => Object.keys(spec.value?.properties ?? {}).filter(k => k !== 'plugin'))
+const fieldLabel = (key: string) => fieldTitle(props.mode, props.records, [key], spec.value.properties?.[key])
+const fields = computed(() =>
+  Object.keys(spec.value?.properties ?? {}).filter(k => props.mode === 'plugin' || k !== 'plugin'),
+)
 const key = ref(props.initial ?? fields.value[0] ?? '')
 watch(
   () => props.initial,

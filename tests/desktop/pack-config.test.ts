@@ -243,12 +243,12 @@ it('serializes competing saves to the same source pack and releases the lock aft
   expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1)
   expect(results.filter(result => result.status === 'rejected')).toHaveLength(1)
   expect(JSON.parse(readFileSync(join(f.pack, 'rpg.json'), 'utf8')).characters['character:player'].attack).toBe(101)
-  expect(existsSync(join(f.pack, '.perspectra-config.lock'))).toBe(false)
+  expect(existsSync(join(f.pack, '.perspectra-editor-save.lock'))).toBe(false)
   const next = await readPackConfiguration(f.pack, [])
   await expect(
     savePackConfiguration(f.pack, [], { id: 'official-rpg', packHash: next.packHash, value: {} }, () => {}),
   ).rejects.toThrow()
-  expect(existsSync(join(f.pack, '.perspectra-config.lock'))).toBe(false)
+  expect(existsSync(join(f.pack, '.perspectra-editor-save.lock'))).toBe(false)
 })
 
 it.each([

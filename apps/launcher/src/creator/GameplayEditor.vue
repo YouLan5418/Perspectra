@@ -12,7 +12,7 @@ import type { playRpgJourney } from '../../../host/src/editor/rpg-journey-play.t
 import type { playExit } from '../../../host/src/editor/rpg-exit-play.ts'
 type Book = ReturnType<typeof rpgBook>
 const props = defineProps<{ initial?: string | undefined; initialField?: string | undefined }>(),
-  emit = defineEmits<{ page: [key: string]; item: [id: string] }>()
+  emit = defineEmits<{ page: [key: string]; item: [id: string]; plugins: [] }>()
 const tabs = ['遭遇地图', '技能', '敌人', '角色', '休息与返回', '队伍', '完整配置', '源配置'] as const
 const tab = ref<(typeof tabs)[number]>('遭遇地图'),
   book = ref<Book>(),
@@ -177,6 +177,7 @@ onMounted(async () => {
     <fieldset v-if="book" :disabled="busy" class="desk-body">
       <details>
         <summary>已启用玩法与插件（{{ book.plugins.length }}）</summary>
+        <button type="button" @click="emit('plugins')">打开插件配置</button>
         <ul>
           <li v-for="p in book.plugins" :key="p.id">
             <b>{{ p.id }}</b> · {{ p.version ?? '包内版本' }} <code>{{ p.file }}</code>

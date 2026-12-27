@@ -14,12 +14,14 @@ export function writeAtomic(root: string, path: string, text: string | Buffer) {
   }
 }
 export function acquireSourceLock(root: string) {
-  const path = packPath(root, '.perspectra-editor-save.lock')
+  const name = '.perspectra-editor-save.lock'
+  const path = packPath(root, name)
   let fd: number
   try {
     fd = openSync(path, 'wx')
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new TypeError('另一编辑正在保存，请稍后重试')
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST')
+      throw new TypeError('另一编辑正在保存，请稍后重试。若所有编辑进程均已退出，可移除源包中的 ' + name)
     throw e
   }
   return () => {

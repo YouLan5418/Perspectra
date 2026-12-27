@@ -2,13 +2,14 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { existsSync, realpathSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { resolve } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { listenOnSafePort } from '../safe-port.ts'
 import { headers } from '../runtime/http-server.ts'
 import { servePageAsset } from '../runtime/creator-assets.ts'
 import { previewRpg } from './rpg-play.ts'
 import { previewActivityPage, previewInteractions } from './activity-page-preview.ts'
 import type { HostPluginSettings } from '../host-plugin-settings.ts'
-import { withAuthoringPlugins } from '../authoring-installation.ts'
+import { authoringPlugins, withAuthoringPlugins } from '../authoring-installation.ts'
 import { editorCommand } from './commands.ts'
 import { EditConflict } from './project.ts'
 import { worldRecords } from './world-records.ts'
@@ -75,15 +76,12 @@ export async function startEditorServer(packPath: string, options: EditorServerO
   const previews = new Map<string, Awaited<ReturnType<typeof previewActivityPage>>>()
   const workspaces = new Map<string, string>()
   if (!options.home) workspaces.set('', root)
+  function assertEditingAllowed() {
+    if (options.editingAllowed && !options.editingAllowed()) throw new Error('游戏正在启动或运行，请结束游戏后再编辑。')
+  }
   async function workbench(body: Record<string, unknown>, signal: AbortSignal) {
-    if (
-      options.editingAllowed &&
-      !options.editingAllowed() &&
-      body.operation !== 'records' &&
-      body.operation !== 'pack-flow' &&
-      body.operation !== 'workspace-status'
-    )
-      throw new Error('游戏正在启动或运行，请结束游戏后再编辑。')
+    if (body.operation !== 'records' && body.operation !== 'pack-flow' && body.operation !== 'workspace-status')
+      assertEditingAllowed()
     if (body.operation === 'workspace-select' && options.picker) {
       if (typeof body.directory !== 'string' || !body.directory.trim()) throw new TypeError('请输入源包目录')
       if (body.create === true) await createWorld(body.directory, body)
@@ -120,7 +118,12 @@ export async function startEditorServer(packPath: string, options: EditorServerO
       await previous?.close()
       return { url: preview.url, started: preview.started }
     }
-    return editorCommand(path, body, undefined, signal)
+    return editorCommand(path, body, undefined, signal, () => {
+      assertEditingAllowed()
+      options.assertWorkspace?.()
+      if (!isDeepStrictEqual(authoringPlugins(), options.installedPlugins?.() ?? []))
+        throw new Error('已安装插件的设置有变，请重新载入。')
+    })
   }
 
   function authorized(request: IncomingMessage): boolean {

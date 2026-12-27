@@ -5,6 +5,10 @@ export interface ConfigObject {
 }
 export interface ConfigField {
   title?: string
+  description?: string
+  uniqueItems?: boolean
+  /** Editor-only condition on a role interval. The interval on each individual trigger stays optional. */
+  requiredForActionTriggers?: boolean
   type?: string
   const?: string | number | boolean
   enum?: (string | number | boolean)[]
@@ -42,9 +46,16 @@ export interface ConfigRecords {
   operations?: ConfigOption[]
   statusKeys?: ConfigOption[]
   images?: string[]
+  /** Display metadata only. A star addresses one entry in a list or dictionary. */
+  hints?: readonly {
+    path: string[]
+    title?: string
+    reference?: 'npc' | 'character' | 'location' | 'item'
+    choices?: Record<string, string>
+  }[]
 }
 export type SetupKind = 'world' | 'portrayal' | 'memory' | 'cognition'
-export type FormKind = 'rpg' | 'trpg' | 'communication' | 'autonomy' | 'stage' | 'components' | SetupKind
+export type FormKind = 'plugin' | 'rpg' | 'trpg' | 'communication' | 'autonomy' | 'stage' | 'components' | SetupKind
 export function configObject(value: unknown): ConfigObject {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as ConfigObject) : {}
 }
@@ -75,6 +86,7 @@ export function configCandidates(
   book: ConfigRecords,
   path: readonly string[],
   dictionary = false,
+  uniqueItems = false,
 ): ConfigOption[] | undefined {
   const [top, second] = path,
     last = path.at(-1),
@@ -85,6 +97,22 @@ export function configCandidates(
     if (!Array.isArray(values)) return choices
     const used = new Set(values.filter((_, i) => String(i) !== last))
     return choices.filter(c => !used.has(c.id))
+  }
+  if (mode === 'plugin') {
+    if (dictionary) return
+    const hint = book.hints?.find(
+      h => h.path.length === path.length && h.path.every((p, i) => p === '*' || p === path[i]),
+    )
+    if (!hint?.reference) return
+    const choices =
+      hint.reference === 'npc'
+        ? book.characters.filter(c => c.id !== book.player)
+        : hint.reference === 'character'
+          ? book.characters
+          : hint.reference === 'item'
+            ? book.items
+            : book.locations
+    return uniqueItems ? unusedChoices(choices) : choices
   }
   if (mode === 'components') return
   if (mode === 'stage') {

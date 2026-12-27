@@ -6,6 +6,9 @@ let editorWorkspace = ''
 export function selectEditorWorkspace(id: string) {
   editorWorkspace = id
 }
+export function currentEditorWorkspace() {
+  return editorWorkspace
+}
 export const editorChanges = new EventTarget()
 export async function editorRequest<T>(
   operation: string,

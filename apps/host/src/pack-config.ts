@@ -1,6 +1,4 @@
-import { readFileSync, writeFileSync, renameSync, unlinkSync, rmSync, realpathSync, openSync, closeSync } from 'node:fs'
-import { dirname, join, relative, isAbsolute } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { readFileSync, realpathSync } from 'node:fs'
 import { type WorldJsonObject } from '@perspectra/sdk/contracts'
 import {
   compileWorldPackSource,
@@ -12,6 +10,9 @@ import type { HostPluginSettings } from './host-plugin-settings.ts'
 import { authoringValidators, packValidationCatalog } from './pack-validation.ts'
 import { GameplayScript } from './official-bundle.ts'
 import { validatePackCandidate } from './pack-candidate.ts'
+import { EditConflict } from './editor/edit-conflict.ts'
+import { acquireSourceLock, writeAtomic } from './editor/source-files.ts'
+import { manifestFile, packPath as sourceFile } from './pack-source.ts'
 import { lockedPackAsset } from './runtime/pack-modules.ts'
 
 export interface PackConfigEntry {
@@ -27,12 +28,6 @@ export interface PackConfigDocument {
   readonly entries: readonly PackConfigEntry[]
   readonly validation: string
 }
-const inside = (root: string, file: string) => {
-  const rel = relative(realpathSync(root), realpathSync(file))
-  if (rel === '..' || rel.startsWith('..' + (process.platform === 'win32' ? '\\' : '/')) || isAbsolute(rel))
-    throw new TypeError('PACK_CONFIG_PATH_INVALID')
-  return file
-}
 async function inspect(packPath: string, settings: readonly HostPluginSettings[], expectedPackId?: string) {
   const pack = await compileWorldPackSource(packPath, [])
   if (expectedPackId !== undefined && pack.packId !== expectedPackId)
@@ -41,7 +36,7 @@ async function inspect(packPath: string, settings: readonly HostPluginSettings[]
   return { pack, catalog }
 }
 function readAsset(packPath: string, file: string) {
-  const text = readFileSync(inside(packPath, join(packPath, file)), 'utf8')
+  const text = readFileSync(sourceFile(packPath, file), 'utf8')
   if (Buffer.byteLength(text) > PACK_CONFIG_BYTE_LIMIT) throw new TypeError(file + ': config exceeds 1 MiB')
   return text
 }
@@ -50,6 +45,17 @@ export async function readPackConfiguration(
   settings: readonly HostPluginSettings[],
   expectedPackId?: string,
 ): Promise<PackConfigDocument> {
+  return (await inspectPackConfiguration(packPath, settings, expectedPackId)).document
+}
+
+export type PackConfigSelection = Awaited<ReturnType<typeof inspect>>
+
+/** Host-only context for editor projections. Only the document is returned to the Launcher. */
+export async function inspectPackConfiguration(
+  packPath: string,
+  settings: readonly HostPluginSettings[],
+  expectedPackId?: string,
+) {
   const { pack, catalog } = await inspect(packPath, settings, expectedPackId)
   const entries: PackConfigEntry[] = []
   for (const id of Object.keys(pack.plugins ?? {})) {
@@ -88,7 +94,7 @@ export async function readPackConfiguration(
   } catch (error) {
     validation = error instanceof Error ? error.message : 'Pack validation failed'
   }
-  return { packId: pack.packId, packHash: pack.packHash, entries, validation }
+  return { pack, catalog, document: { packId: pack.packId, packHash: pack.packHash, entries, validation } }
 }
 
 /** Save exactly one declared config, after full pure validation; never alter a running world or its save. */
@@ -97,26 +103,19 @@ export async function savePackConfiguration(
   settings: readonly HostPluginSettings[],
   input: { id: string; packHash: string; value: unknown; packId?: string },
   assertWritable: () => void,
+  assertTarget?: (selection: PackConfigSelection, file: string) => void,
 ): Promise<void> {
   assertWritable()
-  const lockPath = join(realpathSync(packPath), '.perspectra-config.lock')
-  let lock: number
-  try {
-    lock = openSync(lockPath, 'wx')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST')
-      throw new Error(
-        '源包配置正在被其他编辑保存，请稍后重新载入；若先前进程已退出，请移除包内 .perspectra-config.lock 后重试。',
-      )
-    throw error
-  }
+  const root = realpathSync(packPath)
+  const release = acquireSourceLock(root)
   try {
     const {
       edits: [{ file, text: serialized }],
       verifySource,
-    } = await validatePackCandidate(packPath, settings, async snapshot => {
+    } = await validatePackCandidate(root, settings, async snapshot => {
       const { pack, catalog } = await inspect(snapshot, settings, input.packId)
-      if (pack.packHash !== input.packHash) throw new TypeError('源包已被其他编辑修改，请重新载入配置。')
+      if (pack.packHash !== input.packHash)
+        throw new EditConflict('源包已被其他编辑修改，请重新载入配置。', input.packHash, pack.packHash, input.value)
       if (!input.value || typeof input.value !== 'object' || Array.isArray(input.value))
         throw new TypeError('配置须为 JSON 对象。')
       const content = JSON.stringify(input.value, null, 2) + '\n'
@@ -124,7 +123,7 @@ export async function savePackConfiguration(
       let file: string, serialized: string
       if (input.id === 'scripts/gameplay') {
         if (!pack.scripts?.gameplay) throw new TypeError('包内玩法脚本未启用。')
-        file = 'worldpack.source.json'
+        file = manifestFile
         const source = JSON.parse(readAsset(snapshot, file))
         source.scripts.gameplay.config = input.value
         serialized = JSON.stringify(source, null, 2) + '\n'
@@ -138,21 +137,13 @@ export async function savePackConfiguration(
         file = selected
         serialized = content
       }
+      assertTarget?.({ pack, catalog }, file)
       return [{ file, text: serialized }] as const
     })
-    const target = inside(packPath, join(packPath, file))
-    // The source path is selected by the server, not by the renderer. Keep the rename on the same filesystem.
-    const temporary = join(dirname(target), '.config-' + randomUUID() + '.tmp')
     assertWritable()
     verifySource()
-    try {
-      writeFileSync(temporary, serialized, { encoding: 'utf8', flag: 'wx' })
-      renameSync(temporary, target)
-    } finally {
-      rmSync(temporary, { force: true })
-    }
+    writeAtomic(root, file, serialized)
   } finally {
-    closeSync(lock)
-    unlinkSync(lockPath)
+    release()
   }
 }

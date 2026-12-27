@@ -51,7 +51,7 @@ const schema: ConfigField = {
               ],
             },
           },
-          everyPlayerTurns: interval,
+          everyPlayerTurns: { ...interval, requiredForActionTriggers: true },
           opportunities: interval,
           waitForDecision: { type: 'boolean', title: '等待角色决定后再开放输入' },
           interactions: ids,

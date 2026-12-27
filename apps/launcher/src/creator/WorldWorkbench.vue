@@ -62,6 +62,7 @@ import RulingScripts from './RulingScripts.vue'
 import StageEditor from './StageEditor.vue'
 import WorldSetupEditor from './WorldSetupEditor.vue'
 import PluginConfigEditor from './PluginConfigEditor.vue'
+import PackPlugins from './PackPlugins.vue'
 import GameplayEditor from './GameplayEditor.vue'
 import ItemUses from './ItemUses.vue'
 import RpgRecordFields from './RpgRecordFields.vue'
@@ -117,6 +118,7 @@ type WorkSection =
   | 'tables'
   | 'scripts'
   | 'gameplay'
+  | 'plugins'
   | 'trpg'
   | 'communication'
   | 'autonomy'
@@ -139,6 +141,7 @@ const sectionLabels: Record<WorkSection, string> = {
   knowledge: '知识库',
   presets: '文风与模型预设',
   gameplay: 'RPG 玩法',
+  plugins: '插件配置',
   trpg: 'TRPG 跑团',
   stage: '舞台与美术',
   pages: '活动专属页面',
@@ -160,7 +163,7 @@ const tabs = [
     title: '规则与玩法',
     main: 'rules',
     icon: SlidersHorizontal,
-    entries: ['rules', 'tables', 'gameplay', 'trpg', 'presets', 'scripts'],
+    entries: ['rules', 'tables', 'plugins', 'gameplay', 'trpg', 'presets', 'scripts'],
   },
   { title: '测试', main: 'tests', icon: FlaskConical, entries: ['tests'] },
 ] satisfies { title: string; main: WorkSection; icon: typeof Workflow; entries: WorkSection[] }[]
@@ -399,6 +402,7 @@ const setupEditor = ref<InstanceType<typeof WorldSetupEditor>>(),
 const pluginEditor = ref<InstanceType<typeof PluginConfigEditor>>(),
   contactCharacter = ref<string>()
 const gameplayEditor = ref<InstanceType<typeof GameplayEditor>>()
+const packPlugins = ref<InstanceType<typeof PackPlugins>>()
 const rpgRecord = ref<InstanceType<typeof RpgRecordFields>>(),
   itemUseVersion = ref(0)
 const workspaceVersion = ref(0)
@@ -591,6 +595,7 @@ const sectionEditors = {
   communication: pluginEditor,
   autonomy: pluginEditor,
   gameplay: gameplayEditor,
+  plugins: packPlugins,
   interactions: interactionsEditor,
   tables: tablesEditor,
   scripts: scriptsEditor,
@@ -1402,11 +1407,13 @@ onMounted(() => {
                 :initial-character="contactCharacter"
               />
             </div>
+            <PackPlugins v-else-if="section === 'plugins'" ref="packPlugins" :pack-id="book.packId" @open="choose" />
             <div v-else-if="section === 'gameplay'" class="activities">
               <GameplayEditor
                 :key="gameplayLocation ?? ''"
                 ref="gameplayEditor"
                 :initial="gameplayLocation"
+                @plugins="choose('plugins')"
                 :initial-field="initialField"
                 @page="id => choose('pages', id)"
                 @item="id => choose('item', id)"

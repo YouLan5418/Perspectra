@@ -1,3 +1,4 @@
+import { pluginConfigBook, savePluginConfig } from './plugin-config.ts'
 import { scanEffectivePackFlow } from './pack-flow.ts'
 import { readHandActivity, readRulingScript, saveRulingScript, assistRulingScript } from './adjudication-files.ts'
 import { activityReferences } from './activity-references.ts'
@@ -66,6 +67,7 @@ export async function editorCommand(
   body: Record<string, unknown>,
   destination?: string,
   signal?: AbortSignal,
+  assertWritable?: () => void,
 ) {
   switch (body.operation) {
     case 'tests-book':
@@ -145,6 +147,13 @@ export async function editorCommand(
       return playRpgJourney(root, body, signal)
     case 'rpg-item-play':
       return playRpgItem(root, body, signal)
+    case 'plugin-configs':
+      return pluginConfigBook(root)
+    case 'plugin-config-save':
+      return savePluginConfig(root, body, () => {
+        signal?.throwIfAborted()
+        assertWritable?.()
+      })
     case 'gameplay':
       return rpgBook(root)
     case 'rpg-enable':

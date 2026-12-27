@@ -10,7 +10,18 @@ import {
   type ConfigRecords,
   type FormKind,
 } from '@perspectra/world-pack/editor-config'
-import { formLabel, branchLabel, branchOf, newField, freeSchema, freeTypes } from './config-form.ts'
+import {
+  formLabel,
+  branchLabel,
+  branchOf,
+  newField,
+  freeSchema,
+  freeTypes,
+  fieldHint,
+  fieldTitle,
+  fieldRequired,
+  withRequiredDefaults,
+} from './config-form.ts'
 const props = defineProps<{
   schema: ConfigField
   value: ConfigValue | undefined
@@ -19,16 +30,50 @@ const props = defineProps<{
   mode: FormKind
   config: ConfigObject
   records: ConfigRecords
+  uniqueItems?: boolean | undefined
 }>()
 const emit = defineEmits<{ change: [value: ConfigValue] }>()
-const fieldLabel = (key: string) => formLabel(props.mode, key)
+function fieldLabel(key: string) {
+  const choices = fieldHint(props.records, props.path)?.choices
+  return choices && Object.hasOwn(choices, key) ? choices[key]! : formLabel(props.mode, key)
+}
+const childTitle = (key: string) =>
+  fieldTitle(props.mode, props.records, [...props.path, key], field.value.properties?.[key])
+const required = (key: string) => fieldRequired(field.value, object.value, key)
 const free = computed(() => Object.keys(props.schema).length === 0)
 const variant = computed(() => branchOf(props.schema, props.value)),
   field = computed(() => (free.value ? freeSchema(props.value) : (props.schema.oneOf?.[variant.value] ?? props.schema)))
 const object = computed(() => configObject(props.value)),
   array = computed(() => (Array.isArray(props.value) ? props.value : []))
-const options = computed(() => configCandidates(props.mode, props.config, props.records, props.path)),
-  keys = computed(() => configCandidates(props.mode, props.config, props.records, props.path, true))
+const options = computed(() => {
+  if (props.mode === 'plugin' && field.value.type !== 'string') return
+  const all = configCandidates(props.mode, props.config, props.records, props.path, false, props.uniqueItems)
+  const allowed = field.value.enum
+  return props.mode === 'plugin' && allowed ? all?.filter(c => allowed.includes(c.id)) : all
+})
+const keys = computed(() => configCandidates(props.mode, props.config, props.records, props.path, true))
+const choicesForArray = computed(() => {
+  if (props.mode !== 'plugin' || field.value.items?.type !== 'string') return
+  return configCandidates('plugin', props.config, props.records, [...props.path, '*'])
+})
+const listHelp = computed(() => {
+  if (props.mode !== 'plugin') return ''
+  const { minItems, maxItems, uniqueItems } = field.value
+  const reference = fieldHint(props.records, [...props.path, '*'])?.reference
+  return [
+    minItems && '至少 ' + minItems + ' 项',
+    maxItems !== undefined && '最多 ' + maxItems + ' 项',
+    reference === 'npc' && '仅限非玩家角色',
+    uniqueItems && '不可重复',
+  ]
+    .filter(Boolean)
+    .join('，')
+})
+const allChosen = computed(() => {
+  if (!field.value.uniqueItems || !choicesForArray.value) return false
+  const permitted = field.value.items?.enum
+  return choicesForArray.value.every(c => (permitted && !permitted.includes(c.id)) || array.value.includes(c.id))
+})
 const available = computed(() => keys.value?.filter(r => !Object.hasOwn(object.value, r.id)))
 const row = ref(0),
   dictKey = ref(''),
@@ -63,7 +108,8 @@ function objectField(k: string, v: ConfigValue) {
     emit('change', { ...object.value, [k]: v, operation })
     return
   }
-  emit('change', { ...object.value, [k]: v })
+  const next = { ...object.value, [k]: v }
+  emit('change', k === 'triggers' ? withRequiredDefaults(field.value, next) : next)
 }
 function remove(k: string) {
   const out = { ...object.value }
@@ -116,8 +162,22 @@ function removeRow() {
 function arrayLabel(value: ConfigValue, i: number) {
   const o = configObject(value)
   const actor =
-    typeof o.characterId === 'string' ? props.records.characters.find(c => c.id === o.characterId)?.name : undefined
-  const v = o.label ?? o.name ?? o.title ?? actor ?? o.operation ?? o.actionType ?? o.id ?? o.key ?? o.factId ?? o.kind
+    props.mode !== 'plugin' && typeof o.characterId === 'string'
+      ? props.records.characters.find(c => c.id === o.characterId)?.name
+      : undefined
+  const reference = choicesForArray.value?.find(c => c.id === value)
+  const v =
+    reference?.name ??
+    o.label ??
+    o.name ??
+    o.title ??
+    actor ??
+    o.operation ??
+    o.actionType ??
+    o.id ??
+    o.key ??
+    o.factId ??
+    o.kind
   return (
     i +
     1 +
@@ -129,6 +189,7 @@ const inputs = computed(() => ({ mode: props.mode, records: props.records, confi
 </script>
 <template>
   <div class="config-field">
+    <small v-if="field.description">{{ field.description }}</small>
     <label v-if="free"
       >{{ label }}格式<select
         :aria-label="label + '格式'"
@@ -149,7 +210,7 @@ const inputs = computed(() => ({ mode: props.mode, records: props.records, confi
     >
     <template v-if="field.type === 'object'">
       <template v-for="(child, k) in field.properties" :key="k">
-        <div v-if="!field.required?.includes(String(k))" class="optional">
+        <div v-if="!required(String(k))" class="optional">
           <label
             ><input
               type="checkbox"
@@ -159,16 +220,16 @@ const inputs = computed(() => ({ mode: props.mode, records: props.records, confi
                   ? objectField(String(k), newField(child))
                   : remove(String(k))
               "
-            />设置{{ fieldLabel(String(k)) }} · 选填</label
+            />设置{{ childTitle(String(k)) }} · 选填</label
           >
         </div>
-        <fieldset v-if="Object.hasOwn(object, k) || field.required?.includes(String(k))">
-          <legend>{{ fieldLabel(String(k)) }}{{ field.required?.includes(String(k)) ? ' · 必填' : '' }}</legend>
+        <fieldset v-if="Object.hasOwn(object, k) || required(String(k))">
+          <legend>{{ childTitle(String(k)) }}{{ required(String(k)) ? ' · 必填' : '' }}</legend>
           <ConfigFieldEditor
             v-bind="inputs"
             :schema="child"
             :value="object[k]"
-            :label="fieldLabel(String(k))"
+            :label="childTitle(String(k))"
             :path="[...path, String(k)]"
             @change="v => objectField(String(k), v)"
           />
@@ -212,7 +273,12 @@ const inputs = computed(() => ({ mode: props.mode, records: props.records, confi
             :key="selectedKey"
             :schema="field.additionalProperties"
             :value="object[selectedKey]"
-            :label="keys?.find(r => r.id === selectedKey)?.name ?? selectedKey"
+            :label="
+              field.additionalProperties.title ||
+              fieldHint(records, [...path, selectedKey])?.title ||
+              keys?.find(r => r.id === selectedKey)?.name ||
+              selectedKey
+            "
             :path="[...path, selectedKey]"
             @change="v => objectField(selectedKey, v)"
           /><button type="button" :disabled="dict.length <= (field.minProperties ?? 0)" @click="remove(selectedKey)">
@@ -243,12 +309,13 @@ const inputs = computed(() => ({ mode: props.mode, records: props.records, confi
       </label>
     </div>
     <template v-else-if="field.type === 'array' && field.items">
+      <small v-if="listHelp">{{ listHelp }}</small>
       <div class="actions">
         <label v-if="array.length"
           >{{ label }}记录<select :aria-label="label + '记录'" v-model.number="row">
             <option v-for="(v, i) in array" :key="i" :value="i">{{ arrayLabel(v, i) }}</option>
           </select></label
-        ><button type="button" :disabled="array.length >= (field.maxItems ?? Infinity)" @click="addRow">
+        ><button type="button" :disabled="allChosen || array.length >= (field.maxItems ?? Infinity)" @click="addRow">
           添加{{ label }}</button
         ><button v-if="array.length > 1" type="button" :disabled="index === 0" @click="moveRow(-1)">
           上移{{ label }}</button
@@ -263,8 +330,9 @@ const inputs = computed(() => ({ mode: props.mode, records: props.records, confi
         v-bind="inputs"
         :key="index"
         :schema="field.items"
+        :unique-items="field.uniqueItems"
         :value="array[index]"
-        :label="label"
+        :label="field.items.title || fieldHint(records, [...path, String(index)])?.title || label"
         :path="[...path, String(index)]"
         @change="v => replaceRow(index, v)"
       />
@@ -272,7 +340,7 @@ const inputs = computed(() => ({ mode: props.mode, records: props.records, confi
     <span v-else-if="field.type === 'null'">空值</span>
     <span v-else-if="field.const !== undefined">{{ fieldLabel(String(field.const)) }}</span>
     <select
-      v-else-if="field.enum"
+      v-else-if="field.enum && !(mode === 'plugin' && options)"
       :aria-label="label"
       :value="value"
       @change="emit('change', field.enum!.find(v => String(v) === ($event.target as HTMLSelectElement).value)!)"
@@ -324,20 +392,21 @@ const inputs = computed(() => ({ mode: props.mode, records: props.records, confi
     <textarea
       v-else-if="
         free ||
-        [
-          'truth',
-          'opening',
-          'description',
-          'endings',
-          'say',
-          'first',
-          'again',
-          'summary',
-          'speakingStyle',
-          'text',
-          'impulseText',
-        ].includes(path.at(-1)!) ||
-        path.includes('endings')
+        (mode !== 'plugin' &&
+          ([
+            'truth',
+            'opening',
+            'description',
+            'endings',
+            'say',
+            'first',
+            'again',
+            'summary',
+            'speakingStyle',
+            'text',
+            'impulseText',
+          ].includes(path.at(-1)!) ||
+            path.includes('endings')))
       "
       :aria-label="label"
       :maxlength="field.maxLength"
