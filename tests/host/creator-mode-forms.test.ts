@@ -8,6 +8,7 @@ import { exportProject } from '../../apps/host/src/editor/export.ts'
 import { createWorld } from '../../apps/host/src/editor/workspace.ts'
 import { EditConflict } from '../../apps/host/src/editor/project.ts'
 import { rpgBook, saveRpg } from '../../apps/host/src/editor/rpg.ts'
+import { modeReferences } from '../../apps/host/src/editor/mode-source.ts'
 import { LensSimulation } from '../../apps/host/src/simulation/simulation.ts'
 let temp: string, root: string
 beforeEach(() => {
@@ -15,6 +16,15 @@ beforeEach(() => {
   root = join(temp, 'pack')
 })
 afterEach(() => rmSync(temp, { recursive: true, force: true }))
+it('links RPG map array entries to locations and role sheets to the character RPG facet', async () => {
+  await createWorld(root, { title: '门卫', player: '见习骑士', companion: '领队', location: '城门' })
+  const b = await saveRpg(root, { operation: 'rpg-enable', location: rpgBook(root).locations[0]!.id })
+  const id = b.activities[0]!.location
+  expect(modeReferences(root, 'location', id)).toMatchObject([{ section: 'gameplay', id }])
+  expect(modeReferences(root, 'character', b.player)).toMatchObject([
+    { section: 'character', facet: 'rpg', id: b.player },
+  ])
+})
 it('enables the official TRPG and its dice dependency on a new pack, exports, and opens it in the real Host', async () => {
   await createWorld(root, { title: '夜班', player: '访客', companion: '同伴', location: '前厅' })
   const b = await saveTrpg(root, { operation: 'trpg-enable' })

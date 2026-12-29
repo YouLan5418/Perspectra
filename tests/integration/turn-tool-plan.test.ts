@@ -1,0 +1,362 @@
+import { expect, it, onTestFinished } from 'vitest'
+import { completeTurnTools, createChatProvider, RequestInspector } from '@perspectra/providers/chat'
+import { officialLlmProvider } from '@perspectra/providers/llm'
+import { fakeModels, startFakeProvider } from '../support/fake-provider.ts'
+import type { WorldJsonObject } from '@perspectra/sdk/contracts'
+import { ActionMenu, expandActionChoices } from '../../packages/providers/src/chat/action-menu.ts'
+import { nativeProposal, type ToolProtocolMode } from '../../packages/providers/src/chat/turn-proposal.ts'
+import type { ChatCall } from '../../packages/providers/src/chat/wire.ts'
+import { gatewayTurnCall } from '../../packages/providers/src/llm/gateway-turn-call.ts'
+
+const search = 'field:search'
+const map = {
+  name: 'read_map',
+  description: '查看地图',
+  schema: { type: 'object', properties: {}, additionalProperties: false },
+}
+function offer(
+  id: string,
+  name: string | undefined,
+  area = 'desk',
+  presentation = 'native',
+  version = 1,
+): WorldJsonObject {
+  return {
+    definitionRef: { id, version },
+    bindingId: 'private-binding-' + area,
+    offerId: 'private-offer-' + area,
+    targetRef: { kind: 'location', id: 'room' },
+    label: '查看' + area,
+    arguments: { area },
+    argumentSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['area', 'note'],
+      properties: {
+        area: { type: 'string', const: area },
+        note: { type: 'string', minLength: 1 },
+      },
+    },
+    toolProjection: { presentation, ...(name ? { name } : {}), description: '调查可见区域' },
+  }
+}
+function request(rows: WorldJsonObject[], context: WorldJsonObject = {}, mode: ToolProtocolMode = 'native_multi') {
+  return {
+    canPerform: true,
+    continuation: false,
+    toolProtocolMode: mode,
+    context: {
+      character: { characterId: 'actor', locationId: 'room' },
+      turnQueries: [map],
+      affordances: [{ actionType: 'speak' }, { actionType: 'interact', interactions: rows }],
+      ...context,
+    },
+  }
+}
+const names = (call: ChatCall) => call.tools?.map(t => t.name) ?? []
+const invoke = (name: string, choice: number, id = 'original-id', args: WorldJsonObject = { note: '记下来' }) => ({
+  name,
+  id,
+  arguments: { choice, arguments: args },
+})
+function proposal(call: ChatCall, ...calls: ReturnType<typeof invoke>[]) {
+  const raw = nativeProposal(calls, call.tools ?? [], call.turnToolPlan)
+  const result = call.actionBindings ? expandActionChoices(raw, call.actionBindings) : raw
+  return (result as WorldJsonObject).ops as WorldJsonObject[]
+}
+
+it('does not route a local control through the same short id as a named gameplay offer', () => {
+  const id = 'activity:leave'
+  const call = gatewayTurnCall(
+    request(
+      [
+        { ...offer(id, 'search_room'), bindingId: 'operation:175c7e33038ed5bca4418bab' },
+        { ...offer(id, undefined, 'control', 'interaction'), bindingId: 'activity:session' },
+      ],
+      { activity: { id: 'activity:session' } },
+    ),
+  )
+  expect(names(call)).toContain('interact')
+  expect(call.turnToolPlan?.routes).toEqual([{ name: 'search_room', choices: [1] }])
+  expect(proposal(call, invoke('search_room', 2))[0]).toMatchObject({ kind: 'invalid_tool' })
+  expect(proposal(call, invoke('interact', 2))[0]).toMatchObject({
+    kind: 'world_action',
+    parameters: { bindingId: 'activity:session' },
+  })
+})
+
+it('keeps one stable named operation with separate fixed choices and preserves original call ids', () => {
+  const rows = [
+    offer(search, 'study'),
+    offer(search, 'study', 'window'),
+    offer('field:fold', 'fold', 'note', 'interaction'),
+  ]
+  const original = request(rows)
+  const copy = structuredClone(original)
+  const call = gatewayTurnCall(original)
+  expect(original).toEqual(copy)
+  expect(names(call).filter(name => name === 'study')).toHaveLength(1)
+  expect(names(call)).toContain('interact')
+  expect(call.turnToolPlan).toMatchObject({
+    routes: [{ name: 'study', choices: [1, 2] }],
+    queryNames: ['read_map'],
+    singleDecision: false,
+  })
+  const serialized = JSON.stringify([call.messages, call.tools])
+  expect(serialized).not.toMatch(/private-binding|private-offer|toolProjection|turnToolPlan/)
+  const prompt = JSON.parse(call.messages[1]!.content).context
+  expect(prompt.actionRules[0].tool).toBe('study')
+  const actions = proposal(structuredClone(call), invoke('study', 2, 'window'), invoke('study', 1, 'desk'))
+  expect(actions).toEqual(
+    ['window', 'desk'].map(area => ({
+      kind: 'world_action',
+      actionType: 'interact',
+      callId: area,
+      parameters: {
+        targetRef: { kind: 'location', id: 'room' },
+        bindingId: 'private-binding-' + area,
+        definitionRef: { id: search, version: 1 },
+        arguments: { area, note: '记下来' },
+      },
+    })),
+  )
+  expect(proposal(call, invoke('interact', 3))[0]).toMatchObject({
+    kind: 'world_action',
+    parameters: { definitionRef: { id: 'field:fold' } },
+  })
+  expect(proposal(call, invoke('study', 1, 'wrong', { area: 'window', note: '修改' }))[0]).toMatchObject({
+    parameters: { choice: 1 },
+  })
+  expect(proposal(call, invoke('study', 1, 'missing', {}))[0]).toMatchObject({ parameters: { choice: 1 } })
+  for (const invalid of [invoke('study', 3), invoke('interact', 2), invoke('study', 0), invoke('unknown', 1)])
+    expect(proposal(call, invalid)[0]).toMatchObject({ kind: 'invalid_tool', callId: 'original-id' })
+  expect(
+    nativeProposal([{ name: 'read_map', id: 'read', arguments: {} }], call.tools!, call.turnToolPlan),
+  ).toMatchObject({
+    ops: [{ kind: 'query', tool: 'read_map', callId: 'read' }],
+  })
+})
+
+it('orders named schemas independently of the current menu and rejects a withdrawn number in a new call', () => {
+  const menu = new ActionMenu()
+  const desk = offer(search, 'study'),
+    window = offer(search, 'study', 'window'),
+    annotate = offer('field:annotate', 'annotate')
+  const first = gatewayTurnCall(request([desk, window, annotate]), menu)
+  const next = gatewayTurnCall(request([annotate, window]), menu)
+  expect(names(first).filter(name => ['study', 'annotate'].includes(name))).toEqual(['annotate', 'study'])
+  expect(next.tools).toEqual(first.tools)
+  expect(JSON.stringify(next.tools)).not.toMatch(/desk|window|private-/)
+  expect(names(next)).not.toContain('interact')
+  expect(proposal(first, invoke('study', 1))[0]).toMatchObject({ parameters: { arguments: { area: 'desk' } } })
+  for (const invalid of [invoke('study', 1), invoke('annotate', 2), invoke('study', 3)])
+    expect(proposal(next, invalid)[0]).toMatchObject({ kind: 'invalid_tool' })
+  expect(proposal(next, invoke('study', 2))[0]).toMatchObject({ parameters: { arguments: { area: 'window' } } })
+  const limited = gatewayTurnCall({ ...request([window]), canPerform: false }, menu)
+  expect(limited.turnToolPlan).toBeUndefined()
+  expect(names(limited)).not.toContain('study')
+})
+
+it('reserves query and built-in tool names, and falls back all ambiguous or malformed aliases', () => {
+  const reserved = ['move', 'interact', 'express', 'retire_habit', 'abstain', 'submit_actions', 'read_map']
+  const rows = [
+    ...reserved.map((name, n) => offer('op:' + n, name)),
+    offer('a', 'same'),
+    offer('b', 'same'),
+    offer('v', 'versioned'),
+    offer('v', 'versioned', 'desk', 'native', 2),
+    offer('bad', 'bad name'),
+    offer('long', 'x'.repeat(65)),
+    offer('old', 'hidden', 'desk', 'interaction'),
+    offer('untitled', undefined, 'desk', 'auto'),
+    offer('field:note', undefined),
+    offer('auto', 'collect', 'desk', 'auto'),
+  ]
+  const call = gatewayTurnCall(request(rows))
+  expect(call.turnToolPlan?.routes.map(r => r.name)).toEqual(['collect', 'field_note'])
+  expect(new Set(names(call)).size).toBe(names(call).length)
+  expect(names(call)).toContain('interact')
+  expect(names(call)).not.toContain('same')
+  expect(names(call)).not.toContain('versioned')
+})
+
+it('keeps old calls, fallbacks and prior windows free of private routes', () => {
+  const { toolProjection: _hint, ...old } = offer(search, 'study')
+  const legacy = gatewayTurnCall(request([old]))
+  expect(legacy.turnToolPlan).toBeUndefined()
+  expect(legacy.actionBindings).toBeUndefined()
+  expect(names(legacy)).toContain('interact')
+  for (const mode of ['batch_single', 'legacy_single'] as const) {
+    const call = gatewayTurnCall(request([offer(search, 'study')], {}, mode), new ActionMenu())
+    expect(call.turnToolPlan).toBeUndefined()
+    expect(names(call)).not.toContain('study')
+    expect(call.messages.map(m => m.content).join('')).not.toContain('toolProjection')
+  }
+})
+
+it('uses a single native activity decision, with no extra writes, habits or queries', () => {
+  const activity = { id: 'club', revision: 3 }
+  const row = { ...offer(search, 'study'), activityBinding: { key: 'club', id: 'record', mode: 'bind' } }
+  const call = gatewayTurnCall(request([row], { activity }))
+  expect(call.turnToolPlan?.singleDecision).toBe(true)
+  expect(names(call)).toContain('study')
+  expect(names(call)).not.toContain('read_map')
+  expect(names(call)).not.toContain('retire_habit')
+  expect(proposal(call, invoke('study', 1))[0]).toMatchObject({ kind: 'world_action', callId: 'original-id' })
+  const multiple = proposal(call, invoke('study', 1, 'first'), invoke('study', 1, 'second'))
+  expect(multiple).toEqual([
+    { kind: 'invalid_tool', callId: 'first' },
+    { kind: 'invalid_tool', callId: 'second' },
+  ])
+  expect(
+    gatewayTurnCall(request([offer(search, 'study')], { activity }, 'batch_single')).toolProtocolMode,
+  ).toBeUndefined()
+})
+
+it.each([
+  ['native_multi', false, 'openai'],
+  ['native_multi', true, 'openai'],
+  ['batch_single', false, 'openai'],
+  ['legacy_single', true, 'openai'],
+  ['legacy_single', false, 'google'],
+] as const)('projects only the authorized wire fields through %s (activity=%s, %s)', async (mode, active, protocol) => {
+  const native = mode === 'native_multi'
+  const raw: string[] = []
+  const server = await startFakeProvider(protocol, (_, body) => {
+    raw.push(body)
+    if (!native) return { tool: mode === 'legacy_single' ? { decision: 'abstain' } : { abstain: true } }
+    if (raw.length > 1) return { text: 'abstain' }
+    return { calls: [{ name: 'study', args: { choice: 1, arguments: { note: '记录' } } }] }
+  })
+  onTestFinished(server.close)
+  const signal = new AbortController().signal
+  const actor = 'actor'
+  const target = fakeModels(server.endpoint, protocol).default.decision
+  const inspector = new RequestInspector()
+  inspector.configure(true)
+  const llm = await officialLlmProvider({
+    models: { default: { decision: { ...target, toolProtocolMode: mode } }, characters: {} },
+    inspector,
+    settings: { publicationCharacters: 2000, modelTimeoutSeconds: 10 },
+    onCall: () => {},
+    onRoleCall: () => {},
+  }).open(
+    {
+      cast: { characterIds: [actor], characterNames: new Map(), locationNames: new Map(), playerName: 'Player' },
+    } as never,
+    signal,
+  )
+  const row = {
+    ...offer(search, 'study'),
+    sourceBinding: 'private-source',
+    activityBinding: { id: 'private-activity' },
+  }
+  const input = request(
+    [row],
+    active
+      ? { activity: { id: 'study-club', revision: 3 }, expressionPolicy: { speech: 'none', narration: false } }
+      : {},
+    mode,
+  )
+  const invoke = async () => llm.send(actor, await llm.prepare!(actor, input, signal), input, signal)
+  const result = await invoke()
+  expect(raw[0]).not.toMatch(
+    /private-source|private-activity|private-offer|toolProjection|activityBinding|sourceBinding|offerId|turnToolPlan/,
+  )
+  const evidence = inspector.confirmedTools(actor)
+  const transmitted = JSON.parse(raw[0]!).tools as {
+    function?: { name: string }
+    functionDeclarations?: { name: string }[]
+  }[]
+  const sent = transmitted.flatMap(tool => tool.functionDeclarations?.map(d => d.name) ?? [tool.function!.name])
+  expect(evidence?.tools.map(t => t.name)).toEqual(sent)
+  expect(evidence).toMatchObject({ protocol, mode, singleDecision: active || mode === 'legacy_single' })
+  expect(JSON.stringify(evidence)).not.toMatch(/desk|private-|parameters|arguments|schema|choice|记录|调查/)
+  if (!native) {
+    expect(evidence?.tools.every(t => !t.operations)).toBe(true)
+    expect(raw[0]).toContain('private-binding-desk')
+    expect(raw[0]).toContain('targetRef')
+    expect(raw[0]).toContain('definitionRef')
+    return
+  }
+  expect(evidence?.tools.find(t => t.name === 'study')?.operations).toEqual([{ id: search, version: 1 }])
+  expect(raw[0]).not.toContain('private-binding')
+  expect(result).toMatchObject({
+    ops: [
+      {
+        kind: 'world_action',
+        actionType: 'interact',
+        callId: 'call_0',
+        parameters: { definitionRef: { id: search }, arguments: { area: 'desk', note: '记录' } },
+      },
+    ],
+  })
+  const receipt = { status: 'accepted', kind: 'world_action' }
+  completeTurnTools(signal, [receipt])
+  await invoke()
+  expect(inspector.confirmedTools(actor)?.recordId).not.toBe(evidence?.recordId)
+  const tool = JSON.parse(raw[1]!).messages.find((m: { role: string }) => m.role === 'tool')
+  expect(tool.tool_call_id).toBe('call_0')
+  expect(JSON.parse(tool.content)).toEqual(active ? { ...receipt, callId: 'call_0' } : receipt)
+  expect(receipt).not.toHaveProperty('callId')
+  // Withdraw the entire projected tool set, including its menu. Returning should allocate a fresh number.
+  await llm.prepare!(actor, request([]), signal)
+  const restored = (await llm.prepare!(actor, input, signal)) as ChatCall
+  expect(restored.turnToolPlan?.routes).toEqual([{ name: 'study', choices: [2] }])
+  expect(names(restored)).not.toContain('retire_habit')
+  expect(
+    proposal(restored, { id: 'expired', name: 'study', arguments: { choice: 1, arguments: { note: '记录' } } })[0],
+  ).toEqual({ kind: 'invalid_tool', callId: 'expired' })
+})
+
+it('keeps authored argument keys intact when removing internal fields on an unnumbered fallback', () => {
+  const row = {
+    ...offer(search, 'study'),
+    sourceBinding: 'private-source',
+    arguments: { offerId: 'authored', sourceBinding: 'authored' },
+  }
+  const call = gatewayTurnCall(request([row], { activity: { id: 'game' } }, 'batch_single'))
+  const options = JSON.parse(call.messages[1]!.content).context.affordances[1].interactions
+  expect(options[0]).not.toHaveProperty('sourceBinding')
+  expect(options[0].arguments).toEqual(row.arguments)
+})
+
+it.each(['openai', 'google', 'anthropic', 'openai-responses'] as const)(
+  'confirms only metadata from the final %s protocol tools',
+  async protocol => {
+    const inspector = new RequestInspector()
+    inspector.configure(true)
+    const server = await startFakeProvider(protocol, () => ({ text: 'abstain' }))
+    onTestFinished(server.close)
+    const target = fakeModels(server.endpoint, protocol).default.decision
+    const provider = createChatProvider({ ...target, endpoint: new URL(target.endpoint), inspector })
+    const requestCall = gatewayTurnCall(
+      request([
+        offer(search, 'study'),
+        offer(search, 'study', 'window'),
+        offer('paper:fold', 'unused', 'corner', 'interaction'),
+        offer('activity:choose-private', 'ignore', 'private', 'interaction'),
+      ]),
+    )
+    const inspection = { characterId: 'actor', continuation: false, asOfWorldSeq: 9, sources: [] }
+    await provider.decide({ ...requestCall, inspection }, new AbortController().signal)
+    const transmitted = server.calls[0]!.body.tools as {
+      name?: string
+      function?: { name: string }
+      functionDeclarations?: { name: string }[]
+    }[]
+    const names = transmitted.flatMap(t => t.functionDeclarations?.map(d => d.name) ?? [t.function?.name ?? t.name])
+    const record = inspector.confirmedTools('actor')
+    expect(record?.tools.map(t => t.name)).toEqual(names)
+    expect(record).toMatchObject({ asOfWorldSeq: 9, protocol, mode: 'native_multi', singleDecision: false })
+    expect(record?.tools.find(t => t.name === 'study')).toEqual({
+      name: 'study',
+      operations: [{ id: search, version: 1 }],
+    })
+    expect(record?.tools.find(t => t.name === 'interact')).toEqual({
+      name: 'interact',
+      operations: [{ id: 'paper:fold', version: 1 }],
+    })
+    expect(JSON.stringify(record)).not.toMatch(/private|window|desk|arguments|choice|schema|corner|note|查看/)
+  },
+)

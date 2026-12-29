@@ -3,7 +3,7 @@ import { computed, ref, shallowRef, onMounted, nextTick } from 'vue'
 import type { LensScenario, LensScenarioStep, LensScenarioExpect } from '../../../host/src/simulation/scenario.ts'
 import type { LensNpcPlan } from '../../../host/src/simulation/simulation.ts'
 import type { exportTests } from '../../../host/src/editor/tests.ts'
-import { configObject } from '@perspectra/world-pack/editor-config'
+import ScenarioArguments from './ScenarioArguments.vue'
 import { editorRequest } from './editor-api.ts'
 import {
   outcomes,
@@ -17,6 +17,9 @@ import {
 import { assertionTarget, describeAssertion, namedOptions, type TestAssertion } from './workbench-model.ts'
 import StudioSplitter from './StudioSplitter.vue'
 import ScenarioAssertions from './ScenarioAssertions.vue'
+import ScenarioStatus from './ScenarioStatus.vue'
+import { editStartStatus, toggleSkip } from './scenario-status.ts'
+import type { WorldJsonValue } from '@perspectra/sdk/contracts'
 
 const props = defineProps<{ report: TestReport | undefined; stale: boolean; testing: boolean }>()
 const emit = defineEmits<{ run: [id?: string]; preview: []; changed: []; notice: [message: string] }>()
@@ -34,21 +37,6 @@ const raw = ref(''),
   error = ref(''),
   working = ref(false)
 const step = computed(() => source.value?.steps[index.value])
-const operation = computed(() => {
-  const current = step.value
-  if (current && 'interact' in current) return c.value?.interactionParameters.find(op => op.id === current.interact)
-})
-const parameters = computed(() => {
-  const schema = operation.value?.schema
-  if (!schema) return []
-  return Object.entries(schema.properties ?? {}).map(([key, field]) => {
-    const { title } = configObject(field)
-    return {
-      name: typeof title === 'string' && title ? title + '（' + key + '）' : key,
-      required: schema.required?.includes(key),
-    }
-  })
-})
 const pretty = (value: unknown) => JSON.stringify(value, null, 2)
 const dirty = computed(
   () =>
@@ -190,25 +178,18 @@ function setScene(key: string, value: string) {
   if (!value) delete scenes[key]
   change({ ...source.value!, start: { ...source.value!.start, scenes } })
 }
-const startKey = ref(''),
-  startValue = ref('')
-function startStatus(key: string, remove = false) {
-  const values = { ...source.value!.start?.status?.public }
-  if (remove) delete values[key]
-  else {
-    try {
-      values[key] = JSON.parse(startValue.value)
-    } catch {
-      error.value = '请填写有效 JSON 值，文本需带双引号'
-      return
-    }
-  }
-  error.value = ''
-  change({
-    ...source.value!,
-    start: { ...source.value!.start, status: { ...source.value!.start?.status, public: values } },
-  })
+function startStatus(actor: string, key: string, value?: WorldJsonValue) {
+  change({ ...source.value!, start: editStartStatus(source.value!.start, actor, key, value) })
 }
+function skip(key: string, event: Event) {
+  change({ ...source.value!, start: toggleSkip(source.value!.start, key, (event.target as HTMLInputElement).checked) })
+}
+const skipOptions = computed(() => {
+  const activities = new Map(c.value?.activities.map(a => [a.key, a.title]))
+  for (const key of source.value?.start?.skipAutoStart ?? [])
+    if (!activities.has(key)) activities.set(key, '未找到活动')
+  return [...activities].map(([key, title]) => ({ key, title }))
+})
 function updatePlan(i: number, plan?: LensNpcPlan) {
   const plans = queue.value.slice()
   plans.splice(i, 1, ...(plan ? [plan] : []))
@@ -409,18 +390,19 @@ defineExpose({ dirty, flush, locate, scenario: source })
                   <option v-for="s in sceneOptions" :key="s.id" :value="s.id" :title="s.id">{{ s.label }}</option>
                 </select></label
               >
-              <h3>公共变量覆盖</h3>
-              <div class="line" v-for="(v, k) in source.start?.status?.public" :key="k">
-                {{ k }} = {{ JSON.stringify(v) }}<button @click="startStatus(String(k), true)">移除</button>
-              </div>
-              <datalist id="scenario-public"><option v-for="k in c.publicKeys" :key="k" :value="k" /></datalist>
-              <div class="line">
-                <input v-model="startKey" list="scenario-public" placeholder="变量键" /><input
-                  v-model="startValue"
-                  placeholder="JSON 值"
-                /><button :disabled="!startKey.trim()" @click="startStatus(startKey)">写入</button>
-              </div>
-              <p>角色状态与跳过自动启动可在原始 JSON 中设置。</p>
+              <h3>起点状态覆盖</h3>
+              <ScenarioStatus :key="id" mode="起点" :start="source.start" :candidates="c" @write="startStatus" />
+              <h3>跳过自动启动</h3>
+              <p v-if="!skipOptions.length">尚无可选活动。</p>
+              <p v-else>仅在本用例中跳过勾选活动的自动启动，仍可手动开始。</p>
+              <label v-for="a in skipOptions" :key="a.key" class="skip">
+                <input
+                  type="checkbox"
+                  :checked="source.start?.skipAutoStart?.includes(a.key)"
+                  @change="skip(a.key, $event)"
+                />
+                {{ a.title }} · {{ a.key }}
+              </label>
             </div>
             <div v-else class="settings">
               <label
@@ -439,36 +421,46 @@ defineExpose({ dirty, flush, locate, scenario: source })
                   <option value="interact">行动 · 交互</option></select
                 ><button :disabled="!actor" @click="addPlan">追加计划</button>
               </div>
-              <div class="line" v-for="(plan, i) in queue" :key="i">
-                {{ i + 1 }}
-                <span v-if="plan.kind === 'abstain'">沉默</span>
-                <input
-                  v-else-if="plan.kind === 'say'"
-                  placeholder="台词"
-                  :value="plan.text"
-                  @input="updatePlan(i, { ...plan, text: input($event) })"
+              <template v-for="(plan, i) in queue" :key="i">
+                <div class="line">
+                  {{ i + 1 }}
+                  <span v-if="plan.kind === 'abstain'">沉默</span>
+                  <input
+                    v-else-if="plan.kind === 'say'"
+                    placeholder="台词"
+                    :value="plan.text"
+                    @input="updatePlan(i, { ...plan, text: input($event) })"
+                  />
+                  <input
+                    v-else-if="'move' in plan"
+                    list="scenario-places"
+                    placeholder="移动地点"
+                    :value="plan.move"
+                    @input="updatePlan(i, { ...plan, move: input($event) })"
+                  />
+                  <template v-else-if="'interact' in plan"
+                    ><input
+                      list="scenario-operations"
+                      placeholder="交互"
+                      :value="plan.interact"
+                      @input="updatePlan(i, { ...plan, interact: input($event) })" /><input
+                      list="scenario-targets"
+                      placeholder="可选目标"
+                      :value="plan.target"
+                      @input="updatePlan(i, { ...plan, target: input($event) || undefined } as LensNpcPlan)"
+                  /></template>
+                  <span v-else>原始行动 · {{ plan.action.actionType }}</span>
+                  <button @click="updatePlan(i)">移除</button>
+                </div>
+                <ScenarioArguments
+                  v-if="'interact' in plan"
+                  :key="actor + '/' + plan.interact"
+                  :action="plan"
+                  :candidates="c"
+                  @change="updatePlan(i, { ...plan, arguments: $event } as LensNpcPlan)"
+                  @raw="switchTab('原始 JSON')"
                 />
-                <input
-                  v-else-if="'move' in plan"
-                  list="scenario-places"
-                  placeholder="移动地点"
-                  :value="plan.move"
-                  @input="updatePlan(i, { ...plan, move: input($event) })"
-                />
-                <template v-else-if="'interact' in plan"
-                  ><input
-                    list="scenario-operations"
-                    placeholder="交互"
-                    :value="plan.interact"
-                    @input="updatePlan(i, { ...plan, interact: input($event) })" /><input
-                    list="scenario-targets"
-                    placeholder="可选目标"
-                    :value="plan.target"
-                    @input="updatePlan(i, { ...plan, target: input($event) || undefined } as LensNpcPlan)"
-                /></template>
-                <span v-else>原始行动 · {{ plan.action.actionType }}</span>
-                <button @click="updatePlan(i)">移除</button>
-              </div>
+              </template>
             </div>
           </template>
         </section>
@@ -507,31 +499,13 @@ defineExpose({ dirty, flush, locate, scenario: source })
                   placeholder="可选"
                   @input="edit({ target: input($event) || undefined } as Partial<LensScenarioStep>)"
               /></label>
-              <details v-if="operation" class="parameters" open>
-                <summary>交互参数 · {{ operation.label }}</summary>
-                <p v-for="field in parameters" :key="field.name">
-                  {{ field.name }} · {{ field.required ? '必填' : '选填' }}
-                </p>
-                <p
-                  v-if="
-                    !parameters.length &&
-                    operation.schema.additionalProperties === false &&
-                    !operation.schema.patternProperties
-                  "
-                >
-                  此操作没有需要填写的参数。
-                </p>
-                <p v-else>
-                  运行时会带入可用操作的预设值。要补充参数，可在原始 JSON 的第
-                  {{ index + 1 }} 步填写参数对象（<code>arguments</code>）。
-                </p>
-                <pre v-if="step.arguments">当前参数 {{ pretty(step.arguments) }}</pre>
-                <details>
-                  <summary>查看完整参数声明</summary>
-                  <pre>{{ pretty(operation.schema) }}</pre>
-                </details>
-                <button type="button" @click="switchTab('原始 JSON')">打开原始 JSON</button>
-              </details>
+              <ScenarioArguments
+                :key="step.interact"
+                :action="step"
+                :candidates="c"
+                @change="edit({ arguments: $event } as Partial<LensScenarioStep>)"
+                @raw="switchTab('原始 JSON')"
+              />
             </template>
             <template v-else-if="'activity' in step">
               <label
@@ -551,6 +525,14 @@ defineExpose({ dirty, flush, locate, scenario: source })
                   :value="op"
                 />
               </datalist>
+              <ScenarioArguments
+                v-if="step.operation !== 'start' || step.parameters"
+                :key="step.activity + '/' + step.operation"
+                :action="step"
+                :candidates="c"
+                @change="edit({ parameters: $event } as Partial<LensScenarioStep>)"
+                @raw="switchTab('原始 JSON')"
+              />
             </template>
             <p v-else>{{ stepLabel(step) }}</p>
             <p v-if="step.expect?.started && !('activity' in step && step.operation === 'start')">
@@ -748,11 +730,10 @@ h3 {
   align-items: center;
   margin: 6px;
 }
-.parameters pre {
-  max-height: 14rem;
-  overflow: auto;
-  white-space: pre-wrap;
-  font-family: var(--work-mono);
+.settings label.skip {
+  display: flex;
+  gap: 8px;
+  align-items: center;
 }
 .raw {
   height: calc(100% - 32px);

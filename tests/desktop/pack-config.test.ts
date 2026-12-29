@@ -314,11 +314,11 @@ it.each(['read', 'save'])(
     desired.characters['character:player'].attack = 71
     concurrent.characters['character:player'].attack = 72
     const other = JSON.stringify(concurrent)
-    const resolve = validation.packValidationCatalog
-    const seam = vi.spyOn(validation, 'packValidationCatalog').mockImplementationOnce(async (...args) => {
-      const catalog = await resolve(...args)
+    const resolve = validation.resolvePackPlugins
+    const seam = vi.spyOn(validation, 'resolvePackPlugins').mockImplementationOnce(async (...args) => {
+      const selection = await resolve(...args)
       writeFileSync(path, other)
-      return catalog
+      return selection
     })
     try {
       const pending =

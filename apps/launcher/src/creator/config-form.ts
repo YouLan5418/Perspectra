@@ -6,6 +6,9 @@ import type {
   FormKind,
 } from '@perspectra/world-pack/editor-config'
 import { configObject } from '@perspectra/world-pack/editor-config'
+export function configPointer(path: readonly string[]) {
+  return path.map(k => '/' + k.replaceAll('~', '~0').replaceAll('/', '~1')).join('')
+}
 const labels: Record<string, string> = {
   plugin: '玩法声明',
   id: '标识',
@@ -140,6 +143,7 @@ export const formNames = {
   plugin: '玩法配置',
   rpg: 'RPG',
   trpg: '跑团',
+  cards: '牌桌',
   communication: '通讯录',
   autonomy: '自主机会',
   stage: '舞台',
@@ -148,6 +152,9 @@ export const formNames = {
   portrayal: '人物设定',
   cognition: '初始认知',
   memory: '记忆设置',
+  presentation: '表现语言',
+  manifestation: '外显表现',
+  reaction: '旧版反应策略',
 }
 const setupLabels: Record<string, string> = {
   roundQueueLimit: '每轮队列上限',
@@ -380,77 +387,122 @@ export function fieldTitle(mode: FormKind, records: ConfigRecords, path: string[
 
 /** Render only shapes this form can round-trip. The complete JSON editor remains available for other schemas. */
 export function pluginFormSupported(schema: unknown, value?: unknown): boolean {
-  function supports(raw: unknown, current: unknown, root = false): boolean {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  return pluginFormProblem(schema, value) === undefined
+}
+
+/** Explain the first shape the form cannot preserve. This is not a schema validator. */
+export function pluginFormProblem(schema: unknown, value?: unknown): string | undefined {
+  const composites = [
+    'oneOf',
+    'anyOf',
+    'allOf',
+    '$ref',
+    'if',
+    'then',
+    'else',
+    'not',
+    'patternProperties',
+    'prefixItems',
+  ]
+  const primitive = (v: unknown) => ['number', 'string', 'boolean'].includes(typeof v)
+  function inspect(raw: unknown, current: unknown, path: string[]): string | undefined {
+    const root = !path.length
+    const problem = (reason: string) => (configPointer(path) || '配置根节点') + ' · ' + reason
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return problem('缺少独立的字段声明')
+    // Browsers normalize both CR and CRLF to LF in textarea.value.
+    if (typeof current === 'string' && current.includes('\r')) return problem('文本含回车符，已在 JSON 中原样保留')
     const field = raw as ConfigField
-    if (
-      [
-        'oneOf',
-        'anyOf',
-        'allOf',
-        '$ref',
-        'if',
-        'then',
-        'else',
-        'not',
-        'patternProperties',
-        'prefixItems',
-        'dependencies',
-      ].some(k => Object.hasOwn(raw, k))
-    )
-      return false
-    if (root && field.type !== 'object') return false
-    if (field.title !== undefined && typeof field.title !== 'string') return false
-    if ((field.type === 'object' || field.type === 'array') && (field.const !== undefined || field.enum)) return false
-    const primitive = (v: unknown) => ['number', 'string', 'boolean'].includes(typeof v)
-    if (field.const !== undefined) return primitive(field.const) && (current === undefined || current === field.const)
+    const complex = composites.find(k => Object.hasOwn(raw, k))
+    if (complex) return problem('需要按 ' + complex + ' 选择或组合声明')
+    if (root && field.type !== 'object') return problem('表单需要对象作为根节点')
+    if (field.title !== undefined && typeof field.title !== 'string') return problem('字段标题不是文本')
+    if ((field.type === 'object' || field.type === 'array') && (field.const !== undefined || field.enum))
+      return problem('复合常量或枚举')
+    if (field.const !== undefined)
+      return primitive(field.const) && (current === undefined || current === field.const)
+        ? undefined
+        : problem('当前值无法作为简单常量显示')
     if (field.enum) {
-      return (
-        Array.isArray(field.enum) &&
-        field.enum.length > 0 &&
-        field.enum.every(primitive) &&
-        new Set(field.enum.map(String)).size === field.enum.length &&
-        (current === undefined || field.enum.some(v => v === current))
+      if (
+        !Array.isArray(field.enum) ||
+        !field.enum.length ||
+        !field.enum.every(primitive) ||
+        new Set(field.enum.map(String)).size !== field.enum.length
       )
+        return problem('枚举含复合值或无法区分的选项')
+      return current === undefined || field.enum.some(v => v === current) ? undefined : problem('当前值不在枚举选项中')
     }
     if (field.type === 'object') {
-      if (current !== undefined && configObject(current) !== current) return false
-      const row = configObject(current)
-      const props = field.properties ?? {}
-      const dict = field.additionalProperties
-      if (!Object.keys(props).length && (root || typeof dict !== 'object')) return false
-      if (configObject(props) !== props) return false
+      if (current !== undefined && configObject(current) !== current) return problem('当前值不是对象')
+      const row = configObject(current),
+        props = field.properties ?? {},
+        dict = field.additionalProperties
+      if (configObject(props) !== props) return problem('属性声明不是对象')
+      if (!Object.keys(props).length && (root || !dict || typeof dict !== 'object'))
+        return problem('没有可按名称编辑的属性')
+      // Property dependencies project directly. Schema dependencies can change the entire shape.
+      if (
+        field.dependencies !== undefined &&
+        (configObject(field.dependencies) !== field.dependencies ||
+          Object.entries(field.dependencies).some(
+            ([trigger, keys]) =>
+              !Object.hasOwn(props, trigger) ||
+              !Array.isArray(keys) ||
+              keys.some(k => typeof k !== 'string' || !Object.hasOwn(props, k)),
+          ))
+      )
+        return problem('dependencies 包含条件结构或未声明的属性')
       if (
         field.required !== undefined &&
         (!Array.isArray(field.required) || field.required.some(k => typeof k !== 'string' || !Object.hasOwn(props, k)))
       )
-        return false
-      if (!Object.entries(props).every(([k, child]) => supports(child, Object.hasOwn(row, k) ? row[k] : undefined)))
-        return false
-      if (dict && typeof dict === 'object') {
-        if (root || !supports(dict, undefined)) return false
-        return Object.entries(row).every(([k, v]) => Object.hasOwn(props, k) || supports(dict, v))
+        return problem('required 引用了未声明的属性')
+      for (const [k, child] of Object.entries(props)) {
+        const issue = inspect(child, Object.hasOwn(row, k) ? row[k] : undefined, [...path, k])
+        if (issue) return issue
       }
-      return true
+      if (dict && typeof dict === 'object') {
+        if (root) return problem('根节点包含动态命名的属性')
+        const issue = inspect(dict, undefined, [...path, '*'])
+        if (issue) return issue
+        for (const [k, v] of Object.entries(row))
+          if (!Object.hasOwn(props, k)) {
+            const entry = inspect(dict, v, [...path, k])
+            if (entry) return entry
+          }
+      }
+      return
     }
     if (field.type === 'array') {
-      return (
-        supports(field.items, undefined) &&
-        (current === undefined || (Array.isArray(current) && current.every(v => supports(field.items, v))))
-      )
+      const issue = inspect(field.items, undefined, [...path, '*'])
+      if (issue || current === undefined) return issue
+      if (!Array.isArray(current)) return problem('当前值不是列表')
+      for (const [index, v] of current.entries()) {
+        const item = inspect(field.items, v, [...path, String(index)])
+        if (item) return item
+      }
+      return
     }
-    if (field.type === 'null') return current === undefined || current === null
-    if (!field.type || !['string', 'number', 'integer', 'boolean'].includes(field.type)) return false
-    // Keep the number input mounted while the author clears it to enter a replacement.
+    if (field.type === 'null') return current === undefined || current === null ? undefined : problem('当前值不是 null')
+    if (!field.type || !['string', 'number', 'integer', 'boolean'].includes(field.type))
+      return problem('类型不明确或存在多种可选类型')
+    if (current === undefined) return
+    // Let the author clear the number input while entering a replacement.
     if (field.type === 'integer' || field.type === 'number')
-      return current === undefined || current === '' || typeof current === 'number'
-    return current === undefined || typeof current === field.type
+      return current === '' || typeof current === 'number' ? undefined : problem('当前值不是数字')
+    return typeof current === field.type ? undefined : problem('当前值与 ' + field.type + ' 类型不符')
   }
-  return supports(schema, value, true)
+  return inspect(schema, value, [])
 }
 
+export function dependencyKeys(schema: ConfigField, key: string) {
+  return Object.entries(schema.dependencies ?? {})
+    .filter(([, keys]) => Array.isArray(keys) && keys.includes(key))
+    .map(([trigger]) => trigger)
+}
 export function fieldRequired(schema: ConfigField, row: ConfigObject, key: string) {
-  if (schema.required?.includes(key)) return true
+  if (schema.required?.includes(key) || dependencyKeys(schema, key).some(trigger => Object.hasOwn(row, trigger)))
+    return true
   return (
     !!schema.properties?.[key]?.requiredForActionTriggers &&
     Array.isArray(row.triggers) &&
@@ -465,6 +517,49 @@ export function withRequiredDefaults(schema: ConfigField, row: ConfigObject): Co
       return { ...row, [key]: newField(child) }
   }
   return row
+}
+
+/** Straight descriptions of the schema. Only the actual validator accepts or rejects input. */
+export function fieldHelp(field: ConfigField) {
+  const details: string[] = []
+  const types: Record<string, string> = {
+    integer: '整数',
+    number: '数值',
+    string: '文本',
+    boolean: '是 / 否',
+    array: '列表',
+    object: '对象',
+    null: '空值',
+  }
+  if (field.type && Object.hasOwn(types, field.type)) details.push(types[field.type]!)
+  if (field.minimum !== undefined) details.push('最小值 ' + field.minimum)
+  if (field.maximum !== undefined) details.push('最大值 ' + field.maximum)
+  if (field.exclusiveMinimum !== undefined) details.push('大于 ' + field.exclusiveMinimum)
+  if (field.exclusiveMaximum !== undefined) details.push('小于 ' + field.exclusiveMaximum)
+  if (field.multipleOf !== undefined) details.push('须为 ' + field.multipleOf + ' 的倍数')
+  if (field.minLength !== undefined) details.push('至少 ' + field.minLength + ' 个字符')
+  if (field.maxLength !== undefined) details.push('最多 ' + field.maxLength + ' 个字符')
+  if (field.minProperties !== undefined) details.push('至少 ' + field.minProperties + ' 个属性')
+  if (field.maxProperties !== undefined) details.push('最多 ' + field.maxProperties + ' 个属性')
+  if (field.pattern) details.push('格式 ' + field.pattern)
+  if (field.default !== undefined) {
+    const value = JSON.stringify(field.default)
+    details.push('默认值 ' + (value.length > 80 ? value.slice(0, 80) + '…' : value))
+  }
+  return details.join(' · ')
+}
+export function issuePath(pointer: string) {
+  return pointer.startsWith('/')
+    ? pointer
+        .slice(1)
+        .split('/')
+        .map(key => key.replaceAll('~1', '/').replaceAll('~0', '~'))
+    : []
+}
+export function issueFor(records: ConfigRecords, path: readonly string[]) {
+  if (!records.issues?.length) return
+  const pointer = configPointer(path)
+  return records.issues.find(issue => issue.path === pointer)
 }
 
 export const freeTypes = {

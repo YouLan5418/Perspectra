@@ -5,7 +5,7 @@ import type { RuntimeCapability } from '../../../host/src/runtime/creator-capabi
 const props = defineProps<{ entries: RuntimeCapability[] }>()
 const labels = {
   service: '宿主服务',
-  tool: '决策工具',
+  tool: '协议工具与查询',
   external: '外部能力',
   plugin: '玩法插件',
   module: '状态模块',
@@ -21,17 +21,27 @@ const labels = {
 } satisfies Record<RuntimeCapability['kind'], string>
 const kind = ref('')
 const search = ref('')
+function stateReference(entry: RuntimeCapability) {
+  const ref = entry.stateRef
+  return ref ? ref.id + '@' + ref.version : ''
+}
 const filtered = computed(() => {
   const query = search.value.trim().toLowerCase()
   return props.entries.filter(
     entry =>
       (!kind.value || kind.value === entry.kind) &&
-      [entry.title, entry.id, ...(entry.providers ?? []).map(p => p.id)].some(s => s.toLowerCase().includes(query)),
+      [entry.title, entry.id, stateReference(entry), ...(entry.providers ?? []).map(p => p.id)].some(s =>
+        s.toLowerCase().includes(query),
+      ),
   )
 })
 function detail(entry: RuntimeCapability) {
   if (entry.kind === 'activity') return entry.running ? '进行中' : '未进行'
-  if (entry.kind === 'operation') return entry.offeredToPlayer ? '玩家候选' : '未列入候选'
+  if (entry.kind === 'operation') {
+    if (!entry.operationVersions) return entry.offeredToPlayer ? '玩家候选' : '未列入候选'
+    const available = entry.offeredVersions?.length ? '玩家候选 v' + entry.offeredVersions.join('、v') : '未列入候选'
+    return '装配 v' + entry.operationVersions.join('、v') + ' · ' + available
+  }
   if (entry.owner) return entry.owner === 'character' ? '角色状态' : '公共状态'
   if (entry.providers?.length) return entry.providers.map(p => p.id + ' · ' + p.version).join('、')
   if (entry.version) return '版本 ' + entry.version
@@ -41,7 +51,9 @@ function detail(entry: RuntimeCapability) {
 <template>
   <details>
     <summary>运行能力（{{ entries.length }}）</summary>
-    <p class="cr-muted">只读查看本次装配的能力和最近一次玩家候选。实际调用权限由角色和当前规则决定。</p>
+    <p class="cr-muted">
+      这里列出本次装配的能力和最近一次玩家候选。要核对发给模型的工具，请选择角色并打开「授权观察」中的「操作与模型工具」。
+    </p>
     <div class="filters">
       <select v-model="kind" class="cr-input" aria-label="按运行能力类别筛选">
         <option value="">全部类别</option>
@@ -69,7 +81,10 @@ function detail(entry: RuntimeCapability) {
           <td>
             {{ entry.title }}<small class="cr-mono cr-muted">{{ entry.id }}</small>
           </td>
-          <td>{{ detail(entry) }}</td>
+          <td>
+            {{ detail(entry) }}
+            <small v-if="entry.stateRef" class="cr-mono" title="状态引用">{{ stateReference(entry) }}</small>
+          </td>
         </tr>
       </tbody>
     </table>

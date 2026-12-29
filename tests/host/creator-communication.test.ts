@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, afterEach, it, expect } from 'vitest'
 import { communicationBook, saveCommunication } from '../../apps/host/src/editor/communication.ts'
+import { modeReferences } from '../../apps/host/src/editor/mode-source.ts'
 import { modeCandidates } from '../../apps/host/src/editor/trpg.ts'
 import { EditConflict } from '../../apps/host/src/editor/project.ts'
 import { exportProject } from '../../apps/host/src/editor/export.ts'
@@ -37,6 +38,8 @@ it('starts a new directory with no implied contacts and rejects stale, duplicate
     medium: '电台',
     contacts: { [mate]: [player] },
   })
+  expect(modeReferences(root, 'character', player)).toMatchObject([{ section: 'communication', id: mate }])
+  expect(modeReferences(root, 'character', mate)).toMatchObject([{ section: 'communication', id: mate }])
   await expect(save(b.config)).rejects.toBeInstanceOf(EditConflict)
 })
 it('edits a declared custom file and delivers a cross-scene message only to its participants in an exported world', async () => {

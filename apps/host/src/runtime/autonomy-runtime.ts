@@ -2,6 +2,9 @@ import {
   ACTIVITY_MANAGEMENT_OPERATIONS,
   activityOperationId,
   hashWorldJson,
+  readState,
+  type KnownStatus,
+  type StatusChange,
   statusOperationId,
   worldAddressKey,
   type AutonomousRole,
@@ -17,7 +20,12 @@ import {
   type ActionAffordance,
   type RulebookResolver,
 } from '@perspectra/core/kernel'
-import { autonomousActionAllowed, validateAutonomyRoles } from '../gameplay/autonomy-state.ts'
+import {
+  autonomousActionAllowed,
+  autonomyPermissionParameters,
+  validateAutonomyRoles,
+} from '../gameplay/autonomy-state.ts'
+import { StatusWindow } from '../gameplay/status-window.ts'
 import { statusData } from '../gameplay/status-state.ts'
 import type { WorldStore } from '@perspectra/core/store'
 import {
@@ -37,6 +45,9 @@ function object(value: unknown): WorldJsonObject {
 export class AutonomyRuntime {
   readonly roles: readonly AutonomousRole[]
   readonly #definitionTypes = new Set<string>()
+  readonly #statusKeys = new Set<string>()
+  readonly #statusWindow = new StatusWindow(this.#statusKeys)
+  readonly #registered: ReadonlySet<string>
   #history:
     | {
         store: WorldStore
@@ -53,16 +64,18 @@ export class AutonomyRuntime {
     playerId: string,
   ) {
     this.roles = validateAutonomyRoles(mechanism.roles, source, playerId)
+    this.#registered = new Set(source.definitionIds.filter(id => id.startsWith('activity:')))
     for (const role of this.roles)
       for (const trigger of role.triggers)
-        if ('definitionId' in trigger && trigger.definitionId !== undefined)
+        if ('statusKey' in trigger) this.#statusKeys.add(trigger.statusKey)
+        else if ('definitionId' in trigger && trigger.definitionId !== undefined)
           this.#definitionTypes.add(trigger.actionType)
   }
   get instruction() {
     return this.mechanism.instruction
   }
   get hasStatusTriggers() {
-    return this.roles.some(role => role.triggers.some(trigger => 'statusKey' in trigger))
+    return this.#statusKeys.size > 0
   }
   /** Match committed changes, and authorize both sides independently from each role's known view. */
   dueForStatus(
@@ -71,27 +84,71 @@ export class AutonomyRuntime {
     afterSeq: number,
     status: Pick<StatusRuntime, 'known'>,
   ): AutonomousRole[] {
-    const events = store.readEvents(address)
+    if (!this.#statusKeys.size) return []
+    // Most turns do not touch a subscribed key. Inspect just the committed suffix before loading
+    // any actor facts. Pin both reads to the same head, including when replaying an inherited branch.
+    const through = store.head(address).headSeq
+    if (afterSeq >= through) return []
+    const updates = store.readEventsRange(address, afterSeq, through, ['status.updated'])
+    if (
+      !updates.some(event => {
+        const data = statusData(event)
+        return data.source.kind !== 'initial' && data.changes.some(change => this.#statusKeys.has(change.key))
+      })
+    )
+      return []
+    const history = store.readEventPrefix(address, through)
     const roles = this.roles.filter(
       role =>
         role.triggers.some(trigger => 'statusKey' in trigger) &&
-        currentCharacterLifecycle(events, role.characterId) === 'active' &&
-        role.locationIds.includes(currentLocation(events, role.characterId) ?? ''),
+        currentCharacterLifecycle(history, role.characterId) === 'active' &&
+        role.locationIds.includes(currentLocation(history, role.characterId) ?? ''),
     )
     if (!roles.length) return []
+    const events = this.#statusWindow.read(history, address, afterSeq)
     const keys = new Set(
       roles.flatMap(role => role.triggers.flatMap(trigger => ('statusKey' in trigger ? [trigger.statusKey] : []))),
     )
     const statusTransitions: AutonomyStatusTransition[] = []
     const previousValues = new Map<string, WorldJsonValue>()
+    const finalChanges = new Map<string, StatusChange>()
     const equals = (a: WorldJsonValue, b: WorldJsonValue) =>
       hashWorldJson('autonomy-status', a) === hashWorldJson('autonomy-status', b)
+    // A status event can change many keys. Project each requested boundary once per observer,
+    // never across observers, events, branches or decisions. Keep actor evidence separate from previousValues.
+    const addressOf = (holderId: string | null, key: string) => JSON.stringify([holderId, key])
+    const viewAt = (end: number) => {
+      let prefix: readonly StoredWorldEvent[] | undefined
+      const observers = new Map<string, Map<string, KnownStatus>>()
+      return (id: string, holderId: string | null, key: string) => {
+        let view = observers.get(id)
+        if (!view) {
+          prefix ??= end === events.length ? events : events.slice(0, end)
+          view = new Map()
+          for (const entry of status.known(prefix, id)) {
+            if (keys.has(entry.key) && (entry.holderId === null || entry.holderId === id))
+              view.set(addressOf(entry.holderId, entry.key), entry)
+          }
+          observers.set(id, view)
+        }
+        const entry = view.get(addressOf(holderId, key))
+        if (!entry) return undefined
+        return holderId === null
+          ? readState({ scope: 'world', key, known: [entry] })
+          : readState({ scope: 'character', holderId, key, known: [entry] })
+      }
+    }
     for (const [index, event] of events.entries()) {
       if (event.eventType !== 'status.updated') continue
       const data = statusData(event)
-      for (const change of data.changes) {
-        if (!keys.has(change.key)) continue
-        const slot = JSON.stringify([change.holderId, change.key])
+      let before: ReturnType<typeof viewAt> | undefined
+      let after: ReturnType<typeof viewAt> | undefined
+      // Legacy results can write one slot several times. Only the final value is observable
+      // at this event boundary. Keep separate events in the same round distinct.
+      finalChanges.clear()
+      for (const change of data.changes)
+        if (keys.has(change.key)) finalChanges.set(addressOf(change.holderId, change.key), change)
+      for (const [slot, change] of finalChanges) {
         const previous = previousValues.get(slot)
         previousValues.set(slot, change.value)
         if (
@@ -111,17 +168,17 @@ export class AutonomyRuntime {
               (trigger.from === undefined || (previous !== undefined && equals(trigger.from, previous))),
           )
           if (!triggers.length) continue
-          const matchesKey = (entry: { holderId: string | null; key: string; current: boolean }) =>
-            entry.holderId === change.holderId && entry.key === change.key && entry.current
-          const to = status.known(events.slice(0, index + 1), id).find(matchesKey)
-          if (!to || !equals(to.value, change.value)) continue
-          const from = status.known(events.slice(0, index), id).find(matchesKey)
+          after ??= viewAt(index + 1)
+          const to = after(id, change.holderId, change.key)
+          if (to === undefined || !equals(to, change.value)) continue
+          before ??= viewAt(index)
+          const from = before(id, change.holderId, change.key)
           const transition: AutonomyStatusTransition = {
             characterId: id,
             seq: event.seq,
             statusKey: change.key,
-            ...(from && previous !== undefined && equals(from.value, previous) ? { from: from.value } : {}),
-            to: to.value,
+            ...(from !== undefined && previous !== undefined && equals(from, previous) ? { from } : {}),
+            to,
           }
           if (!triggers.some(trigger => 'statusKey' in trigger && matchesAutonomyStatus(trigger, transition))) continue
           statusTransitions.push(transition)
@@ -206,12 +263,17 @@ export class AutonomyRuntime {
         update = activities.get(event.transactionId)?.get(String(data.actionId)),
         operation = update?.operation
       if (typeof operation === 'string' && management.has(operation)) return []
-      const definitionId =
-        update && typeof operation === 'string'
-          ? activityOperationId(operation)
-          : this.#definitionTypes.has(String(data.actionType))
-            ? (parameters(event).definitionRef as WorldJsonObject | undefined)?.id
-            : undefined
+      // A binding appends one update to a business action. Keep both identities on this one transaction.
+      // A registered world action owns its ID. Preserve legacy short triggers when it is unoccupied.
+      let definitionId = (update?.operationRef as WorldJsonObject | undefined)?.id
+      if (definitionId === undefined && update && typeof operation === 'string') {
+        const short = activityOperationId(operation)
+        definitionId = this.#registered.has(short)
+          ? activityOperationId(String(update.activityKey ?? 'default') + ':' + operation)
+          : short
+      } else if (definitionId === undefined && this.#definitionTypes.has(String(data.actionType))) {
+        definitionId = (parameters(event).definitionRef as WorldJsonObject | undefined)?.id
+      }
       return [
         {
           transactionId: event.transactionId,
@@ -284,9 +346,13 @@ export class AutonomyRuntime {
       parameters: WorldJsonObject,
     ) => {
       const locationId = currentLocation(events, role.characterId) ?? null
+      const checked =
+        actionType === 'interact'
+          ? autonomyPermissionParameters(role, events, parameters, this.#registered)
+          : parameters
       return (
-        autonomousActionAllowed(role, locationId, actionType, parameters) &&
-        this.mechanism.permits({ characterId: role.characterId, locationId, actionType, parameters })
+        autonomousActionAllowed(role, locationId, actionType, checked) &&
+        this.mechanism.permits({ characterId: role.characterId, locationId, actionType, parameters: checked })
       )
     }
     const resolver: RulebookResolver = {

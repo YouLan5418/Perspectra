@@ -1,4 +1,4 @@
-import { foldEvents } from '../store/event-read-scope.ts'
+import { foldEvents, isCommittedPrefix } from '../store/event-read-scope.ts'
 import { parseExpressionSegments } from '@perspectra/sdk/contracts'
 import {
   compareWorldText,
@@ -32,19 +32,65 @@ export function worldJsonObject(value: WorldJsonValue): Record<string, WorldJson
     : undefined
 }
 
+type Lifecycle = 'active' | 'incapacitated' | 'dead' | 'departed'
+type ActorFacts = { location: string | undefined; lifecycle: Lifecycle | undefined }
+
+function locationChange(type: string, data: WorldJsonObject) {
+  if ((type === 'character.upsert' || type === 'character.created') && typeof data.locationId === 'string')
+    return data.locationId
+  if (type === 'character.moved' && typeof data.toLocationId === 'string') return data.toLocationId
+}
+
+function lifecycleAfter(previous: Lifecycle | undefined, type: string, data: WorldJsonObject): Lifecycle | undefined {
+  if (type === 'character.upsert' || type === 'character.created') return previous ?? 'active'
+  const value = data.lifecycleState
+  if (
+    type === 'character.lifecycle-changed' &&
+    (value === 'active' || value === 'incapacitated' || value === 'dead' || value === 'departed')
+  )
+    return value
+  return previous
+}
+
+// A location or lifecycle lookup must never validate unrelated item custody. Inherit untouched
+// actors across committed prefixes and copy the map only if an actor actually changes.
+const actorFacts = foldEvents<Map<string, ActorFacts>>((prior, events, start) => {
+  let actors = prior ?? new Map<string, ActorFacts>()
+  for (let i = start; i < events.length; i++) {
+    const event = events[i]!
+    const data = worldJsonObject(event.data)
+    if (!data || typeof data.characterId !== 'string') continue
+    const previous = actors.get(data.characterId)
+    const location = locationChange(event.eventType, data) ?? previous?.location
+    const lifecycle = lifecycleAfter(previous?.lifecycle, event.eventType, data)
+    if (location === previous?.location && lifecycle === previous?.lifecycle) continue
+    if (actors === prior) actors = new Map(actors)
+    actors.set(data.characterId, { location, lifecycle })
+  }
+  return actors
+})
+
 export function currentLocation(events: readonly RulebookEvent[], characterId: string): string | undefined {
-  let locationId: string | undefined
+  if (isCommittedPrefix(events)) return actorFacts(events).get(characterId)?.location
+  let location: string | undefined
   for (const event of events) {
     const data = worldJsonObject(event.data)
-    if (data?.characterId !== characterId) continue
-    if (
-      (event.eventType === 'character.upsert' || event.eventType === 'character.created') &&
-      typeof data.locationId === 'string'
-    )
-      locationId = data.locationId
-    if (event.eventType === 'character.moved' && typeof data.toLocationId === 'string') locationId = data.toLocationId
+    if (data?.characterId === characterId) location = locationChange(event.eventType, data) ?? location
   }
-  return locationId
+  return location
+}
+
+export function currentCharacterLifecycle(
+  events: readonly RulebookEvent[],
+  characterId: string,
+): Lifecycle | undefined {
+  if (isCommittedPrefix(events)) return actorFacts(events).get(characterId)?.lifecycle
+  let state: Lifecycle | undefined
+  for (const event of events) {
+    const data = worldJsonObject(event.data)
+    if (data?.characterId === characterId) state = lifecycleAfter(state, event.eventType, data)
+  }
+  return state
 }
 
 export interface EntityState extends WorldJsonObject {
@@ -112,71 +158,33 @@ function applyEntity(state: EntityState | undefined, entityId: string, event: Ru
   return state
 }
 
-type Facts = {
-  locations: Map<string, string>
-  lifecycle: Map<string, ReturnType<typeof currentCharacterLifecycle>>
-  entities: Map<string, EntityState>
-}
-
-const facts = foldEvents<Facts>((previous, events, start) => {
-  const locations = new Map(previous?.locations),
-    lifecycle = new Map(previous?.lifecycle),
-    entities = new Map(previous?.entities)
+const entityFacts = foldEvents<Map<string, EntityState>>((previous, events, start) => {
+  let entities = previous ?? new Map<string, EntityState>()
   for (let i = start; i < events.length; i++) {
     const event = events[i]!
+    if (!event.eventType.startsWith('entity.')) continue
     const data = worldJsonObject(event.data)
-    if (!data) continue
-    const id = data.characterId
-    if (typeof id === 'string') {
-      if (event.eventType === 'character.created' || event.eventType === 'character.upsert') {
-        if (!lifecycle.has(id)) lifecycle.set(id, 'active')
-        if (typeof data.locationId === 'string') locations.set(id, data.locationId)
-      } else if (event.eventType === 'character.moved' && typeof data.toLocationId === 'string')
-        locations.set(id, data.toLocationId)
-      else if (event.eventType === 'character.lifecycle-changed') {
-        const next = currentCharacterLifecycle([event], id)
-        if (next) lifecycle.set(id, next)
-      }
-    }
-    if (typeof data.entityId === 'string' && event.eventType.startsWith('entity.')) {
-      const next = applyEntity(entities.get(data.entityId), data.entityId, event, data)
-      if (next) entities.set(data.entityId, next)
+    if (!data || typeof data.entityId !== 'string') continue
+    const next = applyEntity(entities.get(data.entityId), data.entityId, event, data)
+    if (next) {
+      if (entities === previous) entities = new Map(entities)
+      entities.set(data.entityId, next)
     }
   }
-  return { locations, lifecycle, entities }
+  return entities
 })
 
 export function interactionFacts(events: readonly RulebookEvent[]) {
-  const state = facts(events)
+  const actors = actorFacts(events)
+  const entities = entityFacts(events)
   return {
-    location: (id: string) => state.locations.get(id),
-    lifecycle: (id: string) => state.lifecycle.get(id),
+    location: (id: string) => actors.get(id)?.location,
+    lifecycle: (id: string) => actors.get(id)?.lifecycle,
     entity: (id: string) => {
-      const value = state.entities.get(id)
+      const value = entities.get(id)
       return value && { ...value }
     },
   }
-}
-
-export function currentCharacterLifecycle(
-  events: readonly RulebookEvent[],
-  characterId: string,
-): 'active' | 'incapacitated' | 'dead' | 'departed' | undefined {
-  let state: 'active' | 'incapacitated' | 'dead' | 'departed' | undefined
-  for (const event of events) {
-    const data = worldJsonObject(event.data)
-    if (data?.characterId !== characterId) continue
-    if (event.eventType === 'character.upsert' || event.eventType === 'character.created') state ??= 'active'
-    if (
-      event.eventType === 'character.lifecycle-changed' &&
-      (data.lifecycleState === 'active' ||
-        data.lifecycleState === 'incapacitated' ||
-        data.lifecycleState === 'dead' ||
-        data.lifecycleState === 'departed')
-    )
-      state = data.lifecycleState
-  }
-  return state
 }
 
 export function rejectRulebookResolution(characterId: string, actionType: string, reason: string): RulebookResolution {

@@ -1,8 +1,11 @@
+import { mirrorsControl } from '../gameplay/operation-descriptor.ts'
+import { playerOperations } from './creator-operations.ts'
 import {
+  describeState,
+  type StateDefinition,
+  type StatusDefinition,
   activityOperationId,
   isJsonObject,
-  MESSAGE_DEFINITION_ID,
-  statusOperationId,
   type WorldJsonObject,
 } from '@perspectra/sdk/contracts'
 import type { ActionAffordance } from '@perspectra/core/kernel'
@@ -36,10 +39,15 @@ export interface RuntimeCapability {
   key: string
   title: string
   version?: string
+  signature?: string
   providers?: Provider[]
   activity?: string
   owner?: 'public' | 'character'
+  stateRef?: Pick<StateDefinition, 'id' | 'version'>
   offeredToPlayer?: boolean
+  /** Present only when multiple versions share the same stable capability ID. */
+  operationVersions?: readonly number[]
+  offeredVersions?: readonly number[]
   running?: boolean
 }
 type Entry = Omit<RuntimeCapability, 'id'>
@@ -74,13 +82,37 @@ export function mountedCapabilities(
   for (const { pluginId, title } of content?.debugViews ?? []) add({ kind: 'debug', key: pluginId, title })
   for (const { id } of content?.worldEvents?.rules ?? []) add({ kind: 'event', key: id, title: id })
   for (const key of pacedEvents) add({ kind: 'pacing', key, title: key })
-  for (const { ref } of pack.interactions.definitions)
-    add({ kind: 'operation', key: ref.id, title: ref.id, version: String(ref.version) })
-  if (adapters.communication) add({ kind: 'operation', key: MESSAGE_DEFINITION_ID, title: '发送消息' })
-  for (const state of adapters.status?.statuses ?? [])
-    add({ kind: 'state', key: state.key, title: state.label, owner: state.owner })
-  for (const op of adapters.status?.operations ?? [])
-    add({ kind: 'operation', key: statusOperationId(op.id), title: op.label })
+  const multiple = new Map<string, number[]>()
+  for (const op of adapters.operations.list()) {
+    if (op.kind === 'activity') {
+      const handler = adapters.operations.get(op.id)?.definition
+      if (!handler || mirrorsControl(handler)) continue
+    }
+    if (op.owner === 'core' && !adapters.operations.describe(op.id)) {
+      // A bare ID is ambiguous. The registry returns all installed versions in ascending order.
+      const versions = multiple.get(op.id)
+      if (versions) versions.push(op.version)
+      else {
+        const installed = [op.version]
+        multiple.set(op.id, installed)
+        add({ kind: 'operation', key: op.id, title: op.id, operationVersions: installed })
+      }
+      continue
+    }
+    add({
+      kind: 'operation',
+      key: op.id,
+      title: op.label,
+      ...(op.owner === 'core' ? { version: String(op.version) } : {}),
+      ...(op.signature ? { signature: op.signature } : {}),
+    })
+  }
+  const addState = ({ key, label, owner, type }: StatusDefinition, provider: string) => {
+    // Import only identity, never the initializer, schema or live values.
+    const { id, version } = describeState({ kind: 'status', owner: provider, status: { key, label, owner, type } })
+    add({ kind: 'state', key, title: label, owner, stateRef: Object.freeze({ id, version }) })
+  }
+  for (const state of adapters.status?.statuses ?? []) addState(state, 'status')
 
   const instancePrefixes = new Map<string, string>()
   for (const [generator, record] of Object.entries(content?.gameplayData ?? {})) {
@@ -100,11 +132,7 @@ export function mountedCapabilities(
   // Native gameplay can mirror a status/activities adapter. Coalesce by the same scoped IDs as authoring.
   for (const definition of content?.gameplay ?? []) {
     for (const declaration of gameplayDeclarations(definition)) add(declaration)
-    for (const state of definition.states ?? [])
-      add({ kind: 'state', key: state.key, title: state.label, owner: state.owner })
-    for (const op of definition.operations)
-      if (!op.activity && !entries.has(capabilityId('operation', op.id)))
-        add({ kind: 'operation', key: op.id, title: op.ui?.label ?? op.id })
+    for (const state of definition.states ?? []) addState(state, definition.id)
     for (const activity of definition.activities ?? []) addActivity(activity.key, activity.title, activity.operations)
   }
   return [...entries.values()]
@@ -160,28 +188,25 @@ export function runtimeCapabilities(input: {
       isJsonObject(state) && isJsonObject(state.game) && state.game.active === true ? [activityKey] : [],
     ),
   )
-  const offered = new Set<string>()
-  function note(option: Record<string, unknown>, activity?: string) {
-    const ref = option.definitionRef
-    if (isJsonObject(ref) && typeof ref.id === 'string') offered.add(capabilityId('operation', ref.id, activity))
+  const offered = new Map<string, Set<number>>()
+  for (const ref of playerOperations(input.actions, input.activityViews)) {
+    const id = capabilityId('operation', ref.id, ref.activity)
+    const versions = offered.get(id)
+    if (versions) versions.add(ref.version)
+    else offered.set(id, new Set([ref.version]))
   }
-  for (const action of input.actions) for (const option of action.interactions ?? []) note(option)
-  for (const view of input.activityViews) {
-    if (typeof view.activityKey !== 'string') continue
-    if (Array.isArray(view.options) && running.has(view.activityKey))
-      for (const option of view.options) if (isJsonObject(option)) note(option, view.activityKey)
-    if (!running.size && Array.isArray(view.quickOperations))
-      for (const op of view.quickOperations)
-        if (isJsonObject(op) && typeof op.id === 'string')
-          offered.add(capabilityId('operation', activityOperationId(op.id), view.activityKey))
+  for (const entry of input.mounted) {
+    if (entry.kind === 'operation') {
+      const versions = offered.get(entry.id)
+      if (entry.operationVersions) {
+        const operationVersions = [...entry.operationVersions]
+        const offeredVersions = operationVersions.filter(v => versions?.has(v))
+        result.push({ ...entry, operationVersions, offeredVersions, offeredToPlayer: offeredVersions.length > 0 })
+      } else {
+        const offeredToPlayer = entry.version === undefined ? !!versions : !!versions?.has(Number(entry.version))
+        result.push({ ...entry, offeredToPlayer })
+      }
+    } else result.push(entry.kind === 'activity' ? { ...entry, running: running.has(entry.key) } : entry)
   }
-  for (const entry of input.mounted)
-    result.push(
-      entry.kind === 'operation'
-        ? { ...entry, offeredToPlayer: offered.has(entry.id) }
-        : entry.kind === 'activity'
-          ? { ...entry, running: running.has(entry.key) }
-          : entry,
-    )
   return result
 }

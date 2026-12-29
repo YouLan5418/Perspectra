@@ -1,0 +1,16 @@
+{
+  "rules": [
+    {
+      "id": "gust",
+      "type": "gust.blow@1",
+      "trigger": "paced",
+      "location": "location:start",
+      "round": 1,
+      "observation": "风吹熄了檐下灯",
+      "set": {
+        "key": "lantern",
+        "value": false
+      }
+    }
+  ]
+}

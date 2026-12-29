@@ -6,10 +6,11 @@ export { EditConflict } from './edit-conflict.ts'
 import { scriptEntries } from './adjudication-files.ts'
 import { rulingTargets } from '@perspectra/world-pack/editor-fields'
 import { validateRuling } from './adjudication.ts'
-import { ruleCatalog } from './rule-source.ts'
-import { handoffTargets } from './activity-references.ts'
+import { worldValues, type WorldValueCheck } from './world-values.ts'
+import { ruleCatalog, managedPacingSettings } from './rule-source.ts'
+import { handoffTargets, outcomeReferences } from './activity-references.ts'
 import { officialPackPlugins } from '../official-pack-metadata.ts'
-import { variableCandidates, acceptsVariableValue, conditionCatalog } from '@perspectra/world-pack/editor-fields'
+import { variableCandidates, requireVariableValue, conditionCatalog } from '@perspectra/world-pack/editor-fields'
 import { randomUUID } from 'node:crypto'
 import { isTableActivity } from './encounter-tables.ts'
 import {
@@ -27,6 +28,7 @@ import {
 import { isAbsolute, join, relative, sep } from 'node:path'
 import {
   parseWorldPackCharactersSourceV3,
+  parseWorldPackPlayerSlotsSource,
   parseWorldPackEntitiesSourceV2,
   parseWorldPackLocationsSource,
   parseWorldPackScenesSourceV2,
@@ -39,6 +41,8 @@ import {
   editorKey,
   generatedActivity,
   parseGraph,
+  validateFlowTextLimits,
+  validateFlowOutcomeLimits,
   type ParsedGraph as EditorGraph,
   type EditorGraphV2,
 } from './activity-graph.ts'
@@ -113,6 +117,8 @@ export function readProject(source: string) {
     }
   return {
     packId: m.packId,
+    playerId: m.playerSlotFiles.flatMap(file => parseWorldPackPlayerSlotsSource(json(root, file), file).playerSlots)[0]
+      ?.characterId,
     rules: ruleCatalog(root),
     characters,
     items,
@@ -128,15 +134,23 @@ export function readProject(source: string) {
   }
 }
 export type EditorProject = ReturnType<typeof readProject>
-export function validateReferences(graph: EditorGraph | EditorGraphV2, project: EditorProject) {
+export function validateReferences(graph: EditorGraph | EditorGraphV2, project: EditorProject, check: WorldValueCheck) {
   if (project.scripts.includes(graph.key)) throw new TypeError('该活动已有手写脚本，请为新活动另取标识：' + graph.key)
+  const candidates = (use: 'condition' | 'effect') =>
+    variableCandidates(project.rules.variables, graph.variables ?? [], graph.key, use)
+  const readers = candidates('condition'),
+    writers = candidates('effect')
+  if (isFlow(graph))
+    for (const r of outcomeReferences(project, graph)) {
+      if (!r.valid) throw new TypeError([graph.key, r.choice, r.fieldLabel, '引用或取值无效 ' + r.id].join(' › '))
+    }
   for (const choice of graphReferences(graph)) {
     if (choice.nextActivity && !handoffTargets(project, graph.key).some(g => g.key === choice.nextActivity))
       throw new TypeError(
         [graph.key, choice.id, '接力目标不存在或不是可编辑的 v2 活动 ' + choice.nextActivity].join(' › '),
       )
     for (const { use, label, field } of [
-      ...conditionReferences(choice.condition, choice.autoStart),
+      ...conditionReferences(choice.condition, choice.autoStart, choice.canStart),
       { use: choice.effect, field: 'effect', label: '结果赋值' },
     ]) {
       if (use && (use.kind === 'present' || use.kind === 'held' || use.kind === 'party' || use.kind === 'location')) {
@@ -145,14 +159,11 @@ export function validateReferences(graph: EditorGraph | EditorGraphV2, project: 
           throw new TypeError([graph.key, choice.id, label, '引用不存在 ' + use.ref].join(' › '))
       }
       if (use?.kind !== 'local' && use?.kind !== 'world') continue
-      const v = variableCandidates(
-        project.rules.variables,
-        graph.variables ?? [],
-        graph.key,
-        field === 'effect' ? 'effect' : 'condition',
-      ).find(v => v.kind === use.kind && v.key === use.ref)
-      if (!v || !acceptsVariableValue(v, use.value))
-        throw new TypeError([graph.key, choice.id, label, '变量不可用或值不符合声明 ' + use.ref].join(' › '))
+      const allowed = field === 'effect' ? writers : readers
+      const definition = allowed.find(v => v.kind === use.kind && v.key === use.ref)
+      const path = [graph.key, choice.id, label, use.ref].join(' › ')
+      if (definition?.kind === 'world') check(definition, use.value, path)
+      else requireVariableValue(definition, use.value, path)
     }
     if (choice.ruling) {
       validateRuling(
@@ -188,12 +199,14 @@ function mergeGraph(base: EditorGraph | null, local: EditorGraph, remote: Editor
       const c = merged(b, l, r, path)
       return c ? [c] : []
     }
+    const operation = merged(b.operation, l.operation, r.operation, path + '/operation')
     const ruling = merged(b.ruling, l.ruling, r.ruling, path + '/ruling')
     const effect = merged(b.effect, l.effect, r.effect, path + '/effect')
     return [
       {
         id,
         label: merged(b.label, l.label, r.label, path + '/label'),
+        ...(operation ? { operation } : {}),
         ...(effect ? { effect } : {}),
         ...(ruling ? { ruling } : {}),
         condition: merged(b.condition, l.condition, r.condition, path + '/condition'),
@@ -255,7 +268,18 @@ export function writeGraph(source: string, rawBase: unknown, rawGraph: unknown) 
       current = project.graphs.find(g => g.key === graph.key) ?? null
     const saved = mergeGraph(base, graph, current)
     if (isTableActivity(root, graph.key)) throw new TypeError('活动标识已用于候选表：' + graph.key)
-    validateReferences(saved, project)
+    validateReferences(saved, project, worldValues(root, project.rules.variables))
+    if (isFlow(saved)) {
+      validateFlowOutcomeLimits(saved)
+      validateFlowTextLimits(saved)
+    }
+    if (
+      current?.graphVersion === 2 &&
+      current.autoStart &&
+      (saved.graphVersion !== 2 || !saved.autoStart) &&
+      Object.hasOwn(managedPacingSettings(root)?.config.activities ?? {}, saved.key)
+    )
+      throw new TypeError('请先在全局节奏中移除此活动的自动开始强度：' + saved.key)
     if (current?.variables?.length && JSON.stringify(current.variables) !== JSON.stringify(saved.variables ?? []))
       checkKnowledgeActivities(root, [saved])
     writeFileSync(temp, JSON.stringify(saved, null, 2) + '\n', { flag: 'wx' })

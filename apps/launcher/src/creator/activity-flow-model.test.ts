@@ -14,9 +14,56 @@ import {
 } from './activity-flow-model.ts'
 import type { EditorGraph } from '../../../host/src/editor/activity-graph.ts'
 describe('activity flow', () => {
+  it('升级保留业务绑定，仅放行的端口直接回到原阶段，不追加空结算', () => {
+    const old: EditorGraph = {
+      key: 'walk',
+      title: '散步',
+      opening: '出发',
+      layout: [
+        { id: 'start', x: 80, y: 35 },
+        { id: 'look', x: 20, y: 20 },
+      ],
+      choices: [
+        {
+          id: 'look',
+          label: '看看',
+          condition: { kind: 'always' },
+          speech: '',
+          result: '',
+          next: 'stay',
+          operation: { id: 'daily:look', version: 2, mode: 'allow' },
+        },
+        {
+          id: 'search',
+          label: '搜查',
+          condition: { kind: 'always' },
+          speech: '',
+          result: '找到了',
+          next: 'end',
+          operation: { id: 'daily:search', version: 1, mode: 'bind' },
+        },
+      ],
+    }
+    const graph = upgrade(old)
+    expect(graph.nodes[0]).toMatchObject({ ports: old.choices.map(({ id, operation }) => ({ id, operation })) })
+    expect(graph.edges.find(e => e.fromPort === 'look')?.toNode).toBe(graph.entryStageId)
+    expect(graph.nodes.filter(n => n.kind === 'effect')).toHaveLength(1)
+    expect(graph.layout?.some(p => p.id === 'look')).toBe(false)
+    expect(graph.layout).toContainEqual({ id: 'start', x: 80, y: 35 })
+  })
+  it('继续、回退和重试推演均保留已提交步骤的具体目标', () => {
+    const steps = [
+      { operation: 'take', target: 'entity:opener' },
+      { operation: 'finish' },
+      { operation: 'no', rejectReason: '停止' },
+    ]
+    expect(playablePath(steps)).toEqual([{ id: 'take', target: 'entity:opener' }, 'finish'])
+    expect(playablePath(steps.slice(0, 1))).toEqual([{ id: 'take', target: 'entity:opener' }])
+  })
   it('links the exact entry condition and flags a deleted relay destination in the live canvas', () => {
     const project: EditorProject = {
       packId: 'pack:sample' as EditorProject['packId'],
+      playerId: undefined,
       graphs: [],
       characters: [],
       partyCharacters: [],

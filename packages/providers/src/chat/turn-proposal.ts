@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import type { AssistantMessage, Message, ToolCall } from '@earendil-works/pi-ai'
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
 import { objectValue } from './value.ts'
+import type { TurnToolPlan } from './turn-tool-plan.ts'
 import type { ChatCall, ChatMessage } from './wire.ts'
 
 export type ToolProtocolMode = 'legacy_single' | 'batch_single' | 'native_multi'
@@ -111,15 +112,31 @@ export function proposalCall(
 export function nativeProposal(
   calls: readonly { id: string; name: string; arguments: WorldJsonValue }[],
   tools: readonly ToolSpec[],
+  plan?: TurnToolPlan,
 ): WorldJsonObject {
   return {
     abstain: false,
     ops: calls.map(({ id: callId, name, arguments: input }): WorldJsonObject => {
+      if (plan?.singleDecision && calls.length !== 1) return { kind: 'invalid_tool', callId }
       const args = objectValue(input)
       if (!args || !tools.some(tool => tool.name === name)) return { kind: 'invalid_tool', callId }
+      if (plan) {
+        const route = plan.routes.find(row => row.name === name)
+        if (route) {
+          if (typeof args.choice !== 'number' || !route.choices.includes(args.choice))
+            return { kind: 'invalid_tool', callId }
+          return { kind: 'world_action', callId, actionType: 'interact', parameters: args }
+        }
+        const choice = args.choice
+        if (name === 'interact' && typeof choice === 'number' && plan.routes.some(row => row.choices.includes(choice)))
+          return { kind: 'invalid_tool', callId }
+      }
       if (name === 'move' || name === 'interact')
         return { kind: 'world_action', callId, actionType: name, parameters: args }
-      if (name !== 'express' && name !== 'retire_habit') return { kind: 'query', callId, tool: name, args }
+      if (name !== 'express' && name !== 'retire_habit') {
+        if (plan && !plan.queryNames.includes(name)) return { kind: 'invalid_tool', callId }
+        return { kind: 'query', callId, tool: name, args }
+      }
       if (['kind', 'callId', 'op'].some(key => Object.hasOwn(args, key))) return { kind: 'invalid_arguments', callId }
       return name === 'express' ? { kind: 'express', callId, ...args } : { kind: 'mind_op', callId, op: name, ...args }
     }),
@@ -140,6 +157,7 @@ type Transcript = {
   messages: Message[]
   pending: ToolCall[]
   batch: boolean
+  singleDecision?: boolean
   windowIndex?: number
   closedReceipts?: string
   outcome?: CommittedTurn
@@ -242,7 +260,19 @@ export function completeTurnTools(
 ) {
   const turn = turns.get(signal)
   if (!turn) return
-  const covered = !invalidate && !formatError && coversReceipts(turn, receipts)
+  // Core's single activity decision predates call IDs. Pair only this response's unique call
+  // with its unique receipt and keep the original receipt intact for window comparison.
+  const paired =
+    !invalidate &&
+    !formatError &&
+    turn.singleDecision &&
+    !turn.batch &&
+    turn.pending.length === 1 &&
+    receipts.length === 1 &&
+    receipts[0]!.callId === undefined
+      ? [{ ...receipts[0]!, callId: turn.pending[0]!.id }]
+      : receipts
+  const covered = !invalidate && !formatError && coversReceipts(turn, paired)
   if (turn.outcome) {
     if (!invalidate && !formatError && !receipts.length && !turn.pending.length) turn.outcome.calls = []
     else if (
@@ -269,7 +299,7 @@ export function completeTurnTools(
       ? { status: 'format_error' }
       : turn.batch
         ? { receipts }
-        : (receipts[index] ?? { status: 'skipped' })
+        : (paired[index] ?? { status: 'skipped' })
     turn.messages.push({
       role: 'toolResult',
       toolCallId: call.id,
@@ -323,6 +353,8 @@ export function turnTranscript(signal: AbortSignal, owner: string, call: ChatCal
     append(message: AssistantMessage) {
       signal.throwIfAborted()
       if (outcome) state.outcome = outcome
+      state.batch = call.toolProtocolMode === 'batch_single'
+      state.singleDecision = call.toolProtocolMode === 'native_multi' && call.turnToolPlan?.singleDecision === true
       state.pending = message.content.filter(block => block.type === 'toolCall')
       // Explicit compact menus put the fresh window before the signed steps.
       // In ordinary multi-tool turns retain the current window until settlement.

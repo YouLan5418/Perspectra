@@ -1,34 +1,44 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import {
   eventVariables,
   parseWorldVariable,
   type WorldVariableDefinition as EditorVariable,
   type WorldRecord,
 } from '@perspectra/world-pack/editor-fields'
+import StateReferenceList from './StateReferenceList.vue'
 import { editorRequest } from './editor-api.ts'
 import EventConditions from './EventConditions.vue'
 import EventGrants from './EventGrants.vue'
+import PacingSettings from './PacingSettings.vue'
 import type { eventOptions } from '../../../host/src/editor/event-options.ts'
 import VariableFields from './VariableFields.vue'
+import VariableVisibility from './VariableVisibility.vue'
 import type { EditorProject } from '../../../host/src/editor/project.ts'
 import type { RuleRow, PaceRow } from '../../../host/src/editor/rule-source.ts'
+import type { StateReferenceReport } from '../../../host/src/editor/state-references.ts'
 import type { ruleReferences } from '../../../host/src/editor/rules.ts'
 import type { playRules } from '../../../host/src/editor/export.ts'
 const props = defineProps<{
   records: WorldRecord[]
   initialEvent?: string | undefined
   initialVariable?: string | undefined
+  initialTab?: 'event' | 'tempo' | undefined
 }>()
 const emit = defineEmits<{
   activity: [key: string, choice: string, field: string, reference: string]
   knowledge: [id: string]
+  reflection: [id: string]
+  test: [id: string, position: number]
+  interaction: [id: string, tab: 'interactions' | 'travelLocks', field: string]
+  autonomy: [id: string, field: string]
   tables: [id: string, field: string]
 }>()
 type RefRow =
   | ReturnType<typeof ruleReferences>[number]
-  | { section: 'knowledge'; id: string; label: string; field: string }
-  | { section: 'tables'; id: string; label: string; field: string }
+  | StateReferenceReport['references'][number]
+  | { section: 'reflection'; id: string; label: string; field?: undefined; choice?: undefined }
+const stateReport = ref<StateReferenceReport>()
 type Kind = 'variable' | 'event' | 'pacing'
 const labels = { variable: '世界变量', event: '世界事件', pacing: '事件节奏表' } as const
 const data = ref<EditorProject['rules']>({ variables: [], events: [], pacing: [] }),
@@ -43,6 +53,7 @@ const event = ref<RuleRow>({
   set: { key: '', value: false },
 })
 const pace = ref<PaceRow>({ id: '', intensity: 'medium' })
+const tempo = ref<InstanceType<typeof PacingSettings>>()
 const base = ref<EditorVariable | RuleRow | PaceRow | null>(null),
   baseline = ref(''),
   active = ref(false),
@@ -99,6 +110,7 @@ async function load(kind: Kind, key?: string) {
   readOnly.value = false
   base.value = null
   refs.value = []
+  stateReport.value = undefined
   if (kind === 'variable') {
     const selected = data.value.variables.find(r => r.key === key)
     readOnly.value = !!selected && !selected.editable
@@ -128,13 +140,26 @@ async function load(kind: Kind, key?: string) {
   }
   baseline.value = JSON.stringify(row.value)
   if (key && kind !== 'pacing') {
-    refs.value = await editorRequest('rule-references', { kind: kind === 'variable' ? 'world' : 'event', id: key })
-    if (kind === 'variable')
-      refs.value.push(...(await editorRequest<RefRow[]>('knowledge-references', { kind: 'world', id: key })))
+    if (kind === 'variable') {
+      stateReport.value = await editorRequest<StateReferenceReport>('state-references', {
+        kind: 'world',
+        id: key,
+      })
+    } else {
+      refs.value = await editorRequest('rule-references', { kind: 'event', id: key })
+      refs.value.push(...(await editorRequest<RefRow[]>('reflection-references', { kind: 'event', id: key })))
+    }
   }
 }
-async function run(fn: () => Promise<void>) {
-  if (busy.value) return
+// A save is still in flight while its refreshed references are loading. Navigation
+// and export must wait for that same operation, without issuing a second write.
+let pending: Promise<void> | undefined
+function run(fn: () => Promise<void>) {
+  if (busy.value) return pending
+  pending = execute(fn)
+  return pending
+}
+async function execute(fn: () => Promise<void>) {
   busy.value = true
   error.value = ''
   notice.value = ''
@@ -145,12 +170,14 @@ async function run(fn: () => Promise<void>) {
     if (detail.status === 409 && detail.details?.current && detail.details?.proposed) conflict.value = detail.details
     error.value = (e as Error).message
   } finally {
+    pending = undefined
     busy.value = false
   }
 }
 async function save() {
   try {
     await subscriptions.value?.flush()
+    await tempo.value?.flush()
   } catch (e) {
     throw new Error((e as Error).message)
   }
@@ -218,6 +245,7 @@ async function select(kind: Kind, key?: string, first = false) {
 }
 async function createPaced() {
   await run(async () => {
+    await tempo.value?.flush()
     returnPace.value = copy(pace.value)
     await load('event')
     event.value.trigger = 'paced'
@@ -240,8 +268,24 @@ function reset() {
 async function follow(r: RefRow) {
   if (r.section === 'activity') emit('activity', r.id, r.choice!, r.field, 'world/' + id.value)
   else if (r.section === 'knowledge') emit('knowledge', r.id)
-  else if (r.section === 'tables') emit('tables', r.id, r.field)
-  else await select(r.section, r.id)
+  else if (r.section === 'reflection') emit('reflection', r.choice ?? r.id)
+  else if (r.section === 'test') {
+    const position = /^steps\/(\d+)\//.exec(r.field)
+    emit('test', r.id.replace(/\.json$/, ''), position ? Number(position[1]) : 0)
+  } else if (r.section === 'interaction' || r.section === 'travelLock')
+    emit('interaction', r.id, r.section === 'interaction' ? 'interactions' : 'travelLocks', r.field)
+  else if (r.section === 'autonomy') emit('autonomy', r.id, r.field)
+  else if (r.section === 'pacing' && r.field === 'stagnation.progress') {
+    await select('pacing', undefined, true)
+    await nextTick()
+    tempo.value?.reveal()
+  } else if (r.section === 'tables') emit('tables', r.id, r.field)
+  else if (r.section === 'grant' && r.choice) {
+    const pair = r.choice
+    await select('event', data.value.events.find(e => e.type === pair.split('/')[1])?.id)
+    await nextTick()
+    subscriptions.value?.reveal(pair)
+  } else if (r.section === 'event' || r.section === 'pacing') await select(r.section, r.id)
 }
 async function play() {
   await run(async () => {
@@ -254,27 +298,47 @@ function wakes(ids: string[]) {
   else delete event.value.wakeCharacters
 }
 defineExpose({
-  dirty: computed(() => !!(dirty.value || returnPace.value || subscriptions.value?.dirty)),
+  dirty: computed(() => !!(dirty.value || returnPace.value || subscriptions.value?.dirty || tempo.value?.dirty)),
   async flush() {
+    if (pending) {
+      await pending
+      if (error.value) throw new Error(error.value)
+    }
     if (busy.value) throw new Error('请等当前规则操作完成')
-    await save()
+    busy.value = true
+    try {
+      await save()
+    } finally {
+      busy.value = false
+    }
     if (returnPace.value || dirty.value) throw new Error('请先完成或取消当前节奏配置')
   },
 })
-onMounted(() =>
-  run(async () => {
+onMounted(() => {
+  void run(async () => {
     await refresh()
-    if (props.initialEvent) await load('event', props.initialEvent)
+    if (props.initialTab === 'tempo') {
+      await load('pacing', props.initialEvent ?? data.value.pacing[0]?.id)
+      await nextTick()
+      tempo.value?.reveal()
+    } else if (props.initialEvent || props.initialTab === 'event')
+      await load('event', props.initialEvent ?? data.value.events[0]?.id)
     else await load('variable', props.initialVariable ?? data.value.variables[0]?.key)
-  }),
-)
+  })
+})
 </script>
 <template>
   <div class="rule-desk">
     <header>
       <h2>变量与世界事件</h2>
       <div role="group" aria-label="规则分类">
-        <button v-for="(label, k) in labels" :key="k" :aria-pressed="tab === k" @click="select(k, undefined, true)">
+        <button
+          v-for="(label, k) in labels"
+          :key="k"
+          :disabled="busy"
+          :aria-pressed="tab === k"
+          @click="select(k, undefined, true)"
+        >
           {{ label }}
         </button>
       </div>
@@ -291,6 +355,7 @@ onMounted(() =>
       ><button @click="resolveConflict(false)">采用已保存值</button>
     </aside>
     <p v-if="notice" role="status">{{ notice }}</p>
+    <PacingSettings v-if="tab === 'pacing'" ref="tempo" :inert="busy" />
     <fieldset :disabled="busy">
       <section class="index">
         <label>查找记录<input type="search" v-model="search" placeholder="按名称或键查找" /></label
@@ -303,19 +368,17 @@ onMounted(() =>
       <section class="detail" v-if="active">
         <h3>{{ base ? '编辑' : '新建' }}{{ labels[tab] }}</h3>
         <template v-if="tab === 'variable'"
-          ><p v-if="readOnly">{{ variable.label }} · {{ variable.key }}　源脚本声明，定义见 scripts/status.js。</p>
-          <template v-else
-            ><VariableFields v-model="variable" :locked="!!base" /><label
-              >角色何时知道当前值<select
-                :value="variable.alwaysKnown === false ? 'revealed' : 'known'"
-                @change="variable.alwaysKnown = ($event.target as HTMLSelectElement).value === 'known'"
-              >
-                <option value="known">所有角色始终知道</option>
-                <option value="revealed">由规则单独告知</option>
-              </select></label
-            ></template
-          ></template
-        >
+          ><template v-if="readOnly">
+            <p>{{ variable.label }} · {{ variable.key }}　源脚本声明，定义见 scripts/status.js。</p>
+            <p>角色可见地点 · {{ variable.locations?.map(name).join('、') ?? '所有地点' }}</p>
+            <p v-if="variable.bar">玩家状态栏固定已知值</p>
+            <p v-if="variable.playerTruth">玩家前端可读取真值</p>
+          </template>
+          <template v-else>
+            <VariableFields v-model="variable" :locked="!!base" />
+            <VariableVisibility v-model="variable" :locations="locs" />
+          </template>
+        </template>
         <template v-if="tab === 'event'">
           <EventGrants v-if="options" ref="subscriptions" :options="options" />
           <figure v-if="base" class="event-flow" aria-label="世界事件流程">
@@ -418,14 +481,19 @@ onMounted(() =>
         </div>
         <section v-if="base && tab !== 'pacing'">
           <h3>被哪些地方引用</h3>
-          <button
-            v-for="r in refs"
-            :key="[r.section, r.id, 'choice' in r ? r.choice : '', r.field].join('/')"
-            @click="follow(r)"
-          >
-            {{ r.label }}
-          </button>
-          <p v-if="!refs.length">尚无表单引用</p>
+          <small v-if="stateReport && dirty">引用按已保存的规则显示，保存后会重新检查。</small>
+          <StateReferenceList
+            v-if="stateReport"
+            :report="stateReport"
+            :query="{ kind: 'world', id }"
+            @follow="follow"
+          />
+          <template v-else>
+            <button v-for="r in refs" :key="[r.section, r.id, r.choice ?? '', r.field].join('/')" @click="follow(r)">
+              {{ r.label }}
+            </button>
+            <p v-if="!refs.length">尚无表单引用</p>
+          </template>
         </section>
       </section>
     </fieldset>

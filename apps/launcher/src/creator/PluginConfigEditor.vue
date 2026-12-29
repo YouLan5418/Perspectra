@@ -3,12 +3,13 @@ import type { autonomyBook } from '../../../host/src/editor/autonomy.ts'
 import { computed, onMounted, ref } from 'vue'
 import { editorRequest } from './editor-api.ts'
 import type { trpgBook } from '../../../host/src/editor/trpg.ts'
-import type { ConfigObject } from '@perspectra/world-pack/editor-config'
+import { configObject, type ConfigObject } from '@perspectra/world-pack/editor-config'
 import ModeConfigFields from './ModeConfigFields.vue'
 import CommunicationContacts from './CommunicationContacts.vue'
 const props = defineProps<{
   mode: 'trpg' | 'communication' | 'autonomy'
   initialCharacter?: string | undefined
+  initialField?: string | undefined
   scopedActor?: boolean
 }>()
 const name = { trpg: '跑团', communication: '通讯录', autonomy: '自主机会' }[props.mode]
@@ -20,6 +21,13 @@ const book = ref<Book>(),
   notice = ref(''),
   conflict = ref(false)
 const dirty = computed(() => JSON.stringify(draft.value) !== JSON.stringify(book.value?.config ?? undefined))
+const initialPath = computed(() => {
+  if (props.mode !== 'autonomy' || !props.initialCharacter) return
+  const roles = book.value?.config?.characters
+  if (!Array.isArray(roles)) return
+  const index = roles.findIndex(r => configObject(r).characterId === props.initialCharacter)
+  if (index >= 0) return ['characters', String(index), ...(props.initialField?.split('/') ?? [])]
+})
 function load(b: Book) {
   book.value = b
   draft.value = b.config ? JSON.parse(JSON.stringify(b.config)) : undefined
@@ -91,6 +99,7 @@ onMounted(() => run(reload))
         <ModeConfigFields
           v-else
           :mode="mode"
+          :initial-path="initialPath"
           :schema="book.schema"
           :records="book"
           :config="draft"

@@ -1,6 +1,7 @@
 import { configCandidates, configObject } from '@perspectra/world-pack/editor-config'
 import { officialPackPlugins } from '../official-pack-metadata.ts'
 import { communicationBook } from './communication.ts'
+import { cardsBook } from './cards.ts'
 import { pluginBook, saveModeSource } from './mode-source.ts'
 import { rpgBook } from './rpg.ts'
 const descriptor = officialPackPlugins.find(p => p.id === 'official-trpg')!
@@ -25,15 +26,22 @@ export function saveTrpg(source: string, body: Record<string, unknown>) {
 export function modeCandidates(source: string, body: Record<string, unknown>) {
   const { mode, path, dictionary } = body
   if (
-    (mode !== 'rpg' && mode !== 'trpg' && mode !== 'communication') ||
+    (mode !== 'rpg' && mode !== 'trpg' && mode !== 'communication' && mode !== 'cards') ||
     !Array.isArray(path) ||
     path.some(k => typeof k !== 'string') ||
     (dictionary !== undefined && typeof dictionary !== 'boolean')
   )
     throw new TypeError('请提供玩法和字段路径数组')
-  const book =
-    mode === 'rpg' ? rpgBook(source) : mode === 'communication' ? communicationBook(source) : trpgBook(source)
+  const book = { rpg: rpgBook, communication: communicationBook, trpg: trpgBook, cards: cardsBook }[mode](source)
   return {
-    options: configCandidates(mode, configObject(body.config ?? book.config), book, path, dictionary === true) ?? null,
+    options:
+      configCandidates(
+        mode === 'cards' ? 'plugin' : mode,
+        configObject(body.config ?? book.config),
+        book,
+        path,
+        dictionary === true,
+        mode === 'cards',
+      ) ?? null,
   }
 }

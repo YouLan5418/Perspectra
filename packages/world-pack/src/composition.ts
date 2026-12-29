@@ -1,4 +1,13 @@
 import Ajv from 'ajv'
+import type { ContentGenerator } from '@perspectra/sdk'
+import {
+  jsonArrayAt,
+  jsonKeysAt,
+  jsonObjectAt,
+  jsonTextAt,
+  jsonUniqueAt,
+  type UntrustedJsonFail,
+} from '@perspectra/sdk/contracts'
 import type { CompiledWorldPackV5, WorldPackComposition } from './contracts.ts'
 import { packContentFacts, type PackContentFacts } from './pack-content.ts'
 
@@ -15,6 +24,7 @@ export interface PackPluginDescriptor {
   readonly configFile?: string
   readonly requiredPlugins?: readonly string[]
   readonly configSchema?: object
+  readonly editorFields?: ContentGenerator['editorFields']
   readonly validateConfig?: (config: unknown, pack: PackContentFacts) => readonly PackConfigIssue[]
 }
 
@@ -22,6 +32,11 @@ export class PackCompositionError extends Error {
   constructor(
     readonly code: 'PACK_COMPOSITION_INVALID' | 'PLUGIN_VALIDATOR_FAULT',
     message: string,
+    readonly config?: {
+      readonly pluginId: string
+      readonly file?: string
+      readonly issues: readonly PackConfigIssue[]
+    },
   ) {
     super(message)
     this.name = 'PackCompositionError'
@@ -33,9 +48,40 @@ const invalid = (message: string): never => {
 const object = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value)
 
+const child = (path: string, key: string) => path + '/' + key.replaceAll('~', '~0').replaceAll('/', '~1')
+
+function validateOperationGrants(value: unknown): void {
+  const fail: UntrustedJsonFail = (_, path, message) => invalid(path + ' ' + message)
+  const root = '/operationGrants'
+  const grants = jsonObjectAt(value, root, fail)
+  jsonKeysAt(grants, root, [], { optional: ['default', 'groups', 'characters'], fail, child })
+  function rule(input: unknown, path: string, group = false) {
+    const row = jsonObjectAt(input, path, fail)
+    jsonKeysAt(row, path, group ? ['members'] : [], { optional: ['allow', 'deny'], fail, child })
+    for (const [key, list] of Object.entries(row)) {
+      const at = child(path, key)
+      const ids = jsonArrayAt(list, at, fail).map((id, index) => jsonTextAt(id, at + '/' + index, fail))
+      jsonUniqueAt(ids, at, fail)
+    }
+  }
+  if (grants.default !== undefined) rule(grants.default, root + '/default')
+  for (const key of ['groups', 'characters']) {
+    if (grants[key] === undefined) continue
+    const path = child(root, key)
+    for (const [id, entry] of Object.entries(jsonObjectAt(grants[key], path, fail))) {
+      jsonTextAt(id, path, fail)
+      rule(entry, child(path, id), key === 'groups')
+    }
+  }
+}
+
 /** Paths refer to locked assets; this also validates the compiled envelope on read. */
 export function parsePackComposition(root: Record<string, unknown>, assets: readonly string[]): WorldPackComposition {
   const result: WorldPackComposition = {}
+  if (root.operationGrants !== undefined) {
+    validateOperationGrants(root.operationGrants)
+    Object.assign(result, { operationGrants: root.operationGrants })
+  }
   const paths: string[] = []
   if (root.plugins !== undefined) {
     if (!object(root.plugins)) invalid('/plugins must be an object')
@@ -168,10 +214,15 @@ export function validatePluginConfig(
     if (plugin.configSchema) {
       const validate = ajv.compile(plugin.configSchema)
       if (!validate(config))
-        issues = (validate.errors ?? []).map(error => ({
-          path: error.instancePath,
-          message: error.message ?? 'invalid',
-        }))
+        issues = (validate.errors ?? []).map(error => {
+          // Ajv reports missing and extra keys at the parent. Return a JSON Pointer to the
+          // actual input, including escaped dictionary keys. Never serialize raw validator data.
+          const property = error.params.missingProperty ?? error.params.additionalProperty
+          return {
+            path: typeof property === 'string' ? child(error.instancePath, property) : error.instancePath,
+            message: error.message ?? 'invalid',
+          }
+        })
     }
     if (!issues.length && plugin.validateConfig)
       issues = plugin.validateConfig(structuredClone(config), structuredClone(facts))
@@ -184,11 +235,17 @@ export function validatePluginConfig(
     throw new PackCompositionError('PLUGIN_VALIDATOR_FAULT', plugin.id + ': config validator failed')
   }
   if (issues.length)
-    invalid(
+    throw new PackCompositionError(
+      'PACK_COMPOSITION_INVALID',
       plugin.id +
         ' ' +
         (file ?? '/plugins/' + plugin.id) +
         ': ' +
         issues.map(issue => issue.path + ' ' + issue.message).join('; '),
+      {
+        pluginId: plugin.id,
+        ...(file ? { file } : {}),
+        issues: issues.map(({ path, message }) => ({ path, message })),
+      },
     )
 }

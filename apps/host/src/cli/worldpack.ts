@@ -189,8 +189,8 @@ try {
       ).toString('utf8')}\n`,
     )
   } else {
-    const validators = authoringValidators(args[1]!)
-    let notices = selection?.notices ?? []
+    const validators = authoringValidators(args[1]!, selection)
+    const { notices } = validators
     const result = await executeWorldPackCli(args, {
       interactionPackages,
       interactionImplementations,
@@ -198,11 +198,11 @@ try {
       ...validators,
       validateStatus(pack, read) {
         validators.validateStatus(pack, read)
-        if (args[0] === 'validate' && !selection) notices = packPluginRequirementNotices(pack, [])
+        if (args[0] === 'validate' && !selection) notices.push(...packPluginRequirementNotices(pack, []))
       },
     })
     process.stdout.write(result)
-    if (args[0] === 'validate' && notices.length) process.stderr.write(notices.join('\n') + '\n')
+    if (notices.length) process.stderr.write(notices.join('\n') + '\n')
   }
 } catch (error: unknown) {
   const envelope = worldPackCliErrorEnvelope(error, process.argv.slice(2))

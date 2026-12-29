@@ -1,4 +1,6 @@
 import Ajv from 'ajv'
+import { operationBindings, bindingPolicy } from './activity-bindings.ts'
+import type { OperationBinding } from '@perspectra/sdk'
 import {
   canonicalizeWorldJson,
   type ActivityGame as Game,
@@ -92,6 +94,7 @@ type ActivityHandoff = { phase: string; target: string } & (
 export class ActivityStateRules {
   readonly #validators = new Map<string, ReturnType<Ajv['compile']>>()
   readonly operations: Operation[]
+  readonly bindings: readonly OperationBinding[]
   readonly points: readonly string[]
   readonly steps: readonly string[]
   readonly handoffs: readonly ActivityHandoff[]
@@ -120,6 +123,7 @@ export class ActivityStateRules {
       'title',
       Object.hasOwn(definition, 'participants') ? 'participants' : 'npcIds',
       'operations',
+      ...(Object.hasOwn(definition, 'bindings') ? ['bindings'] : []),
       ...(Object.hasOwn(definition, 'points') ? ['points'] : []),
       ...(Object.hasOwn(definition, 'steps') ? ['steps'] : []),
       ...(Object.hasOwn(definition, 'readsStatus') ? ['readsStatus'] : []),
@@ -201,6 +205,7 @@ export class ActivityStateRules {
       this.#validators.set(op.id, ajv.compile(schema))
       return { id: op.id, label: op.label, requiresTurn: op.requiresTurn, schema, quick: op.quick === true }
     })
+    this.bindings = operationBindings(definition.bindings, this.operations, phases)
     const handoffs = Array.isArray(definition.handoff)
       ? definition.handoff
       : definition.handoff === undefined
@@ -360,7 +365,7 @@ export class ActivityStateRules {
       },
     }
   }
-  policy(value: unknown): Policy {
+  policy(value: unknown, state?: ActivityState, actor?: string): Policy {
     const policy = object(value)
     exact(policy, ['speech', 'speechChoices', 'narration', 'move', 'interactions', 'operations'])
     if (
@@ -371,8 +376,15 @@ export class ActivityStateRules {
       throw new TypeError('活动许可无效')
     strings(policy.speechChoices)
     strings(policy.interactions)
-    if (strings(policy.operations).some(id => !this.#validators.has(id))) throw new TypeError('脚本请求了未安装的操作')
-    return policy as Policy
+    if (
+      strings(policy.operations).some(
+        id => !this.#validators.has(id) && !this.bindings.some(binding => binding.id === id),
+      )
+    )
+      throw new TypeError('脚本请求了未安装的操作')
+    if (!this.bindings.length) return policy as Policy
+    if (!state || !actor) throw new TypeError('GAMEPLAY_BINDING_POLICY_SCOPE')
+    return bindingPolicy(policy as Policy, this.bindings, state, actor)
   }
 
   validArguments(operation: string, parameters: unknown): boolean {

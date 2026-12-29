@@ -192,13 +192,16 @@ export function visiblePolicies(
 
 // Drafts and older policies without a recorded grant remain visible to their
 // owner, but may neither act nor suppress an authorized route via avoidance.
-export function executableHabits(input: BranchInput, events: readonly StoredWorldEvent[]) {
+export function executableHabits(input: BranchInput, events: readonly StoredWorldEvent[], actorId?: CharacterId) {
   const revoked = input.store.revokedSources(input.address)
-  return [...policies(events).values()].flatMap(rows =>
+  const actors = policies(events)
+  const active = (rows: Map<string, Policy>) =>
     [...rows.values()].filter(
       policy => policy.status === 'active' && policy.automatic === true && !revoked.has(policy.sourceSeq),
-    ),
-  )
+    )
+  if (actorId === undefined) return [...actors.values()].flatMap(active)
+  const own = actors.get(actorId)
+  return own ? active(own) : []
 }
 
 export function movementActors(habits: readonly Habit[]) {

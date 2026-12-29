@@ -14,6 +14,10 @@ export const knowledgeComparisons = {
 export interface KnowledgeTerm {
   path: KnowledgePath
   activity?: string
+  /** Bind the holder or location test to one item in the same observation. */
+  item?: string
+  /** Match freshness on the very same known status as the value. */
+  current?: boolean
   comparison: keyof typeof knowledgeComparisons
   value?: Scalar
 }
@@ -32,6 +36,22 @@ export interface KnowledgeField {
 const ranges = { gt: 'exclusiveMinimum', gte: 'minimum', lt: 'exclusiveMaximum', lte: 'maximum' } as const
 const scalar = (v: unknown): v is Scalar =>
   typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))
+function atPath(path: KnowledgePath, leaf: WorldJsonObject) {
+  let s = leaf
+  for (const p of [...path].reverse())
+    s = p === null ? { type: 'array', contains: s } : { type: 'object', required: [p], properties: { [p]: s } }
+  return s
+}
+function itemProperty(path: KnowledgePath) {
+  const [section, list, index, property] = path
+  return path.length === 4 &&
+    section === 'items' &&
+    (list === 'current' || list === 'lastObserved') &&
+    index === null &&
+    (property === 'holderId' || property === 'locationId')
+    ? property
+    : undefined
+}
 function nativeTerm(t: KnowledgeTerm): WorldJsonObject {
   if (
     !Array.isArray(t.path) ||
@@ -48,8 +68,40 @@ function nativeTerm(t: KnowledgeTerm): WorldJsonObject {
   } else if (Object.hasOwn(ranges, t.comparison) && typeof t.value === 'number' && Number.isFinite(t.value)) {
     s = { type: 'number', [ranges[t.comparison as keyof typeof ranges]]: t.value }
   } else throw new TypeError('数值比较需要数字')
-  for (const p of [...t.path].reverse())
-    s = p === null ? { type: 'array', contains: s } : { type: 'object', required: [p], properties: { [p]: s } }
+  if (t.item !== undefined) {
+    const property = itemProperty(t.path)
+    if (!property || typeof t.item !== 'string' || !t.item || t.current !== undefined || t.activity !== undefined)
+      throw new TypeError('物品限定只能用于持有人或地点条件')
+    return atPath(t.path.slice(0, 3), {
+      type: 'object',
+      required: ['entityId', property],
+      properties: { entityId: { const: t.item }, [property]: s },
+    })
+  }
+  if (t.current !== undefined) {
+    const offset = t.path[0] === 'public' ? 1 : t.path[0] === 'characters' ? 2 : 0
+    const key = t.path[offset],
+      holderId = offset === 1 ? null : (t.path[1] ?? null)
+    if (
+      !offset ||
+      typeof key !== 'string' ||
+      (offset === 2 && typeof holderId !== 'string') ||
+      typeof t.current !== 'boolean' ||
+      t.activity !== undefined
+    )
+      throw new TypeError('有效性限定只能用于公共状态或指定角色的已知状态')
+    return atPath(['knownStatus', null], {
+      type: 'object',
+      required: ['key', 'holderId', 'value', 'current'],
+      properties: {
+        key: { const: key },
+        holderId: { const: holderId },
+        value: atPath(t.path.slice(offset + 1), s),
+        current: { const: t.current },
+      },
+    })
+  }
+  s = atPath(t.path, s)
   if (!t.activity) return s
   if (t.path[0] !== 'activity' || t.path.length < 2) throw new TypeError('活动条件必须引用活动内字段')
   const key = nativeTerm({ path: ['activityKey'], comparison: 'eq', value: t.activity })
@@ -90,28 +142,59 @@ function readTerm(raw: unknown): KnowledgeTerm | undefined {
       key.path[0] === 'activityKey' &&
       key.comparison === 'eq' &&
       typeof key.value === 'string' &&
-      inner
+      inner &&
+      inner.item === undefined &&
+      inner.current === undefined
     )
       return { ...inner, path: ['activity', ...inner.path], activity: key.value }
   }
   const path: KnowledgePath = []
+  const filters: Pick<KnowledgeTerm, 'item' | 'current'> = {}
   while (true) {
+    const props = configObject(node.properties)
+    if (path.length === 2 && path[0] === 'knownStatus' && path[1] === null) {
+      const key = configObject(props.key).const,
+        owner = configObject(props.holderId).const,
+        current = configObject(props.current).const
+      if (
+        typeof key === 'string' &&
+        key &&
+        (owner === null || (typeof owner === 'string' && owner)) &&
+        typeof current === 'boolean'
+      ) {
+        path.splice(0, 2, ...(owner === null ? ['public', key] : ['characters', owner, key]))
+        filters.current = current
+        node = configObject(props.value)
+        continue
+      }
+    }
+    if (path.length === 3 && path[0] === 'items' && Array.isArray(node.required)) {
+      const item = configObject(props.entityId).const,
+        property = node.required[1]
+      if (typeof item === 'string' && item && typeof property === 'string' && itemProperty([...path, property])) {
+        path.push(property)
+        filters.item = item
+        node = configObject(props[property])
+        continue
+      }
+    }
     const key = Array.isArray(node.required) && node.required.length === 1 ? node.required[0] : undefined
-    if (node.type === 'object' && typeof key === 'string' && key && Object.hasOwn(configObject(node.properties), key)) {
+    if (node.type === 'object' && typeof key === 'string' && key && Object.hasOwn(props, key)) {
       path.push(key)
-      node = configObject(configObject(node.properties)[key])
+      node = configObject(props[key])
     } else if (node.type === 'array' && node.contains) {
       path.push(null)
       node = configObject(node.contains)
     } else break
   }
-  if (!path.length || typeof path[0] !== 'string') return
-  if (!Object.keys(node).length) return { path, comparison: 'known' }
-  if (scalar(node.const)) return { path, comparison: 'eq', value: node.const }
+  if (!path.length || typeof path[0] !== 'string' || (filters.item && path.length !== 4)) return
+  if (!Object.keys(node).length) return { path, ...filters, comparison: 'known' }
+  if (scalar(node.const)) return { path, ...filters, comparison: 'eq', value: node.const }
   const not = configObject(node.not)
-  if (scalar(not.const)) return { path, comparison: 'ne', value: not.const }
+  if (scalar(not.const)) return { path, ...filters, comparison: 'ne', value: not.const }
   for (const [op, key] of Object.entries(ranges))
-    if (typeof node[key] === 'number') return { path, comparison: op as keyof typeof ranges, value: node[key] }
+    if (typeof node[key] === 'number')
+      return { path, ...filters, comparison: op as keyof typeof ranges, value: node[key] }
   return
 }
 /** Only recognize a complete native condition. Unknown schema constraints stay intact in the advanced editor. */
@@ -124,8 +207,12 @@ export function readKnowledgeCondition(raw: unknown): KnowledgeCondition | undef
   const group = { match, terms } as KnowledgeCondition
   return same(knowledgeSchema(group), raw) ? group : undefined
 }
-export function knowledgeField(fields: KnowledgeField[], path: KnowledgePath, activity?: string) {
-  return (
+export function knowledgeField(
+  fields: KnowledgeField[],
+  path: KnowledgePath,
+  activity?: string,
+): (KnowledgeField & { itemChoices?: KnowledgeField['choices'] }) | undefined {
+  const field =
     fields.find(
       f => f.activity === activity && f.path.length === path.length && f.path.every((k, i) => k === path[i]),
     ) ??
@@ -135,7 +222,10 @@ export function knowledgeField(fields: KnowledgeField[], path: KnowledgePath, ac
         f.path.length === path.length &&
         f.path.every((k, i) => k === path[i] || (k === '*' && typeof path[i] === 'string')),
     )
-  )
+  if (!field || !itemProperty(path)) return field
+  // Reuse the item IDs from this same source without duplicating the catalog on each holder/location field.
+  const itemChoices = knowledgeField(fields, ['items', path[1]!, null, 'entityId'])?.choices
+  return { ...field, itemChoices }
 }
 export function knowledgeComparators(field: KnowledgeField): KnowledgeTerm['comparison'][] {
   if (field.type === 'object') return ['known']
@@ -144,6 +234,7 @@ export function knowledgeComparators(field: KnowledgeField): KnowledgeTerm['comp
 export function knowledgeTermError(fields: KnowledgeField[], actors: readonly { value: string }[], t: KnowledgeTerm) {
   const f = knowledgeField(fields, t.path, t.activity)
   if (!f || !knowledgeComparators(f).includes(t.comparison)) return '请选择可用知识字段和比较方式'
+  if (t.item !== undefined && !f.itemChoices?.some(c => c.value === t.item)) return '请选择包内物品'
   if (t.path[0] === 'characters' && !actors.some(o => o.value === t.path[1])) return '请选择包内角色'
   if (
     t.comparison !== 'known' &&

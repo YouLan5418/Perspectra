@@ -1,8 +1,10 @@
 import { checkKnowledgeVariable } from './knowledge.ts'
 import { validateTableReferences } from './encounter-tables.ts'
 import { writeAtomic } from './source-files.ts'
-import { eventOptions, checkNoticeOperations } from './event-options.ts'
-import { graphReferences, effectField, conditionReferences } from './activity-graph.ts'
+import { eventOptions, checkRuleDependencies } from './event-options.ts'
+import { worldValues } from './world-values.ts'
+import { checkStateChange } from './state-references.ts'
+export { ruleReferences } from './state-references.ts'
 import { randomUUID } from 'node:crypto'
 import { closeSync, openSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
@@ -11,10 +13,12 @@ import {
   parseWorldVariable,
   variableCandidates,
   eventVariables,
-  type EditorVariable,
+  type WorldVariableDefinition as EditorVariable,
+  type WorldVariable,
 } from '@perspectra/world-pack/editor-fields'
-import { readProject, packPath, EditConflict, validateReferences, type EditorProject } from './project.ts'
+import { manifest, readProject, packPath, EditConflict, validateReferences, type EditorProject } from './project.ts'
 import { worldRecords } from './world-records.ts'
+import { checkVariableFields } from '../managed/rule-declarations.ts'
 import { ruleEdits, ruleSources, rulesFile, type RuleRow, type PaceRow } from './rule-source.ts'
 import { runEditorAgent } from './assistant.ts'
 
@@ -32,46 +36,6 @@ export function ruleCandidates(project: EditorProject, field: unknown, activity?
   const graph = project.graphs.find(g => g.key === activity)
   if (!graph) throw new TypeError('请指定当前活动')
   return variableCandidates(variables, graph.variables ?? [], graph.key, field)
-}
-export function ruleReferences(project: EditorProject, kind: unknown, id: unknown, activity?: unknown) {
-  const found: {
-    section: 'activity' | 'event' | 'pacing'
-    id: string
-    choice?: string
-    field: string
-    label: string
-  }[] = []
-  if (kind === 'local' || kind === 'world') {
-    for (const g of project.graphs) {
-      if (kind === 'local' && g.key !== activity) continue
-      for (const c of graphReferences(g))
-        for (const { use, field, label } of [
-          ...conditionReferences(c.condition, c.autoStart),
-          { use: c.effect, field: effectField(c), label: '结果赋值' },
-          { use: c.ruling?.target, field: 'ruling', label: '操作裁定' },
-        ]) {
-          if (use?.kind === kind && use.ref === id)
-            found.push({
-              section: 'activity',
-              id: g.key,
-              choice: c.id,
-              field,
-              label: [g.title, c.label, label].join(' › '),
-            })
-        }
-    }
-    if (kind === 'world')
-      for (const e of project.rules.events) {
-        const clock = (e.when as { crossesPackTime?: { dayKey: string; slotKey: string } } | undefined)?.crossesPackTime
-        if (e.set.key === id) found.push({ section: 'event', id: e.id, field: 'set', label: e.id + ' › 写入状态' })
-        if (clock && (clock.dayKey === id || clock.slotKey === id))
-          found.push({ section: 'event', id: e.id, field: 'when', label: e.id + ' › 日历条件' })
-      }
-  } else if (kind === 'event') {
-    if (project.rules.pacing.some(p => p.id === id))
-      found.push({ section: 'pacing', id: String(id), field: 'id', label: '节奏配置 › ' + id })
-  } else throw new TypeError('未知引用类型')
-  return found
 }
 function replace<T>(rows: T[], row: T, match: (value: T) => boolean) {
   const i = rows.findIndex(match)
@@ -96,24 +60,44 @@ export function saveRule(source: string, body: Record<string, unknown>) {
     const project = readProject(root),
       edits = ruleEdits(root)
     const { kind, base } = body
+    if (kind === 'event' || kind === 'grants') {
+      const file = manifest(root).plugins?.['official-world-events']?.config
+      if (file !== undefined && file !== 'world-events.json')
+        throw new TypeError('official-world-events 要求固定配置文件 world-events.json')
+    }
     const row = body.row as RuleRow & EditorVariable & PaceRow
     if (!row || typeof row !== 'object' || (kind === 'grants' && !Array.isArray(row)))
       throw new TypeError('缺少规则内容')
     const id = kind === 'grants' ? 'grants' : kind === 'variable' ? row.key : row.id
+    const original = kind === 'variable' && base ? parseWorldVariable(base) : undefined
+    if (original && original.key !== id) throw new TypeError('保存不能更换稳定标识，请先检查改名影响：' + original.key)
     const current =
       kind === 'grants' ? (ruleSources(root, edits).eventBook.grants ?? []) : baseRecord(project, kind, id)
-    if (!isDeepStrictEqual(current, kind === 'variable' && base ? parseWorldVariable(base) : base))
-      throw new EditConflict(String(id), base, current, row)
+    if (!isDeepStrictEqual(current, original ?? base)) throw new EditConflict(String(id), base, current, row)
     if (kind === 'grants') edits.grants = body.row as EventGrant[]
-    else if (kind === 'variable') replace(edits.variables, parseWorldVariable(row), v => v.key === id)
-    else if (kind === 'event') replace(edits.events, row, v => v.id === id)
+    else if (kind === 'variable') {
+      const prior = edits.variables.find(v => v.key === id)
+      if (prior) checkVariableFields(prior)
+      // Opening a project adds these three derived flags. Never persist them or trust client permissions.
+      const { editable, readable, writable, ...definition } = body.row as WorldVariable
+      if ([editable, readable, writable].some(value => value !== undefined && typeof value !== 'boolean'))
+        throw new TypeError('变量权限元数据必须是布尔值')
+      replace(edits.variables, checkVariableFields(definition), v => v.key === id)
+    } else if (kind === 'event') replace(edits.events, row, v => v.id === id)
     else {
       if (typeof id !== 'string' || !['low', 'medium', 'high'].includes(row.intensity))
         throw new TypeError('请选择事件及其强度')
       replace(edits.pacing, { id, intensity: row.intensity }, v => v.id === id)
     }
     const data = ruleSources(root, edits)
-    if (kind === 'variable') checkKnowledgeVariable(root, id, data.variables)
+    const check = worldValues(root, data.variables)
+    if (kind === 'variable') {
+      for (const location of row.locations ?? [])
+        if (!project.locations.some(l => l.id === location))
+          throw new TypeError(row.key + ' › 变量可见地点不存在：' + location)
+      checkKnowledgeVariable(root, id, data.variables)
+      checkStateChange(root, data.variables.find(v => v.key === id)!, check)
+    }
     const { records } = worldRecords(root)
     const ids = (k: string) => records.filter(r => r.kind === k).map(r => r.id)
     parseEventBook(
@@ -145,7 +129,7 @@ export function saveRule(source: string, body: Record<string, unknown>) {
     for (const g of data.eventBook.grants ?? [])
       if (g.effect && !eventVariables(data.variables).some(v => v.key === g.effect!.key))
         throw new TypeError(g.plugin + ' › 订阅写入状态需要包级公共布尔变量 ' + g.effect.key)
-    for (const graph of project.graphs) validateReferences(graph, { ...project, rules: data })
+    for (const graph of project.graphs) validateReferences(graph, { ...project, rules: data }, check)
     validateTableReferences(root, { locations: project.locations, rules: data })
     if (kind === 'grants' && data.eventText && !ruleEdits(root).grants) {
       // An imported book already has a destination; edit just grants and read the file again on every save.
@@ -209,6 +193,6 @@ export async function assistRule(
   const row = { ...current, ...patch }
   if ((kind === 'variable' ? row.key : row.id) !== id) throw new TypeError('不能更换稳定标识')
   const change = { kind, base: current, row }
-  await checkNoticeOperations(root, change)
+  await checkRuleDependencies(root, change)
   return saveRule(root, change)
 }

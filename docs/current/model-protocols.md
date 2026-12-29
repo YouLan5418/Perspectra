@@ -37,6 +37,8 @@ DeepSeek 官方填 `https://api.deepseek.com/chat/completions`（OpenAI 兼容�
 
 前两种模式可以单独查询角色本人有权回忆的经历和私信。临时活动沿用单决策，自定义模型通道和传输插件沿用自己的协议。认证失败、限流、超时、模型输出格式错误和游戏规则拒绝不会触发协议降级。连接测试只检查文本响应，验证工具兼容性还需要实际运行角色回合。
 
+2026-12-28 核对。`native_multi` 可根据[当前合法候选](guides/unified-operations.md)生成具名操作。`choice` 是本次请求的选择编号，`arguments` 补充可输入字段。不同目标和固定参数留在请求上下文，工具的参数形状保持稳定。名称冲突时使用通用交互或按活动退回原有单步协议。活动允许具名工具时依然只准一个决策，不追加回忆查询。普通提案中多个业务调用按顺序检查，后一步失效不会撤回先前已完成的操作。实际调用 ID 与回执按原协议配对，名称变化不改写历史。
+
 ### OpenAI Responses
 
 在 Launcher 的「模型接口」选择「OpenAI Responses」。源码入口设置 `PERSPECTRA_MODEL_PROTOCOL=openai-responses`，例如将 `PERSPECTRA_MODEL_ENDPOINT` 设为 `http://127.0.0.1:8025/v1/responses`，并把 `PERSPECTRA_MODEL` 设为网关实际列出的模型 ID。连接测试与角色决策均需 SSE 流式响应。记忆整理跟随该连接时还需支持非流式 JSON，嵌入模型仍单独配置。

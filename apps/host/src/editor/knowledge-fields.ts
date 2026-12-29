@@ -2,7 +2,6 @@ import { isDeepStrictEqual } from 'node:util'
 import { configObject } from '@perspectra/world-pack/editor-config'
 import {
   knowledgeTermError,
-  knowledgeField,
   knowledgeSchema,
   readKnowledgeCondition,
   type KnowledgeCondition,
@@ -17,8 +16,12 @@ import { worldRecords } from './world-records.ts'
 
 export async function knowledgeFields(root: string) {
   const project = readProject(root),
-    { status, menus } = await capabilityContent(root, { scope: 'knowledge', project }),
+    { status, menus, registry, warnings } = await capabilityContent(root, { scope: 'knowledge', project }),
     book = knowledgeBook(root),
+    managedKeys = registry
+      .list('state')
+      .filter(s => s.route === 'rules')
+      .map(s => s.key),
     all = worldRecords(root).records
   const records = (kind: string) => all.filter(r => r.kind === kind).map(r => ({ value: r.id, label: r.name }))
   const strings = (values: readonly string[]) => values.map(value => ({ value, label: value }))
@@ -46,12 +49,7 @@ export async function knowledgeFields(root: string) {
       path: ['knownStatus', null, 'key'],
       label: '已知状态记录 › 状态键',
       type: 'string',
-      choices: Array.from(
-        new Map([
-          ...status.statuses.map(s => [s.key, { value: s.key, label: s.label }] as const),
-          ...book.candidates.variables.map(v => [v.key, { value: v.key, label: v.label }] as const),
-        ]).values(),
-      ),
+      choices: status.statuses.map(s => ({ value: s.key, label: s.label })),
     },
     { path: ['knownStatus', null, 'current'], label: '已知状态记录 › 仍然有效', type: 'boolean' },
     { path: ['items', 'current', null, 'entityId'], label: '当前可见物品', type: 'string', choices: items },
@@ -137,17 +135,15 @@ export async function knowledgeFields(root: string) {
       add([...path, null], label + ' › 任一项', schema.items)
   }
   for (const s of status.statuses) {
-    if (s.owner === 'public') add(['public', s.key], '已知公共状态 › ' + s.label, s.schema, s.type)
-    else if (s.owner === 'character') {
+    if (s.owner === 'public') {
+      add(['public', s.key], '已知公共状态 › ' + s.label, s.schema, s.type)
+    } else if (s.owner === 'character') {
       add(['self', s.key], '读者自己的状态 › ' + s.label, s.schema, s.type)
       add(['characters', '*', s.key], '读者已知的角色状态 › ' + s.label, s.schema, s.type)
     }
   }
-  for (const v of book.candidates.variables)
-    if (!knowledgeField(fields, ['public', v.key]))
-      add(['public', v.key], '已知公共状态 › ' + v.label, { type: v.type, enum: v.options })
   const paths = book.rows.flatMap(row => readKnowledgeCondition(row.delivery?.when)?.terms.map(t => t.path) ?? [])
-  return { fields, actors, paths, warning: status.warning }
+  return { fields, actors, paths, managedKeys, warning: warnings.join(' · ') }
 }
 export async function buildKnowledgeCondition(root: string, group: KnowledgeCondition) {
   const schema = knowledgeSchema(group),

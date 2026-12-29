@@ -42,7 +42,12 @@ export type LensScenarioStep = (
   | { readonly action: import('../runtime/http-server.ts').HostAction }
   | { readonly say: string }
   | { readonly move: string }
-  | { readonly interact: string; readonly target?: string; readonly arguments?: WorldJsonObject }
+  | {
+      readonly interact: string
+      readonly target?: string
+      readonly variant?: string
+      readonly arguments?: WorldJsonObject
+    }
   | { readonly activity: string; readonly operation: string; readonly parameters?: WorldJsonObject }
   | { readonly wait: true }
 ) & { readonly id?: string; readonly expect?: LensScenarioExpect }
@@ -134,7 +139,7 @@ function parsePlan(value: unknown, path: string): LensNpcPlan {
     const forms = (['move', 'interact', 'action'] as const).filter(key => plan[key] !== undefined)
     if (forms.length !== 1) fail(path, '需要恰好写明一种行动：move、interact 或 action')
     const form = forms[0]!
-    only(plan, path, ['kind', form, ...(form === 'interact' ? ['target', 'arguments'] : [])])
+    only(plan, path, ['kind', form, ...(form === 'interact' ? ['target', 'variant', 'arguments'] : [])])
     if (form === 'action') {
       const action = record(plan.action, `${path}.action`)
       if (action.actionType !== 'move' && action.actionType !== 'interact')
@@ -142,6 +147,7 @@ function parsePlan(value: unknown, path: string): LensNpcPlan {
       record(action.parameters, `${path}.action.parameters`)
     } else text(plan[form], `${path}.${form}`)
     if (plan.target !== undefined) text(plan.target, `${path}.target`)
+    if (plan.variant !== undefined) text(plan.variant, `${path}.variant`)
     if (plan.arguments !== undefined) record(plan.arguments, `${path}.arguments`)
   } else fail(`${path}.kind`, '需要是 abstain、say 或 perform')
   return plan as unknown as LensNpcPlan
@@ -157,7 +163,7 @@ function parseStep(value: unknown, path: string): LensScenarioStep {
     action: [],
     say: [],
     move: [],
-    interact: ['target', 'arguments'],
+    interact: ['target', 'variant', 'arguments'],
     activity: ['operation', 'parameters'],
     wait: [],
   }
@@ -173,6 +179,7 @@ function parseStep(value: unknown, path: string): LensScenarioStep {
   } else text(step[kind], `${path}.${kind}`)
   if (kind === 'activity') text(step.operation, `${path}.operation`)
   if (step.target !== undefined) text(step.target, `${path}.target`)
+  if (step.variant !== undefined) text(step.variant, `${path}.variant`)
   for (const key of ['arguments', 'parameters'] as const)
     if (step[key] !== undefined) record(step[key], `${path}.${key}`)
   if (step.expect !== undefined) {
@@ -255,10 +262,11 @@ function resolve(step: LensScenarioStep, state: HostState): LensStep {
   if ('wait' in step) return { kind: 'wait' }
   if ('move' in step) return { kind: 'action', action: matchAction({ move: step.move }, state.availableActions ?? []) }
   if ('interact' in step) {
-    const { interact, target, arguments: values } = step
+    const { interact, target, variant, arguments: values } = step
     const spec = {
       interact,
       ...(target === undefined ? {} : { target }),
+      ...(variant === undefined ? {} : { variant }),
       ...(values === undefined ? {} : { arguments: values }),
     }
     return { kind: 'action', action: matchAction(spec, state.availableActions ?? []) }

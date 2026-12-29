@@ -2,9 +2,15 @@ import { parseReflectionConfig } from '@perspectra/providers/mind'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { PluginManifest } from '@perspectra/sdk'
+import type { ContentGameplay, ContentGenerator, PluginManifest } from '@perspectra/sdk'
+import { StateReferenceError, validateStateReferences } from './gameplay/state-bindings.ts'
+import { referenceIssues } from './editor/plugin-fields.ts'
+import { stateId, type StatusDefinition, type StateReference, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import {
   compileWorldPackSource,
+  generatePackContent,
+  PackCompositionError,
+  selectedPluginConfig,
   validatePackAuthoring,
   parseWorldPackSourceManifestV5,
   type CompiledWorldPackV5,
@@ -21,8 +27,10 @@ import {
 import { satisfiesVersion } from './plugin-requirements.ts'
 import { readPluginManifest } from './plugin-manifest-file.ts'
 import {
-  authoringRpgModules,
+  assertScriptIdentity,
   officialPackPlugins,
+  openPackScript,
+  remainingOfficialContent,
   validatePackScript,
   validateStatusSource,
 } from './official-pack-metadata.ts'
@@ -33,15 +41,98 @@ import { loadStatusSource } from './runtime/status-source.ts'
 import { loadTables } from './runtime/table-source.ts'
 import { loadReflectionConfig } from './runtime/reflection-source.ts'
 
-export function authoringValidators(packPath: string) {
+type Selection = Awaited<ReturnType<typeof resolvePackPlugins>>
+
+function isGenerator(descriptor: PackPluginDescriptor): descriptor is ContentGenerator {
+  return (
+    typeof descriptor.configFile === 'string' && 'generate' in descriptor && typeof descriptor.generate === 'function'
+  )
+}
+
+/** Use the approved content service only. A similarly named method on a rules plugin is never invoked. */
+export function approvedGenerators(approved: Selection['approved'], requireSavedData: boolean) {
+  return approved.flatMap(({ manifest, descriptor }) => {
+    if (!manifest.services.includes('content')) return []
+    if (isGenerator(descriptor)) return [descriptor]
+    if (requireSavedData)
+      throw new TypeError(descriptor.id + ' 需在 packPlugin 导出纯内容生成器，才能离线核验存档数据兼容性')
+    return []
+  })
+}
+
+/** Request-local only. Keep descriptors and generated callbacks off the wire. */
+export interface AuthoringSnapshot {
+  readonly pack: CompiledWorldPackV5
+  readonly selection: Selection
+  readonly products: ReturnType<typeof generatePackContent<ContentGenerator>>
+}
+export function authoringValidators(
+  packPath: string,
+  selection?: Selection,
+  capture?: (result: AuthoringSnapshot) => void,
+) {
+  const approved = selection ? approvedGenerators(selection.approved, false) : []
+  const generators = [...approved, ...remainingOfficialContent(approved)]
+  const notices = selection?.notices ?? []
+  const runtimeOnly = selection?.approved.some(
+    ({ manifest, descriptor }) => manifest.services.includes('content') && !isGenerator(descriptor),
+  )
+  const pending = (id: string, ref: StateReference) => {
+    notices.push('待 Host 核验 ' + id + ' › ' + stateId(ref) + '，当前有仅在运行时提供状态的服务。')
+  }
+  // One verified asset snapshot per pack. Bind both directions only after the optional
+  // script is known. No installer, mutable state, gameplay initializer or turn is run.
+  const link = new WeakMap<CompiledWorldPackV5, (script?: ContentGameplay) => void>()
   return {
-    validateScript: validatePackScript,
+    notices,
+    validateScript(source: string, config: WorldJsonObject, pack: CompiledWorldPackV5) {
+      const check = link.get(pack)
+      if (!check) return validatePackScript(source, config, pack)
+      const script = openPackScript(source, config, pack)
+      try {
+        check(script.definition)
+      } finally {
+        script.close()
+      }
+    },
     validateStatus(pack: CompiledWorldPackV5, read: (file: string) => string) {
       loadTables(pack, read)
       loadReflectionConfig(packPath, pack, parseReflectionConfig)
-      if (pack.services?.status && pack.services.status !== 'official-status') return
-      const modules = PackModules.authoringSources(packPath, pack, authoringRpgModules(pack, read))
-      validateStatusSource(loadStatusSource(packPath, pack, modules), pack)
+      const products = generatePackContent(pack, generators, read)
+      if (selection) capture?.({ pack, selection, products })
+      const custom = pack.services?.status && pack.services.status !== 'official-status'
+      let states: readonly StatusDefinition[] = []
+      if (!custom) {
+        const generated = products.flatMap(({ generator, generated }) =>
+          (generated.statusModules ?? []).map(module => ({ ...module, generator: generator.id })),
+        )
+        const modules = PackModules.authoringSources(packPath, pack, generated)
+        states = validateStatusSource(loadStatusSource(packPath, pack, modules), pack) ?? []
+      }
+      const modules = products.flatMap(row => row.generated.gameplay ?? [])
+      const check = (script?: ContentGameplay) => {
+        if (script) assertScriptIdentity(script.id, products)
+        try {
+          validateStateReferences(script ? [...modules, script] : modules, states, {
+            deferMissing: custom || runtimeOnly ? pending : false,
+            scriptDefinitions: script ? new Set([script]) : undefined,
+            scriptEntry: pack.scripts?.gameplay.entry,
+          })
+        } catch (error) {
+          if (!(error instanceof StateReferenceError)) throw error
+          const product = products.find(p => p.generated.gameplay?.some(g => g.id === error.moduleId))
+          if (!product) throw error
+          const { generator, config } = product
+          const file = selectedPluginConfig(pack, generator) ?? generator.configFile
+          throw new PackCompositionError('PACK_COMPOSITION_INVALID', error.message, {
+            pluginId: generator.id,
+            file,
+            issues: referenceIssues(generator, config, error.reference.key, error.message),
+          })
+        }
+      }
+      if (pack.scripts?.gameplay) link.set(pack, check)
+      else check()
     },
   }
 }
@@ -142,11 +233,12 @@ export async function validateInstalledPack(
   const source = parseWorldPackSourceManifestV5(
     JSON.parse(readFileSync(join(packPath, 'worldpack.source.json'), 'utf8')),
   )
-  const { content, notices } = await resolvePackPlugins(source, settings)
+  const selection = await resolvePackPlugins(source, settings)
+  const { content, notices } = selection
   const pack = await compileWorldPackSource(packPath, [])
   validatePackAuthoring(pack, file => readFileSync(join(packPath, file), 'utf8'), {
     content,
-    ...authoringValidators(packPath),
+    ...authoringValidators(packPath, selection),
   })
   if (Object.keys(pack.services ?? {}).length)
     notices.push(

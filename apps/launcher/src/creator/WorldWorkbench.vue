@@ -43,6 +43,7 @@ import StudioSplitter from './StudioSplitter.vue'
 import { unquotePath } from '../import-path.ts'
 import {
   openingCast,
+  setupActor,
   namedOptions,
   recordHistory,
   type RecordStep,
@@ -61,6 +62,7 @@ import EncounterTables from './EncounterTables.vue'
 import RulingScripts from './RulingScripts.vue'
 import StageEditor from './StageEditor.vue'
 import WorldSetupEditor from './WorldSetupEditor.vue'
+import OperationGrants from './OperationGrants.vue'
 import PluginConfigEditor from './PluginConfigEditor.vue'
 import PackPlugins from './PackPlugins.vue'
 import CapabilityDirectory from './CapabilityDirectory.vue'
@@ -73,6 +75,8 @@ import ActivityPageEditor from './ActivityPageEditor.vue'
 import PresetEditor from './PresetEditor.vue'
 import KnowledgeEditor from './KnowledgeEditor.vue'
 import RuleEditor from './RuleEditor.vue'
+import ReflectionEditor from './ReflectionEditor.vue'
+import PluginRequirements from './PluginRequirements.vue'
 import OpeningLocationIssues from './OpeningLocationIssues.vue'
 import LocationOpening from './LocationOpening.vue'
 import LocationItems from './LocationItems.vue'
@@ -123,8 +127,10 @@ type WorkSection =
   | 'plugins'
   | 'capabilities'
   | 'trpg'
+  | 'requirements'
   | 'communication'
   | 'autonomy'
+  | 'reflection'
   | 'stage'
   | 'setup'
 const sectionLabels: Record<WorkSection, string> = capabilityDestinations
@@ -136,7 +142,7 @@ const tabs = [
     title: '角色与认知',
     main: 'character',
     icon: Users,
-    entries: ['character', 'slot', 'setup', 'knowledge', 'communication', 'autonomy'],
+    entries: ['character', 'slot', 'setup', 'knowledge', 'communication', 'autonomy', 'reflection'],
   },
   { title: '日常交互', main: 'interactions', icon: MessagesSquare, entries: ['interactions'] },
   { title: '活动画布', main: 'activity', icon: Workflow, entries: ['activity'] },
@@ -145,7 +151,7 @@ const tabs = [
     title: '规则与玩法',
     main: 'rules',
     icon: SlidersHorizontal,
-    entries: ['rules', 'tables', 'capabilities', 'plugins', 'gameplay', 'trpg', 'presets', 'scripts'],
+    entries: ['rules', 'tables', 'capabilities', 'plugins', 'requirements', 'gameplay', 'trpg', 'presets', 'scripts'],
   },
   { title: '测试', main: 'tests', icon: FlaskConical, entries: ['tests'] },
 ] satisfies { title: string; main: WorkSection; icon: typeof Workflow; entries: WorkSection[] }[]
@@ -339,6 +345,7 @@ const facetNames = {
   basic: '基本资料',
   setup: '设定与认知',
   portrait: '立绘',
+  grants: '操作授权',
   contacts: '通讯录',
   rpg: 'RPG 属性',
   items: '此地物品',
@@ -351,7 +358,7 @@ const facets = computed<Facet[]>(() => {
   if (record.value?.kind === 'location') return ['basic', 'items', 'background']
   if (record.value?.kind !== 'character') return []
   const enabled = book.value?.enabledPlugins
-  const result: Facet[] = ['basic', 'setup', 'portrait']
+  const result: Facet[] = ['basic', 'setup', 'portrait', 'grants']
   if (!enabled || enabled.includes('official-communication')) result.push('contacts')
   if (!enabled || enabled.includes('official-rpg')) result.push('rpg')
   return result
@@ -463,7 +470,8 @@ function previewStub(fromCase = false) {
   })
 }
 const gameplayLocation = ref<string>()
-const initialField = ref<string>(),
+const interactionId = ref<string>(),
+  initialField = ref<string>(),
   initialEvent = ref<string>()
 const pageKey = ref<string>()
 const interactionsEditor = ref<InstanceType<typeof InteractionScript>>()
@@ -476,7 +484,27 @@ const presetEditor = ref<InstanceType<typeof PresetEditor>>()
 const presetKey = ref<string>()
 const knowledgeEditor = ref<InstanceType<typeof KnowledgeEditor>>()
 const knowledgeId = ref<string>()
-type AuthorReference = { section: 'knowledge' | 'presets' | 'pages' | 'rules'; id: string; label: string }
+const reflectionEditor = ref<InstanceType<typeof ReflectionEditor>>()
+const requirementEditor = ref<InstanceType<typeof PluginRequirements>>()
+const reflectionId = ref<string>()
+type AuthorReference = {
+  section:
+    | 'knowledge'
+    | 'presets'
+    | 'pages'
+    | 'rules'
+    | 'plugins'
+    | 'communication'
+    | 'trpg'
+    | 'autonomy'
+    | 'gameplay'
+    | 'reflection'
+    | 'character'
+  id: string
+  label: string
+  field?: 'variable'
+  facet?: 'rpg'
+}
 const actorUses = ref<ActivityReference[]>([])
 const readerRefs = ref<AuthorReference[]>([])
 async function loadReaderRefs(e?: Event) {
@@ -486,16 +514,20 @@ async function loadReaderRefs(e?: Event) {
   try {
     const results = await Promise.all(
       (kind === 'character'
-        ? ['knowledge-references', 'preset-references', 'event-references']
-        : ['event-references', 'knowledge-references']
-      ).map(operation => editorRequest<AuthorReference[]>(operation, { kind, id })),
+        ? ['knowledge-references', 'preset-references', 'event-references', 'mode-references', 'reflection-references']
+        : ['event-references', 'knowledge-references', 'mode-references']
+      ).map(operation =>
+        editorRequest<(AuthorReference | { section: 'cards'; id: string; label: string })[]>(operation, { kind, id }),
+      ),
     )
     const uses = await editorRequest<ActivityReference[]>('activity-references', {
       kind: kind === 'character' ? 'present' : 'location',
       id,
     })
     if (record.value?.id === id && record.value?.kind === kind) {
-      readerRefs.value = results.flat()
+      readerRefs.value = results
+        .flat()
+        .map(r => (r.section === 'cards' ? { ...r, section: 'plugins', id: 'official-cards' } : r))
       actorUses.value = uses
     }
   } catch (e) {
@@ -575,8 +607,10 @@ const sectionEditors = {
   stage: stageEditor,
   setup: setupEditor,
   trpg: pluginEditor,
+  requirements: requirementEditor,
   communication: pluginEditor,
   autonomy: pluginEditor,
+  reflection: reflectionEditor,
   gameplay: gameplayEditor,
   plugins: packPlugins,
   capabilities: undefined,
@@ -707,13 +741,20 @@ function view(kind: WorkSection, id?: string, field?: string) {
   if (kind === 'rules') initialEvent.value = id
   if (kind === 'tables') tableKey.value = id
   if (kind === 'plugins') initialPlugin.value = id
-  if (kind === 'setup') setupCharacter.value = id
-  if (kind === 'communication') contactCharacter.value = id
+  if (kind === 'setup')
+    setupCharacter.value = setupActor(
+      book.value?.records.filter(r => r.kind === 'character') ?? [],
+      String(playerId.value ?? ''),
+      id,
+    )
+  if (kind === 'communication' || kind === 'autonomy') contactCharacter.value = id
+  if (kind === 'interactions') interactionId.value = id
   if (kind === 'gameplay') gameplayLocation.value = id
   if (kind === 'pages') pageKey.value = id
   if (kind === 'scripts') scriptKey.value = id
   if (kind === 'activity') activityOpened.value = true
   if (kind === 'knowledge') knowledgeId.value = id
+  if (kind === 'reflection') reflectionId.value = id
   if (kind === 'presets') presetKey.value = id
   section.value = kind
   pick(kind === 'activity' ? undefined : book.value?.records.find(r => r.kind === kind && (!id || r.id === id)))
@@ -1377,7 +1418,9 @@ onMounted(() => {
                   @locate="locateOpeningField"
                 /></div
             ></WorkOverview>
-            <div v-if="section === 'stage'" class="activities"><StageEditor ref="stageEditor" /></div>
+            <div v-if="section === 'stage'" class="activities">
+              <StageEditor ref="stageEditor" :initial-style="initialField === 'style'" />
+            </div>
             <div v-if="section === 'setup'" class="activities">
               <WorldSetupEditor
                 :key="(setupCharacter ?? '') + '/' + (initialField ?? '')"
@@ -1392,6 +1435,7 @@ onMounted(() => {
                 :key="section"
                 :mode="section"
                 :initial-character="contactCharacter"
+                :initial-field="initialField"
               />
             </div>
             <CapabilityDirectory
@@ -1419,7 +1463,12 @@ onMounted(() => {
               />
             </div>
             <div v-if="section === 'interactions'" class="activities">
-              <InteractionScript ref="interactionsEditor" @status="status" />
+              <InteractionScript
+                ref="interactionsEditor"
+                :initial-id="interactionId"
+                :initial-field="initialField"
+                @status="status"
+              />
             </div>
             <div v-if="section === 'tables'" class="activities">
               <EncounterTables ref="tablesEditor" :initial="tableKey" :field="initialField" />
@@ -1441,14 +1490,25 @@ onMounted(() => {
             <div v-if="section === 'knowledge'" class="activities">
               <KnowledgeEditor ref="knowledgeEditor" :initial-id="knowledgeId" />
             </div>
+            <div v-if="section === 'requirements'" class="activities">
+              <PluginRequirements ref="requirementEditor" />
+            </div>
+            <div v-if="section === 'reflection'" class="activities">
+              <ReflectionEditor ref="reflectionEditor" :initial-id="reflectionId" />
+            </div>
             <div v-if="section === 'rules'" class="activities">
               <RuleEditor
                 ref="ruleEditor"
                 :initial-event="initialField === 'variable' ? undefined : initialEvent"
                 :initial-variable="initialField === 'variable' ? initialEvent : undefined"
+                :initial-tab="initialField === 'tempo' || initialField === 'event' ? initialField : undefined"
                 :records="book.records"
                 @activity="focusActivity"
+                @test="locateTest"
+                @interaction="(id, tab, field) => choose('interactions', id, tab + '/' + field)"
+                @autonomy="(id, field) => choose('autonomy', id, field)"
                 @tables="(id, field) => choose('tables', id, field)"
+                @reflection="id => choose('reflection', id)"
                 @knowledge="id => choose('knowledge', id)"
               />
             </div>
@@ -1466,6 +1526,8 @@ onMounted(() => {
                 @gameplay="(id, field) => choose('gameplay', id, field)"
                 @page="id => choose('pages', id)"
                 @script="id => choose('scripts', id)"
+                @reflection="id => choose('reflection', id)"
+                @pacing="choose('rules', undefined, 'tempo')"
                 @knowledge="id => choose('knowledge', id)"
               />
             </div>
@@ -1590,6 +1652,12 @@ onMounted(() => {
                         <p v-if="validateRequired && missingField?.key === f.key" class="warning">
                           {{ f.label }}不能为空
                         </p>
+                        <p
+                          v-if="section === 'character' && f.key === 'lifecycle' && form.lifecycle !== 'active'"
+                          class="warning"
+                        >
+                          此角色开局时无法正常行动。更改生命状态不会自动移出场景或改派玩家。
+                        </p>
                       </div>
                     </div>
                     <div class="tools record-actions">
@@ -1631,6 +1699,12 @@ onMounted(() => {
                 />
                 <p v-if="draftNew && section === 'location'">保存地点后可选择开局参与互动的角色。</p>
 
+                <OperationGrants
+                  v-if="record?.kind === 'character' && facet === 'grants'"
+                  :key="record.id"
+                  ref="facetEditor"
+                  :actor="record.id"
+                />
                 <WorldSetupEditor
                   v-if="record && facet === 'setup'"
                   :key="record.id"
@@ -1757,9 +1831,9 @@ onMounted(() => {
                   <summary>引用此对象 · {{ inbound.length + readerRefs.length + actorUses.length }}</summary>
                   <button
                     v-for="r in readerRefs"
-                    :key="r.section + r.id"
+                    :key="r.section + '/' + r.field + '/' + r.id"
                     class="object-link"
-                    @click="choose(r.section, r.id)"
+                    @click="choose(r.section, r.id, r.field, r.facet)"
                   >
                     <small>{{ sectionLabels[r.section] }}</small
                     ><span>{{ r.label }}</span>
@@ -1865,7 +1939,11 @@ onMounted(() => {
               <button v-for="r in inbound" :key="r.id + r.field" @click="follow(r.kind, r.id, r.field)">
                 {{ sections[r.kind] }} › {{ r.name }} › {{ r.label }}
               </button>
-              <button v-for="r in readerRefs" :key="r.section + r.id" @click="choose(r.section, r.id)">
+              <button
+                v-for="r in readerRefs"
+                :key="r.section + '/' + r.field + '/' + r.id"
+                @click="choose(r.section, r.id, r.field, r.facet)"
+              >
                 {{ sectionLabels[r.section] }} › {{ r.label }}
               </button>
               <button

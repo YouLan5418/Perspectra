@@ -21,6 +21,10 @@ import {
   fieldHint,
   fieldTitle,
   fieldRequired,
+  fieldHelp,
+  issueFor,
+  configPointer,
+  dependencyKeys,
   withRequiredDefaults,
 } from './config-form.ts'
 const props = defineProps<{
@@ -28,6 +32,7 @@ const props = defineProps<{
   value: ConfigValue | undefined
   label: string
   path: string[]
+  initialPath?: string[] | undefined
   mode: FormKind
   config: ConfigObject
   records: ConfigRecords
@@ -35,6 +40,14 @@ const props = defineProps<{
   control?: PluginEditorField['control']
 }>()
 const controlId = useId()
+const issue = computed(() => issueFor(props.records, props.path))
+const linked = computed(
+  () => props.records.stateInputs?.find(input => input.path === configPointer(props.path))?.reference,
+)
+const validation = computed(() =>
+  issue.value ? { 'aria-invalid': 'true' as const, 'aria-describedby': controlId + '-issue' } : {},
+)
+const manual = ref(false)
 const emit = defineEmits<{ change: [value: ConfigValue] }>()
 function fieldLabel(key: string) {
   const choices = fieldHint(props.records, props.path)?.choices
@@ -50,10 +63,21 @@ const object = computed(() => configObject(props.value)),
   array = computed(() => (Array.isArray(props.value) ? props.value : []))
 const options = computed(() => {
   if (props.mode === 'plugin' && field.value.type !== 'string') return
-  const all = configCandidates(props.mode, props.config, props.records, props.path, false, props.uniqueItems)
-  const allowed = field.value.enum
-  return props.mode === 'plugin' && allowed ? all?.filter(c => allowed.includes(c.id)) : all
+  const values = field.value.enum
+  if (props.mode === 'plugin' && values && !values.every(v => typeof v === 'string')) return
+  return configCandidates(
+    props.mode,
+    props.config,
+    props.records,
+    props.path,
+    false,
+    props.uniqueItems,
+    values?.map(v => ({ id: String(v), name: fieldLabel(String(v)) })),
+  )
 })
+const manualAllowed = computed(
+  () => props.mode === 'plugin' && !!options.value && !field.value.enum && field.value.const === undefined,
+)
 const keys = computed(() => configCandidates(props.mode, props.config, props.records, props.path, true))
 const choicesForArray = computed(() => {
   if (props.mode !== 'plugin' || field.value.items?.type !== 'string') return
@@ -72,22 +96,51 @@ const listHelp = computed(() => {
     .filter(Boolean)
     .join('，')
 })
-const allChosen = computed(() => {
-  if (!field.value.uniqueItems || !choicesForArray.value) return false
+const hintsExhausted = computed(
+  () =>
+    !!(
+      field.value.uniqueItems &&
+      !field.value.items?.enum &&
+      choicesForArray.value?.length &&
+      choicesForArray.value.every(c => array.value.includes(c.id))
+    ),
+)
+const full = computed(() => {
+  if (array.value.length >= (field.value.maxItems ?? Infinity)) return true
   const permitted = field.value.items?.enum
-  return choicesForArray.value.every(c => (permitted && !permitted.includes(c.id)) || array.value.includes(c.id))
+  return !!(field.value.uniqueItems && permitted && permitted.every(v => array.value.includes(v)))
 })
-const available = computed(() => keys.value?.filter(r => !Object.hasOwn(object.value, r.id)))
-const row = ref(0),
-  dictKey = ref(''),
+const fixedKey = (key: string) => Object.hasOwn(field.value.properties ?? {}, key)
+const available = computed(() => keys.value?.filter(r => !Object.hasOwn(object.value, r.id) && !fixedKey(r.id)))
+function initialRow() {
+  const target = props.initialPath
+  if (!target || !props.path.every((key, i) => key === target[i])) return 0
+  const index = Number(target[props.path.length])
+  return Number.isInteger(index) && index >= 0 && index < array.value.length ? index : 0
+}
+const row = ref(initialRow()),
+  dictKey = ref(props.initialPath?.[props.path.length] ?? ''),
   newKey = ref('')
-const dict = computed(() => Object.keys(object.value).filter(k => !Object.hasOwn(field.value.properties ?? {}, k)))
+const propertyKeys = computed(() => Object.keys(object.value))
+const dict = computed(() => propertyKeys.value.filter(k => !fixedKey(k)))
+const canAddKey = computed(() => {
+  const key = newKey.value.trim()
+  return (
+    !!key &&
+    !['__proto__', 'prototype', 'constructor'].includes(key) &&
+    !fixedKey(key) &&
+    !Object.hasOwn(object.value, key) &&
+    propertyKeys.value.length < (field.value.maxProperties ?? Infinity) &&
+    (!available.value || available.value.some(r => r.id === key))
+  )
+})
 const selectedKey = computed(() => (dict.value.includes(dictKey.value) ? dictKey.value : (dict.value[0] ?? '')))
 const index = computed(() => Math.min(row.value, Math.max(0, array.value.length - 1)))
 watch(
   () => JSON.stringify(props.path),
   () => {
     row.value = 0
+    manual.value = false
     dictKey.value = ''
     newKey.value = ''
   },
@@ -122,15 +175,7 @@ function remove(k: string) {
 function addKey() {
   const k = newKey.value.trim(),
     schema = field.value.additionalProperties
-  if (
-    !k ||
-    !schema ||
-    typeof schema !== 'object' ||
-    ['__proto__', 'prototype', 'constructor'].includes(k) ||
-    Object.hasOwn(object.value, k) ||
-    (available.value && !available.value.some(r => r.id === k))
-  )
-    return
+  if (!canAddKey.value || !schema || typeof schema !== 'object') return
   objectField(k, newField(schema))
   dictKey.value = k
   newKey.value = ''
@@ -138,7 +183,11 @@ function addKey() {
 function addRow() {
   if (!field.value.items) return
   row.value = array.value.length
-  emit('change', [...array.value, newField(field.value.items)])
+  const item = field.value.items
+  let value = newField(item)
+  if (field.value.uniqueItems && item.enum && array.value.includes(value))
+    value = item.enum.find(v => !array.value.includes(v)) ?? value
+  emit('change', [...array.value, value])
 }
 function replaceRow(i: number, v: ConfigValue) {
   const out = [...array.value]
@@ -188,11 +237,37 @@ function arrayLabel(value: ConfigValue, i: number) {
     (v !== undefined ? fieldLabel(String(v)) : typeof value === 'object' ? '记录' : String(value) || '新记录')
   )
 }
-const inputs = computed(() => ({ mode: props.mode, records: props.records, config: props.config }))
+const inputs = computed(() => ({
+  mode: props.mode,
+  records: props.records,
+  config: props.config,
+  initialPath: props.initialPath,
+}))
 </script>
 <template>
   <div class="config-field">
+    <small v-if="issue" role="alert" :id="controlId + '-issue'">{{ issue.path }} · {{ issue.message }}</small>
+    <small v-if="mode === 'plugin'">{{ fieldHelp(field) }}</small>
+    <small v-if="linked"
+      >当前引用 {{ linked.scope }}.{{ linked.key }} · {{ linked.type }} ·
+      {{ linked.access }}。候选按已保存的引用筛选。更换配置后请保存核验。</small
+    >
     <small v-if="field.description">{{ field.description }}</small>
+    <div
+      v-if="mode === 'plugin' && (manualAllowed || value === undefined || field.default !== undefined)"
+      class="actions"
+    >
+      <button type="button" v-if="manualAllowed && options?.length" @click="manual = !manual">
+        {{ manual ? '使用候选' : '手动填写' }}
+      </button>
+      <button
+        type="button"
+        v-if="field.default !== undefined || value === undefined"
+        @click="emit('change', newField(field))"
+      >
+        {{ field.default !== undefined ? '使用默认值' : '填写此项' }}
+      </button>
+    </div>
     <label v-if="free"
       >{{ label }}格式<select
         :aria-label="label + '格式'"
@@ -228,6 +303,9 @@ const inputs = computed(() => ({ mode: props.mode, records: props.records, confi
         </div>
         <fieldset v-if="Object.hasOwn(object, k) || required(String(k))">
           <legend>{{ childTitle(String(k)) }}{{ required(String(k)) ? ' · 必填' : '' }}</legend>
+          <small v-if="dependencyKeys(field, String(k)).length"
+            >设置{{ dependencyKeys(field, String(k)).map(childTitle).join('、') }}时，此字段必填。</small
+          >
           <ConfigFieldEditor
             v-bind="inputs"
             :schema="child"
@@ -260,15 +338,7 @@ const inputs = computed(() => ({ mode: props.mode, records: props.records, confi
               <option value="">选择已有记录</option>
               <option v-for="r in available" :key="r.id" :value="r.id">{{ r.name }} · {{ r.id }}</option></select
             ><input v-else v-model="newKey" :aria-label="'新增' + label" placeholder="新记录的键" /></label
-          ><button
-            type="button"
-            :disabled="
-              !newKey.trim() || Object.hasOwn(object, newKey.trim()) || dict.length >= (field.maxProperties ?? Infinity)
-            "
-            @click="addKey"
-          >
-            添加{{ label }}记录
-          </button>
+          ><button type="button" :disabled="!canAddKey" @click="addKey">添加{{ label }}记录</button>
         </div>
         <template v-if="selectedKey"
           ><ConfigFieldEditor
@@ -284,7 +354,11 @@ const inputs = computed(() => ({ mode: props.mode, records: props.records, confi
             "
             :path="[...path, selectedKey]"
             @change="v => objectField(selectedKey, v)"
-          /><button type="button" :disabled="dict.length <= (field.minProperties ?? 0)" @click="remove(selectedKey)">
+          /><button
+            type="button"
+            :disabled="propertyKeys.length <= (field.minProperties ?? 0)"
+            @click="remove(selectedKey)"
+          >
             移除当前{{ label }}记录
           </button></template
         >
@@ -318,9 +392,9 @@ const inputs = computed(() => ({ mode: props.mode, records: props.records, confi
           >{{ label }}记录<select :aria-label="label + '记录'" v-model.number="row">
             <option v-for="(v, i) in array" :key="i" :value="i">{{ arrayLabel(v, i) }}</option>
           </select></label
-        ><button type="button" :disabled="allChosen || array.length >= (field.maxItems ?? Infinity)" @click="addRow">
-          添加{{ label }}</button
-        ><button v-if="array.length > 1" type="button" :disabled="index === 0" @click="moveRow(-1)">
+        ><button type="button" :disabled="hintsExhausted || full" @click="addRow">添加{{ label }}</button
+        ><button type="button" v-if="hintsExhausted && !full" @click="addRow">手动添加{{ label }}</button>
+        <button v-if="array.length > 1" type="button" :disabled="index === 0" @click="moveRow(-1)">
           上移{{ label }}</button
         ><button v-if="array.length > 1" type="button" :disabled="index === array.length - 1" @click="moveRow(1)">
           下移{{ label }}</button
@@ -346,6 +420,7 @@ const inputs = computed(() => ({ mode: props.mode, records: props.records, confi
       v-else-if="control === 'radio' && field.enum && !options"
       role="radiogroup"
       class="actions"
+      v-bind="validation"
       :aria-label="label"
     >
       <label v-for="option in field.enum" :key="String(option)">
@@ -361,6 +436,7 @@ const inputs = computed(() => ({ mode: props.mode, records: props.records, confi
     </div>
     <select
       v-else-if="field.enum && !(mode === 'plugin' && options)"
+      v-bind="validation"
       :aria-label="label"
       :value="value"
       @change="emit('change', field.enum!.find(v => String(v) === ($event.target as HTMLSelectElement).value)!)"
@@ -368,7 +444,8 @@ const inputs = computed(() => ({ mode: props.mode, records: props.records, confi
       <option v-for="v in field.enum" :key="String(v)" :value="v">{{ fieldLabel(String(v)) }}</option>
     </select>
     <select
-      v-else-if="options"
+      v-else-if="options && !(manualAllowed && (manual || !options.length))"
+      v-bind="validation"
       :aria-label="label"
       :value="value ?? ''"
       @change="
@@ -388,6 +465,7 @@ const inputs = computed(() => ({ mode: props.mode, records: props.records, confi
     </select>
     <label v-else-if="field.type === 'boolean'"
       ><input
+        v-bind="validation"
         :aria-label="label"
         type="checkbox"
         :checked="value === true"
@@ -402,15 +480,17 @@ const inputs = computed(() => ({ mode: props.mode, records: props.records, confi
         :max="field.maximum"
         step="1"
         :value="value"
+        v-bind="validation"
         :aria-label="label"
         @input="emit('change', ($event.target as HTMLInputElement).valueAsNumber)"
       />
     </label>
     <input
       v-else-if="field.type === 'number' || field.type === 'integer'"
+      v-bind="validation"
       :aria-label="label"
       type="number"
-      :step="field.type === 'integer' ? 1 : 'any'"
+      :step="field.multipleOf ?? (field.type === 'integer' ? 1 : 'any')"
       :min="field.minimum"
       :max="field.maximum"
       :value="value"
@@ -423,32 +503,34 @@ const inputs = computed(() => ({ mode: props.mode, records: props.records, confi
     />
     <textarea
       v-else-if="
+        mode === 'plugin' ||
         free ||
         control === 'multiline' ||
-        (mode !== 'plugin' &&
-          ([
-            'truth',
-            'opening',
-            'description',
-            'endings',
-            'say',
-            'first',
-            'again',
-            'summary',
-            'speakingStyle',
-            'text',
-            'impulseText',
-          ].includes(path.at(-1)!) ||
-            path.includes('endings')))
+        [
+          'truth',
+          'opening',
+          'description',
+          'endings',
+          'say',
+          'first',
+          'again',
+          'summary',
+          'speakingStyle',
+          'text',
+          'impulseText',
+        ].includes(path.at(-1)!) ||
+        path.includes('endings')
       "
+      v-bind="validation"
       :aria-label="label"
-      :maxlength="field.maxLength"
+      :maxlength="mode === 'plugin' ? undefined : field.maxLength"
       :value="String(value ?? '')"
-      rows="3"
+      :rows="mode === 'plugin' && control !== 'multiline' && !String(value ?? '').includes('\n') ? 1 : 3"
       @input="emit('change', ($event.target as HTMLTextAreaElement).value)"
     />
     <input
       v-else
+      v-bind="validation"
       :aria-label="label"
       :maxlength="field.maxLength"
       :pattern="field.pattern"
@@ -458,6 +540,10 @@ const inputs = computed(() => ({ mode: props.mode, records: props.records, confi
   </div>
 </template>
 <style scoped>
+.config-field > [role='alert'] {
+  color: var(--work-error, #a13c16);
+  font-weight: 600;
+}
 .config-field {
   display: grid;
   gap: 0.45rem;

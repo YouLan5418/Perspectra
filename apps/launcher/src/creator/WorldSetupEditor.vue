@@ -3,15 +3,22 @@ import { computed, onMounted, ref } from 'vue'
 import { editorRequest } from './editor-api.ts'
 import type { worldSetup } from '../../../host/src/editor/world-setup.ts'
 import type { ConfigObject, SetupKind } from '@perspectra/world-pack/editor-config'
+import CognitionKeyEditor from './CognitionKeyEditor.vue'
 import ModeConfigFields from './ModeConfigFields.vue'
 import { formNames } from './config-form.ts'
+import { setupActor } from './workbench-model.ts'
 type Book = ReturnType<typeof worldSetup>
 const props = defineProps<{
   initialCharacter?: string | undefined
   initialKind?: string | undefined
   scopedActor?: boolean
 }>()
-const kinds: SetupKind[] = ['world', 'portrayal', 'cognition', 'memory']
+const actorKinds: SetupKind[] = ['portrayal', 'cognition', 'memory']
+const kinds: SetupKind[] = ['world', ...actorKinds, 'presentation', 'manifestation', 'reaction']
+function changeReaction(event: Event) {
+  const profile = (event.target as HTMLSelectElement).value
+  draft.value = profile === 'disabled' ? { mode: 'disabled' } : { mode: 'responsive', profile }
+}
 const book = ref<Book>(),
   draft = ref<ConfigObject>({}),
   character = ref(''),
@@ -27,8 +34,7 @@ function load(b: Book) {
 }
 async function read(kind: SetupKind, actor: string) {
   const next = await editorRequest<Book>('world-setup', { kind, character: actor })
-  character.value =
-    actor || next.records.characters.find(c => c.id !== next.records.player)?.id || next.records.characters[0]?.id || ''
+  character.value = setupActor(next.records.characters, next.records.player, actor)
   load(next)
 }
 async function save() {
@@ -87,7 +93,7 @@ onMounted(() => run(() => read(kinds.find(k => k === props.initialKind) ?? 'worl
     <fieldset v-if="book" :disabled="busy">
       <div class="choices">
         <button
-          v-for="k in scopedActor ? kinds.filter(k => k !== 'world') : kinds"
+          v-for="k in scopedActor ? actorKinds : kinds"
           :key="k"
           :aria-pressed="book.kind === k"
           @click="switchTo(k, character)"
@@ -95,7 +101,7 @@ onMounted(() => run(() => read(kinds.find(k => k === props.initialKind) ?? 'worl
           {{ formNames[k] }}
         </button>
       </div>
-      <label v-if="!scopedActor && book.kind !== 'world'"
+      <label v-if="!scopedActor && actorKinds.includes(book.kind)"
         >角色
         <select
           aria-label="开局设置角色"
@@ -112,7 +118,59 @@ onMounted(() => run(() => read(kinds.find(k => k === props.initialKind) ?? 'worl
           {{ conflict ? '重新载入磁盘版本' : '放弃本节修改' }}
         </button>
       </div>
+      <CognitionKeyEditor
+        v-if="book.kind === 'cognition'"
+        :key="character"
+        :config="draft"
+        :records="book.records"
+        @change="v => (draft = v)"
+      />
+      <template v-if="book.kind === 'presentation'">
+        <label
+          >作品语言
+          <select
+            aria-label="作品语言"
+            :value="draft.locale ?? ''"
+            @change="
+              ($event.target as HTMLSelectElement).value
+                ? (draft.locale = ($event.target as HTMLSelectElement).value)
+                : delete draft.locale
+            "
+          >
+            <option value="">沿用引擎默认值（英文）</option>
+            <option value="zh-CN">简体中文</option>
+            <option value="en">英文</option>
+          </select>
+        </label>
+        <small>写入 {{ book.file }}。当前编译器只支持 plain 样式。作品语言不会自动翻译对白。</small>
+      </template>
+      <template v-else-if="book.kind === 'manifestation'">
+        <p v-if="draft.mode === 'enabled'">{{ book.file }} 已启用角色外显表现，符合当前运行时的开局要求。</p>
+        <template v-else>
+          <p role="alert">{{ book.file }} 未启用外显表现。源包能通过静态编译，但当前运行时无法开局。</p>
+          <button @click="draft.mode = 'enabled'">启用外显表现</button>
+        </template>
+      </template>
+      <template v-else-if="book.kind === 'reaction'">
+        <label
+          >旧版反应配置
+          <select
+            aria-label="旧版反应配置"
+            :value="draft.mode === 'disabled' ? 'disabled' : draft.profile"
+            @change="changeReaction"
+          >
+            <option value="disabled">停用</option>
+            <option value="responsive/v1">响应式 v1</option>
+            <option value="responsive/v2">响应式 v2</option>
+          </select>
+        </label>
+        <small
+          >此项仅用于保留和编辑
+          {{ book.file }} 的编译声明。当前调度器不读取这项策略。要给角色行动机会，请使用「角色自主机会」。</small
+        >
+      </template>
       <ModeConfigFields
+        v-else
         :key="book.kind + '|' + character"
         :mode="book.kind"
         :schema="book.schema"

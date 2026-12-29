@@ -15,11 +15,19 @@ editorFields: [
   { path: ['people'], title: '同行者' },
   { path: ['people', '*'], reference: 'npc', title: '同行角色' },
   { path: ['venue'], reference: 'location', title: '集合地点' },
+  { path: ['signal'], reference: 'state', title: '开场标记' },
+  { path: ['rounds', '*', 'action'], reference: 'operation', title: '业务操作' },
   { path: ['mode'], title: '排序方式', choices: { fixed: '固定', random: '随机' } },
 ]
 ```
 
-路径里的 `*` 匹配一层列表下标或字典键。引用可选 `character`（角色）、`npc`（非玩家角色）、`location`（地点）和 `item`（物品）。列表在配置结构中声明 `uniqueItems: true` 后，会排除其他位置已选的引用。提示只影响展示，请用结构和 `validateConfig` 校验实际输入。编辑器不会因提示而授予安装或行动权限。
+路径里的 `*` 匹配一层列表下标或字典键。引用可选 `character`（角色）、`npc`（非玩家角色）、`location`（地点）、`item`（物品）、`state`（世界或角色状态的键）和 `operation`（业务操作的 ID）。列表在配置结构中声明 `uniqueItems: true` 后，会排除其他位置已选的引用。提示只影响展示，请用结构和 `validateConfig` 校验实际输入。编辑器不会因提示而授予安装或行动权限。
+
+完整的配置片段、能力查询、授权和正反向测试步骤见[从声明到可试玩的玩法](registry-authoring.md)。
+
+把需要选择的值声明成 `configSchema` 中的字符串。选状态会显示作用域、键、值类型和归属，配置里保存的是原始键，例如 `open`。在 `generate` 返回的 gameplay 中使用已有的 `stateReferences`，例如 `[{key: config.signal, scope: 'world', type: 'boolean', access: 'read', version: 1}]`。读到的内容仍取决于行动者的认知。写入还需要定义方授权。一个提示不会自动创建引用、镜像或授权。完整示例见[共享状态](shared-state.md)和[统一操作](unified-operations.md)。
+
+`operation` 提示会显示候选的业务版本和作用域。可保存版本的活动绑定请使用工作台的「绑定操作」，角色权限在「操作授权」设置。同一个操作可以用于日常和活动，真正执行时仍由 Host 检查当前资格。用 `worldpack editor plugin-configs <pack> --plugins <settings.json>` 读取与工作台同源的配置结构、显示提示、依赖及候选。若插件缺少配置结构、指向专页，或引用暂时无法读取，请先看返回的原因。工作台不会读取未选用的安装配置。
 
 开发时运行 `corepack pnpm@11.7.0 test:creator-coverage`。检查会对照官方描述与已选工程，检查可创作插件的入口，再用纸牌、调查脚本和临时插件验证保存、导出、推演和观察等环节。新增可创作的官方插件时，在[覆盖测试](../../../tests/host/creator-coverage.test.ts)加入选用了它的样例。常规回归也会执行这些检查。
 

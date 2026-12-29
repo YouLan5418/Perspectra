@@ -2,8 +2,8 @@ import { brandId, type StatusTruth, type WorldAddress, type WorldJsonObject } fr
 import {
   currentLocation,
   currentEntityState,
-  currentCharacterLifecycle,
   currentSceneStates,
+  interactionFacts,
   type CompiledWorldManifest,
   type RulebookEvent,
 } from '@perspectra/core/kernel'
@@ -78,27 +78,36 @@ export function gameplayWorldView(
   const state = [...activityProgress(events).values()].find(
     value => value.game.active && value.participants.includes(actorId),
   )
-  const present = world.characterIds as string[]
+  const facts = interactionFacts(events)
+  const sceneIds = new Map<string, string[]>()
+  for (const scene of currentSceneStates(events)) {
+    if (scene.lifecycle !== 'active') continue
+    for (const id of scene.participantIds) {
+      const membership = sceneIds.get(id)
+      if (membership) membership.push(scene.sceneId)
+      else sceneIds.set(id, [scene.sceneId])
+    }
+  }
+  const present = new Set([actorId, ...(world.characterIds as string[])])
+  const holders = new Set(state?.participants.filter(id => present.has(id)))
   return {
     ...world,
     characters: Object.fromEntries(
       manifest.characters.map(row => [
         row.characterId,
         {
-          locationId: currentLocation(events, row.characterId) ?? null,
-          lifecycle: currentCharacterLifecycle(events, row.characterId) ?? 'active',
-          sceneIds: currentSceneStates(events)
-            .filter(scene => scene.lifecycle === 'active' && scene.participantIds.includes(row.characterId))
-            .map(scene => scene.sceneId),
+          locationId: facts.location(row.characterId) ?? null,
+          lifecycle: facts.lifecycle(row.characterId) ?? 'active',
+          sceneIds: sceneIds.get(row.characterId) ?? [],
         },
       ]),
     ),
-    participantHeldItems: manifest.entities.flatMap(({ entityId }) => {
-      const holderId = currentEntityState(events, entityId)?.holderId
-      return holderId && state?.participants.includes(holderId) && (holderId === actorId || present.includes(holderId))
-        ? [{ entityId, holderId }]
-        : []
-    }),
+    participantHeldItems: holders.size
+      ? manifest.entities.flatMap(({ entityId }) => {
+          const holderId = facts.entity(entityId)?.holderId
+          return holderId && holders.has(holderId) ? [{ entityId, holderId }] : []
+        })
+      : [],
   }
 }
 

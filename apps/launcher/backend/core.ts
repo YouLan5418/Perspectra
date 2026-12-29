@@ -1394,7 +1394,8 @@ export class LauncherCore {
         const source = this.#storyDirectory(instance, owner.id)
         await this.checkPackPlugins(pack.path)
         const preflight = await preflightSave(pack.path, source)
-        if (preflight.packHash !== instance.packHash) throw new Error('游戏包内容已变化。')
+        if ((preflight.activationPackHash ?? preflight.packHash) !== instance.packHash)
+          throw new Error('游戏包内容已变化。')
         const line: Storyline = {
           id: randomUUID(),
           name,
@@ -1553,7 +1554,7 @@ export class LauncherCore {
         const preflight = await preflightSave(pack.path, directory)
         if (preflight.packHash !== pack.hash)
           pack = await this.#indexDirectory(pack.path, { previous: pack, expectedHash: preflight.packHash })
-        if (preflight.packHash !== instance.packHash) {
+        if ((preflight.activationPackHash ?? preflight.packHash) !== instance.packHash) {
           // An instance that has never been played has no world yet, so it simply takes the pack as it is now.
           if (preflight.kind === 'resume')
             throw new Error('这个实例创建于世界包修改之前，已有进度不能在改过的包上继续；请新建实例，或恢复原包。')

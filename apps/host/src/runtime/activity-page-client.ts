@@ -24,6 +24,7 @@ function pageActions() {
   return (playerView?.actions || []).filter(
     o => (o.kind === 'move' && o.target?.kind === 'location') ||
       (boundPage()?.mailbox && isRemoteMessage(o)) ||
+      (o.activityBinding && o.activityBinding.key === playerView.activity?.key && !isRemoteMessage(o)) ||
       (o.kind === 'interact' && o.target?.kind === 'character' && !isRemoteMessage(o) &&
         boundPage()?.sceneInteractions?.includes(o.action.parameters.definitionRef?.id) &&
         playerView.scene?.recipients?.some(recipient => recipient.id === o.target.id)) ||
@@ -33,6 +34,16 @@ function pageActions() {
 function isRemoteMessage(o) {
   return o.kind === 'interact' && o.target?.kind === 'character' &&
     (o.action?.parameters?.bindingId === 'experiment:message' || o.messageAttachment === true)
+}
+// Resolve only names already shown to the player. Bound choices keep their fixed arguments in the Host.
+function pageChoiceLabel(o) {
+  const parts = [o.label]
+  const name = o.target?.name
+  if (name && name !== o.target.id && !o.label.includes(name)) parts.push(name)
+  const recipient = o.action.parameters.arguments?.recipientId
+  const who = recipient && playerView.scene?.recipients?.find(c => c.id === recipient)?.name
+  if (who && who !== name && !o.label.includes(who)) parts.push('给 ' + who)
+  return parts.join(' · ')
 }
 function pageMailbox() {
   const contacts = new Map(), messages = [], readThrough = {}, unread = new Set()
@@ -131,9 +142,12 @@ function updatePage() {
     } : {}),
     actions: pageActions().map(o => ({
       id: o.id, kind: o.kind, label: o.label,
-      operation: o.kind === 'move' ? 'move:' + o.target.id : o.action.parameters.definitionRef?.id,
+      ...(o.activityBinding ? { choiceLabel: pageChoiceLabel(o) } : {}),
+      operation: o.kind === 'move' ? 'move:' + o.target.id
+        : o.activityBinding && o.activityBinding.key === active.key ? 'activity:' + o.activityBinding.id
+        : o.action.parameters.definitionRef?.id,
       argumentSchema: o.argumentSchema, characterArguments: o.characterArguments,
-      ...(o.kind === 'interact' ? { parameters: o.action.parameters.arguments } : {}),
+      ...(o.kind === 'interact' && !o.activityBinding ? { parameters: o.action.parameters.arguments } : {}),
       ...(isRemoteMessage(o) ? { contactId: o.target.id } : {})
     })),
     recipients: (playerView.scene?.recipients || []).map(({ id, name }) => ({ id, name })),

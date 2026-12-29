@@ -1,3 +1,4 @@
+import type { capabilityDestinations } from './editor/capability-labels.ts'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { worldEventSourceFormat } from '@perspectra/sdk'
 import { encounterTableSourceFormat, tableOperations } from './runtime/encounter-tables.ts'
@@ -8,6 +9,14 @@ export interface AuthoringFeature {
   readonly version: number
   readonly title: string
   readonly summary: string
+  /** Paths in the authoring workbench. Fields are relative to one rule, table or contacts config. */
+  readonly editor: {
+    readonly section: keyof typeof capabilityDestinations
+    readonly path: readonly [string, string]
+    readonly fields: readonly string[]
+    readonly readOnly: readonly string[]
+    readonly scriptOnly: readonly string[]
+  }
   readonly exampleFile?: string
   readonly configuration?: WorldJsonObject
   readonly requirements: readonly { when: string; plugin?: string; asset?: string; requirement: string }[]
@@ -19,6 +28,26 @@ export const scheduledNotice: AuthoringFeature = {
   key: 'scheduled-notice',
   version: 1,
   title: '定时世界事件与见证告示',
+  editor: {
+    section: 'rules',
+    path: ['规则与玩法', '变量与世界事件'],
+    fields: [
+      'id',
+      'type',
+      'location',
+      'round',
+      'trigger',
+      'duringActivity',
+      'when.crossesPackTime',
+      'audience',
+      'observation',
+      'set',
+      'wakeCharacters',
+      'sceneNotices',
+    ],
+    readOnly: ['已保存的事件键 id', '运行后实际见证和获得决策机会的角色'],
+    scriptOnly: ['自定义节奏选择逻辑见 scripts/pacing.js，不能写入事件规则。'],
+  },
   summary: '在合格结算时按回合或游戏日历触发预设事件，一次写入公共布尔状态并向见证者投递观察。',
   configuration: {
     ...worldEventSourceFormat(),
@@ -82,6 +111,30 @@ export const encounterTables: AuthoringFeature = {
   key: 'encounter-tables',
   version: 1,
   title: '遭遇与委托表',
+  editor: {
+    section: 'tables',
+    path: ['规则与玩法', '遭遇与委托表'],
+    fields: [
+      'key',
+      'title',
+      'clockKey',
+      'rows.key',
+      'rows.title',
+      'rows.kind',
+      'rows.weight',
+      'rows.limit',
+      'rows.location',
+      'rows.event',
+      'rows.conditions',
+      'rows.text',
+      'rows.duration',
+      'rows.completeEvent',
+      'rows.rewardKey',
+      'rows.reward',
+    ],
+    readOnly: ['候选资格与权重预览', '内置抽取和交付操作'],
+    scriptOnly: ['超出表内置操作的流程可另写活动脚本，不能在表中添加操作。'],
+  },
   summary: '玩家在 table-<表键> 活动中抽取候选，遭遇当场结算，委托可接受、交付或放弃。',
   exampleFile: 'gameplay-tables.json',
   configuration: {
@@ -136,6 +189,13 @@ export const contacts: AuthoringFeature = {
   key: 'contacts',
   version: 1,
   title: '角色通信联系人',
+  editor: {
+    section: 'communication',
+    path: ['角色与认知', '角色通讯录'],
+    fields: ['medium', 'contacts'],
+    readOnly: ['包内角色名单（在角色编辑中维护）'],
+    scriptOnly: [],
+  },
   summary: '按发信角色配置有方向的联系人，用包内通信媒介给另一位角色发消息。',
   requirements: [
     {

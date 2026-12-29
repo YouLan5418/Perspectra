@@ -129,6 +129,30 @@ export function escapedActivity(state: ActivityState): ActivityState {
   }
 }
 
+/** Locate the owning update rather than treating the first draft as a control event. */
+export function activityUpdateIndex(
+  drafts: readonly WorldEventDraft[],
+  key: string,
+  instanceId: string,
+  actionId: string,
+) {
+  let index = -1
+  for (const [i, event] of drafts.entries()) {
+    if (event.eventType !== 'activity.updated') continue
+    const data = activityObject(event.data)
+    if (
+      (data.activityKey ?? 'default') !== key ||
+      data.actionId !== actionId ||
+      activityObject(data.state).id !== instanceId
+    )
+      continue
+    if (index !== -1) throw new TypeError('GAMEPLAY_ACTIVITY_UPDATE_INVALID')
+    index = i
+  }
+  if (index === -1) throw new TypeError('GAMEPLAY_ACTIVITY_UPDATE_INVALID')
+  return index
+}
+
 export function activityUpdatedEvent(input: {
   readonly key: string
   readonly state: ActivityState
@@ -136,12 +160,21 @@ export function activityUpdatedEvent(input: {
   readonly actorId: string
   readonly actionId: string
   readonly operation: string
+  readonly operationRef?: { readonly id: string; readonly version: number }
 }): WorldEventDraft {
   const { key, state, description, actorId, actionId, operation } = input
   return {
     eventType: 'activity.updated',
     eventVersion: 1,
-    data: { activityKey: key, state, description, actorId, actionId, operation } as unknown as WorldJsonObject,
+    data: {
+      activityKey: key,
+      state,
+      description,
+      actorId,
+      actionId,
+      operation,
+      ...(input.operationRef ? { operationRef: { ...input.operationRef } } : {}),
+    } as unknown as WorldJsonObject,
   }
 }
 

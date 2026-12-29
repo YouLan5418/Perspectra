@@ -12,7 +12,13 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
-import { interactionPackageDescription, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import {
+  canonicalizeWorldJson,
+  isJsonObject,
+  deterministicId,
+  interactionPackageDescription,
+  type WorldJsonObject,
+} from '@perspectra/sdk/contracts'
 import { CharacterViewBuilder, WorldStore } from '@perspectra/core/store'
 import type { CharacterId } from '@perspectra/sdk/contracts'
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
@@ -40,7 +46,12 @@ export interface LensStart {
 /** An action named the way the game names it; matched against what is offered at that moment. */
 export type LensActionSpec =
   | { readonly move: string }
-  | { readonly interact: string; readonly target?: string; readonly arguments?: WorldJsonObject }
+  | {
+      readonly interact: string
+      readonly target?: string
+      readonly variant?: string
+      readonly arguments?: WorldJsonObject
+    }
 /** `action` is the exact shape the page copies from an offered option; `move` / `interact` are the short forms. */
 export type LensNpcPlan =
   | { readonly kind: 'abstain' }
@@ -56,6 +67,16 @@ type Offered = readonly {
 export class UnmatchedAction extends Error {}
 
 const refId = (value: unknown) => (value as WorldJsonObject | undefined)?.id
+/** Recompute for each trial. A display label, a choice number or the previous world's
+ * binding cannot identify an equivalent offer after opening a new copy. */
+export function trialVariant(option: WorldJsonObject) {
+  return deterministicId('trial-choice', [
+    option.definitionRef ?? null,
+    option.targetRef ?? null,
+    option.offerId ?? null,
+    option.arguments ?? {},
+  ])
+}
 /** Builds the request for an offered option; throws UnmatchedAction listing what is offered instead. */
 export function matchAction(spec: LensActionSpec, offered: Offered): HostAction {
   if ('move' in spec) {
@@ -67,14 +88,30 @@ export function matchAction(spec: LensActionSpec, offered: Offered): HostAction 
     return { actionType: 'move', parameters: { locationId: spec.move } }
   }
   const options = offered.filter(a => a.actionType === 'interact').flatMap(a => a.interactions ?? [])
-  const candidates = options.filter(
+  let candidates = options.filter(
     option =>
       refId(option.definitionRef) === spec.interact &&
-      (spec.target === undefined || refId(option.targetRef) === spec.target),
+      (spec.target === undefined || refId(option.targetRef) === spec.target) &&
+      (spec.variant === undefined || trialVariant(option) === spec.variant),
   )
+  // A gift may have several fixed recipients on one item. Disambiguate shared fixed
+  // fields only. Preserve ordinary input validation and let Core reject stale actions.
+  if (candidates.length > 1 && spec.arguments) {
+    const fixed = Object.entries(spec.arguments).filter(([key]) =>
+      candidates.every(c => isJsonObject(c.arguments) && Object.hasOwn(c.arguments, key)),
+    )
+    for (const [key, value] of fixed) {
+      const expected = canonicalizeWorldJson(value)
+      candidates = candidates.filter(c =>
+        Buffer.from(canonicalizeWorldJson((c.arguments as WorldJsonObject)[key]!)).equals(expected),
+      )
+    }
+  }
   if (candidates.length > 1) {
     const targets = candidates.map(option => String(refId(option.targetRef) ?? '（无目标）'))
-    throw new UnmatchedAction(`交互 ${spec.interact} 有多个目标，请用 target 指定其一：${targets.join('、')}`)
+    throw new UnmatchedAction(
+      `交互 ${spec.interact} 有多个目标，请用 target 和对应的选项参数指定其一：${targets.join('、')}`,
+    )
   }
   const found = candidates[0]
   if (!found) {
@@ -777,7 +814,7 @@ export class LensSimulation {
       return events.map(event => {
         const data = object(event.data)
         const authority = store.readRoundAuthority(this.#runtime.address, event.transactionId)?.authority
-        const action = committedAction(authority, String(data.actionId))
+        const action = committedAction(authority, String(data.actionId), event.transactionId)
         const parameters = action?.parameters as WorldJsonObject | undefined
         let operation = data.actionType === 'interact' ? refId(parameters?.definitionRef) : data.actionType
         // Immediate status/activity transactions store the admitted request under their owner, not in actions[].

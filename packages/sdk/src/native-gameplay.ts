@@ -1,14 +1,15 @@
 import type { JSONSchemaType } from 'ajv'
-import type {
-  ActivityPointEmission,
-  ActivityState,
-  StatusDefinition,
-  WorldJsonObject,
-  WorldJsonValue,
+import {
+  hashWorldJson,
+  type ActivityPointEmission,
+  type ActivityState,
+  type StatusDefinition,
+  type WorldJsonObject,
+  type WorldJsonValue,
 } from '@perspectra/sdk/contracts'
 import type { ActivityAdvance } from './activities.ts'
 import type { ContentGameplay, GeneratedActivity, GeneratedStatusModule } from './content.ts'
-import type { OperationDefinition, OperationResolution } from './gameplay.ts'
+import type { ActivitySettlement, OperationBinding, OperationDefinition, OperationResolution } from './gameplay.ts'
 import type { HostServices } from './host.ts'
 
 const jsonResult = {} as JSONSchemaType<WorldJsonValue>
@@ -124,11 +125,14 @@ export function nativeGameplay(input: {
         }
       : {}),
     activities: input.activities.map(({ key, activity }) => {
-      const { resolve: _resolve, ...behavior } = activity
+      const { resolve: _resolve, settle, ...behavior } = activity
+      const bindings = activity.definition.bindings as unknown as readonly OperationBinding[] | undefined
       const points = activity.definition.points as unknown as readonly string[] | undefined
       return {
         key,
         ...(points === undefined ? {} : { points }),
+        ...(bindings === undefined ? {} : { bindings: structuredClone(bindings) }),
+        ...(settle ? { settle: input => structuredClone(settle.call(activity, structuredClone(input))) } : {}),
         title: String(activity.definition.title),
         operations: activity.definition.operations as never,
         resultSchema: jsonResult,
@@ -274,8 +278,21 @@ export function bindNativeGameplay(
     }),
     activities: (definition.activities ?? []).map(original => {
       const entry = activityEntries.get(original.key)!
-      const behavior: Omit<import('./activities.ts').ActivityHooks, 'resolve'> = {
-        definition: object(entry.definition),
+      const { settle, ...base } = original
+      if (settle && !entry.settle)
+        throw new TypeError('Selected activity provider is missing settle for ' + original.key)
+      const selected = object(entry.definition)
+      // Check the original behavior before replacing it with the selected service's guarded hooks.
+      const declared = original.bindings as unknown as WorldJsonValue | undefined
+      const authored = original.behavior?.definition.bindings
+      if (declared !== undefined || authored !== undefined || selected.bindings !== undefined) {
+        const digest = (value: WorldJsonValue = []) => hashWorldJson('activity-bindings', value)
+        const expected = digest(declared)
+        if (digest(selected.bindings) !== expected || (original.behavior && digest(authored) !== expected))
+          throw new TypeError('GAMEPLAY_BINDING_MISMATCH: ' + original.key)
+      }
+      const behavior: Omit<import('./activities.ts').ActivityHooks, 'resolve' | 'settle'> = {
+        definition: selected,
         ...(entry.phases ? { phases: entry.phases } : {}),
         initialize: (input, random) => object(entry.initialize(input, random)),
         policy: (scoped, actor) => object(entry.policy(scoped, actor)),
@@ -312,7 +329,8 @@ export function bindNativeGameplay(
         },
       }
       return {
-        ...original,
+        ...base,
+        ...(settle ? { settle: input => object(entry.settle!(input)) as unknown as ActivitySettlement } : {}),
         behavior,
         initialize: input => ({
           id: input.activityId!,

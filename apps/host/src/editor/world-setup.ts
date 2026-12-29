@@ -9,6 +9,7 @@ import {
   type ConfigRecords,
   type SetupKind,
 } from '@perspectra/world-pack/editor-config'
+import { parseWorldPackCognitionSourceV2 } from '@perspectra/world-pack'
 import { setupSchemas } from './world-setup-schema.ts'
 import { EditConflict, manifest, manifestFile, packPath } from './project.ts'
 import { acquireSourceLock, writeAtomic } from './source-files.ts'
@@ -16,15 +17,26 @@ import { worldRecords } from './world-records.ts'
 import { buildSource } from './export.ts'
 const read = (root: string, file: string): ConfigObject => JSON.parse(readFileSync(packPath(root, file), 'utf8'))
 const print = (v: unknown) => JSON.stringify(v, null, 2) + '\n'
+function isCharacterSetup(kind: SetupKind) {
+  return kind === 'portrayal' || kind === 'memory' || kind === 'cognition'
+}
 function kindOf(v: unknown): SetupKind {
-  if (typeof v !== 'string' || !Object.hasOwn(setupSchemas, v)) throw new TypeError('请选择世界、人物设定、认知或记忆')
+  if (typeof v !== 'string' || !Object.hasOwn(setupSchemas, v)) throw new TypeError('请选择有效的开局设置')
   return v as SetupKind
 }
 function sourceRow(root: string, kind: SetupKind, character: unknown) {
   const m = manifest(root)
-  if (kind === 'world') {
-    const document = read(root, m.worldFile)
-    return { file: m.worldFile, document, data: document, index: -1, register: false }
+  if (!isCharacterSetup(kind)) {
+    const file = {
+      world: m.worldFile,
+      presentation: m.presentationFiles[0],
+      manifestation: m.manifestationFile,
+      reaction: m.reactionFile,
+    }[kind]
+    if (!file || (kind === 'presentation' && m.presentationFiles.length !== 1))
+      throw new TypeError('作品需要且只能声明一个表现配置文件')
+    const document = read(root, file)
+    return { file, document, data: document, index: -1, register: false }
   }
   const list = kind === 'portrayal' ? m.characterFiles : kind === 'memory' ? m.memoryFiles : m.cognitionFiles
   const sources = list.map(file => ({ file, document: read(root, file) }))
@@ -58,7 +70,7 @@ export function worldSetup(source: string, body: Record<string, unknown>) {
     { records } = worldRecords(root)
   const named = (type: string) => records.filter(r => r.kind === type).map(({ id, name }) => ({ id, name }))
   const characters = named('character')
-  if (kind !== 'world' && !characters.some(c => c.id === body.character)) throw new TypeError('请选择已有角色')
+  if (isCharacterSetup(kind) && !characters.some(c => c.id === body.character)) throw new TypeError('请选择已有角色')
   const row = sourceRow(root, kind, body.character)
   const refs: ConfigRecords = {
     characters,
@@ -80,6 +92,22 @@ export function setupCandidates(root: string, body: Record<string, unknown>) {
   if (!Array.isArray(body.path) || !body.path.every(k => typeof k === 'string')) throw new TypeError('需要字段路径数组')
   return { options: configCandidates(b.kind, configObject(body.config ?? b.config), b.records, body.path) ?? null }
 }
+// Core checks these stricter bounds when rebuilding cognition on the first turn.
+function checkProjection(config: ConfigObject, characterId: string) {
+  const actor = parseWorldPackCognitionSourceV2({
+    schemaVersion: 'worldpack-cognition/v2',
+    characters: [{ ...config, characterId }],
+  }).characters[0]!
+  for (const claim of actor.claims)
+    if (claim.awareness === 'unrecognized') throw new TypeError('判断 ' + claim.key + ' 必须有一定自觉程度')
+  for (const r of [...actor.relationships, ...actor.affects])
+    if (!r.intensityPermille) throw new TypeError(r.key + ' 的强度须为 1–1000')
+  for (const t of actor.innerTensions) {
+    if (!t.pressurePermille) throw new TypeError(t.key + ' 的压力须为 1–1000')
+    for (const pole of t.poles)
+      if (!pole.strengthPermille) throw new TypeError(t.key + ' › ' + pole.key + ' 的力度须为 1–1000')
+  }
+}
 export async function saveSetup(source: string, body: Record<string, unknown>) {
   const root = realpathSync(source),
     kind = kindOf(body.kind),
@@ -92,12 +120,15 @@ export async function saveSetup(source: string, body: Record<string, unknown>) {
       throw new TypeError('设置内容或字段无效')
     if (book.file !== body.file || !isDeepStrictEqual(book.config, body.base))
       throw new EditConflict(book.file, body.base, book.config, config)
+    if (kind === 'cognition') checkProjection(config, String(body.character))
+    if (kind === 'manifestation' && config.mode !== 'enabled')
+      throw new TypeError('当前运行时要求外显表现为 enabled，否则无法开局')
     const original = row.document
     const next = { ...row.data }
     for (const key of Object.keys(book.schema.properties!)) delete next[key]
     Object.assign(next, config)
-    const doc: ConfigObject = kind === 'world' ? next : structuredClone(original)
-    if (kind !== 'world') {
+    const doc: ConfigObject = isCharacterSetup(kind) ? structuredClone(original) : next
+    if (isCharacterSetup(kind)) {
       const rows = doc.characters
       if (!Array.isArray(rows)) throw new TypeError('角色列表无效')
       if (kind === 'portrayal') rows[row.index] = { ...configObject(rows[row.index]), portrayal: next }

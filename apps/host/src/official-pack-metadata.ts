@@ -8,6 +8,7 @@ import { StatusScripts } from '@perspectra/providers/status'
 import { PacingScript } from '@perspectra/plugins/pacing'
 import { CommunicationRules } from './gameplay/communication-state.ts'
 import { StatusState } from './gameplay/status-state.ts'
+import { parseStateReferences, validateStateReferences } from './gameplay/state-bindings.ts'
 import { assertGameplayServices } from './gameplay/required-services.ts'
 import type { StatusDefinition } from '@perspectra/sdk/contracts'
 export function baseStatusFields(script: string) {
@@ -32,40 +33,43 @@ export function statusAuthorFields(source: ConstructorParameters<typeof StatusSc
   }
 }
 import { AutonomyPolicy } from '@perspectra/providers/scheduler'
-export { AutonomyPolicy }
+export { AutonomyPolicy, PacingScript }
+export { REFLECTION_TRIGGER_KINDS, REFLECTION_CONVERSATION_CHANNELS } from '@perspectra/providers/mind'
 export function basePacingEvents(script: string) {
   const rules = new PacingScript({ script })
   return rules.worldEvents.map(id => ({ id, intensity: rules.intensity({ kind: 'event', key: id }) }))
 }
+import { gameplayDescriptor } from './gameplay/operation-descriptor.ts'
 import { ActivityScript, GameplayScript } from '@perspectra/providers/activities'
-export function gameplayOperationList(source: string, entry: string) {
+export function gameplayScriptInfo(source: string, entry: string) {
   const script = new GameplayScript(source, entry)
   try {
-    return script.definition.operations.map(op => ({
-      id: op.id,
-      label: op.ui?.label ?? op.id,
+    const operations = script.definition.operations.map(op => ({
+      ...gameplayDescriptor(op),
       group: op.ui?.group,
       targetKind: op.ui?.targetKind,
+      ...(op.ui?.characterArguments?.length ? { characterArguments: op.ui.characterArguments } : {}),
       whenToUse: op.npc?.whenToUse,
       parameters: op.argumentSchema,
       activity: op.activity?.key,
     }))
+    // Return only the data contract. Never send executable callbacks outside the script VM.
+    const configSchema: unknown = structuredClone(script.definition.configSchema ?? null)
+    return { operations, configSchema }
   } finally {
     script.close()
   }
 }
+export function gameplayOperationList(source: string, entry: string) {
+  return gameplayScriptInfo(source, entry).operations
+}
 export function readActivityDefinition(entry: ConstructorParameters<typeof ActivityScript>[0]) {
   return new ActivityScript(entry).definition
 }
-import {
-  validatePluginConfig,
-  packContentFacts,
-  selectedPluginConfig,
-  type CompiledWorldPackV5,
-} from '@perspectra/world-pack'
+import { validatePluginConfig, packContentFacts, type CompiledWorldPackV5 } from '@perspectra/world-pack'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 // Static process composition: no Host, model channel or Python runtime.
-import { generateStatusModule, officialRpgContent, parseRpgConfig } from '@perspectra/plugins/rpg'
+import { officialRpgContent } from '@perspectra/plugins/rpg'
 import { officialTrpgContent } from '@perspectra/plugins/trpg'
 import type { PackPluginDescriptor } from '@perspectra/world-pack'
 
@@ -97,7 +101,6 @@ export type AuthoringPackPlugin = PackPluginDescriptor & {
   readonly instanceOperationPrefix?: string
   readonly editorView?: unknown
   readonly debugView?: unknown
-  readonly editorFields?: ConfigRecords['hints']
   readonly authoring?: readonly AuthoringFeature[]
 }
 const bundledContent = [
@@ -113,6 +116,14 @@ const bundledContent = [
   { generator: officialWorldEvents, title: '变量与世界事件', section: 'rules', authoring: [scheduledNotice] },
 ] as const
 export const officialPackContent = bundledContent.map(entry => entry.generator)
+
+/** Installed content takes precedence by id or config path in live and offline compositions. */
+export function remainingOfficialContent(installed: readonly import('@perspectra/sdk').ContentGenerator[]) {
+  return officialPackContent.filter(
+    official =>
+      !installed.some(generator => generator.id === official.id || generator.configFile === official.configFile),
+  )
+}
 export const officialPackPlugins: readonly AuthoringPackPlugin[] = [
   ...bundledContent.map(({ generator, ...metadata }) => ({ ...generator, ...metadata })),
   { id: 'official-dice', title: '遭遇与委托表', section: 'tables', version: '1', authoring: [encounterTables] },
@@ -140,7 +151,7 @@ export const officialPackPlugins: readonly AuthoringPackPlugin[] = [
       }
     },
   },
-  { id: 'official-pacing', title: '剧情节奏', version: '1' },
+  { id: 'official-pacing', title: '剧情节奏', section: 'rules', version: '1' },
   {
     id: 'official-communication',
     title: '角色通讯录',
@@ -173,14 +184,6 @@ export const officialPackPlugins: readonly AuthoringPackPlugin[] = [
   { id: 'pack-scripts', title: '包内插件模块', version: '1' },
 ]
 
-/** Only derive the official RPG status declarations. Runtime content generators stay unopened. */
-export function authoringRpgModules(pack: CompiledWorldPackV5, read: (file: string) => string) {
-  if (!pack.plugins?.[officialRpgContent.id]) return []
-  const file = selectedPluginConfig(pack, officialRpgContent)!
-  const module = generateStatusModule(parseRpgConfig(JSON.parse(read(file)), packContentFacts(pack)))
-  return [{ ...module, generator: officialRpgContent.id }]
-}
-
 export function validateStatusSource(
   source: ConstructorParameters<typeof StatusScripts>[0],
   pack: CompiledWorldPackV5,
@@ -188,7 +191,7 @@ export function validateStatusSource(
   if (!source) return
   const scripts = new StatusScripts(source)
   try {
-    validateStateDefinition(scripts.definition, pack)
+    return validateStateDefinition(scripts.definition, pack).statuses
   } catch (error) {
     if (!(error instanceof TypeError)) throw error
     const modules = scripts.moduleDefinitions.map(({ id, definition }) => ({
@@ -209,12 +212,33 @@ export function validateStatusSource(
 
 function validateStateDefinition(definition: unknown, pack: CompiledWorldPackV5) {
   const facts = packContentFacts(pack)
-  new StatusState(definition, facts.characterIds, pack.content.entities, facts.locationIds)
+  return new StatusState(definition, facts.characterIds, pack.content.entities, facts.locationIds)
 }
 
 /** Authoring checks the same definition as the live host, without retaining a mounted VM. */
-export function validatePackScript(source: string, config: WorldJsonObject, pack: CompiledWorldPackV5): void {
-  openPackScript(source, config, pack).close()
+export function validatePackScript(
+  source: string,
+  config: WorldJsonObject,
+  pack: CompiledWorldPackV5,
+  statuses?: readonly StatusDefinition[],
+): void {
+  const script = openPackScript(source, config, pack)
+  try {
+    if (statuses)
+      validateStateReferences([script.definition], statuses, {
+        scriptDefinitions: new Set([script.definition]),
+        scriptEntry: pack.scripts?.gameplay.entry,
+        // A selected third-party generator can add states only during Host assembly.
+        deferMissing: Object.keys(pack.plugins ?? {}).some(id => !officialPackPlugins.some(p => p.id === id)),
+      })
+  } finally {
+    script.close()
+  }
+}
+
+/** Generation and script execution must never own the same gameplay identity. */
+export function assertScriptIdentity(id: string, products: readonly { generator: { id: string } }[]) {
+  if (products.some(result => result.generator.id === id)) throw new TypeError('Duplicate gameplay ID: ' + id)
 }
 
 /** The caller takes ownership only when the script and its configuration have passed validation. */
@@ -223,6 +247,7 @@ export function openPackScript(source: string, config: WorldJsonObject, pack: Co
   try {
     const definition = script.definition
     assertGameplayServices(definition)
+    if (definition.stateReferences !== undefined) parseStateReferences(definition.id, definition.stateReferences)
     for (const [id, roles] of Object.entries(pack.scripts?.gameplay.responders ?? {})) {
       if (!definition.operations.some(op => op.id === id)) throw new TypeError('未知回应配置操作：' + id)
       for (const role of roles)

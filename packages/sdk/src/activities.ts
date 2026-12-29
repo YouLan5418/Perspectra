@@ -1,4 +1,5 @@
 import type { ActivityState, StatusTruth, WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
+import type { ActivitySettlement, ActivitySettlementInput } from './gameplay.ts'
 import type { MemoryRequest } from './memory.ts'
 import type { DiceRoll } from './dice.ts'
 import type { SeamProvider } from './world.ts'
@@ -24,6 +25,8 @@ export interface ActivityHooks {
     truth: StatusTruth | null,
     roll?: (expression: string) => DiceRoll,
   ): WorldJsonObject
+  /** Propose the activity's share of an already resolved operation. No write, random or dice capability. */
+  settle?(input: ActivitySettlementInput): ActivitySettlement
   onPublished?(state: ActivityState, actorId: string, publication: WorldJsonValue | null): WorldJsonObject | null
   advance?(state: ActivityState, world: WorldJsonObject, truth: StatusTruth | null): ActivityAdvance | null
   resume?(scoped: WorldJsonObject, world: WorldJsonObject): WorldJsonObject | null
@@ -68,6 +71,7 @@ export interface ActivityInstance {
     truth: StatusTruth | null,
     roll?: (expression: string) => DiceRoll,
   ): unknown
+  settle?(input: ActivitySettlementInput): unknown
   published(state: ActivityState, actorId: string, publication: WorldJsonValue | null): unknown
   readonly advance?: (state: ActivityState, world: WorldJsonObject, truth: StatusTruth | null) => unknown
   resume(scoped: WorldJsonObject, world: WorldJsonObject): unknown

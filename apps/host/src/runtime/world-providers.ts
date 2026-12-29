@@ -19,6 +19,7 @@ import type {
   SeamProvider,
 } from '@perspectra/sdk'
 import { officialWorldOrder, type HostSeams } from '../official-bundle.ts'
+import { autonomyCatalog } from '../gameplay/autonomy-state.ts'
 import { guardedActivities } from './activity-service.ts'
 import { guardedKnowledge, guardedLlm, guardedLlmTransport, type ReportPluginFailure } from './character-decision.ts'
 import type { PluginStorageOwners } from './plugin-storage.ts'
@@ -164,7 +165,8 @@ export async function openWorldProviders(
     autonomy: () =>
       open(
         'autonomy',
-        autonomySource && (() => ({ autonomySource: structuredClone(autonomySource) })),
+        autonomySource &&
+          (() => ({ autonomySource: structuredClone(autonomyCatalog(autonomySource, instances.activities)) })),
         (instance, id, context) => guardedAutonomy(instance, autonomySource !== undefined, id, context, host.report),
       ),
     pacing: () =>

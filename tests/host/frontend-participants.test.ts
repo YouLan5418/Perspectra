@@ -88,6 +88,39 @@ it('submits the complete checked list from the stage and keeps the start gate in
   expect(HOST_ACTIVITY_PAGE).toContain('const npcIds=picker.read()')
 })
 
+it.each([
+  ['suspend', []],
+  ['resume', ['放弃 室内棋局']],
+  ['abandon', ['恢复 室内棋局']],
+] as const)(
+  'hides %s independently on the host panel without applying the start gate to paused controls',
+  (hidden, expected) => {
+    const start = HOST_ACTIVITY_PAGE.indexOf('if(!active)for(const choice')
+    const end = HOST_ACTIVITY_PAGE.indexOf('if(pending)add(', start)
+    const active = hidden === 'suspend'
+    const buttons: string[] = []
+    runInNewContext(HOST_ACTIVITY_PAGE.slice(start, end), {
+      active,
+      a: {
+        title: '室内棋局',
+        suspended: !active,
+        manualStart: false,
+        blockedControls: [hidden],
+        game: { turn: 'player' },
+        participants: ['player'],
+      },
+      state: { busy: false, paused: false },
+      posting: false,
+      blocked: false,
+      add: (label: string) => {
+        buttons.push(label)
+        return new Element()
+      },
+    })
+    expect(buttons).toEqual(expected)
+  },
+)
+
 it.each([false, true])('keeps the host selection and start gate consistent when busy=%s', busy => {
   const group = new Element()
   const buttons: Element[] = []

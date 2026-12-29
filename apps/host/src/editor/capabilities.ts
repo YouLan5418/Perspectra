@@ -67,6 +67,7 @@ export async function projectCapabilities(sourcePath: string): Promise<ProjectCa
           kind: 'frontend',
           key,
           title: frontendTitles[key],
+          route: 'stage',
           source,
           version: '1',
           description: '自定义前端请求的接口，使用时仍需本机授权。',

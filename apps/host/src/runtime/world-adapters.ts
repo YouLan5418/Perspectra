@@ -1,6 +1,7 @@
+import { OperationRegistry } from '../gameplay/operation-registry.ts'
 import { executionInstruction } from '@perspectra/providers/chat'
 import { characterExecutionResult } from './execution-feedback.ts'
-import { isMessageAction, mergeKnownStatus, type RulebookEvent } from '@perspectra/sdk/contracts'
+import { isMessageAction, MESSAGE_DEFINITION_ID, mergeKnownStatus, type RulebookEvent } from '@perspectra/sdk/contracts'
 import type { MemoryRequest } from '@perspectra/sdk'
 import type { CharacterTurnRequest } from '@perspectra/core'
 import type { CharacterId, WorldAddress, WorldJsonObject } from '@perspectra/sdk/contracts'
@@ -10,19 +11,18 @@ import {
   type RulebookResolutionContext,
   type RulebookResolver,
 } from '@perspectra/core/kernel'
-import { WorldStore } from '@perspectra/core/store'
 import { ActivitiesRuntime } from './activities-runtime.ts'
 import { AutonomyRuntime } from './autonomy-runtime.ts'
 import { CommunicationRuntime } from './communication-runtime.ts'
 import type { PackModules } from './pack-modules.ts'
 import type { StatusRuntime } from './status-runtime.ts'
 import { KNOWN_STATUS_NOTE, publicStatusChanges } from '../gameplay/status-state.ts'
-
-/** The events that place a character, which `StatusState.known` reads for statuses limited to locations. */
-const LOCATION_EVENTS: readonly string[] = ['character.created', 'character.upsert', 'character.moved']
+import { PublicStatusBaseline } from '../gameplay/status-window.ts'
 
 /** Host rule and context projections over already assembled execution adapters. No mechanism selection. */
 export class WorldAdapters {
+  readonly operations: OperationRegistry
+  readonly #publicBaseline = new PublicStatusBaseline()
   native: import('../gameplay/gameplay-runtime.ts').GameplayRuntime | undefined
   activity: ActivitiesRuntime | undefined
   modules: PackModules | undefined
@@ -33,12 +33,16 @@ export class WorldAdapters {
 
   constructor(
     readonly world: {
+      readonly manifest: import('@perspectra/core/kernel').CompiledWorldManifest
       readonly address: WorldAddress
       readonly playerId: CharacterId
       readonly worldPath: string
+      readonly statusHistory: () => readonly RulebookEvent[]
       readonly coreRules: () => RulebookRegistry
     },
-  ) {}
+  ) {
+    this.operations = new OperationRegistry(world.manifest)
+  }
 
   known(events: readonly RulebookEvent[], actorId: string) {
     return mergeKnownStatus(this.status?.known(events, actorId) ?? [], this.native?.known(events, actorId) ?? [])
@@ -69,24 +73,14 @@ export class WorldAdapters {
   /** What this character knows of the pack's state and author knowledge, ahead of a decision. */
   statusContext<T extends MemoryRequest>(request: T, characterId: string): T {
     if (this.status) {
-      const store = new WorldStore(this.world.worldPath)
-      let events
-      try {
-        events = store.readEventsRange(this.world.address, 0, store.head(this.world.address).headSeq, [
-          'status.updated',
-          'action.resolved',
-          ...LOCATION_EVENTS,
-        ])
-      } finally {
-        store.close()
-      }
-      const updates = events.filter(event => event.eventType === 'status.updated')
-      // A status shown only at some locations needs to know where she is now.
-      const known = this.status.known(
-        events.filter(event => event.eventType !== 'action.resolved'),
+      const events = this.world.statusHistory()
+      const known = this.status.known(events, characterId)
+      const statusChanges = publicStatusChanges(
+        this.status,
+        this.#publicBaseline.read(events, characterId),
         characterId,
+        known,
       )
-      const statusChanges = publicStatusChanges(this.status, updates, events, characterId, known)
       request = {
         ...request,
         context: {
@@ -102,10 +96,13 @@ export class WorldAdapters {
 
   projectContext(context: WorldJsonObject, canPerform: boolean): WorldJsonObject {
     const activityContext = this.activity?.projectContext(context, canPerform) ?? context
-    const projected = this.communication
-      ? { ...activityContext, communicationInstruction: this.communication.instruction }
-      : activityContext
     const character = context.character as WorldJsonObject | undefined
+    const projected =
+      this.communication &&
+      (typeof character?.characterId !== 'string' ||
+        this.operations.granted(character.characterId, MESSAGE_DEFINITION_ID))
+        ? { ...activityContext, communicationInstruction: this.communication.instruction }
+        : activityContext
     const blocked =
       typeof character?.characterId === 'string' ? this.modules?.blockedWrites(character.characterId) : undefined
     const withReadiness = blocked?.operations.size

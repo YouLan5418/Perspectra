@@ -98,6 +98,8 @@ const detail = await response.json()
 | activities | 各活动最近提交状态，含参与者、game 的公开／私有／内部变量；未开始的 state 为 null。这些信息仅限创作者宿主 |
 | events | 事件页、nextAfterSeq 和 hasMore。后续用 nextAfterSeq 继续读取；完整记录保留事件类型、数据与序号 |
 | character.currentView | 当前 headSeq 的授权观察、认识、目标等；它不是过去某次模型的实际请求 |
+| character.operationProjection | 2026-12-28 增加。`registered` 区分实例声明与角色静态授权。`candidates` 指最近的玩家菜单或已采集的角色决策，含 `asOfWorldSeq`。`confirmedTools` 仅在最近成功请求与该次决策匹配时显示协议、模式、名称与可关联的操作引用。未采集时相应字段为 `null`。 |
+| runtimeCapabilities | 装配声明、已选提供方和最近玩家候选。查询不会重新执行玩法、查询工具或设备。详见[统一操作](guides/unified-operations.md)。 |
 | character.latestRequest | 该角色最近一次捕获的实际请求，含清洗和预设处理后的 messages、contextParts、模型、时间、传输状态及 usage。无采集记录或已被容量淘汰时为 null；asOfWorldSeq 仅在已有认知前缀可用时附带 |
 | character.memory | Core 已安装档案按区分页，例如 sources、facts、episodes 和 observations。archivePrefix 标明整理边界，maintenance 显示待整理前缀和任务。未使用 Core 记忆时 mode 为 none |
 

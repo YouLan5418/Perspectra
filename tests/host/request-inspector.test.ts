@@ -169,3 +169,48 @@ it('requires the host token and exposes no Inspector in Frontend API', async () 
     await new Promise<void>(done => server.close(() => done()))
   }
 })
+
+it('correlates successful tool evidence only with the newest active request without recording it', () => {
+  const archive: unknown[] = []
+  const inspector = new RequestInspector(r => archive.push(r))
+  const actor = info.characterId
+  const evidence = {
+    protocol: 'openai' as const,
+    mode: 'native_multi' as const,
+    singleDecision: true,
+    tools: [{ name: 'inspect_note', operations: [{ id: 'diary:inspect', version: 1 }] }],
+  }
+  const ok = (id: number | undefined) => inspector.finish(id, 'ok', 1, undefined, { httpStatus: 200 }, evidence)
+  expect(inspector.confirmedTools(actor)).toBeNull()
+  inspector.configure(true)
+  const first = inspector.begin(body, info)
+  const next = inspector.begin(body, { ...info, decisionId: 'next', asOfWorldSeq: 4 })
+  ok(first)
+  expect(inspector.confirmedTools(actor)).toBeNull()
+  ok(next)
+  const result = inspector.confirmedTools(actor)!
+  expect(result).toEqual({
+    ...evidence,
+    recordId: inspector.latest(actor)?.recordId,
+    decisionId: 'next',
+    asOfWorldSeq: 4,
+  })
+  expect(JSON.stringify([archive, inspector.snapshot(), inspector.latest(actor)])).not.toMatch(
+    /inspect_note|diary:inspect/,
+  )
+  expect(inspector.confirmedTools('npc:b')).toBeNull()
+  expect(inspector.confirmedTools(actor)?.tools).not.toBe(result.tools)
+  const failed = inspector.begin(body, info)
+  expect(inspector.confirmedTools(actor)).toBeNull()
+  inspector.finish(failed, 'failed', 1, undefined, { httpStatus: 400 }, evidence)
+  expect(inspector.confirmedTools(actor)).toBeNull()
+  const stale = inspector.begin(body, info)
+  inspector.clearConfirmedTools(actor)
+  ok(stale)
+  expect(inspector.confirmedTools(actor)).toBeNull()
+  ok(inspector.begin(body, info))
+  expect(inspector.confirmedTools(actor)).not.toBeNull()
+  inspector.configure(false)
+  expect(inspector.confirmedTools(actor)).toBeNull()
+  expect(new RequestInspector().confirmedTools(actor)).toBeNull()
+})

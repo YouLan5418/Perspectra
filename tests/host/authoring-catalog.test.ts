@@ -55,6 +55,40 @@ it('publishes versioned, detached descriptions from the same installed metadata,
   expect(describeAuthoringCapability(contacts).capability.configuration.schema).toMatchObject({ type: 'object' })
 })
 
+it('links the three recipes to actual authoring forms and checks without claiming automatic execution', () => {
+  for (const [id, section, path, fields] of [
+    [
+      events,
+      'rules',
+      ['规则与玩法', '变量与世界事件'],
+      ['round', 'when.crossesPackTime', 'sceneNotices', 'set', 'wakeCharacters'],
+    ],
+    [
+      tables,
+      'tables',
+      ['规则与玩法', '遭遇与委托表'],
+      ['clockKey', 'rows.conditions', 'rows.completeEvent', 'rows.rewardKey'],
+    ],
+    [contacts, 'communication', ['角色与认知', '角色通讯录'], ['medium', 'contacts']],
+  ] as const) {
+    const { capability, authority } = describeAuthoringCapability(id)
+    expect(authority).toBe('none')
+    expect(capability.editor).toMatchObject({
+      section,
+      path,
+      fields: expect.arrayContaining([...fields]),
+      readOnly: expect.any(Array),
+      scriptOnly: expect.any(Array),
+    })
+    expect(capability.verify).toContainEqual(expect.objectContaining({ args: ['validate', '<export>'] }))
+    const command = section === 'rules' ? 'event-candidates' : section
+    expect(capability.verify).toContainEqual(expect.objectContaining({ args: ['editor', command, '<pack>'] }))
+    Object.assign(capability.editor.fields, { 0: 'changed' })
+    expect(describeAuthoringCapability(id).capability.editor.fields).not.toContain('changed')
+  }
+  expect(listAuthoringCapabilities().capabilities.every(row => !('editor' in row))).toBe(true)
+})
+
 it('uses the existing CLI envelopes for discovery, detail and unsupported IDs', () => {
   const list = cli('catalog', 'list'),
     detail = cli('catalog', 'detail', events),

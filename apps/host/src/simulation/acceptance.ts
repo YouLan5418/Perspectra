@@ -129,7 +129,7 @@ export function acceptanceDetail(error: unknown, stage: string): string {
     if (['invalid-filter', 'invalid-manifest', 'invalid-case', 'required-check-missing'].includes(error.message))
       return error.message
     const field =
-      /^(steps(?:\[\d{1,5}\])?(?:\.(?:expect|id|move|say|wait|action|activity|operation|interact|target|arguments|parameters))?|start(?:\.(?:scenes|status|skipAutoStart))?|npcPlans)(?=[.：[])/.exec(
+      /^(steps(?:\[\d{1,5}\])?(?:\.(?:expect|id|move|say|wait|action|activity|operation|interact|target|variant|arguments|parameters))?|start(?:\.(?:scenes|status|skipAutoStart))?|npcPlans)(?=[.：[])/.exec(
         error.message,
       )
     if (field) return field[1] + ' 字段无效，请核对类型和必填项。'

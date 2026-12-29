@@ -1,6 +1,10 @@
 import { bindDebugView, type PluginDebugView } from '../plugin-views.ts'
-import { officialPackPlugins, openPackScript } from '../official-pack-metadata.ts'
+import { officialPackPlugins, openPackScript, assertScriptIdentity } from '../official-pack-metadata.ts'
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
+import { gameplayFile, interactionModuleId } from '../managed/interactions.ts'
+import { defaultStatus, statusFile } from '../managed/rule-declarations.ts'
+import { previousInteractionSource } from './managed-state-recovery.ts'
 import { canonicalizeWorldJson, type WorldJsonValue } from '@perspectra/sdk/contracts'
 import {
   parseEventBook,
@@ -15,6 +19,7 @@ import {
   type ContentGameplay,
 } from '@perspectra/sdk'
 import {
+  verifyCompiledWorldPackV5,
   packContentFacts,
   generatePackContent,
   validatePackComposition,
@@ -32,6 +37,7 @@ import type {
 export interface LoadedPluginDataCompatibility {
   readonly record: SavedPluginDataRecord
   readonly supportedDataVersions: readonly number[]
+  readonly previousManagedRecord?: () => PreviousManagedPack | undefined
 }
 
 /** 玩法插件为当前包构造的原生状态模块、原生活动、规则层与持久数据兼容声明。 */
@@ -54,7 +60,9 @@ export interface PackContent {
   readonly rules: readonly SeamProvider<RulesInstance>[]
   /** 按插件 id 记录的持久数据兼容声明与当前元信息。 */
   readonly compatibility: Readonly<Record<string, LoadedPluginDataCompatibility>>
-  /** 写入 plugin-set.json 的结构化持久数据兼容记录。 */
+  /** Only for serializing an exact pre-link save. Runtime queries must keep using the active declarations. */
+  readonly savedGameplayData?: Readonly<Record<string, SavedPluginDataRecord>>
+  /** Active ownership metadata and ordinary save records. */
   readonly gameplayData: Readonly<Record<string, SavedPluginDataRecord>>
   /** 按插件 id 汇总的配置与实现标识摘要，供诊断与尾部重生成候选比较使用。 */
   readonly hashes: Readonly<Record<string, string>>
@@ -82,6 +90,141 @@ function samePhases(a: SavedPluginDataActivity, b: SavedPluginDataActivity) {
   return left.size === right.size && [...left].every(phase => right.has(phase))
 }
 
+function scriptIdentity(source: string) {
+  return `sha256:${createHash('sha256').update(source).digest('hex')}` as const
+}
+
+function dataRecord(
+  generator: Pick<ContentGenerator, 'id' | 'version' | 'identity' | 'dataVersion'>,
+  config: unknown,
+  statuses: readonly SavedPluginDataState[],
+  activityRecords: readonly SavedPluginDataActivity[],
+): SavedPluginDataRecord {
+  const digest =
+    'sha256:' +
+    createHash('sha256')
+      .update(
+        canonicalizeWorldJson({
+          plugin: {
+            id: generator.id,
+            version: generator.version,
+            ...(generator.identity === undefined ? {} : { identity: generator.identity }),
+          },
+          dataVersion: generator.dataVersion,
+          config: config as WorldJsonValue,
+          statuses: statuses as unknown as WorldJsonValue,
+          activities: activityRecords as unknown as WorldJsonValue,
+        }),
+      )
+      .digest('hex')
+
+  return {
+    pluginVersion: generator.version,
+    dataVersion: generator.dataVersion,
+    statuses,
+    activities: activityRecords,
+    digest,
+  }
+}
+
+interface PreviousManagedPack {
+  readonly record: SavedPluginDataRecord
+  readonly assets: CompiledWorldPackV5['assets']
+  readonly emptyAdapter: boolean
+}
+
+/** Only selected, hash-checked assets can prove a change of representation. No plugins run here. */
+function previousReader(packPath: string, pack: CompiledWorldPackV5) {
+  const selected = pack.scripts?.gameplay
+  if (
+    !selected ||
+    selected.entry !== gameplayFile ||
+    Object.keys(selected.config ?? {}).length ||
+    !pack.plugins?.['pack-scripts'] ||
+    !pack.assets.some(asset => asset.path === statusFile)
+  )
+    return
+  let evaluated = false
+  let old: PreviousManagedPack | undefined
+  return () => {
+    if (!evaluated) {
+      const prior = previousInteractionSource(
+        lockedPackAsset(packPath, pack, selected.entry),
+        lockedPackAsset(packPath, pack, statusFile),
+        selected.responders,
+      )
+      if (prior) {
+        const generator = {
+          id: interactionModuleId,
+          version: '1',
+          dataVersion: 1,
+          identity: scriptIdentity(prior.source),
+        }
+        old = {
+          record: dataRecord(generator, {}, prior.statuses, []),
+          emptyAdapter: prior.rules === defaultStatus,
+          assets: pack.assets.map(asset => {
+            const source =
+              asset.path === gameplayFile ? prior.source : asset.path === statusFile ? prior.rules : undefined
+            return source === undefined
+              ? asset
+              : { ...asset, contentHash: scriptIdentity(source), size: Buffer.byteLength(source) }
+          }),
+        }
+      }
+      evaluated = true
+    }
+    return old
+  }
+}
+
+// A v1 draft with no remaining rule-owned states might never have emitted a status asset.
+// Enumerate only the exact compiler layouts. The original envelope digest decides which one existed.
+function* priorEnvelopes(pack: CompiledWorldPackV5, prior: PreviousManagedPack) {
+  yield { ...pack, assets: prior.assets }
+  if (!prior.emptyAdapter) return
+  const assets = prior.assets.filter(asset => asset.path !== statusFile)
+  yield { ...pack, assets }
+  const { plugins, ...rest } = pack
+  if (!plugins?.['pack-scripts'] || Object.keys(plugins['pack-scripts']).length) return
+  // Other pack scripts may have required the selection even before the added adapter.
+  if (
+    assets.some(
+      ({ path }) => path === 'plugins.json' || path === 'scripts/activity.js' || path.startsWith('scripts/activities/'),
+    )
+  )
+    return
+  const { 'pack-scripts': _adapter, ...others } = plugins
+  yield { ...rest, assets, plugins: others }
+  if (!Object.keys(others).length) yield { ...rest, assets }
+}
+
+/** Verify the entire original envelope. Never apply the saved hash to the loaded scripts or skip Genesis. */
+export function previousActivationPack(
+  packPath: string,
+  pack: CompiledWorldPackV5,
+  saved: PluginSetRecord | undefined,
+  hash: string | undefined,
+  read = previousReader(packPath, pack),
+) {
+  const before = saved?.gameplayData?.[interactionModuleId]
+  if (before && hash) {
+    const prior = read?.()
+    if (prior && isDeepStrictEqual(prior.record, before)) {
+      let cause: unknown
+      for (const candidate of priorEnvelopes(pack, prior)) {
+        try {
+          return verifyCompiledWorldPackV5({ ...candidate, packHash: hash })
+        } catch (error) {
+          cause ??= error
+        }
+      }
+      throw new TypeError('所选世界包与存档中的世界不一致，请选回原世界包。', { cause })
+    }
+  }
+  throw new TypeError('所选世界包与存档中的世界不一致，请选回原世界包。')
+}
+
 /** 解析包内声明的玩法配置文件，构造原生状态、活动和规则层，并生成持久数据兼容声明与摘要。 */
 export function loadPackContent(
   packPath: string,
@@ -95,14 +238,24 @@ export function loadPackContent(
   for (const plugin of [...installed, ...generators]) catalog.set(plugin.id, plugin)
   validatePackComposition(pack, [...catalog.values()], file => lockedPackAsset(packPath, pack, file))
   const results = generatePackContent(pack, generators, file => lockedPackAsset(packPath, pack, file))
+  return assembleGeneratedContent(packPath, pack, results)
+}
+
+/** Authoring may already have validated this exact compiled asset snapshot and generated its products.
+ * The script VM belongs to this projection and is never shared with another request. */
+export function assembleGeneratedContent(
+  packPath: string,
+  pack: CompiledWorldPackV5,
+  generated: ReturnType<typeof generatePackContent<ContentGenerator>>,
+): PackContent | undefined {
+  const results = [...generated]
   if (!pack.scripts?.gameplay) return collectPackContent(packPath, pack, results)
   const { entry, config = {} } = pack.scripts.gameplay
   const source = lockedPackAsset(packPath, pack, entry)
   const script = openPackScript(source, config, pack)
   try {
     const definition = script.definition
-    if (results.some(result => result.generator.id === definition.id))
-      throw new TypeError('Duplicate gameplay ID: ' + definition.id)
+    assertScriptIdentity(definition.id, results)
     results.push({
       generator: {
         id: definition.id,
@@ -110,7 +263,7 @@ export function loadPackContent(
         configFile: entry,
         dataVersion: definition.dataVersion,
         ...(definition.supportedDataVersions ? { supportedDataVersions: definition.supportedDataVersions } : {}),
-        identity: 'sha256:' + createHash('sha256').update(source).digest('hex'),
+        identity: scriptIdentity(source),
         generate: () => ({ gameplay: [definition] }),
       },
       config,
@@ -230,34 +383,23 @@ function collectPackContent(
       samePhases,
     )
 
-    const digest =
-      'sha256:' +
-      createHash('sha256')
-        .update(
-          canonicalizeWorldJson({
-            plugin: {
-              id: generator.id,
-              version: generator.version,
-              ...(generator.identity === undefined ? {} : { identity: generator.identity }),
-            },
-            dataVersion: generator.dataVersion,
-            config: config as WorldJsonValue,
-            statuses: statuses as unknown as WorldJsonValue,
-            activities: activityRecords as unknown as WorldJsonValue,
-          }),
-        )
-        .digest('hex')
-
-    const record: SavedPluginDataRecord = {
-      pluginVersion: generator.version,
-      dataVersion: generator.dataVersion,
-      statuses,
-      activities: activityRecords,
-      digest,
+    const record = dataRecord(generator, config, statuses, activityRecords)
+    const previousManagedRecord =
+      script &&
+      generated.gameplay?.includes(script.definition) &&
+      script.definition.stateReferences?.length &&
+      generator.id === interactionModuleId &&
+      generator.version === '1' &&
+      generator.dataVersion === 1
+        ? previousReader(packPath, pack)
+        : undefined
+    compatibility[generator.id] = {
+      record,
+      supportedDataVersions,
+      ...(previousManagedRecord ? { previousManagedRecord } : {}),
     }
-    compatibility[generator.id] = { record, supportedDataVersions }
     gameplayData[generator.id] = record
-    hashes[generator.id] = digest
+    hashes[generator.id] = record.digest
   }
   return {
     ...(worldEvents && worldEventGenerator ? { worldEvents, worldEventGenerator } : {}),
@@ -296,6 +438,14 @@ export function assertSavedPackContent(
   saved: Pick<PluginSetRecord, 'gameplayData' | 'generatedContent'> | undefined,
   current: Readonly<Record<string, LoadedPluginDataCompatibility>>,
 ): void {
+  checkSavedRecords(saved, current)
+}
+
+function checkSavedRecords(
+  saved: Pick<PluginSetRecord, 'gameplayData' | 'generatedContent'> | undefined,
+  current: Readonly<Record<string, LoadedPluginDataCompatibility>>,
+) {
+  const retained: Record<string, SavedPluginDataRecord> = {}
   if (saved?.generatedContent && Object.keys(saved.generatedContent).length > 0 && !saved.gameplayData) {
     throw new Error(
       '存档记录使用旧版生成脚本摘要（generatedContent），缺少插件数据兼容版本声明；当前版本不自动迁移旧实验存档',
@@ -315,7 +465,15 @@ export function assertSavedPackContent(
     }
     for (const savedStatus of before.statuses) {
       const nowStatus = after.record.statuses.find(item => item.key === savedStatus.key)
-      if (!nowStatus) throw new Error(`${id} 插件缺少存档所需的状态标识 ${savedStatus.key}`)
+      if (!nowStatus) {
+        // This comparison includes the complete v1 declaration, script digest, config and order.
+        // A same-named world key, a hand-edited script or even another v1 source is insufficient.
+        const previous = after.previousManagedRecord?.()
+        if (!previous || !isDeepStrictEqual(previous.record, before))
+          throw new Error(`${id} 插件缺少存档所需的状态标识 ${savedStatus.key}`)
+        retained[id] = before
+        break
+      }
       if (nowStatus.type !== savedStatus.type || nowStatus.owner !== savedStatus.owner) {
         throw new Error(
           `${id} 插件的状态 ${savedStatus.key} 含义与存档不兼容（存档 ${savedStatus.owner}/${savedStatus.type}，当前 ${nowStatus.owner}/${nowStatus.type}）`,
@@ -334,6 +492,7 @@ export function assertSavedPackContent(
       }
     }
   }
+  return retained
 }
 
 /** Compatibility grants access to the existing format. Only a migration may advance it.
@@ -342,7 +501,7 @@ export function bindSavedPackContent(
   content: PackContent | undefined,
   saved: PluginSetRecord | undefined,
 ): PackContent | undefined {
-  assertSavedPackContent(saved, content?.compatibility ?? {})
+  const retained = checkSavedRecords(saved, content?.compatibility ?? {})
   if (!content || !saved?.gameplayData) return content
   const gameplayData = { ...content.gameplayData }
   for (const [id, original] of Object.entries(saved.gameplayData)) {
@@ -350,5 +509,10 @@ export function bindSavedPackContent(
     if (current.dataVersion !== original.dataVersion)
       gameplayData[id] = { ...current, dataVersion: original.dataVersion }
   }
-  return { ...content, gameplayData }
+  // Do not claim a migration: reopen with the very same compatibility evidence next time.
+  return {
+    ...content,
+    gameplayData,
+    ...(Object.keys(retained).length ? { savedGameplayData: { ...gameplayData, ...retained } } : {}),
+  }
 }

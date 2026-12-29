@@ -66,6 +66,38 @@ function stage(order: 'after' | 'before' = 'after') {
   }
 }
 
+it('uses the projected status flag for correlated feedback even when an ordinary gift has a status prefix', () => {
+  const script = DEFAULT_SCRIPT.slice(
+    DEFAULT_SCRIPT.indexOf(' function send(method,'),
+    DEFAULT_SCRIPT.indexOf(" node('regenerate-round').onclick="),
+  )
+  for (const statusOperation of [false, true]) {
+    const submit = vi.fn()
+    const bindingId = statusOperation ? 'status' : 'gameplay'
+    const option = {
+      kind: 'interact',
+      action: { parameters: { definitionRef: { id: 'status:give-note', version: 1 }, bindingId } },
+      ...(statusOperation ? { statusOperation: true } : {}),
+    }
+    runInNewContext(script + ';send("perform",{optionId:"gift"})', {
+      posting: false,
+      pending: null,
+      connected: true,
+      playback: { pending: () => false },
+      latest: { status: 'ready' },
+      sceneArtLoading: false,
+      liveOption: () => option,
+      successFeedback: { clear: vi.fn() },
+      node: () => ({ hidden: true }),
+      drawer: vi.fn(),
+      api: { newActionId: () => actionId },
+      isMessage: () => false,
+      battleReading: null,
+      submit,
+    })
+    expect(submit).toHaveBeenCalledWith(expect.objectContaining({ statusOperation }))
+  }
+})
 it('honors completed steps even when legacy feedback reports the opposite', async () => {
   const s = stage()
   s.api.request.mockResolvedValueOnce({

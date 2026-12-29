@@ -7,6 +7,7 @@ import type {
   WorldEventDraft,
 } from '@perspectra/sdk/contracts'
 import type { RulebookEvent } from '@perspectra/core/kernel'
+import { withDrafts } from '../store/event-read-scope.ts'
 import { actionObservations, type MovementRoute } from './action-observations.ts'
 import type { SceneDecisionService } from './scene-decision.ts'
 import { activityObject as object } from './activity-progress.ts'
@@ -41,7 +42,7 @@ export function moveEffects(input: {
     transitions.push(
       ...input.scene.transitionForMove(
         input.address,
-        [...input.events, ...(transitions as RulebookEvent[])],
+        withDrafts(input.events, transitions as RulebookEvent[]),
         characterId,
         data.toLocationId,
         input.headSeq,

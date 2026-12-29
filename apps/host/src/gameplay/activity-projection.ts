@@ -10,6 +10,14 @@ import {
 import type { ActionAffordance } from '@perspectra/core/kernel'
 import { activityObject as object } from '@perspectra/core'
 import { activityExact as exact, activityPointEmissions, type ActivityStateRules } from './activity-state.ts'
+import { MAX_STATUS_REVEALS } from './status-state.ts'
+
+export const activityOutcomeLimits = Object.freeze({
+  items: 16,
+  moves: 8,
+  privateNotes: 8,
+  reveals: MAX_STATUS_REVEALS,
+})
 
 /** Choices bound to the exact activity and revision they were offered from, so a late answer cannot act on newer state. */
 export function activityOperationOptions(
@@ -147,7 +155,10 @@ export function parseActivityOperationResult(
     !['participants', 'self'].includes(String(resolved.audience))
   )
     throw new TypeError('游戏结果无效')
-  if (Object.hasOwn(resolved, 'items') && (!Array.isArray(resolved.items) || resolved.items.length > 16))
+  if (
+    Object.hasOwn(resolved, 'items') &&
+    (!Array.isArray(resolved.items) || resolved.items.length > activityOutcomeLimits.items)
+  )
     throw new TypeError('活动物品结果必须是至多 16 项的列表')
   const privateNotes = Object.hasOwn(resolved, 'privateNotes')
     ? activityPrivateNotes(resolved.privateNotes, state.participants)
@@ -169,7 +180,7 @@ function activityPrivateNotes(value: unknown, participants: readonly string[]): 
   if (typeof value !== 'object' || value === null || Array.isArray(value))
     throw new TypeError('活动私密说明必须是以参与者为键的对象')
   const entries = Object.entries(value)
-  if (entries.length > 8) throw new TypeError('活动私密说明至多 8 条')
+  if (entries.length > activityOutcomeLimits.privateNotes) throw new TypeError('活动私密说明至多 8 条')
   for (const [characterId, note] of entries) {
     if (!participants.includes(characterId)) throw new TypeError('活动私密说明只能给参与者：' + characterId)
     if (typeof note !== 'string' || !note.trim() || note.length > 2000)
@@ -185,7 +196,8 @@ export interface ActivityMove {
 }
 
 function activityMoves(value: unknown, participants: readonly string[]): ActivityMove[] {
-  if (!Array.isArray(value) || value.length > 8) throw new TypeError('活动移动结果必须是至多 8 项的列表')
+  if (!Array.isArray(value) || value.length > activityOutcomeLimits.moves)
+    throw new TypeError('活动移动结果必须是至多 8 项的列表')
   return value.map(entry => {
     const move = object(entry)
     exact(move, ['characterId', 'locationId'])

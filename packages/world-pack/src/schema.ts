@@ -394,7 +394,7 @@ export function parseWorldPackSourceManifestV5(
       'manifestationFile',
       'interactionFile',
     ],
-    ['requiresPlugins', 'plugins', 'services', 'scripts'],
+    ['requiresPlugins', 'plugins', 'services', 'scripts', 'operationGrants'],
     file,
     '',
   )
@@ -1867,7 +1867,7 @@ export function parseCompiledWorldPackV5(input: unknown, file = 'worldpack.json'
       'assets',
       'acceptanceAssertions',
     ],
-    ['requiresPlugins', 'plugins', 'services', 'scripts'],
+    ['requiresPlugins', 'plugins', 'services', 'scripts', 'operationGrants'],
     file,
     '',
   )

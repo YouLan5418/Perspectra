@@ -1,3 +1,4 @@
+import { isActivityControl } from '../gameplay/activity-bindings.ts'
 import { characterExecutionResult } from './execution-feedback.ts'
 import type {
   StoredWorldEvent,
@@ -164,6 +165,23 @@ export class ActivitiesRuntime {
   current() {
     const entry = this.#selected()
     return structuredClone(entry ? this.#selection!.states.get(entry.key) : undefined)
+  }
+  operationInteractions(
+    key: string,
+    state: ActivityState,
+    actorId: string,
+    events: readonly RulebookEvent[],
+    manifest: ActivityWorld['manifest'],
+  ) {
+    const entry = this.#entries.get(key)
+    if (!entry) return
+    return entry.policy(
+      state,
+      actorId,
+      () => activityWorldFromEvents(this.worldPath, this.address, events.length, events, manifest).worldView(actorId),
+      events,
+      events.length,
+    ).interactions
   }
   get hasNestedActivities() {
     return [...this.#entries.values()].some(entry => entry.hasNestedActivity)
@@ -602,7 +620,7 @@ export class ActivitiesRuntime {
         const definition = parameters.definitionRef as WorldJsonObject | undefined
         if (
           typeof definition?.id === 'string' &&
-          definition.id.startsWith('activity:') &&
+          isActivityControl(definition.id, parameters.bindingId) &&
           !this.#selected(context.events)?.state(context.events)?.game.active
         )
           throw new TypeError('没有运行中的活动，旧操作已失效')

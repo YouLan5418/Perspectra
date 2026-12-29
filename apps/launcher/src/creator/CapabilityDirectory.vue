@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StateReferenceList from './StateReferenceList.vue'
 import { onBeforeUnmount, onMounted } from 'vue'
 import { RefreshCw, Search } from '@lucide/vue'
 import {
@@ -10,7 +11,9 @@ import {
 } from './capability-directory.ts'
 
 const props = defineProps<{ packId: string }>()
-const emit = defineEmits<{ open: [section: CapabilityDestination, id?: string] }>()
+const emit = defineEmits<{
+  open: [section: CapabilityDestination, id?: string | undefined, field?: string | undefined]
+}>()
 const {
   book,
   loading,
@@ -28,6 +31,7 @@ const {
   reason,
   destination,
   destinationId,
+  destinationField,
   categories,
   toggleKind,
   clearFilters,
@@ -45,7 +49,9 @@ onBeforeUnmount(cancel)
       <h2>工程能力</h2>
       <button type="button" :disabled="loading" @click="reload"><RefreshCw />重新读取</button>
     </header>
-    <p class="note">此目录只读，列出本机有权查看的工程能力声明。游戏中能否使用，还取决于角色权限和当时的世界状态。</p>
+    <p class="note">
+      目录只读，覆盖数仅核对本机有权查看的声明。保存后请重新打开导出包核对字段，并运行测试检查触发时机和角色可见范围。
+    </p>
     <p v-if="loading" role="status">正在读取工程能力…</p>
     <div v-if="error" role="alert">
       <p>无法读取工程能力，请检查工程文件、插件安装情况和本机授权。</p>
@@ -173,6 +179,15 @@ onBeforeUnmount(cancel)
               </div>
             </dd>
           </dl>
+          <StateReferenceList
+            v-if="
+              current.stateDefinition &&
+              (current.stateDefinition.ref.scope === 'world' || current.stateDefinition.ref.scope === 'character')
+            "
+            :key="current.id"
+            :query="{ kind: current.stateDefinition.ref.scope, id: current.stateDefinition.ref.key }"
+            summary-only
+          />
           <details v-if="current.signature">
             <summary>字段与参数约束指纹</summary>
             <code>{{ current.signature }}</code>
@@ -183,7 +198,7 @@ onBeforeUnmount(cancel)
             v-else-if="destination"
             type="button"
             class="primary"
-            @click="emit('open', destination, destinationId)"
+            @click="emit('open', destination, destinationId, destinationField)"
           >
             打开{{ capabilityDestinations[destination] }}
           </button>

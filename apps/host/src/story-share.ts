@@ -21,13 +21,17 @@ import { interactionPackageDescription } from '@perspectra/sdk/contracts'
 import { CORE_MEMORY_ID } from './official-bundle.ts'
 import { createWorldReader } from './runtime/world-reader.ts'
 import { ActivityStateRules } from './gameplay/activity-state.ts'
+import { OperationRegistry } from './gameplay/operation-registry.ts'
 import { availableGameplayServices } from './gameplay/required-services.ts'
 import { loadStatusSource } from './runtime/status-source.ts'
 import { preflightGameplay, preflightStatus } from './runtime/gameplay-preflight.ts'
 import { assertSavedPackContent, generatedStatusModuleSources, loadPackContent } from './runtime/pack-content.ts'
 import { PLUGIN_SET_FILE, readPluginSet } from './runtime/plugin-set.ts'
+import { readActivityDefinition } from './official-pack-metadata.ts'
+import { loadActivitySource } from './runtime/activity-source.ts'
+import { assertSavedOperationBindings, collectOperationBindings } from './runtime/operation-binding-recovery.ts'
 import { assembleRoleplay, type WorldComposition } from './official-bundle.ts'
-import { preflightSave } from './save-preflight.ts'
+import { preflightCompiledSave } from './save-preflight.ts'
 import { checkStoryVersion, readStoryNodes, restoreStoryNode, storyId, type StoryNode } from './story-nodes.ts'
 
 // A bounded JSON container replaces ZIP extraction. Only these literal filenames can be written.
@@ -142,21 +146,39 @@ export async function validateStorySnapshot(
     }
   }
   if (!node.files.includes('session.sqlite')) throw new Error('分享节点缺少必要的会话文件。')
-  const preflight = await preflightSave(packPath, directory)
-  if (preflight.packHash !== node.packHash) throw new Error('分享节点与当前游戏包内容不同。')
   const pack = (await compileWorldPackSource(
     packPath,
     composition.interactionPackages.map(interactionPackageDescription),
   )) as CompiledWorldPackV5
+  const preflight = preflightCompiledSave(pack, directory, packPath)
+  if ((preflight.activationPackHash ?? preflight.packHash) !== node.packHash)
+    throw new Error('分享节点与当前游戏包内容不同。')
   const generated = loadPackContent(packPath, pack, composition.mechanisms.content, composition.mechanisms.packPlugins)
   let playerSessions: readonly SessionId[]
   try {
+    const saved = readPluginSet(directory)
     const recovered = await preflightGameplay(
       directory,
       directory,
       generated,
       availableGameplayServices(composition.mechanisms),
     )
+    if (saved?.operationBindings) {
+      const sources = loadActivitySource(packPath, pack, generated?.activities)
+      const activities = sources?.entries.map(entry =>
+        'activity' in entry
+          ? {
+              key: entry.key,
+              definition: entry.activity.definition,
+              ...(entry.activity.phases && { phases: entry.activity.phases }),
+            }
+          : { key: entry.key, definition: readActivityDefinition(entry) },
+      )
+      const bindings = collectOperationBindings(generated?.gameplay, activities)
+      assertSavedOperationBindings(saved.operationBindings, bindings)
+      if (recovered)
+        new OperationRegistry(recovered.manifest).preflightBindings(bindings, generated?.gameplay ?? [], 'snapshot')
+    }
     playerSessions = recovered?.manifest.playerBindings.map(binding => binding.sessionId) ?? []
     await preflightStatus(
       recovered,

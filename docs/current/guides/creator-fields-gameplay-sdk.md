@@ -8,7 +8,11 @@
 
 在创作工作台的「日常交互」页可直接读取原脚本、添加自己命名的操作并从玩家舞台试玩。清单和资源登记会在保存时写入。外部 Agent 可以用同一套 `worldpack editor interaction-script` 命令完成创作。[交互创作步骤](world-workbench.md#只添加作品需要的日常交互)
 
-源清单写 `scripts: { gameplay: { entry: 'scripts/gameplay.cjs', config: {...} } }`，并在 `assetFiles` 登记 `entry`。`entry` 必填且为包内已登记的相对路径；`config` 可选，默认 `{}`，内容须符合脚本导出的 `configSchema`。`scripts` 目前只接受 `gameplay`，`gameplay` 只接受 `entry`、`config`。路径并非必须叫 `gameplay.cjs`；不要把文件放在目录里就以为自动启用。
+源清单写 `scripts: { gameplay: { entry: 'scripts/gameplay.cjs', config: {...} } }`，并在 `assetFiles` 登记 `entry`。`entry` 必填且为包内已登记的相对路径；`config` 可选，默认 `{}`，内容须符合脚本导出的 `configSchema`。`scripts` 目前只接受 `gameplay`，`gameplay` 只接受 `entry`、`config` 和可选的 `responders`。后者按操作 ID 指定可回应的包内 NPC，空数组表示只给操作回执。路径并非必须叫 `gameplay.cjs`；不要把文件放在目录里就以为自动启用。
+
+在手写脚本模式下展开「包内脚本配置」，可直接填写 `configSchema` 声明的文字、数值、布尔值和简单枚举。已有嵌套对象也能逐字段修改。例如将搜证示例的「初始精力」设为 5，保存后开始新试玩，玩家搜查一次还剩 4 点。允许范围是 1–20，超出会被正式校验拒绝。
+
+表单与「配置 JSON」共用一份配置。修改单个字段会保留其他字段。数组、组合约束以及尚未创建的嵌套对象请用 JSON 编辑。改动源码后，旧字段表单会暂时隐藏，可以同时编辑 JSON，保存通过后再按新声明填写。命令 `interaction-script` 返回的 `configSchema` 来自当前脚本，保存使用原有的 `interaction-script-save`。
 
 文件通过 `module.exports = { ... }` 导出一个 `ContentGameplay`。脚本自包含、同步、最多 1 MiB；不支持 `async`、`await`、动态 `import()`，也不提供普通 Node 模块加载或网络／数据库接口。每次 VM 同步执行限时 100 ms，输入／输出有限制；`Math.random` 被禁用，需使用回调中提供的记录随机能力。脚本是可信作者代码，正式效果仍须经核心检查和提交。
 
@@ -52,6 +56,8 @@
 | `resultSchema` | 是 | `outcome` 的 JSON Schema |
 | `resolve` | 是 | `input => {status: 'accepted', outcome, effects}` 或 `{status: 'rejected', rejection}`；`rejection` 含字符串 `code`、`message`，可附对象 `details` |
 | `offer` | 否 | `({actorId, state, candidates, locationId}) => offers[]`；省略时没有公开候选。每项 `{id, label, parameters, targetId?}`，`parameters` 可只固定部分参数，执行时其余参数由玩家／角色填写并重新校验 |
+| `availability` | 否 | 公开操作的基础范围。`scope: 'world'` 可配 `access: 'everyone'` 或 `'assigned'`，`scope: 'activity'` 可配 `'participant'` 或 `'assigned'`。见[角色授权](unified-operations.md)。 |
+| `tool` | 否 | 公开操作的模型呈现提示 `{presentation, name?, description?}`。`presentation` 取 `auto`、`interaction` 或 `native`。只在当前能提供该操作时参与投影。 |
 | `activity` | 否 | `{key, operationId}`，将该操作绑定到所属活动的参与者、轮次和操作许可 |
 | `status` | 否 | `{operationId}`，绑定模块 `statusPolicy.operations` 已声明的本地状态操作并重查资格 |
 | `npc` | 否 | `{whenToUse, formatResult, projectResult?}`；`whenToUse` 为用途文字，`formatResult({actorId, recipientId, outcome})` 返回文字；`projectResult` 控制每位收件者看到的结果，省略时只有行动者获得 typed outcome |
@@ -94,6 +100,8 @@
 | `key`、`title` | 是 | 活动标识和标题；标识不能与其他活动重复 |
 | `opening` | 否 | 开场文案 |
 | `operations` | 是 | 活动操作定义列表，格式见[活动 `definition`](creator-fields-gameplay.md#definition-1) |
+| `bindings` | 否 | 引用已有操作的 `{id, operation: {id, version}, mode, label?, phases?, requiresTurn?}[]`，每个活动内的本地别名和目标操作各自唯一。 |
+| `settle` | 视模式 | `bind` 和 `grant` 要求同步的局部[追加结算](unified-operations.md)，接收基础结果，返回完整的下一步 `game` 或拒绝。 |
 | `initialize` | 是 | `({playerId, participantIds, random, activityId?, world?, truth?, previous?}) => ActivityState`；返回完整 `{id, revision, participants, game}`，参与者须与宿主给定名单一致 |
 | `resultSchema` | 是 | 活动结果的 JSON Schema |
 | `projectResult` | 否 | 对每个接收者投影操作结果；缺少投影保持私有 |

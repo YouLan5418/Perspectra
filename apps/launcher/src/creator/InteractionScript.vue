@@ -3,9 +3,11 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { editorRequest } from './editor-api.ts'
 import type { interactionScript } from '../../../host/src/editor/interaction-script.ts'
 
+import { scriptConfigFields } from './interaction-config.ts'
 import ManagedInteractions from './ManagedInteractions.vue'
 import type { interactionsDraft } from '../../../host/src/editor/interaction-script.ts'
 import type { EditorProject } from '../../../host/src/editor/project.ts'
+defineProps<{ initialId?: string | undefined; initialField?: string | undefined }>()
 type Document = ReturnType<typeof interactionsDraft>
 const managed = ref<Document>(),
   project = ref<EditorProject>(),
@@ -32,6 +34,7 @@ const operations = ref<Book['operations']>([]),
 const conflict = ref(false)
 const responders = ref<Record<string, string[]>>({})
 const choosing = ref<string[]>([])
+const configFields = computed(() => scriptConfigFields(book.value?.configSchema, config.value))
 const missingOperations = computed(() =>
   Object.keys(responders.value).filter(id => !operations.value.some(op => op.id === id)),
 )
@@ -177,7 +180,13 @@ defineExpose({
   dirty: computed(() => !!(dirty.value || modified.value)),
   async flush() {
     if (busy.value) throw Error('日常交互正在处理')
-    if (book.value || managed.value) await save()
+    if (!book.value && !managed.value) return
+    busy.value = true
+    try {
+      await save()
+    } finally {
+      busy.value = false
+    }
   },
 })
 </script>
@@ -191,12 +200,17 @@ defineExpose({
       <button v-if="modified || conflict" @click="work(reload)">放弃草稿并重新载入</button>
       <button :disabled="conflict" @click="work(eject)">转为手写源码</button>
     </div>
-    <ManagedInteractions :draft="managed.draft" :project="project" />
+    <ManagedInteractions
+      :draft="managed.draft"
+      :project="project"
+      :initial-id="initialId"
+      :initial-field="initialField"
+    />
   </section>
   <section v-else class="interactions">
     <header>
       <h2>日常交互</h2>
-      <b v-if="book">手写脚本保护模式 · 仅通过源码编辑</b>
+      <b v-if="book">手写脚本保护模式</b>
       <span v-if="book">{{ dirty ? '有未保存修改' : book.base.enabled ? '已启用包内脚本' : '尚未启用包内脚本' }}</span>
     </header>
     <p v-if="error" role="alert">{{ error }}</p>
@@ -245,6 +259,59 @@ defineExpose({
         </label>
         <details>
           <summary>包内脚本配置 · 选填</summary>
+          <p v-if="source !== book.source">源码已修改，保存通过后再按最新字段编辑。可直接更新配置 JSON。</p>
+          <p v-else-if="!configFields">请先在配置 JSON 中填入有效对象。</p>
+          <template v-else>
+            <p v-if="configFields.length">下方字段与配置 JSON 同步。其他结构可直接在 JSON 中编辑。</p>
+            <p v-else>当前脚本没有可直接编辑的配置字段。</p>
+            <div v-for="(field, i) in configFields" :key="i">
+              <label>
+                {{ field.label }} · {{ field.required ? '必填' : '选填' }}
+                <small v-if="field.description">{{ field.description }}</small>
+                <select
+                  v-if="field.choices"
+                  :aria-label="field.label"
+                  :value="JSON.stringify(field.value) ?? ''"
+                  @change="config = field.update(JSON.parse(($event.target as HTMLSelectElement).value))"
+                >
+                  <option disabled value="">请选择</option>
+                  <option v-for="v in field.choices" :key="JSON.stringify(v)" :value="JSON.stringify(v)">
+                    {{ typeof v === 'boolean' ? (v ? '是' : '否') : v }}
+                  </option>
+                </select>
+                <textarea
+                  v-else-if="field.type === 'string'"
+                  :aria-label="field.label"
+                  rows="2"
+                  :value="String(field.value ?? '')"
+                  @input="config = field.update(($event.target as HTMLTextAreaElement).value)"
+                />
+                <input
+                  v-else
+                  type="number"
+                  :aria-label="field.label"
+                  :min="field.min"
+                  :max="field.max"
+                  :step="field.type === 'integer' ? 1 : 'any'"
+                  :value="String(field.value ?? '')"
+                  @input="
+                    config = field.update(
+                      ($event.target as HTMLInputElement).value === ''
+                        ? undefined
+                        : ($event.target as HTMLInputElement).valueAsNumber,
+                    )
+                  "
+                />
+              </label>
+              <button
+                v-if="!field.required && field.value !== undefined"
+                type="button"
+                @click="config = field.update(undefined)"
+              >
+                移除{{ field.label }}
+              </button>
+            </div>
+          </template>
           <label>配置 JSON<textarea v-model="config" rows="4" spellcheck="false"></textarea></label>
         </details>
         <div class="actions">

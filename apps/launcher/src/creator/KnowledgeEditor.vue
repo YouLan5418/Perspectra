@@ -47,7 +47,9 @@ const title = (r: KnowledgeRow) =>
     .find(s => s.trim())
     ?.replace(/^#+\s*/, '')
     .slice(0, 50) || r.documentId
-const variables = computed(() => book.value?.candidates.variables ?? [])
+const variables = computed(
+  () => book.value?.candidates.variables.filter(v => !v.editable || catalog.value?.managedKeys.includes(v.key)) ?? [],
+)
 const readers = computed(() => book.value?.candidates.readers ?? [])
 const condition = computed(() => variables.value.find(v => mode.value === 'var:' + v.key))
 const trialVar = computed(() => variables.value.find(v => v.key === trialKey.value))
@@ -68,6 +70,26 @@ const audience = computed(() =>
         .map(r => r.name)
         .join('、') || '待选读者',
 )
+function documentRole(r: KnowledgeRow) {
+  if (r.usage === 'memory_seed') return '开局记忆'
+  if (r.usage === 'author_note') return '作者备注'
+  if (r.audience === 'director_visible') return '导演可见'
+  if (r.audience === 'author_only') return '仅作者可见'
+  return ''
+}
+const role = computed(() => (row.value ? documentRole(row.value) : ''))
+function changeAudience(audience: KnowledgeRow['audience']) {
+  const r = row.value!
+  r.audience = audience
+  if (audience !== 'character_private') r.characterIds = []
+  if (documentRole(r)) r.delivery = null
+}
+function changeUsage(usage: KnowledgeRow['usage']) {
+  const r = row.value!
+  r.usage = usage
+  if (usage === 'author_note') changeAudience('author_only')
+  else if (usage !== 'world_context') changeAudience('character_private')
+}
 const signature = computed(() =>
   JSON.stringify([row.value, mode.value, value.value, advanced.value, keywords.value, group.value]),
 )
@@ -132,7 +154,7 @@ function pick(selected?: KnowledgeRow, fresh = false) {
 }
 async function refresh(id?: string) {
   const [b, fields] = await Promise.all([
-    editorRequest<Book>('knowledge'),
+    editorRequest<Book>('knowledge', { includeDocuments: true }),
     editorRequest<Awaited<ReturnType<typeof knowledgeFields>>>('knowledge-fields'),
   ])
   book.value = b
@@ -193,6 +215,7 @@ async function save() {
   if (!dirty.value) return
   const next = proposed(),
     out = await request('knowledge-save', {
+      includeDocuments: true,
       base: base.value,
       row: next,
       ...(next.delivery &&
@@ -353,7 +376,7 @@ onMounted(() => void run(() => refresh(props.initialId)))
           @click="select(r.documentId)"
         >
           <b>{{ title(r) }}</b
-          ><small>{{ r.documentId }}</small>
+          ><small>{{ documentRole(r) ? documentRole(r) + ' · ' : '' }}{{ r.documentId }}</small>
         </button>
         <p v-if="!rows.length">没有匹配的条目。</p>
         <label>每轮字符上限<input type="number" min="100" max="65536" v-model.number="budget" /></label
@@ -365,21 +388,27 @@ onMounted(() => void run(() => refresh(props.initialId)))
         <div class="pair">
           <label
             >用途 · 必填<select
-              v-model="row.usage"
-              @change="row.usage === 'portrayal' && (row.audience = 'character_private')"
+              :value="row.usage"
+              :disabled="!!base && !!role"
+              @change="changeUsage(($event.target as HTMLSelectElement).value as KnowledgeRow['usage'])"
             >
               <option value="world_context">世界设定</option>
               <option value="portrayal">角色塑造</option>
+              <option v-if="!base || role" value="memory_seed">开局记忆</option>
+              <option v-if="!base || role" value="author_note">作者备注</option>
             </select></label
           >
           <label
             >读者范围 · 必填<select
               id="knowledge-readers"
-              v-model="row.audience"
-              @change="row.audience === 'public' && (row.characterIds = [])"
+              :value="row.audience"
+              :disabled="row.usage !== 'world_context' || (!!base && !!role)"
+              @change="changeAudience(($event.target as HTMLSelectElement).value as KnowledgeRow['audience'])"
             >
-              <option value="public" :disabled="row.usage === 'portrayal'">所有角色</option>
+              <option value="public">所有角色</option>
               <option value="character_private">指定角色</option>
+              <option v-if="!base || role" value="author_only">仅作者可见</option>
+              <option v-if="!base || role" value="director_visible">导演可见</option>
             </select></label
           >
         </div>
@@ -388,8 +417,12 @@ onMounted(() => void run(() => refresh(props.initialId)))
             <option v-for="r in readers" :key="r.id" :value="r.id">{{ r.name }} · {{ r.id }}</option>
           </select></label
         >
-        <label>正文 · 必填<textarea v-model="row.text" rows="5" placeholder="写下角色有机会知道的设定" /></label>
-        <label class="check"
+        <p v-if="row.usage === 'memory_seed'">新开局时，正文会成为指定角色的直接观察。它不参与世界书投放。</p>
+        <p v-else-if="role">正文随世界包导出，不投放给角色。持有包文件的人仍可阅读，请勿写入机密。</p>
+        <label
+          >正文 · 必填<textarea v-model="row.text" rows="5" :placeholder="role || '写下角色有机会知道的设定'" />
+        </label>
+        <label v-if="!role" class="check"
           ><input
             type="checkbox"
             :checked="!!row.delivery"
@@ -441,7 +474,7 @@ onMounted(() => void run(() => refresh(props.initialId)))
             >条件 JSON Schema<textarea v-model="advanced" rows="6" spellcheck="false" />
           </label>
         </template>
-        <section class="flow" aria-label="投放流程">
+        <section v-if="!role" class="flow" aria-label="投放流程">
           <h4>投放流程</h4>
           <ol v-if="row.delivery">
             <li>
@@ -479,7 +512,7 @@ onMounted(() => void run(() => refresh(props.initialId)))
           <button class="primary" :disabled="!dirty" @click="run(save)">保存条目</button
           ><button v-if="dirty" @click="run(() => refresh(base?.documentId))">放弃本次输入</button>
         </div>
-        <section class="trial">
+        <section v-if="!role" class="trial">
           <h3>投放对照试玩</h3>
           <label>玩家发言<input v-model="line" maxlength="2000" placeholder="备用灯在哪里？" /></label>
           <label

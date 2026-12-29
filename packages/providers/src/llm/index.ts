@@ -19,7 +19,7 @@ import {
 } from '@perspectra/providers/chat'
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
 import type { LlmInstance, LlmTransportInstance, SeamProvider } from '@perspectra/sdk'
-import { gatewayTurnCall } from './gateway-turn-call.ts'
+import { gatewayTurnCall, turnProjection } from './gateway-turn-call.ts'
 import {
   createRoleProviders,
   resolveRolePresets,
@@ -98,12 +98,12 @@ export function officialLlmProvider(
           let projected = await presetContext(request as TurnRequest, preset, cast.playerId, signal)
           const locationId = (projected.context.scene as WorldJsonObject | undefined)?.locationId
           const connection = connectionFor(characterId)
-          const mode =
-            projected.context.activity !== undefined ||
-            transport?.id === 'lens-scripted-transport' ||
-            (transport && !connection.toolProtocolMode)
+          const requested =
+            transport?.id === 'lens-scripted-transport' || (transport && !connection.toolProtocolMode)
               ? 'legacy_single'
               : (fallbackCandidate() ?? fallbackModes.get(characterId) ?? toolProtocolMode(connection.toolProtocolMode))
+          const projection = transport ? undefined : turnProjection({ ...projected, toolProtocolMode: requested })
+          const mode = projected.context.activity !== undefined && !projection ? 'legacy_single' : requested
           if (mode === 'legacy_single' && projected.context.turnLimits) {
             // A fallback reuses the authorized view, but the single decision has no query tools or batch budget.
             const {
@@ -115,16 +115,20 @@ export function officialLlmProvider(
             projected = { ...projected, context }
           }
           let menu: ActionMenu | undefined
-          if (options.epoch && !options.epoch.automatic && !transport && projected.context.activity === undefined) {
+          if (
+            projection ||
+            (options.epoch && !options.epoch.automatic && !transport && projected.context.activity === undefined)
+          ) {
             menu = menus.get(characterId) ?? new ActionMenu()
             menus.set(characterId, menu)
-          }
+          } else if (projected.canPerform ?? !projected.continuation) menus.get(characterId)?.withdraw()
           const prepared = presetCall(
             mode !== 'legacy_single' && (!transport || mode === 'batch_single')
               ? gatewayTurnCall(
                   { ...projected, toolProtocolMode: mode },
                   menu,
                   !!menu || (!transport && mode === 'native_multi' && options.epoch?.automatic?.(characterId) === true),
+                  projection ?? null,
                 )
               : (
                     transport
@@ -171,6 +175,8 @@ export function officialLlmProvider(
                 connectionFor(characterId).toolProtocolMode !== undefined
               )
                 throw error
+              // During an activity prepare() maps batch to the legacy single decision.
+              // Ordinary turns can still use the role's accepted single-tool protocol.
               const next = mode === 'native_multi' ? 'batch_single' : 'legacy_single'
               if (!reserveToolFallback(next, () => fallbackModes.set(characterId, next))) throw error
               return undefined

@@ -5,6 +5,7 @@ import {
   STATUS_CALL_LIMIT as CALL_LIMIT,
   STATUS_VALUE_LIMIT as VALUE_LIMIT,
   type StatusValue,
+  type StatusAddress,
   type StatusDefinition,
   type StatusOperation,
   type StatusEventData,
@@ -19,6 +20,7 @@ import {
 import { currentLocation, type RulebookEvent } from '@perspectra/core/kernel'
 const NAME = /^[a-z][a-z0-9-]{0,40}$/u
 export const MAX_STATUS_OPERATIONS = 128
+export const MAX_STATUS_REVEALS = 64
 const RESERVED = ['start', 'retry', 'suspend', 'resume', 'abandon']
 export function statusObject(value: unknown, what = '状态数据'): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError(what + '必须是对象')
@@ -113,7 +115,7 @@ const object = statusObject,
   exact = statusExact,
   strings = statusStrings
 export const KNOWN_STATUS_NOTE = '这是你上次确认的状态值；current=false 表示之后可能已经改变，你并不知道现在的值。'
-/** One public status a character knows that changed since her own last committed action. */
+/** A difference in confirmed public values, including a later reconfirmation of a stale value. */
 export interface PublicStatusChange {
   key: string
   label: string
@@ -125,20 +127,11 @@ export interface PublicStatusChange {
  * only, so a restart or a regenerated round tells her the same thing. */
 export function publicStatusChanges(
   status: Pick<StatusState, 'known'>,
-  updates: readonly (RulebookEvent & { readonly seq: number })[],
-  events: readonly (RulebookEvent & { readonly seq: number })[],
+  baseline: readonly RulebookEvent[] | undefined,
   actorId: string,
   known: readonly KnownStatus[],
 ): PublicStatusChange[] {
-  const own = events.findLast(
-    event => event.eventType === 'action.resolved' && object(event.data, '行动结果').actorId === actorId,
-  )
-  // Native and pack-owned keys can be initialized by separate commits. For a role's first
-  // decision compare against the entire initial prefix, stopping before the first actual change.
-  const firstChange = own ? undefined : updates.find(event => statusData(event).source.kind !== 'initial')
-  const baseline = own
-    ? events.filter(event => event.seq <= own.seq)
-    : events.filter(event => !firstChange || event.seq < firstChange.seq)
+  if (!baseline) return []
   const before = new Map(
     status
       .known(baseline, actorId)
@@ -170,6 +163,7 @@ export function pauseRounds(events: readonly (RulebookEvent & { seq: number })[]
 export class StatusState {
   readonly #characterIds: readonly string[]
   readonly #entityNames: ReadonlyMap<string, string>
+  readonly #byKey = new Map<string, StatusDefinition>()
   readonly #validators = new Map<string, ValidateFunction>()
   readonly #valueValidators = new Map<string, ValidateFunction>()
   readonly statuses: readonly StatusDefinition[]
@@ -197,7 +191,7 @@ export class StatusState {
       exact(
         s,
         ['key', 'label', 'type', 'owner'],
-        ['alwaysKnown', 'activities', 'locations', 'schema', 'playerTruth', 'bar'],
+        ['alwaysKnown', 'activities', 'locations', 'schema', 'playerTruth', 'bar', 'proposers'],
       )
       if (typeof s.key !== 'string' || !NAME.test(s.key)) throw new TypeError('状态键无效')
       if (!['number', 'string', 'boolean', 'object', 'array', 'null'].includes(String(s.type)))
@@ -215,6 +209,9 @@ export class StatusState {
       if (Object.hasOwn(s, 'playerTruth') && typeof s.playerTruth !== 'boolean')
         throw new TypeError('playerTruth 必须是布尔值')
       if (Object.hasOwn(s, 'bar') && typeof s.bar !== 'boolean') throw new TypeError('bar 必须是布尔值')
+      const proposers = Object.hasOwn(s, 'proposers') ? strings(s.proposers, '状态 proposers') : undefined
+      if (proposers?.some(id => !/^[a-z][a-z0-9.:-]{0,159}$/u.test(id)))
+        throw new TypeError('状态 proposers 的玩法标识无效：' + s.key)
       const locations = Object.hasOwn(s, 'locations') ? strings(s.locations, '状态 locations') : undefined
       if (locations !== undefined && !locations.length) throw new TypeError('状态 locations 不能为空：' + s.key)
       if (locations && locationIds && locations.some(id => !locationIds.includes(id)))
@@ -230,9 +227,11 @@ export class StatusState {
         bar: s.bar === true,
         ...(Object.hasOwn(s, 'activities') ? { activities: strings(s.activities, '状态适用活动') } : {}),
         ...(locations ? { locations } : {}),
+        ...(proposers ? { proposers } : {}),
       }
     })
-    if (new Set(this.statuses.map(s => s.key)).size !== this.statuses.length) throw new TypeError('重复的状态键')
+    for (const status of this.statuses) this.#byKey.set(status.key, status)
+    if (this.#byKey.size !== this.statuses.length) throw new TypeError('重复的状态键')
     this.operations = definition.operations.map(value => {
       const op = object(value, '操作声明')
       exact(op, ['id', 'label', 'schema'], ['characterParameters', 'actors', 'activities', 'targets'])
@@ -270,9 +269,23 @@ export class StatusState {
     return this.#validators.get(operation)?.(parameters) === true
   }
   #status(key: unknown): StatusDefinition {
-    const status = this.statuses.find(s => s.key === key)
+    const status = typeof key === 'string' ? this.#byKey.get(key) : undefined
     if (!status) throw new TypeError('未声明的状态：' + String(key))
     return status
+  }
+
+  /** Use the same value contract for authored references, proposed changes and replay. */
+  validateValue(key: string, value: unknown): void {
+    this.#value(this.#status(key), value)
+  }
+
+  /** Pure draft only. Source, authorization, total size and reveals are still checked on the full candidate. */
+  propose(address: StatusAddress, value: unknown): StatusChange {
+    const status = this.#status(address.key)
+    if ((status.owner === 'public' ? 'world' : 'character') !== address.scope)
+      throw new TypeError('状态归属不匹配：' + status.key)
+    const holderId = this.#holder(status, address.scope === 'world' ? null : address.holderId)
+    return { holderId, key: status.key, value: structuredClone(this.#value(status, value)) }
   }
 
   #value(status: StatusDefinition, value: unknown): StatusValue {
@@ -492,7 +505,7 @@ export class StatusState {
     if (
       !Array.isArray(data.changes) ||
       !Array.isArray(data.reveals) ||
-      (source.kind !== 'initial' && (data.changes.length > 64 || data.reveals.length > 64))
+      (source.kind !== 'initial' && (data.changes.length > 64 || data.reveals.length > MAX_STATUS_REVEALS))
     ) {
       throw new TypeError('状态变化或告知数量无效')
     }

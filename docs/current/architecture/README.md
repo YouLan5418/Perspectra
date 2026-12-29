@@ -6,6 +6,10 @@ Perspectra 是以角色为中心的 AI 原生游戏引擎，核心能力与可�
 
 这套文档解释当前目录的实际代码，面向有一点 Agent 基础的读者：模型决定角色怎么回应，程序维护授权信息、规则裁定与原子提交。部分旧代码与历史文档仍可见 Cordis World 名称。
 
+2026-12-28 核对了[共享状态](../guides/shared-state.md)的定义与引用、活动和角色的读取范围、跨模块提案、调度和[旧档恢复](creator-runtime.md#共享状态从声明到提交)。
+
+2026-12-28 核对了统一操作的装配、授权、候选生成、工具投影和活动结算。读实例与模型状态时，区分可注册定义、角色最近收到的候选和实际发送的协议工具。
+
 ## 推荐阅读顺序
 
 | 顺序 | 你会理解什么 | 文档 |
@@ -39,7 +43,8 @@ Perspectra 是以角色为中心的 AI 原生游戏引擎，核心能力与可�
 | 怎样切换聊天视图与 Galgame 舞台，阅读对白和参与活动 | [官方玩家前端](../frontend-stage.md) |
 | 启动器怎样选择 Cordis 宿主插件、注册语音与 BGM 服务 | [宿主插件](../host-plugins.md)、[插件制作指南](../guides/host-plugin-authoring.md) |
 | 如何核对内置声明、工程快照与已挂载的运行能力 | [定义来源](../../../apps/host/src/authoring-builtins.ts)、[检查与文档](../../../apps/host/src/authoring-report.ts)、[运行投影](../../../apps/host/src/runtime/creator-capabilities.ts) |
-| 编辑器和创作工具如何发现同一工程的可用声明 | [创作能力注册中心](../../../apps/host/src/authoring-registry.ts)、[工程装配](../../../apps/host/src/editor/capability-content.ts)、[查询说明](../guides/world-workbench.md#查询工程能力) |
+| 编辑器和创作工具如何发现同一工程的可用声明 | [创作能力注册中心](../../../apps/host/src/authoring-registry.ts)、[工程装配](../../../apps/host/src/editor/capability-content.ts)、[声明到创作界面](../guides/registry-authoring.md)、[查询说明](../guides/world-workbench.md#查询工程能力) |
+| 一个操作怎样用于日常、活动、玩家与模型 | [按角色和场景复用操作](../guides/unified-operations.md)、[实例装配与裁定](creator-runtime.md)、[模型工具与候选](interaction.md) |
 | 第三方插件能替换哪些模块，世界包怎样依赖插件 | [插件能替换什么](../guides/plugin-seams.md) |
 | 创作者用前端插件能做到什么、还缺什么 | [前端表现插件的能力边界](../../archive/studies/frontend-plugin-capability-boundary.md) |
 | 角色专属和角色组预设如何应用 | [预设说明](../model-presets.md) |

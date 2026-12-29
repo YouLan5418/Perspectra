@@ -1,5 +1,7 @@
 # 创作者：活动与状态
 
+世界事件写入、活动条件、普通交互和角色自主共用同一变量时，按[共享状态与校庆样例](shared-state.md)选择归属、查看引用，再检查哪些角色能得知变化。
+
 2026-11-05 M4：以下活动脚本格式保持，默认由 Cordis official-activities 解释，状态由 official-status 解释。参与者、private／internal 隔离和提交仍由核心／宿主检查；替换机制面见[活动机制 2.7](host-plugin-authoring.md#替换活动机制27)，迁移范围见[M4 记录](../../archive/studies/2026-11-core-migration-m4.md)。
 
 2026-11-05 M3：本指南的脚本格式继续适用。状态和模块脚本现由 Cordis official-status 解释；值、告知、物品与提交仍由核心校验。无须把普通玩法脚本改成 Cordis 插件，分层与验证见[M3 记录](../../archive/studies/2026-11-core-migration-m3.md)。
@@ -27,6 +29,7 @@
 | definition | title、operations，以及固定 npcIds 或动态 participants；声明操作 ID、标签、是否消耗回合及参数 schema。可选 `opening`（1–500 字符）是从玩家视角写的开场文案，例如“同伴把骰子推到你面前。”：开始时玩家看到这句，而不是固定的“〈标题〉开始。”；参与者仍收到固定开场行，`opening` 不进入任何角色上下文 |
 | initialize | 根据宿主提供的玩家和 NPC 身份生成初始状态 |
 | policy | 限定当前角色可用的发言、叙事、移动、交互和活动操作 |
+| bindings 与 settle | [引用普通操作](unified-operations.md)并限定阶段。允许模式只放行，绑定与授予模式在基础操作成功时追加一次本活动的结算。 |
 | resolve | 对操作参数同步裁定，返回新状态和结果描述 |
 | schedule / onOutcome | 等待，或给已声明角色一次处理机会；不直接发布或执行角色输出。两者收到**完整**活动状态（含 internal 和所有人的 private），可以按隐藏的回合决定叫醒谁；输出只有这一次激活，不会进入任何视图 |
 | simulate（可选） | 为当前角色返回与模型相同格式的决策，或返回 null 继续调用模型 |
@@ -100,7 +103,7 @@ resolve(state, actorId, operation, parameters) {
 
 - `rollDice(expression)` 只在 `resolve` 里存在；在 `policy`、`initialize` 等其他钩子里调用会失败。表达式写成 `d20`、`1d20+2`、`2d6-1`、`d100`：个数 1–20 或省略，面数 2–1000，修正 ±1000，不写前导零。表达式非法时整次结果不提交。
 - 点数取自活动这一轮的随机记录（和初始化的随机数、自动开始的平局选择在同一串里）。回看、分支、末端重新生成都按记录重放，同一轮重新生成得到同样的点数，玩家不能靠重新生成刷检定。`resolve` 里需要掷骰时请用 `rollDice`。活动的 `initialize` 和节拍的 `apply` 可用宿主记录的 `Math.random`。其他活动、状态、包模块及节奏脚本钩子调用 `Math.random` 会报错。这些脚本没有实时 `Date`，请改读规则输入里的回合与日历信息。
-- 通用玩法脚本每次调用重新建立模块和闭包。请把影响裁定的状态写入声明的状态或活动数据，预览候选、投影与显示次数不得改变裁定。可在开发进程设 `PERSPECTRA_CHECK_SCRIPT_PURITY=1`，对未传入宿主回调的通用玩法钩子在同一模块里用相同输入重复求值，发现返回值不同时报告错误。传入投骰、随机或计算回调时只求值一次。
+- 通用玩法脚本每次实际执行都重新建立模块和闭包。没有宿主回调且输入完全相同时，同一脚本实例可以复用小型 `projectState` 和操作 `offer` 的纯数据结果，每次读取返回独立副本。开启纯度诊断后逐次执行。请把影响裁定的状态写入声明的状态或活动数据，预览候选、投影与显示次数不得改变裁定。可在开发进程设 `PERSPECTRA_CHECK_SCRIPT_PURITY=1`，对未传入宿主回调的通用玩法钩子在同一模块里用相同输入重复求值，发现返回值不同时报告错误。传入投骰、随机或计算回调时只求值一次。
 - 点数只是返回值，写进 `public`、某人的 `private` 还是 `internal`，由脚本决定，随活动结果一起提交。
 - 骰子由 `ctx.dice` 提供，默认是 [official-dice](../../../packages/plugins/src/dice/dice.ts)。[宿主测试](../../../tests/host/activity-dice.test.ts)覆盖掷骰写进状态、按记录重放、`policy` 里调用失败、非法表达式不提交；尚未用真实模型试玩。
 

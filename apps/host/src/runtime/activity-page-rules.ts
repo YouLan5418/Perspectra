@@ -34,10 +34,13 @@ export function pageFieldValue(field: PageField, view: PlayerView): unknown {
         )
       return view.actions.some(
         o =>
-          o.kind === 'activity' &&
-          o.target?.kind === 'activity' &&
-          o.target.id === active.key &&
-          (o.action.parameters.definitionRef as { id?: string })?.id === field.key,
+          (o.activityBinding &&
+            o.activityBinding.key === active.key &&
+            'activity:' + o.activityBinding.id === field.key) ||
+          (o.kind === 'activity' &&
+            o.target?.kind === 'activity' &&
+            o.target.id === active.key &&
+            (o.action.parameters.definitionRef as { id?: string })?.id === field.key),
       )
     case 'world':
       return view.statusBar?.find(v => v.holderId === null && v.key === field.key && v.current)?.value

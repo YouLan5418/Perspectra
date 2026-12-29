@@ -279,3 +279,134 @@ it('leaves an empty catalog readable even without an audit report', async () => 
   expect(html).not.toContain('核对报告')
   expect(html).not.toContain('能力详情')
 })
+
+it('opens the selected activity, world variable, pacing entry, script, setup group and frontend editor', async () => {
+  const engine = { kind: 'engine', id: 'perspectra', version: '1' } as const
+  const rows = [
+    ['state', 'lantern', 'rules', 'lantern', 'variable'],
+    ['activity', 'watch', 'activity', 'watch', undefined],
+    ['activity', 'authored', 'scripts', 'activity/authored', undefined],
+    ['pacing', 'gust', 'rules', 'gust', 'tempo'],
+    ['setup', 'cognition', 'setup', undefined, 'cognition'],
+    ['frontend', 'history', 'stage', undefined, 'style'],
+    ['operation', 'listen', 'activity', 'watch', undefined],
+    ['operation', 'look', 'scripts', 'activity/watch', undefined],
+  ] as const
+  vi.stubGlobal('fetch', async () =>
+    Response.json({
+      ...book,
+      entries: rows.map(([kind, key, route]) => ({
+        ...base,
+        source: engine,
+        id: kind + '/' + key,
+        kind,
+        key,
+        route,
+        title: key,
+        ...(kind === 'operation' ? { activity: 'watch' } : {}),
+      })),
+    }),
+  )
+  const page = useCapabilityDirectory('garden')
+  await page.reload()
+  for (const [kind, key, route, id, field] of rows) {
+    page.selected.value = kind + '/' + key
+    expect(page.destination.value).toBe(route)
+    expect(page.destinationId.value).toBe(id)
+    expect(page.destinationField.value).toBe(field)
+  }
+})
+
+it('opens the pacing and world-event plugin pages on the right rule tab, including the recipe', async () => {
+  const rows = [
+    ['plugin', 'official-pacing', 'tempo'],
+    ['plugin', 'official-world-events', 'event'],
+    ['feature', 'official-world-events/scheduled-notice', 'event'],
+  ] as const
+  vi.stubGlobal('fetch', async () =>
+    Response.json({
+      ...book,
+      entries: rows.map(([kind, key]) => ({
+        ...base,
+        kind,
+        key,
+        id: kind + '/' + encodeURIComponent(key),
+        title: key,
+        source: { kind: 'official', id: key.split('/')[0], version: '1' },
+        route: 'rules',
+      })),
+    }),
+  )
+  const page = useCapabilityDirectory('garden')
+  await page.reload()
+  for (const [kind, key, field] of rows) {
+    page.selected.value = kind + '/' + encodeURIComponent(key)
+    expect(page.destination.value).toBe('rules')
+    expect(page.destinationId.value).toBeUndefined()
+    expect(page.destinationField.value).toBe(field)
+  }
+})
+
+it('searches definition and operation identities independently of catalog IDs and provider versions', async () => {
+  const ticket = {
+    id: 'character.tickets',
+    version: 1,
+    ref: { scope: 'character', key: 'tickets' },
+    owner: 'ticket-gate',
+    label: '余票',
+    type: 'number',
+    lifecycle: 'world',
+    initial: { kind: 'literal', value: 47392 },
+    read: { audience: 'self' },
+    write: { via: 'status', proposers: ['gate'] },
+    notice: { observation: 'none', wake: 'none' },
+  } as const
+  const rows = [
+    { ...entries[4]!, stateDefinition: ticket },
+    { ...entries[0]!, operationRef: { id: 'gate:collect', version: 3 } },
+    {
+      ...entries[1]!,
+      operationBindings: [
+        { mode: 'bind', id: 'accept', operation: { id: 'gate:collect', version: 3 }, phases: ['admission'] },
+      ],
+    },
+  ] satisfies AuthoringCapability[]
+  vi.stubGlobal('fetch', async () => Response.json({ ...book, entries: rows }))
+  const page = useCapabilityDirectory('garden')
+  await page.reload()
+  page.query.value = 'character.tickets@1'
+  expect(page.current.value?.id).toBe('state/tickets')
+  expect(page.details.value.map(row => row.text)).toContain('character.tickets@1')
+  expect(JSON.stringify(page.details.value)).not.toContain('47392')
+  page.query.value = 'gate:collect@3'
+  expect(page.matches.value.map(r => r.kind)).toEqual(['operation', 'activity'])
+  page.query.value = 'gate:collect@1.1.0'
+  expect(page.matches.value).toHaveLength(0)
+})
+it('displays the real scope, available binding modes and tool suggestion for newly declared operations', async () => {
+  const row = {
+    ...base,
+    id: 'operation/glaze:dip',
+    kind: 'operation',
+    key: 'glaze:dip',
+    operationKind: 'interaction',
+    title: '试釉',
+    operationRef: { id: 'glaze:dip', version: 1 },
+    availability: { scope: 'world', access: 'assigned' },
+    bindingModes: ['allow', 'bind'],
+    tool: { presentation: 'native', name: 'glaze_shards' },
+    parameterSummary: { count: 2, required: 1 },
+  } satisfies AuthoringCapability
+  vi.stubGlobal('fetch', async () => Response.json({ ...book, entries: [row] }))
+  const page = useCapabilityDirectory('garden')
+  await page.reload()
+  expect(page.details.value).toEqual(
+    expect.arrayContaining([
+      { label: '授权范围', text: '普通世界 · 仅获授权角色' },
+      { label: '可用绑定', text: '仅放行、绑定并追加结算' },
+      { label: '工具呈现', text: '优先原生工具 · glaze_shards' },
+    ]),
+  )
+  page.query.value = 'glaze_shards'
+  expect(page.current.value?.key).toBe('glaze:dip')
+})

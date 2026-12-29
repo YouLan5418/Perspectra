@@ -9,7 +9,17 @@ import {
   validationLabel,
   recordHistory,
   openingCast,
+  setupActor,
 } from './workbench-model.ts'
+
+it('opens character setup links on the same NPC as the setup selector, while respecting explicit links', () => {
+  const actors = [{ id: 'player' }, { id: 'guest' }, { id: 'guide' }]
+  expect(setupActor(actors, 'player')).toBe('guest')
+  expect(setupActor(actors, 'player', 'player')).toBe('player')
+  expect(setupActor(actors, 'player', 'guide')).toBe('guide')
+  expect(setupActor(actors.slice(0, 1), 'player')).toBe('player')
+  expect(setupActor([], '')).toBe('')
+})
 
 it('keeps simple reference labels and identifies namesakes before narrowing a search', () => {
   const options = namedOptions([

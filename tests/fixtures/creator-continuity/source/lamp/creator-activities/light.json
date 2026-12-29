@@ -1,0 +1,114 @@
+{
+  "graphVersion": 2,
+  "key": "light",
+  "title": "雾港交灯",
+  "entryStageId": "start",
+  "npcIds": [
+    "character:companion"
+  ],
+  "privateInitial": [
+    {
+      "characterId": "character:companion",
+      "key": "rune",
+      "value": "船锚"
+    }
+  ],
+  "canStart": {
+    "kind": "always"
+  },
+  "autoStart": {
+    "condition": {
+      "kind": "always"
+    },
+    "once": true,
+    "notice": "看向掌中三角",
+    "sceneNotice": "港口鸣汽笛"
+  },
+  "variables": [
+    {
+      "key": "rune",
+      "label": "记号",
+      "type": "string",
+      "initial": "叶子",
+      "scope": "private"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "start",
+      "title": "相见",
+      "kind": "stage",
+      "description": "灯还未亮",
+      "ports": [
+        {
+          "id": "light",
+          "label": "点灯",
+          "condition": {
+            "kind": "always"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tell",
+      "title": "点灯结果",
+      "kind": "effect",
+      "description": "两个人共同看见蓝焰",
+      "reveals": [
+        {
+          "observerId": "character:companion",
+          "key": "signal"
+        }
+      ],
+      "privateNotes": [
+        {
+          "characterId": "character:companion",
+          "text": "只在你掌心的三道刻痕"
+        }
+      ],
+      "moves": [
+        {
+          "characterId": "character:companion",
+          "locationId": "location:back-room"
+        }
+      ],
+      "items": [
+        {
+          "entityId": "entity:thermos",
+          "to": {
+            "holderId": "character:companion"
+          }
+        }
+      ],
+      "audience": "participants",
+      "effects": [
+        {
+          "kind": "world",
+          "ref": "signal",
+          "value": true
+        }
+      ]
+    },
+    {
+      "id": "finish",
+      "title": "散场",
+      "kind": "end",
+      "description": "港灯一盏盏亮起",
+      "audience": "participants"
+    }
+  ],
+  "edges": [
+    {
+      "id": "first",
+      "fromNode": "start",
+      "fromPort": "light",
+      "toNode": "tell"
+    },
+    {
+      "id": "last",
+      "fromNode": "tell",
+      "fromPort": "next",
+      "toNode": "finish"
+    }
+  ]
+}

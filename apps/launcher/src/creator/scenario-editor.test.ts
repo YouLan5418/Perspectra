@@ -16,6 +16,7 @@ it('previews the selected operation declaration and supplied arguments without w
       activities: [],
       publicKeys: [],
       characterKeys: [],
+      statuses: [],
       interactions: [id],
       interactionParameters: [
         { id: 'other', label: '其他操作', schema: {} },

@@ -63,7 +63,16 @@ export class ActionMenu {
   #last = new Map<string, number>()
   #next = 1
 
-  prepare(context: WorldJsonObject, canPerform: boolean) {
+  // A role can temporarily return to a protocol without a numbered menu.
+  withdraw() {
+    this.#last.clear()
+  }
+
+  prepare(
+    context: WorldJsonObject,
+    canPerform: boolean,
+    project?: (ref: WorldJsonValue | undefined, bindingId: WorldJsonValue | undefined) => { name: string } | undefined,
+  ) {
     const actions: Record<number, Binding> = {}
     const current = new Map<string, number>()
     const rules: WorldJsonObject[] = []
@@ -96,6 +105,10 @@ export class ActionMenu {
           const row = objectValue(value)!
           const {
             label,
+            sourceBinding: _sourceBinding,
+            offerId: _offerId,
+            activityBinding: _activityBinding,
+            toolProjection: _tool,
             targetRef,
             bindingId,
             definitionRef,
@@ -119,11 +132,13 @@ export class ActionMenu {
             },
             row,
           )
+          const tool = project?.(definitionRef, bindingId)?.name
           const description: WorldJsonObject = {
             definition: objectValue(definitionRef)!.id!,
             targetKind: target.kind!,
             ...metadata,
             ...rule,
+            ...(tool ? { tool } : {}),
           }
           const key = JSON.stringify(description)
           let options = byRule.get(key)

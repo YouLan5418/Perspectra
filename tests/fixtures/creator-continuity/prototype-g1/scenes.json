@@ -1,0 +1,1 @@
+{"schemaVersion":"worldpack-scenes/v2","scenes":[{"sceneId":"scene:front-room","locationId":"location:front-room","lifecycle":"active","participantIds":["character:companion","character:friend","character:player"]},{"sceneId":"scene:back-room","locationId":"location:back-room","lifecycle":"active","participantIds":["character:far"]}]}

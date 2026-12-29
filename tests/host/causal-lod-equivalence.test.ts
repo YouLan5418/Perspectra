@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it, onTestFinished } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
+import * as policies from '../../packages/core/src/application/mind-policy.ts'
 import { brandId, hashWorldJson, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import {
   currentLocation,
@@ -218,6 +219,56 @@ it('anchors a truncated initial night and rejects invalid half-open windows', ()
     [1.5, 4],
   ])
     expect(periodicWindow({ period: 24, from, until }, 0)).toBeUndefined()
+})
+
+it('groups executable routes once per speculative interval and keeps each evaluation actor-local', async () => {
+  let reads = 0
+  const subsets: (readonly policies.Habit[])[] = []
+  const f = await fixture({
+    footprint(habit, origin) {
+      const before = reads
+      const result = moveFootprint(habit, origin)
+      reads = before
+      return result
+    },
+    evaluateHabit(input) {
+      const before = reads
+      subsets.push(input.habits)
+      const result = evaluateHabit(input)
+      reads = before
+      return result
+    },
+  })
+  for (const actor of actors) {
+    await f.install(actor, away(actor))
+    await f.install(actor, home(actor), { period: 24, from: 10, until: 12 })
+  }
+  const original = policies.executableHabits
+  const spy = vi.spyOn(policies, 'executableHabits').mockImplementation((...args) =>
+    original(...args).map(row => ({
+      ...row,
+      get actorId() {
+        reads++
+        return row.actorId
+      },
+    })),
+  )
+  onTestFinished(() => {
+    spy.mockRestore()
+  })
+  const start = f.store.head(f.address)
+  await f.lod.advanceTo(0)
+  expect(f.store.head(f.address)).toEqual(start)
+  expect(subsets.map(rows => rows.map(row => row.habitId))).toEqual(
+    actors.flatMap(actor => [
+      [away(actor), home(actor)],
+      [away(actor), home(actor)],
+    ]),
+  )
+  expect(new Set(subsets).size).toBe(4)
+  expect(spy).toHaveBeenCalledTimes(1)
+  // One grouping and one traversal. Provider-specific reads are excluded.
+  expect(reads).toBeLessThanOrEqual(2 * subsets.length)
 })
 
 it('matches every full-tick observation through four midnights, including effects and negative probes', async () => {

@@ -26,9 +26,11 @@ description: 把构想、角色卡或大纲做成可试玩的 Perspectra v5 世�
 
 创作只需要能写文件。运行 skill 中的 .mjs 工具可用系统 Node 或程序内 runtime/node.exe。需要校验时，使用目标程序的 worldpack.cmd，先看 --version、--help；编辑器命令另查 editor --help。目标源格式为 worldpack-source/v5，编译制品为 worldpack/v5。多个程序可能共用版本号，按实际可用命令和运行结果交付。只有 skill 时可完成源包，注明尚缺哪些运行验证。
 
-目标构建的 `--help` 提供 `catalog` 时，先用 `worldpack.cmd catalog definitions` 查内置声明，用 `worldpack.cmd catalog list` 找配置示例，再用 `catalog detail <id>` 查提供者版本、配置字段、依赖、示例和验证命令。示例清单片段合并到原包，按本包稳定 ID 补齐所列条件。示例只覆盖部分内置定义。包内候选按详情里的 `editor` 查询，并在正式导出目录验证。旧构建没有目录或查不到 ID 时，按本版帮助、随包参考和实际运行记录支持范围，未经核对的能力记为待确认。
+目标构建的 `--help` 提供 `catalog` 时，先用 `worldpack.cmd catalog definitions` 查内置声明，用 `worldpack.cmd catalog list` 找配置示例，再用 `catalog detail <id>` 查提供者版本、配置字段、依赖、示例和验证命令。示例清单片段合并到原包，按本包稳定 ID 补齐所列条件。示例只覆盖部分内置定义。按 `capability.editor.path` 和 `fields` 找表单，区分 `readOnly`、`scriptOnly`。用 `editor capabilities` 核对本包声明，按 `verify` 检查重新导出的作品。即使 `catalog coverage` 或快照比对通过，仍须重开作品检查字段、引用、未改文件和实际回合。旧构建没有目录或查不到 ID 时，按本版帮助、随包参考和实际运行记录支持范围，未经核对的能力记为待确认。
 
 ## 创作或修改
+
+需要把成果交给作者继续编辑时，先查[工作台协作与读写命令](references/editor-handoff.md)。优先保留可编辑的变量、节奏、反思、牌桌和知识配置。活动的固定参与者、结果受众、状态告知和唤醒机会分别验收，用同场参与者、同场旁观者和异地角色对照。已有手写状态、节拍和活动要保留作者源码，勿改写生成段。把插件依赖、网页能力声明与本机安装和授权分开核对。游戏中的创作者信息只提供本局观察。
 
 先给一段玩家与角色的互动例子，明确核心角色、开场、信息差和当前确实要追踪的玩法。普通文案与目录选择可自行决定；只有答案会实质改变作品时才询问。用户要求完整作品时，脚手架只是起点，继续实现内容和必要规则，不能以空模板代替交付。
 
@@ -46,6 +48,10 @@ description: 把构想、角色卡或大纲做成可试玩的 Perspectra v5 世�
 
 读 [源包与人物](references/world-pack.md) 了解文件引用、初始认知和知识。涉及物品、客观状态、活动（含多场、自动开始和隐藏回合）、剧情节奏、角色自主、短信、插件或界面时再读 [玩法扩展](references/gameplay.md)，有物品规则需求才使用 `assets/status-items.js`；只想换官方舞台的配色、字体或卡片样式时，复制 `assets/theme.css` 到作品的 `frontend/theme.css` 再改。
 
+多个玩法共用状态时，先读[共享状态与引用检查](references/gameplay.md#共享状态与引用检查)。保留一个定义，分别核对谁知道、谁能提议改变和谁会得到行动机会。改名、删除前先查影响。
+
+同一个动作同时用于平时和活动时，先读[复用操作与角色授权](references/gameplay.md#复用操作与角色授权)。核对目标构建有 `operation-grants` 命令。只注册一次基础操作，把活动限制和局部结算留给绑定。用未授权角色和暂停后的同一操作分别验收。
+
 - 角色的情绪、好感、信任等主观态度默认写进人设、预设、记忆与对白；只有用户明确要追踪这项机制时才设计数值。
 - 不将秘密塞入公开描述、公共前端或全员初始观察。背景设定与亲身经历分开；知识条件只检查接收者授权的材料，不能靠条件扩大文档受众。
 - 重要位置、物品归属与明确追踪的状态由 Action／规则／事件路径裁定。普通姿态和语气保留自由，不扩成闭合动作码；拒绝后不靠台词或旁白补成成功。
@@ -61,6 +67,8 @@ description: 把构想、角色卡或大纲做成可试玩的 Perspectra v5 世�
 升级前保存完整目录快照。使用 `worldpack catalog check <引擎基线.json>` 或 `worldpack editor capability-check <包目录> <工程基线.json>` 核对声明和历史数据版本。用 `catalog coverage`、`editor capability-report <包目录>` 查缺项。退出码 2 代表报告发现问题，复核项另看 `review`。需要手册时取 `catalog docs`、`editor capability-docs <包目录>` 返回的 `markdown`。运行时提供方和玩家候选从创作者检查器「世界 → 运行能力」核对。
 
 用「规则与玩法 → 插件配置」或 `worldpack editor plugin-configs <包目录>` 确认本工程可修改的条目和专页。编辑已授权插件、保留扩展字段和处理冲突见[玩法插件说明](references/gameplay-plugins.md#用工作台编辑插件配置)。
+
+按 `editor plugin-configs` 的真实字段、引用和诊断填写配置。用 `editor operation-grants` 检查授权，`editor tests-book` 查操作参数。自定义输入只覆盖本步明确设置的值。保留原始 JSON，导出后用同份测试复验。详见[声明与试玩](references/gameplay-plugins.md#用工作台编辑插件配置)。
 
 用工作台「流程地图」或 `worldpack editor pack-flow <包目录>` 查看全包流程。多阶段、多结局作品可按[编辑器交接说明](references/editor-handoff.md)维护可选的 `creator-flow.json`。
 

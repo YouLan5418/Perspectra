@@ -1,0 +1,57 @@
+{
+  "graphVersion": 2,
+  "key": "window",
+  "title": "关窗",
+  "entryStageId": "start",
+  "autoStart": {
+    "condition": {
+      "kind": "world",
+      "ref": "lantern",
+      "value": false
+    },
+    "once": true
+  },
+  "nodes": [
+    {
+      "id": "start",
+      "title": "开场",
+      "kind": "stage",
+      "description": "",
+      "ports": [
+        {
+          "id": "continue",
+          "label": "继续",
+          "condition": {
+            "kind": "always"
+          }
+        }
+      ]
+    },
+    {
+      "id": "finish",
+      "title": "结束",
+      "kind": "end",
+      "description": ""
+    }
+  ],
+  "edges": [
+    {
+      "id": "edge-1",
+      "fromNode": "start",
+      "fromPort": "continue",
+      "toNode": "finish"
+    }
+  ],
+  "layout": [
+    {
+      "id": "start",
+      "x": 42,
+      "y": 48
+    },
+    {
+      "id": "finish",
+      "x": 342,
+      "y": 62
+    }
+  ]
+}

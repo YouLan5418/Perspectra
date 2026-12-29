@@ -44,6 +44,7 @@ export interface CreatorQueryHost {
     activities: readonly WorldJsonObject[],
   ): NonNullable<CreatorInspectionSnapshot['runtimeCapabilities']>
   pluginDebugViews(): readonly import('../plugin-views.ts').PluginDebugView[]
+  operationProjection(id: string): ReturnType<typeof import('./creator-operations.ts').inspectOperations>
   gameplayOperations(): CreatorInspectionSnapshot['gameplayOperations']
   statusOperations(): CreatorInspectionSnapshot['statusOperations']
   statusTruth(events: readonly RulebookEvent[]): StatusTruth | undefined
@@ -199,6 +200,7 @@ export function creatorInspectionSnapshot(
         },
         currentView: new CharacterViewBuilder(store).rebuildAt(host.address, brandId(id, 'CharacterId'), head.headSeq),
         latestRequest: host.inspector.latest(id),
+        operationProjection: host.operationProjection(id),
         contextNotice:
           'currentView 是当前授权视图；latestRequest 是启用采集后该角色最近一次实际请求，时刻可能早于当前世界。每角色保留最近一次，超出总容量会淘汰。',
         memory: {

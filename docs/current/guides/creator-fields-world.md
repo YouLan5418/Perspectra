@@ -23,6 +23,7 @@
 | `assetFiles`、`assertionFiles` | 必填数组，可为空；前者登记宿主要读取的文件，包括 `knowledge.json`、脚本等，后者登记断言 JSON。 |
 | `reactionFile`、`manifestationFile`、`interactionFile` | 必填，分别指向反应、表现、交互选择配置；各文件使用自己的版本，详见第 7 节。 |
 | `requiresPlugins`、`plugins`、`services`、`scripts` | 选填：插件依赖、显式插件选择、服务要求和共同脚本入口；见[创作指南](world-pack-authoring.md#b7-显式组合与共同脚本源码)及[插件接口](plugin-seams.md)。 |
+| `operationGrants` | 选填。`default`、`groups`、`characters` 使用操作 ID 的 `allow` 与 `deny` 数组，组还须写 `members`。拒绝优先。见[角色授权与活动绑定](unified-operations.md)。 |
 
 路径在所有清单列表和单文件字段之间不能重复，忽略大小写后也不能冲突。最多登记 4096 个文件；源 JSON 单文件最多 1 MiB，Markdown 最多 256 KiB，普通资产最多 8 MiB；已登记源内容合计最多 16 MiB，编译结果另有 16 MiB 上限。个别宿主配置还有更小的限制。编译器读取的核心源 JSON 使用 UTF-8、只能含安全整数（不含负零），不能有注释、尾逗号或重复键；作为资产读取的其他 JSON 按各自加载器检查。Markdown 也须为 UTF-8；CRLF 会规范化为 LF，不接受单独的 CR。
 
@@ -66,7 +67,7 @@
 | `controllerClass` | 必填，`manual` 或 `scripted`；后者不要求作者写死角色台词。 |
 | `pronouns` | 选填，默认空串。 |
 | `initialLocationId` | 选填或 `null`，默认 `null`；非空时必须是已声明地点。 |
-| `lifecycle` | 选填，`active`、`incapacitated`、`dead`、`departed`；默认 `active`。 |
+| `lifecycle` | 选填，可在角色「开局生命状态」选择 `active`、`incapacitated`、`dead`、`departed`。默认 `active`，仅修改其他字段时保留原有的缺省写法。 |
 | `portrayal` | 选填或 `null`，默认 `null`；对象内字段见下。 |
 | `interactionBindings` | 选填，角色上的交互绑定数组，字段与对象绑定相同，见下方。 |
 
@@ -101,7 +102,9 @@
 
 认知文件根对象必须有 `schemaVersion: "worldpack-cognition/v2"`、`characters` 数组。每项必填 `characterId`，选填以下八类数组；省略均为 `[]`。无对应认知文件或角色条目时，编译器为该角色补八个空数组。它们是该角色各自的初始认识，并非允许其他角色读取的公共真值。见[认知解析](../../../packages/world-pack/src/schema.ts#L590)和[Genesis 转换](../../../packages/world-pack/src/compiler.ts#L689)。
 
-下面每项的 `key` 均必填；各记录共同的 `basisKeys` 选填，默认 `[]`。同一角色的八类记录共用 key 命名空间，不能与该角色的 `drives`、`principles` key 重复。`basisKeys` 和非空 `parentGoalKey` 只能引用本角色已有记录或人设条目，依赖不能成环；并不引用其他角色的私密认知。后缀 `Permille` 的值均为 0–1000 的整数。
+下面每项的 `key` 均必填；各记录共同的 `basisKeys` 选填，默认 `[]`。同一角色的八类记录共用 key 命名空间，不能与该角色的 `drives`、`principles` key 重复。`basisKeys` 和非空 `parentGoalKey` 只能引用本角色已有记录或人设条目，依赖不能成环；并不引用其他角色的私密认知。后缀 `Permille` 的值在包解析时接受 0–1000 的整数。实际[认知投影](../../../packages/core/src/store/cognition-projection.ts)要求关系与情绪的 `intensityPermille`、内心冲突的 `pressurePermille` 及每极的 `strengthPermille` 至少为 1。工作台在保存初始认知时也做此检查。
+
+在“角色与认知 → 世界与角色开局 → 初始认知”中选择角色，再展开“重命名认知键并更新引用”。更新后保存初始认知，同一角色的依据、冲突倾向的依据、上级目标、目标指向、阻碍、情绪指向和起因对象的顶层 `key` 一起更新。其他自由文本和嵌套 JSON 保持原样。人设中的动机和原则仍须单独维护。
 
 | 数组 | 每项必填 | 每项选填及默认 |
 | --- | --- | --- |
@@ -120,7 +123,7 @@
 | --- | --- |
 | `epistemicKind` | `direct_observation`、`observed_action`、`reported_speech`、`subjective_inference`、`self_intention`。 |
 | `stance` | `believed`、`suspected`、`doubted`、`denied`。 |
-| `awareness` | `conscious`、`partially_conscious`、`unrecognized`；commitments 的例外见上表。 |
+| `awareness` | `conscious`、`partially_conscious`、`unrecognized`。判断与承诺的运行时投影只接受前两种。 |
 | goal `objective.kind` / `status` | `registered`、`narrative` / `active`、`blocked`、`completed`、`abandoned`、`failed`。 |
 | relationship `type` / `status` | `affection`、`trust`、`distrust`、`respect`、`dependence`、`obligation`、`resentment`、`fear`、`envy`、`rivalry` / `active`、`resolved`。 |
 | affect `type` | `joy`、`sadness`、`anger`、`fear`、`anxiety`、`shame`、`guilt`、`relief`、`hope`、`disgust`、`pride`、`loneliness`、`surprise`、`curiosity`。 |
@@ -135,6 +138,14 @@
 
 记忆文件根对象必须有 `schemaVersion: "worldpack-memory/v2"`、`characters` 数组。每项必填 `characterId` 和 `profile`（`compact`、`standard`、`deep`），选填不重复的字符串数组 `attentionTopics`，默认 `[]`。无该角色条目时编译器补 `standard` 和空 topics。当前可确认 profile 用于[初始活跃认知容量校验](../../../packages/world-pack/src/compiler.ts#L353)，具体上限在[配置表](../../../packages/sdk/src/contracts/runtime-registries.ts#L83)；`attentionTopics` 被保存并在创作视图显示，但本次未发现它直接控制实际检索的消费路径。长期记忆来源和索引由运行时依据授权事件构建，作者不直接在 `memory.json` 写索引或记忆数据库行，参见[认知与记忆](../architecture/cognition-memory.md)。
 
+### 触发角色反思
+
+打开“角色与认知 → 角色反思”，添加剧情节拍、状态变化、世界事件、活动结束或对话累计触发器。可选择目击角色、在场角色或指定 NPC 名单。状态值可按已有变量类型限定。对话默认累计 6 条本人现场对白观察，可改为 2–30 条，或勾选私信。每周期默认最多 4 次反思，可设为 1–12 次。指定名单不扩大知情权限，具体证据条件见[反思与习惯](story-pacing.md#5-在睡前或章节结束时反思)。
+
+首次保存时，工作台在清单的 `assetFiles` 中登记 `cognition-reflection.json`。已有节拍到角色名单的简写会保留，增加其他触发形式或指定周期预算后转成列表。未登记的同名文件不会被覆盖。已有脚本或插件提供的目标若暂时无法识别，可保留原值，需在实际加载对应插件后确认能否触发。
+
+命令行可用 `worldpack editor reflection <包目录>` 读取配置和候选。将返回的 `base` 原样保留，修改 `config`，用 `worldpack editor reflection-save <包目录> <请求.json>` 保存。可在临时开局把门槛设为两条、渠道只选私信，向已登记的 NPC 连发两条不同消息并检查反思请求的接收者。即使触发，角色也可以不提出认知变更。
+
 ## 5. 文档正文和按条件交付的知识
 
 文档元数据文件根对象必须有 `schemaVersion: "worldpack-documents/v2"`、`documents` 数组；每项必填 `documentId`、`contentRef`、`usage`、`audience`，选填 `characterIds`（默认 `[]`）。`contentRef` 指向已列入 `markdownFiles` 的正文；ID 不重复。支持值和约束如下，见[文档解析](../../../packages/world-pack/src/schema.ts#L940)：
@@ -146,6 +157,10 @@
 | `characterIds` | 角色私有时必填非空且不重复，所有角色必须存在。 |
 
 `memory_seed` 的 Markdown 在开局转换为指定角色的初始 `direct_observation`，不是每回合固定注入。`world_context`／`portrayal` 若要按权限和关键词交付，需要在包根放 `knowledge.json` 并把它列入 `assetFiles`；仅写文档元数据不会自动让每次请求都收到正文。宿主按固定文件名读取、验证资产，见[加载入口](../../../apps/host/src/runtime/knowledge-source.ts)。
+
+在“角色与认知 → 知识库 → 新建条目”选择“开局记忆”并指定读者，或选择“作者备注”。世界设定还可选“导演可见”或“仅作者可见”。这些文档不参加世界书投放、对照试玩或知识助手改写。作者备注会随包导出，拿到包文件的人可直接阅读。保存后的非投放文档可修改正文，开局记忆可调整读者名单。改变文档用途或读者范围时请另建条目。导出时若修改的正文与其他文档或角色背景共用 Markdown，工作台会拆分正文，保留其他引用。
+
+命令行读取或保存上述文档时，将 `"includeDocuments": true` 加到 `knowledge` 或 `knowledge-save` 的请求对象，非投放条目的 `delivery` 必须为 `null`。验证时重新打开导出包并检查新开局中每位角色的观察，不能根据旧存档推断开局记忆是否生效。
 
 编译和读取产物时，`initialFacts` 与 `memory_seed` 按每位接收者各计一次投递，两者合计最多 32,768 次。所有投递的 `proposition` 或 Markdown 正文经 World JSON 编码后的 UTF-8 字节数合计最多 16 MiB，包含字符串引号和转义。多个文档引用同一份正文也按每次投递计算字节数。例如 128 份元数据都把同一份 128 KiB 正文分给 32 位读者，实际展开至少 512 MiB，编译将报告 `PACK_LIMIT_EXCEEDED`。可缩小受众，或把按需阅读的背景资料改为知识条目。
 
@@ -175,6 +190,8 @@
 
 ### 反应配置
 
+在「角色与认知 → 世界与角色开局」编辑兼容用的反应声明，保留源清单中指定的文件路径。需要角色在事件发生后行动时，使用角色自主机会或世界事件的唤醒配置。
+
 `reactionFile` 的根对象只接受以下字段，见[解析器](../../../packages/world-pack/src/schema.ts#L456)：
 
 | 字段 | 必填及内容 |
@@ -186,6 +203,8 @@
 **当前作用范围：**这套 ReactionPolicy 已退役，值仍编译进 Manifest，但[当前调度路径不读取这些值](../../../packages/sdk/src/contracts/reaction-policy.ts)。选择 `disabled` 不能保证角色不回应，选择某个 profile 也不能保证使用旧版的反应策略；实际机会由现行调度器和核心预算决定。文件中也没有可由作者填写的模型调用数或时限字段。
 
 ### 外显表现配置
+
+工作台按当前 Host 的开局要求提供「启用外显表现」。已有包的 `disabled` 可通过源包静态编译，但当前 Host 无法用它开启新局。修复后请再试玩一次。
 
 `manifestationFile` 的根对象必须且只能填写 `schemaVersion: "worldpack-manifestation/v1"` 与 `mode`；后者源解析允许 `enabled` 或 `disabled`，均无默认值，见[表现解析器](../../../packages/world-pack/src/schema.ts#L488)。
 

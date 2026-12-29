@@ -1,36 +1,18 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import ScenarioStatus from './ScenarioStatus.vue'
+import { editExpectedStatus } from './scenario-status.ts'
+import type { WorldJsonValue } from '@perspectra/sdk/contracts'
 import type { LensScenarioExpect } from '../../../host/src/simulation/scenario.ts'
 import type { TestBook } from './scenario-model.ts'
 const props = defineProps<{ expect: LensScenarioExpect; candidates: TestBook['candidates'] }>()
 const emit = defineEmits<{ set: [key: keyof LensScenarioExpect, value: unknown] }>()
-const statusKey = ref(''),
-  statusValue = ref(''),
-  problem = ref('')
-const keys = computed(() => [
-  ...props.candidates.publicKeys,
-  ...props.candidates.characters.flatMap(c => props.candidates.characterKeys.map(k => c.id + '.' + k)),
-])
-function addStatus() {
-  if (!statusKey.value.trim() || !statusValue.value.trim()) return
-  try {
-    const value: unknown = JSON.parse(statusValue.value)
-    emit('set', 'status', { ...props.expect.status, [statusKey.value.trim()]: value })
-    statusValue.value = ''
-    problem.value = ''
-  } catch {
-    problem.value = '请输入 JSON 值，文本需带双引号'
-  }
+function status(actor: string, key: string, value?: WorldJsonValue) {
+  emit('set', 'status', editExpectedStatus(props.expect.status, actor, key, value))
 }
-function dropStatus(key: string) {
-  const next = { ...props.expect.status }
-  delete next[key]
-  emit('set', 'status', Object.keys(next).length ? next : undefined)
+function fault(patch: Partial<NonNullable<LensScenarioExpect['fault']>>) {
+  emit('set', 'fault', { pluginId: '', operation: '', invalidResult: false, ...props.expect.fault, ...patch })
 }
-function editStatus(key: string, value: unknown) {
-  statusKey.value = key
-  statusValue.value = JSON.stringify(value)
-}
+const checked = (e: Event) => (e.target as HTMLInputElement).checked
 const input = (e: Event) => (e.target as HTMLInputElement).value
 function resolution(field: string, value: string) {
   const next: Record<string, string> = { ...props.expect.resolution, [field]: value }
@@ -111,22 +93,60 @@ function offer(index: number, patch?: Partial<Offer>) {
   </details>
   <details :open="!!expect.status">
     <summary>状态值 · {{ Object.keys(expect.status ?? {}).length }}</summary>
-    <div class="line" v-for="(value, key) in expect.status" :key="key">
-      <button @click="editStatus(String(key), value)">{{ key }} = {{ JSON.stringify(value) }}</button>
-      <button @click="dropStatus(String(key))">移除</button>
-    </div>
-    <datalist id="scenario-keys"><option v-for="k in keys" :key="k" :value="k" /></datalist>
-    <label>变量键<input v-model="statusKey" list="scenario-keys" /></label>
-    <label>期望值<input v-model="statusValue" placeholder='0、true 或 "文字"' /></label>
-    <button :disabled="!statusKey.trim() || !statusValue.trim()" @click="addStatus">写入断言</button>
-    <p v-if="problem" role="alert">{{ problem }}</p>
+    <ScenarioStatus mode="断言" :expected="expect.status" :candidates="candidates" @write="status" />
   </details>
   <details :open="!!(expect.started || expect.notStarted)">
     <summary>活动启动</summary>
-    <label v-for="key in ['started', 'notStarted'] as const" :key="key"
-      >{{ key === 'started' ? '启动' : '未启动'
-      }}<input list="scenario-activities" :value="expect[key]" @input="emit('set', key, input($event) || undefined)"
-    /></label>
+    <label v-for="key in ['started', 'notStarted'] as const" :key="key">
+      {{ key === 'started' ? '启动' : '未启动' }}
+      <select
+        :aria-label="key === 'started' ? '预期启动活动' : '预期未启动活动'"
+        :value="expect[key] ?? ''"
+        @change="emit('set', key, input($event) || undefined)"
+      >
+        <option value="">不检查</option>
+        <option v-if="expect[key] && !candidates.activities.some(a => a.key === expect[key])" :value="expect[key]">
+          {{ expect[key] }} · 未找到活动
+        </option>
+        <option v-for="a in candidates.activities" :key="a.key" :value="a.key">{{ a.title }} · {{ a.key }}</option>
+      </select>
+    </label>
   </details>
-  <p v-if="expect.error || expect.fault">故障断言已保留，可在原始 JSON 中编辑。</p>
+  <details :open="!!(expect.error || expect.fault)">
+    <summary>插件故障与错误消息</summary>
+    <label
+      >检查故障<input
+        type="checkbox"
+        :checked="!!expect.fault"
+        @change="checked($event) ? fault({}) : emit('set', 'fault', undefined)"
+    /></label>
+    <template v-if="expect.fault">
+      <datalist id="scenario-plugins">
+        <option v-for="plugin in candidates.plugins" :key="plugin" :value="plugin" />
+      </datalist>
+      <label
+        >插件 ID<input
+          list="scenario-plugins"
+          :value="expect.fault.pluginId"
+          @input="fault({ pluginId: input($event) })"
+      /></label>
+      <label>故障操作<input :value="expect.fault.operation" @input="fault({ operation: input($event) })" /></label>
+      <label
+        >无效返回值<select
+          :value="String(expect.fault.invalidResult)"
+          @change="fault({ invalidResult: input($event) === 'true' })"
+        >
+          <option value="false">否</option>
+          <option value="true">是</option>
+        </select></label
+      >
+    </template>
+    <label
+      >错误包含<textarea
+        :value="expect.error ?? ''"
+        placeholder="留空不检查"
+        @input="emit('set', 'error', input($event) || undefined)"
+      />
+    </label>
+  </details>
 </template>

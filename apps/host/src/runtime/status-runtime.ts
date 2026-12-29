@@ -196,19 +196,22 @@ export class StatusRuntime {
   playerTruth(...args: Parameters<StatusState['playerTruth']>) {
     return this.#state.playerTruth(...args)
   }
+  validateValue(...args: Parameters<StatusState['validateValue']>) {
+    return this.#state.validateValue(...args)
+  }
+  propose(...args: Parameters<StatusState['propose']>) {
+    return this.#state.propose(...args)
+  }
   validate(...args: Parameters<StatusState['validate']>) {
     return this.#state.validate(...args)
   }
   initialEvent() {
     return this.#state.initialEvent(this.#mechanism.initialize(this.#characterIds))
   }
-  /** The foreground activity's key when this actor takes part in it; status operations scoped to that
-   * activity are offered and executed only then, and recorded with this key. */
-  #activityKey(events: readonly RulebookEvent[], actorId: string): string | undefined {
-    for (const [key, state] of activityProgress(events)) {
-      if (state.game.active) return state.participants.includes(actorId) ? key : undefined
-    }
-    return undefined
+  /** Reuse this foreground snapshot for original status scoping and explicit operation grants. */
+  #foreground(events: readonly RulebookEvent[], actorId: string) {
+    for (const entry of activityProgress(events))
+      if (entry[1].game.active && entry[1].participants.includes(actorId)) return entry
   }
 
   #operationInputs(events: readonly RulebookEvent[], actorId: string) {
@@ -322,9 +325,11 @@ export class StatusRuntime {
     readonly targetId?: string
   }): Adjudication {
     const { events, actorId } = input
+    if (this.native && !this.native.operations.granted(actorId, PREFIX + input.operationId))
+      return { status: 'rejected', reason: '当前角色不能使用此操作。' }
     let world: WorldJsonObject | undefined
     const declared = this.operations.find(o => o.id === input.operationId)
-    const scopedActivity = declared?.activities ? this.#activityKey(events, actorId) : undefined
+    const scopedActivity = declared?.activities ? this.#foreground(events, actorId)?.[0] : undefined
     const contextual = this.externalActions?.contextualOperation?.(input.operationId)
     const external = this.externalActions?.has(input.operationId)
       ? this.externalActions.outcome({
@@ -454,9 +459,11 @@ export class StatusRuntime {
     actor: string,
     playerId: string,
     filterQuarantined = true,
-    contextualOnly = false,
+    source: 'standalone' | 'contextual' | 'rulebook' = 'standalone',
   ): ActionAffordance[] {
-    const activityKey = this.#activityKey(events, actor)
+    const foreground = this.#foreground(events, actor)
+    const activityKey = foreground?.[0]
+    const registry = this.native?.operations
     let allowed: StatusOffers
     // Integrity errors from the committed prefix stay outside the author policy error boundary.
     const inputs = this.#operationInputs(events, actor)
@@ -474,7 +481,14 @@ export class StatusRuntime {
         op =>
           !blocked?.has(op.id) &&
           this.externalActions?.allows?.(op.id, actor) !== false &&
-          (!contextualOnly || this.externalActions?.contextualOperation?.(op.id) !== undefined),
+          (source !== 'contextual' || this.externalActions?.contextualOperation?.(op.id) !== undefined) &&
+          (!registry || registry.inScope(PREFIX + op.id, registry.select(foreground, actor, PREFIX + op.id, 1))) &&
+          // GameplayRuntime already filters the rulebook's offers on the actor's known snapshot.
+          (source === 'rulebook'
+            ? this.native?.operations.granted(actor, PREFIX + op.id) !== false
+            : !this.native ||
+              (allowed.operations.includes(op.id) &&
+                !this.native.operationRejection(events, actor, PREFIX + op.id, {}, true))),
       ),
 
       offers: allowed,
@@ -498,7 +512,14 @@ export class StatusRuntime {
   resolver(base: RulebookResolver, worldPath: string, address: WorldAddress, playerId: string): RulebookResolver {
     return {
       affordances: context =>
-        this.withOperations(base.affordances(context), context.events, String(context.characterId), playerId),
+        this.withOperations(
+          base.affordances(context),
+          context.events,
+          String(context.characterId),
+          playerId,
+          true,
+          'rulebook',
+        ),
       resolve: context => {
         const p = record(context.action.parameters) ?? {},
           definition = record(p.definitionRef)
@@ -749,6 +770,12 @@ export class StatusRuntime {
           operationId: operation,
           parameters,
           ...(targetId === undefined ? {} : { targetId }),
+        }
+        // /status enters directly. Check delegated restrictions once, before any external dispatch.
+        // Native status handlers already run these checks during adjudication.
+        if (this.native && !this.native.ownsOperation(PREFIX + operation)) {
+          const rejection = this.native.operationRejection(events, playerId, PREFIX + operation, parameters)
+          if (rejection) throw new StatusOperationRefusal(rejection.message)
         }
         let result = this.#adjudicate(input)
         if (result.status === 'rejected' && result.reason === CAPABILITY_PENDING) {

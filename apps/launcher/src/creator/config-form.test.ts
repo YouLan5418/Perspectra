@@ -83,3 +83,39 @@ it('shows the role interval as required for actions and optional for status-only
   expect(status).toContain('每几次触发分配机会 · 选填')
   expect(status).not.toContain('每几次触发分配机会 · 必填')
 })
+
+it('opens the requested role and trigger, without changing the configuration', async () => {
+  const config = {
+    characters: [
+      { triggers: [{ note: '第一位的默认触发' }] },
+      { triggers: [{ note: '第二位的默认触发' }, { note: '目标触发' }] },
+    ],
+  }
+  const before = structuredClone(config)
+  const triggers = {
+    type: 'array',
+    items: { type: 'object', required: ['note'], properties: { note: { type: 'string' } } },
+  }
+  const schema = {
+    type: 'object',
+    properties: {
+      version: { type: 'number' },
+      characters: {
+        type: 'array',
+        items: { type: 'object', required: ['triggers'], properties: { triggers } },
+      },
+    },
+    required: ['characters'],
+  }
+  const app = createSSRApp(ModeConfigFields, {
+    mode: 'autonomy',
+    schema,
+    records: { player: 'p', items: [], locations: [], characters: [] },
+    config,
+    initialPath: ['characters', '1', 'triggers', '1'],
+  })
+  const html = await renderToString(app)
+  expect(html).toContain('value="目标触发"')
+  expect(html).not.toContain('value="第二位的默认触发"')
+  expect(config).toEqual(before)
+})

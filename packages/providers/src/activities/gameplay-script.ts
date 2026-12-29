@@ -3,6 +3,9 @@ import { Script, createContext } from 'node:vm'
 import type { ContentGameplay } from '@perspectra/sdk'
 
 const LIMIT = 1024 * 1024
+// Per script instance. Even unique role views cannot retain more than 256 KiB of encoded data.
+const READ_ENTRIES = 16
+const READ_BYTES = 16 * 1024
 // Values crossing the VM boundary are tagged JSON. Functions never leave their executor.
 type Wire =
   | { t: 'value'; v: unknown }
@@ -12,6 +15,26 @@ type Wire =
   | { t: 'ref'; id: number }
   | { t: 'array'; v: Wire[]; id?: number }
   | { t: 'object'; v: Record<string, Wire>; id?: number }
+
+/** Only the two declarative read hooks. A method, restriction or adjudicator is never a projection. */
+function readHooks(module: Wire): ReadonlySet<number> {
+  const ids = new Set<number>()
+  if (module.t === 'object') {
+    const { projectState, operations } = module.v
+    if (projectState?.t === 'function') ids.add(projectState.id)
+    if (operations?.t === 'array')
+      for (const entry of operations.v)
+        if (entry.t === 'object' && entry.v.offer?.t === 'function') ids.add(entry.v.offer.id)
+  }
+  return ids
+}
+
+// Export references have identity in #objects. A cached response must be independent JSON data.
+function plainResult(value: Wire): boolean {
+  if (value.t === 'array') return value.id === undefined && value.v.every(plainResult)
+  if (value.t === 'object') return value.id === undefined && Object.values(value.v).every(plainResult)
+  return value.t === 'value'
+}
 
 function requireSynchronousScript(source: string): void {
   const pending: unknown[] = [parse(source, { ecmaVersion: 2022, sourceType: 'script' })]
@@ -105,6 +128,8 @@ export class GameplayScript {
   readonly #source: Script
   readonly #objects = new Map<number, unknown>()
   readonly #checkPurity: boolean
+  readonly #reads: ReadonlySet<number>
+  readonly #projections = new Map<string, string>()
   #closed = false
 
   constructor(source: string, filename = 'scripts/gameplay.js', options: { readonly checkPurity?: boolean } = {}) {
@@ -112,9 +137,9 @@ export class GameplayScript {
     requireSynchronousScript(source)
     this.#checkPurity = options.checkPurity ?? process.env.PERSPECTRA_CHECK_SCRIPT_PURITY === '1'
     this.#source = new Script(source, { filename })
-    this.definition = this.#decode(
-      this.#parse(metadata.runInContext(this.#load(), { timeout: 100 })),
-    ) as ContentGameplay
+    const declaration = this.#parse(metadata.runInContext(this.#load(), { timeout: 100 }))
+    this.definition = this.#decode(declaration) as ContentGameplay
+    this.#reads = readHooks(declaration)
   }
 
   #load() {
@@ -129,6 +154,7 @@ export class GameplayScript {
   close(): void {
     this.#closed = true
     this.#objects.clear()
+    this.#projections.clear()
   }
 
   #parse(text: unknown): Wire {
@@ -176,7 +202,17 @@ export class GameplayScript {
     if (this.#closed) throw new Error('Gameplay script is closed')
     const callbacks: ((...args: unknown[]) => unknown)[] = []
     const input = JSON.stringify(this.#encode(args, callbacks))
-    if (Buffer.byteLength(input) > LIMIT) throw new TypeError('Gameplay input exceeds JSON limit')
+    const bytes = Buffer.byteLength(input)
+    if (bytes > LIMIT) throw new TypeError('Gameplay input exceeds JSON limit')
+    // Encoding still reads lazy candidates. Preserve property order, undefined and the complete actor view.
+    const key =
+      !this.#checkPurity && !callbacks.length && bytes < READ_BYTES && this.#reads.has(id)
+        ? id + ':' + input
+        : undefined
+    if (key !== undefined) {
+      const hit = this.#projections.get(key)
+      if (hit !== undefined) return this.#decode(this.#parse(hit))
+    }
     let active = true
     let callbackError: unknown
     const bridge = (callbackId: number, text: string): string => {
@@ -200,8 +236,19 @@ export class GameplayScript {
       __checkPurity: this.#checkPurity && callbacks.length === 0,
     })
     try {
-      const result = this.#decode(this.#parse(invoke.runInContext(context, { timeout: 100 })))
+      const text: unknown = invoke.runInContext(context, { timeout: 100 })
+      const wire = this.#parse(text)
+      const result = this.#decode(wire)
       if (callbackError) throw callbackError
+      if (
+        key !== undefined &&
+        typeof text === 'string' &&
+        Buffer.byteLength(key) + Buffer.byteLength(text) <= READ_BYTES &&
+        plainResult(wire)
+      ) {
+        if (this.#projections.size === READ_ENTRIES) this.#projections.delete(this.#projections.keys().next().value!)
+        this.#projections.set(key, text)
+      }
       return result
     } catch (error) {
       throw callbackError ?? error

@@ -1,3 +1,5 @@
+import { WORLD_PACK_CHARACTER_LIFECYCLES_V2 } from './contracts.ts'
+
 export type Scalar = boolean | number | string
 export type VariableScope = 'world' | 'shared' | 'private' | 'internal'
 export interface EditorVariable {
@@ -12,9 +14,11 @@ export interface LocalVariable extends EditorVariable {
 }
 export interface WorldVariableDefinition extends EditorVariable {
   alwaysKnown?: boolean
+  locations?: readonly string[]
+  bar?: boolean
+  playerTruth?: boolean
 }
 export interface WorldVariable extends WorldVariableDefinition {
-  locations?: readonly string[]
   editable: boolean
   readable: boolean
   writable: boolean
@@ -71,6 +75,13 @@ export function acceptsVariableValue(v: Pick<EditorVariable, 'type' | 'options'>
     (typeof value !== 'string' || (value.length <= 2000 && (!v.options || v.options.includes(value))))
   )
 }
+export function requireVariableValue(
+  definition: Pick<EditorVariable, 'type' | 'options'> | undefined,
+  value: unknown,
+  path: string,
+): asserts value is Scalar {
+  if (!definition || !acceptsVariableValue(definition, value)) throw new TypeError(path + ' › 变量不可用或值不符合声明')
+}
 export function variableKey(key: unknown): string {
   if (typeof key !== 'string' || !/^[a-z][a-z0-9-]{0,40}$/.test(key) || key === 'constructor')
     throw new TypeError('变量键须为小写字母、数字或连字符')
@@ -108,9 +119,24 @@ export function parseVariable(input: unknown): EditorVariable {
 
 export function parseWorldVariable(input: unknown): WorldVariableDefinition {
   const v = parseVariable(input),
-    known = (input as WorldVariableDefinition).alwaysKnown
-  if (known !== undefined && typeof known !== 'boolean') throw new TypeError('请指定公共变量的可见性')
-  return { ...v, ...(known === false ? { alwaysKnown: false } : {}) }
+    { alwaysKnown, locations, bar, playerTruth } = input as WorldVariableDefinition
+  if ([alwaysKnown, bar, playerTruth].some(value => value !== undefined && typeof value !== 'boolean'))
+    throw new TypeError('请指定公共变量的可见性')
+  if (
+    locations !== undefined &&
+    (!Array.isArray(locations) ||
+      !locations.length ||
+      locations.some(id => typeof id !== 'string' || !id.trim()) ||
+      new Set(locations).size !== locations.length)
+  )
+    throw new TypeError('变量可见地点须为不重复的非空地点列表')
+  return {
+    ...v,
+    ...(alwaysKnown === undefined ? {} : { alwaysKnown }),
+    ...(locations ? { locations: [...locations] } : {}),
+    ...(bar === undefined ? {} : { bar }),
+    ...(playerTruth === undefined ? {} : { playerTruth }),
+  }
 }
 
 /** Native knowledge conditions for the simple public-variable equality control. */
@@ -171,6 +197,7 @@ export const fields: Record<RecordKind, WorldField[]> = {
   character: [
     { key: 'displayName', label: '角色名', required: true },
     { key: 'initialLocationId', label: '初始地点', reference: 'location' },
+    { key: 'lifecycle', label: '开局生命状态', required: true, choices: WORLD_PACK_CHARACTER_LIFECYCLES_V2 },
     { key: 'pronouns', label: '称谓' },
     { key: 'portrayal.summary', label: '人设摘要', long: true },
     { key: 'portrayal.speakingStyle', label: '说话风格', long: true },
@@ -193,6 +220,9 @@ export const choiceNames: Record<string, string> = {
   scripted: '角色自主',
   created: '尚未启用',
   active: '开局启用',
+  incapacitated: '失去行动能力',
+  dead: '已死亡',
+  departed: '已离开',
   closed: '已关闭',
 }
 export const kinds = Object.keys(sections) as RecordKind[]

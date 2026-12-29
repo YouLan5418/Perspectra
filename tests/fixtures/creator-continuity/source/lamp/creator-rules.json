@@ -1,0 +1,14 @@
+{
+  "variables": [
+    {
+      "key": "signal",
+      "label": "航灯确认",
+      "type": "boolean",
+      "initial": false,
+      "alwaysKnown": false,
+      "bar": true
+    }
+  ],
+  "events": [],
+  "pacing": []
+}

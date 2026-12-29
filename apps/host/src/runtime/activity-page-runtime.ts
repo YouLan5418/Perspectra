@@ -194,7 +194,7 @@ function render(data) {
       const row = doc.createElement('div'),
         btn = doc.createElement('button')
       btn.type = 'button'
-      btn.textContent = option.label
+      btn.textContent = option.choiceLabel || option.label
       setup(btn, option, controlsFor(option, row))
       row.append(btn)
       group.append(row)
@@ -211,7 +211,34 @@ function render(data) {
       part.form.remove()
       part.form = null
     }
-    if (part && option && args && Object.keys(args).length) {
+    if (part && matches.length > 1) {
+      const form = doc.createElement('div'), label = doc.createElement('label'),
+        picker = doc.createElement('select'), fields = doc.createElement('div')
+      part.form = form
+      form.hidden = btn.hidden
+      label.textContent = '选择操作对象'
+      picker.disabled = disabled
+      const empty = doc.createElement('option')
+      empty.value = ''
+      empty.textContent = '请选择'
+      picker.append(empty)
+      for (const choice of matches) {
+        const entry = doc.createElement('option')
+        entry.value = choice.id
+        entry.textContent = choice.choiceLabel || choice.label
+        picker.append(entry)
+      }
+      label.append(picker)
+      form.append(label, fields)
+      btn.before(form)
+      setup(btn, null, [])
+      picker.onchange = () => {
+        if (part.form !== form) return
+        const selected = matches.find(choice => choice.id === picker.value)
+        fields.replaceChildren()
+        setup(btn, selected, selected ? controlsFor(selected, fields) : [])
+      }
+    } else if (part && option && args && Object.keys(args).length) {
       part.form = doc.createElement('div')
       part.form.hidden = btn.hidden
       btn.before(part.form)

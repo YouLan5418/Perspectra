@@ -1,4 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { PackCompositionError } from '@perspectra/world-pack'
 import { existsSync, realpathSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { resolve } from 'node:path'
@@ -163,6 +164,8 @@ export async function startEditorServer(packPath: string, options: EditorServerO
           }
         } catch (error) {
           if (error instanceof EditConflict) return json(response, 409, error.details())
+          if (error instanceof PackCompositionError && error.config)
+            return json(response, 400, { error: error.message, ...error.config })
           return json(response, 400, { error: (error as Error).message })
         }
       }

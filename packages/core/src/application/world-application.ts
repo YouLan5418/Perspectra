@@ -97,6 +97,8 @@ import type { ExecutionCycleBudget } from '@perspectra/sdk'
 /** Authoritative branch access for the Host factory only. */
 export interface GameplayAccess {
   readonly manifest: CompiledWorldManifest
+  /** Read-only projection for an already locked direct gameplay command. It cannot resolve or publish. */
+  readonly baseAffordances?: RulebookResolver['affordances']
   readonly read: () => Promise<WorldRoundSnapshot>
   readonly execute: (
     owner: string,
@@ -438,6 +440,7 @@ export class WorldApplication {
   // An engine can survive a maintenance remount. Its synchronous admission check must use the current handle.
   readonly #branches = new Map<string, { pending: Promise<MountedBranch>; current?: MountedBranch }>()
   readonly #instanceScopes = new Set<WorldInstanceScope>()
+  readonly #baseRulebooks: RulebookRegistry
   readonly #rulebooks: RulebookRegistry
   readonly #gameplay = new Map<string, GameplayHandle>()
   readonly runtimeRegistry: WorldRuntimeRegistry
@@ -476,9 +479,9 @@ export class WorldApplication {
     this.admin = new WorldAdministration(access)
     this.#interactionPackages = options.interactionPackages ?? []
     this.#frozenInteractions = new FrozenInteractionRulebook(this.#interactionPackages)
-    this.#rulebooks = this.#gameplayRules(
-      options.rulebooks ?? createCoreRulebookRegistry({ frozenInteractions: this.#frozenInteractions }),
-    )
+    this.#baseRulebooks =
+      options.rulebooks ?? createCoreRulebookRegistry({ frozenInteractions: this.#frozenInteractions })
+    this.#rulebooks = this.#gameplayRules(this.#baseRulebooks)
     this.runtimeRegistry = new WorldRuntimeRegistry(
       this.#root,
       new WorldBranchComponentFactory({
@@ -553,13 +556,34 @@ export class WorldApplication {
     if (scope.resolve(branchServiceBinding('execution', key)) !== engine)
       throw new TypeError('gameplay requires this branch execution engine')
     const branch = await this.#branch(address)
-    const manifest = requireRuntimeManifest(branch.store.store, address).manifest
+    const { manifest, manifestHash } = requireRuntimeManifest(branch.store.store, address)
     branch.kernel.yieldWriter()
     // Another scope may have finished mounting while this one awaited the branch.
     scope.assertActive()
     if (this.#gameplay.has(key)) throw new TypeError('this branch already has a gameplay runtime')
     const access: GameplayAccess = {
       manifest,
+      baseAffordances: ({ events, characterId }) => {
+        this.#assertOpen()
+        scope.assertActive()
+        const player = manifest.playerBindings.some(binding => binding.characterId === characterId)
+        const rules = this.#baseRulebooks.resolve(
+          manifest.rulebook.rulebookId,
+          manifest.rulebook.version,
+          'gameplay-affordances',
+          address,
+        )
+        return rules.affordances({
+          manifest,
+          manifestHash,
+          events,
+          characterId,
+          asOfWorldSeq: events.length,
+          resolutionAuthority: player
+            ? resolutionAuthority('player', 'manual_player_immediate')
+            : resolutionAuthority('agent', 'standard'),
+        })
+      },
       read: async () => {
         this.#assertOpen()
         scope.assertActive()

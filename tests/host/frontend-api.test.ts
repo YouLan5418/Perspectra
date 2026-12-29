@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { afterEach, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { brandId, deterministicId, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import type { RulebookEvent } from '@perspectra/core/kernel'
 import type { CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { createHostServer, type HostRuntime, type HostState } from '../../apps/host/src/runtime/http-server.ts'
@@ -779,12 +779,54 @@ const statusState = (): HostState => ({
     },
   ],
 })
+it('routes a status-prefixed gift to its selected character and reserves status feedback for mechanism controls', () => {
+  const id = 'status:give-note'
+  const other = { kind: 'character', id: 'character:cheng' }
+  const gift = (bindingId: string) => ({
+    ...statusOption('give-note', {}),
+    label: '送出便笺',
+    targetRef: other,
+    bindingId,
+  })
+  const view = projectPlayerView({
+    ...privateState(),
+    actionNames: { [other.id]: '澄' },
+    availableActions: [
+      {
+        actionType: 'interact',
+        actionVersion: 2,
+        interactions: [
+          gift('gameplay'),
+          gift(deterministicId('operation', [id, 1, PLAYER, 'gameplay', 'note', other, {}])),
+          { ...statusOption('buy', {}), bindingId: 'statusctx:example' },
+          {
+            ...statusOption('check-purse', {}),
+            bindingId: 'activity-operation:sample:status',
+            activityBinding: { key: 'shop', id: 'check', sourceBinding: 'status' },
+          },
+        ],
+      },
+    ],
+  })
+  const [legacy, native, contextual, bound] = view.actions
+  for (const action of [legacy, native]) {
+    expect.soft(action?.target).toEqual({ ...other, name: '澄' })
+    expect(action?.action.parameters.targetRef).toEqual(other)
+    expect(action).not.toHaveProperty('statusOperation')
+  }
+  for (const action of [contextual, bound]) {
+    expect(action?.target).toEqual({ kind: 'self', id: PLAYER, name: '玩家' })
+    expect(action).toHaveProperty('statusOperation', true)
+    expect(action?.action.parameters).not.toHaveProperty('statusOperation')
+  }
+})
 it('offers every status operation as the player acting on themself, with the inputs the player fills in', () => {
   const status = projectPlayerView(statusState()).actions.filter(action =>
     String((action.action.parameters.definitionRef as { id?: string }).id).startsWith('status:'),
   )
   expect(status.map(action => action.label)).toEqual(['查看钱包', '购买', '偷窃'])
   for (const action of status) {
+    expect(action).toHaveProperty('statusOperation', true)
     expect(action.kind).toBe('interact')
     expect(action.target).toEqual({ kind: 'self', id: PLAYER, name: '玩家' })
   }
@@ -878,6 +920,44 @@ it('sends a line with an action as one turn and checks its audience and characte
   )
   expect(runtime.submit).not.toHaveBeenCalled()
 })
+it('distinguishes same-target gameplay offers without ui and preserves unnamed entity fallback', () => {
+  const targetRef = { kind: 'entity', id: 'entity:cabinet' }
+  const definitionRef = { id: 'study:search', version: 1 }
+  const search = (side: string, label: string) => ({
+    label,
+    offerId: side,
+    targetRef,
+    definitionRef,
+    bindingId: deterministicId('operation', [definitionRef.id, 1, PLAYER, 'gameplay', side, targetRef, { side }]),
+    arguments: { side },
+    toolProjection: { presentation: 'native', name: 'search_cabinet' },
+  })
+  const inspect = {
+    targetRef,
+    bindingId: 'binding:inspect',
+    definitionRef: { id: 'pack:inspect', version: 1 },
+    arguments: {},
+  }
+  const view = projectPlayerView({
+    ...privateState(),
+    actionNames: { [targetRef.id]: '档案柜' },
+    availableActions: [
+      {
+        actionType: 'interact',
+        actionVersion: 2,
+        interactions: [search('left', '搜左柜'), search('right', '搜右柜'), inspect],
+      },
+    ],
+  })
+  const choices = view.actions.filter(action => action.kind === 'interact')
+  expect(new Set(choices.map(choice => choice.id)).size).toBe(3)
+  expect(choices.map(choice => [choice.label, choice.action.parameters.arguments])).toEqual([
+    ['搜左柜', { side: 'left' }],
+    ['搜右柜', { side: 'right' }],
+    ['与 档案柜 互动', {}],
+  ])
+})
+
 it('names actions by their author, with plain fallbacks that never show a definition ID', () => {
   const option = (bindingId: string, id: string, target: string, args: WorldJsonObject = {}) => ({
     targetRef: { kind: target.startsWith('character:') ? 'character' : 'entity', id: target },

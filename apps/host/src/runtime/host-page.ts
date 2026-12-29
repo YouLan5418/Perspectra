@@ -474,19 +474,23 @@ body:has(#activity-page) #game{display:none}
     };
     if(!active)for(const choice of state.activities||[a]){
       if(choice.waitingForChild)continue;
-      if(!choice.suspended&&choice.manualStart===false)continue;
-      if(!choice.suspended&&choice.participantSelection){
+      if(choice.suspended){
+        if(!choice.blockedControls?.includes('resume'))add('恢复 '+choice.title,()=>send('resume',{},choice),state.busy||state.paused||posting||blocked);
+        if(!choice.blockedControls?.includes('abandon')){const giveUp=add('放弃 '+choice.title,()=>send('abandon',{},choice),state.busy||state.paused||posting||blocked);giveUp.dataset.tone='danger'}
+        continue;
+      }
+      if(choice.manualStart===false)continue;
+      if(choice.participantSelection){
         const selection=choice.participantSelection,disabled=state.busy||state.paused||posting||blocked;
         const picker=participantPicker(selection,choice.title,valid=>{button.disabled=disabled||!valid});
         picker.element.disabled=disabled;node('options').append(picker.element);
         const button=add('开始 '+choice.title,()=>{const npcIds=picker.read();
           if(npcIds.length<selection.min||npcIds.length>selection.max){node('notice').textContent='请选择 '+selection.min+' 至 '+selection.max+' 名参与角色';return}
           send('start',{npcIds},choice)},disabled||!picker.valid());
-      }else add((choice.suspended?'恢复 ':'开始 ')+choice.title,()=>send(choice.suspended?'resume':'start',{},choice),state.busy||state.paused||posting||blocked);
-      if(choice.suspended){const giveUp=add('放弃 '+choice.title,()=>send('abandon',{},choice),state.busy||state.paused||posting||blocked);giveUp.dataset.tone='danger'}
+      }else add('开始 '+choice.title,()=>send('start',{},choice),state.busy||state.paused||posting||blocked);
     }
     else {
-      add('暂停活动 · 保留进度',()=>send('suspend'),state.busy||state.paused||posting||blocked,true);
+      if(!a.blockedControls?.includes('suspend'))add('暂停活动 · 保留进度',()=>send('suspend'),state.busy||state.paused||posting||blocked,true);
       if(typeof a.handoffLabel==='string')add(a.handoffLabel,()=>send('host:handoff'),state.busy||state.paused||posting||blocked);
       for(const option of a.options||[]) {
         const group=document.createElement('div');group.className='operation';

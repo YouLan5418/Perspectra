@@ -1,12 +1,23 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { editorRequest } from './editor-api.ts'
+import type { statusAuthorFields } from '../../../host/src/official-pack-metadata.ts'
 import type { scriptEntries, readHandActivity } from '../../../host/src/editor/adjudication-files.ts'
 import type { ActivityReference } from '../../../host/src/editor/activity-references.ts'
 const uses = ref<ActivityReference[]>([])
 const emit = defineEmits<{ activity: [key: string, choice: string, field: string, reference: string] }>()
 const props = defineProps<{ initial?: string | undefined }>()
-type Book = { adjudications: ReturnType<typeof scriptEntries>; activities: string[] }
+type Book = {
+  adjudications: ReturnType<typeof scriptEntries>
+  activities: string[]
+  status?: boolean
+  pacing?: boolean
+}
+const worldScripts = [
+  { kind: 'status', label: '状态脚本' },
+  { kind: 'pacing', label: '节奏脚本' },
+] as const
+const enabledScripts = computed(() => worldScripts.filter(s => book.value[s.kind]))
 const book = ref<Book>({ adjudications: [], activities: [] }),
   selection = ref(''),
   key = ref(''),
@@ -17,9 +28,16 @@ const busy = ref(false),
   notice = ref('')
 const conflict = ref<{ current: string | null }>(),
   path = ref(''),
-  operations = ref<ReturnType<typeof readHandActivity>['operations']>([])
-const fresh = ref(false)
-const kind = computed(() => (selection.value.startsWith('activity/') ? 'activity' : 'ruling'))
+  operations = ref<ReturnType<typeof readHandActivity>['operations']>([]),
+  statuses = ref<ReturnType<typeof statusAuthorFields>['statuses']>([]),
+  beats = ref<readonly string[]>([])
+const fresh = ref(false),
+  activityEnabled = ref(false)
+const kind = computed(
+  () =>
+    worldScripts.find(s => selection.value === s.kind + '/' + s.kind)?.kind ??
+    (selection.value.startsWith('activity/') ? 'activity' : 'ruling'),
+)
 const dirty = computed(() =>
   base.value !== null ? source.value !== base.value : fresh.value && (!!key.value || source.value !== template),
 )
@@ -35,6 +53,8 @@ function reset() {
   selection.value = ''
   path.value = ''
   operations.value = []
+  statuses.value = []
+  beats.value = []
   conflict.value = undefined
   uses.value = []
   fresh.value = false
@@ -47,12 +67,18 @@ async function open(id: string) {
     source: string
     path: string
     operations?: typeof operations.value
+    enabled?: boolean
+    statuses?: typeof statuses.value
+    beats?: readonly string[]
     error?: string
   }>('script-read', { key: key.value, kind: kind.value })
   base.value = row.source
   source.value = row.source
   path.value = row.path
   operations.value = row.operations ?? []
+  statuses.value = row.statuses ?? []
+  beats.value = row.beats ?? []
+  activityEnabled.value = row.enabled === true
   error.value = row.error ?? ''
   if (kind.value === 'ruling')
     uses.value = await editorRequest('activity-references', { kind: 'script', id: key.value })
@@ -94,13 +120,16 @@ function create() {
 onMounted(() =>
   work(async () => {
     await reload()
+    const world = enabledScripts.value[0]?.kind
     const first =
       props.initial ??
       (book.value.adjudications[0]
         ? 'ruling/' + book.value.adjudications[0].key
         : book.value.activities[0]
           ? 'activity/' + book.value.activities[0]
-          : '')
+          : world
+            ? world + '/' + world
+            : '')
     if (first) await open(first)
   }),
 )
@@ -153,6 +182,22 @@ defineExpose({
         >
           新建裁定脚本
         </button>
+        <template v-if="enabledScripts.length">
+          <h3>世界规则</h3>
+          <button
+            v-for="script in enabledScripts"
+            :key="script.kind"
+            :aria-pressed="kind === script.kind"
+            @click="
+              work(async () => {
+                await save()
+                await open(script.kind + '/' + script.kind)
+              })
+            "
+          >
+            {{ script.label }}
+          </button>
+        </template>
         <h3 v-if="book.activities.length">已有手写活动</h3>
         <button
           v-for="id in book.activities"
@@ -173,6 +218,27 @@ defineExpose({
         <p v-else>
           <code>{{ path }}</code>
         </p>
+        <p v-if="kind === 'activity'">
+          {{
+            activityEnabled
+              ? '保存前会核对本活动的页面和开场绑定，并在临时副本加载已声明的包内容。'
+              : '包脚本尚未启用。保存只检查 JavaScript 语法，不会运行活动。'
+          }}
+        </p>
+        <template v-if="kind === 'status'">
+          <p>这里只编辑作者源码。世界变量与活动接力的自动生成部分会保留。保存前将用临时副本编译并加载新开局。</p>
+          <details v-if="statuses.length">
+            <summary>状态声明（{{ statuses.length }}）</summary>
+            <div v-for="s in statuses" :key="s.key">
+              <b>{{ s.label }}</b> · {{ s.key }} · {{ s.owner === 'public' ? '公共' : '每个角色' }} · {{ s.type }}
+              <pre>{{ JSON.stringify(s, null, 2) }}</pre>
+            </div>
+          </details>
+        </template>
+        <template v-if="kind === 'pacing'">
+          <p>这里只编辑作者源码。世界事件强度的自动生成部分会保留。保存前将用临时副本编译并加载新开局。</p>
+          <p v-if="beats.length">脚本节拍（{{ beats.length }}） · {{ beats.join('、') }}</p>
+        </template>
         <details v-if="operations.length">
           <summary>操作与参数（{{ operations.length }}）</summary>
           <div v-for="o in operations" :key="o.id">
@@ -183,6 +249,9 @@ defineExpose({
         <label>JavaScript 源码<textarea v-model="source" rows="14" spellcheck="false"></textarea></label>
         <button :disabled="!dirty || !!conflict" @click="work(save)">保存脚本</button>
         <button v-if="fresh" @click="reset">取消新建</button>
+        <button v-if="kind !== 'ruling' && dirty && !conflict" @click="work(() => open(selection))">
+          放弃修改并重读
+        </button>
         <div v-if="conflict">
           <label>已保存的版本<textarea :value="conflict.current ?? ''" readonly></textarea></label>
           <button

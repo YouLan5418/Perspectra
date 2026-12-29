@@ -23,7 +23,8 @@ import {
 import type { ConfigField } from '@perspectra/world-pack/editor-config'
 const text: ConfigField = { type: 'string' },
   free: ConfigField = {},
-  scale: ConfigField = { type: 'integer', minimum: 0, maximum: 1000 }
+  scale: ConfigField = { type: 'integer', minimum: 0, maximum: 1000 },
+  positiveScale: ConfigField = { ...scale, minimum: 1 }
 const list = (items: ConfigField): ConfigField => ({ type: 'array', items })
 const choices = (items: readonly string[]): ConfigField => ({ enum: [...items] })
 const object = (properties: Record<string, ConfigField>, required: string[] = []): ConfigField => ({
@@ -34,10 +35,17 @@ const object = (properties: Record<string, ConfigField>, required: string[] = []
 })
 const texts = list(text),
   awareness = choices(AWARENESS_LEVELS),
+  recognized = choices(AWARENESS_LEVELS.filter(v => v !== 'unrecognized')),
   basisKeys = texts,
   key = text
 const terms = list(object({ key, text }, ['key', 'text']))
 export const setupSchemas = {
+  presentation: object({ locale: choices(['en', 'zh-CN']), style: { const: 'plain' } }),
+  manifestation: object({ mode: { const: 'enabled' } }, ['mode']),
+  reaction: object(
+    { mode: choices(['disabled', 'responsive']), profile: choices(['responsive/v1', 'responsive/v2']) },
+    ['mode'],
+  ),
   world: object(
     {
       title: text,
@@ -78,7 +86,7 @@ export const setupSchemas = {
           stance: choices(CLAIM_STANCES),
           confidencePermille: scale,
           saliencePermille: scale,
-          awareness,
+          awareness: recognized,
           status: { const: 'active' },
           basisKeys,
         },
@@ -108,7 +116,7 @@ export const setupSchemas = {
           target: text,
           type: choices(RELATIONSHIP_TYPES),
           facet: text,
-          intensityPermille: scale,
+          intensityPermille: positiveScale,
           confidencePermille: scale,
           awareness,
           status: choices(RELATIONSHIP_STATUSES),
@@ -122,7 +130,7 @@ export const setupSchemas = {
         {
           key,
           type: choices(AFFECT_TYPES),
-          intensityPermille: scale,
+          intensityPermille: positiveScale,
           cause: free,
           targetKey: text,
           awareness,
@@ -139,7 +147,7 @@ export const setupSchemas = {
         {
           key,
           title: text,
-          pressurePermille: scale,
+          pressurePermille: positiveScale,
           poles: {
             ...list(
               object(
@@ -147,7 +155,7 @@ export const setupSchemas = {
                   key,
                   tendency: choices(TENSION_POLE_TENDENCIES),
                   impulseText: text,
-                  strengthPermille: scale,
+                  strengthPermille: positiveScale,
                   awareness,
                   basisKeys,
                 },
@@ -171,7 +179,7 @@ export const setupSchemas = {
           content: free,
           origin: choices(COMMITMENT_ORIGINS),
           saliencePermille: scale,
-          awareness: choices(AWARENESS_LEVELS.filter(v => v !== 'unrecognized')),
+          awareness: recognized,
           status: choices(COMMITMENT_STATUSES),
           basisKeys,
         },

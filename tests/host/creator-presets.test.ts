@@ -10,6 +10,7 @@ import {
   validatePresets,
   type PresetRow,
 } from '../../apps/host/src/editor/presets.ts'
+import { ModelPresets, packPreset } from '../../apps/host/src/model-presets.ts'
 import { playPresets } from '../../apps/host/src/editor/preset-play.ts'
 import { exportProject } from '../../apps/host/src/editor/export.ts'
 import { runEditorCli } from '../../apps/host/src/editor/cli.ts'
@@ -224,4 +225,22 @@ it('rejects ineligible members and bad presets and merges concurrent fields with
   expect(() => savePreset(root, { base: actor, row: { ...actor, preset: { temperature: 0.4 } } })).toThrow(
     'temperature',
   )
+})
+
+it('preserves multiline stops and distinguishes an explicit empty list from an omitted override', async () => {
+  const model = new ModelPresets(temp)
+  model.global = { stop: ['GLOBAL'] }
+  const original = { ...pack.preset, stop: ['line\nEND', 'FIN'] }
+  write(root, 'model-preset.json', original)
+  const base = presetBook(root).rows[0]!
+  const next = { ...base, preset: { ...base.preset, stop: ['line\nEND', 'FIN2'] } }
+  savePreset(root, { base, row: next })
+  const exported = async (name: string) => packPreset((await exportProject(root, join(temp, name))).directory)
+  expect(await exported('changed')).toEqual(next.preset)
+  const clear = { ...pack, preset: { ...pack.preset, stop: [] } }
+  savePreset(root, { base: next, row: clear })
+  expect(model.effective('trial', await exported('clear')).stop).toEqual([])
+  savePreset(root, { base: clear, row: pack })
+  expect(model.effective('trial', await exported('omitted')).stop).toEqual(['GLOBAL'])
+  expect(read(root, 'model-preset.json')).toEqual(original)
 })

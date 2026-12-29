@@ -1,16 +1,19 @@
 import type { PlayerView } from '@perspectra/frontend'
-import { parseWorldPackPlayerSlotsSource } from '@perspectra/world-pack'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { acceptsVariableValue, conditionLeaves, rulingTargets, type Scalar } from '@perspectra/world-pack/editor-fields'
 import { FrontendActions } from '../runtime/frontend-adapter.ts'
-import { SCRIPT_SOURCE_LIMIT } from '@perspectra/sdk/contracts'
+import { isJsonObject } from '@perspectra/sdk/contracts'
 import { readRulingScript } from './adjudication-files.ts'
+import { validateExportedOperations } from './operation-catalog.ts'
 import { validateExportedPages } from '../runtime/activity-page-catalog.ts'
 import { validateExportedEvents } from './event-options.ts'
 import { materializePresets } from './presets.ts'
 import { checkKnowledgeActivities, materializeKnowledge } from './knowledge.ts'
-import { ruleEdits, materializeRules } from './rule-source.ts'
-import { materializeInteractions, type InteractionsDraft } from './interaction-compiler.ts'
+import { ruleEdits, materializeRules, ruleSources, managedPacingSettings } from './rule-source.ts'
+import { worldValues, checkInitialValues } from './world-values.ts'
+import { validateAutonomyStateReferences } from './state-references.ts'
+import { materializeInteractions, interactionModuleId, type InteractionsDraft } from './interaction-compiler.ts'
+import { checkPacingReferences } from './pacing-settings.ts'
 import { materializeTables } from './encounter-tables.ts'
 import { randomUUID } from 'node:crypto'
 import {
@@ -29,7 +32,8 @@ import {
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { activityScriptPath } from '../runtime/activity-source.ts'
-import { LensSimulation } from '../simulation/simulation.ts'
+import type { HostState } from '../runtime/http-server.ts'
+import { LensSimulation, matchAction, trialVariant } from '../simulation/simulation.ts'
 import { assertStep, playerControls } from './trial-controls.ts'
 export { assertStep } from './trial-controls.ts'
 import { authoringPlugins } from '../authoring-installation.ts'
@@ -39,11 +43,22 @@ import {
   graphPorts,
   graphReferences,
   activityScript,
-  generatedActivity,
+  generatedActivitySource,
+  validateFlowTextLimits,
   type EditorGraph,
+  type ParsedGraph,
   type EditorGraphV2,
 } from './activity-graph.ts'
-import { inside, layoutFolder, manifest, manifestFile, packPath, readProject, validateReferences } from './project.ts'
+import {
+  draftFolder,
+  inside,
+  layoutFolder,
+  manifest,
+  manifestFile,
+  packPath,
+  readProject,
+  validateReferences,
+} from './project.ts'
 
 function copyEntry(source: string, target: string, name: string): void {
   if (/^creator-flow\.json$/i.test(name)) throw new TypeError('流程清单不能声明为玩家包资源')
@@ -64,7 +79,7 @@ export async function buildSource(
   target: string,
   snapshot = readProject(root),
   prepare?: (stage: string) => void,
-  interactions?: InteractionsDraft,
+  overrides?: { interactions?: InteractionsDraft; createAsset?: string },
 ) {
   const m = manifest(root),
     files = declaredSourceFiles(m)
@@ -80,26 +95,82 @@ export async function buildSource(
     if (existsSync(packPath(root, name))) files.add(name)
   }
   for (const module of snapshot.adjudications) files.add(module.path)
-  for (const name of files) copyEntry(root, target, name)
+  for (const name of files) {
+    // A selected plugin may name a missing config. Its enable form supplies that one file before validation.
+    if (name === overrides?.createAsset && m.assetFiles.includes(name) && !existsSync(packPath(root, name))) continue
+    copyEntry(root, target, name)
+  }
   const assets = new Set(m.assetFiles)
   for (const module of snapshot.adjudications) assets.add(module.path)
   const originalManifest = readFileSync(packPath(root, manifestFile), 'utf8')
   const raw = JSON.parse(originalManifest)
-  const targets = new Set<string>()
-  for (const graph of snapshot.graphs) {
-    validateReferences(graph, snapshot)
-    if (graph.graphVersion === 2)
-      for (const node of graph.nodes) if (node.kind === 'end' && node.nextActivity) targets.add(node.nextActivity)
+  // readProject also decodes dormant generated assets for editing. Only an explicit draft
+  // can opt into enabling pack-scripts, and it cannot opt unrelated assets in with it.
+  if (!raw.plugins?.['pack-scripts']) {
+    const graphs = snapshot.graphs.filter(g => existsSync(packPath(root, draftFolder + '/' + g.key + '.json')))
+    if (graphs.length && graphs.length !== snapshot.graphs.length)
+      throw new TypeError('启用活动也会启用已有的活动脚本。请先核对并在源清单显式启用 pack-scripts。')
+    snapshot = { ...snapshot, graphs }
   }
-  // autoStart's world is actor-scoped but has no actorId. Bind the same player slot as the host.
-  const playerId = snapshot.graphs.some(g => g.graphVersion === 2 && g.autoStart)
-    ? m.playerSlotFiles.flatMap(
-        file =>
-          parseWorldPackPlayerSlotsSource(JSON.parse(readFileSync(packPath(root, file), 'utf8')), file).playerSlots,
-      )[0]?.characterId
-    : undefined
-  const claimed = materializeInteractions(root, target, raw, assets, snapshot, interactions)
-  const handoffKey = materializeRules(root, target, assets, raw, ruleEdits(root), claimed, targets.size > 0)
+  const targets = new Set<string>()
+  const previousTargets = new Set<string>()
+  const receivers = new Map<string, string>()
+  const opaque = !!raw.plugins?.['pack-scripts'] && snapshot.scripts.length > 0
+  function collect(graph: ParsedGraph, result: Set<string>) {
+    if (graph.graphVersion === 2)
+      for (const node of graph.nodes) if (node.kind === 'end' && node.nextActivity) result.add(node.nextActivity)
+  }
+  const check = worldValues(root, snapshot.rules.variables)
+  checkInitialValues(snapshot.rules.variables, check)
+  for (const graph of snapshot.graphs) {
+    validateReferences(graph, snapshot, check)
+    if (graph.graphVersion === 2) validateFlowTextLimits(graph)
+    collect(graph, targets)
+    if (!opaque) continue
+    const file = activityScriptPath(graph.key)
+    if (!assets.has(file)) continue
+    const prior = generatedActivitySource(readFileSync(packPath(root, file), 'utf8'))
+    if (!prior || prior.graph.key !== graph.key) continue
+    collect(prior.graph, previousTargets)
+    if (prior.bindings.receives && prior.bindings.handoffKey) receivers.set(graph.key, prior.bindings.handoffKey)
+  }
+  // An edited sender is author-owned. Keep its independently verified receiving
+  // hooks. An explicit unlink on an intact sender still retires the old binding.
+  let preserveSlot = opaque && !previousTargets.size
+  for (const [key] of receivers) {
+    if (previousTargets.has(key)) continue
+    preserveSlot = true
+    targets.add(key)
+  }
+  // Start hooks receive the player's world view without an actor ID. Use the same slot as reference checks.
+  const playerId = snapshot.playerId
+  const edits = ruleEdits(root)
+  checkPacingReferences(snapshot, managedPacingSettings(root, edits)?.config)
+  const plan = materializeInteractions(root, target, raw, assets, snapshot, check, overrides?.interactions)
+  const handoffKey = materializeRules(
+    root,
+    target,
+    assets,
+    raw,
+    edits,
+    {
+      reserved: plan.owned,
+      preserveSlot,
+      consumer: interactionModuleId,
+      ...(plan.stateReferences
+        ? { writes: new Set(plan.stateReferences.filter(ref => ref.access !== 'read').map(ref => ref.key)) }
+        : {}),
+    },
+    targets.size > 0,
+  )
+  for (const [key, slot] of receivers)
+    if (
+      !previousTargets.has(key) &&
+      (slot !== handoffKey || snapshot.graphs.find(g => g.key === key)?.graphVersion !== 2)
+    )
+      throw new TypeError(
+        activityScriptPath(key) + ' 的接力来源已转为手写脚本，请核对 scripts/status.js 与接收活动后再导出',
+      )
   materializeTables(root, target, assets, raw)
   materializeKnowledge(root, target, raw, assets)
   if (snapshot.graphs.length && assets.has('knowledge.json')) checkKnowledgeActivities(root, snapshot.graphs)
@@ -111,18 +182,18 @@ export async function buildSource(
     const sources = Object.fromEntries(
       [...keys].sort().map(k => [k, readRulingScript(target, k).source.replaceAll('\r\n', '\n')]),
     )
-    const output = activityScript(graph, sources, {
-      ...(playerId ? { playerId } : {}),
-      ...(handoffKey ? { handoffKey } : {}),
-      receives: targets.has(graph.key),
-    })
-    if (Buffer.byteLength(output) > SCRIPT_SOURCE_LIMIT)
-      throw new TypeError('生成的活动脚本超出运行时上限：' + graph.key)
-    if (existsSync(original)) {
-      const existing = generatedActivity(readFileSync(original, 'utf8'))
-      if (existing?.key !== graph.key) throw new TypeError('保留手写脚本，请更换活动键：' + name)
-      if (assets.has(name) && readFileSync(original, 'utf8').replaceAll('\r\n', '\n') === output) continue
-    }
+    const prior = existsSync(original) ? { name, source: readFileSync(original, 'utf8') } : undefined
+    const output = activityScript(
+      graph,
+      sources,
+      {
+        ...(playerId ? { playerId } : {}),
+        ...(handoffKey ? { handoffKey } : {}),
+        receives: targets.has(graph.key),
+      },
+      prior,
+    )
+    if (assets.has(name) && prior?.source === output) continue
     const script = packPath(target, name)
     mkdirSync(dirname(script), { recursive: true })
     writeFileSync(script, output)
@@ -144,9 +215,22 @@ export async function buildSource(
       : JSON.stringify(raw, null, 2) + '\n',
   )
   prepare?.(target)
+  // Check the exact generated declarations, including changes made by a staged save. Handwritten
+  // and plugin schemas are checked against their real provider at assembly, without guessing defaults.
+  if (manifest(target).plugins?.['official-autonomy'])
+    validateAutonomyStateReferences(
+      target,
+      ruleSources(target).variables.filter(variable => variable.editable),
+    )
   const notice = await validateInstalledPack(target, authoringPlugins())
   await validateExportedEvents(target)
   await validateExportedPages(target)
+  if (
+    manifest(target).operationGrants ||
+    snapshot.scripts.length ||
+    snapshot.graphs.some(g => graphPorts(g).some(port => port.operation))
+  )
+    await validateExportedOperations(target)
   return notice
 }
 export async function exportProject(source: string, destination?: string) {
@@ -177,6 +261,48 @@ export async function exportProject(source: string, destination?: string) {
   }
 }
 
+interface TrialStep {
+  id: string
+  variant?: string
+  target?: string
+  arguments?: WorldJsonObject
+}
+function readTrialStep(value: unknown): TrialStep {
+  if (typeof value === 'string' && value.trim()) return { id: value }
+  if (
+    !isJsonObject(value) ||
+    typeof value.id !== 'string' ||
+    !value.id.trim() ||
+    Object.keys(value).some(k => k !== 'id' && k !== 'target' && k !== 'variant' && k !== 'arguments') ||
+    (value.variant !== undefined && (typeof value.variant !== 'string' || !value.variant.trim())) ||
+    (value.target !== undefined && (typeof value.target !== 'string' || !value.target.trim())) ||
+    (value.arguments !== undefined && !isJsonObject(value.arguments))
+  )
+    throw new TypeError('请指定单个选项或操作序列')
+  return {
+    id: value.id,
+    ...(value.variant !== undefined ? { variant: value.variant } : {}),
+    ...(value.target !== undefined ? { target: value.target } : {}),
+    ...(value.arguments !== undefined ? { arguments: value.arguments as WorldJsonObject } : {}),
+  }
+}
+
+/** The preview consumes the current role's offers. A port is not an independent executable. */
+function trialBindings(state: HostState, key: string) {
+  const index = new Map<string, WorldJsonObject[]>()
+  for (const action of state.availableActions ?? []) {
+    if (action.actionType !== 'interact') continue
+    for (const row of action.interactions ?? []) {
+      const b = row.activityBinding
+      if (!isJsonObject(b) || b.key !== key || typeof b.id !== 'string') continue
+      const options = index.get(b.id) ?? []
+      options.push(row)
+      index.set(b.id, options)
+    }
+  }
+  return index
+}
+
 export async function playActivity(
   source: string,
   key: string,
@@ -199,12 +325,9 @@ export async function playActivity(
           ? operation
           : [operation]
       : start.operations
-  if (
-    (start.operations !== undefined && operation !== undefined) ||
-    !Array.isArray(path) ||
-    path.some(id => typeof id !== 'string' || !id.trim())
-  )
+  if ((start.operations !== undefined && operation !== undefined) || !Array.isArray(path))
     throw new TypeError('请指定单个选项或操作序列')
+  const requests = path.map(readTrialStep)
   const predicates = graphReferences(graph).flatMap(c => conditionLeaves(c.condition))
   const take = start.take === undefined ? [] : start.take
   if (
@@ -265,13 +388,42 @@ export async function playActivity(
             ? a.options.map(o => String((o as { definitionRef: { id: string } }).definitionRef.id))
             : [],
         )
-        const checks = graphPorts(graph!, phase).map(c => ({
-          id: c.id,
-          label: c.label,
-          condition: c.condition,
-          available: offered.has('activity:' + c.id),
-        }))
+        const bindings = trialBindings(state, key)
+        const checks = graphPorts(graph!, phase).map(c => {
+          const options = bindings.get(c.id) ?? []
+          const counts = new Map<string, number>()
+          for (const { targetRef: t } of options)
+            if (isJsonObject(t) && typeof t.id === 'string') counts.set(t.id, 1 + (counts.get(t.id) ?? 0))
+          return {
+            id: c.id,
+            label: c.label,
+            condition: c.condition,
+            available: c.operation ? options.length > 0 : offered.has('activity:' + c.id),
+            ...(c.operation
+              ? {
+                  targets: options.flatMap(row => {
+                    const ref = row.targetRef
+                    if (!isJsonObject(ref) || typeof ref.id !== 'string') return []
+                    const id = ref.id,
+                      name = state.actionNames?.[id] ?? id
+                    const to = isJsonObject(row.arguments) ? row.arguments.recipientId : undefined
+                    const hint = typeof to === 'string' ? '给 ' + (state.actionNames?.[to] ?? to) : row.label
+                    return [
+                      {
+                        id,
+                        name,
+                        ...((counts.get(id) ?? 0) > 1
+                          ? { variant: trialVariant(row), name: name + ' · ' + String(hint ?? c.label) }
+                          : {}),
+                      },
+                    ]
+                  }),
+                }
+              : {}),
+          }
+        })
         return {
+          bindings,
           id: a?.id,
           revision: a?.revision,
           phase,
@@ -303,19 +455,39 @@ export async function playActivity(
       }
       const before = player ? visibleValue(await player.view()) : null
       const steps = []
-      for (const id of path) {
+      for (const request of requests) {
+        const { id } = request
         if (typeof current.id !== 'string' || current.phase === 'ended')
           throw new TypeError('活动已结束，无法继续：' + id)
-        const trace = await sim.step({
-          kind: 'activity',
-          request: {
-            activityKey: key,
-            activityId: current.id,
-            revision: Number(current.revision),
-            operation: id,
-            parameters: {},
-          },
-        })
+        const binding = graphPorts(graph, current.phase).find(p => p.id === id)?.operation
+        if (
+          !binding &&
+          (request.target !== undefined || request.variant !== undefined || request.arguments !== undefined)
+        )
+          throw new TypeError('活动本地选项不接受业务目标或参数：' + id)
+        const trace = binding
+          ? await sim.step({
+              kind: 'action',
+              action: matchAction(
+                {
+                  interact: binding.id,
+                  ...(request.target ? { target: request.target } : {}),
+                  ...(request.variant ? { variant: request.variant } : {}),
+                  ...(request.arguments ? { arguments: request.arguments } : {}),
+                },
+                [{ actionType: 'interact', interactions: current.bindings.get(id) ?? [] }],
+              ),
+            })
+          : await sim.step({
+              kind: 'activity',
+              request: {
+                activityKey: key,
+                activityId: current.id,
+                revision: Number(current.revision),
+                operation: id,
+                parameters: {},
+              },
+            })
         const rejection = trace.lines.find(line => line.kind === 'rejected' && line.actorId === sim.playerId)
         const resolution = trace.resolutions?.find(r => r.sourceRole === 'player' && r.accepted === false)
         const code = (resolution?.rejection as WorldJsonObject | undefined)?.code
@@ -340,6 +512,9 @@ export async function playActivity(
         steps.push({
           ...(nextActivity ? { nextActivity } : {}),
           operation: id,
+          ...(request.target ? { target: request.target } : {}),
+          ...(request.variant ? { variant: request.variant } : {}),
+          ...(request.arguments ? { arguments: request.arguments } : {}),
           fromPhase,
           id: current.id,
           revision: current.revision,

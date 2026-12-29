@@ -5,6 +5,7 @@ import {
   activityOutcomeObservations,
   activityResultMetadata,
   activityUpdatedEvent,
+  activityUpdateIndex,
   checkActivityRequest,
   escapedActivity,
   resumedActivity,
@@ -28,6 +29,34 @@ const running: ActivityState = {
     internal: { answer: 7 },
   },
 } as unknown as ActivityState
+
+it('locates the unique governing update after business effects without stamping a parent or successor', () => {
+  const update = activityUpdatedEvent({
+    key: 'guess',
+    state: running,
+    description: '继续',
+    actorId: PLAYER,
+    actionId: 'act',
+    operation: 'guess',
+  })
+  const parent = activityUpdatedEvent({
+    key: 'parent',
+    state: { ...running, id: 'parent:1' },
+    description: '暂停',
+    actorId: PLAYER,
+    actionId: 'act',
+    operation: 'suspend',
+  })
+  const effect = { eventType: 'status.updated' as const, eventVersion: 1, data: {} }
+  expect(activityUpdateIndex([effect, parent, update], 'guess', running.id, 'act')).toBe(2)
+  expect(() => activityUpdateIndex([effect, parent], 'guess', running.id, 'act')).toThrow(
+    'GAMEPLAY_ACTIVITY_UPDATE_INVALID',
+  )
+  expect(() => activityUpdateIndex([update, update], 'guess', running.id, 'act')).toThrow(
+    'GAMEPLAY_ACTIVITY_UPDATE_INVALID',
+  )
+  expect(() => activityUpdateIndex([update], 'guess', running.id, 'other')).toThrow('GAMEPLAY_ACTIVITY_UPDATE_INVALID')
+})
 
 it('starts at revision one with the given game', () => {
   expect(startedActivity({ id: 'activity:2', participants: [PLAYER], game: running.game })).toEqual({

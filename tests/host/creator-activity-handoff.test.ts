@@ -1,5 +1,5 @@
 import { packFixture } from '../support/pack-fixture.ts'
-import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
@@ -8,6 +8,9 @@ import { activityScript, generatedActivity, parseGraph } from '../../apps/host/s
 import { activityReferences } from '../../apps/host/src/editor/activity-references.ts'
 import { exportProject, playActivity } from '../../apps/host/src/editor/export.ts'
 import { readProject, saveGraph } from '../../apps/host/src/editor/project.ts'
+import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
+import { preflightSave } from '../../apps/host/src/save-preflight.ts'
+import { fakeModels, startFakeProvider } from '../support/fake-provider.ts'
 import { saveRule } from '../../apps/host/src/editor/rules.ts'
 import { validateInstalledPack } from '../../apps/host/src/pack-validation.ts'
 import { applyScenario, type LensScenarioStep } from '../../apps/host/src/simulation/scenario.ts'
@@ -38,6 +41,28 @@ async function run(sim: LensSimulation, steps: readonly LensScenarioStep[]) {
   )
   expect(report.steps).toHaveLength(steps.length)
 }
+it('keeps a published handoff save compatible when its generated status script uses CRLF', async () => {
+  saveGraph(root, null, { ...newFlow('b'), handoffOnly: true })
+  saveGraph(root, null, source())
+  const { directory: packPath } = await exportProject(root, join(temp, 'published'))
+  const script = (dir: string) => join(dir, 'scripts/status.js')
+  const windows = readFileSync(script(packPath), 'utf8').replace(/\r?\n/g, '\r\n')
+  writeFileSync(script(packPath), windows)
+  const dataDirectory = join(temp, 'save')
+  const stub = await startFakeProvider('openai', () => ({ tool: { decision: 'abstain' } }))
+  try {
+    const host = await WorldHostRuntime.create({ packPath, dataDirectory, models: fakeModels(stub.endpoint) })
+    await host.close()
+  } finally {
+    await stub.close()
+  }
+  const saved = await preflightSave(packPath, dataDirectory)
+  expect(saved.kind).toBe('resume')
+  const again = await exportProject(packPath, join(temp, 'again'))
+  expect(await preflightSave(again.directory, dataDirectory)).toEqual(saved)
+  expect(readFileSync(script(again.directory), 'utf8')).toBe(windows)
+}, 60000)
+
 it('receives a fresh instance once, including immediate escape and suspended abandonment', async () => {
   saveRule(root, {
     kind: 'variable',
@@ -197,4 +222,37 @@ it('keeps independent nominations separate, and drops generated bindings after u
     expect(readFileSync(join(clean.directory, file), 'utf8')).not.toContain('activity-handoff')
   saveGraph(root, b, newFlow('b'))
   expect((await playActivity(root, 'b', {}, ['continue'])).phase).toBe('ended')
+}, 60000)
+
+it('preserves the receiving hook and slot when a sender is now author-owned', async () => {
+  saveGraph(root, null, { ...newFlow('b'), handoffOnly: true })
+  saveGraph(root, null, source())
+  const { directory } = await exportProject(root, join(temp, 'out'))
+  const sender = join(directory, 'scripts/activities/a.js')
+  writeFileSync(sender, readFileSync(sender, 'utf8') + '// 作者补充说明，保留手写版本\n')
+  expect(readProject(directory).scripts).toContain('a')
+  const originals = ['scripts/activities/a.js', 'scripts/activities/b.js', 'scripts/status.js'].map(
+    file => [file, readFileSync(join(directory, file))] as const,
+  )
+  for (const pass of ['plain', 'edited']) {
+    if (pass === 'edited')
+      saveRule(directory, {
+        kind: 'variable',
+        base: null,
+        row: { key: 'new-lantern', label: '新灯', type: 'boolean', initial: false },
+      })
+    const out = await exportProject(directory, join(temp, pass))
+    const sim = await LensSimulation.open(out.directory)
+    try {
+      await run(sim, [start, finish])
+    } finally {
+      await sim.close()
+    }
+    for (const [file, bytes] of originals) {
+      expect(readFileSync(join(directory, file))).toEqual(bytes)
+      if (pass === 'plain' || file !== 'scripts/status.js')
+        expect(readFileSync(join(out.directory, file))).toEqual(bytes)
+    }
+    expect(readProject(out.directory).scripts).toContain('a')
+  }
 }, 60000)

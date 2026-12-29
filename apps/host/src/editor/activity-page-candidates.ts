@@ -1,6 +1,7 @@
 import { readFileSync, realpathSync } from 'node:fs'
 import type { PlayerView } from '@perspectra/frontend'
 import type { PageField, PageStep } from '../runtime/activity-page-rules.ts'
+import { pageOperations } from '../runtime/activity-page-catalog.ts'
 import { activityAssetPath } from '../runtime/activity-pages.ts'
 import { readPageElements } from '../runtime/activity-page-elements.ts'
 import { packPath, readProject } from './project.ts'
@@ -93,7 +94,7 @@ export async function activityPageCandidates(source: string, body: Record<string
       })
   for (const item of project.items)
     fields.push({ field: { source: 'held', key: item.id }, label: '玩家持有 · ' + item.name, type: 'boolean' })
-  const ops = new Map(menu.operations.map(o => [o.id, o.label]))
+  const ops = new Map(pageOperations(menu).map(o => [o.id, o.label]))
   for (const l of project.locations) ops.set('move:' + l.id, '前往 · ' + l.name)
   let sampled = false
   if (body.trial === true) {

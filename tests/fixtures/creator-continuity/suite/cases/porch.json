@@ -1,0 +1,37 @@
+{
+  "title": "风灯 · 恢复期与自动开始",
+  "steps": [
+    {
+      "wait": true,
+      "expect": {
+        "status": {
+          "lantern": false
+        },
+        "knows": {
+          "character:player": "风吹熄了檐下灯"
+        }
+      },
+      "id": "step-1"
+    },
+    {
+      "wait": true,
+      "expect": {
+        "notStarted": "window",
+        "status": {
+          "lantern": false
+        }
+      },
+      "id": "step-2"
+    },
+    {
+      "wait": true,
+      "expect": {
+        "started": "window",
+        "status": {
+          "lantern": false
+        }
+      },
+      "id": "step-3"
+    }
+  ]
+}

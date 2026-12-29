@@ -49,11 +49,21 @@ function setKey(i: number, j: number, value: string) {
   path[j] = value
   update(i, { ...t, path })
 }
+function constrain(i: number, key: 'item' | 'current', value: string) {
+  const next = { ...props.group.terms[i]! }
+  if (!value) delete next[key]
+  else if (key === 'current') next.current = value === 'true'
+  else next.item = value
+  update(i, next)
+}
 function compare(i: number, comparison: KnowledgeTerm['comparison']) {
   const t = props.group.terms[i]!,
     f = field(t)!
-  if (comparison === 'known') update(i, { path: t.path, ...(t.activity ? { activity: t.activity } : {}), comparison })
-  else update(i, { ...t, comparison, value: t.value ?? make(f).value! })
+  if (comparison === 'known') {
+    const next = { ...t, comparison }
+    delete next.value
+    update(i, next)
+  } else update(i, { ...t, comparison, value: t.value ?? make(f).value! })
 }
 </script>
 <template>
@@ -106,6 +116,33 @@ function compare(i: number, comparison: KnowledgeTerm['comparison']) {
                 <option v-for="key in keys(field(t)!, j)" :key="key" :value="key" /></datalist
             ></template> </label
         ></template>
+        <label v-if="field(t)?.itemChoices?.length"
+          >限定物品<select
+            :aria-label="'限定物品 ' + (i + 1)"
+            :value="t.item ?? ''"
+            @change="constrain(i, 'item', ($event.target as HTMLSelectElement).value)"
+          >
+            <option value="">任一物品</option>
+            <option v-for="item in field(t)?.itemChoices" :key="String(item.value)" :value="item.value">
+              {{ item.label }} · {{ item.value }}
+            </option>
+          </select>
+          <small v-if="t.item"
+            >只检查这件物品在同一条观察中的{{ t.path[3] === 'holderId' ? '持有人' : '地点' }}。</small
+          >
+        </label>
+        <label v-if="t.path[0] === 'public' || t.path[0] === 'characters'"
+          >状态有效性<select
+            :aria-label="'状态有效性 ' + (i + 1)"
+            :value="String(t.current ?? '')"
+            @change="constrain(i, 'current', ($event.target as HTMLSelectElement).value)"
+          >
+            <option value="">不限，含上次确认的旧值</option>
+            <option value="true">仅仍然有效</option>
+            <option value="false">仅已过时</option>
+          </select>
+          <small v-if="t.current !== undefined">按读者已知的同一条状态记录判断。</small>
+        </label>
         <label
           >比较方式<select
             :aria-label="'比较方式 ' + (i + 1)"

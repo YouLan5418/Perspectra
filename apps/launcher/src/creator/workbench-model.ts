@@ -9,6 +9,11 @@ export function namedOptions(rows: readonly { id: string; name: string }[]) {
   return rows.map(({ id, name }) => ({ id, name, label: counts.get(name) === 1 ? name : name + ' · ' + id }))
 }
 
+/** Character-scoped setup requires a real ID even when opened directly from a directory entry. */
+export function setupActor(actors: readonly { id: string }[], player: string, requested?: string) {
+  return requested || actors.find(actor => actor.id !== player)?.id || actors[0]?.id || ''
+}
+
 /** Opening interactions use active scene membership. Merely sharing a location does not imply presence. */
 export function openingCast(records: WorldRecord[]) {
   const actors = records.filter(r => r.kind === 'character')

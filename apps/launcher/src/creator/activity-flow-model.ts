@@ -1,3 +1,4 @@
+import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { nodeDefinitions, flowOutputs as outputs } from '@perspectra/host/editor/activity-references'
 import { rulingTargets, type WorldVariable } from '@perspectra/world-pack/editor-fields'
 import type { EditorGraph, EditorGraphV2, StagePort } from '../../../host/src/editor/activity-graph.ts'
@@ -142,7 +143,17 @@ export function upgrade(input: EditorGraph): EditorGraphV2 {
   const nextId = (prefix: string) => uniqueId(prefix, [...reserved, ...graph.nodes])
   const mapped = new Map<string, string>()
   for (const c of old.choices) {
-    entry.ports.push({ id: c.id, label: c.label, condition: c.condition, speech: c.speech })
+    entry.ports.push({
+      id: c.id,
+      label: c.label,
+      condition: c.condition,
+      speech: c.speech,
+      ...(c.operation ? { operation: c.operation } : {}),
+    })
+    if (c.operation?.mode === 'allow' && c.next === 'stay' && !c.result && !c.effect && !c.ruling) {
+      connect(graph, entry.id, c.id, entry.id)
+      continue
+    }
     const effect: FlowNode = {
       kind: 'effect',
       id: nextId('effect'),
@@ -167,15 +178,29 @@ export function upgrade(input: EditorGraph): EditorGraphV2 {
     } else connect(graph, effect.id, 'next', entry.id)
   }
   // Preserve existing group metadata and authored positions. Only generate missing positions.
-  const previous = (old.layout ?? []).map(row => ({ ...row, id: mapped.get(row.id) ?? row.id }))
+  const previous = (old.layout ?? [])
+    .filter(row => row.id === entry.id || row.title || mapped.has(row.id))
+    .map(row => ({ ...row, id: mapped.get(row.id) ?? row.id }))
   graph.layout = [...previous, ...arrange(graph).filter(p => !previous.some(n => n.id === p.id))].slice(0, 128)
   return graph
 }
-export function playablePath(steps: { operation: string; rejectReason?: string }[]) {
-  const path: string[] = []
+export type TrialInput = { target?: string; variant?: string; arguments?: WorldJsonObject }
+export type TrialOperation = string | ({ id: string } & TrialInput)
+export function playablePath(steps: ({ operation: string; rejectReason?: string } & TrialInput)[]) {
+  const path: TrialOperation[] = []
   for (const step of steps) {
     if (step.rejectReason) break
-    path.push(step.operation)
+    const { operation, target, variant, arguments: args } = step
+    path.push(
+      target || variant || args
+        ? {
+            id: operation,
+            ...(target ? { target } : {}),
+            ...(variant ? { variant } : {}),
+            ...(args ? { arguments: args } : {}),
+          }
+        : operation,
+    )
   }
   return path
 }

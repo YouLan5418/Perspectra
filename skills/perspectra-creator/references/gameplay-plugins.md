@@ -10,6 +10,8 @@
 
 `worldpack catalog definitions` 只列内置定义。功能示例通过 `catalog detail` 查询，传入功能的原始键。不能据此推断工程已经启用插件或角色获得了权限。不要复用其他项目或撤销授权前的查询结果。保存草稿后重新查询，最终以导出后的验证和推演结果为准。
 
+使用 `worldpack editor operation-grants <包目录>` 检查可引用的 `id`、整数 `version`、`availability`、`tool` 和绑定模式 `modes`。角色侧声明和活动接入见[复用操作与角色授权](gameplay.md#复用操作与角色授权)。`ContentGameplay.operations` 中的公开定义负责基础效果。`methods`、模型查询和设备回执各有独立入口，不能作为活动绑定的本地执行器。
+
 ## 用工作台编辑插件配置
 
 执行 `worldpack editor plugin-configs <包目录>` 查看当前工程可写的条目、专页、未开放原因和整包诊断。原生第三方插件要由本机先授权，读取和保存命令末尾都加 `--plugins <本机设置.json>`。无需启动模型。遇到专页管理的配置时走各自的命令。
@@ -17,6 +19,10 @@
 把条目 `text` 解析为完整对象，只修改需要的字段，保留其他数据。写一份请求文件，包含条目的 `id`、本次读取的 `packHash` 和修改后的完整对象 `value`。调用 `worldpack editor plugin-config-save <包目录> <请求.json>`，再重新读取并导出推演。发生版本冲突时保留草稿，先核对最新版并合并变化。勿仅替换摘要强行重试。
 
 插件可在导出的 `packPlugin` 上给出独立的字段提示。例如 `editorFields: [{ path: ['people', '*'], title: '同行者', reference: 'npc' }]` 会在同行者列表中选择非玩家角色。仍须由插件校验实际引用和数量。
+
+状态引用使用 `reference: 'state'`，选择后保存原始键。操作使用 `reference: 'operation'`，保存业务 ID。核对生成模块的 `stateReferences` 与操作的可用范围，存在歧义时不要按名字推测归属。配置错误中的 `/teams/0/member` 指第一项的成员。依赖本机插件时，为查询、编译和测试传入同一份 `--plugins` 设置。不要把这份本机设置放进玩家包。
+
+用 `editor tests-book` 取得操作结构和角色提示，显式填写需要覆盖的参数。测试玩家与非玩家、允许与拒绝两种情况。新建或修改后的活动绑定说明只告知操作者。手写脚本须在成功 `settle` 中声明 `audience: 'self'` 才会投递，否则只记录。用 `knows` 检查实际受众。`editor export` 不带 `creator-tests`，请在导出包的临时副本中放回测试目录后再运行 `editor tests-run`。
 
 ### 给搜证插件增加专用面板和调试视图
 

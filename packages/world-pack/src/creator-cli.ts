@@ -125,7 +125,8 @@ export interface WorldPackCliOptions {
   /** Executable install for activate; compile and validate need only the descriptions above. */
   readonly interactionImplementations?: readonly InteractionPackageImplementation[]
   /** Installed plugin metadata and pure validators. Missing selected plugins fail closed.
-   * Authoring validation never calls content generators or opens runtime providers. */
+   * The library validates configuration only. The Host may project authorized pure
+   * declarations in callbacks before writing output. No runtime provider is opened. */
   readonly content?: readonly PackPluginDescriptor[]
   readonly validateStatus?: (pack: CompiledWorldPackV5, read: (file: string) => string) => void
   readonly validateScript?: (source: string, config: WorldJsonObject, pack: CompiledWorldPackV5) => void
@@ -244,7 +245,20 @@ export function worldPackCliErrorEnvelope(error: unknown, args: readonly string[
     category: 'admission',
     message:
       error instanceof TypeError || error instanceof PackCompositionError ? error.message : 'worldpack command failed',
-    ...(error instanceof PackCompositionError ? { details: { compositionCode: error.code } } : {}),
+    ...(error instanceof PackCompositionError
+      ? {
+          details: {
+            compositionCode: error.code,
+            ...(error.config
+              ? {
+                  pluginId: error.config.pluginId,
+                  ...(error.config.file ? { file: error.config.file } : {}),
+                  issues: error.config.issues.map(({ path, message }) => ({ path, message })),
+                }
+              : {}),
+          },
+        }
+      : {}),
     retryable: false,
     correlationId,
   })

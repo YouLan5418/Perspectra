@@ -1,6 +1,7 @@
 import { computed, ref, shallowRef } from 'vue'
 import type { ProjectCapabilities } from '../../../host/src/editor/capabilities.ts'
 import { fields, kinds } from '@perspectra/world-pack/editor-fields'
+import { accessLabel, bindingLabels, toolLabels } from './operation-model.ts'
 import { formLabel } from './config-form.ts'
 import { currentEditorWorkspace, editorRequest } from './editor-api.ts'
 import { kindLabels, sourceLabels, capabilityDestinations } from '@perspectra/host/editor/activity-references'
@@ -8,10 +9,17 @@ export { kindLabels, sourceLabels, capabilityDestinations }
 type Entry = ProjectCapabilities['entries'][number]
 export type CapabilityDestination = keyof typeof capabilityDestinations
 
+// Dedicated plugin links and their recipes share a workbench page with several tabs.
+export function rulePluginField(id: string) {
+  if (id === 'official-pacing') return 'tempo'
+  if (id === 'official-world-events') return 'event'
+}
+
 const contextLabels = new Map(
   Object.entries({
     activity: '活动流程',
     autoStart: '自动开始',
+    canStart: '手动启动资格',
     interaction: '日常交互',
     travelLock: '地点通行锁',
   }),
@@ -19,6 +27,18 @@ const contextLabels = new Map(
 const builtinFields = new Map(
   Object.entries({
     description: '描述',
+    npcIds: '固定参与者',
+    privateInitial: '个人初值',
+    canStart: '手动启动资格',
+    autoStart: '自动开始',
+    'autoStart.condition': '自动开始条件',
+    'autoStart.once': '自动开始次数限制',
+    'autoStart.notice': '玩家提示',
+    'autoStart.sceneNotice': '现场告示',
+    privateNotes: '个人记录',
+    items: '物品变化',
+    moves: '角色移动',
+    reveals: '显式告知',
     freeTalk: '自由发言',
     ports: '选项',
     ruling: '裁定',
@@ -72,12 +92,18 @@ function fieldName(row: Entry, key: string) {
   if (row.kind === 'authoring') {
     if (row.key === 'stage') return formLabel('stage', key)
     const record = kinds.find(k => k === row.key)
-    return record && fields[record].find(f => f.key === key)?.label
+    return record ? fields[record].find(f => f.key === key)?.label : builtinFields.get(key)
   }
   if (row.kind === 'component') return formLabel('components', key)
   if (
     row.kind === 'setup' &&
-    (row.key === 'world' || row.key === 'portrayal' || row.key === 'memory' || row.key === 'cognition')
+    (row.key === 'world' ||
+      row.key === 'portrayal' ||
+      row.key === 'memory' ||
+      row.key === 'cognition' ||
+      row.key === 'presentation' ||
+      row.key === 'manifestation' ||
+      row.key === 'reaction')
   )
     return formLabel(row.key, key)
   if (row.source.kind === 'engine') return builtinFields.get(key)
@@ -85,6 +111,45 @@ function fieldName(row: Entry, key: string) {
 
 function metadata(row: Entry) {
   const values: { label: string; text: string }[] = []
+  const identity = (ref: { id: string; version: number }) => ref.id + '@' + ref.version
+  if (row.stateDefinition) {
+    values.push({ label: '状态引用', text: identity(row.stateDefinition) })
+    values.push({ label: '定义方', text: row.stateDefinition.owner })
+  }
+  if (row.stateDefinitions?.length)
+    values.push({ label: '局部状态', text: row.stateDefinitions.map(identity).join('、') })
+  if (row.operationRef) values.push({ label: '业务操作', text: identity(row.operationRef) })
+  if (row.availability) values.push({ label: '授权范围', text: accessLabel(row.availability) })
+  if (row.bindingModes?.length)
+    values.push({ label: '可用绑定', text: row.bindingModes.map(mode => bindingLabels[mode] ?? mode).join('、') })
+  if (row.tool)
+    values.push({
+      label: '工具呈现',
+      text: [toolLabels[row.tool.presentation] ?? row.tool.presentation, row.tool.name].filter(Boolean).join(' · '),
+    })
+  if (row.parameterSummary?.count)
+    values.push({
+      label: '操作参数',
+      text:
+        row.parameterSummary.count +
+        ' 个字段，' +
+        row.parameterSummary.required +
+        ' 个必填。可在测试步骤中设置，复杂结构使用原始 JSON。',
+    })
+  if (row.operationBindings?.length)
+    values.push({
+      label: '活动绑定',
+      text: row.operationBindings
+        .map(b => [b.id, identity(b.operation), b.mode, ...(b.phases ?? [])].join(' · '))
+        .join('、'),
+    })
+  if (row.stateReferences?.length)
+    values.push({
+      label: '状态依赖',
+      text: row.stateReferences
+        .map(r => [r.moduleId, r.scope, r.key + '@' + r.version, r.access].join(' · '))
+        .join('、'),
+    })
   if (row.phases?.length) values.push({ label: '活动阶段', text: row.phases.join('、') })
   if (row.contexts?.length)
     values.push({ label: '使用场景', text: row.contexts.map(key => contextLabels.get(key) ?? key).join('、') })
@@ -205,13 +270,26 @@ export function useCapabilityDirectory(packId: string) {
     const row = current.value
     if (!row) return
     if (destination.value === 'plugins') return provider.value?.key
-    if (destination.value === 'scripts' && row.kind === 'script') return 'ruling/' + row.key
-    if (
-      (destination.value === 'pages' && row.kind === 'page') ||
-      (destination.value === 'rules' && row.kind === 'event') ||
-      (destination.value === 'activity' && row.kind === 'activity')
-    )
+    const activity = row.kind === 'activity' ? row.key : row.activity
+    if (destination.value === 'activity') return activity
+    if (destination.value === 'scripts') {
+      if (row.kind === 'script') return 'ruling/' + row.key
+      if (activity) return 'activity/' + activity
+      if (row.kind === 'state') return 'status/status'
+    }
+    if (destination.value === 'pages' && row.kind === 'page') return row.key
+    if (destination.value === 'rules' && (row.kind === 'event' || row.kind === 'state' || row.kind === 'pacing'))
       return row.key
+  })
+  const destinationField = computed(() => {
+    const row = current.value
+    if (!row) return
+    if (destination.value === 'rules' && row.kind === 'state') return 'variable'
+    if (destination.value === 'rules' && row.kind === 'pacing') return 'tempo'
+    if (destination.value === 'rules' && (row.kind === 'plugin' || row.kind === 'feature'))
+      return rulePluginField(row.source.id)
+    if (destination.value === 'setup' && row.kind === 'setup') return row.key
+    if (destination.value === 'stage' && row.kind === 'frontend') return 'style'
   })
   return {
     book,
@@ -230,6 +308,7 @@ export function useCapabilityDirectory(packId: string) {
     reason,
     destination,
     destinationId,
+    destinationField,
     categories,
     toggleKind,
     clearFilters,

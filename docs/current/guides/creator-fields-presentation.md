@@ -27,6 +27,8 @@
 
 ### `presentation.json`
 
+在「世界与角色开局」修改源清单指向的展示配置。工作台可保留语言及样式的缺省写法。修改声明后请另行验收实际舞台与对白。
+
 | 字段 | 必填性 | 约束 / 缺省值 |
 | --- | --- | --- |
 | `schemaVersion` | 必填 | 固定 `"worldpack-presentation/v1"`。 |
@@ -38,6 +40,8 @@
 ## 官方舞台：素材与 `stage.json`
 
 不写 `index.html` 时，`frontend/` 可以只包含 `theme.css`、`stage.json`、`components.json`、`portraits/`、`backgrounds/` 下的图片，以及活动页面绑定 `activity-pages.json` 与 `activities/` 下的资源，不需要 `manifest.json`。官方舞台按角色或地点 ID 去掉第一个冒号及其之前的前缀，匹配目录下**顶层**同名文件。角色底图依次找 `png`、`webp`，例如 `character:claude` → `frontend/portraits/claude.png`；背景依次找 `jpg`、`png`、`webp`、`jpeg`，例如 `location:library` → `frontend/backgrounds/library.jpg`。图片缺失或无法加载时分别退回角色标记和纯色背景；同一个地点默认只匹配一张背景，不会自动按时间切换。官方 RPG 的 `maps` 是地点、敌人、出口与事件等玩法配置，没有地图图片字段或格子地图；地图画面可由自定义页面实现，地点背景仍按上述约定提供。见 [RPG 配置 Schema](../../../packages/plugins/src/rpg/config-schema.json)和 [RPG 玩法指南](rpg.md)。
+
+「舞台与美术」提供浅色、深色两组配色，每组可单独修改 `bg`、`surface`、`text`、`muted`、`say`、`act`、`narr`、`accent`、`accent-ink`。颜色使用 `#RRGGBB`。作者写的 CSS 与可再生配色段分开保存。样例只展示配色，手写 CSS 的层叠和媒体查询请到实际舞台验证。
 
 `theme.css` 可覆盖官方样式、CSS 变量和规则；无 JSON 字段。样式在默认舞台样式之后加载。开发者工具中切换纯官方模板时，包的主题和素材一起停用。样例及美术尺寸建议见[主题模板](../../../skills/perspectra-creator/assets/theme.css)、[前端指南](web-ui.md)和[立绘要求](portrait-art.md)。
 
@@ -99,6 +103,8 @@
 
 ## 自定义完整网页：`frontend/manifest.json`
 
+发现 `frontend/index.html` 后，「舞台与美术」切换到能力清单。可为已有网页创建 API v1 清单或勾选受支持的能力，现有未知声明与未改动的重复项会原样保留。工作台不会执行或改写网页 HTML 和脚本。玩家仍需在目标环境核对来源和权限。
+
 作者提供 `frontend/index.html` 时需要同目录 `manifest.json`；页面加载 `/frontend/sdk.js` 后通过公开玩家接口访问授权视图与操作。页面自己负责界面和媒体播放。`web/` 是旧入口，不作为当前可执行前端。见[前端加载器](../../../apps/host/src/runtime/pack-frontend.ts)、[SDK](../../../packages/frontend/src/client.ts)、[前端指南](web-ui.md)。
 
 | 字段 | 必填性 | 约束 |
@@ -138,6 +144,8 @@
 | `presencePenalty` | 选填 | 有限数，−2 至 2；Anthropic 角色请求不支持，填写会报错。 |
 | `maxOutputTokens` | 选填 | 1–32768 整数；覆盖角色请求默认上限。启用思考时运行时可能按思考级别提高上限。 |
 | `stop` | 选填 | 最多 4 个字符串，每个 1–100 字符；空数组允许。 |
+
+工作台「文风与模型预设 › 生成参数」中，每个停止词有独立的输入框，换行属于该词。包推荐在 Launcher 自动模式下，未指定 `stop` 会沿用全局停止词，指定空列表 `[]` 会覆盖全局停止词。移除最后一项后得到空列表，点击「恢复未指定」可去掉该字段。角色组和角色专属预设仍按整份替代。
 
 `prompt` 与所有节点 `content` 合计最多 64000 字符。未设生成参数通常由 Provider 或服务处理；上表关于 Anthropic 和默认温度的行为是官方内置 Provider 的行为；选择可替换的 LLM transport 时，已填写的参数交给该 transport 处理，不保证相同默认或支持范围。不同模型协议未必支持全部参数。例如内置 Provider 的 Anthropic 开启思考时会移除 `temperature` 和 `topP`。具体实际请求可以用 Launcher 检查器核对。
 

@@ -48,6 +48,7 @@ AI 可以使用随包的 [perspectra-creator skill](../../../skills/perspectra-c
 | [活动切换用例](../../../tests/host/pack-activities.test.ts) | 多场独立活动、暂停、继续与作者恢复条件 |
 | [主持猜数字脚本](../../../tests/fixtures/hooks/hosted.js.txt) | 主持角色私有信息与多 NPC 活动 |
 | [多角色开场](../../../tests/fixtures/fixture-spec.ts) | 安排角色、地点与开局位置 |
+| [灯下勘查](unified-operations.md) | 给角色授权，让同一次搜查在活动内追加登记，查看模型实际收到的工具 |
 | [活动指南](activity-and-variables.md) | 多人局的私有记录、一键活动操作与旁白 |
 | [集市脚本](../../../tests/fixtures/hooks/quest.js.txt)与[知识条目](../../../tests/fixtures/authoring.ts) | 金钱等常驻状态、只告诉部分人的结果、按已知状态筛选知识 |
 | [回合战斗脚本](../../../tests/fixtures/hooks/turns.js.txt) | HP / MP、轮流攻击与胜败奖励的回合战斗活动 |

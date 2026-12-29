@@ -13,10 +13,14 @@ import {
 import { Undo2, Redo2 } from '@lucide/vue'
 import { useFlowHistory } from './activity-flow-history.ts'
 import ActivityFlowCanvas from './ActivityFlowCanvas.vue'
+import OperationBindingField from './OperationBindingField.vue'
+import { provideOperations } from './operation-catalogue.ts'
 import { newFlow, upgrade } from './activity-flow-model.ts'
 import type { EditorGraphV2 } from '../../../host/src/editor/activity-graph.ts'
 import ActivityCanvas from './ActivityCanvas.vue'
 import FlowGroupForm from './FlowGroupForm.vue'
+import StateReferenceList from './StateReferenceList.vue'
+import type { StateReferenceReport } from '../../../host/src/editor/state-references.ts'
 import ActivityReferences from './ActivityReferences.vue'
 import {
   activityReferences,
@@ -46,10 +50,12 @@ const emit = defineEmits<{
   gameplay: [location: string, field?: string]
   page: [key: string]
   knowledge: [id: string]
+  reflection: [id: string]
+  pacing: []
 }>()
 import ScalarField from './ScalarField.vue'
 import VariableFields from './VariableFields.vue'
-import { editorRequest } from './editor-api.ts'
+import { currentEditorWorkspace, editorRequest } from './editor-api.ts'
 import type { EditorGraph, EditorChoice, ChoiceCondition } from '../../../host/src/editor/activity-graph.ts'
 import type { EditorProject } from '../../../host/src/editor/project.ts'
 import type { playActivity } from '../../../host/src/editor/export.ts'
@@ -60,6 +66,30 @@ const project = ref<EditorProject>(),
 const flow = ref<EditorGraphV2>(),
   canvas = ref<InstanceType<typeof ActivityFlowCanvas>>()
 const current = computed(() => flow.value ?? graph.value)
+type TriggerReference = { label: string; id: string; section: 'reflection' | 'tempo' }
+const triggerRefs = ref<TriggerReference[]>([])
+watch(
+  () => props.active && current.value?.key,
+  async (id, _, cleanup) => {
+    triggerRefs.value = []
+    if (!id) return
+    const workspace = currentEditorWorkspace()
+    let obsolete = false
+    cleanup(() => {
+      obsolete = true
+    })
+    try {
+      const rows = await Promise.all(
+        ['reflection-references', 'pacing-references'].map(op =>
+          editorRequest<TriggerReference[]>(op, { kind: 'activity', id }),
+        ),
+      )
+      if (!obsolete && workspace === currentEditorWorkspace()) triggerRefs.value = rows.flat()
+    } catch (e) {
+      if (!obsolete && workspace === currentEditorWorkspace()) emit('status', (e as Error).message, true)
+    }
+  },
+)
 const simulating = ref(false)
 watch(project, p => {
   if (p) emit('project', p)
@@ -150,6 +180,11 @@ function applyGroup(rows: LayoutNode[], dissolved = false) {
   drawer.value = ''
 }
 async function jumpSource(r: ActivityReference) {
+  if (busy.value) return
+  if (localDraft.value) {
+    error.value = '请先保存或取消变量定义'
+    return
+  }
   if (current.value?.key !== r.activity) {
     await selectGraph(r.activity)
     if (current.value?.key !== r.activity) return
@@ -166,6 +201,7 @@ async function jumpSource(r: ActivityReference) {
   focusField(r.field, r.kind + '/' + r.id)
 }
 async function openTarget(r: ActivityReference) {
+  if (busy.value) return
   if (localDraft.value) {
     error.value = '请先保存或取消变量定义'
     return
@@ -234,11 +270,8 @@ function activateRow(index: number) {
 const choiceIndex = computed(() => graph.value?.choices.findIndex(c => c.id === selected.value) ?? -1)
 const history = useFlowHistory(flow)
 const { canUndo, canRedo } = history
-const dirty = computed(
-  () =>
-    !!current.value &&
-    (flow.value ? history.snapshot.value : JSON.stringify(graph.value)) !== JSON.stringify(base.value),
-)
+const graphSnapshot = computed(() => (flow.value ? history.snapshot.value : JSON.stringify(graph.value)))
+const dirty = computed(() => !!current.value && graphSnapshot.value !== JSON.stringify(base.value))
 const canReplay = computed(
   () =>
     !!flow.value &&
@@ -294,7 +327,7 @@ function load(g: EditorGraph | EditorGraphV2 | null, key = '') {
   selected.value = graph.value?.choices[0]?.id ?? ''
   preview.value = undefined
   localDraft.value = undefined
-  localRefs.value = []
+  localReport.value = undefined
   conflict.value = undefined
   search.value = ''
 }
@@ -457,7 +490,15 @@ function removeChoice() {
   selectChoice(choices[i]?.id ?? choices[i - 1]?.id ?? '')
 }
 const variableRows = (field: 'condition' | 'effect') =>
-  variableCandidates(project.value?.rules.variables ?? [], graph.value?.variables ?? [], graph.value?.key ?? '', field)
+  variableCandidates(
+    project.value?.rules.variables ?? [],
+    graph.value?.variables ?? [],
+    graph.value?.key ?? '',
+    field,
+  ).filter(
+    v =>
+      field !== 'effect' || !choice.value?.operation || (choice.value.operation.mode !== 'allow' && v.kind === 'local'),
+  )
 const variableDef = (field: 'condition' | 'effect') => {
   const use = field === 'condition' ? activeLeaf.value : choice.value?.effect
   return use && variableRows(field).find(v => v.kind === use.kind && v.key === ('ref' in use ? use.ref : ''))
@@ -478,7 +519,8 @@ const localDraft = ref<EditorVariable>(),
   oldVariable = ref('')
 function editVariable(field: 'condition' | 'effect' | 'definition', v?: LocalVariable) {
   variableField.value = field
-  variableScope.value = v?.scope ?? (field === 'definition' ? 'shared' : 'world')
+  variableScope.value =
+    v?.scope ?? (field === 'definition' || (field === 'effect' && choice.value?.operation) ? 'shared' : 'world')
   oldVariable.value = v?.key ?? ''
   localDraft.value = v ? clone(v) : { key: '', label: search.value, type: 'boolean', initial: false }
 }
@@ -500,24 +542,68 @@ async function keepVariable() {
     if (variableField.value === 'definition') await save()
   })
 }
-const localRefs = ref<{ section: string; label: string; id: string; choice?: string; field: string }[]>([])
+const localReport = ref<StateReferenceReport>()
 const localRefKey = ref('')
+const localQuery = computed(
+  () =>
+    current.value && {
+      kind: 'local' as const,
+      id: localRefKey.value,
+      activity: current.value.key,
+      ...(dirty.value ? { graph: current.value } : {}),
+    },
+)
+let localRequest = 0
+watch([graphSnapshot, () => props.active], () => {
+  localRequest++
+  localReport.value = undefined
+})
 async function usesOfLocal(key: string) {
   await work(async () => {
-    await save()
-    localRefs.value = await editorRequest('rule-references', { kind: 'local', id: key, activity: current.value!.key })
-    localRefKey.value = key
-    if (flow.value) emit('dock', 'refs')
-    message.value = localRefs.value.length ? '' : '这个活动变量尚无引用'
+    const draft = current.value
+    if (!draft || !isActive()) return
+    if (localDraft.value) throw new Error('请先保存或取消正在填写的变量')
+    const seq = ++localRequest,
+      workspace = currentEditorWorkspace()
+    localReport.value = undefined
+    const outdated = () =>
+      seq !== localRequest || !isActive() || workspace !== currentEditorWorkspace() || draft !== current.value
+    try {
+      const report = await editorRequest<StateReferenceReport>(
+        'state-references',
+        {
+          kind: 'local',
+          id: key,
+          activity: draft.key,
+          ...(dirty.value ? { graph: draft } : {}),
+        },
+        workspace,
+      )
+      if (outdated()) return
+      localReport.value = report
+      localRefKey.value = key
+      if (flow.value) emit('dock', 'refs')
+      message.value = report.references.length || report.unresolved.length ? '' : '这个活动变量尚无引用'
+    } catch (error) {
+      if (!outdated()) throw error
+    }
   })
 }
 async function focusLocal(r: { section: string; id: string; choice?: string; field: string }) {
+  if (busy.value || !isActive() || !localReport.value) return
+  if (localDraft.value) {
+    error.value = '请先保存或取消变量定义'
+    return
+  }
   if (r.section === 'knowledge') {
     emit('knowledge', r.id)
     return
   }
-  if (!r.choice) return
+  if (!r.choice || r.id !== current.value?.key) return
   if (flow.value) {
+    simulating.value = false
+    drawer.value = ''
+    await nextTick()
     canvas.value?.focus(r.choice, r.field)
     return
   }
@@ -630,12 +716,13 @@ function describe(c: ChoiceCondition): string {
   if (c.kind === 'party') return name + '在场且随队'
   return c.kind === 'held' ? '玩家持有' + name : name + ('negate' in c && c.negate ? '不在场' : '在场')
 }
-async function run(id?: string) {
+async function run(id?: string, target?: string, variant?: string) {
   await work(async () => {
     await save()
     if (!graph.value) return
+    const initial = preview.value
     preview.value = undefined
-    preview.value = await editorRequest('play', {
+    const played = await editorRequest<Awaited<ReturnType<typeof playActivity>>>('play', {
       key: graph.value.key,
       expected: graph.value,
       scenes: locations.value,
@@ -643,8 +730,10 @@ async function run(id?: string) {
       world: Object.fromEntries(
         Object.entries(startWorld.value).filter(([key]) => trialWorld.value.some(v => v.key === key)),
       ),
-      ...(id ? { choice: id } : {}),
+      ...(id ? (target ? { operations: [{ id, target, ...(variant ? { variant } : {}) }] } : { choice: id }) : {}),
     })
+    // A path returns its final checks. The V1 buttons always start a fresh trial.
+    preview.value = target && initial?.packHash === played.packHash ? { ...played, checks: initial.checks } : played
   })
 }
 function selectChoice(id: string) {
@@ -786,6 +875,7 @@ defineExpose({
   },
 })
 const isActive = () => props.active !== false
+provideOperations(isActive)
 let polling = false
 async function syncExternal() {
   if (
@@ -858,6 +948,7 @@ async function syncExternal() {
 }
 let timer: number
 onBeforeUnmount(() => {
+  localRequest++
   clearInterval(timer)
   window.removeEventListener('focus', syncExternal)
   document.removeEventListener('visibilitychange', syncExternal)
@@ -944,7 +1035,21 @@ onMounted(() => {
       <button :disabled="busy" @click="reloadConflict(false)">采用已保存版本</button>
     </Teleport>
     <Teleport to="#studio-refs" v-if="active">
-      <button v-for="r in localRefs" :key="r.id + r.field + r.choice" @click="focusLocal(r)">{{ r.label }}</button>
+      <small v-if="localReport && dirty">引用包含当前未保存的活动草稿。</small>
+      <StateReferenceList
+        v-if="localReport && localQuery"
+        :report="localReport"
+        :query="localQuery"
+        @follow="focusLocal"
+      />
+      <button
+        v-for="r in triggerRefs"
+        :key="r.section + '/' + r.id"
+        :disabled="busy"
+        @click="r.section === 'tempo' ? emit('pacing') : emit('reflection', r.id)"
+      >
+        {{ r.label }}
+      </button>
       <ActivityReferences :rows="references" :activity="current?.key ?? ''" @source="jumpSource" @target="openTarget" />
     </Teleport>
     <fieldset :disabled="busy" class="workspace">
@@ -1058,6 +1163,7 @@ onMounted(() => {
         </div>
         <template v-if="choice"
           ><label>选项文案<input v-model="choice.label" maxlength="80" /></label>
+          <OperationBindingField :graph="graph" :port="choice" />
           <fieldset v-if="'conditions' in choice.condition">
             <legend>组合条件</legend>
             <label
@@ -1132,10 +1238,10 @@ onMounted(() => {
           <label v-if="choice.effect && variableDef('effect')"
             >写入值<ScalarField v-model="choice.effect.value" :definition="variableDef('effect')!"
           /></label>
-          <button @click="editVariable('effect')">新建结果变量</button>
+          <button :disabled="choice.operation?.mode === 'allow'" @click="editVariable('effect')">新建结果变量</button>
           <ChoiceRuling
             ref="rulingControl"
-            v-if="project"
+            v-if="project && (!choice.operation || choice.ruling)"
             :choice="choice"
             :graph="graph"
             :project="project"
@@ -1149,11 +1255,21 @@ onMounted(() => {
             "
             @open="id => emit('script', 'ruling/' + id)"
           />
-          <label>选择结果<textarea v-model="choice.result" maxlength="2000"></textarea></label
-          ><label>玩家发言（可选）<input v-model="choice.speech" maxlength="2000" /></label>
+          <label
+            >选择结果<textarea
+              v-model="choice.result"
+              :disabled="choice.operation?.mode === 'allow' && !choice.result"
+              maxlength="2000"
+            ></textarea></label
+          ><label
+            >玩家发言（可选）<input
+              v-model="choice.speech"
+              :disabled="!!choice.operation && !choice.speech"
+              maxlength="2000"
+          /></label>
           <label
             >接下来<select v-model="choice.next">
-              <option value="end">回到日常</option>
+              <option value="end" :disabled="choice.operation?.mode === 'allow'">回到日常</option>
               <option value="stay">留在本活动</option>
             </select></label
           >
@@ -1178,9 +1294,13 @@ onMounted(() => {
             <button @click="editVariable('definition', v)">{{ v.label }} · {{ v.key }}</button
             ><button @click="usesOfLocal(v.key)">查看引用</button>
           </div>
-          <button v-for="r in localRefs" :key="[r.id, r.choice, r.field].join('/')" @click="focusLocal(r)">
-            {{ r.label }}
-          </button>
+          <small v-if="localReport && dirty">引用包含当前未保存的活动草稿。</small>
+          <StateReferenceList
+            v-if="localReport && localQuery"
+            :report="localReport"
+            :query="localQuery"
+            @follow="focusLocal"
+          />
           <button @click="editVariable('definition')">添加活动变量</button>
         </template>
         <section v-if="localDraft" class="variable-form">
@@ -1188,7 +1308,12 @@ onMounted(() => {
           <VariableFields v-model="localDraft" :locked="!!oldVariable" />
           <label
             >归属<select v-model="variableScope">
-              <option v-if="variableField !== 'definition'" value="world">世界公共</option>
+              <option
+                v-if="variableField !== 'definition' && !(variableField === 'effect' && choice?.operation)"
+                value="world"
+              >
+                世界公共
+              </option>
               <option value="shared">本活动 · 参与者共享</option>
               <option value="private">本活动 · 行动者私有</option>
               <option v-if="variableField !== 'condition'" value="internal">本活动 · 内部结算</option>
@@ -1250,8 +1375,18 @@ onMounted(() => {
           <div v-for="c in preview.checks" :key="c.id" class="check">
             <strong>{{ c.label }}</strong
             ><span>{{ c.available ? '可选' : '不可选' }} · {{ describe(c.condition) }}</span>
-            <button :disabled="busy" @click="locate(c.id)">定位条件</button
-            ><button v-if="c.available" :disabled="busy" @click="run(c.id)">从起点执行</button>
+            <button :disabled="busy" @click="locate(c.id)">定位条件</button>
+            <template v-if="c.available && c.targets && c.targets.length > 1">
+              <button
+                v-for="t in c.targets"
+                :key="t.variant ?? t.id"
+                :disabled="busy"
+                @click="run(c.id, t.id, t.variant)"
+              >
+                从起点执行 · {{ t.name }} {{ t.id }}
+              </button>
+            </template>
+            <button v-else-if="c.available" :disabled="busy" @click="run(c.id)">从起点执行</button>
           </div>
           <p v-if="preview.settlement">
             {{ preview.settlement.label }}：{{ preview.settlement.before ?? '未显示' }} →

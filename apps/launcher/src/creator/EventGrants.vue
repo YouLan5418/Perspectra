@@ -59,10 +59,17 @@ async function reload() {
     busy.value = false
   }
 }
-defineExpose({ dirty, flush })
+const panel = ref<HTMLDetailsElement>()
+function reveal(id: string) {
+  if (!panel.value) return
+  panel.value.open = true
+  const index = rows.value.findIndex(g => g.plugin + '/' + g.type === id)
+  panel.value.querySelector<HTMLSelectElement>(`[aria-label="订阅插件 ${index + 1}"]`)?.focus()
+}
+defineExpose({ dirty, flush, reveal })
 </script>
 <template>
-  <details>
+  <details ref="panel">
     <summary>插件事件订阅授权</summary>
     <fieldset :disabled="busy">
       <div v-for="(g, i) in rows" :key="i">

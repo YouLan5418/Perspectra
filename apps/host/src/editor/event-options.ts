@@ -28,7 +28,15 @@ export async function eventOptions(root: string) {
     warning,
   }
 }
-export async function checkNoticeOperations(root: string, body: Record<string, unknown>) {
+export async function checkRuleDependencies(root: string, body: Record<string, unknown>) {
+  if (body.kind === 'variable' && body.base === null) {
+    const key = (body.row as { key?: unknown } | undefined)?.key
+    if (typeof key === 'string' && key && !ruleSources(root).variables.some(v => v.key === key)) {
+      const { registry } = await capabilityContent(root, { scope: 'status' })
+      const declaration = registry.get('state', key)
+      if (declaration) throw new TypeError('状态键 ' + key + ' 已由 ' + declaration.source.id + ' 声明。')
+    }
+  }
   if (body.kind !== 'event') return
   const previous = (body.base as RuleRow | null)?.sceneNotices ?? []
   const selected =
@@ -41,7 +49,8 @@ export async function checkNoticeOperations(root: string, body: Record<string, u
 }
 export function eventReferences(root: string, kind: unknown, id: unknown) {
   if (typeof id !== 'string' || (kind !== 'character' && kind !== 'location')) throw new TypeError('请选择角色或地点')
-  return ruleSources(root).events.flatMap(e => {
+  const { events, variables } = ruleSources(root)
+  const references = events.flatMap(e => {
     const fields =
       kind === 'character'
         ? e.wakeCharacters?.includes(id)
@@ -53,6 +62,18 @@ export function eventReferences(root: string, kind: unknown, id: unknown) {
           ]
     return fields.length ? [{ section: 'rules' as const, id: e.id, label: e.id + ' › ' + fields.join('、') }] : []
   })
+  if (kind !== 'location') return references
+  return [
+    ...references,
+    ...variables
+      .filter(v => v.locations?.includes(id))
+      .map(v => ({
+        section: 'rules' as const,
+        id: v.key,
+        field: 'variable' as const,
+        label: v.label + ' › 变量可见地点',
+      })),
+  ]
 }
 export async function validateExportedEvents(root: string) {
   if (!manifest(root).plugins?.['official-world-events']) return

@@ -50,6 +50,8 @@ function proposalIssue(ajv: Ajv, call: ChatCall, schema: WorldJsonObject, raw: W
     value.ops.length > 16
   )
     return 'ops 应为 1 至 16 项的数组。'
+  const single = call.turnToolPlan?.singleDecision
+  if (single && value.ops.length !== 1) return '活动中每次只能执行一项行动或表达。'
   const ids = new Set<string>()
   let reading: boolean | undefined
   let expressed = false
@@ -58,6 +60,7 @@ function proposalIssue(ajv: Ajv, call: ChatCall, schema: WorldJsonObject, raw: W
     const path = 'ops[' + index + ']' + (typeof op?.callId === 'string' ? ' callId=' + JSON.stringify(op.callId) : '')
     if (!op) return path + ' 应为对象。'
     const { kind, callId, ...fields } = op
+    if (single && kind !== 'world_action' && kind !== 'express') return path + '/kind 活动不支持此类型。'
     if (callId !== undefined) {
       if (typeof callId !== 'string' || !callId.trim() || ids.has(callId)) return path + '/callId 缺失或重复。'
       ids.add(callId)
@@ -66,7 +69,11 @@ function proposalIssue(ajv: Ajv, call: ChatCall, schema: WorldJsonObject, raw: W
     if (reading !== (kind === 'query')) return path + '/kind 查询必须独立成批。'
     if (kind === 'query') {
       const query = call.tools?.find(
-        t => t.name === fields.tool && !['express', 'interact', 'move', 'retire_habit'].includes(t.name),
+        t =>
+          t.name === fields.tool &&
+          (call.turnToolPlan
+            ? call.turnToolPlan.queryNames.includes(t.name)
+            : !['express', 'interact', 'move', 'retire_habit', 'abstain'].includes(t.name)),
       )
       if (!query || Object.keys(fields).some(k => k !== 'tool' && k !== 'args') || !objectValue(fields.args))
         return path + '/tool 或 args 无效。'
@@ -142,10 +149,17 @@ export async function decideWithFormatRetry(
       const issue = proposalIssue(ajv, call, schema, raw)
       if (!issue) {
         const value = objectValue(raw)!
+        if (call.turnToolPlan?.singleDecision) {
+          // Keep the activity protocol single-step. The provider closes the one pending call using the real receipt.
+          if (value.abstain === true) return { decision: 'abstain' }
+          const { kind, callId: _callId, ...fields } = (value.ops as WorldJsonObject[])[0]!
+          return { decision: kind === 'world_action' ? 'perform' : 'publish', ...fields }
+        }
         return value.decision !== undefined ? value : { abstain: value.abstain === true, ops: value.ops ?? [] }
       }
       completeTurnTools(signal, [], false, true)
-      if (attempt || !reserveRetry?.()) throw new InvalidCharacterOutputError('角色输出无效。' + issue)
+      if (call.turnToolPlan?.singleDecision || attempt || !reserveRetry?.())
+        throw new InvalidCharacterOutputError('角色输出无效。' + issue)
       call = {
         ...call,
         formatRepair: true,

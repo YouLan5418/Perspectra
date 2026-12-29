@@ -4,6 +4,7 @@ import { ListTree, Search } from '@lucide/vue'
 import type { CreatorInspectionSnapshot } from '../../../host/src/runtime/creator-inspection.ts'
 import { asRecord, readable, text } from './format.ts'
 import { observationSummary } from './model.ts'
+import OperationProjection from './OperationProjection.vue'
 import { useCreatorStore } from './store.ts'
 
 const props = defineProps<{
@@ -87,6 +88,11 @@ const keys = computed(() => new Set(store.trace.map(n => n.key)))
       <button v-else-if="hasSavedRequest" class="cr-button tiny" @click="emit('request')">查看已保存请求</button>
       <template v-else-if="!store.captureEnabled">可在「模型请求」中启用采集。</template>
     </p>
+    <OperationProjection
+      v-if="character.operationProjection && !store.pollError && !store.error"
+      :projection="character.operationProjection"
+      :head="store.world?.headSeq ?? character.currentView.asOfWorldSeq"
+    />
     <label v-if="rows.length" class="cr-search">
       <Search :size="14" />
       <input

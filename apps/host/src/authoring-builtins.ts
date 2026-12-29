@@ -3,13 +3,14 @@ import { nativeDefinitions } from './authoring-native.ts'
 import { contractDefinitions } from './authoring-contracts.ts'
 import { stageSchema } from './editor/stage-schema.ts'
 import { officialCardRules } from './official-pack-metadata.ts'
+import { describeState } from '@perspectra/sdk/contracts'
 import { fields, kinds } from '@perspectra/world-pack/editor-fields'
 import { knowledgeComparisons } from '@perspectra/world-pack/editor-knowledge'
 import type { CompiledWorldPackV5 } from '@perspectra/world-pack'
 import product from '../../../package.json' with { type: 'json' }
 import type { AuthoringRegistry, CapabilitySource } from './authoring-registry.ts'
 import { capabilityDestinations } from './editor/capability-labels.ts'
-import { flowDefinitions } from './editor/flow-definitions.ts'
+import { flowDefinitions, flowFields, autoStartFields } from './editor/flow-definitions.ts'
 import { setupSchemas } from './editor/world-setup-schema.ts'
 import { stageComponents, componentStyle } from './runtime/pack-components.ts'
 import { FRONTEND_CAPABILITIES } from './runtime/pack-frontend.ts'
@@ -50,6 +51,9 @@ const setup = {
   portrayal: '角色人设',
   cognition: '开局认知与注意力',
   memory: '记忆与关注主题',
+  presentation: '语言与表现样式',
+  reaction: '旧版反应策略',
+  manifestation: '外显表现',
 } satisfies Record<keyof typeof setupSchemas, string>
 
 // A workbench page can be opened on a blank project. Its existence does not select a provider.
@@ -67,7 +71,9 @@ export function registerBuiltins(registry: AuthoringRegistry, pack?: CompiledWor
         ? { fields: fields[record].map(field => field.key) }
         : key === 'stage'
           ? { fields: Object.keys(stageSchema.properties ?? {}) }
-          : {}),
+          : key === 'activity'
+            ? { fields: [...flowFields, ...autoStartFields.map(k => 'autoStart.' + k)] }
+            : {}),
     })
   }
   for (const [key, schema] of Object.entries(setupSchemas))
@@ -76,6 +82,7 @@ export function registerBuiltins(registry: AuthoringRegistry, pack?: CompiledWor
       key,
       title: setup[key as keyof typeof setup],
       route: 'setup',
+      ...(key === 'cognition' ? { stateDefinitions: [describeState({ kind: 'relationship' })] } : {}),
       source,
       fields: Object.keys(schema.properties ?? {}),
     })

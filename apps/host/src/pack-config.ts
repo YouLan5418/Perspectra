@@ -5,9 +5,10 @@ import {
   selectedPluginConfig,
   validatePackAuthoring,
   PACK_CONFIG_BYTE_LIMIT,
+  PackCompositionError,
 } from '@perspectra/world-pack'
 import type { HostPluginSettings } from './host-plugin-settings.ts'
-import { authoringValidators, packValidationCatalog } from './pack-validation.ts'
+import { authoringValidators, resolvePackPlugins, type AuthoringSnapshot } from './pack-validation.ts'
 import { GameplayScript } from './official-bundle.ts'
 import { validatePackCandidate } from './pack-candidate.ts'
 import { EditConflict } from './editor/edit-conflict.ts'
@@ -32,8 +33,8 @@ async function inspect(packPath: string, settings: readonly HostPluginSettings[]
   const pack = await compileWorldPackSource(packPath, [])
   if (expectedPackId !== undefined && pack.packId !== expectedPackId)
     throw new TypeError('目录中的世界包 ID 已改变，请重新载入对应的世界包。')
-  const catalog = await packValidationCatalog(pack, settings)
-  return { pack, catalog }
+  const selection = await resolvePackPlugins(pack, settings)
+  return { pack, catalog: selection.content, selection }
 }
 function readAsset(packPath: string, file: string) {
   const text = readFileSync(sourceFile(packPath, file), 'utf8')
@@ -48,7 +49,7 @@ export async function readPackConfiguration(
   return (await inspectPackConfiguration(packPath, settings, expectedPackId)).document
 }
 
-export type PackConfigSelection = Awaited<ReturnType<typeof inspect>>
+export type PackConfigSelection = Pick<Awaited<ReturnType<typeof inspect>>, 'pack' | 'catalog'>
 
 /** Host-only context for editor projections. Only the document is returned to the Launcher. */
 export async function inspectPackConfiguration(
@@ -56,7 +57,7 @@ export async function inspectPackConfiguration(
   settings: readonly HostPluginSettings[],
   expectedPackId?: string,
 ) {
-  const { pack, catalog } = await inspect(packPath, settings, expectedPackId)
+  const { pack, catalog, selection } = await inspect(packPath, settings, expectedPackId)
   const entries: PackConfigEntry[] = []
   for (const id of Object.keys(pack.plugins ?? {})) {
     const descriptor = catalog.find(plugin => plugin.id === id)
@@ -87,16 +88,29 @@ export async function inspectPackConfiguration(
       script.close()
     }
   }
+  let snapshot: AuthoringSnapshot | undefined
   let validation = ''
+  let issue: PackCompositionError['config']
   try {
     validatePackAuthoring(pack, file => lockedPackAsset(packPath, pack, file), {
       content: catalog,
-      ...authoringValidators(packPath),
+      ...authoringValidators(packPath, selection, result => {
+        snapshot = result
+      }),
     })
   } catch (error) {
     validation = error instanceof Error ? error.message : 'Pack validation failed'
+    if (error instanceof PackCompositionError) issue = error.config
   }
-  return { pack, catalog, scriptInfo, document: { packId: pack.packId, packHash: pack.packHash, entries, validation } }
+  return {
+    pack,
+    catalog,
+    scriptInfo,
+    snapshot,
+    notices: selection.notices,
+    issue,
+    document: { packId: pack.packId, packHash: pack.packHash, entries, validation },
+  }
 }
 
 /** Save exactly one declared config, after full pure validation; never alter a running world or its save. */

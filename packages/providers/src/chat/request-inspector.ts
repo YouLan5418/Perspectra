@@ -1,3 +1,4 @@
+import type { ToolEvidence } from './tool-evidence.ts'
 import type { ChatMessage } from './wire.ts'
 import { randomUUID } from 'node:crypto'
 import { inspectResponse, type InspectedResponse } from './inspection-response.ts'
@@ -100,10 +101,27 @@ export class RequestInspector {
   #requests: InspectedRequest[] = []
   #characters = new Map<string, InspectedRequest>()
   #pending = new Map<number, InspectedRequest>()
+  // Ephemeral companion to the latest character request only. Never enters a saved request.
+  #tools = new Map<string, { id: number; evidence?: ToolEvidence }>()
+  clearConfirmedTools(characterId: string) {
+    this.#tools.delete(characterId)
+  }
+  confirmedTools(characterId: string) {
+    const request = this.#characters.get(characterId)
+    const current = this.#tools.get(characterId)
+    if (!request || request.status !== 'ok' || request.id !== current?.id || !current.evidence) return null
+    return {
+      recordId: request.recordId,
+      ...(request.decisionId === undefined ? {} : { decisionId: request.decisionId }),
+      ...(request.asOfWorldSeq === undefined ? {} : { asOfWorldSeq: request.asOfWorldSeq }),
+      ...structuredClone(current.evidence),
+    }
+  }
   configure(enabled: boolean): InspectorSnapshot {
     this.#enabled = enabled
     this.#requests = []
     this.#characters.clear()
+    this.#tools.clear()
     this.#pending.clear()
     return this.snapshot()
   }
@@ -178,6 +196,7 @@ export class RequestInspector {
     if (this.#requests.length > 4) this.#requests.shift()
     this.#characters.delete(request.characterId)
     this.#characters.set(request.characterId, request)
+    this.#tools.set(request.characterId, { id })
     this.onRecord?.(structuredClone(request))
     this.#trimCharacters()
     return id
@@ -188,7 +207,9 @@ export class RequestInspector {
       this.#characters.size > 32 ||
       [...this.#characters.values()].reduce((sum, item) => sum + JSON.stringify(item).length, 0) > 8_000_000
     ) {
-      this.#characters.delete(this.#characters.keys().next().value!)
+      const id = this.#characters.keys().next().value!
+      this.#characters.delete(id)
+      this.#tools.delete(id)
     }
   }
   finish(
@@ -197,6 +218,7 @@ export class RequestInspector {
     durationMs: number,
     response?: unknown,
     detail: { httpStatus?: number; failure?: InspectedRequest['failure']; usage?: InspectedUsage } = {},
+    evidence?: ToolEvidence,
   ): void {
     const request = id === undefined ? undefined : this.#pending.get(id)
     if (!request) return
@@ -204,6 +226,25 @@ export class RequestInspector {
     request.status = status
     request.durationMs = durationMs
     Object.assign(request, detail)
+    const current = this.#tools.get(request.characterId)
+    if (
+      current?.id === request.id &&
+      status === 'ok' &&
+      evidence &&
+      detail.httpStatus !== undefined &&
+      detail.httpStatus >= 200 &&
+      detail.httpStatus < 300 &&
+      !detail.failure
+    )
+      current.evidence = {
+        protocol: evidence.protocol,
+        mode: evidence.mode,
+        singleDecision: evidence.singleDecision,
+        tools: evidence.tools.map(({ name, operations }) => ({
+          name,
+          ...(operations ? { operations: operations.map(({ id, version }) => ({ id, version })) } : {}),
+        })),
+      }
     if (response !== undefined) request.response = inspectResponse(response)
     const root = response as Record<string, unknown> | undefined
     const usage = (root?.usage ?? root?.usageMetadata) as Record<string, unknown> | undefined

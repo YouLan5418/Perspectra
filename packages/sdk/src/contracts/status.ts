@@ -55,6 +55,8 @@ export interface StatusDefinition {
   readonly schema: WorldJsonObject
   readonly owner: 'public' | 'character'
   readonly alwaysKnown: boolean
+  /** Extra gameplay modules that may propose changes through this owner. Does not grant knowledge or reveals. */
+  readonly proposers?: readonly string[]
   readonly activities?: readonly string[]
   /** Only observers currently at one of these locations can know the status; changes and reveals are unaffected. */
   readonly locations?: readonly string[]

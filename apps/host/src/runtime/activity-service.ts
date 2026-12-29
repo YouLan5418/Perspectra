@@ -37,6 +37,7 @@ export function guardedActivities(
       !declared.delete(entry.key) ||
       typeof entry.hasAutoStart !== 'boolean' ||
       (entry.canStart !== undefined && typeof entry.canStart !== 'function') ||
+      (entry.settle !== undefined && typeof entry.settle !== 'function') ||
       (entry.advance !== undefined && typeof entry.advance !== 'function')
     )
       throw invalidPluginResult(context, providerId, 'open:entries')
@@ -86,6 +87,9 @@ export function guardedActivities(
             roll === undefined ? undefined : hostCapability(context, roll),
           ),
         ),
+      ...(entry.settle
+        ? { settle: input => guard('settle', entry.key, () => entry.settle!(structuredClone(input))) }
+        : {}),
       published: (state, actorId, publication) =>
         guard('published', entry.key, () =>
           entry.published(structuredClone(state), actorId, structuredClone(publication)),

@@ -6,6 +6,7 @@ import type {
   ActivityPointEmission,
   ActivityState,
   CharacterId,
+  StateReference,
   StatusChange,
   StatusDefinition,
   StatusReveal,
@@ -179,12 +180,26 @@ export interface OperationUiDescription {
   readonly characterArguments?: readonly string[]
 }
 
+/** The base rule is independent of activity bindings and tool names. Omitted means a legacy public operation. */
+export type OperationAvailability =
+  | { readonly scope: 'world'; readonly access: 'everyone' | 'assigned' }
+  | { readonly scope: 'activity'; readonly access: 'participant' | 'assigned' }
+
+/** Presentation hint. The provider may always fall back to the normal interaction protocol. */
+export interface OperationToolProjection {
+  readonly presentation: 'auto' | 'interaction' | 'native'
+  readonly name?: string
+  readonly description?: string
+}
+
 export interface OperationDefinition<
   TParams extends WorldJsonObject,
   TState extends WorldJsonObject,
   TOutcome extends WorldJsonValue,
 > {
   readonly id: string
+  readonly availability?: OperationAvailability
+  readonly tool?: OperationToolProjection
   readonly argumentSchema: JSONSchemaType<TParams>
   readonly resultSchema: JSONSchemaType<TOutcome>
   /** Deliver this string field of the accepted outcome to the offered character via the world's SMS rule. */
@@ -232,13 +247,49 @@ export interface GameplayActivityOutcomeInput {
   readonly outcome: WorldJsonValue
 }
 
-/** One authored activity. Runtime registration and execution remain B4 work. */
+/** A foreground rule refers to the installed business operation, independent of its UI and tool names. */
+export interface OperationBinding {
+  readonly id: string
+  readonly operation: { readonly id: string; readonly version: number }
+  /** allow keeps the ordinary result. bind adds one settlement. grant exposes an activity-scoped operation. */
+  readonly mode: 'allow' | 'bind' | 'grant'
+  readonly label?: string
+  readonly requiresTurn?: boolean
+  readonly phases?: readonly string[]
+}
+
+/** The owning activity sees its state, the accepted action and its result, never another module's state. */
+export interface ActivitySettlementInput {
+  readonly state: ActivityState
+  readonly actorId: CharacterId
+  readonly bindingId: string
+  readonly operation: OperationBinding['operation']
+  readonly targetRef: { readonly kind: string; readonly id: string }
+  readonly parameters: WorldJsonObject
+  readonly outcome: WorldJsonValue
+}
+
+/** Only the Host can assign instance ids, revisions and event ownership. */
+export type ActivitySettlement =
+  | {
+      readonly status: 'accepted'
+      readonly game: ActivityState['game']
+      readonly description?: string
+      /** Explicitly deliver the description to the acting character. Omit for an audit-only settlement. */
+      readonly audience?: 'self'
+      readonly points?: readonly ActivityPointEmission[]
+    }
+  | { readonly status: 'rejected'; readonly rejection: BusinessRejection }
+
+/** An activity may keep local controls and reference independent operations alongside them. */
 export interface GameplayActivityDefinition<TOutcome extends WorldJsonValue> {
   readonly key: string
   readonly points?: readonly string[]
   readonly title: string
   readonly opening?: string
   readonly operations: readonly ActivityOperation[]
+  readonly bindings?: readonly OperationBinding[]
+  readonly settle?: (input: ActivitySettlementInput) => ActivitySettlement
   readonly initialize: (input: GameplayActivityInitializationInput) => ActivityState
   readonly resultSchema: JSONSchemaType<TOutcome>
   /** Converts an operation outcome into this recipient's typed activity result. Missing projections stay private. */
@@ -252,7 +303,7 @@ export interface GameplayActivityDefinition<TOutcome extends WorldJsonValue> {
     readonly private: WorldJsonObject
   }) => { readonly public: WorldJsonObject; readonly private: WorldJsonObject }
   /** Common computation hooks; operation resolution remains in the module's registered operations. */
-  readonly behavior?: Omit<ActivityHooks, 'resolve'>
+  readonly behavior?: Omit<ActivityHooks, 'resolve' | 'settle'>
 }
 
 export interface GameplayPackEntity {
@@ -406,6 +457,8 @@ export interface GameplayDefinition<
   readonly version: string
   readonly requiredServices: readonly (keyof HostServices)[]
   readonly states?: readonly StatusDefinition[]
+  /** Imports checked once at assembly. Access is limited to current actor knowledge and owner-approved proposals. */
+  readonly stateReferences?: readonly StateReference[]
   readonly activities?: readonly GameplayActivityDefinition<TActivityOutcome>[]
   readonly operations: TOperations & ValidatedOperationTuple<TState, TOperations>
   readonly methods?: TMethods & ValidatedOperationTuple<TState, TMethods>

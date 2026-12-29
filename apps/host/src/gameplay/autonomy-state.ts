@@ -1,10 +1,53 @@
+import { activityProgress } from '@perspectra/core'
+import type { ActivitiesInstance, AutonomySource } from '@perspectra/sdk'
 import {
   ACTIVITY_MANAGEMENT_OPERATIONS,
+  activityOperationId,
   canonicalizeWorldJson,
+  isJsonObject,
   isMechanismOperation,
   type AutonomousRole,
+  type RulebookEvent,
   type WorldJsonObject,
 } from '@perspectra/sdk/contracts'
+
+/** The selected activity provider also owns script operations absent from generated gameplay. */
+export function autonomyCatalog(source: AutonomySource, activities?: ActivitiesInstance): AutonomySource {
+  if (!activities?.entries.length) return source
+  const ids = new Set(source.definitionIds)
+  for (const { key, definition } of activities.entries) {
+    if (!isJsonObject(definition) || !Array.isArray(definition.operations)) continue
+    for (const op of definition.operations)
+      if (isJsonObject(op) && typeof op.id === 'string' && typeof op.label === 'string')
+        ids.add(activityOperationId(key + ':' + op.id))
+  }
+  return { ...source, definitionIds: [...ids] }
+}
+
+/** Only the two permission checks use the role's spelling. Keep the original option for adjudication. */
+export function autonomyPermissionParameters(
+  role: AutonomousRole,
+  events: readonly RulebookEvent[],
+  parameters: WorldJsonObject,
+  registered: ReadonlySet<string>,
+): WorldJsonObject {
+  const ref = parameters.definitionRef as WorldJsonObject | undefined
+  const id = ref?.id
+  if (
+    typeof id !== 'string' ||
+    !id.startsWith('activity:') ||
+    !isMechanismOperation(id, parameters.bindingId) ||
+    (role.interactions.includes(id) && !registered.has(id))
+  )
+    return parameters
+  for (const [key, state] of activityProgress(events)) {
+    if (state.game.active && state.id === parameters.bindingId && state.participants.includes(role.characterId)) {
+      const scoped = activityOperationId(key + ':' + id.slice('activity:'.length))
+      return { ...parameters, definitionRef: { ...ref, id: scoped } }
+    }
+  }
+  return parameters
+}
 
 /** Mechanisms declare policies; registered NPC identities and finite world/action bounds stay mandatory. */
 export function validateAutonomyRoles(

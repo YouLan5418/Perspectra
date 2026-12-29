@@ -79,6 +79,11 @@ it('keeps static, project and mounted definitions in sync with turn and recall t
     const live = sim.previewRuntime.creatorInspection().runtimeCapabilities!
     expect(live.find(d => d.id === 'activity/read-note')?.running).toBe(true)
     expect(live.find(d => d.id === id)?.offeredToPlayer).toBe(true)
+    const projection = sim.previewRuntime.creatorInspection({ characterId: 'character:player' }).character!
+      .operationProjection!
+    const ask = { id: 'activity:read-note:ask-alin', version: 1 }
+    expect(projection.registered).toContainEqual(expect.objectContaining(ask))
+    expect(projection.candidates?.operations).toContainEqual(ask)
     expect(live.find(d => d.id === 'operation/read-note/activity:open-note')?.offeredToPlayer).toBe(false)
     expect(JSON.stringify(live)).not.toMatch(/character:companion|activityId|bindingId|arguments|apiKey/)
     expect(await sim.state()).not.toHaveProperty('runtimeCapabilities')
@@ -102,6 +107,16 @@ it('coalesces mirrored state and hides instance-specific card choices', async ()
       ))
         expect(ids.has(d.id), d.id).toBe(true)
       expect(entries.some(d => d.key.startsWith('activity:choose-'))).toBe(false)
+      const projection = sim.previewRuntime.creatorInspection({ characterId: 'character:player' }).character!
+        .operationProjection!
+      // This pack has only the generated card choice. It has no stable operation to grant.
+      expect(entries.filter(row => row.kind === 'operation')).toEqual([])
+      expect(projection).toMatchObject({
+        sealed: true,
+        registered: [],
+        candidates: { source: 'player', operations: [] },
+      })
+      expect(JSON.stringify(projection)).not.toMatch(/:choose-/u)
     } finally {
       await sim.close()
     }
@@ -130,6 +145,14 @@ it('exposes script requirements and custom query names without executing reads o
       expect(project.entries.map(d => d.id)).toContain('hook/example-investigation%2FplayerView')
       expect(ids).toContain('hook/example-investigation%2FplayerView')
       expect(ids).toContain('hook/example-investigation%2FinitializeState')
+      const definitions = project.entries.filter(
+        entry => entry.kind === 'operation' && entry.key.startsWith('investigation:'),
+      )
+      expect(definitions.map(entry => entry.key).sort()).toEqual(['investigation:search', 'investigation:set-enabled'])
+      for (const def of definitions) {
+        expect(def.signature).toBeTruthy()
+        expect(entries.find(value => value.id === def.id)).toMatchObject({ title: def.title, signature: def.signature })
+      }
       expect(entries.find(d => d.id === 'service/content')?.providers).toContainEqual({
         id: 'example-investigation',
         version: '1',

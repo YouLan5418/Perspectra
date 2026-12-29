@@ -1,4 +1,7 @@
 import { createGameplayRuntime } from '../../../apps/host/src/gameplay/index.ts'
+import { activityOperationOptions } from '../../../apps/host/src/gameplay/activity-projection.ts'
+import { StatusRuntime } from '../../../apps/host/src/runtime/status-runtime.ts'
+import { projectPlayerView } from '../../../apps/host/src/runtime/frontend-adapter.ts'
 import { gameplayPresentation } from '@perspectra/providers/presentation'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
@@ -26,6 +29,8 @@ import {
   bindNativeGameplay,
   nativeGameplay,
   type ActivityHooks,
+  type ActivitySettlementInput,
+  type ActivitySettlement,
   type GameplayComputation,
   type GameplayEffect,
   type OperationResultProjection,
@@ -125,6 +130,26 @@ it.each([false, true])(
   },
 )
 
+function projectedControls(f: Awaited<ReturnType<typeof fixture>>, interactions: WorldJsonObject[]) {
+  const rules = f.gameplay.resolver({
+    affordances: () => [{ actionType: 'interact', actionVersion: 2, interactions }],
+    resolve: () => {
+      throw new Error('Reading controls cannot execute a handler')
+    },
+  })
+  const events = f.events()
+  return rules
+    .affordances({
+      manifest: f.manifest,
+      manifestHash: f.manifestHash,
+      asOfWorldSeq: events.at(-1)!.seq,
+      resolutionAuthority: resolutionAuthority('player', 'standard'),
+      events,
+      characterId: player,
+    })
+    .flatMap(a => a.interactions ?? [])
+}
+
 it('starts official-style definitions through the public activity API with a fresh identity each time', async () => {
   const f = await fixture()
   let startAllowed = false
@@ -185,6 +210,10 @@ it('starts official-style definitions through the public activity API with a fre
   f.gameplay.register(
     {
       ...bound,
+      operations: bound.operations.map(op => ({
+        ...op,
+        tool: { presentation: 'native' as const, name: 'settle_table' },
+      })),
       states: [
         {
           key: 'tablestarts',
@@ -236,6 +265,20 @@ it('starts official-style definitions through the public activity API with a fre
     changes: [{ key: 'tablestarts', value: 1 }],
   })
   expect(f.gameplay.activityHooks('table').advance?.(first, {}, null)).toMatchObject({ step: 'draw' })
+  const options = activityOperationOptions(
+    first,
+    { speech: 'free', speechChoices: [], narration: true, move: false, interactions: [], operations: ['settle'] },
+    bound.activities![0]!.operations,
+    player,
+  )
+  expect.soft(projectedControls(f, options)).toMatchObject([
+    {
+      definitionRef: { id: 'activity:settle', version: 1 },
+      bindingId: first.id,
+      arguments: { revision: first.revision },
+      toolProjection: { presentation: 'native', name: 'settle_table' },
+    },
+  ])
   expect(await f.gameplay.executePlayer(principal, 'activity:table:settle', {})).toMatchObject({ status: 'accepted' })
   expect(settled).toHaveBeenCalledOnce()
   await f.gameplay.controlActivity(principal, 'table', 'escape')
@@ -982,6 +1025,1042 @@ it('runs the native search through the public engine and gives only the actor it
   } finally {
     request.close()
   }
+})
+
+it('charges an offered search once even when a player retries the same request in a running activity', async () => {
+  const f = await fixture()
+  const resolve = vi.fn(searchOperation.resolve)
+  const site = investigationGameplay.activities![0]!
+  f.gameplay.register(
+    {
+      ...investigationGameplay,
+      operations: [{ ...searchOperation, resolve }, inspectOperation] as const,
+    },
+    config,
+  )
+  await f.gameplay.initialize()
+  await f.gameplay.startActivity('principal:player', site.key, [npc])
+  const before = f.events()
+  const request = {
+    principalId: 'principal:player',
+    correlationId: 'retry-on-site',
+    idempotencyKey: 'retry-on-site',
+    action: {
+      actionType: 'interact' as const,
+      parameters: {
+        definitionRef: { id: searchOperation.id, version: 1 },
+        bindingId: 'gameplay',
+        targetRef: { kind: 'location', id: searchArgs.locationId },
+        arguments: searchArgs,
+      },
+    },
+  }
+  const receipt = await f.app.submit(f.address, request)
+  expect(receipt.status).toBe('accepted')
+  const applied = f.events()
+  expect(await f.app.submit(f.address, request)).toEqual(receipt)
+  expect(f.events()).toEqual(applied)
+  expect(resolve).toHaveBeenCalledOnce()
+  const business = applied
+    .slice(before.length)
+    .filter(e => ['status.updated', 'activity.updated'].includes(e.eventType))
+  expect(business.map(e => e.eventType)).toEqual(['status.updated'])
+  expect(statusObject(business[0]!.data).changes).toEqual([
+    { holderId: player, key: 'energy', value: 2 },
+    { holderId: player, key: 'clues', value: ['clue:archive-letter'] },
+  ])
+  expect(activityProgress(applied).get(site.key)).toEqual(activityProgress(before).get(site.key))
+})
+
+it('links installed operation descriptions to the live world and removes only the owning fiber', async () => {
+  const a = await fixture()
+  const b = await fixture()
+  const fiber = a.scope.context.plugin(ctx => {
+    a.gameplay.register(investigationGameplay, config, ctx)
+  })
+  await fiber
+  b.gameplay.register(investigationGameplay, config)
+  await a.gameplay.initialize()
+  await b.gameplay.initialize()
+  const registry = a.gameplay.operations
+  const catalog = registry.list()
+  expect(catalog).toBe(registry.list())
+  expect(registry.sealed).toBe(true)
+  expect(Object.isFrozen(catalog)).toBe(true)
+  expect(catalog.map(op => op.id)).toEqual(
+    expect.arrayContaining(['base:take', searchOperation.id, inspectOperation.id]),
+  )
+  expect(registry.describe(searchOperation.id)).toMatchObject({
+    id: searchOperation.id,
+    kind: 'interaction',
+    version: 1,
+    owner: investigationGameplay.id,
+    ownerVersion: investigationGameplay.version,
+    label: searchOperation.ui!.label,
+  })
+  expect(registry.describe('base:take')).toMatchObject({ owner: 'core', version: 1 })
+  expect(registry.describe(searchOperation.id)).not.toHaveProperty('resolve')
+  expect(() => a.gameplay.register(empty('late:module'), {})).toThrow('assembly has completed')
+  await fiber.dispose()
+  expect(registry.list()).not.toBe(catalog)
+  expect(registry.describe(searchOperation.id)).toBeUndefined()
+  expect(registry.describe('base:take')).toBeDefined()
+  expect(b.gameplay.operations.describe(searchOperation.id)).toBeDefined()
+  b.gameplay.close()
+  expect(b.gameplay.operations.list()).toEqual([])
+})
+
+it('rejects malformed operation declarations before installing any of the module', async () => {
+  const f = await fixture()
+  const invalid = { ...inspectOperation, tool: { presentation: 'native' as const, name: 'not valid' } }
+  const before = f.gameplay.operations.list()
+  expect(() =>
+    f.gameplay.register({ ...investigationGameplay, operations: [searchOperation, invalid] as const }, config),
+  ).toThrow('GAMEPLAY_OPERATION_TOOL_INVALID')
+  expect(f.gameplay.operations.list()).toBe(before)
+  f.gameplay.register(investigationGameplay, config)
+  await f.gameplay.initialize()
+  expect(f.gameplay.ownsOperation(searchOperation.id)).toBe(true)
+})
+
+it('denies unassigned operations on both direct and rulebook paths and keeps Core definitions delegated', async () => {
+  const f = await fixture()
+  const resolve = vi.fn(searchOperation.resolve)
+  const search = { ...searchOperation, availability: { scope: 'world' as const, access: 'assigned' as const }, resolve }
+  f.gameplay.register({ ...investigationGameplay, operations: [search, inspectOperation] as const }, config)
+  f.gameplay.operations.configureGrants({
+    groups: { investigators: { members: [npc, player], allow: [search.id] } },
+    characters: { [player]: { deny: [search.id, 'base:take'] } },
+  })
+  await f.gameplay.initialize()
+  const before = f.events()
+  const denied = await f.gameplay.executePlayer('principal:player', search.id, searchArgs)
+  expect(denied).toMatchObject({ status: 'rejected', rejection: { code: 'GAMEPLAY_OPERATION_NOT_GRANTED' } })
+  expect(f.gameplay.adjudicate(before, player, search.id, searchArgs)).toMatchObject(denied)
+  expect(f.events()).toEqual(before)
+  expect(resolve).not.toHaveBeenCalled()
+  const rules = f.gameplay.resolver(
+    createCoreRulebookRegistry({ interactionPackages: [basicInteractionPackage] }).resolve(
+      'builtin:speak-move',
+      2,
+      'grant-test',
+    ),
+  )
+  const context = {
+    manifest: f.manifest,
+    manifestHash: f.manifestHash,
+    events: before,
+    asOfWorldSeq: before.at(-1)!.seq,
+    resolutionAuthority: resolutionAuthority('player', 'standard'),
+    characterId: player,
+  }
+  const offered = (actor: typeof player) =>
+    rules
+      .affordances({ ...context, characterId: actor })
+      .flatMap(a => a.interactions ?? [])
+      .map(option => statusObject(option.definitionRef).id)
+  expect(offered(player)).not.toContain(search.id)
+  expect(offered(player)).not.toContain('base:take')
+  expect(offered(npc)).toContain(search.id)
+  const rejected = rules.resolve({
+    ...context,
+    action: {
+      actionType: 'interact',
+      parameters: {
+        definitionRef: { id: 'base:take', version: 1 },
+        bindingId: 'binding:entity:cup:base:take',
+        targetRef: { kind: 'entity', id: 'entity:cup' },
+        arguments: {},
+      },
+    },
+  })
+  expect(rejected).toMatchObject({
+    status: 'rejected',
+    events: [],
+    rejection: { code: 'GAMEPLAY_OPERATION_NOT_GRANTED' },
+  })
+  expect(f.gameplay.adjudicate(before, npc, search.id, searchArgs)).toMatchObject({ status: 'accepted' })
+  expect(resolve).toHaveBeenCalledOnce()
+  expect(f.events()).toEqual(before)
+})
+
+it('keeps offer identity, fixed fields and tool hints, and indexes only authorized providers per actor', async () => {
+  const f = await fixture()
+  let variant: 'left' | 'right' = 'left'
+  const tool = { presentation: 'native' as const, name: 'search_room', description: '搜查此处' }
+  const search = {
+    ...searchOperation,
+    tool,
+    availability: { scope: 'world' as const, access: 'assigned' as const },
+    offer: vi.fn(() =>
+      [2, 1, 2].map((effort, index) => ({
+        id: index === (variant === 'left' ? 0 : 2) ? 'z:alias' : variant + ':' + effort,
+        label: '现场搜查',
+        targetId: 'location:archive',
+        parameters: { locationId: 'location:archive', effort },
+      })),
+    ),
+  }
+  const { offer: _offer, ...inspect } = inspectOperation
+  const remove = f.gameplay.register({ ...investigationGameplay, operations: [search, inspect] as const }, config)
+  f.gameplay.operations.configureGrants({ characters: { [player]: { allow: [search.id] } } })
+  await f.gameplay.initialize()
+  const rules = f.gameplay.resolver(
+    createCoreRulebookRegistry({ interactionPackages: [basicInteractionPackage] }).resolve(
+      'builtin:speak-move',
+      2,
+      'offers',
+    ),
+  )
+  const events = f.events()
+  const choices = (characterId: typeof player) =>
+    rules
+      .affordances({
+        characterId,
+        manifest: f.manifest,
+        manifestHash: f.manifestHash,
+        asOfWorldSeq: events.at(-1)!.seq,
+        resolutionAuthority: resolutionAuthority('player', 'standard'),
+        events,
+      })
+      .flatMap(a => a.interactions ?? [])
+      .filter(o => statusObject(o.definitionRef).id === search.id)
+  expect(choices(npc)).toEqual([])
+  expect(search.offer).not.toHaveBeenCalled()
+  const first = choices(player)
+  expect(first.map(o => o.offerId)).toEqual(['left:1', 'left:2'])
+  expect(first[0]).toMatchObject({ toolProjection: tool, argumentSchema: { properties: { effort: { const: 1 } } } })
+  const indexed = f.gameplay.operations.offerSources(player)
+  expect(indexed.map(op => op.definition.id)).toEqual([search.id])
+  expect(f.gameplay.operations.offerSources(player)).toBe(indexed)
+  expect(f.gameplay.operations.offerSources(npc)).toEqual([])
+  variant = 'right'
+  expect(choices(player).map(o => o.offerId)).toEqual(['right:1', 'right:2'])
+  expect(search.offer).toHaveBeenCalledTimes(2)
+  remove()
+  expect(f.gameplay.operations.offerSources(player)).toEqual([])
+  expect(choices(player)).toEqual([])
+})
+
+it('applies indexed generic and specific restrictions in declaration-independent order once and drops disposed rules', async () => {
+  const f = await fixture()
+  const checks: string[] = []
+  const rule = (id: string, operations: string[]) => ({
+    id,
+    operations,
+    check: () => {
+      checks.push(id)
+      return undefined
+    },
+  })
+  f.gameplay.register(investigationGameplay, config)
+  const remove = f.gameplay.register(
+    {
+      ...empty('restrictions:layer'),
+      restrictions: [
+        rule('rule:z', ['interact', searchOperation.id]),
+        rule('rule:b', [searchOperation.id]),
+        rule('rule:c', ['move']),
+        rule('rule:a', ['interact']),
+      ],
+    },
+    {},
+  )
+  await f.gameplay.initialize()
+  const indexed = f.gameplay.operations.restrictions(searchOperation.id)
+  expect(indexed).toBe(f.gameplay.operations.restrictions(searchOperation.id))
+  expect(f.gameplay.adjudicate(f.events(), player, searchOperation.id, searchArgs).status).toBe('accepted')
+  expect(checks).toEqual(['rule:a', 'rule:b', 'rule:z'])
+  remove()
+  expect(f.gameplay.operations.restrictions(searchOperation.id)).toEqual([])
+})
+
+it('rechecks direct offered targets, fixed fields and ambiguous defaults before entering a handler', async () => {
+  const f = await fixture()
+  const handler = vi.fn(searchOperation.resolve)
+  let open = true
+  const search = {
+    ...searchOperation,
+    resolve: handler,
+    offer: () =>
+      open
+        ? ['location:archive', 'location:next'].map(targetId => ({
+            id: targetId,
+            label: '搜查',
+            targetId,
+            parameters: searchArgs,
+          }))
+        : [],
+  }
+  f.gameplay.register({ ...investigationGameplay, operations: [search, inspectOperation] as const }, config)
+  await f.gameplay.initialize()
+  const before = f.events()
+  const rejected = { status: 'rejected', rejection: { code: 'GAMEPLAY_OPERATION_TARGET_UNAVAILABLE' } }
+  expect(await f.gameplay.executePlayer('principal:player', search.id, searchArgs, 'entity:cup')).toMatchObject(
+    rejected,
+  )
+  expect(f.gameplay.adjudicate(before, player, search.id, searchArgs)).toMatchObject(rejected)
+  expect(
+    f.gameplay.adjudicate(
+      before,
+      player,
+      search.id,
+      { ...searchArgs, effort: 2 },
+      'different-cost',
+      'location:archive',
+    ),
+  ).toMatchObject(rejected)
+  open = false
+  expect(await f.gameplay.executePlayer('principal:player', search.id, searchArgs, 'location:archive')).toMatchObject(
+    rejected,
+  )
+  expect(f.events()).toEqual(before)
+  expect(handler).not.toHaveBeenCalled()
+  open = true
+  expect(await f.gameplay.executePlayer('principal:player', search.id, searchArgs, 'location:archive')).toMatchObject({
+    status: 'accepted',
+  })
+  expect(handler).toHaveBeenCalledOnce()
+})
+
+it('binds a registered offer to the actor and offer id, without changing historical gameplay envelopes', async () => {
+  const f = await fixture()
+  let id = 'first'
+  const handler = vi.fn(searchOperation.resolve)
+  const search = {
+    ...searchOperation,
+    availability: { scope: 'world' as const, access: 'everyone' as const },
+    resolve: handler,
+    offer: () => [{ id, label: '搜查', targetId: 'location:archive', parameters: searchArgs }],
+  }
+  f.gameplay.register({ ...investigationGameplay, operations: [search, inspectOperation] as const }, config)
+  await f.gameplay.initialize()
+  const rules = f.gameplay.resolver(
+    createCoreRulebookRegistry({ interactionPackages: [basicInteractionPackage] }).resolve(
+      'builtin:speak-move',
+      2,
+      'revision',
+    ),
+  )
+  const events = f.events()
+  const context = {
+    manifest: f.manifest,
+    manifestHash: f.manifestHash,
+    characterId: player,
+    events,
+    asOfWorldSeq: events.at(-1)!.seq,
+    resolutionAuthority: resolutionAuthority('player', 'standard'),
+  }
+  const choice = () =>
+    rules
+      .affordances(context)
+      .flatMap(a => a.interactions ?? [])
+      .find(a => statusObject(a.definitionRef).id === search.id)!
+  const submit = (option: WorldJsonObject, actor: typeof player = player) => {
+    const { targetRef, definitionRef, bindingId, arguments: args } = option
+    return rules.resolve({
+      ...context,
+      characterId: actor,
+      action: {
+        actionType: 'interact',
+        parameters: { targetRef: targetRef!, definitionRef: definitionRef!, bindingId: bindingId!, arguments: args! },
+      },
+    })
+  }
+  const old = choice()
+  expect(submit(old, npc)).toMatchObject({ status: 'rejected', events: [] })
+  id = 'second'
+  expect(submit(old)).toMatchObject({ status: 'rejected', events: [] })
+  expect(handler).not.toHaveBeenCalled()
+  const fresh = choice()
+  expect(old.bindingId).not.toEqual(fresh.bindingId)
+  expect(submit(fresh)).toMatchObject({ status: 'accepted' })
+  expect(handler).toHaveBeenCalledOnce()
+  expect(f.events()).toEqual(events)
+})
+
+it('derives allowed direct targets from the identical restricted Core candidates used by projection', async () => {
+  const f = await fixture()
+  let blocked = false
+  const resolve = vi.fn(() => ({ status: 'accepted' as const, outcome: null, effects: [] }))
+  const op = defineOperation<Empty>()<{ locationId: string }, null>({
+    id: 'walk:preview',
+    argumentSchema: {
+      type: 'object',
+      properties: { locationId: { type: 'string' } },
+      required: ['locationId'],
+      additionalProperties: false,
+    },
+    resultSchema: { type: 'null', nullable: true },
+    offer: input =>
+      input.candidates.flatMap(candidate =>
+        (candidate.destinations ?? []).map(({ locationId }) => ({
+          id: locationId,
+          label: '查看',
+          targetId: locationId,
+          parameters: { locationId },
+        })),
+      ),
+    resolve,
+  })
+  f.gameplay.register(
+    {
+      ...empty('preview:rules'),
+      operations: [op],
+      restrictions: [
+        {
+          id: 'rule:blocked',
+          operations: ['move'],
+          check: () => (blocked ? { code: 'DENY', message: '不能移动' } : undefined),
+        },
+      ],
+    },
+    {},
+  )
+  await f.gameplay.initialize()
+  const proposal = () =>
+    f.gameplay.adjudicate(f.events(), player, op.id, { locationId: 'location:next' }, 'preview', 'location:next')
+  expect(proposal().status).toBe('accepted')
+  blocked = true
+  expect(proposal()).toMatchObject({
+    status: 'rejected',
+    events: [],
+    rejection: { code: 'GAMEPLAY_OPERATION_TARGET_UNAVAILABLE' },
+  })
+  expect(resolve).toHaveBeenCalledOnce()
+})
+
+const activitySearch = {
+  id: 'search-room',
+  operation: { id: searchOperation.id, version: 1 },
+  mode: 'bind' as const,
+  requiresTurn: true,
+  phases: ['searching'],
+}
+const advanceSearch = ({ state }: ActivitySettlementInput): ActivitySettlement => ({
+  status: 'accepted',
+  game: { ...state.game, round: state.game.round + 1 },
+  description: '记录了本次调查。',
+})
+function activitySearchRules(f: Awaited<ReturnType<typeof fixture>>) {
+  const rules = f.gameplay.resolver(
+    createCoreRulebookRegistry({ interactionPackages: [basicInteractionPackage] }).resolve(
+      'builtin:speak-move',
+      2,
+      'registered-activity',
+    ),
+  )
+  const context = (characterId: typeof player) => {
+    const events = f.events()
+    return {
+      characterId,
+      events,
+      manifest: f.manifest,
+      manifestHash: f.manifestHash,
+      asOfWorldSeq: events.at(-1)!.seq,
+      resolutionAuthority: resolutionAuthority(characterId === player ? 'player' : 'agent', 'standard'),
+    }
+  }
+  const offers = (actor: typeof player) =>
+    rules
+      .affordances(context(actor))
+      .flatMap(a => a.interactions ?? [])
+      .filter(op => statusObject(op.definitionRef).id === searchOperation.id)
+  const resolve = (op: WorldJsonObject, actor = player) =>
+    rules.resolve({
+      ...context(actor),
+      action: {
+        actionType: 'interact',
+        parameters: {
+          targetRef: op.targetRef!,
+          definitionRef: op.definitionRef!,
+          bindingId: op.bindingId!,
+          arguments: op.arguments!,
+        },
+      },
+    })
+  return { offers, resolve }
+}
+
+it('uses only the foreground participant binding, narrows turns and revokes old choices on suspend and resume', async () => {
+  const f = await fixture(),
+    activity = {
+      ...investigationGameplay.activities![0]!,
+      operations: [],
+      bindings: [activitySearch],
+      settle: advanceSearch,
+    }
+  f.gameplay.register({ ...investigationGameplay, activities: [activity] }, config)
+  await f.gameplay.initialize()
+  const { offers, resolve } = activitySearchRules(f)
+  const ordinary = offers(player)[0]!
+  expect(ordinary.bindingId).toBe('gameplay')
+  await f.gameplay.startActivity('principal:player', activity.key, [npc])
+  const [bound] = offers(player)
+  expect(bound).toMatchObject({
+    definitionRef: activitySearch.operation,
+    activityBinding: { id: activitySearch.id, mode: 'bind', key: activity.key },
+  })
+  expect(bound!.bindingId).not.toBe(ordinary.bindingId)
+  expect(offers(npc)).toEqual([])
+  expect(offers(brandId('character:bob', 'CharacterId'))).toHaveLength(1)
+  expect(resolve(ordinary)).toMatchObject({ status: 'rejected', events: [] })
+  expect(f.gameplay.adjudicate(f.events(), npc, searchOperation.id, searchArgs)).toMatchObject({
+    status: 'rejected',
+    events: [],
+  })
+  await f.gameplay.controlActivity('principal:player', activity.key, 'suspend')
+  expect(offers(player)[0]!.bindingId).toBe('gameplay')
+  expect(resolve(bound!)).toMatchObject({ status: 'rejected', events: [] })
+  await f.gameplay.controlActivity('principal:player', activity.key, 'resume')
+  expect(offers(player)[0]!.bindingId).not.toBe(bound!.bindingId)
+  expect(resolve(bound!)).toMatchObject({ status: 'rejected', events: [] })
+})
+
+it('projects a scoped native status only for assigned participants of the granting activity', async () => {
+  const f = await fixture()
+  const id = 'status:camp-rest'
+  const action = {
+    id: 'rest',
+    label: '休整',
+    schema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+  }
+  const resolve = vi.fn(() => ({ changes: [], reveals: [], audience: 'self', description: '休整完毕。' }))
+  const definition = nativeGameplay({
+    id: 'test:camp',
+    version: '1',
+    dataVersion: 1,
+    activities: [],
+    status: {
+      declaration: { id: 'camp', characters: [player, npc] },
+      module: {
+        definition: { statuses: [], actions: [action] },
+        initialize: () => ({ public: {}, characters: {} }),
+        policy: () => ({ operations: [action.id] }),
+        resolve,
+      },
+    },
+  })
+  f.gameplay.register(
+    {
+      ...definition,
+      operations: definition.operations.map(operation => ({
+        ...operation,
+        availability: { scope: 'activity' as const, access: 'assigned' as const },
+        tool: { presentation: 'native' as const, name: 'rest_at_camp' },
+      })),
+    },
+    {},
+  )
+  const site = { ...investigationGameplay.activities![0]!, operations: [] }
+  const camp = {
+    ...site,
+    key: 'camp',
+    bindings: [{ id: 'recover', operation: { id, version: 1 }, mode: 'grant' as const }],
+    settle: advanceSearch,
+  }
+  f.gameplay.register({ ...investigationGameplay, activities: [site, camp], operations: [] }, config)
+  f.gameplay.operations.configureGrants({ characters: { [player]: { allow: [id] } } })
+  await f.gameplay.initialize()
+  // The selected status service exposes the module's prefixed action, with no legacy activities filter.
+  const status = new StatusRuntime(
+    {
+      definition: { statuses: [], operations: [{ ...action, id: 'camp-rest' }] },
+      initialize: () => ({ public: {}, characters: {} }),
+      policy: () => ({ operations: ['camp-rest'] }),
+      hasRoundHook: false,
+      moduleDefinitions: [],
+      resolve: () => undefined,
+      endRound: () => undefined,
+      prepareModule: () => undefined,
+    },
+    [player, npc],
+    [],
+  )
+  status.native = f.gameplay
+  const check = (phase: string, actor: typeof player, allowed: boolean) => {
+    const events = f.events()
+    for (const source of ['standalone', 'rulebook'] as const) {
+      const choices = status
+        .withOperations([], events, actor, player, true, source)
+        .flatMap(group => group.interactions ?? [])
+      expect
+        .soft(
+          choices.map(option => statusObject(option.definitionRef).id),
+          phase + ' ' + source + ' ' + actor,
+        )
+        .toEqual(allowed ? [id] : [])
+      if (allowed && source === 'rulebook')
+        expect.soft(projectedControls(f, choices)).toMatchObject([
+          {
+            definitionRef: { id, version: 1 },
+            activityBinding: { key: 'camp', id: 'recover', mode: 'grant' },
+            toolProjection: { presentation: 'native', name: 'rest_at_camp' },
+          },
+        ])
+    }
+    expect(f.gameplay.adjudicate(events, actor, id, {}).status).toBe(allowed ? 'accepted' : 'rejected')
+  }
+  check('ordinary', player, false)
+  await f.gameplay.startActivity('principal:player', site.key, [npc])
+  check('other activity', player, false)
+  await f.gameplay.controlActivity('principal:player', site.key, 'suspend')
+  await f.gameplay.startActivity('principal:player', camp.key, [npc])
+  check('unassigned', npc, false)
+  check('granted', player, true)
+  await f.gameplay.controlActivity('principal:player', camp.key, 'suspend')
+  check('suspended', player, false)
+  expect(resolve).toHaveBeenCalledOnce()
+})
+
+it('does not allow a participant grant to override actor assignment, phase or an absent activity', async () => {
+  const f = await fixture(),
+    activity = {
+      ...investigationGameplay.activities![0]!,
+      operations: [],
+      bindings: [{ ...activitySearch, mode: 'grant' as const, requiresTurn: false }],
+      settle: advanceSearch,
+    }
+  const search = { ...searchOperation, availability: { scope: 'activity' as const, access: 'assigned' as const } }
+  f.gameplay.register(
+    { ...investigationGameplay, activities: [activity], operations: [search, inspectOperation] as const },
+    config,
+  )
+  f.gameplay.operations.configureGrants({ characters: { [npc]: { allow: [search.id] } } })
+  await f.gameplay.initialize()
+  const { offers } = activitySearchRules(f)
+  expect(offers(npc)).toEqual([])
+  await f.gameplay.startActivity('principal:player', activity.key, [npc])
+  expect(offers(npc)).toHaveLength(1)
+  expect(offers(player)).toEqual([])
+  await f.gameplay.controlActivity('principal:player', activity.key, 'suspend')
+  expect(offers(npc)).toEqual([])
+  expect(f.gameplay.adjudicate(f.events(), npc, search.id, searchArgs)).toMatchObject({
+    status: 'rejected',
+    events: [],
+  })
+})
+
+it('applies allow restrictions without settling and never falls through a bound phase to the ordinary handler', async () => {
+  const f = await fixture(),
+    settle = vi.fn(advanceSearch)
+  const original = investigationGameplay.activities![0]!
+  const activity = { ...original, operations: [], bindings: [{ ...activitySearch, mode: 'allow' as const }], settle }
+  const second = {
+    ...original,
+    key: 'second-site',
+    operations: [],
+    bindings: [{ ...activitySearch, phases: ['closed'] }],
+    settle,
+  }
+  f.gameplay.register({ ...investigationGameplay, activities: [activity, second] }, config)
+  await f.gameplay.initialize()
+  const { offers } = activitySearchRules(f)
+  await f.gameplay.startActivity('principal:player', activity.key, [npc])
+  expect((await f.gameplay.executePlayer('principal:player', searchOperation.id, searchArgs)).status).toBe('accepted')
+  expect(activityProgress(f.events()).get(activity.key)!.revision).toBe(1)
+  expect(settle).not.toHaveBeenCalled()
+  await f.gameplay.controlActivity('principal:player', activity.key, 'suspend')
+  await f.gameplay.startActivity('principal:player', second.key, [npc])
+  expect(offers(player)).toEqual([])
+  const before = f.events()
+  expect(await f.gameplay.executePlayer('principal:player', searchOperation.id, searchArgs)).toMatchObject({
+    status: 'rejected',
+  })
+  expect(f.events()).toEqual(before)
+  expect(settle).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['ambiguous', [activitySearch, { ...activitySearch, id: 'another' }], advanceSearch],
+  ['missing version', [{ ...activitySearch, operation: { id: searchOperation.id, version: 7 } }], advanceSearch],
+  ['missing settlement', [activitySearch], undefined],
+  ['grant of world operation', [{ ...activitySearch, mode: 'grant' as const }], advanceSearch],
+  ['reserved id', [{ ...activitySearch, id: 'start' }], advanceSearch],
+] as const)('rejects %s activity bindings before executing the first round', async (_, bindings, settle) => {
+  const f = await fixture(),
+    before = f.events()
+  const activity = { ...investigationGameplay.activities![0]!, operations: [], bindings, ...(settle ? { settle } : {}) }
+  await expect(
+    (async () => {
+      f.gameplay.register({ ...investigationGameplay, activities: [activity] }, config)
+      await f.gameplay.initialize()
+    })(),
+  ).rejects.toThrow(/GAMEPLAY_BINDING/)
+  expect(f.events()).toEqual(before)
+})
+
+it('commits a different module’s base effects and the unique activity settlement together, with one point and retry', async () => {
+  const f = await fixture(),
+    activity = investigationGameplay.activities![0]!
+  const handler = vi.fn(searchOperation.resolve)
+  const settle = vi.fn(
+    (input: ActivitySettlementInput): ActivitySettlement => ({
+      status: 'accepted',
+      game: {
+        ...input.state.game,
+        round: input.state.game.round + 1,
+        public: { recorded: input.bindingId },
+        turn: npc,
+      },
+      description: '写入调查簿。',
+      points: [{ id: 'recorded' }],
+    }),
+  )
+  const point = vi.fn(() => [])
+  // The settlement owner can be installed first; a public reference never needs a second search handler.
+  f.gameplay.register(
+    {
+      ...empty('study:owner'),
+      requiredServices: ['activities'],
+      activities: [{ ...activity, operations: [], bindings: [activitySearch], points: ['recorded'], settle }],
+      activityHooks: [{ activityKey: activity.key, point: 'recorded', derive: point }],
+    },
+    {},
+  )
+  f.gameplay.register(
+    {
+      ...investigationGameplay,
+      activities: [],
+      operations: [{ ...searchOperation, resolve: handler }, inspectOperation] as const,
+    },
+    config,
+  )
+  await f.gameplay.initialize()
+  await f.gameplay.startActivity('principal:player', activity.key, [npc])
+  const before = f.events().length
+  const { offers } = activitySearchRules(f),
+    offer = offers(player)[0]!
+  const request = {
+    principalId: 'principal:player',
+    idempotencyKey: 'record-once',
+    correlationId: 'record-once',
+    action: {
+      actionType: 'interact',
+      parameters: {
+        targetRef: offer.targetRef!,
+        bindingId: offer.bindingId!,
+        definitionRef: offer.definitionRef!,
+        arguments: offer.arguments!,
+      },
+    },
+  }
+  const result = await f.app.submit(f.address, request)
+  expect(result.status).toBe('accepted')
+  const committed = f.events()
+  expect(await f.app.submit(f.address, request)).toEqual(result)
+  expect(f.events()).toEqual(committed)
+  expect(handler).toHaveBeenCalledOnce()
+  expect(settle).toHaveBeenCalledOnce()
+  expect(settle.mock.calls[0]![0] as unknown).toMatchObject({
+    bindingId: 'search-room',
+    actorId: player,
+    operation: activitySearch.operation,
+    targetRef: { kind: 'location', id: searchArgs.locationId },
+    parameters: searchArgs,
+    outcome: { found: true },
+  })
+  expect(point).toHaveBeenCalledOnce()
+  const delta = committed.slice(before)
+  expect(delta.filter(e => e.eventType === 'activity.updated')).toHaveLength(1)
+  expect(delta.filter(e => e.eventType === 'status.updated')).toHaveLength(1)
+  expect(activityProgress(committed).get(activity.key)).toMatchObject({
+    revision: 2,
+    game: { round: 2, turn: npc, public: { recorded: 'search-room' } },
+  })
+  expect(offers(player)).toEqual([])
+  expect(offers(npc)).toHaveLength(1)
+  expect(f.gameplay.truth(committed).characters[player]?.energy).toBe(config.maxEnergy - 1)
+})
+
+it.each(['base-refusal', 'settlement-refusal', 'invalid-turn', 'bad-point', 'thrown-hook', 'double-progress'] as const)(
+  'keeps every draft out of the log on %s',
+  async failure => {
+    const f = await fixture(),
+      original = investigationGameplay.activities![0]!
+    const settle = vi.fn((input: ActivitySettlementInput): ActivitySettlement => {
+      if (failure === 'settlement-refusal')
+        return { status: 'rejected', rejection: { code: 'NOTE_FULL', message: '调查簿已经写满。' } }
+      if (failure === 'thrown-hook') throw new TypeError('private settlement error')
+      return {
+        status: 'accepted',
+        game: { ...input.state.game, round: 2, turn: failure === 'invalid-turn' ? 'character:absent' : npc },
+        ...(failure === 'bad-point' ? { points: [{ id: 'unknown' }] } : {}),
+      }
+    })
+    const activity = { ...original, operations: [], bindings: [activitySearch], settle }
+    let active: ActivitySettlementInput['state']
+    const resolve: typeof searchOperation.resolve = input => {
+      if (failure === 'base-refusal')
+        return { status: 'rejected', rejection: { code: 'NO_CLUE', message: '现场不存在。' } }
+      const result = searchOperation.resolve(input)
+      if (result.status === 'accepted' && failure === 'double-progress')
+        return {
+          ...result,
+          effects: [
+            ...result.effects,
+            { kind: 'activity', activityKey: original.key, state: { ...active, revision: 2 }, description: '重复结算' },
+          ],
+        }
+      return result
+    }
+    f.gameplay.register(
+      {
+        ...investigationGameplay,
+        activities: [activity],
+        operations: [{ ...searchOperation, resolve }, inspectOperation] as const,
+      },
+      config,
+    )
+    await f.gameplay.initialize()
+    await f.gameplay.startActivity('principal:player', original.key, [npc])
+    const before = f.events()
+    active = activityProgress(before).get(original.key)!
+    const run = f.gameplay.executePlayer('principal:player', searchOperation.id, searchArgs)
+    if (failure === 'base-refusal' || failure === 'settlement-refusal')
+      await expect(run).resolves.toMatchObject({
+        status: 'rejected',
+        rejection: { code: failure === 'base-refusal' ? 'NO_CLUE' : 'NOTE_FULL' },
+      })
+    else await expect(run).rejects.toThrow()
+    expect(settle).toHaveBeenCalledTimes(failure === 'base-refusal' || failure === 'double-progress' ? 0 : 1)
+    expect(f.events()).toEqual(before)
+  },
+)
+
+it.each([false, true])(
+  'checks the same fixed recipient on a Core gift during offer and commit (bound=%s)',
+  async bound => {
+    const f = await fixture()
+    const settle = vi.fn(advanceSearch)
+    const activity = {
+      ...investigationGameplay.activities![0]!,
+      operations: [],
+      bindings: [{ ...activitySearch, id: 'record-gift', operation: { id: 'base:give', version: 1 } }],
+      settle,
+    }
+    const seen: WorldJsonObject[] = []
+    f.gameplay.register(
+      {
+        ...investigationGameplay,
+        activities: [activity],
+        restrictions: [
+          {
+            id: 'gift:recipient',
+            operations: ['base:give'],
+            check: ({ parameters }) => {
+              seen.push(parameters)
+              return parameters.recipientId === npc
+                ? undefined
+                : { code: 'GIFT_RECIPIENT', message: '请把杯子递给同伴。' }
+            },
+          },
+        ],
+      },
+      config,
+    )
+    await f.gameplay.initialize()
+    const choose = async (id: string) => {
+      const options = (await f.app.playerAffordancesForPrincipal(f.address, 'principal:player', player)).flatMap(
+        a => a.interactions ?? [],
+      )
+      return options.find(
+        op => statusObject(op.definitionRef).id === id && statusObject(op.targetRef).id === 'entity:cup',
+      )!
+    }
+    const submit = (option: WorldJsonObject, key: string) =>
+      f.app.submit(f.address, {
+        principalId: 'principal:player',
+        idempotencyKey: key,
+        correlationId: key,
+        action: {
+          actionType: 'interact',
+          parameters: {
+            targetRef: option.targetRef!,
+            definitionRef: option.definitionRef!,
+            bindingId: option.bindingId!,
+            arguments: option.arguments ?? {},
+          },
+        },
+      })
+    expect((await submit(await choose('base:take'), 'take')).status).toBe('accepted')
+    if (bound) await f.gameplay.startActivity('principal:player', activity.key, [npc])
+    seen.length = 0
+    const gift = await choose('base:give')
+    const argumentsForGift = { recipientId: npc }
+    expect(gift).toMatchObject({ targetRef: { kind: 'entity', id: 'entity:cup' }, arguments: argumentsForGift })
+    expect(seen).toContainEqual(argumentsForGift)
+    seen.length = 0
+    const result = await submit(gift, 'give')
+    expect(seen.at(-1)).toEqual(argumentsForGift)
+    expect(result.status).toBe('accepted')
+    expect(currentEntityState(f.events(), 'entity:cup')?.holderId).toBe(npc)
+    expect(settle).toHaveBeenCalledTimes(bound ? 1 : 0)
+    if (bound)
+      expect(settle).toHaveBeenCalledWith(
+        expect.objectContaining({
+          operation: { id: 'base:give', version: 1 },
+          targetRef: { kind: 'entity', id: 'entity:cup' },
+          parameters: argumentsForGift,
+        }),
+      )
+  },
+)
+
+it('delegates a bound take to the frozen Core rule and rejects stale or unbound envelopes', async () => {
+  const f = await fixture()
+  const original = investigationGameplay.activities![0]!,
+    settle = vi.fn(advanceSearch)
+  const binding = { ...activitySearch, operation: { id: 'base:take', version: 1 } }
+  f.gameplay.register(
+    { ...investigationGameplay, activities: [{ ...original, operations: [], bindings: [binding], settle }] },
+    config,
+  )
+  await f.gameplay.initialize()
+  const get = async () =>
+    (await f.app.playerAffordancesForPrincipal(f.address, 'principal:player', player))
+      .flatMap(a => a.interactions ?? [])
+      .find(
+        option =>
+          statusObject(option.definitionRef).id === 'base:take' && statusObject(option.targetRef).id === 'entity:cup',
+      )!
+  const ordinary = await get()
+  await f.gameplay.startActivity('principal:player', original.key, [npc])
+  const active = await get()
+  expect(active.bindingId).not.toEqual(ordinary.bindingId)
+  expect(
+    projectPlayerView({
+      busy: false,
+      paused: false,
+      error: false,
+      phaseLabel: '',
+      notice: '',
+      world: { title: '调查', playerName: '玩家', npcNames: [] },
+      debug: {},
+      transcript: [],
+      availableActions: [{ actionType: 'interact', actionVersion: 1, interactions: [active] }],
+      actionLabels: { [String(ordinary.bindingId)]: '拿起档案杯' },
+    }).actions[0]?.label,
+  ).toBe('拿起档案杯')
+  const submit = (op: WorldJsonObject, key: string) =>
+    f.app.submit(f.address, {
+      principalId: 'principal:player',
+      idempotencyKey: key,
+      correlationId: key,
+      action: {
+        actionType: 'interact',
+        parameters: {
+          definitionRef: op.definitionRef!,
+          bindingId: op.bindingId!,
+          targetRef: op.targetRef!,
+          arguments: op.arguments ?? {},
+        },
+      },
+    })
+  expect(await submit(ordinary, 'old-cup')).toMatchObject({ status: 'rejected' })
+  expect(settle).not.toHaveBeenCalled()
+  expect(await submit(active, 'bound-cup')).toMatchObject({ status: 'accepted' })
+  expect(currentEntityState(f.events(), 'entity:cup')?.holderId).toBe(player)
+  expect(activityProgress(f.events()).get(original.key)!.revision).toBe(2)
+  expect(settle).toHaveBeenCalledOnce()
+})
+
+function boundCoreActivity(policy: () => string[]) {
+  const original = investigationGameplay.activities![0]!
+  const binding = { ...activitySearch, operation: { id: 'base:take', version: 1 } }
+  const behavior: Omit<ActivityHooks, 'resolve' | 'settle'> = {
+    definition: { title: '调查', npcIds: [npc], operations: [], bindings: [binding] },
+    initialize: () => ({}),
+    policy: () => ({
+      speech: 'free',
+      speechChoices: [],
+      narration: true,
+      move: false,
+      interactions: [],
+      operations: policy(),
+    }),
+    schedule: () => ({ kind: 'wait' }),
+    onOutcome: () => ({ kind: 'wait' }),
+  }
+  return { ...original, operations: [], bindings: [binding], behavior, settle: vi.fn(advanceSearch) }
+}
+it('refuses inconsistent bindings on direct registration without occupying the module id', async () => {
+  const f = await fixture(),
+    activity = boundCoreActivity(() => [])
+  expect(() =>
+    f.gameplay.register(
+      { ...investigationGameplay, activities: [{ ...activity, bindings: [activitySearch] }] },
+      config,
+    ),
+  ).toThrow('GAMEPLAY_BINDING_MISMATCH')
+  f.gameplay.register({ ...investigationGameplay, activities: [activity] }, config)
+  await f.gameplay.initialize()
+})
+it('rechecks the current activity policy for delegated Core options and submissions', async () => {
+  let enabled = true
+  const f = await fixture(),
+    activity = boundCoreActivity(() => (enabled ? ['search-room'] : []))
+  f.gameplay.register({ ...investigationGameplay, activities: [activity] }, config)
+  await f.gameplay.initialize()
+  await f.gameplay.startActivity('principal:player', activity.key, [npc])
+  const offers = async () =>
+    (await f.app.playerAffordancesForPrincipal(f.address, 'principal:player', player)).flatMap(
+      a => a.interactions ?? [],
+    )
+  const choices = await offers()
+  expect(choices.every(op => statusObject(op.definitionRef).id === 'base:take')).toBe(true)
+  const option = choices.find(op => statusObject(op.targetRef).id === 'entity:cup')!
+  expect(option).toBeDefined()
+  enabled = false
+  expect.soft(await offers()).toEqual([])
+  const result = await f.app.submit(f.address, {
+    principalId: 'principal:player',
+    idempotencyKey: 'old-take',
+    correlationId: 'old-take',
+    action: {
+      actionType: 'interact',
+      parameters: {
+        targetRef: option.targetRef!,
+        definitionRef: option.definitionRef!,
+        bindingId: option.bindingId!,
+        arguments: option.arguments ?? {},
+      },
+    },
+  })
+  expect(result.status).toBe('rejected')
+  expect(activity.settle).not.toHaveBeenCalled()
+  expect(currentEntityState(f.events(), 'entity:cup')?.holderId).not.toBe(player)
+})
+it('uses the authored activity label even without an operation-specific UI component', async () => {
+  const f = await fixture()
+  const { ui: _ui, ...search } = searchOperation
+  const activity = {
+    ...investigationGameplay.activities![0]!,
+    operations: [],
+    bindings: [{ ...activitySearch, label: '登记本次搜查' }],
+    settle: advanceSearch,
+  }
+  f.gameplay.register(
+    { ...investigationGameplay, activities: [activity], operations: [search, inspectOperation] as const },
+    config,
+  )
+  await f.gameplay.initialize()
+  await f.gameplay.startActivity('principal:player', activity.key, [npc])
+  const [op] = activitySearchRules(f).offers(player)
+  expect(op?.ui).toBeUndefined()
+  expect(
+    projectPlayerView({
+      busy: false,
+      paused: false,
+      error: false,
+      phaseLabel: '',
+      notice: '',
+      world: { title: '调查', playerName: '玩家', npcNames: [] },
+      debug: {},
+      transcript: [],
+      availableActions: [{ actionType: 'interact', actionVersion: 1, interactions: [op!] }],
+    }).actions[0]?.label,
+  ).toBe('登记本次搜查')
 })
 
 it('diagnoses duplicate handlers and state ownership during assembly without replacing the original registration', async () => {

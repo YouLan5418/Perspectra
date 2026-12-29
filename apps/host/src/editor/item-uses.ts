@@ -1,5 +1,5 @@
 import { realpathSync } from 'node:fs'
-import { graphPorts, conditionReferences } from './activity-graph.ts'
+import { activityReferences } from './activity-references.ts'
 import { readProject } from './project.ts'
 import { knowledgeReferences } from './knowledge.ts'
 import { pageBindings } from './activity-pages.ts'
@@ -49,17 +49,19 @@ export function itemUses(source: string, id: unknown) {
   ] as const)
     if (Object.hasOwn(config?.[kind] ?? {}, item.id))
       uses.push({ section: 'item', id: item.id, field: kind, label: 'RPG · ' + label })
-  for (const g of project.graphs)
-    for (const choice of graphPorts(g))
-      for (const { use, field, label } of conditionReferences(choice.condition))
-        if (use.kind === 'held' && use.ref === item.id)
-          uses.push({
-            section: 'activity',
-            id: g.key,
-            field,
-            choice: choice.id,
-            label: g.title + ' › ' + choice.label + ' · 玩家持有' + (field === 'condition' ? '' : ' · ' + label),
-          })
+  for (const ref of activityReferences(project)) {
+    if (ref.kind !== 'held' || ref.id !== item.id) continue
+    const label = ref.field.startsWith('items/')
+      ? ref.fieldLabel
+      : '玩家持有' + (ref.field === 'condition' ? '' : ' · ' + ref.fieldLabel)
+    uses.push({
+      section: 'activity',
+      id: ref.activity,
+      field: ref.field,
+      choice: ref.choice,
+      label: ref.source + ' · ' + label,
+    })
+  }
   for (const event of project.rules.events)
     if (holds(event.audience, item.id))
       uses.push({ section: 'rules', id: event.id, field: 'audience', label: event.id + ' · 持有人可观察事件' })

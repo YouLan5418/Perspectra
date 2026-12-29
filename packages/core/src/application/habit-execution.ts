@@ -20,7 +20,7 @@ import type { ActionFootprint } from './action-footprint.ts'
 import { admitDecision, type DecisionBudget } from './decision-budget.ts'
 import { pendingContacts, rememberContact, type SceneContacts } from './scheduler-round.ts'
 import { periodicWindow } from './periodic-window.ts'
-import { withDrafts } from '../store/event-read-scope.ts'
+import { isCommittedPrefix, withDrafts } from '../store/event-read-scope.ts'
 import { activityProgress } from './activity-progress.ts'
 import { characterActionEffects } from './character-action-effects.ts'
 import { deferredState, type IndependentAction } from './deferred-state.ts'
@@ -365,14 +365,18 @@ export async function settleHabits(input: Input, commit = commitHabitRound) {
   const selectedMoves = new Map<CharacterId, number | undefined>()
   const current = store.runtimeGuard(address, input.signal)
   let commits = 0
+  let clock: { events: WorldRoundSnapshot['events']; now: number } | undefined
   for (const candidate of candidates) {
     if (!current(head)) throw new Error('branch runtime expired')
     const result = await commit(input, prefix => {
-      const habits = executableHabits(input, prefix.events).filter(row => row.actorId === candidate.actorId)
+      const habits = executableHabits(input, prefix.events, candidate.actorId)
       const habit = habits.find(row => row.sourceSeq === candidate.sourceSeq && row.version === candidate.version)
       if (!habit) return
       const { actorId, habitId, version, sourceSeq } = habit
-      const now = store.logicalTime(address, prefix.head.headSeq)
+      // Share the clock only inside this pass and only for an identical store-issued prefix.
+      // Every successful action or logical time advance supplies a new prefix.
+      const now = clock?.events === prefix.events ? clock.now : store.logicalTime(address, prefix.head.headSeq)
+      if (clock?.events !== prefix.events && isCommittedPrefix(prefix.events)) clock = { events: prefix.events, now }
       const location = currentLocation(prefix.events, actorId)
       const context = {
         periodicWindow,

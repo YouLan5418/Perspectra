@@ -1,7 +1,7 @@
 import type { LensScenarioExpect, LensScenarioStep } from './scenario.ts'
 
 type StepKeys<T> = T extends unknown
-  ? Exclude<keyof T, 'id' | 'expect' | 'target' | 'arguments' | 'operation' | 'parameters'>
+  ? Exclude<keyof T, 'id' | 'expect' | 'target' | 'variant' | 'arguments' | 'operation' | 'parameters'>
   : never
 
 // The scenario parser and authoring tools must agree on every supported step and assertion.

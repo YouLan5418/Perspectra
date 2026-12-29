@@ -55,6 +55,8 @@ export const capabilityDestinations = {
   ...sections,
   communication: '角色通讯录',
   autonomy: '角色自主机会',
+  reflection: '角色反思',
+  requirements: '插件依赖',
   rules: '变量与世界事件',
   tables: '遭遇与委托表',
   gameplay: 'RPG 玩法',

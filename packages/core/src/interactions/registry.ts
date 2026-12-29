@@ -1111,7 +1111,9 @@ export class FrozenInteractionWorld {
     integer(context.asOfWorldSeq, 0, Number.MAX_SAFE_INTEGER)
     text(context.characterId)
     validateResolutionAuthority(context.authority)
-    const host: InteractionHostContext = immutable({
+    // The complete input was copied, validated and deeply frozen above. Only this
+    // internal envelope is new. Calls to contributed plans still receive their own copy.
+    const host: InteractionHostContext = Object.freeze({
       address: context.address,
       manifestHash: context.manifestHash,
       asOfWorldSeq: context.asOfWorldSeq,

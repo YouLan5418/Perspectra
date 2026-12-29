@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch, onMounted } from 'vue'
+import { graphReferences } from '@perspectra/host/editor/activity-references'
 import { conditionLeaves, type Scalar } from '@perspectra/world-pack/editor-fields'
 import type { EditorGraphV2 } from '../../../host/src/editor/activity-graph.ts'
 import type { EditorProject } from '../../../host/src/editor/project.ts'
 import type { playActivity } from '../../../host/src/editor/export.ts'
-import { playablePath, phaseTitle } from './activity-flow-model.ts'
+import { playablePath, phaseTitle, type TrialOperation } from './activity-flow-model.ts'
 import { editorRequest } from './editor-api.ts'
 import { namedOptions } from './workbench-model.ts'
 import { scenarioFromTrial, outcomes, type TestReport } from './scenario-model.ts'
@@ -24,10 +25,7 @@ const scenes = ref<Record<string, string>>({}),
   take = ref<string[]>([])
 const result = ref<Preview>(),
   busy = ref(false)
-const leaves = computed(() => [
-  ...(props.graph.autoStart ? conditionLeaves(props.graph.autoStart.condition) : []),
-  ...props.graph.nodes.flatMap(n => (n.kind === 'stage' ? n.ports.flatMap(p => conditionLeaves(p.condition)) : [])),
-])
+const leaves = computed(() => graphReferences(props.graph).flatMap(row => conditionLeaves(row.condition)))
 const items = computed(() =>
   props.project.items.filter(i => leaves.value.some(c => c.kind === 'held' && c.ref === i.id)),
 )
@@ -43,7 +41,10 @@ const nextTitle = computed(() => {
 })
 const failure = ref('')
 const saved = ref('')
+const choosing = ref('')
+const selected = computed(() => result.value?.currentChecks.find(c => c.id === choosing.value && c.available))
 watch(result, () => {
+  choosing.value = ''
   saved.value = ''
 })
 async function saveTrial() {
@@ -83,7 +84,7 @@ watch(
 function settlement(s: Preview['settlement']) {
   return s ? [s.label + ' ' + (s.before ?? '未显示') + ' → ' + (s.after ?? '未显示')] : []
 }
-async function play(operations: string[] = []) {
+async function play(operations: TrialOperation[] = []) {
   if (busy.value) return
   failure.value = ''
   busy.value = true
@@ -109,7 +110,8 @@ async function play(operations: string[] = []) {
           ' → ' +
           phaseTitle(props.graph, step.phase) +
           ' / ' +
-          step.operation,
+          step.operation +
+          (step.target ? ' · ' + step.target : ''),
         ...step.lines.map(l => l.text),
         ...settlement((step as { settlement?: Preview['settlement'] }).settlement),
         ...(step.rejectReason ? ['拒绝 · ' + step.rejectReason] : []),
@@ -124,8 +126,15 @@ async function play(operations: string[] = []) {
     emit('busy', false)
   }
 }
-function step(id: string) {
-  if (result.value?.currentChecks.some(c => c.id === id && c.available)) void play([...playablePath(steps.value), id])
+function step(id: string, target?: string, variant?: string) {
+  const check = result.value?.currentChecks.find(c => c.id === id && c.available)
+  if (!check || busy.value) return
+  if (!target && check.targets && check.targets.length > 1) {
+    choosing.value = id
+    return
+  }
+  choosing.value = ''
+  void play([...playablePath(steps.value), target ? { id, target, ...(variant ? { variant } : {}) } : id])
 }
 onMounted(() => play())
 defineExpose({ step })
@@ -134,8 +143,15 @@ defineExpose({ step })
   <fieldset class="studio-inspector" :disabled="busy">
     <h3>路径推演 · {{ busy ? '运行中' : result ? phaseTitle(graph, result.phase) : '设置起点' }}</h3>
     <div class="line">
-      <button :disabled="!steps.length" @click="play(steps.slice(0, -1).map(s => s.operation))">单步回退</button>
+      <button :disabled="!steps.length" @click="play(playablePath(steps.slice(0, -1)))">单步回退</button>
       <button @click="play()">重置推演</button>
+    </div>
+    <div v-if="selected" aria-live="polite">
+      <h4>为「{{ selected.label }}」选择目标</h4>
+      <button v-for="t in selected.targets" :key="t.variant ?? t.id" @click="step(choosing, t.id, t.variant)">
+        {{ t.name }} · {{ t.id }}
+      </button>
+      <button @click="choosing = ''">取消选择</button>
     </div>
     <p v-if="result?.scene && !failure && !busy" class="trial-scene">
       <strong>{{ result.scene.locationName }}</strong> ·

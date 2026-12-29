@@ -18,8 +18,12 @@ import { SCRIPT_SOURCE_LIMIT } from '@perspectra/sdk/contracts'
 import { readActivityDefinition } from '../official-pack-metadata.ts'
 import { EditConflict, packPath, manifest, readProject } from './project.ts'
 import { parseRuleSource, type RuleDeclaration } from './adjudication.ts'
-import { editorKey } from './activity-graph.ts'
 import { assistantCapabilities } from './assistant-capabilities.ts'
+import { editorKey, generatedActivity } from './activity-graph.ts'
+import { acquireSourceLock, writeAtomic } from './source-files.ts'
+import { authoringPlugins } from '../authoring-installation.ts'
+import { validatePackCandidate } from '../pack-candidate.ts'
+import { LensSimulation } from '../simulation/simulation.ts'
 import { runEditorAgent } from './assistant.ts'
 
 export const rulingFolder = 'scripts/adjudications'
@@ -83,23 +87,54 @@ export function readHandActivity(source: string, key: unknown) {
     return { ...ref, source: code, operations: [], error: (e as Error).message }
   }
 }
-export function saveRulingScript(source: string, body: Record<string, unknown>) {
-  const root = realpathSync(source),
-    key = editorKey(body.key)
-  const hand = body.kind === 'activity' ? existingActivity(root, key) : undefined
-  const path = hand?.path ?? rulePath(key)
+async function saveHandActivity(root: string, body: Record<string, unknown>, signal?: AbortSignal) {
+  const { source, base } = body
+  if (typeof source !== 'string' || typeof base !== 'string') throw new TypeError('填写活动源码与上次读取的 base')
+  signal?.throwIfAborted()
+  const release = acquireSourceLock(root)
+  try {
+    const ref = existingActivity(root, body.key)
+    const { key, path } = ref
+    const current = readFileSync(packPath(root, path), 'utf8')
+    if (current !== base && current !== source) throw new EditConflict(path, base, current, source)
+    const operations = inspectActivity(ref, source)
+    if (current !== source) {
+      if (generatedActivity(source)) throw new TypeError('手写活动不能通过保存脚本转换为托管图')
+      if (ref.enabled) {
+        const candidate = await validatePackCandidate(root, authoringPlugins(), () => [{ file: path, text: source }], {
+          key,
+          async inspectValidated(stage) {
+            signal?.throwIfAborted()
+            const sim = await LensSimulation.open(stage)
+            await sim.close()
+          },
+        })
+        signal?.throwIfAborted()
+        candidate.verifySource()
+      }
+      const latest = readFileSync(packPath(root, path), 'utf8')
+      if (latest !== current) throw new EditConflict(path, base, latest, source)
+      writeAtomic(root, path, source)
+    }
+    return { key, path, operations, source }
+  } finally {
+    release()
+  }
+}
+export function saveRulingScript(source: string, body: Record<string, unknown>, signal?: AbortSignal) {
+  const root = realpathSync(source)
+  if (body.kind === 'activity') return saveHandActivity(root, body, signal)
+  const key = editorKey(body.key)
+  const path = rulePath(key)
   if (typeof body.source !== 'string' || (body.base !== null && typeof body.base !== 'string'))
     throw new TypeError('填写脚本源码与上次读取的 base')
-  const info = hand
-    ? { operations: inspectActivity(hand, body.source) }
-    : { declaration: parseRuleSource(key, body.source).declaration }
+  const info = { declaration: parseRuleSource(key, body.source).declaration }
   const target = packPath(root, path),
     lock = packPath(root, '.perspectra-editor-save.lock')
-  if (!hand) mkdirSync(packPath(root, rulingFolder), { recursive: true })
+  mkdirSync(packPath(root, rulingFolder), { recursive: true })
   const temp = packPath(root, path + '.' + randomUUID() + '.tmp')
   const fd = openSync(lock, 'wx')
   try {
-    if (hand) existingActivity(root, key)
     const current = existsSync(target) ? readFileSync(target, 'utf8') : null
     if (current !== body.base && current !== body.source) throw new EditConflict(path, body.base, current, body.source)
     if (current !== body.source) {

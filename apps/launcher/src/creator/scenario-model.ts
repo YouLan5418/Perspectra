@@ -1,5 +1,7 @@
+import type { TrialInput } from './activity-flow-model.ts'
 import type { LensScenario, LensScenarioStep, LensScenarioExpect } from '../../../host/src/simulation/scenario.ts'
 import type { Scalar } from '@perspectra/world-pack/editor-fields'
+import type { EditorGraph, EditorGraphV2 } from '../../../host/src/editor/activity-graph.ts'
 import type { runTests, testsBook } from '../../../host/src/editor/tests.ts'
 
 export type TestBook = Awaited<ReturnType<typeof testsBook>>
@@ -32,16 +34,16 @@ export function patchAssertion(source: LensScenario, index: number, key: keyof L
 }
 
 interface TrialRecord {
-  graph: { key: string; title: string }
+  graph: { key: string; title: string; nodes?: EditorGraphV2['nodes']; choices?: EditorGraph['choices'] }
   scenes: Record<string, string>
   startedOnTake?: boolean
-  steps: readonly {
+  steps: readonly (TrialInput & {
     operation: string
     error?: string
     rejectReason?: string
     rejectionCode?: string
     nextActivity?: string
-  }[]
+  })[]
 }
 export function scenarioFromTrial(
   trial: TrialRecord,
@@ -59,7 +61,9 @@ export function scenarioFromTrial(
     },
   }))
   if (!trial.startedOnTake) steps.push({ id: 'start', activity, operation: 'start', expect: { started: activity } })
+  const ports = trial.graph.nodes?.flatMap(n => (n.kind === 'stage' ? n.ports : [])) ?? trial.graph.choices
   for (const [i, s] of trial.steps.entries()) {
+    const binding = ports?.find(p => p.id === s.operation)?.operation
     const rejected = !!(s.rejectReason || s.rejectionCode)
     const expect: LensScenarioExpect = s.error
       ? { error: s.error }
@@ -67,10 +71,19 @@ export function scenarioFromTrial(
           ...(s.nextActivity ? { started: s.nextActivity } : {}),
           resolution: {
             status: rejected ? 'rejected' : 'accepted',
+            ...(binding ? { operation: binding.id } : {}),
             ...(s.rejectionCode ? { code: s.rejectionCode } : {}),
           },
         }
-    steps.push({ id: 'operation-' + (i + 1), activity, operation: s.operation, expect })
+    const action = binding
+      ? {
+          interact: binding.id,
+          ...(s.target ? { target: s.target } : {}),
+          ...(s.variant ? { variant: s.variant } : {}),
+          ...(s.arguments ? { arguments: s.arguments } : {}),
+        }
+      : { activity, operation: s.operation }
+    steps.push({ id: 'operation-' + (i + 1), ...action, expect })
     if (s.error || rejected) break
   }
   return {

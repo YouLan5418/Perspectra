@@ -1,55 +1,42 @@
-import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import {
   acceptsVariableValue,
   conditionLeaves,
   parseWorldVariable,
+  type WorldVariable,
   variableKey,
   type ChoiceCondition,
   type Scalar,
   type WorldVariableDefinition,
 } from '@perspectra/world-pack/editor-fields'
-import { allowsCondition, interactionEffects, definitionOf, audiences, destinations } from './flow-definitions.ts'
-import { graphReferences, readCondition } from './activity-graph.ts'
-import { manifest, packPath, type EditorProject } from './project.ts'
-import { worldRecords } from './world-records.ts'
+import type { OperationAvailability, OperationToolProjection } from '@perspectra/sdk'
+import { stateId, type StateReference } from '@perspectra/sdk/contracts'
+import { parseStateReferences } from '../gameplay/state-bindings.ts'
+import { operationOptions } from '../gameplay/operation-descriptor.ts'
+import { interactionEffects, definitionOf, audiences, destinations } from './flow-definitions.ts'
+import { readCondition } from './activity-graph.ts'
+import { interactionStateUses, recordInteractionAccess } from '../managed/state-uses.ts'
+export { interactionStateUses } from '../managed/state-uses.ts'
+import {
+  type Effect,
+  type Interaction,
+  type TravelLock,
+  type InteractionsDraft,
+  type Bindings,
+  renderInteractionSource,
+  readInteractionSource,
+  responders,
+  interactionModuleId,
+  gameplayFile,
+} from '../managed/interactions.ts'
+export { type InteractionsDraft, responders, interactionModuleId, gameplayFile } from '../managed/interactions.ts'
+import { manifest, packPath } from '../pack-source.ts'
+import type { EditorProject } from './project.ts'
 import { writeAtomic } from './source-files.ts'
-import { tableReferences } from './encounter-tables.ts'
-import { ruleSources } from './rule-source.ts'
+import { worldValues, checkInitialValues, type WorldValueCheck } from './world-values.ts'
 
 export const interactionsFile = 'creator-interactions.json'
-export const gameplayFile = 'scripts/gameplay.cjs'
-const header = '// Perspectra generated gameplay v1\nconst plan = '
-type Effect =
-  | { kind: 'set-world-var'; ref: string; value: Scalar }
-  | { kind: 'emit-observation'; audience: 'self' | 'scene'; text: string }
-  | { kind: 'transfer-item'; entityId: string; to: 'self' | 'target' | 'ground' }
-interface Interaction {
-  id: string
-  label: string
-  group?: string
-  targetKind: 'self' | 'scene-character'
-  allowNpc: boolean
-  npcHint?: string
-  when: ChoiceCondition
-  effects: Effect[]
-  responders: 'scene' | 'none' | string[]
-}
-interface TravelLock {
-  id: string
-  fromLocationId?: string
-  toLocationId: string
-  condition: ChoiceCondition
-  rejectMessage: string
-  showBlocked?: boolean
-}
-export interface InteractionsDraft {
-  version: 1
-  variables?: WorldVariableDefinition[]
-  interactions: Interaction[]
-  travelLocks: TravelLock[]
-}
 function fields(value: unknown, keys: string[]) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(k => !keys.includes(k)))
     throw new TypeError('交互草稿含无效字段')
@@ -59,17 +46,19 @@ function text(value: unknown, max = 200) {
   if (typeof value !== 'string' || !value.trim() || value.length > max) throw new TypeError('交互文本或引用无效')
   return value
 }
-function condition(value: unknown, context: 'interaction' | 'travelLock') {
-  const c = readCondition(value)
-  for (const p of conditionLeaves(c)) {
-    if (!allowsCondition(p.kind, context)) throw new TypeError('日常交互无法读取队伍或活动局部变量')
-    if (
-      p.kind === 'world' &&
-      !acceptsVariableValue({ type: typeof p.value as WorldVariableDefinition['type'] }, p.value)
-    )
-      throw new TypeError('公共变量条件值无效')
-  }
-  return c
+export function validateInteractionReference(
+  definition: WorldVariable | undefined,
+  key: string,
+  value: Scalar,
+  access: 'read' | 'propose',
+  check: WorldValueCheck,
+): asserts definition is WorldVariable {
+  const id = stateId({ scope: 'world', key })
+  if (!definition || definition.key !== key) throw new TypeError('未声明的交互公共变量：' + id)
+  if (!definition.readable) throw new TypeError('日常交互不能读取隐藏状态：' + id)
+  if (access === 'propose' && (!definition.editable || !definition.writable || definition.activities))
+    throw new TypeError('日常交互未获该状态的变更权限：' + id)
+  check(definition, value, '日常交互 › ' + id)
 }
 function effect(raw: unknown): Effect {
   const declaration = definitionOf(interactionEffects, (raw as { kind?: unknown } | null)?.kind)
@@ -111,11 +100,14 @@ export function parseInteractionsDraft(value: unknown): InteractionsDraft {
     return id
   }
   const variables = d.variables?.map(raw =>
-    parseWorldVariable(fields(raw, ['key', 'label', 'type', 'initial', 'alwaysKnown', 'options'])),
+    parseWorldVariable(
+      fields(raw, ['key', 'label', 'type', 'initial', 'alwaysKnown', 'options', 'bar', 'playerTruth']),
+    ),
   )
   if (
     variables &&
-    (new Set(variables.map(v => v.key)).size !== variables.length || variables.some(v => v.alwaysKnown === false))
+    (new Set(variables.map(v => v.key)).size !== variables.length ||
+      variables.some(v => v.alwaysKnown === false || v.bar || v.playerTruth))
   )
     throw new TypeError('日常交互只支持唯一且公开的变量')
   const interactions = d.interactions.map((raw): Interaction => {
@@ -125,6 +117,8 @@ export function parseInteractionsDraft(value: unknown): InteractionsDraft {
       'group',
       'targetKind',
       'allowNpc',
+      'availability',
+      'tool',
       'npcHint',
       'when',
       'effects',
@@ -149,14 +143,27 @@ export function parseInteractionsDraft(value: unknown): InteractionsDraft {
       if (writes.has(key)) throw new TypeError('同一交互不能重复写入：' + key)
       writes.add(key)
     }
+    const operationId = id(a.id, true)
+    // Check the closed draft shape here. The operation descriptor validates and normalizes values.
+    const { availability, tool } = operationOptions({
+      id: operationId,
+      ...(a.availability === undefined
+        ? {}
+        : { availability: fields(a.availability, ['scope', 'access']) as unknown as OperationAvailability }),
+      ...(a.tool === undefined
+        ? {}
+        : { tool: fields(a.tool, ['presentation', 'name', 'description']) as unknown as OperationToolProjection }),
+    })
     return {
-      id: id(a.id, true),
+      id: operationId,
       label: text(a.label, 80),
       ...(a.group === undefined ? {} : { group: text(a.group, 80) }),
       targetKind: a.targetKind,
       allowNpc: a.allowNpc,
+      ...(a.availability === undefined ? {} : { availability }),
+      ...(tool ? { tool } : {}),
       ...(a.npcHint === undefined ? {} : { npcHint: text(a.npcHint, 2000) }),
-      when: condition(a.when, 'interaction'),
+      when: readCondition(a.when, 'interaction'),
       effects,
       responders: Array.isArray(r) ? r.map(v => text(v)) : r,
     }
@@ -168,48 +175,31 @@ export function parseInteractionsDraft(value: unknown): InteractionsDraft {
       id: id(l.id, false),
       ...(l.fromLocationId === undefined ? {} : { fromLocationId: text(l.fromLocationId) }),
       toLocationId: text(l.toLocationId),
-      condition: condition(l.condition, 'travelLock'),
+      condition: readCondition(l.condition, 'travelLock'),
       rejectMessage: text(l.rejectMessage, 2000),
       ...(l.showBlocked === undefined ? {} : { showBlocked: l.showBlocked }),
     }
   })
   return { version: 1, ...(variables ? { variables } : {}), interactions, travelLocks }
 }
-interface Bindings {
-  playerId: string
-  characters: string[]
-}
 export function compileInteractionsScript(
   input: InteractionsDraft,
   bindings: Bindings = { playerId: 'character:player', characters: [] },
 ) {
   const draft = parseInteractionsDraft(input)
-  const plan = { draft, playerId: text(bindings.playerId), characters: bindings.characters.map(id => text(id)) }
-  const body = header + JSON.stringify(plan) + '\n' + gameplayCode
-  const source = body + '// sha256 ' + createHash('sha256').update(body).digest('hex') + '\n'
-  if (Buffer.byteLength(source) > 1024 * 1024) throw new TypeError('玩法脚本超过 1 MiB')
-  return source
+  const stateReferences =
+    bindings.stateReferences === undefined ? [] : parseStateReferences(interactionModuleId, bindings.stateReferences)
+  return renderInteractionSource(draft, {
+    playerId: text(bindings.playerId),
+    characters: bindings.characters.map(id => text(id)),
+    stateReferences,
+  })
 }
 function generatedPlan(source: string) {
-  const normalized = source.replaceAll('\r\n', '\n')
-  if (!normalized.startsWith(header)) return
-  try {
-    const plan = JSON.parse(normalized.slice(header.length).split('\n', 1)[0]!)
-    if (compileInteractionsScript(plan.draft, plan) === normalized)
-      return plan as Bindings & { draft: InteractionsDraft }
-  } catch {
-    /* A damaged or changed signature is author-owned. */
-  }
+  return readInteractionSource(source, compileInteractionsScript)
 }
 export function isGeneratedGameplayScript(source: string) {
   return !!generatedPlan(source)
-}
-export function responders(draft: InteractionsDraft) {
-  return Object.fromEntries(
-    draft.interactions
-      .filter(a => a.responders !== 'scene')
-      .map(a => [a.id, Array.isArray(a.responders) ? a.responders : []]),
-  )
 }
 export function interactionSource(root: string) {
   const declaration = manifest(root).scripts?.gameplay
@@ -224,12 +214,55 @@ export function interactionSource(root: string) {
       !isDeepStrictEqual(declaration.responders ?? {}, responders(generated.draft)))
   const mode = custom || (source !== null && !generated) ? ('handwritten' as const) : ('managed' as const)
   const path = packPath(root, interactionsFile)
-  const draft = existsSync(path)
+  const explicit = existsSync(path)
+  const draft = explicit
     ? parseInteractionsDraft(JSON.parse(readFileSync(path, 'utf8')))
     : mode === 'managed'
       ? generated?.draft
       : undefined
-  return { mode, source, draft, generated }
+  // A signed asset can be opened even when the manifest has no gameplay entry.
+  // Only a declaration or a saved draft should claim state and enroll an operation.
+  return { mode, source, draft, generated, activeDraft: declaration || explicit ? draft : undefined }
+}
+
+export function assertDistinctStateOwners(draft: InteractionsDraft, world: { has(key: string): boolean }) {
+  for (const { key } of draft.variables ?? [])
+    if (world.has(key))
+      throw new TypeError('公共变量定义重复：world.' + key + '（世界规则、日常交互）。请保留一处定义。')
+}
+
+export function interactionStatePlan(
+  root: string,
+  draft: InteractionsDraft,
+  definitions: readonly WorldVariable[],
+  check = worldValues(root, definitions),
+) {
+  // Explicit v1 declarations still belong to their gameplay module. A reference to a rule
+  // never copies its initializer into this module, even when it is also an effect target.
+  const variables = new Map(draft.variables?.map(v => [v.key, v]))
+  const world = new Map(definitions.map(v => [v.key, v]))
+  const imports = new Map<string, StateReference>()
+  assertDistinctStateOwners(draft, world)
+  const owned = draft.variables ?? []
+  const checkOwn = worldValues(root, owned)
+  checkInitialValues(owned, checkOwn)
+  function variable(key: string, value: Scalar, access: 'read' | 'propose', source: string) {
+    const own = variables.get(key)
+    if (own) {
+      checkOwn(own, value, source + ' › world.' + key)
+      return
+    }
+    const definition = world.get(key)
+    try {
+      validateInteractionReference(definition, key, value, access, check)
+    } catch (cause) {
+      throw new TypeError([source, (cause as Error).message].join(' › '), { cause })
+    }
+    recordInteractionAccess(imports, key, definition.type, access)
+  }
+
+  for (const use of interactionStateUses(draft)) variable(use.key, use.value, use.access, use.id + ' › ' + use.path)
+  return { variables, stateReferences: parseStateReferences(interactionModuleId, [...imports.values()]) }
 }
 
 export function materializeInteractions(
@@ -238,38 +271,22 @@ export function materializeInteractions(
   raw: { scripts?: unknown },
   assets: Set<string>,
   project: EditorProject,
+  check: WorldValueCheck,
   override?: InteractionsDraft,
 ) {
   const current = interactionSource(root)
-  const draft = override ?? current.draft
-  if (!draft) return new Set<string>()
+  const draft = override ?? current.activeDraft
+  if (!draft) return { owned: new Set<string>(), stateReferences: undefined }
   if (current.mode === 'handwritten')
     throw new TypeError('日常交互存在手写脚本或手改配置，已保留原件，请先处理草稿冲突')
-  const { records } = worldRecords(root)
-  const playerId = records.find(r => r.kind === 'slot')?.values.characterId
+  const playerId = project.playerId
   if (typeof playerId !== 'string' || !playerId) throw new TypeError('日常交互需要玩家槽')
   const characters = project.characters.map(c => c.id)
   function requireRef(kind: 'locations' | 'items' | 'characters', id: string) {
     if (!project[kind].some(r => r.id === id)) throw new TypeError('交互引用不存在：' + id)
   }
-  const variables = new Map(draft.variables?.map(v => [v.key, v]))
-  const claimed = new Set<string>()
-  function variable(key: string, value: Scalar) {
-    const def = project.rules.variables.find(v => v.key === key)
-    if (def) {
-      if (!def.editable || !def.readable || !def.writable) throw new TypeError('交互不能接管手写或隐藏状态：' + key)
-      const managed = parseWorldVariable(def)
-      if (variables.has(key) && !isDeepStrictEqual(variables.get(key), managed))
-        throw new TypeError('公共变量定义冲突：' + key)
-      variables.set(key, managed)
-      claimed.add(key)
-    }
-    const v = variables.get(key)
-    if (!v || !acceptsVariableValue(v, value)) throw new TypeError('未声明的交互公共变量或值类型无效：' + key)
-  }
   function validate(c: ChoiceCondition) {
     for (const p of conditionLeaves(c)) {
-      if (p.kind === 'world') variable(p.ref, p.value)
       if (p.kind === 'location') requireRef('locations', p.ref)
       if (p.kind === 'held') requireRef('items', p.ref)
       if (p.kind === 'present') requireRef('characters', p.ref)
@@ -277,123 +294,23 @@ export function materializeInteractions(
   }
   for (const a of draft.interactions) {
     validate(a.when)
-    for (const e of a.effects) {
-      if (e.kind === 'set-world-var') variable(e.ref, e.value)
-      if (e.kind === 'transfer-item') requireRef('items', e.entityId)
-    }
+    for (const e of a.effects) if (e.kind === 'transfer-item') requireRef('items', e.entityId)
   }
   for (const l of draft.travelLocks) {
     validate(l.condition)
     requireRef('locations', l.toLocationId)
     if (l.fromLocationId) requireRef('locations', l.fromLocationId)
   }
-  const grants = claimed.size ? ruleSources(root).eventBook.grants : undefined
-  for (const key of variables.keys()) {
-    if (!claimed.has(key) && project.rules.variables.some(v => v.key === key))
-      throw new TypeError('公共变量定义重复：' + key)
-    if (
-      grants?.some(g => g.effect?.key === key) ||
-      tableReferences(root, 'world', key).length ||
-      project.rules.events.some(
-        e => e.set.key === key || e.when?.crossesPackTime.dayKey === key || e.when?.crossesPackTime.slotKey === key,
-      ) ||
-      project.graphs.some(g =>
-        graphReferences(g).some(c =>
-          [...conditionLeaves(c.condition), c.effect, c.ruling?.target].some(p => p?.kind === 'world' && p.ref === key),
-        ),
-      )
-    )
-      throw new TypeError('活动、候选表或事件已使用该变量，无法交由独立玩法模块管理：' + key)
-  }
-  const output = compileInteractionsScript({ ...draft, variables: [...variables.values()] }, { playerId, characters })
+  const { variables, stateReferences } = interactionStatePlan(root, draft, project.rules.variables, check)
+  const output = compileInteractionsScript(
+    { ...draft, variables: [...variables.values()] },
+    { playerId, characters, stateReferences },
+  )
+  const result = { owned: new Set(variables.keys()), stateReferences }
+  if (raw.scripts && assets.has(gameplayFile) && current.source?.replaceAll('\r\n', '\n') === output) return result
   writeAtomic(target, gameplayFile, output)
   raw.scripts = { gameplay: { entry: gameplayFile, responders: responders(draft) } }
   assets.add(gameplayFile)
   // Reserve draft-owned keys too, so generated activity status never shadows gameplay state.
-  return new Set(variables.keys())
+  return result
 }
-
-// offer receives no physical view. Restrictions filter fixed targets and inventory against the
-// authorized prefix, then resolve checks them again before proposing any changes.
-const gameplayCode = `const {interactions,travelLocks,variables=[]}=plan.draft
-const empty=()=>({type:'object',properties:{},additionalProperties:false})
-function matches(c,input){
-  const {state,actorId,world}=input
-  if(c.kind==='all')return c.conditions.every(p=>matches(p,input))
-  if(c.kind==='any')return c.conditions.some(p=>matches(p,input))
-  if(c.kind==='always')return true
-  if(c.kind==='world')return Object.hasOwn(state,c.ref) && state[c.ref]===c.value
-  if(c.kind==='location')return typeof world.locationId==='string' && (world.locationId===c.ref)!==!!c.negate
-  if(c.kind==='alone')return world.characterIds.every(id=>id===actorId)
-  if(c.kind==='present')return (c.ref===actorId||world.characterIds.includes(c.ref))!==!!c.negate
-  return world.items.current.some(i=>i.entityId===c.ref && i.holderId===actorId)
-}
-function blocked(a,input){
-  const {actorId,parameters,world}=input
-  if((!a.allowNpc && actorId!==plan.playerId) || !matches(a.when,input) ||
-     (a.targetKind==='scene-character' && (parameters.recipientId===actorId || !world.characterIds.includes(parameters.recipientId))))
-    return {code:'INTERACTION_UNAVAILABLE',message:'当前无法进行这项交互。'}
-  for(const e of a.effects)if(e.kind==='transfer-item'){
-    const item=world.items.current.find(i=>i.entityId===e.entityId)
-    if(!item || (e.to==='self' ? item.holderId!==null || item.locationId!==world.locationId : item.holderId!==actorId))
-      return {code:'ITEM_UNAVAILABLE',message:'无法转移这件物品。'}
-  }
-}
-function operation(a){
-  const self=a.targetKind==='self'
-  return {
-    id:a.id,argumentSchema:self?empty():{...empty(),properties:{recipientId:{type:'string'}},required:['recipientId']},
-    resultSchema:empty(),
-    ui:{label:a.label,group:a.group??'日常互动',targetKind:a.targetKind},
-    ...(a.allowNpc?{npc:{whenToUse:a.npcHint??a.label,formatResult:()=>a.label}}:{}),
-    offer({actorId}){
-      if(!a.allowNpc && actorId!==plan.playerId)return []
-      return (self?[actorId]:plan.characters.filter(id=>id!==actorId)).map(targetId=>({
-        id:a.id,label:a.label,targetId,parameters:self?{}:{recipientId:targetId}
-      }))
-    },
-    resolve(input){
-      const rejection=blocked(a,input)
-      if(rejection)return {status:'rejected',rejection}
-      const {actorId,world,targetId}=input
-      const effects=[],changes=[]
-      function event(eventType,data){effects.push({kind:'event',event:{eventType,eventVersion:1,data}})}
-      for(const e of a.effects){
-        if(e.kind==='set-world-var')changes.push({holderId:null,key:e.ref,value:e.value})
-        if(e.kind==='emit-observation'){
-          const audience=e.audience==='scene'?new Set([actorId,...world.characterIds]):[actorId]
-          for(const observerId of audience)event('observation.upsert',{value:{observerId,content:{resultDescription:e.text}}})
-        }
-        if(e.kind==='transfer-item'){
-          const item=world.items.current.find(i=>i.entityId===e.entityId)
-          event('entity.transferred',{entityId:e.entityId,characterId:actorId,interactionId:a.id,
-            fromHolderId:item.holderId,fromLocationId:item.locationId,
-            toHolderId:e.to==='ground'?null:e.to==='self'?actorId:targetId,
-            toLocationId:e.to==='ground'?world.locationId:null})
-        }
-      }
-      if(changes.length)effects.push({kind:'status',changes,reveals:[]})
-      return {status:'accepted',outcome:{},effects}
-    }
-  }
-}
-module.exports={
-  id:'pack-interactions',version:'1',dataVersion:1,requiredServices:[],configSchema:empty(),
-  states:variables.map(v=>({key:v.key,label:v.label,type:v.type,owner:'public',alwaysKnown:true,
-    ...(v.options?{schema:{type:'string',enum:v.options}}:{})})),
-  initializeState({characterIds}){
-    return {public:Object.fromEntries(variables.map(v=>[v.key,v.initial])),characters:Object.fromEntries(characterIds.map(id=>[id,{}]))}
-  },
-  operations:interactions.map(operation),
-  restrictions:[
-    ...interactions.map((a,i)=>({id:'daily:condition-'+i,operations:[a.id],check:input=>blocked(a,input)})),
-    ...travelLocks.map(l=>({
-      id:l.id,operations:['move'],showBlocked:l.showBlocked??true,
-      check(input){
-        if(input.parameters.locationId!==l.toLocationId || (l.fromLocationId && input.world.locationId!==l.fromLocationId))return
-        if(!matches(l.condition,input))return {code:'TRAVEL_LOCKED',message:l.rejectMessage}
-      }
-    }))
-  ]
-}
-`

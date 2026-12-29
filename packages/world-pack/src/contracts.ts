@@ -130,7 +130,18 @@ export interface WorldPackPluginRequirement extends WorldJsonObject {
   readonly optional?: boolean
 }
 
+type OperationGrantRule = {
+  readonly allow?: readonly string[]
+  readonly deny?: readonly string[]
+}
+
 export interface WorldPackComposition extends WorldJsonObject {
+  /** Static actor grants name operations only. They do not select plugins, services, or interaction targets. */
+  readonly operationGrants?: {
+    readonly default?: OperationGrantRule
+    readonly groups?: Readonly<Record<string, OperationGrantRule & { readonly members: readonly string[] }>>
+    readonly characters?: Readonly<Record<string, OperationGrantRule>>
+  }
   /** Omitted means no gameplay plugin; filenames never enable a plugin. Versions, when supplied, are exact. */
   readonly plugins?: { readonly [id: string]: { readonly version?: string; readonly config?: string } }
   /** Hard provider identity requirements. Ordinary packs omit this and use player/host choices. */

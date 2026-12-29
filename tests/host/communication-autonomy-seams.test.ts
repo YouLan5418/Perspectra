@@ -950,6 +950,27 @@ it('enforces autonomous locations and effect bounds even when a native permissio
   }
 })
 
+it('projects initialized status when a wakeup provider opens before the first refresh', async () => {
+  let first: WorldJsonObject | undefined
+  await start(
+    {
+      wakeups: [
+        {
+          id: 'read-initial-status',
+          version: '1.0.0',
+          async open(world, signal) {
+            const context: WorldJsonObject = { character: { characterId: world.cast.playerId } }
+            first = (await world.contextSources!.status({ context }, signal)).context
+            return { nominate: () => [] }
+          },
+        },
+      ],
+    },
+    countingCyclePack(),
+  )
+  expect(first?.knownStatus).toContainEqual(expect.objectContaining({ key: 'counter', value: 0, current: true }))
+})
+
 it('opens additive Cordis wakeup sources via ctx.scheduler.registerWakeup and isolates faulty sources', async () => {
   const path = join(fresh(), 'wakeups.mjs')
   writeFileSync(

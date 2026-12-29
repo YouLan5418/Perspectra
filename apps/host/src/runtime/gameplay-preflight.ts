@@ -110,7 +110,7 @@ export async function preflightGameplay(
   })
   try {
     for (const definition of content.gameplay) runtime.register(definition, content.configs.get(definition) ?? {})
-    await runtime.initialize()
+    await runtime.preflightRecovery()
   } finally {
     runtime.close()
     engine.close()

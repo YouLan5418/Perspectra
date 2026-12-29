@@ -1,5 +1,6 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { readOperationBindings, type SavedOperationBinding } from './operation-binding-recovery.ts'
 
 export interface SavedPluginDataState {
   readonly key: string
@@ -23,6 +24,8 @@ export interface SavedPluginDataRecord {
 }
 
 export interface PluginSetRecord {
+  /** References shared by scripted and generated activities. Older saves omitted the entire field. */
+  readonly operationBindings?: readonly SavedOperationBinding[]
   readonly seams: Readonly<Record<string, readonly { readonly id: string; readonly version: string }[]>>
   /** 每个生效玩法内容插件的持久数据兼容记录，替代旧版锁死源码文本的 generatedContent。 */
   readonly gameplayData?: Readonly<Record<string, SavedPluginDataRecord>>
@@ -136,7 +139,9 @@ export function readPluginSet(directory: string): PluginSetRecord | undefined {
     for (const entries of Object.values(value.seams))
       if (!Array.isArray(entries) || entries.some(entry => typeof entry?.id !== 'string'))
         throw new TypeError('invalid seam entries')
-    return value
+    return value.operationBindings === undefined
+      ? value
+      : { ...value, operationBindings: readOperationBindings(value.operationBindings) }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
     throw new Error('存档的 plugin-set.json 插件数据兼容记录损坏，无法安全读档。', { cause: error })

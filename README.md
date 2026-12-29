@@ -100,9 +100,17 @@ corepack pnpm@11.7.0 experience:web `
 
 ## 创作自己的世界
 
-创作者用 **World Pack v5** 定义角色、地点、初始认知、规则、活动和舞台。打开 Launcher 的「创作工作台」可以新建或打开作品，也可以点「编辑世界包」直接编辑当前包。按 `Ctrl+K` 找对象，在地图上安排角色，推演活动路径并保存成测试用例。离线试玩无需模型连接，模型试玩使用宿主配置的真实模型。命令行入口为 `corepack pnpm@11.7.0 worldpack editor serve`。
+创作者用 **World Pack v5** 定义角色、地点、初始认知、规则、活动和舞台。打开 Launcher 的「创作工作台」可以新建或打开作品，也可以点「编辑世界包」直接编辑当前包。按 `Ctrl+K` 找对象，在地图上安排角色，为活动指定参与者与结果受众，推演路径并保存成测试用例。离线试玩无需模型连接，模型试玩使用宿主配置的真实模型。命令行入口为 `corepack pnpm@11.7.0 worldpack editor serve`。
 
 打开「规则与玩法 → [工程能力](docs/current/guides/world-workbench.md#查询工程能力)」，可以按来源查找活动、操作和状态，查看版本和直接依赖，并跳转到对应配置页。命令行用 `worldpack editor capabilities <源包目录>` 查询同一份目录。运行时仍需按角色和世界状态裁定操作。
+
+插件开发者可以给现有声明添加[状态引用、字段提示和测试参数](docs/current/guides/registry-authoring.md)。工作台可据此提供配置表单和操作候选，作者可以用同一份声明做命令行复验。
+
+让校庆开幕牌同时影响摊位选择、普通操作和角色自主机会。用[共享状态与校庆样例](docs/current/guides/shared-state.md)检查哪些角色知道变化、改名会影响哪些规则。
+
+在「日常交互」定义一次搜查，在角色页给澄授权，再让勘查簿记录活动中的成功次数。参见[统一操作与可运行样例](docs/current/guides/unified-operations.md)。
+
+用[工作台能力表](docs/current/guides/creator-editor-coverage.md)区分表单、源码和运行时能力。升级后用旧稿保存、重开并导出，核对未编辑的文件和真实回合。开发检出可用 `corepack pnpm@11.7.0 test:creator-coverage` 复查登记与历史作品。
 
 「工程能力」里的[核对报告](docs/current/guides/world-workbench.md#核对覆盖和升级兼容性)会列出漏登记的能力。用 `worldpack catalog coverage` 核对引擎内置声明，升级前后可保存目录快照并比较。运行中的世界可从创作者检查器查看实际装配与玩家候选。
 
@@ -131,7 +139,7 @@ corepack pnpm@11.7.0 worldpack preset validate 'D:\我的游戏\model-preset.jso
 
 > `worldpack test` 仅验证编译与静态适配（`assertionsExecuted: 0`），通过后仍需在 Launcher 中新建实例并用真实模型试玩验收。
 
-参考：[整包创作工作台](docs/current/guides/world-workbench.md) · [活动编辑器](docs/current/guides/activity-editor.md) · [World Pack v5 创作指南](docs/current/guides/world-pack-authoring.md) · [活动与状态](docs/current/guides/activity-and-variables.md) · [剧情节奏](docs/current/guides/story-pacing.md) · [自定义前端](docs/current/guides/web-ui.md) · [插件接口](docs/current/guides/plugin-seams.md)
+参考：[整包创作工作台](docs/current/guides/world-workbench.md) · [编辑器能力与边界](docs/current/guides/creator-editor-coverage.md) · [活动编辑器](docs/current/guides/activity-editor.md) · [World Pack v5 创作指南](docs/current/guides/world-pack-authoring.md) · [活动与状态](docs/current/guides/activity-and-variables.md) · [剧情节奏](docs/current/guides/story-pacing.md) · [自定义前端](docs/current/guides/web-ui.md) · [插件接口](docs/current/guides/plugin-seams.md)
 
 ## 开发、文档与反馈
 

@@ -157,7 +157,7 @@ export function actionText(action: HostAction): string {
     action.actionType === 'interact' &&
     typeof id === 'string' &&
     id.startsWith('status:') &&
-    !(typeof action.parameters.bindingId === 'string' && action.parameters.bindingId.startsWith('statusctx:'))
+    action.parameters.bindingId === 'status'
   ) {
     const target = action.parameters.targetRef as WorldJsonObject | undefined
     const item = target?.kind === 'entity' ? '@' + String(target.id) : ''

@@ -44,6 +44,7 @@ import {
   observeTurnInput,
   turnTranscript,
 } from './turn-proposal.ts'
+import { toolEvidence, type ToolEvidence } from './tool-evidence.ts'
 import { attentionGrants, intentCall, type ChatCall, type ChatMessage } from './wire.ts'
 
 /** What one call did, for a caller that shows or budgets its own provider traffic. Never content. */
@@ -468,6 +469,7 @@ function payloadOf(
       return nativeProposal(
         calls.map(call => ({ id: call.id, name: call.name, arguments: toolArguments(call) })),
         prepared.tools ?? [],
+        prepared.turnToolPlan,
       )
     const text = message.content
       .map(block => (block.type === 'text' ? block.text : ''))
@@ -912,6 +914,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
         : undefined
     const exchange: Exchange = protocol === 'google' ? {} : { httpAttempts: 0 }
     let inspectionId: number | undefined
+    let evidence: ToolEvidence | undefined
     let assembled: AssistantMessage | undefined
     const started = performance.now()
     const elapsed = () => Math.round(performance.now() - started)
@@ -1008,6 +1011,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
               modelId,
               inputTokens,
             )
+          evidence = decision && inspectionId !== undefined ? toolEvidence(protocol, wire.tools, prepared) : undefined
           return payload
         },
       }
@@ -1048,10 +1052,17 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
       const payload = payloadOf(message, toolName, prepared, requireNative)
       transcript?.append(message)
       const usage = sdkUsage(message, exchange)
-      options.inspector?.finish(inspectionId, 'ok', elapsed(), inspected(message, !!transcript), {
-        httpStatus: exchange.httpStatus ?? 200,
-        ...(usage ? { usage } : {}),
-      })
+      options.inspector?.finish(
+        inspectionId,
+        'ok',
+        elapsed(),
+        inspected(message, !!transcript),
+        {
+          httpStatus: exchange.httpStatus ?? 200,
+          ...(usage ? { usage } : {}),
+        },
+        evidence,
+      )
       options.onCall?.({
         ...(exchange.httpAttempts === undefined ? {} : { httpAttempts: exchange.httpAttempts }),
         ...(segments ? { segments } : {}),

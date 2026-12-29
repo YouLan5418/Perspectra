@@ -28,6 +28,42 @@ it('copies the actual opening, pickups and operations only through a committed r
     { operation: 'read', expect: { resolution: { status: 'rejected', code: 'LOCKED' } } },
   ])
 })
+it('将绑定别名还原成稳定交互与目标，保留本地活动步骤', () => {
+  const scenario = scenarioFromTrial(
+    {
+      ...trial,
+      graph: {
+        ...trial.graph,
+        nodes: [
+          {
+            kind: 'stage',
+            id: 'start',
+            title: '开始',
+            description: '',
+            ports: [
+              {
+                id: 'pick',
+                label: '拾取',
+                condition: { kind: 'always' },
+                operation: { id: 'status:take', version: 1, mode: 'bind' },
+              },
+            ],
+          },
+        ],
+      },
+      steps: [{ operation: 'pick', target: 'entity:opener' }, { operation: 'finish' }],
+    },
+    {},
+    [],
+  )
+  expect(scenario.steps[1]).toEqual({
+    id: 'operation-1',
+    interact: 'status:take',
+    target: 'entity:opener',
+    expect: { resolution: { status: 'accepted', operation: 'status:take' } },
+  })
+  expect(scenario.steps[2]).toMatchObject({ activity: 'read-note', operation: 'finish' })
+})
 it('preserves a refusal before any committed resolution', () => {
   const result = scenarioFromTrial(
     { ...trial, steps: [{ operation: 'ask', error: '条件不足', rejectReason: '条件不足' }, { operation: 'never' }] },

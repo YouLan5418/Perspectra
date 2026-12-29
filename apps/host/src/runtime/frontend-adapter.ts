@@ -1,3 +1,4 @@
+import { isActivityControl } from '../gameplay/activity-bindings.ts'
 import { createHash } from 'node:crypto'
 import { ExternalResultUnknownError } from '../host-capabilities.ts'
 import { projectPlayerHistory } from './player-readout.ts'
@@ -57,6 +58,7 @@ export function projectPlayerView(state: HostState): PlayerView {
         if (!option.targetRef || !option.definitionRef || typeof option.bindingId !== 'string') continue
         const definition = option.definitionRef as WorldJsonObject
         if (typeof definition.id !== 'string') continue
+        const local = isActivityControl(definition.id, option.bindingId)
         const inputs = playerInputs(option as WorldJsonObject)
         const target = option.targetRef as WorldJsonObject
         const action: HostAction = {
@@ -72,18 +74,21 @@ export function projectPlayerView(state: HostState): PlayerView {
         const targetName = state.actionNames?.[String(target.id)] ?? String(target.id)
         const recipient =
           typeof args.recipientId === 'string' ? (state.actionNames?.[args.recipientId] ?? args.recipientId) : undefined
-        // The author names an action on its binding; an unnamed action reads as an interaction
-        // with its target rather than showing a definition ID. A
-        // recipient is always named, so the same action for different people stays apart.
+        // Ordinary gameplay offers can distinguish multiple choices on one target without a UI hint.
+        // Keep the author's binding label first, and the target fallback for unnamed entity bindings.
+        const offerLabel = typeof option.label === 'string' && option.label.trim() ? option.label : undefined
         const ui = option.ui as WorldJsonObject | undefined
-        const authored = state.actionLabels?.[option.bindingId]
+        const binding = option.activityBinding as WorldJsonObject | undefined
+        const source = typeof binding?.sourceBinding === 'string' ? binding.sourceBinding : option.bindingId
+        // The same spelling can name an ordinary gift. Only the installed status projection owns this UI.
+        const status = definition.id.startsWith('status:') && (source === 'status' || source.startsWith('statusctx:'))
+        const authored = typeof binding?.label === 'string' ? binding.label : state.actionLabels?.[source]
         const label = ui
           ? String(option.label ?? ui.label ?? definition.id)
-          : definition.id.startsWith('activity:') ||
-              definition.id.startsWith('status:') ||
-              definition.id === 'experiment:message'
+          : local || status || definition.id === 'experiment:message'
             ? String(option.label ?? definition.id)
-            : (authored ?? '与 ' + targetName + ' 互动') + (recipient === undefined ? '' : '（给 ' + recipient + '）')
+            : (authored ?? offerLabel ?? '与 ' + targetName + ' 互动') +
+              (recipient === undefined ? '' : '（给 ' + recipient + '）')
         const targetId = String(target.id)
         const characterArguments = (
           Array.isArray(ui?.characterArguments)
@@ -94,9 +99,13 @@ export function projectPlayerView(state: HostState): PlayerView {
           id: optionId(action),
           label,
           action,
-          kind: definition.id.startsWith('activity:') ? 'activity' : 'interact',
+          kind: local ? 'activity' : 'interact',
+          ...(status ? { statusOperation: true as const } : {}),
           // A status operation acts as the player; whom it touches, if anyone, is one of its inputs.
           ...(typeof ui?.group === 'string' ? { group: ui.group } : {}),
+          ...(typeof binding?.key === 'string' && typeof binding.id === 'string'
+            ? { activityBinding: { key: binding.key, id: binding.id } }
+            : {}),
           target: ui
             ? {
                 kind:
@@ -108,9 +117,9 @@ export function projectPlayerView(state: HostState): PlayerView {
                 id: targetId,
                 name: name(targetId),
               }
-            : definition.id.startsWith('activity:') && running
+            : local && running
               ? activityTarget(running)
-              : definition.id.startsWith('status:') && target.kind !== 'entity'
+              : status && target.kind !== 'entity'
                 ? { kind: 'self', id: targetId, name: state.world.playerName }
                 : { kind: target.kind === 'character' ? 'character' : 'item', id: targetId, name: name(targetId) },
           ...(inputs ? { argumentSchema: inputs } : {}),
@@ -194,22 +203,24 @@ export function projectPlayerView(state: HostState): PlayerView {
       },
     }
     const selection = operation === 'start' ? (activity.participantSelection as WorldJsonObject | undefined) : undefined
-    actions.push({
-      id: optionId(action),
-      label: { suspend: '暂停 ', resume: '继续 ', start: '开始 ' }[operation] + activity.title,
-      action,
-      // Starting one is an invitation inside the story; pausing and resuming manage it from outside.
-      kind: operation === 'start' ? 'activity' : 'manage',
-      target: activityTarget(activity),
-      ...(selection
-        ? {
-            participantSelection: structuredClone(selection) as unknown as NonNullable<
-              PlayerView['actions'][number]['participantSelection']
-            >,
-          }
-        : {}),
-    })
-    if (activity.suspended === true) {
+    const blocked = Array.isArray(activity.blockedControls) ? activity.blockedControls : []
+    if (!blocked.includes(operation))
+      actions.push({
+        id: optionId(action),
+        label: { suspend: '暂停 ', resume: '继续 ', start: '开始 ' }[operation] + activity.title,
+        action,
+        // Starting one is an invitation inside the story; pausing and resuming manage it from outside.
+        kind: operation === 'start' ? 'activity' : 'manage',
+        target: activityTarget(activity),
+        ...(selection
+          ? {
+              participantSelection: structuredClone(selection) as unknown as NonNullable<
+                PlayerView['actions'][number]['participantSelection']
+              >,
+            }
+          : {}),
+      })
+    if (activity.suspended === true && !blocked.includes('abandon')) {
       const abandon: HostAction = {
         ...action,
         parameters: { ...action.parameters, definitionRef: { id: 'host:activity-abandon', version: 1 } },

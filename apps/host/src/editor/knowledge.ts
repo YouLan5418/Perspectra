@@ -12,7 +12,11 @@ import {
 } from 'node:fs'
 import { dirname } from 'node:path'
 import { isDeepStrictEqual as same } from 'node:util'
-import { parseWorldPackDocumentsSourceV2 } from '@perspectra/world-pack'
+import {
+  parseWorldPackDocumentsSourceV2,
+  type WorldPackDocumentUsageV2,
+  type WorldPackDocumentAudienceV2,
+} from '@perspectra/world-pack'
 import { acceptsVariableValue, knowledgeEquality, type WorldVariable } from '@perspectra/world-pack/editor-fields'
 import { readKnowledgeCondition } from '@perspectra/world-pack/editor-knowledge'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
@@ -26,8 +30,8 @@ import type { EditorGraph, EditorGraphV2 } from './activity-graph.ts'
 type Delivery = { constant: boolean; keywords: string[]; priority: number; when?: WorldJsonObject }
 export interface KnowledgeRow {
   documentId: string
-  usage: 'world_context' | 'portrayal'
-  audience: 'public' | 'character_private'
+  usage: WorldPackDocumentUsageV2
+  audience: WorldPackDocumentAudienceV2
   characterIds: string[]
   text: string
   delivery: Delivery | null
@@ -58,24 +62,17 @@ function sourceBook(root: string) {
     parseWorldPackDocumentsSourceV2(json(root, file), file).documents.map(doc => ({ ...doc, file })),
   )
   const texts = new Map<string, string>()
-  const records = docs.flatMap((doc): KnowledgeRow[] => {
-    if (
-      (doc.usage !== 'world_context' && doc.usage !== 'portrayal') ||
-      (doc.audience !== 'public' && doc.audience !== 'character_private')
-    )
-      return []
+  const records = docs.map((doc): KnowledgeRow => {
     if (!m.markdownFiles.includes(doc.contentRef)) throw new TypeError('正文未在清单登记：' + doc.contentRef)
     if (!texts.has(doc.contentRef)) texts.set(doc.contentRef, readFileSync(packPath(root, doc.contentRef), 'utf8'))
-    return [
-      {
-        documentId: doc.documentId,
-        usage: doc.usage,
-        audience: doc.audience,
-        characterIds: [...doc.characterIds],
-        text: texts.get(doc.contentRef)!,
-        delivery: null,
-      },
-    ]
+    return {
+      documentId: doc.documentId,
+      usage: doc.usage,
+      audience: doc.audience,
+      characterIds: [...doc.characterIds],
+      text: texts.get(doc.contentRef)!,
+      delivery: null,
+    }
   })
   const parsed = KnowledgeSelection.parse(config, {
     documents: docs,
@@ -110,10 +107,21 @@ export function knowledgeCandidates(root: string) {
     variables: ruleCatalog(root).variables,
   }
 }
-export function knowledgeBook(source: string) {
+// The usual knowledge, assistant and trial endpoints only handle documents eligible for delivery.
+function deliverable(row: KnowledgeRow) {
+  return (
+    (row.usage === 'world_context' || row.usage === 'portrayal') &&
+    (row.audience === 'public' || row.audience === 'character_private')
+  )
+}
+function editorRows(book: SourceBook, draft: Draft, includeDocuments: boolean) {
+  const result = combined(book, draft)
+  return includeDocuments ? result : { ...result, rows: result.rows.filter(deliverable) }
+}
+export function knowledgeBook(source: string, includeDocuments = false) {
   const root = realpathSync(source),
     book = sourceBook(root)
-  return { ...combined(book, readDraft(root)), candidates: knowledgeCandidates(root) }
+  return { ...editorRows(book, readDraft(root), includeDocuments), candidates: knowledgeCandidates(root) }
 }
 function checkCondition(row: KnowledgeRow, variables: WorldVariable[]) {
   const schema = row.delivery?.when
@@ -161,8 +169,7 @@ function checkBook(root: string, book: SourceBook, draft: Draft) {
       Object.keys(row).some(
         k => !['documentId', 'usage', 'audience', 'characterIds', 'text', 'delivery'].includes(k),
       ) ||
-      !['world_context', 'portrayal'].includes(row.usage) ||
-      !['public', 'character_private'].includes(row.audience) ||
+      (!deliverable(row) && row.delivery !== null) ||
       typeof row.text !== 'string' ||
       !row.text.trim() ||
       compiledText(row.text).includes('\r') ||
@@ -220,25 +227,56 @@ export function checkKnowledgeActivities(root: string, graphs: readonly (EditorG
     }
   }
 }
-export function knowledgeReferences(root: string, kind: unknown, id: unknown, activity?: unknown) {
+export function knowledgeReferences(
+  root: string,
+  kind: unknown,
+  id: unknown,
+  activity?: unknown,
+  status?: {
+    includeKeyOnly: boolean
+    localPath: string[] | undefined
+    onOpaque: (documentId: string, when: WorldJsonObject) => void
+    onUnscoped: (documentId: string) => void
+  },
+) {
   if (
     typeof id !== 'string' ||
     !id ||
-    !['world', 'character', 'location', 'item', 'activity', 'local'].includes(String(kind))
+    !['world', 'character', 'character-state', 'location', 'item', 'activity', 'local'].includes(String(kind))
   )
     throw new TypeError('请选择变量、角色、地点、物品或活动')
   return combined(sourceBook(root), readDraft(root))
     .rows.filter(r => {
       if (kind === 'character' && r.audience === 'character_private' && r.characterIds.includes(id)) return true
-      return readKnowledgeCondition(r.delivery?.when)?.terms.some(t => {
+      const when = r.delivery?.when
+      if (!when) return false
+      const condition = readKnowledgeCondition(when)
+      if (!condition) {
+        status?.onOpaque(r.documentId, when)
+        return false
+      }
+      if (kind === 'local' && status?.localPath) {
+        // A native-shaped path may omit activityKey. Only the scoped term proves which graph it reads.
+        const matches = condition.terms.filter(t => same(t.path, status.localPath))
+        if (matches.some(t => !t.activity)) status.onUnscoped(r.documentId)
+        return matches.some(t => t.activity === activity)
+      }
+      return condition.terms.some(t => {
+        if (kind === 'character-state')
+          return (
+            (t.path[0] === 'self' && t.path[1] === id) ||
+            (t.path[0] === 'characters' && t.path[2] === id) ||
+            (status?.includeKeyOnly !== false && t.path[0] === 'knownStatus' && t.path[2] === 'key' && t.value === id)
+          )
         if (kind === 'world')
           return (
             (t.path[0] === 'public' && t.path[1] === id) ||
-            (t.path[0] === 'knownStatus' && t.path[2] === 'key' && t.value === id)
+            (status?.includeKeyOnly !== false && t.path[0] === 'knownStatus' && t.path[2] === 'key' && t.value === id)
           )
         if (kind === 'activity' && t.activity === id) return true
         if (kind === 'local') return typeof activity === 'string' && t.activity === activity && t.path.at(-1) === id
         if (kind === 'character' && t.path[0] === 'characters' && t.path[1] === id) return true
+        if (kind === 'item' && t.item === id) return true
         if (t.value !== id) return false
         if (kind === 'character' && t.path[0] === 'stimulus' && t.path[3] === 'actorId') return true
         if (kind === 'character')
@@ -254,7 +292,7 @@ export function knowledgeReferences(root: string, kind: unknown, id: unknown, ac
             (t.path.length === 1 && t.path[0] === 'locationId') || (t.path[0] === 'items' && t.path[3] === 'locationId')
           )
         if (kind === 'item') return t.path[0] === 'items' && t.path.at(-1) === 'entityId'
-        return t.path[0] === 'activity' && t.path[1] === 'activityKey'
+        return kind === 'activity' && t.path[0] === 'activity' && t.path[1] === 'activityKey'
       })
     })
     .map(r => ({
@@ -309,12 +347,16 @@ export function saveKnowledge(source: string, body: Record<string, unknown>, nat
       let row = body.row as KnowledgeRow
       if (!row || typeof row.documentId !== 'string') throw new TypeError('缺少知识 ID')
       const old = current.rows.find(r => r.documentId === row.documentId) ?? null
+      if (body.includeDocuments !== true && (!deliverable(row) || (old && !deliverable(old))))
+        throw new TypeError('请在文档编辑入口修改非投放文档')
       if (
         !Object.hasOwn(body, 'base') ||
         Object.keys(row).some(k => !['documentId', 'usage', 'audience', 'characterIds', 'text', 'delivery'].includes(k))
       )
         throw new TypeError('请提交条目的原值和有效字段')
       row = mergeRow(body.base as KnowledgeRow | null, row, old)
+      if (old && (!deliverable(old) || !deliverable(row)) && (old.usage !== row.usage || old.audience !== row.audience))
+        throw new TypeError('已有的非投放文档不能切换用途或读者范围，请另建条目')
       const equality = knowledgeEquality(row.delivery?.when)
       if (
         equality &&
@@ -332,7 +374,7 @@ export function saveKnowledge(source: string, body: Record<string, unknown>, nat
     checkBook(root, book, draft)
     writeFileSync(temp, JSON.stringify(draft, null, 2) + '\n', { flag: 'wx' })
     renameSync(temp, file)
-    return { ...combined(book, draft), ...(undo ? { undo } : {}) }
+    return { ...editorRows(book, draft, body.includeDocuments === true), ...(undo ? { undo } : {}) }
   } finally {
     closeSync(fd)
     rmSync(temp, { force: true })

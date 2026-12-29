@@ -8,13 +8,14 @@ import {
   type CompiledWorldPackV5,
 } from '@perspectra/world-pack'
 import { availableGameplayServices } from '../gameplay/required-services.ts'
+import { interactionModuleId } from '../managed/interactions.ts'
 import { pendingSaveInitialization } from '../save-preflight.ts'
 import { loadActivitySource } from './activity-source.ts'
 import { preflightGameplay } from './gameplay-preflight.ts'
 import { loadAutonomySource, loadCommunicationSource } from './gameplay-source.ts'
 import { loadKnowledgeSource } from './knowledge-source.ts'
 import { loadPacingSource } from './pacing-source.ts'
-import { bindSavedPackContent, loadPackContent } from './pack-content.ts'
+import { bindSavedPackContent, loadPackContent, previousActivationPack } from './pack-content.ts'
 import { PackModules } from './pack-modules.ts'
 import { readPluginSet } from './plugin-set.ts'
 import { loadStatusSource } from './status-source.ts'
@@ -58,7 +59,8 @@ export async function prepareWorld({
     current?.close()
   }
   try {
-    const bound = bindSavedPackContent(content, readPluginSet(logicalDirectory))
+    const saved = readPluginSet(logicalDirectory)
+    const bound = bindSavedPackContent(content, saved)
     const generated = bound && { ...bound, close }
     const modules = PackModules.load(packPath, pack, capabilities, generated?.statusModules)
     const activitySource = loadActivitySource(packPath, pack, generated?.activities)
@@ -71,22 +73,44 @@ export async function prepareWorld({
       availableGameplayServices(mechanisms),
       { skipHistory: initializing === 'new' },
     )
+    // The frozen world and its address come from the exact original envelope. All plugin,
+    // source and runtime environment checks continue to use the independently locked current pack.
+    const activation =
+      recovered && generated?.savedGameplayData
+        ? previousActivationPack(
+            packPath,
+            pack,
+            saved,
+            recovered.manifest.contentPack?.packHash,
+            generated.compatibility[interactionModuleId]?.previousManagedRecord,
+          )
+        : pack
     if (
       recovered &&
       generated?.worldEvents?.rules.some(rule => rule.crossesPackTime) &&
-      recovered.manifest.contentPack?.packHash !== pack.packHash
+      recovered.manifest.contentPack?.packHash !== activation.packHash
     ) {
       throw new TypeError('日历规则需要创建此存档时锁定的世界包。请选回原包或新建存档。')
     }
-    const compiled = adaptCompiledWorldPack(pack, {
+    // Matching keys alone do not authorize a different Genesis. In particular, a new save
+    // must not silently open a second world when an older, self-owning script is selected.
+    if (
+      recovered &&
+      saved?.gameplayData?.[interactionModuleId] &&
+      activation.packHash !== recovered.manifest.contentPack?.packHash
+    )
+      throw new TypeError('所选世界包与存档中的世界不一致，请选回原世界包。')
+    const compiled = adaptCompiledWorldPack(activation, {
       address: {
         tenantId: brandId('tenant:web-playtest', 'TenantId'),
-        worldId: brandId(`world:web-playtest:${pack.packHash.slice(7, 23)}`, 'WorldId'),
+        worldId: brandId(`world:web-playtest:${activation.packHash.slice(7, 23)}`, 'WorldId'),
         branchId: brandId('branch:main', 'BranchId'),
       },
       principalId: 'principal:web-playtest',
       sessionId: brandId('session:web-playtest', 'SessionId'),
     })
+    if (recovered && activation !== pack && compiled.manifestHash !== recovered.manifestHash)
+      throw new TypeError('重编世界包与存档中的世界清单不一致，请选回原世界包。')
     const intentEnabled =
       (compiled.manifest as { readonly playerInputPolicy?: { readonly version: string } }).playerInputPolicy
         ?.version === 'player-intent/v1'
@@ -102,7 +126,7 @@ export async function prepareWorld({
       knowledgeSource: loadKnowledgeSource(packPath, pack),
       pacingSource: loadPacingSource(packPath, pack),
     }
-    return { pack, compiled, generated, modules, sources, initializing, recovered, intentEnabled }
+    return { pack, compiled, generated, modules, sources, initializing, recovered, intentEnabled, saved }
   } catch (error) {
     close()
     throw error

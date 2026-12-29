@@ -1,0 +1,36 @@
+{
+  "rules": [
+    {
+      "id": "vespers",
+      "type": "vespers.sound@1",
+      "location": "location:front-room",
+      "observation": "前室听到三声钟响",
+      "set": {
+        "key": "bell",
+        "value": true
+      },
+      "when": {
+        "crossesPackTime": {
+          "dayKey": "day",
+          "slotKey": "shift",
+          "slots": [
+            "日",
+            "夜"
+          ],
+          "at": {
+            "day": 2,
+            "slot": "夜"
+          }
+        }
+      },
+      "sceneNotices": [
+        {
+          "locations": [
+            "location:back-room"
+          ],
+          "text": "后室只见墙上的铜片震动"
+        }
+      ]
+    }
+  ]
+}

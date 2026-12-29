@@ -64,6 +64,13 @@ export interface ContentGenerator extends GameplayDataCompatibility {
   /** Dependencies are required declarations, never automatically enabled. */
   readonly requiredPlugins?: readonly string[]
   readonly configSchema?: object
+  /** Optional workbench hints for the existing packPlugin descriptor. Never a validator or a grant. */
+  readonly editorFields?: readonly {
+    readonly path: readonly string[]
+    readonly title?: string
+    readonly reference?: 'character' | 'npc' | 'item' | 'location' | 'state' | 'operation'
+    readonly choices?: Readonly<Record<string, string>>
+  }[]
   /** Expected invalid author input returns issues; unexpected throws are plugin faults. */
   readonly validateConfig?: (
     config: unknown,

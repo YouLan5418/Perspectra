@@ -1,5 +1,6 @@
 import {
   brandId,
+  activityOperationId,
   canonicalizeWorldJson,
   ACTIVITY_MANAGEMENT_OPERATIONS,
   isMechanismOperation,
@@ -42,7 +43,10 @@ const interval = (trigger: WorldJsonObject) =>
 /** Declarative package asset; no script, new manifest version or durable scheduling queue. */
 export class AutonomyPolicy implements AutonomyInstance {
   readonly instruction = autonomyInstruction
-  constructor(readonly roles: readonly AutonomousRole[]) {}
+  constructor(
+    readonly roles: readonly AutonomousRole[],
+    private readonly registered?: ReadonlySet<string>,
+  ) {}
   static parse(
     value: unknown,
     source: Omit<AutonomySource, 'definitionIds'> & Partial<Pick<AutonomySource, 'definitionIds'>>,
@@ -136,7 +140,7 @@ export class AutonomyPolicy implements AutonomyInstance {
       }
     })
     if (new Set(roles.map(r => r.characterId)).size !== roles.length) throw new TypeError('自主角色重复')
-    return new AutonomyPolicy(roles)
+    return new AutonomyPolicy(roles, definitions)
   }
 
   due({ actions, afterSeq, statusTransitions = [] }: Parameters<AutonomyInstance['due']>[0]): readonly string[] {
@@ -165,13 +169,23 @@ export class AutonomyPolicy implements AutonomyInstance {
         }
         for (const action of actions) {
           if (action.pause) count(-1, action)
+          // A bound ordinary action retains its own definition even when it also updates an activity.
+          const scoped =
+            action.activityKey &&
+            action.operation &&
+            action.definitionId === activityOperationId(action.operation) &&
+            !this.registered?.has(action.definitionId)
+              ? activityOperationId(action.activityKey + ':' + action.operation)
+              : undefined
           role.triggers.forEach((trigger, index) => {
             if ('statusKey' in trigger) return
             const matches =
               'activityKey' in trigger
                 ? trigger.activityKey === action.activityKey && trigger.operation === action.operation
                 : trigger.actionType === action.actionType &&
-                  (trigger.definitionId === undefined || trigger.definitionId === action.definitionId)
+                  (trigger.definitionId === undefined ||
+                    trigger.definitionId === action.definitionId ||
+                    trigger.definitionId === scoped)
             if (matches) count(trigger.everyPlayerTurns === undefined ? -1 : index, action)
           })
         }

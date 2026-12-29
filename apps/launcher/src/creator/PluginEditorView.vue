@@ -8,7 +8,7 @@ import {
   type ConfigValue,
 } from '@perspectra/world-pack/editor-config'
 import type { PluginEditorView } from '../../../host/src/plugin-views.ts'
-import { fieldTitle, newField } from './config-form.ts'
+import { fieldTitle, newField, fieldRequired } from './config-form.ts'
 import ConfigFieldEditor from './ConfigFieldEditor.vue'
 
 const props = defineProps<{
@@ -29,7 +29,7 @@ const groups = computed(() =>
         ...field,
         schema,
         label: fieldTitle('plugin', props.records, [field.key], schema),
-        required: spec.value.required?.includes(field.key),
+        required: fieldRequired(spec.value, root.value, field.key),
       }
     }),
   })),

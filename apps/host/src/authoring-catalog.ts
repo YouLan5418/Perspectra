@@ -66,6 +66,7 @@ export function describeAuthoringCapability(id: string) {
     ...scope,
     capability: {
       ...summary,
+      editor: feature.editor,
       configuration: {
         defaultFile: plugin.configFile ?? null,
         ...feature.configuration,

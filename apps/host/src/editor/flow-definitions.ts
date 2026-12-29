@@ -5,18 +5,19 @@ import {
   type EditorVariable,
   type VariableUse,
 } from '@perspectra/world-pack/editor-fields'
+import type { FlowOutcomes } from './activity-outcomes.ts'
 import type { EditorGraphV2 } from './activity-graph.ts'
 import type { ChoiceRuling } from './adjudication.ts'
 import type { InteractionsDraft } from './interaction-compiler.ts'
 
 type FlowNode = EditorGraphV2['nodes'][number]
 type DailyEffect = InteractionsDraft['interactions'][number]['effects'][number]
-type Context = 'activity' | 'autoStart' | 'interaction' | 'travelLock'
+export type ConditionContext = 'activity' | 'autoStart' | 'canStart' | 'interaction' | 'travelLock'
 interface Definition {
   title: string
   description: string
   fields: readonly string[]
-  contexts: readonly Context[]
+  contexts: readonly ConditionContext[]
 }
 
 // Do not accept inherited object properties as declaration keys.
@@ -26,8 +27,36 @@ export function definitionOf<T extends Record<string, Definition>>(definitions: 
 
 const activity = ['activity'] as const
 const daily = ['interaction'] as const
-const anywhere = ['activity', 'autoStart', 'interaction', 'travelLock'] as const
+const readable = ['activity', 'autoStart', 'interaction', 'travelLock'] as const
+const anywhere = [...readable, 'canStart'] as const
 const next = [{ id: 'next', label: '下一步' }] as const
+
+export const flowFields = [
+  'graphVersion',
+  'key',
+  'title',
+  'entryStageId',
+  'npcIds',
+  'privateInitial',
+  'canStart',
+  'autoStart',
+  'handoffOnly',
+  'variables',
+  'nodes',
+  'edges',
+  'layout',
+] as const satisfies readonly (keyof EditorGraphV2)[]
+export const autoStartFields = [
+  'condition',
+  'once',
+  'notice',
+  'sceneNotice',
+] as const satisfies readonly (keyof NonNullable<EditorGraphV2['autoStart']>)[]
+const outcomeFields = ['reveals', 'privateNotes', 'items', 'moves'] as const satisfies readonly (keyof FlowOutcomes)[]
+export function isOutcomeField(field: string): field is (typeof outcomeFields)[number] {
+  return outcomeFields.some(candidate => candidate === field)
+}
+export const flowAudiences = { self: '仅自己', participants: '活动参与者' } as const
 
 // Both canvas creation and graph validation use these fields and the same fixed output ports.
 // A stage's outputs are authored on the stage itself.
@@ -55,7 +84,7 @@ export const nodeDefinitions = {
     title: '提交',
     description: '提交选择结果和变量变化，可记录玩家发言。',
     contexts: activity,
-    fields: ['description', 'audience', 'speech', 'effects'],
+    fields: ['description', 'audience', 'speech', 'effects', ...outcomeFields],
     outputs: next,
     initial: { description: '' },
   },
@@ -63,7 +92,7 @@ export const nodeDefinitions = {
     title: '自动步',
     description: '无需玩家选择即可推进，不能代替玩家发言。',
     contexts: activity,
-    fields: ['description', 'audience', 'effects'],
+    fields: ['description', 'audience', 'effects', ...outcomeFields],
     outputs: next,
     initial: { description: '' },
   },
@@ -71,7 +100,7 @@ export const nodeDefinitions = {
     title: '结束',
     description: '结束当前活动，可接力到另一项活动。',
     contexts: activity,
-    fields: ['description', 'nextActivity'],
+    fields: ['description', 'audience', 'nextActivity'],
     outputs: [],
     initial: { description: '' },
   },
@@ -85,6 +114,26 @@ export const nodeDefinitions = {
 
 export function flowOutputs(node: FlowNode): readonly { id: string; label: string }[] {
   return node.kind === 'stage' ? node.ports : nodeDefinitions[node.kind].outputs
+}
+
+/** A binding owns every reachable continuation until the next player choice.
+ * Follow both ruling branches and automatic chains even on an incomplete canvas.
+ * The map doubles as a visited set so a draft loop cannot hang the inspector. */
+export function boundContinuations({ nodes, edges }: Pick<EditorGraphV2, 'nodes' | 'edges'>) {
+  const links = new Map(edges.map(e => [e.fromNode + '/' + e.fromPort, e.toNode]))
+  const index = new Map(nodes.map(n => [n.id, n]))
+  const owners = new Map<string, string>()
+  function follow(from: string, output: string, alias: string) {
+    const id = links.get(from + '/' + output)
+    if (id && index.get(id)?.kind !== 'stage' && !owners.has(id)) owners.set(id, alias)
+  }
+  for (const stage of nodes)
+    if (stage.kind === 'stage') for (const port of stage.ports) if (port.operation) follow(stage.id, port.id, port.id)
+  for (const [id, alias] of owners) {
+    const node = index.get(id)
+    if (node) for (const port of flowOutputs(node)) follow(id, port.id, alias)
+  }
+  return owners
 }
 
 export const conditionGroups = {
@@ -140,7 +189,7 @@ const predicates = {
     title: '世界变量',
     description: '比较可读取的公共变量和给定值。',
     fields: variableFields,
-    contexts: anywhere,
+    contexts: readable,
   },
   local: {
     title: '活动变量',
@@ -150,7 +199,7 @@ const predicates = {
   },
 } as const satisfies Record<ConditionLeaf['kind'], Definition & { label?: string; negative?: string }>
 export const conditionDefinitions = { ...predicates, ...conditionGroups }
-export function allowsCondition(kind: ChoiceCondition['kind'], context: Context) {
+export function allowsCondition(kind: ChoiceCondition['kind'], context: ConditionContext) {
   const definition: Definition = conditionDefinitions[kind]
   return definition.contexts.includes(context)
 }
@@ -177,7 +226,7 @@ export const destinations = { self: '自己', target: '目标角色', ground: '�
 export const interactionEffects = {
   'set-world-var': {
     title: '公共变量赋值',
-    description: '设置已声明并由日常交互管理的公共变量。',
+    description: '由确定性规则校验后更新可写的世界变量。',
     contexts: daily,
     fields: variableFields,
   },
@@ -239,7 +288,7 @@ export function conditionValueKey(c: ConditionLeaf) {
 export function conditionChoices(
   project: References,
   variables: readonly Variable[],
-  context: Context,
+  context: ConditionContext,
   grouped: boolean,
 ) {
   const rows: { value: string; key: string; label: string; leaf: ConditionLeaf; definition?: EditorVariable }[] = []

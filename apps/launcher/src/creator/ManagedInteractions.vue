@@ -1,30 +1,57 @@
 <script setup lang="ts">
 import StudioSplitter from './StudioSplitter.vue'
 import { audiences, destinations, interactionEffects } from '@perspectra/host/editor/activity-references'
-import { computed, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import type { InteractionsDraft } from '../../../host/src/editor/interaction-compiler.ts'
 import type { EditorProject } from '../../../host/src/editor/project.ts'
 import { uniqueId } from './activity-flow-model.ts'
 import VariableFields from './VariableFields.vue'
 import ScalarField from './ScalarField.vue'
 import ConditionBuilder from './ConditionBuilder.vue'
-const props = defineProps<{ project: EditorProject; draft: InteractionsDraft }>()
+import { toolNamePattern } from '@perspectra/host/editor/activity-references'
+import { scopes, tools, defaultAccessLabel, setTool, setToolText, setAvailability } from './operation-model.ts'
+const props = defineProps<{
+  project: EditorProject
+  draft: InteractionsDraft
+  initialId?: string | undefined
+  initialField?: string | undefined
+}>()
 type Interaction = InteractionsDraft['interactions'][number]
 type Effect = Interaction['effects'][number]
 const tabs = { interactions: '日常交互', travelLocks: '地点通行锁', variables: '公共变量' }
-const tab = ref<keyof typeof tabs>('interactions'),
-  index = ref(0)
+// Resolve the reference against the newly opened draft only. Further edits never reset selection.
+const [section, field, offset] = props.initialField?.split('/') ?? []
+const initialTab = section === 'travelLocks' ? 'travelLocks' : 'interactions'
+const tab = ref<keyof typeof tabs>(initialTab)
+const index = ref(props.initialId ? props.draft[initialTab].findIndex(row => row.id === props.initialId) : 0)
+const inspector = ref<HTMLElement>()
+onMounted(async () => {
+  if (!props.initialId || index.value < 0) return
+  await nextTick()
+  const line = offset && /^\d+$/.test(offset) ? Number(offset) : 0
+  const selector = field === 'effects' ? '.effect-row' : '[data-condition]'
+  const target = inspector.value?.querySelectorAll<HTMLElement>(selector)[line]
+  target?.scrollIntoView({ block: 'nearest' })
+  target?.querySelector('select')?.focus()
+})
 const rows = computed(() => props.draft[tab.value] ?? [])
 const action = computed(() => (tab.value === 'interactions' ? props.draft.interactions[index.value] : undefined))
 const lock = computed(() => (tab.value === 'travelLocks' ? props.draft.travelLocks[index.value] : undefined))
-const variables = computed(() => {
-  const defs = props.draft.variables ?? []
-  return [
-    ...defs,
-    ...props.project.rules.variables.filter(
-      v => v.editable && v.readable && v.writable && !defs.some(d => d.key === v.key),
-    ),
-  ].map(v => ({ ...v, kind: 'world' as const }))
+// Imported v1 drafts keep their own declarations. Shared references only carry the original key.
+const candidates = computed(() => {
+  const owned = props.draft.variables ?? []
+  const keys = new Set(owned.map(v => v.key))
+  const definitions = owned.map(v => ({ ...v, kind: 'world' as const, label: v.label + ' · world.' + v.key }))
+  const readers = [...definitions]
+  const writers = [...definitions]
+  for (const v of props.project.rules.variables) {
+    if (!v.readable || keys.has(v.key)) continue
+    const label = v.label + ' · world.' + v.key + (v.locations?.length ? ' · 限地点' : '')
+    const option = { ...v, kind: 'world' as const, label }
+    readers.push(option)
+    if (v.editable && v.writable && !v.activities) writers.push(option)
+  }
+  return { readers, writers }
 })
 function append() {
   const d = props.draft
@@ -52,7 +79,7 @@ function append() {
     d.variables.push({
       key: uniqueId(
         'shared',
-        variables.value.map(v => ({ id: v.key })),
+        [...d.variables, ...props.project.rules.variables].map(v => ({ id: v.key })),
       ),
       label: '新变量',
       type: 'boolean',
@@ -70,7 +97,8 @@ function setEffect(i: number, kind: Effect['kind'], key?: string) {
   const a = action.value
   if (!a) return
   if (kind === 'set-world-var') {
-    const v = variables.value.find(v => v.key === key) ?? variables.value[0]
+    const { writers } = candidates.value
+    const v = key === undefined ? writers[0] : writers.find(v => v.key === key)
     if (v) a.effects[i] = { kind, ref: v.key, value: v.initial }
   } else if (kind === 'transfer-item') a.effects[i] = { kind, entityId: props.project.items[0]?.id ?? '', to: 'self' }
   else a.effects[i] = { kind, audience: 'scene', text: '' }
@@ -101,6 +129,7 @@ const value = (e: Event) => (e.target as HTMLInputElement).value
         </button>
         <button @click="append">新增{{ tabs[tab] }}</button>
       </div>
+      <p v-if="index < 0" role="alert">引用的记录 {{ initialId }} 已变化，请重新选择。</p>
       <div class="sheet">
         <table>
           <thead>
@@ -136,16 +165,20 @@ const value = (e: Event) => (e.target as HTMLInputElement).value
                 ? '为玩家或角色定义可执行的操作、可用条件和执行结果。'
                 : tab === 'travelLocks'
                   ? '按条件限制从一个地点前往另一地点。'
-                  : '记录交互和活动共用的世界状态。'
+                  : '这里管理日常交互自有的变量。要与事件、活动共用，请在「世界变量」中定义。'
             }}
           </p>
           <button @click="append">创建第一个{{ tabs[tab] }}</button>
         </div>
       </div>
     </section>
-    <StudioSplitter v-if="rows.length" panel="inspector" label="调整交互检查器宽度" />
-    <aside v-if="rows.length" class="studio-inspector" :key="tab + index">
+    <StudioSplitter v-if="rows.length && index >= 0" panel="inspector" label="调整交互检查器宽度" />
+    <aside v-if="rows.length && index >= 0" ref="inspector" class="studio-inspector" :key="tab + index">
       <h3>检查器 · {{ tabs[tab] }}</h3>
+      <small v-if="action || lock"
+        >引用世界变量时，定义保留在原处。限地点状态按角色已知信息判断可用性，条件中的值用于比较。</small
+      >
+      <small v-else>这里的变量归日常交互管理。需要跨模块复用时，请在「世界变量」中定义。</small>
       <template v-if="action">
         <details open>
           <summary>交互属性</summary>
@@ -188,11 +221,65 @@ const value = (e: Event) => (e.target as HTMLInputElement).value
           </template>
         </details>
         <details open>
+          <summary>授权与模型工具</summary>
+          <label
+            >授权范围
+            <select
+              aria-label="授权范围"
+              :value="action.availability ? action.availability.scope + ':' + action.availability.access : ''"
+              @change="setAvailability(action, value($event))"
+            >
+              <option value="">沿用默认 · {{ defaultAccessLabel }}</option>
+              <option v-for="row in scopes" :key="row.scope + ':' + row.access" :value="row.scope + ':' + row.access">
+                {{ row.label }}
+              </option>
+            </select>
+          </label>
+          <small>在角色的「操作授权」中分配权限。活动内操作还须在活动选项中绑定。</small>
+          <label
+            >工具呈现
+            <select
+              aria-label="工具呈现"
+              :value="action.tool?.presentation ?? ''"
+              @change="setTool(action, value($event))"
+            >
+              <option value="">沿用默认</option>
+              <option v-for="tool in tools" :key="tool.id" :value="tool.id">{{ tool.label }}</option>
+            </select>
+          </label>
+          <template v-if="action.tool">
+            <label
+              >工具名称<input
+                :value="action.tool.name"
+                :aria-invalid="!!action.tool.name && !toolNamePattern.test(action.tool.name)"
+                placeholder="可选，如 search_here"
+                @input="setToolText(action, 'name', value($event))"
+            /></label>
+            <small v-if="action.tool.name && !toolNamePattern.test(action.tool.name)" role="alert"
+              >工具名称应以英文字母或下划线开头，仅用英文字母、数字、下划线或连字符，最多 64 个字符。</small
+            >
+            <label
+              >工具说明<textarea
+                :value="action.tool.description"
+                placeholder="可选，用于说明何时调用"
+                @input="setToolText(action, 'description', value($event))"
+              />
+            </label>
+            <small>工具名称只影响模型展示。协议不支持时可回退为通用交互。</small>
+          </template>
+        </details>
+        <details open>
           <summary>出现条件</summary>
-          <ConditionBuilder context="interaction" v-model="action.when" :variables="variables" :project="project" />
+          <ConditionBuilder
+            context="interaction"
+            v-model="action.when"
+            :variables="candidates.readers"
+            :project="project"
+          />
         </details>
         <details open>
           <summary>执行效果</summary>
+          <small>只能选择允许日常交互写入的变量，变更经规则校验后生效。</small>
           <div v-for="(effect, i) in action.effects" :key="i" class="effect-row">
             <div class="line">
               <select
@@ -205,7 +292,8 @@ const value = (e: Event) => (e.target as HTMLInputElement).value
                   :key="key"
                   :value="key"
                   :disabled="
-                    (key === 'set-world-var' && !variables.length) || (key === 'transfer-item' && !project.items.length)
+                    (key === 'set-world-var' && !candidates.writers.length) ||
+                    (key === 'transfer-item' && !project.items.length)
                   "
                 >
                   {{ definition.title }}
@@ -216,14 +304,16 @@ const value = (e: Event) => (e.target as HTMLInputElement).value
             <template v-for="field in interactionEffects[effect.kind].fields" :key="field">
               <label v-if="field === 'ref' && 'ref' in effect"
                 >变量<select :value="effect.ref" @change="setEffect(i, 'set-world-var', value($event))">
-                  <option v-if="!variables.some(v => v.key === effect.ref)" :value="effect.ref" disabled>
-                    失效 · {{ effect.ref }}
+                  <option v-if="!candidates.writers.some(v => v.key === effect.ref)" :value="effect.ref" disabled>
+                    失效 · world.{{ effect.ref }}
                   </option>
-                  <option v-for="v in variables" :key="v.key" :value="v.key">{{ v.label }}</option>
+                  <option v-for="v in candidates.writers" :key="v.key" :value="v.key">{{ v.label }}</option>
                 </select></label
               >
-              <label v-if="field === 'value' && 'value' in effect && variables.some(v => v.key === effect.ref)"
-                >写入值<ScalarField :definition="variables.find(v => v.key === effect.ref)!" v-model="effect.value"
+              <label v-if="field === 'value' && 'value' in effect && candidates.writers.some(v => v.key === effect.ref)"
+                >写入值<ScalarField
+                  :definition="candidates.writers.find(v => v.key === effect.ref)!"
+                  v-model="effect.value"
               /></label>
               <label v-if="field === 'audience' && 'audience' in effect"
                 >受众<select v-model="effect.audience">
@@ -294,7 +384,7 @@ const value = (e: Event) => (e.target as HTMLInputElement).value
           <ConditionBuilder
             context="travelLock"
             v-model="lock.condition"
-            :variables="variables"
+            :variables="candidates.readers"
             :project="project"
           /></details
       ></template>

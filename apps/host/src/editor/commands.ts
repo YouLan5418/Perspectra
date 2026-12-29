@@ -1,5 +1,10 @@
+import { withEditorStateDefinitions } from './rule-source.ts'
+import { stateReferences } from './state-references.ts'
+import { operationGrantBook, saveOperationGrants } from './operation-grants.ts'
 import { queryCapabilities } from './capabilities.ts'
 import { pluginConfigBook, savePluginConfig } from './plugin-config.ts'
+import { authorScriptSource } from './rule-source.ts'
+import { readAuthorScript, saveAuthorScript } from './author-scripts.ts'
 import { scanEffectivePackFlow } from './pack-flow.ts'
 import { readHandActivity, readRulingScript, saveRulingScript, assistRulingScript } from './adjudication-files.ts'
 import { activityReferences } from './activity-references.ts'
@@ -15,10 +20,16 @@ import {
 } from './interaction-script.ts'
 import { knowledgeFields, buildKnowledgeCondition, saveKnowledgeRequest } from './knowledge-fields.ts'
 import type { KnowledgeCondition } from '@perspectra/world-pack/editor-knowledge'
-import { eventOptions, eventReferences, checkNoticeOperations } from './event-options.ts'
+import { eventOptions, eventReferences, checkRuleDependencies } from './event-options.ts'
 import { stageBook, stageCandidates, saveStage } from './stage.ts'
+import { stageStyle, saveStageStyle } from './stage-style.ts'
 import { assetTarget, importStageArt, stageArtFiles, stageArtPreview } from './stage-art.ts'
 import { communicationBook, saveCommunication } from './communication.ts'
+import { cardsBook, saveCards } from './cards.ts'
+import { pluginRequirements, savePluginRequirements } from './plugin-requirements.ts'
+import { pacingBook, savePacing, pacingReferences } from './pacing-settings.ts'
+import { modeReferences } from './mode-source.ts'
+import { reflectionBook, reflectionReferences, saveReflection } from './reflection.ts'
 import { autonomyBook, autonomyCandidates, saveAutonomy } from './autonomy.ts'
 import { trpgBook, saveTrpg, modeCandidates } from './trpg.ts'
 import { worldSetup, saveSetup, setupCandidates } from './world-setup.ts'
@@ -63,14 +74,25 @@ import { encounterTables, saveTables, previewTable, tableReferences } from './en
 import { testsBook, saveTest, deleteTest, runTests, exportTests } from './tests.ts'
 
 /** The browser and agent CLI both call these operations. */
-export async function editorCommand(
+export async function editorCommand(...args: Parameters<typeof dispatchEditorCommand>) {
+  return withEditorStateDefinitions(() => dispatchEditorCommand(...args))
+}
+async function dispatchEditorCommand(
   root: string,
   body: Record<string, unknown>,
   destination?: string,
   signal?: AbortSignal,
   assertWritable?: () => void,
 ) {
+  const checkWorkspace = () => {
+    signal?.throwIfAborted()
+    assertWritable?.()
+  }
   switch (body.operation) {
+    case 'operation-grants':
+      return operationGrantBook(root)
+    case 'operation-grants-save':
+      return saveOperationGrants(root, body, signal)
     case 'capabilities':
       return queryCapabilities(root, body.id)
     case 'tests-book':
@@ -105,6 +127,10 @@ export async function editorCommand(
       return assistInteractionScript(root, body, signal)
     case 'stage':
       return stageBook(root, body)
+    case 'stage-style':
+      return stageStyle(root)
+    case 'stage-style-save':
+      return saveStageStyle(root, body)
     case 'stage-save':
       return saveStage(root, body)
     case 'stage-candidates':
@@ -113,6 +139,12 @@ export async function editorCommand(
       return importStageArt(root, body)
     case 'stage-art-preview':
       return stageArtPreview(root, body.path)
+    case 'reflection':
+      return reflectionBook(root)
+    case 'reflection-save':
+      return saveReflection(root, body)
+    case 'reflection-references':
+      return reflectionReferences(root, body.kind, body.id)
     case 'autonomy':
       return autonomyBook(root)
     case 'autonomy-enable':
@@ -123,6 +155,17 @@ export async function editorCommand(
     case 'communication-enable':
     case 'communication-save':
       return saveCommunication(root, body)
+    case 'plugin-requirements':
+      return pluginRequirements(root)
+    case 'plugin-requirements-save':
+      return savePluginRequirements(root, body)
+    case 'cards':
+      return cardsBook(root)
+    case 'cards-enable':
+    case 'cards-save':
+      return saveCards(root, body, checkWorkspace)
+    case 'mode-references':
+      return modeReferences(root, body.kind, body.id)
     case 'world-setup':
       return worldSetup(root, body)
     case 'world-setup-save':
@@ -153,10 +196,7 @@ export async function editorCommand(
     case 'plugin-configs':
       return pluginConfigBook(root)
     case 'plugin-config-save':
-      return savePluginConfig(root, body, () => {
-        signal?.throwIfAborted()
-        assertWritable?.()
-      })
+      return savePluginConfig(root, body, checkWorkspace)
     case 'gameplay':
       return rpgBook(root)
     case 'rpg-enable':
@@ -166,13 +206,22 @@ export async function editorCommand(
       return playRpg(root, body, signal)
     case 'scripts': {
       const project = readProject(root)
-      return { adjudications: project.adjudications, activities: project.scripts }
+      return {
+        adjudications: project.adjudications,
+        activities: project.scripts,
+        status: !!authorScriptSource(root, 'status'),
+        pacing: !!authorScriptSource(root, 'pacing'),
+      }
     }
     case 'script-read':
+      if (body.kind === 'status' || body.kind === 'pacing') return readAuthorScript(root, body.kind, body.key)
       return body.kind === 'activity' ? readHandActivity(root, body.key) : readRulingScript(root, body.key)
     case 'script-save':
-      return saveRulingScript(root, body)
+      if (body.kind === 'status' || body.kind === 'pacing') return saveAuthorScript(root, body.kind, body, signal)
+      return saveRulingScript(root, body, signal)
     case 'script-assist':
+      if (body.kind === 'status') throw new TypeError('请手动编辑状态脚本')
+      if (body.kind === 'pacing') throw new TypeError('请手动编辑节奏脚本')
       return assistRulingScript(root, body, signal)
     case 'ruling-candidates': {
       const project = readProject(root),
@@ -210,7 +259,7 @@ export async function editorCommand(
     case 'knowledge-references':
       return knowledgeReferences(root, body.kind, body.id, body.activity)
     case 'knowledge':
-      return knowledgeBook(root)
+      return knowledgeBook(root, body.includeDocuments === true)
     case 'knowledge-fields':
       return knowledgeFields(root)
     case 'knowledge-condition':
@@ -231,16 +280,35 @@ export async function editorCommand(
       return eventOptions(root)
     case 'event-references':
       return eventReferences(root, body.kind, body.id)
+    case 'state-references':
+      return stateReferences(root, body)
     case 'rule-references':
+      if (body.kind === 'world')
+        return (await stateReferences(root, body)).references
+          .filter(row => row.section !== 'knowledge' && row.section !== 'module')
+          .map(({ section, id, field, label, choice }) => ({
+            section,
+            id,
+            field,
+            label,
+            ...(choice ? { choice } : {}),
+          }))
       return [
         ...ruleReferences(readProject(root), body.kind, body.id, body.activity),
         ...tableReferences(root, body.kind, body.id),
         ...(body.kind === 'local' ? knowledgeReferences(root, body.kind, body.id, body.activity) : []),
       ]
+    case 'pacing':
+      return pacingBook(root)
+    case 'pacing-save':
+      return savePacing(root, body)
+    case 'pacing-references':
+      return pacingReferences(root, body.kind, body.id)
     case 'rule-play':
       return playRules(root, body.rounds ?? 1)
     case 'rule-save':
-      await checkNoticeOperations(root, body)
+      await checkRuleDependencies(root, body)
+      checkWorkspace()
       return saveRule(root, body)
     case 'rule-assist':
       return assistRule(root, body, signal)

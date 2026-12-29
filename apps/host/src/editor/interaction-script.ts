@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { isJsonObject } from '@perspectra/sdk/contracts'
-import { gameplayOperationList } from '../official-pack-metadata.ts'
+import { gameplayOperationList, gameplayScriptInfo } from '../official-pack-metadata.ts'
 import { LensSimulation } from '../simulation/simulation.ts'
 import { assistantCapabilities } from './assistant-capabilities.ts'
 import { runEditorAgent } from './assistant.ts'
@@ -13,6 +13,7 @@ import { acquireSourceLock, writeAtomic } from './source-files.ts'
 import { createHash } from 'node:crypto'
 import {
   gameplayFile,
+  interactionModuleId,
   interactionSource,
   interactionsFile,
   parseInteractionsDraft,
@@ -20,7 +21,7 @@ import {
   isGeneratedGameplayScript,
   type InteractionsDraft,
 } from './interaction-compiler.ts'
-import { ruleEdits, rulesFile, ruleSources } from './rule-source.ts'
+import { ruleEdits, ejectedStatusSource } from './rule-source.ts'
 import { presetCandidates } from './presets.ts'
 
 export function interactionsDraft(source: string) {
@@ -38,32 +39,26 @@ function commitEjection(root: string, stage: string, draft: InteractionsDraft) {
   const source = readFileSync(packPath(stage, gameplayFile), 'utf8')
   const compiled = interactionSource(stage).generated
   if (!compiled) throw new TypeError('预检脚本缺少生成签名')
-  const keys = new Set(compiled.draft.variables?.map(v => v.key))
-  const edits = ruleEdits(root)
-  const rules = ruleSources(root, edits)
+  const shared = ejectedStatusSource(
+    root,
+    stage,
+    new Set(compiled.stateReferences?.map(ref => ref.key)),
+    interactionModuleId,
+  )
   const originals = new Map<string, Buffer | null>()
   function backup(file: string) {
     const path = packPath(root, file)
     originals.set(file, existsSync(path) ? readFileSync(path) : null)
   }
   try {
-    // Move only generated declarations owned by the ejected module. Leave hand-authored status code intact.
-    if (edits.variables.some(v => keys.has(v.key))) {
-      backup(rulesFile)
-      writeAtomic(
-        root,
-        rulesFile,
-        JSON.stringify({ ...edits, variables: edits.variables.filter(v => !keys.has(v.key)) }, null, 2) + '\n',
-      )
-    }
-    if (rules.status.rows.some(v => keys.has(v.key))) {
+    if (shared !== undefined) {
       backup('scripts/status.js')
-      writeAtomic(root, 'scripts/status.js', readFileSync(packPath(stage, 'scripts/status.js')))
+      writeAtomic(root, 'scripts/status.js', shared)
     }
     backup(gameplayFile)
     writeAtomic(root, gameplayFile, source.slice(source.indexOf('\n') + 1, source.lastIndexOf('// sha256 ')))
     backup(manifestFile)
-    register(root, gameplayFile, {}, responders(draft))
+    register(root, gameplayFile, {}, responders(draft), shared !== undefined)
     backup(interactionsFile)
     rmSync(packPath(root, interactionsFile), { force: true })
   } catch (error) {
@@ -89,7 +84,7 @@ async function updateDraft(source: string, body: Record<string, unknown>, eject:
     const draft = eject ? current.draft : parseInteractionsDraft(body.draft)
     const stage = mkdtempSync(join(tmpdir(), 'perspectra-interaction-draft-'))
     try {
-      await buildSource(root, stage, undefined, undefined, draft)
+      await buildSource(root, stage, undefined, undefined, { interactions: draft })
       signal?.throwIfAborted()
       const sim = await LensSimulation.open(stage)
       await sim.close()
@@ -113,7 +108,7 @@ export function ejectInteractions(source: string, body: Record<string, unknown>,
 }
 
 const blank = `module.exports = {
-  id: 'pack-interactions',
+  id: '${interactionModuleId}',
   version: '1',
   dataVersion: 1,
   requiredServices: [],
@@ -136,14 +131,14 @@ function current(root: string) {
 }
 export function interactionScript(root: string) {
   const base = current(root)
-  let operations: ReturnType<typeof gameplayOperationList> = [],
+  let metadata: ReturnType<typeof gameplayScriptInfo> = { operations: [], configSchema: null },
     error = ''
   try {
-    if (base.source !== null) operations = gameplayOperationList(base.source, base.path)
+    if (base.source !== null) metadata = gameplayScriptInfo(base.source, base.path)
   } catch (e) {
     error = (e as Error).message
   }
-  return { base, source: base.source ?? blank, operations, characters: presetCandidates(root), error }
+  return { base, source: base.source ?? blank, ...metadata, characters: presetCandidates(root), error }
 }
 
 export function draftInteraction(root: string, body: Record<string, unknown>) {
@@ -177,10 +172,17 @@ module.exports = {
   return { source: next, operations: gameplayOperationList(next, path) }
 }
 
-function register(root: string, path: string, config: Record<string, unknown>, responders: Record<string, unknown>) {
+function register(
+  root: string,
+  path: string,
+  config: Record<string, unknown>,
+  responders: Record<string, unknown>,
+  publishStatus = false,
+) {
   const raw = JSON.parse(readFileSync(packPath(root, manifestFile), 'utf8'))
   const old = raw.scripts?.gameplay
   if (
+    !publishStatus &&
     old?.entry === path &&
     isDeepStrictEqual(old.config ?? {}, config) &&
     isDeepStrictEqual(old.responders ?? {}, responders) &&
@@ -197,6 +199,11 @@ function register(root: string, path: string, config: Record<string, unknown>, r
     },
   }
   if (!raw.assetFiles.includes(path)) raw.assetFiles.push(path)
+  if (publishStatus) {
+    if (!raw.assetFiles.includes('scripts/status.js')) raw.assetFiles.push('scripts/status.js')
+    raw.plugins ??= {}
+    raw.plugins['pack-scripts'] ??= {}
+  }
   writeAtomic(root, manifestFile, JSON.stringify(raw, null, 2) + '\n')
 }
 

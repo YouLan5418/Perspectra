@@ -100,11 +100,19 @@ See also: [Model protocols](docs/current/model-protocols.md) · [Launcher README
 
 ## Create your own world
 
-Use **World Pack v5** to define characters, locations, initial knowledge, rules, activities, and the stage. Open the creator workbench from the Launcher to start a project, or choose Edit World Pack to edit the selected pack. Press `Ctrl+K` to find objects, place characters on the map, and turn activity walkthroughs into test cases. Offline previews use scripted responses. Model playtests call the model configured on the host. You can also run `corepack pnpm@11.7.0 worldpack editor serve`.
+Use **World Pack v5** to define characters, locations, initial knowledge, rules, activities, and the stage. Open the creator workbench from the Launcher to start a project, or choose Edit World Pack to edit the selected pack. Press `Ctrl+K` to find objects, place characters on the map, choose who participates in an activity and sees each result, and turn walkthroughs into test cases. Offline previews use scripted responses. Model playtests call the model configured on the host. You can also run `corepack pnpm@11.7.0 worldpack editor serve`.
 
 Run `worldpack catalog coverage` to check the built-in inventory. The [project report](docs/current/guides/world-workbench.md#核对覆盖和升级兼容性) lists missing declarations and supports snapshot comparisons across upgrades. The live world inspector shows mounted providers and the most recent player offers.
 
+After an upgrade, reopen a saved project, export to a fresh directory and compare unchanged assets and actual turn outcomes. In a development checkout, run `corepack pnpm@11.7.0 test:creator-coverage` to check built-in declarations and historical editor fixtures.
+
 Open **Rules and Gameplay → [Project capabilities](docs/current/guides/world-workbench.md#查询工程能力)** to find activities, operations and states by source. Select an entry to inspect versions and direct dependencies or open its configuration page. Run `worldpack editor capabilities <source-directory>` to query the same catalog. The runtime still checks each action against the actor and current world state.
+
+Developers can use [plugin declarations](docs/current/guides/registry-authoring.md) to supply configuration fields, state references and test arguments. Creators can inspect the same declarations from the workbench and the CLI, then verify the exported pack in a real host.
+
+In the [campus fair example](docs/current/guides/shared-state.md) (Chinese), one opening sign controls ordinary actions, activity choices and opportunities for characters who saw it change. Check the references before renaming a state.
+
+Define a search once, grant it to a specific character and let an activity record successful searches. The [field study guide](docs/current/guides/unified-operations.md) includes a runnable example, role assignments and a way to inspect the native tools sent to the model.
 
 External assistants can run `worldpack editor assistant-capabilities <source-directory> --query <keyword>` and optionally restrict the search with `--activity <key>`. This read-only command returns compact JSON without starting a model.
 
@@ -131,7 +139,7 @@ corepack pnpm@11.7.0 worldpack preset validate 'D:\MyGame\model-preset.json' --p
 
 > `worldpack test` checks compilation and static adaptation only (`assertionsExecuted: 0`). Always create a fresh instance in the Launcher and playtest with real models afterwards.
 
-See also: [World workbench](docs/current/guides/world-workbench.md) · [Activity editor](docs/current/guides/activity-editor.md) · [World Pack v5 authoring guide](docs/current/guides/world-pack-authoring.md) · [Activities and state](docs/current/guides/activity-and-variables.md) · [Story pacing](docs/current/guides/story-pacing.md) · [Web UI](docs/current/guides/web-ui.md) · [Plugin seams](docs/current/guides/plugin-seams.md) (Chinese)
+See also: [World workbench](docs/current/guides/world-workbench.md) · [Editor coverage and limits](docs/current/guides/creator-editor-coverage.md) · [Activity editor](docs/current/guides/activity-editor.md) · [World Pack v5 authoring guide](docs/current/guides/world-pack-authoring.md) · [Activities and state](docs/current/guides/activity-and-variables.md) · [Story pacing](docs/current/guides/story-pacing.md) · [Web UI](docs/current/guides/web-ui.md) · [Plugin seams](docs/current/guides/plugin-seams.md) (Chinese)
 
 ## Development, docs & feedback
 

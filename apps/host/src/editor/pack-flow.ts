@@ -6,7 +6,16 @@ import { officialPolicies } from '../official-bundle.ts'
 import { loadReflectionConfig } from '../runtime/reflection-source.ts'
 import { loadAutonomySource, loadCommunicationSource } from '../runtime/gameplay-source.ts'
 import { lockedPackAsset } from '../runtime/pack-modules.ts'
-import { generatedActivity } from './activity-graph.ts'
+import type { EventGrant } from '@perspectra/sdk'
+import { activityScriptPath } from '../runtime/activity-source.ts'
+import {
+  conditionReferences,
+  generatedActivity,
+  graphReferences,
+  parseGraph,
+  type ParsedGraph,
+} from './activity-graph.ts'
+import { freshEdits, pacingDraftSource, ruleEdits, rulesFile } from './rule-source.ts'
 
 type Fields = Record<string, unknown>
 type Table<T> = Record<string, T>
@@ -96,6 +105,7 @@ type Definition = {
   opening?: string
   points?: unknown[]
   beats?: Table<{ intensity?: string; repeatAfterRounds?: number }>
+  events?: Table<{ intensity?: string }>
   chance?: number
   cycleRounds?: number
   repeatAfterRounds?: number
@@ -784,6 +794,16 @@ function scan(root: string, pack?: CompiledWorldPackV5) {
       notes.push(file + ' · 无法读取或解析 JSON，已沿用自动探测')
     }
   }
+  // Reuse the project parsers without calling readProject/ruleSources, which would reload
+  // author scripts outside this scanner's isolated reader and locked asset snapshot.
+  function readEdits() {
+    try {
+      return ruleEdits(root)
+    } catch (error) {
+      notes.push(rulesFile + ' · ' + (error instanceof Error ? error.message : '无法读取规则草稿'))
+      return freshEdits()
+    }
+  }
   const flow = readFlow()
   const stages = flow?.stages ?? []
   const manifest = json<Manifest>('worldpack.source.json')
@@ -799,7 +819,8 @@ function scan(root: string, pack?: CompiledWorldPackV5) {
       return loadConfig() ?? ({} as T)
     } catch (error) {
       if (!(error instanceof SyntaxError || error instanceof TypeError)) throw error
-      notes.push(file + ' · ' + (error instanceof SyntaxError ? '无法解析 JSON' : error.message))
+      const { message } = error
+      notes.push(file + ' · ' + (error instanceof SyntaxError ? '无法解析 JSON' : message))
       return {} as T
     }
   }
@@ -831,9 +852,13 @@ function scan(root: string, pack?: CompiledWorldPackV5) {
     ? ['scripts/activity.js', ...list('scripts/activities', '.js')].filter(file => declared(file) && pathFor(file))
     : []
   const activityKeys = activityFiles.map(file => basename(file, '.js'))
+  function scriptSource(file: string) {
+    if (!declared(file)) return
+    return pack ? lockedPackAsset(root, pack, file) : read(file)
+  }
   function load(file: string | undefined, kind: string, phases: number[] = []) {
-    if (!file || !declared(file)) return null
-    const source = pack ? lockedPackAsset(root, pack, file) : read(file)
+    if (!file) return null
+    const source = scriptSource(file)
     return source == null ? null : sandbox(file, source, { kind, playerId, characterIds, activityKeys, phases }, notes)
   }
   const gameplay = pack ? pack.scripts?.gameplay : manifest.scripts?.gameplay
@@ -906,19 +931,38 @@ function scan(root: string, pack?: CompiledWorldPackV5) {
     for (const [id, item] of entries(init.public?.projects)) projects.push({ ...item, id, file: s.file })
     for (const [id, item] of entries(init.public?.['world-events'])) events.push({ ...item, id, file: s.file })
   }
-  if (stages.length) {
-    const file = 'creator-rules.json'
-    const { variables } = json<{ variables?: Pick<State, 'key' | 'label' | 'initial' | 'alwaysKnown'>[] }>(file)
-    if (Array.isArray(variables))
-      for (const variable of variables) {
-        if (typeof variable?.key !== 'string' || typeof variable.label !== 'string') continue
-        const state = { ...variable, owner: 'public', file }
-        const index = states.findIndex(s => s.key === state.key)
-        if (index < 0) states.push(state)
-        else states[index] = state
-      }
+  const edits = readEdits()
+  for (const variable of edits.variables) {
+    const state = { ...variable, owner: 'public', alwaysKnown: variable.alwaysKnown !== false, file: rulesFile }
+    const index = states.findIndex(s => s.key === state.key && s.owner === 'public')
+    if (index < 0) states.push(state)
+    else states[index] = state
   }
-  const worldEvents: { rules?: EventRule[] } = enabled('official-world-events') ? assetJson('world-events.json') : {}
+  const eventFile = 'world-events.json'
+  const worldEvents: { rules?: EventRule[]; grants?: EventGrant[] } = enabled('official-world-events')
+    ? assetJson(eventFile)
+    : {}
+  const eventRules = new Map<string, { file: string; rule: EventRule }>()
+  for (const [file, rows] of [
+    [eventFile, worldEvents.rules],
+    [rulesFile, edits.events],
+  ] as const) {
+    if (rows === undefined) continue
+    if (!Array.isArray(rows)) {
+      notes.push(file + ' · 世界事件清单无效')
+      continue
+    }
+    for (const rule of rows) {
+      if (typeof rule?.id !== 'string' || typeof rule.type !== 'string') {
+        notes.push(file + ' · 跳过无效的世界事件')
+        continue
+      }
+      eventRules.set(rule.id, { file, rule })
+    }
+  }
+  if (worldEvents.rules !== undefined || edits.events.length)
+    worldEvents.rules = [...eventRules.values()].map(row => row.rule)
+  if (edits.grants !== undefined) worldEvents.grants = edits.grants
   const rewards = unique(projects.flatMap(p => values(p.milestones).map(m => m.rewardAttr)))
   function analyze(
     s: ScriptData,
@@ -949,6 +993,7 @@ function scan(root: string, pack?: CompiledWorldPackV5) {
   const belongs = (key: string, p: FlowPhase) => !claimed.has(key) || p.stage?.activities?.includes(key)
   const phaseMatches = (phase: number | undefined, p: FlowPhase) =>
     !phase || !p.n || (p.stage ? compatible(p.stage, 'phase', value => value === phase) : phase === p.n)
+  const managed = new Map<string, { file: string; graph: ParsedGraph }>()
   const activities = activityFiles.flatMap(file => {
     const s = load(
       file,
@@ -959,13 +1004,16 @@ function scan(root: string, pack?: CompiledWorldPackV5) {
     const { api, constants: c } = s
     const definition = api.definition ?? {}
     const key = definition.key ?? basename(file, '.js')
+    const graph = generatedActivity(s.source)
+    const editable = graph?.key === key && activityScriptPath(key) === file
+    if (editable) managed.set(key, { file, graph })
     const advertised = s.source.split('const BEATS')[0]!.match(/(\d+)\s*幕/u)?.[1]
     if (c.BEATS && advertised && Number(advertised) !== c.BEATS.length)
       notes.push('序章脚本注释标称 ' + advertised + ' 幕，实际只定义了 ' + c.BEATS.length + ' 幕')
     const a = {
       file,
       key,
-      ...(stages.length && generatedActivity(s.source)?.key === key && { editable: true }),
+      ...(editable && { editable: true }),
       definition,
       title: definition.title ?? key,
       phases: api.phases ?? [],
@@ -1004,6 +1052,7 @@ function scan(root: string, pack?: CompiledWorldPackV5) {
           .map(p => p.n),
       })
     }
+    if (editable) return [a]
     for (const [name, code] of entries(api))
       if (typeof code === 'string' && /=>|\{/u.test(code)) {
         const node = analyze(s, '活动', key + '.' + name, code, { label: a.title })
@@ -1011,6 +1060,63 @@ function scan(root: string, pack?: CompiledWorldPackV5) {
       }
     return [a]
   })
+  for (const { file, data } of drafts) {
+    try {
+      const graph = parseGraph(data)
+      if (file !== 'creator-activities/' + graph.key + '.json') throw new TypeError('活动键与文件名不一致')
+      if (!managed.has(graph.key) && pathFor(activityScriptPath(graph.key)))
+        throw new TypeError('同名脚本未由编辑器接管')
+      managed.set(graph.key, { file, graph })
+    } catch (error) {
+      notes.push(file + ' · 草稿未计入状态因果 · ' + (error instanceof Error ? error.message : '无法解析'))
+    }
+  }
+  for (const [key, { graph, file }] of managed) {
+    for (const owner of graphReferences(graph)) {
+      const condition = conditionReferences(owner.condition, owner.autoStart, owner.canStart)
+      const target = owner.ruling?.target.kind === 'world' ? owner.ruling.target.ref : undefined
+      const reads = unique([...condition.map(({ use }) => (use.kind === 'world' ? use.ref : undefined)), target])
+      const writes = unique([owner.effect?.kind === 'world' ? owner.effect.ref : undefined, target])
+      if (!reads.length && !writes.length) continue
+      const point = owner.autoStart ? 'autoStart' : owner.canStart ? 'canStart' : owner.id
+      nodes.push({
+        kind: '活动',
+        activityKey: key,
+        point,
+        id: key + '.' + point + (owner.effectIndex === undefined ? '' : '.' + owner.effectIndex),
+        label: graph.title + ' › ' + (owner.canStart ? '开始资格' : owner.autoStart ? '自动开始' : owner.label),
+        file,
+        reads,
+        writes,
+        check: owner.condition,
+      })
+    }
+    if (graph.graphVersion === 2)
+      for (const node of graph.nodes) {
+        if ((node.kind !== 'effect' && node.kind !== 'auto') || !node.reveals?.length) continue
+        nodes.push({
+          kind: '活动',
+          activityKey: key,
+          point: node.id,
+          id: key + '.' + node.id + '.reveals',
+          label: graph.title + ' › ' + node.title + ' › 告知',
+          file,
+          reads: unique(node.reveals.map(r => r.key)),
+        })
+      }
+  }
+  if (
+    drafts.length ||
+    managed.size ||
+    edits.variables.length ||
+    edits.events.length ||
+    edits.grants ||
+    edits.tempo ||
+    edits.pacing.length
+  )
+    notes.push(
+      '状态因果按已选源文件与可解析的编辑器草稿合并，同名草稿优先。仅列可识别的读写，未列出不代表规则未编译或不会触发。',
+    )
   for (const s of scripts) {
     const def = s.api.definition ?? s.api
     for (const [kind, items, dest] of [
@@ -1060,8 +1166,28 @@ function scan(root: string, pack?: CompiledWorldPackV5) {
         analyze(s, '玩法', name, code)
     }
   }
-  const pacing = enabled('official-pacing') ? load('scripts/pacing.js', 'pacingScript') : null
-  const definition = pacing?.api.definition ?? {}
+  const pacingFile = 'scripts/pacing.js'
+  let pacingSource = enabled('official-pacing') ? scriptSource(pacingFile) : undefined
+  let tempo = false
+  if (edits.tempo || edits.pacing.length) {
+    try {
+      if (pacingSource == null && pathFor(pacingFile)) throw new TypeError('已有节奏脚本未启用或不可读')
+      pacingSource = pacingDraftSource(pacingSource ?? '', edits)
+      tempo = !!edits.tempo
+    } catch (error) {
+      notes.push(rulesFile + ' · 节奏草稿未计入状态因果 · ' + (error instanceof Error ? error.message : '无法解析'))
+    }
+  }
+  const pacing =
+    pacingSource == null
+      ? null
+      : sandbox(
+          pacingFile,
+          pacingSource,
+          { kind: 'pacingScript', playerId, characterIds, activityKeys, phases: [] },
+          notes,
+        )
+  const definition: Definition = pacing?.api.definition ?? {}
   const beats = entries(pacing?.api.beats).map(([id, beat]) => {
     const code = [beat.when, beat.apply].join('\n')
     const node = analyze(pacing!, '节拍', id, code, { check: beat.when }, rewards, beat.when)
@@ -1088,19 +1214,30 @@ function scan(root: string, pack?: CompiledWorldPackV5) {
     nodes.push({
       kind: '节奏',
       id: 'stagnation.progress',
-      file: pacing!.file,
+      file: tempo ? rulesFile : pacing!.file,
       reads: definition.stagnation.progress.statuses,
     })
-  for (const rule of worldEvents.rules ?? []) {
+  for (const { file, rule } of eventRules.values()) {
     const time = rule.when?.crossesPackTime
     nodes.push({
       kind: '世界事件',
       id: rule.id,
-      file: 'world-events.json',
+      file,
       reads: unique([time?.dayKey, time?.slotKey]),
       writes: unique([rule.set?.key]),
     })
   }
+  if (Array.isArray(worldEvents.grants))
+    for (const grant of worldEvents.grants) {
+      if (typeof grant?.effect?.key !== 'string') continue
+      nodes.push({
+        kind: '事件订阅',
+        id: grant.plugin + '/' + grant.type,
+        file: edits.grants === undefined ? eventFile : rulesFile,
+        reads: [],
+        writes: [grant.effect.key],
+      })
+    }
   const autonomyFile = plugins?.['official-autonomy']?.config ?? 'autonomy.json'
   type FlowAutonomy = {
     characters?: {
@@ -1200,8 +1337,7 @@ function scan(root: string, pack?: CompiledWorldPackV5) {
         t.key === 'active-event-key' ? [t.to] : [],
         t,
       )
-  const hasActivity = (id: unknown) =>
-    activities.some(a => a.key === id) || (stages.length > 0 && drafts.some(x => x.data.key === id))
+  const hasActivity = (id: unknown) => activities.some(a => a.key === id) || (typeof id === 'string' && managed.has(id))
   for (const k of knowledge) {
     const terms = k.terms.filter(t => ['public', 'self'].includes(t.path[0]!) && t.path.length === 2)
     addConfig(
@@ -1347,11 +1483,15 @@ function scan(root: string, pack?: CompiledWorldPackV5) {
       ...Object.keys(stage?.when ?? {}),
       ...(stage?.variables ?? []),
       ...(stage?.milestones ?? []).flatMap(m => m.variables ?? []),
-      ...activities
-        .filter(a => stage?.activities?.includes(a.key))
-        .flatMap(a =>
-          nodes.filter(n => n.kind === '活动' && n.file === a.file).flatMap(n => [...n.reads, ...(n.writes ?? [])]),
-        ),
+      ...nodes
+        .filter(
+          n =>
+            n.kind === '活动' &&
+            (n.activityKey
+              ? (stage?.activities?.includes(n.activityKey) ?? !p.n)
+              : activities.some(a => a.file === n.file && stage?.activities?.includes(a.key))),
+        )
+        .flatMap(n => [...n.reads, ...(n.writes ?? [])]),
       !stage && p.n ? 'phase' : null,
       p.from ? 'slot' : null,
       ...stageKnowledge.flatMap(k =>
@@ -1416,24 +1556,30 @@ function scan(root: string, pack?: CompiledWorldPackV5) {
     extraPresets,
   }
   const eventKeys: State[] = events.map(e => ({ key: e.id, label: e.title, owner: '事件窗', file: e.file }))
-  for (const rule of worldEvents.rules ?? []) {
-    eventKeys.push({ key: rule.id, label: rule.type, owner: '事件规则', file: 'world-events.json' })
+  for (const { file, rule } of eventRules.values()) {
+    eventKeys.push({ key: rule.id, label: rule.type, owner: '事件规则', file })
   }
   const graph = [...states, ...eventKeys].map(({ key, label, owner, alwaysKnown, playerTruth, file }) => {
     const readers: number[] = [],
       writers: number[] = []
     nodes.forEach((node, i) => {
-      if (owner === '事件规则' && node.kind === '世界事件' && node.id === key) writers.push(i)
-      if (node.reads?.includes(key) || node.events?.some(v => eventOf(v)?.id === key)) readers.push(i)
-      if (node.writes?.includes(key) || node.eventWrites?.includes(key)) writers.push(i)
+      if (owner === '事件规则') {
+        if (node.kind === '世界事件' && node.id === key) writers.push(i)
+      } else if (owner === '事件窗') {
+        if (node.events?.some(v => eventOf(v)?.id === key)) readers.push(i)
+        if (node.eventWrites?.includes(key)) writers.push(i)
+      } else {
+        if (node.reads.includes(key)) readers.push(i)
+        if (node.writes?.includes(key)) writers.push(i)
+      }
     })
-    if (!eventKeys.some(x => x.key === key) && (!writers.length || !readers.length))
+    if (owner !== '事件规则' && owner !== '事件窗' && (!writers.length || !readers.length))
       notes.push(
         '状态「' +
           (label || key) +
           '」未识别到' +
           (!writers.length ? '后续写入' : '') +
-          (!readers.length ? '直接脚本读取' : '') +
+          (!readers.length ? '直接读取' : '') +
           '（不含初始化与界面/上下文消费）',
       )
     return { key, label, owner, alwaysKnown, playerTruth, file, readers, writers }

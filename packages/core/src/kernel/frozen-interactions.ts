@@ -22,6 +22,7 @@ import {
 import { FrozenInteractionWorld, InteractionRegistry } from '@perspectra/core/interactions'
 import { currentSceneStates } from './interactions.ts'
 import { candidatePrefixHash } from './interaction-prefix.ts'
+import { withDrafts } from '../store/event-read-scope.ts'
 import {
   SpeakMoveRulebook,
   interactionFacts,
@@ -440,7 +441,7 @@ export class FrozenInteractionRulebook {
     // snapshot it receives is the post-action prefix and the candidate prefix it binds is that same set.
     // An interact is not symmetric: its snapshot is the prefix it was resolved against, and its fold runs
     // inside `resolve()` where the only thing that grows is the candidate event list.
-    const postAction = [...context.events, ...resolution.events]
+    const postAction = withDrafts(context.events, resolution.events)
     return {
       ...resolution,
       events: this.#world(manifest, context.manifestHash!).fold(

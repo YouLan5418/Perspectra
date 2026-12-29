@@ -946,7 +946,7 @@ export class WorldEventRuntime {
   private statusEvent(snapshot: WorldRoundSnapshot, cycle: string, write: BooleanWrite): WorldEventDraft {
     const data: StatusEventData = {
       source: { kind: 'cycle', cycleId: cycle },
-      changes: [{ holderId: null, key: write.key, value: write.value }],
+      changes: [this.status!.propose({ scope: 'world', key: write.key }, write.value)],
       reveals: [],
     }
     this.status!.validate(snapshot.events, data, [])

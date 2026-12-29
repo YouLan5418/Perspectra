@@ -115,18 +115,32 @@ export function characterTurnCall(
     (canRetire && Array.isArray(request.context.lastMoveConflict)
       ? 'lastMoveConflict 列出上次同时符合条件、尚未代你执行的移动习惯。此刻要不要行动、去哪里，由你自己决定。'
       : '')
+  const named =
+    numbered &&
+    request.toolProtocolMode === 'native_multi' &&
+    (request.context.actionRules as WorldJsonObject[]).some(rule => typeof rule.tool === 'string')
+  const single = named && request.context.activity !== undefined
+  const projectionGuide =
+    '交互按对应 actionRules 的 tool 字段调用，未标工具的交互使用 interact。不同工具的编号不可混用。'
   const multi =
     request.context.activity === undefined &&
     (request.toolProtocolMode === 'native_multi' || request.toolProtocolMode === 'batch_single')
-  const protocolGuide = multi
-    ? (request.toolProtocolMode === 'native_multi'
-        ? numbered
-          ? '下文的 publish 对应 express，perform 对应 move 或 interact。使用原生工具，按意图顺序提交。只读查询单独成批，等待结果再决定。'
-          : '按意图顺序通过工具调用（tool_calls）执行：表达用 express，移动用 move，交互用 interact，不要直接输出普通对话文本。沉默时不调用工具，仅返回 abstain。'
-        : '使用 {ops:[...]} 依次提交，或 {abstain:true}。kind 为 express（segments、scope、addresseeIds）、world_action（actionType、parameters）' +
-          (canRetire || frozen ? '、mind_op（op 为 retire_habit，填写 habitId）' : '') +
-          '。') + '最多 16 项。被拒绝、移动或活动改变时停止余项。'
-    : ''
+  const protocolGuide = single
+    ? '本步只作一次决定，只调用一个工具。publish 对应 express，perform 用移动或交互工具。' +
+      projectionGuide +
+      nativeReminder
+    : multi
+      ? (request.toolProtocolMode === 'native_multi'
+          ? numbered
+            ? (named
+                ? '下文的 publish 对应 express，移动使用 move。' + projectionGuide
+                : '下文的 publish 对应 express，perform 对应 move 或 interact。') +
+              '使用原生工具，按意图顺序提交。只读查询单独成批，等待结果再决定。'
+            : '按意图顺序通过工具调用（tool_calls）执行：表达用 express，移动用 move，交互用 interact，不要直接输出普通对话文本。沉默时不调用工具，仅返回 abstain。'
+          : '使用 {ops:[...]} 依次提交，或 {abstain:true}。kind 为 express（segments、scope、addresseeIds）、world_action（actionType、parameters）' +
+            (canRetire || frozen ? '、mind_op（op 为 retire_habit，填写 habitId）' : '') +
+            '。') + '最多 16 项。被拒绝、移动或活动改变时停止余项。'
+      : ''
   const instructions = multi
     ? (numbered ? '' : protocolGuide) +
       (request.context.turnLimits && !numbered ? '本步剩余次数见 context.turnLimits。' : '') +
@@ -239,7 +253,7 @@ export function characterTurnCall(
             ]
           : []),
         ...perform,
-        ...(canRetire || frozen
+        ...(canRetire || (frozen && !named)
           ? [
               {
                 type: 'object',
@@ -297,11 +311,13 @@ export function characterTurnCall(
           '记忆的 sourceAgeTicks 是其最新来源距当前的轮次差，不是现实时间；听到转述的轮次也不证明转述之事发生于那时，旧记录不自动代表现状。' +
           '他人说过的话只证明对方说过，不能因此断定所说之事发生。即使没找到记忆，也不能断定事情没发生。' +
           'perform 的参数来自可尝试选项，结果由世界裁定。执行后会给你真实成功或失败结果与刷新后的场景。' +
-          (multi && frozen
-            ? '再次唤醒时可能只追加新的 deltas、当前刺激和本步额度。场景和许可按最近提供的值，额度看本次 turnLimits。每次独立判断，历史行动无需重复。受控行动用对应工具提交，表达无需声明操作成功。'
-            : canRetire || frozen
-              ? '一次激活最多尝试两次重要交互；本步许可见 turnInstructions。'
-              : '一次激活最多尝试两次重要交互；turnInstructions 说明本步不能 perform 时，只能 publish 或 abstain。') +
+          (single
+            ? '本步仅可选择一次表达或行动，或沉默。'
+            : multi && frozen
+              ? '再次唤醒时可能只追加新的 deltas、当前刺激和本步额度。场景和许可按最近提供的值，额度看本次 turnLimits。每次独立判断，历史行动无需重复。受控行动用对应工具提交，表达无需声明操作成功。'
+              : canRetire || frozen
+                ? '一次激活最多尝试两次重要交互；本步许可见 turnInstructions。'
+                : '一次激活最多尝试两次重要交互；turnInstructions 说明本步不能 perform 时，只能 publish 或 abstain。') +
           'perform 只能选 context.affordances 列出的目的地和交互，其他值会被规则拒绝。表达不能改变受控状态或替别人决定反应。',
       },
       {

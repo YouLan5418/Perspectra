@@ -62,6 +62,23 @@ it('submits the current activity option once and retires the page port on leavin
     activity: { key: 'read-note', id: 'instance-1', active: true, revision: 1, public: {} },
     actions: [
       { id: 'opt-1', kind: 'activity', target: { kind: 'activity', id: 'read-note' }, action: { parameters: {} } },
+      {
+        id: 'pick',
+        label: '登记拾取',
+        kind: 'interact',
+        activityBinding: { key: 'read-note', id: 'collect' },
+        target: { kind: 'item', id: 'entity:cup' },
+        action: {
+          parameters: { definitionRef: { id: 'status:take', version: 1 }, arguments: { privateRoute: 'local' } },
+        },
+      },
+      {
+        id: 'wrong',
+        kind: 'interact',
+        activityBinding: { key: 'another', id: 'collect' },
+        target: { kind: 'item', id: 'entity:cup' },
+        action: { parameters: { definitionRef: { id: 'status:take', version: 1 } } },
+      },
     ],
   }
   const ctx = {
@@ -109,6 +126,9 @@ it('submits the current activity option once and retires the page port on leavin
   expect(projection.dialogue).toEqual([{ seq: 4, speaker: '林澄', text: '我再试一次。', player: false }])
   expect(projection.canSpeak).toBe(true)
   expect(projection.actions[0]).not.toHaveProperty('action')
+  expect(projection.actions.map((a: { id: string }) => a.id)).toEqual(['opt-1', 'pick'])
+  expect(projection.actions[1]).toMatchObject({ operation: 'activity:collect', label: '登记拾取' })
+  expect(JSON.stringify(projection.actions[1])).not.toContain('privateRoute')
   const submit = (optionId = 'opt-1') =>
     port.onmessage!({
       data: {

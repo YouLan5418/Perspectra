@@ -12,7 +12,9 @@ import { acquireSourceLock, locked, writeAtomic } from './source-files.ts'
 import { authoringPlugins } from '../authoring-installation.ts'
 import { validatePackCandidate } from '../pack-candidate.ts'
 import { presetReferences } from './presets.ts'
-import { EditConflict, manifest, manifestFile, packPath } from './project.ts'
+import { interactionSource } from './interaction-compiler.ts'
+import { reflectionReferences } from './reflection.ts'
+import { EditConflict, manifest, manifestFile, packPath, readProject } from './project.ts'
 import {
   fields,
   kinds,
@@ -50,7 +52,10 @@ function value(row: Row, key: string) {
 function toRecord(kind: RecordKind, file: string, row: Row): WorldRecord {
   const id = String(row[layouts[kind].id])
   const values = Object.fromEntries(fields[kind].map(f => [f.key, value(row, f.key) ?? (f.many ? [] : '')])) as Values
-  if (kind === 'character') values.controllerClass = String(row.controllerClass)
+  if (kind === 'character') {
+    values.controllerClass = String(row.controllerClass)
+    values.lifecycle = String(row.lifecycle ?? 'active')
+  }
   return { kind, file, id, name: String(row.displayName ?? row.name ?? id), values }
 }
 function sceneManagementStatus(records: WorldRecord[]): 'managed' | 'manual' {
@@ -152,13 +157,15 @@ function planPlayerSelection(
       if (characters.some(row => row.characterId === playerId && row.initialAttention?.length))
         throw new TypeError('请先移除' + player.name + '的 NPC 初始注意力：' + file)
     }
-    const responding = Object.entries(scripts?.gameplay.responders ?? {}).filter(([, roles]) =>
-      roles.includes(playerId),
+    const responding = new Set(
+      Object.entries(scripts?.gameplay.responders ?? {}).flatMap(([id, roles]) =>
+        roles.includes(playerId) ? [id] : [],
+      ),
     )
-    if (responding.length)
-      throw new TypeError(
-        '请先在日常交互中移除' + player.name + '的回应配置：' + responding.map(([id]) => id).join('、'),
-      )
+    for (const action of interactionSource(root).activeDraft?.interactions ?? [])
+      if (Array.isArray(action.responders) && action.responders.includes(playerId)) responding.add(action.id)
+    if (responding.size)
+      throw new TypeError('请先在日常交互中移除' + player.name + '的回应配置：' + [...responding].join('、'))
     const autonomy = plugins?.['official-autonomy']
     if (autonomy) {
       const config = read(root, autonomy.config ?? 'autonomy.json')
@@ -174,6 +181,35 @@ function planPlayerSelection(
       if (Array.isArray(config.hosts) && config.hosts.includes(playerId)) bindings.push('主持人')
       if (bindings.length) throw new TypeError('请先在 TRPG 中移除' + player.name + '的' + bindings.join('和') + '设置')
     }
+    const cards = plugins?.['official-cards']
+    if (cards) {
+      const config = read(root, cards.config ?? 'cards.json')
+      if (Array.isArray(config.npcIds) && config.npcIds.includes(playerId))
+        throw new TypeError('请先在卡牌与竞价中替换牌桌对手：' + player.name)
+    }
+    const project = readProject(root)
+    for (const event of project.rules.events)
+      if (event.wakeCharacters?.includes(playerId))
+        throw new TypeError('请先在事件「' + event.id + '」中移除唤醒角色：' + player.name)
+    for (const graph of project.graphs) {
+      if (graph.graphVersion !== 2) continue
+      if (graph.npcIds?.includes(playerId))
+        throw new TypeError('请先在活动「' + graph.title + '」中移除固定参与者：' + player.name)
+      if (
+        changed &&
+        project.playerId &&
+        (graph.privateInitial?.some(r => r.characterId === project.playerId) ||
+          graph.nodes.some(
+            n =>
+              (n.kind === 'effect' || n.kind === 'auto') &&
+              (n.moves?.some(r => r.characterId === project.playerId) ||
+                n.privateNotes?.some(r => r.characterId === project.playerId)),
+          ))
+      )
+        throw new TypeError('请先调整活动「' + graph.title + '」中原玩家的个人初值、个人记录或移动')
+    }
+    const triggers = reflectionReferences(root, 'character', playerId)
+    if (triggers.length) throw new TypeError('请先移除角色的反思触发引用：' + triggers.map(t => t.label).join('、'))
     const refs = presetReferences(root, playerId)
     if (refs.length) throw new TypeError('请先移除角色的随包预设引用：' + refs.map(r => r.label).join('、'))
   }

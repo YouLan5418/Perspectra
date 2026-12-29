@@ -20,7 +20,7 @@ import { officialCharacterLoopProvider } from '@perspectra/providers/character-l
 import { officialKnowledgeProvider } from '@perspectra/providers/knowledge'
 import { officialRpgContent } from '@perspectra/plugins/rpg'
 import { officialTrpgContent } from '@perspectra/plugins/trpg'
-import { officialPackContent as officialContent } from './official-pack-metadata.ts'
+import { officialPackContent as officialContent, remainingOfficialContent } from './official-pack-metadata.ts'
 import type {
   ContentGenerator,
   DecisionInstance,
@@ -123,14 +123,6 @@ export const officialWorldOrder = [
   'scheduler',
   'characterLoop',
 ] as const
-
-/** Installed content takes precedence by id or config path in live and offline compositions. */
-export function remainingOfficialContent(installed: readonly ContentGenerator[]) {
-  return officialContent.filter(
-    official =>
-      !installed.some(generator => generator.id === official.id || generator.configFile === official.configFile),
-  )
-}
 
 /** Direct hosts and the plugin loader share the same default choices and decision ordering. */
 export function composeWorldSeams(plugins: Partial<HostSeams> = {}) {

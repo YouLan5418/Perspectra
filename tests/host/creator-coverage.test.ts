@@ -13,6 +13,7 @@ import { editorCommand } from '../../apps/host/src/editor/commands.ts'
 import { eventOptions } from '../../apps/host/src/editor/event-options.ts'
 import { exportProject } from '../../apps/host/src/editor/export.ts'
 import { knowledgeFields } from '../../apps/host/src/editor/knowledge-fields.ts'
+import { pacingBook } from '../../apps/host/src/editor/pacing-settings.ts'
 import { pluginConfigBook } from '../../apps/host/src/editor/plugin-config.ts'
 import { stageBook } from '../../apps/host/src/editor/stage.ts'
 import { testsBook } from '../../apps/host/src/editor/tests.ts'
@@ -63,9 +64,12 @@ it('requires exactly one editing route for every official authorable plugin, usi
   manifest.assetFiles.push('world-events.json')
   writeFileSync(path, JSON.stringify(manifest))
   writeFileSync(join(pack, 'world-events.json'), JSON.stringify({ rules: [], grants: [] }))
+  const { config } = pacingBook(pack)
+  await editorCommand(pack, { operation: 'pacing-save', base: config, config: { ...config, cycleRounds: 5 } })
+  const paced = (await exportProject(pack)).directory
   const samples = ['card-table', 'hill-ruins', 'trpg-pack', 'cross-scene-sms', 'character-autonomy']
   const projects = await Promise.all(
-    [pack, ...samples.map(name => packFixture(name))].map(async source => ({
+    [pack, paced, ...samples.map(name => packFixture(name))].map(async source => ({
       ...(await pluginConfigBook(source)),
       directory: await projectCapabilities(source),
     })),
@@ -77,8 +81,10 @@ it('requires exactly one editing route for every official authorable plugin, usi
       matched: directory.entries.length,
     })
   }
+  const tempo = projects.find(book => book.selectedPlugins.includes('official-pacing'))
+  expect(tempo?.dedicated).toContainEqual(expect.objectContaining({ id: 'official-pacing', section: 'rules' }))
   for (const plugin of officialPackPlugins) {
-    if (!plugin.configFile && !plugin.authoring?.length) {
+    if (!plugin.configFile && !plugin.authoring?.length && !plugin.section) {
       report.push('| ' + plugin.id + ' | 无配置文件或创作声明 | 不适用 |')
       continue
     }

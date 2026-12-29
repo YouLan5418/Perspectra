@@ -1,3 +1,5 @@
+import { compileWorldPackSource } from '@perspectra/world-pack'
+import { loadKnowledgeSource } from '../../apps/host/src/runtime/knowledge-source.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -330,4 +332,136 @@ it('binds same-named activity variables to their own activity, with no internal 
   expect(received('tea', '是')).toHaveLength(1)
   expect(received('cook', '是')).toEqual([])
   expect(received('tea', '否')).toEqual([])
+})
+
+it('requires the same observed item and holder, preserves independent terms and rejects missing references', async () => {
+  cpSync(packFixture('porch-note'), root, { recursive: true })
+  const item = 'entity:opener',
+    holder = 'character:player'
+  const condition: KnowledgeCondition = {
+    match: 'one',
+    terms: [{ path: ['items', 'current', null, 'holderId'], item, comparison: 'eq', value: holder }],
+  }
+  const { when } = await buildKnowledgeCondition(root, condition)
+  const independent = knowledgeSchema({
+    match: 'all',
+    terms: [
+      { path: ['items', 'current', null, 'entityId'], comparison: 'eq', value: item },
+      { path: ['items', 'current', null, 'holderId'], comparison: 'eq', value: holder },
+    ],
+  })
+  const character = { characterId: 'character:companion' }
+  const items = {
+    current: [
+      { entityId: item, holderId: character.characterId },
+      { entityId: 'entity:other', holderId: holder },
+    ],
+    lastObserved: [{ entityId: item, holderId: holder }],
+  }
+  const select = (schema: typeof when) =>
+    KnowledgeSelection.parse(
+      {
+        maximumCharacters: 1000,
+        entries: [{ documentId: row.documentId, constant: true, keywords: [], priority: 0, when: schema }],
+      },
+      { documents: [{ ...row, contentRef: 'test' }], markdown: [{ path: 'test', text: row.text }] },
+    ).select({ character, items }).entries
+  expect(select(independent)).toHaveLength(1)
+  expect(select(when)).toEqual([])
+  items.current[0]!.holderId = holder
+  expect(select(when)).toHaveLength(1)
+  expect(readKnowledgeCondition(when)).toEqual(condition)
+  await expect(
+    buildKnowledgeCondition(root, {
+      ...condition,
+      terms: [{ ...condition.terms[0]!, item: 'entity:missing' }],
+    }),
+  ).rejects.toThrow('物品')
+  await saveKnowledgeRequest(root, { base: null, row, condition })
+  expect(knowledgeReferences(root, 'item', item)).toMatchObject([{ id: row.documentId, field: 'when' }])
+  expect(knowledgeReferences(root, 'character', holder)).toMatchObject([{ id: row.documentId, field: 'when' }])
+  expect(knowledgeReferences(root, 'activity', holder)).toEqual([])
+})
+
+it('ties a known status value to its key, owner and freshness through native export and load', async () => {
+  cpSync(packFixture('status-market'), root, { recursive: true })
+  const id = 'character:companion',
+    base = knowledgeBook(root).rows[0]!
+  const condition: KnowledgeCondition = {
+    match: 'one',
+    terms: [{ path: ['characters', id, 'money'], current: true, comparison: 'gte', value: 20 }],
+  }
+  await saveKnowledgeRequest(root, { base, row: base, condition })
+  const dest = (await exportProject(root, join(temp, 'out'))).directory
+  const source = loadKnowledgeSource(dest, await compileWorldPackSource(dest, []))!
+  const selection = KnowledgeSelection.parse(source.configuration, source.content)
+  const received = (current: boolean, value: number) =>
+    selection.select({
+      character: { characterId: id },
+      knownStatus: [
+        { key: 'money', holderId: id, current, value },
+        { key: 'money', holderId: 'character:player', value: 100, current: true },
+        { key: 'other', holderId: id, value: 100, current: true },
+      ],
+    }).entries
+  expect(received(false, 100)).toEqual([])
+  expect(received(true, 19)).toEqual([])
+  expect(received(true, 20)).toHaveLength(1)
+  expect(readKnowledgeCondition(knowledgeBook(dest).rows[0]!.delivery!.when)).toEqual(condition)
+  expect(knowledgeReferences(dest, 'character', id)).toMatchObject([{ id: base.documentId, field: 'when' }])
+  const complex = knowledgeSchema(condition)
+  expect(readKnowledgeCondition({ ...complex, description: '保留额外约束' })).toBeUndefined()
+})
+
+it('delivers a fresh public variable through actual Host requests and round-trips stale nested matches', async () => {
+  await setup()
+  const condition: KnowledgeCondition = {
+    match: 'one',
+    terms: [{ path: ['public', 'light'], current: true, comparison: 'eq', value: false }],
+  }
+  await saveKnowledgeRequest(root, { base: null, row, condition })
+  expect(readKnowledgeCondition(knowledgeBook(root).rows[0]!.delivery!.when)).toEqual(condition)
+  expect(knowledgeReferences(root, 'world', 'light')).toHaveLength(1)
+  const { trials } = await playKnowledge(root, {
+    documentId: row.documentId,
+    variable: 'light',
+    values: [true, false],
+    text: '请问备用灯在哪里？',
+  })
+  expect(trials[0]!.actors.flatMap(a => a.requests).some(r => r.received)).toBe(false)
+  expect(trials[1]!.actors.find(a => a.id === 'character:companion')!.requests).toContainEqual({ received: true })
+  const nested: KnowledgeCondition = {
+    match: 'any',
+    terms: [
+      {
+        path: ['characters', 'character:companion', 'quests', 'market', 'stage'],
+        current: false,
+        comparison: 'eq',
+        value: 'done',
+      },
+      { path: ['items', 'lastObserved', null, 'locationId'], item: 'entity:opener', comparison: 'known' },
+    ],
+  }
+  expect(readKnowledgeCondition(knowledgeSchema(nested))).toEqual(nested)
+}, 60000)
+
+it('uses a pending managed enum for known-state conditions after reopening an export', async () => {
+  await setup()
+  const original = { key: 'weather', label: '天气', type: 'string', initial: '晴', options: ['晴', '雨'] }
+  saveRule(root, { kind: 'variable', base: null, row: original })
+  const { directory } = await exportProject(root, join(temp, 'out'))
+  const next = { ...original, options: ['晴', '雪'] }
+  saveRule(directory, { kind: 'variable', base: original, row: next })
+  const fields = (await knowledgeFields(directory)).fields.filter(f => f.path.join('.') === 'public.weather')
+  expect(fields.map(f => f.choices?.map(c => c.value))).toEqual([next.options])
+  const condition = (value: string): KnowledgeCondition => ({
+    match: 'one',
+    terms: [{ path: ['public', 'weather'], current: true, comparison: 'eq', value }],
+  })
+  await expect(buildKnowledgeCondition(directory, condition('雨'))).rejects.toThrow('天气')
+  await saveKnowledgeRequest(directory, { base: null, row, condition: condition('雪') })
+  expect(knowledgeReferences(directory, 'world', 'weather')).toHaveLength(1)
+  expect(() => saveRule(directory, { kind: 'variable', base: next, row: original })).toThrow('知识条件')
+  const reopened = await exportProject(directory, join(temp, 'again'))
+  expect(readKnowledgeCondition(knowledgeBook(reopened.directory).rows[0]!.delivery!.when)).toEqual(condition('雪'))
 })

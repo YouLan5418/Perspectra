@@ -164,3 +164,62 @@ it('opens a specific plugin from the capability directory and never substitutes 
   expect(page.entry.value).toBeUndefined()
   expect(page.error.value).toContain('已不可在此编辑')
 })
+
+it('opens the registered cards editor after explicit activation and retires the seat picker', async () => {
+  const ready = fixture()
+  ready.entries.push({
+    ...ready.entries[0]!,
+    id: 'official-cards',
+    title: '纸牌',
+    path: 'cards.json',
+    text: JSON.stringify({ npcIds: ['a', 'b'] }),
+  })
+  ready.selectedPlugins.push('official-cards')
+  const plugin = editor(
+    Response.json(fixture()),
+    Response.json({
+      enabled: false,
+      configExists: false,
+      config: null,
+      file: 'cards.json',
+      characters: [],
+      player: 'p',
+    }),
+    Response.json({}),
+    Response.json(ready),
+  )
+  await plugin.reload()
+  await plugin.prepareCards()
+  plugin.seats.value = ['a', 'b']
+  expect(plugin.dirty.value).toBe(true)
+  await expect(plugin.flush()).rejects.toThrow('启用牌桌')
+  expect(plugin.requests).toHaveLength(2)
+  expect(plugin.seats.value).toEqual(['a', 'b'])
+  await plugin.enableCards()
+  expect(plugin.dirty.value).toBe(false)
+  expect(plugin.entry.value?.id).toBe('official-cards')
+  expect(plugin.cards.value).toBeUndefined()
+  expect(plugin.requests).toEqual([
+    { operation: 'plugin-configs', workspace: 'project' },
+    { operation: 'cards', workspace: 'project' },
+    { operation: 'cards-enable', workspace: 'project', npcIds: ['a', 'b'], base: null, file: 'cards.json' },
+    { operation: 'plugin-configs', workspace: 'project' },
+  ])
+})
+
+it('cancels an incomplete seat selection without activating the plugin or discarding the loaded book', async () => {
+  const plugin = editor(
+    Response.json(fixture()),
+    Response.json({ enabled: false, configExists: false, file: 'cards.json', config: null }),
+  )
+  await plugin.reload()
+  await plugin.prepareCards()
+  plugin.seats.value = ['a']
+  await expect(plugin.flush()).rejects.toThrow('启用牌桌')
+  await plugin.cancelCards()
+  expect(plugin.dirty.value).toBe(false)
+  expect(plugin.cards.value).toBeUndefined()
+  expect(plugin.seats.value).toEqual([])
+  expect(plugin.entry.value?.id).toBe('visitor')
+  expect(plugin.requests).toHaveLength(2)
+})

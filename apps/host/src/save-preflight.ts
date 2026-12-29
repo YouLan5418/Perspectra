@@ -5,6 +5,8 @@ import {
   WORLD_SCHEMA_VERSION,
   supportsNoticeSchema,
 } from '@perspectra/core/store'
+import { previousActivationPack } from './runtime/pack-content.ts'
+import { readPluginSet } from './runtime/plugin-set.ts'
 import { currentWorldDirectory } from './tail-storage.ts'
 import { existsSync, readdirSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -13,7 +15,10 @@ import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/wo
 
 export interface SavePreflightResult {
   readonly title: string
+  /** The currently selected, independently compiled package. */
   readonly packHash: string
+  /** Only present for an exact managed v1 representation change. Saved instances retain this identity. */
+  readonly activationPackHash?: string
   readonly kind: 'new' | 'resume'
 }
 
@@ -68,6 +73,15 @@ export function finishSaveInitialization(directory: string): void {
 /** Read the saved Manifest without opening a writable WorldStore or migrating old data. */
 export async function preflightSave(packPath: string, dataDirectory: string): Promise<SavePreflightResult> {
   const pack = (await compileWorldPackSource(resolve(packPath), [])) as CompiledWorldPackV5
+  return preflightCompiledSave(pack, dataDirectory, packPath)
+}
+
+/** Reuse the pack compiled against the active Host composition when checking a story snapshot. */
+export function preflightCompiledSave(
+  pack: CompiledWorldPackV5,
+  dataDirectory: string,
+  packPath?: string,
+): SavePreflightResult {
   const directory = currentWorldDirectory(dataDirectory)
   const databasePath = resolve(directory, 'world.sqlite')
   if (pendingSaveInitialization(directory, pack.packId) === 'new')
@@ -110,7 +124,20 @@ export async function preflightSave(packPath: string, dataDirectory: string): Pr
           : '存档世界清单版本已退役或无效，请使用原版本打开。',
       )
     if (manifest.contentPack?.packHash !== pack.packHash) {
-      throw new Error('所选世界包与存档中的世界不一致；请选回原世界包或创建新存档。')
+      if (!packPath || !pack.scripts?.gameplay || !manifest.contentPack?.packHash)
+        throw new Error('所选世界包与存档中的世界不一致；请选回原世界包或创建新存档。')
+      const activation = previousActivationPack(
+        packPath,
+        pack,
+        readPluginSet(dataDirectory),
+        manifest.contentPack.packHash,
+      )
+      return {
+        title: pack.content.world.title,
+        packHash: pack.packHash,
+        activationPackHash: activation.packHash,
+        kind: 'resume',
+      }
     }
     return { title: pack.content.world.title, packHash: pack.packHash, kind: 'resume' }
   } finally {

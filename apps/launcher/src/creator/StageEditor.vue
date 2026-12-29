@@ -5,15 +5,17 @@ import type { stageBook } from '../../../host/src/editor/stage.ts'
 import type { stageArtPreview } from '../../../host/src/editor/stage-art.ts'
 import type { ConfigObject } from '@perspectra/world-pack/editor-config'
 import ModeConfigFields from './ModeConfigFields.vue'
+import StageStyleEditor from './StageStyleEditor.vue'
 
 type Book = Awaited<ReturnType<typeof stageBook>>
-const props = defineProps<{ asset?: { kind: 'portrait' | 'background'; id: string } }>()
+const props = defineProps<{ asset?: { kind: 'portrait' | 'background'; id: string }; initialStyle?: boolean }>()
 const book = ref<Book>(),
   draft = ref<ConfigObject>(),
   busy = ref(false),
   error = ref(''),
   notice = ref('')
-const tab = ref<'art' | 'stage' | 'components'>('art')
+const tab = ref<'art' | 'stage' | 'components' | 'style'>(props.initialStyle && !props.asset ? 'style' : 'art')
+const styleEditor = ref<InstanceType<typeof StageStyleEditor>>()
 const kind = ref<'portrait' | 'background' | 'layer' | 'cover'>(props.asset?.kind ?? 'portrait'),
   owner = ref(props.asset?.id ?? ''),
   layer = ref('')
@@ -95,6 +97,7 @@ async function reload(next = tab.value) {
   load(await editorRequest<Book>('stage', { kind: next === 'components' ? 'components' : 'stage' }))
 }
 async function save() {
+  if (tab.value === 'style') return styleEditor.value?.flush()
   if (!book.value || !dirty.value) return
   load(await editorRequest<Book>('stage-save', { kind: book.value.kind, base: book.value.config, config: draft.value }))
   notice.value = '舞台配置已保存'
@@ -103,7 +106,7 @@ async function choose(next: typeof tab.value) {
   if (next === tab.value) return
   if (file.value) throw Error(pendingHint)
   await save()
-  await reload(next)
+  if (next !== 'style') await reload(next)
   tab.value = next
 }
 function select(e: Event) {
@@ -131,17 +134,19 @@ async function upload() {
   notice.value = '图片已保存到 ' + result.path
 }
 defineExpose({
-  dirty: computed(() => dirty.value || !!file.value),
+  dirty: computed(() => dirty.value || !!file.value || !!styleEditor.value?.dirty),
   async flush(explicitSave = false) {
     // The initial read has no draft to flush and must not block navigation.
-    if (!book.value) return
+    if (!book.value && !styleEditor.value?.dirty) return
     if (busy.value) throw new Error('请等舞台操作完成')
     if (file.value && !explicitSave) throw Error(pendingHint)
     if (file.value) await upload()
     await save()
   },
 })
-onMounted(() => run(() => reload()))
+onMounted(() => {
+  if (tab.value !== 'style') return run(() => reload())
+})
 </script>
 <template>
   <section class="stage-editor">
@@ -151,7 +156,12 @@ onMounted(() => run(() => reload()))
     <fieldset :disabled="busy">
       <nav v-if="!asset" aria-label="舞台设置">
         <button
-          v-for="(caption, id) in { art: '图片素材', stage: '立绘与开场', components: '组件布局' }"
+          v-for="(caption, id) in {
+            art: '图片素材',
+            stage: '立绘与开场',
+            components: '组件布局',
+            style: '主题与前端能力',
+          }"
           :key="id"
           :aria-current="id === tab ? 'page' : undefined"
           @click="run(() => choose(id))"
@@ -160,7 +170,8 @@ onMounted(() => run(() => reload()))
         </button>
       </nav>
       <p v-if="!asset && book?.customPage">此包有自定义首页。立绘取景和组件布局用于官方默认舞台。</p>
-      <template v-if="book && tab === 'art'">
+      <StageStyleEditor v-if="tab === 'style'" ref="styleEditor" />
+      <template v-else-if="book && tab === 'art'">
         <label v-if="!asset"
           >素材用途<select v-model="kind" aria-label="素材用途" :disabled="!!file">
             <option value="portrait">角色底图</option>

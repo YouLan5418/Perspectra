@@ -13,6 +13,7 @@ export async function validatePackCandidate<T extends readonly { file: string; t
   source: string,
   settings: readonly HostPluginSettings[],
   propose: (snapshot: string) => T | Promise<T>,
+  activity?: { key: string; inspectValidated: (stage: string) => Promise<void> },
 ) {
   const root = realpathSync(source)
   const files = declaredSourceFiles(manifest(root))
@@ -39,7 +40,23 @@ export async function validatePackCandidate<T extends readonly { file: string; t
       edits.filter(edit => edit.file.startsWith('frontend/')).map(edit => [edit.file, Buffer.from(edit.text)]),
     )
     const frontend = await inspectPackWeb(root, overrides)
-    await withAuthoringPlugins(settings, () => validatePageBindings(stage, frontend))
+    await withAuthoringPlugins(settings, async () => {
+      // A single hand-written script does not publish the other activities' pending graph drafts.
+      // Only its own page and autoplay can lose operation bindings in this edit.
+      if (activity && frontend) {
+        const { activityPages, stage: layout, ...web } = frontend
+        const page =
+          activityPages && Object.hasOwn(activityPages, activity.key) ? activityPages[activity.key] : undefined
+        await validatePageBindings(stage, {
+          ...web,
+          ...(page ? { activityPages: { [activity.key]: page } } : {}),
+          ...(layout?.autoplay?.activity === activity.key ? { stage: layout } : {}),
+        })
+      } else await validatePageBindings(stage, frontend)
+      await activity?.inspectValidated(stage)
+    })
+    if (activity && (await inspectPackWeb(root, overrides))?.digest !== frontend?.digest)
+      throw new TypeError('活动页面已被其他编辑修改，请重新载入')
     return {
       edits,
       verifySource() {

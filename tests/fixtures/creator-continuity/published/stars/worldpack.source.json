@@ -1,0 +1,44 @@
+{
+  "sourceSchemaVersion": "worldpack-source/v5",
+  "packId": "pack:world-d35bac1f-1f48-4d4a-8836-4f088a766ce6",
+  "packVersion": "1.0.0",
+  "worldFile": "world.json",
+  "characterFiles": [
+    "characters.json"
+  ],
+  "locationFiles": [
+    "locations.json"
+  ],
+  "entityFiles": [
+    "entities.json"
+  ],
+  "sceneFiles": [
+    "scenes.json"
+  ],
+  "playerSlotFiles": [
+    "player-slots.json"
+  ],
+  "presentationFiles": [
+    "presentation.json"
+  ],
+  "cognitionFiles": [
+    "cognition.json"
+  ],
+  "memoryFiles": [
+    "memory.json"
+  ],
+  "documentFiles": [],
+  "markdownFiles": [],
+  "plugins": {
+    "pack-scripts": {}
+  },
+  "assetFiles": [
+    "scripts/activities/stars.js"
+  ],
+  "assertionFiles": [
+    "assertions.json"
+  ],
+  "reactionFile": "reaction.json",
+  "manifestationFile": "manifestation.json",
+  "interactionFile": "interactions.json"
+}

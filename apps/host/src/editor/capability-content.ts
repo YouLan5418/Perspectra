@@ -1,3 +1,12 @@
+import {
+  gameplayDescriptor,
+  mirrorsControl,
+  delegatedAvailability,
+  type OperationDescriptor,
+} from '../gameplay/operation-descriptor.ts'
+import { parseStateReferences, stateReferenceProblem } from '../gameplay/state-bindings.ts'
+import { managedStatusDeclaration } from '../gameplay/status-trigger.ts'
+import type { WorldVariableDefinition } from '@perspectra/world-pack/editor-fields'
 import { gameplayDeclarations } from '../gameplay-declarations.ts'
 import { capabilityId } from '../capability-id.ts'
 import { existsSync } from 'node:fs'
@@ -8,6 +17,9 @@ import {
   activityOperationId,
   statusOperationId,
   type StatusDefinition,
+  type StateReference,
+  type StateDefinition,
+  describeState,
 } from '@perspectra/sdk/contracts'
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { authoringPlugins, loadAuthoringContent } from '../authoring-installation.ts'
@@ -15,39 +27,65 @@ import {
   projectRegistry,
   declarationSignature,
   type AuthoringRegistry,
+  type AuthoringCapability,
   type CapabilitySource,
 } from '../authoring-registry.ts'
 import { registerBuiltins } from '../authoring-builtins.ts'
 import { pluginViews } from '../plugin-views.ts'
-import { ruleEdits } from './rule-source.ts'
+import { authorScriptSource, ruleEdits, freshEdits, managedProposers, type RuleEdits } from './rule-source.ts'
 import { gameplayOperationList, officialPackPlugins, statusAuthorFields } from '../official-pack-metadata.ts'
-import { resolvePackPlugins } from '../pack-validation.ts'
+import { resolvePackPlugins, type AuthoringSnapshot } from '../pack-validation.ts'
 import { readActivityMenus, type ActivityMenu } from '../runtime/activity-page-catalog.ts'
 import { activityScriptPath } from '../runtime/activity-source.ts'
 import type { PackContent } from '../runtime/pack-content.ts'
 import { PackModules } from '../runtime/pack-modules.ts'
 import { loadStatusSource } from '../runtime/status-source.ts'
-import { graphPhases, graphPorts } from './activity-graph.ts'
+import { graphBindings, graphPhases, graphPorts } from './activity-graph.ts'
 import { addDraftTableMenus } from './encounter-tables.ts'
 import {
   compileInteractionsScript,
   gameplayFile,
   interactionsFile,
   interactionSource,
+  interactionStatePlan,
+  interactionModuleId,
   type InteractionsDraft,
 } from './interaction-compiler.ts'
 import { draftFolder, packPath, readProject, type EditorProject } from './project.ts'
 
+type StateConsumer = StateReference & { moduleId: string }
+
+/** Check an authoring declaration through the same link policy as world assembly. */
+export function importProblem(ref: StateConsumer, state?: AuthoringCapability) {
+  const definition = state?.stateDefinition
+  if (!definition || definition.write.via !== 'status') return '未在当前声明中找到，需核验提供方'
+  return stateReferenceProblem(ref.moduleId, ref, {
+    scope: definition.ref.scope,
+    type: definition.type,
+    owner: definition.owner,
+    self: state?.stateModuleId === ref.moduleId,
+    proposers: definition.write.proposers,
+  })
+}
+
 interface Context {
+  consumers: ReadonlyMap<string, readonly StateConsumer[]>
   root: string
   pack: CompiledWorldPackV5
   content: PackContent | undefined
   registry: AuthoringRegistry
   draft: CapabilitySource
+  edits: RuleEdits
   gameplay: { definition: ContentGameplay; source: CapabilitySource }[]
 }
 
-function registerStatuses({ root, pack, content, registry, gameplay }: Context) {
+function registerStatuses(
+  { root, pack, content, registry, gameplay, draft, edits, consumers }: Context,
+  project?: EditorProject,
+  plan?: InteractionsDraft,
+  generated?: InteractionsDraft,
+  includeUnpublished = true,
+) {
   const modules = PackModules.authoringModules(root, pack, content?.statusModules ?? [])
   const missing = []
   for (const { id, version, required } of modules?.requirements ?? []) {
@@ -81,32 +119,131 @@ function registerStatuses({ root, pack, content, registry, gameplay }: Context) 
     }
   }
   // A native module can expose its state twice. Only the status API supplies notice sources.
-  const statuses: StatusDefinition[] = []
-  function add(state: StatusDefinition, source: CapabilitySource) {
+  type Declaration = Pick<StatusDefinition, 'key' | 'owner' | 'label' | 'type'> & Partial<StatusDefinition>
+  const statuses: Declaration[] = []
+  const moduleOwners = new Map(
+    gameplay.flatMap(({ definition }) => (definition.states ?? []).map(state => [state.key, definition.id] as const)),
+  )
+  const hasAuthorSource = project && !!authorScriptSource(root, 'status')
+  function add(
+    state: Declaration,
+    source: CapabilitySource,
+    owner: string,
+    initial?: WorldVariableDefinition['initial'],
+  ) {
+    const users = consumers.get(state.key)
+    const stateModuleId =
+      moduleOwners.get(state.key) ?? (owner === interactionModuleId && initial !== undefined ? owner : undefined)
+    const route =
+      owner === 'status'
+        ? initial !== undefined
+          ? 'rules'
+          : source === base && hasAuthorSource
+            ? 'scripts'
+            : undefined
+        : owner === interactionModuleId && initial !== undefined
+          ? 'interactions'
+          : undefined
     const entry = registry.add({
       kind: 'state',
+      ...(users ? { stateReferences: users } : {}),
+      ...(stateModuleId ? { stateModuleId } : {}),
       key: state.key,
       title: state.label,
       owner: state.owner,
       valueType: state.type,
+      ...(route ? { route } : {}),
       source,
+      stateDefinition: describeState({
+        kind: 'status',
+        status: state,
+        owner: stateModuleId ?? owner,
+        ...(initial === undefined ? {} : { initial }),
+      }),
       ...(state.schema ? { signature: declarationSignature(state.schema) } : {}),
     })
     statuses.push({ ...state, key: entry.key, label: entry.title })
   }
-  for (const state of fields.statuses) add(state, states.get(state.key) ?? base)
+  function managed(
+    variable: WorldVariableDefinition,
+    source: CapabilitySource,
+    owner: string,
+    prior?: readonly string[],
+  ) {
+    // A changed draft can withdraw the last write. Preserve all independently declared consumers.
+    const grants =
+      owner === 'status' && plan
+        ? managedProposers(
+            prior,
+            interactionModuleId,
+            !!consumers.get(variable.key)?.some(ref => ref.moduleId === interactionModuleId && ref.access !== 'read'),
+          )
+        : prior
+          ? { proposers: prior }
+          : {}
+    add(
+      {
+        ...managedStatusDeclaration(variable),
+        ...grants,
+        label: variable.label,
+        owner: 'public',
+      },
+      source,
+      owner,
+      variable.initial,
+    )
+  }
+
+  // Only intact managed suffixes and explicit rule edits own literal defaults. Inherited
+  // script variables in readProject carry placeholders and must use the original declaration.
+  const variables = new Map(project?.rules.variables.filter(v => v.editable).map(v => [v.key, v]))
+  const edited = new Set(edits.variables.map(v => v.key))
+  for (const state of fields.statuses) {
+    const source = states.get(state.key) ?? base
+    const variable = source === base ? variables.get(state.key) : undefined
+    if (variable) {
+      managed(variable, edited.has(state.key) ? draft : source, 'status', state.proposers)
+      variables.delete(state.key)
+    } else add(state, source, source === base ? 'status' : source.id)
+  }
+  const defaults = new Map(generated?.variables?.map(v => [v.key, v.initial]))
   for (const { definition, source } of gameplay)
-    for (const state of definition.states ?? []) if (states.get(state.key)?.id !== source.id) add(state, source)
+    for (const state of definition.states ?? [])
+      if (states.get(state.key)?.id !== source.id)
+        add(
+          state,
+          source,
+          definition.id,
+          content?.scriptDefinitions.has(definition) ? defaults.get(state.key) : undefined,
+        )
+  // A stale rule draft must never take over a state already provided by an installed module.
+  for (const v of variables.values()) if (!registry.get('state', v.key)) managed(v, draft, 'status')
+  // A v1 draft's private declarations do not become autonomous triggers before publication.
+  for (const v of plan?.variables ?? [])
+    if ((includeUnpublished || defaults.has(v.key)) && !registry.get('state', v.key))
+      managed(v, draft, interactionModuleId)
+  const native = new Map(gameplay.flatMap(({ definition }) => definition.operations.map(op => [op.id, op] as const)))
   const operations = fields.operations.map(op => {
-    const entry = registry.add({
-      kind: 'operation',
-      operationKind: 'status',
-      key: statusOperationId(op.id),
-      title: op.label,
-      source: actions.get(op.id) ?? base,
-      ...(bindings.has(op.id) ? { binding: bindings.get(op.id)! } : {}),
-      ...('schema' in op && op.schema ? { signature: declarationSignature(op.schema) } : {}),
-    })
+    const id = statusOperationId(op.id)
+    const opDefinition = native.get(id)
+    const descriptor = opDefinition && gameplayDescriptor(opDefinition)
+    const entry = registry.add(
+      {
+        kind: 'operation',
+        operationKind: 'status',
+        key: id,
+        operationRef: { id, version: descriptor?.version ?? 1 },
+        availability: descriptor?.availability ?? delegatedAvailability('status'),
+        ...(descriptor?.tool ? { tool: descriptor.tool } : {}),
+        ...(opDefinition?.messageOutcomeField || bindings.has(op.id) ? { separateReceipt: true } : {}),
+        title: op.label,
+        source: actions.get(op.id) ?? base,
+        ...(bindings.has(op.id) ? { binding: bindings.get(op.id)! } : {}),
+        ...('schema' in op && op.schema ? { signature: declarationSignature(op.schema) } : {}),
+      },
+      opDefinition?.argumentSchema ?? ('schema' in op ? op.schema : undefined),
+      opDefinition?.ui?.characterArguments ?? ('characterParameters' in op ? op.characterParameters : undefined),
+    )
     return { ...op, id: entry.key.slice('status:'.length), label: entry.title }
   })
   return {
@@ -119,13 +256,18 @@ function registerStatuses({ root, pack, content, registry, gameplay }: Context) 
 }
 
 function registerActivities({ root, pack, registry, content, gameplay, draft }: Context, project: EditorProject) {
-  const signatures = new Map<string, string>()
-  const menus = readActivityMenus(root, pack, content, (key, operation) => {
+  const native = new Map(
+    gameplay.flatMap(({ definition }) => definition.operations.filter(mirrorsControl).map(o => [o.id, o] as const)),
+  )
+  const signatures = new Map<string, { signature: string; schema: unknown }>()
+  const delegated = new Set<string>()
+  const menus = readActivityMenus(root, pack, content, (key, operation, source) => {
     const { id, schema, requiresTurn, quick } = operation
-    signatures.set(
-      capabilityId('operation', activityOperationId(id), key),
-      declarationSignature({ schema, requiresTurn, quick }),
-    )
+    if (source === 'provider') delegated.add('activity:' + key + ':' + id)
+    signatures.set(capabilityId('operation', activityOperationId(id), key), {
+      signature: declarationSignature({ schema, requiresTurn, quick }),
+      schema,
+    })
   })
   const sources = new Map<string, CapabilitySource>()
   for (const { key, generator } of content?.activities ?? []) sources.set(key, registry.pluginSource(generator))
@@ -146,20 +288,51 @@ function registerActivities({ root, pack, registry, content, gameplay, draft }: 
       )
     }
   }
+  const locals = new Map<string, StateDefinition[]>()
+  const graphKeys = new Set<string>()
   for (const g of project.graphs) {
     if (existsSync(packPath(root, draftFolder + '/' + g.key + '.json'))) sources.set(g.key, draft)
     // readProject also recovers editable graphs from disabled generated scripts.
     else if (!pack.plugins?.['pack-scripts'] || !menus.has(g.key)) continue
+    if (g.variables?.length)
+      locals.set(
+        g.key,
+        g.variables.map(variable => describeState({ kind: 'local', activity: g.key, variable })),
+      )
+    const bindings = graphBindings(g)
+    graphKeys.add(g.key)
     menus.set(g.key, {
       title: g.title,
       destinations: locations,
       phases: graphPhases(g),
-      operations: graphPorts(g).map(c => ({ id: activityOperationId(c.id), label: c.label })),
+      ...(bindings.length ? { operationBindings: bindings } : {}),
+      operations: graphPorts(g)
+        .filter(port => !port.operation)
+        .map(c => ({ id: activityOperationId(c.id), label: c.label })),
     })
   }
   for (const [key, menu] of menus) {
     const source = sources.get(key)!
-    const activity = registry.add({ kind: 'activity', key, title: menu.title, phases: menu.phases, source })
+    const route = graphKeys.has(key)
+      ? 'activity'
+      : source.kind === 'script' && source.id === activityScriptPath(key) && project.scripts.includes(key)
+        ? 'scripts'
+        : undefined
+    const activity = registry.add({
+      kind: 'activity',
+      key,
+      title: menu.title,
+      phases: menu.phases,
+      ...(locals.has(key) ? { stateDefinitions: locals.get(key)! } : {}),
+      source,
+      ...(menu.operationBindings?.length
+        ? {
+            operationBindings: menu.operationBindings,
+            signature: declarationSignature({ operationBindings: menu.operationBindings }),
+          }
+        : {}),
+      ...(route ? { route } : {}),
+    })
     // A live table's admission key is generated anew on every load. Never offer it as a saved authoring choice.
     const ephemeral =
       source.kind === 'official'
@@ -168,16 +341,34 @@ function registerActivities({ root, pack, registry, content, gameplay, draft }: 
     menu.operations = menu.operations
       .filter(op => !ephemeral || !op.id.startsWith(ephemeral))
       .map(op => {
-        const signature = source.kind === 'draft' ? undefined : signatures.get(capabilityId('operation', op.id, key))
-        const entry = registry.add({
-          ...(signature ? { signature } : {}),
-          kind: 'operation',
-          operationKind: 'activity',
-          key: op.id,
-          title: op.label,
-          source,
-          activity: activity.key,
-        })
+        const local = op.id.startsWith('activity:') ? op.id.slice('activity:'.length) : ''
+        const id = 'activity:' + activity.key + ':' + local
+        const handler = native.get(id)
+        const descriptor = handler && gameplayDescriptor(handler)
+        // A gameplay-only port has no standalone executor unless an actual definition uses its ID.
+        const executable = descriptor || delegated.has(id) || source.kind === 'draft'
+        const parameters = source.kind === 'draft' ? undefined : signatures.get(capabilityId('operation', op.id, key))
+        const entry = registry.add(
+          {
+            ...(parameters ? { signature: parameters.signature } : {}),
+            kind: 'operation',
+            operationKind: 'activity',
+            key: op.id,
+            title: op.label,
+            source,
+            activity: activity.key,
+            ...(executable && local && !ACTIVITY_MANAGEMENT_OPERATIONS.has(local)
+              ? {
+                  operationRef: { id, version: descriptor?.version ?? 1 },
+                  availability: descriptor?.availability ?? delegatedAvailability('activity'),
+                  ...(descriptor?.tool ? { tool: descriptor.tool } : {}),
+                }
+              : {}),
+            ...(route ? { route } : {}),
+          },
+          parameters?.schema,
+          handler?.ui?.characterArguments,
+        )
         return { id: entry.key, label: entry.title }
       })
   }
@@ -194,6 +385,19 @@ export function activityChoices(menus: ReadonlyMap<string, ActivityMenu>) {
   }))
 }
 
+// Managed drafts and installed scripts share the executable definition's version and signature.
+function operationEntry(descriptor: OperationDescriptor) {
+  return {
+    key: descriptor.id,
+    operationRef: { id: descriptor.id, version: descriptor.version },
+    title: descriptor.label,
+    version: String(descriptor.version),
+    signature: descriptor.signature,
+    availability: descriptor.availability,
+    ...(descriptor.tool ? { tool: descriptor.tool } : {}),
+  }
+}
+
 function registerInteractions({ pack, registry, gameplay }: Context) {
   const packSource: CapabilitySource = { kind: 'pack', id: pack.packId, version: pack.packVersion }
   for (const { ref } of pack.interactions.definitions)
@@ -201,63 +405,60 @@ function registerInteractions({ pack, registry, gameplay }: Context) {
       kind: 'operation',
       operationKind: 'interaction',
       key: ref.id,
+      operationRef: { id: ref.id, version: ref.version },
+      availability: delegatedAvailability('interaction'),
       title: ref.id,
       source: packSource,
       version: String(ref.version),
     })
-  const parameters = gameplay.flatMap(({ definition, source }) =>
-    definition.operations
-      .filter(op => !op.activity)
-      .map(op => {
-        const existing = registry.get('operation', op.id)
-        const entry =
-          existing?.operationKind === 'status' && existing.source.id === source.id
-            ? existing
-            : registry.add({
-                kind: 'operation',
-                operationKind: 'interaction',
-                key: op.id,
-                title: op.ui?.label ?? op.id,
-                signature: declarationSignature({ args: op.argumentSchema, result: op.resultSchema }),
-                source,
-              })
-        return { id: entry.key, label: entry.title, schema: op.argumentSchema }
-      }),
-  )
+  for (const { definition, source } of gameplay)
+    for (const op of definition.operations) {
+      if (mirrorsControl(op)) continue
+      const descriptor = gameplayDescriptor(op)
+      const existing = registry.get('operation', descriptor.id)
+      if (existing?.operationKind === 'status' && existing.source.id === source.id) continue
+      registry.add(
+        {
+          kind: 'operation',
+          operationKind: op.activity ? 'activity' : 'interaction',
+          ...operationEntry(descriptor),
+          ...(op.messageOutcomeField ? { separateReceipt: true } : {}),
+          source,
+        },
+        op.argumentSchema,
+        op.ui?.characterArguments,
+      )
+    }
   if (pack.plugins?.['official-communication'] && !registry.get('operation', MESSAGE_DEFINITION_ID))
     registry.add({
       kind: 'operation',
       operationKind: 'interaction',
       key: MESSAGE_DEFINITION_ID,
+      operationRef: { id: MESSAGE_DEFINITION_ID, version: 1 },
+      availability: delegatedAvailability('interaction'),
       title: '发送消息',
       source: registry.pluginSource('official-communication'),
     })
-  return parameters
 }
 
-function registerDrafts({ registry, draft }: Context, project: EditorProject, plan?: InteractionsDraft) {
+function registerDrafts({ registry, draft }: Context, operations: ReturnType<typeof gameplayOperationList>) {
   // Derive argument schemas from the same generator as export, including required recipients.
-  const parameters = plan
-    ? gameplayOperationList(compileInteractionsScript(plan), gameplayFile).map(op => {
-        const entry = registry.add({
-          kind: 'operation',
-          operationKind: 'interaction',
-          key: op.id,
-          title: op.label,
-          signature: declarationSignature(op.parameters),
-          source: draft,
-        })
-        return { id: entry.key, label: entry.title, schema: op.parameters }
-      })
-    : []
-  for (const v of [...project.rules.variables, ...(plan?.variables ?? [])])
-    if (!registry.get('state', v.key))
-      registry.add({ kind: 'state', key: v.key, title: v.label, owner: 'public', valueType: v.type, source: draft })
-  return parameters
+  for (const op of operations) {
+    registry.add(
+      {
+        kind: 'operation',
+        operationKind: 'interaction',
+        ...operationEntry(op),
+        source: draft,
+      },
+      op.parameters,
+      op.characterArguments,
+    )
+  }
 }
 
 function registerProjectDeclarations(
-  { registry, pack, content, root, draft, gameplay }: Context,
+  { registry, pack, content, edits, draft, gameplay }: Context,
   project: EditorProject,
 ) {
   const source: CapabilitySource = { kind: 'pack', id: pack.packId, version: pack.packVersion }
@@ -270,6 +471,7 @@ function registerProjectDeclarations(
       title: dependency.id,
       version: dependency.version,
       required: !dependency.optional,
+      route: 'requirements',
       source,
     })
   for (const view of content?.debugViews ?? [])
@@ -291,7 +493,6 @@ function registerProjectDeclarations(
         source: draft,
         route: 'scripts',
       })
-  const edits = ruleEdits(root)
   const events = new Map(
     content?.worldEvents?.rules.map(row => [
       row.id,
@@ -310,7 +511,35 @@ function registerProjectDeclarations(
     pack,
     gameplay.flatMap(g => g.definition.requiredServices),
   )
-  return edits
+}
+
+// Knowledge and autonomy forms can repair content against the last published version.
+// Knowledge only needs the validated state plan. Autonomy also needs NPC operations.
+function interactionOverlay(
+  root: string,
+  project: EditorProject,
+  hasDraft: boolean,
+  view: 'knowledge' | 'autonomy' | 'catalog',
+) {
+  try {
+    const { mode, activeDraft: draft, generated } = interactionSource(root)
+    if (mode === 'handwritten') return { conflict: hasDraft }
+    if (!hasDraft || !draft) return { generated: generated?.draft }
+    const { stateReferences } = interactionStatePlan(root, draft, project.rules.variables)
+    if (view === 'knowledge') return { plan: draft, stateReferences }
+    const operations = gameplayOperationList(compileInteractionsScript(draft), gameplayFile)
+    if (view === 'catalog') return { plan: draft, stateReferences, operations }
+    const enabled = new Set(draft.interactions.filter(row => row.allowNpc).map(row => row.id))
+    return {
+      plan: draft,
+      generated: generated?.draft,
+      stateReferences,
+      operations: operations.filter(op => enabled.has(op.id)),
+    }
+  } catch (error) {
+    if (view === 'catalog') throw error
+    return { invalidDraft: true }
+  }
 }
 
 // Keep unrelated drafts out of repair forms. All projections use one authorized selection and one set of generators.
@@ -318,54 +547,117 @@ export async function capabilityContent(
   root: string,
   options: {
     project?: EditorProject
+    snapshot?: AuthoringSnapshot | undefined
     scope?: 'activities' | 'status' | 'knowledge'
     repairAutonomy?: boolean
   } = {},
 ) {
-  const pack = await compileWorldPackSource(root, [])
-  const selection = await resolvePackPlugins(pack, authoringPlugins())
-  const content = await loadAuthoringContent(root, pack, { selection, repairAutonomy: options.repairAutonomy ?? false })
+  const pack = options.snapshot?.pack ?? (await compileWorldPackSource(root, []))
+  const selection = options.snapshot?.selection ?? (await resolvePackPlugins(pack, authoringPlugins()))
+  const content = await loadAuthoringContent(root, pack, {
+    selection,
+    snapshot: options.snapshot,
+    repairAutonomy: options.repairAutonomy ?? false,
+  })
   try {
-    const registry = projectRegistry(pack, selection, content?.scriptDefinitions.values().next().value)
-    // An explicit managed draft replaces the generated script at export. A handwritten script
-    // is never replaced. Narrow repair forms must not parse unrelated or broken interaction files.
+    const project = options.scope === 'status' ? undefined : (options.project ?? readProject(root))
     const includeDrafts = !options.scope && !options.repairAutonomy
-    const interactions =
-      includeDrafts && existsSync(packPath(root, interactionsFile)) ? interactionSource(root) : undefined
-    const plan = interactions?.mode === 'managed' ? interactions.draft : undefined
+    const knowledge = options.scope === 'knowledge'
+    const hasDraft = (!options.scope || knowledge) && existsSync(packPath(root, interactionsFile))
+    const overlay =
+      project && (hasDraft || (includeDrafts && pack.scripts?.gameplay?.entry === gameplayFile))
+        ? interactionOverlay(
+            root,
+            project,
+            hasDraft,
+            knowledge ? 'knowledge' : options.repairAutonomy ? 'autonomy' : 'catalog',
+          )
+        : undefined
+    const plan = overlay?.plan
+    const generated = overlay?.generated
+    const modules =
+      content?.gameplay
+        .filter(definition => !(plan && content.scriptDefinitions.has(definition)))
+        .map(definition => ({
+          definition,
+          provider: content.scriptDefinitions.has(definition)
+            ? 'scripts/gameplay'
+            : content.gameplayGenerators.get(definition)!,
+        })) ?? []
+    const imports = new Map<string, StateConsumer[]>()
+    for (const { definition, provider } of modules) {
+      if (definition.stateReferences === undefined) continue
+      const references = parseStateReferences(definition.id, definition.stateReferences)
+      if (!references.length) continue
+      const list = imports.get(provider) ?? []
+      for (const ref of references) list.push({ ...ref, moduleId: definition.id })
+      imports.set(provider, list)
+    }
+    if (overlay?.stateReferences?.length)
+      imports.set(
+        'scripts/gameplay',
+        overlay.stateReferences.map(ref => ({ ...ref, moduleId: interactionModuleId })),
+      )
+    const consumers = new Map<string, StateConsumer[]>()
+    for (const list of imports.values())
+      for (const ref of list) {
+        const users = consumers.get(ref.key) ?? []
+        users.push(ref)
+        consumers.set(ref.key, users)
+      }
+    const registry = projectRegistry(pack, selection, content?.scriptDefinitions.values().next().value, imports)
     const context: Context = {
+      consumers,
       root,
       pack,
       registry,
       content,
+      edits: project && options.scope !== 'activities' ? ruleEdits(root) : freshEdits(),
       draft: { kind: 'draft', id: pack.packId, version: pack.packVersion },
-      gameplay:
-        content?.gameplay
-          .filter(definition => !(plan && content.scriptDefinitions.has(definition)))
-          .map(definition => ({
-            definition,
-            source: registry.pluginSource(
-              content.scriptDefinitions.has(definition)
-                ? 'scripts/gameplay'
-                : content.gameplayGenerators.get(definition)!,
-            ),
-          })) ?? [],
+      gameplay: modules.map(({ definition, provider }) => ({ definition, source: registry.pluginSource(provider) })),
     }
-    const project = options.scope === 'status' ? undefined : (options.project ?? readProject(root))
     const status =
       options.scope === 'activities'
         ? { operations: [], statuses: [], warning: '', modules: [], requirements: [] }
-        : registerStatuses(context)
+        : registerStatuses(context, project, plan, generated, includeDrafts || knowledge)
     const menus = project ? registerActivities(context, project) : new Map<string, ActivityMenu>()
-    const interactionParameters = options.scope ? [] : registerInteractions(context)
-    if (project && includeDrafts) interactionParameters.push(...registerDrafts(context, project, plan))
+    if (!options.scope) registerInteractions(context)
+    if (overlay?.operations) {
+      let operations = overlay.operations
+      if (options.repairAutonomy) {
+        // A new draft must not steal the short name of an existing activity control while
+        // repairing its role. Published business IDs retain precedence on later edits.
+        const reserved = new Set(
+          activityChoices(menus).flatMap(group => group.operations.map(op => activityOperationId(op.id))),
+        )
+        for (const { id } of generated?.interactions ?? []) reserved.delete(id)
+        operations = operations.filter(op => !reserved.has(op.id))
+      }
+      registerDrafts(context, operations)
+    }
+    const interactionParameters = options.scope
+      ? []
+      : registry.list('operation').flatMap(op => {
+          if (op.activity !== undefined) return []
+          const form = registry.operationForm(op.key)
+          return form ? [{ id: op.key, ...form }] : []
+        })
     const warnings = [...selection.notices, ...(status.warning ? [status.warning] : [])]
-    const registered = project && includeDrafts ? registerProjectDeclarations(context, project) : undefined
-    if (registered) {
+    if (project && includeDrafts) {
+      for (const [key, refs] of consumers) {
+        const state = registry.get('state', key)
+        for (const ref of refs) {
+          const problem = importProblem(ref, state)
+          if (problem) warnings.push(['状态引用待核对', ref.moduleId, ref.scope + '.' + ref.key, problem].join(' › '))
+        }
+      }
+      registerProjectDeclarations(context, project)
       for (const { descriptor } of selection.approved)
         for (const warning of pluginViews(descriptor).warnings) warnings.push(descriptor.id + ' · ' + warning)
     }
-    if (interactions?.mode === 'handwritten') warnings.push('日常交互草稿与手写脚本冲突，目录保留手写脚本的声明。')
+    if (overlay?.invalidDraft)
+      warnings.push('日常交互草稿暂时无法解析，' + (knowledge ? '知识条件' : '自主调度') + '沿用已发布的声明。')
+    if (overlay?.conflict) warnings.push('日常交互草稿与手写脚本冲突，目录保留手写脚本的声明。')
     const replaced = plan ? new Set(Array.from(content?.scriptDefinitions ?? [], d => d.id)) : new Set<string>()
     const products = Object.entries(content?.compatibility ?? {})
       .filter(([id]) => !replaced.has(id))
@@ -382,14 +674,39 @@ export async function capabilityContent(
             gameplay: context.gameplay.flatMap(g => gameplayDeclarations(g.definition)),
             services: context.gameplay.flatMap(g => g.definition.requiredServices),
             debug: content?.debugViews.map(row => row.pluginId) ?? [],
-            event: [...(content?.worldEvents?.rules ?? []), ...(registered?.events ?? [])].map(row => row.id),
+            event: [...(content?.worldEvents?.rules ?? []), ...context.edits.events].map(row => row.id),
             pacing: project.rules.pacing.map(row => row.id),
             scripts: project.adjudications.filter(row => row.declaration).map(row => row.key),
             variables: [...project.rules.variables, ...(plan?.variables ?? [])].map(row => row.key),
           }
         : undefined
-    return { pack, selection, registry, warnings, status, menus, interactionParameters, products, declarations }
+    return {
+      pack,
+      selection,
+      registry,
+      warnings,
+      status,
+      menus,
+      interactionParameters,
+      products,
+      declarations,
+    }
   } finally {
     content?.close()
   }
+}
+
+// Form choices project the same effective declarations as the capability directory.
+// Keep the original enum and skip module-owned entries when editing managed variables.
+export function statusChoices({ status }: Pick<Awaited<ReturnType<typeof capabilityContent>>, 'status'>) {
+  return status.statuses.map(({ key, label, owner, type, schema }) => {
+    const options = schema?.enum
+    return {
+      key,
+      label,
+      owner,
+      type,
+      ...(Array.isArray(options) && options.every(value => typeof value === 'string') ? { options } : {}),
+    }
+  })
 }

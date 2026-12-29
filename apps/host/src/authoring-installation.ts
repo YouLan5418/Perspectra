@@ -1,12 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import type { CompiledWorldPackV5, PackPluginDescriptor } from '@perspectra/world-pack'
-import type { ContentGenerator } from '@perspectra/sdk'
+import type { CompiledWorldPackV5 } from '@perspectra/world-pack'
 import type { HostPluginSettings } from './host-plugin-settings.ts'
 import { loadHostPlugins } from './host-plugins.ts'
-import { officialPackContent, officialPackPlugins } from './official-pack-metadata.ts'
-import { resolvePackPlugins } from './pack-validation.ts'
+import { officialPackContent, officialPackPlugins, remainingOfficialContent } from './official-pack-metadata.ts'
+import { approvedGenerators, resolvePackPlugins, type AuthoringSnapshot } from './pack-validation.ts'
 import { manifest } from './pack-source.ts'
-import { assembleRoleplay, remainingOfficialContent } from './official-bundle.ts'
+import { assembleRoleplay } from './official-bundle.ts'
 
 // One command can traverse several authoring catalogs and a temporary export. Keep the
 // operator's choice with that command, never on the pack, request body or a shared global.
@@ -43,24 +42,12 @@ export async function loadAuthoringGameplay(pack: CompiledWorldPackV5) {
   )
 }
 
-function isGenerator(descriptor: PackPluginDescriptor): descriptor is ContentGenerator {
-  return (
-    typeof descriptor.configFile === 'string' && 'generate' in descriptor && typeof descriptor.generate === 'function'
-  )
-}
-
 export type AuthoringSelection = Awaited<ReturnType<typeof resolvePackPlugins>>
 
 /** Resolve only pure content generators from the approved installation. A rules
  * descriptor with a similarly named function is not a content registration. */
 function authoringGenerators({ approved }: AuthoringSelection, requireSavedData: boolean) {
-  const generators = approved.flatMap(({ manifest, descriptor }) => {
-    if (!manifest.services.includes('content')) return []
-    if (isGenerator(descriptor)) return [descriptor]
-    if (requireSavedData)
-      throw new TypeError(descriptor.id + ' 需在 packPlugin 导出纯内容生成器，才能离线核验存档数据兼容性')
-    return []
-  })
+  const generators = approvedGenerators(approved, requireSavedData)
   return [...generators, ...remainingOfficialContent(generators)]
 }
 
@@ -69,9 +56,20 @@ function authoringGenerators({ approved }: AuthoringSelection, requireSavedData:
 export async function loadAuthoringContent(
   root: string,
   pack: CompiledWorldPackV5,
-  options: { selection?: AuthoringSelection | undefined; repairAutonomy?: boolean } = {},
+  options: {
+    selection?: AuthoringSelection | undefined
+    snapshot?: AuthoringSnapshot | undefined
+    repairAutonomy?: boolean
+  } = {},
 ) {
-  const { loadPackContent } = await import('./runtime/pack-content.ts')
+  const { loadPackContent, assembleGeneratedContent } = await import('./runtime/pack-content.ts')
+  if (
+    options.snapshot &&
+    options.snapshot.pack === pack &&
+    options.snapshot.selection === options.selection &&
+    !options.repairAutonomy
+  )
+    return assembleGeneratedContent(root, pack, options.snapshot.products)
   const settings = authoringPlugins()
   const selected = options.selection ?? (settings.length ? await resolvePackPlugins(pack, settings) : undefined)
   const { generators, catalog } = selected

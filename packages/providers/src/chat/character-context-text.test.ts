@@ -276,6 +276,16 @@ it('puts only the unchanging profile before the growing history, everything that
   ])
 })
 
+it('explains a newly confirmed public value without dating the underlying change', () => {
+  const statusChanges = [{ key: 'festival', label: '校庆开幕', from: false, to: true }]
+  const context = { character: { characterId: 'character:a' }, statusChanges }
+  const call = characterTurnCall({ context, continuation: false })
+  const guide = call.messages.find(message => message.role === 'system')!.content
+  expect(guide).not.toContain('自你上次行动以来已经实际发生')
+  expect(guide).toMatch(/context\.statusChanges.*上次行动.*初始状态.*重新确认.*无法.*时间/)
+  expect(JSON.parse(call.messages.at(-1)!.content).context.statusChanges).toEqual(statusChanges)
+})
+
 it('keeps identical notices as separate experiences and uses only a complete visible observation for focus', () => {
   const notice = { observerId: 'gpt', content: { eventNotice: '灯灭了。' } }
   const context: Record<string, WorldJsonObject[string]> = {

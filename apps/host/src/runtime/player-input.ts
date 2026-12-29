@@ -150,6 +150,7 @@ export async function routeGameplayInput(input: {
         key,
         input.signal,
         input.playerTurnId,
+        'text',
       )
     } else speechListeners = await gameplay.activity!.speak(text, key, input.signal, input.playerTurnId)
     status.set('操作已提交；单纯对白不消耗游戏行动回合。', undefined)

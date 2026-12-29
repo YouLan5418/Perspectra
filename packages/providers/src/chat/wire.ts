@@ -20,6 +20,7 @@ export const attentionGrants = new WeakMap<ChatCall, () => boolean>()
 export interface ChatCall {
   /** Private to one prepared decision, including its format retry. Never transmitted. */
   readonly actionBindings?: import('./action-menu.ts').ActionBindings
+  readonly turnToolPlan?: import('./turn-tool-plan.ts').TurnToolPlan
   readonly historySeqs?: readonly number[]
   readonly stimulusSeqs?: readonly (number | null)[]
   readonly formatRepair?: boolean

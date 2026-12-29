@@ -1,0 +1,13 @@
+{
+  "cases": [
+    {
+      "id": "porch",
+      "scenario": "cases/porch.json",
+      "required": [
+        "step-1",
+        "step-2",
+        "step-3"
+      ]
+    }
+  ]
+}

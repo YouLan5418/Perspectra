@@ -2,7 +2,28 @@
 
 本文说明世界包作者脚本、原生玩法接入、活动流转、创作工作台与离线推演的现行运行时机制。字段细节与写法见[World Pack v5 创作指南](../guides/world-pack-authoring.md)与[活动与状态](../guides/activity-and-variables.md)。
 
+## 共享状态从声明到提交
+
+2026-12-28 核对。[校庆样例](../guides/shared-state.md)里，开幕牌只在原有状态脚本定义一次，交互、活动和自主调度各自判断本次可读范围。
+
+1. [SDK 契约](../../../packages/sdk/src/contracts/state.ts)统一定义标识和作用域。世界与角色状态由原状态提供方保存，活动局部值跟随实例，关系认知跟随观察者记录。[创作目录](../../../apps/host/src/editor/capability-content.ts)从已选声明和受管草稿派生摘要，移除原始 schema。引用分析和授权都不能向角色提供世界全量真值。
+2. [交互编译器](../../../apps/host/src/editor/interaction-compiler.ts)用 `interactionStatePlan` 区分旧草稿自有变量和导入。[受管读写位置](../../../apps/host/src/managed/state-uses.ts)用于生成引用、预检和版本核对。[引用查询](../../../apps/host/src/editor/state-references.ts)返回结构化依赖、位置和人工核对清单。声明者持有类型、初值和提案授权。
+3. [状态绑定](../../../apps/host/src/gameplay/state-bindings.ts)在创建世界前核对引用，装配时按实际提供方解析。`projectStateReferences` 限定当前行动者的已知值。`proposeImportedState` 将修改交给[所属 StatusState](../../../apps/host/src/gameplay/status-state.ts)。同一动作内与跨模块提案冲突的写入在提交前拒绝，保留原有状态事件、活动结算与 Core 原子提交。
+4. [自主调度](../../../apps/host/src/runtime/autonomy-runtime.ts)按订阅键和事件前缀增量计算。单个事件内同一地址取最后值，不跨事件折叠。排除初始化和相同值。判断角色知道的新值，若触发配置指定旧值，还要验证变化前的知识。观察、状态栏显示、主动机会与实际行为分别处理。
+5. [旧版来源核对](../../../apps/host/src/runtime/managed-state-recovery.ts)只对可严格还原的旧版受管脚本重建原装配身份。若旧版首次导出后没有状态资产，仅在完整匹配默认空初始化器、受管声明和原包摘要时才接受。旧包记录须通过原验证。日历锁也核对经验证的激活身份。当前执行仍走所选规则和同一提交路径。存档、事件、请求去重和故事节点保留原有身份。[跨版本试验](../../../tests/experiments/state-save-reopen.mjs)以两个独立检出核对原包、再次导出和同源重编，覆盖原有状态脚本、空白模板与独立日历。备份与归档导入仍需原版内容。
+
 ## 1. 原生玩法与包内规则接入
+
+2026-12-28 核对。以[勘查簿](../guides/unified-operations.md)为例，普通搜查和活动搜查使用同一业务定义。
+
+1. [AuthoringRegistry](../../../apps/host/src/authoring-registry.ts) 加载纯描述。工作台、CLI 和实例共用[定义规范化](../../../apps/host/src/gameplay/operation-descriptor.ts)，并在[导出预检](../../../apps/host/src/editor/operation-catalog.ts)核对授权与绑定。
+2. [WorldAdapters](../../../apps/host/src/runtime/world-adapters.ts) 持有每个世界自己的 [OperationRegistry](../../../apps/host/src/gameplay/operation-registry.ts)。Host 将已有 Core、状态、旧活动和通信声明路由给既有规则，按所选服务装配 `ContentGameplay`。`GameplayRuntime.register` 接受所属世界的 Cordis 上下文并注册清理函数。`seal` 后不能随意增加、覆盖或热切换定义。释放实例时移除其处理器与索引。
+3. [OfferResolver](../../../apps/host/src/gameplay/operation-offers.ts) 结合[角色授权](../../../apps/host/src/gameplay/operation-grants.ts)、当前可见状态、目标和活动策略计算候选。静态授权不能授予观察。玩家、角色循环、模型与外部表现采用本次候选，模型多一步[工具投影](../../../packages/providers/src/chat/turn-tool-plan.ts)。
+4. [玩法运行时](../../../apps/host/src/gameplay/gameplay-runtime.ts)在当前提交前缀上重查资格、目标和固定参数，基础效果与[唯一活动追加结果](../../../apps/host/src/gameplay/activity-settlement.ts)进入同一 Core 候选。显式 `audience: 'self'` 只为本次操作者生成独立观察，不携带原始状态或基础操作返回值。未标记的旧稿只记录结算文字。拒绝或冲突不会留下局部成功。直接读[运行诊断](../../../apps/host/src/runtime/creator-operations.ts)只用已采集的快照，不能提交行动。
+
+每个装配版本共用一次操作索引。没有活动时按角色复用普通提供者清单，进入活动时从当前参与活动和策略允许的操作取候选来源，合并后维持注册顺序。外部消息仍保留原有前置检查。索引不缓存会变化的目标、设备、状态或策略答案。同一轮投影内可以共用一个角色视角，提交时仍从最新事件前缀重查。撤销提供者会使当前索引和旧诊断快照失效。
+
+局部按钮的短名可能与普通业务操作相同。判断具体候选时需带上其绑定，模型也必须按此区分工具路由。用户界面可以改文案，调用者不能改写绑定。自主行动按实际登记的业务 ID 或活动完整引用判断，未被同名业务占用的旧控件保留短名兼容。
 
 - **统一裁定入口**：世界包作者可通过轻脚本（`scripts/status.js`、`scripts/gameplay.cjs`）或官方/第三方原生玩法插件定义操作；[nativeGameplay](../../../packages/sdk/src/native-gameplay.ts) 将动态配置展开为共同 `GameplayDefinition`、参数 Schema 与操作，由 [GameplayRuntime](../../../apps/host/src/gameplay/gameplay-runtime.ts) 在所属实例分支中执行。
 - **物品与状态链路**：[StatusRuntime](../../../apps/host/src/runtime/status-runtime.ts) 在候选阶段用授权 `knownStatus`（`{ public, self, characters }`）和 `policy(known, actorId, place)` 过滤目标；提交前重查许可、可达性与目标身份，再由 `resolve` 返回效果；宿主校验后生成 `entity.upsert` / `entity.transferred` / `status.updated` 等事件原子提交。状态操作组合上限（128 项）由 [pack-validation.ts](../../../apps/host/src/pack-validation.ts) 在 `worldpack validate/compile/test` 与编辑器保存时统一校验。

@@ -1,3 +1,6 @@
+import type { ContentGenerator } from '@perspectra/sdk'
+import type { StateReference } from '@perspectra/sdk/contracts'
+
 /** Field and reference data shared by the workbench and the editor CLI. */
 export type ConfigValue = string | number | boolean | null | ConfigValue[] | ConfigObject
 export interface ConfigObject {
@@ -15,6 +18,7 @@ export interface ConfigField {
   properties?: Record<string, ConfigField>
   additionalProperties?: boolean | ConfigField
   required?: string[]
+  dependencies?: Record<string, string[]>
   oneOf?: ConfigField[]
   anyOf?: ConfigField[]
   items?: ConfigField
@@ -22,6 +26,9 @@ export interface ConfigField {
   default?: ConfigValue
   minimum?: number
   maximum?: number
+  multipleOf?: number
+  exclusiveMinimum?: number
+  exclusiveMaximum?: number
   minLength?: number
   maxLength?: number
   minItems?: number
@@ -44,18 +51,25 @@ export interface ConfigRecords {
   portrayalTerms?: ConfigOption[]
   activityMenus?: { id: string; name: string; operations: ConfigOption[] }[]
   operations?: ConfigOption[]
+  states?: (ConfigOption & { ref: { scope: 'world' | 'character'; key: string }; type: string; owner: string })[]
+  stateInputs?:
+    | readonly { path: string; reference: StateReference & { moduleId: string }; candidates: readonly string[] }[]
+    | undefined
+  issues?: readonly { path: string; message: string }[]
   statusKeys?: ConfigOption[]
   images?: string[]
   /** Display metadata only. A star addresses one entry in a list or dictionary. */
-  hints?: readonly {
-    path: string[]
-    title?: string
-    reference?: 'npc' | 'character' | 'location' | 'item'
-    choices?: Record<string, string>
-  }[]
+  hints?: ContentGenerator['editorFields']
 }
-export type SetupKind = 'world' | 'portrayal' | 'memory' | 'cognition'
+export type SetupKind = 'world' | 'portrayal' | 'memory' | 'cognition' | 'presentation' | 'manifestation' | 'reaction'
 export type FormKind = 'plugin' | 'rpg' | 'trpg' | 'communication' | 'autonomy' | 'stage' | 'components' | SetupKind
+function configPointer(path: readonly string[]) {
+  return path.map(k => '/' + k.replaceAll('~', '~0').replaceAll('/', '~1')).join('')
+}
+function stateInput(book: ConfigRecords, path: readonly string[]) {
+  const pointer = configPointer(path)
+  return book.stateInputs?.find(row => row.path === pointer)
+}
 export function configObject(value: unknown): ConfigObject {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as ConfigObject) : {}
 }
@@ -79,6 +93,13 @@ function records(value: ConfigValue | undefined, idKey: string) {
     .filter(r => typeof r[idKey] === 'string')
     .map(r => ({ id: String(r[idKey]), name: String(r.label ?? r.name ?? r[idKey]) }))
 }
+/** Filter only siblings. The item under edit can keep its own selection. */
+function unusedConfigChoices(config: ConfigObject, path: readonly string[], choices: ConfigOption[]) {
+  const values = configAt(config, path.slice(0, -1))
+  if (!Array.isArray(values)) return choices
+  const used = new Set(values.filter((_, i) => String(i) !== path.at(-1)))
+  return choices.filter(c => !used.has(c.id))
+}
 /** dictionary requests enumerate the allowable keys, other paths enumerate field values. */
 export function configCandidates(
   mode: FormKind,
@@ -87,34 +108,40 @@ export function configCandidates(
   path: readonly string[],
   dictionary = false,
   uniqueItems = false,
+  enumChoices?: readonly ConfigOption[],
 ): ConfigOption[] | undefined {
   const [top, second] = path,
     last = path.at(-1),
     parent = path.at(-2),
     node = configObject(configAt(config, path.slice(0, -1)))
-  function unusedChoices(choices: ConfigOption[]) {
-    const values = configAt(config, path.slice(0, -1))
-    if (!Array.isArray(values)) return choices
-    const used = new Set(values.filter((_, i) => String(i) !== last))
-    return choices.filter(c => !used.has(c.id))
-  }
+  const unusedChoices = (choices: ConfigOption[]) => unusedConfigChoices(config, path, choices)
   if (mode === 'plugin') {
     if (dictionary) return
     const hint = book.hints?.find(
       h => h.path.length === path.length && h.path.every((p, i) => p === '*' || p === path[i]),
     )
     if (!hint?.reference) return
-    const choices =
-      hint.reference === 'npc'
-        ? book.characters.filter(c => c.id !== book.player)
-        : hint.reference === 'character'
-          ? book.characters
-          : hint.reference === 'item'
-            ? book.items
-            : book.locations
-    return uniqueItems ? unusedChoices(choices) : choices
+    const choices = {
+      npc: () => book.characters.filter(c => c.id !== book.player),
+      character: () => book.characters,
+      item: () => book.items,
+      location: () => book.locations,
+      operation: () => book.operations ?? [],
+      state: () => {
+        const suggestions = stateInput(book, path)?.candidates
+        return (book.states ?? [])
+          .filter(s => !suggestions || suggestions.includes(s.id))
+          .map(({ id, name, ref, type, owner }) => ({
+            id,
+            name: [name, ref.scope + '.' + ref.key, type, owner].join(' · '),
+          }))
+      },
+    }[hint.reference]()
+    // An incomplete set of suggestions may not exclude a valid enum member or re-enable a used sibling.
+    const domain = enumChoices?.map(entry => choices.find(c => c.id === entry.id) ?? entry) ?? choices
+    return uniqueItems ? unusedChoices(domain) : domain
   }
-  if (mode === 'components') return
+  if (mode === 'components' || mode === 'presentation' || mode === 'manifestation' || mode === 'reaction') return
   if (mode === 'stage') {
     if (dictionary) return path.length === 1 && top === 'characters' ? book.characters : undefined
     if (top === 'autoplay' && last === 'activity') return (book.activityMenus ?? []).filter(a => a.operations.length)

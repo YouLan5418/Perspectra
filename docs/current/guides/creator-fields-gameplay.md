@@ -2,7 +2,7 @@
 
 例如玩家把钥匙交给同伴：`status.js` 声明可以对哪些物品执行操作，规则返回变化候选，宿主检查持有关系和受众后提交。若作者希望第四回合厨房停电，则可另用世界事件；想让事件在合适的时候出现，可以交给节奏脚本挑选。以下是当前源码中这些入口的字段索引；[共同玩法脚本](creator-fields-gameplay-sdk.md)是另一套可组合入口，RPG／TRPG 配置见[玩法模式字段](creator-fields-modes.md)，包内插件模块见[扩展字段](creator-fields-extensions.md)。
 
-本文以 `main` 的源码为准，描述普通世界包作者能写什么，不把回调收到的只读上下文当成需要填写的配置。**必填**指对应对象出现时必须写；**可选**不代表该机制自动启用。字段表中的长度是源码检查使用的字符串长度。固定外层对象若标明封闭，未知字段会被拒绝；状态值、活动的自定义数据及 JSON Schema 的属性按作者自己的 schema 或对应规则处理。写入世界事实的数据须符合 [World JSON](../../../packages/sdk/src/contracts/world-json.ts)：普通 JSON 对象／数组，数值为安全整数且不能是负零，不允许循环、未配对代理字符等。配置本身允许小数的地方会特别说明。
+本文以当前 v5 源包和插件契约为准，描述普通世界包作者能写什么，不把回调收到的只读上下文当成需要填写的配置。**必填**指对应对象出现时必须写；**可选**不代表该机制自动启用。字段表中的长度是源码检查使用的字符串长度。固定外层对象若标明封闭，未知字段会被拒绝；状态值、活动的自定义数据及 JSON Schema 的属性按作者自己的 schema 或对应规则处理。写入世界事实的数据须符合 [World JSON](../../../packages/sdk/src/contracts/world-json.ts)：普通 JSON 对象／数组，数值为安全整数且不能是负零，不允许循环、未配对代理字符等。配置本身允许小数的地方会特别说明。
 
 ## 文件和启用方式
 
@@ -20,6 +20,10 @@
 状态、活动和节奏脚本各不超过 256 KiB，回调同步执行，单次限时 100 ms。状态调用输入／输出各限 1 MiB 字节；活动常规调用输入／输出限 65,536 字符，`simulate` 输入限 1,048,576 字符；节奏输入限 1,048,576 字符、输出限 65,536 字符。这里的字符串长度按 JavaScript 的 UTF-16 码元计。脚本是可信本地代码，作者应提供有限 JSON，不能使用异步模型调用或数据库句柄。启用插件和登记文件还须符合包组合及宿主实际选择；具体入口见[状态加载](../../../apps/host/src/runtime/status-source.ts)、[活动加载](../../../apps/host/src/runtime/activity-source.ts)、[节奏加载](../../../apps/host/src/runtime/pacing-source.ts)和[插件组合](../../../packages/world-pack/src/composition.ts)。
 
 ## 状态脚本 `scripts/status.js`
+
+「变量与世界事件」里的公共变量支持布尔、整数、文字与文字枚举。角色何时获知由 `alwaysKnown` 控制，`locations` 再限制看得到已知值的地点。没有选择地点时不写限制。`bar` 固定显示玩家已知值。**勾选 `playerTruth` 会把真值交给玩家前端**，即使玩家角色尚未知情或不在场。角色的知识不会因此增加。
+
+「规则脚本 → 状态脚本」可改已启用的作者源码，覆盖角色专属、复合状态及自定义初始化与操作。表单变量和接力的生成尾部单独保留。保存前会在临时副本检查活动、知识与触发引用，编译后实际加载新局。状态改类型或缩减枚举时，已有自主和反思触发值若因本次修改失效，需要先调整条件。任意 JavaScript 分支仍须在试玩中验证。
 
 入口对象需要 `definition`、`initialize` 和 `resolve`；`policy`、`onRoundEnd` 可省略。运行时在独立调用上下文执行它们，不应靠全局变量保存进度。[示例](../../../tests/fixtures/hooks/quest.js.txt) · [状态校验](../../../apps/host/src/gameplay/status-state.ts)
 
@@ -52,7 +56,7 @@
 | `activities` | 否 | 不重复的活动 key 列表；存在时只允许对应活动的参与者在活动中执行 |
 | `targets` | 否 | 非空、不重复的包内物品 ID 列表；不写时操作目标为行动者本人，写出后每件够得着的物品形成一个候选 |
 
-每项操作声明封闭。常规目标候选只列行动者持有或脚下的物品；执行和结果的可达性复核还会考虑授权同场角色持有的物品，因此不要把候选过滤理解成对同场持有物的一律禁止。具体取放条件应在作者规则中表达。若活动正在运行，活动 `policy.interactions` 也要允许相应 `status:<id>`。
+每项操作声明封闭。常规目标候选只列行动者持有或脚下的物品；执行和结果的可达性复核还会考虑授权同场角色持有的物品，因此不要把候选过滤理解成对同场持有物的一律禁止。具体取放条件应在作者规则中表达。若活动正在运行，未绑定的状态操作还需列入 `policy.interactions`。使用绑定时由 `policy.operations` 放行别名，同时保留原有状态策略、活动范围和角色授权限制。
 
 ### 回调参数和返回值
 
@@ -82,6 +86,8 @@
 
 ## 活动脚本
 
+在「规则脚本」打开已有手写活动，保存时核对该活动的页面和开局绑定。已启用的脚本还会在临时副本编译并加载。未启用的文件只检查语法，不能据此判断活动可运行。托管图请在「活动画布」内修改。
+
 在编辑器的活动图里，每个 `choices[]` 选项必填 `condition`，默认是 `{"kind":"always"}`。生成的活动脚本会按图检查这些条件。普通脚本也可以自行实现 `policy` 与 `resolve`。
 
 | 单项或组合 | 条件对象必填字段 | 候选和值 |
@@ -105,6 +111,7 @@
 | `npcIds` | 二选一 | 不重复 NPC ID 列表，最多 8 个，不包括玩家；可为空 |
 | `participants` | 二选一 | 封闭 `{mode: 'player-select', min, max, candidates?}`；`min`、`max` 是 1–8 整数且 `min ≤ max`；`candidates` 为不重复 NPC ID 白名单，省略时不额外限名单。开始时还须存在且与玩家在同一授权场景 |
 | `operations` | 是 | 最多 16 项，允许为空，见下表 |
+| `bindings` | 否 | [已有操作引用](unified-operations.md)数组。每项为 `{id, operation: {id, version}, mode, label?, phases?, requiresTurn?}`。`allow` 只放行，`bind` 与 `grant` 还要提供 `settle`。 |
 | `opening` | 否 | 非空白、最多 500 字符的玩家开场；不进入 NPC 上下文 |
 | `handoff` | 否 | `{phase, finish, target, label}` 结束后交接；`{phase, enter, target, label, autoEnter?: false}` 手动插入子活动；`{phase, target, autoEnter: true, enter?, label?}` 自动插入子活动 |
 | `points` | 否 | 自定义挂载点 ID，最多 32 个，互不重复。小写字母开头，后接小写字母、数字或连字符，最多 64 字符 |
@@ -138,6 +145,7 @@
 | --- | --- | --- | --- |
 | `initialize({playerId, npcIds, world, previous, truth})` | 是 | `previous` 为玩家的上次活动视图或 `null`；`truth` 为公共及本次参与者角色状态真值或 `null` | 上述 `game`；此钩子的 `Math.random()` 使用受控记录随机源 |
 | `policy(scoped, actorId)` | 是 | 参与者共享数据、执行者自己的 private。启用 `readsScene` 后，`scoped.scene.characterIds` 为可见角色，`scoped.scene.heldEntityIds` 为本人持有的物品。启用 `readsStatus` 后可读 `scoped.knownPublic`。 | 封闭 `{speech, speechChoices, narration, move, interactions, operations}`；`speech` 为 `free`／`none`／`choices`，`narration`、`move` 为布尔，其余为不重复字符串列表；`operations` 须已声明 |
+| `settle(input)` | 追加结算时必填 | `state`、`actorId`、`bindingId`、`operation`、`targetRef`、`parameters`、`outcome` | `{status:'accepted', game, description?, audience?:'self', points?}` 或 `{status:'rejected', rejection:{code,message}}`。仅在成功结果明确声明 `audience:'self'` 时将非空说明告知实际操作者。省略时只记录，其他受众无效。`policy.operations` 须列出允许的绑定别名。 |
 | `resolve(state, actorId, operation, parameters, world, truth)` | 是 | 完整活动状态、角色、已校验参数、该角色授权世界视图、状态真值或 `null`；`world.participantHeldItems` 另含同场参与者实际持有物 | 拒绝或接受对象，见下表 |
 | `schedule(state)` | 是 | 完整活动状态，包括 internal 和全部 private | `{kind: 'wait'}`，或 `{kind: 'activate', characterId}`；被激活者须为当前活动的 NPC 参与者 |
 | `onOutcome(result, state)` | 是 | 一次角色处理结果及完整活动状态 | 与 `schedule` 同格式；只是提供下一次机会 |
@@ -178,6 +186,10 @@
 活动 `resolve` 中若选择 `official-dice`，可用 `rollDice('1d20+2')`；返回 `{expression, dice, modifier, total}`。骰数 1–20（可省略）、面数 2–1000、修正绝对值至多 1000，不能有前导零或写 `+0`／`-0`；只在本次 `resolve` 同步调用期间有效。随机值会记录并用于重放，见[骰子实现](../../../packages/plugins/src/dice/dice.ts)。
 
 ## 剧情节奏 `scripts/pacing.js`
+
+在「变量与世界事件 → 全局节奏」调整周期、概率、三档冷却、恢复、重复间隔和停滞补偿。事件强度在节奏表单独设置。自动活动需要先在 v2 图设置自动开始条件，加入抽取后才能指定强度和重复间隔。停滞进展可以引用包级变量和活动图。删除自动开始条件前，先检查活动是否仍被节奏表引用。
+
+全局表单只创建新设置或修改可完整识别的生成脚本。已有且启用的手写脚本在「规则脚本 → 节奏脚本」编辑，可以调整 `beats` 及其回调。保存会检查仍被角色反思引用的节拍。编辑器保留世界事件强度生成段，不接管未启用文件和已改坏的生成区。
 
 `globalThis.pacingScript` 包含 `definition`，以及在声明节拍时必需的 `beats` 对象；`definition.beats` 与 `beats` 中的 key 必须一一对应。[解析器](../../../packages/plugins/src/pacing/definition.ts) · [节拍脚本用例](../../../tests/scenarios/pacing-beats.test.ts) · [节奏指南](story-pacing.md)
 
@@ -231,6 +243,8 @@
 允许插话时，玩家继续发言可能让场外角色沿用一次未完成的思考。宿主会重查它知道什么、能做什么，并合并同轮的新机会。角色仍可选择沉默。保存节点会结束未完成的计算。详见[场外行动与插话](../architecture/runtime.md#场外行动与插话)。
 
 ## 世界事件 `world-events.json`
+
+当前官方入口按固定文件名加载。工作台拒绝替换成自定义配置路径，避免留下已保存但无法触发的规则。变更变量前也会核对事件与订阅写入的状态键。
 
 根对象封闭：`rules` 必填，最多 32 项；`grants` 可选，默认 `[]`，最多 64 项。所有规则 ID 不重复。当前官方插件读取此文件并提出规则 ID；具体执行仍由宿主核对。[解析器](../../../packages/sdk/src/world-events.ts) · [示例](../../../tests/host/world-events.test.ts) · [事件语义](../architecture/world-events.md)
 

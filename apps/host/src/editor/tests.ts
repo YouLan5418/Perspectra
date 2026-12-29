@@ -24,7 +24,7 @@ import {
 } from '../simulation/scenario.ts'
 import { LensSimulation } from '../simulation/simulation.ts'
 import { MESSAGE_DEFINITION_ID } from '@perspectra/sdk/contracts'
-import { capabilityContent } from './capability-content.ts'
+import { capabilityContent, statusChoices } from './capability-content.ts'
 import { buildSource } from './export.ts'
 import { EditConflict, inside, manifestFile, packPath, readProject } from './project.ts'
 import { locked, writeAtomic } from './source-files.ts'
@@ -58,17 +58,25 @@ export async function testsBook(source: string) {
   const cases = snapshot(root)
   const project = readProject(root)
   const { characters, locations, items, scenes } = project
-  const { pack, registry, menus, interactionParameters, status } = await capabilityContent(root, { project })
-  const states = registry.list('state')
+  const content = await capabilityContent(root, { project })
+  const { pack, registry, menus, interactionParameters, status, products } = content
+  const states = statusChoices(content)
   const candidates = {
     characters,
     locations,
     items,
     scenes,
     playerId: pack.content.playerSlots[0]?.characterId,
+    statuses: states,
+    plugins: [...new Set([...Object.keys(pack.plugins ?? {}), ...products.map(p => p.id)])],
     activities: [...menus].map(([key, m]) => ({
       key,
       title: m.title,
+      parameters: m.operations.flatMap(op => {
+        if (!op.id.startsWith('activity:')) return []
+        const form = registry.operationForm(op.id, key)
+        return form ? [{ id: op.id.slice(9), ...form }] : []
+      }),
       operations: ['start', ...m.operations.filter(o => o.id.startsWith('activity:')).map(o => o.id.slice(9))],
     })),
     interactionParameters,

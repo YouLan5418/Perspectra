@@ -9,13 +9,14 @@ import {
   type FormKind,
 } from '@perspectra/world-pack/editor-config'
 import ConfigFieldEditor from './ConfigFieldEditor.vue'
-import { newField, fieldTitle, formNames } from './config-form.ts'
+import { newField, fieldTitle, formNames, fieldRequired, fieldHelp, dependencyKeys } from './config-form.ts'
 const props = defineProps<{
   mode: FormKind
   schema: unknown
   config: unknown
   records: ConfigRecords
   initial?: string
+  initialPath?: string[] | undefined
 }>()
 const emit = defineEmits<{ change: [config: ConfigObject] }>()
 const spec = computed(() => props.schema as ConfigField),
@@ -24,7 +25,7 @@ const fieldLabel = (key: string) => fieldTitle(props.mode, props.records, [key],
 const fields = computed(() =>
   Object.keys(spec.value?.properties ?? {}).filter(k => props.mode === 'plugin' || k !== 'plugin'),
 )
-const key = ref(props.initial ?? fields.value[0] ?? '')
+const key = ref(props.initialPath?.[0] ?? props.initial ?? fields.value[0] ?? '')
 watch(
   () => props.initial,
   k => {
@@ -32,7 +33,11 @@ watch(
   },
 )
 const field = computed(() => spec.value.properties?.[key.value]),
-  required = computed(() => spec.value.required?.includes(key.value))
+  required = computed(() => fieldRequired(spec.value, root.value, key.value))
+const depends = computed(() => dependencyKeys(spec.value, key.value).map(fieldLabel))
+const extra = computed(() =>
+  props.mode === 'plugin' ? Object.keys(root.value).filter(k => !fields.value.includes(k)) : [],
+)
 function update(v: ConfigValue) {
   emit('change', { ...root.value, [key.value]: v })
 }
@@ -49,8 +54,11 @@ function unset() {
         <option v-for="k in fields" :key="k" :value="k">{{ fieldLabel(k) }}</option>
       </select></label
     >
+    <small v-if="extra.length">完整 JSON 中另有 {{ extra.join('、') }}。表单会保留这些字段。</small>
     <template v-if="field"
       ><h3>{{ fieldLabel(key) }} · {{ required ? '必填' : '选填' }}</h3>
+      <small v-if="depends.length">设置{{ depends.join('、') }}时，此字段必填。</small>
+      <small v-if="mode === 'plugin' && !required && !Object.hasOwn(root, key)">{{ fieldHelp(field) }}</small>
       <label v-if="!required"
         ><input
           type="checkbox"
@@ -63,6 +71,7 @@ function unset() {
         :key="key"
         :schema="field"
         :path="[key]"
+        :initial-path="initialPath"
         :value="root[key]"
         :config="root"
         :mode="mode"

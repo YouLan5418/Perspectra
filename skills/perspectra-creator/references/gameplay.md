@@ -54,6 +54,16 @@
 
 写全新的玩法或查可用的 SDK，读[玩法插件与 SDK](gameplay-plugins.md)。附带的搜证示例可以随作品运行，也可以由本机原生插件注册，供多个包选用。
 
+## 复用操作与角色授权
+
+先运行 `worldpack editor operation-grants <包目录>` 查询工程支持的操作。新建搜查时，在共同脚本或「日常交互」只定义一次精力消耗和收获。按需加 `availability: { scope: 'world', access: 'assigned' }` 和 `tool: { presentation: 'native', name: 'search_room' }`。模型看到的名称不能用作角色授权 ID。
+
+1. 单人授权可在「角色与认知 → 操作授权」选择继承、允许或拒绝。源清单可写 `"operationGrants": {"characters":{"character:cheng":{"allow":["investigation:search"]}}}`。默认项 `default` 和含 `members` 的 `groups` 条目也接受 `allow` 和 `deny`。任一拒绝优先。
+2. 修改前保留最新 `base`，仅将它和完整 `operationGrants` 写进新请求文件。执行 `worldpack editor operation-grants-save <包目录> <请求.json>`。预检失败或发生冲突时先保留草稿，再读当前工程。
+3. 在选项或阶段出口选择「绑定操作」。只需放行时用 `allow`，要记录成功次数时用 `bind`。限活动的定义使用 `activity` 范围和 `grant`，也要检查参与者与个人授权。旧局部操作可原样保留。外部设备写入与短信不可追加活动结算。
+4. 手写活动在 `definition.bindings` 中放 `{ id: 'record', operation: { id: 'investigation:search', version: 1 }, mode: 'bind', requiresTurn: true }`，策略按角色把 `record` 列入 `operations`。`settle` 接收基础结果，返回新的 `game`、可选说明和已声明的挂载点。只有在成功结算中明确写 `audience: 'self'` 时才将 `description` 发给实际操作者，省略时仅记入活动记录。保持原来的 `resolve` 处理活动自己的局部动作，别再次扣费。
+5. 试玩核对普通成功一次、活动内基础效果和登记各一次、未授权角色无候选、暂停后无活动结算、失败不扣费。开启模型请求采集并等角色决策后，再看「授权观察 → 操作与模型工具」。在旧构建上先核对支持范围，避免写入未知字段。
+
 列入 assetFiles 只说明它是资产，不会自动启用玩法。添加或删除玩法时同步修改 worldpack.source.json 的 plugins；无需填满 services。
 
 | 内容 | plugins 声明 |
@@ -96,11 +106,20 @@ services 只在确实要求特定 Provider 时填写，如 "services": { "schedu
 
 状态操作的 `resolve` 一次至多返回一条带 `to` 的物品变化。例如把「交出封存袋，再拿走蛋糕」分成两次可见的操作，每一步都在新玩家视图里确认物品归属。若下一幕还需要通行证，再为那次领取设置条件。这个限制针对状态操作的 `items`。
 
+## 共享状态与引用检查
+
+先用 `worldpack editor --help` 确认构建支持 `state-references`。例如世界事件翻过开幕牌，活动和「日常交互」都可以使用 `{"kind":"world","ref":"campus-open","value":true}`。按需给角色配置 `{"statusKey":"campus-open","from":false,"to":true}` 的自主机会。先确认角色看见变化，单独检查观察、状态栏、触发和实际候选。活动个人变量只跟随该次活动。
+
+- 复用已有世界变量时只选条件或赋值目标。手写定义的归属保留。日常交互表单写入只支持允许编辑、读取和写入且没有活动限制的世界变量。导出后检查生成的导入和授权。保留旧版交互草稿自有变量，不在规则页重复定义。
+- 新增玩法模块可在 `stateReferences` 填 `{"scope":"world","key":"campus-open","version":1,"type":"boolean","access":"read"}` 组成的数组。`character` 只导入行动者的值。要写入还需所有者的 `proposers` 包含消费模块 ID，并声明 `propose` 或 `read-write`。沿原操作效果提交。普通作者脚本不可导入 SDK。
+- 在包外保存请求 `{"kind":"world","id":"campus-open","action":"rename","newId":"fair-open"}`，运行 `worldpack editor state-references <包目录> <请求.json>`。也可查 `character`，或用 `kind: "local"` 加 `activity`。删除预检使用 `action: "delete"`。依次看 `references` 的来源和路径、`impact.reasons` 与 `unresolved`。预检不写文件，脚本和高级条件需人工复核。
+- 活动绑定的附加结算只写支持的本场变量。若从绑定出口到下一阶段或结束的路径中含有 `items`、`moves`、`reveals`、`privateNotes`，保存和导出会报错。需要与操作同时发生的效果须由基础操作提出。另一次独立选择的效果可以放在下一阶段的本地选项。跨阶段复用同一操作时保持业务 ID 和版本相同，活动别名各异，`phases` 互不重叠。先验证基础效果一次、局部结算一次、失败无残留，再用旧包副本和原始存档副本核对。
+
 ## 常驻客观状态
 
 金钱、HP、游戏时间或明确追踪的任务可以使用同一 `scripts/status.js`。它定义 `globalThis.statusScript`：
 
-- definition.statuses 每项 `{ key, label, type, owner, schema?, alwaysKnown?, playerTruth?, bar?, activities? }`，最多 64 项。type 为 number/string/boolean/object/array/null，object 和 array 必须带同类型 JSON Schema；owner 为 public（全世界一份）或 character（每个角色一份，含玩家）。`bar: true` 钉到玩家状态栏，建议 2–4 项；`activities: ['标识']` 限定只有这些活动能改它。
+- definition.statuses 每项 `{ key, label, type, owner, schema?, alwaysKnown?, playerTruth?, bar?, activities?, proposers? }`，最多 64 项。type 为 number/string/boolean/object/array/null，object 和 array 必须带同类型 JSON Schema；owner 为 public（全世界一份）或 character（每个角色一份，含玩家）。`bar: true` 钉到玩家状态栏，建议 2–4 项；`activities: ['标识']` 限定只有这些活动能改它。
 - definition.operations 每项 `{ id, label, schema, targets?, characterParameters?, actors?, activities? }`，schema 是封闭对象。targets 列出作用的物品，label 可写 `{item}` 替换成物品名；actors 为 player/npc/any。
 - 官方状态机制将 `scripts/status.js`、已启用的 `plugins.json` 状态模块、官方 RPG 按配置产生的状态声明合并计数。合并后最多有 64 个状态字段和 128 个状态操作。举例说，本章 RPG 只贡献 `rpg-unlock` 时，作者还可声明 127 个操作；启用休息、队伍等功能也会占名额。运行 `worldpack validate <包目录>`，超限时会报告实际总数、上限和来源。若多幕都在「检查线索」，可复用同一个操作，在 policy 和 resolve 中按进度和地点选中本幕的线索。若第三方插件只在宿主启动时生成额外状态模块，或包指定了其他状态服务，最终数量还需用选定宿主开档核对。
 - initialize(characterIds) 返回 `{ public, characters, reveals? }`，恰好包含声明的状态，characters 列出全部角色。角色私有状态默认告知本人，公共状态除非 alwaysKnown 否则谁也不知道。

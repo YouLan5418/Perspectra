@@ -181,10 +181,14 @@ export interface PlayerView {
     /** Display semantics only; action.parameters retains the authoritative target reference. */
     target?: { kind: string; id: string; name: string }
     group?: string
+    /** Page alias for a currently offered operation. Submission still uses the option id. */
+    activityBinding?: { key: string; id: string }
     /** Inputs the player fills in; perform then carries them as `arguments`. Never includes fixed inputs. */
     argumentSchema?: WorldJsonObject
     /** Inputs among `argumentSchema` that name a character in the player's scene. */
     characterArguments?: string[]
+    /** Correlate feedback for a status control. Ordinary operations can use the same ID prefix. */
+    statusOperation?: true
     messageAttachment?: boolean
     participantSelection?: { min: number; max: number; candidates: { id: string; name: string }[] }
   }[]

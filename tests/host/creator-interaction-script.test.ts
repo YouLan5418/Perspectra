@@ -119,3 +119,34 @@ it('retains an imported entry path and config, rejects stale or invalid saves, a
   )
   expect(readFileSync(join(root, path), 'utf8')).toBe(assisted.source)
 }, 60000)
+
+it('exposes script config metadata and applies the validated energy edit to actual player actions', async () => {
+  cpSync(packFixture('investigation'), root, { recursive: true })
+  const book = (await cli('interaction-script')) as ReturnType<typeof interactionScript>
+  expect(book.configSchema).toMatchObject({
+    type: 'object',
+    required: ['energy'],
+    properties: { energy: { type: 'integer', title: '初始精力', minimum: 1, maximum: 20 } },
+  })
+  expect(structuredClone(book.configSchema)).toEqual(book.configSchema)
+  const original = readFileSync(join(root, file), 'utf8')
+  const save = (energy: number) =>
+    cli('interaction-script-save', { base: book.base, source: book.source, config: { energy } })
+  await expect(save(21)).rejects.toThrow(/energy/)
+  expect(readFileSync(join(root, file), 'utf8')).toBe(original)
+  await save(5)
+  const out = (await exportProject(root, join(temp, 'configured'))).directory
+  const reopened = interactionScript(out)
+  expect(reopened.base).toEqual({ ...book.base, config: { energy: 5 } })
+  expect(reopened.configSchema).toEqual(book.configSchema)
+  const sim = await LensSimulation.open(out)
+  try {
+    const controls = playerControls(sim, sim.playerId)
+    expect((await controls.own()).energy).toBe(5)
+    const search = (await controls.view()).actions.find(a => op(a) === 'investigation:search')
+    await controls.perform(search, '未显示搜查操作')
+    expect((await controls.own()).energy).toBe(4)
+  } finally {
+    await sim.close()
+  }
+}, 60000)

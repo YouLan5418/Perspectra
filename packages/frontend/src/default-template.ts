@@ -1298,7 +1298,7 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    else drawer(null);
    pending={method,payload,index,actionId:api.newActionId(),move:option?.kind==='move',message:!!option&&(isMessage(option)||option.messageAttachment),
      battleSkill:battleReading?.submittedSkill(latest,option,payload.arguments),
-     statusOperation:option?.action?.parameters?.definitionRef?.id?.startsWith('status:')===true};
+     statusOperation:option?.statusOperation===true};
    submit(pending);
  }
  node('regenerate-round').onclick=()=>send('regenerate',{tailId:latest.tailRound.id});

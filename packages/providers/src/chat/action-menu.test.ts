@@ -49,6 +49,33 @@ const context = (locationId = 'front') => ({
   ],
   items: { current: [{ entityId: 'cup', kind: '白杯' }], lastObserved: [] },
 })
+it('keeps operation aliases and tool hints out of the stable rule prefix', () => {
+  const menu = new ActionMenu()
+  const prepare = (epoch: string) =>
+    menu.prepare(
+      {
+        affordances: [
+          {
+            actionType: 'interact',
+            interactions: ['a', 'b'].map(id => ({
+              ...offer(id),
+              offerId: epoch + id,
+              toolProjection: { presentation: 'native', name: 'invite' },
+            })),
+          },
+        ],
+      },
+      true,
+    )
+  const before = prepare('old-'),
+    after = prepare('new-')
+  expect(before.context.actionRules).toHaveLength(1)
+  expect(after.context.actionRules).toEqual(before.context.actionRules)
+  expect(JSON.stringify(before.context)).not.toMatch(/old-|toolProjection/)
+  expect(Object.keys(before.actions)).toEqual(['1', '2'])
+  expect(Object.keys(after.actions)).toEqual(['3', '4'])
+})
+
 const move = (choice: number) => ({ decision: 'perform', actionType: 'move', parameters: { choice } })
 it('retains distinct same-name destinations across reordering without reusing withdrawn numbers', () => {
   const menu = new ActionMenu()

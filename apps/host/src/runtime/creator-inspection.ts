@@ -125,6 +125,7 @@ export interface CreatorInspectionSnapshot {
     mind: CreatorMind
     currentView: CharacterView
     latestRequest: InspectedRequest | null
+    operationProjection?: ReturnType<typeof import('./creator-operations.ts').inspectOperations>
     contextNotice: string
     memory: {
       mode: 'core' | 'none'

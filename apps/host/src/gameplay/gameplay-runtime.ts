@@ -1,3 +1,14 @@
+import { admitCandidate, candidateBinding, identifiesOffer } from './operation-admission.ts'
+import { proposeSettlement, assertNoAdditionalProgress } from './activity-settlement.ts'
+import {
+  bindingEnvelope,
+  bindingProjection,
+  delegatedPrefix,
+  isActivityControl,
+  type SelectedBinding,
+} from './activity-bindings.ts'
+import type { ActivityState } from '@perspectra/sdk/contracts'
+import { OfferResolver } from './operation-offers.ts'
 import type { GameplayPlayerView } from '@perspectra/sdk'
 import { assertGameplayServices, type GameplayService } from './required-services.ts'
 import Ajv, { type ValidateFunction } from 'ajv'
@@ -9,6 +20,7 @@ import {
   type BusinessRejection,
   type ActionAffordance,
   canonicalizeWorldJson,
+  hashWorldJson,
   MESSAGE_DEFINITION_ID,
   messageParameters,
   type CharacterId,
@@ -48,6 +60,17 @@ import {
 import { StatusState, statusObject, statusExact, statusData } from './status-state.ts'
 import { statusPlaceView } from './world-view.ts'
 import {
+  bindStateReferences,
+  unlinkStateReferences,
+  parseStateReferences,
+  projectStateReferences,
+  proposeImportedState,
+  checkDerivedWrites,
+  checkImportedWrites,
+  statusSlot,
+  type StatusPort,
+} from './state-bindings.ts'
+import {
   sceneTransitionsForMove,
   activityProgress,
   waitingForLiveChild,
@@ -85,26 +108,14 @@ import {
 } from './status-operations.ts'
 import { compileOperationContract, GameplayContractError } from './gameplay-contract.ts'
 
-type RuntimeOperation = OperationDefinition<WorldJsonObject, WorldJsonObject, WorldJsonValue>
-type RuntimeDefinition = GameplayDefinition<
-  WorldJsonObject,
-  readonly RuntimeOperation[],
-  WorldJsonObject,
-  WorldJsonValue,
-  readonly RuntimeOperation[]
->
+import {
+  OperationRegistry,
+  type RegisteredModule as Module,
+  type RegisteredOperation as Operation,
+} from './operation-registry.ts'
+
+type RuntimeDefinition = Module['definition']
 type Identity = { readonly id: string }
-interface Module {
-  readonly definition: RuntimeDefinition
-  readonly config: WorldJsonObject
-  readonly state: StatusState
-  readonly keys: ReadonlySet<string>
-}
-interface Operation {
-  readonly module: Module
-  readonly definition: RuntimeOperation
-  readonly contract: ReturnType<typeof compileOperationContract<WorldJsonObject, WorldJsonObject, WorldJsonValue>>
-}
 interface Proposal {
   readonly module: Module
   readonly effect: GameplayEffect
@@ -143,6 +154,15 @@ export interface GameplayRuntimeOptions extends GameplayAccess {
     readonly contacts: (events: readonly RulebookEvent[], actorId: string) => readonly string[]
     readonly resolve: RulebookResolver['resolve']
   }
+  readonly activityInteractions?: (
+    key: string,
+    state: ActivityState,
+    actorId: CharacterId,
+    events: readonly RulebookEvent[],
+  ) => readonly string[] | undefined
+  readonly operations?: OperationRegistry
+  /** Bound status owner for explicit references. The legacy projection below lacks freshness evidence. */
+  readonly sharedStatus?: StatusPort
   readonly scope: WorldInstanceScope
   readonly engine: WorldExecutionEngine
   readonly availableServices: readonly GameplayService[]
@@ -171,37 +191,48 @@ function stableId(value: string): void {
   if (typeof value !== 'string' || !/^[a-z][a-z0-9.:-]{0,159}$/u.test(value))
     throw new TypeError('GAMEPLAY_ID_INVALID: expected a stable identifier')
 }
+function statusUpdates(events: readonly RulebookEvent[]) {
+  return events.filter(event => event.eventType === 'status.updated')
+}
 function statusEvents(events: readonly RulebookEvent[], module: Module): RulebookEvent[] {
-  return events
-    .filter(event => event.eventType === 'status.updated')
-    .map(event => {
-      const data = statusData(event)
-      return {
-        ...event,
-        data: {
-          ...data,
-          changes: data.changes.filter(change => module.keys.has(change.key)),
-          reveals: data.reveals.filter(reveal => module.keys.has(reveal.key)),
-        } as unknown as WorldJsonObject,
-      }
-    })
+  return ownedUpdates(statusUpdates(events), module)
+}
+function ownedUpdates(updates: readonly RulebookEvent[], module: Module): RulebookEvent[] {
+  return updates.map(event => {
+    const data = statusData(event)
+    return {
+      ...event,
+      data: {
+        ...data,
+        changes: data.changes.filter(change => module.keys.has(change.key)),
+        reveals: data.reveals.filter(reveal => module.keys.has(reveal.key)),
+      } as unknown as WorldJsonObject,
+    }
+  })
 }
 
 interface AffordanceViews {
   project(module: Module): WorldJsonObject
   world(): WorldJsonObject
+  candidates(value: readonly ActionAffordance[]): readonly ActionAffordance[]
+  location(): string | null
 }
 
 /** Core-owned registration, projections and synchronous adjudication. It never evaluates script text. */
 export class GameplayRuntime {
   readonly #modules = new Map<string, Module>()
-  readonly #operations = new Map<string, Operation>()
+  #stateLinks: ReturnType<typeof bindStateReferences> = new Map()
+  readonly #writeOrigins = new WeakMap<WorldEventDraft, ReadonlyMap<string, string>>()
+  readonly #characterIds: ReadonlySet<string>
+  readonly #locationIds: ReadonlySet<string>
+  #afterActions: readonly Module[] = []
+  #withPoints: readonly Module[] = []
+  readonly operations: OperationRegistry
+  readonly #offerResolver: OfferResolver
   readonly #methods = new Map<object, Operation>()
   readonly #activityValidators = new Map<string, ValidateFunction<WorldJsonValue>>()
-  readonly #coreOperations: ReadonlySet<string>
   readonly #context
   readonly #disposers: (() => void)[] = []
-  #sealed = false
   #initialized = false
   #closed = false
   readonly #completed = new WeakSet<object>()
@@ -209,22 +240,18 @@ export class GameplayRuntime {
 
   constructor(private readonly options: GameplayRuntimeOptions) {
     this.#context = createPluginCallContext(options.scope)
-    const catalog =
-      options.manifest.interactionCatalog === undefined ? {} : statusObject(options.manifest.interactionCatalog)
-    const interactions = Array.isArray(catalog.definitions)
-      ? catalog.definitions.map(definition => String(statusObject(statusObject(definition).ref).id))
-      : []
-    this.#coreOperations = new Set([
-      'move',
-      'speak',
-      'interact',
-      'activity:start',
-      'activity:suspend',
-      'activity:resume',
-      'activity:abandon',
-      'activity:escape',
-      ...interactions,
-    ])
+    this.#characterIds = new Set(options.manifest.characters.map(row => row.characterId))
+    this.#locationIds = new Set(options.manifest.locations.map(row => row.locationId))
+    this.operations = options.operations ?? new OperationRegistry(options.manifest)
+    this.#offerResolver = new OfferResolver(this.operations)
+  }
+  // Registration and Fiber disposal replace these lists. An in-flight derivation keeps its original order.
+  #indexHooks() {
+    const modules = [...this.#modules.values()]
+      .filter(m => m.definition.afterAction || m.definition.activityHooks?.length)
+      .sort((a, b) => a.definition.id.localeCompare(b.definition.id, 'en'))
+    this.#afterActions = modules.filter(m => m.definition.afterAction)
+    this.#withPoints = modules.some(m => m.definition.activityHooks?.length) ? modules : []
   }
   #active(): void {
     this.options.scope.assertActive()
@@ -283,7 +310,7 @@ export class GameplayRuntime {
     )
   }
   ownsOperation(id: string): boolean {
-    return this.#operations.has(id)
+    return this.operations.has(id)
   }
   /** Project only registered metadata and the last player offers. No policy, handler or view callback runs. */
   inspectOperations(available: readonly ActionAffordance[]) {
@@ -292,7 +319,7 @@ export class GameplayRuntime {
         (action.interactions ?? []).map(option => (option.definitionRef as WorldJsonObject | undefined)?.id),
       ),
     )
-    return [...this.#operations.values()]
+    return [...this.operations.values()]
       .filter(({ definition }) => !definition.activity && !definition.status)
       .map(({ definition, module }) => ({
         id: definition.id,
@@ -310,10 +337,16 @@ export class GameplayRuntime {
     const rejected = this.activityControlRejection(events, actorId, operation, activityKey)
     if (rejected) throw new TypeError(rejected.message)
   }
-  activityControlRejection(events: readonly RulebookEvent[], actorId: string, operation: string, activityKey: string) {
+  activityControlRejection(
+    events: readonly RulebookEvent[],
+    actorId: string,
+    operation: string,
+    activityKey: string,
+    known = false,
+  ) {
     this.#ready()
     if (operation === 'escape') return undefined
-    return this.#restrict(events, brandId(actorId, 'CharacterId'), 'activity:' + operation, { activityKey })
+    return this.#restrict(events, brandId(actorId, 'CharacterId'), 'activity:' + operation, { activityKey }, known)
   }
   /** Projection/lifecycle adapters invoke the same registered definition and plugin boundary. */
   activityHooks(key: string): ActivityHooks {
@@ -406,7 +439,7 @@ export class GameplayRuntime {
     context: Context = this.options.scope.context,
   ): () => void {
     this.#active()
-    if (this.#sealed) throw new Error('gameplay assembly has completed')
+    if (this.operations.sealed) throw new Error('gameplay assembly has completed')
     const filter: unknown = Reflect.get(this.options.scope.context, Context.filter)
     if (typeof filter !== 'function' || !filter(context) || context.fiber.uid === null)
       throw new TypeError('registration context belongs to another world instance')
@@ -418,19 +451,35 @@ export class GameplayRuntime {
     assertGameplayServices(definition, this.options.availableServices)
     // Heterogeneous callbacks are erased only at this checked registration boundary. Author tuples remain typed.
     const raw = definition as unknown as RuntimeDefinition
+    for (const activity of raw.activities ?? []) {
+      const authored = activity.behavior?.definition.bindings
+      if (
+        authored !== undefined &&
+        hashWorldJson('activity-bindings', authored) !==
+          hashWorldJson('activity-bindings', (activity.bindings ?? []) as unknown as WorldJsonValue)
+      )
+        throw new TypeError('GAMEPLAY_BINDING_MISMATCH: ' + activity.key)
+    }
     const data: RuntimeDefinition = {
       ...raw,
       states: copy(raw.states ?? []),
+      ...(raw.stateReferences === undefined
+        ? {}
+        : { stateReferences: parseStateReferences(raw.id, raw.stateReferences) }),
       activities: (raw.activities ?? []).map(activity => ({
         ...activity,
         points: activityPointIds(activity.points),
         operations: copy(activity.operations),
+        ...(activity.bindings ? { bindings: copy(activity.bindings) } : {}),
         resultSchema: copy(activity.resultSchema),
         ...(activity.behavior
           ? {
               behavior: {
                 ...activity.behavior,
-                definition: copy(activity.behavior.definition),
+                definition: copy({
+                  ...activity.behavior.definition,
+                  ...(activity.bindings ? { bindings: activity.bindings as unknown as WorldJsonValue } : {}),
+                }),
                 ...(activity.behavior.phases ? { phases: copy(activity.behavior.phases) } : {}),
               },
             }
@@ -460,6 +509,10 @@ export class GameplayRuntime {
         argumentSchema: copy(operation.argumentSchema),
         resultSchema: copy(operation.resultSchema),
         ...(operation.npc ? { npc: { ...operation.npc } } : {}),
+        ...(operation.availability !== undefined ? { availability: readonlyData(operation.availability) } : {}),
+        ...(operation.tool !== undefined ? { tool: readonlyData(operation.tool) } : {}),
+        ...(operation.ui ? { ui: readonlyData(operation.ui) } : {}),
+        ...(operation.activity ? { activity: readonlyData(operation.activity) } : {}),
         ...(operation.status ? { status: copy(operation.status) } : {}),
       })),
       methods: raw.methods ?? [],
@@ -516,14 +569,17 @@ export class GameplayRuntime {
       throw new TypeError('GAMEPLAY_OPERATION_ID_INVALID: expected a namespace')
     if (
       new Set(ids).size !== ids.length ||
-      ids.some(id => this.#coreOperations.has(id)) ||
-      ids.some(
-        id => this.#operations.has(id) || [...this.#methods.values()].some(method => method.definition.id === id),
-      )
+      ids.some(id => this.operations.known(id)) ||
+      ids.some(id => [...this.#methods.values()].some(method => method.definition.id === id))
     )
       throw new TypeError('GAMEPLAY_DUPLICATE_OPERATION')
     const operations = data.operations.map(operation => {
       stableId(operation.id)
+      if (
+        typeof operation.resolve !== 'function' ||
+        (operation.offer !== undefined && typeof operation.offer !== 'function')
+      )
+        throw new TypeError('GAMEPLAY_OPERATION_HANDLER_MISSING: ' + operation.id)
       return { module, definition: operation, contract: compileOperationContract(operation) }
     })
     const methods = (raw.methods ?? []).map(operation => {
@@ -547,80 +603,92 @@ export class GameplayRuntime {
         }) ?? [],
     )
     if (!Array.isArray(issues) || issues.length) throw new TypeError('GAMEPLAY_CONFIG_REJECTED: ' + data.id)
+    const unregister = this.operations.register(module, operations)
     this.#modules.set(data.id, module)
+    const derives = data.afterAction || data.activityHooks?.length
+    if (derives) this.#indexHooks()
     for (const [key, validate] of activityValidators) this.#activityValidators.set(key, validate)
-    for (const operation of operations) this.#operations.set(operation.definition.id, operation)
     for (const [reference, method] of methods) this.#methods.set(reference, method)
-    const unhook = data.onCycleEnd
-      ? this.options.engine.registerCoreCycleEndHook({
-          pluginId: data.id,
-          hookId: 'gameplay',
-          resolve: (snapshot, cycleId) => {
-            this.#ready()
-            // The engine may already have captured its hook list before this registration was revoked.
-            if (this.#modules.get(data.id) !== module) return undefined
-            const owned = this.#truth(module, snapshot.events)
-            const effects = this.#call(module, 'onCycleEnd', () =>
-              data.onCycleEnd!({
-                cycleId,
-                state: readonlyData(owned),
-                activities: readonlyData(this.#ownedActivities(module, snapshot.events)),
-                actors: readonlyData(
-                  Object.fromEntries(
-                    this.options.manifest.characters.map(row => [
-                      row.characterId,
-                      this.#project(module, snapshot.events, row.characterId),
-                    ]),
-                  ),
-                ),
-              }),
-            )
-            const computation: Computation = {
-              actorId: this.#player(),
-              events: snapshot.events,
-              operationId: 'cycle:end',
-              actionId: cycleId,
-              recipients: this.options.manifest.characters.map(row => row.characterId),
-              provenance: new WeakMap(),
-            }
-            const events = this.#effects(this.#proposals(module, effects, computation), computation, true)
-            const after = this.#derive(computation, events, null, {
-              cause: 'automatic',
-              onlyPoints: true,
-              cycleId,
-              cycle: true,
-            })
-            this.#invariants([...snapshot.events, ...events, ...after])
-            return events.length
-              ? { events: [...events, ...after], authority: { source: 'gameplay-cycle', pluginId: data.id, cycleId } }
-              : undefined
-          },
-        })
-      : () => {}
-    const unwakeups = (data.wakeupSources ?? []).map(source =>
-      this.options.engine.registerWakeupSource({
-        id: source.id,
-        nominate: input => {
-          this.#ready()
-          if (this.#modules.get(data.id) !== module) return []
-          return this.#call(module, 'wakeup:' + source.id, () => source.nominate(readonlyData(input)))
-        },
-      }),
-    )
+    const hooks: (() => void)[] = []
     let active = true
     const dispose = () => {
       if (!active) return
       active = false
-      unhook()
-      for (const unwakeup of unwakeups) unwakeup()
+      for (const remove of hooks.reverse()) remove()
       this.#modules.delete(data.id)
+      unlinkStateReferences(this.#stateLinks, module)
+      if (derives) this.#indexHooks()
       for (const key of activityKeys) this.#activityValidators.delete(key)
-      for (const operation of operations) this.#operations.delete(operation.definition.id)
+      unregister()
       for (const [reference] of methods) this.#methods.delete(reference)
     }
-    this.#disposers.push(dispose)
-    context.effect(() => dispose)
-    return dispose
+    try {
+      if (data.onCycleEnd)
+        hooks.push(
+          this.options.engine.registerCoreCycleEndHook({
+            pluginId: data.id,
+            hookId: 'gameplay',
+            resolve: (snapshot, cycleId) => {
+              this.#ready()
+              // The engine may already have captured its hook list before this registration was revoked.
+              if (this.#modules.get(data.id) !== module) return undefined
+              const owned = this.#truth(module, snapshot.events)
+              const effects = this.#call(module, 'onCycleEnd', () =>
+                data.onCycleEnd!({
+                  cycleId,
+                  state: readonlyData(owned),
+                  activities: readonlyData(this.#ownedActivities(module, snapshot.events)),
+                  actors: readonlyData(
+                    Object.fromEntries(
+                      this.options.manifest.characters.map(row => [
+                        row.characterId,
+                        this.#project(module, snapshot.events, row.characterId),
+                      ]),
+                    ),
+                  ),
+                }),
+              )
+              const computation: Computation = {
+                actorId: this.#player(),
+                events: snapshot.events,
+                operationId: 'cycle:end',
+                actionId: cycleId,
+                recipients: this.options.manifest.characters.map(row => row.characterId),
+                provenance: new WeakMap(),
+              }
+              const events = this.#effects(this.#proposals(module, effects, computation), computation, true)
+              const after = this.#derive(computation, events, null, {
+                cause: 'automatic',
+                onlyPoints: true,
+                cycleId,
+                cycle: true,
+              })
+              this.#invariants([...snapshot.events, ...events, ...after])
+              return events.length
+                ? { events: [...events, ...after], authority: { source: 'gameplay-cycle', pluginId: data.id, cycleId } }
+                : undefined
+            },
+          }),
+        )
+      for (const source of data.wakeupSources ?? [])
+        hooks.push(
+          this.options.engine.registerWakeupSource({
+            id: source.id,
+            nominate: input => {
+              this.#ready()
+              if (this.#modules.get(data.id) !== module) return []
+              return this.#call(module, 'wakeup:' + source.id, () => source.nominate(readonlyData(input)))
+            },
+          }),
+        )
+
+      context.effect(() => dispose)
+      this.#disposers.push(dispose)
+      return dispose
+    } catch (error) {
+      dispose()
+      throw error
+    }
   }
 
   #player(): CharacterId {
@@ -629,7 +697,9 @@ export class GameplayRuntime {
     return player
   }
   #truth(module: Module, events: readonly RulebookEvent[]): StatusTruth {
-    const truth = module.state.truth(statusEvents(events, module))
+    const truth: StatusTruth = module.keys.size
+      ? module.state.truth(statusEvents(events, module))
+      : { public: {}, characters: {} }
     for (const character of this.options.manifest.characters) truth.characters[character.characterId] ??= {}
     return truth
   }
@@ -666,6 +736,8 @@ export class GameplayRuntime {
         else (truth.characters[entry.holderId] ??= {})[entry.key] = entry.value
       }
     } else truth = this.#truth(module, events)
+    const links = this.#stateLinks.get(module)
+    if (links) projectStateReferences(links, events, actorId, truth)
     return this.#call(module, 'projectState', () =>
       copy(
         module.definition.projectState
@@ -677,7 +749,7 @@ export class GameplayRuntime {
   #scene(events: readonly RulebookEvent[], actorId: CharacterId): string[] {
     const visible = this.#world(events, actorId).characterIds
     const authorized = Array.isArray(visible) ? new Set([actorId, ...visible]) : undefined
-    const location = currentLocation(events, actorId)
+    const location = authorized ? undefined : currentLocation(events, actorId)
     return this.options.manifest.characters
       .filter(
         row =>
@@ -688,39 +760,45 @@ export class GameplayRuntime {
       )
       .map(row => row.characterId)
   }
-  #invariants(events: readonly RulebookEvent[]): void {
+  #invariants(events: readonly RulebookEvent[], statusHistory = events): void {
     for (const module of this.#modules.values())
       this.#call(module, 'validateState', () =>
         module.definition.validateState?.(
-          readonlyData(this.#truth(module, events)),
+          readonlyData(this.#truth(module, statusHistory)),
           readonlyData(this.#ownedActivities(module, events)),
         ),
       )
   }
   validateCandidate(events: readonly RulebookEvent[]): void {
     this.#active()
+    if (!this.#modules.size) return
+    // Select the status subsequence once. Each owner still receives only its own changes and reveals.
+    const updates = statusUpdates(events)
     for (const module of this.#modules.values()) {
-      module.state.validateSnapshot(statusEvents(events, module))
+      module.state.validateSnapshot(ownedUpdates(updates, module))
       for (const activity of module.definition.activities ?? []) {
-        if (activity.behavior)
-          new ActivityStateRules(
-            activity.behavior.definition,
-            this.#player(),
-            activity.key,
-            activity.behavior.phases,
-          ).state(events)
+        if (activity.behavior) this.#rulesFor(activity).state(events)
       }
     }
-    this.#invariants(events)
+    this.#invariants(events, updates)
+  }
+
+  /** The read-only save inspector runs before delegated providers open. Never enable a turn here. */
+  async preflightRecovery() {
+    await this.#initialize(true)
   }
 
   async initialize(): Promise<void> {
+    await this.#initialize(false)
+  }
+
+  async #initialize(preflight: boolean): Promise<void> {
     this.#active()
-    const knownOperations = new Set([...this.#coreOperations, ...this.#operations.keys()])
+    const pending = preflight
+      ? (id: string) => id === MESSAGE_DEFINITION_ID || id.startsWith('status:') || id.startsWith('activity:')
+      : undefined
     for (const module of this.#modules.values()) {
-      for (const rule of module.definition.restrictions ?? [])
-        if (rule.operations.some(id => !knownOperations.has(id)))
-          throw new TypeError('GAMEPLAY_RESTRICTION_TARGET_MISSING: ' + rule.id)
+      this.operations.validateRestrictions(module.definition, pending)
       for (const operation of [...module.definition.operations, ...(module.definition.methods ?? [])])
         if (operation.activity) {
           const binding = this.#activity(operation.activity.key)
@@ -731,7 +809,8 @@ export class GameplayRuntime {
             throw new TypeError('GAMEPLAY_ACTIVITY_OPERATION_OWNER_MISMATCH')
         }
     }
-    this.#sealed = true
+    if (!preflight) this.#stateLinks = bindStateReferences([...this.#modules.values()], this.options.sharedStatus)
+    this.operations.seal(pending)
     await this.options.execute('gameplay-initial:' + randomUUID(), undefined, snapshot => {
       const events: WorldEventDraft[] = []
       for (const module of this.#modules.values()) {
@@ -767,7 +846,7 @@ export class GameplayRuntime {
       this.validateCandidate([...snapshot.events, ...events])
       return events.length ? { events, authority: { source: 'native-gameplay-initial' } } : undefined
     })
-    this.#initialized = true
+    if (!preflight) this.#initialized = true
   }
 
   #ready(): void {
@@ -782,11 +861,51 @@ export class GameplayRuntime {
     if (!player) throw new TypeError('principal is not bound to this world')
     return player
   }
-  #findActivity(key: string) {
-    for (const module of this.#modules.values()) {
-      const definition = module.definition.activities?.find(activity => activity.key === key)
-      if (definition) return { module, definition }
+  /** A compiled validator belongs to the installed definition. Never cache policy answers or mutable drafts. */
+  readonly #validators = new WeakMap<object, ActivityStateRules>()
+  #rulesFor(definition: NonNullable<RuntimeDefinition['activities']>[number]) {
+    const behavior = definition.behavior!
+    let rules = this.#validators.get(behavior)
+    if (!rules) {
+      rules = new ActivityStateRules(behavior.definition, this.#player(), definition.key, behavior.phases)
+      this.#validators.set(behavior, rules)
     }
+    return rules
+  }
+  #stateRules(definition: NonNullable<RuntimeDefinition['activities']>[number], state: ActivityState) {
+    if (definition.behavior) return this.#rulesFor(definition)
+    return new ActivityStateRules(
+      {
+        title: definition.title,
+        npcIds: state.participants.slice(1),
+        operations: definition.operations,
+        ...(definition.points ? { points: definition.points } : {}),
+        ...(definition.opening ? { opening: definition.opening } : {}),
+        ...(definition.bindings ? { bindings: definition.bindings } : {}),
+      },
+      this.#player(),
+      definition.key,
+    )
+  }
+  #foreground(events: readonly RulebookEvent[], actorId: string, progress = activityProgress(events)) {
+    for (const entry of progress) if (entry[1].game.active && entry[1].participants.includes(actorId)) return entry
+  }
+
+  #interactions(active: [string, ActivityState] | undefined, events: readonly RulebookEvent[], actorId: CharacterId) {
+    if (!active) return
+    const [key, state] = active
+    const mounted = this.options.activityInteractions?.(key, state, actorId, events)
+    if (mounted) return mounted
+    const owner = this.operations.activity(key)
+    if (!owner?.definition.behavior) return
+    const rules = this.#rulesFor(owner.definition)
+    const policy = this.#call(owner.module, 'activity.policy', () =>
+      owner.definition.behavior!.policy(this.#policyInput(rules, state, events, actorId, owner.module), actorId),
+    )
+    return rules.policy(policy, state, actorId).interactions
+  }
+  #findActivity(key: string) {
+    return this.operations.activity(key)
   }
   #activity(key: string) {
     const entry = this.#findActivity(key)
@@ -830,13 +949,18 @@ export class GameplayRuntime {
         ) as WorldJsonObject,
     )
   }
-  #activityAdmission(operation: Operation, events: readonly RulebookEvent[], actorId: CharacterId): string | undefined {
+  #activityAdmission(
+    operation: Operation,
+    events: readonly RulebookEvent[],
+    actorId: CharacterId,
+    progress?: ReadonlyMap<string, ActivityState>,
+  ): string | undefined {
     const binding = operation.definition.activity
     if (!binding) return undefined
     const { definition, module } = this.#activity(binding.key)
     const declared = definition.operations.find(item => item.id === binding.operationId)
     if (!declared) throw new TypeError('GAMEPLAY_ACTIVITY_OPERATION_MISSING')
-    const state = activityProgress(events).get(binding.key)
+    const state = (progress ?? activityProgress(events)).get(binding.key)
     if (
       !state?.game.active ||
       !state.participants.includes(actorId) ||
@@ -844,16 +968,13 @@ export class GameplayRuntime {
     )
       return '尚未轮到你或操作未被允许'
     if (definition.behavior) {
-      const rules = new ActivityStateRules(
-        definition.behavior.definition,
-        this.#player(),
-        binding.key,
-        definition.behavior.phases,
-      )
+      const rules = this.#rulesFor(definition)
       const policy = rules.policy(
         this.#call(this.#activity(binding.key).module, 'activity.policy', () =>
           definition.behavior!.policy(this.#policyInput(rules, state, events, actorId, module), actorId),
         ),
+        state,
+        actorId,
       )
       if (!policy.operations.includes(binding.operationId)) return '尚未轮到你或操作未被允许'
     }
@@ -902,10 +1023,14 @@ export class GameplayRuntime {
     return 'rejected' in admission ? admission.rejected : undefined
   }
 
-  #binding(operation: Operation, events: readonly RulebookEvent[]): string {
+  #binding(
+    operation: Operation,
+    events: readonly RulebookEvent[],
+    progress?: ReadonlyMap<string, ActivityState>,
+  ): string {
     const activity = operation.definition.activity
     if (!activity) return 'gameplay'
-    const state = activityProgress(events).get(activity.key)
+    const state = (progress ?? activityProgress(events)).get(activity.key)
     return JSON.stringify([activity.key, state?.id, state?.revision])
   }
 
@@ -913,22 +1038,33 @@ export class GameplayRuntime {
     operation: Operation,
     events: readonly RulebookEvent[],
     actorId: CharacterId,
-    candidates: readonly ActionAffordance[],
+    candidates: readonly ActionAffordance[] | (() => readonly ActionAffordance[]),
     views?: AffordanceViews,
   ) {
-    const offers = this.#call(
-      operation.module,
-      'offer:' + operation.definition.id,
-      () =>
-        operation.definition.offer?.({
-          actorId,
-          state: readonlyData(
-            views ? views.project(operation.module) : this.#project(operation.module, events, actorId, true),
-          ),
-          candidates: readonlyData(candidates),
-          locationId: currentLocation(events, actorId) ?? null,
-        }) ?? [],
-    )
+    const offers = this.#call(operation.module, 'offer:' + operation.definition.id, () => {
+      // A direct command may never read delegated candidates. Do not invoke unrelated rules for it.
+      let pending = typeof candidates === 'function' ? candidates : undefined
+      let projected =
+        typeof candidates === 'function' ? undefined : views ? views.candidates(candidates) : readonlyData(candidates)
+      try {
+        return (
+          operation.definition.offer?.({
+            actorId,
+            state: views
+              ? views.project(operation.module)
+              : readonlyData(this.#project(operation.module, events, actorId, true)),
+            get candidates() {
+              if (projected) return projected
+              if (!pending) throw new Error('GAMEPLAY_OFFER_CLOSED')
+              return (projected = readonlyData(pending()))
+            },
+            locationId: views ? views.location() : (currentLocation(events, actorId) ?? null),
+          }) ?? []
+        )
+      } finally {
+        pending = undefined
+      }
+    })
     return this.#call(operation.module, 'validateOffers:' + operation.definition.id, () => {
       if (!Array.isArray(offers)) throw new TypeError('GAMEPLAY_OFFERS_INVALID')
       return offers
@@ -939,25 +1075,17 @@ export class GameplayRuntime {
         )
         .map(offer => {
           if (
+            (offer.id !== undefined && (typeof offer.id !== 'string' || !offer.id.trim())) ||
             typeof offer.label !== 'string' ||
             (offer.targetId !== undefined && (typeof offer.targetId !== 'string' || !offer.targetId))
           )
             throw new TypeError('GAMEPLAY_OFFER_INVALID')
-          const targetRef =
-            offer.targetId === undefined
-              ? { kind: 'character', id: actorId }
-              : {
-                  kind: this.options.manifest.characters.some(row => row.characterId === offer.targetId)
-                    ? 'character'
-                    : this.options.manifest.locations.some(row => row.locationId === offer.targetId)
-                      ? 'location'
-                      : 'entity',
-                  id: offer.targetId,
-                }
+          const targetRef = this.#target(actorId, offer.targetId)
           return {
+            ...(offer.id === undefined ? {} : { id: offer.id }),
             label: offer.label,
             targetRef,
-            parameters: operation.contract.parseOfferParameters(offer.parameters),
+            parameters: operation.contract.parseOfferParameters(offer.parameters) as WorldJsonObject,
           }
         })
     })
@@ -995,6 +1123,24 @@ export class GameplayRuntime {
       ...(resolution!.reason ? { reason: resolution!.reason } : {}),
       ...(resolution!.rejection ? { rejection: resolution!.rejection } : {}),
     }
+  }
+
+  operationRejection(
+    events: readonly RulebookEvent[],
+    actorId: string,
+    id: string,
+    parameters: WorldJsonObject,
+    known = false,
+  ): BusinessRejection | undefined {
+    this.#ready()
+    if (!this.operations.granted(actorId, id)) return this.#denied()
+    return this.#restrict(events, brandId(actorId, 'CharacterId'), id, parameters, known)
+  }
+  #denied() {
+    return { code: 'GAMEPLAY_OPERATION_NOT_GRANTED', message: '当前角色不能使用此操作。' }
+  }
+  #notGranted() {
+    return this.#reject(this.#denied())
   }
 
   #reject(rejection: BusinessRejection): RulebookResolution {
@@ -1036,21 +1182,9 @@ export class GameplayRuntime {
       const truth = readonlyData(this.#truth(module, snapshot.events))
       const previousState = activityProgress(snapshot.events).get(key)
       const previous =
-        previousState && definition.behavior
-          ? new ActivityStateRules(
-              definition.behavior.definition,
-              this.#player(),
-              key,
-              definition.behavior.phases,
-            ).scoped(previousState, actorId)
-          : null
+        previousState && definition.behavior ? this.#rulesFor(definition).scoped(previousState, actorId) : null
       if (definition.behavior?.autoStart) {
-        const rules = new ActivityStateRules(
-          definition.behavior.definition,
-          this.#player(),
-          key,
-          definition.behavior.phases,
-        )
+        const rules = this.#rulesFor(definition)
         const candidate = this.#call(module, 'activity.autoStart', () =>
           parseActivityAutoStart(definition.behavior!.autoStart!(truth, world, previous), rules.participantSelection),
         )
@@ -1151,12 +1285,7 @@ export class GameplayRuntime {
           throw new TypeError('GAMEPLAY_ACTIVITY_ALREADY_ACTIVE')
         const world = readonlyData(this.#world(snapshot.events, actorId))
         if (definition.behavior?.resume) {
-          const rules = new ActivityStateRules(
-            definition.behavior.definition,
-            this.#player(),
-            key,
-            definition.behavior.phases,
-          )
+          const rules = this.#rulesFor(definition)
           const result = this.#call(module, 'activity.resume', () =>
             definition.behavior!.resume!(rules.scoped(state, actorId), world),
           )
@@ -1219,12 +1348,7 @@ export class GameplayRuntime {
                 ...this.projectActivityView(
                   definition.key,
                   playerId,
-                  new ActivityStateRules(
-                    definition.behavior?.definition ?? { title: definition.title, operations: definition.operations },
-                    this.#player(),
-                    definition.key,
-                    definition.behavior?.phases,
-                  ).scoped(state, playerId),
+                  this.#stateRules(definition, state).scoped(state, playerId),
                 ),
                 presentParticipants: state.participants.filter(
                   id => id === playerId || this.#scene(snapshot.events, playerId).includes(id),
@@ -1251,14 +1375,19 @@ export class GameplayRuntime {
           )
             throw new TypeError('GAMEPLAY_STAGE_ACTIVITY_INVALID')
           for (const control of projected.controls ?? []) {
-            const operation = this.#operations.get(control.operation.id)
+            const operation = this.operations.get(control.operation.id)
             if (
               operation?.module !== module ||
               !Object.hasOwn(operation.definition.argumentSchema.properties ?? {}, control.operation.argument)
             )
               throw new TypeError('GAMEPLAY_CONTROL_OPERATION_INVALID')
           }
-          return projected
+          return projected.controls
+            ? {
+                ...projected,
+                controls: projected.controls.filter(control => this.operations.granted(playerId, control.operation.id)),
+              }
+            : projected
         })
         return { moduleId: module.definition.id, view }
       } catch (error) {
@@ -1291,16 +1420,7 @@ export class GameplayRuntime {
     if (active) {
       const [key, state] = active,
         { definition } = this.#activity(key)
-      const rules = new ActivityStateRules(
-        definition.behavior?.definition ?? {
-          title: definition.title,
-          npcIds: state.participants.slice(1),
-          operations: definition.operations,
-        },
-        this.#player(),
-        key,
-        definition.behavior?.phases,
-      )
+      const rules = this.#stateRules(definition, state)
       activity = this.projectActivityView(key, actorId, rules.scoped(state, actorId))
     }
     return copy({ ...context, gameplay: modules as unknown as WorldJsonValue, ...(activity ? { activity } : {}) })
@@ -1314,18 +1434,11 @@ export class GameplayRuntime {
     known = false,
     views?: AffordanceViews,
   ) {
-    const rules = [...this.#modules.values()]
-      .flatMap(module => (module.definition.restrictions ?? []).map(rule => ({ module, rule })))
-      .filter(
-        ({ rule }) =>
-          rule.operations.includes(operationId) ||
-          (!['move', 'speak'].includes(operationId) && rule.operations.includes('interact')),
-      )
-      .sort((a, b) => a.rule.id.localeCompare(b.rule.id, 'en'))
+    const rules = this.operations.restrictions(operationId)
     for (const { module, rule } of rules) {
       if (known && rule.showBlocked) continue
-      const state = readonlyData(views ? views.project(module) : this.#project(module, events, actorId, known))
-      const world = readonlyData(views ? views.world() : this.#world(events, actorId, known))
+      const state = views ? views.project(module) : readonlyData(this.#project(module, events, actorId, known))
+      const world = views ? views.world() : readonlyData(this.#world(events, actorId, known))
       const rejection = this.#call(module, 'restriction:' + rule.id, () => {
         const result = rule.check({
           actorId,
@@ -1471,6 +1584,8 @@ export class GameplayRuntime {
     const events: WorldEventDraft[] = []
     const sourceCycleId = computation.sourceCycleId ?? (cycle ? computation.actionId : undefined)
     const allowedMovers = new Set<string>([computation.actorId])
+    const delegated: StatusChange[] = []
+    const imports = new Map<string, string>()
     const statuses = new Map<
       Module,
       {
@@ -1497,7 +1612,7 @@ export class GameplayRuntime {
           if (cycle) throw new TypeError('GAMEPLAY_OPERATION_RESULT_OUTSIDE_OPERATION')
           const result = parseStatusOperationResult(
             effect.result,
-            this.#operations.get(computation.operationId)?.definition.status !== undefined &&
+            this.operations.get(computation.operationId)?.definition.status !== undefined &&
               computation.actorId === this.options.manifest.playerBindings[0]?.characterId,
           )
           if ('rejected' in result) throw new TypeError('rejections must be returned by the Handler')
@@ -1545,12 +1660,7 @@ export class GameplayRuntime {
           activities.add(activity.key)
           const state = activityProgress(computation.events).get(effect.activityKey)
           if (!state) throw new TypeError('GAMEPLAY_ACTIVITY_MISSING')
-          const rules = new ActivityStateRules(
-            activity.behavior.definition,
-            this.#player(),
-            activity.key,
-            activity.behavior.phases,
-          )
+          const rules = this.#rulesFor(activity)
           const result = parseActivityOperationResult(effect.result, rules, state)
           if ('rejected' in result) throw new TypeError('rejections must be returned by the Handler')
           if (result.points?.length) throw new TypeError('activity points must be returned by the Handler')
@@ -1645,6 +1755,8 @@ export class GameplayRuntime {
                   computation.actorId,
                 ),
               ),
+              state,
+              computation.actorId,
             )
             checkActivityExpression(
               policy,
@@ -1671,15 +1783,30 @@ export class GameplayRuntime {
           const group = statuses.get(module) ?? { changes: [], reveals: [] }
           for (const change of effect.changes) {
             statusExact(statusObject(change), ['holderId', 'key', 'value'])
-            if (!module.keys.has(change.key)) throw new TypeError('GAMEPLAY_STATE_WRITE_NOT_OWNED')
-            group.changes.push(copy(change))
+            if (module.keys.has(change.key)) group.changes.push(copy(change))
+            else {
+              const { owner, proposal } = proposeImportedState(
+                this.#stateLinks.get(module),
+                computation.actorId,
+                change,
+              )
+              const slot = statusSlot(proposal)
+              const from = module.definition.id + ' / ' + operation + ' / ' + hook
+              const target = owner?.definition.id ?? 'status'
+              imports.set(slot, (imports.has(slot) ? imports.get(slot) + ' + ' : '') + from + ' → ' + target)
+              if (owner) {
+                const owned = statuses.get(owner) ?? { changes: [], reveals: [] }
+                owned.changes.push(proposal)
+                statuses.set(owner, owned)
+              } else delegated.push(proposal)
+            }
           }
           for (const reveal of effect.reveals) {
             if (!module.keys.has(reveal.key)) throw new TypeError('GAMEPLAY_STATE_REVEAL_NOT_OWNED')
             if (cycle && reveal.observerId !== reveal.holderId) throw new TypeError('GAMEPLAY_CYCLE_REVEAL_NOT_OWNED')
             group.reveals.push(copy(reveal))
           }
-          statuses.set(module, group)
+          if (group.changes.length || group.reveals.length || !effect.changes.length) statuses.set(module, group)
         } else if (effect.kind === 'activity') {
           const definition = module.definition.activities?.find(activity => activity.key === effect.activityKey)
           if (!definition || activities.has(definition.key))
@@ -1701,17 +1828,7 @@ export class GameplayRuntime {
               throw new TypeError('GAMEPLAY_ACTIVITY_REVISION_OR_PARTICIPANTS_STALE')
           } else if (state.revision !== 1 || previous?.game.active)
             throw new TypeError('GAMEPLAY_ACTIVITY_INITIAL_REVISION_INVALID')
-          const rules = new ActivityStateRules(
-            definition.behavior?.definition ?? {
-              title: definition.title,
-              npcIds: state.participants.slice(1),
-              operations: definition.operations,
-              ...(definition.opening ? { opening: definition.opening } : {}),
-            },
-            this.#player(),
-            definition.key,
-            definition.behavior?.phases,
-          )
+          const rules = this.#stateRules(definition, state)
           let event = activityUpdatedEvent({
             key: definition.key,
             state,
@@ -1820,11 +1937,36 @@ export class GameplayRuntime {
           }
         } else throw new TypeError('GAMEPLAY_EFFECT_KIND_UNKNOWN')
       })
+    if (imports.size) checkImportedWrites(imports, [delegated, ...[...statuses.values()].map(g => g.changes)])
+    const sourceFor = (activityKey: string | undefined): StatusEventData['source'] =>
+      sourceCycleId !== undefined
+        ? { kind: 'cycle', cycleId: sourceCycleId, ...(activityKey === undefined ? {} : { activityKey }) }
+        : {
+            kind: 'operation',
+            operation: computation.operationId,
+            actorId: computation.actorId,
+            ...(activityKey ? { activityKey } : {}),
+          }
+    const appendStatus = (data: StatusEventData) => {
+      const event: WorldEventDraft = {
+        eventType: 'status.updated',
+        eventVersion: 1,
+        data: data as unknown as WorldJsonObject,
+      }
+      if (imports.size && data.changes.some(change => imports.has(statusSlot(change))))
+        this.#writeOrigins.set(event, imports)
+      events.push(event)
+    }
+    if (delegated.length) {
+      const data: StatusEventData = { source: sourceFor(computation.activityKey), changes: delegated, reveals: [] }
+      this.options.sharedStatus!.validate(computation.events, data, computation.recipients)
+      appendStatus(data)
+    }
     for (const [module, group] of statuses)
       this.#call(module, 'validateStateEffects', () => {
         const byAddress = new Map<string, StatusChange[]>()
         for (const change of group.changes) {
-          const key = JSON.stringify([change.holderId, change.key])
+          const key = statusSlot(change)
           const same = byAddress.get(key) ?? []
           same.push(change)
           byAddress.set(key, same)
@@ -1841,7 +1983,7 @@ export class GameplayRuntime {
         if (
           !Array.isArray(changes) ||
           changes.some(change => !module.keys.has(change.key)) ||
-          new Set(changes.map(change => JSON.stringify([change.holderId, change.key]))).size !== changes.length
+          new Set(changes.map(statusSlot)).size !== changes.length
         )
           throw new TypeError('GAMEPLAY_OWNER_MERGE_INVALID')
         const requests = [
@@ -1862,6 +2004,7 @@ export class GameplayRuntime {
           for (const change of changes) {
             if (
               change.holderId === computation.actorId &&
+              (!imports.size || !imports.has(statusSlot(change))) &&
               !reveals.some(
                 reveal =>
                   reveal.observerId === computation.actorId &&
@@ -1873,15 +2016,7 @@ export class GameplayRuntime {
           }
         const activityKey = group.activityKey ?? computation.activityKey
         const data: StatusEventData = {
-          source:
-            sourceCycleId !== undefined
-              ? { kind: 'cycle', cycleId: sourceCycleId, ...(activityKey === undefined ? {} : { activityKey }) }
-              : {
-                  kind: 'operation',
-                  operation: computation.operationId,
-                  actorId: computation.actorId,
-                  ...(computation.activityKey ? { activityKey: computation.activityKey } : {}),
-                },
+          source: sourceFor(activityKey),
           changes,
           reveals,
           ...(group.description === undefined ? {} : { description: group.description }),
@@ -1889,9 +2024,11 @@ export class GameplayRuntime {
         if (group.activityKey !== undefined && sourceCycleId === undefined)
           data.source = { kind: 'activity', activityKey: group.activityKey, actorId: computation.actorId }
         module.state.validate(statusEvents(computation.events, module), data, computation.recipients)
-        events.push({ eventType: 'status.updated', eventVersion: 1, data: data as unknown as WorldJsonObject })
+        appendStatus(data)
       })
-    activityProgress([...computation.events, ...events])
+    // Empty derivations still validate activity exclusivity, but have no physical drafts to replay.
+    activityProgress(events.length ? [...computation.events, ...events] : computation.events)
+    if (!events.length) return events
     assertPhysicalEffects({
       manifest: this.options.manifest,
       events: computation.events,
@@ -1902,6 +2039,45 @@ export class GameplayRuntime {
     return events
   }
 
+  #settle(
+    selected: SelectedBinding | undefined,
+    computation: Computation,
+    main: WorldEventDraft[],
+    target: { kind: string; id: string },
+    parameters: WorldJsonObject,
+    outcome: WorldJsonValue,
+  ) {
+    if (!selected || selected.binding.mode === 'allow') return
+    const { owner, state, binding } = selected
+    assertNoAdditionalProgress(owner.key, main)
+    const native = this.operations.activity(owner.key)
+    const rules = owner.rules ?? this.#stateRules(this.#activity(owner.key).definition, state)
+    const propose = () =>
+      proposeSettlement(
+        selected,
+        rules,
+        {
+          state,
+          actorId: computation.actorId,
+          bindingId: binding.id,
+          operation: binding.operation,
+          targetRef: target,
+          parameters,
+          outcome,
+        },
+        computation.actionId,
+      )
+    const result = native ? this.#call(native.module, 'activity.settle:' + binding.id, propose) : propose()
+    if ('rejected' in result) return this.#reject(result.rejected)
+    main.push(result.event, ...result.observations)
+  }
+
+  #target(actorId: CharacterId, targetId?: string) {
+    const id = targetId ?? actorId
+    const kind =
+      id === actorId || this.#characterIds.has(id) ? 'character' : this.#locationIds.has(id) ? 'location' : 'entity'
+    return { kind, id }
+  }
   adjudicate(
     events: readonly RulebookEvent[],
     actorId: CharacterId,
@@ -1920,41 +2096,55 @@ export class GameplayRuntime {
     operationId: string,
     parameters: unknown,
     actionId: string = randomUUID(),
-    verifyTarget?: () => boolean,
+    verifyTarget?: (limits: readonly string[] | undefined) => boolean,
     targetId?: string,
     resolveSpeech?: Computation['resolveSpeech'],
     sendMessage?: (text: string) => RulebookResolution,
   ): RulebookResolution {
     this.#ready()
-    this.#sealed = true
-    const operation = this.#operations.get(operationId)
+    const operation = this.operations.get(operationId)
     if (!operation) throw new TypeError('GAMEPLAY_OPERATION_NOT_REGISTERED')
     if (!this.options.manifest.characters.some(character => character.characterId === actorId))
       throw new TypeError('GAMEPLAY_ACTOR_NOT_BOUND')
+    if (!this.operations.granted(actorId, operationId)) return this.#notGranted()
+    const foreground = this.#foreground(events, actorId)
+    const selected = this.operations.select(foreground, actorId, operationId, 1)
+    if (selected === false)
+      return this.#reject({ code: 'GAMEPLAY_ACTIVITY_PERMISSION', message: '当前阶段或回合不允许此操作。' })
+    if (!this.operations.inScope(operationId, selected)) return this.#notGranted()
     const activityRejection = this.#activityAdmission(operation, events, actorId)
     if (activityRejection) return this.#reject({ code: 'GAMEPLAY_ACTIVITY_NOT_AVAILABLE', message: activityRejection })
-    if (!operation.definition.activity) {
-      for (const module of this.#modules.values())
-        for (const definition of module.definition.activities ?? []) {
-          const state = activityProgress(events).get(definition.key)
-          if (!state?.game.active || !state.participants.includes(actorId) || !definition.behavior) continue
-          const rules = new ActivityStateRules(
-            definition.behavior.definition,
-            this.#player(),
-            definition.key,
-            definition.behavior.phases,
-          )
-          const policy = rules.policy(
-            this.#call(module, 'activity.policy', () =>
-              definition.behavior!.policy(this.#policyInput(rules, state, events, actorId, module), actorId),
-            ),
-          )
-          if (!policy.interactions.includes(operationId))
-            return this.#reject({ code: 'GAMEPLAY_ACTIVITY_PERMISSION', message: '活动期间禁止此交互' })
-        }
-    }
+    const interactions = operation.definition.activity ? undefined : this.#interactions(foreground, events, actorId)
+    if (interactions && !interactions.includes(operationId))
+      return this.#reject({ code: 'GAMEPLAY_ACTIVITY_PERMISSION', message: '活动期间禁止此交互' })
     const params = operation.contract.parseParameters(parameters)
-    if (verifyTarget && !verifyTarget())
+    if (!verifyTarget && operation.definition.offer && !operation.definition.status && !operation.definition.activity) {
+      const base = this.options.baseAffordances
+      const candidates = () =>
+        base
+          ? this.#baseOffers(
+              { affordances: base },
+              { manifest: this.options.manifest, characterId: actorId, events },
+              interactions,
+            )
+          : []
+      const match = admitCandidate(
+        this.#offers(operation, events, actorId, candidates),
+        params,
+        targetId === undefined ? undefined : { id: targetId },
+      )
+      if (!match) {
+        // Legacy direct commands supplied only business parameters. Preserve their authored refusal
+        // (e.g. duplicate contact) without accepting an absent offer or running its handler.
+        if (targetId === undefined && !selected && !identifiesOffer(operation, 'gameplay')) {
+          const refused = this.#restrict(events, actorId, operationId, params)
+          if (refused) return this.#reject(refused)
+        }
+        return this.#reject({ code: 'GAMEPLAY_OPERATION_TARGET_UNAVAILABLE', message: '当前目标不可执行该操作。' })
+      }
+      targetId = match.targetRef.id
+    }
+    if (verifyTarget && !verifyTarget(interactions))
       return this.#reject({ code: 'GAMEPLAY_OPERATION_TARGET_UNAVAILABLE', message: '当前目标不可执行该操作。' })
     const statusRejection = this.#statusAdmission(operation, events, actorId, params, targetId)
     if (statusRejection) return this.#reject({ code: 'GAMEPLAY_STATUS_NOT_AVAILABLE', message: statusRejection })
@@ -2012,7 +2202,17 @@ export class GameplayRuntime {
       if (!update) throw new TypeError('GAMEPLAY_ACTIVITY_POINT_REQUIRES_UPDATE')
       attachActivityPoints(update, resolution.points)
     }
+    const refused = this.#settle(
+      selected,
+      computation,
+      main,
+      this.#target(actorId, targetId),
+      params,
+      resolution.outcome,
+    )
+    if (refused) return refused
     const after = this.#derive(computation, main, resolution.outcome)
+    if (selected && selected.binding.mode !== 'allow') assertNoAdditionalProgress(selected.owner.key, after)
     if (delivery) {
       const addressedSpeech = (raw: unknown): raw is WorldJsonObject => {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
@@ -2123,13 +2323,57 @@ export class GameplayRuntime {
     }
   }
 
+  /** The player readout may append status controls after the Core projection. Keep both presentations identical. */
+  projectDelegated(offers: readonly ActionAffordance[], events: readonly RulebookEvent[], actorId: CharacterId) {
+    if (!this.operations.hasBindings) return offers
+    const active = this.#foreground(events, actorId)
+    if (!active || !this.operations.bindings(active[0])) return offers
+    return offers.map(offer =>
+      !offer.interactions
+        ? offer
+        : {
+            ...offer,
+            interactions: offer.interactions.flatMap(option => {
+              if (option.activityBinding !== undefined || !option.definitionRef) return [option]
+              const ref = statusObject(option.definitionRef)
+              const id = String(ref.id)
+              if (this.operations.has(id) && !this.operations.get(id)?.definition.status) return [option]
+              const selected = this.operations.select(active, actorId, id, Number(ref.version))
+              if (selected === false) return []
+              if (!selected) return [option]
+              if (selected.binding.mode === 'allow')
+                return [
+                  {
+                    ...option,
+                    ...(selected.binding.label ? { label: selected.binding.label } : {}),
+                    activityBinding: bindingProjection(selected),
+                  },
+                ]
+              if (typeof option.bindingId !== 'string') throw new TypeError('GAMEPLAY_DELEGATED_BINDING_INVALID')
+              return [
+                {
+                  ...option,
+                  bindingId: delegatedPrefix(selected, actorId) + option.bindingId,
+                  activityBinding: {
+                    ...bindingProjection(selected),
+                    sourceBinding: option.bindingId,
+                  },
+                  ...(selected.binding.label ? { label: selected.binding.label } : {}),
+                },
+              ]
+            }),
+          },
+    )
+  }
   #baseOffers(
-    base: RulebookResolver,
+    base: Pick<RulebookResolver, 'affordances'>,
     context: Parameters<RulebookResolver['affordances']>[0],
+    limits: readonly string[] | undefined,
     views?: AffordanceViews,
   ) {
     const actorId = brandId(String(context.characterId), 'CharacterId')
-    return base.affordances(context).flatMap(offer => {
+    let activity: string | undefined
+    const offers = base.affordances(context).flatMap(offer => {
       if (offer.actionType === 'move' && offer.destinations)
         return [
           {
@@ -2140,25 +2384,33 @@ export class GameplayRuntime {
             ),
           },
         ]
-      if (offer.actionType === 'interact')
-        return [
-          {
-            ...offer,
-            interactions: (offer.interactions ?? []).filter(
-              option =>
-                !this.#restrict(
-                  context.events,
-                  actorId,
-                  String(statusObject(option.definitionRef).id),
-                  statusObject(option.arguments ?? {}) as WorldJsonObject,
-                  true,
-                  views,
-                ),
-            ),
-          },
-        ]
+      if (offer.actionType === 'interact') {
+        const interactions: WorldJsonObject[] = []
+        for (const option of offer.interactions ?? []) {
+          const ref = statusObject(option.definitionRef)
+          const id = String(ref.id)
+          const args = statusObject(option.arguments ?? {}) as WorldJsonObject
+          const local =
+            isActivityControl(id, option.bindingId) &&
+            (activity ??= this.#activityScope(context.events, actorId).activityKey)
+          const operation = local ? 'activity:' + local + ':' + id.slice(9) : id
+          if ((!local && limits && !limits.includes(id)) || !this.operations.granted(actorId, operation)) continue
+          let parameters = args
+          if (local) {
+            const { activityId: _id, revision: _rev, ...rest } = args
+            parameters = rest
+          }
+          if (this.#restrict(context.events, actorId, operation, parameters, true, views)) continue
+          // A local control keeps its revision-bound envelope. Only the presentation hint
+          // comes from the full, activity-qualified operation reference.
+          const tool = this.operations.describe(operation, Number(ref.version))?.tool
+          interactions.push(tool ? { ...option, toolProjection: { ...tool } } : option)
+        }
+        return [{ ...offer, interactions }]
+      }
       return this.#restrict(context.events, actorId, offer.actionType, {}, true, views) ? [] : [offer]
     })
+    return this.projectDelegated(offers, context.events, actorId)
   }
 
   resolver(
@@ -2185,96 +2437,74 @@ export class GameplayRuntime {
         if (bound) {
           return base.affordances(context).flatMap((offer): ActionAffordance[] => {
             if (offer.actionType !== 'interact') return [offer]
-            const interactions = (offer.interactions ?? []).filter(option =>
-              allowed(this.#operations.get(String(statusObject(option.definitionRef).id))),
-            )
+            const interactions = (offer.interactions ?? []).filter(option => {
+              const id = String(statusObject(option.definitionRef).id)
+              return isActivityControl(id, option.bindingId) || allowed(this.operations.get(id))
+            })
             return interactions.length ? [{ ...offer, interactions }] : []
           })
         }
         // All offers in this query share the same event snapshot and observer.
         const projections = new Map<Module, WorldJsonObject>()
         let world: WorldJsonObject | undefined
+        let candidates: readonly ActionAffordance[] | undefined
+        let location: string | null | undefined
         const views: AffordanceViews = {
           project: module => {
             const existing = projections.get(module)
             if (existing !== undefined) return existing
-            const state = this.#project(module, context.events, actorId, true)
+            const state = readonlyData(this.#project(module, context.events, actorId, true))
             projections.set(module, state)
             return state
           },
-          world: () => (world ??= this.#world(context.events, actorId, true)),
+          world: () => (world ??= readonlyData(this.#world(context.events, actorId, true))),
+          candidates: value => (candidates ??= readonlyData(value)),
+          location: () =>
+            location === undefined ? (location = currentLocation(context.events, actorId) ?? null) : location,
         }
-        const baseOffers = this.#baseOffers(base, context, views)
-        const choices: WorldJsonObject[] = []
-        for (const operation of this.#operations.values()) {
-          if (!allowed(operation) || this.#activityAdmission(operation, context.events, actorId)) continue
-          const offers = this.#offers(operation, context.events, actorId, baseOffers, views)
-          for (const offer of offers) {
-            const parameters = operation.contract.parseOfferParameters(offer.parameters) as WorldJsonObject
-            const pendingInput = Object.keys(operation.definition.argumentSchema.properties ?? {}).some(
-              key => !Object.hasOwn(parameters, key),
-            )
+        const progress = activityProgress(context.events)
+        const active = this.#foreground(context.events, actorId, progress)
+        const limits = this.#interactions(active, context.events, actorId)
+        const baseOffers = this.#baseOffers(base, context, limits, views)
+        const activities = active
+          ? progress.size === 1
+            ? [active[0]]
+            : [...progress].flatMap(([key, state]) =>
+                state.game.active && state.participants.includes(actorId) ? [key] : [],
+              )
+          : []
+        let only = limits ?? options.interactions
+        if (limits && options.interactions) {
+          const allowedIds = new Set(options.interactions)
+          only = limits.filter(id => allowedIds.has(id))
+        }
+        return this.#offerResolver.resolve({
+          actorId,
+          activities,
+          only,
+          base: baseOffers,
+          binding: operation => {
             if (
-              !pendingInput &&
-              this.#restrict(context.events, actorId, operation.definition.id, parameters, true, views)
+              operation.definition.messageOutcomeField &&
+              this.#restrict(context.events, actorId, MESSAGE_DEFINITION_ID, {}, true, views)
             )
-              continue
-            // Each candidate's fixed fields also distinguish it in the character tool's oneOf.
-            const schema = copy(operation.definition.argumentSchema) as WorldJsonObject
-            const properties = statusObject(schema.properties ?? {})
-            choices.push({
-              label: offer.label,
-              targetRef: offer.targetRef,
-              bindingId: this.#binding(operation, context.events),
-              definitionRef: { id: operation.definition.id, version: 1 },
-              arguments: parameters,
-              argumentSchema: {
-                ...schema,
-                properties: {
-                  ...properties,
-                  ...Object.fromEntries(
-                    Object.entries(parameters).map(([key, value]) => [
-                      key,
-                      { ...(typeof properties[key] === 'object' ? statusObject(properties[key]) : {}), const: value },
-                    ]),
-                  ),
-                } as WorldJsonObject,
-                required: [...new Set([...((schema.required as string[]) ?? []), ...Object.keys(parameters)])],
-              },
-              ...(operation.definition.messageOutcomeField ? { messageAttachment: true } : {}),
-              ...(operation.definition.sceneConversation && !operation.definition.messageOutcomeField
-                ? { sceneConversation: true }
-                : {}),
-              ...(operation.definition.ui ? { ui: copy(operation.definition.ui) as unknown as WorldJsonObject } : {}),
-              ...(operation.definition.npc ? { whenToUse: operation.definition.npc.whenToUse } : {}),
-            })
-          }
-        }
-        const interact = baseOffers.find(offer => offer.actionType === 'interact')
-        // Identical offers describe one proposal; keep distinct bindings, parameters and targets.
-        const interactions = [
-          ...new Map(
-            [...(interact?.interactions ?? []), ...choices].map(option => [
-              Buffer.from(canonicalizeWorldJson(option)).toString('utf8'),
-              option,
-            ]),
-          ).values(),
-        ]
-        return [
-          ...baseOffers.filter(offer => offer.actionType !== 'interact'),
-          ...(choices.length || interact
-            ? [
-                {
-                  ...(interact ?? { actionType: 'interact', actionVersion: 2 }),
-                  interactions,
-                },
-              ]
-            : []),
-        ]
+              return
+            if (!allowed(operation) || this.#activityAdmission(operation, context.events, actorId, progress)) return
+            if (!operation.definition.activity && limits && !limits.includes(operation.definition.id)) return
+            const selected = this.operations.select(active, actorId, operation.definition.id, 1)
+            if (selected === false || !this.operations.inScope(operation.definition.id, selected)) return
+            return {
+              id: selected ? bindingEnvelope(selected) : this.#binding(operation, context.events, progress),
+              ...(selected ? { activity: bindingProjection(selected), label: selected.binding.label } : {}),
+            }
+          },
+          enumerate: operation => this.#offers(operation, context.events, actorId, baseOffers, views),
+          restricted: (id, parameters) => Boolean(this.#restrict(context.events, actorId, id, parameters, true, views)),
+        })
       },
       resolve: context => {
         this.#ready()
-        const parameters = statusObject(context.action.parameters)
+        let parameters = statusObject(context.action.parameters)
         const reference =
           parameters.definitionRef !== undefined && parameters.definitionRef !== null
             ? statusObject(parameters.definitionRef)
@@ -2285,17 +2515,33 @@ export class GameplayRuntime {
             : context.action.actionType
         const actorId = brandId(String(context.characterId), 'CharacterId')
         // Existing Host controls translate their envelope into the registered Handler. No legacy Handler is called.
-        const active = [...activityProgress(context.events)].find(
-          ([, state]) => state.game.active && state.participants.includes(actorId),
-        )
-        const alias =
-          operationId.startsWith('activity:') && active
-            ? 'activity:' + active[0] + ':' + operationId.slice(9)
-            : operationId
-        const control = this.#operations.get(alias)
-        if (!allowed(control ?? this.#operations.get(operationId)))
+        const active = this.#foreground(context.events, actorId)
+        const local = isActivityControl(operationId, parameters.bindingId)
+        const alias = local && active ? 'activity:' + active[0] + ':' + operationId.slice(9) : operationId
+        const control = this.operations.get(alias)
+        if (!this.operations.granted(actorId, alias)) return this.#notGranted()
+        if (!allowed(control))
           return this.#reject({ code: 'GAMEPLAY_ACTIVITY_PERMISSION', message: '活动期间禁止此交互' })
         if (bound) return base.resolve(context)
+        if (reference && !control && !local) {
+          const limits = this.#interactions(active, context.events, actorId)
+          if (limits && !limits.includes(operationId))
+            return this.#reject({ code: 'GAMEPLAY_ACTIVITY_PERMISSION', message: '活动期间禁止此交互' })
+        }
+        const delegated =
+          !local && reference && (!control || control.definition.status)
+            ? this.operations.select(active, actorId, operationId, Number(reference.version))
+            : undefined
+        if (delegated === false)
+          return this.#reject({ code: 'GAMEPLAY_ACTIVITY_PERMISSION', message: '当前阶段或回合不允许此操作。' })
+        if (delegated && delegated.binding.mode !== 'allow') {
+          const prefix = delegatedPrefix(delegated, actorId)
+          if (typeof parameters.bindingId !== 'string' || !parameters.bindingId.startsWith(prefix))
+            return this.#reject({ code: 'GAMEPLAY_OPERATION_BINDING_INVALID', message: '当前操作绑定无效或已过期。' })
+          parameters = { ...parameters, bindingId: parameters.bindingId.slice(prefix.length) }
+          context = { ...context, action: { ...context.action, parameters: parameters as WorldJsonObject } }
+        } else if (typeof parameters.bindingId === 'string' && parameters.bindingId.startsWith('activity-operation:'))
+          return this.#reject({ code: 'GAMEPLAY_OPERATION_BINDING_INVALID', message: '当前操作绑定无效或已过期。' })
         // Only a declared control can use its Host envelope. Ordinary operations must recheck the exact offered target.
         const statusControl =
           control?.definition.status !== undefined && alias === operationId && parameters.bindingId === 'status'
@@ -2352,8 +2598,8 @@ export class GameplayRuntime {
           this.#completed.add(result)
           return result
         }
-        if (this.#operations.has(operationId)) {
-          const operation = this.#operations.get(operationId)!
+        if (!local && this.operations.has(operationId)) {
+          const operation = this.operations.get(operationId)!
           const rawTarget = parameters.targetRef
           const validTarget =
             rawTarget !== null &&
@@ -2364,9 +2610,14 @@ export class GameplayRuntime {
             Boolean((rawTarget as { kind: string }).kind) &&
             typeof (rawTarget as { id?: unknown }).id === 'string' &&
             Boolean((rawTarget as { id: string }).id)
+          const selected = this.operations.select(active, actorId, operationId, 1)
+          if (selected === false)
+            return this.#reject({ code: 'GAMEPLAY_ACTIVITY_PERMISSION', message: '当前阶段或回合不允许此操作。' })
+          const bindingId = selected ? bindingEnvelope(selected) : this.#binding(operation, context.events)
           if (
             !validTarget ||
-            parameters.bindingId !== this.#binding(operation, context.events) ||
+            typeof parameters.bindingId !== 'string' ||
+            (!identifiesOffer(operation, bindingId) && parameters.bindingId !== bindingId) ||
             reference?.version !== 1
           )
             return this.#reject({ code: 'GAMEPLAY_OPERATION_BINDING_INVALID', message: '当前操作绑定无效或已过期。' })
@@ -2385,18 +2636,13 @@ export class GameplayRuntime {
             operationId,
             parsedArguments,
             context.actionId,
-            () =>
+            limits =>
               operation.definition.offer
-                ? this.#offers(operation, context.events, actorId, this.#baseOffers(base, context)).some(
-                    offer =>
-                      offer.targetRef.kind === target.kind &&
-                      offer.targetRef.id === target.id &&
-                      Object.entries(offer.parameters).every(
-                        ([key, value]) =>
-                          parsedArguments[key] !== undefined &&
-                          String(canonicalizeWorldJson(parsedArguments[key])) ===
-                            String(canonicalizeWorldJson(value as WorldJsonValue)),
-                      ),
+                ? !!admitCandidate(
+                    this.#offers(operation, context.events, actorId, this.#baseOffers(base, context, limits)),
+                    parsedArguments,
+                    target,
+                    offer => candidateBinding(operation, actorId, bindingId, offer) === parameters.bindingId,
                   )
                 : target.kind === 'character' && target.id === actorId,
             target.id,
@@ -2413,7 +2659,18 @@ export class GameplayRuntime {
             },
           )
         }
-        const rejection = this.#restrict(context.events, actorId, operationId, parameters as WorldJsonObject)
+        let argumentsForRestriction = parameters as WorldJsonObject
+        // Core interaction bindings and targets are envelope fields. The restriction sees the
+        // same business arguments as the offer, while Core still adjudicates the full action.
+        if (context.action.actionType === 'interact' && reference && operationId !== MESSAGE_DEFINITION_ID) {
+          const args = statusObject(parameters.arguments ?? {}) as WorldJsonObject
+          if (alias === operationId) argumentsForRestriction = args
+          else {
+            const { activityId: _id, revision: _rev, ...rest } = args
+            argumentsForRestriction = rest
+          }
+        }
+        const rejection = this.#restrict(context.events, actorId, alias, argumentsForRestriction)
         if (rejection) return this.#reject(rejection)
         const result = base.resolve(context)
         if (this.#completed.has(result)) return result
@@ -2440,12 +2697,7 @@ export class GameplayRuntime {
               ),
             )
             if (game !== null) {
-              const rules = new ActivityStateRules(
-                activity.behavior.definition,
-                this.#player(),
-                activity.key,
-                activity.behavior.phases,
-              )
+              const rules = this.#rulesFor(activity)
               const next = {
                 ...active[1],
                 revision: active[1].revision + 1,
@@ -2464,7 +2716,21 @@ export class GameplayRuntime {
             }
           }
         }
-        const completed = { ...result, events: [...main, ...this.#derive(computation, main, null)] }
+        if (delegated && delegated.binding.mode !== 'allow') {
+          const target = statusObject(parameters.targetRef)
+          const refused = this.#settle(
+            delegated,
+            computation,
+            main,
+            { kind: String(target.kind), id: String(target.id) },
+            statusObject(parameters.arguments ?? {}) as WorldJsonObject,
+            null,
+          )
+          if (refused) return refused
+        }
+        const after = this.#derive(computation, main, null)
+        if (delegated && delegated.binding.mode !== 'allow') assertNoAdditionalProgress(delegated.owner.key, after)
+        const completed = { ...result, events: [...main, ...after] }
         this.#completed.add(completed)
         return completed
       },
@@ -2480,6 +2746,8 @@ export class GameplayRuntime {
     outcome: WorldJsonValue,
     { cause = 'operation', onlyPoints = false, cycleId, cycle = false, cycleMoves = false }: ActivityDerivation = {},
   ): WorldEventDraft[] {
+    const points = this.#withPoints.length ? collectActivityPoints(computation.events, main, cause) : []
+    if (onlyPoints && !points.length) return []
     const candidate = [...computation.events, ...main]
     // The enclosing round commits scene membership after adjudication. Preview the same transition for arrival hooks.
     const move =
@@ -2498,14 +2766,9 @@ export class GameplayRuntime {
         ]
       : candidate
     const derived: Proposal[] = []
-    const points = [...this.#modules.values()].some(module => module.definition.activityHooks?.length)
-      ? collectActivityPoints(computation.events, main, cause)
-      : []
-    if (onlyPoints && !points.length) return []
     let worldViews: { beforeWorld: WorldJsonObject; candidateWorld: WorldJsonObject } | undefined
-    for (const module of [...this.#modules.values()].sort((a, b) =>
-      a.definition.id.localeCompare(b.definition.id, 'en'),
-    )) {
+    const sources = points.length ? this.#withPoints : this.#afterActions
+    for (const module of sources) {
       const { afterAction, activityHooks } = module.definition
       const hooks = points.flatMap(point =>
         (activityHooks ?? [])
@@ -2595,20 +2858,21 @@ export class GameplayRuntime {
       cycle,
       cycleMoves,
     )
-    this.validateCandidate([...candidate, ...after])
+    if (this.#stateLinks.size) checkDerivedWrites(this.#writeOrigins, main, after)
+    this.validateCandidate(after.length ? [...candidate, ...after] : candidate)
     return after
   }
 
   #activityScope(events: readonly RulebookEvent[], actorId: CharacterId): { readonly activityKey?: string } {
-    const active = [...activityProgress(events)].find(
-      ([, state]) => state.game.active && state.participants.includes(actorId),
-    )
+    const active = this.#foreground(events, actorId)
     return active ? { activityKey: active[0] } : {}
   }
 
   close(): void {
     if (this.#closed) return
     this.#closed = true
+    this.#stateLinks.clear()
     for (const dispose of this.#disposers.splice(0).reverse()) dispose()
+    this.operations.dispose()
   }
 }

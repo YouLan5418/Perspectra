@@ -1,0 +1,80 @@
+{
+  "graphVersion": 2,
+  "key": "stars",
+  "title": "观星问路",
+  "entryStageId": "start",
+  "npcIds": [
+    "character:companion"
+  ],
+  "privateInitial": [
+    {
+      "characterId": "character:companion",
+      "key": "lens",
+      "value": "星图"
+    }
+  ],
+  "canStart": {
+    "kind": "always"
+  },
+  "autoStart": {
+    "condition": {
+      "kind": "always"
+    },
+    "once": true,
+    "notice": "抬头看星星",
+    "sceneNotice": "山风吹来，云雾正散去"
+  },
+  "variables": [
+    {
+      "key": "lens",
+      "label": "观测工具",
+      "type": "string",
+      "initial": "望远镜",
+      "scope": "private"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "start",
+      "title": "开场",
+      "kind": "stage",
+      "description": "",
+      "ports": [
+        {
+          "id": "continue",
+          "label": "继续",
+          "condition": {
+            "kind": "always"
+          }
+        }
+      ]
+    },
+    {
+      "id": "finish",
+      "title": "结束",
+      "kind": "end",
+      "description": "两颗星星落在同一条线上",
+      "audience": "participants"
+    }
+  ],
+  "edges": [
+    {
+      "id": "edge-1",
+      "fromNode": "start",
+      "fromPort": "continue",
+      "toNode": "finish"
+    }
+  ],
+  "layout": [
+    {
+      "id": "start",
+      "x": 42,
+      "y": 48
+    },
+    {
+      "id": "finish",
+      "x": 342,
+      "y": 62
+    }
+  ]
+}

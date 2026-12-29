@@ -1,3 +1,4 @@
+import type { OperationBinding } from '@perspectra/sdk'
 import { ActivityStateRules } from '../gameplay/activity-state.ts'
 import type { PackContent } from './pack-content.ts'
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
@@ -13,6 +14,7 @@ export interface ActivityMenu {
   title: string
   operations: { id: string; label: string }[]
   phases: readonly string[]
+  operationBindings?: readonly OperationBinding[]
   destinations?: readonly string[]
 }
 export function readActivityMenus(
@@ -22,6 +24,7 @@ export function readActivityMenus(
   inspectOperation?: (
     key: string,
     operation: { id: string; schema: unknown; requiresTurn: boolean; quick: boolean },
+    source: 'provider' | 'gameplay',
   ) => void,
 ) {
   const menus = new Map<string, ActivityMenu>()
@@ -34,7 +37,7 @@ export function readActivityMenus(
       entry.key,
       phases,
     )
-    if (inspectOperation) for (const op of rules.operations) inspectOperation(entry.key, op)
+    if (inspectOperation) for (const op of rules.operations) inspectOperation(entry.key, op, 'provider')
     const operations = rules.operations.map(o => ({ id: 'activity:' + o.id, label: o.label }))
     const manualHandoffs = rules.handoffs.filter(entry => !entry.autoEnter)
     if (manualHandoffs.length)
@@ -42,14 +45,20 @@ export function readActivityMenus(
         id: 'host:activity-handoff',
         label: manualHandoffs.length === 1 ? manualHandoffs[0]!.label : '活动交接',
       })
-    menus.set(entry.key, { title: rules.title, phases: phases ?? [], operations })
+    menus.set(entry.key, {
+      title: rules.title,
+      phases: phases ?? [],
+      operations,
+      ...(rules.bindings.length ? { operationBindings: rules.bindings } : {}),
+    })
   }
   for (const d of content?.gameplay ?? [])
     for (const a of d.activities ?? []) {
-      if (inspectOperation) for (const op of a.operations) inspectOperation(a.key, op)
+      if (inspectOperation) for (const op of a.operations) inspectOperation(a.key, op, 'gameplay')
       menus.set(a.key, {
         title: a.title,
         phases: a.behavior?.phases ?? [],
+        ...(a.bindings?.length ? { operationBindings: a.bindings } : {}),
         operations: a.operations.map(o => ({ id: 'activity:' + o.id, label: o.label })),
       })
     }
@@ -66,12 +75,25 @@ export async function packActivityCatalog(root: string, selection?: AuthoringSel
     content?.close()
   }
 }
+/** Old page ids address the local port even after that port is bound to a business operation.
+ * Keep aliases out of the authoring and runtime operation registries. */
+export function pageOperations(menu: ActivityMenu) {
+  return menu.operationBindings?.length
+    ? [
+        ...menu.operations,
+        ...menu.operationBindings.map(binding => ({
+          id: 'activity:' + binding.id,
+          label: binding.label ?? binding.id,
+        })),
+      ]
+    : menu.operations
+}
 export function checkPageOperations(
   page: ActivityPage,
   menu: ActivityMenu,
   layout: ReturnType<typeof readPageElements>,
 ) {
-  const ids = new Set(menu.operations.map(o => o.id))
+  const ids = new Set(pageOperations(menu).map(o => o.id))
   for (const id of menu.destinations ?? []) ids.add('move:' + id)
   const overridden = new Set(page.elements?.filter(el => el.operation).map(el => el.id))
   for (const button of layout.buttons) {

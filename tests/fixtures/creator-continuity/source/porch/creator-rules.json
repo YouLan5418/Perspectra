@@ -1,0 +1,75 @@
+{
+  "variables": [
+    {
+      "key": "lantern",
+      "label": "风灯",
+      "type": "boolean",
+      "initial": true,
+      "locations": [
+        "location:library"
+      ],
+      "bar": true,
+      "playerTruth": true
+    }
+  ],
+  "events": [
+    {
+      "id": "gust",
+      "type": "gust.blow@1",
+      "trigger": "paced",
+      "location": "location:start",
+      "round": 1,
+      "observation": "风吹熄了檐下灯",
+      "set": {
+        "key": "lantern",
+        "value": false
+      }
+    }
+  ],
+  "pacing": [
+    {
+      "id": "gust",
+      "intensity": "high"
+    }
+  ],
+  "tempo": {
+    "base": {
+      "cycleRounds": 8,
+      "chance": 1,
+      "cooldownRounds": {
+        "low": 0,
+        "medium": 0,
+        "high": 0
+      },
+      "recoveryRounds": 0
+    },
+    "config": {
+      "cycleRounds": 5,
+      "chance": 1,
+      "cooldownRounds": {
+        "low": 0,
+        "medium": 0,
+        "high": 0
+      },
+      "recoveryRounds": 2,
+      "repeatAfterRounds": 3,
+      "activities": {
+        "window": {
+          "intensity": "high",
+          "repeatAfterRounds": 2
+        }
+      },
+      "stagnation": {
+        "afterRounds": 4,
+        "maxChance": 1,
+        "maxTensionBoost": 0.25,
+        "progress": {
+          "statuses": [
+            "lantern"
+          ],
+          "activities": []
+        }
+      }
+    }
+  }
+}

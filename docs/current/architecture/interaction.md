@@ -24,6 +24,8 @@
 
 ## 表达与行动
 
+2026-12-28 核对。[TurnToolPlan](../../../packages/providers/src/chat/turn-tool-plan.ts) 将注册定义给出的名称映射到本次可用的选择编号。[请求构造](../../../packages/providers/src/llm/gateway-turn-call.ts)保留静态参数形状，目标和固定字段留在当次菜单。调用只能选择相应编号，Host 在最新前缀上复查。普通决策中多项业务请求依次处理，前一项已完成的事实不会因后一项拒绝撤回。活动始终只准一次决策。工具回执按调用 ID 关联，不用新名称改写既有历史。参见[协议](../model-protocols.md)和[兼容测试](../../../tests/integration/turn-tool-plan.test.ts)。
+
 自由文本表达角色的说法、姿态或意图，不独立证明重要状态变化。玩家普通自然语言不会自动执行移动、取物或交接；日常游玩使用页面提供的当前选项。创作者调试物品操作可用 `/status take@entity:brass-key {}` 等写法；`/take`、`/give`、`/drop` 已删除，`/act` 保留用于其他受控行动调试。
 
 角色决策协议中的 perform 表示尝试受控行动，publish 发布对白与叙述；内部表现动作也保留 perform 名称，需区分所在层次。move 是位置变化；拿起、放下、交给来自作者状态脚本，在 `interact` 中使用 bindingId `status`、definitionRef `status:take`／`status:drop`／`status:give`。是否提供某个行为取决于包内操作声明、当前目标、作者 policy 和活动／自主许可；宿主不会自动给所有物品补上拿取能力。牵手和松手使用世界包 `scripts.gameplay` 声明的 `contact:hold-hand` 与 `contact:end-contact`，状态和离场解除由包内脚本负责。

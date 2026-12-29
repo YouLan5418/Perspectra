@@ -1,5 +1,6 @@
 import { realpathSync } from 'node:fs'
-import { activityChoices, capabilityContent } from './capability-content.ts'
+import { validateStatusTriggers } from '../gameplay/status-trigger.ts'
+import { activityChoices, capabilityContent, statusChoices } from './capability-content.ts'
 import { activityOperationId } from '@perspectra/sdk/contracts'
 import { configCandidates, configObject, type ConfigField } from '@perspectra/world-pack/editor-config'
 import { AutonomyPolicy, officialPackPlugins } from '../official-pack-metadata.ts'
@@ -57,22 +58,53 @@ const schema: ConfigField = {
     },
   },
 }
-export async function autonomyBook(source: string) {
+async function autonomySource(source: string) {
   const root = realpathSync(source),
     book = pluginBook(root, descriptor),
-    { registry, menus, status } = await capabilityContent(root, { repairAutonomy: true })
+    { registry, menus, status, warnings } = await capabilityContent(root, { repairAutonomy: true })
+  const declarations = status.statuses
+  const names = registry.list('state')
   const activities = activityChoices(menus)
   const operations = new Map<string, string>()
-  for (const op of registry.list('operation')) if (op.operationKind !== 'activity') operations.set(op.key, op.title)
-  for (const a of activities) for (const op of a.operations) operations.set(activityOperationId(op.id), op.name)
+  for (const op of registry.list('operation')) {
+    if (op.operationKind !== 'activity' || !op.activity) operations.set(op.key, op.title)
+    else if (op.operationRef)
+      operations.set(op.operationRef.id, (menus.get(op.activity)?.title ?? op.activity) + ' · ' + op.title)
+  }
+  for (const activity of activities) {
+    for (const op of activity.operations) {
+      const short = activityOperationId(op.id)
+      if (!operations.has(short)) operations.set(short, op.name)
+    }
+    // Only settlements emit an activity update. A binding alias can trigger a role,
+    // but permission to execute it remains attached to the business operation.
+    for (const binding of menus.get(activity.id)?.operationBindings ?? [])
+      if (binding.mode !== 'allow') activity.operations.push({ id: binding.id, name: binding.label ?? binding.id })
+  }
   return {
     ...book,
     schema,
     activityMenus: activities,
-    statusKeys: registry.list('state').map(s => ({ id: s.key, name: s.title })),
+    statusKeys: names.map(({ key, title }) => ({ id: key, name: title })),
+    declarations,
+    managedStatuses: statusChoices({ status })
+      .filter(s => registry.get('state', s.key)?.route === 'rules')
+      .map(({ key, type, options }) => ({ key, type, ...(options ? { options } : {}) })),
     operations: [...operations].map(([id, name]) => ({ id, name })),
-    warning: status.warning,
+    warning: warnings.join(' · '),
+    // Only missing provider declarations can make a status unresolved during repair.
+    allowUnknownStatus: Boolean(status.warning),
   }
+}
+function menu({
+  declarations: _declarations,
+  allowUnknownStatus: _allowUnknownStatus,
+  ...book
+}: Awaited<ReturnType<typeof autonomySource>>) {
+  return book
+}
+export async function autonomyBook(source: string) {
+  return menu(await autonomySource(source))
 }
 export async function autonomyCandidates(source: string, body: Record<string, unknown>) {
   if (!Array.isArray(body.path) || !body.path.every(p => typeof p === 'string')) throw new TypeError('需要字段路径数组')
@@ -93,7 +125,7 @@ export function saveAutonomy(source: string, body: Record<string, unknown>) {
     source,
     body,
     descriptor,
-    autonomyBook,
+    autonomySource,
     () => ({ characters: [] }),
     body.operation === 'autonomy-enable',
     (config, book) => {
@@ -108,18 +140,14 @@ export function saveAutonomy(source: string, body: Record<string, unknown>) {
         },
         book.player,
       )
+      validateStatusTriggers(policy.roles, book.declarations, { allowUnknown: book.allowUnknownStatus })
       const original = book.config?.characters
       for (const role of policy.roles) {
         const previous = Array.isArray(original)
           ? original.map(configObject).find(r => r.characterId === role.characterId)?.triggers
           : undefined
+        const prior = Array.isArray(previous) ? previous.map(configObject) : []
         for (const trigger of role.triggers) {
-          if (
-            'statusKey' in trigger &&
-            !book.warning &&
-            !book.statusKeys.some(option => option.id === trigger.statusKey)
-          )
-            throw new TypeError('找不到自主触发状态：' + trigger.statusKey)
           if (!('activityKey' in trigger)) continue
           if (
             book.activityMenus.some(
@@ -127,16 +155,10 @@ export function saveAutonomy(source: string, body: Record<string, unknown>) {
             )
           )
             continue
-          if (
-            Array.isArray(previous) &&
-            previous
-              .map(configObject)
-              .some(t => t.activityKey === trigger.activityKey && t.operation === trigger.operation)
-          )
-            continue
+          if (prior.some(t => t.activityKey === trigger.activityKey && t.operation === trigger.operation)) continue
           throw new TypeError('活动中找不到操作：' + trigger.activityKey + ' › ' + trigger.operation)
         }
       }
     },
-  )
+  ).then(menu)
 }

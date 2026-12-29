@@ -1065,6 +1065,7 @@ async function compileV5Source(
     ...(manifest.plugins === undefined ? {} : { plugins: manifest.plugins }),
     ...(manifest.services === undefined ? {} : { services: manifest.services }),
     ...(manifest.scripts === undefined ? {} : { scripts: manifest.scripts }),
+    ...(manifest.operationGrants === undefined ? {} : { operationGrants: manifest.operationGrants }),
     ...(manifest.requiresPlugins === undefined ? {} : { requiresPlugins: manifest.requiresPlugins }),
   }
   const unsigned: UnsignedCompiledWorldPackV5 = {
@@ -1218,6 +1219,22 @@ export class WorldPackCompilerV5 {
   }
 }
 
+function validateOperationRecipients(pack: CompiledWorldPackV5): void {
+  const grants = pack.operationGrants
+  if (!grants) return
+  const characters = new Set<string>(pack.content.characters.map(character => character.characterId))
+  function check(id: string, path: string) {
+    if (!characters.has(id))
+      failWorldPackContract('PACK_REFERENCE_INVALID', 'worldpack.json', path, 'unknown Character ' + id)
+  }
+  const token = (id: string) => id.replaceAll('~', '~0').replaceAll('/', '~1')
+  for (const id of Object.keys(grants.characters ?? {})) check(id, '/operationGrants/characters/' + token(id))
+  for (const [group, rule] of Object.entries(grants.groups ?? {})) {
+    const path = '/operationGrants/groups/' + token(group) + '/members/'
+    rule.members.forEach((id, index) => check(id, path + index))
+  }
+}
+
 /** Every catalog binding must name a target the compiled content actually declares. */
 function validateInteractionTargets(pack: CompiledWorldPackV5): void {
   const entityIds = new Set(pack.content.entities.map(value => value.entityId))
@@ -1268,6 +1285,7 @@ export function verifyCompiledWorldPackV5(input: unknown): CompiledWorldPackV5 {
       'does not match the compiled v5 envelope content',
     )
   validateV2References(pack.content)
+  validateOperationRecipients(pack)
   validateInteractionTargets(pack)
   return pack
 }

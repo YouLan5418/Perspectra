@@ -2,7 +2,8 @@
 /* oxlint-disable unicorn/no-thenable */
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
 import { proposalCall } from '../chat/turn-proposal.ts'
-import type { ActionMenu } from '../chat/action-menu.ts'
+import { createTurnToolPlan, operationTools } from '../chat/turn-tool-plan.ts'
+import { ActionMenu } from '../chat/action-menu.ts'
 import { characterTurnCall, type ChatCall } from '@perspectra/providers/chat'
 
 /** Equal bounds avoid this gateway returning a single numeric const or enum as a string. Host validation stays strict. */
@@ -36,17 +37,41 @@ function activityArguments(context: WorldJsonObject): WorldJsonObject | undefine
   }
 }
 
+export function turnProjection(request: Parameters<typeof characterTurnCall>[0]) {
+  return request.toolProtocolMode === 'native_multi' && (request.canPerform ?? !request.continuation)
+    ? operationTools(request.context)
+    : undefined
+}
+
 /**
  * Local OpenAI/Anthropic gateways can treat a root oneOf as only its first choice. Host validation stays strict.
  *
- * The tool comes before every message, so it must not change between steps or rounds, or the provider cannot reuse
+ * Tools come before every message. Apart from changes to the set of named operations we keep their schemas stable
+ * between steps or rounds, so the provider can reuse
  * the cached contract and history behind it. It therefore lists the same fields whatever the character may do now:
  * where she can go, what she can use and whom she can address are in context.affordances and context.scene, the step's
  * limits are in turnInstructions, and the host and rulebook reject anything outside them.
  */
-export function gatewayTurnCall(request: Parameters<typeof characterTurnCall>[0], menu?: ActionMenu, frozen = !!menu) {
-  const compact = menu?.prepare(request.context, request.canPerform ?? !request.continuation)
-  const prepared = characterTurnCall(compact ? { ...request, context: compact.context } : request, frozen)
+export function gatewayTurnCall(
+  request: Parameters<typeof characterTurnCall>[0],
+  menu?: ActionMenu,
+  frozen = !!menu,
+  projection: ReturnType<typeof turnProjection> | null = turnProjection(request),
+) {
+  const activity = request.context.activity !== undefined
+  if (activity && projection) {
+    const { turnQueries: _tools, turnLimits: _limits, remainingReadSteps: _reads, ...context } = request.context
+    request = { ...request, context, canExpressBeforeAction: false }
+  }
+  const compact = (menu ?? (projection ? new ActionMenu() : undefined))?.prepare(
+    request.context,
+    request.canPerform ?? !request.continuation,
+    projection ?? undefined,
+  )
+  const prepared = characterTurnCall(
+    compact ? { ...request, context: compact.context } : request,
+    frozen || !!projection,
+  )
   const branches = prepared.schema.oneOf as WorldJsonObject[]
   const retire = branches.find(
     branch => ((branch.properties as WorldJsonObject).decision as WorldJsonObject).const === 'retire_habit',
@@ -144,7 +169,9 @@ export function gatewayTurnCall(request: Parameters<typeof characterTurnCall>[0]
                 choice: { type: 'integer', minimum: 1, description: 'context.affordances 中本步对应操作的编号。' },
                 arguments: {
                   type: 'object',
-                  description: '仅 interact 填，按 actionRules 的 argumentSchema 填值。无须填值时传 {}。',
+                  description: projection
+                    ? '按对应 actionRules 的 argumentSchema 填值。无须填值时传 {}。'
+                    : '仅 interact 填，按 actionRules 的 argumentSchema 填值。无须填值时传 {}。',
                 },
               },
               description: 'move 只填 choice，interact 填 choice 和 arguments。',
@@ -184,7 +211,11 @@ export function gatewayTurnCall(request: Parameters<typeof characterTurnCall>[0]
     },
   }
   const mode = request.toolProtocolMode
-  if (request.context.activity !== undefined || !mode || mode === 'legacy_single') return flat
+  if ((activity && !projection) || !mode || mode === 'legacy_single') return flat
   const proposal = proposalCall(flat, mode, request.context)
-  return { ...proposal, schema: equalBounds(proposal.schema) as WorldJsonObject }
+  return {
+    ...proposal,
+    ...(projection && compact ? createTurnToolPlan(projection, compact.actions, proposal.tools!, request.context) : {}),
+    schema: equalBounds(proposal.schema) as WorldJsonObject,
+  }
 }

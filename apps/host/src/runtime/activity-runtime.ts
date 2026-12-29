@@ -1,3 +1,4 @@
+import { delegatedPrefix, isActivityControl } from '../gameplay/activity-bindings.ts'
 import { rejectionReasonText } from '@perspectra/providers/chat'
 import { ordinaryActivityKey, quickActivityKeys } from './player-input.ts'
 import { characterExecutionResult } from './execution-feedback.ts'
@@ -6,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import {
   brandId,
   checkExpressionPolicy,
+  mergeKnownStatus,
   parseExpressionSegments,
   publicationSegments,
   resolutionAuthority,
@@ -52,6 +54,7 @@ import {
   sceneEventObservations,
   activityResultMetadata,
   activityUpdatedEvent,
+  activityUpdateIndex,
   checkActivityRequest,
   escapedActivity,
   resumedActivity,
@@ -232,10 +235,9 @@ export class ActivityRuntime {
     const read = () => (snapshot ??= readActivityWorld(this.worldPath, this.address))
     const input = this.#rules.policyInput(state, actorId, readWorld ?? (() => read().worldView(actorId)), () =>
       Object.fromEntries(
-        (
-          this.status?.known(events ?? read().events, actorId) ??
-          this.#bindings.native?.known(events ?? read().events, actorId) ??
-          []
+        mergeKnownStatus(
+          this.status?.known(events ?? read().events, actorId) ?? [],
+          this.#bindings.native?.known(events ?? read().events, actorId) ?? [],
         )
           .filter(row => row.holderId === null)
           .map(row => [row.key, row.value]),
@@ -244,10 +246,52 @@ export class ActivityRuntime {
     const view = this.#bindings.witnessed
       ? { ...input, witnessedEvents: this.#bindings.witnessed(actorId, throughSeq ?? read().headSeq) }
       : input
-    return this.#rules.policy(this.#mechanism.policy(view, actorId))
+    const policy = this.#rules.policy(this.#mechanism.policy(view, actorId), state, actorId)
+    const registry = this.#bindings.native?.operations
+    if (!registry) return policy
+    return {
+      ...policy,
+      operations: policy.operations.filter(id => registry.granted(actorId, 'activity:' + this.key + ':' + id)),
+      interactions: policy.interactions.filter(id => registry.granted(actorId, id)),
+    }
+  }
+  // The stage and quick actions do not pass through GameplayRuntime's rulebook offer filter.
+  // The selected activity and the catalog share one snapshot during a player refresh.
+  readonly #visibility = new WeakMap<ActivityWorld, Map<string, boolean>>()
+  #visibleOperation(actorId: string, operation: string, read: () => ActivityWorld, control = false) {
+    const native = this.#bindings.native
+    if (!native) return true
+    const id = control ? 'activity:' + operation : 'activity:' + this.key + ':' + operation
+    if (!native.operations.restrictions(id).length) return control || native.operations.granted(actorId, id)
+    const snapshot = read()
+    let results = this.#visibility.get(snapshot)
+    if (!results) {
+      results = new Map()
+      this.#visibility.set(snapshot, results)
+    }
+    const key = JSON.stringify([actorId, id])
+    const cached = results.get(key)
+    if (cached !== undefined) return cached
+    const visible = control
+      ? !native.activityControlRejection(snapshot.events, actorId, operation, this.key, true)
+      : !native.operationRejection(snapshot.events, actorId, id, {}, true)
+    results.set(key, visible)
+    return visible
+  }
+  #stagePolicy(state: ActivityState, actorId: string, readWorld?: () => ActivityWorld) {
+    let snapshot: ActivityWorld | undefined
+    const read = () => (snapshot ??= readWorld?.() ?? readActivityWorld(this.worldPath, this.address))
+    const policy = this.policy(
+      state,
+      actorId,
+      () => read().worldView(actorId),
+      this.#rules.readsStatus ? read().events : undefined,
+      this.#bindings.witnessed ? read().headSeq : undefined,
+    )
+    return { ...policy, operations: policy.operations.filter(id => this.#visibleOperation(actorId, id, read)) }
   }
   options(state: ActivityState, actorId: string): WorldJsonObject[] {
-    return activityOperationOptions(state, this.policy(state, actorId), this.#rules.operations, actorId)
+    return activityOperationOptions(state, this.#stagePolicy(state, actorId), this.#rules.operations, actorId)
   }
   /**
    * `shared.state` is this activity's committed state from a prefix the caller already read. `shared.world` lends
@@ -284,42 +328,51 @@ export class ActivityRuntime {
       selection = { min: this.participantSelection.min, max: this.participantSelection.max, candidates }
     }
     const member = state?.participants.includes(actorId) === true
+    const controls = state?.game.active ? ['suspend'] : state?.suspendedTurn !== undefined ? ['resume', 'abandon'] : []
+    const blockedControls =
+      this.#bindings.native &&
+      starting &&
+      actorId === this.playerId &&
+      member &&
+      !(state?.waitingFor && waitingForLiveChild(state, activityProgress(read().events)))
+        ? controls.filter(operation => !this.#visibleOperation(actorId, operation, read, true))
+        : []
     const quick =
       actorId === this.playerId && !state?.game.active && state?.suspendedTurn === undefined
-        ? this.#rules.operations.filter(op => op.quick).map(op => ({ id: op.id, label: op.label }))
+        ? this.#rules.operations
+            .filter(op => op.quick && this.#visibleOperation(actorId, op.id, read))
+            .map(op => ({ id: op.id, label: op.label }))
         : []
     let handoffLabel: string | undefined
     const handoff = this.#rules.handoffs.find(entry => !entry.autoEnter && entry.phase === state?.game.phase)
-    if (actorId === this.playerId && state?.game.active && handoff) {
+    if (
+      actorId === this.playerId &&
+      state?.game.active &&
+      handoff &&
+      !handoff.autoEnter &&
+      this.#visibleOperation(actorId, handoff.operation, read)
+    ) {
       try {
         handoffLabel = this.#handoffChoice(state, read()).label
       } catch {
         // A broken optional destination must still leave the ordinary ending usable.
       }
     }
-    const policy =
-      state?.game.active && member
-        ? this.policy(
-            state,
-            actorId,
-            () => read().worldView(actorId),
-            this.#rules.readsStatus ? read().events : undefined,
-            this.#bindings.witnessed ? read().headSeq : undefined,
-          )
-        : null
+    const policy = state?.game.active && member ? this.#stagePolicy(state, actorId, read) : null
     return {
       title: this.title,
       ...(handoffLabel ? { handoffLabel } : {}),
       activityKey: this.key,
       suspended: member && state?.suspendedTurn !== undefined,
+      ...(blockedControls.length ? { blockedControls } : {}),
       available: actorId === this.playerId,
       // A running or paused activity has no new start to offer.
       ...(starting &&
       actorId === this.playerId &&
       !state?.game.active &&
       state?.suspendedTurn === undefined &&
-      (this.#mechanism.canStart !== undefined || this.hasAutoStart) &&
-      !this.#manualStartAllowed(read())
+      (((this.#mechanism.canStart !== undefined || this.hasAutoStart) && !this.#manualStartAllowed(read())) ||
+        !this.#visibleOperation(actorId, 'start', read, true))
         ? { manualStart: false }
         : {}),
       ...(quick.length ? { quickOperations: quick } : {}),
@@ -402,7 +455,7 @@ export class ActivityRuntime {
     state: ActivityState,
     actorId: string,
     canPerform = true,
-    policy = this.policy(state, actorId),
+    policy = this.#stagePolicy(state, actorId),
   ): ActionAffordance[] {
     return filterActivityAffordances(
       base,
@@ -465,7 +518,7 @@ export class ActivityRuntime {
       action = context.action
     const p = object(action.parameters),
       definition = typeof p.definitionRef === 'object' ? object(p.definitionRef) : undefined
-    if (typeof definition?.id === 'string' && definition.id.startsWith('activity:')) {
+    if (typeof definition?.id === 'string' && isActivityControl(definition.id, p.bindingId)) {
       if (action.actionType !== 'interact') throw new TypeError('游戏操作必须使用 interact')
       exact(p, ['targetRef', 'bindingId', 'definitionRef', 'arguments'])
       exact(definition, ['id', 'version'])
@@ -890,7 +943,10 @@ export class ActivityRuntime {
   }
   executionResult = (input: Parameters<typeof characterExecutionResult>[0]) => {
     const parameters = object(input.action.parameters)
-    if (String(object(parameters.definitionRef ?? {}).id).startsWith('activity:') && input.status === 'accepted') {
+    if (
+      isActivityControl(String(object(parameters.definitionRef ?? {}).id), parameters.bindingId) &&
+      input.status === 'accepted'
+    ) {
       const latest = input.events.findLast(e => e.eventType === 'activity.updated')
       if (latest) {
         const data = object(latest.data)
@@ -1490,6 +1546,17 @@ export class ActivityRuntime {
             if (json(object(object(prior.data).input)) !== json(input)) throw new TypeError('同一请求 ID 不能改变内容')
             return undefined
           }
+          // A quick action starts and then acts in separate commits. Refuse an already blocked
+          // operation before opening its activity. The second step rechecks against the new state.
+          if (quickOperation) {
+            const rejection = this.#bindings.native?.operationRejection(
+              events,
+              this.playerId,
+              'activity:' + this.key + ':' + quickOperation,
+              {},
+            )
+            if (rejection) throw new TypeError(rejection.message)
+          }
           let operation = request.operation
           let handoff:
             | { target: ActivityRuntime; parameters: WorldJsonObject; operation: string; nested: boolean }
@@ -1508,6 +1575,7 @@ export class ActivityRuntime {
           if (['suspend', 'resume', 'abandon', 'escape'].includes(operation))
             this.#bindings.native?.admitActivityControl(events, this.playerId, operation, this.key)
           let state: ActivityState, description: string, drafts: WorldEventDraft[], observerIds: string[]
+          let updateIndex = 0
           let allowedMovers: readonly string[] | undefined
           if (operation === 'start') {
             if (
@@ -1589,8 +1657,9 @@ export class ActivityRuntime {
             // The result may send participants elsewhere: each gets a scene change and is seen leaving and arriving.
             this.#appendMoveObservations(events, head.headSeq, drafts, actionId)
             allowedMovers = [...new Set([...current.participants, ...gameplayMovers(resolution.events)])]
-            state = object(drafts[0]!.data).state as ActivityState
-            description = String(object(drafts[0]!.data).description)
+            updateIndex = activityUpdateIndex(drafts, this.key, current.id, actionId)
+            state = object(drafts[updateIndex]!.data).state as ActivityState
+            description = String(object(drafts[updateIndex]!.data).description)
           }
           const lifecycleStart = drafts.length
           if (['start', 'suspend', 'resume', 'abandon'].includes(operation)) {
@@ -1606,10 +1675,10 @@ export class ActivityRuntime {
             )
           } else if (operation !== 'escape') this.#bindings.native?.validateCandidate([...events, ...drafts])
           if (auto && operation !== 'start') throw new TypeError('只有开始可以由宿主自动发出')
-          drafts[0] = {
-            ...drafts[0]!,
+          drafts[updateIndex] = {
+            ...drafts[updateIndex]!,
             data: {
-              ...object(drafts[0]!.data),
+              ...object(drafts[updateIndex]!.data),
               requestId: request.requestId,
               input,
               ...(auto ? { source: 'auto' } : {}),
@@ -1807,6 +1876,7 @@ export class ActivityRuntime {
     requestId: string,
     signal?: AbortSignal,
     playerTurnId?: string,
+    freshStatus?: 'text',
   ): Promise<string[]> {
     const store = new WorldStore(this.worldPath),
       leases = new WriterLeaseService(this.worldPath),
@@ -1825,11 +1895,28 @@ export class ActivityRuntime {
           leaseTtlMs: 30_000,
         },
         async ({ head, events, prior }) => {
-          const state = this.state(events)
-          if (!state?.game.active) throw new TypeError('活动已结束')
           if (prior) {
             if (json(object(prior.authority.action)) !== json(action)) throw new TypeError('同一请求不能改变内容')
             return
+          }
+          const state = this.state(events)
+          if (!state?.game.active) throw new TypeError('活动已结束')
+          // A text command has no snapshot identity. Bind once after durable replay checks against the locked state.
+          // Explicit /act submissions must retain their original envelope, including stale ones.
+          let adjudicated = action
+          if (freshStatus === 'text') {
+            const ref = object(action.parameters.definitionRef)
+            const selected = this.#bindings.native?.operations.select(
+              [this.key, state],
+              this.playerId,
+              String(ref.id),
+              Number(ref.version),
+            )
+            if (selected && selected.binding.mode !== 'allow')
+              adjudicated = {
+                ...action,
+                parameters: { ...action.parameters, bindingId: delegatedPrefix(selected, this.playerId) + 'status' },
+              }
           }
           let freeSpeech = false
           if (action.actionType === 'speak') {
@@ -1850,7 +1937,7 @@ export class ActivityRuntime {
             actionId: owner,
             asOfWorldSeq: head.headSeq,
             resolutionAuthority: resolutionAuthority('player', 'standard'),
-            action,
+            action: adjudicated,
           }
           const result = this.resolveAction
             ? await this.resolveAction(context, () => rules.resolve(context))
@@ -1886,7 +1973,10 @@ export class ActivityRuntime {
             result,
             description: String(description),
           })
-          const operation = String(object(object(action.parameters).definitionRef ?? {}).id).startsWith('activity:')
+          const operation = isActivityControl(
+            String(object(object(action.parameters).definitionRef ?? {}).id),
+            action.parameters.bindingId,
+          )
           const exprAddressees = result.events
             .filter(event => event.eventType === 'activity.updated')
             .flatMap(event => {

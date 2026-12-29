@@ -82,8 +82,12 @@ export function isMessageAction(value: WorldJsonValue | undefined): boolean {
     )
   )
 }
-export function isMechanismOperation(id: string): boolean {
-  return id === MESSAGE_DEFINITION_ID || /^(activity|status):[a-z][a-z0-9-]*$/u.test(id)
+/** Bare IDs are used when validating author declarations. A concrete gameplay offer can use
+ * the same short spelling as a mechanism control. Its binding is a routing hint, never authority. */
+export function isMechanismOperation(id: string, bindingId?: unknown): boolean {
+  if (id === MESSAGE_DEFINITION_ID) return true
+  if (bindingId === 'gameplay' || (typeof bindingId === 'string' && bindingId.startsWith('operation:'))) return false
+  return /^(activity|status):[a-z][a-z0-9-]*$/u.test(id)
 }
 export function activityOperationId(operation: string): string {
   return 'activity:' + operation

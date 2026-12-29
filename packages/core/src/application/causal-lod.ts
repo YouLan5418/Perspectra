@@ -55,6 +55,7 @@ function closedInterval(input: Input, start: number, end: number) {
   const activityActive = [...activityProgress(events).values()].some(state => state.game.active)
   if (activityActive) return
   const habits = executableHabits(input, events)
+  const byActor = Map.groupBy(habits, row => row.actorId)
   const incoming = new Map<string, string>()
   let next = end
   for (const habit of habits) {
@@ -65,7 +66,7 @@ function closedInterval(input: Input, start: number, end: number) {
     if (!location || !footprint || !canDeferAction(footprint, { actorId, observed, activityActive })) return
     const plan = input.evaluateHabit({
       habit,
-      habits: habits.filter(row => row.actorId === actorId),
+      habits: byActor.get(actorId)!.slice(),
       now: start,
       location,
       periodicWindow,

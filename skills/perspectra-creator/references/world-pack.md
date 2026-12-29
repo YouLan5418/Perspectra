@@ -2,6 +2,8 @@
 
 ## 按作者要求添加日常交互
 
+先用 `worldpack editor interactions-draft <pack>` 确认模式。托管工程可按[日常交互与通行锁的最小请求](editor-handoff.md#日常交互与通行锁的最小请求)直接配置操作、门禁和效果。下面的脚本步骤适用于手写工程。
+
 先用 `worldpack editor interaction-script <pack>` 取得 `base`、可编辑的 `source`、已声明操作和诊断。只添加作品需要的操作，原有操作、状态和展示都保留。直接改写同步 JavaScript，或者用 `interaction-script-draft <pack> <request.json>` 传入 `source`、`id` 和 `label`，取得已追加这项操作的草稿。在 `offer` 写可用条件，在 `resolve` 复核并提交效果。
 
 用 `interaction-script-save <pack> <request.json>` 传入首次读取的完整 `base`、新 `source` 及 `config`（沿用 `base.config` 或按需修改）。收到冲突时重新读取并合并。需要另一个本机助手生成候选时可用 `interaction-script-assist`，请求包含 `provider`（`codex`、`claude`、`dsh`）、`prompt`、`source`，可选 `config`。采用后再调用保存。`worldpack editor interaction-preview <pack>` 打开独立新档的试玩服务。脚本支持零到多项操作。[创作与工作台交接](editor-handoff.md)

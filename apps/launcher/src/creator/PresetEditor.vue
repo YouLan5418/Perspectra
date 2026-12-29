@@ -183,11 +183,6 @@ function number(k: (typeof numeric)[number][0], e: Event) {
   if (el.value === '') delete row.value.preset[k]
   else row.value.preset[k] = el.valueAsNumber
 }
-function stops(e: Event) {
-  const text = (e.target as HTMLTextAreaElement).value
-  if (text === '') delete row.value.preset.stop
-  else row.value.preset.stop = text.split('\n')
-}
 function updatePrompt(e: Event) {
   const text = (e.target as HTMLTextAreaElement).value
   if (text) row.value.preset.prompt = text
@@ -287,9 +282,37 @@ onMounted(() => void run(() => reload(props.initialKey)))
                   @input="number(k, $event)"
               /></label>
             </div>
-            <label
-              >停止词 · 每行一项，最多四项<textarea rows="2" :value="row.preset.stop?.join('\n')" @input="stops" />
-            </label>
+            <h4>停止词 · 最多四项</h4>
+            <small>每个输入框对应一个停止词，换行也算在词内。每项 1–100 字符。</small>
+            <div v-for="(stop, i) in row.preset.stop" :key="i">
+              <label
+                >停止词 {{ i + 1 }}
+                <textarea
+                  :aria-label="'停止词 ' + (i + 1)"
+                  rows="2"
+                  maxlength="100"
+                  :value="stop"
+                  @input="row.preset.stop![i] = ($event.target as HTMLTextAreaElement).value"
+                />
+              </label>
+              <button type="button" :aria-label="'移除停止词 ' + (i + 1)" @click="row.preset.stop!.splice(i, 1)">
+                移除
+              </button>
+            </div>
+            <p v-if="!row.preset.stop">未指定停止词。</p>
+            <p v-else-if="!row.preset.stop.length">已明确指定空列表。</p>
+            <button
+              type="button"
+              :disabled="row.preset.stop?.length === 4"
+              @click="row.preset.stop = [...(row.preset.stop ?? []), '']"
+            >
+              添加停止词
+            </button>
+            <button v-if="!row.preset.stop" type="button" @click="row.preset.stop = []">指定空列表</button>
+            <button v-else-if="!row.preset.stop.length" type="button" @click="delete row.preset.stop">
+              恢复未指定
+            </button>
+            <small v-if="row.scope === 'pack'">自动模式下，未指定时沿用全局停止词，空列表会清除全局停止词。</small>
           </details>
         </div>
         <div v-if="conflict" role="alert">

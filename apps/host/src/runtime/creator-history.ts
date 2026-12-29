@@ -133,8 +133,22 @@ function referencesEntity(action: WorldJsonObject | null, id: string): boolean {
   return parameters.entityId === id || (target.kind === 'entity' && target.id === id)
 }
 /** Look up the submitted parameters by the committed resolution's transaction and action ID. */
-export function committedAction(authority: WorldJsonObject | null | undefined, actionId: string) {
+export function committedAction(
+  authority: WorldJsonObject | null | undefined,
+  actionId: string,
+  transactionId?: string,
+) {
   if (authority?.actionId === actionId) return object(authority.action)
+  // ActivityRuntime.worldAction has always used its transaction id for the single player action.
+  // Resolve only this exact event. Nested returns and scripted follow-ups have distinct ids.
+  if (
+    transactionId?.startsWith('activity-world:') &&
+    transactionId === actionId &&
+    authority?.actionId === undefined &&
+    authority?.action &&
+    typeof authority.actorId === 'string'
+  )
+    return object(authority.action)
   return Array.isArray(authority?.actions)
     ? (authority.actions.map(object).find(action => action.actionId === actionId) ?? null)
     : null
@@ -159,7 +173,7 @@ export function creatorHistory(
     if (!authorities.has(event.transactionId))
       authorities.set(event.transactionId, store.readRoundAuthority(address, event.transactionId)?.authority ?? null)
     const authority = authorities.get(event.transactionId)
-    return committedAction(authority, actionId)
+    return committedAction(authority, actionId, event.transactionId)
   }
   const byTransaction = new Map<string, StoredWorldEvent[]>()
   const observations = new Map<string, StoredWorldEvent[]>()

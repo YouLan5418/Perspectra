@@ -1,8 +1,9 @@
 import { packFixture } from '../support/pack-fixture.ts'
+import { fieldStudyFixture } from '../support/field-study.ts'
 import { cpSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { beforeEach, afterEach, it, expect } from 'vitest'
+import { beforeEach, afterEach, it, expect, onTestFinished } from 'vitest'
 import { autonomyBook, autonomyCandidates, saveAutonomy } from '../../apps/host/src/editor/autonomy.ts'
 import { saveGraph, EditConflict } from '../../apps/host/src/editor/project.ts'
 import { saveRecord, worldRecords } from '../../apps/host/src/editor/world-records.ts'
@@ -16,12 +17,66 @@ beforeEach(() => {
   root = join(temp, 'pack')
 })
 afterEach(() => rmSync(temp, { recursive: true, force: true }))
-it('offers the RPG operation ID used in character affordances and trigger records', async () => {
+it('offers the scoped RPG operation and its legacy short name once each', async () => {
   const book = await autonomyBook(packFixture('hill-ruins'))
   const ids = book.operations.map(op => op.id)
   expect(ids.filter(id => id === 'activity:guard')).toHaveLength(1)
-  expect(ids).not.toContain('activity:rpg-map-ruin-1:guard')
+  expect(ids.filter(id => id === 'activity:rpg-map-ruin-1:guard')).toHaveLength(1)
 })
+it.each(['bind', 'grant', 'allow'] as const)(
+  'saves scoped autonomy and separates %s aliases from executable identities',
+  async mode => {
+    const fixture = fieldStudyFixture()
+    onTestFinished(() => rmSync(fixture.root, { recursive: true, force: true }))
+    const activity = join(fixture.pack, 'scripts/activities/field-study.js')
+    writeFileSync(activity, readFileSync(activity, 'utf8').replace("mode: 'bind'", "mode: '" + mode + "'"))
+    if (mode === 'grant') {
+      const gameplay = join(fixture.pack, 'scripts/gameplay.cjs')
+      writeFileSync(
+        gameplay,
+        readFileSync(gameplay, 'utf8').replace(
+          "id: 'investigation:search',",
+          "id: 'investigation:search', availability: {scope: 'activity', access: 'participant'},",
+        ),
+      )
+    }
+    const book = await saveAutonomy(fixture.pack, { operation: 'autonomy-enable' })
+    const scoped = 'activity:field-study:leave'
+    const actor = {
+      characterId: 'character:cheng',
+      locationIds: [book.locations[0]!.id],
+      everyPlayerTurns: 1,
+      opportunities: 1,
+      interactions: [scoped, 'activity:pass-book', 'investigation:search'],
+      triggers: [{ actionType: 'interact', definitionId: scoped }],
+    }
+    const trigger = { activityKey: 'field-study', operation: 'record' }
+    const options = await autonomyCandidates(fixture.pack, {
+      config: { characters: [{ ...actor, triggers: [trigger] }] },
+      path: ['characters', '0', 'triggers', '0', 'operation'],
+    })
+    expect.soft(options.options?.map(o => o.id).includes('record')).toBe(mode !== 'allow')
+    const ids = book.operations.map(op => op.id)
+    expect.soft(ids).toContain(scoped)
+    expect(ids).toContain('activity:leave')
+    expect(ids).not.toContain('activity:record')
+    expect(ids).not.toContain('activity:field-study:record')
+    const config = { characters: [actor] }
+    const saved = await saveAutonomy(fixture.pack, { file: book.file, base: book.config, config })
+    expect(saved.config).toEqual(config)
+    const submit = (role: unknown) =>
+      saveAutonomy(fixture.pack, { file: book.file, base: saved.config, config: { characters: [role] } })
+    await expect(submit({ ...actor, interactions: ['activity:field-study:record'] })).rejects.toThrow(
+      '自主交互或地点未声明',
+    )
+    const change = submit({ ...actor, everyPlayerTurns: 2, triggers: [...actor.triggers, trigger] })
+    if (mode === 'allow') await expect(change).rejects.toThrow('活动中找不到操作')
+    else
+      await expect(change).resolves.toMatchObject({
+        config: { characters: [{ everyPlayerTurns: 2, triggers: [...actor.triggers, trigger] }] },
+      })
+  },
+)
 it('offers authored status keys and saves and exports a status-only role', async () => {
   cpSync(packFixture('character-autonomy'), root, { recursive: true })
   const script = join(root, 'scripts/status.js')
