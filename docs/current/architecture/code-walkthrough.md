@@ -13,6 +13,8 @@
 4. [execution-engine](../../../packages/core/src/application/execution-engine.ts) 执行周期，[gameplay-runtime](../../../apps/host/src/gameplay/gameplay-runtime.ts) 合取限制、选择处理器，[RoundCoordinator](../../../packages/core/src/application/round-coordinator.ts) 经 Store 原子提交事实。
 5. 回到推演结果的 `events`、`perceived`、`modelInputs` 和玩家 `gameplay`，再读 `scenario.check` 与 [搜证回归](../../../tests/host/pack-simulation.test.ts)，区分事实、角色授权观察和玩家面板。
 
+在工作台复查同一例子时，从[时间线](../../../apps/launcher/src/creator/FrameTimeline.vue)选中角色的决策前后，对照[真实菜单](../../../apps/host/src/simulation/debug/decision-menu.ts)、[提议与回填](../../../apps/host/src/simulation/debug/decision-round.ts)和[断言](../../../apps/host/src/simulation/debug/checks.ts)。[同输入对照测试](../../../tests/host/debug-direct-comparison.test.ts)并排检查工作台请求、外部 Agent 与普通 Host 推演。怎样让两边接手同一实例，见[世界帧与用例录制](creator-runtime.md#世界帧与用例录制)。2026-12-29 核对。
+
 作者查看角色或地点时，工作台和 `worldpack editor records` 都读取同一份[源包记录](../../../apps/host/src/editor/world-records.ts)。
 
 

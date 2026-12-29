@@ -15,6 +15,17 @@ import {
   parseGraph,
   type ParsedGraph,
 } from './activity-graph.ts'
+import {
+  inspectInteractionSource,
+  parseInteractionsDraft,
+  interactionStateUses,
+  gameplayFile,
+  interactionsFile,
+  type InteractionsDraft,
+} from './interaction-compiler.ts'
+import { knowledgeOverlay, knowledgeStateRef } from './knowledge.ts'
+import { readKnowledgeCondition } from '@perspectra/world-pack/editor-knowledge'
+import { managedStatusDeclaration } from '../gameplay/status-trigger.ts'
 import { freshEdits, pacingDraftSource, ruleEdits, rulesFile } from './rule-source.ts'
 
 type Fields = Record<string, unknown>
@@ -37,6 +48,7 @@ type Character = {
 }
 type DocumentRecord = { documentId: string; contentRef?: string; audience?: string; characterIds?: string[] }
 type State = {
+  interactionTab?: 'variables'
   key: string
   label?: string
   owner: string
@@ -204,6 +216,7 @@ type ScriptData = {
 }
 type ActivityCue = Cue & ReturnType<typeof refs> & { reads: string[]; phases: (number | undefined)[] }
 export type FlowNode = {
+  interactionTab?: 'interactions' | 'travelLocks'
   kind: string
   id: string
   file: string
@@ -862,8 +875,27 @@ function scan(root: string, pack?: CompiledWorldPackV5) {
     return source == null ? null : sandbox(file, source, { kind, playerId, characterIds, activityKeys, phases }, notes)
   }
   const gameplay = pack ? pack.scripts?.gameplay : manifest.scripts?.gameplay
+  // Generated closures use variable keys from the plan. Scanning their JS text
+  // cannot recover these edges, and a saved draft may supersede a published plan.
+  function interactionPlan(): { file: string; draft: InteractionsDraft } | undefined {
+    const saved = pathFor(interactionsFile)
+    if (!saved && gameplay?.entry !== gameplayFile) return
+    try {
+      const script = gameplay?.entry === gameplayFile ? scriptSource(gameplayFile) : undefined
+      const { mode, generated } = inspectInteractionSource(gameplay, script ?? null)
+      if (mode !== 'managed') {
+        if (saved) notes.push(interactionsFile + ' · 存在手写脚本，未覆盖已选玩法的状态因果')
+        return
+      }
+      if (saved) return { file: interactionsFile, draft: parseInteractionsDraft(json(interactionsFile)) }
+      if (generated) return { file: gameplayFile, draft: generated.draft }
+    } catch (error) {
+      notes.push(interactionsFile + ' · 草稿未计入状态因果 · ' + (error instanceof Error ? error.message : '无法解析'))
+    }
+  }
+  const interaction = interactionPlan()
   const scripts = [
-    load(gameplay?.entry ?? (selected ? undefined : 'scripts/gameplay.cjs'), 'gameplay'),
+    interaction ? null : load(gameplay?.entry ?? (selected ? undefined : gameplayFile), 'gameplay'),
     enabled('pack-scripts') ? load('scripts/status.js', 'statusScript') : null,
   ].filter(s => s !== null)
   const calendar = scripts.find(s => s.extra.calendar)?.extra.calendar ?? []
@@ -937,6 +969,58 @@ function scan(root: string, pack?: CompiledWorldPackV5) {
     const index = states.findIndex(s => s.key === state.key && s.owner === 'public')
     if (index < 0) states.push(state)
     else states[index] = state
+  }
+  if (interaction) {
+    const { draft, file } = interaction
+    for (const v of draft.variables ?? []) {
+      if (states.some(s => s.key === v.key)) {
+        notes.push(file + ' · 状态定义重复，请检查 ' + v.key)
+        continue
+      }
+      states.push({
+        ...managedStatusDeclaration(v),
+        label: v.label,
+        initial: v.initial,
+        file,
+        interactionTab: 'variables',
+      })
+    }
+    const access = new Map<string, { reads: string[]; writes: string[] }>()
+    for (const use of interactionStateUses(draft)) {
+      const row = access.get(use.id) ?? { reads: [], writes: [] }
+      const side = use.access === 'read' ? row.reads : row.writes
+      if (!side.includes(use.key)) side.push(use.key)
+      access.set(use.id, row)
+    }
+    for (const a of draft.interactions) {
+      const node: FlowNode = {
+        kind: '操作',
+        id: a.id,
+        interactionTab: 'interactions',
+        label: a.label,
+        file,
+        check: a.when,
+        whenToUse: a.allowNpc ? (a.npcHint ?? a.label) : undefined,
+        ui: { label: a.label, targetKind: a.targetKind, group: a.group ?? '日常互动' },
+        ...(access.get(a.id) ?? { reads: [], writes: [] }),
+      }
+      nodes.push(node)
+      operations.push(node)
+    }
+    for (const lock of draft.travelLocks) {
+      const node: FlowNode = {
+        kind: '限制',
+        id: lock.id,
+        interactionTab: 'travelLocks',
+        label: lock.rejectMessage,
+        file,
+        operations: ['move'],
+        check: lock.condition,
+        reads: access.get(lock.id)?.reads ?? [],
+      }
+      nodes.push(node)
+      restrictions.push(node)
+    }
   }
   const eventFile = 'world-events.json'
   const worldEvents: { rules?: EventRule[]; grants?: EventGrant[] } = enabled('official-world-events')
@@ -1107,6 +1191,7 @@ function scan(root: string, pack?: CompiledWorldPackV5) {
   }
   if (
     drafts.length ||
+    interaction ||
     managed.size ||
     edits.variables.length ||
     edits.events.length ||
@@ -1262,16 +1347,33 @@ function scan(root: string, pack?: CompiledWorldPackV5) {
     (c.triggers ?? []).map((t, i) => ({ ...t, actor: c.characterId, index: i })),
   )
   const reflections = (reflection.triggers ?? []).map((t, index) => ({ ...t, index }))
-  const config = assetJson<{ entries?: Entry[]; maximumCharacters?: number }>('knowledge.json'),
-    budget = config.maximumCharacters
-  const configured = config.entries ?? []
+  const config = assetJson<{ entries?: Entry[]; maximumCharacters?: number }>('knowledge.json')
+  let overlay: ReturnType<typeof knowledgeOverlay>
+  try {
+    if (pathFor('creator-knowledge.json')) overlay = knowledgeOverlay(root)
+  } catch (error) {
+    notes.push(
+      'creator-knowledge.json · 知识草稿未计入状态因果 · ' + (error instanceof Error ? error.message : '无法读取'),
+    )
+  }
+  const budget = overlay?.maximumCharacters ?? config.maximumCharacters
+  const changes = new Map(overlay?.rows.map(row => [row.documentId, row]))
+  const configured = (config.entries ?? []).filter(e => !changes.has(e.documentId))
+  for (const row of changes.values())
+    if (row.delivery) configured.push({ documentId: row.documentId, ...row.delivery } as Entry)
   const mounted = new Set(stages.flatMap(stage => stage.documents ?? []))
   const extraDocs: Entry[] = documents
     .filter(doc => mounted.has(doc.documentId) && !configured.some(k => k.documentId === doc.documentId))
     .map(({ documentId }) => ({ documentId }))
   const knowledge = [...configured, ...extraDocs].map(entry => {
-    const doc = documents.find(d => d.documentId === entry.documentId)
-    const text = pack ? pack.content.markdown.find(row => row.path === doc?.contentRef)?.text : read(doc?.contentRef)
+    const draft = changes.get(entry.documentId)
+    const original = documents.find(d => d.documentId === entry.documentId)
+    const doc = draft
+      ? { ...original, documentId: draft.documentId, characterIds: draft.characterIds, audience: draft.audience }
+      : original
+    const text =
+      draft?.text ??
+      (pack ? pack.content.markdown.find(row => row.path === original?.contentRef)?.text : read(original?.contentRef))
     if (text == null) notes.push(entry.documentId + ' · 未找到正文')
     const terms = schemaTerms(entry.when)
     const size = text?.length
@@ -1338,13 +1440,32 @@ function scan(root: string, pack?: CompiledWorldPackV5) {
         t,
       )
   const hasActivity = (id: unknown) => activities.some(a => a.key === id) || (typeof id === 'string' && managed.has(id))
+  function knowledgeKeys(k: (typeof knowledge)[number]) {
+    const terms = readKnowledgeCondition(k.when)?.terms
+    const refs = terms
+      ? terms.map(knowledgeStateRef)
+      : k.terms.map(t => {
+          const [root, first, second] = t.path
+          if (root === 'public' || root === 'self')
+            return { owner: root === 'public' ? 'public' : 'character', key: first }
+          if (root === 'characters') return { owner: 'character', key: second }
+        })
+    return unique(
+      refs.map(ref => {
+        if (!ref?.key) return
+        const state = states.find(s => s.key === ref.key)
+        if (state && ref.owner !== 'any' && state.owner !== ref.owner) return
+        return ref.key
+      }),
+    )
+  }
   for (const k of knowledge) {
-    const terms = k.terms.filter(t => ['public', 'self'].includes(t.path[0]!) && t.path.length === 2)
+    const terms = k.terms.filter(t => t.path[0] === 'public' && t.path.length === 2)
     addConfig(
-      'knowledge.json',
+      overlay && changes.has(k.documentId) ? overlay.file : 'knowledge.json',
       '知识',
       k.documentId,
-      terms.map(t => t.path[1]),
+      knowledgeKeys(k),
       terms.filter(t => t.path[1] === 'active-event-key').flatMap(t => t.tests.enum ?? [t.tests.const]),
       k.when,
     )
@@ -1494,9 +1615,7 @@ function scan(root: string, pack?: CompiledWorldPackV5) {
         .flatMap(n => [...n.reads, ...(n.writes ?? [])]),
       !stage && p.n ? 'phase' : null,
       p.from ? 'slot' : null,
-      ...stageKnowledge.flatMap(k =>
-        k.terms.filter(t => ['public', 'self'].includes(t.path[0]!) && t.path.length === 2).map(t => t.path[1]),
-      ),
+      ...stageKnowledge.flatMap(knowledgeKeys),
       ...stageEvents.flatMap(() => ['world-events', 'active-event-key']),
       ...stageProjects.flatMap(pr => [
         'projects',

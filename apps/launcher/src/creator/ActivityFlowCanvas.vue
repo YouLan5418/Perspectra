@@ -24,7 +24,7 @@ import FlowInspector from './FlowInspector.vue'
 import FlowTrial from './FlowTrial.vue'
 const props = defineProps<{ graph: EditorGraphV2; project: EditorProject; simulating: boolean; busy: boolean }>()
 const emit = defineEmits<{
-  test: [id: string]
+  test: [id: string, debug?: boolean]
   script: [id: string]
   uses: [key: string]
   open: [key: string]
@@ -296,7 +296,7 @@ defineExpose({ focus, revealSelection, dragging: computed(() => !!moving.value |
       :graph="graph"
       :project="project"
       @preview="show"
-      @test="emit('test', $event)"
+      @test="(id, debug) => emit('test', id, debug)"
       @busy="emit('busy', $event)"
       @error="emit('error', $event)"
       @log="emit('log', $event)"

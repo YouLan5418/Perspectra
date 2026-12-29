@@ -1,12 +1,15 @@
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { materializeSource } from './export.ts'
 import { officialPackPlugins } from '../official-pack-metadata.ts'
 import { projectRegistry } from '../authoring-registry.ts'
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync, realpathSync, readFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { selectedPluginConfig } from '@perspectra/world-pack'
 import { authoringPlugins } from '../authoring-installation.ts'
 import { inspectPackConfiguration, savePackConfiguration, type PackConfigSelection } from '../pack-config.ts'
 import { manifestFile, packPath } from '../pack-source.ts'
 import { lockedPackAsset } from '../runtime/pack-modules.ts'
-import { interactionsFile, isGeneratedGameplayScript } from './interaction-compiler.ts'
+import { interactionsFile, isGeneratedGameplayScript, interactionSource } from './interaction-compiler.ts'
 import { pluginViews } from '../plugin-views.ts'
 import { pluginFieldHints, stateFieldPath, type PluginFieldHint } from './plugin-fields.ts'
 import { capabilityContent, importProblem } from './capability-content.ts'
@@ -100,8 +103,42 @@ export function pluginEditor(root: string, selection: PackConfigSelection, id: s
   return reason ? { reason } : { route: 'plugins' as const }
 }
 
+/** Project references can point at the next publication. The installed-pack
+ * inspector intentionally has no access to unpublished editor declarations. */
+function projectOverlay(root: string) {
+  const file = packPath(root, interactionsFile)
+  if (!existsSync(file)) return
+  try {
+    if (interactionSource(root).mode !== 'managed') return
+  } catch {
+    // Preserve the repair path for a malformed draft or handwritten configuration.
+    return
+  }
+  return (stage: string) => {
+    const draft = readFileSync(file)
+    materializeSource(root, stage)
+    return () => {
+      if (!draft.equals(readFileSync(packPath(root, interactionsFile))))
+        throw new TypeError('日常交互已被其他编辑修改，请重新载入配置。')
+    }
+  }
+}
+
 export async function pluginConfigBook(source: string) {
   const root = realpathSync(source)
+  const materialize = projectOverlay(root)
+  if (!materialize) return inspectPlugins(root)
+  const stage = mkdtempSync(join(tmpdir(), 'perspectra-plugin-project-'))
+  try {
+    const verify = materialize(stage)
+    const result = await inspectPlugins(stage)
+    verify()
+    return result
+  } finally {
+    rmSync(stage, { recursive: true, force: true })
+  }
+}
+async function inspectPlugins(root: string) {
   const selection = await inspectPackConfiguration(root, authoringPlugins())
   const { pack, catalog, document, scriptInfo } = selection
   // Listing does not depend on generating playable content.
@@ -166,9 +203,16 @@ export async function savePluginConfig(source: string, body: Record<string, unkn
   const { id, packHash, value } = body
   if (typeof id !== 'string' || !id || typeof packHash !== 'string' || !packHash)
     throw new TypeError('需要插件标识和源包版本。')
-  await savePackConfiguration(root, authoringPlugins(), { id, packHash, value }, assertWritable, (selection, file) => {
-    const reason = unavailableReason(root, selection, id, file)
-    if (reason) throw new TypeError(reason)
-  })
+  await savePackConfiguration(
+    root,
+    authoringPlugins(),
+    { id, packHash, value },
+    assertWritable,
+    (selection, file) => {
+      const reason = unavailableReason(root, selection, id, file)
+      if (reason) throw new TypeError(reason)
+    },
+    projectOverlay(root),
+  )
   return pluginConfigBook(root)
 }

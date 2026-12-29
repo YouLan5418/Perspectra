@@ -83,6 +83,7 @@ export default defineConfig({
       },
       { find: /^@perspectra\/providers\/status$/, replacement: `${root}packages/providers/src/status/index.ts` },
       { find: /^@perspectra\/sdk$/, replacement: `${root}packages/sdk/src/index.ts` },
+      { find: /^@perspectra\/sdk\/debug$/, replacement: `${root}packages/sdk/src/debug/index.ts` },
       { find: /^@perspectra\/sdk\/contracts$/, replacement: `${root}packages/sdk/src/contracts/index.ts` },
       { find: /^@perspectra\/testkit$/, replacement: `${root}packages/testkit/src/index.ts` },
       { find: /^@perspectra\/world-pack$/, replacement: `${root}packages/world-pack/src/index.ts` },

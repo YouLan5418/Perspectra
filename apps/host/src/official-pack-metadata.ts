@@ -1,3 +1,5 @@
+import { actorTreeDescriptor } from '@perspectra/providers/character-loop'
+export { actorTreeDescriptor, type ActorTrees, type ActorVisit } from '@perspectra/providers/character-loop'
 export { officialCardRules } from '@perspectra/plugins/cards'
 import { cardPluginViews } from './plugin-views.ts'
 import type { ConfigRecords } from '@perspectra/world-pack/editor-config'
@@ -96,7 +98,7 @@ const cards: NonNullable<ConfigRecords['hints']> = [
 
 export type AuthoringPackPlugin = PackPluginDescriptor & {
   readonly title: string
-  readonly section?: 'gameplay' | 'trpg' | 'communication' | 'rules' | 'tables' | 'autonomy'
+  readonly section?: 'gameplay' | 'trpg' | 'communication' | 'rules' | 'tables' | 'autonomy' | 'actor-tree'
   /** Instance credentials cannot be bound to a durable project action. */
   readonly instanceOperationPrefix?: string
   readonly editorView?: unknown
@@ -127,6 +129,11 @@ export function remainingOfficialContent(installed: readonly import('@perspectra
 export const officialPackPlugins: readonly AuthoringPackPlugin[] = [
   ...bundledContent.map(({ generator, ...metadata }) => ({ ...generator, ...metadata })),
   { id: 'official-dice', title: '遭遇与委托表', section: 'tables', version: '1', authoring: [encounterTables] },
+  {
+    ...actorTreeDescriptor,
+    title: '角色行为树',
+    section: 'actor-tree',
+  },
   {
     id: 'official-autonomy',
     title: '角色自主机会',

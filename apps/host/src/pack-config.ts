@@ -120,15 +120,18 @@ export async function savePackConfiguration(
   input: { id: string; packHash: string; value: unknown; packId?: string },
   assertWritable: () => void,
   assertTarget?: (selection: PackConfigSelection, file: string) => void,
+  materialize?: (stage: string) => () => void,
 ): Promise<void> {
   assertWritable()
   const root = realpathSync(packPath)
   const release = acquireSourceLock(root)
   try {
+    let verifyDraft: (() => void) | undefined
     const {
       edits: [{ file, text: serialized }],
       verifySource,
     } = await validatePackCandidate(root, settings, async snapshot => {
+      verifyDraft = materialize?.(snapshot)
       const { pack, catalog } = await inspect(snapshot, settings, input.packId)
       if (pack.packHash !== input.packHash)
         throw new EditConflict('源包已被其他编辑修改，请重新载入配置。', input.packHash, pack.packHash, input.value)
@@ -154,10 +157,14 @@ export async function savePackConfiguration(
         serialized = content
       }
       assertTarget?.({ pack, catalog }, file)
+      // A generated draft can neither authorize an undeclared target nor overwrite another editor’s asset.
+      if (materialize && !readFileSync(sourceFile(root, file)).equals(readFileSync(sourceFile(snapshot, file))))
+        throw new TypeError('配置由其他草稿生成，请在对应专页修改。')
       return [{ file, text: serialized }] as const
     })
     assertWritable()
     verifySource()
+    verifyDraft?.()
     writeAtomic(root, file, serialized)
   } finally {
     release()

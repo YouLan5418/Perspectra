@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./debug": "./src/debug/index.ts",
     "./contracts": "./src/contracts/index.ts",
     ".": "./src/index.ts"
   },

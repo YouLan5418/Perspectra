@@ -66,7 +66,9 @@ function add() {
         label="个人变量"
         :rows="options"
       />
-      <label v-if="definition(r.key)">个人初值<ScalarField v-model="r.value" :definition="definition(r.key)!" /></label>
+      <label v-if="definition(r.key)"
+        >个人初值<ScalarField toggle-label="个人初值" v-model="r.value" :definition="definition(r.key)!"
+      /></label>
       <button @click="graph.privateInitial?.splice(i, 1)">移除个人初值</button>
     </div>
     <button

@@ -1,3 +1,4 @@
+import { actorTreeDescriptor } from '../official-pack-metadata.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, realpathSync, rmSync } from 'node:fs'
 import {
@@ -166,6 +167,12 @@ function planPlayerSelection(
       if (Array.isArray(action.responders) && action.responders.includes(playerId)) responding.add(action.id)
     if (responding.size)
       throw new TypeError('请先在日常交互中移除' + player.name + '的回应配置：' + [...responding].join('、'))
+    const actorTrees = plugins?.[actorTreeDescriptor.id]
+    if (actorTrees) {
+      const config = read(root, actorTrees.config ?? actorTreeDescriptor.configFile)
+      if (Array.isArray(config.characters) && config.characters.some(r => r?.characterId === playerId))
+        throw new TypeError('请先在行为树中移除将由玩家控制的角色：' + player.name)
+    }
     const autonomy = plugins?.['official-autonomy']
     if (autonomy) {
       const config = read(root, autonomy.config ?? 'autonomy.json')

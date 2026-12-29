@@ -109,8 +109,21 @@ function fieldName(row: Entry, key: string) {
   if (row.source.kind === 'engine') return builtinFields.get(key)
 }
 
+function visitHint(row: Entry) {
+  if (
+    row.source.kind === 'engine' &&
+    row.kind === 'authoring' &&
+    row.key === 'activity' &&
+    row.fields?.includes('autoStart.condition') &&
+    row.fields.includes('autoStart.once')
+  )
+    return '想让首访剧情只触发一次？在自动开始条件里选「位于…」，勾选「仅自动触发一次」。“只一次”按活动计算，多个地点共用。回合后检查玩家当前位置，不判断首次进入或首次到达。首次到访时若条件不满足，复访仍可能触发。'
+}
+
 function metadata(row: Entry) {
   const values: { label: string; text: string }[] = []
+  const hint = visitHint(row)
+  if (hint) values.push({ label: '地点剧情', text: hint })
   const identity = (ref: { id: string; version: number }) => ref.id + '@' + ref.version
   if (row.stateDefinition) {
     values.push({ label: '状态引用', text: identity(row.stateDefinition) })
@@ -277,6 +290,7 @@ export function useCapabilityDirectory(packId: string) {
       if (activity) return 'activity/' + activity
       if (row.kind === 'state') return 'status/status'
     }
+    if (destination.value === 'interactions' && (row.kind === 'state' || row.kind === 'operation')) return row.key
     if (destination.value === 'pages' && row.kind === 'page') return row.key
     if (destination.value === 'rules' && (row.kind === 'event' || row.kind === 'state' || row.kind === 'pacing'))
       return row.key
@@ -284,11 +298,25 @@ export function useCapabilityDirectory(packId: string) {
   const destinationField = computed(() => {
     const row = current.value
     if (!row) return
+    const text = query.value.trim()
+    if (destination.value === 'activity' && text && !row.title.includes(text) && visitHint(row)?.includes(text))
+      return 'autoStart'
+    if (destination.value === 'interactions' && row.kind === 'state') return 'variables'
     if (destination.value === 'rules' && row.kind === 'state') return 'variable'
     if (destination.value === 'rules' && row.kind === 'pacing') return 'tempo'
     if (destination.value === 'rules' && (row.kind === 'plugin' || row.kind === 'feature'))
       return rulePluginField(row.source.id)
     if (destination.value === 'setup' && row.kind === 'setup') return row.key
+    if (
+      destination.value === 'stage' &&
+      row.source.kind === 'engine' &&
+      row.kind === 'authoring' &&
+      row.key === 'stage' &&
+      text &&
+      row.fields?.includes('autoplay') &&
+      ('autoplay'.includes(text.toLowerCase()) || fieldName(row, 'autoplay')?.includes(text))
+    )
+      return 'autoplay'
     if (destination.value === 'stage' && row.kind === 'frontend') return 'style'
   })
   return {

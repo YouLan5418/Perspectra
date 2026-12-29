@@ -2,6 +2,68 @@ import { fields, initialValues, type WorldRecord, type Values } from '@perspectr
 import type { saveRecord } from '../../../host/src/editor/world-records.ts'
 import type { TestReport } from './scenario-model.ts'
 
+// Search phrases only. Navigation still goes through the ordinary save,
+// conflict and section handlers. These links grant no capability.
+type Shortcut = {
+  kind: import('./capability-directory.ts').CapabilityDestination
+  title: string
+  field?: 'frames' | 'event' | 'variable' | 'tempo' | 'autoStart' | 'personal' | 'autoplay'
+  terms: string
+}
+const shortcuts: readonly Shortcut[] = [
+  {
+    kind: 'tests',
+    field: 'frames',
+    title: '世界帧调试器',
+    terms: '录制用例 录制测试 标准用例 可视化用例 单步推进 冻结 快照 分支重放 桩模型 工具调用 角色决策 真实请求 断言',
+  },
+  {
+    kind: 'knowledge',
+    title: '知识库 · 投递条件',
+    terms: '条件知识库 条件知识 阶段知识 条件投递 角色知识 剧情线索 认知隔离',
+  },
+  { kind: 'autonomy', title: '角色自主机会', terms: '角色自主行动 触发条件 主动移动 允许的交互 可活动地点' },
+  { kind: 'actor-tree', title: '角色行为树', terms: '独立行为树 角色决策树 优先选择 自主分支' },
+  { kind: 'reflection', title: '反思与习惯', terms: '角色习惯 移动习惯 习惯行为 反思触发' },
+  {
+    kind: 'rules',
+    field: 'event',
+    title: '世界事件 · 唤醒角色',
+    terms: '选择性唤醒 定时事件 事件触发 回合事件 见证人 受众',
+  },
+  { kind: 'rules', field: 'variable', title: '世界变量', terms: '世界状态 全局状态 公共变量 可见性 玩家真值' },
+  { kind: 'rules', field: 'tempo', title: '全局节奏', terms: '事件节奏 停滞 恢复回合' },
+  {
+    kind: 'activity',
+    field: 'autoStart',
+    title: '活动 · 自动开始',
+    terms: '首访 第一次到访 首次到访 首次到达 初次进入 首次进入 自动进入',
+  },
+  {
+    kind: 'activity',
+    title: '活动画布 · 节点与变量',
+    terms: '活动局部变量 活动变量 活动个人变量 私有变量 参与者限制 条件分支 操作绑定 活动结算',
+  },
+  {
+    kind: 'stage',
+    field: 'autoplay',
+    title: '舞台 · 开场自动推进',
+    terms: '序幕 序章 开场白 开场剧情 片头 开局旁白 开局剧情 初始文本 片头旁白',
+  },
+  { kind: 'interactions', title: '日常交互', terms: '普通操作 统一操作 可复用操作 地点通行锁 门禁 物品转移' },
+  {
+    kind: 'interactions',
+    field: 'personal',
+    title: '日常交互 · 操作者个人状态',
+    terms: '角色状态 角色数值 角色变量 私有变量 持久变量 每人独立 角色持久状态 个人变量 个人持久值',
+  },
+  { kind: 'gameplay', title: 'RPG · 角色属性', terms: '角色状态 角色数值 角色变量 装备 消耗品' },
+]
+export function authoringShortcuts(query: string) {
+  const q = query.trim().toLowerCase()
+  return q ? shortcuts.filter(s => (s.title + ' ' + s.terms).toLowerCase().includes(q)) : []
+}
+
 /** Distinguish namesakes before filtering so a search cannot change a visible option's identity. */
 export function namedOptions(rows: readonly { id: string; name: string }[]) {
   const counts = new Map<string, number>()

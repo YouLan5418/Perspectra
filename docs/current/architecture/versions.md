@@ -14,6 +14,8 @@ SQLite 版本表由[公开示例与版本回归](../../../tests/host/public-worl
 
 | 版本轴 | 当前值 | 定义位置 | 旧值处理 |
 | --- | --- | --- | --- |
+| 包测试用例 | `perspectra/scenario/v1` | [场景 Schema](../../../packages/sdk/src/debug/scenario.schema.json)、[版本分派](../../../apps/host/src/simulation/debug/case-file.ts) | 2026-12-29 核对。没有版本字段的旧剧本沿用原解析器。未知版本或无法无损解析的内容保留原稿，修正前不能执行。 |
+| 测试实例接口与运行证据 | `perspectra/debug/v1`、`perspectra/trace/v1`、`perspectra/report/v1` | [服务 Schema](../../../packages/sdk/src/debug/service.schema.json)、[轨迹与报告](../../../packages/sdk/src/debug/trace.schema.json) | 用 `worldpack debug schema` 核对支持的版本。轨迹记录一次执行，试验的输入和期望保存在用例中。 |
 | 世界包源格式 | `worldpack-source/v5` | [world-pack contracts](../../../packages/world-pack/src/contracts.ts) | 其他版本直接拒绝，不上转 |
 | Manifest | `schemaVersion: 10` | [world-spec.ts](../../../packages/core/src/kernel/world-spec.ts) | 读取已存 Manifest 时只接受 10 |
 | Manifest 内容包 | `contentPack.schemaVersion: 2` | 同上 | 只接受 2 |

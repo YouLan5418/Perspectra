@@ -1,3 +1,4 @@
+import { testBoundaries, testWrite } from './experiment-boundaries.ts'
 import { keys, turnProposal, refusals, queryStep, type Receipt, type TurnQuery } from './turn-proposal.ts'
 export type { TurnQuery } from './turn-proposal.ts'
 import { assertObservationSources } from './deferred-work.ts'
@@ -141,6 +142,8 @@ export class CharacterTurn {
       readonly lastMoveConflicts?: ReadonlyMap<CharacterId, readonly number[]>
       readonly queries?: ReadonlyMap<string, TurnQuery>
       readonly maxReadSteps?: number
+      /** Capture the exact authorized prefix outside the model payload. */
+      readonly onPreparedPrefix?: (signal: AbortSignal, headSeq: number) => void
       readonly onReceipts?: (signal: AbortSignal, receipts: readonly WorldJsonObject[], invalidate: boolean) => void
       readonly instanceSignal?: AbortSignal
       readonly loop: CharacterLoopInstance
@@ -327,10 +330,12 @@ export class CharacterTurn {
     }
     active.add(characterId)
     const ownerId = `character-turn:${randomUUID()}`
+    const control = testBoundaries()
     const lifetime = new AbortController()
+    const timeoutMs = this.options.activationTimeoutMs ?? 120_000
     const signal = AbortSignal.any([
       lifetime.signal,
-      AbortSignal.timeout(this.options.activationTimeoutMs ?? 120_000),
+      control?.timeout(timeoutMs, lifetime.signal) ?? AbortSignal.timeout(timeoutMs),
       ...(options.signal ? [options.signal] : []),
     ])
     let lease: ReturnType<WriterLeaseService['acquire']> | undefined
@@ -1005,6 +1010,7 @@ export class CharacterTurn {
                 data: { tick: head.tick + 1, roundId },
               })
               assertLive()
+              control?.beforeCommit()
               await this.options.store.commitRound({
                 address: this.options.address,
                 transactionId: brandId(`${roundId}:commit`, 'TransactionId'),
@@ -1113,7 +1119,9 @@ export class CharacterTurn {
                 options.onCommitted?.(asOfWorldSeq!, ownPrefix)
                 receipts.push({ status: 'accepted', kind: 'mind_op' })
               } else {
-                const receipt = await commitAction(write.action, index, early)
+                const receipt = control
+                  ? await testWrite(control, () => commitAction(write.action, index, early))
+                  : await commitAction(write.action, index, early)
                 if (!receipt) return false
                 receipts.push({ ...receipt, kind: proposal.ops[index]!.kind })
                 if (receipt.status === 'rejected') stop = receipt.reason ?? 'prior_rejected'
@@ -1183,6 +1191,7 @@ export class CharacterTurn {
             modelFailure = 'provider_failed'
             checkPrepared()
             reserved.thinking(local?.thinking)
+            this.options.onPreparedPrefix?.(signal, asOfWorldSeq!)
             const raw = await this.options
               .decide(
                 { ...request, decisionId },
@@ -1223,7 +1232,11 @@ export class CharacterTurn {
             const submit = pendingSubmit
             pendingSubmit = undefined
             pendingRequest = undefined
-            return submit(raw)
+            if (!control) return submit(raw)
+            const result = await submit(raw)
+            const pause = control.afterSubmit()
+            if (pause) await pause
+            return result
           }),
       }
       const status = await this.options.loop.run(activation)

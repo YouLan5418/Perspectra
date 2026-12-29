@@ -8,7 +8,7 @@ import { pluginBook, saveModeSource } from './mode-source.ts'
 const descriptor = officialPackPlugins.find(p => p.id === 'official-autonomy')!
 const interval: ConfigField = { type: 'integer', minimum: 1, maximum: 100 },
   text: ConfigField = { type: 'string' },
-  ids: ConfigField = { type: 'array', items: text }
+  ids: ConfigField = { type: 'array', items: text, uniqueItems: true }
 const trigger = (title: string, fields: Record<string, ConfigField>, required: string[]): ConfigField => ({
   title,
   type: 'object',
@@ -16,7 +16,7 @@ const trigger = (title: string, fields: Record<string, ConfigField>, required: s
   required,
   additionalProperties: false,
 })
-const schema: ConfigField = {
+const schemaFor = (definitionId: ConfigField): ConfigField => ({
   type: 'object',
   required: ['characters'],
   properties: {
@@ -35,7 +35,7 @@ const schema: ConfigField = {
               oneOf: [
                 trigger('说话', { actionType: { const: 'speak' } }, ['actionType']),
                 trigger('移动', { actionType: { const: 'move' } }, ['actionType']),
-                trigger('交互', { actionType: { const: 'interact' }, definitionId: text }, ['actionType']),
+                trigger('交互', { actionType: { const: 'interact' }, definitionId }, ['actionType']),
                 trigger('活动操作', { activityKey: text, operation: text }, ['activityKey', 'operation']),
                 {
                   title: '状态变迁',
@@ -50,18 +50,28 @@ const schema: ConfigField = {
           everyPlayerTurns: { ...interval, requiredForActionTriggers: true },
           opportunities: interval,
           waitForDecision: { type: 'boolean', title: '等待角色决定后再开放输入' },
-          interactions: ids,
-          locationIds: { ...ids, minItems: 1 },
-          targetIds: ids,
+          interactions: {
+            ...ids,
+            description: '不选交互也可发言或移动。若要执行操作，在此勾选后仍需满足操作自身的授权和条件。',
+          },
+          locationIds: {
+            ...ids,
+            minItems: 1,
+            description: '请选择角色获得自主机会时所在的地点。若要移动，起点和终点都要勾选。',
+          },
+          targetIds: {
+            ...ids,
+            description: '不设置时，此处不额外限制交互对象。设置后只允许所选对象，留空会阻止自主交互。',
+          },
         },
       },
     },
   },
-}
+})
 async function autonomySource(source: string) {
   const root = realpathSync(source),
     book = pluginBook(root, descriptor),
-    { registry, menus, status, warnings } = await capabilityContent(root, { repairAutonomy: true })
+    { registry, menus, status, warnings, playerOnly } = await capabilityContent(root, { repairAutonomy: true })
   const declarations = status.statuses
   const names = registry.list('state')
   const activities = activityChoices(menus)
@@ -81,16 +91,28 @@ async function autonomySource(source: string) {
     for (const binding of menus.get(activity.id)?.operationBindings ?? [])
       if (binding.mode !== 'allow') activity.operations.push({ id: binding.id, name: binding.label ?? binding.id })
   }
+  // Both menus come from the same registry. A trigger observes a player
+  // action, while interactions narrows what the awakened actor may do.
+  const triggers = [...operations].map(([id, name]) => ({ id, name: playerOnly.has(id) ? name + '（仅玩家）' : name }))
+  const executable = triggers.filter(op => !playerOnly.has(op.id))
+  const labels = Object.fromEntries(triggers.map(row => [row.id, row.name]))
   return {
     ...book,
-    schema,
+    schema: schemaFor({
+      ...text,
+      description: '指定玩家做出的交互。仅限玩家的交互也能唤醒角色。',
+      ...(triggers.length ? { enum: triggers.map(row => row.id) } : {}),
+    }),
+    hints: [{ path: ['characters', '*', 'triggers', '*', 'definitionId'], choices: labels }],
+    triggers,
+    playerOnly,
     activityMenus: activities,
     statusKeys: names.map(({ key, title }) => ({ id: key, name: title })),
     declarations,
     managedStatuses: statusChoices({ status })
       .filter(s => registry.get('state', s.key)?.route === 'rules')
       .map(({ key, type, options }) => ({ key, type, ...(options ? { options } : {}) })),
-    operations: [...operations].map(([id, name]) => ({ id, name })),
+    operations: executable,
     warning: warnings.join(' · '),
     // Only missing provider declarations can make a status unresolved during repair.
     allowUnknownStatus: Boolean(status.warning),
@@ -98,6 +120,8 @@ async function autonomySource(source: string) {
 }
 function menu({
   declarations: _declarations,
+  triggers: _triggers,
+  playerOnly: _playerOnly,
   allowUnknownStatus: _allowUnknownStatus,
   ...book
 }: Awaited<ReturnType<typeof autonomySource>>) {
@@ -108,7 +132,7 @@ export async function autonomyBook(source: string) {
 }
 export async function autonomyCandidates(source: string, body: Record<string, unknown>) {
   if (!Array.isArray(body.path) || !body.path.every(p => typeof p === 'string')) throw new TypeError('需要字段路径数组')
-  const book = await autonomyBook(source)
+  const book = await autonomySource(source)
   return {
     options:
       configCandidates(
@@ -117,6 +141,8 @@ export async function autonomyCandidates(source: string, body: Record<string, un
         book,
         body.path,
         body.dictionary === true,
+        false,
+        book.triggers,
       ) ?? null,
   }
 }
@@ -136,17 +162,29 @@ export function saveAutonomy(source: string, body: Record<string, unknown>) {
           characterIds: book.characters.map(c => c.id),
           locationIds: book.locations.map(c => c.id),
           targetIds: [...book.characters, ...book.items].map(c => c.id),
-          definitionIds: book.operations.map(c => c.id),
+          definitionIds: book.triggers.map(c => c.id),
         },
         book.player,
       )
       validateStatusTriggers(policy.roles, book.declarations, { allowUnknown: book.allowUnknownStatus })
       const original = book.config?.characters
-      for (const role of policy.roles) {
+      for (const [index, role] of policy.roles.entries()) {
         const previous = Array.isArray(original)
-          ? original.map(configObject).find(r => r.characterId === role.characterId)?.triggers
+          ? original.map(configObject).find(r => r.characterId === role.characterId)
           : undefined
-        const prior = Array.isArray(previous) ? previous.map(configObject) : []
+        const prior = Array.isArray(previous?.triggers) ? previous.triggers.map(configObject) : []
+        const grants = Array.isArray(previous?.interactions) ? previous.interactions : []
+        for (const [i, id] of role.interactions.entries()) {
+          if (book.playerOnly.has(id) && !grants.includes(id))
+            throw new TypeError(
+              '交互 ' +
+                id +
+                ' 仅限玩家，可设为触发来源。若要让角色执行，请先在日常交互中允许角色使用。 · /characters/' +
+                index +
+                '/interactions/' +
+                i,
+            )
+        }
         for (const trigger of role.triggers) {
           if (!('activityKey' in trigger)) continue
           if (

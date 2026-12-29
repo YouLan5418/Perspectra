@@ -10,6 +10,9 @@ import { officialPackPlugins } from '../../apps/host/src/official-pack-metadata.
 import { LensSimulation } from '../../apps/host/src/simulation/simulation.ts'
 import { copyCards } from '../support/cards-fixture.ts'
 
+import { editorCommand } from '../../apps/host/src/editor/commands.ts'
+import { interactionsDraft } from '../../apps/host/src/editor/interaction-script.ts'
+import { exportProject } from '../../apps/host/src/editor/export.ts'
 function example() {
   const f = copyCards({ reward: { rule: 'auction', amount: 6, minimumBid: 7 } })
   onTestFinished(f.cleanup)
@@ -110,5 +113,36 @@ it('rejects a script that collides with a gameplay id nested in another generato
   await withAuthoringPlugins(settings, async () => {
     await expect(LensSimulation.open(pack)).rejects.toThrow(/GAMEPLAY_DUPLICATE_MODULE.*counter:other/)
     await expect(validateInstalledPack(pack, settings)).rejects.toThrow(/GAMEPLAY_DUPLICATE_MODULE.*counter:other/)
+  })
+})
+
+it.each([false, true])('插件保存与最终导出均绑定新增个人状态，与独立行为树启用 %s 无关', async tree => {
+  const { pack, root, plugin } = example()
+  const settings = plugin()
+  const file = settings[0]!.path
+  writeFileSync(file, readFileSync(file, 'utf8').replace("key:signal,scope:'world'", "key:signal,scope:'character'"))
+  writeFileSync(join(pack, 'counter.json'), JSON.stringify({ signal: 'cards-credit' }))
+  await withAuthoringPlugins(settings, async () => {
+    const draft = {
+      version: 1,
+      variables: [{ key: 'turn-pass', label: '每人票数', initial: 1, type: 'number', owner: 'character' }],
+      interactions: [],
+      travelLocks: [],
+    }
+    await editorCommand(pack, { operation: 'interactions-draft-save', base: interactionsDraft(pack).base, draft })
+    if (tree) await editorCommand(pack, { operation: 'actor-tree-enable' })
+    const book = await pluginConfigBook(pack)
+    const row = book.entries.find(e => e.id === 'counter-service')!
+    if (!('stateInputs' in row)) throw new Error('Missing state input metadata')
+    expect(row.stateInputs[0]?.candidates).toContain('turn-pass')
+    await editorCommand(pack, {
+      operation: 'plugin-config-save',
+      id: row.id,
+      packHash: book.packHash,
+      value: { signal: 'turn-pass' },
+    })
+    expect(JSON.parse(readFileSync(join(pack, 'counter.json'), 'utf8'))).toEqual({ signal: 'turn-pass' })
+    const out = await exportProject(pack, join(root, 'trial'))
+    await validateInstalledPack(out.directory, settings)
   })
 })

@@ -12,6 +12,7 @@ import {
   type FormKind,
 } from '@perspectra/world-pack/editor-config'
 import {
+  autonomyTriggerLabel,
   formLabel,
   branchLabel,
   branchOf,
@@ -27,6 +28,7 @@ import {
   dependencyKeys,
   withRequiredDefaults,
 } from './config-form.ts'
+import ConfigReferenceSet from './ConfigReferenceSet.vue'
 const props = defineProps<{
   schema: ConfigField
   value: ConfigValue | undefined
@@ -56,6 +58,24 @@ function fieldLabel(key: string) {
 const childTitle = (key: string) =>
   fieldTitle(props.mode, props.records, [...props.path, key], field.value.properties?.[key])
 const required = (key: string) => fieldRequired(field.value, object.value, key)
+const flags = [
+  { label: '不填写', value: undefined },
+  { label: '是', value: true },
+  { label: '否', value: false },
+]
+function optionalFlag(key: string, schema: ConfigField) {
+  return (
+    schema.type === 'boolean' &&
+    !required(key) &&
+    schema.default === undefined &&
+    schema.const === undefined &&
+    !schema.enum &&
+    !schema.oneOf &&
+    (!Object.hasOwn(object.value, key) || typeof object.value[key] === 'boolean') &&
+    !issueFor(props.records, [...props.path, key]) &&
+    !dependencyKeys(field.value, key).length
+  )
+}
 const free = computed(() => Object.keys(props.schema).length === 0)
 const variant = computed(() => branchOf(props.schema, props.value)),
   field = computed(() => (free.value ? freeSchema(props.value) : (props.schema.oneOf?.[variant.value] ?? props.schema)))
@@ -79,6 +99,17 @@ const manualAllowed = computed(
   () => props.mode === 'plugin' && !!options.value && !field.value.enum && field.value.const === undefined,
 )
 const keys = computed(() => configCandidates(props.mode, props.config, props.records, props.path, true))
+// An autonomy grant is a set. Show the complete domain before the per-row sibling filter.
+const referenceSet = (schema: ConfigField) =>
+  props.mode === 'autonomy' && schema.uniqueItems && schema.items?.type === 'string'
+const domain = computed(() =>
+  referenceSet(field.value) ? configCandidates(props.mode, {}, props.records, [...props.path, '*']) : undefined,
+)
+function suffix(key: string, child: ConfigField) {
+  if (!required(key)) return ''
+  if (referenceSet(child)) return child.minItems ? ' · 至少选择 ' + child.minItems + ' 项' : ' · 可留空'
+  return ' · 必填'
+}
 const choicesForArray = computed(() => {
   if (props.mode !== 'plugin' || field.value.items?.type !== 'string') return
   return configCandidates('plugin', props.config, props.records, [...props.path, '*'])
@@ -136,6 +167,7 @@ const canAddKey = computed(() => {
 })
 const selectedKey = computed(() => (dict.value.includes(dictKey.value) ? dictKey.value : (dict.value[0] ?? '')))
 const index = computed(() => Math.min(row.value, Math.max(0, array.value.length - 1)))
+defineExpose({ selected: computed(() => array.value[index.value]) })
 watch(
   () => JSON.stringify(props.path),
   () => {
@@ -211,6 +243,27 @@ function removeRow() {
   )
   row.value = Math.max(0, i - 1)
 }
+// Summarize a plugin row from its own hints. Child lists describe other rows, not this one.
+function pluginRowLabel(index: number) {
+  if (props.mode !== 'plugin') return
+  const prefix = [...props.path, String(index)]
+  const parts: string[] = []
+  for (const hint of props.records.hints ?? []) {
+    if (!hint.reference && !hint.choices) continue
+    if (!prefix.every((key, i) => hint.path[i] === '*' || hint.path[i] === key)) continue
+    const suffix = hint.path.slice(prefix.length)
+    if (!suffix.length || suffix.includes('*')) continue
+    const path = [...prefix, ...suffix]
+    const value = configAt(props.config, path)
+    if (typeof value !== 'string' || !value) continue
+    const name =
+      hint.choices && Object.hasOwn(hint.choices, value)
+        ? hint.choices[value]
+        : configCandidates('plugin', props.config, props.records, path)?.find(o => o.id === value)?.name
+    if (name) parts.push(hint.title ? hint.title + ' ' + name : name)
+  }
+  return parts.length ? parts.join(' / ') : undefined
+}
 function arrayLabel(value: ConfigValue, i: number) {
   const o = configObject(value)
   const actor =
@@ -219,6 +272,9 @@ function arrayLabel(value: ConfigValue, i: number) {
       : undefined
   const reference = choicesForArray.value?.find(c => c.id === value)
   const v =
+    (props.mode === 'autonomy' && props.path.at(-1) === 'triggers'
+      ? autonomyTriggerLabel(props.records, props.config, props.path, o, i)
+      : undefined) ??
     reference?.name ??
     o.label ??
     o.name ??
@@ -229,7 +285,8 @@ function arrayLabel(value: ConfigValue, i: number) {
     o.id ??
     o.key ??
     o.factId ??
-    o.kind
+    o.kind ??
+    pluginRowLabel(i)
   return (
     i +
     1 +
@@ -257,6 +314,9 @@ const inputs = computed(() => ({
       v-if="mode === 'plugin' && (manualAllowed || value === undefined || field.default !== undefined)"
       class="actions"
     >
+      <small v-if="manualAllowed && !options?.length">
+        {{ value ? '暂无可选引用，原值待核对。' : '暂无可选引用。' }}请检查来源和权限，或手动填写已有标识。
+      </small>
       <button type="button" v-if="manualAllowed && options?.length" @click="manual = !manual">
         {{ manual ? '使用候选' : '手动填写' }}
       </button>
@@ -287,8 +347,24 @@ const inputs = computed(() => ({
       </select></label
     >
     <template v-if="field.type === 'object'">
-      <template v-for="(child, k) in field.properties" :key="k">
-        <div v-if="!required(String(k))" class="optional">
+      <template v-for="(child, k, i) in field.properties" :key="k">
+        <fieldset v-if="optionalFlag(String(k), child)">
+          <legend>{{ childTitle(String(k)) }} · 选填</legend>
+          <small v-if="child.description">{{ child.description }}</small>
+          <div class="actions">
+            <label v-for="choice of flags" :key="choice.label">
+              <input
+                type="radio"
+                :name="controlId + '-flag-' + i"
+                :aria-label="childTitle(String(k)) + ' · ' + choice.label"
+                :checked="object[k] === choice.value"
+                @change="choice.value === undefined ? remove(String(k)) : objectField(String(k), choice.value)"
+              />
+              {{ choice.label }}
+            </label>
+          </div>
+        </fieldset>
+        <div v-else-if="!required(String(k))" class="optional">
           <label
             ><input
               type="checkbox"
@@ -301,8 +377,8 @@ const inputs = computed(() => ({
             />设置{{ childTitle(String(k)) }} · 选填</label
           >
         </div>
-        <fieldset v-if="Object.hasOwn(object, k) || required(String(k))">
-          <legend>{{ childTitle(String(k)) }}{{ required(String(k)) ? ' · 必填' : '' }}</legend>
+        <fieldset v-if="!optionalFlag(String(k), child) && (Object.hasOwn(object, k) || required(String(k)))">
+          <legend>{{ childTitle(String(k)) }}{{ suffix(String(k), child) }}</legend>
           <small v-if="dependencyKeys(field, String(k)).length"
             >设置{{ dependencyKeys(field, String(k)).map(childTitle).join('、') }}时，此字段必填。</small
           >
@@ -385,6 +461,15 @@ const inputs = computed(() => ({
         />
       </label>
     </div>
+    <ConfigReferenceSet
+      v-else-if="domain"
+      :choices="domain"
+      :values="array"
+      :label="label"
+      :min="field.minItems"
+      :max="field.maxItems"
+      @change="v => emit('change', v)"
+    />
     <template v-else-if="field.type === 'array' && field.items">
       <small v-if="listHelp">{{ listHelp }}</small>
       <div class="actions">
@@ -435,7 +520,7 @@ const inputs = computed(() => ({
       </label>
     </div>
     <select
-      v-else-if="field.enum && !(mode === 'plugin' && options)"
+      v-else-if="field.enum && !((mode === 'plugin' || mode === 'autonomy') && options)"
       v-bind="validation"
       :aria-label="label"
       :value="value"

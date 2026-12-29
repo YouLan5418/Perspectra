@@ -34,6 +34,7 @@ export type ConditionPredicate =
   | { kind: 'held' | 'party'; ref: string }
   | { kind: 'alone' }
   | VariableUse
+  | { kind: 'character'; ref: string; value: Scalar }
 export type ConditionLeaf = { kind: 'always' } | ConditionPredicate
 export const conditionCatalog = {
   present: 'characters',

@@ -120,6 +120,37 @@ it('作者译名、分叉汇合、结局分组与活动编辑入口共享同一�
     rules: { choices: [], sections: {} },
   } as unknown as PackFlowReport
   const { districts, graph, roles } = flowContent(d)
+  const managed = structuredClone(d)
+  managed.states = [
+    {
+      key: 'pass',
+      owner: 'character',
+      label: '余票',
+      initial: 1,
+      file: 'creator-interactions.json',
+      interactionTab: 'variables',
+    },
+  ]
+  managed.nodes = [
+    {
+      kind: '操作',
+      file: 'scripts/gameplay.cjs',
+      id: 'pass:redeem',
+      label: '检票',
+      reads: ['pass'],
+      interactionTab: 'interactions',
+    },
+    { kind: '限制', file: 'scripts/gameplay.cjs', id: 'block', reads: ['pass'], interactionTab: 'travelLocks' },
+    { kind: '操作', file: 'scripts/gameplay.cjs', id: 'script:custom', reads: ['pass'] },
+  ]
+  managed.graph = [{ ...d.graph[0]!, key: 'pass', owner: 'character', writers: [0], readers: [1, 2] }]
+  const link = flowContent(managed).graph[0]!
+  expect(link).toMatchObject({ id: 'pass', target: 'interactions', field: 'variables' })
+  expect(link.children?.map(c => [c.target, c.id, c.field])).toEqual([
+    ['interactions', 'pass:redeem', 'interactions'],
+    ['interactions', 'block', 'travelLocks'],
+    ['rules', undefined, undefined],
+  ])
   expect(graph[0]).toMatchObject({ title: '调查方向', lines: ['初值 · 向北', '0 处写入 → 0 处读取'] })
   expect(roles[0]?.children).toContainEqual(expect.objectContaining({ kind: '日程', lines: ['傍晚 · 大门'] }))
   expect(districts[1]?.core.lines.join()).toContain('搜查 · → 旅馆 · 拿到门卡')

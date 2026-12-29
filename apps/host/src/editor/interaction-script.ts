@@ -22,6 +22,8 @@ import {
   type InteractionsDraft,
 } from './interaction-compiler.ts'
 import { ruleEdits, ejectedStatusSource } from './rule-source.ts'
+import { checkInteractionKnowledge } from './knowledge.ts'
+import { checkStatusTriggers } from './status-triggers.ts'
 import { presetCandidates } from './presets.ts'
 
 export function interactionsDraft(source: string) {
@@ -82,6 +84,16 @@ async function updateDraft(source: string, body: Record<string, unknown>, eject:
     const current = check()
     if (eject && !interactionSource(root).draft) throw new TypeError('请先保存日常交互草稿')
     const draft = eject ? current.draft : parseInteractionsDraft(body.draft)
+    if (
+      !eject &&
+      (current.draft.variables?.some(v => v.owner === 'character') ||
+        draft.variables?.some(v => v.owner === 'character'))
+    ) {
+      // Test and trigger addresses are outside creator-interactions.json. Refuse
+      // deleting or changing a holder on a field they still use, before writing.
+      checkStatusTriggers(root, current.draft.variables ?? [], draft.variables ?? [])
+      checkInteractionKnowledge(root, current.draft.variables ?? [], draft.variables ?? [])
+    }
     const stage = mkdtempSync(join(tmpdir(), 'perspectra-interaction-draft-'))
     try {
       await buildSource(root, stage, undefined, undefined, { interactions: draft })

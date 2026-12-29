@@ -30,3 +30,5 @@ export class ScriptedModel {
     }),
   }
 }
+
+export type { ScriptedDispatch, ScriptedReply, ScriptedPeer } from './decision.ts'

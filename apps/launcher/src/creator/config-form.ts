@@ -5,7 +5,7 @@ import type {
   ConfigValue,
   FormKind,
 } from '@perspectra/world-pack/editor-config'
-import { configObject } from '@perspectra/world-pack/editor-config'
+import { configCandidates, configObject } from '@perspectra/world-pack/editor-config'
 export function configPointer(path: readonly string[]) {
   return path.map(k => '/' + k.replaceAll('~', '~0').replaceAll('/', '~1')).join('')
 }
@@ -381,6 +381,42 @@ export function fieldHint(records: ConfigRecords, path: string[]) {
     h => h.path.length === path.length && h.path.every((part, i) => part === '*' || part === path[i]),
   )
 }
+export function autonomyTriggerLabel(
+  records: ConfigRecords,
+  config: ConfigObject,
+  triggerPath: string[],
+  row: ConfigObject,
+  index: number,
+) {
+  function refName(key: string) {
+    const id = row[key]
+    if (typeof id !== 'string' || !id) return
+    const path = [...triggerPath, String(index), key]
+    const labels = fieldHint(records, path)?.choices
+    if (labels && Object.hasOwn(labels, id)) return labels[id]
+    const choices = configCandidates('autonomy', config, records, path)
+    const found = choices?.find(entry => entry.id === id)
+    if (!found) return id + '（待核对）'
+    return choices!.some(other => other.id !== id && other.name === found.name) ? found.name + ' · ' + id : found.name
+  }
+  const key = refName('statusKey')
+  if (key) {
+    const show = (v: ConfigValue | undefined) =>
+      v === undefined ? '任意值' : typeof v === 'boolean' ? (v ? '是' : '否') : JSON.stringify(v)
+    return key + ' · ' + show(row.from) + ' → ' + show(row.to)
+  }
+  return (
+    [
+      typeof row.actionType === 'string' ? formLabel('autonomy', row.actionType) : undefined,
+      refName('definitionId'),
+      refName('activityKey'),
+      refName('operation'),
+    ]
+      .filter(Boolean)
+      .join(' · ') || undefined
+  )
+}
+
 export function fieldTitle(mode: FormKind, records: ConfigRecords, path: string[], field?: ConfigField) {
   return field?.title?.trim() || fieldHint(records, path)?.title || formLabel(mode, path.at(-1)!)
 }
@@ -586,22 +622,28 @@ export function branchLabel(schema: ConfigField, index: number) {
 }
 export function branchOf(schema: ConfigField, value: ConfigValue | undefined) {
   const obj = configObject(value)
-  return Math.max(
-    0,
-    (schema.oneOf ?? []).findIndex(
-      b =>
-        (!b.type ||
-          (b.type === 'object'
-            ? value !== null && typeof value === 'object' && !Array.isArray(value)
-            : typeof value === b.type)) &&
-        (b.required ?? []).every(k => Object.hasOwn(obj, k)) &&
-        Object.entries(b.properties ?? {}).every(
-          ([k, s]) =>
-            (s.const === undefined || s.const === obj[k]) &&
-            (!s.enum || obj[k] === undefined || s.enum.some(v => v === obj[k])),
-        ),
-    ),
+  const alternatives = schema.oneOf ?? []
+  const match = alternatives.findIndex(
+    b =>
+      (!b.type ||
+        (b.type === 'object'
+          ? value !== null && typeof value === 'object' && !Array.isArray(value)
+          : typeof value === b.type)) &&
+      (b.required ?? []).every(k => Object.hasOwn(obj, k)) &&
+      Object.entries(b.properties ?? {}).every(
+        ([k, s]) =>
+          (s.const === undefined || s.const === obj[k]) &&
+          (!s.enum || obj[k] === undefined || s.enum.some(v => v === obj[k])),
+      ),
   )
+  if (match >= 0) return match
+  // A missing reference in a live enum must not switch an existing
+  // record to an unrelated branch. Only trust a unique discriminator.
+  const exact = alternatives.filter(b => {
+    const tags = Object.entries(b.properties ?? {}).filter(([, f]) => f.const !== undefined)
+    return tags.length && tags.every(([k, f]) => obj[k] === f.const)
+  })
+  return exact.length === 1 ? alternatives.indexOf(exact[0]!) : 0
 }
 export function newField(schema: ConfigField): ConfigValue {
   if (schema.default !== undefined) return JSON.parse(JSON.stringify(schema.default))

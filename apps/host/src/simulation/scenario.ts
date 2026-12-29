@@ -1,3 +1,4 @@
+import { includesText, requestIncludes } from './assertion-text.ts'
 import { scenarioSteps, scenarioChecks } from './scenario-fields.ts'
 import { projectPlayerView } from '../runtime/frontend-adapter.ts'
 import { setImmediate as yieldToRequests } from 'node:timers/promises'
@@ -289,7 +290,7 @@ function resolve(step: LensScenarioStep, state: HostState): LensStep {
 }
 
 /** What the scenario asked for, unmatched: only the names the author wrote, no invented parameters. */
-function asked(step: LensScenarioStep): LensStep {
+export function asked(step: LensScenarioStep): LensStep {
   if ('action' in step) return { kind: 'action', action: step.action }
   if ('say' in step) return { kind: 'say', text: step.say }
   if ('wait' in step) return { kind: 'wait' }
@@ -341,7 +342,7 @@ export function unexpectedStepError(step: LensStepTrace, expect?: LensScenarioEx
   )
 }
 
-async function check(
+export async function checkScenarioExpectations(
   sim: LensSimulation,
   expect: LensScenarioExpect,
   trace: LensStepTrace,
@@ -431,7 +432,11 @@ async function check(
     ['panelsExclude', false],
   ] as const)
     for (const phrase of expect[key] ?? []) {
-      const hit = trace.gameplay === undefined ? undefined : JSON.stringify(trace.gameplay).includes(phrase)
+      // Keep existing encoded-fragment assertions and check author text before escaping.
+      const hit =
+        trace.gameplay === undefined
+          ? undefined
+          : JSON.stringify(trace.gameplay).includes(phrase) || includesText(trace.gameplay, phrase)
       record(key, phrase, hit, {
         text: `玩家面板${contains ? '包含' : '不含'} ${phrase}`,
         ok: hit === contains,
@@ -445,7 +450,11 @@ async function check(
     for (const [id, phrases] of Object.entries(expect[key] ?? {})) {
       const inputs = trace.modelInputs?.filter(entry => entry.characterId === id) ?? []
       for (const phrase of typeof phrases === 'string' ? [phrases] : phrases) {
-        const hit = inputs.length ? inputs.some(entry => JSON.stringify(entry.input).includes(phrase)) : undefined
+        const hit = inputs.length
+          ? inputs.some(
+              entry => JSON.stringify(entry.input).includes(phrase) || requestIncludes(entry.input.messages, phrase),
+            )
+          : undefined
         record(key, { characterId: id, phrase }, hit, {
           text: `${id} 实际模型请求${contains ? '包含' : '不含'} ${phrase}`,
           ...(inputs.length ? {} : { missing: 'no-request' as const }),
@@ -525,7 +534,15 @@ export async function applyScenario(
       }
     }
     const expectations = scenarioStep.expect
-      ? await check(sim, scenarioStep.expect, trace, before, position, scenarioStep.id, options.onAssertion)
+      ? await checkScenarioExpectations(
+          sim,
+          scenarioStep.expect,
+          trace,
+          before,
+          position,
+          scenarioStep.id,
+          options.onAssertion,
+        )
       : undefined
     options.signal?.throwIfAborted()
     steps.push(expectations ? { ...trace, expectations } : trace)

@@ -1,3 +1,4 @@
+import { settlementRefusal } from './refusal.ts'
 import { admitCandidate, candidateBinding, identifiesOffer } from './operation-admission.ts'
 import { proposeSettlement, assertNoAdditionalProgress } from './activity-settlement.ts'
 import {
@@ -169,6 +170,7 @@ export interface GameplayRuntimeOptions extends GameplayAccess {
   readonly projectWorld?: (events: readonly RulebookEvent[], actorId: string) => WorldJsonObject
   /** Full actor-authorized status for a shared status provider; authored state projections remain owned. */
   readonly projectKnownStatus?: (events: readonly RulebookEvent[], actorId: string) => WorldJsonObject
+  readonly drawRandom?: () => number
   readonly rollDice?: (expression: string) => DiceRoll
 }
 
@@ -1206,7 +1208,7 @@ export class GameplayRuntime {
               previous,
               random: () => {
                 if (!active) throw new Error('activity random capability has ended')
-                const value = Math.random()
+                const value = this.options.drawRandom?.() ?? Math.random()
                 randomValues.push(value)
                 return value
               },
@@ -2068,7 +2070,7 @@ export class GameplayRuntime {
         computation.actionId,
       )
     const result = native ? this.#call(native.module, 'activity.settle:' + binding.id, propose) : propose()
-    if ('rejected' in result) return this.#reject(result.rejected)
+    if ('rejected' in result) return settlementRefusal(this.#reject(result.rejected))
     main.push(result.event, ...result.observations)
   }
 

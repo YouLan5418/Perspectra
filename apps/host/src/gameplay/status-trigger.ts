@@ -1,15 +1,16 @@
 import type { AutonomyTrigger, StatusDefinition } from '@perspectra/sdk/contracts'
-import type { WorldVariableDefinition } from '@perspectra/world-pack/editor-fields'
+import type { InteractionVariable } from '../managed/interactions.ts'
 import { StatusState } from './status-state.ts'
 
 type Declaration = Pick<StatusDefinition, 'key' | 'type'> & Partial<Pick<StatusDefinition, 'schema'>>
 
 /** Match the schema materialized by the editor's managed status suffix, including enum choices. */
-export function managedStatusDeclaration(variable: WorldVariableDefinition) {
+export function managedStatusDeclaration(variable: InteractionVariable) {
   return {
     key: variable.key,
     type: variable.type,
-    alwaysKnown: variable.alwaysKnown !== false,
+    owner: variable.owner ?? ('public' as const),
+    alwaysKnown: variable.owner !== 'character' && variable.alwaysKnown !== false,
     ...(variable.locations ? { locations: variable.locations } : {}),
     ...(variable.bar === undefined ? {} : { bar: variable.bar }),
     ...(variable.playerTruth === undefined ? {} : { playerTruth: variable.playerTruth }),

@@ -29,13 +29,19 @@ try {
   const settingsIndex = args.indexOf('--plugins')
   let settings: readonly HostPluginSettings[] = []
   if (settingsIndex !== -1) {
-    const editor = args[0] === 'editor' && !!args[1]
+    const editor =
+      (args[0] === 'editor' && !!args[1]) ||
+      (args[0] === 'debug' && args[1] === 'serve') ||
+      args[0] === 'simulate' ||
+      args[0] === 'accept'
     if (
       (!editor && !['validate', 'compile', 'test'].includes(args[0] ?? '')) ||
       settingsIndex !== args.length - 2 ||
       !args[1]
     )
-      throw new TypeError('--plugins <settings.json> is a final option for validate, compile, test or editor')
+      throw new TypeError(
+        '--plugins <settings.json> is a final option for validate, compile, test, simulate, accept, debug serve or editor',
+      )
     const settingsFile = args[settingsIndex + 1]!
     args.splice(settingsIndex)
     settings = hostPluginSettings(JSON.parse(await readFile(settingsFile, 'utf8')))
@@ -131,6 +137,9 @@ try {
       result = { command: 'catalog.detail', ...describeAuthoringCapability(args[2]!) }
     else throw new TypeError(usage)
     process.stdout.write(JSON.stringify(result) + '\n')
+  } else if (args[0] === 'debug') {
+    const { runDebugCli } = await import('./debug.ts')
+    await runDebugCli(args.slice(1), settings)
   } else if (args[0] === 'editor') {
     const { runEditorCli } = await import('../editor/cli.ts')
     const result = await runEditorCli(args.slice(1), settings)
@@ -142,9 +151,12 @@ try {
   } else if (args[0] === 'accept') {
     if (!args[1] || !args[2] || (args.length > 3 && (args[3] !== '--only' || args.length === 4)))
       throw new TypeError('usage: worldpack accept <export-dir> <manifest.json> [--only <case-id> ...]')
+    const { withAuthoringPlugins } = await import('../authoring-installation.ts')
     const { runAcceptance, acceptanceDetail } = await import('../simulation/acceptance.ts')
     try {
-      const { report, exitCode } = await runAcceptance(args[1], args[2], args.slice(4))
+      const { report, exitCode } = await withAuthoringPlugins(settings, () =>
+        runAcceptance(args[1]!, args[2]!, args.slice(4)),
+      )
       process.stdout.write(JSON.stringify(report) + '\n')
       process.exitCode = exitCode
     } catch (error) {
@@ -153,16 +165,31 @@ try {
     }
   } else if (args[0] === 'simulate') {
     if (args.length !== 3) throw new TypeError('usage: worldpack simulate <source> <scenario.json>')
-    const { parseScenario, runScenario } = await import('../simulation/scenario.ts')
+    const { withAuthoringPlugins } = await import('../authoring-installation.ts')
+    const { runScenario } = await import('../simulation/scenario.ts')
+    const { decodeCase } = await import('../simulation/debug/case-file.ts')
+    const { simulateVersioned } = await import('../simulation/debug/batch.ts')
+    const { digest } = await import('../simulation/acceptance-identity.ts')
     const { acceptanceDetail } = await import('../simulation/acceptance.ts')
     let stage = 'invalid-scenario'
     try {
-      const scenario = parseScenario(JSON.parse(await readFile(args[2]!, 'utf8')))
+      const bytes = await readFile(args[2]!)
+      const parsed = decodeCase(bytes)
       stage = 'host-start-failed'
       const startupMs = process.uptime() * 1000
-      const result = await runScenario(args[1]!, scenario)
-      process.stdout.write(JSON.stringify({ ...result, timings: { startupMs, ...result.timings } }) + '\n')
-      if (!result.passed) process.exitCode = 2
+      if (parsed.mode === 'versioned') {
+        const report = await withAuthoringPlugins(settings, () =>
+          simulateVersioned(args[1]!, parsed.scenario, digest(bytes)),
+        )
+        process.stdout.write(JSON.stringify(report) + '\n')
+        if (report.status !== 'passed') process.exitCode = 2
+      } else {
+        const result = await withAuthoringPlugins(settings, () =>
+          runScenario(args[1]!, parsed.scenario as import('../simulation/scenario.ts').LensScenario),
+        )
+        process.stdout.write(JSON.stringify({ ...result, timings: { startupMs, ...result.timings } }) + '\n')
+        if (!result.passed) process.exitCode = 2
+      }
     } catch (error) {
       throw new TypeError(stage + ' ' + acceptanceDetail(error, stage))
     }

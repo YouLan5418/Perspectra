@@ -45,5 +45,7 @@ function options(text: string) {
       :value="variable.options?.join('，')"
       @input="options(($event.target as HTMLInputElement).value)"
   /></label>
-  <label>初值（必填）<ScalarField v-model="variable.initial" :definition="variable" /></label>
+  <label
+    >初值（必填）<ScalarField toggle-label="初值（必填）" v-model="variable.initial" :definition="variable"
+  /></label>
 </template>

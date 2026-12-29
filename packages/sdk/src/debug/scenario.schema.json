@@ -1,0 +1,2358 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:perspectra:scenario:v1",
+  "title": "Perspectra test case v1",
+  "description": "Test definition for creator-tests/<id>.json. Unversioned files keep their original syntax.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/legacy"
+    },
+    {
+      "$ref": "#/$defs/v1"
+    }
+  ],
+  "$defs": {
+    "stepId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+    },
+    "characterId": {
+      "type": "string",
+      "pattern": "^character:[a-zA-Z0-9_-]+$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "legacyStart": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "object",
+          "properties": {
+            "public": {
+              "type": "object"
+            },
+            "characters": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "scenes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "skipAutoStart": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "additionalProperties": false,
+      "description": "Legacy initialization adjustment on a temporary copy. scenes maps character IDs to scene IDs. Never a live state mutation."
+    },
+    "legacyPlan": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "abstain"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "say"
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "perform"
+            },
+            "move": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "kind",
+            "move"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "perform"
+            },
+            "interact": {
+              "type": "string",
+              "minLength": 1
+            },
+            "target": {
+              "type": "string",
+              "minLength": 1
+            },
+            "variant": {
+              "type": "string",
+              "minLength": 1
+            },
+            "arguments": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "kind",
+            "interact"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "perform"
+            },
+            "action": {
+              "type": "object",
+              "properties": {
+                "actionType": {
+                  "enum": [
+                    "move",
+                    "interact"
+                  ]
+                },
+                "parameters": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "actionType",
+                "parameters"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "kind",
+            "action"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "legacyExpect": {
+      "type": "object",
+      "properties": {
+        "started": {
+          "type": "string",
+          "minLength": 1
+        },
+        "notStarted": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "object"
+        },
+        "knows": {
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 1
+              }
+            ]
+          }
+        },
+        "doesNotKnow": {
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 1
+              }
+            ]
+          }
+        },
+        "resolution": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "enum": [
+                "accepted",
+                "rejected"
+              ]
+            },
+            "operation": {
+              "type": "string",
+              "minLength": 1
+            },
+            "code": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "additionalProperties": false
+        },
+        "offers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "operation": {
+                "type": "string",
+                "minLength": 1
+              },
+              "target": {
+                "type": "string",
+                "minLength": 1
+              },
+              "at": {
+                "enum": [
+                  "before",
+                  "after"
+                ]
+              },
+              "present": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "operation",
+              "at",
+              "present"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        },
+        "fault": {
+          "type": "object",
+          "properties": {
+            "pluginId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "operation": {
+              "type": "string",
+              "minLength": 1
+            },
+            "invalidResult": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "pluginId",
+            "operation",
+            "invalidResult"
+          ],
+          "additionalProperties": false
+        },
+        "error": {
+          "type": "string",
+          "minLength": 1
+        },
+        "panelsContain": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "panelsExclude": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "contextContains": {
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 1
+              }
+            ]
+          }
+        },
+        "contextExcludes": {
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 1
+              }
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "legacyStep": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/stepId"
+            },
+            "expect": {
+              "$ref": "#/$defs/legacyExpect"
+            },
+            "say": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "say"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/stepId"
+            },
+            "expect": {
+              "$ref": "#/$defs/legacyExpect"
+            },
+            "move": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "move"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/stepId"
+            },
+            "expect": {
+              "$ref": "#/$defs/legacyExpect"
+            },
+            "interact": {
+              "type": "string",
+              "minLength": 1
+            },
+            "target": {
+              "type": "string",
+              "minLength": 1
+            },
+            "variant": {
+              "type": "string",
+              "minLength": 1
+            },
+            "arguments": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "interact"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/stepId"
+            },
+            "expect": {
+              "$ref": "#/$defs/legacyExpect"
+            },
+            "activity": {
+              "type": "string",
+              "minLength": 1
+            },
+            "operation": {
+              "type": "string",
+              "minLength": 1
+            },
+            "parameters": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "activity",
+            "operation"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/stepId"
+            },
+            "expect": {
+              "$ref": "#/$defs/legacyExpect"
+            },
+            "wait": {
+              "const": true
+            }
+          },
+          "required": [
+            "wait"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/stepId"
+            },
+            "expect": {
+              "$ref": "#/$defs/legacyExpect"
+            },
+            "action": {
+              "type": "object",
+              "properties": {
+                "actionType": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "parameters": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "actionType",
+                "parameters"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "legacy": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "start": {
+          "$ref": "#/$defs/legacyStart"
+        },
+        "npcPlans": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/legacyPlan"
+            }
+          }
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/legacyStep"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "title",
+        "steps"
+      ],
+      "additionalProperties": false,
+      "description": "Unversioned input supported by the 6da826d1 parser. The runtime parser remains authoritative. Preserve legacy values on read."
+    },
+    "pack": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceSchemaVersion": {
+          "const": "worldpack-source/v5"
+        },
+        "packHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "exportDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "plugins": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "version": {
+                "type": "string",
+                "minLength": 1
+              },
+              "dataVersion": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "artifactDigest": {
+                "$ref": "#/$defs/sha256"
+              }
+            },
+            "required": [
+              "id",
+              "version",
+              "artifactDigest"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "engineDigest": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "sourceSchemaVersion",
+        "packHash",
+        "exportDigest",
+        "plugins"
+      ],
+      "additionalProperties": false,
+      "description": "Match the real playable export, not the authoring directory. List only additional externally resolved modules, in load order. Never install from this data."
+    },
+    "snapshot": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "producerEngineDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "prefixDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "format": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "id",
+        "digest",
+        "producerEngineDigest",
+        "prefixDigest",
+        "format"
+      ],
+      "additionalProperties": false,
+      "description": "Portable test checkpoint at a drained round. Its trusted local index resolves the id. Never a path, user save, authority or bearer credential."
+    },
+    "start": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/legacyStart"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "snapshot": {
+              "$ref": "#/$defs/snapshot"
+            }
+          },
+          "required": [
+            "snapshot"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "clock": {
+      "type": "object",
+      "properties": {
+        "epochUtc": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        },
+        "mode": {
+          "const": "virtual"
+        },
+        "tickMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "epochUtc",
+        "mode",
+        "tickMs"
+      ],
+      "additionalProperties": false,
+      "description": "Virtual scheduler policy; not a requested value for authoritative game time. A freeze does not advance either clock."
+    },
+    "determinism": {
+      "type": "object",
+      "properties": {
+        "clock": {
+          "$ref": "#/$defs/clock"
+        },
+        "seed": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16}$"
+        },
+        "generator": {
+          "const": "splitmix64/v1"
+        },
+        "profile": {
+          "enum": [
+            "strict",
+            "recorded"
+          ]
+        }
+      },
+      "required": [
+        "clock",
+        "seed",
+        "generator",
+        "profile"
+      ],
+      "additionalProperties": false
+    },
+    "budget": {
+      "type": "object",
+      "properties": {
+        "rounds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "frames": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "decisions": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "toolCalls": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "virtualMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "traceBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "branches": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "rounds",
+        "frames",
+        "decisions",
+        "toolCalls",
+        "virtualMs",
+        "traceBytes",
+        "branches"
+      ],
+      "additionalProperties": false,
+      "description": "Aggregate limits for a case, including all branches. May narrow but never enlarge native limits. No interruption inside a commit."
+    },
+    "point": {
+      "type": "object",
+      "properties": {
+        "actorId": {
+          "$ref": "#/$defs/characterId"
+        },
+        "activation": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "window": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "purpose": {
+          "const": "reflection",
+          "description": "Present only for an actual private reflection request. Its activations are numbered separately."
+        }
+      },
+      "required": [
+        "actorId",
+        "activation",
+        "window",
+        "attempt"
+      ],
+      "additionalProperties": false,
+      "description": "One-based within a branch and a step. Use dispatch order per actor, never wall-clock order, model callId or menu index."
+    },
+    "subject": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/point"
+        },
+        "call": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "at"
+      ],
+      "additionalProperties": false
+    },
+    "port": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "phase": {
+          "type": "string",
+          "minLength": 1
+        },
+        "port": {
+          "type": "string",
+          "minLength": 1
+        },
+        "openedAt": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+        },
+        "occurrence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "key",
+        "phase",
+        "port"
+      ],
+      "additionalProperties": false
+    },
+    "select": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "targetKind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fixed": {
+          "type": "object"
+        },
+        "activity": {
+          "$ref": "#/$defs/port"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "additionalProperties": false,
+      "description": "Version of the operation. Match static target and fixed business fields inside the actor's current candidate set. Stale or ambiguous is an explicit error."
+    },
+    "operation": {
+      "type": "object",
+      "properties": {
+        "interact": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1
+        },
+        "select": {
+          "$ref": "#/$defs/select"
+        },
+        "arguments": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "interact",
+        "select"
+      ],
+      "additionalProperties": false
+    },
+    "proposalCall": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "operation"
+            },
+            "interact": {
+              "type": "string",
+              "minLength": 1
+            },
+            "target": {
+              "type": "string",
+              "minLength": 1
+            },
+            "select": {
+              "$ref": "#/$defs/select"
+            },
+            "arguments": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "kind",
+            "interact",
+            "select"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "move"
+            },
+            "locationId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "kind",
+            "locationId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "query"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "arguments": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "arguments"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "tool"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "arguments": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "arguments"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "description": "Only real non-world tools may use kind=tool. Alias, actual choice, call ids and routing are late-bound by the prepared request. Do not put these in arguments."
+    },
+    "reply": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "protocol": {
+              "enum": [
+                "native_multi",
+                "batch_single"
+              ]
+            },
+            "calls": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/proposalCall"
+              },
+              "minItems": 1,
+              "maxItems": 16
+            }
+          },
+          "required": [
+            "protocol",
+            "calls"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocol": {
+              "const": "legacy_single"
+            },
+            "calls": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/proposalCall"
+              },
+              "minItems": 1,
+              "maxItems": 1
+            }
+          },
+          "required": [
+            "protocol",
+            "calls"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocol": {
+              "enum": [
+                "legacy_single",
+                "batch_single",
+                "native_multi",
+                "reflection"
+              ]
+            },
+            "abstain": {
+              "const": true
+            }
+          },
+          "required": [
+            "protocol",
+            "abstain"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocol": {
+              "const": "reflection"
+            },
+            "habit": {
+              "type": "object",
+              "properties": {
+                "habitId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 240
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "summary": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 240
+                },
+                "evidenceContains": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512,
+                  "description": "Unique excerpt from one observation in this actor's current request. Never an event sequence number."
+                },
+                "destination": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "trigger": {
+                  "type": "object",
+                  "minProperties": 1,
+                  "additionalProperties": true,
+                  "description": "Checked against the current reflection schema. An active test may propose a move only."
+                }
+              },
+              "required": [
+                "habitId",
+                "version",
+                "summary",
+                "evidenceContains",
+                "destination",
+                "trigger"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "protocol",
+            "habit"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "stub": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/point"
+        },
+        "reply": {
+          "$ref": "#/$defs/reply"
+        }
+      },
+      "required": [
+        "at",
+        "reply"
+      ],
+      "additionalProperties": false
+    },
+    "boundary": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "unit": {
+              "const": "frame"
+            },
+            "ordinal": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "unit",
+            "ordinal"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "unit": {
+              "const": "decision"
+            },
+            "at": {
+              "$ref": "#/$defs/point"
+            },
+            "edge": {
+              "enum": [
+                "before",
+                "after"
+              ]
+            }
+          },
+          "required": [
+            "unit",
+            "at",
+            "edge"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "unit": {
+              "const": "round"
+            }
+          },
+          "required": [
+            "unit"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "description": "Requested observation(s) inside the step. Does not truncate, reorder or replace the underlying complete round."
+    },
+    "state": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "scope": {
+              "const": "world"
+            },
+            "key": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,40}$"
+            }
+          },
+          "required": [
+            "scope",
+            "key"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "scope": {
+              "const": "character"
+            },
+            "key": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,40}$"
+            },
+            "holderId": {
+              "type": "string",
+              "pattern": "^character:[a-zA-Z0-9_-]+$"
+            }
+          },
+          "required": [
+            "scope",
+            "key",
+            "holderId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "scope": {
+              "const": "activity"
+            },
+            "activity": {
+              "type": "string",
+              "minLength": 1
+            },
+            "area": {
+              "enum": [
+                "shared",
+                "internal"
+              ]
+            },
+            "key": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,40}$"
+            },
+            "openedAt": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+            },
+            "occurrence": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "scope",
+            "activity",
+            "area",
+            "key",
+            "openedAt"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "scope": {
+              "const": "activity"
+            },
+            "activity": {
+              "type": "string",
+              "minLength": 1
+            },
+            "area": {
+              "const": "private"
+            },
+            "key": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,40}$"
+            },
+            "holderId": {
+              "type": "string",
+              "pattern": "^character:[a-zA-Z0-9_-]+$"
+            },
+            "openedAt": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+            },
+            "occurrence": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "scope",
+            "activity",
+            "area",
+            "key",
+            "holderId",
+            "openedAt"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "description": "A test read address, using the SDK StateKey plus its holder and stable instance selector. Neither an SDK StateReference nor a new status definition. Unreadable areas stay unavailable."
+    },
+    "inspectAt": {
+      "oneOf": [
+        {
+          "enum": [
+            "before",
+            "after"
+          ]
+        },
+        {
+          "$ref": "#/$defs/boundary"
+        }
+      ]
+    },
+    "expectedFailure": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "failure"
+        },
+        "layer": {
+          "enum": [
+            "selection",
+            "tool-protocol",
+            "proposal",
+            "adjudication",
+            "settlement",
+            "plugin",
+            "budget",
+            "checkpoint"
+          ]
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "subject": {
+          "$ref": "#/$defs/subject"
+        },
+        "effect": {
+          "enum": [
+            "no-frame",
+            "no-business-change",
+            "prefix-only",
+            "recorded-rejection"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "layer",
+        "code",
+        "effect"
+      ],
+      "additionalProperties": false,
+      "description": "A negative must match its exact layer, code and permitted committed prefix. Crashes, missing evidence and mismatches are never success.",
+      "x-runnerEffects": {
+        "player": {
+          "adjudication": [
+            "recorded-rejection",
+            "no-frame",
+            "no-business-change"
+          ],
+          "settlement": [
+            "no-frame",
+            "no-business-change"
+          ],
+          "selection": [
+            "no-frame",
+            "no-business-change"
+          ],
+          "proposal": [
+            "no-frame",
+            "no-business-change"
+          ]
+        },
+        "stub": {
+          "tool-protocol": [
+            "no-business-change",
+            "no-frame"
+          ],
+          "adjudication": [
+            "recorded-rejection"
+          ]
+        }
+      }
+    },
+    "evidence": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/expectedFailure"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "state"
+            },
+            "ref": {
+              "$ref": "#/$defs/state"
+            },
+            "at": {
+              "$ref": "#/$defs/inspectAt"
+            },
+            "as": {
+              "oneOf": [
+                {
+                  "const": "truth"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^character:[a-zA-Z0-9_-]+$"
+                }
+              ]
+            },
+            "equals": {}
+          },
+          "required": [
+            "kind",
+            "ref",
+            "at",
+            "as",
+            "equals"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "received"
+            },
+            "actorId": {
+              "type": "string",
+              "pattern": "^character:[a-zA-Z0-9_-]+$"
+            },
+            "source": {
+              "enum": [
+                "authorized",
+                "observation",
+                "player-ui",
+                "message"
+              ]
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1
+            },
+            "present": {
+              "type": "boolean"
+            },
+            "at": {
+              "$ref": "#/$defs/inspectAt"
+            }
+          },
+          "required": [
+            "kind",
+            "actorId",
+            "source",
+            "text",
+            "present",
+            "at"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "request"
+            },
+            "at": {
+              "$ref": "#/$defs/point"
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1
+            },
+            "present": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "at",
+            "text",
+            "present"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "knowledge"
+            },
+            "at": {
+              "$ref": "#/$defs/point"
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "present": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "at",
+            "documentId",
+            "present"
+          ],
+          "additionalProperties": false,
+          "description": "Delivery of this document in the actual actor request's structured knowledge entries. Ordinary dialogue is not evidence. Missing, ambiguous or unrecognized context is insufficient, even when present is false."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "rule"
+            },
+            "actorId": {
+              "type": "string",
+              "pattern": "^character:[a-zA-Z0-9_-]+$"
+            },
+            "operation": {
+              "type": "string",
+              "minLength": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "status": {
+              "enum": [
+                "accepted",
+                "rejected"
+              ]
+            },
+            "code": {
+              "type": "string",
+              "minLength": 1
+            },
+            "subject": {
+              "$ref": "#/$defs/subject"
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "kind",
+            "actorId",
+            "operation",
+            "version",
+            "status",
+            "count"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "event"
+            },
+            "type": {
+              "type": "string",
+              "minLength": 1
+            },
+            "actorId": {
+              "type": "string",
+              "pattern": "^character:[a-zA-Z0-9_-]+$"
+            },
+            "operation": {
+              "type": "string",
+              "minLength": 1
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "at": {
+              "$ref": "#/$defs/boundary"
+            },
+            "match": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "count"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "call"
+            },
+            "subject": {
+              "$ref": "#/$defs/subject"
+            },
+            "status": {
+              "enum": [
+                "accepted",
+                "rejected",
+                "skipped",
+                "invalid",
+                "cancelled"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1
+            },
+            "result": {}
+          },
+          "required": [
+            "kind",
+            "subject",
+            "status"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "frames"
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "kind",
+            "count"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "atomic"
+            },
+            "operation": {
+              "type": "string",
+              "minLength": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "actorId": {
+              "type": "string",
+              "pattern": "^character:[a-zA-Z0-9_-]+$"
+            },
+            "events": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "count": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "type",
+                  "count"
+                ],
+                "additionalProperties": false
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "kind",
+            "operation",
+            "version",
+            "actorId",
+            "events"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "tree"
+            },
+            "actorId": {
+              "type": "string",
+              "pattern": "^character:[a-zA-Z0-9_-]+$"
+            },
+            "branch": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "outcome": {
+              "enum": [
+                "skip",
+                "accepted",
+                "rejected",
+                "model",
+                "abstain"
+              ]
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "kind",
+            "actorId",
+            "branch",
+            "outcome",
+            "count"
+          ],
+          "additionalProperties": false,
+          "description": "Exact visit count for this actor, zero-based branch and outcome in this step's recorded tree entries. The fallback uses the number of branches as its index. Assert actual visits only. Check committed effects independently.",
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "outcome": {
+                    "enum": [
+                      "model",
+                      "abstain"
+                    ]
+                  }
+                },
+                "required": [
+                  "outcome"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "branch": {
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "expect": {
+      "type": "object",
+      "properties": {
+        "started": {
+          "type": "string",
+          "minLength": 1
+        },
+        "notStarted": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "object"
+        },
+        "knows": {
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 1
+              }
+            ]
+          }
+        },
+        "doesNotKnow": {
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 1
+              }
+            ]
+          }
+        },
+        "resolution": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "enum": [
+                "accepted",
+                "rejected"
+              ]
+            },
+            "operation": {
+              "type": "string",
+              "minLength": 1
+            },
+            "code": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "additionalProperties": false
+        },
+        "offers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "operation": {
+                "type": "string",
+                "minLength": 1
+              },
+              "target": {
+                "type": "string",
+                "minLength": 1
+              },
+              "at": {
+                "enum": [
+                  "before",
+                  "after"
+                ]
+              },
+              "present": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "operation",
+              "at",
+              "present"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        },
+        "fault": {
+          "type": "object",
+          "properties": {
+            "pluginId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "operation": {
+              "type": "string",
+              "minLength": 1
+            },
+            "invalidResult": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "pluginId",
+            "operation",
+            "invalidResult"
+          ],
+          "additionalProperties": false
+        },
+        "error": {
+          "type": "string",
+          "minLength": 1
+        },
+        "panelsContain": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "panelsExclude": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "contextContains": {
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 1
+              }
+            ]
+          }
+        },
+        "contextExcludes": {
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 1
+              }
+            ]
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidence"
+          },
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "stepBase": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "intent": {
+          "enum": [
+            "normal",
+            "negative"
+          ],
+          "description": "Negative authoring allows invalid business values for an explicitly asserted failure. It never grants access, fabricates candidates or weakens the engine."
+        },
+        "decisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/stub"
+          },
+          "minItems": 1
+        },
+        "stops": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/boundary"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "step": {
+      "type": "object",
+      "allOf": [
+        {
+          "$ref": "#/$defs/stepBase"
+        },
+        {
+          "oneOf": [
+            {
+              "properties": {
+                "say": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "say"
+              ]
+            },
+            {
+              "properties": {
+                "move": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "move"
+              ]
+            },
+            {
+              "properties": {
+                "interact": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "target": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "select": {
+                  "$ref": "#/$defs/select"
+                },
+                "arguments": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "interact",
+                "select"
+              ]
+            },
+            {
+              "properties": {
+                "activity": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "operation": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "parameters": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "activity",
+                "operation"
+              ]
+            },
+            {
+              "properties": {
+                "wait": {
+                  "const": true
+                }
+              },
+              "required": [
+                "wait"
+              ]
+            }
+          ]
+        },
+        {
+          "if": {
+            "properties": {
+              "intent": {
+                "const": "negative"
+              }
+            },
+            "required": [
+              "intent"
+            ]
+          },
+          "then": {
+            "properties": {
+              "expect": {
+                "type": "object",
+                "properties": {
+                  "evidence": {
+                    "type": "array",
+                    "contains": {
+                      "$ref": "#/$defs/expectedFailure"
+                    }
+                  }
+                },
+                "required": [
+                  "evidence"
+                ]
+              }
+            },
+            "required": [
+              "expect"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "expect": {
+                "type": "object",
+                "properties": {
+                  "evidence": {
+                    "type": "array",
+                    "contains": {
+                      "$ref": "#/$defs/expectedFailure"
+                    }
+                  }
+                },
+                "required": [
+                  "evidence"
+                ]
+              }
+            },
+            "required": [
+              "expect"
+            ]
+          },
+          "then": {
+            "properties": {
+              "intent": {
+                "const": "negative"
+              }
+            },
+            "required": [
+              "intent"
+            ]
+          }
+        }
+      ],
+      "unevaluatedProperties": false,
+      "description": "v1 reuses the portable v0 step forms; raw action and variant remain legacy-only. IDs must be unique on a route. Normal suite execution always finishes at the round boundary."
+    },
+    "fork": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+        },
+        "after": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/step"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "id",
+        "after",
+        "steps"
+      ],
+      "additionalProperties": false,
+      "description": "Flat branch from a drained main-line step. Reuse the committed prefix, never replay an already applied input as a new write."
+    },
+    "extensions": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]*[.][a-z0-9.-]+$"
+      },
+      "additionalProperties": true,
+      "description": "Namespaced nonsemantic presentation annotations. Preserve values, never interpret them as business rules."
+    },
+    "v1": {
+      "type": "object",
+      "properties": {
+        "$schema": {
+          "const": "urn:perspectra:scenario:v1"
+        },
+        "schemaVersion": {
+          "const": "perspectra/scenario/v1"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pack": {
+          "$ref": "#/$defs/pack"
+        },
+        "start": {
+          "$ref": "#/$defs/start"
+        },
+        "determinism": {
+          "$ref": "#/$defs/determinism"
+        },
+        "budget": {
+          "$ref": "#/$defs/budget"
+        },
+        "unmatched": {
+          "enum": [
+            "fail",
+            "abstain"
+          ]
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/step"
+          },
+          "minItems": 1
+        },
+        "branches": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fork"
+          },
+          "minItems": 1
+        },
+        "extensions": {
+          "$ref": "#/$defs/extensions"
+        },
+        "mind": {
+          "enum": [
+            "reflect",
+            "move-habits"
+          ],
+          "description": "Opt into isolated real reflection windows. Only move-habits enables the test Host's move-only automatic habit policy. No grants in production."
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "title",
+        "pack",
+        "start",
+        "determinism",
+        "budget",
+        "unmatched",
+        "steps"
+      ],
+      "additionalProperties": false
+    },
+    "writableInput": {
+      "type": "object",
+      "oneOf": [
+        {
+          "properties": {
+            "say": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "say"
+          ]
+        },
+        {
+          "properties": {
+            "move": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "move"
+          ]
+        },
+        {
+          "properties": {
+            "interact": {
+              "type": "string",
+              "minLength": 1
+            },
+            "target": {
+              "type": "string",
+              "minLength": 1
+            },
+            "select": {
+              "$ref": "#/$defs/select"
+            },
+            "arguments": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "interact",
+            "select"
+          ]
+        },
+        {
+          "properties": {
+            "activity": {
+              "type": "string",
+              "minLength": 1
+            },
+            "operation": {
+              "type": "string",
+              "minLength": 1
+            },
+            "parameters": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "activity",
+            "operation"
+          ]
+        },
+        {
+          "properties": {
+            "wait": {
+              "const": true
+            }
+          },
+          "required": [
+            "wait"
+          ]
+        }
+      ],
+      "unevaluatedProperties": false,
+      "description": "Player request before assertion or test metadata, matched against the current visible options."
+    }
+  }
+}

@@ -5,6 +5,7 @@ import type { EditorProject } from '../../../host/src/editor/project.ts'
 import ConditionBuilder from './ConditionBuilder.vue'
 
 const props = defineProps<{ graph: EditorGraphV2; project: EditorProject }>()
+const emit = defineEmits<{ automatic: [] }>()
 const independent = computed({
   get: () => !!props.graph.canStart,
   set(enabled: boolean) {
@@ -36,6 +37,13 @@ const sceneNotice = message('sceneNotice')
         :disabled="!!graph.handoffOnly && !independent"
     /></label>
     <small v-if="graph.handoffOnly">请先取消「仅由接力开始」，再设置独立资格。</small>
+    <template v-if="!graph.handoffOnly">
+      <small>独立启动资格只看玩家所在地点、在场角色和持有物，不能读取世界变量。</small>
+      <small
+        >要按世界变量限制选择，请设置阶段选项的条件。要让手动进入沿用自动条件，请关闭独立资格并启用自动开始。</small
+      >
+      <button type="button" @click="emit('automatic')">查看自动开始条件</button>
+    </template>
     <template v-if="graph.canStart">
       <ConditionBuilder v-model="graph.canStart" :project="project" :variables="[]" context="canStart" />
       <small>满足资格时可手动开始。自动开始还需满足自动条件和次数限制。</small>

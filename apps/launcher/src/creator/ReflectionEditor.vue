@@ -2,11 +2,13 @@
 import { computed, onMounted, ref, shallowRef, type Ref } from 'vue'
 import type { reflectionBook, ReflectionDraft, TriggerDraft } from '../../../host/src/editor/reflection.ts'
 import type { ConfigField, ConfigRecords } from '@perspectra/world-pack/editor-config'
+import { triggerIndex } from './role-config.ts'
 import { newField } from './config-form.ts'
 import { editorRequest } from './editor-api.ts'
 import ConfigFieldEditor from './ConfigFieldEditor.vue'
 
 const props = defineProps<{ initialId?: string | undefined }>()
+const emit = defineEmits<{ frames: []; jump: [target: 'actor-tree', id?: string] }>()
 type Book = Awaited<ReturnType<typeof reflectionBook>>
 const names = {
   beat: '剧情节拍',
@@ -26,6 +28,11 @@ const book = shallowRef<Book>()
 // Keep nested edits reactive without recursively expanding the JSON type of a status target.
 const draft: Ref<ReflectionDraft> = ref({ triggers: [] })
 const index = ref(0)
+const actor = computed(() => book.value?.actors.find(a => a.id === props.initialId))
+function audience(r: TriggerDraft) {
+  if (!Array.isArray(r.actors)) return r.actors === 'present' ? '在场角色' : '目击角色'
+  return r.actors.map(id => book.value?.actors.find(a => a.id === id)?.name ?? id).join('、') || '待选角色'
+}
 const error = ref(''),
   notice = ref(''),
   busy = ref(false)
@@ -46,7 +53,7 @@ const targetSchema = computed<ConfigField>(() => {
 function load(data: Book) {
   book.value = data
   draft.value = JSON.parse(JSON.stringify(data.config))
-  if (!row.value) index.value = 0
+  if (!row.value) index.value = actor.value ? -1 : 0
 }
 async function run(fn: () => Promise<void>) {
   if (busy.value) return
@@ -60,7 +67,10 @@ async function run(fn: () => Promise<void>) {
     busy.value = false
   }
 }
-const read = async () => load(await editorRequest<Book>('reflection'))
+async function read() {
+  load(await editorRequest<Book>('reflection'))
+  index.value = triggerIndex(draft.value.triggers, props.initialId)
+}
 async function save() {
   if (!book.value || !dirty.value) return
   load(await editorRequest<Book>('reflection-save', { base: book.value.base, config: draft.value }))
@@ -68,11 +78,11 @@ async function save() {
 }
 function add() {
   index.value = draft.value.triggers.length
-  draft.value.triggers.push({ kind: 'conversation' })
+  draft.value.triggers.push({ kind: 'conversation', ...(actor.value ? { actors: [actor.value.id] } : {}) })
 }
 function remove() {
   draft.value.triggers.splice(index.value, 1)
-  index.value = Math.max(0, index.value - 1)
+  index.value = actor.value ? -1 : Math.max(0, index.value - 1)
 }
 function changeKind(kind: TriggerDraft['kind']) {
   const actors = row.value?.actors
@@ -103,19 +113,30 @@ defineExpose({
     await save()
   },
 })
-onMounted(() =>
-  run(async () => {
-    index.value = Number(props.initialId ?? 0)
-    await read()
-  }),
-)
+onMounted(() => run(read))
 </script>
 <template>
   <section class="reflection">
-    <h2>角色反思</h2>
-    <p>触发器只提供反思机会。角色依据自己的新证据决定是否更新认知，名单不会授予额外信息或自动行动权限。</p>
+    <h2>反思与习惯</h2>
+    <p>触发器决定角色何时有机会反思。角色只能依据自己收到的新观察学习习惯。选进名单不会额外透露信息或授权行动。</p>
+    <details>
+      <summary>如何测试角色学会习惯并自动移动？</summary>
+      <ol>
+        <li>例如添加「对话累计」，指定角色，把最少观察条数设为 2。</li>
+        <li>
+          打开世界帧调试器，先在「新录制的反思与习惯」选「开启反思 · 允许习惯移动」，再新建录制。授权只对这次测试有效。
+        </li>
+        <li>让角色听到两次不同的现场对白。出现反思窗口后选本人观察，填写摘要和可达目的地，提交习惯提议。</li>
+        <li>
+          让玩家移到另一地点，给角色留出空闲回合。启用状态脚本且没有进行中的活动时，也可选「静观一回合」。被叫住的角色会优先回应。
+        </li>
+        <li>回看世界帧，分别检查「已学会自动习惯」和「习惯已执行」。可从实测生成用例，加入这两条断言再回放。</li>
+      </ol>
+      <p>要预先安排醒来后优先尝试的动作，请使用行为树。强流程活动的阶段与结算在活动画布配置。</p>
+      <button :disabled="busy" @click="emit('jump', 'actor-tree', actor?.id)">配置角色行为树</button>
+    </details>
     <p v-if="error" role="alert">{{ error }}</p>
-    <p v-if="notice" role="status">{{ notice }}</p>
+    <p v-if="notice && !dirty" role="status">{{ notice }}</p>
     <p v-if="book?.warning">{{ book.warning }}</p>
     <p v-if="book?.unlisted" role="alert">发现未登记的 cognition-reflection.json，请先核对源清单。</p>
     <fieldset v-if="book" :disabled="busy || book.unlisted">
@@ -134,16 +155,22 @@ onMounted(() =>
           恢复默认 4 次
         </button>
       </div>
+      <p v-if="actor">
+        当前角色为{{ actor.name }} · {{ actor.id }}。新增触发器会预选此角色，已有的目击和在场规则仍可能适用。
+      </p>
       <div>
         <label v-if="draft.triggers.length"
           >反思触发器
           <select v-model.number="index" aria-label="反思触发器">
+            <option v-if="index === -1" disabled :value="-1">选择已有触发器</option>
             <option v-for="(r, i) in draft.triggers" :key="i" :value="i">
-              {{ i + 1 }} · {{ names[r.kind] }} {{ r.key }}
+              {{ i + 1 }} · {{ names[r.kind] }} {{ r.key }} · {{ audience(r) }}
             </option>
           </select>
         </label>
-        <button :disabled="draft.triggers.length >= 64" @click="add">添加触发器</button>
+        <button :disabled="draft.triggers.length >= 64" @click="add">
+          {{ actor ? '为' + actor.name + '添加触发器' : '添加触发器' }}
+        </button>
         <button v-if="row" @click="remove">移除当前触发器</button>
       </div>
       <template v-if="row">
@@ -247,6 +274,9 @@ onMounted(() =>
       <div>
         <button :disabled="!dirty" @click="run(save)">保存反思配置</button>
         <button v-if="dirty" @click="run(read)">放弃修改并重新载入</button>
+        <button v-if="draft.triggers.length" @click="emit('frames')">
+          {{ dirty ? '保存并打开世界帧调试器' : '打开世界帧调试器' }}
+        </button>
       </div>
     </fieldset>
   </section>
@@ -255,6 +285,19 @@ onMounted(() =>
 .reflection {
   padding: 1rem;
   max-width: 48rem;
+  display: grid;
+  gap: 0.65rem;
+}
+summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+ol {
+  list-style: decimal;
+  padding-left: 1.5rem;
+}
+details > :not(summary) {
+  margin-top: 0.45rem;
 }
 fieldset {
   display: grid;
@@ -265,6 +308,7 @@ fieldset {
 }
 fieldset > div,
 label {
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: 0.55rem;

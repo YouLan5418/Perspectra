@@ -26,13 +26,13 @@ import { actionText, WAIT_ACTION, type HostAction, type HostState } from '../run
 import type { ActivityRequest } from '@perspectra/sdk/contracts'
 import type { AutoStartEvaluation } from '@perspectra/sdk/contracts'
 import { StatusState, committedStatusTruth } from '../gameplay/status-state.ts'
-import { assembleRoleplay, type WorldComposition } from '../official-bundle.ts'
+import { assembleRoleplay, withScheduleTime, type WorldComposition } from '../official-bundle.ts'
 import { WorldHostRuntime } from '../runtime/world-runtime.ts'
 import { loadPackContent } from '../runtime/pack-content.ts'
 import { loadAuthoringGameplay } from '../authoring-installation.ts'
 import type { HostPlugins } from '../host-plugins.ts'
 import { committedAction } from '../runtime/creator-history.ts'
-import { ScriptedModel } from '@perspectra/providers/scripted-model'
+import { ScriptedModel, type ScriptedPeer, type ScriptedDispatch } from '@perspectra/providers/scripted-model'
 import { activityScriptPath } from '../runtime/activity-source.ts'
 
 /** Another opening for the pack, written into a temporary copy before the runtime starts. */
@@ -543,7 +543,18 @@ export class LensSimulation {
     )
   }
 
-  static async open(packPath: string, start: LensStart = {}, override?: WorldComposition): Promise<LensSimulation> {
+  static async open(
+    packPath: string,
+    start: LensStart = {},
+    override?: WorldComposition,
+    debug?: {
+      dispatch: ScriptedPeer
+      timeout(ms: number, lifetime: AbortSignal): AbortSignal
+      restore?: (data: string) => Promise<void>
+      experiment: import('../runtime/world-runtime.ts').ExperimentSource
+      modes: ReadonlyMap<string, ScriptedDispatch['protocol']>
+    },
+  ): Promise<LensSimulation> {
     const opened = performance.now()
     const source = resolve(packPath)
     sweepStaleLensCopies()
@@ -574,16 +585,72 @@ export class LensSimulation {
       content?.close()
       rewriteCopy(copy, pack, start, generated)
       const scripted = new ScriptedModel()
+      const prefixes = new WeakMap<AbortSignal, number>()
+      let active: LensSimulation | undefined
+      const peer: ScriptedPeer | undefined = debug
+        ? async window => {
+            const prefix = prefixes.get(window.activation)
+            if (prefix !== undefined) window = { ...window, asOfWorldSeq: prefix }
+            if (active) active.#asked.add(window.actorId)
+            scripted.inputs.push({ characterId: window.actorId, input: { messages: structuredClone(window.messages) } })
+            const response = await debug.dispatch(window)
+            return { ...response, receiptNow: () => debug.experiment.now() }
+          }
+        : undefined
+      const channel = composition.modelChannel
+      const decision = scripted.models.default.decision
+      // Give only the official scheduler this instance-local fairness history. Cloning
+      // the rows on open keeps a restored world independent from the original.
+      const opportunities = new Map(debug?.experiment.resume?.opportunities ?? [])
       const initialized = performance.now()
       const { llm: _llm, ...mechanisms } = composition.mechanisms
+      await debug?.restore?.(join(root, 'data'))
       runtime = await WorldHostRuntime.create({
+        ...(debug
+          ? {
+              experiment: {
+                ...debug.experiment,
+                opportunities,
+                preparedPrefix: (activation: AbortSignal, seq: number) => {
+                  prefixes.set(activation, seq)
+                },
+              },
+            }
+          : {}),
+        ...(debug?.experiment.habitMoves ? { habitExecution: {} } : {}),
         packPath: copy,
         dataDirectory: join(root, 'data'),
-        models: scripted.models,
+        models: debug
+          ? {
+              default: { ...scripted.models.default, decision: { ...decision, toolProtocolMode: 'native_multi' } },
+              characters: Object.fromEntries(
+                [...debug.modes].map(([id, toolProtocolMode]) => [
+                  id,
+                  { ...scripted.models.default, decision: { ...decision, toolProtocolMode } },
+                ]),
+              ),
+            }
+          : scripted.models,
         timeoutMs: 10_000,
         composition: skippingGeneratedAutoStart(
           openingComposition(
-            { ...composition, mechanisms: { ...mechanisms, llmTransport: scripted.provider } },
+            {
+              ...composition,
+              ...(peer && channel ? { modelChannel: opts => channel({ ...opts, scriptedPeer: peer }) } : {}),
+              mechanisms: {
+                ...mechanisms,
+                llmTransport: scripted.provider,
+                ...(debug
+                  ? {
+                      scheduler: withScheduleTime(mechanisms.scheduler, {
+                        random: () => debug.experiment.random('scheduler'),
+                        timeout: debug.timeout,
+                        opportunities,
+                      }),
+                    }
+                  : {}),
+              },
+            },
             pack,
             start,
           ),
@@ -593,7 +660,15 @@ export class LensSimulation {
       const titles = new Map(
         ((await runtime.state()).activities ?? []).map(a => [String(a.activityKey), String(a.title)] as const),
       )
-      const simulation = new LensSimulation(structuredClone(start), root, runtime, scripted, pack, titles, plugins)
+      const simulation = (active = new LensSimulation(
+        structuredClone(start),
+        root,
+        runtime,
+        scripted,
+        pack,
+        titles,
+        plugins,
+      ))
       simulation.timings = {
         setupMs: compileStarted - opened,
         compileMs: initialized - compileStarted,
@@ -671,7 +746,7 @@ export class LensSimulation {
     )
   }
 
-  async step(step: LensStep): Promise<LensStepTrace> {
+  async step(step: LensStep, onError?: (error: unknown) => void): Promise<LensStepTrace> {
     const started = performance.now()
     const inputOffset = this.#scripted.inputs.length
     const index = this.#steps++
@@ -690,8 +765,10 @@ export class LensSimulation {
         await this.#runtime.activityAction({ ...step.request, requestId: randomUUID() })
       // The player's 静观 button: a round without input, which records its round like any other.
       else await this.#runtime.perform(WAIT_ACTION)
+      if (this.#runtime.experiment) await this.#runtime.experiment.drain()
     } catch (cause) {
       error = message(cause)
+      onError?.(cause)
       if (cause instanceof PluginFaultError)
         fault = { pluginId: cause.pluginId, operation: cause.operation, invalidResult: cause.invalidResult }
     }
@@ -749,6 +826,20 @@ export class LensSimulation {
     return this.#closing
   }
 
+  /** Derive a bounded view at the committed prefix, without opening a second world or a second model channel. */
+  authorizedAt(store: WorldStore, events: readonly StoredWorldEvent[], after: number, through: number) {
+    const builder = new CharacterViewBuilder(store)
+    const cut = events.slice(0, through)
+    return [this.#playerId, ...this.#npcIds].map(actorId => {
+      const rows = builder
+        .rebuildFromEvents(this.#runtime.address, actorId as CharacterId, through, cut)
+        .observations.filter(r => r.sourceSeq > after)
+        .sort((a, b) => a.sourceSeq - b.sourceSeq)
+      const records = rows.map(row => object(row.value).content)
+      return { actorId, records, lines: records.map(row => this.#observationText(row)) }
+    })
+  }
+
   /** Per character, player included, the observations her authorized view holds, as readable text. `after`
    * keeps only those that came from events after that seq. The same view the runtime builds for her model. */
   perceived(after = -1): Record<string, string[]> {
@@ -757,17 +848,7 @@ export class LensSimulation {
       const address = this.#runtime.address
       const head = store.head(address).headSeq
       const events = store.readEvents(address)
-      const builder = new CharacterViewBuilder(store)
-      return Object.fromEntries(
-        [this.#playerId, ...this.#npcIds].map(characterId => [
-          characterId,
-          builder
-            .rebuildFromEvents(address, characterId as CharacterId, head, events)
-            .observations.filter(record => record.sourceSeq > after)
-            .sort((left, right) => left.sourceSeq - right.sourceSeq)
-            .map(record => this.#observationText(object(record.value).content)),
-        ]),
-      )
+      return Object.fromEntries(this.authorizedAt(store, events, after, head).map(row => [row.actorId, row.lines]))
     } finally {
       store.close()
     }

@@ -1,11 +1,18 @@
 <script setup lang="ts">
 import type { EditorVariable, Scalar } from '@perspectra/world-pack/editor-fields'
-defineProps<{ definition: Pick<EditorVariable, 'type' | 'options'>; modelValue: Scalar }>()
+import BooleanValue from './BooleanValue.vue'
+defineProps<{ toggleLabel?: string; definition: Pick<EditorVariable, 'type' | 'options'>; modelValue: Scalar }>()
 const emit = defineEmits<{ 'update:modelValue': [value: Scalar] }>()
 </script>
 <template>
+  <BooleanValue
+    v-if="toggleLabel && definition.type === 'boolean'"
+    :label="toggleLabel"
+    :model-value="modelValue"
+    @update:model-value="v => emit('update:modelValue', v)"
+  />
   <select
-    v-if="definition.type === 'boolean'"
+    v-else-if="definition.type === 'boolean'"
     :value="String(modelValue)"
     @change="emit('update:modelValue', ($event.target as HTMLSelectElement).value === 'true')"
   >

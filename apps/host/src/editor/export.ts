@@ -74,7 +74,7 @@ function copyEntry(source: string, target: string, name: string): void {
     copyFileSync(from, to)
   } else throw new TypeError('资源不是普通文件：' + name)
 }
-export async function buildSource(
+export function materializeSource(
   root: string,
   target: string,
   snapshot = readProject(root),
@@ -215,6 +215,17 @@ export async function buildSource(
       : JSON.stringify(raw, null, 2) + '\n',
   )
   prepare?.(target)
+  return snapshot
+}
+
+export async function buildSource(
+  root: string,
+  target: string,
+  project?: ReturnType<typeof readProject>,
+  prepare?: (stage: string) => void,
+  overrides?: Parameters<typeof materializeSource>[4],
+) {
+  const snapshot = materializeSource(root, target, project, prepare, overrides)
   // Check the exact generated declarations, including changes made by a staged save. Handwritten
   // and plugin schemas are checked against their real provider at assembly, without guessing defaults.
   if (manifest(target).plugins?.['official-autonomy'])
@@ -233,6 +244,24 @@ export async function buildSource(
     await validateExportedOperations(target)
   return notice
 }
+/** The exact publication tree. The debugger and delivery hash these bytes, including reusable layout sidecars. */
+export async function buildPublication(root: string, stage: string) {
+  const snapshot = readProject(root)
+  const notice = await buildSource(root, stage, snapshot)
+  const flow = join(root, 'creator-flow.json')
+  if (lstatSync(flow, { throwIfNoEntry: false })?.isFile()) copyFileSync(flow, join(stage, 'creator-flow.json'))
+  for (const graph of snapshot.graphs) {
+    if (!graph.layout?.length) continue
+    mkdirSync(packPath(stage, layoutFolder), { recursive: true })
+    writeFileSync(
+      packPath(stage, layoutFolder + '/' + graph.key + '.json'),
+      JSON.stringify(graph.layout, null, 2) + '\n',
+    )
+  }
+
+  return notice
+}
+
 export async function exportProject(source: string, destination?: string) {
   const root = realpathSync(source),
     target = resolve(destination ?? join(dirname(root), basename(root) + '-export-' + randomUUID()))
@@ -241,18 +270,7 @@ export async function exportProject(source: string, destination?: string) {
     throw new TypeError('请选择源包以外尚不存在的新目录')
   const stage = mkdtempSync(join(parent, '.perspectra-export-'))
   try {
-    const snapshot = readProject(root)
-    await buildSource(root, stage, snapshot)
-    const flow = join(root, 'creator-flow.json')
-    if (lstatSync(flow, { throwIfNoEntry: false })?.isFile()) copyFileSync(flow, join(stage, 'creator-flow.json'))
-    for (const graph of snapshot.graphs) {
-      if (!graph.layout?.length) continue
-      mkdirSync(packPath(stage, layoutFolder), { recursive: true })
-      writeFileSync(
-        packPath(stage, layoutFolder + '/' + graph.key + '.json'),
-        JSON.stringify(graph.layout, null, 2) + '\n',
-      )
-    }
+    await buildPublication(root, stage)
     if (existsSync(target)) throw new TypeError('导出目标已存在')
     renameSync(stage, target)
     return { directory: target }

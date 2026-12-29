@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { WorldRecord } from '@perspectra/world-pack/editor-fields'
 import {
   assertionTarget,
+  authoringShortcuts,
   describeAssertion,
   copyBasicFields,
   linkedRecords,
@@ -145,4 +146,25 @@ it('keeps record undo and redo separate per object and clears only the edited br
   expect(recordHistory(history, undefined)).toEqual(history)
   expect(recordHistory(history, { ...inverse, values: {} })).toEqual(history)
   expect(recordHistory(Array(32).fill(history[0]), inverse)).toHaveLength(32)
+})
+
+it('用作者查找的概念定位现有入口，区分活动个人值、角色属性、行为树和习惯', () => {
+  const lookup = (query: string) => authoringShortcuts(query).map(e => [e.kind, e.field])
+  expect(lookup('  世界帧 ')).toEqual([['tests', 'frames']])
+  expect(lookup('录制用例')).toContainEqual(['tests', 'frames'])
+  expect(lookup('条件知识库')).toEqual([['knowledge', undefined]])
+  expect(lookup('角色状态')[0]).toEqual(['interactions', 'personal'])
+  expect(lookup('角色变量')[0]).toEqual(['interactions', 'personal'])
+  expect(lookup('角色状态')).toContainEqual(['gameplay', undefined])
+  expect(lookup('活动局部变量')).toEqual([['activity', undefined]])
+  expect(lookup('角色习惯')).toEqual([['reflection', undefined]])
+  expect(lookup('独立行为树')).toEqual([['actor-tree', undefined]])
+  expect(lookup('角色自主行动')).toEqual([['autonomy', undefined]])
+  expect(lookup('选择性唤醒')).toEqual([['rules', 'event']])
+  expect(lookup('首次到访')).toEqual([['activity', 'autoStart']])
+  for (const name of ['序幕', '序章', '开场', '片头', '开局旁白'])
+    expect(lookup(name)).toContainEqual(['stage', 'autoplay'])
+  expect(lookup('全局节奏')).toEqual([['rules', 'tempo']])
+  expect(lookup(' ')).toEqual([])
+  expect(lookup('我的新作品')).toEqual([])
 })

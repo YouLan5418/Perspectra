@@ -1,5 +1,9 @@
 import { expect, it } from 'vitest'
 import { editStartStatus, editExpectedStatus, readStatusValue, toggleSkip } from './scenario-status.ts'
+import ScenarioStatus from './ScenarioStatus.vue'
+import { createSSRApp } from 'vue'
+import { renderToString } from 'vue/server-renderer'
+import type { TestBook } from './scenario-model.ts'
 const npc = 'character:companion'
 it('updates only the selected owner, pruning empty overrides and retaining nested legacy data', () => {
   const start = {
@@ -28,4 +32,22 @@ it('coerces only typed inputs and rejects lossy integers or a mismatched composi
   expect(readStatusValue('null', 'null')).toBeNull()
   for (const text of ['', '1.9', '9007199254740993']) expect(() => readStatusValue('number', text)).toThrow()
   expect(() => readStatusValue('array', '{}')).toThrow()
+})
+
+it('独立玩法提供的状态仅用于断言，旧起点保留问题输入和移除入口', async () => {
+  const candidates = {
+    characters: [],
+    statuses: [
+      { key: 'lamp', label: '灯', type: 'boolean', owner: 'public' },
+      { key: 'tickets', label: '独立票', owner: 'public', type: 'number', opening: false },
+    ],
+  } as unknown as TestBook['candidates']
+  const render = (mode: '起点' | '断言', start = {}) =>
+    renderToString(createSSRApp(ScenarioStatus, { candidates, mode, start }))
+  const opening = await render('起点')
+  expect(opening).toContain('灯 · lamp')
+  expect(opening).not.toContain('独立票 · tickets')
+  expect(opening).toContain('不支持起点改写')
+  expect(await render('断言')).toContain('独立票 · tickets')
+  expect(await render('起点', { status: { public: { tickets: 7 } } })).toContain('tickets = 7')
 })

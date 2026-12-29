@@ -20,6 +20,7 @@ import {
   definitionOf,
   flowOutputs,
   boundContinuations,
+  quietSegments,
   isOutcomeField,
   nodeDefinitions,
   assignmentDefinitions,
@@ -125,11 +126,14 @@ function variableUse(value: unknown, path = ''): VariableUse {
   if (!declaration || (kind !== 'local' && kind !== 'world'))
     throw new TypeError('活动不支持该赋值类型：' + String(kind))
   const raw = row(value, ['kind', ...declaration.fields], path)
+  return { kind, ...variableOperand(raw) }
+}
+function variableOperand(raw: Record<string, unknown>) {
   const type = typeof raw.value
   if (type !== 'string' && type !== 'number' && type !== 'boolean') throw new TypeError('变量引用需要范围、键和值')
   const ref = variableKey(raw.ref)
   requireVariableValue({ type }, raw.value, ref)
-  return { kind, ref, value: raw.value }
+  return { ref, value: raw.value }
 }
 // A bound continuation can consume only a local assignment. Check its definition even
 // when compiling a standalone graph without a project or a world status catalog.
@@ -147,15 +151,18 @@ function readLeaf(value: unknown, context: ConditionContext): ConditionLeaf {
   const p = row(value, ['kind', ...declaration.fields])
   if (!allowsCondition(p.kind as ConditionLeaf['kind'], context))
     throw new TypeError(
-      context === 'autoStart'
-        ? '自动开始条件不能使用活动局部变量'
-        : context === 'canStart'
-          ? '开始资格只能检查玩家可见的场景和持有物'
-          : '日常交互无法读取队伍或活动局部变量',
+      p.kind === 'character'
+        ? '操作者个人状态只能用于日常交互和通行锁。活动请绑定对应交互。'
+        : context === 'autoStart'
+          ? '自动开始条件不能使用活动局部变量'
+          : context === 'canStart'
+            ? '开始资格只能检查玩家可见的场景和持有物'
+            : '日常交互无法读取队伍或活动局部变量',
     )
   if ((p.kind === 'always' || p.kind === 'alone') && Object.keys(p).length === 1) return { kind: p.kind }
   if (Object.hasOwn(p, 'negate') && (p.negate !== true || (p.kind !== 'present' && p.kind !== 'location')))
     throw new TypeError('只有地点和在场条件可取反')
+  if (p.kind === 'character') return { kind: p.kind, ...variableOperand(p) }
   if (p.kind === 'world' || p.kind === 'local') return variableUse(p)
   if ((p.kind === 'present' || p.kind === 'location') && !Object.hasOwn(p, 'value'))
     return { kind: p.kind, ref: text(p.ref, '引用', 200), ...(p.negate ? { negate: true } : {}) }
@@ -412,25 +419,20 @@ function parseFlow(value: unknown, checkSize = true) {
         throw new TypeError('操作绑定须转到阶段或结束，暂不支持裁定、自动步骤或接力：' + port.id)
     }
   }
-  // Automatic results cannot reject or speak for a player. Validate the whole segment up to
-  // the next phase boundary, including both branches of a ruling.
-  for (const origin of nodes) {
-    if (origin.kind !== 'auto' && !(origin.kind === 'stage' && origin.freeTalk === false)) continue
-    if (origin.kind === 'stage' && origin.ports.some(p => p.speech))
-      throw new TypeError('禁止发言的阶段不能配置玩家发言：' + origin.id)
-    const seen = new Set<string>()
-    function checkSegment(node: FlowNode) {
-      if (seen.has(node.id)) return
-      seen.add(node.id)
-      for (const port of outputs(node)) {
-        const to = links.get(node.id + '/' + port)
-        if (!to && origin.kind === 'auto') throw new TypeError('自动步骤后的裁定须连接拒绝分支：' + node.id)
-        if (to?.kind === 'effect' && to.speech) throw new TypeError('当前步骤不能提交玩家发言：' + to.id)
-        if (to?.kind === 'effect' || to?.kind === 'ruling') checkSegment(to)
-      }
-    }
-    checkSegment(origin)
-  }
+  // Automatic results cannot reject or speak for a player. Keep the same
+  // segment boundaries in the compiler and in the inspector.
+  for (const stage of nodes)
+    if (stage.kind === 'stage' && stage.freeTalk === false && stage.ports.some(p => p.speech))
+      throw new TypeError(
+        '禁止发言的阶段不能配置玩家发言：' +
+          stage.id +
+          ' · ' +
+          stage.title +
+          '。请开启自由发言或清空选项中的玩家发言。',
+      )
+  const { limits, missingRefusal } = quietSegments({ nodes, edges })
+  if (missingRefusal) throw new TypeError('自动步骤后的裁定须连接拒绝分支：' + missingRefusal.id)
+  for (const { node, message } of limits) if (node.kind === 'effect' && node.speech) throw new TypeError(message)
   const layout = parseLayout(g.layout, [...index.keys()], entryStageId)
   const graph: EditorGraphV2 = {
     graphVersion: 2,

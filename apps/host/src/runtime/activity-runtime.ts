@@ -1,3 +1,4 @@
+import { ActionRefusal } from '../gameplay/refusal.ts'
 import { delegatedPrefix, isActivityControl } from '../gameplay/activity-bindings.ts'
 import { rejectionReasonText } from '@perspectra/providers/chat'
 import { ordinaryActivityKey, quickActivityKeys } from './player-input.ts'
@@ -1649,8 +1650,9 @@ export class ActivityRuntime {
               },
             })
             if (resolution.status !== 'accepted')
-              throw new TypeError(
+              throw new ActionRefusal(
                 resolution.rejection?.message ?? resolution.reason?.replace(/^plugin:/u, '') ?? '活动操作未通过裁定',
+                resolution,
               )
             observerIds = [...(resolution.observationScope?.recipientIds ?? current.participants)]
             drafts = [...resolution.events]
@@ -1946,9 +1948,10 @@ export class ActivityRuntime {
           if (result.status !== 'accepted') {
             const reason = this.status?.rejectionReason(result.events, this.playerId, result.reason)
             if (reason !== undefined) throw new StatusOperationRefusal(reason)
-            throw new TypeError(
+            throw new ActionRefusal(
               (result.reason?.startsWith('plugin:') ? rejectionReasonText(result.reason) : undefined) ??
                 '这次操作未被规则接受',
+              result,
             )
           }
           const outcome = {

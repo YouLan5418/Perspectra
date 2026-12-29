@@ -4,6 +4,7 @@ import { editorRequest } from './editor-api.ts'
 import type { interactionScript } from '../../../host/src/editor/interaction-script.ts'
 
 import { scriptConfigFields } from './interaction-config.ts'
+import { useExplicitSave } from './use-explicit-save.ts'
 import ManagedInteractions from './ManagedInteractions.vue'
 import type { interactionsDraft } from '../../../host/src/editor/interaction-script.ts'
 import type { EditorProject } from '../../../host/src/editor/project.ts'
@@ -175,10 +176,12 @@ async function play() {
   const result = await editorRequest<{ url: string }>('interaction-preview')
   preview.value = result.url
 }
+const { pending: saving, submit: saveNow } = useExplicitSave(() => save(true))
 onMounted(() => work(reload))
 defineExpose({
   dirty: computed(() => !!(dirty.value || modified.value)),
   async flush() {
+    if (saving.value) return saving.value
     if (busy.value) throw Error('日常交互正在处理')
     if (!book.value && !managed.value) return
     busy.value = true
@@ -191,10 +194,10 @@ defineExpose({
 })
 </script>
 <template>
-  <section v-if="managed && project" class="managed-view" :inert="busy">
-    <div class="strip">
+  <section v-if="managed && project" class="managed-view" :inert="busy && !saving" :aria-busy="busy">
+    <div class="strip" :inert="busy">
       <small>{{ busy ? '正在处理…' : conflict ? '草稿冲突' : modified ? '未保存' : '表格托管' }}</small>
-      <button class="primary" :disabled="conflict" @click="work(() => save(true))">保存并预检</button>
+      <button class="primary" :disabled="conflict" @click="work(saveNow)">保存并预检</button>
       <button :disabled="conflict" @click="work(play)">预览日常交互</button>
       <a v-if="preview" :href="preview" target="_blank" rel="noreferrer">打开试玩窗口</a>
       <button v-if="modified || conflict" @click="work(reload)">放弃草稿并重新载入</button>
@@ -202,6 +205,7 @@ defineExpose({
     </div>
     <ManagedInteractions
       :draft="managed.draft"
+      :saving="busy"
       :project="project"
       :initial-id="initialId"
       :initial-field="initialField"
@@ -315,7 +319,7 @@ defineExpose({
           <label>配置 JSON<textarea v-model="config" rows="4" spellcheck="false"></textarea></label>
         </details>
         <div class="actions">
-          <button :disabled="conflict || (!dirty && book.base.enabled)" @click="work(() => save(true))">
+          <button :disabled="conflict || (!dirty && book.base.enabled)" @click="work(saveNow)">
             {{ book.base.enabled ? '保存交互脚本' : '保存并启用脚本' }}
           </button>
           <button v-if="dirty || conflict" @click="work(reload)">放弃草稿并重新载入</button>

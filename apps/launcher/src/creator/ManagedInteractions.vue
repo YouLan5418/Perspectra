@@ -13,17 +13,35 @@ import { scopes, tools, defaultAccessLabel, setTool, setToolText, setAvailabilit
 const props = defineProps<{
   project: EditorProject
   draft: InteractionsDraft
+  saving?: boolean
   initialId?: string | undefined
   initialField?: string | undefined
 }>()
 type Interaction = InteractionsDraft['interactions'][number]
 type Effect = Interaction['effects'][number]
-const tabs = { interactions: '日常交互', travelLocks: '地点通行锁', variables: '公共变量' }
+const tabs = { interactions: '日常交互', travelLocks: '地点通行锁', variables: '交互变量' }
 // Resolve the reference against the newly opened draft only. Further edits never reset selection.
 const [section, field, offset] = props.initialField?.split('/') ?? []
-const initialTab = section === 'travelLocks' ? 'travelLocks' : 'interactions'
+const initialTab =
+  section === 'variables' || section === 'personal'
+    ? 'variables'
+    : section === 'travelLocks'
+      ? 'travelLocks'
+      : 'interactions'
 const tab = ref<keyof typeof tabs>(initialTab)
-const index = ref(props.initialId ? props.draft[initialTab].findIndex(row => row.id === props.initialId) : 0)
+const index = ref(
+  props.initialId
+    ? (props.draft[initialTab] ?? []).findIndex(row => ('id' in row ? row.id : row.key) === props.initialId)
+    : section === 'personal'
+      ? Math.max(0, props.draft.variables?.findIndex(v => v.owner === 'character') ?? 0)
+      : 0,
+)
+const selected: Partial<Record<keyof typeof tabs, number>> = {}
+function changeTab(next: keyof typeof tabs) {
+  selected[tab.value] = index.value
+  tab.value = next
+  index.value = Math.max(0, Math.min(selected[next] ?? 0, (props.draft[next]?.length ?? 0) - 1))
+}
 const inspector = ref<HTMLElement>()
 onMounted(async () => {
   if (!props.initialId || index.value < 0) return
@@ -41,9 +59,13 @@ const lock = computed(() => (tab.value === 'travelLocks' ? props.draft.travelLoc
 const candidates = computed(() => {
   const owned = props.draft.variables ?? []
   const keys = new Set(owned.map(v => v.key))
-  const definitions = owned.map(v => ({ ...v, kind: 'world' as const, label: v.label + ' · world.' + v.key }))
+  const definitions = owned.map(v => {
+    const kind = v.owner ?? ('world' as const)
+    return { ...v, kind, label: v.label + ' · ' + kind + '.' + v.key }
+  })
   const readers = [...definitions]
-  const writers = [...definitions]
+  const writers = definitions.filter(v => v.kind === 'world')
+  const personal = definitions.filter(v => v.kind === 'character')
   for (const v of props.project.rules.variables) {
     if (!v.readable || keys.has(v.key)) continue
     const label = v.label + ' · world.' + v.key + (v.locations?.length ? ' · 限地点' : '')
@@ -51,9 +73,16 @@ const candidates = computed(() => {
     readers.push(option)
     if (v.editable && v.writable && !v.activities) writers.push(option)
   }
-  return { readers, writers }
+  return { readers, writers, personal }
 })
-function append() {
+function targets(kind: Effect['kind']) {
+  return kind === 'set-character-var' ? candidates.value.personal : candidates.value.writers
+}
+function appendPersonal() {
+  changeTab('variables')
+  append(true)
+}
+function append(personal = false) {
   const d = props.draft
   const ids = [...d.interactions, ...d.travelLocks]
   if (tab.value === 'interactions')
@@ -78,13 +107,13 @@ function append() {
     d.variables ??= []
     d.variables.push({
       key: uniqueId(
-        'shared',
+        personal ? 'personal' : 'shared',
         [...d.variables, ...props.project.rules.variables].map(v => ({ id: v.key })),
       ),
-      label: '新变量',
+      label: personal ? '新个人状态' : '新变量',
       type: 'boolean',
       initial: false,
-      alwaysKnown: true,
+      ...(personal ? { owner: 'character' as const } : { alwaysKnown: true }),
     })
   }
   index.value = rows.value.length - 1
@@ -93,11 +122,15 @@ function remove() {
   rows.value.splice(index.value, 1)
   index.value = Math.max(0, Math.min(index.value, rows.value.length - 1))
 }
+function unavailable(kind: Effect['kind']) {
+  if (kind === 'set-world-var' || kind === 'set-character-var') return !targets(kind).length
+  return kind === 'transfer-item' && !props.project.items.length
+}
 function setEffect(i: number, kind: Effect['kind'], key?: string) {
   const a = action.value
   if (!a) return
-  if (kind === 'set-world-var') {
-    const { writers } = candidates.value
+  if (kind === 'set-world-var' || kind === 'set-character-var') {
+    const writers = targets(kind)
     const v = key === undefined ? writers[0] : writers.find(v => v.key === key)
     if (v) a.effects[i] = { kind, ref: v.key, value: v.initial }
   } else if (kind === 'transfer-item') a.effects[i] = { kind, entityId: props.project.items[0]?.id ?? '', to: 'self' }
@@ -114,23 +147,17 @@ const value = (e: Event) => (e.target as HTMLInputElement).value
   <div class="canvas-layout">
     <section class="canvas-column">
       <div class="strip">
-        <button
-          v-for="(label, key) in tabs"
-          :key="key"
-          :aria-pressed="tab === key"
-          @click="
-            () => {
-              tab = key
-              index = 0
-            }
-          "
-        >
+        <button v-for="(label, key) in tabs" :key="key" :aria-pressed="tab === key" @click="changeTab(key)">
           {{ label }} · {{ draft[key]?.length ?? 0 }}
         </button>
-        <button @click="append">新增{{ tabs[tab] }}</button>
+        <button :disabled="saving" @click="append()">新增{{ tab === 'variables' ? '公共变量' : tabs[tab] }}</button>
+        <button :disabled="saving" @click="appendPersonal">新增操作者个人状态</button>
       </div>
+      <p v-if="tab === 'variables'" class="ownership">
+        个人状态由每名角色各自保留，跨回合生效。交互和通行锁只检查操作者自己的值。活动选项可绑定同一交互。
+      </p>
       <p v-if="index < 0" role="alert">引用的记录 {{ initialId }} 已变化，请重新选择。</p>
-      <div class="sheet">
+      <div class="sheet" :inert="saving">
         <table>
           <thead>
             <tr>
@@ -150,7 +177,7 @@ const value = (e: Event) => (e.target as HTMLInputElement).value
                   'effects' in row
                     ? (row.targetKind === 'self' ? '自身' : '同场角色') + ' / ' + row.effects.length
                     : 'type' in row
-                      ? row.type
+                      ? (row.owner === 'character' ? '操作者个人状态' : '公共变量') + ' · ' + row.type
                       : row.rejectMessage
                 }}
               </td>
@@ -165,20 +192,23 @@ const value = (e: Event) => (e.target as HTMLInputElement).value
                 ? '为玩家或角色定义可执行的操作、可用条件和执行结果。'
                 : tab === 'travelLocks'
                   ? '按条件限制从一个地点前往另一地点。'
-                  : '这里管理日常交互自有的变量。要与事件、活动共用，请在「世界变量」中定义。'
+                  : '在这里创建个人状态或公共变量。供事件和活动直接读写的公共变量请在「世界变量」中定义。'
             }}
           </p>
-          <button @click="append">创建第一个{{ tabs[tab] }}</button>
+          <button @click="append()">创建第一个{{ tab === 'variables' ? '公共变量' : tabs[tab] }}</button>
         </div>
       </div>
     </section>
     <StudioSplitter v-if="rows.length && index >= 0" panel="inspector" label="调整交互检查器宽度" />
-    <aside v-if="rows.length && index >= 0" ref="inspector" class="studio-inspector" :key="tab + index">
+    <aside v-if="rows.length && index >= 0" ref="inspector" class="studio-inspector" :inert="saving" :key="tab + index">
       <h3>检查器 · {{ tabs[tab] }}</h3>
       <small v-if="action || lock"
         >引用世界变量时，定义保留在原处。限地点状态按角色已知信息判断可用性，条件中的值用于比较。</small
       >
-      <small v-else>这里的变量归日常交互管理。需要跨模块复用时，请在「世界变量」中定义。</small>
+      <small v-else-if="draft.variables?.[index]?.owner === 'character'"
+        >操作者个人状态 · 初值对每人相同，使用后只改变本人。其他角色不会自动获知。</small
+      >
+      <small v-else>交互公共变量 · 由所有角色共享。需要直接用于事件或活动条件时，请在「世界变量」中定义。</small>
       <template v-if="action">
         <details open>
           <summary>交互属性</summary>
@@ -235,7 +265,13 @@ const value = (e: Event) => (e.target as HTMLInputElement).value
               </option>
             </select>
           </label>
-          <small>在角色的「操作授权」中分配权限。活动内操作还须在活动选项中绑定。</small>
+          <small>
+            {{
+              action.availability?.scope === 'activity' ? '只能在活动内执行。' : '普通世界的操作也能在活动中复用。'
+            }}保存后，在活动画布的选项里选择「绑定操作」。{{
+              action.availability?.access === 'assigned' ? '还要在「角色与认知」中为执行者分配「操作授权」。' : ''
+            }}
+          </small>
           <label
             >工具呈现
             <select
@@ -291,10 +327,7 @@ const value = (e: Event) => (e.target as HTMLInputElement).value
                   v-for="(definition, key) in interactionEffects"
                   :key="key"
                   :value="key"
-                  :disabled="
-                    (key === 'set-world-var' && !candidates.writers.length) ||
-                    (key === 'transfer-item' && !project.items.length)
-                  "
+                  :disabled="unavailable(key)"
                 >
                   {{ definition.title }}
                 </option>
@@ -303,16 +336,18 @@ const value = (e: Event) => (e.target as HTMLInputElement).value
             </div>
             <template v-for="field in interactionEffects[effect.kind].fields" :key="field">
               <label v-if="field === 'ref' && 'ref' in effect"
-                >变量<select :value="effect.ref" @change="setEffect(i, 'set-world-var', value($event))">
-                  <option v-if="!candidates.writers.some(v => v.key === effect.ref)" :value="effect.ref" disabled>
-                    失效 · world.{{ effect.ref }}
+                >变量<select :value="effect.ref" @change="setEffect(i, effect.kind, value($event))">
+                  <option v-if="!targets(effect.kind).some(v => v.key === effect.ref)" :value="effect.ref" disabled>
+                    失效 · {{ effect.kind === 'set-character-var' ? 'character' : 'world' }}.{{ effect.ref }}
                   </option>
-                  <option v-for="v in candidates.writers" :key="v.key" :value="v.key">{{ v.label }}</option>
+                  <option v-for="v in targets(effect.kind)" :key="v.key" :value="v.key">{{ v.label }}</option>
                 </select></label
               >
-              <label v-if="field === 'value' && 'value' in effect && candidates.writers.some(v => v.key === effect.ref)"
+              <label
+                v-if="field === 'value' && 'value' in effect && targets(effect.kind).some(v => v.key === effect.ref)"
                 >写入值<ScalarField
-                  :definition="candidates.writers.find(v => v.key === effect.ref)!"
+                  toggle-label="写入值"
+                  :definition="targets(effect.kind).find(v => v.key === effect.ref)!"
                   v-model="effect.value"
               /></label>
               <label v-if="field === 'audience' && 'audience' in effect"
@@ -350,7 +385,21 @@ const value = (e: Event) => (e.target as HTMLInputElement).value
             </template>
             <small>{{ interactionEffects[effect.kind].description }}</small>
           </div>
-          <button @click="setEffect(action.effects.length, 'emit-observation')">添加效果</button>
+          <small>「添加效果」默认{{ interactionEffects['emit-observation'].title }}，也可直接选择其他效果。</small>
+          <div class="effect-menu" role="group" aria-label="新增执行效果">
+            <button @click="setEffect(action.effects.length, 'emit-observation')">添加效果</button>
+            <template v-for="(definition, key) in interactionEffects" :key="key">
+              <button
+                v-if="key !== 'emit-observation'"
+                :disabled="unavailable(key)"
+                :title="definition.description"
+                @click="setEffect(action.effects.length, key)"
+              >
+                {{ definition.title }}
+              </button>
+            </template>
+          </div>
+          <small v-if="unavailable('set-character-var')">要为每位操作者分别赋值，先新增操作者个人状态。</small>
         </details></template
       >
       <template v-else-if="lock">
@@ -394,6 +443,14 @@ const value = (e: Event) => (e.target as HTMLInputElement).value
   </div>
 </template>
 <style scoped>
+.ownership {
+  margin: 6px 12px;
+  color: var(--work-muted);
+  font-size: 13px;
+}
+.strip {
+  flex-wrap: wrap;
+}
 .empty-table {
   margin: 36px auto;
   text-align: center;
@@ -436,6 +493,16 @@ tbody tr:hover {
 }
 tbody tr.chosen {
   background: #2c5d87;
+}
+.effect-menu {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 142px), 1fr));
+  gap: 4px;
+  margin-block: 6px;
+}
+.effect-menu button {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .effect-row {
   border-bottom: 1px solid #444;

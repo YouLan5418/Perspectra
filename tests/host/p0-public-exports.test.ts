@@ -23,6 +23,7 @@ const snapshot = JSON.parse(
 
 const entrypoints: ReadonlyArray<readonly [string, string]> = [
   ['@perspectra/sdk', 'packages/sdk/src/index.ts'],
+  ['@perspectra/sdk/debug', 'packages/sdk/src/debug/index.ts'],
   ['@perspectra/sdk/contracts', 'packages/sdk/src/contracts/index.ts'],
   ['@perspectra/world-pack', 'packages/world-pack/src/index.ts'],
   ['@perspectra/world-pack/editor-fields', 'packages/world-pack/src/editor-fields.ts'],

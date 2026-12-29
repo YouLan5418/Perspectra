@@ -14,6 +14,11 @@ import { authoringPlugins, withAuthoringPlugins } from '../authoring-installatio
 import { editorCommand } from './commands.ts'
 import { EditConflict } from './project.ts'
 import { worldRecords } from './world-records.ts'
+import { DebugLinks } from '../simulation/debug/local-link.ts'
+import { DebugSessionService, type DebugClient } from '../simulation/debug/service.ts'
+import { parseDebugFragment, decodeDebugWire, rejectedCommand } from '../simulation/debug/validate.ts'
+import { CaseTextError } from '../simulation/debug/case-text.ts'
+import { openDebugProject } from './debug-project.ts'
 import { createWorld } from './workspace.ts'
 // Editor writes carry both the base and the proposed row, each with metadata, JSON Schema and JSON-escaped Markdown.
 const MAXIMUM_EDITOR_BODY_BYTES = 8 * 1024 * 1024
@@ -29,6 +34,8 @@ export interface EditorServer {
   close(): Promise<void>
 }
 export interface EditorServerOptions {
+  /** Opt-in companion CLI. Never copy an editor token into its settings. */
+  readonly debugService?: { name: string; access: DebugClient['access'] }
   readonly home?: boolean
   readonly picker?: boolean
   readonly editingAllowed?: () => boolean
@@ -62,7 +69,10 @@ async function readBody(request: IncomingMessage, maximumBytes: number): Promise
     if (size > maximumBytes) throw new Error('请求内容过大。')
     chunks.push(chunk)
   }
-  const value: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  const raw = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))
+  const external = request.url?.startsWith('/api/debug')
+  const value: unknown = external ? decodeDebugWire(raw) : JSON.parse(raw)
+  if (!external && (value as { operation?: unknown } | null)?.operation === 'debug') decodeDebugWire(raw, true)
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('请求内容无效。')
   return value as Record<string, unknown>
 }
@@ -76,11 +86,23 @@ export async function startEditorServer(packPath: string, options: EditorServerO
   const editorWork = new Map<Promise<unknown>, AbortController>()
   const previews = new Map<string, Awaited<ReturnType<typeof previewActivityPage>>>()
   const workspaces = new Map<string, string>()
+  const links = new DebugLinks()
+  const grants = new Map<string, DebugClient>()
+  const services = new Map<string, { plugins: readonly HostPluginSettings[]; service: DebugSessionService }>()
+  function publish(workspace: string, access: unknown, name?: string) {
+    if (!workspaces.has(workspace)) throw new TypeError('请先打开作品。')
+    if (access !== 'read' && access !== 'operate' && access !== 'edit') throw new TypeError('请指定调试连接的权限。')
+    const grant = grants.get(workspace)
+    if (grant && grant.access !== access) throw new TypeError('请先断开原有调试连接再更改权限。')
+    const service = links.publish(port, workspace, name)
+    grants.set(workspace, { key: service, access })
+    return { service, access }
+  }
   if (!options.home) workspaces.set('', root)
   function assertEditingAllowed() {
     if (options.editingAllowed && !options.editingAllowed()) throw new Error('游戏正在启动或运行，请结束游戏后再编辑。')
   }
-  async function workbench(body: Record<string, unknown>, signal: AbortSignal) {
+  async function workbench(body: Record<string, unknown>, signal: AbortSignal, client?: DebugClient) {
     if (body.operation !== 'records' && body.operation !== 'pack-flow' && body.operation !== 'workspace-status')
       assertEditingAllowed()
     if (body.operation === 'workspace-select' && options.picker) {
@@ -93,10 +115,36 @@ export async function startEditorServer(packPath: string, options: EditorServerO
       workspaces.set(key, directory)
       return { workspace: key }
     }
-    const path = workspaces.get(String(body.workspace ?? ''))
+    const workspace = String(body.workspace ?? '')
+    const path = workspaces.get(workspace)
     if (body.operation === 'workspace-status') return { opened: !!path, picker: !!options.picker }
     if (!path) throw new TypeError('请先打开作品')
     options.assertWorkspace?.()
+    if (body.operation === 'debug-fragment') return { value: parseDebugFragment(body.kind, body.source) }
+    if (body.operation === 'debug-info') {
+      const grant = grants.get(workspace)
+      return grant ? { connection: { service: grant.key, access: grant.access } } : {}
+    }
+    if (body.operation === 'debug-connect') return publish(workspace, body.access)
+    if (body.operation === 'debug-disconnect') {
+      links.revoke(workspace)
+      grants.delete(workspace)
+      return { disconnected: true }
+    }
+    if (body.operation === 'debug') {
+      let sessions = services.get(workspace)
+      const plugins = authoringPlugins()
+      if (sessions && !isDeepStrictEqual(sessions.plugins, plugins)) {
+        services.delete(workspace)
+        await sessions.service.close()
+        throw new Error('本机插件配置已变，旧测试实例已关闭。请重新打开调试器。')
+      }
+      if (!sessions) {
+        sessions = { plugins: structuredClone(plugins), service: new DebugSessionService(openDebugProject(path)) }
+        services.set(workspace, sessions)
+      }
+      return sessions.service.dispatch(client ?? { key: 'workbench', access: 'edit' }, body.request)
+    }
 
     if (
       body.operation === 'activity-page-preview' ||
@@ -141,19 +189,25 @@ export async function startEditorServer(packPath: string, options: EditorServerO
         response.end()
         return
       }
-      if (path === '/api/editor') {
-        if (!authorized(request)) return json(response, 401, { error: '编辑器令牌无效' })
+      if (path === '/api/editor' || path === '/api/debug') {
+        const external = path === '/api/debug'
+        const workspace = external ? links.resolve(request.headers['x-debug-session']) : undefined
+        const client = workspace === undefined ? undefined : grants.get(workspace)
+        if (external ? !client : !authorized(request)) return json(response, 401, { error: '编辑器令牌无效' })
         if (request.method !== 'POST') return json(response, 405, { error: '需要 POST 请求' })
         activity = Date.now()
         try {
-          const body = await readBody(request, MAXIMUM_EDITOR_BODY_BYTES)
+          const data = await readBody(request, MAXIMUM_EDITOR_BODY_BYTES)
+          const body = external ? { operation: 'debug', request: data, workspace } : data
+          if (external && (workspace === undefined || grants.get(workspace) !== client))
+            return json(response, 401, { error: '调试连接已断开。' })
           if (closing || response.destroyed) throw new Error('工作台已关闭')
           // A model may run while a human edits. Its final save rechecks the fields it read.
           const controller = new AbortController()
           const cancel = () => controller.abort()
           response.once('close', cancel)
           const task = withAuthoringPlugins(options.installedPlugins?.() ?? [], () =>
-            workbench(body, controller.signal),
+            workbench(body, controller.signal, client),
           )
           editorWork.set(task, controller)
           try {
@@ -163,6 +217,7 @@ export async function startEditorServer(packPath: string, options: EditorServerO
             editorWork.delete(task)
           }
         } catch (error) {
+          if (error instanceof CaseTextError) return json(response, 200, rejectedCommand(error))
           if (error instanceof EditConflict) return json(response, 409, error.details())
           if (error instanceof PackCompositionError && error.config)
             return json(response, 400, { error: error.message, ...error.config })
@@ -179,6 +234,14 @@ export async function startEditorServer(packPath: string, options: EditorServerO
     })
   })
   const port = await listenOnSafePort(server)
+  if (options.debugService) {
+    try {
+      publish('', options.debugService.access, options.debugService.name)
+    } catch (error) {
+      server.close()
+      throw error
+    }
+  }
 
   return {
     packPath: root,
@@ -192,6 +255,8 @@ export async function startEditorServer(packPath: string, options: EditorServerO
         for (const controller of editorWork.values()) controller.abort()
         server.closeAllConnections()
         await new Promise<void>(done => server.close(() => done()))
+        await Promise.allSettled([...services.values()].map(item => item.service.close()))
+        links.close()
         await Promise.allSettled(editorWork.keys())
         await Promise.all([...previews.values()].map(p => p.close()))
       })()

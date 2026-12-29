@@ -284,6 +284,8 @@ it('opens the selected activity, world variable, pacing entry, script, setup gro
   const engine = { kind: 'engine', id: 'perspectra', version: '1' } as const
   const rows = [
     ['state', 'lantern', 'rules', 'lantern', 'variable'],
+    ['state', 'pass', 'interactions', 'pass', 'variables'],
+    ['operation', 'daily:redeem', 'interactions', 'daily:redeem', undefined],
     ['activity', 'watch', 'activity', 'watch', undefined],
     ['activity', 'authored', 'scripts', 'activity/authored', undefined],
     ['pacing', 'gust', 'rules', 'gust', 'tempo'],
@@ -409,4 +411,34 @@ it('displays the real scope, available binding modes and tool suggestion for new
   )
   page.query.value = 'glaze_shards'
   expect(page.current.value?.key).toBe('glaze:dip')
+})
+
+it('工程能力里搜开场直达自动推进，普通舞台查询不改变默认目录，已移除的字段不作跳转', async () => {
+  const row = {
+    ...base,
+    kind: 'authoring',
+    id: 'authoring/stage',
+    key: 'stage',
+    title: '舞台与美术',
+    source: { kind: 'engine', id: 'perspectra', version: '1' },
+    fields: ['characters', 'autoplay'],
+    route: 'stage',
+  } satisfies AuthoringCapability
+  vi.stubGlobal('fetch', async () => Response.json({ ...book, entries: [row] }))
+  const page = useCapabilityDirectory('garden')
+  await page.reload()
+  for (const term of ['开场', '自动推进', 'AUTOplay']) {
+    page.query.value = term
+    expect(page.destination.value).toBe('stage')
+    expect(page.destinationField.value).toBe('autoplay')
+  }
+  page.query.value = '舞台'
+  expect(page.destinationField.value).toBeUndefined()
+  page.query.value = '开场'
+  vi.stubGlobal('fetch', async () =>
+    Response.json({ ...book, entries: [{ ...row, fields: ['characters'], title: '开场' }] }),
+  )
+  await page.reload()
+  page.query.value = '开场'
+  expect(page.destinationField.value).toBeUndefined()
 })

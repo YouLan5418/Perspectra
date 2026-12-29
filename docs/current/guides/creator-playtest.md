@@ -2,6 +2,14 @@
 
 先看 [v5 创作指南](world-pack-authoring.md)。当前 Launcher/网页仅接受 v5 源目录，不自动回退到旧格式。每个新世界或不兼容内容修改使用新实例/新数据目录；`D:/worlds` 历史数据只读。
 
+## 世界帧调试与外部协作
+
+工作台「世界帧调试器」和 `worldpack debug` 操作同一隔离实例。可以按世界事务、实际角色请求前后或完整回合推进，按本次授权的菜单录制回复。用「从实测生成用例」创建标准文件，在轨迹上标记断言，然后重新运行核对结果。调试使用真实 Host 与桩模型。
+
+- [创作操作、CLI 交接与 Node 示例](../../../skills/perspectra-creator/references/frame-debugger.md)
+- [包内测试文件](../../../packages/sdk/src/debug/scenario.schema.json)、[服务消息](../../../packages/sdk/src/debug/service.schema.json)、[运行轨迹和报告](../../../packages/sdk/src/debug/trace.schema.json)
+- [跨客户端与重放回归](../../../tests/host/debug-service.test.ts)、[单步与冻结回归](../../../tests/host/debug-live.test.ts)
+
 ## 本地用例和交付
 
 用 `worldpack editor tests-book <dir>` 查看已保存的用例，`worldpack editor tests-run <dir>` 离线运行。推演也会识别单独存在的遭遇表和托管交互草稿。

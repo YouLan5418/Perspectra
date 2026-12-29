@@ -45,12 +45,31 @@ export function modeReferences(source: string, kind: unknown, id: unknown) {
     return configObject(JSON.parse(readFileSync(packPath(root, file), 'utf8')))
   }
   const references: {
-    section: 'cards' | 'trpg' | 'autonomy' | 'communication' | 'gameplay' | 'character'
+    section: 'cards' | 'trpg' | 'autonomy' | 'actor-tree' | 'communication' | 'gameplay' | 'character'
     id: string
     label: string
     facet?: 'rpg'
   }[] = []
   const includes = (value: unknown) => Array.isArray(value) && value.includes(id)
+  const trees = config('official-actor-tree').characters
+  if (
+    Array.isArray(trees) &&
+    trees.map(configObject).some(
+      row =>
+        (kind === 'character' && row.characterId === id) ||
+        (Array.isArray(row.branches) &&
+          row.branches.map(configObject).some(branch => {
+            const action = configObject(branch.action)
+            return (
+              action.targetId === id ||
+              (kind === 'character'
+                ? branch.withCharacter === id
+                : branch.atLocation === id || action.locationId === id)
+            )
+          })),
+    )
+  )
+    references.push({ section: 'actor-tree', id, label: '角色行为树' })
   const roles = config('official-autonomy').characters
   if (
     Array.isArray(roles) &&

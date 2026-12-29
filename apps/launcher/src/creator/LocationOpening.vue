@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
 import { openScenesByLocation, type WorldRecord } from '@perspectra/world-pack/editor-fields'
+import ArrivalScene from './ArrivalScene.vue'
 import { editorRequest } from './editor-api.ts'
 
 const props = defineProps<{ locationId: string; records: WorldRecord[]; refresh: () => Promise<void> }>()
-const emit = defineEmits<{ save: []; scene: [id: string]; actor: [id: string] }>()
+const emit = defineEmits<{ save: []; createScene: [locationId: string]; scene: [id: string]; actor: [id: string] }>()
 const scenes = computed(() => openScenesByLocation(props.records).get(props.locationId) ?? [])
 const scene = computed(() => scenes.value[0])
 const actors = computed(() => props.records.filter(r => r.kind === 'character'))
@@ -60,11 +61,13 @@ defineExpose({ dirty: computed(() => !!draft.value), flush })
   <section v-if="scenes.length <= 1" class="opening-members" aria-label="开局参与互动的角色">
     <header class="scene-heading">
       <h2>开局参与互动的角色</h2>
-      <div class="scene-status">
-        <span>{{ scene?.values.lifecycle === 'active' ? '开局启用' : scene ? '尚未启用' : '尚无互动场景' }}</span>
-        <button v-if="scene" type="button" @click="emit('scene', scene.id)">查看场景配置</button>
-      </div>
     </header>
+    <ArrivalScene
+      :scenes="scenes"
+      :pending="!!draft"
+      @open="id => emit('scene', id)"
+      @create="emit('createScene', locationId)"
+    />
     <p v-if="!scene">选好角色并保存后，将在此地点创建开局场景。</p>
     <p v-else-if="scene.values.lifecycle === 'created'">
       选好角色并保存后，将使用所选名单启用此场景。<template v-if="(scene.values.participantIds as string[]).length"
@@ -122,7 +125,6 @@ defineExpose({ dirty: computed(() => !!draft.value), flush })
   padding-top: 18px;
 }
 .scene-heading,
-.scene-status,
 .actions,
 .member-list > div {
   display: flex;
@@ -140,12 +142,10 @@ h2 {
   line-height: 1.4;
   margin: 0;
 }
-.scene-status,
 p {
   color: var(--work-muted);
   font-size: 13px;
 }
-.scene-status button,
 .member-list button {
   color: var(--work-ink);
   cursor: pointer;

@@ -5,13 +5,15 @@ import { compileWorldPackSource } from '@perspectra/world-pack'
 import { inspectPackWeb } from '../runtime/pack-frontend.ts'
 import {
   applyScenario,
-  parseScenario,
   unexpectedStepError,
   validCheckId,
   type LensScenario,
   type LensScenarioResult,
 } from './scenario.ts'
 import { LensSimulation } from './simulation.ts'
+import { DebugFault } from './debug/validate.ts'
+import { decodeCase } from './debug/case-file.ts'
+import { runPublished, summarizeVersioned, verifyCheckpoints } from './debug/batch.ts'
 import { digest, engineIdentity, exportDigest } from './acceptance-identity.ts'
 
 export interface AcceptanceCase {
@@ -61,7 +63,10 @@ function parseManifest(bytes: Buffer): AcceptanceCase[] {
       Object.keys(row).some(k => !['id', 'scenario', 'required', 'requiredPlans'].includes(k)) ||
       typeof row.scenario !== 'string' ||
       row.scenario.split('/').some(p => !p || p === '.' || p === '..' || /[:\\]/u.test(p)) ||
-      !strings(row.required, validCheckId) ||
+      !strings(
+        row.required,
+        id => typeof id === 'string' && id.split('/').length <= 2 && id.split('/').every(validCheckId),
+      ) ||
       (row.requiredPlans !== undefined &&
         !strings(row.requiredPlans, id => typeof id === 'string' && /^character:[a-zA-Z0-9_-]+$/u.test(id)))
     )
@@ -122,6 +127,16 @@ export function summarizeCase(row: AcceptanceCase, scenario: LensScenario, resul
 
 // 只公开固定诊断和允许的字段名，绝不转发异常原文、路径、角色标识或脚本正文。
 export function acceptanceDetail(error: unknown, stage: string): string {
+  if (error instanceof DebugFault) {
+    const match =
+      /^\/(steps|npcPlans|start)(?:\/(\d{1,5}))?(?:\/(expect|id|move|say|wait|action|activity|operation|interact|target|variant|arguments|parameters|status|scenes|skipAutoStart))?(?=\/|$)/u.exec(
+        error.diagnostic.pointer,
+      )
+    const field = match
+      ? match[1] + (match[2] ? '[' + match[2] + ']' : '') + (match[3] ? '.' + match[3] : '') + ' '
+      : ''
+    return field + error.diagnostic.code + '，请核对用例版本、必填项与实际导出。'
+  }
   if (error instanceof SyntaxError) return 'JSON 语法无效，请检查引号、括号和逗号。'
   if (error instanceof Error) {
     if ('code' in error && ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ENOSPC'].includes(String(error.code)))
@@ -150,7 +165,14 @@ async function runCase(row: AcceptanceCase, directory: string, pack: string) {
     if (rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) throw new Error()
     const bytes = await readFile(path)
     scenarioDigest = digest(bytes)
-    const scenario = parseScenario(JSON.parse(bytes.toString('utf8')))
+    const parsed = decodeCase(bytes)
+    if (parsed.mode === 'versioned') {
+      verifyCheckpoints(row, parsed.scenario)
+      stage = 'host-start-failed'
+      const result = await runPublished(pack, parsed.scenario, scenarioDigest)
+      return { report: { ...summarizeVersioned(row, result), scenarioDigest }, invalid: false }
+    }
+    const scenario = parsed.scenario as LensScenario
     if (
       row.required.some(id => !scenario.steps.some(s => s.id === id)) ||
       row.requiredPlans?.some(id => !scenario.npcPlans?.[id]?.length)

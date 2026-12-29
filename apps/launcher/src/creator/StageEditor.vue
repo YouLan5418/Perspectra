@@ -8,13 +8,21 @@ import ModeConfigFields from './ModeConfigFields.vue'
 import StageStyleEditor from './StageStyleEditor.vue'
 
 type Book = Awaited<ReturnType<typeof stageBook>>
-const props = defineProps<{ asset?: { kind: 'portrait' | 'background'; id: string }; initialStyle?: boolean }>()
+const props = defineProps<{
+  asset?: { kind: 'portrait' | 'background'; id: string }
+  initialStyle?: boolean
+  initialOpening?: boolean
+}>()
+const emit = defineEmits<{ activity: [] }>()
 const book = ref<Book>(),
   draft = ref<ConfigObject>(),
   busy = ref(false),
   error = ref(''),
   notice = ref('')
-const tab = ref<'art' | 'stage' | 'components' | 'style'>(props.initialStyle && !props.asset ? 'style' : 'art')
+const tab = ref<'art' | 'stage' | 'components' | 'style'>(
+  props.initialStyle && !props.asset ? 'style' : props.initialOpening && !props.asset ? 'stage' : 'art',
+)
+const fields = ref<InstanceType<typeof ModeConfigFields>>()
 const styleEditor = ref<InstanceType<typeof StageStyleEditor>>()
 const kind = ref<'portrait' | 'background' | 'layer' | 'cover'>(props.asset?.kind ?? 'portrait'),
   owner = ref(props.asset?.id ?? ''),
@@ -228,13 +236,25 @@ onMounted(() => {
         <button v-if="book.usableLayout" @click="draft = JSON.parse(JSON.stringify(book.usableLayout))">
           载入运行时采用的布局到草稿
         </button>
+        <details v-if="book.kind === 'stage'" :open="initialOpening" class="opening-guide">
+          <summary>开场剧情与默认「序幕」文字</summary>
+          <p>
+            默认舞台还没有对白时会显示固定提示。要给玩家一段可玩的开场，先到活动画布写入口阶段的描述和选项，再在「字段分类」里选择「开场自动推进」，指定活动和推进操作。
+          </p>
+          <p>
+            舞台只会提交玩家当前可选的动作。请事先确认开局时能开始该活动，选择可自动执行的推进操作，避免替玩家决定剧情分支。地点首访请用活动的「自动开始条件」，在普通回合结束时检查。
+          </p>
+          <button @click="emit('activity')">到活动画布编写开场</button>
+          <button @click="fields?.selectField('autoplay')">转到开场自动推进</button>
+        </details>
         <ModeConfigFields
+          ref="fields"
           :key="book.kind"
           :mode="book.kind"
           :schema="book.schema"
           :config="draft"
           :records="book"
-          :initial="book.kind === 'components' ? 'components' : 'characters'"
+          :initial="book.kind === 'components' ? 'components' : initialOpening ? 'autoplay' : 'characters'"
           @change="v => (draft = v)"
         />
         <div>
@@ -246,6 +266,14 @@ onMounted(() => {
   </section>
 </template>
 <style scoped>
+.opening-guide {
+  line-height: 1.6;
+  max-width: 50em;
+  margin: 8px 0;
+}
+.opening-guide summary {
+  cursor: pointer;
+}
 .stage-editor {
   padding: 1rem;
   color: #292929;

@@ -152,7 +152,10 @@ export interface CommittedTurn {
 
 // The activation signal is unique even for simultaneous candidates of the same role.
 // No pi-ai message is attached to the logical request, the loop or the inspector.
+type ObservedReceipts = (results: readonly WorldJsonObject[], invalidated: boolean, formatError: boolean) => void
 type Transcript = {
+  observe?: ObservedReceipts
+  receiptNow?: () => number
   owner: string
   messages: Message[]
   pending: ToolCall[]
@@ -272,6 +275,11 @@ export function completeTurnTools(
     receipts[0]!.callId === undefined
       ? [{ ...receipts[0]!, callId: turn.pending[0]!.id }]
       : receipts
+  const observer = turn.observe
+  delete turn.observe
+  const receiptNow = turn.receiptNow
+  delete turn.receiptNow
+  observer?.(paired, invalidate, formatError)
   const covered = !invalidate && !formatError && coversReceipts(turn, paired)
   if (turn.outcome) {
     if (!invalidate && !formatError && !receipts.length && !turn.pending.length) turn.outcome.calls = []
@@ -306,7 +314,7 @@ export function completeTurnTools(
       toolName: call.name,
       content: [{ type: 'text', text: JSON.stringify(receipt) }],
       isError: formatError || receipt.status === 'rejected',
-      timestamp: Date.now(),
+      timestamp: receiptNow?.() ?? Date.now(),
     })
   }
   if (!formatError) {
@@ -350,8 +358,11 @@ export function turnTranscript(signal: AbortSignal, owner: string, call: ChatCal
     outcome,
     history: state.messages,
     check: activation?.check,
-    append(message: AssistantMessage) {
+    activation: signal,
+    append(message: AssistantMessage, observe?: ObservedReceipts, receiptNow?: () => number) {
       signal.throwIfAborted()
+      if (observe) state.observe = observe
+      if (receiptNow) state.receiptNow = receiptNow
       if (outcome) state.outcome = outcome
       state.batch = call.toolProtocolMode === 'batch_single'
       state.singleDecision = call.toolProtocolMode === 'native_multi' && call.turnToolPlan?.singleDecision === true

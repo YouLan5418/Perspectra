@@ -1,3 +1,4 @@
+import { testBoundaries, testWrite } from './experiment-boundaries.ts'
 import {
   brandId,
   deterministicId,
@@ -307,6 +308,16 @@ async function commitWorldRound(
   adjudicate: Adjudicate | ClockBatch,
   internal?: typeof deferredCommit | typeof mindPolicyCommit | HabitCommit,
 ): Promise<{ readonly afterSeq: number } | undefined> {
+  const control = testBoundaries()
+  if (control) return testWrite(control, () => writeWorldRound(input, adjudicate, internal))
+  return writeWorldRound(input, adjudicate, internal)
+}
+
+async function writeWorldRound(
+  input: WorldRoundInput,
+  adjudicate: Adjudicate | ClockBatch,
+  internal?: typeof deferredCommit | typeof mindPolicyCommit | HabitCommit,
+): Promise<{ readonly afterSeq: number } | undefined> {
   input.signal?.throwIfAborted()
   const { store, leases, address, owner } = input
   const current = store.runtimeGuard(address, input.signal)
@@ -377,6 +388,7 @@ async function commitWorldRound(
     validateWorldRoundEffects(snapshot, effects, input.actorId)
     const roundId = brandId(owner, 'InteractionRoundId')
     const transactionId = brandId(owner, 'TransactionId')
+    testBoundaries()?.beforeCommit()
     const commit = store.commitRound(
       {
         address,

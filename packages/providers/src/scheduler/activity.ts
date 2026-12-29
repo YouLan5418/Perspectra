@@ -1,9 +1,11 @@
-import type { SchedulerActivation, SchedulerResult, SchedulerRound } from '@perspectra/sdk'
+import type { SchedulerActivation, SchedulerResult } from '@perspectra/sdk'
+
+import { deadline, type OpportunityRound } from './opportunity-round.ts'
 
 /** The official activity opportunity policy. The host alone determines the legal next participant and outcome. */
-export async function runActivitySchedule(round: SchedulerRound): Promise<SchedulerResult> {
+export async function runActivitySchedule(round: OpportunityRound): Promise<SchedulerResult> {
   const activity = round.activity!
-  const signal = AbortSignal.any([round.signal, AbortSignal.timeout(activity.deadlineSeconds * 1000)])
+  const signal = deadline(round, activity.deadlineSeconds)
   const activations: SchedulerActivation[] = []
   let calls = 0
   for (

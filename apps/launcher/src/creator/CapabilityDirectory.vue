@@ -200,7 +200,7 @@ onBeforeUnmount(cancel)
             class="primary"
             @click="emit('open', destination, destinationId, destinationField)"
           >
-            打开{{ capabilityDestinations[destination] }}
+            打开{{ capabilityDestinations[destination] }}{{ destinationField === 'autoStart' ? ' · 自动开始' : '' }}
           </button>
           <p v-else class="note">此声明未提供可打开的编辑入口。</p>
         </article>

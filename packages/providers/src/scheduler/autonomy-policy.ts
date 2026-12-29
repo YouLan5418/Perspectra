@@ -22,14 +22,29 @@ function exact(value: WorldJsonObject, required: string[], optional: string[] = 
   )
     throw new TypeError('自主配置字段无效')
 }
-function strings(value: unknown): string[] {
-  if (
-    !Array.isArray(value) ||
-    value.some(v => typeof v !== 'string' || !v.trim()) ||
-    new Set(value).size !== value.length
-  )
-    throw new TypeError('自主配置需要不重复的字符串列表')
-  return value as string[]
+function ids(
+  row: WorldJsonObject,
+  index: number,
+  key: 'interactions' | 'targetIds' | 'locationIds',
+  known: (id: string) => boolean,
+): string[] {
+  const label = { interactions: '允许的交互', locationIds: '可活动地点', targetIds: '允许交互的对象' }[key]
+  const owner = '自主角色 ' + (index + 1) + ' · ' + label
+  const path = '/characters/' + index + '/' + key
+  const values = row[key]
+  if (!Array.isArray(values)) throw new TypeError(owner + '需要列表 · ' + path)
+  if (key === 'locationIds' && !values.length) throw new TypeError(owner + '至少选择一处 · ' + path)
+  const first = new Map<string, number>()
+  return values.map((id, i) => {
+    const item = owner + '第 ' + (i + 1) + ' 项'
+    const at = ' · ' + path + '/' + i
+    if (typeof id !== 'string' || !id.trim()) throw new TypeError(item + '未选择，请选择或移除该项' + at)
+    if (first.has(id)) throw new TypeError(item + '与第 ' + (first.get(id)! + 1) + ' 项重复' + at)
+    const message = key === 'targetIds' ? '自主目标未声明' : '自主交互或地点未声明'
+    if (!known(id)) throw new TypeError(item + '引用的 ' + id.slice(0, 150) + ' 无效（' + message + '）' + at)
+    first.set(id, i)
+    return id
+  })
 }
 function integer(value: unknown): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > 100)
@@ -62,7 +77,7 @@ export class AutonomyPolicy implements AutonomyInstance {
     const definitions = source.definitionIds && new Set(source.definitionIds)
     // Activity and author status operations are named by their own scripts, not by the interaction catalog.
     const knownDefinition = (id: string) => definitions === undefined || definitions.has(id) || isMechanismOperation(id)
-    const roles = root.characters.map(entry => {
+    const roles = root.characters.map((entry, index) => {
       const row = object(entry)
       exact(
         row,
@@ -115,16 +130,9 @@ export class AutonomyPolicy implements AutonomyInstance {
           ...interval(trigger),
         }
       })
-      const interactions = strings(row.interactions),
-        locationIds = strings(row.locationIds)
-      if (
-        interactions.some(id => !knownDefinition(id)) ||
-        !locationIds.length ||
-        locationIds.some(id => !locations.has(id))
-      )
-        throw new TypeError('自主交互或地点未声明')
-      const targetIds = row.targetIds === undefined ? undefined : strings(row.targetIds)
-      if (targetIds?.some(id => !targets.has(id))) throw new TypeError('自主目标未声明')
+      const interactions = ids(row, index, 'interactions', knownDefinition),
+        locationIds = ids(row, index, 'locationIds', id => locations.has(id)),
+        targetIds = row.targetIds === undefined ? undefined : ids(row, index, 'targetIds', id => targets.has(id))
       return {
         characterId: brandId(row.characterId, 'CharacterId'),
         triggers,

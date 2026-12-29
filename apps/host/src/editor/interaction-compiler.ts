@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import {
   acceptsVariableValue,
+  requireVariableValue,
   conditionLeaves,
   parseWorldVariable,
   type WorldVariable,
@@ -22,6 +23,7 @@ import {
   type Effect,
   type Interaction,
   type TravelLock,
+  type InteractionVariable,
   type InteractionsDraft,
   type Bindings,
   renderInteractionSource,
@@ -64,12 +66,12 @@ function effect(raw: unknown): Effect {
   const declaration = definitionOf(interactionEffects, (raw as { kind?: unknown } | null)?.kind)
   if (!declaration) throw new TypeError('不支持的交互效果')
   const e = fields(raw, ['kind', ...declaration.fields])
-  if (e.kind === 'set-world-var') {
+  if (e.kind === 'set-world-var' || e.kind === 'set-character-var') {
     if (
       !['number', 'boolean', 'string'].includes(typeof e.value) ||
       !acceptsVariableValue({ type: typeof e.value as WorldVariableDefinition['type'] }, e.value)
     )
-      throw new TypeError('公共变量赋值无效')
+      throw new TypeError(e.kind === 'set-character-var' ? '操作者个人状态赋值无效' : '公共变量赋值无效')
     return { kind: e.kind, ref: variableKey(e.ref), value: e.value }
   }
   if (e.kind === 'emit-observation') {
@@ -99,17 +101,31 @@ export function parseInteractionsDraft(value: unknown): InteractionsDraft {
     ids.add(id)
     return id
   }
-  const variables = d.variables?.map(raw =>
-    parseWorldVariable(
-      fields(raw, ['key', 'label', 'type', 'initial', 'alwaysKnown', 'options', 'bar', 'playerTruth']),
-    ),
-  )
-  if (
-    variables &&
-    (new Set(variables.map(v => v.key)).size !== variables.length ||
-      variables.some(v => v.alwaysKnown === false || v.bar || v.playerTruth))
-  )
-    throw new TypeError('日常交互只支持唯一且公开的变量')
+  const variables = d.variables?.map((raw, i): InteractionVariable => {
+    const input = fields(raw, [
+      'key',
+      'label',
+      'type',
+      'initial',
+      'alwaysKnown',
+      'options',
+      'bar',
+      'playerTruth',
+      'owner',
+    ])
+    const v = parseWorldVariable(input)
+    if (input.owner === 'character') {
+      if (v.alwaysKnown || v.bar || v.playerTruth)
+        throw new TypeError('variables/' + i + ' › 操作者个人状态只能由各自持有人读取')
+      return { ...v, owner: 'character' }
+    }
+    if (input.owner !== undefined) throw new TypeError('variables/' + i + '/owner › 仅允许 character，公共变量请省略')
+    if (v.alwaysKnown === false || v.bar || v.playerTruth)
+      throw new TypeError('日常交互只支持唯一且公开的变量，请选择操作者个人状态或在世界规则中配置')
+    return v
+  })
+  const declarations = new Map(variables?.map(v => [v.key, v]))
+  if (variables && declarations.size !== variables.length) throw new TypeError('日常交互的变量键须唯一')
   const interactions = d.interactions.map((raw): Interaction => {
     const a = fields(raw, [
       'id',
@@ -139,7 +155,10 @@ export function parseInteractionsDraft(value: unknown): InteractionsDraft {
       if (e.kind === 'emit-observation') continue
       if (e.kind === 'transfer-item' && e.to === 'target' && a.targetKind !== 'scene-character')
         throw new TypeError('交付物品须选择同场角色')
-      const key = e.kind === 'transfer-item' ? 'item/' + e.entityId : 'world/' + e.ref
+      const key =
+        e.kind === 'transfer-item'
+          ? 'item/' + e.entityId
+          : (e.kind === 'set-character-var' ? 'character/' : 'world/') + e.ref
       if (writes.has(key)) throw new TypeError('同一交互不能重复写入：' + key)
       writes.add(key)
     }
@@ -180,7 +199,18 @@ export function parseInteractionsDraft(value: unknown): InteractionsDraft {
       ...(l.showBlocked === undefined ? {} : { showBlocked: l.showBlocked }),
     }
   })
-  return { version: 1, ...(variables ? { variables } : {}), interactions, travelLocks }
+  const draft: InteractionsDraft = { version: 1, ...(variables ? { variables } : {}), interactions, travelLocks }
+  // An actor reference must bind here, never to an identically named external/public field.
+  for (const use of interactionStateUses(draft)) {
+    const declaration = declarations.get(use.key)
+    if (use.scope === 'character' || declaration?.owner === 'character')
+      requireVariableValue(
+        use.scope === 'character' && declaration?.owner === 'character' ? declaration : undefined,
+        use.value,
+        use.path + ' › ' + stateId({ scope: use.scope, key: use.key }),
+      )
+  }
+  return draft
 }
 export function compileInteractionsScript(
   input: InteractionsDraft,
@@ -201,10 +231,11 @@ function generatedPlan(source: string) {
 export function isGeneratedGameplayScript(source: string) {
   return !!generatedPlan(source)
 }
-export function interactionSource(root: string) {
-  const declaration = manifest(root).scripts?.gameplay
-  const file = packPath(root, gameplayFile)
-  const source = existsSync(file) ? readFileSync(file, 'utf8') : null
+/** Inspect only the exact script bytes the caller selected. Used by the locked flow scanner too. */
+export function inspectInteractionSource(
+  declaration: { entry?: string; config?: unknown; responders?: unknown } | undefined,
+  source: string | null,
+) {
   const generated = source === null ? undefined : generatedPlan(source)
   const custom =
     declaration &&
@@ -213,6 +244,16 @@ export function interactionSource(root: string) {
       !generated ||
       !isDeepStrictEqual(declaration.responders ?? {}, responders(generated.draft)))
   const mode = custom || (source !== null && !generated) ? ('handwritten' as const) : ('managed' as const)
+  return { mode, generated }
+}
+export function publishedInteractionSource(root: string) {
+  const declaration = manifest(root).scripts?.gameplay
+  const file = packPath(root, gameplayFile)
+  const source = existsSync(file) ? readFileSync(file, 'utf8') : null
+  return { ...inspectInteractionSource(declaration, source), source, declared: !!declaration }
+}
+export function interactionSource(root: string) {
+  const { mode, source, generated, declared } = publishedInteractionSource(root)
   const path = packPath(root, interactionsFile)
   const explicit = existsSync(path)
   const draft = explicit
@@ -222,7 +263,7 @@ export function interactionSource(root: string) {
       : undefined
   // A signed asset can be opened even when the manifest has no gameplay entry.
   // Only a declaration or a saved draft should claim state and enroll an operation.
-  return { mode, source, draft, generated, activeDraft: declaration || explicit ? draft : undefined }
+  return { mode, source, draft, generated, activeDraft: declared || explicit ? draft : undefined }
 }
 
 export function assertDistinctStateOwners(draft: InteractionsDraft, world: { has(key: string): boolean }) {
@@ -249,7 +290,7 @@ export function interactionStatePlan(
   function variable(key: string, value: Scalar, access: 'read' | 'propose', source: string) {
     const own = variables.get(key)
     if (own) {
-      checkOwn(own, value, source + ' › world.' + key)
+      checkOwn(own, value, source + ' › ' + stateId({ scope: own.owner ?? 'world', key }))
       return
     }
     const definition = world.get(key)

@@ -43,7 +43,7 @@ function source(): InteractionsDraft {
 async function render(
   draft: InteractionsDraft,
   tab: 'interactions' | 'travelLocks' | 'variables',
-  edit?: 'append' | 'choose' | 'stale',
+  edit?: 'append' | 'choose' | 'stale' | 'new-personal' | 'choose-personal',
   variables = rules,
 ) {
   const project: EditorProject = {
@@ -67,6 +67,8 @@ async function render(
       const state = Reflect.get(this.$, 'setupState')
       state.tab = tab
       if (edit === 'append') state.append()
+      if (edit === 'new-personal') state.appendPersonal()
+      if (edit === 'choose-personal') state.setEffect(0, 'set-character-var')
       if (edit === 'stale') state.setEffect(0, 'set-world-var', 'stage')
       if (edit === 'choose') state.setEffect(0, 'set-world-var')
     },
@@ -136,4 +138,27 @@ it('opens a referenced lock by stable id, retaining the unsaved draft and warnin
   expect(stale).toContain('引用的记录 missing 已变化')
   expect(stale).not.toContain('删除地点通行锁')
   expect(draft).toEqual(before)
+})
+
+it('将自己持有的状态同公共状态分开选取，条件与两组赋值均不串范围', async () => {
+  const d = source()
+  d.variables = [{ key: 'visit', owner: 'character', type: 'number', label: '余票', initial: 0 }]
+  const original = structuredClone(d)
+  const html = await render(d, 'interactions')
+  expect(html).toContain('操作者个人状态')
+  expect(html).toContain('character.visit')
+  expect(html).not.toContain('world.visit')
+  const writers = html.split('执行效果')[1]!
+  expect(writers).toContain('set-character-var')
+  expect(writers).not.toContain('character.visit')
+  expect(await render(d, 'travelLocks')).toContain('character.visit')
+  expect(await render(d, 'variables')).toContain('每名角色各自保留')
+  expect(d).toEqual(original)
+  const ui = await render(d, 'interactions', 'choose-personal')
+  expect(ui.split('执行效果')[1]).toContain('character.visit')
+  expect(ui.split('执行效果')[1]).not.toContain('world.fair')
+  expect(d.interactions[0]!.effects[0]).toEqual({ kind: 'set-character-var', ref: 'visit', value: 0 })
+  const blank = source()
+  await render(blank, 'variables', 'new-personal')
+  expect(blank.variables?.[0]).toMatchObject({ owner: 'character', initial: false, type: 'boolean' })
 })

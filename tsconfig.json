@@ -37,6 +37,7 @@
       "@perspectra/world-pack/cli": [
         "./packages/world-pack/src/creator-cli.ts"
       ],
+      "@perspectra/sdk/debug": ["./packages/sdk/src/debug/index.ts"],
       "@perspectra/sdk/contracts": [
         "./packages/sdk/src/contracts/index.ts"
       ],

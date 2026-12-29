@@ -1,6 +1,8 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
+import { exportProject } from '../../apps/host/src/editor/export.ts'
+import { actorTreeBook } from '../../apps/host/src/editor/actor-tree.ts'
 import { editorCommand } from '../../apps/host/src/editor/commands.ts'
 import { runEditorCli } from '../../apps/host/src/editor/cli.ts'
 import { type PluginConfigBook } from '../../apps/host/src/editor/plugin-config.ts'
@@ -214,4 +216,118 @@ it('accepts only host-authorized descriptors and rechecks editing rights before 
   } finally {
     await server.close()
   }
+})
+
+it('项目插件检查、保存和导出都链接本次草稿的独立行为树；未发布的源包仍不具备该操作', async () => {
+  use(copyCards())
+  const { base } = (await editorCommand(pack, { operation: 'interactions-draft' })) as { base: string }
+  const daily = {
+    version: 1,
+    interactions: [
+      {
+        id: 'daily:verify',
+        label: '核实证物',
+        targetKind: 'self',
+        allowNpc: true,
+        when: { kind: 'always' },
+        responders: 'none',
+        effects: [{ kind: 'emit-observation', audience: 'self', text: '已核实' }],
+      },
+    ],
+    travelLocks: [],
+  }
+  await editorCommand(pack, { operation: 'interactions-draft-save', base, draft: daily })
+  await editorCommand(pack, { operation: 'actor-tree-enable' })
+  const { file, config } = (await editorCommand(pack, { operation: 'actor-tree' })) as { file: string; config: unknown }
+  const tree = {
+    characters: [
+      {
+        characterId: 'character:qing',
+        branches: [{ context: 'ordinary', action: { kind: 'operation', definitionId: 'daily:verify', version: 1 } }],
+        fallback: 'model',
+      },
+    ],
+  }
+  await editorCommand(pack, { operation: 'actor-tree-save', file, base: config, config: tree })
+  const files = ['creator-interactions.json', manifest, file]
+  const before = files.map(read)
+  const saved = await exportProject(pack, join(root, 'release'))
+  expect((await readPackConfiguration(saved.directory, [])).validation).toBe('')
+  expect((await readPackConfiguration(pack, [])).validation).toContain('daily:verify')
+  const book = await load()
+  expect(book.validation).toBe('')
+  const original = read('cards.json')
+  await expect(save('official-cards', book.packHash, { npcIds: [book.player, 'character:mo'] })).rejects.toThrow(
+    '非玩家角色',
+  )
+  expect(read('cards.json')).toBe(original)
+  const next = await save('official-cards', book.packHash, { ...JSON.parse(original), seed: 17 })
+  expect(next.validation).toBe('')
+  expect(files.map(read)).toEqual(before)
+  expect(existsSync(join(pack, 'scripts/gameplay.cjs'))).toBe(false)
+  await expect(save('official-cards', book.packHash, JSON.parse(original))).rejects.toThrow('其他编辑')
+  daily.interactions[0]!.label = '核对第二枚印章'
+  write('creator-interactions.json', daily)
+  await expect(save('official-cards', next.packHash, JSON.parse(original))).rejects.toThrow('其他编辑')
+  expect((await load()).validation).toBe('')
+  write('creator-interactions.json', { ...daily, interactions: [] })
+  const broken = await load()
+  expect(broken.validation).toContain('daily:verify')
+  await expect(save('official-cards', broken.packHash, JSON.parse(original))).rejects.toThrow('daily:verify')
+  expect(JSON.parse(read('cards.json')).seed).toBe(17)
+  expect(read(file)).toBe(before[2])
+})
+
+it('行为树只列出允许 NPC 的日常交互，撤销后保留旧树和玩家的操作定义', async () => {
+  use(copyCards())
+  const draft = () => editorCommand(pack, { operation: 'interactions-draft' }) as Promise<{ base: string }>
+  const row = {
+    id: 'daily:verify',
+    label: '核对登记',
+    targetKind: 'self',
+    allowNpc: true,
+    when: { kind: 'always' },
+    responders: 'none',
+    effects: [{ kind: 'emit-observation', audience: 'self', text: '核对完毕' }],
+  }
+  const claim = { ...row, id: 'daily:claim', label: '认领证件', allowNpc: false }
+  const saveDraft = async () =>
+    editorCommand(pack, {
+      operation: 'interactions-draft-save',
+      base: (await draft()).base,
+      draft: { version: 1, interactions: [row, claim], travelLocks: [] },
+    })
+  await saveDraft()
+  await editorCommand(pack, { operation: 'actor-tree-enable' })
+  const { file, config, operations } = await actorTreeBook(pack)
+  expect(operations.map(op => op.id)).toContain(row.id)
+  expect(operations.map(op => op.id)).not.toContain(claim.id)
+  const tree = {
+    characters: [
+      {
+        characterId: 'character:qing',
+        branches: [{ context: 'ordinary', action: { kind: 'operation', definitionId: row.id, version: 1 } }],
+        fallback: 'model',
+      },
+    ],
+  }
+  await editorCommand(pack, { operation: 'actor-tree-save', file, base: config, config: tree })
+  const before = read(file)
+  const release = (await exportProject(pack, join(root, 'release'))).directory
+  expect(existsSync(join(release, 'creator-interactions.json'))).toBe(false)
+  const published = (await actorTreeBook(release)).operations.map(op => op.id)
+  expect(published).toContain(row.id)
+  expect(published).not.toContain(claim.id)
+  row.allowNpc = false
+  await saveDraft()
+  const changed = await actorTreeBook(pack)
+  expect(changed.operations.map(op => op.id)).not.toContain(row.id)
+  expect(await editorCommand(pack, { operation: 'capabilities' })).toMatchObject({
+    entries: expect.arrayContaining(
+      [row, claim].map(({ id }) => expect.objectContaining({ kind: 'operation', key: id })),
+    ),
+  })
+  expect(changed.config).toEqual(tree)
+  expect(read(file)).toBe(before)
+  expect((await load()).validation).toBe('')
 })

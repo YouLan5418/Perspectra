@@ -1,3 +1,4 @@
+import { entry as openDebugEditor, example } from '../support/debug-entry.ts'
 import { stateReferences } from '../../apps/host/src/editor/state-references.ts'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -97,11 +98,44 @@ it('keeps the latest draft enum and registry interaction parameters together in 
     for (const entry of [next, pending]) {
       expect(candidates.publicKeys).toContain(entry.key)
       expect(candidates.statuses.filter(s => s.key === entry.key)).toEqual([
-        { key: entry.key, label: entry.label, owner: 'public', type: 'string', options: entry.options },
+        {
+          key: entry.key,
+          label: entry.label,
+          owner: 'public',
+          type: 'string',
+          options: entry.options,
+          ...(entry === pending ? { opening: false } : {}),
+        },
       ])
       expect(options.status.filter(s => s.id === entry.key)).toEqual([
         { id: entry.key, name: entry.label, type: 'string', choices: entry.options },
       ])
+    }
+    // Both values are assertable. Only the selected status provider accepts opening overrides.
+    const { server, send } = await openDebugEditor(directory)
+    try {
+      const { ref, scenario } = await example(send)
+      const validate = (key: string, value: string) =>
+        send('case.validate', {
+          ref,
+          mode: 'resolve',
+          scenario: {
+            ...scenario,
+            start: { status: { public: { [key]: value } } },
+            steps: [{ id: 'open', say: '下雪了。' }],
+          },
+        })
+      const changed = await validate('weather', '雪')
+      expect(changed.valid, JSON.stringify(changed.diagnostics)).toBe(true)
+      const owned = await validate('signal', '铃')
+      expect(owned.valid).toBe(false)
+      expect(owned.diagnostics[0]).toMatchObject({
+        layer: 'initialization',
+        code: 'INVALID_START',
+        pointer: '/start/status/public/signal',
+      })
+    } finally {
+      await server.close()
     }
   } finally {
     rmSync(temp, { recursive: true, force: true })

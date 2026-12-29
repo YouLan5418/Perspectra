@@ -47,6 +47,7 @@ import {
   gameplayFile,
   interactionsFile,
   interactionSource,
+  publishedInteractionSource,
   interactionStatePlan,
   interactionModuleId,
   type InteractionsDraft,
@@ -186,7 +187,6 @@ function registerStatuses(
         ...managedStatusDeclaration(variable),
         ...grants,
         label: variable.label,
-        owner: 'public',
       },
       source,
       owner,
@@ -206,6 +206,9 @@ function registerStatuses(
       variables.delete(state.key)
     } else add(state, source, source === base ? 'status' : source.id)
   }
+  // LensStart overrides only the selected status mechanism. Native gameplay
+  // initializers remain in charge of their own fields, including actor values.
+  const opening = new Set(fields.statuses.map(s => s.key))
   const defaults = new Map(generated?.variables?.map(v => [v.key, v.initial]))
   for (const { definition, source } of gameplay)
     for (const state of definition.states ?? [])
@@ -217,10 +220,14 @@ function registerStatuses(
           content?.scriptDefinitions.has(definition) ? defaults.get(state.key) : undefined,
         )
   // A stale rule draft must never take over a state already provided by an installed module.
-  for (const v of variables.values()) if (!registry.get('state', v.key)) managed(v, draft, 'status')
-  // A v1 draft's private declarations do not become autonomous triggers before publication.
+  for (const v of variables.values())
+    if (!registry.get('state', v.key)) {
+      managed(v, draft, 'status')
+      opening.add(v.key)
+    }
+  // Legacy public declarations remain publication-only triggers. A managed actor field is already scoped.
   for (const v of plan?.variables ?? [])
-    if ((includeUnpublished || defaults.has(v.key)) && !registry.get('state', v.key))
+    if ((includeUnpublished || defaults.has(v.key) || v.owner === 'character') && !registry.get('state', v.key))
       managed(v, draft, interactionModuleId)
   const native = new Map(gameplay.flatMap(({ definition }) => definition.operations.map(op => [op.id, op] as const)))
   const operations = fields.operations.map(op => {
@@ -248,6 +255,7 @@ function registerStatuses(
   })
   return {
     statuses,
+    opening,
     operations,
     warning,
     modules: fields.moduleDefinitions.map(row => row.id),
@@ -529,16 +537,21 @@ function interactionOverlay(
     if (view === 'knowledge') return { plan: draft, stateReferences }
     const operations = gameplayOperationList(compileInteractionsScript(draft), gameplayFile)
     if (view === 'catalog') return { plan: draft, stateReferences, operations }
-    const enabled = new Set(draft.interactions.filter(row => row.allowNpc).map(row => row.id))
     return {
       plan: draft,
       generated: generated?.draft,
       stateReferences,
-      operations: operations.filter(op => enabled.has(op.id)),
+      operations,
     }
   } catch (error) {
     if (view === 'catalog') throw error
-    return { invalidDraft: true }
+    // A damaged draft must not discard the verified NPC restrictions
+    // on the published generator. Never infer them for handwritten code.
+    const live = view === 'autonomy' && hasDraft ? publishedInteractionSource(root) : undefined
+    return {
+      invalidDraft: true,
+      generated: live?.declared && live.mode === 'managed' ? live.generated?.draft : undefined,
+    }
   }
 }
 
@@ -565,7 +578,8 @@ export async function capabilityContent(
     const knowledge = options.scope === 'knowledge'
     const hasDraft = (!options.scope || knowledge) && existsSync(packPath(root, interactionsFile))
     const overlay =
-      project && (hasDraft || (includeDrafts && pack.scripts?.gameplay?.entry === gameplayFile))
+      project &&
+      (hasDraft || ((includeDrafts || options.repairAutonomy) && pack.scripts?.gameplay?.entry === gameplayFile))
         ? interactionOverlay(
             root,
             project,
@@ -575,6 +589,9 @@ export async function capabilityContent(
         : undefined
     const plan = overlay?.plan
     const generated = overlay?.generated
+    // Only the managed generator guarantees a player-only action never offers an NPC candidate.
+    // An absent optional model hint on a handwritten operation is not an access constraint.
+    const playerOnly = new Set((plan ?? generated)?.interactions.filter(row => !row.allowNpc).map(row => row.id))
     const modules =
       content?.gameplay
         .filter(definition => !(plan && content.scriptDefinitions.has(definition)))
@@ -618,7 +635,7 @@ export async function capabilityContent(
     }
     const status =
       options.scope === 'activities'
-        ? { operations: [], statuses: [], warning: '', modules: [], requirements: [] }
+        ? { operations: [], statuses: [], opening: new Set<string>(), warning: '', modules: [], requirements: [] }
         : registerStatuses(context, project, plan, generated, includeDrafts || knowledge)
     const menus = project ? registerActivities(context, project) : new Map<string, ActivityMenu>()
     if (!options.scope) registerInteractions(context)
@@ -631,6 +648,9 @@ export async function capabilityContent(
           activityChoices(menus).flatMap(group => group.operations.map(op => activityOperationId(op.id))),
         )
         for (const { id } of generated?.interactions ?? []) reserved.delete(id)
+        // The player can trigger an opportunity with an operation an NPC
+        // cannot perform. Only filter the execution menu at the consumer.
+        for (const id of reserved) playerOnly.delete(id)
         operations = operations.filter(op => !reserved.has(op.id))
       }
       registerDrafts(context, operations)
@@ -684,6 +704,7 @@ export async function capabilityContent(
       pack,
       selection,
       registry,
+      playerOnly,
       warnings,
       status,
       menus,

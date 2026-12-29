@@ -1,3 +1,4 @@
+import { actorTreeBook, saveActorTrees } from './actor-tree.ts'
 import { withEditorStateDefinitions } from './rule-source.ts'
 import { stateReferences } from './state-references.ts'
 import { operationGrantBook, saveOperationGrants } from './operation-grants.ts'
@@ -145,6 +146,11 @@ async function dispatchEditorCommand(
       return saveReflection(root, body)
     case 'reflection-references':
       return reflectionReferences(root, body.kind, body.id)
+    case 'actor-tree':
+      return actorTreeBook(root)
+    case 'actor-tree-enable':
+    case 'actor-tree-save':
+      return saveActorTrees(root, body)
     case 'autonomy':
       return autonomyBook(root)
     case 'autonomy-enable':

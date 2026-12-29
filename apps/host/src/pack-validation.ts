@@ -1,3 +1,4 @@
+import { linkActorTrees } from './actor-trees.ts'
 import { parseReflectionConfig } from '@perspectra/providers/mind'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -112,6 +113,7 @@ export function authoringValidators(
       const modules = products.flatMap(row => row.generated.gameplay ?? [])
       const check = (script?: ContentGameplay) => {
         if (script) assertScriptIdentity(script.id, products)
+        linkActorTrees(pack, read, script ? [...modules, script] : modules)
         try {
           validateStateReferences(script ? [...modules, script] : modules, states, {
             deferMissing: custom || runtimeOnly ? pending : false,

@@ -13,6 +13,7 @@ const props = defineProps<{
   initialKind?: string | undefined
   scopedActor?: boolean
 }>()
+const emit = defineEmits<{ opening: [] }>()
 const actorKinds: SetupKind[] = ['portrayal', 'cognition', 'memory']
 const kinds: SetupKind[] = ['world', ...actorKinds, 'presentation', 'manifestation', 'reaction']
 function changeReaction(event: Event) {
@@ -101,6 +102,10 @@ onMounted(() => run(() => read(kinds.find(k => k === props.initialKind) ?? 'worl
           {{ formNames[k] }}
         </button>
       </div>
+      <p v-if="!scopedActor && book.kind === 'world'">
+        世界描述和开局事实用于设定。默认舞台的「序幕」提示固定。要在开场播放剧情，请使用活动和舞台设置。
+        <button @click="emit('opening')">查看开场自动推进</button>
+      </p>
       <label v-if="!scopedActor && actorKinds.includes(book.kind)"
         >角色
         <select

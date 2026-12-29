@@ -3,6 +3,8 @@ import { computed, ref, shallowRef, onMounted, nextTick } from 'vue'
 import type { LensScenario, LensScenarioStep, LensScenarioExpect } from '../../../host/src/simulation/scenario.ts'
 import type { LensNpcPlan } from '../../../host/src/simulation/simulation.ts'
 import type { exportTests } from '../../../host/src/editor/tests.ts'
+import type { ValidationIssue } from './frame-model.ts'
+import FrameLab from './FrameLab.vue'
 import ScenarioArguments from './ScenarioArguments.vue'
 import { editorRequest } from './editor-api.ts'
 import {
@@ -24,6 +26,10 @@ import type { WorldJsonValue } from '@perspectra/sdk/contracts'
 const props = defineProps<{ report: TestReport | undefined; stale: boolean; testing: boolean }>()
 const emit = defineEmits<{ run: [id?: string]; preview: []; changed: []; notice: [message: string] }>()
 type Entry = TestBook['cases'][number]
+const lab = ref<InstanceType<typeof FrameLab>>(),
+  debugging = ref(false),
+  initialFile = ref<string>(),
+  initialFailure = shallowRef<ValidationIssue>()
 const book = shallowRef<TestBook>(),
   c = computed(() => book.value?.candidates)
 const sceneOptions = computed(() => namedOptions(c.value?.scenes ?? []))
@@ -38,10 +44,11 @@ const raw = ref(''),
   working = ref(false)
 const step = computed(() => source.value?.steps[index.value])
 const pretty = (value: unknown) => JSON.stringify(value, null, 2)
-const dirty = computed(
-  () =>
-    source.value &&
-    (!base.value || (tab.value === '原始 JSON' ? raw.value : pretty(source.value)) !== pretty(base.value.scenario)),
+const dirty = computed(() =>
+  debugging.value
+    ? !!lab.value?.dirty
+    : source.value &&
+      (!base.value || (tab.value === '原始 JSON' ? raw.value : pretty(source.value)) !== pretty(base.value.scenario)),
 )
 const hasChecks = computed(() => source.value?.steps.some(s => Object.keys(s.expect ?? {}).length))
 function checkSpeech(key: 'knows' | 'doesNotKnow') {
@@ -103,7 +110,22 @@ async function persist() {
   index.value = Math.min(index.value, entry.scenario.steps.length - 1)
   emit('notice', '已保存用例 · ' + entry.id)
 }
+async function debug(file?: string, failure?: ValidationIssue) {
+  await ready
+  if (debugging.value) return lab.value?.open(file, failure)
+  await work(async () => {
+    await persist()
+    initialFile.value = file
+    initialFailure.value = failure
+    debugging.value = true
+  })
+}
+async function leave() {
+  debugging.value = false
+  await work(load)
+}
 async function flush() {
+  if (debugging.value) return lab.value?.flush()
   if (working.value) throw new Error('用例正在处理，请稍后重试')
   working.value = true
   error.value = ''
@@ -133,7 +155,8 @@ async function remove() {
   select(book.value.cases[0])
 }
 async function deliver() {
-  await persist()
+  if (debugging.value) await lab.value?.flush()
+  else await persist()
   const result = await editorRequest<ReturnType<typeof exportTests>>('tests-export')
   emit(
     'notice',
@@ -233,8 +256,13 @@ let ready: Promise<void>
 onMounted(() => {
   ready = work(load)
 })
-async function locate(key: string, position: number, issue?: TestAssertion) {
+async function locate(key: string, position: number, issue?: TestAssertion, failure?: ValidationIssue) {
   await ready
+  if (failure || result(key)?.report || book.value?.versioned?.some(r => r.id === key)) return debug(key, failure)
+  if (debugging.value) {
+    await lab.value?.flush()
+    await leave()
+  }
   const entry = book.value?.cases.find(row => row.id === key)
   if (!entry) {
     error.value = '用例已变化，请重新读取'
@@ -257,11 +285,22 @@ async function locate(key: string, position: number, issue?: TestAssertion) {
   }
   document.querySelector('.scenario-steps [aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' })
 }
-defineExpose({ dirty, flush, locate, scenario: source })
+defineExpose({ dirty, flush, locate, debug, scenario: computed(() => (debugging.value ? undefined : source.value)) })
 </script>
 <template>
-  <fieldset class="scenario" :disabled="working">
+  <FrameLab
+    v-if="debugging && book"
+    ref="lab"
+    :initial="book"
+    :file="initialFile"
+    :failure="initialFailure"
+    @leave="leave"
+    @changed="emit('changed')"
+    @export="work(deliver)"
+  />
+  <fieldset v-else class="scenario" :disabled="working">
     <div class="strip">
+      <button @click="debug()" :disabled="!book">调试与录制</button>
       <button @click="open()" :disabled="!book">新建用例</button>
       <button :disabled="!dirty" @click="work(persist)">保存</button>
       <button v-if="dirty || error" @click="work(load)">放弃修改并重读</button>
@@ -277,6 +316,17 @@ defineExpose({ dirty, flush, locate, scenario: source })
     <p v-if="error || book?.warning" role="alert">{{ error || book?.warning }}</p>
     <div class="columns" :class="{ 'has-step': step }">
       <aside>
+        <template v-if="book?.versioned?.length">
+          <h3>标准用例 · {{ book.versioned.length }}</h3>
+          <button v-for="row in book.versioned" :key="row.id" class="case" @click="debug(row.id)">
+            <span
+              >{{ row.scenario.title }}<small>v1 · {{ row.id }}</small></span
+            >
+          </button>
+        </template>
+        <button v-if="book?.incompatible?.length" @click="debug()">
+          待检查的文件 · {{ book.incompatible.length }}
+        </button>
         <h3>用例 · {{ book?.cases.length ?? 0 }} {{ stale ? '已过期' : '' }}</h3>
         <button
           v-for="entry in book?.cases"

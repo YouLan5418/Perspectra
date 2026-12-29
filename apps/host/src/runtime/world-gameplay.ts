@@ -150,10 +150,12 @@ export async function initializeGameplay(
   {
     application,
     drawRandom,
+    initializationRandom,
     ...execution
   }: Required<Pick<GameplayRuntimeOptions, 'engine' | 'scope' | 'validatePresentation'>> & {
     application: WorldApplication
     drawRandom: () => number
+    initializationRandom?: () => number
   },
 ) {
   const { address, playerId, worldPath } = gameplay.world
@@ -190,6 +192,7 @@ export async function initializeGameplay(
               knownStatusView(gameplay.known(events, actorId), actorId) as unknown as WorldJsonObject,
           }
         : {}),
+      ...(initializationRandom ? { drawRandom: initializationRandom } : {}),
       rollDice: expression => {
         if (!dice) throw new TypeError('当前组合没有骰子机制')
         return dice.roll(expression, drawRandom)

@@ -190,7 +190,7 @@ export function configCandidates(
     if (path.length === 4 && parent === 'targetIds') return unusedChoices([...book.characters, ...book.items])
     if (path.length === 4 && parent === 'interactions') return unusedChoices(book.operations ?? [])
     if (path.length !== 5 || path[2] !== 'triggers') return
-    if (last === 'definitionId') return book.operations ?? []
+    if (last === 'definitionId') return enumChoices ? [...enumChoices] : (book.operations ?? [])
     if (last === 'statusKey') return book.statusKeys
     if (last === 'activityKey') return (book.activityMenus ?? []).filter(a => a.operations.length)
     if (last === 'operation') return book.activityMenus?.find(a => a.id === node.activityKey)?.operations ?? []

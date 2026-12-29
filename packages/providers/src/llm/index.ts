@@ -1,3 +1,4 @@
+import { scriptedSend, type ScriptedPeer } from '../scripted-model/decision.ts'
 import {
   fallbackCandidate,
   reserveToolFallback,
@@ -37,6 +38,7 @@ type TurnRequest = Parameters<typeof characterTurnCall>[0]
 export function officialLlmProvider(
   options: ModelOptions &
     ChatObservers & {
+      readonly scriptedPeer?: ScriptedPeer
       readonly settings: LlmSettings
       readonly inspector: RequestInspector
       readonly transport?: {
@@ -55,6 +57,8 @@ export function officialLlmProvider(
       const fallbackModes = new Map<string, ToolProtocolMode>()
       const connectionFor = (id: string) => options.models.characters[id]?.decision ?? options.models.default.decision
       const transport = options.transport
+      const scripted = options.scriptedPeer
+      if (scripted && transport?.id !== 'lens-scripted-transport') throw new TypeError('仅支持隔离的本地测试通道。')
       const models = transport
         ? undefined
         : createRoleProviders(
@@ -99,10 +103,11 @@ export function officialLlmProvider(
           const locationId = (projected.context.scene as WorldJsonObject | undefined)?.locationId
           const connection = connectionFor(characterId)
           const requested =
-            transport?.id === 'lens-scripted-transport' || (transport && !connection.toolProtocolMode)
+            !scripted && (transport?.id === 'lens-scripted-transport' || (transport && !connection.toolProtocolMode))
               ? 'legacy_single'
               : (fallbackCandidate() ?? fallbackModes.get(characterId) ?? toolProtocolMode(connection.toolProtocolMode))
-          const projection = transport ? undefined : turnProjection({ ...projected, toolProtocolMode: requested })
+          const projection =
+            transport && !scripted ? undefined : turnProjection({ ...projected, toolProtocolMode: requested })
           const mode = projected.context.activity !== undefined && !projection ? 'legacy_single' : requested
           if (mode === 'legacy_single' && projected.context.turnLimits) {
             // A fallback reuses the authorized view, but the single decision has no query tools or batch budget.
@@ -123,7 +128,7 @@ export function officialLlmProvider(
             menus.set(characterId, menu)
           } else if (projected.canPerform ?? !projected.continuation) menus.get(characterId)?.withdraw()
           const prepared = presetCall(
-            mode !== 'legacy_single' && (!transport || mode === 'batch_single')
+            mode !== 'legacy_single' && (!transport || scripted || mode === 'batch_single')
               ? gatewayTurnCall(
                   { ...projected, toolProtocolMode: mode },
                   menu,
@@ -132,7 +137,7 @@ export function officialLlmProvider(
                 )
               : (
                     transport
-                      ? transport.instance.schemaMode === 'gateway'
+                      ? !!scripted || transport.instance.schemaMode === 'gateway'
                       : menu || models!.protocols.get(characterId) !== 'google'
                   )
                 ? gatewayTurnCall(projected, menu)
@@ -154,7 +159,16 @@ export function officialLlmProvider(
         },
         send: async (characterId, call, request, signal) => {
           let raw
-          if (transport) {
+          if (scripted && call.purpose !== 'reflection') {
+            raw = await scriptedSend(
+              scripted,
+              characterId,
+              call as ChatCall,
+              request.context,
+              signal,
+              portrayal.presets.get(characterId)?.prompt,
+            )
+          } else if (transport) {
             raw = await sendFor(characterId)!(
               characterId,
               call as ChatCall,

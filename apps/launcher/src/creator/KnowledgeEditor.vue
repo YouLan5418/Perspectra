@@ -3,6 +3,9 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { knowledgeEquality, knowledgeWhen, type Scalar } from '@perspectra/world-pack/editor-fields'
 import type { KnowledgeRow, knowledgeBook } from '../../../host/src/editor/knowledge.ts'
 import type { playKnowledge } from '../../../host/src/editor/knowledge-play.ts'
+import { frameClient, initialBudget, startSettings, unique, describe } from './frame-model.ts'
+import type { CaseV1 } from '@perspectra/sdk/debug'
+import { useExplicitSave } from './use-explicit-save.ts'
 import { editorRequest } from './editor-api.ts'
 import ScalarField from './ScalarField.vue'
 import KnowledgeConditions from './KnowledgeConditions.vue'
@@ -16,11 +19,18 @@ import {
 import type { knowledgeFields } from '../../../host/src/editor/knowledge-fields.ts'
 
 const props = defineProps<{ initialId: string | undefined }>()
+const emit = defineEmits<{ frames: [file?: string]; changed: []; reader: [id: string] }>()
 type Book = ReturnType<typeof knowledgeBook>
 type Saved = Pick<Book, 'rows' | 'maximumCharacters'>
 const book = ref<Book>(),
   row = ref<KnowledgeRow>(),
   base = ref<KnowledgeRow | null>(null)
+const conditionField = ref<HTMLSelectElement>(),
+  trialLine = ref<HTMLInputElement>()
+function jump(target?: HTMLElement) {
+  target?.scrollIntoView({ block: 'center' })
+  target?.focus({ preventScroll: true })
+}
 const search = ref(''),
   readerFilter = ref(''),
   budget = ref(8000),
@@ -39,6 +49,10 @@ const line = ref(''),
   first = ref<Scalar>(true),
   second = ref<Scalar>(false)
 const report = ref<Awaited<ReturnType<typeof playKnowledge>>>()
+const expectations = ref<Array<Array<boolean | null>>>([])
+const files = ref<string[]>([])
+let settings: CaseV1['determinism'] | undefined
+const trialLabel = (index: number) => (report.value?.variable ? (index === 0 ? 'A' : 'B') : '默认')
 const conflict = ref<{ field: string; current: KnowledgeRow | number | null; proposed: KnowledgeRow | number }>()
 const copy = <T,>(x: T): T => JSON.parse(JSON.stringify(x))
 const title = (r: KnowledgeRow) =>
@@ -51,6 +65,7 @@ const variables = computed(
   () => book.value?.candidates.variables.filter(v => !v.editable || catalog.value?.managedKeys.includes(v.key)) ?? [],
 )
 const readers = computed(() => book.value?.candidates.readers ?? [])
+const focusedReader = computed(() => readers.value.find(r => r.id === readerFilter.value))
 const condition = computed(() => variables.value.find(v => mode.value === 'var:' + v.key))
 const trialVar = computed(() => variables.value.find(v => v.key === trialKey.value))
 const rows = computed(
@@ -94,6 +109,8 @@ const signature = computed(() =>
   JSON.stringify([row.value, mode.value, value.value, advanced.value, keywords.value, group.value]),
 )
 const dirty = computed(() => !!row.value && signature.value !== baseline.value)
+const unsaved = computed(() => dirty.value || (!!book.value && budget.value !== book.value.maximumCharacters))
+const locked = computed(() => busy.value || !!conflict.value)
 watch(
   [signature, line, trialKey, first, second, budget],
   () => {
@@ -160,7 +177,10 @@ async function refresh(id?: string) {
   book.value = b
   catalog.value = fields
   budget.value = book.value.maximumCharacters
-  pick(id ? book.value.rows.find(r => r.documentId === id) : book.value.rows[0])
+  if (id && readers.value.some(r => r.id === id)) {
+    readerFilter.value = id
+    pick(rows.value.find(r => r.characterIds.includes(id)) ?? rows.value[0])
+  } else pick(id ? book.value.rows.find(r => r.documentId === id) : rows.value[0])
 }
 async function run(fn: () => Promise<void>) {
   if (busy.value) return
@@ -236,16 +256,28 @@ async function save() {
   second.value = b
   notice.value = '知识条目已保存'
 }
+const { pending: saving, submit: saveNow } = useExplicitSave(save)
 async function flush() {
+  if (saving.value) return saving.value
   if (busy.value) throw new Error('知识库正在处理，请稍后再切换')
   await save()
 }
-defineExpose({ dirty, flush, reload: () => run(() => refresh(row.value?.documentId)) })
-function select(id?: string) {
+defineExpose({ dirty: unsaved, flush, reload: () => run(() => refresh(row.value?.documentId)) })
+function select(id?: string, recipient?: string) {
   void run(async () => {
     await save()
     await refresh(id)
-    if (!id) pick(undefined, true)
+    if (!id) {
+      if (recipient && !readers.value.some(r => r.id === recipient)) throw new Error('这名角色已改变，请刷新读者列表。')
+      search.value = ''
+      readerFilter.value = recipient ?? ''
+      pick(undefined, true)
+      if (recipient && row.value) {
+        changeAudience('character_private')
+        row.value.characterIds = [recipient]
+        baseline.value = signature.value
+      }
+    }
   })
 }
 function toggle(enabled: boolean) {
@@ -255,12 +287,67 @@ function toggle(enabled: boolean) {
 async function play() {
   await save()
   if (!base.value) return
-  report.value = await editorRequest('knowledge-play', {
+  report.value = undefined
+  report.value = await editorRequest<Awaited<ReturnType<typeof playKnowledge>>>('knowledge-play', {
     documentId: base.value.documentId,
     expected: base.value,
     text: line.value,
     ...(trialKey.value ? { variable: trialKey.value, values: [first.value, second.value] } : {}),
   })
+  settings = startSettings()
+  files.value = []
+  expectations.value = report.value.trials.map(t =>
+    t.actors.map(r => (r.requests.length === 1 ? r.requests[0]!.received : null)),
+  )
+}
+async function saveTrial(i: number) {
+  const observed = report.value
+  const t = observed?.trials[i]
+  if (!observed || !t || !settings || files.value[i]) return
+  const call = frameClient()
+  const { project } = await call('describe', {})
+  if (!project || project.pack.exportDigest !== observed.publication)
+    throw new Error('工程自试玩后已改变，请重新核对模型请求。')
+  const evidence = t.actors.flatMap(({ id }, j) => {
+    const present = expectations.value[i]?.[j]
+    return typeof present === 'boolean'
+      ? [
+          {
+            kind: 'knowledge' as const,
+            at: { actorId: id, activation: 1, window: 1, attempt: 1 },
+            documentId: observed.documentId,
+            present,
+          },
+        ]
+      : []
+  })
+  if (!evidence.length) throw new Error('没有可定位的角色请求。请在世界帧中逐个检查窗口。')
+  const scenario: CaseV1 = {
+    schemaVersion: 'perspectra/scenario/v1',
+    title:
+      '知识投递 ' +
+      trialLabel(i) +
+      ' · ' +
+      (observed.variable ? observed.variable + ' = ' + display(t.value) : '默认开局') +
+      ' · ' +
+      title(base.value!),
+    pack: project.pack,
+    budget: initialBudget,
+    determinism: settings,
+    unmatched: 'abstain',
+    start: observed.variable && t.value !== null ? { status: { public: { [observed.variable]: t.value } } } : {},
+    steps: [{ id: 'listen', say: observed.text, expect: { evidence } }],
+  }
+  const ref = {
+    projectId: project.projectId,
+    caseId: unique(observed.variable ? 'knowledge-' + trialLabel(i).toLowerCase() : 'knowledge'),
+  }
+  const validation = await call('case.validate', { ref, scenario, mode: 'resolve' })
+  if (!validation.valid) throw new Error(validation.diagnostics.map(describe).join(' · '))
+  await call('case.put', { ref, scenario, base: null })
+  files.value[i] = ref.caseId
+  emit('changed')
+  notice.value = '已新建 creator-tests/' + ref.caseId + '.json。打开世界帧即可回放。'
 }
 function resolveConflict(keep: boolean) {
   const c = conflict.value
@@ -347,12 +434,26 @@ onMounted(() => void run(() => refresh(props.initialId)))
   <section class="knowledge">
     <header>
       <h2>知识库</h2>
-      <button :disabled="busy" @click="select()">新建条目</button>
+      <div class="actions">
+        <button v-if="focusedReader" :disabled="locked" @click="emit('reader', focusedReader.id)">
+          返回{{ focusedReader.name }}
+        </button>
+        <button v-if="focusedReader" class="primary" :disabled="locked" @click="select(undefined, focusedReader.id)">
+          为{{ focusedReader.name }}新建私有知识
+        </button>
+        <button :disabled="locked" @click="select()">新建条目</button>
+      </div>
     </header>
     <p v-if="error" role="alert">{{ error }}</p>
-    <p v-if="busy || notice" role="status">{{ busy ? '正在处理…' : notice }}</p>
+    <div class="actions">
+      <small>先选读者，再按每人已知的状态设置投放条件。常驻条目也要满足条件。可对比两个开局的实际收件。</small>
+      <button v-if="row?.delivery" :disabled="locked" @click="jump(conditionField)">投放条件</button>
+      <button v-if="row && !role" :disabled="locked" @click="jump(trialLine)">对照试玩</button>
+    </div>
+    <p role="status" class="status-line">{{ busy ? '正在处理…' : notice }}</p>
     <div v-if="conflict" class="conflict">
       <strong>并发修改 · {{ conflict.field }}</strong>
+      <p>请选择要保留的版本，再继续编辑。选择后仍可核对并修改内容。</p>
       <details>
         <summary>对照已保存值与我的修改</summary>
         <pre>{{ JSON.stringify(conflict.current, null, 2) }}</pre>
@@ -361,7 +462,7 @@ onMounted(() => void run(() => refresh(props.initialId)))
       <button @click="resolveConflict(false)">采用已保存值</button
       ><button @click="resolveConflict(true)">带入我的版本并核对</button>
     </div>
-    <fieldset v-if="book" :disabled="busy">
+    <fieldset v-if="book" :disabled="locked">
       <aside>
         <input v-model="search" aria-label="查找知识" type="search" placeholder="查正文或 ID" />
         <select v-model="readerFilter" aria-label="按读者筛选">
@@ -380,7 +481,7 @@ onMounted(() => void run(() => refresh(props.initialId)))
         </button>
         <p v-if="!rows.length">没有匹配的条目。</p>
         <label>每轮字符上限<input type="number" min="100" max="65536" v-model.number="budget" /></label
-        ><button v-if="budget !== book.maximumCharacters" @click="run(save)">保存上限</button>
+        ><button v-if="budget !== book.maximumCharacters" @click="run(saveNow)">保存上限</button>
       </aside>
       <article v-if="row">
         <h3>{{ base ? title(base) : '新建知识条目' }}</h3>
@@ -451,6 +552,7 @@ onMounted(() => void run(() => refresh(props.initialId)))
           </label>
           <label
             >投放条件 · 选填<select
+              ref="conditionField"
               id="knowledge-condition"
               :value="mode"
               @change="setMode(($event.target as HTMLSelectElement).value)"
@@ -463,7 +565,9 @@ onMounted(() => void run(() => refresh(props.initialId)))
               <option value="advanced">高级 JSON Schema</option>
             </select></label
           >
-          <label v-if="condition">角色已知值等于<ScalarField :definition="condition" v-model="value" /></label>
+          <label v-if="condition"
+            >角色已知值等于<ScalarField toggle-label="角色已知值等于" :definition="condition" v-model="value"
+          /></label>
           <KnowledgeConditions
             v-if="mode === 'group' && catalog"
             :group="group"
@@ -509,12 +613,17 @@ onMounted(() => void run(() => refresh(props.initialId)))
           <p v-else>这条文档尚未加入世界书。</p>
         </section>
         <div class="actions">
-          <button class="primary" :disabled="!dirty" @click="run(save)">保存条目</button
+          <button class="primary" :disabled="!dirty" @click="run(saveNow)">保存条目</button
           ><button v-if="dirty" @click="run(() => refresh(base?.documentId))">放弃本次输入</button>
         </div>
         <section v-if="!role" class="trial">
           <h3>投放对照试玩</h3>
-          <label>玩家发言<input v-model="line" maxlength="2000" placeholder="备用灯在哪里？" /></label>
+          <p>
+            同一句发言，两个独立的开局。要看同一存档在剧情变化前后的投递，请在<button @click="emit('frames')">
+              世界帧调试器</button
+            >逐步查看「知识投递」。
+          </p>
+          <label>玩家发言<input ref="trialLine" v-model="line" maxlength="2000" placeholder="备用灯在哪里？" /></label>
           <label
             >对照变量<select :value="trialKey" @change="setTrial(($event.target as HTMLSelectElement).value)">
               <option value="">只用默认开局</option>
@@ -522,39 +631,84 @@ onMounted(() => void run(() => refresh(props.initialId)))
             </select></label
           >
           <div v-if="trialVar" class="pair">
-            <label>开局 A<ScalarField :definition="trialVar" v-model="first" /></label
-            ><label>开局 B<ScalarField :definition="trialVar" v-model="second" /></label>
+            <label>开局 A<ScalarField toggle-label="开局 A" :definition="trialVar" v-model="first" /></label
+            ><label>开局 B<ScalarField toggle-label="开局 B" :definition="trialVar" v-model="second" /></label>
           </div>
           <button @click="run(play)" :disabled="!line.trim() || (!base && !dirty) || (!!trialVar && first === second)">
             核对模型请求
           </button>
-          <table v-if="report">
-            <caption>
-              同一句发言 ·
-              {{
-                report.text
-              }}
-            </caption>
-            <thead>
-              <tr>
-                <th>起点</th>
-                <th>角色</th>
-                <th>本轮请求中的条目</th>
-              </tr>
-            </thead>
-            <tbody v-for="(t, i) in report.trials" :key="i">
-              <tr v-for="r in t.actors" :key="r.id">
-                <td>{{ report.variable ? report.variable + ' = ' + display(t.value) : '默认开局' }}</td>
-                <td>
-                  {{ r.name }}<small>{{ r.id }}</small>
-                </td>
-                <td>{{ r.requests.map(q => (q.received ? '收到正文' : '未收到正文')).join('、') || '未发起请求' }}</td>
-              </tr>
-              <tr v-if="!t.actors.length">
-                <td colspan="3">本轮没有角色模型请求</td>
-              </tr>
-            </tbody>
-          </table>
+          <template v-if="report">
+            <p>
+              预期按实测预填，请核对后保存。只有一次普通请求且证据完整的角色会加入用例。多次请求请在世界帧按窗口分别检查。
+            </p>
+            <table>
+              <caption>
+                同一句发言 ·
+                {{
+                  report.text
+                }}
+              </caption>
+              <thead>
+                <tr>
+                  <th>起点</th>
+                  <th>角色</th>
+                  <th>本轮请求中的条目</th>
+                  <th>预期</th>
+                </tr>
+              </thead>
+              <tbody v-for="(t, i) in report.trials" :key="i">
+                <tr v-for="(r, j) in t.actors" :key="r.id">
+                  <td>
+                    {{
+                      report.variable
+                        ? '开局 ' + trialLabel(i) + ' · ' + report.variable + ' = ' + display(t.value)
+                        : '默认开局'
+                    }}
+                  </td>
+                  <td>
+                    {{ r.name }}<small>{{ r.id }}</small>
+                  </td>
+                  <td>
+                    {{
+                      r.requests
+                        .map(q => (q.received === null ? '证据不足' : q.received ? '收到正文' : '未收到正文'))
+                        .join('、') || '未发起请求'
+                    }}
+                  </td>
+                  <td>
+                    <label v-if="typeof expectations[i]?.[j] === 'boolean'" class="check"
+                      ><input
+                        type="checkbox"
+                        :disabled="!!files[i]"
+                        v-model="expectations[i]![j]"
+                        :aria-label="'开局 ' + trialLabel(i) + ' · ' + r.name + ' 应收到'"
+                      />{{ expectations[i]![j] ? '应收到' : '应未收到' }}</label
+                    ><span v-else>不计入</span>
+                  </td>
+                </tr>
+                <tr v-if="!t.actors.length">
+                  <td colspan="4">本轮没有角色模型请求</td>
+                </tr>
+                <tr>
+                  <td colspan="4">
+                    <button v-if="files[i]" @click="emit('frames', files[i])">
+                      在世界帧中打开 {{ trialLabel(i) }}
+                    </button>
+                    <button
+                      v-else
+                      class="primary"
+                      :disabled="!row.delivery || !expectations[i]?.some(v => typeof v === 'boolean')"
+                      @click="run(() => saveTrial(i))"
+                    >
+                      保存开局 {{ trialLabel(i) }} 为标准用例
+                    </button>
+                    <small v-if="files[i]">已新建 {{ files[i] }} · 请回放验证</small
+                    ><small v-else-if="!row.delivery">此文档未投放。</small>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </template>
         </section>
       </article>
     </fieldset>
@@ -573,7 +727,11 @@ onMounted(() => void run(() => refresh(props.initialId)))
   align-items: center;
   gap: 12px;
 }
+.knowledge .actions {
+  flex-wrap: wrap;
+}
 .knowledge header {
+  flex-wrap: wrap;
   justify-content: space-between;
 }
 .knowledge h2,
@@ -600,6 +758,10 @@ onMounted(() => void run(() => refresh(props.initialId)))
   padding: 16px;
   max-width: 760px;
   min-width: 0;
+}
+.knowledge .status-line {
+  min-height: 1.5em;
+  margin: 2px 0;
 }
 .knowledge small {
   display: block;

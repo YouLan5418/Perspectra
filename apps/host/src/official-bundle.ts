@@ -9,14 +9,33 @@ import { officialActivitiesProvider } from '@perspectra/providers/activities'
 import { officialStatusProvider } from '@perspectra/providers/status'
 import { officialPacingProvider } from '@perspectra/plugins/pacing'
 import { officialDiceProvider } from '@perspectra/plugins/dice'
+export function roleLoopProvider(
+  provider: SeamProvider<CharacterLoopInstance>,
+  trees?: ActorTrees,
+  visit?: (entry: ActorVisit) => void,
+): SeamProvider<CharacterLoopInstance> {
+  if (!trees?.characters.length) return provider
+  if (provider !== officialCharacterLoopProvider)
+    throw new Error('ACTOR_TREE_LOOP_CONFLICT: 角色行为树需要官方角色决策插件，请勿同时替换决策循环')
+  return {
+    ...provider,
+    open: async (world, signal) => withActorTrees(await provider.open(world, signal), trees, visit),
+  }
+}
+
 export { composeDecisions, officialContextOrder } from '@perspectra/providers/contexts'
 import { composeDecisions } from '@perspectra/providers/contexts'
 import { officialLlmProvider } from '@perspectra/providers/llm'
 import { officialMemoryNoneProvider } from '@perspectra/providers/memory-none'
 import type { Context } from '@deepseek-ai/cordis'
 import { officialSchedulerProvider, officialAutonomyProvider } from '@perspectra/providers/scheduler'
-export { addressPriority } from '@perspectra/providers/scheduler'
-import { officialCharacterLoopProvider } from '@perspectra/providers/character-loop'
+export { addressPriority, withScheduleTime } from '@perspectra/providers/scheduler'
+import {
+  officialCharacterLoopProvider,
+  withActorTrees,
+  type ActorTrees,
+  type ActorVisit,
+} from '@perspectra/providers/character-loop'
 import { officialKnowledgeProvider } from '@perspectra/providers/knowledge'
 import { officialRpgContent } from '@perspectra/plugins/rpg'
 import { officialTrpgContent } from '@perspectra/plugins/trpg'

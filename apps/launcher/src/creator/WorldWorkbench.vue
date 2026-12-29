@@ -44,6 +44,7 @@ import { unquotePath } from '../import-path.ts'
 import {
   openingCast,
   setupActor,
+  authoringShortcuts,
   namedOptions,
   recordHistory,
   type RecordStep,
@@ -54,6 +55,7 @@ import {
   validationLabel,
 } from './workbench-model.ts'
 import ScenarioEditor from './ScenarioEditor.vue'
+import { validationIssue } from './frame-model.ts'
 import { outcomes, type TestReport } from './scenario-model.ts'
 import WorldMapCanvas from './WorldMapCanvas.vue'
 import type { EditorProject } from '../../../host/src/editor/project.ts'
@@ -90,6 +92,7 @@ import {
   choiceNames,
   initialValues,
   openingLocationIssues,
+  openScenesByLocation,
   sceneBindingIssues,
   referenceCandidates,
   referencesTo,
@@ -130,6 +133,7 @@ type WorkSection =
   | 'requirements'
   | 'communication'
   | 'autonomy'
+  | 'actor-tree'
   | 'reflection'
   | 'stage'
   | 'setup'
@@ -142,7 +146,7 @@ const tabs = [
     title: '角色与认知',
     main: 'character',
     icon: Users,
-    entries: ['character', 'slot', 'setup', 'knowledge', 'communication', 'autonomy', 'reflection'],
+    entries: ['character', 'slot', 'setup', 'knowledge', 'communication', 'autonomy', 'actor-tree', 'reflection'],
   },
   { title: '日常交互', main: 'interactions', icon: MessagesSquare, entries: ['interactions'] },
   { title: '活动画布', main: 'activity', icon: Workflow, entries: ['activity'] },
@@ -204,9 +208,11 @@ watch(error, text => status(text, true))
 watch(notice, text => status(text))
 const groups = computed(() => {
   const q = query.value.toLowerCase().trim()
-  type Entry = { title: string; kind: WorkSection; id?: string; tag?: string; warning?: string }
+  type Entry = { title: string; kind: WorkSection; field?: string; id?: string; tag?: string; warning?: string }
   type Group = { name: string; icon: typeof Workflow; entries: Entry[]; create?: RecordKind }
   const result: Group[] = []
+  const shortcuts = authoringShortcuts(q)
+  if (shortcuts.length) result.push({ name: '创作入口', icon: Search, entries: shortcuts })
   function add(name: string, icon: typeof Workflow, entries: Entry[], create?: RecordKind) {
     const matches = entries.filter(r => [name, r.title, r.id, r.tag].join(' ').toLowerCase().includes(q))
     if (matches.length || !q) result.push({ name, icon, entries: matches, ...(create ? { create } : {}) })
@@ -256,7 +262,11 @@ const groups = computed(() => {
   add(
     '规则与模块',
     SlidersHorizontal,
-    tabs.flatMap(t => t.entries.map(kind => ({ kind, title: sectionLabels[kind] }))),
+    tabs.flatMap(t =>
+      t.entries
+        .filter(kind => !shortcuts.some(s => s.kind === kind && !s.field))
+        .map(kind => ({ kind, title: sectionLabels[kind] })),
+    ),
   )
   return result
 })
@@ -442,9 +452,25 @@ async function verify(id?: string) {
   }
 }
 const testCharacters = computed(() => book.value?.records.filter(r => r.kind === 'character') ?? [])
+const testIssues = computed(
+  () =>
+    new Map(
+      testReport.value?.cases.map(
+        row => [row.id, validationIssue(row.id, row.report, { characters: testCharacters.value })] as const,
+      ),
+    ),
+)
+async function frames(file?: string) {
+  if (section.value !== 'tests') await choose('tests')
+  if (!error.value && section.value === 'tests') {
+    await nextTick()
+    await scenarioEditor.value?.debug(file)
+  }
+}
 async function locateTest(id: string, position: number, issue?: TestAssertion) {
   await choose('tests')
-  if (!error.value && section.value === 'tests') await scenarioEditor.value?.locate(id, position, issue)
+  if (!error.value && section.value === 'tests')
+    await scenarioEditor.value?.locate(id, position, issue, testIssues.value.get(id))
 }
 const stubHint = '桩模型 · 未配置计划的角色默认沉默 · 临时存档'
 function previewStub(fromCase = false) {
@@ -497,6 +523,7 @@ type AuthorReference = {
     | 'communication'
     | 'trpg'
     | 'autonomy'
+    | 'actor-tree'
     | 'gameplay'
     | 'reflection'
     | 'character'
@@ -610,6 +637,7 @@ const sectionEditors = {
   requirements: requirementEditor,
   communication: pluginEditor,
   autonomy: pluginEditor,
+  'actor-tree': pluginEditor,
   reflection: reflectionEditor,
   gameplay: gameplayEditor,
   plugins: packPlugins,
@@ -636,8 +664,14 @@ const pending = computed(() => {
     (editor && 'dirty' in editor && editor.dirty)
   )
 })
+// A retry from the child editor clears only its own stale save error.
+let failedWrite: { section: WorkSection; message: string } | undefined
 watch(pending, changed => {
   if (changed) invalidate()
+  else if (failedWrite?.section === section.value && error.value === failedWrite.message) {
+    error.value = ''
+    failedWrite = undefined
+  }
 })
 const changedFields = computed(() =>
   currentFields.value.filter(f => JSON.stringify(form.value[f.key]) !== JSON.stringify(record.value?.values[f.key])),
@@ -714,6 +748,7 @@ function pick(r?: WorldRecord) {
 }
 async function run(fn: () => Promise<void>) {
   if (busy.value) return
+  failedWrite = undefined
   error.value = ''
   notice.value = ''
   busy.value = true
@@ -747,7 +782,7 @@ function view(kind: WorkSection, id?: string, field?: string) {
       String(playerId.value ?? ''),
       id,
     )
-  if (kind === 'communication' || kind === 'autonomy') contactCharacter.value = id
+  if (kind === 'communication' || kind === 'autonomy' || kind === 'actor-tree') contactCharacter.value = id
   if (kind === 'interactions') interactionId.value = id
   if (kind === 'gameplay') gameplayLocation.value = id
   if (kind === 'pages') pageKey.value = id
@@ -760,7 +795,14 @@ function view(kind: WorkSection, id?: string, field?: string) {
   pick(kind === 'activity' ? undefined : book.value?.records.find(r => r.kind === kind && (!id || r.id === id)))
 }
 async function save(explicitSave = false) {
-  if (!isRecord(section.value)) return activeEditor.value?.flush(explicitSave)
+  if (!isRecord(section.value)) {
+    try {
+      return await activeEditor.value?.flush(explicitSave)
+    } catch (cause) {
+      failedWrite = { section: section.value, message: (cause as Error).message }
+      throw cause
+    }
+  }
   if (pendingPlace.value) throw Error('请先创建地点或取消新地点输入。')
   await facetEditor.value?.flush(explicitSave)
   await rpgRecord.value?.flush()
@@ -805,7 +847,11 @@ async function saveRecordForTrial() {
     busy.value = false
   }
 }
+function openAutoStart() {
+  return choose('activity', undefined, 'autoStart')
+}
 async function choose(kind: WorkSection, id?: string, field?: string, targetFacet?: Facet) {
+  let focusStart = false
   await run(async () => {
     await save()
     await refresh()
@@ -818,10 +864,15 @@ async function choose(kind: WorkSection, id?: string, field?: string, targetFace
     if (kind === 'activity') {
       await nextTick()
       await activity.value?.openActivity(id)
+      focusStart = field === 'autoStart'
     }
     returnRef.value = undefined
     origin.value = undefined
   })
+  if (focusStart) {
+    await nextTick()
+    activity.value?.focusField('autoStart')
+  }
 }
 function openFlowTarget(kind: WorkSection, id?: string, field?: string) {
   if (kind === 'scripts' && id?.startsWith('activity/')) {
@@ -888,6 +939,19 @@ async function createRecord(kind: RecordKind, locationId?: string, duplicate = f
     await refresh()
     const values = duplicate && record.value?.kind === kind ? copyBasicFields(record.value) : initialValues(kind)
     if (locationId && kind === 'character') values.initialLocationId = locationId
+    if (locationId && kind === 'scene') {
+      const records = book.value?.records ?? []
+      if (!records.some(r => r.kind === 'location' && r.id === locationId)) throw Error('地点已变更，请重新选择。')
+      const rooms = openScenesByLocation(records).get(locationId) ?? []
+      if (rooms.length > 1) throw Error('此地有多个未关闭场景，请先处理场景绑定冲突。')
+      if (rooms[0]) {
+        view('scene', rooms[0].id)
+        await revealRecord()
+        notice.value = '此地已有互动场景，已打开已有配置。'
+        return
+      }
+      values.locationId = locationId
+    }
     view(kind)
     pick()
     origin.value = undefined
@@ -1163,6 +1227,9 @@ onMounted(() => {
       </div>
       <template v-if="book && !modal">
         <div class="line play-controls">
+          <button :disabled="busy || testing" @click="frames()" title="在隔离世界中调试、录制与重放标准用例">
+            <FlaskConical />世界帧调试器
+          </button>
           <button
             class="play-offline"
             :disabled="busy"
@@ -1276,7 +1343,7 @@ onMounted(() => {
               ref="outlineSearch"
               type="search"
               v-model="query"
-              placeholder="搜索名称、ID 或模块"
+              placeholder="搜索名称、ID 或创作任务"
               aria-label="搜索大纲"
               aria-keyshortcuts="Control+k Meta+k"
             />
@@ -1315,11 +1382,11 @@ onMounted(() => {
               <template v-if="!!query.trim() || !collapsed.has(group.name)">
                 <button
                   v-for="row in group.entries"
-                  :key="row.kind + row.id"
+                  :key="JSON.stringify([row.kind, row.id, row.field])"
                   class="tree-entry"
                   :title="[row.title, row.id, row.warning].filter(Boolean).join(' · ')"
                   :aria-current="highlighted(row.kind, row.id) ? 'page' : undefined"
-                  @click="choose(treeSection(row.kind, row.id), row.id)"
+                  @click="row.field === 'frames' ? frames() : choose(treeSection(row.kind, row.id), row.id, row.field)"
                 >
                   <span>{{ row.title }}</span>
                   <small v-if="row.tag">{{ row.tag }}</small>
@@ -1393,7 +1460,9 @@ onMounted(() => {
               :initial="mapId"
               :refresh="refresh"
               @open="choose"
+              @auto-start="openAutoStart"
               @create-actor="id => createRecord('character', id)"
+              @create-scene="id => createRecord('scene', id)"
               @update="book = $event"
               @status="status"
             />
@@ -1404,6 +1473,7 @@ onMounted(() => {
               :book="book"
               @activity="id => choose('activity', id)"
               @opening="previewStub()"
+              @frames="frames()"
               @open="choose"
               @check="verify()"
               :validation="validation"
@@ -1419,7 +1489,13 @@ onMounted(() => {
                 /></div
             ></WorkOverview>
             <div v-if="section === 'stage'" class="activities">
-              <StageEditor ref="stageEditor" :initial-style="initialField === 'style'" />
+              <StageEditor
+                :key="initialField ?? 'stage'"
+                ref="stageEditor"
+                :initial-style="initialField === 'style'"
+                :initial-opening="initialField === 'autoplay'"
+                @activity="choose('activity')"
+              />
             </div>
             <div v-if="section === 'setup'" class="activities">
               <WorldSetupEditor
@@ -1427,14 +1503,23 @@ onMounted(() => {
                 ref="setupEditor"
                 :initial-kind="initialField"
                 :initial-character="setupCharacter"
+                @opening="choose('stage', undefined, 'autoplay')"
               />
             </div>
-            <div v-if="section === 'trpg' || section === 'communication' || section === 'autonomy'" class="activities">
+            <div
+              v-if="
+                section === 'trpg' || section === 'communication' || section === 'autonomy' || section === 'actor-tree'
+              "
+              class="activities"
+            >
               <PluginConfigEditor
                 ref="pluginEditor"
                 :key="section"
                 :mode="section"
+                :world="book.records"
                 :initial-character="contactCharacter"
+                @frames="frames"
+                @jump="choose"
                 :initial-field="initialField"
               />
             </div>
@@ -1464,6 +1549,7 @@ onMounted(() => {
             </div>
             <div v-if="section === 'interactions'" class="activities">
               <InteractionScript
+                :key="JSON.stringify([interactionId, initialField])"
                 ref="interactionsEditor"
                 :initial-id="interactionId"
                 :initial-field="initialField"
@@ -1488,17 +1574,26 @@ onMounted(() => {
               <PresetEditor :key="presetKey ?? ''" ref="presetEditor" :initial-key="presetKey" />
             </div>
             <div v-if="section === 'knowledge'" class="activities">
-              <KnowledgeEditor ref="knowledgeEditor" :initial-id="knowledgeId" />
+              <KnowledgeEditor
+                ref="knowledgeEditor"
+                :initial-id="knowledgeId"
+                @reader="id => choose('character', id)"
+                @frames="frames"
+                @changed="invalidate"
+              />
             </div>
             <div v-if="section === 'requirements'" class="activities">
               <PluginRequirements ref="requirementEditor" />
             </div>
             <div v-if="section === 'reflection'" class="activities">
-              <ReflectionEditor ref="reflectionEditor" :initial-id="reflectionId" />
+              <ReflectionEditor ref="reflectionEditor" :initial-id="reflectionId" @frames="frames" @jump="choose" />
             </div>
             <div v-if="section === 'rules'" class="activities">
               <RuleEditor
                 ref="ruleEditor"
+                :key="JSON.stringify([initialField, initialEvent])"
+                @personal="choose('interactions', undefined, 'personal')"
+                @auto-start="openAutoStart"
                 :initial-event="initialField === 'variable' ? undefined : initialEvent"
                 :initial-variable="initialField === 'variable' ? initialEvent : undefined"
                 :initial-tab="initialField === 'tempo' || initialField === 'event' ? initialField : undefined"
@@ -1516,11 +1611,21 @@ onMounted(() => {
               <ActivityEditor
                 v-if="activityOpened"
                 ref="activity"
+                :seek-start="initialField === 'autoStart'"
+                @opening="choose('stage', undefined, 'autoplay')"
+                @draft-saved="
+                  () => {
+                    if (section === 'activity') {
+                      error = ''
+                      notice = '活动草稿已保存 · 可重新校验'
+                    }
+                  }
+                "
                 @status="status"
                 @project="catalog = $event"
                 @dock="showDock"
                 @log="showSimulation"
-                @test="id => locateTest(id, 0)"
+                @test="(id, debug) => (debug ? frames(id) : locateTest(id, 0))"
                 :active="section === 'activity' && !modal"
                 @definition="openDefinition"
                 @gameplay="(id, field) => choose('gameplay', id, field)"
@@ -1571,6 +1676,18 @@ onMounted(() => {
                     {{ f === 'basic' && section === 'location' ? '地点与开局' : facetNames[f] }}
                   </button>
                 </div>
+                <p v-if="section === 'scene' && form.lifecycle === 'created' && form.locationId" class="slot-guide">
+                  「尚未启用」允许先留空参与角色。保存后，首位角色移动到此地就会启用场景，后来者也会加入。
+                  <button :disabled="busy" @click="choose('map', String(form.locationId))">在地图查看此地点</button>
+                </p>
+                <p v-if="section === 'slot'" class="slot-guide">
+                  在这里选择玩家操控的角色。开场剧情由舞台播放活动。<button
+                    :disabled="busy"
+                    @click="choose('stage', undefined, 'autoplay')"
+                  >
+                    设置开场剧情
+                  </button>
+                </p>
                 <OpeningLocationIssues :issues="recordIssues" :bindings="recordBindings" @locate="locateOpeningField" />
                 <form v-if="facet === 'basic'" @submit.prevent="run(save)">
                   <fieldset :disabled="busy">
@@ -1686,6 +1803,12 @@ onMounted(() => {
                     </div>
                   </fieldset>
                 </form>
+                <p v-if="facet === 'basic' && record?.kind === 'location'">
+                  首访剧情可在活动中选「位于{{
+                    record.name
+                  }}」，再勾选「仅自动触发一次」。条件满足时按活动计次，不判断到访历史。
+                  <button @click="openAutoStart">打开活动画布 · 自动开始</button>
+                </p>
                 <LocationOpening
                   v-if="facet === 'basic' && record?.kind === 'location'"
                   :key="record.id"
@@ -1695,6 +1818,7 @@ onMounted(() => {
                   :refresh="refresh"
                   @save="run(save)"
                   @scene="id => locateOpeningField('scene', id, 'participantIds')"
+                  @create-scene="id => createRecord('scene', id)"
                   @actor="id => locateOpeningField('character', id, 'initialLocationId')"
                 />
                 <p v-if="draftNew && section === 'location'">保存地点后可选择开局参与互动的角色。</p>
@@ -1774,6 +1898,18 @@ onMounted(() => {
                       ><dt>控制方式</dt>
                       <dd>
                         {{ choiceNames[String(record.values.controllerClass)] ?? record.values.controllerClass }}
+                        <button
+                          title="每名角色各自持有，交互只读写操作者自己的值"
+                          @click="choose('interactions', undefined, 'personal')"
+                        >
+                          操作者个人状态
+                        </button>
+                        <div v-if="record.id !== playerId">
+                          <button @click="choose('autonomy', record.id)">自主机会</button>
+                          <button @click="choose('actor-tree', record.id)">角色行为树</button>
+                          <button @click="choose('reflection', record.id)">反思与习惯</button>
+                          <button @click="choose('knowledge', record.id)">该角色的知识</button>
+                        </div>
                       </dd></template
                     >
                     <template v-if="section === 'location'"
@@ -2005,7 +2141,10 @@ onMounted(() => {
                         ? '第 ' + ((row.blockedAt ?? 0) + 1) + ' 步意外中断'
                         : row.reason
                   }}
-                  {{ row.stepError }}
+                  {{ row.stepError
+                  }}<span v-if="testIssues.get(row.id)" class="test-issue">
+                    · {{ testIssues.get(row.id)?.summary }}</span
+                  >
                   <span v-for="(n, actor) in row.unusedNpcPlans" :key="actor">
                     · {{ actor }} 未消费 {{ n }} 条计划</span
                   >
@@ -2054,6 +2193,10 @@ onMounted(() => {
   </main>
 </template>
 <style scoped>
+.test-issue {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
 .tools,
 .title,
 .entry {

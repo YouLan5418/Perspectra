@@ -1,66 +1,42 @@
+import { sessionLimit } from '../simulation/debug/service.ts'
+import { CheckpointStore } from '../simulation/debug/checkpoints.ts'
 import { randomUUID } from 'node:crypto'
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  unlinkSync,
-} from 'node:fs'
+import type { RunReport } from '@perspectra/sdk/debug'
+import { requiredSteps, runPublished, summarizeVersioned } from '../simulation/debug/batch.ts'
+import { readFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { setImmediate as yieldToRequests } from 'node:timers/promises'
 import { WorldPackContractError } from '@perspectra/world-pack'
 import { summarizeCase, type AcceptanceCase } from '../simulation/acceptance.ts'
-import { digest } from '../simulation/acceptance-identity.ts'
-import {
-  parseScenario,
-  applyScenario,
-  validCheckId,
-  type LensScenario,
-  type StructuredAssertionDetail,
-} from '../simulation/scenario.ts'
+import { snapshot } from './test-files.ts'
+export { saveTest, deleteTest } from './test-files.ts'
+import { applyScenario, type LensScenario, type StructuredAssertionDetail } from '../simulation/scenario.ts'
 import { LensSimulation } from '../simulation/simulation.ts'
 import { MESSAGE_DEFINITION_ID } from '@perspectra/sdk/contracts'
 import { capabilityContent, statusChoices } from './capability-content.ts'
-import { buildSource } from './export.ts'
-import { EditConflict, inside, manifestFile, packPath, readProject } from './project.ts'
-import { locked, writeAtomic } from './source-files.ts'
+import { buildPublication } from './export.ts'
+import { inside, manifestFile, readProject, packPath } from './project.ts'
+import { testKnowledge } from './knowledge.ts'
+import { writeAtomic } from './source-files.ts'
 
-const folder = 'creator-tests'
 const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n'
-function file(id: unknown) {
-  if (!validCheckId(id)) throw new TypeError('用例标识需要 1–80 位字母、数字、短横线或下划线，以字母或数字开头')
-  return folder + '/' + id + '.json'
-}
-function readCase(root: string, id: string) {
-  const bytes = readFileSync(packPath(root, file(id)))
-  return { id, base: digest(bytes), scenario: parseScenario(JSON.parse(bytes.toString('utf8'))) }
-}
-function snapshot(root: string, ids?: unknown) {
-  if (ids !== undefined) {
-    if (!Array.isArray(ids) || !ids.every(validCheckId) || new Set(ids).size !== ids.length)
-      throw new TypeError('用例列表无效或重复')
-    return ids.map(id => readCase(root, id))
-  }
-  const dir = packPath(root, folder)
-  return existsSync(dir)
-    ? readdirSync(dir)
-        .filter(name => name.endsWith('.json'))
-        .sort()
-        .map(name => readCase(root, name.slice(0, -5)))
-    : []
-}
 export async function testsBook(source: string) {
   const root = realpathSync(source)
-  const cases = snapshot(root)
+  const entries = snapshot(root)
+  const cases = entries.flatMap(row =>
+    row.mode === 'legacy' ? [{ id: row.id, base: row.base, scenario: row.scenario }] : [],
+  )
+  const versioned = entries.filter(row => row.mode === 'versioned')
+  const incompatible = entries.filter(row => row.mode === 'incompatible')
   const project = readProject(root)
   const { characters, locations, items, scenes } = project
   const content = await capabilityContent(root, { project })
   const { pack, registry, menus, interactionParameters, status, products } = content
-  const states = statusChoices(content)
+  const states = statusChoices(content).map(row => ({
+    ...row,
+    ...(status.opening.has(row.key) ? {} : { opening: false as const }),
+  }))
   const candidates = {
     characters,
     locations,
@@ -68,6 +44,9 @@ export async function testsBook(source: string) {
     scenes,
     playerId: pack.content.playerSlots[0]?.characterId,
     statuses: states,
+    knowledge: testKnowledge(root),
+    // Display labels only. A live decision's tools or envelope members determine availability.
+    toolLabels: registry.list('tool').map(({ key, title }) => ({ key, title })),
     plugins: [...new Set([...Object.keys(pack.plugins ?? {}), ...products.map(p => p.id)])],
     activities: [...menus].map(([key, m]) => ({
       key,
@@ -91,33 +70,8 @@ export async function testsBook(source: string) {
     publicKeys: states.filter(s => s.owner === 'public').map(s => s.key),
     characterKeys: states.filter(s => s.owner === 'character').map(s => s.key),
   }
-  return { cases, candidates, warning: status.warning }
+  return { cases, versioned, incompatible, candidates, warning: status.warning, sessionLimit }
 }
-function checkBase(root: string, body: Record<string, unknown>) {
-  const path = file(body.id)
-  const target = packPath(root, path)
-  const base = existsSync(target) ? digest(readFileSync(target)) : null
-  if (base !== body.base) throw new EditConflict(path, body.base, base, body.scenario)
-  return { path, target }
-}
-export function saveTest(source: string, body: Record<string, unknown>) {
-  const root = realpathSync(source)
-  return locked(root, () => {
-    const { path } = checkBase(root, body)
-    const scenario = parseScenario(body.scenario)
-    writeAtomic(root, path, json(scenario))
-    return readCase(root, String(body.id))
-  })
-}
-export function deleteTest(source: string, body: Record<string, unknown>) {
-  const root = realpathSync(source)
-  return locked(root, () => {
-    const { target } = checkBase(root, body)
-    unlinkSync(target)
-    return { deleted: body.id }
-  })
-}
-
 // Assign stable, collision-free checkpoint IDs only on the acceptance copy.
 function checkpoints(id: string, input: LensScenario) {
   const used = new Set(input.steps.map(step => step.id))
@@ -156,7 +110,16 @@ export function exportTests(source: string, destination?: string) {
   }
   const cases: AcceptanceCase[] = [],
     skipped: string[] = []
-  const entries = snapshot(root).map(({ id, scenario }) => checkpoints(id, scenario))
+  const entries = snapshot(root).map(row => {
+    const { id } = row
+    if (row.mode === 'incompatible') throw new TypeError(id + ' 的版本或格式不兼容，请先检查原文件。')
+    if (row.mode === 'legacy') {
+      const entry = checkpoints(id, row.scenario)
+      return { row: entry.row, bytes: json(entry.scenario) }
+    }
+    const check: AcceptanceCase = { id, scenario: 'cases/' + id + '.json', required: requiredSteps(row.scenario) }
+    return { row: check, bytes: readFileSync(packPath(root, 'creator-tests/' + id + '.json')) }
+  })
   for (const { row } of entries) {
     if (!row.required.length) skipped.push(row.id)
     else {
@@ -169,7 +132,7 @@ export function exportTests(source: string, destination?: string) {
   mkdirSync(target)
   let complete = false
   try {
-    for (const { row, scenario } of entries) if (row.required.length) writeAtomic(target, row.scenario, json(scenario))
+    for (const { row, bytes } of entries) if (row.required.length) writeAtomic(target, row.scenario, bytes)
     writeAtomic(target, 'manifest.json', json({ cases }))
     complete = true
     return { directory: target, count: cases.length, skipped }
@@ -183,6 +146,7 @@ type TestCase = Omit<Report, 'status'> & {
   title: string
   durationMs: number
   assertions: StructuredAssertionDetail[]
+  report?: RunReport
   stepError?: string
   unusedNpcPlans?: Record<string, number>
 }
@@ -197,11 +161,11 @@ export async function runTests(source: string, ids?: unknown, signal?: AbortSign
   const started = performance.now()
   const root = realpathSync(source)
   const selected = snapshot(root, ids)
-  const cases: TestCase[] = selected.map(({ id, scenario }) => ({
-    id,
-    title: scenario.title,
+  const cases: TestCase[] = selected.map(row => ({
+    id: row.id,
+    title: row.mode === 'incompatible' ? row.id : row.scenario.title,
     status: 'not-run',
-    plannedSteps: scenario.steps.length,
+    plannedSteps: row.mode === 'incompatible' ? 0 : row.scenario.steps.length,
     executedSteps: 0,
     durationMs: 0,
     checks: [],
@@ -214,14 +178,14 @@ export async function runTests(source: string, ids?: unknown, signal?: AbortSign
   try {
     if (!signal?.aborted) {
       try {
-        notice = await buildSource(root, dir)
+        notice = await buildPublication(root, dir)
         built = true
       } catch (error) {
         if (error instanceof WorldPackContractError) diagnostics.push(...error.diagnostics)
         else diagnostics.push({ message: error instanceof Error ? error.message : String(error) })
       }
     }
-    for (const [i, { id, scenario }] of selected.entries()) {
+    for (const [i, row] of selected.entries()) {
       const out = cases[i]!
       await yieldToRequests()
       if (signal?.aborted) {
@@ -235,6 +199,17 @@ export async function runTests(source: string, ids?: unknown, signal?: AbortSign
       const begin = performance.now()
       let stage = 'host-start-failed'
       try {
+        if (row.mode === 'incompatible') {
+          out.reason = row.diagnostics[0]?.message ?? '未识别的用例版本'
+          continue
+        }
+        if (row.mode === 'versioned') {
+          const report = await runPublished(dir, row.scenario, row.base, signal, new CheckpointStore(source))
+          const check = { id: row.id, scenario: row.id, required: requiredSteps(row.scenario) }
+          Object.assign(out, summarizeVersioned(check, report), { report })
+          continue
+        }
+        const { id, scenario } = row
         const sim = await LensSimulation.open(dir, scenario.start)
         try {
           stage = 'runner-error'

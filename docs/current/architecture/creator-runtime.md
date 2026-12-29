@@ -51,6 +51,8 @@
 - **权限与预算边界**：自主机会在玩家提交后由 [autonomy-runtime.ts](../../../apps/host/src/runtime/autonomy-runtime.ts) 提取交易摘要并交由 `ctx.scheduler` 评估，和普通反应共用并发与提交队列，但单独核算激活/调用预算与期限。自主机会只给予角色一次处理机会，不附加越权信息，也不预先规定情绪、策略或对白。
 - **玩家插话**　若玩家在另一地点继续说话，未完成的自主请求可在下一轮重新获得一次机会。同一角色的新提名会与它合并。地点、认知、可用操作或模型输入发生变化时，旧答案不能直接执行。具体条件见[场外行动与插话](runtime.md#场外行动与插话)。
 
+角色获得行动机会后，可选的[角色行为树](../../../packages/providers/src/character-loop/actor-tree.ts)按顺序检查角色可见的条件。它只提议当前可用的一次移动或一项操作。操作需匹配到唯一候选，必填参数必须齐备。没有适用分支时按配置交回原决策流程或这次不行动。习惯由反思与日常执行机制处理，活动图描述前台流程。三者的验证分别查行为树分支记录、习惯执行回执及活动提交。2026-12-29 核对。
+
 ## 活动状态读取与连接复用
 
 - **增量前缀与连接复用**：同一回合内准备、裁定与刷新复用当前活动目录的 SQLite 连接与已读取前缀，仅在世界头未变时免重读历史；无 `autoStart` 钩子时跳过无用的完整上下文准备；实例关闭时统一释放连接。
@@ -61,3 +63,13 @@
 - **活动图与裁定生成**：[activity-graph.ts](../../../apps/host/src/editor/activity-graph.ts)、[activity-references.ts](../../../apps/host/src/editor/activity-references.ts) 与 [adjudication.ts](../../../apps/host/src/editor/adjudication.ts) 维护活动画布（布局导出至 `creator-layouts/`）、引用反向索引及选项 `ruling` 代码生成（见[活动编辑器](../guides/activity-editor.md)与[整包创作工作台](../guides/world-workbench.md)）。
 - **离线推演**：作者可用 `worldpack simulate <源目录> <剧本.json>` 在临时副本中以脚本模型驱动正式运行时（[scenario.ts](../../../apps/host/src/simulation/scenario.ts) · [simulation.ts](../../../apps/host/src/simulation/simulation.ts)），检查动作裁定、状态变化与角色观察；断言失败时退出码为 2。
 - **Node 记忆与离线模式**：源码网页与 Launcher 默认使用 `packages/memory-core` 的 Node Core 记忆（缺少本地 Node/E5 记忆资产时明确失败）；显式传入 `--memory-none` 仅用于无长期记忆的离线开发。
+
+## 世界帧与用例录制
+
+2026-12-29 核对。例如玩家查过一间屋子，把记录簿交给同伴。作者要分别证明同伴收到什么、能否搜查、谁消耗了精力，以及登记数增加了几次。可从三个入口核对。
+
+1. **同一份文件**　[版本化用例](../../../packages/sdk/src/debug/scenario.schema.json)放在 `creator-tests`。用例固定起点、时间与随机种子、玩家输入、决策回复、分支、预算和期望。每次运行根据当时的候选绑定操作与目标。找不到或匹配不唯一时报告位置。动态调用号、临时绑定和访问凭据不属于长期引用。[文件读写](../../../apps/host/src/editor/test-files.ts)在源包锁内比较原件版本。内容没变就保留原字节，外部写入冲突时保留双方的内容供作者处理。
+2. **同一个实例**　用 [命令行](../../../apps/host/src/cli/debug.ts) 的 `debug serve --editor` 启动共享服务，从它返回的工作台或 `debug request` 接入。[编辑服务](../../../apps/host/src/editor/server.ts)把请求交给同一个[测试服务](../../../apps/host/src/simulation/debug/service.ts)。选中相同的实例，写入时传最新句柄。另一端已经答复时，旧页面须刷新。新建实例或单独打开另一服务会得到不同的执行历史。角色只接收当时获准的信息，有权查阅完整试验的作者应妥善保管轨迹。
+3. **同一条证据链**　[工作台](../../../apps/launcher/src/creator/FrameLab.vue)根据真实工具和候选生成表单。[试验会话](../../../apps/host/src/simulation/debug/session.ts)把桩提议送入正式决策与裁定流程。可按[世界帧、角色决策、回合](runtime.md#隔离推演的暂停点)推进。回合收束后可录成用例，也可在[静止点](../../../apps/host/src/simulation/debug/checkpoints.ts)保存快照、恢复或分叉。核对快照的包、引擎与历史，恢复会得到独立实例。一次执行的原始轨迹与判定报告单独返回。[重放比较](../../../apps/host/src/simulation/debug/normalize.ts)在副本上关联运行期标识，保留角色、业务字段与提交顺序。证据不完整时不能凭缺少记录断言某件事未发生。
+
+[公开创作说明](../../../skills/perspectra-creator/references/frame-debugger.md)列有可执行命令、支持的桩协议、预期拒绝与诊断。[交簿重放回归](../../../tests/host/debug-activity-replay.test.ts)展示一次交接的真实活动引用及跨窗口核验。

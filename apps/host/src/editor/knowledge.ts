@@ -18,7 +18,8 @@ import {
   type WorldPackDocumentAudienceV2,
 } from '@perspectra/world-pack'
 import { acceptsVariableValue, knowledgeEquality, type WorldVariable } from '@perspectra/world-pack/editor-fields'
-import { readKnowledgeCondition } from '@perspectra/world-pack/editor-knowledge'
+import type { InteractionVariable } from '../managed/interactions.ts'
+import { readKnowledgeCondition, type KnowledgeTerm } from '@perspectra/world-pack/editor-knowledge'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { KnowledgeSelection } from '../official-pack-metadata.ts'
 import { manifest, packPath, EditConflict } from './project.ts'
@@ -98,6 +99,60 @@ function combined(source: SourceBook, draft: Draft) {
     maximumCharacters: (draft.budget?.value ?? source.config.maximumCharacters) as number,
   }
 }
+/** Overlay only validated draft changes. No rule catalog or script evaluation. */
+export function knowledgeOverlay(root: string) {
+  const draft = readDraft(root)
+  if (!draft.changes.length && !draft.budget) return
+  const { maximumCharacters } = combined(sourceBook(root), draft)
+  return { file: draftFile, rows: draft.changes.map(c => c.row), maximumCharacters }
+}
+export function knowledgeStateRef(t: KnowledgeTerm) {
+  const [root, first, second] = t.path
+  if (root === 'public' && first) return { owner: 'public', key: first } as const
+  if (root === 'self' && first) return { owner: 'character', key: first } as const
+  if (root === 'characters' && second) return { owner: 'character', key: second } as const
+  if (root === 'knownStatus' && second === 'key' && typeof t.value === 'string')
+    return { owner: 'any', key: t.value } as const
+}
+
+/** Check only changed declarations. Advanced native predicates remain available
+ * for manual inspection in the impact report. */
+export function checkInteractionKnowledge(
+  root: string,
+  before: readonly InteractionVariable[],
+  after: readonly InteractionVariable[],
+) {
+  const next = new Map(after.map(v => [v.key, v]))
+  const changed = new Map(before.filter(v => !same(v, next.get(v.key))).map(v => [v.key, v]))
+  if (!changed.size) return
+  for (const row of combined(sourceBook(root), readDraft(root)).rows) {
+    for (const [i, term] of (readKnowledgeCondition(row.delivery?.when)?.terms ?? []).entries()) {
+      const ref = knowledgeStateRef(term)
+      if (!ref) continue
+      const prior = changed.get(ref.key)
+      if (!prior || (ref.owner !== 'any' && ref.owner !== (prior.owner ?? 'public'))) continue
+      const v = next.get(ref.key)
+      const keyOnly = ref.owner === 'any' || term.comparison === 'known'
+      if (
+        !v ||
+        v.owner !== prior.owner ||
+        (!keyOnly &&
+          (['eq', 'ne'].includes(term.comparison) ? !acceptsVariableValue(v, term.value) : v.type !== 'number'))
+      )
+        throw new TypeError(
+          row.documentId +
+            ' › 知识条件 ' +
+            (i + 1) +
+            ' › ' +
+            (prior.owner ?? 'world') +
+            '.' +
+            prior.key +
+            ' 已引用此状态，请先迁移条件或保留原定义。',
+        )
+    }
+  }
+}
+
 export function knowledgeCandidates(root: string) {
   const { records } = worldRecords(root)
   return {
@@ -108,7 +163,7 @@ export function knowledgeCandidates(root: string) {
   }
 }
 // The usual knowledge, assistant and trial endpoints only handle documents eligible for delivery.
-function deliverable(row: KnowledgeRow) {
+export function deliverable(row: Pick<KnowledgeRow, 'usage' | 'audience'>) {
   return (
     (row.usage === 'world_context' || row.usage === 'portrayal') &&
     (row.audience === 'public' || row.audience === 'character_private')
@@ -117,6 +172,20 @@ function deliverable(row: KnowledgeRow) {
 function editorRows(book: SourceBook, draft: Draft, includeDocuments: boolean) {
   const result = combined(book, draft)
   return includeDocuments ? result : { ...result, rows: result.rows.filter(deliverable) }
+}
+export function testKnowledge(root: string) {
+  const { rows } = editorRows(sourceBook(root), readDraft(root), false)
+  return rows
+    .filter(row => row.delivery)
+    .map(({ documentId, text }) => ({
+      documentId,
+      title:
+        text
+          .trim()
+          .split(/\r?\n/, 1)[0]
+          ?.replace(/^#+\s*/, '')
+          .slice(0, 48) || documentId,
+    }))
 }
 export function knowledgeBook(source: string, includeDocuments = false) {
   const root = realpathSync(source),
@@ -262,17 +331,14 @@ export function knowledgeReferences(
         return matches.some(t => t.activity === activity)
       }
       return condition.terms.some(t => {
-        if (kind === 'character-state')
+        if (kind === 'character-state' || kind === 'world') {
+          const field = knowledgeStateRef(t)
           return (
-            (t.path[0] === 'self' && t.path[1] === id) ||
-            (t.path[0] === 'characters' && t.path[2] === id) ||
-            (status?.includeKeyOnly !== false && t.path[0] === 'knownStatus' && t.path[2] === 'key' && t.value === id)
+            field?.key === id &&
+            (field.owner === (kind === 'world' ? 'public' : 'character') ||
+              (field.owner === 'any' && status?.includeKeyOnly !== false))
           )
-        if (kind === 'world')
-          return (
-            (t.path[0] === 'public' && t.path[1] === id) ||
-            (status?.includeKeyOnly !== false && t.path[0] === 'knownStatus' && t.path[2] === 'key' && t.value === id)
-          )
+        }
         if (kind === 'activity' && t.activity === id) return true
         if (kind === 'local') return typeof activity === 'string' && t.activity === activity && t.path.at(-1) === id
         if (kind === 'character' && t.path[0] === 'characters' && t.path[1] === id) return true

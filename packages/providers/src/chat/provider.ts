@@ -180,7 +180,7 @@ const abstainTool: DecisionTool = {
   schema: { type: 'object', additionalProperties: false, properties: {} },
 }
 
-function context(
+export function context(
   messages: readonly ChatMessage[],
   protocol: ProviderProtocol,
   model: string,
@@ -453,7 +453,7 @@ function inspected(message: AssistantMessage, privateTranscript: boolean): Recor
   }
 }
 
-function payloadOf(
+export function payloadOf(
   message: AssistantMessage,
   toolName: string,
   prepared: ChatCall,
@@ -654,7 +654,7 @@ function observingFetch(
 
 // Vertex rejects forced calls that use the publication character budget as an array bound.
 // Project only the decision envelope, including a narrowed correction. Never rewrite author arguments.
-function singleToolSchema(schema: WorldJsonObject, omitOpsLimit = false): WorldJsonObject {
+export function singleToolSchema(schema: WorldJsonObject, omitOpsLimit = false): WorldJsonObject {
   const fields = { ...objectValue(schema.properties) }
   // On a narrowed repair Vertex can return null for a bare string const.
   for (const key of ['decision', 'actionType']) {

@@ -92,7 +92,7 @@ it('matches condition declarations to compiler behavior and restricts activity-o
     locations: [{ id: 'hall', name: '大厅' }],
     items: [{ id: 'key', name: '钥匙' }],
   }
-  const variables = (['local', 'world'] as const).map(kind => ({
+  const variables = (['local', 'world', 'character'] as const).map(kind => ({
     kind,
     key: 'level',
     type: 'number' as const,
@@ -107,8 +107,21 @@ it('matches condition declarations to compiler behavior and restricts activity-o
     const group: ChoiceCondition = { kind, conditions: [{ kind: 'alone' }, { kind: 'held', ref: 'key' }] }
     expect(readCondition(group)).toEqual(group)
   }
-  expect(new Set(registered.map(e => e.key))).toEqual(new Set([...all.map(e => e.leaf.kind), 'all', 'any']))
+  expect(new Set(registered.map(e => e.key))).toEqual(
+    new Set([
+      ...all.map(e => e.leaf.kind),
+      ...conditionChoices(project, variables, 'interaction', false).map(e => e.leaf.kind),
+      'all',
+      'any',
+    ]),
+  )
+  expect(all.some(o => o.leaf.kind === 'character')).toBe(false)
+  expect(conditionChoices(project, variables, 'canStart', false).some(c => c.leaf.kind === 'character')).toBe(false)
+  expect(() => readCondition({ kind: 'character', ref: 'level', value: 0 })).toThrow()
   for (const context of ['autoStart', 'interaction', 'travelLock'] as const) {
+    expect(conditionChoices(project, variables, context, false).some(c => c.leaf.kind === 'character')).toBe(
+      context === 'interaction' || context === 'travelLock',
+    )
     const candidates = conditionChoices(project, variables, context, false)
     expect(candidates.map(c => c.leaf.kind)).not.toContain('local')
     expect(candidates.some(c => c.leaf.kind === 'party')).toBe(context === 'autoStart')
@@ -124,6 +137,7 @@ it('round-trips the registered daily effects and both rulings without accepting 
     { kind: 'set-world-var', ref: 'count', value: 0 },
     { kind: 'emit-observation', audience: 'self', text: '收到钥匙' },
     { kind: 'transfer-item', to: 'target', entityId: 'key' },
+    { kind: 'set-character-var', ref: 'turn', value: true },
   ]
   const action = {
     id: 'room:give',
@@ -134,7 +148,12 @@ it('round-trips the registered daily effects and both rulings without accepting 
     targetKind: 'scene-character',
     effects,
   }
-  const plan = { version: 1, interactions: [action], travelLocks: [] }
+  const plan = {
+    version: 1,
+    variables: [{ key: 'turn', label: '个人标记', owner: 'character', initial: false, type: 'boolean' }],
+    interactions: [action],
+    travelLocks: [],
+  }
   expect(parseInteractionsDraft(plan)).toEqual(plan)
   expect(new Set(declarations.list('effect').map(d => d.key))).toEqual(
     new Set([...effects.map(e => e.kind), 'local', 'world']),

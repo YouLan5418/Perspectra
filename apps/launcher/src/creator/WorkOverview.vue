@@ -23,7 +23,22 @@ const emit = defineEmits<{
   activity: [key?: string]
   script: [key: string]
   opening: []
-  open: [section: 'flow' | 'map' | 'character' | 'interactions' | 'stage' | 'tests' | 'setup', id?: string]
+  frames: []
+  open: [
+    section:
+      | 'flow'
+      | 'map'
+      | 'character'
+      | 'interactions'
+      | 'stage'
+      | 'tests'
+      | 'setup'
+      | 'knowledge'
+      | 'autonomy'
+      | 'reflection'
+      | 'actor-tree',
+    id?: string,
+  ]
   check: []
   slot: [id: string]
   records: [kind: 'character' | 'location' | 'item']
@@ -183,11 +198,19 @@ async function cover(e: Event) {
           <MapPin />{{ place.name }}
         </button>
       </div>
+      <section class="review decisions" aria-label="角色与剧情">
+        <h2>角色与剧情</h2>
+        <button @click="emit('open', 'knowledge')">知识库 · 按条件投递</button>
+        <button @click="emit('open', 'autonomy')">自主机会 · 何时行动</button>
+        <button @click="emit('open', 'actor-tree')">行为树 · 如何选行动</button>
+        <button @click="emit('open', 'reflection')">反思 · 学习习惯</button>
+      </section>
       <section class="review">
         <h2>校验与测试</h2>
         <span>{{ validation }}</span>
         <button :disabled="testing" @click="emit('check')"><ListChecks />运行全部校验</button>
         <button @click="emit('open', 'tests')"><FlaskConical />编辑测试用例</button>
+        <button @click="emit('frames')">逐帧调试与录制</button>
       </section>
       <section class="activities" aria-labelledby="overview-activities">
         <div class="heading">
@@ -392,6 +415,9 @@ h2 {
 }
 .review {
   gap: 10px;
+}
+.decisions h2 {
+  margin-right: auto;
 }
 .review > span {
   margin-right: auto;

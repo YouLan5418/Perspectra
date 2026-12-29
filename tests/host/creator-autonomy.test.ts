@@ -1,3 +1,6 @@
+import { editorCommand } from '../../apps/host/src/editor/commands.ts'
+import { interactionsDraft } from '../../apps/host/src/editor/interaction-script.ts'
+import { op, playerControls } from '../../apps/host/src/editor/trial-controls.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { fieldStudyFixture } from '../support/field-study.ts'
 import { cpSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -272,4 +275,134 @@ it('reads an existing custom file and offers actual status interactions, places 
   const config = JSON.parse(JSON.stringify(book.config))
   config.characters[0].opportunities = 2
   expect((await saveAutonomy(root, { file: book.file, base: book.config, config })).config).toEqual(config)
+})
+it('identifies the exact autonomy field, missing value or duplicate without writing an invalid row', async () => {
+  await createWorld(root, { title: '值班', player: '访客', companion: '阿林', location: '门廊' })
+  const book = await saveAutonomy(root, { operation: 'autonomy-enable' })
+  const site = book.locations[0]!.id
+  const role = {
+    characterId: npc,
+    locationIds: [site],
+    interactions: [],
+    triggers: [{ actionType: 'speak' }],
+    everyPlayerTurns: 1,
+    opportunities: 1,
+  }
+  const submit = (change: Record<string, unknown>) =>
+    saveAutonomy(root, { file: book.file, base: book.config, config: { characters: [{ ...role, ...change }] } })
+  for (const [change, problem] of [
+    [{ interactions: [''] }, /允许的交互.*第 1 项.*未选择.*\/characters\/0\/interactions\/0/u],
+    [{ locationIds: [] }, /可活动地点.*至少.*\/characters\/0\/locationIds/u],
+    [{ locationIds: [site, site] }, /可活动地点.*第 2 项.*第 1 项重复.*\/characters\/0\/locationIds\/1/u],
+    [{ targetIds: [npc, ' '] }, /允许交互的对象.*第 2 项.*未选择.*\/characters\/0\/targetIds\/1/u],
+    [{ targetIds: ['character:unknown'] }, /允许交互的对象.*character:unknown.*\/characters\/0\/targetIds\/0/u],
+    [{ locationIds: ['location:missing'] }, /可活动地点.*location:missing.*\/characters\/0\/locationIds\/0/u],
+  ] as const)
+    await expect.soft(submit(change)).rejects.toThrow(problem)
+  expect((await autonomyBook(root)).config).toEqual(book.config)
+  expect((await submit({})).config).toEqual({ characters: [role] })
+  const fields = book.schema.properties!.characters!.items!.properties!
+  expect(fields.interactions).toMatchObject({ uniqueItems: true })
+  expect(fields.locationIds).toMatchObject({ minItems: 1, uniqueItems: true })
+})
+
+it('区分玩家专属交互触发与 NPC 执行权限，草稿和发布后都允许远处角色响应玩家认领', async () => {
+  await createWorld(root, { title: '晨班', player: '访客', companion: '阿林', location: '门廊' })
+  const { records } = worldRecords(root),
+    scene = records.find(r => r.kind === 'scene')!,
+    actor = records.find(r => r.id === npc)!
+  saveRecord(root, { kind: 'location', id: 'location:other', base: null, values: { name: '茶水间' } })
+  saveRecord(root, {
+    kind: 'scene',
+    id: scene.id,
+    base: scene.values,
+    values: { participantIds: ['character:player'] },
+  })
+  saveRecord(root, { kind: 'character', id: npc, base: actor.values, values: { initialLocationId: 'location:other' } })
+  saveRecord(root, {
+    kind: 'scene',
+    id: 'scene:other',
+    base: null,
+    values: { lifecycle: 'active', locationId: 'location:other', participantIds: [npc] },
+  })
+
+  const row = {
+    id: 'daily:verify',
+    label: '核对登记',
+    targetKind: 'self',
+    allowNpc: true,
+    when: { kind: 'always' },
+    responders: 'none',
+    effects: [{ kind: 'emit-observation', audience: 'self', text: '核对完毕' }],
+  }
+  const claim = {
+    ...row,
+    id: 'daily:claim',
+    label: '认领证件',
+    allowNpc: false,
+    effects: [{ kind: 'emit-observation', audience: 'self', text: '证件在夹层里' }],
+  }
+  await editorCommand(root, {
+    operation: 'interactions-draft-save',
+    base: interactionsDraft(root).base,
+    draft: { version: 1, interactions: [row, claim], travelLocks: [] },
+  })
+  const book = await saveAutonomy(root, { operation: 'autonomy-enable' })
+  const role = {
+    characterId: npc,
+    triggers: [{ actionType: 'interact', definitionId: claim.id }],
+    everyPlayerTurns: 1,
+    opportunities: 1,
+    locationIds: ['location:other'],
+    interactions: [row.id],
+  }
+  const config = { characters: [role] }
+  const choices = async (where: string) => {
+    const ids = async (...rest: string[]) =>
+      (await autonomyCandidates(where, { config, path: ['characters', '0', ...rest] })).options?.map(v => v.id)
+    expect.soft(await ids('triggers', '0', 'definitionId')).toEqual(expect.arrayContaining([row.id, claim.id]))
+    expect.soft(await ids('interactions', '0')).toContain(row.id)
+    expect.soft(await ids('interactions', '0')).not.toContain(claim.id)
+    expect.soft((await autonomyBook(where)).operations.map(v => v.id)).not.toContain(claim.id)
+  }
+  await choices(root)
+  const request = { file: book.file, base: book.config }
+  await expect(
+    saveAutonomy(root, { ...request, config: { characters: [{ ...role, interactions: [claim.id] }] } }),
+  ).rejects.toThrow(/daily:claim.+仅限玩家.+\/characters\/0\/interactions\/0/u)
+  await expect(
+    saveAutonomy(root, {
+      ...request,
+      config: { characters: [{ ...role, triggers: [{ actionType: 'interact', definitionId: 'daily:missing' }] }] },
+    }),
+  ).rejects.toThrow('自主触发交互无效')
+  expect((await saveAutonomy(root, { ...request, config })).config).toEqual(config)
+  const out = await exportProject(root, join(temp, 'out'))
+  await choices(out.directory)
+  const sim = await LensSimulation.open(out.directory)
+  const controls = playerControls(sim, sim.playerId)
+  try {
+    const act = async (id: string) => {
+      const offer = (await controls.view()).actions.find(a => op(a) === id)
+      expect(offer).toBeDefined()
+      return controls.step({ kind: 'action', action: offer!.action })
+    }
+    const unrelated = await act(row.id)
+    expect(unrelated.error).toBeUndefined()
+    expect(unrelated.modelInputs?.some(r => r.characterId === npc) ?? false).toBe(false)
+    const step = await act(claim.id)
+    expect(step.error).toBeUndefined()
+    expect(step.modelInputs?.some(r => r.characterId === npc)).toBe(true)
+    expect(JSON.stringify(step.modelInputs?.filter(r => r.characterId === npc))).not.toContain('证件在夹层里')
+    expect((await sim.state()).debug).toMatchObject({ autonomy: { autonomousCalls: 1 } })
+  } finally {
+    await sim.close()
+  }
+  // A damaged working copy must never give an NPC a player-only permission
+  // that is absent from the signed, published operation.
+  const broken = join(out.directory, 'creator-interactions.json')
+  writeFileSync(broken, '{')
+  await choices(out.directory)
+  expect((await autonomyBook(out.directory)).warning).toContain('草稿')
+  expect(readFileSync(broken, 'utf8')).toBe('{')
 })

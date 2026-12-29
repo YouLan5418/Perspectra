@@ -1,5 +1,5 @@
 import type { SchedulerActivation, SchedulerResult } from '@perspectra/sdk'
-import type { OpportunityRound } from './opportunity-round.ts'
+import { deadline, type OpportunityRound } from './opportunity-round.ts'
 
 /** Staged autonomous opportunities and their reactions. All temporary budgets belong to this scheduler. */
 export async function runAutonomousSchedule(
@@ -7,7 +7,7 @@ export async function runAutonomousSchedule(
   react: (round: OpportunityRound) => Promise<SchedulerResult>,
 ): Promise<SchedulerResult> {
   const autonomy = round.autonomy!
-  const signal = AbortSignal.any([round.signal, AbortSignal.timeout(autonomy.deadlineSeconds * 1000)])
+  const signal = deadline(round, autonomy.deadlineSeconds)
   const before = round.headSeq()
   const activations: SchedulerActivation[] = []
   const counts = new Map(round.initialCounts)

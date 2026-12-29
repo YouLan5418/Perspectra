@@ -35,7 +35,7 @@ async function executeEditorCli(args: string[], settings: readonly HostPluginSet
     return queryAssistantCapabilities(source, query, activity)
   }
   const usage =
-    'worldpack editor serve [pack] [--no-open] | capabilities <pack> [id] | capability-docs <pack> | capability-report <pack> | capability-check <pack> <previous.json> | create <new-dir> <opening.json> | world-setup/knowledge <pack> [request.json] | operation-grants/interactions-draft/interaction-script/interaction-preview/stage/stage-style/autonomy/reflection/communication/trpg/cards/plugin-requirements/pacing/gameplay/plugin-configs/scripts/activity-pages/overview/activity-references/open/records/pack-flow/event-candidates/knowledge-fields/knowledge-candidates/presets/preset-candidates/preset-validate <pack> | operation-grants-save/interaction-script-save/interaction-script-draft/interaction-script-assist/stage-save/stage-style-save/stage-candidates/stage-art-import/stage-art-preview/autonomy-enable/autonomy-save/reflection-save/reflection-references/communication-enable/communication-save/world-setup-save/world-setup-candidates/mode-candidates/mode-references/plugin-requirements-save/pacing-save/pacing-references/cards-enable/cards-save/trpg-enable/trpg-save/plugin-config-save/item-uses/item-actions-save/rpg-cue-candidates/rpg-cue-play/rpg-journey-play/rpg-item-play/rpg-exit-play/rpg-enable/rpg-save/rpg-play/rpg-preview/script-read/script-save/script-assist/ruling-candidates/activity-page-candidates/activity-page-save/activity-page-import/activity-page-preview/preset-save/preset-assist/preset-play/preset-sample/preset-references/knowledge-save/knowledge-budget/knowledge-condition/event-references/knowledge-references/knowledge-assist/knowledge-play/save/play/assist/rule-save/rule-assist/rule-candidates/rule-references/state-references/rule-play/record-save/place-character/location-opening-active/interactions-draft-save/interactions-eject/location-opening-save/record-assist/candidates/references/opening <pack> <request.json> | export <pack> <new-dir>'
+    'worldpack editor serve [pack] [--no-open] | capabilities <pack> [id] | capability-docs <pack> | capability-report <pack> | capability-check <pack> <previous.json> | create <new-dir> <opening.json> | world-setup/knowledge <pack> [request.json] | operation-grants/interactions-draft/interaction-script/interaction-preview/stage/stage-style/actor-tree/autonomy/reflection/communication/trpg/cards/plugin-requirements/pacing/gameplay/plugin-configs/scripts/activity-pages/overview/activity-references/open/records/pack-flow/event-candidates/knowledge-fields/knowledge-candidates/presets/preset-candidates/preset-validate <pack> | operation-grants-save/interaction-script-save/interaction-script-draft/interaction-script-assist/stage-save/stage-style-save/stage-candidates/stage-art-import/stage-art-preview/autonomy-enable/autonomy-save/reflection-save/reflection-references/communication-enable/communication-save/world-setup-save/world-setup-candidates/mode-candidates/mode-references/plugin-requirements-save/pacing-save/pacing-references/cards-enable/cards-save/trpg-enable/trpg-save/plugin-config-save/item-uses/item-actions-save/rpg-cue-candidates/rpg-cue-play/rpg-journey-play/rpg-item-play/rpg-exit-play/rpg-enable/rpg-save/rpg-play/rpg-preview/script-read/script-save/script-assist/ruling-candidates/activity-page-candidates/activity-page-save/activity-page-import/activity-page-preview/preset-save/preset-assist/preset-play/preset-sample/preset-references/knowledge-save/knowledge-budget/knowledge-condition/event-references/knowledge-references/knowledge-assist/knowledge-play/save/play/assist/rule-save/rule-assist/rule-candidates/rule-references/state-references/rule-play/record-save/place-character/location-opening-active/interactions-draft-save/interactions-eject/location-opening-save/record-assist/candidates/references/opening <pack> <request.json> | export <pack> <new-dir>'
   if (!command || command === '--help')
     return {
       usage:
@@ -138,6 +138,7 @@ async function executeEditorCli(args: string[], settings: readonly HostPluginSet
       'plugin-requirements',
       'pacing',
       'communication',
+      'actor-tree',
       'autonomy',
       'reflection',
       'scripts',
@@ -198,6 +199,8 @@ async function executeEditorCli(args: string[], settings: readonly HostPluginSet
       'mode-references',
       'communication-enable',
       'communication-save',
+      'actor-tree-enable',
+      'actor-tree-save',
       'autonomy-enable',
       'autonomy-save',
       'reflection-save',

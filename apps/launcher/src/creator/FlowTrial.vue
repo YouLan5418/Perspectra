@@ -13,7 +13,7 @@ import ScalarField from './ScalarField.vue'
 type Preview = Awaited<ReturnType<typeof playActivity>>
 const props = defineProps<{ graph: EditorGraphV2; project: EditorProject }>()
 const emit = defineEmits<{
-  test: [id: string]
+  test: [id: string, debug?: boolean]
   preview: [result: Preview | undefined]
   busy: [state: boolean]
   error: [text: string]
@@ -178,6 +178,7 @@ defineExpose({ step })
     </p>
     <button v-if="saved" class="primary" @click="emit('test', saved)">打开已保存用例</button>
     <button v-else-if="steps.length" @click="saveTrial">存为自动化用例</button>
+    <button v-if="saved" @click="emit('test', saved, true)">转到世界帧调试器</button>
     <details open>
       <summary>角色所在场景</summary>
       <label v-for="c in project.characters" :key="c.id"
@@ -209,7 +210,8 @@ defineExpose({ step })
             :checked="Object.hasOwn(world, v.key)"
             @change="($event.target as HTMLInputElement).checked ? (world[v.key] = v.initial) : delete world[v.key]"
         /></label>
-        <label v-if="Object.hasOwn(world, v.key)">开局值<ScalarField v-model="world[v.key]!" :definition="v" /></label
+        <label v-if="Object.hasOwn(world, v.key)"
+          >开局值<ScalarField toggle-label="开局值" v-model="world[v.key]!" :definition="v" /></label
       ></template>
     </details>
   </fieldset>

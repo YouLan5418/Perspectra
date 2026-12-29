@@ -1,10 +1,11 @@
-import type { WorldVariable, WorldVariableDefinition } from '@perspectra/world-pack/editor-fields'
+import type { WorldVariable } from '@perspectra/world-pack/editor-fields'
+import type { InteractionVariable } from '../managed/interactions.ts'
 import { requireVariableValue } from '@perspectra/world-pack/editor-fields'
 import { StatusState } from '../gameplay/status-state.ts'
 import { managedStatusDeclaration } from '../gameplay/status-trigger.ts'
 import { ruleSources } from './rule-source.ts'
 
-type Variable = WorldVariable | WorldVariableDefinition
+type Variable = WorldVariable | InteractionVariable
 const inherited = (v: Variable) => 'editable' in v && !v.editable
 export type WorldValueCheck = (v: Variable, value: unknown, path: string) => void
 
@@ -26,7 +27,6 @@ export function worldValues(root: string, variables: readonly Variable[]): World
               .map(v => ({
                 ...managedStatusDeclaration(v),
                 label: v.label,
-                owner: 'public',
               })),
             operations: [],
           },
@@ -43,5 +43,10 @@ export function worldValues(root: string, variables: readonly Variable[]): World
 
 export function checkInitialValues(variables: readonly Variable[], check: WorldValueCheck) {
   for (const variable of variables)
-    if (!inherited(variable)) check(variable, variable.initial, 'world.' + variable.key + ' › 初值')
+    if (!inherited(variable))
+      check(
+        variable,
+        variable.initial,
+        ('owner' in variable && variable.owner === 'character' ? 'character.' : 'world.') + variable.key + ' › 初值',
+      )
 }

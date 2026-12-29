@@ -52,6 +52,12 @@ export function connect(g: EditorGraphV2, fromNode: string, fromPort: string, to
   if (edge) edge.toNode = toNode
   else g.edges.push({ id: uniqueId('edge', g.edges), fromNode, fromPort, toNode })
 }
+/** The inspector and drag handles edit the same edge, preserving its identity on a rewire. */
+export function routeOutput(g: EditorGraphV2, fromNode: string, fromPort: string, toNode: string) {
+  if (toNode) return connect(g, fromNode, fromPort, toNode)
+  const i = g.edges.findIndex(e => e.fromNode === fromNode && e.fromPort === fromPort)
+  if (i >= 0) g.edges.splice(i, 1)
+}
 export function removePort(g: EditorGraphV2, node: Extract<FlowNode, { kind: 'stage' }>, port: StagePort) {
   node.ports = node.ports.filter(p => p.id !== port.id)
   g.edges = g.edges.filter(e => e.fromNode !== node.id || e.fromPort !== port.id)

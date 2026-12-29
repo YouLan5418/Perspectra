@@ -1,3 +1,4 @@
+import { testBoundaries, testWrite, roundTest } from './experiment-boundaries.ts'
 import { SCHEDULABLE_AVAILABILITY_STATES } from './runtime-availability.ts'
 import { branchScope } from '../store/world-store.ts'
 import { assertPlayerTurnId } from '../store/player-input-jobs.ts'
@@ -251,7 +252,8 @@ export class RoundCoordinator {
       () =>
         this.options.runtimeLane.enqueueRound(async () => {
           if (hasDueEffects(input)) await settleDueEffects(input)
-          this.resumeWriter()
+          if (roundTest(this)) this.yieldWriter()
+          else this.resumeWriter()
           return work()
         }),
       this,
@@ -351,10 +353,7 @@ export class RoundCoordinator {
     return this.#orderedRound(async () => {
       let drained = 0
       while (true) {
-        this.#refreshLease()
-        const claimed = this.options.inbox.claimNext(this.#address, this.options.ownerId, this.#lease.fencingToken)
-        if (claimed === undefined) return drained
-        await this.#commitAndComplete(claimed, correlationId)
+        if (!(await this.#claimOne(correlationId))) return drained
         drained += 1
       }
     })
@@ -376,11 +375,29 @@ export class RoundCoordinator {
     return this.#orderedRound(() => this.#runAcceptedStep(correlationId))
   }
 
+  #claimOne(correlationId: string) {
+    const control = roundTest(this)
+    const claim = async () => {
+      this.#refreshLease()
+      const claimed = this.options.inbox.claimNext(this.#address, this.options.ownerId, this.#lease.fencingToken)
+      if (claimed === undefined) return undefined
+      return { inboxSeq: claimed.inboxSeq, committed: await this.#commitAndComplete(claimed, correlationId) }
+    }
+    if (!control) return claim()
+    return testWrite(control, async () => {
+      try {
+        this.resumeWriter()
+        return await claim()
+      } finally {
+        this.yieldWriter()
+      }
+    })
+  }
+
   async #runAcceptedStep(correlationId: string): Promise<AcceptedRoundStep | undefined> {
-    this.#refreshLease()
-    const claimed = this.options.inbox.claimNext(this.#address, this.options.ownerId, this.#lease.fencingToken)
-    if (claimed === undefined) return undefined
-    const committed = await this.#commitAndComplete(claimed, correlationId)
+    const item = await this.#claimOne(correlationId)
+    if (!item) return undefined
+    const { committed } = item
     return {
       roundId: committed.roundId,
       transactionId: committed.transactionId,
@@ -416,11 +433,9 @@ export class RoundCoordinator {
       }
       if (prior?.status === 'committed')
         return parsePlayerRoundResult(this.options.inbox.readCompleted(this.#address, idempotencyKey)!)
-      this.#refreshLease()
-      const claimed = this.options.inbox.claimNext(this.#address, this.options.ownerId, this.#lease.fencingToken)
-      if (claimed === undefined) throw new Error(`Round Inbox lost admitted item ${targetSeq}`)
-      const committed = await this.#commitAndComplete(claimed, correlationId)
-      if (claimed.inboxSeq === targetSeq) return committed.result
+      const item = await this.#claimOne(correlationId)
+      if (!item) throw new Error(`Round Inbox lost admitted item ${targetSeq}`)
+      if (item.inboxSeq === targetSeq) return item.committed.result
     }
   }
 
@@ -1037,6 +1052,7 @@ export class RoundCoordinator {
         : { playerSubmission: intentSubmission, playerProvisionalGroup: playerSteps.map(step => step.provisional!) }),
     } as const
     this.#renewLease()
+    testBoundaries()?.beforeCommit()
     const commit = await this.options.store.commitRound({
       address: this.#address,
       transactionId,

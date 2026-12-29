@@ -1,0 +1,2381 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:perspectra:debug:v1",
+  "title": "Perspectra debug service v1",
+  "description": "One JSON request or response. CLI, editor and optional MCP use the same service. No credentials, production write endpoints or raw SQL.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/request"
+    },
+    {
+      "$ref": "#/$defs/response"
+    }
+  ],
+  "$defs": {
+    "requestId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,80}$"
+    },
+    "handle": {
+      "$ref": "urn:perspectra:trace:v1#/$defs/tokenized"
+    },
+    "state": {
+      "enum": [
+        "ready",
+        "running",
+        "freezing",
+        "frozen",
+        "needs-input",
+        "settled",
+        "failed",
+        "terminated"
+      ]
+    },
+    "apiVersion": {
+      "const": "perspectra/debug/v1"
+    },
+    "unit": {
+      "enum": [
+        "frame",
+        "decision",
+        "round"
+      ]
+    },
+    "pending": {
+      "type": "object",
+      "properties": {
+        "pointRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "step": {
+          "$ref": "urn:perspectra:trace:v1#/$defs/ref"
+        },
+        "at": {
+          "$ref": "urn:perspectra:scenario:v1#/$defs/point"
+        },
+        "schemaDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "pointRef",
+        "step",
+        "at",
+        "schemaDigest"
+      ],
+      "additionalProperties": false,
+      "description": "Ephemeral correlation for a parked request. Not authorization and not persistable in test inputs."
+    },
+    "status": {
+      "type": "object",
+      "properties": {
+        "handle": {
+          "$ref": "#/$defs/handle"
+        },
+        "state": {
+          "$ref": "#/$defs/state"
+        },
+        "frozen": {
+          "type": "boolean"
+        },
+        "drained": {
+          "type": "boolean"
+        },
+        "pending": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pending"
+          }
+        },
+        "lastEntry": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "virtualMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "nextStops": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/unit"
+          },
+          "uniqueItems": true
+        },
+        "playerId": {
+          "type": "string",
+          "pattern": "^character:[a-zA-Z0-9_-]+$"
+        },
+        "actors": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^character:[a-zA-Z0-9_-]+$"
+          }
+        },
+        "policy": {
+          "enum": [
+            "interactive",
+            "strict"
+          ]
+        },
+        "queued": {
+          "type": "boolean"
+        },
+        "nextStepId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recordedIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "IDs of completed steps, including a restored prefix. Avoid reusing these names in new recorded steps."
+        },
+        "mind": {
+          "enum": [
+            "reflect",
+            "move-habits"
+          ],
+          "description": "Opt into isolated real reflection windows. Only move-habits enables the test Host's move-only automatic habit policy. No grants in production."
+        }
+      },
+      "required": [
+        "handle",
+        "state",
+        "frozen",
+        "drained",
+        "pending",
+        "lastEntry",
+        "virtualMs",
+        "nextStops"
+      ],
+      "additionalProperties": false
+    },
+    "stop": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "unit": {
+              "const": "frame"
+            }
+          },
+          "required": [
+            "unit"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "unit": {
+              "const": "round"
+            }
+          },
+          "required": [
+            "unit"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "unit": {
+              "const": "decision"
+            },
+            "actorId": {
+              "type": "string",
+              "pattern": "^character:[a-zA-Z0-9_-]+$"
+            },
+            "edge": {
+              "enum": [
+                "before",
+                "after"
+              ]
+            }
+          },
+          "required": [
+            "unit",
+            "edge"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "caseRef": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+        },
+        "caseId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+        }
+      },
+      "required": [
+        "projectId",
+        "caseId"
+      ],
+      "additionalProperties": false
+    },
+    "caseRead": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "$ref": "#/$defs/caseRef"
+        },
+        "base": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "scenario": {
+          "$ref": "urn:perspectra:scenario:v1"
+        },
+        "mode": {
+          "enum": [
+            "legacy",
+            "versioned"
+          ]
+        }
+      },
+      "required": [
+        "ref",
+        "base",
+        "scenario",
+        "mode"
+      ],
+      "additionalProperties": false
+    },
+    "caseResult": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/caseRead"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ref": {
+              "$ref": "#/$defs/caseRef"
+            },
+            "base": {
+              "type": "string",
+              "pattern": "^sha256:[a-f0-9]{64}$"
+            },
+            "mode": {
+              "const": "incompatible"
+            },
+            "diagnostics": {
+              "type": "array",
+              "items": {
+                "$ref": "urn:perspectra:trace:v1#/$defs/diagnostic"
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "ref",
+            "base",
+            "mode",
+            "diagnostics"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "eventRead": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/status"
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "urn:perspectra:trace:v1#/$defs/entry"
+          }
+        },
+        "frames": {
+          "type": "array",
+          "items": {
+            "$ref": "urn:perspectra:trace:v1#/$defs/frame"
+          }
+        },
+        "decisions": {
+          "type": "array",
+          "items": {
+            "$ref": "urn:perspectra:trace:v1#/$defs/decision"
+          }
+        },
+        "deliveries": {
+          "type": "array",
+          "items": {
+            "$ref": "urn:perspectra:trace:v1#/$defs/delivery"
+          }
+        },
+        "resolutions": {
+          "type": "array",
+          "items": {
+            "$ref": "urn:perspectra:trace:v1#/$defs/resolution"
+          }
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "urn:perspectra:trace:v1#/$defs/diagnostic"
+          }
+        },
+        "cursor": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "more": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "status",
+        "entries",
+        "frames",
+        "decisions",
+        "deliveries",
+        "resolutions",
+        "diagnostics",
+        "cursor",
+        "more"
+      ],
+      "additionalProperties": false
+    },
+    "advanceResult": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/status"
+        },
+        "stopped": {
+          "enum": [
+            "boundary",
+            "needs-input",
+            "frozen",
+            "no-frame",
+            "drained",
+            "budget",
+            "conflict",
+            "ended",
+            "failed"
+          ]
+        },
+        "observed": {
+          "type": "array",
+          "items": {
+            "$ref": "urn:perspectra:scenario:v1#/$defs/boundary"
+          }
+        },
+        "committed": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "urn:perspectra:trace:v1#/$defs/diagnostic"
+          }
+        }
+      },
+      "required": [
+        "status",
+        "stopped",
+        "observed",
+        "committed",
+        "diagnostics"
+      ],
+      "additionalProperties": false
+    },
+    "submitInput": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "stub"
+            },
+            "pending": {
+              "$ref": "#/$defs/pending"
+            },
+            "reply": {
+              "$ref": "urn:perspectra:scenario:v1#/$defs/reply"
+            },
+            "intent": {
+              "enum": [
+                "normal",
+                "negative"
+              ]
+            },
+            "expectedFailure": {
+              "$ref": "urn:perspectra:scenario:v1#/$defs/expectedFailure"
+            }
+          },
+          "required": [
+            "kind",
+            "pending",
+            "reply"
+          ],
+          "additionalProperties": false,
+          "if": {
+            "properties": {
+              "intent": {
+                "const": "negative"
+              }
+            },
+            "required": [
+              "intent"
+            ]
+          },
+          "then": {
+            "required": [
+              "expectedFailure"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "expectedFailure"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "player"
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+            },
+            "input": {
+              "$ref": "urn:perspectra:scenario:v1#/$defs/writableInput"
+            },
+            "intent": {
+              "enum": [
+                "normal",
+                "negative"
+              ]
+            },
+            "expectedFailure": {
+              "$ref": "urn:perspectra:scenario:v1#/$defs/expectedFailure"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "input"
+          ],
+          "additionalProperties": false,
+          "if": {
+            "properties": {
+              "intent": {
+                "const": "negative"
+              }
+            },
+            "required": [
+              "intent"
+            ]
+          },
+          "then": {
+            "required": [
+              "expectedFailure"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "expectedFailure"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "submitted": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/status"
+        },
+        "queued": {
+          "const": true
+        }
+      },
+      "required": [
+        "status",
+        "queued"
+      ],
+      "additionalProperties": false
+    },
+    "capabilities": {
+      "type": "object",
+      "properties": {
+        "caseVersions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "protocols": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "liveUnits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/unit"
+          },
+          "maxItems": 3,
+          "uniqueItems": true
+        },
+        "reviewUnits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/unit"
+          },
+          "minItems": 1,
+          "maxItems": 3,
+          "uniqueItems": true
+        },
+        "sessions": {
+          "const": "test-only"
+        },
+        "checkpoints": {
+          "enum": [
+            "drained-only",
+            "none"
+          ]
+        },
+        "limits": {
+          "$ref": "urn:perspectra:scenario:v1#/$defs/budget"
+        },
+        "methods": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "project": {
+          "type": "object",
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+            },
+            "pack": {
+              "$ref": "urn:perspectra:scenario:v1#/$defs/pack"
+            },
+            "engine": {
+              "$ref": "urn:perspectra:trace:v1#/$defs/engine"
+            }
+          },
+          "required": [
+            "projectId",
+            "pack",
+            "engine"
+          ],
+          "additionalProperties": false,
+          "description": "After an isolated editor project is explicitly attached, expose its resolved public identity for creating a case. No installation paths, service secrets or save references."
+        },
+        "instances": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string",
+                "minLength": 1
+              },
+              "status": {
+                "$ref": "#/$defs/status"
+              },
+              "caseId": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+              }
+            },
+            "required": [
+              "title",
+              "status"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "failureEffects": {
+          "type": "object",
+          "properties": {
+            "player": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "stub": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "required": [
+            "player",
+            "stub"
+          ],
+          "additionalProperties": false,
+          "description": "Verifiable negative results by proposal source and failure layer."
+        }
+      },
+      "required": [
+        "caseVersions",
+        "protocols",
+        "liveUnits",
+        "reviewUnits",
+        "sessions",
+        "checkpoints",
+        "limits",
+        "methods"
+      ],
+      "additionalProperties": false
+    },
+    "metadata": {
+      "type": "object",
+      "properties": {
+        "reference": {
+          "type": "string",
+          "pattern": "^urn:perspectra:(scenario|debug|trace):v1$"
+        },
+        "schema": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "reference",
+        "schema"
+      ],
+      "additionalProperties": false
+    },
+    "snapshotResult": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/status"
+        },
+        "snapshot": {
+          "$ref": "urn:perspectra:scenario:v1#/$defs/snapshot"
+        }
+      },
+      "required": [
+        "status",
+        "snapshot"
+      ],
+      "additionalProperties": false
+    },
+    "submissionRules": {
+      "type": "string",
+      "enum": [
+        "strict",
+        "interactive"
+      ]
+    },
+    "request": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "describe"
+            },
+            "params": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "schema"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "reference": {
+                  "type": "string",
+                  "pattern": "^urn:perspectra:(scenario|debug|trace):v1$"
+                }
+              },
+              "required": [
+                "reference"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "case.get"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "$ref": "#/$defs/caseRef"
+                }
+              },
+              "required": [
+                "ref"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "case.validate"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "$ref": "#/$defs/caseRef"
+                },
+                "scenario": {
+                  "description": "Any candidate JSON, including deliberately invalid examples. The validator reports errors at their exact pointers."
+                },
+                "mode": {
+                  "enum": [
+                    "syntax",
+                    "resolve"
+                  ]
+                }
+              },
+              "required": [
+                "ref",
+                "scenario",
+                "mode"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "case.put"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "$ref": "#/$defs/caseRef"
+                },
+                "base": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^sha256:[a-f0-9]{64}$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "scenario": {
+                  "$ref": "urn:perspectra:scenario:v1"
+                }
+              },
+              "required": [
+                "ref",
+                "base",
+                "scenario"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "create"
+            },
+            "params": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "ref": {
+                      "$ref": "#/$defs/caseRef"
+                    },
+                    "base": {
+                      "type": "string",
+                      "pattern": "^sha256:[a-f0-9]{64}$"
+                    },
+                    "route": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+                    },
+                    "policy": {
+                      "$ref": "#/$defs/submissionRules"
+                    },
+                    "budget": {
+                      "$ref": "urn:perspectra:scenario:v1#/$defs/budget"
+                    }
+                  },
+                  "required": [
+                    "ref",
+                    "base",
+                    "route",
+                    "policy"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "$ref": "#/$defs/initial"
+                }
+              ]
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "read"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "handle": {
+                  "$ref": "#/$defs/handle"
+                }
+              },
+              "required": [
+                "handle"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "freeze"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "expected": {
+                  "$ref": "#/$defs/handle"
+                }
+              },
+              "required": [
+                "expected"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "observe"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "handle": {
+                  "$ref": "#/$defs/handle"
+                },
+                "after": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 500
+                },
+                "perspective": {
+                  "$ref": "urn:perspectra:trace:v1#/$defs/role"
+                }
+              },
+              "required": [
+                "handle",
+                "after",
+                "limit",
+                "perspective"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "tools"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "handle": {
+                  "$ref": "#/$defs/handle"
+                },
+                "actorId": {
+                  "type": "string",
+                  "pattern": "^character:[a-zA-Z0-9_-]+$"
+                },
+                "pointRef": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "handle",
+                "actorId"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "options"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "handle": {
+                  "$ref": "#/$defs/handle"
+                },
+                "actorId": {
+                  "type": "string",
+                  "pattern": "^character:[a-zA-Z0-9_-]+$"
+                }
+              },
+              "required": [
+                "handle",
+                "actorId"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "submit"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "expected": {
+                  "$ref": "#/$defs/handle"
+                },
+                "proposal": {
+                  "$ref": "#/$defs/submitInput"
+                }
+              },
+              "required": [
+                "expected",
+                "proposal"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "advance"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "expected": {
+                  "$ref": "#/$defs/handle"
+                },
+                "to": {
+                  "$ref": "#/$defs/stop"
+                },
+                "stepId": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+                }
+              },
+              "required": [
+                "expected",
+                "to"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "result"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "handle": {
+                  "$ref": "#/$defs/handle"
+                },
+                "step": {
+                  "$ref": "urn:perspectra:trace:v1#/$defs/ref"
+                },
+                "includeTrace": {
+                  "type": "boolean",
+                  "description": "Attach a separate author-only execution artifact. Defaults to false."
+                }
+              },
+              "required": [
+                "handle"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "diff"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "handle": {
+                  "$ref": "#/$defs/handle"
+                },
+                "afterFrame": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "throughFrame": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "perspective": {
+                  "$ref": "urn:perspectra:trace:v1#/$defs/role"
+                }
+              },
+              "required": [
+                "handle",
+                "afterFrame",
+                "throughFrame",
+                "perspective"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "snapshot.save"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "expected": {
+                  "$ref": "#/$defs/handle"
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+                }
+              },
+              "required": [
+                "expected",
+                "id"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "snapshot.load"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "expected": {
+                  "$ref": "#/$defs/handle"
+                },
+                "snapshot": {
+                  "$ref": "urn:perspectra:scenario:v1#/$defs/snapshot"
+                }
+              },
+              "required": [
+                "expected",
+                "snapshot"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "fork"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "expected": {
+                  "$ref": "#/$defs/handle"
+                },
+                "snapshot": {
+                  "$ref": "urn:perspectra:scenario:v1#/$defs/snapshot"
+                },
+                "route": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+                }
+              },
+              "required": [
+                "expected",
+                "route"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "replay"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "expected": {
+                  "$ref": "#/$defs/handle"
+                },
+                "ref": {
+                  "$ref": "#/$defs/caseRef"
+                },
+                "base": {
+                  "type": "string",
+                  "pattern": "^sha256:[a-f0-9]{64}$"
+                },
+                "route": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+                },
+                "compareTrace": {
+                  "type": "string",
+                  "pattern": "^sha256:[a-f0-9]{64}$"
+                }
+              },
+              "required": [
+                "expected",
+                "ref",
+                "base",
+                "route"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "record"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "handle": {
+                  "$ref": "#/$defs/handle"
+                },
+                "route": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+                }
+              },
+              "required": [
+                "handle",
+                "route"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "stop"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "expected": {
+                  "$ref": "#/$defs/handle"
+                }
+              },
+              "required": [
+                "expected"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "response": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "describe"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "$ref": "#/$defs/capabilities"
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "schema"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "$ref": "#/$defs/metadata"
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "case.get"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "$ref": "#/$defs/caseResult"
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "case.validate"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "type": "object",
+              "properties": {
+                "valid": {
+                  "type": "boolean"
+                },
+                "diagnostics": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "urn:perspectra:trace:v1#/$defs/diagnostic"
+                  }
+                }
+              },
+              "required": [
+                "valid",
+                "diagnostics"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "case.put"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "$ref": "#/$defs/caseRead"
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "create"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "$ref": "#/$defs/status"
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "read"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "$ref": "#/$defs/status"
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "freeze"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "$ref": "#/$defs/status"
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "observe"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "$ref": "#/$defs/eventRead"
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "tools"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "$ref": "#/$defs/status"
+                },
+                "actorId": {
+                  "type": "string",
+                  "pattern": "^character:[a-zA-Z0-9_-]+$"
+                },
+                "kind": {
+                  "const": "prepared"
+                },
+                "request": {
+                  "$ref": "urn:perspectra:trace:v1#/$defs/prepared"
+                },
+                "pointRef": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "status",
+                "actorId",
+                "kind",
+                "request",
+                "pointRef"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "options"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "$ref": "#/$defs/status"
+                },
+                "actorId": {
+                  "type": "string",
+                  "pattern": "^character:[a-zA-Z0-9_-]+$"
+                },
+                "kind": {
+                  "const": "player"
+                },
+                "canWait": {
+                  "type": "boolean",
+                  "description": "Whether the actual Host player menu currently offers a round without player input. Recheck between rounds. Older services may omit this property."
+                },
+                "candidates": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "urn:perspectra:trace:v1#/$defs/candidate"
+                  }
+                }
+              },
+              "required": [
+                "status",
+                "actorId",
+                "kind",
+                "candidates"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "submit"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "$ref": "#/$defs/submitted"
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "advance"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "$ref": "#/$defs/advanceResult"
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "result"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "$ref": "#/$defs/status"
+                },
+                "report": {
+                  "$ref": "urn:perspectra:trace:v1#/$defs/report"
+                },
+                "trace": {
+                  "$ref": "urn:perspectra:trace:v1#/$defs/trace"
+                }
+              },
+              "required": [
+                "status",
+                "report"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "diff"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "$ref": "#/$defs/status"
+                },
+                "changes": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "urn:perspectra:trace:v1#/$defs/stateChange"
+                  }
+                },
+                "events": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "urn:perspectra:trace:v1#/$defs/event"
+                  }
+                }
+              },
+              "required": [
+                "status",
+                "changes",
+                "events"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "snapshot.save"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "$ref": "#/$defs/snapshotResult"
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "snapshot.load"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "$ref": "#/$defs/status"
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "fork"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "$ref": "#/$defs/status"
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "replay"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "$ref": "#/$defs/status"
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "record"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "type": "object",
+              "properties": {
+                "draft": {
+                  "$ref": "urn:perspectra:scenario:v1#/$defs/v1"
+                },
+                "diagnostics": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "urn:perspectra:trace:v1#/$defs/diagnostic"
+                  }
+                }
+              },
+              "required": [
+                "draft",
+                "diagnostics"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "const": "stop"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "$ref": "#/$defs/status"
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "apiVersion": {
+              "$ref": "#/$defs/apiVersion"
+            },
+            "requestId": {
+              "$ref": "#/$defs/requestId"
+            },
+            "method": {
+              "enum": [
+                "describe",
+                "schema",
+                "case.get",
+                "case.validate",
+                "case.put",
+                "create",
+                "read",
+                "freeze",
+                "observe",
+                "tools",
+                "options",
+                "submit",
+                "advance",
+                "result",
+                "diff",
+                "snapshot.save",
+                "snapshot.load",
+                "fork",
+                "replay",
+                "record",
+                "stop"
+              ]
+            },
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "urn:perspectra:trace:v1#/$defs/diagnostic"
+            },
+            "current": {
+              "$ref": "#/$defs/handle"
+            }
+          },
+          "required": [
+            "apiVersion",
+            "requestId",
+            "method",
+            "ok",
+            "error"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "initial": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+        },
+        "pack": {
+          "$ref": "urn:perspectra:scenario:v1#/$defs/pack"
+        },
+        "start": {
+          "$ref": "urn:perspectra:scenario:v1#/$defs/start"
+        },
+        "determinism": {
+          "$ref": "urn:perspectra:scenario:v1#/$defs/determinism"
+        },
+        "budget": {
+          "$ref": "urn:perspectra:scenario:v1#/$defs/budget"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "policy": {
+          "const": "interactive"
+        },
+        "mind": {
+          "enum": [
+            "reflect",
+            "move-habits"
+          ],
+          "description": "Opt into isolated real reflection windows. Only move-habits enables the test Host's move-only automatic habit policy. No grants in production."
+        }
+      },
+      "required": [
+        "projectId",
+        "pack",
+        "start",
+        "determinism",
+        "budget",
+        "title",
+        "policy"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

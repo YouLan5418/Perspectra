@@ -3,7 +3,8 @@ import { runInNewContext } from 'node:vm'
 import { createReadingPlayback } from '../../packages/frontend/src/reading-playback.ts'
 import { DEFAULT_PAGE, DEFAULT_SCRIPT } from '../../packages/frontend/src/default-template.ts'
 import { playerViewPatch } from '../../packages/frontend/src/player-view.ts'
-import { projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
+import { HOST_ACTIVITY_PAGE } from '../../apps/host/src/runtime/host-page.ts'
+import { FrontendActions, projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
 import type { HostState } from '../../apps/host/src/runtime/http-server.ts'
 import { brandId, type CharacterView } from '@perspectra/sdk/contracts'
 import { playerTranscript, sceneChangedAt } from '../../apps/host/src/runtime/player-transcript.ts'
@@ -470,6 +471,7 @@ it('automatically starts the configured opening, queues it ahead of reading, and
     openingPreviousAuto: false,
     openingHalted: false,
     openingRetried: '',
+    openingConfirmed: new Set<string>(),
     openingTimer: null as unknown,
     connected: true,
     composerExpanded: true,
@@ -566,6 +568,7 @@ it('stops the opening on an error view after one retry, and resumes once the pla
     openingPreviousAuto: false,
     openingHalted: false,
     openingRetried: '',
+    openingConfirmed: new Set<string>(),
     openingTimer: null as unknown,
     connected: true,
     composerExpanded: false,
@@ -707,4 +710,315 @@ it('enters the first readable nearby item and recovers focus by identity when th
   rows = []
   focusNearbyItem()
   expect(focused).toEqual(['entity:cup-a', 'entity:cup-b', 'entity:lamp', 'close'])
+})
+
+// Exercise the generated shell's publication guard and template's request loop together.
+// The input is a real projected start offer. The tiny runtime has a player turn after start.
+function openingSession(
+  finished = false,
+  unread = finished,
+  finale = 'finished',
+  failRefresh = false,
+  mode: 'choice' | 'sequence' | 'committed' | 'unknown' = 'choice',
+) {
+  const state = (active: boolean, revision = active ? 1 : finished ? 2 : 0, ended = finished): HostState => {
+    const activity = {
+      title: '序幕',
+      activityKey: 'prologue',
+      id: active || ended ? 'instance' : null,
+      revision,
+      participants: ['player'],
+      game: { active, phase: active ? 'playing' : ended ? finale : 'not-started', turn: 'player' },
+    }
+    return {
+      busy: false,
+      paused: false,
+      error: false,
+      phaseLabel: '',
+      notice: '',
+      world: { title: '测试', playerName: '玩家', npcNames: [] },
+      transcript: [],
+      debug: {},
+      activity,
+      activities: [activity],
+      availableActions:
+        active && mode === 'sequence'
+          ? [
+              {
+                actionType: 'interact',
+                actionVersion: 1,
+                interactions: [
+                  {
+                    label: '继续',
+                    targetRef: { kind: 'character', id: 'player' },
+                    bindingId: 'instance',
+                    definitionRef: { id: 'activity:next', version: 1 },
+                    arguments: { activityId: 'instance', revision },
+                  },
+                ],
+              },
+            ]
+          : [],
+    }
+  }
+  let current = state(false)
+  const read = async () => current
+  const executed: string[] = []
+  const host = new FrontendActions({
+    state: read,
+    submit: read,
+    pause: read,
+    resume: read,
+    close: async () => {},
+    async perform(action, _line, _key, progress) {
+      const id = (action.parameters.definitionRef as { id: string }).id
+      if (mode === 'unknown') {
+        progress?.step?.(0, 'unknown')
+        throw new Error('Outcome unavailable')
+      }
+      executed.push(id)
+      const revision = Number(current.activity!.revision) + 1
+      current = id === 'activity:next' ? state(revision < 3, revision, revision === 3) : state(true)
+      progress?.step?.(0, 'committed')
+      if (mode === 'committed') throw new Error('Interrupted after commit')
+      return current
+    },
+  })
+  const initial = projectPlayerView(current)
+  const timers: (() => void)[] = []
+  const sent: string[] = []
+  const errors: string[] = []
+  const responseBasis = new WeakMap()
+  const refresh = Promise.withResolvers<void>()
+  const part = (from: string, to: string, source = DEFAULT_SCRIPT) => {
+    const begin = source.indexOf(from),
+      end = source.indexOf(to, begin)
+    if (begin < 0 || end < 0) throw new Error('Missing generated handler ' + from)
+    return source.slice(begin, end)
+  }
+  const shell = {
+    epoch: 1,
+    streamController: {},
+    responseBasis,
+    playerView: initial,
+    init: { frontend: 'default' },
+    syncStage() {},
+    post() {
+      stage.render(shell.playerView)
+    },
+  }
+  const applyView = runInNewContext(
+    part('  function applyView(', '  const actionByteLimit=', HOST_ACTIVITY_PAGE) + ';applyView',
+    shell,
+  )
+  const api = {
+    newActionId: () => 'action:' + sent.length,
+    async request(operation: 'perform', payload: { optionId: string }, actionId: string) {
+      sent.push(payload.optionId)
+      const { epoch, streamController, playerView } = shell
+      const action = {
+        operation,
+        payload: JSON.parse(JSON.stringify(payload)),
+        actionId,
+        requestId: 'request:' + sent.length,
+      }
+      try {
+        const reply = await host.perform(action)
+        responseBasis.set(reply, { epoch, streamController, playerView })
+        applyView(reply)
+        return reply
+      } catch (error) {
+        // The HTTP error carries the correlated receipt even when perform() throws.
+        const actionReceipt = host.receiptFor(action)
+        if (actionReceipt) {
+          const uncertain = actionReceipt.steps.some(step => step.status === 'unknown')
+          const retryable =
+            !(error instanceof TypeError || error instanceof RangeError) && !actionReceipt.committed && !uncertain
+          throw Object.assign(new Error('HTTP action failed'), { actionReceipt, retryable })
+        }
+        if (!(error instanceof TypeError)) throw error
+        errors.push(error.message)
+        throw Object.assign(error, { retryable: false })
+      }
+    },
+    async getView() {
+      const { epoch, streamController, playerView } = shell
+      await refresh.promise
+      if (failRefresh) throw new Error('GET lost')
+      const reply = await host.view()
+      responseBasis.set(reply, { epoch, streamController, playerView })
+      applyView(reply)
+      return shell.playerView
+    },
+  }
+  const stage = runInNewContext(
+    part(' const classifyReply=', ' const successFeedback=') +
+      part(' let latest,posting=', ' let stageOpen=') +
+      part(' let requestIssue=', ' function hasActiveActivity(') +
+      part(' let composerExpanded=', ' const toastTimers=') +
+      part(' function liveOption(', ' function actionGate(') +
+      part(' function requestCopy(', ' async function checkResult(') +
+      part(' function send(method,', " node('regenerate-round').onclick=") +
+      part(' function scheduleOpening(){', ' function canReplyNow(){') +
+      `function controls(){scheduleOpening()}
+     function render(view){latest=view;controls()}
+     function setAuto(value){auto=value}
+     connected=true;
+     ({render,send,halted:()=>openingHalted,issue:()=>requestIssue&&requestCopy(requestIssue)})`,
+    {
+      api,
+      stageConfig: { autoplay: { activity: 'prologue', operation: 'next' } },
+      playback: { pending: () => unread },
+      document: { querySelector: () => null },
+      node: () => ({ hidden: true, open: false }),
+      drawer() {},
+      battleReading: null,
+      successFeedback: { clear() {}, bind() {} },
+      sceneArtLoading: false,
+      isMessage: () => false,
+      setTimeout: (fn: () => void) => timers.push(fn),
+    },
+  )
+  stage.render(initial)
+  const start = initial.actions.find(a => a.target?.id === 'prologue')!.id
+  const settle = () => new Promise<void>(resolve => setImmediate(resolve))
+  return {
+    sent,
+    start,
+    errors,
+    executed,
+    phase: () => projectPlayerView(current).activity?.phase,
+    issue: stage.issue,
+    halted: stage.halted,
+    snapshot: () => applyView(structuredClone(initial)),
+    tick: () => timers.shift()?.(),
+    async flush() {
+      refresh.resolve()
+      await settle()
+    },
+    settle,
+    manualStart() {
+      unread = false
+      stage.render(shell.playerView)
+      stage.send('perform', { optionId: start })
+    },
+  }
+}
+
+it.each([
+  { race: false, earlyRefresh: false },
+  { race: true, earlyRefresh: true },
+  { race: true, earlyRefresh: false },
+])('sends the opening offer once (racing snapshot $race, early GET $earlyRefresh)', async ({ race, earlyRefresh }) => {
+  const s = openingSession()
+  s.tick()
+  // A delayed SSE snapshot can have identical content but supersede the pending POST's basis.
+  if (race) s.snapshot()
+  await s.settle()
+  if (earlyRefresh) await s.flush()
+  s.tick() // Next browser timer, before or after the GET /view resolves.
+  await s.flush()
+  expect({ sent: s.sent, errors: s.errors, issue: s.issue() }).toEqual({ sent: [s.start], errors: [], issue: null })
+})
+
+it('leaves a finished opening available for manual replay without auto-starting behind unread text', async () => {
+  const s = openingSession(true)
+  s.tick()
+  await s.flush()
+  expect(s.sent).toEqual([])
+})
+
+it('accepts explicit manual replay after reading a finished opening', async () => {
+  const s = openingSession(true, false)
+  s.tick()
+  await s.flush()
+  expect(s.sent).toEqual([])
+  s.manualStart()
+  await s.settle()
+  expect(s.sent).toEqual([s.start])
+  expect(s.issue()).toBeNull()
+})
+it('does not infer an updated opening menu solely from an early commit notification', () => {
+  const i = DEFAULT_SCRIPT.indexOf(' function committedInput('),
+    j = DEFAULT_SCRIPT.indexOf('\n function render(view)', i)
+  const evaluate = runInNewContext('(' + DEFAULT_SCRIPT.slice(i, j).trim() + ')', { posting: true })
+  const latest = { inputProgress: { actionId: 'action:current', committed: true } }
+  expect(evaluate(latest, { actionId: 'action:current', readingAhead: true })).toBe(false)
+  expect(evaluate(latest, { actionId: 'action:current', readingAhead: false })).toBe(true)
+})
+it('does not automatically restart an ended graph while its last messages remain unread', async () => {
+  const s = openingSession(true, true, 'ended')
+  s.tick()
+  await s.flush()
+  expect(s.sent).toEqual([])
+})
+it('halts an acknowledged opening when the new menu cannot be refreshed', async () => {
+  const s = openingSession(false, true, 'ended', true)
+  s.tick()
+  s.snapshot()
+  await s.settle()
+  await s.flush()
+  s.tick()
+  await s.settle()
+  expect(s.sent).toEqual([s.start])
+  expect(s.halted()).toBe(true)
+  expect(s.issue()).toBeNull()
+})
+it('does not replay a confirmed opening when a delayed snapshot supersedes the GET basis', async () => {
+  const s = openingSession()
+  s.tick()
+  await s.settle()
+  s.snapshot()
+  await s.flush()
+  s.tick()
+  await s.settle()
+  expect({ sent: s.sent, errors: s.errors, issue: s.issue() }).toEqual({ sent: [s.start], errors: [], issue: null })
+})
+
+it('advances the same opening operation across revisions and ignores a late initial snapshot after completion', async () => {
+  const s = openingSession(false, false, 'finished', false, 'sequence')
+  for (let step = 0; step < 3; step++) {
+    s.tick()
+    await s.flush()
+  }
+  expect(s.executed).toEqual(['host:activity-start', 'activity:next', 'activity:next'])
+  expect(s.phase()).toBe('finished')
+  expect(new Set(s.sent).size).toBe(3)
+  const completed = [...s.sent]
+  // A first SSE snapshot can arrive after both POST and GET have already advanced the menu.
+  s.snapshot()
+  s.tick()
+  await s.settle()
+  expect({ sent: s.sent, errors: s.errors, issue: s.issue() }).toEqual({ sent: completed, errors: [], issue: null })
+})
+
+it('keeps a committed error receipt without resending the opening before the menu refresh', async () => {
+  const s = openingSession(false, false, 'finished', false, 'committed')
+  s.tick()
+  await s.settle()
+  s.tick()
+  await s.settle()
+  const beforeRefresh = [...s.sent]
+  await s.flush()
+  expect(s.executed).toEqual(['host:activity-start'])
+  expect({ beforeRefresh, sent: s.sent, errors: s.errors, issue: s.issue()?.[0] }).toEqual({
+    beforeRefresh: [s.start],
+    sent: [s.start],
+    errors: [],
+    issue: '已确认提交',
+  })
+})
+
+it('retains an unknown opening result for read-only confirmation without an automatic retry', async () => {
+  const s = openingSession(false, false, 'finished', false, 'unknown')
+  s.tick()
+  await s.settle()
+  s.snapshot()
+  s.tick()
+  await s.flush()
+  s.tick()
+  await s.settle()
+  expect(s.sent).toEqual([s.start])
+  expect(s.issue()?.[0]).toBe('结果未确认')
+  expect(s.issue()?.[1]).toContain('请勿重发')
 })

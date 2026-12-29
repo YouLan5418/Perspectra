@@ -199,3 +199,24 @@ it('collects custom scripts and indexed effect references across nodes', async (
   const { directory } = await exportProject(root, join(temp, 'scripted'))
   expect((await playActivity(directory, 'study', {}, ['read'])).phase).toBe('second')
 }, 30000)
+
+it('发言冲突跨过裁定后仍指明具体阶段与结果，修正前不覆盖原稿', () => {
+  const draft = structuredClone(graph)
+  const start = draft.nodes.find(n => n.id === 'desk')!
+  const result = draft.nodes.find(n => n.id === 'read-book')!
+  if (start.kind !== 'stage' || result.kind !== 'effect') throw Error()
+  start.freeTalk = false
+  result.speech = '那一页是我写的。'
+  const before = structuredClone(draft)
+  expect(() => parseGraph(draft)).toThrow(/桌前.*desk.*自由发言.*翻开.*read-book.*清空/u)
+  expect(draft).toEqual(before)
+  start.freeTalk = true
+  expect(parseGraph(draft)).toMatchObject({
+    nodes: expect.arrayContaining([expect.objectContaining({ speech: result.speech })]),
+  })
+  const automatic = draft.nodes.find(n => n.id === 'turn-page')!
+  draft.edges.push({ id: 'interlude', fromNode: automatic.id, fromPort: 'next', toNode: 'report' })
+  draft.edges.find(e => e.fromNode === 'turn-page' && e.id !== 'interlude')!.fromNode = 'report'
+  draft.nodes.push({ kind: 'effect', id: 'report', title: '读后感', description: '', speech: '还有一页吗？' })
+  expect(() => parseGraph(draft)).toThrow(/自动步.*翻页.*turn-page.*读后感.*report.*清空/u)
+})

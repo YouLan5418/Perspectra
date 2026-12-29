@@ -19,6 +19,7 @@ import { split, statusFile, suffix, type ManagedStatus } from '../managed/rule-d
 export function previousInteractionSource(script: string, rules: string, audience: unknown) {
   const plan = readInteractionSource(script)
   if (!plan?.stateReferences?.length || plan.draft?.version !== 1 || !Array.isArray(plan.draft.variables)) return
+  if (plan.draft.variables.some(v => v?.owner === 'character')) return // outside legacy ownership recovery
   const { draft, playerId, characters } = plan
   const { original, rows } = split<ManagedStatus>(statusFile, rules)
   const definitions = new Map(rows.map(v => [v.key, v]))

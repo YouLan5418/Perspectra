@@ -1,3 +1,4 @@
+import { testBoundaries, testInput } from './experiment-boundaries.ts'
 import { CharacterTurn } from './character-turn.ts'
 import { Context } from '@deepseek-ai/cordis'
 import {
@@ -989,7 +990,11 @@ export class WorldApplication {
               throw error
             }
           }
-          const input = await this.#playerIntentWorker(branch, address, correlationId).processNext()
+          const control = testBoundaries()
+          const worker = this.#playerIntentWorker(branch, address, correlationId)
+          const input = control
+            ? await testInput(control, branch.kernel, () => worker.processNext())
+            : await worker.processNext()
           if (input === undefined) return { status: 'idle' }
           return {
             status: 'player_input',

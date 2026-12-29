@@ -21,6 +21,7 @@
 | [编辑与调试视图](../../../apps/host/src/plugin-views.ts) | 插件按字段分组声明专用面板。宿主校验控件、配置结构和状态归属，工作台负责渲染。 |
 | [创作能力注册中心](../../../apps/host/src/authoring-registry.ts) | 宿主按查询建立索引，替代编辑器各页重复收集插件、状态和操作的逻辑。离线定义只读内置声明，工程查询按本机授权和工程选择装配。工作台和 CLI 从同一请求内的索引取得引用候选、绑定模式和测试参数。原始参数结构只提供给专用编辑查询。索引不持有运行实例，不能授权或执行操作。 | [内置声明](../../../apps/host/src/official-pack-metadata.ts)、[工程装配](../../../apps/host/src/editor/capability-content.ts)、[只读查询](../../../apps/host/src/editor/capabilities.ts)、[字段与诊断](../../../apps/host/src/editor/plugin-config.ts)、[测试参数](../../../apps/launcher/src/creator/ScenarioArguments.vue)、[工作台](../../../apps/launcher/src/creator/CapabilityDirectory.vue) |
 | [Host 推演](../../../apps/host/src/simulation) | 临时 SQLite、正式引擎装配、剧本执行与断言 | [simulation](../../../apps/host/src/simulation/simulation.ts)、[scenario](../../../apps/host/src/simulation/scenario.ts) |
+| [隔离测试实例](../../../apps/host/src/simulation/debug/service.ts) | 一份工程可有多个独立试验。工作台与外部 Agent 经同一服务读取用例、提交桩回复、推进或核对轨迹。实际能力由服务的 `describe` 给出。2026-12-29 核对。 | [公开协议](../../../packages/sdk/src/debug)、[工程适配](../../../apps/host/src/editor/debug-project.ts)、[实例](../../../apps/host/src/simulation/debug/session.ts)、[命令行](../../../apps/host/src/cli/debug.ts)、[工作台](../../../apps/launcher/src/creator/FrameLab.vue) |
 | [tests/support](../../../tests/support) | 回归测试共享装配与夹具 | [说明](../../../tests/support/README.md) |
 | [tests/experiments](../../../tests/experiments) | 非默认运行的研究与真实模型探针 | 默认回归与生产代码不可反向依赖 |
 | [experiments](../../../experiments) | 冻结研究与历史证据 | [索引](../../../experiments/README.md) |

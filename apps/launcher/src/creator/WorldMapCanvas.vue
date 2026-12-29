@@ -4,7 +4,8 @@ import { Users, Box, LockKeyhole, MapPin, Plus } from '@lucide/vue'
 import StudioSplitter from './StudioSplitter.vue'
 import type { worldRecords } from '../../../host/src/editor/world-records.ts'
 import type { interactionsDraft } from '../../../host/src/editor/interaction-script.ts'
-import type { WorldRecord } from '@perspectra/world-pack/editor-fields'
+import ArrivalScene from './ArrivalScene.vue'
+import { openScenesByLocation, type WorldRecord } from '@perspectra/world-pack/editor-fields'
 import { namedOptions, openingCast } from './workbench-model.ts'
 import { editorRequest } from './editor-api.ts'
 import CanvasViewport from './CanvasViewport.vue'
@@ -17,15 +18,17 @@ const emit = defineEmits<{
   update: [book: Book]
   status: [text: string, failed: boolean]
   open: [kind: 'scene' | 'location' | 'item' | 'interactions' | 'character', id?: string]
+  autoStart: []
   createActor: [locationId: string]
+  createScene: [locationId: string]
 }>()
 const locations = computed(() => props.book.records.filter(r => r.kind === 'location'))
 const cast = computed(() => openingCast(props.book.records))
 const actors = computed(() => props.book.records.filter(r => r.kind === 'character'))
 const people = (id: string) => actors.value.filter(r => r.values.initialLocationId === id)
 const items = (id: string) => props.book.records.filter(r => r.kind === 'item' && r.values.locationId === id)
-const active = (id: string) =>
-  props.book.records.some(r => r.kind === 'scene' && r.values.locationId === id && r.values.lifecycle === 'active')
+const rooms = computed(() => openScenesByLocation(props.book.records))
+const active = (id: string) => rooms.value.get(id)?.some(s => s.values.lifecycle === 'active') ?? false
 const managed = computed(() => props.book.sceneMode === 'managed')
 const viewport = ref<InstanceType<typeof CanvasViewport>>()
 const art = ref<InstanceType<typeof StageEditor>>(),
@@ -331,7 +334,7 @@ defineExpose({ flush, dirty, newPlace, selected, focus: (id: string) => select(i
               ? '激活后，此地 ' +
                 people(selected.id).length +
                 ' 人将加入开局场景。仅设置初始地点时，玩家抵达后可能看不到他们。'
-              : '在此放置角色后可激活开局场景。'
+              : '空地点可以保留。开局激活需要有人在此登场。'
           }}
         </p>
         <button
@@ -345,6 +348,18 @@ defineExpose({ flush, dirty, newPlace, selected, focus: (id: string) => select(i
           保存地点
         </button>
       </details>
+      <ArrivalScene
+        :scenes="rooms.get(selected.id) ?? []"
+        @open="id => emit('open', 'scene', id)"
+        @create="emit('createScene', selected.id)"
+      />
+      <p>拖动地点只改变布局。地图无需绘制道路。通行限制可在「日常交互」配置，能否移动以当次候选和实际裁定为准。</p>
+      <p>
+        首访剧情可在活动中选「位于{{
+          selected.name
+        }}」，再勾选「仅自动触发一次」。这会检查玩家当前位置，不判断到访历史。
+      </p>
+      <button @click="emit('autoStart')">打开活动画布 · 自动开始</button>
       <details open v-if="managed">
         <summary>开局角色 · 可拖动到另一地点</summary>
         <div class="line">

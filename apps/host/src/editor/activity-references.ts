@@ -109,6 +109,7 @@ export function activityReferences(project: EditorProject, graphs: (EditorGraph 
         choice.canStart,
       )) {
         if (leaf.kind === 'always') continue
+        if (leaf.kind === 'character') throw new TypeError('活动条件不能直接读取操作者个人状态，请绑定对应交互')
         if (leaf.kind === 'present' || leaf.kind === 'held' || leaf.kind === 'location' || leaf.kind === 'party') {
           const records = project[conditionCatalog[leaf.kind]]
           add(
@@ -159,6 +160,7 @@ export {
   nodeDefinitions,
   flowOutputs,
   boundContinuations,
+  quietSegments,
   conditionGroups,
   conditionChoices,
   conditionValueKey,

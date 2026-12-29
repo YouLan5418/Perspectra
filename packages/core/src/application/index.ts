@@ -1,3 +1,4 @@
+export { withTestBoundaries, type TestBoundaries } from './experiment-boundaries.ts'
 export * from './branch-operation-coordinator.ts'
 export * from './player-input.ts'
 export * from './round-coordinator.ts'

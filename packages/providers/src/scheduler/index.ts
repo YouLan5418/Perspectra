@@ -14,11 +14,12 @@ import { runActivitySchedule } from './activity.ts'
 import { sceneAddressing } from './addressing.ts'
 export { addressPriority } from './addressing.ts'
 import { runAutonomousSchedule } from './autonomy.ts'
-import type { OpportunityRound } from './opportunity-round.ts'
+import { deadline, type ScheduleTime, type OpportunityRound } from './opportunity-round.ts'
 
 type Activation = SchedulerActivation
 type ActivationResult = SchedulerCycle
 type ScheduleOptions = {
+  readonly scheduleTime?: ScheduleTime
   readonly cast?: WorldCast
   readonly maximumConcurrent?: number
   readonly strictCallBudget?: boolean
@@ -36,33 +37,42 @@ function terminalReason(...reasons: string[]): string {
 }
 
 /** The bounded scheduling players get unless a plugin replaces it. Unfinished activations need not survive. */
-export const officialSchedulerProvider: SeamProvider<SchedulerInstance> = {
-  id: 'official-scheduler',
-  version: '2.0.0',
-  open: async ({ cast }) => {
-    let sequence = 0
-    const lastOpportunity = new Map<CharacterId, number>()
-    return {
-      run: round => {
-        const nominated = [...(round.wakeups?.() ?? [])].sort(
-          (a, b) => (lastOpportunity.get(a.characterId) ?? 0) - (lastOpportunity.get(b.characterId) ?? 0),
-        )
-        const due = new Set(nominated.map(candidate => candidate.characterId))
-        return runOfficialSchedule(
-          {
-            ...round,
-            wakeups: () => nominated,
-            turn: async (id, input) => {
-              const result = await round.turn(id, input)
-              if (result.calls > 0 && due.has(id)) lastOpportunity.set(id, ++sequence)
-              return result
+export const officialSchedulerProvider = buildScheduler()
+/** Preserve third-party policy. Only the built-in provider can consume this clock. */
+export function withScheduleTime(provider: SeamProvider<SchedulerInstance>, clock: ScheduleTime) {
+  return provider === officialSchedulerProvider ? buildScheduler(clock) : provider
+}
+function buildScheduler(scheduleTime?: ScheduleTime): SeamProvider<SchedulerInstance> {
+  return {
+    id: 'official-scheduler',
+    version: '2.0.0',
+    open: async ({ cast }) => {
+      const lastOpportunity = scheduleTime?.opportunities ?? new Map<CharacterId, number>()
+      let sequence = 0
+      for (const at of lastOpportunity.values()) sequence = Math.max(sequence, at)
+      return {
+        run: round => {
+          const nominated = [...(round.wakeups?.() ?? [])].sort(
+            (a, b) => (lastOpportunity.get(a.characterId) ?? 0) - (lastOpportunity.get(b.characterId) ?? 0),
+          )
+          const due = new Set(nominated.map(candidate => candidate.characterId))
+          return runOfficialSchedule(
+            {
+              ...round,
+              wakeups: () => nominated,
+              turn: async (id, input) => {
+                const result = await round.turn(id, input)
+                if ((result.calls > 0 || (!input.continuationOf && result.performResult !== undefined)) && due.has(id))
+                  lastOpportunity.set(id, ++sequence)
+                return result
+              },
             },
-          },
-          { strictCallBudget: true, lastOpportunity, cast },
-        )
-      },
-    }
-  },
+            { strictCallBudget: true, lastOpportunity, cast, ...(scheduleTime ? { scheduleTime } : {}) },
+          )
+        },
+      }
+    },
+  }
 }
 
 export async function runOfficialSchedule(
@@ -72,6 +82,7 @@ export async function runOfficialSchedule(
   const nominated = input.wakeups?.() ?? []
   const round: OpportunityRound = {
     ...input,
+    ...(options.scheduleTime ? { scheduleTime: options.scheduleTime } : {}),
     ...(nominated.length
       ? {
           autonomy: {
@@ -151,7 +162,7 @@ async function runSceneSchedule(round: OpportunityRound, options: ScheduleOption
   if (round.allowConcurrent) return runDynamicActivations(round, options)
   const addressing = sceneAddressing(round, options.cast)
   const limits = round.limits
-  const signal = AbortSignal.any([round.signal, AbortSignal.timeout((limits.reactionDeadlineSeconds ?? 30) * 1_000)])
+  const signal = deadline(round, limits.reactionDeadlineSeconds ?? 30)
   const activations: Activation[] = []
   const counts = new Map<CharacterId, number>(round.initialCounts)
   const inactive = new Set<CharacterId>()
@@ -182,7 +193,7 @@ async function runSceneSchedule(round: OpportunityRound, options: ScheduleOption
     )
     const shuffle = (ids: CharacterId[]) => {
       for (let index = ids.length - 1; index > 0; index--) {
-        const other = Math.floor(Math.random() * (index + 1))
+        const other = Math.floor((round.scheduleTime?.random() ?? Math.random()) * (index + 1))
         ;[ids[index], ids[other]] = [ids[other]!, ids[index]!]
       }
       return ids
@@ -241,10 +252,8 @@ async function runDynamicActivations(round: OpportunityRound, options: ScheduleO
   const limits = round.limits
   const controller = new AbortController()
   const signal = AbortSignal.any([round.signal, controller.signal])
-  const ordinarySignal = AbortSignal.any([signal, AbortSignal.timeout((limits.reactionDeadlineSeconds ?? 30) * 1000)])
-  const autonomySignal = round.autonomy
-    ? AbortSignal.any([signal, AbortSignal.timeout(round.autonomy.deadlineSeconds * 1000)])
-    : ordinarySignal
+  const ordinarySignal = deadline(round, limits.reactionDeadlineSeconds ?? 30, signal)
+  const autonomySignal = round.autonomy ? deadline(round, round.autonomy.deadlineSeconds, signal) : ordinarySignal
   const concurrency = options.maximumConcurrent ?? 2
   if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 2)
     throw new RangeError('activation concurrency must be 1 or 2')
@@ -518,7 +527,7 @@ async function runDynamicActivations(round: OpportunityRound, options: ScheduleO
       )
       // Randomize within the current priority group at each dispatch, never the stimulus history.
       const order = eligible
-        .map(id => ({ id, rank: Math.random() }))
+        .map(id => ({ id, rank: round.scheduleTime?.random() ?? Math.random() }))
         .sort(
           (a, b) =>
             Number(present.has(b.id)) - Number(present.has(a.id)) ||

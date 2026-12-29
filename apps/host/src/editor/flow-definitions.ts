@@ -136,6 +136,43 @@ export function boundContinuations({ nodes, edges }: Pick<EditorGraphV2, 'nodes'
   return owners
 }
 
+/** One walk for the compiler and the unfinished canvas. A ruling does not start a
+ * new turn. A stage or automatic step does, even if multiple paths reach it. */
+export function quietSegments({ nodes, edges }: Pick<EditorGraphV2, 'nodes' | 'edges'>) {
+  const links = new Map(edges.map(e => [e.fromNode + '/' + e.fromPort, e.toNode]))
+  const byId = new Map(nodes.map(n => [n.id, n]))
+  const limits: { origin: FlowNode; node: FlowNode; message: string }[] = []
+  let missingRefusal: FlowNode | undefined
+  for (const origin of nodes) {
+    if (origin.kind !== 'auto' && !(origin.kind === 'stage' && origin.freeTalk === false)) continue
+    const cause =
+      origin.kind === 'auto'
+        ? '自动步「' + origin.title + '」(' + origin.id + ') 不能替玩家说话'
+        : '阶段「' + origin.title + '」(' + origin.id + ') 已关闭自由发言'
+    const seen = new Set<FlowNode>([origin])
+    for (const step of seen)
+      for (const output of flowOutputs(step)) {
+        const next = byId.get(links.get(step.id + '/' + output.id) ?? '')
+        if (!next) {
+          if (origin.kind === 'auto') missingRefusal ??= step
+          continue
+        }
+        if (seen.has(next) || (next.kind !== 'effect' && next.kind !== 'ruling')) continue
+        seen.add(next)
+        if (next.kind === 'effect') {
+          const tip =
+            origin.kind === 'auto' ? '请清空玩家发言或改由玩家选择。' : '请开启该阶段的自由发言，或清空这里的玩家发言。'
+          limits.push({
+            origin,
+            node: next,
+            message: cause + '，提交「' + next.title + '」(' + next.id + ') 不能提交玩家发言。' + tip,
+          })
+        }
+      }
+  }
+  return { limits, missingRefusal }
+}
+
 export const conditionGroups = {
   all: {
     title: '全部满足',
@@ -191,6 +228,12 @@ const predicates = {
     fields: variableFields,
     contexts: readable,
   },
+  character: {
+    title: '操作者个人状态',
+    description: '检查亲自执行交互或移动的角色自己的持久值。',
+    fields: variableFields,
+    contexts: ['interaction', 'travelLock'],
+  },
   local: {
     title: '活动变量',
     description: '比较本活动中可读取的变量和给定值。',
@@ -227,6 +270,12 @@ export const interactionEffects = {
   'set-world-var': {
     title: '公共变量赋值',
     description: '由确定性规则校验后更新可写的世界变量。',
+    contexts: daily,
+    fields: variableFields,
+  },
+  'set-character-var': {
+    title: '操作者个人状态赋值',
+    description: '只改变本次操作者的个人值，各人独立保留。',
     contexts: daily,
     fields: variableFields,
   },
@@ -280,7 +329,7 @@ export const flowDefinitions = [
 
 type Named = { id: string; name: string }
 type References = Record<(typeof conditionCatalog)[keyof typeof conditionCatalog], readonly Named[]>
-type Variable = EditorVariable & { kind: 'world' | 'local' }
+type Variable = EditorVariable & { kind: 'world' | 'local' | 'character' }
 export function conditionValueKey(c: ConditionLeaf) {
   return ('negate' in c && c.negate ? '!' : '') + c.kind + ('ref' in c ? '/' + c.ref : '')
 }
@@ -305,10 +354,14 @@ export function conditionChoices(
     if (!allowsCondition(kind, context)) continue
     if (kind === 'always' || kind === 'alone') {
       if (kind !== 'always' || !grouped) add({ kind }, predicates[kind].title)
-    } else if (kind === 'world' || kind === 'local') {
+    } else if (kind === 'world' || kind === 'local' || kind === 'character') {
       for (const v of variables)
         if (v.kind === kind)
-          add({ kind, ref: v.key, value: v.initial }, assignmentDefinitions[kind].scope + ' · ' + v.label, v)
+          add(
+            { kind, ref: v.key, value: v.initial },
+            (kind === 'character' ? predicates.character.title : assignmentDefinitions[kind].scope) + ' · ' + v.label,
+            v,
+          )
     } else {
       const def = predicates[kind]
       for (const r of project[conditionCatalog[kind]]) {

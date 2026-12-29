@@ -64,7 +64,7 @@ function jump(card: FlowCard) {
   if (card.target === 'rules' && card.id && card.kind !== '事件规则') {
     if (card.kind === '事件窗') emit('open', 'rules')
     else emit('open', 'rules', card.id, 'variable')
-  } else emit('open', card.target, card.id)
+  } else emit('open', card.target, card.id, card.field)
 }
 const groups = computed(() => {
   if (!data.value) return []

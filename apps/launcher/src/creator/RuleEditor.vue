@@ -9,9 +9,11 @@ import {
 import StateReferenceList from './StateReferenceList.vue'
 import { editorRequest } from './editor-api.ts'
 import EventConditions from './EventConditions.vue'
+import { eventSaveHint } from './event-save-hint.ts'
 import EventGrants from './EventGrants.vue'
 import PacingSettings from './PacingSettings.vue'
 import type { eventOptions } from '../../../host/src/editor/event-options.ts'
+import BooleanValue from './BooleanValue.vue'
 import VariableFields from './VariableFields.vue'
 import VariableVisibility from './VariableVisibility.vue'
 import type { EditorProject } from '../../../host/src/editor/project.ts'
@@ -27,6 +29,8 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   activity: [key: string, choice: string, field: string, reference: string]
+  autoStart: []
+  personal: []
   knowledge: [id: string]
   reflection: [id: string]
   test: [id: string, position: number]
@@ -66,6 +70,7 @@ const busy = ref(false),
   notice = ref(''),
   search = ref(''),
   eventSearch = ref('')
+const alert = ref<HTMLElement>()
 const refs = ref<RefRow[]>([]),
   rounds = ref(1),
   trial = ref<Awaited<ReturnType<typeof playRules>>>()
@@ -99,6 +104,16 @@ const eligible = computed(() =>
 )
 const name = (key: string) => props.records.find(r => r.id === key)?.name ?? key
 const copy = <T,>(v: T): T => JSON.parse(JSON.stringify(v))
+function suggestEvent() {
+  let n = 1
+  while (
+    data.value.events.some(e => e.id === 'story:event-' + n) ||
+    options.value?.types.includes('story.event-' + n + '@1')
+  )
+    n++
+  event.value.id ||= 'story:event-' + n
+  event.value.type ||= 'story.event-' + n + '@1'
+}
 async function refresh() {
   data.value = (await editorRequest<EditorProject>('open')).rules
 }
@@ -169,6 +184,8 @@ async function execute(fn: () => Promise<void>) {
     const detail = e as { status?: number; details?: typeof conflict.value }
     if (detail.status === 409 && detail.details?.current && detail.details?.proposed) conflict.value = detail.details
     error.value = (e as Error).message
+    await nextTick()
+    alert.value?.scrollIntoView({ block: 'nearest' })
   } finally {
     pending = undefined
     busy.value = false
@@ -185,7 +202,16 @@ async function save() {
   if (conflict.value) throw new Error('请先处理规则的并发修改')
   if (!active.value || readOnly.value || !dirty.value) return
   const key = id.value
-  data.value = await editorRequest('rule-save', { kind: tab.value, base: base.value, row: row.value })
+  try {
+    data.value = await editorRequest('rule-save', { kind: tab.value, base: base.value, row: row.value })
+  } catch (e) {
+    if (tab.value !== 'event') throw e
+    if (!base.value && (e as { status?: number }).status === 409)
+      throw new Error('事件键已被占用，请换一个键或取消新建后打开已有事件。')
+    const reason = eventSaveHint((e as Error).message, event.value)
+    if (!reason) throw e
+    throw new Error(reason + (base.value ? '已保留本次输入。' : '已保留输入，也可点「取消新建」。'))
+  }
   await load(tab.value, key)
   if (returnPace.value && tab.value === 'event') {
     const prior = returnPace.value
@@ -235,7 +261,7 @@ async function addFlag() {
 async function select(kind: Kind, key?: string, first = false) {
   await run(async () => {
     await save()
-    returnPace.value = undefined
+    if (returnPace.value || dirty.value) throw new Error('请先完成或取消当前节奏配置')
     search.value = ''
     eventSearch.value = ''
     await refresh()
@@ -253,15 +279,20 @@ async function createPaced() {
   })
 }
 function reset() {
-  void run(async () => {
+  return run(async () => {
+    if (newFlag.value) throw new Error('请先保存或取消新建的布尔变量')
+    if (subscriptions.value?.dirty) throw new Error('请先保存或放弃插件事件订阅授权的修改')
     const prior = returnPace.value
     returnPace.value = undefined
     if (prior) {
       await load('pacing')
       pace.value = prior
-    } else {
+    } else if (base.value) {
       await refresh()
-      await load(tab.value, base.value ? id.value : undefined)
+      await load(tab.value, id.value)
+    } else {
+      active.value = false
+      conflict.value = undefined
     }
   })
 }
@@ -298,19 +329,17 @@ function wakes(ids: string[]) {
   else delete event.value.wakeCharacters
 }
 defineExpose({
-  dirty: computed(() => !!(dirty.value || returnPace.value || subscriptions.value?.dirty || tempo.value?.dirty)),
+  dirty: computed(
+    () => !!(dirty.value || newFlag.value || returnPace.value || subscriptions.value?.dirty || tempo.value?.dirty),
+  ),
   async flush() {
     if (pending) {
       await pending
       if (error.value) throw new Error(error.value)
     }
     if (busy.value) throw new Error('请等当前规则操作完成')
-    busy.value = true
-    try {
-      await save()
-    } finally {
-      busy.value = false
-    }
+    await run(save)
+    if (error.value) throw new Error(error.value)
     if (returnPace.value || dirty.value) throw new Error('请先完成或取消当前节奏配置')
   },
 })
@@ -341,9 +370,13 @@ onMounted(() => {
         >
           {{ label }}
         </button>
+        <button :disabled="busy" title="跨回合记住每人自己的值，在日常交互中设置" @click="emit('personal')">
+          操作者个人状态 ↗
+        </button>
       </div>
     </header>
-    <p v-if="error" role="alert">{{ error }}</p>
+    <p v-if="error" ref="alert" role="alert" class="feedback">{{ error }}</p>
+    <p v-else class="feedback" role="status">{{ dirty ? '有未保存修改 · 切换时会尝试保存' : notice }}</p>
     <aside v-if="conflict">
       <h3>这条规则已被其他编辑修改</h3>
       <details>
@@ -354,19 +387,33 @@ onMounted(() => {
       <button @click="resolveConflict(true)">在最新记录上核对本次修改</button
       ><button @click="resolveConflict(false)">采用已保存值</button>
     </aside>
-    <p v-if="notice" role="status">{{ notice }}</p>
     <PacingSettings v-if="tab === 'pacing'" ref="tempo" :inert="busy" />
+    <p v-if="tab === 'event'" class="arrival">
+      发生地点决定现场观察范围。世界事件不判断玩家或 NPC
+      首次到达。玩家的首访剧情可用活动的「位于…」和「仅自动触发一次」。
+      <button :disabled="busy" @click="emit('autoStart')">打开活动画布 · 自动开始</button>
+      <br />玩家首次进入 RPG 地图的描述可在「RPG 玩法 → 遭遇地图 → 初到描述」设置。
+    </p>
     <fieldset :disabled="busy">
       <section class="index">
         <label>查找记录<input type="search" v-model="search" placeholder="按名称或键查找" /></label
         ><button @click="select(tab)">新建{{ labels[tab] }}</button
-        ><button v-for="r in rows" class="entry" :key="r.id" :aria-pressed="r.id === id" @click="select(tab, r.id)">
+        ><button
+          v-for="r in rows"
+          class="entry"
+          :key="r.id"
+          :aria-pressed="active && !!base && r.id === id"
+          @click="select(tab, r.id)"
+        >
           <b>{{ r.label }}</b
           ><small>{{ r.id }}</small>
         </button>
       </section>
       <section class="detail" v-if="active">
-        <h3>{{ base ? '编辑' : '新建' }}{{ labels[tab] }}</h3>
+        <header>
+          <h3>{{ base ? '编辑' : '新建' }}{{ labels[tab] }}</h3>
+          <button v-if="!base" type="button" @click="reset">取消新建{{ returnPace ? '并返回节奏表' : '' }}</button>
+        </header>
         <template v-if="tab === 'variable'"
           ><template v-if="readOnly">
             <p>{{ variable.label }} · {{ variable.key }}　源脚本声明，定义见 scripts/status.js。</p>
@@ -376,6 +423,9 @@ onMounted(() => {
           </template>
           <template v-else>
             <VariableFields v-model="variable" :locked="!!base" />
+            <small v-if="variable.type !== 'boolean'">
+              世界事件只能写入布尔变量。要用事件切换剧情阶段，可为每个阶段设置一个「是否已开始」标记。
+            </small>
             <VariableVisibility v-model="variable" :locations="locs" />
           </template>
         </template>
@@ -405,9 +455,14 @@ onMounted(() => {
               </li>
             </ul>
           </figure>
-          <label>事件键（必填）<input v-model="event.id" :disabled="!!base" placeholder="porch-blackout" /></label>
+          <p v-if="!base" class="identity">
+            事件键在包内唯一，保存后锁定，例如 <code>town:bell</code>。事件类型供插件订阅，带版本号，例如
+            <code>town.bell@1</code>。
+            <button type="button" :disabled="!!event.id && !!event.type" @click="suggestEvent">补全空白键和类型</button>
+          </p>
+          <label>事件键（必填）<input v-model="event.id" :disabled="!!base" placeholder="town:bell" /></label>
           <label
-            >事件类型（必填）<input v-model="event.type" list="known-event-types" placeholder="power.outage@1"
+            >事件类型（必填）<input v-model="event.type" list="known-event-types" placeholder="town.bell@1"
           /></label>
           <datalist id="known-event-types"><option v-for="t in options?.types" :key="t" :value="t" /></datalist>
           <label
@@ -438,23 +493,16 @@ onMounted(() => {
               <option v-if="!flags.length" value="">先在世界变量中创建布尔变量</option>
               <option v-for="v in flags" :key="v.key" :value="v.key">{{ v.label }} · {{ v.key }}</option>
             </select></label
-          ><button @click="newFlag = { key: '', label: '', initial: false, type: 'boolean' }">新建布尔变量</button>
+          ><button :disabled="!!newFlag" @click="newFlag = { key: '', label: '', initial: false, type: 'boolean' }">
+            新建布尔变量
+          </button>
           <section v-if="newFlag">
             <label>新布尔变量的键<input v-model="newFlag.key" /></label
             ><label>新布尔变量的名称<input v-model="newFlag.label" /></label
-            ><label
-              >布尔初值<select v-model="newFlag.initial">
-                <option :value="true">是</option>
-                <option :value="false">否</option>
-              </select></label
+            ><label>布尔初值<BooleanValue label="布尔初值" v-model="newFlag.initial" /></label
             ><button @click="addFlag">创建变量并选用</button><button @click="newFlag = undefined">取消新变量</button>
           </section>
-          <label
-            >写入值<select v-model="event.set.value">
-              <option :value="true">是</option>
-              <option :value="false">否</option>
-            </select></label
-          >
+          <label>写入值<BooleanValue label="写入值" v-model="event.set.value" /></label>
         </template>
         <template v-if="tab === 'pacing'"
           ><label>查找事件<input type="search" v-model="eventSearch" /></label
@@ -477,7 +525,7 @@ onMounted(() => {
         >
         <div>
           <button class="primary" :disabled="!dirty" @click="run(save)">保存规则</button
-          ><button v-if="dirty || returnPace" @click="reset">放弃本次输入</button>
+          ><button v-if="base && dirty" @click="reset">放弃本次输入</button>
         </div>
         <section v-if="base && tab !== 'pacing'">
           <h3>被哪些地方引用</h3>
@@ -607,6 +655,18 @@ onMounted(() => {
   color: #203a30;
   font: inherit;
   padding: 7px;
+}
+.feedback {
+  margin: 8px 0;
+  min-height: 1.5em;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.arrival,
+.identity {
+  margin: 6px 0 12px;
+  font-size: 14px;
+  line-height: 1.55;
 }
 .rule-desk [role='alert'] {
   color: #9f3028;

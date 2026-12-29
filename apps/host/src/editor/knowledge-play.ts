@@ -4,8 +4,10 @@ import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { isJsonObject } from '@perspectra/sdk/contracts'
 import { acceptsVariableValue, type Scalar } from '@perspectra/world-pack/editor-fields'
+import { knowledgeDocuments } from '../simulation/knowledge-delivery.ts'
 import { LensSimulation } from '../simulation/simulation.ts'
-import { buildSource, assertStep } from './export.ts'
+import { exportDigest } from '../simulation/acceptance-identity.ts'
+import { buildPublication, assertStep } from './export.ts'
 import { knowledgeBook, compiledText } from './knowledge.ts'
 
 /** Compare actual sends after the same player utterance, using a new game for each starting value. */
@@ -15,7 +17,8 @@ export async function playKnowledge(source: string, body: Record<string, unknown
   const root = realpathSync(source),
     stage = mkdtempSync(join(tmpdir(), 'perspectra-knowledge-preview-'))
   try {
-    await buildSource(root, stage)
+    await buildPublication(root, stage)
+    const publication = await exportDigest(stage)
     const book = knowledgeBook(stage),
       row = book.rows.find(r => r.documentId === body.documentId)
     if (!row || (body.expected !== undefined && !isDeepStrictEqual(row, body.expected)))
@@ -55,12 +58,10 @@ export async function playKnowledge(source: string, body: Record<string, unknown
               .filter(call => call.characterId === r.id)
               .map(({ input }) => {
                 const knowledge = isJsonObject(input.context) ? input.context.knowledge : undefined
-                const entries = isJsonObject(knowledge) && Array.isArray(knowledge.entries) ? knowledge.entries : []
+                const entries = knowledgeDocuments(knowledge)
+                const match = entries?.get(row.documentId)
                 return {
-                  received: entries.some(
-                    entry =>
-                      isJsonObject(entry) && entry.documentId === row.documentId && entry.content === expectedContent,
-                  ),
+                  received: !entries || (match !== undefined && match !== expectedContent) ? null : match !== undefined,
                 }
               }),
           }))
@@ -69,7 +70,7 @@ export async function playKnowledge(source: string, body: Record<string, unknown
         await sim.close()
       }
     }
-    return { documentId: row.documentId, variable: variable?.key ?? null, text, trials }
+    return { documentId: row.documentId, publication, variable: variable?.key ?? null, text, trials }
   } finally {
     rmSync(stage, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })
   }

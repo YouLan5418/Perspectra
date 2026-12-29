@@ -1,3 +1,5 @@
+import { linkActorTrees } from '../actor-trees.ts'
+import { lockedPackAsset } from './pack-modules.ts'
 import { initializeGameplay, mountActivitiesAndPacing, prepareGameplayAdapters } from './world-gameplay.ts'
 import type { ReflectionConfig } from '@perspectra/providers/mind'
 import { createCharacterRecallQueries } from './character-recall-queries.ts'
@@ -19,6 +21,7 @@ import { loadReflectionConfig } from './reflection-source.ts'
 import { readPacingPreference, writePacingPreference } from './pacing-preference.ts'
 import {
   addressPriority,
+  roleLoopProvider,
   assembleRoleplay,
   composeModelChannel,
   officialPolicies,
@@ -211,9 +214,40 @@ import type {
   WorldServices,
 } from '@perspectra/sdk'
 
+/** Per-host only. Resource deadlines, leases and authentication keep their real clocks. */
+export interface ExperimentSource {
+  readonly reflection?: (
+    actorId: string,
+    call: import('@perspectra/sdk').LlmCall,
+    signal: AbortSignal,
+    asOfWorldSeq: number,
+    locations: ReadonlyMap<string, string>,
+  ) => Promise<unknown>
+  readonly habitMoves?: boolean
+  /** Identifiers only. The script's exception, inputs and stack remain private. */
+  readonly pluginFailure?: (plugin: string, operation: string, actor?: string) => void
+  readonly treeVisit?: (entry: import('../official-pack-metadata.ts').ActorVisit) => void
+  readonly preparedPrefix?: (activation: AbortSignal, headSeq: number) => void
+  readonly opportunities?: ReadonlyMap<CharacterId, number>
+  readonly activeNow?: () => number
+  readonly resume?: {
+    last: number
+    due: number | null
+    cooldowns: [string, number][]
+    opportunities?: [CharacterId, number][]
+    mind?: 'reflect' | 'move-habits'
+    reflections?: { through: number; pending: [CharacterId, ReflectionCandidate][]; attempts: [CharacterId, number][] }
+    contacts?: { pending: [CharacterId, number[]][]; seen: number[]; conflicts: [CharacterId, readonly number[]][] }
+  }
+  random(source: string): number
+  now(): number
+  wakeAt(timestamp: number): number
+}
+
 export interface WorldHostOptions extends Omit<ModelOptions, 'models' | 'playSettings'> {
   /** Opened as a regeneration candidate; told to plugins through WorldServices. */
   readonly candidate?: boolean
+  readonly experiment?: ExperimentSource
   /** A candidate may be awaiting its first display before the owner has the instance. */
   readonly candidateDisplaySignal?: AbortSignal
   readonly models: RuntimeRoleModels
@@ -482,7 +516,7 @@ export class WorldHostCore implements HostRuntime {
     if (!this.#idleExternalAllowed()) return
     const eligible = this.#worldEvents?.eligibleIdleWakes().filter(wake => this.#wakeReady(wake))
     if (!eligible?.length) return
-    const now = Date.now()
+    const now = this.#options.experiment?.now() ?? Date.now()
     const earliestRole = eligible.reduce(
       (due, wake) => Math.min(due, this.#externalRoleCooldowns.get(wake.recipient) ?? 0),
       Infinity,
@@ -491,6 +525,7 @@ export class WorldHostCore implements HostRuntime {
     if (this.#externalIdleDueAt !== undefined && this.#externalIdleDueAt <= dueAt) return
     clearTimeout(this.#externalIdleTimer)
     this.#externalIdleDueAt = dueAt
+    if (this.#options.experiment) return
     this.#externalIdleTimer = setTimeout(() => {
       this.#externalIdleTimer = undefined
       this.#externalIdleDueAt = undefined
@@ -499,6 +534,55 @@ export class WorldHostCore implements HostRuntime {
       )
     }, dueAt - now)
     this.#externalIdleTimer.unref()
+  }
+  /** Scripted worlds cannot wake behind a paused editor. Advance only the real idle queue. */
+  async drainExperimentTimers() {
+    const clock = this.#options.experiment
+    if (!clock) return
+    while (this.#externalIdleDueAt !== undefined && this.#idleExternalAllowed()) {
+      const due = this.#externalIdleDueAt
+      this.#externalIdleDueAt = undefined
+      clock.wakeAt(due)
+      await WorldStore.withEventReadCache(() => this.#runExternalIdle())
+    }
+  }
+  experimentCycle() {
+    if (!this.#options.experiment || !this.#lastExecutionResult) return
+    const { cycleId, status } = this.#lastExecutionResult
+    return { cycleId, status }
+  }
+  experimentQueue() {
+    if (!this.#options.experiment) return
+    return {
+      last: this.#lastExternalIdle,
+      cooldowns: [...this.#externalRoleCooldowns],
+      opportunities: [...(this.#options.experiment.opportunities ?? [])],
+      ...(this.#options.experiment.reflection
+        ? { mind: this.#options.experiment.habitMoves ? ('move-habits' as const) : ('reflect' as const) }
+        : {}),
+      ...(this.#reflectionThrough === undefined
+        ? {}
+        : {
+            reflections: {
+              through: this.#reflectionThrough,
+              pending: structuredClone([...this.#pendingReflections]),
+              attempts: [...this.#lastReflectionAttempts],
+            },
+          }),
+      ...(this.#habitContacts
+        ? {
+            contacts: {
+              pending: Array.from(this.#habitContacts.pending, ([id, seqs]): [CharacterId, number[]] => [
+                id,
+                [...seqs],
+              ]),
+              seen: [...this.#habitContacts.seen],
+              conflicts: structuredClone([...this.#habitContacts.conflicts]),
+            },
+          }
+        : {}),
+      due: this.#externalIdleDueAt ?? null,
+    }
   }
   get #idleRound(): HostRound | undefined {
     return this.#round?.kind === 'idle' ? this.#round : undefined
@@ -511,7 +595,7 @@ export class WorldHostCore implements HostRuntime {
   async #runExternalIdle(): Promise<void> {
     const service = this.#worldEvents
     if (!service || !this.#idleExternalAllowed()) return
-    const now = Date.now()
+    const now = this.#options.experiment?.now() ?? Date.now()
     const wake =
       this.#lastExternalIdle + 2000 <= now
         ? service
@@ -522,7 +606,7 @@ export class WorldHostCore implements HostRuntime {
 
     // A player can preempt idle work. It drains its own activation without running settlement.
     const round = this.#beginWork('idle')
-    this.#lastExternalIdle = Date.now()
+    this.#lastExternalIdle = this.#options.experiment?.now() ?? Date.now()
     this.#externalRoleCooldowns.set(wake.recipient, this.#lastExternalIdle + 10_000)
     try {
       await this.#application.yieldWriter(this.#address)
@@ -825,6 +909,7 @@ export class WorldHostCore implements HostRuntime {
     if (this.#pluginFailures.has(characterId) && this.#pluginFailureCauses.get(characterId) === error) return
     this.#pluginFailureCauses.set(characterId, error)
     const sourceId = isPluginFault(error) ? error.pluginId : pluginId
+    if (isPluginFault(error)) this.#options.experiment?.pluginFailure?.(sourceId, error.operation, characterId)
     const publicFailure = publicPluginFailure(error)
     console.error(`[插件 ${sourceId}] 角色决策失败${publicFailure === undefined ? '。' : `：${publicFailure}`}`)
     this.#pluginFailures.set(characterId, sourceId)
@@ -838,6 +923,15 @@ export class WorldHostCore implements HostRuntime {
   private constructor(options: WorldHostCoreOptions, compiled: PreparedWorld['compiled'], intentEnabled: boolean) {
     this.#policies = options.composition.policies ?? officialPolicies
     this.#options = { ...options, plugins: options.composition.mechanisms }
+    const resume = options.experiment?.resume
+    if (resume) {
+      this.#lastExternalIdle = resume.last
+      this.#externalIdleDueAt = resume.due ?? undefined
+      for (const [role, at] of resume.cooldowns) this.#externalRoleCooldowns.set(role, at)
+      for (const [role, candidate] of resume.reflections?.pending ?? [])
+        this.#pendingReflections.set(role, structuredClone(candidate))
+      for (const [role, seq] of resume.reflections?.attempts ?? []) this.#lastReflectionAttempts.set(role, seq)
+    }
     this.#coreRegistry = layeredCoreRules(() => this.#ruleLayers, options.composition.interactionPackages)
     this.#worldVersion = options.worldVersion ?? randomUUID()
     this.#address = compiled.manifest.address
@@ -877,9 +971,9 @@ export class WorldHostCore implements HostRuntime {
     this.#names = new Map(compiled.manifest.characters.map(character => [character.characterId, character.name]))
     if (options.habitExecution) {
       this.#habitContacts = {
-        pending: new Map(),
-        seen: new Set(),
-        conflicts: new Map(),
+        pending: new Map(resume?.contacts?.pending.map(([id, seqs]) => [id, new Set(seqs)])),
+        seen: new Set(resume?.contacts?.seen),
+        conflicts: new Map(resume?.contacts?.conflicts),
         priority: addressPriority({ playerId: this.#playerId, characterNames: this.#names }),
       }
     }
@@ -1129,7 +1223,7 @@ export class WorldHostCore implements HostRuntime {
         memory: () => this.#openMemory(),
         decisions: () => this.#openDecisions(),
         scheduler: () => this.#openScheduler(),
-        characterLoop: () => this.#openCharacterLoop(),
+        characterLoop: () => this.#openCharacterLoop(prepared),
       },
     )
     this.#packHash = pack.packHash
@@ -1214,6 +1308,9 @@ export class WorldHostCore implements HostRuntime {
       scope: this.#scope,
       engine: this.#execution,
       drawRandom: this.#drawRandom,
+      ...(this.#options.experiment
+        ? { initializationRandom: () => this.#options.experiment!.random('initialization') }
+        : {}),
     })
     if (initializing || firstOpen) finishSaveInitialization(this.#dataDirectory)
   }
@@ -1309,7 +1406,8 @@ export class WorldHostCore implements HostRuntime {
     this.#scheduleExternalIdle()
     if (this.#reflectionConfig.triggers.length || this.#decisions.some(decision => decision.committed)) {
       const { headSeq } = await this.#application.head(this.#address)
-      if (this.#reflectionConfig.triggers.length) this.#reflectionThrough = headSeq
+      if (this.#reflectionConfig.triggers.length)
+        this.#reflectionThrough = this.#options.experiment?.resume?.reflections?.through ?? headSeq
       for (const decision of this.#decisions) decision.committed?.(headSeq)
     }
   }
@@ -1929,8 +2027,14 @@ export class WorldHostCore implements HostRuntime {
                   ? { occurrences: through => this.#worldEvents!.reflectionOccurrences(through) }
                   : {}),
                 control,
-                send: (id, call, signal, check) =>
-                  dispatchGuard.run(check, () => this.#llm.send(id, call, { context: {} }, signal)),
+                send: async (id, call, signal, check, asOfWorldSeq) => {
+                  const reflect = this.#options.experiment?.reflection
+                  if (!reflect) return dispatchGuard.run(check, () => this.#llm.send(id, call, { context: {} }, signal))
+                  check()
+                  const output = await reflect(id, call, signal, asOfWorldSeq, this.#locationNames)
+                  check()
+                  return output
+                },
               })
               if (round === this.#round && !control.signal.aborted && this.#runtimeCurrent())
                 this.#reflectionThrough = through
@@ -1957,6 +2061,7 @@ export class WorldHostCore implements HostRuntime {
         const failure = result.failure
         this.#error = true
         if (typeof failure === 'object') {
+          this.#options.experiment?.pluginFailure?.(failure.pluginId, failure.operation)
           console.error(`[插件 ${failure.pluginId}] ${failure.operation}：${failure.message}`)
           this.#notice = `插件 ${failure.pluginId} 的周期结算失败；已提交事实保留，未提交结算已停止。`
         }
@@ -2339,6 +2444,11 @@ export class WorldHostCore implements HostRuntime {
     }
   }
 
+  /** Read-only inspection of the same observer projection used by the actor loop.
+   * No history or model context is inferred from a later world state. */
+  knownStatusAt(events: readonly import('@perspectra/core/kernel').RulebookEvent[], observerId: string) {
+    return this.#gameplay.known(events, observerId)
+  }
   /** The author's status definition (statuses and operations) from the loaded status script, for authoring tools. */
   statusDefinition(): {
     readonly statuses: readonly StatusDefinition[]
@@ -2386,7 +2496,7 @@ export class WorldHostCore implements HostRuntime {
   #draws: number[] = []
   #replay: readonly number[] = []
   readonly #drawRandom = () => {
-    const value = this.#replay[this.#draws.length] ?? Math.random()
+    const value = this.#replay[this.#draws.length] ?? this.#options.experiment?.random('host') ?? Math.random()
     this.#draws.push(value)
     return value
   }
@@ -3024,6 +3134,9 @@ export class WorldHostCore implements HostRuntime {
       return bindTurn({
         loop: this.#characterLoop,
         onReceipts: completeTurnTools,
+        ...(this.#options.experiment?.preparedPrefix
+          ? { onPreparedPrefix: this.#options.experiment.preparedPrefix }
+          : {}),
         queries: mergedQueries,
         ...(this.#options.maxReadSteps === undefined ? {} : { maxReadSteps: this.#options.maxReadSteps }),
         batchEnabled: id => {
@@ -3107,7 +3220,7 @@ export class WorldHostCore implements HostRuntime {
         : []),
       ...extraWakeups,
     ]
-    const started = performance.now()
+    const started = this.#options.experiment?.activeNow?.() ?? performance.now()
     const scene = createSchedulerRound({
       store,
       address: this.#address,
@@ -3447,8 +3560,13 @@ export class WorldHostCore implements HostRuntime {
     }
   }
 
-  async #openCharacterLoop(): Promise<void> {
-    const provider = this.#options.plugins.characterLoop!
+  async #openCharacterLoop({ pack, generated }: PreparedWorld): Promise<void> {
+    const trees = linkActorTrees(
+      pack,
+      file => lockedPackAsset(this.#options.packPath, pack, file),
+      generated?.gameplay ?? [],
+    )
+    const provider = roleLoopProvider(this.#options.plugins.characterLoop!, trees, this.#options.experiment?.treeVisit)
     this.#characterLoop = await openCharacterLoop(this.#openProvider, provider)
     this.#modulesInForce.characterLoop = [{ id: provider.id, version: provider.version }]
   }
@@ -3486,12 +3604,18 @@ export class WorldHostCore implements HostRuntime {
     const remainingSeconds =
       round.autonomyStartedAt === undefined
         ? settings.autonomyDeadlineSeconds
-        : Math.floor(settings.autonomyDeadlineSeconds - (performance.now() - round.autonomyStartedAt) / 1000)
+        : Math.floor(
+            settings.autonomyDeadlineSeconds -
+              ((this.#options.experiment?.activeNow?.() ?? performance.now()) - round.autonomyStartedAt) / 1000,
+          )
     if (remaining < 2 || remainingSeconds < 1) return
     const counts = new Map(round.absorbedOpportunities)
     const previous = (prior?.activations ?? []) as SchedulerResult['activations']
-    for (const activation of previous)
-      if (activation.result.calls > 0) counts.set(activation.characterId, (counts.get(activation.characterId) ?? 0) + 1)
+    // A controller can resolve a real operation without making a model call.
+    // Its receipt spends this opportunity, never the model-call budget.
+    for (const { characterId, result } of previous)
+      if (result.calls > 0 || ('controlledCommitted' in result && result.controlledCommitted === true))
+        counts.set(characterId, (counts.get(characterId) ?? 0) + 1)
     const reactionCalls = Math.max(0, settings.autonomyReactionCalls - usedReactions)
     await this.#application.yieldWriter(this.#address)
     await this.#application.withExecutionResources(
@@ -3548,7 +3672,7 @@ export class WorldHostCore implements HostRuntime {
     settings = this.#playSettings,
   ): Promise<void> {
     if ((!due.length && !extraWakeups.length) || this.#paused || round.interruption || this.#round !== round) return
-    round.autonomyStartedAt ??= performance.now()
+    round.autonomyStartedAt ??= this.#options.experiment?.activeNow?.() ?? performance.now()
     const active = this.#gameplay.activity?.current()
     const result = await runRound(
       createAutonomyRound({

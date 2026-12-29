@@ -66,6 +66,7 @@ it('requires exactly one editing route for every official authorable plugin, usi
   writeFileSync(join(pack, 'world-events.json'), JSON.stringify({ rules: [], grants: [] }))
   const { config } = pacingBook(pack)
   await editorCommand(pack, { operation: 'pacing-save', base: config, config: { ...config, cycleRounds: 5 } })
+  await editorCommand(pack, { operation: 'actor-tree-enable' })
   const paced = (await exportProject(pack)).directory
   const samples = ['card-table', 'hill-ruins', 'trpg-pack', 'cross-scene-sms', 'character-autonomy']
   const projects = await Promise.all(
@@ -80,6 +81,12 @@ it('requires exactly one editing route for every official authorable plugin, usi
       issues: [],
       matched: directory.entries.length,
     })
+  }
+  // Check the editable source and its independent export, without
+  // enabling this optional behavior in any shipped game.
+  for (const book of projects.slice(0, 2)) {
+    expect(book.selectedPlugins).toContain('official-actor-tree')
+    expect(book.directory.entries.filter(e => e.id === 'plugin/official-actor-tree')).toHaveLength(1)
   }
   const tempo = projects.find(book => book.selectedPlugins.includes('official-pacing'))
   expect(tempo?.dedicated).toContainEqual(expect.objectContaining({ id: 'official-pacing', section: 'rules' }))

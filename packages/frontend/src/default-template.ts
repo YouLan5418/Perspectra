@@ -484,6 +484,8 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
  node('latest').onclick=bottom;
  ${GAMEPLAY_WIDGETS}
  function committedInput(view,request){
+   // A streamed input receipt can arrive before the updated opening menu.
+   if(request?.readingAhead&&posting)return false;
    if(!request||view.inputProgress?.committed!==true||view.inputProgress.actionId!==request.actionId)return false;
    if(!view.actionReceipt)return !request.payload?.say;
    return classifyReply(request.method,view,undefined,request.actionId).kind==='acknowledged';
@@ -645,7 +647,8 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
  }
  function indexCategory(option){
    if(option.kind==='move')return 'move';
-   if(option.kind==='activity'||option.kind==='manage'||option.target?.kind==='activity')return 'activity';
+   if(option.kind==='activity'||option.kind==='manage'||option.target?.kind==='activity'||
+     (option.activityBinding&&!isMessage(option)&&!option.messageAttachment))return 'activity';
    if(option.target?.kind==='item')return 'item';
    if(isMessage(option)||option.target?.kind==='character'||option.characterArguments?.length)return 'character';
    return 'other';
@@ -1073,7 +1076,10 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    document.querySelector('main').dataset.activity=String(!!running);
    card.hidden=!running;if(!running){activityKey='';node('activity-rules').open=false;return}
    if(!openingHalted&&auto&&running.key===stageConfig?.autoplay?.activity){card.hidden=true;return}
-   const options=view.actions.filter(option=>option.kind==='activity'&&option.target?.kind==='activity');
+   // Bound gameplay remains an ordinary interaction. Mirror only current player offers
+   // for this activity and keep their opaque ids, argument schemas and original submit path.
+   const options=view.actions.filter(option=>option.kind==='activity'&&option.target?.kind==='activity'||
+     option.kind==='interact'&&running.key&&option.activityBinding?.key===running.key&&!isMessage(option)&&!option.messageAttachment);
    const manage=view.actions.filter(option=>option.kind==='manage'&&
      (view.status!=='busy'||option.action?.parameters?.definitionRef?.id!=='host:activity-retry'));
    const noOptions=!options.length&&view.status!=='busy';
@@ -1090,7 +1096,14 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    state.hidden=!state.children.length;
    const result=node('activity-result');result.textContent=typeof shown.lastResult==='string'?shown.lastResult:'';result.hidden=!result.textContent;
    const box=node('activity-options');box.replaceChildren();
-   for(const option of options){const button=document.createElement('button');button.type='button';button.textContent=option.label;
+   for(const option of options){
+     if(option.kind==='interact'){
+       const title=publicText(option.label)||'已授权行动';
+       const name=option.target?.name!==option.target?.id?publicText(option.target?.name):'';
+       appendAction(box,{...option,label:name&&!title.includes(name)?title+' · '+name:title});
+       continue;
+     }
+     const button=document.createElement('button');button.type='button';button.textContent=option.label;
      if(option.argumentSchema){const form=argumentForm(option);form.append(button);box.append(form);button.onclick=()=>{let args;try{args=form.read()}catch(error){node('notice').textContent=error.message;return}send('perform',{optionId:option.id,arguments:args})}}
      else{button.onclick=()=>send('perform',{optionId:option.id});box.append(button)}}
    if(noOptions){const empty=document.createElement('p');empty.className='hint';empty.textContent='当前没有可执行的活动操作。';box.append(empty)}
@@ -1167,6 +1180,7 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
  }
  function finishRequest(request){
    const wasUnknown=requestIssue?.kind==='unknown';
+   if(request.readingAhead)openingConfirmed.add(request.payload.optionId);
    pending=null;posting=false;
    requestIssue=wasUnknown?{kind:'confirmed',request}:null;
    clearSubmittedDraft(request,true,true);
@@ -1226,8 +1240,25 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
      }
      return;
    }
-   if(outcome.kind==='acknowledged'){
-     successFeedback.bind(request,reply,requestIssue?.kind==='unknown');
+   if(outcome.kind==='acknowledged'||(request.readingAhead&&outcome.kind==='confirmed')){
+     if(outcome.kind==='acknowledged')successFeedback.bind(request,reply,requestIssue?.kind==='unknown');
+     // Hold the automatic input until the host publishes its next authoritative menu.
+     if(request.readingAhead){
+       let refreshed=await refreshRequestView(version);
+       if(version!==requestVersion||pending!==request)return;
+       // A racing stream view can supersede the GET result. Re-read once; never resubmit an acknowledged offer.
+       const submitted=request.payload.optionId;
+       if(refreshed&&liveOption(submitted))refreshed=await refreshRequestView(version);
+       if(version!==requestVersion||pending!==request)return;
+       if(outcome.kind==='confirmed')setRequestIssue(request,outcome);
+       else finishRequest(request);
+       if(!refreshed||liveOption(submitted)){
+         haltOpening();
+         node('notice').textContent='开场操作已经提交，进度尚未同步。请重新加载界面后再继续。';
+       }
+       controls();
+       return;
+     }
      finishRequest(request);
    }
    else setRequestIssue(request,outcome);
@@ -1296,7 +1327,7 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    const index=!node('action-panel').hidden&&(indexSpeech||(option?.kind==='interact'&&option.id!=='wait'&&!isMessage(option)&&!payload.say));
    if(index)indexSince=latest.history.at(-1)?.seq??-1;
    else drawer(null);
-   pending={method,payload,index,actionId:api.newActionId(),move:option?.kind==='move',message:!!option&&(isMessage(option)||option.messageAttachment),
+   pending={method,payload,index,readingAhead,actionId:api.newActionId(),move:option?.kind==='move',message:!!option&&(isMessage(option)||option.messageAttachment),
      battleSkill:battleReading?.submittedSkill(latest,option,payload.arguments),
      statusOperation:option?.statusOperation===true};
    submit(pending);
@@ -1503,6 +1534,8 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
  node('input').onkeydown=node('narration').onkeydown=event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing&&event.keyCode!==229){event.preventDefault();node('send').click()}};
  let composerExpanded=false,activityOpen=false,auto=false,autoTimer=null,autoKey='',expressionKey='',sceneKey='',dialogueKey='';
  let openingSeen=false,openingPreviousAuto=false,openingHalted=false,openingTimer=null,openingRetried='';
+ // Offer IDs include the instance and revision. A repeated operation at a new revision is a new offer.
+ const openingConfirmed=new Set();
  const toastTimers=new Map();
  function showToast(id,text){const target=node(id);target.textContent=text;target.hidden=false;clearTimeout(toastTimers.get(id));toastTimers.set(id,setTimeout(()=>target.hidden=true,4000))}
  function renderItemChanges(){/* Custody results stay in the authorized narrative queue; no duplicate item toast. */}
@@ -1752,13 +1785,16 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    if(!config||openingHalted||!latest||!connected||composerExpanded)return;
    const entry=(latest.activities||[]).find(item=>item.key===config.activity);
    const start=latest.actions.find(option=>option.target?.id===config.activity&&option.action?.parameters?.definitionRef?.id==='host:activity-start');
+   // A fresh start offer can also be a manual replay of a completed graph.
+   if(!entry?.active&&(start?.action?.parameters?.previousId||['ended','finished','host-aborted'].includes(entry?.phase))){
+     if(openingSeen&&!playback.pending()&&!posting){openingSeen=false;setAuto(openingPreviousAuto)}
+     return;
+   }
+   if(!entry?.active&&start&&openingConfirmed.has(start.id))return;
    if(!openingSeen&&(entry?.active||start)){
      openingSeen=true;openingPreviousAuto=auto;setAuto(true);
    }
    if(!openingSeen)return;
-   if(entry&&!entry.active&&entry.phase==='finished'&&!playback.pending()&&!posting){
-     openingSeen=false;setAuto(openingPreviousAuto);return;
-   }
    const next=latest.actions.find(option=>option.target?.id===config.activity&&option.action?.parameters?.definitionRef?.id==='activity:'+config.operation);
    const retry=latest.actions.find(option=>option.target?.id===config.activity&&option.action?.parameters?.definitionRef?.id==='host:activity-retry');
    // A failed character turn comes back as an error view, not a rejected request: ask once more, then stop and hand over the card.
@@ -1768,7 +1804,8 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    const action=failed?retry:entry?.active?(next||retry):start;
    if(!action)return;
    if(action===retry&&openingRetried===action.id){haltOpening();return}
-   openingTimer=setTimeout(()=>{openingTimer=null;if(openingHalted||!auto||composerExpanded||posting||pending||!['ready','error'].includes(latest.status)||document.querySelector('.panel:not([hidden])')||node('save-dialog').open)return;if(!latest.actions.some(option=>option.id===action.id)){scheduleOpening();return}if(action===retry)openingRetried=action.id;send('perform',{optionId:action.id},true)},0);
+   if(openingConfirmed.has(action.id))return;
+   openingTimer=setTimeout(()=>{openingTimer=null;if(openingConfirmed.has(action.id)||!connected||openingHalted||!auto||composerExpanded||posting||pending||!['ready','error'].includes(latest.status)||document.querySelector('.panel:not([hidden])')||node('save-dialog').open)return;if(!latest.actions.some(option=>option.id===action.id)){scheduleOpening();return}if(action===retry)openingRetried=action.id;send('perform',{optionId:action.id},true)},0);
  }
  // A halted opening shows its activity card and leaves auto-read as it was before the opening.
  function haltOpening(){openingHalted=true;setAuto(openingPreviousAuto)}

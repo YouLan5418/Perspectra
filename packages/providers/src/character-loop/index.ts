@@ -1,3 +1,4 @@
+export { actorTreeDescriptor, withActorTrees, type ActorTrees, type ActorVisit } from './actor-tree.ts'
 import type { CharacterLoopInstance, SeamProvider } from '@perspectra/sdk'
 
 /** The default policy; all reads, decisions and submissions use the same capabilities as plugins. */

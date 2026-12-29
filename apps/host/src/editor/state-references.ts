@@ -31,6 +31,7 @@ import {
   ruleSources,
 } from './rule-source.ts'
 import type { LensScenario } from '../simulation/scenario.ts'
+import type { CaseStep, CaseV1 } from '@perspectra/sdk/debug'
 
 export function ruleReferences(project: EditorProject, kind: unknown, id: unknown, activity?: unknown) {
   const found: {
@@ -116,12 +117,13 @@ function interactionReferences(
   draft: InteractionsDraft | undefined,
   key: string,
   change?: ChangedWorldValue,
+  scope: StateReference['scope'] = 'world',
 ) {
   const rows: Use[] = []
   if (!draft) return rows
   const source = existsSync(packPath(root, interactionsFile)) ? interactionsFile : gameplayFile
   for (const use of interactionStateUses(draft)) {
-    if (use.key !== key) continue
+    if (use.key !== key || use.scope !== scope) continue
     const { section, id, field, path, access, value } = use
     if (change) {
       try {
@@ -150,8 +152,9 @@ export function supplementalUses(
   root: string,
   key: string,
   change?: ChangedWorldValue | ((value: unknown, path: string) => void),
-  scope: StateReference['scope'] = 'world',
+  scope: StateReference['scope'] | 'activity' = 'world',
   includeKeyOnly = true,
+  activity?: string,
 ) {
   const uses: Use[] = []
   function add(
@@ -192,7 +195,7 @@ export function supplementalUses(
       .filter(n => n.endsWith('.json'))
       .sort()) {
       const source = 'creator-tests/' + filename
-      const test: LensScenario = readJson(root, source)
+      const test: Pick<LensScenario, 'start' | 'title'> & Pick<CaseV1, 'steps' | 'branches'> = readJson(root, source)
       const initial = test.start?.status
       if (scope === 'world' && initial?.public && Object.hasOwn(initial.public, key))
         add('test', source, filename, 'start/status/public/' + key, test.title + ' › 起始状态', initial.public[key])
@@ -208,17 +211,36 @@ export function supplementalUses(
               values[key],
             )
         }
-      for (const [i, step] of (test.steps ?? []).entries()) {
-        for (const [name, expected] of Object.entries(step.expect?.status ?? {})) {
-          const dot = name.indexOf('.')
-          const matches =
-            scope === 'character'
-              ? name.startsWith('character:') && dot > 0 && name.slice(dot + 1) === key
-              : name === key
-          if (matches)
-            add('test', source, filename, 'steps/' + i + '/expect/status/' + name, test.title + ' › 状态断言', expected)
+      // Legacy cases use expect.status. Versioned tests can add stable scope/holder
+      // selectors in either the shared route or a branch. A trace is never a source.
+      const inspect = (steps: CaseStep[], base: string) => {
+        for (const [i, step] of steps.entries()) {
+          const prefix = base + 'steps/' + i + '/expect/'
+          for (const [j, assertion] of (step.expect?.evidence ?? []).entries()) {
+            if (assertion.kind !== 'state' || assertion.ref?.scope !== scope || assertion.ref.key !== key) continue
+            if (assertion.ref.scope === 'activity' && assertion.ref.activity !== activity) continue
+            add(
+              'test',
+              source,
+              filename,
+              prefix + 'evidence/' + j + '/ref/key',
+              test.title + ' › ' + step.id + ' › 状态断言',
+              assertion.equals,
+            )
+          }
+          if (scope === 'activity') continue
+          for (const [name, expected] of Object.entries(step.expect?.status ?? {})) {
+            const dot = name.indexOf('.')
+            const matches =
+              scope === 'character'
+                ? name.startsWith('character:') && dot > 0 && name.slice(dot + 1) === key
+                : name === key
+            if (matches) add('test', source, filename, prefix + 'status/' + name, test.title + ' › 状态断言', expected)
+          }
         }
       }
+      inspect(test.steps ?? [], '')
+      for (const [b, branch] of (test.branches ?? []).entries()) inspect(branch.steps ?? [], 'branches/' + b + '/')
     }
   return uses
 }
@@ -357,8 +379,10 @@ export async function stateReferences(root: string, body: Record<string, unknown
   }
   const provider = selectedState(id)
   const own = interactions?.activeDraft?.variables ?? []
-  const world = [...project.rules.variables, ...own]
-  const scope = provider?.stateDefinition?.ref.scope ?? (world.some(v => v.key === id) ? 'world' : undefined)
+  const world = [...project.rules.variables, ...own.filter(v => !v.owner)]
+  const managed = own.find(v => v.key === id)
+  const scope =
+    provider?.stateDefinition?.ref.scope ?? managed?.owner ?? (world.some(v => v.key === id) ? 'world' : undefined)
   const catalogMatch = scope === kind
   const includeKeyOnly = scope === undefined || catalogMatch
   // A stale public draft cannot replace an installed definition, even for an impact check.
@@ -408,6 +432,7 @@ export async function stateReferences(root: string, body: Record<string, unknown
               access: 'trigger',
             })
     }
+    references.push(...interactionReferences(root, interactions.activeDraft, id, undefined, kind))
     if (kind === 'world') {
       const progress = managedPacingSettings(root, edits)?.config.stagnation?.progress
       for (const [i, key] of (progress?.statuses ?? []).entries()) {
@@ -434,7 +459,6 @@ export async function stateReferences(root: string, body: Record<string, unknown
             path: 'grants/' + i + '/effect/key',
             access: 'propose',
           })
-      references.push(...interactionReferences(root, interactions.activeDraft, id))
       const tables = tableReferences(root, kind, id)
       if (tables.length) {
         const { base } = encounterTables(root)
@@ -459,6 +483,8 @@ export async function stateReferences(root: string, body: Record<string, unknown
     if (interactions.mode === 'handwritten') unresolved.add(manifest(root).scripts?.gameplay.entry ?? gameplayFile)
     for (const script of handwrittenRuleScripts(rules)) unresolved.add(script)
   }
+  if (kind === 'local' && typeof activity === 'string')
+    references.push(...supplementalUses(root, id, undefined, 'activity', false, activity))
   for (const key of project.scripts) if (kind !== 'local' || key === activity) unresolved.add(activityScriptPath(key))
   for (const script of project.adjudications) unresolved.add(script.path)
   const opaque = new Map<string, string>()
@@ -518,13 +544,12 @@ export async function stateReferences(root: string, body: Record<string, unknown
     newId &&
     (kind === 'local'
       ? localGraph?.variables?.some(v => v.key === newId)
-      : world.some(v => v.key === newId) || selectedState(newId))
+      : world.some(v => v.key === newId) || own.some(v => v.key === newId) || selectedState(newId))
   )
     reasons.push('目标标识已存在：' + newId)
   if (
     (catalogMatch &&
-      (kind === 'character' ||
-        !world.some(v => v.key === id) ||
+      ((kind === 'character' ? managed?.owner !== 'character' : !world.some(v => v.key === id)) ||
         (provider && provider.stateDefinition?.owner !== 'status'))) ||
     (kind === 'world' && project.rules.variables.some(v => v.key === id && !v.editable))
   )

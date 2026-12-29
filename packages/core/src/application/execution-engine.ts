@@ -1,4 +1,5 @@
 import { createPluginCallContext, type PluginCallContext } from '@perspectra/core/runtime'
+import { testBoundaries } from './experiment-boundaries.ts'
 import { executeSchedulerRound } from './scheduler-execution.ts'
 import type { ExecutionSchedulerRound } from './scheduler-round.ts'
 import { randomUUID } from 'node:crypto'
@@ -223,7 +224,8 @@ export class WorldExecutionRequest {
   readonly signal: AbortSignal
   readonly #controller = new AbortController()
   readonly #deadlineAt: number
-  readonly #timer: ReturnType<typeof setTimeout>
+  readonly #timer?: ReturnType<typeof setTimeout>
+  readonly #testClock = testBoundaries()
   #deadlineExpired = false
   #closed = false
   readonly #decisions: DecisionBudget
@@ -236,19 +238,30 @@ export class WorldExecutionRequest {
     signal?: AbortSignal,
   ) {
     this.#decisions = { remainingBudget: limits.maxActivations }
-    this.#deadlineAt = performance.now() + limits.deadlineMs
+    this.#deadlineAt = this.#now() + limits.deadlineMs
     this.signal = AbortSignal.any([
       engine.options.scope.signal,
       this.#controller.signal,
       ...(signal === undefined ? [] : [signal]),
     ])
+    if (this.#testClock) {
+      // Human think time is outside a test request's aggregate deadline.
+      // Cancellation and normal production budgets remain live.
+      const timeout = this.#testClock.timeout(limits.deadlineMs, this.signal)
+      timeout.addEventListener('abort', () => this.#expire(), { once: true })
+      return
+    }
     this.#timer = setTimeout(() => this.#expire(), limits.deadlineMs)
     this.signal.addEventListener('abort', () => clearTimeout(this.#timer), { once: true })
     if (this.signal.aborted) clearTimeout(this.#timer)
   }
 
+  #now() {
+    return this.#testClock?.activeNow() ?? performance.now()
+  }
+
   stopped(): 'budget_exhausted' | 'interrupted' | undefined {
-    if (!this.signal.aborted && performance.now() >= this.#deadlineAt) this.#expire()
+    if (!this.signal.aborted && this.#now() >= this.#deadlineAt) this.#expire()
     if (this.signal.aborted || this.#closed) return this.#deadlineExpired ? 'budget_exhausted' : 'interrupted'
     return undefined
   }

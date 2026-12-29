@@ -35,7 +35,7 @@ export type WorldPackCliInvocation =
   | { readonly command: 'activate'; readonly compiledPackPath: string; readonly dataDirectory: string }
 
 const USAGE =
-  'usage: worldpack --help | --version | validate <dir> | compile <dir> --out <worldpack.json> | inspect <worldpack.json> | test <dir> | activate <worldpack.json> --data-dir <dir> | preset validate <file> [--pack] | editor <command> | simulate <dir> <scenario.json> | accept <export-dir> <manifest.json> [--only <case-id> ...] | catalog | excerpt'
+  'usage: worldpack --help | --version | validate <dir> | compile <dir> --out <worldpack.json> | inspect <worldpack.json> | test <dir> | activate <worldpack.json> --data-dir <dir> | preset validate <file> [--pack] | editor <command> | simulate <dir> <scenario.json> | debug <command> | accept <export-dir> <manifest.json> [--only <case-id> ...] | catalog | excerpt'
 
 function value(value: string | undefined, name: string): string {
   if (value === undefined || value.length === 0) throw new TypeError(`${name} is required; ${USAGE}`)
@@ -181,6 +181,8 @@ export async function executeWorldPackCli(args: readonly string[], options: Worl
         'preset validate <file> accepts native library exchanges; --pack requires a bare RolePreset. Checks fields, macros and regex syntax, not style quality.',
       accept:
         'worldpack accept <export-dir> <manifest.json> [--only <case-id> ...]: 0 selected checks passed, 1 input/Host error, 2 acceptance failed. Only a full run can pass delivery.',
+      debug:
+        'worldpack debug --help lists the public JSON Schemas and commands for stepping, recording and replaying isolated Host tests. Use debug serve --editor to share a session with the workbench.',
       simulate:
         'worldpack simulate <dir> <scenario.json>: run gameplay assertions in the Host using a scripted model. A failed scenario exits with code 2.',
     })

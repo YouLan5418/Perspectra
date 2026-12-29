@@ -3,12 +3,15 @@ import type { OperationAvailability, OperationToolProjection } from '@perspectra
 import type { StateReference } from '@perspectra/sdk/contracts'
 import type { ChoiceCondition, Scalar, WorldVariableDefinition } from '@perspectra/world-pack/editor-fields'
 
+/** Managed interactions may also own one private value per actor. Omission retains v1 public scope. */
+export type InteractionVariable = WorldVariableDefinition & { owner?: 'character' }
+
 // The editor and saved-data reader must agree on the exact bytes of a generated v1 module.
 export const interactionModuleId = 'pack-interactions'
 export const gameplayFile = 'scripts/gameplay.cjs'
 const header = '// Perspectra generated gameplay v1\nconst plan = '
 export type Effect =
-  | { kind: 'set-world-var'; ref: string; value: Scalar }
+  | { kind: 'set-world-var' | 'set-character-var'; ref: string; value: Scalar }
   | { kind: 'emit-observation'; audience: 'self' | 'scene'; text: string }
   | { kind: 'transfer-item'; entityId: string; to: 'self' | 'target' | 'ground' }
 export interface Interaction {
@@ -34,7 +37,7 @@ export interface TravelLock {
 }
 export interface InteractionsDraft {
   version: 1
-  variables?: WorldVariableDefinition[]
+  variables?: InteractionVariable[]
   interactions: Interaction[]
   travelLocks: TravelLock[]
 }
@@ -52,7 +55,11 @@ export function renderInteractionSource(
   const plan = { draft, playerId, characters, ...(stateReferences.length ? { stateReferences } : {}) }
   // Existing generated v1 files are recognized by exact recompilation, including whitespace.
   const declared = draft.interactions.some(a => a.availability !== undefined || a.tool !== undefined)
-  const body = header + JSON.stringify(plan) + '\n' + gameplayCode(declared, stateReferences.length > 0)
+  const body =
+    header +
+    JSON.stringify(plan) +
+    '\n' +
+    gameplayCode(declared, stateReferences.length > 0, !!draft.variables?.some(v => v.owner === 'character'))
   const source = body + '// sha256 ' + createHash('sha256').update(body).digest('hex') + '\n'
   if (Buffer.byteLength(source) > 1024 * 1024) throw new TypeError('玩法脚本超过 1 MiB')
   return source
@@ -85,14 +92,22 @@ export function responders(draft: InteractionsDraft) {
 const operationDeclarations = `    ...(a.availability?{availability:a.availability}:{}),
     ...(a.tool?{tool:a.tool}:{}),
 `
-const gameplayCode = (declared: boolean, linked: boolean) => `const {interactions,travelLocks,variables=[]}=plan.draft
+const scopedInitializers = `    const initial=personal=>Object.fromEntries(variables.filter(v=>(v.owner==='character')===personal).map(v=>[v.key,v.initial]))
+    return {public:initial(false),characters:Object.fromEntries(characterIds.map(id=>[id,initial(true)]))}`
+const personalWrite = `        if(e.kind==='set-character-var')changes.push({holderId:actorId,key:e.ref,value:e.value})
+`
+const gameplayCode = (
+  declared: boolean,
+  linked: boolean,
+  personal: boolean,
+) => `const {interactions,travelLocks,variables=[]}=plan.draft
 const empty=()=>({type:'object',properties:{},additionalProperties:false})
 function matches(c,input){
   const {state,actorId,world}=input
   if(c.kind==='all')return c.conditions.every(p=>matches(p,input))
   if(c.kind==='any')return c.conditions.some(p=>matches(p,input))
   if(c.kind==='always')return true
-  if(c.kind==='world')return Object.hasOwn(state,c.ref) && state[c.ref]===c.value
+  if(c.kind==='world'${personal ? "||c.kind==='character'" : ''})return Object.hasOwn(state,c.ref) && state[c.ref]===c.value
   if(c.kind==='location')return typeof world.locationId==='string' && (world.locationId===c.ref)!==!!c.negate
   if(c.kind==='alone')return world.characterIds.every(id=>id===actorId)
   if(c.kind==='present')return (c.ref===actorId||world.characterIds.includes(c.ref))!==!!c.negate
@@ -130,7 +145,7 @@ ${declared ? operationDeclarations : ''}    ui:{label:a.label,group:a.group??'�
       function event(eventType,data){effects.push({kind:'event',event:{eventType,eventVersion:1,data}})}
       for(const e of a.effects){
         if(e.kind==='set-world-var')changes.push({holderId:null,key:e.ref,value:e.value})
-        if(e.kind==='emit-observation'){
+${personal ? personalWrite : ''}        if(e.kind==='emit-observation'){
           const audience=e.audience==='scene'?new Set([actorId,...world.characterIds]):[actorId]
           for(const observerId of audience)event('observation.upsert',{value:{observerId,content:{resultDescription:e.text}}})
         }
@@ -149,10 +164,10 @@ ${declared ? operationDeclarations : ''}    ui:{label:a.label,group:a.group??'�
 }
 module.exports={
   id:'${interactionModuleId}',version:'1',dataVersion:1,requiredServices:[],configSchema:empty(),
-${linked ? '  stateReferences:plan.stateReferences,\n' : ''}  states:variables.map(v=>({key:v.key,label:v.label,type:v.type,owner:'public',alwaysKnown:true,
+${linked ? '  stateReferences:plan.stateReferences,\n' : ''}  states:variables.map(v=>({key:v.key,label:v.label,type:v.type,${personal ? "owner:v.owner??'public',alwaysKnown:v.owner!=='character'" : "owner:'public',alwaysKnown:true"},
     ...(v.options?{schema:{type:'string',enum:v.options}}:{})})),
   initializeState({characterIds}){
-    return {public:Object.fromEntries(variables.map(v=>[v.key,v.initial])),characters:Object.fromEntries(characterIds.map(id=>[id,{}]))}
+${personal ? scopedInitializers : '    return {public:Object.fromEntries(variables.map(v=>[v.key,v.initial])),characters:Object.fromEntries(characterIds.map(id=>[id,{}]))}'}
   },
   operations:interactions.map(operation),
   restrictions:[

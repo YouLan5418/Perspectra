@@ -1,3 +1,4 @@
+import { testBoundaries } from './experiment-boundaries.ts'
 import type { LlmCall } from '@perspectra/sdk'
 import {
   WorldError,
@@ -34,6 +35,7 @@ type Send = (
   call: LlmCall & { description: string },
   signal: AbortSignal,
   check: () => void,
+  asOfWorldSeq: number,
 ) => Promise<unknown>
 
 export interface ReflectionCandidate {
@@ -297,14 +299,23 @@ export async function settleReflections(input: {
     const result = await control.activate(id, async signal => {
       const skipped = { status: 'abstained', controlledCommitted: false, publicationCommitted: false } as const
       let output: unknown
-      const limited = AbortSignal.any([signal, AbortSignal.timeout(25_000)])
+      const limited = AbortSignal.any([
+        signal,
+        testBoundaries()?.timeout(25_000, signal) ?? AbortSignal.timeout(25_000),
+      ])
       if (limited.aborted || !fresh()) return { ...skipped, calls: 0 }
       try {
         sent++
-        output = await input.send(id, prepared.call, limited, () => {
-          limited.throwIfAborted()
-          if (!fresh()) throw new Error('reflection context expired')
-        })
+        output = await input.send(
+          id,
+          prepared.call,
+          limited,
+          () => {
+            limited.throwIfAborted()
+            if (!fresh()) throw new Error('reflection context expired')
+          },
+          initialHead,
+        )
       } catch {
         return { ...skipped, calls: 1 }
       }
@@ -405,6 +416,11 @@ export async function settleReflections(input: {
       }
       return { ...skipped, calls: 1 }
     })
+    // This point is outside both the activation slot and the writer lease.
+    // A reflection proposal can be rejected by policy or committed in its
+    // own world frame; receiving the model output is too early to observe it.
+    const observed = result.calls && testBoundaries()?.afterReflection?.(id)
+    if (observed) await observed
     if (!result.calls || !fresh()) return expectedHead
     input.pending.delete(id)
     input.lastAttempted.set(id, initialHead)

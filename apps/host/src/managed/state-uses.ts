@@ -18,6 +18,7 @@ interface InteractionStateUse {
   field: string
   path: string
   access: 'read' | 'propose'
+  scope: 'character' | 'world'
   key: string
   value: Scalar
 }
@@ -28,7 +29,7 @@ export function interactionStateUses(draft: InteractionsDraft) {
   function condition(section: InteractionStateUse['section'], index: number, id: string, when: ChoiceCondition) {
     const root = section === 'interaction' ? 'interactions/' + index + '/when' : 'travelLocks/' + index + '/condition'
     for (const { use, field } of conditionReferences(when)) {
-      if (use.kind !== 'world') continue
+      if (use.kind !== 'world' && use.kind !== 'character') continue
       const suffix = field.slice('condition'.length).replace('/', '/conditions/')
       uses.push({
         section,
@@ -36,6 +37,7 @@ export function interactionStateUses(draft: InteractionsDraft) {
         field: section === 'interaction' ? field.replace('condition', 'when') : field,
         path: root + suffix + '/ref',
         access: 'read',
+        scope: use.kind,
         key: use.ref,
         value: use.value,
       })
@@ -44,13 +46,14 @@ export function interactionStateUses(draft: InteractionsDraft) {
   for (const [i, action] of draft.interactions.entries()) {
     condition('interaction', i, action.id, action.when)
     for (const [j, e] of action.effects.entries()) {
-      if (e.kind !== 'set-world-var') continue
+      if (e.kind !== 'set-world-var' && e.kind !== 'set-character-var') continue
       uses.push({
         section: 'interaction',
         id: action.id,
         field: 'effects/' + j,
         path: 'interactions/' + i + '/effects/' + j + '/ref',
         access: 'propose',
+        scope: e.kind === 'set-character-var' ? 'character' : 'world',
         key: e.ref,
         value: e.value,
       })

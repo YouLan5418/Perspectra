@@ -13,6 +13,7 @@ export const destinations = {
   activity: '活动画布',
   scripts: '规则脚本',
   rules: '变量与世界事件',
+  interactions: '日常交互',
   presets: '文风与模型预设',
   communication: '角色通讯录',
   autonomy: '角色自主机会',
@@ -38,6 +39,7 @@ export interface FlowCard {
   lines: string[]
   relations?: string[]
   children?: FlowCard[]
+  field?: string
   target?: Destination
   id?: string | undefined
   raw?: unknown
@@ -315,7 +317,11 @@ export function flowContent(d: PackFlowReport) {
       title: aliases.get(n.id) ?? formatNodeTitle(n, lookup),
       lines: lines(n.whenToUse, ...(n.messages ?? [])).map(prose),
       raw: n,
-      ...(a ? script(a) : { target: 'rules' }),
+      ...(n.interactionTab
+        ? { target: 'interactions' as const, id: n.id, field: n.interactionTab }
+        : a
+          ? script(a)
+          : { target: 'rules' }),
     }
   }
   const graph: FlowCard[] = d.graph.map(g => {
@@ -329,7 +335,9 @@ export function flowContent(d: PackFlowReport) {
         state ? '初值 · ' + formatInitialSummary(g.key, state.initial, lookup) : undefined,
         writers.length + ' 处写入 → ' + readers.length + ' 处读取',
       ),
-      target: 'rules',
+      ...(state?.interactionTab
+        ? { target: 'interactions' as const, field: state.interactionTab }
+        : { target: 'rules' as const }),
       id: g.key,
       raw: { ...g, state },
       children: [

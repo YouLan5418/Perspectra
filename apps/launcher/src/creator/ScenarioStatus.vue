@@ -33,7 +33,14 @@ const actor = ref(''),
   key = ref(''),
   input = ref(''),
   error = ref('')
-const fields = computed(() => props.candidates.statuses.filter(f => f.owner === (actor.value ? 'character' : 'public')))
+const unavailable = computed(() =>
+  props.mode === '起点' ? props.candidates.statuses.filter(s => s.opening === false) : [],
+)
+const fields = computed(() =>
+  props.candidates.statuses.filter(
+    f => f.owner === (actor.value ? 'character' : 'public') && !unavailable.value.includes(f),
+  ),
+)
 const field = computed(() => fields.value.find(f => f.key === key.value))
 const kind = computed(() => field.value?.type ?? 'json')
 const labels = {
@@ -64,6 +71,10 @@ watch(
   { immediate: true },
 )
 function write() {
+  if (unavailable.value.some(f => f.key === key.value)) {
+    error.value = '该状态由玩法初始化，不支持起点改写'
+    return
+  }
   try {
     const value = readStatusValue(kind.value, input.value)
     if (field.value?.options && !field.value.options.includes(input.value)) throw new TypeError('请选择有效选项')
@@ -77,6 +88,9 @@ const get = (e: Event) => (e.target as HTMLSelectElement).value
 </script>
 <template>
   <div class="status-fields">
+    <small v-if="unavailable.length"
+      >由玩法初始化，不支持起点改写，可在操作后断言。{{ unavailable.map(f => f.label).join('、') }}</small
+    >
     <div class="saved-value" v-for="row in rows" :key="JSON.stringify([row.actor, row.key])">
       <button @click="select(row.actor, row.key)" :title="JSON.stringify(row.value)">
         {{ owners.find(o => o.id === row.actor)?.label ?? (row.actor || '公共') }} · {{ row.key }} =
@@ -123,7 +137,7 @@ const get = (e: Event) => (e.target as HTMLSelectElement).value
           :placeholder="kind === 'string' ? '直接输入文字' : 'JSON 值'"
         />
       </label>
-      <button @click="write">写入{{ mode }}</button>
+      <button :disabled="unavailable.some(f => f.key === key)" @click="write">写入{{ mode }}</button>
     </template>
     <p v-if="error" role="alert">{{ error }}</p>
   </div>

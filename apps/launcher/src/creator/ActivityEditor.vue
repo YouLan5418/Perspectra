@@ -31,7 +31,7 @@ import {
   type ActivityReference,
 } from '@perspectra/host/editor/activity-references'
 import type { LayoutNode } from '../../../host/src/editor/activity-graph.ts'
-const props = defineProps<{ active?: boolean }>()
+const props = defineProps<{ active?: boolean; seekStart?: boolean }>()
 import ChoiceRuling from './ChoiceRuling.vue'
 import RpgCueFlow from './RpgCueFlow.vue'
 import type { rpgBook } from '../../../host/src/editor/rpg.ts'
@@ -41,8 +41,9 @@ const rpgKey = ref(''),
   rpgMap = computed(() => rpgActivities.value.find(a => a.key === rpgKey.value))
 const emit = defineEmits<{
   log: [lines: string[]]
-  test: [id: string]
+  test: [id: string, debug?: boolean]
   status: [text: string, failed: boolean]
+  draftSaved: []
   dock: [tab: 'refs' | 'console']
   project: [project: EditorProject]
   definition: [reference: ActivityReference]
@@ -52,6 +53,7 @@ const emit = defineEmits<{
   knowledge: [id: string]
   reflection: [id: string]
   pacing: []
+  opening: []
 }>()
 import ScalarField from './ScalarField.vue'
 import VariableFields from './VariableFields.vue'
@@ -457,6 +459,10 @@ async function create() {
     load(null, key)
     resetCreation()
   })
+  if (props.seekStart && !creating.value) {
+    await nextTick()
+    canvas.value?.focus('', 'autoStart')
+  }
 }
 function appendChoice() {
   if (!graph.value) return
@@ -617,6 +623,11 @@ function focusField(field: string, reference?: string) {
     canvas.value?.focus(selected.value, field)
     return
   }
+  if (field === 'autoStart') {
+    if (!graph.value) beginCreate()
+    else message.value = '旧版活动没有自动开始条件。请新建活动或升级为多阶段节点画布。'
+    return
+  }
   if (field.startsWith('condition')) {
     let index = Number(field.split('/')[1] ?? 0)
     const matches = (leaf: ConditionLeaf) =>
@@ -704,6 +715,8 @@ function describe(c: ChoiceCondition): string {
     )
   if (c.kind === 'always') return '始终可选'
   if (c.kind === 'alone') return '玩家独自在场'
+  if (c.kind === 'character')
+    return '操作者的个人状态 ' + c.ref + ' = ' + String(c.value) + '（仅限日常交互与通行条件）'
   if (c.kind === 'world' || c.kind === 'local')
     return (
       (variableRows('condition').find(v => v.kind === c.kind && v.key === c.ref)?.label ?? c.ref) +
@@ -1017,6 +1030,7 @@ onMounted(() => {
             work(async () => {
               await save()
               message = '草稿已保存'
+              emit('draftSaved')
             })
           "
         >
@@ -1058,14 +1072,7 @@ onMounted(() => {
           <h2>作品活动</h2>
           <button @click="openPanel('')">关闭</button>
         </div>
-        <button
-          v-for="g in project?.graphs"
-          :key="g.key"
-          :aria-pressed="!rpgMap && g.key === current?.key"
-          @click="selectGraph(g.key)"
-        >
-          {{ g.title }}
-        </button>
+        <p v-if="seekStart">新建活动后，在检查器的「自动开始条件」中选择玩家所在地点。</p>
         <button v-if="!creating" @click="beginCreate">新建活动</button>
         <form class="new-activity" v-else @submit.prevent="create">
           <label
@@ -1076,6 +1083,15 @@ onMounted(() => {
           <button class="primary" :disabled="!newTitle.trim() && !newKey.trim()">创建</button>
           <button type="button" @click="resetCreation">取消</button>
         </form>
+        <button v-if="!creating" @click="emit('opening')">设置开场剧情</button>
+        <button
+          v-for="g in project?.graphs"
+          :key="g.key"
+          :aria-pressed="!rpgMap && g.key === current?.key"
+          @click="selectGraph(g.key)"
+        >
+          {{ g.title }}
+        </button>
         <p v-if="rpgLoadError" role="alert">玩法配置读取失败 · {{ rpgLoadError }}</p>
         <template v-if="rpgActivities.length"
           ><h3>RPG 地图活动</h3>
@@ -1111,7 +1127,7 @@ onMounted(() => {
         @busy="busy = $event"
         @error="text => emit('status', text, true)"
         @log="emit('log', $event)"
-        @test="emit('test', $event)"
+        @test="(id, debug) => emit('test', id, debug)"
         @uses="usesOfLocal"
         @script="emit('script', $event)"
       />

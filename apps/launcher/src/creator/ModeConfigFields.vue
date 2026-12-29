@@ -38,6 +38,14 @@ const depends = computed(() => dependencyKeys(spec.value, key.value).map(fieldLa
 const extra = computed(() =>
   props.mode === 'plugin' ? Object.keys(root.value).filter(k => !fields.value.includes(k)) : [],
 )
+const editor = ref<InstanceType<typeof ConfigFieldEditor>>()
+const category = ref<HTMLSelectElement>()
+function selectField(name: string) {
+  if (!fields.value.includes(name)) return
+  key.value = name
+  category.value?.focus()
+}
+defineExpose({ selectField, selection: computed(() => ({ key: key.value, value: editor.value?.selected })) })
 function update(v: ConfigValue) {
   emit('change', { ...root.value, [key.value]: v })
 }
@@ -50,7 +58,7 @@ function unset() {
 <template>
   <section class="mode-fields" :aria-label="formNames[mode] + '字段表单'">
     <label
-      >字段分类<select v-model="key" aria-label="字段分类">
+      >字段分类<select ref="category" v-model="key" aria-label="字段分类">
         <option v-for="k in fields" :key="k" :value="k">{{ fieldLabel(k) }}</option>
       </select></label
     >
@@ -67,6 +75,7 @@ function unset() {
         />设置{{ fieldLabel(key) }}</label
       >
       <ConfigFieldEditor
+        ref="editor"
         v-if="required || Object.hasOwn(root, key)"
         :key="key"
         :schema="field"

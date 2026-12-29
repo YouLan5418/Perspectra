@@ -153,4 +153,35 @@ v2 图可设 `"autoStart":{"condition":{"kind":"held","ref":"entity:note"},"once
 
 `targetKind` 可选自己 `self` 或同场角色 `scene-character`。交给指定角色时用后者和 `{"kind":"transfer-item","entityId":"entity:opener","to":"target"}`。`allowNpc` 控制是否允许角色选择，角色仍须通过各项资格检查。`responders` 指玩家单独行动后的回应机会，可填 `none`、`scene` 或角色标识数组。只需要角色自主机会时，单独设置自主触发和许可。
 
-将已有操作接入活动时，在出口设置 `"operation":{"id":"porch:open-side","version":1,"mode":"bind"}`。保留普通操作中的实际世界变更，活动内只追加本场进度。绑定的结果说明属于活动记录，若要断言角色知情，应在普通操作显式发出相应观察。在日志中看到一段文字不能证明角色已经知道它。
+将已有操作接入活动时，在出口设置 `"operation":{"id":"porch:open-side","version":1,"mode":"bind"}`。保留普通操作中的实际世界变更，活动内只追加本场进度。画布中已接受的「仅自己」结果会通知亲自执行操作的角色，旧手写结算需显式选择 `audience: 'self'`。可用角色的实际收件记录核实。不要让基础操作和结果节点重复发送同一条信息。
+
+## 为每位操作者保留自己的通行证
+
+在「日常交互」点「新增操作者个人状态」，或按 Ctrl+K 搜索「角色变量」。每人初始各有一张票，核销后只将执行者自己的剩余张数改为 0。门禁检查尝试移动的本人。要让 NPC 自动核票，还要给它一次可用的行动机会和相应的操作授权。
+
+在公开门廊便笺的另一份空白副本中，按上节先读取 `interactions-draft`。下面是要交给 `interactions-draft-save` 的请求。在已有草稿中保留原有内容，将三类记录分别追加到对应数组。
+
+~~~json
+{
+  "base": "<从 interactions-draft 复制>",
+  "draft": {
+    "version": 1,
+    "variables": [
+      {"key":"pass","label":"剩余通行证","type":"number","owner":"character","initial":1}
+    ],
+    "interactions": [{
+      "id":"pass:redeem","label":"核销通行证","targetKind":"self","allowNpc":true,"responders":"none",
+      "when":{"kind":"character","ref":"pass","value":1},
+      "effects":[{"kind":"set-character-var","ref":"pass","value":0}]
+    }],
+    "travelLocks": [{
+      "id":"need-pass","toLocationId":"location:library","rejectMessage":"请先核销通行证。",
+      "condition":{"kind":"character","ref":"pass","value":0}
+    }]
+  }
+}
+~~~
+
+- `owner` 省略时沿用公共变量语义。个人状态的类型、初值和选项与同类标量一致。不要填写持有人、公开显示、玩家真值或地点范围。角色和目标同时在场时仍由执行者持有。
+- 用 `state-references` 查询 `{"kind":"character","id":"pass"}`。这份草稿应有两处读取和一次赋值。为交互变量保留独立键，不能与其他提供方重名。
+- 导出后，先验证未核销时无法进入，再核销、等待一回合并进入。查看 [标准用例](frame-debugger.md#判定边界) 中的个人状态，用本人视角核对玩家 0、同伴 1。核对他人的私有值时，未收到信息会报告证据不足。活动需要相同规则时绑定同一操作，避免重复扣票。

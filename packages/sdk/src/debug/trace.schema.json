@@ -1,0 +1,1413 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:perspectra:trace:v1",
+  "title": "Perspectra trace and report v1",
+  "description": "Trace or report produced by one test run. Illustrative records are not proof of gameplay.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/trace"
+    },
+    {
+      "$ref": "#/$defs/report"
+    }
+  ],
+  "$defs": {
+    "tokenized": {
+      "type": "object",
+      "properties": {
+        "instance": {
+          "type": "string",
+          "minLength": 1
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "headSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "headHash": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "instance",
+        "branch",
+        "generation",
+        "revision",
+        "headSeq",
+        "headHash"
+      ],
+      "additionalProperties": false,
+      "description": "Opaque local IDs are references, never authorizations. Check all of these fields on each write in addition to test-only session access."
+    },
+    "ref": {
+      "type": "object",
+      "properties": {
+        "branch": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+        },
+        "stepId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+        }
+      },
+      "required": [
+        "branch",
+        "stepId"
+      ],
+      "additionalProperties": false
+    },
+    "engine": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "source-and-lockfile",
+            "cli-bundle"
+          ]
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "node": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "kind",
+        "digest",
+        "node"
+      ],
+      "additionalProperties": false
+    },
+    "identity": {
+      "type": "object",
+      "properties": {
+        "scenarioDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "scenarioFileDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "pack": {
+          "$ref": "urn:perspectra:scenario:v1#/$defs/pack"
+        },
+        "setupDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "engine": {
+          "$ref": "#/$defs/engine"
+        },
+        "profile": {
+          "enum": [
+            "strict",
+            "recorded"
+          ]
+        },
+        "source": {
+          "enum": [
+            "executed",
+            "illustrative"
+          ]
+        }
+      },
+      "required": [
+        "scenarioDigest",
+        "scenarioFileDigest",
+        "pack",
+        "setupDigest",
+        "engine",
+        "profile",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "role": {
+      "oneOf": [
+        {
+          "const": "test-author"
+        },
+        {
+          "type": "string",
+          "pattern": "^character:[a-zA-Z0-9_-]+$"
+        }
+      ]
+    },
+    "disclosure": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "availability": {
+              "const": "captured"
+            },
+            "value": {}
+          },
+          "required": [
+            "availability",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "availability": {
+              "enum": [
+                "redacted",
+                "missing",
+                "unavailable",
+                "truncated"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "availability",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "description": "Filtered authorized value, or explicit absence of evidence. An empty list is distinct from missing or redacted."
+    },
+    "stateChange": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "$ref": "urn:perspectra:scenario:v1#/$defs/state"
+        },
+        "perspective": {
+          "$ref": "#/$defs/role"
+        },
+        "before": {
+          "$ref": "#/$defs/disclosure"
+        },
+        "after": {
+          "$ref": "#/$defs/disclosure"
+        }
+      },
+      "required": [
+        "ref",
+        "perspective",
+        "before",
+        "after"
+      ],
+      "additionalProperties": false
+    },
+    "event": {
+      "type": "object",
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "eventType": {
+          "type": "string",
+          "minLength": 1
+        },
+        "eventHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "actorId": {
+          "type": "string",
+          "pattern": "^character:[a-zA-Z0-9_-]+$"
+        },
+        "operation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "detail": {
+          "$ref": "#/$defs/disclosure"
+        }
+      },
+      "required": [
+        "seq",
+        "eventType",
+        "eventHash",
+        "detail"
+      ],
+      "additionalProperties": false
+    },
+    "frame": {
+      "type": "object",
+      "properties": {
+        "frame": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "step": {
+          "$ref": "#/$defs/ref"
+        },
+        "baseHeadSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "headSeq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "previousHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "headHash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tick": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "transactionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "roundId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/event"
+          },
+          "minItems": 1
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/stateChange"
+          }
+        },
+        "logicalTimeBefore": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "logicalTimeAfter": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "frame",
+        "step",
+        "baseHeadSeq",
+        "headSeq",
+        "previousHash",
+        "headHash",
+        "tick",
+        "transactionId",
+        "roundId",
+        "events",
+        "changes"
+      ],
+      "additionalProperties": false,
+      "description": "All events from one committed transaction after genesis, half-open range (baseHeadSeq, headSeq]. The agent cannot supply this to mutate the world."
+    },
+    "tool": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string"
+        },
+        "parameters": {
+          "type": "object"
+        },
+        "proposal": {
+          "enum": [
+            "query",
+            "tool",
+            "candidate",
+            "envelope"
+          ],
+          "description": "How to address this declaration in a stub. Only use stable selectors for candidate tools. Envelope members are listed separately."
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "parameters"
+      ],
+      "additionalProperties": false
+    },
+    "candidate": {
+      "type": "object",
+      "properties": {
+        "selector": {
+          "oneOf": [
+            {
+              "$ref": "urn:perspectra:scenario:v1#/$defs/operation"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "move": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "move"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "activity": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "operation": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "activity",
+                "operation"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "actualTool": {
+          "type": "string",
+          "minLength": 1
+        },
+        "argumentSchema": {
+          "type": "object"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "choice": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "selector",
+        "actualTool",
+        "argumentSchema",
+        "label"
+      ],
+      "additionalProperties": false
+    },
+    "prepared": {
+      "type": "object",
+      "properties": {
+        "step": {
+          "$ref": "#/$defs/ref"
+        },
+        "at": {
+          "$ref": "urn:perspectra:scenario:v1#/$defs/point"
+        },
+        "protocol": {
+          "enum": [
+            "native_multi",
+            "batch_single",
+            "legacy_single",
+            "reflection"
+          ]
+        },
+        "asOfWorldSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "schemaDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "singleDecision": {
+          "type": "boolean"
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/tool"
+          }
+        },
+        "candidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/candidate"
+          }
+        },
+        "context": {
+          "$ref": "#/$defs/disclosure"
+        },
+        "knowledgeDocumentIds": {
+          "type":"array",
+          "uniqueItems":true,
+          "items":{"type":"string","minLength":1},
+          "description":"IDs present in this actor's actual knowledge envelope. Empty means verified empty. Omitted means unverifiable."
+        },
+        "remaining": {
+          "type": "object",
+          "properties": {
+            "worldActions": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "mindOps": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "readSteps": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "worldActions",
+            "mindOps",
+            "readSteps"
+          ],
+          "additionalProperties": false
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/tool"
+          },
+          "description": "For a batch wrapper, the actual allowed inner tools. The wire declaration remains in tools."
+        },
+        "people": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "additionalProperties": false
+          },
+          "description": "Other characters present in the authorized scene of this request."
+        },
+        "responseSchema": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Actual structured answer schema for a reflection window; not a tool call."
+        },
+        "observations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Readable text from the current actor's complete observation excerpts, without observation or action identifiers. The exact request remains in context."
+        },
+        "habitVersions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "habitId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 240
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "habitId",
+              "version"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "habitMode": {
+          "enum": [
+            "reflect",
+            "move-habits"
+          ]
+        }
+      },
+      "required": [
+        "step",
+        "at",
+        "protocol",
+        "asOfWorldSeq",
+        "schemaDigest",
+        "singleDecision",
+        "tools",
+        "candidates",
+        "context"
+      ],
+      "additionalProperties": false
+    },
+    "call": {
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "arguments": {
+          "$ref": "#/$defs/disclosure"
+        },
+        "status": {
+          "enum": [
+            "accepted",
+            "rejected",
+            "skipped",
+            "invalid",
+            "cancelled",
+            "pending"
+          ]
+        },
+        "result": {
+          "$ref": "#/$defs/disclosure"
+        },
+        "frames": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "uniqueItems": true
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "returnedOrder": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "index",
+        "name",
+        "arguments",
+        "status",
+        "result",
+        "frames"
+      ],
+      "additionalProperties": false
+    },
+    "decision": {
+      "type": "object",
+      "properties": {
+        "prepared": {
+          "$ref": "#/$defs/prepared"
+        },
+        "reply": {
+          "$ref": "#/$defs/disclosure"
+        },
+        "calls": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/call"
+          }
+        },
+        "status": {
+          "enum": [
+            "abstained",
+            "answered",
+            "invalid",
+            "skipped",
+            "cancelled",
+            "awaiting"
+          ]
+        },
+        "headSeqAfter": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "prepared",
+        "reply",
+        "calls",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "delivery": {
+      "type": "object",
+      "properties": {
+        "step": {
+          "$ref": "#/$defs/ref"
+        },
+        "actorId": {
+          "type": "string",
+          "pattern": "^character:[a-zA-Z0-9_-]+$"
+        },
+        "source": {
+          "enum": [
+            "authorized",
+            "observation",
+            "player-ui",
+            "message",
+            "query",
+            "request"
+          ]
+        },
+        "at": {
+          "$ref": "urn:perspectra:scenario:v1#/$defs/point"
+        },
+        "asOfWorldSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "evidence": {
+          "$ref": "#/$defs/disclosure"
+        }
+      },
+      "required": [
+        "step",
+        "actorId",
+        "source",
+        "asOfWorldSeq",
+        "evidence"
+      ],
+      "additionalProperties": false
+    },
+    "resolution": {
+      "type": "object",
+      "properties": {
+        "step": {
+          "$ref": "#/$defs/ref"
+        },
+        "actorId": {
+          "type": "string",
+          "pattern": "^character:[a-zA-Z0-9_-]+$"
+        },
+        "operation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "enum": [
+            "accepted",
+            "rejected"
+          ]
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "frame": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "eventSeq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "subject": {
+          "$ref": "urn:perspectra:scenario:v1#/$defs/subject"
+        }
+      },
+      "required": [
+        "step",
+        "actorId",
+        "operation",
+        "version",
+        "status",
+        "frame",
+        "eventSeq"
+      ],
+      "additionalProperties": false
+    },
+    "diagnostic": {
+      "type": "object",
+      "properties": {
+        "layer": {
+          "enum": [
+            "schema",
+            "identity",
+            "initialization",
+            "selection",
+            "tool-protocol",
+            "proposal",
+            "adjudication",
+            "settlement",
+            "plugin",
+            "budget",
+            "checkpoint",
+            "session",
+            "assertion",
+            "replay",
+            "trace",
+            "scheduler"
+          ]
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pointer": {
+          "type": "string",
+          "pattern": "^(?:/(?:[^~/]|~[01])*)*$"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "step": {
+          "$ref": "#/$defs/ref"
+        },
+        "subject": {
+          "$ref": "urn:perspectra:scenario:v1#/$defs/subject"
+        },
+        "expected": {
+          "$ref": "#/$defs/disclosure"
+        },
+        "actual": {
+          "$ref": "#/$defs/disclosure"
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "frame": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "committedThroughSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "hint": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "layer",
+        "code",
+        "pointer",
+        "message",
+        "retryable"
+      ],
+      "additionalProperties": false
+    },
+    "entry": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "index": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "kind": {
+              "const": "commit"
+            },
+            "frame": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "index",
+            "kind",
+            "frame"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "index": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "kind": {
+              "const": "decision"
+            },
+            "step": {
+              "$ref": "#/$defs/ref"
+            },
+            "at": {
+              "$ref": "urn:perspectra:scenario:v1#/$defs/point"
+            },
+            "edge": {
+              "enum": [
+                "before",
+                "after"
+              ]
+            }
+          },
+          "required": [
+            "index",
+            "kind",
+            "step",
+            "at",
+            "edge"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "index": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "kind": {
+              "const": "round"
+            },
+            "step": {
+              "$ref": "#/$defs/ref"
+            },
+            "edge": {
+              "enum": [
+                "begin",
+                "drained",
+                "cancelled"
+              ]
+            },
+            "headSeq": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "index",
+            "kind",
+            "step",
+            "edge",
+            "headSeq"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "index": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "kind": {
+              "const": "diagnostic"
+            },
+            "diagnosticIndex": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "index",
+            "kind",
+            "diagnosticIndex"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "index": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "kind": {
+              "const": "random"
+            },
+            "step": {
+              "$ref": "#/$defs/ref"
+            },
+            "source": {
+              "type": "string",
+              "minLength": 1
+            },
+            "draw": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "mantissa53": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "index",
+            "kind",
+            "step",
+            "source",
+            "draw",
+            "mantissa53"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "index": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "kind": {
+              "const": "clock"
+            },
+            "virtualMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "step": {
+              "$ref": "#/$defs/ref"
+            }
+          },
+          "required": [
+            "index",
+            "kind",
+            "virtualMs",
+            "step"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "index": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "kind": {
+              "const": "tree"
+            },
+            "step": {
+              "$ref": "#/$defs/ref"
+            },
+            "characterId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "branch": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 32
+            },
+            "outcome": {
+              "enum": [
+                "skip",
+                "accepted",
+                "rejected",
+                "model",
+                "abstain"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "index",
+            "kind",
+            "step",
+            "characterId",
+            "branch",
+            "outcome",
+            "reason"
+          ],
+          "additionalProperties": false,
+          "description": "Test author only. A role-local selector visit, zero-based branch or branch count for fallback. Does not represent a world commit or a model request."
+        }
+      ]
+    },
+    "trace": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": "perspectra/trace/v1"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "route": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+        },
+        "identity": {
+          "$ref": "#/$defs/identity"
+        },
+        "base": {
+          "$ref": "#/$defs/tokenized"
+        },
+        "perspective": {
+          "$ref": "#/$defs/role"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/entry"
+          }
+        },
+        "frames": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/frame"
+          }
+        },
+        "decisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/decision"
+          }
+        },
+        "deliveries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/delivery"
+          }
+        },
+        "resolutions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/resolution"
+          }
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/diagnostic"
+          }
+        },
+        "normalizedDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "fromSnapshot": {
+          "$ref": "urn:perspectra:scenario:v1#/$defs/snapshot",
+          "description": "Present when this execution records a suffix from a checkpoint. Compare only matching start snapshots and routes."
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "runId",
+        "route",
+        "identity",
+        "base",
+        "perspective",
+        "complete",
+        "entries",
+        "frames",
+        "decisions",
+        "deliveries",
+        "resolutions",
+        "diagnostics"
+      ],
+      "additionalProperties": false,
+      "description": "Run artifact only, in actual dispatch/commit order. A role-filtered view must redact inaccessible events before exposure. Replays regenerate all facts."
+    },
+    "check": {
+      "type": "object",
+      "properties": {
+        "step": {
+          "$ref": "#/$defs/ref"
+        },
+        "assertionIndex": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "pointer": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "not-run",
+            "insufficient"
+          ]
+        },
+        "expected": {
+          "$ref": "#/$defs/disclosure"
+        },
+        "actual": {
+          "$ref": "#/$defs/disclosure"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidenceEntries": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "step",
+        "assertionIndex",
+        "pointer",
+        "kind",
+        "status",
+        "expected",
+        "actual",
+        "evidenceEntries"
+      ],
+      "additionalProperties": false
+    },
+    "status": {
+      "enum": [
+        "passed",
+        "failed",
+        "not-run",
+        "insufficient"
+      ]
+    },
+    "report": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": "perspectra/report/v1"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "identity": {
+          "$ref": "#/$defs/identity"
+        },
+        "status": {
+          "$ref": "#/$defs/status"
+        },
+        "routes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "route": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+              },
+              "status": {
+                "$ref": "#/$defs/status"
+              },
+              "executed": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+                }
+              },
+              "notRun": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"
+                }
+              },
+              "unused": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "step": {
+                      "$ref": "#/$defs/ref"
+                    },
+                    "at": {
+                      "$ref": "urn:perspectra:scenario:v1#/$defs/point"
+                    }
+                  },
+                  "required": [
+                    "step",
+                    "at"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "checks": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/check"
+                }
+              },
+              "traceDigest": {
+                "type": "string",
+                "pattern": "^sha256:[a-f0-9]{64}$"
+              }
+            },
+            "required": [
+              "route",
+              "status",
+              "executed",
+              "notRun",
+              "unused",
+              "checks"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/diagnostic"
+          }
+        },
+        "spent": {
+          "type": "object",
+          "properties": {
+            "rounds": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "frames": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "decisions": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "toolCalls": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "virtualMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "traceBytes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "branches": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "rounds",
+            "frames",
+            "decisions",
+            "toolCalls",
+            "virtualMs",
+            "traceBytes",
+            "branches"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "runId",
+        "identity",
+        "status",
+        "routes",
+        "diagnostics",
+        "spent"
+      ],
+      "additionalProperties": false,
+      "description": "Independent of input, never a case file. No missing, skipped or redacted required evidence may count as a pass."
+    }
+  }
+}

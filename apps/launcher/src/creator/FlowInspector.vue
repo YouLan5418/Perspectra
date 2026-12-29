@@ -3,6 +3,7 @@ import { computed, ref, nextTick } from 'vue'
 import {
   assignmentDefinitions,
   boundContinuations,
+  quietSegments,
   flowAudiences,
   isOutcomeField,
   nodeDefinitions,
@@ -18,6 +19,7 @@ import ScalarField from './ScalarField.vue'
 import VariableFields from './VariableFields.vue'
 import ConditionBuilder from './ConditionBuilder.vue'
 import FlowParticipants from './FlowParticipants.vue'
+import FlowDestinations from './FlowDestinations.vue'
 import FlowOutcomes from './FlowOutcomes.vue'
 import FlowEligibility from './FlowEligibility.vue'
 const props = defineProps<{
@@ -47,6 +49,11 @@ function setTarget(key: string) {
 const readers = computed(() =>
   variableCandidates(props.project.rules.variables, props.graph.variables ?? [], props.graph.key, 'condition'),
 )
+const limits = computed(() => quietSegments(props.graph).limits)
+const blocks = computed(() => limits.value.filter(v => v.node.id === props.node?.id))
+const conflicts = computed(() =>
+  limits.value.filter(v => v.origin.id === props.node?.id && v.node.kind === 'effect' && v.node.speech),
+)
 const binding = computed(() => props.node && boundContinuations(props.graph).get(props.node.id))
 const writers = computed(() =>
   variableCandidates(props.project.rules.variables, props.graph.variables ?? [], props.graph.key, 'effect').filter(
@@ -64,6 +71,19 @@ function assign(node: Extract<FlowNode, { kind: 'effect' | 'auto' }>, index: num
 const count = computed(() => props.graph.nodes.reduce((n, x) => n + (x.kind === 'stage' ? x.ports.length : 0), 0))
 const root = ref<HTMLElement>(),
   ruling = ref<InstanceType<typeof ChoiceRuling>[]>([])
+async function addOption(stage: Extract<FlowNode, { kind: 'stage' }>) {
+  const index = stage.ports.length
+  addPort(props.graph, stage)
+  const added = stage.ports[index]
+  if (!added) return
+  await nextTick()
+  const detail = root.value?.querySelector<HTMLDetailsElement>('details[data-port="' + CSS.escape(added.id) + '"]')
+  if (!detail) return
+  detail.open = true
+  const label = detail.querySelector<HTMLInputElement>('input[data-option-label]')
+  label?.focus()
+  label?.select()
+}
 async function focus(id: string, field: string) {
   await nextTick()
   if (field === 'ruling' || field === 'script') {
@@ -80,7 +100,8 @@ async function focus(id: string, field: string) {
       : field.startsWith('canStart')
         ? root.value?.querySelector('[data-eligibility] [data-condition="' + index + '"]')
         : field.startsWith('autoStart')
-          ? root.value?.querySelector('[data-start] [data-condition="' + index + '"]')
+          ? (root.value?.querySelector('[data-start] [data-condition="' + index + '"]') ??
+            root.value?.querySelector('[data-start]'))
           : field === 'nextActivity'
             ? root.value?.querySelector('[data-handoff]')
             : field.startsWith('condition')
@@ -125,7 +146,12 @@ defineExpose({ focus })
     </details>
     <FlowParticipants :graph="graph" :project="project" />
     <details data-start>
-      <summary>自动开始条件（autoStart）</summary>
+      <summary>自动开始条件（autoStart）· 首访剧情</summary>
+      <small>
+        选「位于…」并勾选「仅自动触发一次」。「位于」在普通回合结束时检查玩家当前位置，不追踪玩家或 NPC 的到访历史。
+        首访时若其他条件或独立启动资格未满足，复访仍可能触发。
+      </small>
+      <p><small>次数按本存档中的活动计算，手动开始也计入。要让每个地点各触发一次，请分建活动。</small></p>
       <label
         >启用自动开始<input
           type="checkbox"
@@ -145,7 +171,9 @@ defineExpose({ focus })
             :checked="graph.autoStart.once !== false"
             @change="graph.autoStart.once = ($event.target as HTMLInputElement).checked"
         /></label>
-        <small v-if="graph.autoStart.once === false">条件持续满足时，活动结束后会再次开始。请在结束前更新条件。</small>
+        <small v-if="graph.autoStart.once === false"
+          >条件持续满足时，活动结束后可能再次开始。请在结束前更新条件。</small
+        >
         <small v-else-if="graph.canStart">已有开始记录后不再按条件启动。手动进入按独立启动资格判断。</small>
         <small v-else>已有开始记录后不再按条件启动，手动开始也受此限制。</small>
         <small v-if="receives">每次新接力都可提名本活动，开始时仍须满足参与者与资格要求。</small>
@@ -154,7 +182,7 @@ defineExpose({ focus })
         >仅由接力开始<input type="checkbox" :disabled="!!graph.canStart" v-model="graph.handoffOnly"
       /></label>
     </details>
-    <FlowEligibility :graph="graph" :project="project" />
+    <FlowEligibility :graph="graph" :project="project" @automatic="focus('', 'autoStart')" />
     <details v-if="edge" open :key="edge.id">
       <summary>连线</summary>
       <p>起点　{{ byId(edge.fromNode).title }} · {{ edge.fromNode }}</p>
@@ -181,6 +209,7 @@ defineExpose({ focus })
           }}物品、移动、告知和个人记录请移到下一阶段的独立选项，或解除绑定。</small
         >
         <label>标题<input v-model="node.title" maxlength="80" /></label>
+        <FlowDestinations :node="node" :graph="graph" />
         <template v-for="field in nodeDefinitions[node.kind].fields" :key="field">
           <label v-if="field === 'description' && node.kind !== 'ruling'"
             >{{ node.kind === 'end' ? '结局描述' : '描述'
@@ -232,18 +261,21 @@ defineExpose({ focus })
             <button v-if="target" @click="emit('open', target.key)">打开目标活动</button>
             <small v-else-if="node.nextActivity" class="invalid">接力目标已失效，请重新选择。</small>
           </template>
-          <label v-else-if="field === 'freeTalk' && node.kind === 'stage'"
-            >自由发言<input
-              type="checkbox"
-              :checked="node.freeTalk !== false"
-              @change="node.freeTalk = ($event.target as HTMLInputElement).checked"
-          /></label>
+          <template v-else-if="field === 'freeTalk' && node.kind === 'stage'"
+            ><label
+              >自由发言<input
+                type="checkbox"
+                :checked="node.freeTalk !== false"
+                @change="node.freeTalk = ($event.target as HTMLInputElement).checked"
+            /></label>
+            <small v-for="limit in conflicts" :key="limit.node.id" class="invalid">{{ limit.message }}</small>
+          </template>
           <template v-else-if="field === 'ports' && node.kind === 'stage'">
             <details v-for="(port, i) in node.ports" :key="port.id" :data-port="port.id" :open="i === 0">
               <summary>
                 {{ i + 1 }} · {{ port.label }} <small>{{ port.id }}</small>
               </summary>
-              <label>选项文案<input v-model="port.label" maxlength="80" /></label>
+              <label>选项文案<input data-option-label v-model="port.label" maxlength="80" /></label>
               <OperationBindingField :graph="graph" :port="port" />
               <label
                 >玩家发言<input
@@ -251,12 +283,28 @@ defineExpose({ focus })
                   maxlength="2000"
                   :disabled="(node.freeTalk === false || !!port.operation) && !port.speech"
               /></label>
+              <small v-if="port.operation" :class="{ invalid: port.speech }">
+                已绑定操作，不能代替玩家发言。{{
+                  port.speech
+                    ? '请清空发言或清除绑定，原文会保留到你修改为止。'
+                    : '如需玩家发言，请清除绑定并开启本阶段自由发言。'
+                }}
+              </small>
+              <div v-else-if="node.freeTalk === false" class="speech-limit">
+                <small :class="{ invalid: port.speech }"
+                  >本阶段已关闭自由发言，选项也不能替玩家发言。{{
+                    port.speech ? '请开启自由发言或清空已有文字。' : ''
+                  }}</small
+                >
+                <button type="button" @click="node.freeTalk = true">开启本阶段自由发言</button>
+              </div>
               <small v-if="port.speech">同一次结算的选项和结果中的玩家发言合计最多 2000 字，含段间换行。</small>
               <ConditionBuilder v-model="port.condition" :project="project" :variables="readers" context="activity" />
               <button :disabled="!i" @click="node.ports.splice(i - 1, 0, ...node.ports.splice(i, 1))">上移</button>
               <button @click="removePort(graph, node, port)">移除选项</button>
             </details>
-            <button :disabled="count >= 16" @click="addPort(graph, node)">添加选项 · {{ count }}/16</button>
+            <button aria-label="添加选项" :disabled="count >= 16" @click="addOption(node)">添加选项</button>
+            <small>本阶段 {{ node.ports.length }} 项 · 全活动 {{ count }}/16</small>
           </template>
           <template v-else-if="field === 'ruling' && node.kind === 'ruling'">
             <ChoiceRuling
@@ -277,8 +325,26 @@ defineExpose({ focus })
           <template v-else-if="node.kind === 'auto' || node.kind === 'effect'">
             <template v-if="field === 'speech' && node.kind === 'effect'">
               <label
-                >玩家发言<input v-model="node.speech" :disabled="!!binding && !node.speech" maxlength="2000"
+                >玩家发言<input
+                  v-model="node.speech"
+                  :disabled="(!!binding || !!blocks.length) && !node.speech"
+                  maxlength="2000"
               /></label>
+              <small v-if="binding" :class="{ invalid: node.speech }"
+                >此提交跟随操作绑定 {{ binding }}，不能替玩家发言。{{ node.speech ? '请清空玩家发言。' : '' }}</small
+              >
+              <template v-else>
+                <div v-for="limit in blocks" :key="limit.origin.id" class="speech-limit">
+                  <small :class="{ invalid: node.speech }">{{ limit.message }}</small>
+                  <button
+                    type="button"
+                    v-if="limit.origin.kind === 'stage' && !blocks.some(b => b.origin.kind === 'auto')"
+                    @click="limit.origin.freeTalk = true"
+                  >
+                    开启「{{ limit.origin.title }}」自由发言
+                  </button>
+                </div>
+              </template>
               <small v-if="node.speech">同一次结算的选项和结果中的玩家发言合计最多 2000 字，含段间换行。</small>
             </template>
             <template v-else-if="field === 'effects'">
@@ -293,7 +359,12 @@ defineExpose({ focus })
                     {{ assignmentDefinitions[v.kind].scope }} · {{ v.label }}
                   </option>
                 </select>
-                <ScalarField v-if="definition(effect)" v-model="effect.value" :definition="definition(effect)!" />
+                <ScalarField
+                  v-if="definition(effect)"
+                  toggle-label="写入值"
+                  v-model="effect.value"
+                  :definition="definition(effect)!"
+                />
                 <button @click="node.effects?.splice(i, 1)">移除</button>
               </div>
               <button :disabled="!writers.length" @click="assign(node, node.effects?.length ?? 0, 0)">添加赋值</button>

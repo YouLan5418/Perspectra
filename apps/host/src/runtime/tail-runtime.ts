@@ -171,6 +171,23 @@ export class TailRoundRuntime {
   get dataDirectory(): string {
     return resolve(this.options.dataDirectory, this.#selection.directory)
   }
+  /** Internal port. Never enabled on the player host or exposed as an HTTP command. */
+  get experiment() {
+    if (!this.options.experiment) return
+    return {
+      queue: () => this.#runtime.experimentQueue(),
+      cycle: () => this.#runtime.experimentCycle(),
+      snapshot: (target: string) => {
+        this.#requireExperimentIdle()
+        return this.#runtime.snapshotRound(target)
+      },
+      drain: () => this.#runtime.drainExperimentTimers(),
+    }
+  }
+  #requireExperimentIdle() {
+    if (this.#busy || this.#closed || this.#escaping || this.#regenerating || this.#interrupting)
+      throw new HostBusyError('测试世界正在切换。')
+  }
   #noticeHost() {
     if (this.#busy || this.#closed || this.#escaping || this.#regenerating || this.#interrupting)
       throw new HostBusyError('请等待世界切换完成。')
@@ -299,6 +316,9 @@ export class TailRoundRuntime {
     } finally {
       this.#end()
     }
+  }
+  knownStatusAt(...args: Parameters<WorldHostCore['knownStatusAt']>) {
+    return this.#runtime.knownStatusAt(...args)
   }
   statusDefinition() {
     return this.#runtime.statusDefinition()
