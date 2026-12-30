@@ -133,6 +133,10 @@
 
 /* Launcher: illuminated controls on the cover, matching neutral surfaces in settings. */
 html:root:has(.launcher) {
+  background: transparent;
+  /* 与原生窗口 fit_launcher 同步，四周给阴影预留透明空间。 */
+  --launcher-inset: 16px;
+  --launcher-radius: 20px;
   --background: light-dark(#f5f6f9, #252630);
   --foreground: light-dark(#202534, #f5f6fc);
   --primary: light-dark(#006d74, #60e3db);
@@ -205,10 +209,18 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
   to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
 }
 
+/* 页面外的弹窗遮罩也要保留透明窗角。 */
+.launcher,
+html:has(.launcher) [data-slot=dialog-overlay],
+.launcher dialog::backdrop {
+  inset: var(--launcher-inset);
+  border-radius: var(--launcher-radius);
+}
+
 /* Base Layout */
 .launcher {
-  position: relative;
-  height: 100dvh;
+  position: absolute;
+  box-shadow: 0 1.5px 10px rgb(0 0 0 / 45%);
   overflow: hidden;
   font-size: var(--font-body);
   background: var(--stage);
@@ -303,12 +315,12 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
 
 /* Notice / Toast */
 .notice {
-  position: fixed;
+  position: absolute;
   top: 10px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 60;
-  max-width: min(640px, calc(100vw - 40px));
+  max-width: min(640px, calc(100vw - 2 * var(--launcher-inset, 0px) - 40px));
   overflow-wrap:anywhere;
   display: flex;
   gap: 12px;
@@ -327,9 +339,43 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
 .notice-fade-enter-from { opacity: 0; transform: translate(-50%, -12px) scale(0.96); }
 .notice-fade-leave-to { opacity: 0; transform: translate(-50%, -8px) scale(0.96); }
 
+/* Reka 的菜单挂载在 body 下。 */
+.launcher-game-options {
+  z-index: 35;
+  width: 192px;
+  max-height: var(--reka-dropdown-menu-content-available-height);
+  overflow: auto;
+  padding: 7px;
+  border-radius: 14px;
+  background: #1e202b;
+  color: var(--stage-text);
+  box-shadow: 0 12px 32px #0408125c;
+}
+.launcher-game-options.studio-menu {
+  width: min(238px, calc(100vw - 24px));
+}
+.launcher-game-options [role='menuitem'] {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  font-size: var(--font-body);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.launcher-game-options [role='menuitem'][data-highlighted] {
+  outline: none;
+  color: var(--lamp);
+  background: #ffffff0f;
+}
+.launcher-game-options svg {
+  width: 17px;
+  height: 17px;
+}
+
 /* Dialog Styling */
 .launcher-dialog {
-  max-height: calc(100dvh - 40px);
+  max-height: calc(100dvh - 2 * var(--launcher-inset, 0px) - 40px);
   overflow-y: auto;
   background: var(--background);
   gap: 20px;
@@ -348,8 +394,8 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
 }
 .launcher-dialog [data-slot=dialog-title] { padding-right: 25px; }
 .launcher-dialog.launcher-dialog-wide {
-  width: min(1000px, calc(100vw - 40px));
-  max-width: min(1000px, calc(100vw - 40px));
+  width: min(1000px, calc(100vw - 2 * var(--launcher-inset, 0px) - 40px));
+  max-width: min(1000px, calc(100vw - 2 * var(--launcher-inset, 0px) - 40px));
 }
 [data-slot=dialog-overlay] {
   background: var(--overlay);
@@ -424,12 +470,6 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
 /* Accessibility & Large Text */
 .large-text { --font-body: 16px; --font-small: 14px; --font-title: 28px; }
 .large-text .about p { font-size: 16.5px; }
-
-/* Responsive adjustments */
-
-@media (max-width: 760px) {
-  .launcher { height: auto; min-height: 100dvh; }
-}
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

@@ -70,8 +70,8 @@
 }
 .workbook button.primary:not(.port) {background:#2a659c!important;border-color:#4584ba!important;}
 .workbook button.primary:not(.port):enabled:hover {background:#3674ac!important}
-.workbook button.play-offline:not(.port) {background: #245644 !important; border-color:#36725f!important;color:#d9ffea!important;}
-.workbook button.play-offline:not(.port):enabled:hover {background:#28644e!important;}
+.workbook button.launch-game:not(.port) {background: #245644 !important; border-color:#36725f!important;color:#d9ffea!important;}
+.workbook button.launch-game:not(.port):enabled:hover {background:#28644e!important;}
 .workbook button:disabled {
   opacity: 0.52;
   cursor: default;
@@ -345,9 +345,6 @@
 .workbook .dialog input {
   display: block;
   width: 100%;
-}
-.workbook .dialog .transcript {
-  white-space: pre-wrap;
 }
 /* Older form editors have local light palettes. Preserve their layouts and media previews. */
 .workbook

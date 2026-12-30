@@ -99,11 +99,11 @@ export function createMockInstance(packageId = 'snow-inn', version = '1.2.0', na
     storylines: [
       {
         id: mainId,
-        name: '主故事线',
+        name: '主时间线',
         parentStorylineId: null,
         parentNodeId: null,
         currentNodeId: current.id,
-        source: { kind: 'original', label: '我的故事', storylineId: null, nodeId: null, turn: 0 },
+        source: { kind: 'original', label: '我的档案', storylineId: null, nodeId: null, turn: 0 },
       },
       {
         id: seed + '-truth-line',
@@ -111,7 +111,7 @@ export function createMockInstance(packageId = 'snow-inn', version = '1.2.0', na
         parentStorylineId: mainId,
         parentNodeId: truth.id,
         currentNodeId: truth.id,
-        source: { kind: 'local', label: '主故事线', storylineId: mainId, nodeId: truth.id, turn: 173 },
+        source: { kind: 'local', label: '主时间线', storylineId: mainId, nodeId: truth.id, turn: 173 },
       },
       {
         id: seed + '-leave-line',
@@ -119,7 +119,7 @@ export function createMockInstance(packageId = 'snow-inn', version = '1.2.0', na
         parentStorylineId: mainId,
         parentNodeId: crossroads.id,
         currentNodeId: leave.id,
-        source: { kind: 'local', label: '主故事线', storylineId: mainId, nodeId: crossroads.id, turn: 80 },
+        source: { kind: 'local', label: '主时间线', storylineId: mainId, nodeId: crossroads.id, turn: 80 },
       },
     ],
   }

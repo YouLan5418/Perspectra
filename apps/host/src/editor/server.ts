@@ -7,8 +7,6 @@ import { isDeepStrictEqual } from 'node:util'
 import { listenOnSafePort } from '../safe-port.ts'
 import { headers } from '../runtime/http-server.ts'
 import { servePageAsset } from '../runtime/creator-assets.ts'
-import { previewRpg } from './rpg-play.ts'
-import { previewActivityPage, previewInteractions } from './activity-page-preview.ts'
 import type { HostPluginSettings } from '../host-plugin-settings.ts'
 import { authoringPlugins, withAuthoringPlugins } from '../authoring-installation.ts'
 import { editorCommand } from './commands.ts'
@@ -39,6 +37,8 @@ export interface EditorServerOptions {
   readonly home?: boolean
   readonly picker?: boolean
   readonly editingAllowed?: () => boolean
+  /** Only a Launcher-owned workbench can hand its selected source back to the desktop. */
+  readonly requestLaunch?: (directory: string) => void
   /** Recheck the Launcher binding even for a previously opened workbench URL. */
   readonly assertWorkspace?: () => void
   /** Read only from the embedding host at the start of a command, never from HTTP input. */
@@ -84,7 +84,6 @@ export async function startEditorServer(packPath: string, options: EditorServerO
   let activity = Date.now()
   let closing: Promise<void> | undefined
   const editorWork = new Map<Promise<unknown>, AbortController>()
-  const previews = new Map<string, Awaited<ReturnType<typeof previewActivityPage>>>()
   const workspaces = new Map<string, string>()
   const links = new DebugLinks()
   const grants = new Map<string, DebugClient>()
@@ -120,6 +119,12 @@ export async function startEditorServer(packPath: string, options: EditorServerO
     if (body.operation === 'workspace-status') return { opened: !!path, picker: !!options.picker }
     if (!path) throw new TypeError('请先打开作品')
     options.assertWorkspace?.()
+    if (body.operation === 'launch') {
+      if (!options.requestLaunch)
+        throw new Error('此工作台未连接启动器。请在 Perspectra 启动器中导入作品并配置模型后启动。')
+      options.requestLaunch(path)
+      return { requested: true }
+    }
     if (body.operation === 'debug-fragment') return { value: parseDebugFragment(body.kind, body.source) }
     if (body.operation === 'debug-info') {
       const grant = grants.get(workspace)
@@ -146,27 +151,7 @@ export async function startEditorServer(packPath: string, options: EditorServerO
       return sessions.service.dispatch(client ?? { key: 'workbench', access: 'edit' }, body.request)
     }
 
-    if (
-      body.operation === 'activity-page-preview' ||
-      body.operation === 'rpg-preview' ||
-      body.operation === 'interaction-preview'
-    ) {
-      const open =
-        body.operation === 'interaction-preview'
-          ? previewInteractions
-          : body.operation === 'rpg-preview'
-            ? previewRpg
-            : previewActivityPage
-      const preview = await open(path, body, signal)
-      if (signal.aborted) {
-        await preview.close()
-        signal.throwIfAborted()
-      }
-      const previous = previews.get(path)
-      previews.set(path, preview)
-      await previous?.close()
-      return { url: preview.url, started: preview.started }
-    }
+    if (body.operation === 'opening') throw new Error('请从启动器启动游戏。')
     return editorCommand(path, body, undefined, signal, () => {
       assertEditingAllowed()
       options.assertWorkspace?.()
@@ -258,7 +243,6 @@ export async function startEditorServer(packPath: string, options: EditorServerO
         await Promise.allSettled([...services.values()].map(item => item.service.close()))
         links.close()
         await Promise.allSettled(editorWork.keys())
-        await Promise.all([...previews.values()].map(p => p.close()))
       })()
       return closing
     },

@@ -33,7 +33,7 @@ const props = defineProps<{
   stale: boolean
   testing: boolean
 }>()
-const emit = defineEmits<{ run: [id?: string]; preview: []; changed: []; notice: [message: string] }>()
+const emit = defineEmits<{ run: [id?: string]; changed: []; notice: [message: string] }>()
 type Entry = TestBook['cases'][number]
 const lab = ref<InstanceType<typeof FrameLab>>(),
   debugging = ref(false),
@@ -326,7 +326,6 @@ defineExpose({
     if (lab.value) lab.value.maximized = false
   },
   temporaryInput: computed(() => debugging.value && !!lab.value?.dirty && !lab.value.caseDirty),
-  scenario: computed(() => (debugging.value ? undefined : source.value)),
 })
 </script>
 <template>
@@ -351,9 +350,6 @@ defineExpose({
       <button class="primary" :disabled="!source || testing" @click="emit('run', id)">运行当前</button>
       <button :disabled="testing" @click="emit('run')">运行全部</button>
       <button title="单独导出带断言的标准和旧版用例，以及验收清单" @click="work(deliver)">导出验收套件</button>
-      <button :disabled="!source" title="沿用当前起点和 NPC 计划，不执行步骤" @click="emit('preview')">
-        用此起点与计划试玩
-      </button>
       <small v-if="dirty">未保存</small>
     </div>
     <p v-if="error || book?.warning" role="alert">{{ error || book?.warning }}</p>

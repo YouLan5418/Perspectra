@@ -22,6 +22,7 @@ export type {
 import type { ModelConnection, InstanceModels, EmbeddingPreferences } from '../../host/src/model-connections.ts'
 export type ThinkingLevel = 'off' | 'low' | 'medium' | 'high'
 export interface CoreSnapshot {
+  editorLaunch?: string
   packs: { id: string; version: string; title: string; path: string; hash: string }[]
   instances: {
     storyError?: string

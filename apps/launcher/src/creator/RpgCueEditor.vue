@@ -177,7 +177,7 @@ watch(
           :disabled="(!cue.say?.trim() && !cue.skill) || !!warning"
           @click="emit('trial', selected)"
         >
-          试玩到这条演出
+          测试到这条演出
         </button>
         <button v-if="neighbor(-1) !== undefined" type="button" @click="move(-1)">在同一时机上移</button>
         <button v-if="neighbor(1) !== undefined" type="button" @click="move(1)">在同一时机下移</button>

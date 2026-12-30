@@ -79,11 +79,11 @@ function toggleParty(on: boolean) {
         </template>
         <div class="trial">
           <label
-            >试玩地点<select v-model="restPlace">
+            >测试地点<select v-model="restPlace">
               <option v-for="l in places" :value="l.id" :key="l.id">{{ l.name }}</option>
             </select></label
           >
-          <button :disabled="!restPlace" @click="emit('trial', { kind: 'rest', location: restPlace })">试玩休息</button>
+          <button :disabled="!restPlace" @click="emit('trial', { kind: 'rest', location: restPlace })">测试休息</button>
         </div>
         <div v-if="result?.kind === 'rest'" role="status">
           <b>{{ placeName(result.location) }} · {{ result.available ? '可以休息' : '没有休息操作' }}</b>
@@ -146,18 +146,18 @@ function toggleParty(on: boolean) {
         <p v-if="cfg.retreat === 'back'">撤退只移动参战者。要关闭战败返回，请先将撤退去向改为留在战场。</p>
         <div class="trial">
           <label
-            >试玩遭遇<select v-model="battlefield">
+            >测试遭遇<select v-model="battlefield">
               <option v-for="l in maps" :key="l.id" :value="l.id">{{ l.name }}</option>
             </select></label
           >
           <button :disabled="!battlefield" @click="emit('trial', { kind: 'defeat', location: battlefield })">
-            试玩战败返回
+            测试战败返回
           </button>
           <button :disabled="!battlefield" @click="emit('trial', { kind: 'retreat', location: battlefield })">
-            试玩撤退
+            测试撤退
           </button>
         </div>
-        <small v-if="battlefield">战败试玩让参战角色以低生命开局并防御，直到战斗结算。</small
+        <small v-if="battlefield">战败测试让参战角色以低生命开局并防御，直到战斗结算。</small
         ><small v-else>请先为一个有场景的地点配置遭遇敌人。</small>
         <div v-if="result?.kind === 'defeat' || result?.kind === 'retreat'" role="status">
           <b>{{ result.kind === 'defeat' ? '战败' : '撤退' }}后 · {{ placeName(result.destination) }}</b>
@@ -197,7 +197,7 @@ function toggleParty(on: boolean) {
         <p>同伴在自己的回合加入或离队。队长移动时，同地点的队员会随行。</p>
         <div class="trial">
           <label
-            >试玩成员<select v-model="member">
+            >测试成员<select v-model="member">
               <option v-for="c in members" :key="c.id" :value="c.id">{{ c.name }}</option>
             </select></label
           >
@@ -213,9 +213,9 @@ function toggleParty(on: boolean) {
           >
         </div>
         <button :disabled="!member || !from || !to" @click="emit('trial', { kind: 'party', member, from, to })">
-          试玩入队、随行与离队
+          测试入队、随行与离队
         </button>
-        <small v-if="!member || !to">队伍试玩需要队长之外的一名 RPG 角色，以及两个有场景的地点。</small>
+        <small v-if="!member || !to">队伍测试需要队长之外的一名 RPG 角色，以及两个有场景的地点。</small>
         <ol v-if="result?.kind === 'party'" role="status">
           <li>{{ actorName(result.member) }}已加入{{ actorName(result.leader) }}的队伍</li>
           <li>跟随队长到达{{ placeName(result.followed) }}</li>

@@ -69,6 +69,10 @@ const props = defineProps<{
   deliveries: RunDelivery[]
   allowMark: boolean
   cannotSwitch?: boolean | undefined
+  hideRoleBar?: boolean | undefined
+  hasCase?: boolean | undefined
+  caseDirty?: boolean | undefined
+  caseWarning?: boolean | undefined
 }>()
 const emit = defineEmits<{
   mark: [mark: Mark | Mark[]]
@@ -371,7 +375,6 @@ const verdicts = computed(() =>
     })
     .join(' · '),
 )
-const checkList = ref<HTMLDetailsElement>()
 const readerPanel = ref<HTMLElement>()
 
 // Native <details> can open below the fold while its summary remains
@@ -399,9 +402,9 @@ const subject = (check: RunCheck) => checkSubject(props.c, check, names.value)
 const comparison = (check: RunCheck) => checkSummary(props.c, check)
 function focusCheck(check: RunCheck) {
   const matches = book.value.evidence.get(check) ?? []
-  if (checkList.value) checkList.value.open = false
   if (matches.length) showVisit(matches[0]!)
   else focus(check.step)
+  activeTab.value = 'detail'
   if (readerPanel.value) readerPanel.value.scrollTop = 0
 }
 const display = (d: RunDisclosure) =>
@@ -464,19 +467,54 @@ const steps = computed(() => {
   return [...distinct.values()]
 })
 const active = computed(() => rows.value.findIndex(e => e.index === selected.value?.index))
-// Keep the native shortcut small on long recordings. The history pager
-// and previous/next commands still traverse the whole filtered sequence.
-const positions = computed(() => {
-  const from = Math.max(0, Math.min(rows.value.length - 192, active.value - 96))
-  return rows.value.slice(from, from + 192)
+const activeTab = ref<'detail' | 'knowledge' | 'checks' | 'case'>(!props.trace && props.hasCase ? 'case' : 'detail')
+const frameSub = ref<'changes' | 'events' | 'menus'>('changes')
+const decisionSub = ref<'receipt' | 'context' | 'tools'>('context')
+const hasChecksTab = computed(() => !!(checksByStep.value.length || diagnostics.value.length || unused.value.length))
+const hasKnowledgeTab = computed(
+  () => !!(step.value && props.c.knowledge.length && selected.value?.kind !== 'diagnostic'),
+)
+const failedCount = computed(() => checksByStep.value.filter(c => c.status === 'failed').length)
+const missingCount = computed(() => checksByStep.value.filter(c => c.status === 'insufficient').length)
+const kindFilters = [
+  { id: 'all', label: '全部', help: '显示全部执行记录与诊断。' },
+  { id: 'commit', label: '世界帧', help: '只看正式提交的世界帧，保留执行诊断。' },
+  { id: 'decision', label: '决策', help: '只看角色决策前后的请求与回执，保留执行诊断。' },
+  { id: 'tree', label: '分支', help: '只看角色行为树决策记录，保留执行诊断。' },
+  { id: 'round', label: '回合', help: '只看回合开始与结束边界，保留执行诊断。' },
+] as const
+function openTab(tab: 'detail' | 'knowledge' | 'checks' | 'case') {
+  activeTab.value = tab
+}
+watch(
+  [() => selected.value?.index, submitted, () => !!menus.value],
+  ([, isAfter, hasMenus]) => {
+    decisionSub.value = isAfter ? 'receipt' : 'context'
+    if (frameSub.value === 'menus' && !hasMenus) frameSub.value = 'changes'
+  },
+  { immediate: true },
+)
+watch(hasKnowledgeTab, ok => {
+  if (!ok && activeTab.value === 'knowledge') activeTab.value = 'detail'
 })
+watch(hasChecksTab, ok => {
+  if (!ok && activeTab.value === 'checks') activeTab.value = 'detail'
+})
+watch(
+  () => props.trace?.runId,
+  () => {
+    if (!props.trace && props.hasCase) activeTab.value = 'case'
+    else if (props.trace && activeTab.value === 'case') activeTab.value = 'detail'
+  },
+)
 function hold() {
   if (selected.value) cursor.value = selected.value.index
 }
-function seek(row: RunEntry | undefined) {
+function seek(row: RunEntry | undefined, keepTab = false) {
   if (!row) return
   if (readerPanel.value) readerPanel.value.scrollTop = 0
   cursor.value = row.index
+  if (!keepTab && activeTab.value !== 'detail') activeTab.value = 'detail'
   void nextTick(() => history.value?.reveal())
   const at = stepOf(row)
   if (withinStep.value) withinStep.value = at
@@ -500,12 +538,12 @@ function focus(ref: RunRef) {
   if (!target) return
   if (!visible) edge.value = 'all'
   if (steps.value.length > 1) withinStep.value = ref
-  seek(target)
+  seek(target, true)
 }
 function toggleStep() {
   const current = selected.value
   withinStep.value = withinStep.value ? undefined : step.value
-  seek(current ?? rows.value.at(-1))
+  seek(current ?? rows.value.at(-1), true)
 }
 function latest() {
   withinStep.value = undefined
@@ -527,7 +565,7 @@ function land(target: RunEntry) {
   if (step.value) emit('review', step.value)
   void nextTick(() => history.value?.reveal())
 }
-defineExpose({ focus, showVisit, land, readerPanel })
+defineExpose({ focus, showVisit, land, readerPanel, activeTab, openTab })
 const titles: Record<string, string> = {
   received: '收到信息',
   request: '请求内容',
@@ -551,7 +589,7 @@ const titles: Record<string, string> = {
 <template>
   <div class="timeline">
     <div
-      v-if="evaluation && role === 'test-author'"
+      v-if="evaluation && role === 'test-author' && (!hideRoleBar || evaluation.reason)"
       class="attribution"
       :class="{ outdated: evaluation.reason }"
       role="status"
@@ -563,10 +601,10 @@ const titles: Record<string, string> = {
       <strong v-if="evaluation.reason">{{ evaluation.reason }}</strong>
     </div>
     <p v-if="previousPack && trace" class="note version-note" role="status">
-      此记录来自旧版作品或未核对版本。仅按录制时的标识查看，不用目前的知识库判断投递。
+      此记录来自旧版作品或未核对版本，仅按录制时标识查看。
     </p>
-    <div class="rail route-bar">
-      <ScanEye aria-hidden="true" :size="16" class="eye" />
+    <div v-if="!hideRoleBar" class="rail route-bar">
+      <ScanEye aria-hidden="true" :size="15" class="eye" />
       <select
         :value="role"
         aria-label="观察视角"
@@ -582,7 +620,7 @@ const titles: Record<string, string> = {
         <option v-for="a in viewers" :key="a.id" :value="a.id">{{ actor(c, a.id) }} · 实际收到</option>
       </select>
       <template v-if="role === 'test-author' && trace">
-        <span>{{ trace.frames.length }} 帧 · {{ trace.decisions.length }} 次角色请求</span>
+        <span class="trace-stat">{{ trace.frames.length }} 帧 · {{ trace.decisions.length }} 请求</span>
         <span
           class="outcome"
           v-if="routeReport"
@@ -606,17 +644,19 @@ const titles: Record<string, string> = {
       角色「{{ reserved.name }}」使用了作者视角的保留标识 test-author，无法单独查看其收件记录。
     </p>
     <section v-if="role === 'test-author' && unused.length" aria-label="未使用的桩回复" class="unused">
-      <b>有 {{ unused.length }} 条桩回复未使用</b> · 回看对应步骤，核对角色实际收到的请求次数和窗口。
-      <div v-for="({ step: atStep, at }, i) in unused" :key="i">
-        <button
-          type="button"
-          :disabled="!steps.some(s => sameStep(atStep, s))"
-          data-help="回看这一步的真实记录，核对该角色实际出现的请求窗口。"
-          @click="focus(atStep)"
-        >
-          回看 {{ atStep.branch === 'main' ? '主线' : atStep.branch }} · {{ atStep.stepId }}
-        </button>
-        {{ actor(c, at.actorId) }} · {{ point(at) }}
+      <div class="unused-head">
+        <b>{{ unused.length }} 条桩回复未使用</b>
+        <span v-for="({ step: atStep, at }, i) in unused" :key="i" class="unused-item">
+          <button
+            type="button"
+            :disabled="!steps.some(s => sameStep(atStep, s))"
+            data-help="回看这一步的真实记录，核对该角色实际出现的请求窗口。"
+            @click="focus(atStep)"
+          >
+            {{ atStep.branch === 'main' ? '主线' : atStep.branch }} · {{ atStep.stepId }}
+          </button>
+          <span>{{ actor(c, at.actorId) }} · {{ point(at) }}</span>
+        </span>
       </div>
     </section>
     <div
@@ -629,550 +669,924 @@ const titles: Record<string, string> = {
       "
       class="review-counts"
     >
-      <ListChecks aria-hidden="true" :size="16" />
-      <span>{{ verdicts }}</span>
+      <ListChecks aria-hidden="true" :size="15" />
+      <span class="verdicts-text">{{ verdicts }}</span>
       <button v-if="firstFailure" @click="focusCheck(firstFailure)">
         {{ firstFailure.status === 'failed' ? '定位首个失败' : '定位缺失证据' }} · {{ firstFailure.step.stepId }}
       </button>
-      <small v-if="firstFailure">{{ issueSummary(c, firstFailure, checksByStep) }}</small>
+      <span v-if="firstFailure" class="issue-inline" :title="issueSummary(c, firstFailure, checksByStep)">{{
+        issueSummary(c, firstFailure, checksByStep)
+      }}</span>
     </div>
+
     <template v-if="role !== 'test-author'">
-      <div class="inbox-filters" role="group" aria-label="定位实际投递">
-        <select
-          v-model="inboxStep"
-          aria-label="收件步骤"
-          data-help="只列出这名角色有收件记录的步骤。选择后可按来源核对。"
-        >
-          <option value="">全部收件步骤</option>
-          <option v-for="[key, at] in sentSteps" :key="key" :value="key">
-            {{ at.stepId }} · {{ at.branch === 'main' ? '主线' : at.branch }}
-          </option>
-        </select>
-        <select
-          v-model="inboxSource"
-          aria-label="收件来源"
-          data-help="查看本次筛选内的实际请求、观察、消息或工具结果。没有请求时无法判断某条线索是否进入了请求。"
-        >
-          <option value="">全部来源 · {{ inScope.length }}</option>
-          <option v-for="(label, source) in sources" :key="source" :value="source">
-            {{ label }} · {{ bySource.get(source) ?? 0 }}
-          </option>
-        </select>
-        <button
-          type="button"
-          class="keep-filters"
-          aria-label="跨角色保留筛选"
-          :aria-pressed="keepFilters"
-          @click="keepFilters = !keepFilters"
-          data-help="切换角色时保留收件来源，并尽量定位到同一步。原文关键词会清空。"
-        >
-          {{ keepFilters ? '✓ ' : '' }}跨角色保留筛选
-        </button>
-        <span role="status">显示 {{ inbox.length }} 条 · 模型请求 {{ bySource.get('request') ?? 0 }} 条</span>
-      </div>
-      <div ref="inboxPanel" class="reader">
-        <h4>{{ actor(c, role) }} 的收件记录</h4>
-        <p v-if="lostStep" role="status">当前角色在原步骤没有收件记录，已显示全部收件步骤。</p>
-        <p>只显示实际采集到的内容。授权观察、消息与请求分别核对。玩家界面记录取自 Host 显示投影。</p>
-        <input placeholder="输入要检查的原文片段" aria-label="收件断言片段" v-model="needle" />
-        <small v-if="needle.trim()" class="highlight-note"
-          >高亮仅定位每段首处匹配。收件断言只核对字符串内容，忽略外层字段名和排版。请求断言还核对消息原文、观察、工具与响应定义，包括参数名。复制
-          JSON 片段请用「消息原文」。</small
-        >
-        <p v-if="!inbox.length && inboxSource === 'request'">
-          当前范围内没有记录到模型请求，无法据此断言角色收到了线索或没有收到线索。
-        </p>
-        <p v-else-if="!inbox.length">暂无送达证据，无法据此判定角色不知道。</p>
-        <article
-          v-for="({ d, details, actions }, i) in inbox"
-          :key="role + '/' + inboxStep + '/' + inboxSource + '/' + i"
-          :data-source="d.source"
-          :data-step="keyOf(d.step)"
-          :data-seq="d.asOfWorldSeq"
-        >
-          <h4>{{ d.step.stepId }} · {{ sources[d.source] }} · 序号 {{ d.asOfWorldSeq }}</h4>
-          <small v-if="d.at">{{ point(d.at) }}</small>
-          <div v-if="actions?.length" class="sent-actions" role="group" aria-label="当时的可选操作">
-            <b>当时的可选操作</b><span v-for="(text, j) in actions" :key="j">{{ text }}</span>
+      <div class="workspace-split" :class="{ 'single-pane': !hasCase }">
+        <div class="primary-pane">
+          <div class="inbox-filters" role="group" aria-label="定位实际投递">
+            <strong class="inbox-title">{{ actor(c, role) }} 的收件记录</strong>
+            <select
+              v-model="inboxStep"
+              aria-label="收件步骤"
+              data-help="只列出这名角色有收件记录的步骤。选择后可按来源核对。"
+            >
+              <option value="">全部步骤</option>
+              <option v-for="[key, at] in sentSteps" :key="key" :value="key">
+                {{ at.stepId }} · {{ at.branch === 'main' ? '主线' : at.branch }}
+              </option>
+            </select>
+            <select
+              v-model="inboxSource"
+              aria-label="收件来源"
+              data-help="查看本次筛选内的实际请求、观察、消息或工具结果。没有请求时无法判断某条线索是否进入了请求。"
+            >
+              <option value="">全部来源 · {{ inScope.length }}</option>
+              <option v-for="(label, source) in sources" :key="source" :value="source">
+                {{ label }} · {{ bySource.get(source) ?? 0 }}
+              </option>
+            </select>
+            <button
+              type="button"
+              class="keep-filters"
+              aria-label="跨角色保留筛选"
+              :aria-pressed="keepFilters"
+              @click="keepFilters = !keepFilters"
+              data-help="切换角色时保留收件来源，并尽量定位到同一步。原文关键词会清空。"
+            >
+              {{ keepFilters ? '✓ ' : '' }}保留筛选
+            </button>
+            <input
+              class="inbox-needle"
+              placeholder="筛选或断言原文片段…"
+              aria-label="收件断言片段"
+              data-help="高亮定位每段首处匹配。收件断言只核对字符串内容；请求断言还核对消息原文、观察、工具与响应定义。复制 JSON 请用「消息原文」。"
+              v-model="needle"
+            />
+            <span class="inbox-stat" role="status"
+              >{{ inbox.length }} 条 · 请求 {{ bySource.get('request') ?? 0 }}</span
+            >
           </div>
-          <FrameRequestBody v-if="d.source === 'request'" :evidence="d.evidence" :needle="needle" />
-          <FrameExcerpt
-            v-else
-            :text="display(d.evidence)"
-            :needle="d.evidence.availability === 'captured' ? needle : ''"
-          />
-          <details v-if="details" :open="!!needle.trim() && details.includes(needle.trim())">
-            <summary>实际工具参数与反思输入</summary>
-            <FrameExcerpt :text="details" :needle="needle" />
-          </details>
-          <div class="rail" v-if="allowMark && d.evidence.availability === 'captured' && disambiguate(d)">
-            <button :disabled="!needle.trim()" @click="received(d, true)">断言包含</button>
-            <button :disabled="!needle.trim()" @click="received(d, false)">断言不包含</button>
+          <div ref="inboxPanel" class="reader inbox-reader">
+            <p v-if="lostStep" role="status" class="inline-notice">
+              当前角色在原步骤没有收件记录，已显示全部收件步骤。
+            </p>
+            <p v-if="!inbox.length && inboxSource === 'request'" class="empty-msg">
+              当前范围内没有记录到模型请求，无法据此断言角色收到了线索或没有收到线索。
+            </p>
+            <p v-else-if="!inbox.length" class="empty-msg">暂无送达证据，无法据此判定角色不知道。</p>
+            <article
+              v-for="({ d, details, actions }, i) in inbox"
+              :key="role + '/' + inboxStep + '/' + inboxSource + '/' + i"
+              :data-source="d.source"
+              :data-step="keyOf(d.step)"
+              :data-seq="d.asOfWorldSeq"
+              class="inbox-card"
+            >
+              <div class="inbox-card-head">
+                <h4>{{ d.step.stepId }} · {{ sources[d.source] }} · #{{ d.asOfWorldSeq }}</h4>
+                <span v-if="d.at" class="muted-meta">{{ point(d.at) }}</span>
+                <div
+                  class="rail card-marks"
+                  v-if="allowMark && d.evidence.availability === 'captured' && disambiguate(d)"
+                >
+                  <button
+                    :disabled="!needle.trim()"
+                    data-help="断言此条收件或请求包含上方输入的片段。"
+                    @click="received(d, true)"
+                  >
+                    断言包含
+                  </button>
+                  <button
+                    :disabled="!needle.trim()"
+                    data-help="断言此条收件或请求不包含上方输入的片段。"
+                    @click="received(d, false)"
+                  >
+                    断言不包含
+                  </button>
+                </div>
+              </div>
+              <div v-if="actions?.length" class="sent-actions" role="group" aria-label="当时的可选操作">
+                <b>当时的可选操作</b><span v-for="(text, j) in actions" :key="j">{{ text }}</span>
+              </div>
+              <FrameRequestBody v-if="d.source === 'request'" :evidence="d.evidence" :needle="needle" />
+              <FrameExcerpt
+                v-else
+                :text="display(d.evidence)"
+                :needle="d.evidence.availability === 'captured' ? needle : ''"
+              />
+              <details v-if="details" :open="!!needle.trim() && details.includes(needle.trim())">
+                <summary>实际工具参数与反思输入</summary>
+                <FrameExcerpt :text="details" :needle="needle" />
+              </details>
+            </article>
           </div>
-        </article>
+          <div v-if="$slots.dock" class="dock-slot">
+            <slot name="dock" />
+          </div>
+        </div>
+        <aside v-if="hasCase" class="inspector-pane" aria-label="用例检查器">
+          <div class="inspector-tabs" role="tablist">
+            <button type="button" role="tab" aria-selected="true" class="tab-btn active">
+              用例
+              <i v-if="caseWarning" class="dot warn" aria-label="绑定待核对"></i>
+              <i v-else-if="caseDirty" class="dot dirty" aria-label="未保存"></i>
+            </button>
+          </div>
+          <div class="reader inspector-body">
+            <slot name="case" />
+          </div>
+        </aside>
       </div>
     </template>
-    <template v-else-if="trace">
-      <div class="navigation">
-        <div class="rail steps">
-          <select
-            v-if="steps.length"
-            aria-label="回看步骤"
-            :value="step ? keyOf(step) : ''"
-            data-help="跳到该步并限制在本步回看。切换只读证据不会改变实例。"
-            @change="goTo(textValue($event))"
-          >
-            <option value="" disabled>回看步骤</option>
-            <option v-for="(at, i) in steps" :key="keyOf(at)" :value="keyOf(at)">
-              {{ i + 1 }} · {{ at.stepId }}{{ at.branch === 'main' ? '' : ' · ' + at.branch }}
-            </option>
-          </select>
-          <select aria-label="回看粒度" v-model="edge" data-help="按记录种类筛选，保留执行诊断。">
-            <option value="all">全部记录</option>
-            <option value="commit">只看世界帧</option>
-            <option value="decision">只看角色决策</option>
-            <option value="tree">只看角色行为树</option>
-            <option value="round">只看回合边界</option>
-          </select>
-          <button
-            v-if="steps.length > 1"
-            class="step-scope"
-            :aria-pressed="!!withinStep"
-            :disabled="!step"
-            @click="toggleStep"
-            data-help="限制在同一步内，方向键和跳转只经过这一步。再按一次解除。"
-          >
-            仅看本步
-          </button>
-          <button
-            v-if="withinStep && rows.length"
-            class="step-end"
-            :disabled="active === rows.length - 1"
-            @click="seek(rows.at(-1))"
-            data-help="保留当前步骤和筛选，跳到本步最后一条匹配记录。"
-          >
-            本步末条
-          </button>
-        </div>
-        <div class="rail browse" v-if="rows.length">
-          <button
-            :disabled="active <= 0"
-            aria-label="上一条记录"
-            data-help="查看上一条符合筛选的记录。不会倒退运行。"
-            @click="seek(rows[active - 1])"
-          >
-            <ChevronLeft aria-hidden="true" :size="17" />
-          </button>
-          <select
-            class="position"
-            aria-label="回看位置"
-            :value="selected?.index"
-            @change="seek(rows.find(row => row.index === Number(textValue($event))))"
-          >
-            <option v-for="e in positions" :key="e.index" :value="e.index">
-              {{ e.index }} · {{ stepOf(e)?.stepId }} · {{ rowTitle(e, c) }}
-            </option>
-          </select>
-          <button
-            :disabled="active >= rows.length - 1"
-            aria-label="下一条记录"
-            data-help="查看下一条符合筛选的记录。不会推进运行。"
-            @click="seek(rows[active + 1])"
-          >
-            <ChevronRight aria-hidden="true" :size="17" />
-          </button>
-        </div>
-        <p v-else-if="withinStep">本步没有这种记录。</p>
-        <button v-if="!rows.length && trace.entries.length" aria-label="回到最新记录" @click="latest">
-          清除筛选并跟随
-        </button>
-      </div>
-      <div v-if="trace.fromSnapshot" class="snapshot">
-        从快照 {{ trace.fromSnapshot.id }} 恢复 · 初始事件序号 {{ trace.base.headSeq }} · 只显示本次实例记录
-      </div>
-      <div class="columns" :class="{ split: !!rows.length }">
-        <FrameHistory
-          v-if="rows.length"
-          ref="history"
-          :records="book.records"
-          :key="trace.runId"
-          :active="active"
-          :live="live"
-          :pinned="pinned || edge !== 'all'"
-          :rows="rows"
-          :c="c"
-          :activity-names="names"
-          @seek="seek"
-          @hold="hold"
-          @latest="latest"
-        />
-        <div ref="readerPanel" class="reader" tabindex="0" aria-label="记录详情" @click="revealDetail">
-          <div v-if="selected" class="lead">
-            <div class="record-id">
-              记录 #{{ selected.index }}
-              <span v-if="step">· {{ step.stepId }} · {{ step.branch === 'main' ? '主线' : step.branch }}</span>
-            </div>
-            <h3>{{ rowTitle(selected, c) }}</h3>
-            <div v-if="row?.links.length" role="group" aria-label="关联决策" class="related">
-              <button
-                v-for="link in row.links"
-                :key="link.entry.index + '-' + link.call.index"
-                @click="showVisit(link.entry)"
-                data-help="这次工具调用明确引用了该帧。点击回看工具结果和回填次序。"
+
+    <template v-else>
+      <div class="workspace-split" :class="{ 'single-pane': !trace && !hasCase }">
+        <div class="primary-pane">
+          <div v-if="trace?.fromSnapshot" class="snapshot">
+            快照 {{ trace.fromSnapshot.id }} · 起点事件 #{{ trace.base.headSeq }}
+          </div>
+          <div class="tree-stage">
+            <template v-if="trace">
+              <FrameHistory
+                v-if="rows.length"
+                ref="history"
+                :records="book.records"
+                :key="trace.runId"
+                :active="active"
+                :live="live"
+                :pinned="pinned || edge !== 'all'"
+                :rows="rows"
+                :c="c"
+                :activity-names="names"
+                @seek="entry => seek(entry)"
+                @hold="hold"
+                @latest="latest"
               >
-                #{{ link.entry.index }} {{ actor(c, link.entry.at.actorId) }} · {{ toolName(link.call.name) }} · 调用
-                {{ link.call.index }} ↗
-              </button>
-            </div>
-            <div class="related" v-if="selected.kind === 'decision'">
-              <button
-                v-if="submitted && row?.before"
-                @click="showVisit(row.before)"
-                data-help="查看本次决策前角色实际收到的请求和候选。"
-              >
-                回看决策前 #{{ row.before.index }}
-              </button>
-              <button
-                v-if="!submitted && row?.after"
-                @click="showVisit(row.after)"
-                data-help="跳到这次决策结束时的回复和工具结果。"
-              >
-                查看决策后 #{{ row.after.index }}
-              </button>
+                <template #filters>
+                  <select
+                    v-if="steps.length"
+                    class="step-select"
+                    aria-label="回看步骤"
+                    :value="step ? keyOf(step) : ''"
+                    data-help="跳到该步并限制在本步回看，不改变实例。"
+                    @change="goTo(textValue($event))"
+                  >
+                    <option value="" disabled>回看步骤</option>
+                    <option v-for="(at, i) in steps" :key="keyOf(at)" :value="keyOf(at)">
+                      {{ i + 1 }} · {{ at.stepId }}{{ at.branch === 'main' ? '' : ' · ' + at.branch }}
+                    </option>
+                  </select>
+                  <div class="kind-chips" role="group" aria-label="回看粒度">
+                    <button
+                      v-for="item in kindFilters"
+                      :key="item.id"
+                      type="button"
+                      class="chip-btn"
+                      :aria-pressed="edge === item.id"
+                      :data-help="item.help"
+                      @click="edge = item.id"
+                    >
+                      {{ item.label }}
+                    </button>
+                  </div>
+                  <button
+                    v-if="steps.length > 1"
+                    type="button"
+                    class="chip-btn step-scope"
+                    :aria-pressed="!!withinStep"
+                    :disabled="!step"
+                    @click="toggleStep"
+                    data-help="仅显示当前步骤内的记录，再按一次解除。"
+                  >
+                    仅看本步
+                  </button>
+                  <button
+                    v-if="withinStep && rows.length"
+                    type="button"
+                    class="chip-btn"
+                    :disabled="active === rows.length - 1"
+                    @click="seek(rows.at(-1))"
+                    data-help="跳到本步最后一条匹配记录。"
+                  >
+                    本步末条
+                  </button>
+                  <div class="nav-arrows">
+                    <button
+                      type="button"
+                      class="icon-btn"
+                      :disabled="active <= 0"
+                      aria-label="上一条记录"
+                      data-help="上一条匹配记录（不倒退运行）。"
+                      @click="seek(rows[active - 1])"
+                    >
+                      <ChevronLeft aria-hidden="true" :size="14" />
+                    </button>
+                    <button
+                      type="button"
+                      class="icon-btn"
+                      :disabled="active >= rows.length - 1"
+                      aria-label="下一条记录"
+                      data-help="下一条匹配记录（不推进运行）。"
+                      @click="seek(rows[active + 1])"
+                    >
+                      <ChevronRight aria-hidden="true" :size="14" />
+                    </button>
+                  </div>
+                </template>
+              </FrameHistory>
+              <div v-else class="empty-filter">
+                <div class="empty-filter-bar">
+                  <select
+                    v-if="steps.length"
+                    class="step-select"
+                    aria-label="回看步骤"
+                    :value="step ? keyOf(step) : ''"
+                    @change="goTo(textValue($event))"
+                  >
+                    <option value="" disabled>回看步骤</option>
+                    <option v-for="(at, i) in steps" :key="keyOf(at)" :value="keyOf(at)">
+                      {{ i + 1 }} · {{ at.stepId }}{{ at.branch === 'main' ? '' : ' · ' + at.branch }}
+                    </option>
+                  </select>
+                  <div class="kind-chips" role="group" aria-label="回看粒度">
+                    <button
+                      v-for="item in kindFilters"
+                      :key="item.id"
+                      type="button"
+                      class="chip-btn"
+                      :aria-pressed="edge === item.id"
+                      @click="edge = item.id"
+                    >
+                      {{ item.label }}
+                    </button>
+                  </div>
+                </div>
+                <div class="empty-state-box">
+                  <p>{{ withinStep ? '本步没有匹配当前筛选的记录。' : '当前还没有执行记录。' }}</p>
+                  <button v-if="trace.entries.length" type="button" aria-label="回到最新记录" @click="latest">
+                    清除筛选并跟随
+                  </button>
+                </div>
+              </div>
+            </template>
+            <div v-else class="empty-stage">
+              <slot name="empty">
+                <p class="empty-msg">创建录制实例或打开已有用例，选择回放。世界帧按事务边界记录。</p>
+              </slot>
             </div>
           </div>
-          <FrameCheckLinks
-            v-if="row?.checks.length"
-            :key="row.entry.index"
-            :row="row"
-            :c="c"
-            :activity-names="names"
-            :titles="titles"
-            :evidence="book.evidence"
-            @seek="showVisit"
-          />
-          <section v-if="submitted && windowData" class="receipt" aria-label="本次决策回执">
-            <h4>{{ actor(c, windowData.prepared.at.actorId) }} · 桩回复与正式回填</h4>
-            <p v-if="!windowData.calls.length">
-              本次没有工具调用 · {{ decisionStatus[windowData.status] }}（{{ windowData.status }}）
-            </p>
-            <article v-for="call in windowData.calls" :key="call.index">
-              <strong>#{{ call.index }} {{ toolName(call.name) }}</strong> · {{ callStatus[call.status] }}（{{
-                call.status
-              }}） {{ call.reason }}
-              <p
-                v-if="
-                  call.status === 'cancelled' &&
-                  call.returnedOrder === undefined &&
-                  call.reason !== 'response_format_error'
-                "
+          <div v-if="$slots.dock" class="dock-slot">
+            <slot name="dock" />
+          </div>
+        </div>
+
+        <aside v-if="trace || hasCase" class="inspector-pane" aria-label="检查器">
+          <div class="inspector-tabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              class="tab-btn"
+              :class="{ active: activeTab === 'detail' }"
+              :aria-selected="activeTab === 'detail'"
+              @click="activeTab = 'detail'"
+            >
+              详情
+            </button>
+            <button
+              v-if="hasKnowledgeTab"
+              type="button"
+              role="tab"
+              class="tab-btn"
+              :class="{ active: activeTab === 'knowledge' }"
+              :aria-selected="activeTab === 'knowledge'"
+              data-help="核对本步普通角色请求中知识条目的实际投递并加入断言。"
+              @click="activeTab = 'knowledge'"
+            >
+              知识投递
+            </button>
+            <button
+              v-if="hasChecksTab"
+              type="button"
+              role="tab"
+              class="tab-btn"
+              :class="{ active: activeTab === 'checks' }"
+              :aria-selected="activeTab === 'checks'"
+              data-help="查看整条路径的全部断言结果与轨迹诊断。"
+              @click="activeTab = 'checks'"
+            >
+              断言
+              <span
+                class="tab-badge"
+                :class="failedCount ? 'bad' : missingCount || diagnostics.length ? 'warn' : 'ok'"
+                >{{ failedCount ? failedCount + ' 失败' : checksByStep.length || diagnostics.length }}</span
               >
-                本次没有收到完整回执。请核对已提交的世界帧，已生效的变化会保留。
-              </p>
-              <p>
-                {{ call.frames.length ? '关联帧 ' + call.frames.join('、') : '没有关联到权威帧' }} · 回填顺序
-                {{ call.returnedOrder ?? '未回填' }}
-              </p>
-              <details>
-                <summary>回执原文</summary>
-                <pre>{{ display(call.result) }}</pre>
-              </details>
-              <button v-for="at in call.frames" :key="at" @click="reveal(at)" data-help="只回看此调用关联的真实提交。">
-                查看世界帧 {{ at }}
-              </button>
-              <button
-                v-if="allowMark && call.status !== 'pending'"
-                @click="
-                  add({
-                    kind: 'call',
-                    subject: { at: windowData.prepared.at, call: call.index },
-                    status: call.status,
-                  })
-                "
-              >
-                断言调用结果
-              </button>
-            </article>
-            <details>
-              <summary>桩回复原文</summary>
-              <pre>{{ display(windowData.reply) }}</pre>
-            </details>
-          </section>
-          <FrameKnowledge
-            :key="JSON.stringify([trace.runId, trace.route])"
-            v-if="step && c.knowledge.length && selected?.kind !== 'diagnostic'"
-            :step="step"
-            :c="c"
-            :decisions="trace.decisions"
-            :deliveries="trace.deliveries"
-            :entries="visits"
-            :checks="checksByStep"
-            @visit="showVisit"
-            :allow-mark="allowMark"
-            @mark="items => emit('mark', items)"
-          />
-          <p v-if="!selected">
-            {{
-              trace.entries.length
-                ? '这个分类还没有记录，请切换回看粒度。'
-                : '等待本次运行。提交动作后，推进并选择这里的真实记录。'
-            }}
-          </p>
-          <template v-else>
-            <div class="rail">
-              <button
-                v-if="allowMark && boundary && step"
-                data-help="回放必须到达此位置。需要验证结果时还要添加相应断言。"
-                @click="emit('mark', { step, stop: boundary })"
-              >
-                设为必达停点
-              </button>
-              <button v-if="allowMark && step" @click="emit('inspect', step)">对应步骤</button>
-              <small v-if="editingStep && step && !sameStep(editingStep, step)"
-                >左侧正在编辑 {{ editingStep.stepId }} · 此处证据来自 {{ step.stepId }}。<template v-if="allowMark"
-                  >点「对应步骤」切到该步。</template
-                ></small
-              >
-            </div>
-            <p v-if="selected.kind === 'tree'">
-              <span class="code-ref">branch={{ selected.branch }} · {{ selected.outcome }}</span>
-              {{
-                selected.outcome === 'abstain' || selected.outcome === 'model' ? '后备前的分支数' : '原文序号从 0 开始'
-              }}
-              · {{ selected.reason }} · 行为树采用角色本次可见的候选，实际变化请核对世界帧。
-              <small v-if="selected.outcome === 'accepted' || selected.outcome === 'rejected'"
-                >树已选择本次动作。持续命中会占用这类决策机会。请在本步核对实际请求，未发起请求时无法验证投递。</small
-              >
-              <strong v-if="repeatedVisits">本步这名角色的同一分支和结果共记录 {{ repeatedVisits }} 次。</strong>
-              <small v-if="repeatedVisits"
-                >事件点名唤醒和状态变化可以分别触发行动。轨迹未标明每次机会的来源。请逐次查看裁定，重复写入同一个值时可能看不到新的状态变化。</small
-              >
-              <button
-                v-if="allowMark"
-                data-help="记录本步角色、分支、结果和总次数。要查世界变化，请另加状态或事件断言。"
-                @click="add(treeCheck(selected, visits))"
-              >
-                加入本步行为树断言
-              </button>
-              <small v-else>回合结束后从实测生成用例，可录下该角色、分支和结果。</small>
-            </p>
-            <p v-if="diagnostic" role="alert">{{ describe(diagnostic) }}</p>
-            <template v-if="frame">
-              <p class="commit">
-                <strong v-if="boundary?.unit === 'frame'">本步第 {{ boundary.ordinal }} 帧 · </strong>权威提交 · 事件
-                {{ frame.baseHeadSeq + 1 }} 至 {{ frame.headSeq }}
-                <span v-if="frame.logicalTimeBefore !== undefined && frame.logicalTimeAfter !== undefined">
-                  · 逻辑时间 {{ frame.logicalTimeBefore }} → {{ frame.logicalTimeAfter }}</span
-                >
-              </p>
-              <article v-for="r in resolutions" :key="r.eventSeq">
-                <strong>{{ verdict(r) }} {{ r.code }}</strong>
-                <button v-if="allowMark" @click="rule(r)">添加裁定断言</button>
-              </article>
-              <p class="activity-note" v-for="(line, j) in activities" :key="'phase-' + j">{{ line }}</p>
-              <details v-if="menus" class="projected-menus" aria-label="这次提交前后的玩家菜单">
-                <summary data-help="只读，按世界序号查看玩家实际收到的全部可选操作，含移动和暂停。">
-                  玩家菜单
-                  <span v-for="m in menus" :key="m.label">
-                    · {{ m.label }} {{ m.actions ? m.actions.length + ' 项' : '无记录' }}</span
+            </button>
+            <button
+              v-if="hasCase"
+              type="button"
+              role="tab"
+              class="tab-btn"
+              :class="{ active: activeTab === 'case' }"
+              :aria-selected="activeTab === 'case'"
+              data-help="编辑当前标准用例的步骤、回放路径与断言。"
+              @click="activeTab = 'case'"
+            >
+              用例
+              <i v-if="caseWarning" class="dot warn" aria-label="绑定待核对"></i>
+              <i v-else-if="caseDirty" class="dot dirty" aria-label="未保存"></i>
+            </button>
+          </div>
+
+          <div ref="readerPanel" class="reader inspector-body" tabindex="0" aria-label="记录详情" @click="revealDetail">
+            <div v-show="activeTab === 'detail'" class="tab-panel">
+              <template v-if="selected">
+                <div class="lead">
+                  <div class="lead-meta">
+                    <span class="record-id">
+                      #{{ selected.index }}
+                      <template v-if="step"
+                        >· {{ step.stepId }} · {{ step.branch === 'main' ? '主线' : step.branch }}</template
+                      >
+                    </span>
+                    <div class="lead-tools">
+                      <button
+                        v-if="allowMark && boundary && step"
+                        type="button"
+                        class="mini-btn"
+                        data-help="回放必须到达此位置；验证具体结果仍需添加断言。"
+                        @click="emit('mark', { step, stop: boundary })"
+                      >
+                        必达停点
+                      </button>
+                      <button
+                        v-if="allowMark && step"
+                        type="button"
+                        class="mini-btn"
+                        :class="{ 'sync-hint': editingStep && !sameStep(editingStep, step) }"
+                        :data-help="
+                          editingStep && !sameStep(editingStep, step)
+                            ? '当前用例正在编辑 ' +
+                              editingStep.stepId +
+                              '，点击切到此证据对应的步骤 ' +
+                              step.stepId +
+                              '。'
+                            : '在用例面板定位到当前证据对应的步骤。'
+                        "
+                        @click="emit('inspect', step)"
+                      >
+                        对应步骤
+                      </button>
+                    </div>
+                  </div>
+                  <h3>{{ rowTitle(selected, c) }}</h3>
+                  <div
+                    v-if="row?.links.length || (selected.kind === 'decision' && (row?.before || row?.after))"
+                    class="related"
                   >
-                </summary>
-                <div class="menu-pair">
-                  <section v-for="m in menus" :key="m.label" :aria-label="m.label + '玩家菜单'">
-                    <strong>{{ m.label }} · 序号 {{ m.seq }}</strong>
-                    <ol v-if="m.actions?.length">
-                      <li v-for="(text, j) in m.actions" :key="j">{{ text }}</li>
-                    </ol>
-                    <small v-else>{{ m.actions ? '当时没有可选操作' : '没有对应的玩家菜单记录' }}</small>
-                  </section>
+                    <template v-if="row?.links.length">
+                      <button
+                        v-for="link in row.links"
+                        :key="link.entry.index + '-' + link.call.index"
+                        class="mini-btn"
+                        @click="showVisit(link.entry)"
+                        data-help="这次工具调用明确引用了该帧，点击回看工具结果和回填次序。"
+                      >
+                        #{{ link.entry.index }} {{ actor(c, link.entry.at.actorId) }} ·
+                        {{ toolName(link.call.name) }} #{{ link.call.index }} ↗
+                      </button>
+                    </template>
+                    <template v-if="selected.kind === 'decision'">
+                      <button
+                        v-if="submitted && row?.before"
+                        class="mini-btn"
+                        @click="showVisit(row.before)"
+                        data-help="查看本次决策前角色实际收到的请求和候选。"
+                      >
+                        决策前 #{{ row.before.index }}
+                      </button>
+                      <button
+                        v-if="!submitted && row?.after"
+                        class="mini-btn"
+                        @click="showVisit(row.after)"
+                        data-help="跳到这次决策结束时的回复和工具结果。"
+                      >
+                        决策后 #{{ row.after.index }}
+                      </button>
+                    </template>
+                  </div>
                 </div>
-                <small>含移动等全部操作。菜单按投递顺序展示，选中哪一项请核对本帧裁定。</small>
-              </details>
-              <p class="event-text" v-for="(line, i) in recorded" :key="i">
-                <MessagesSquare aria-hidden="true" :size="14" /> {{ line }}
+
+                <FrameCheckLinks
+                  v-if="row?.checks.length"
+                  :key="row.entry.index"
+                  :row="row"
+                  :c="c"
+                  :activity-names="names"
+                  :titles="titles"
+                  :evidence="book.evidence"
+                  @seek="showVisit"
+                />
+
+                <p v-if="diagnostic" role="alert">{{ describe(diagnostic) }}</p>
+
+                <!-- 世界帧（commit）子分页 -->
+                <template v-if="frame">
+                  <div class="commit-strip">
+                    <strong v-if="boundary?.unit === 'frame'">本步第 {{ boundary.ordinal }} 帧 · </strong>
+                    事件 #{{ frame.baseHeadSeq + 1 }}–{{ frame.headSeq }}
+                    <span v-if="frame.logicalTimeBefore !== undefined && frame.logicalTimeAfter !== undefined">
+                      · T {{ frame.logicalTimeBefore }} → {{ frame.logicalTimeAfter }}
+                    </span>
+                  </div>
+                  <div class="sub-tabs" role="tablist">
+                    <button
+                      type="button"
+                      role="tab"
+                      :aria-selected="frameSub === 'changes'"
+                      @click="frameSub = 'changes'"
+                    >
+                      变更与裁定 ({{ frame.changes.length + resolutions.length }})
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      :aria-selected="frameSub === 'events'"
+                      @click="frameSub = 'events'"
+                    >
+                      事件流 ({{ frame.events.length }})
+                    </button>
+                    <button
+                      v-if="menus"
+                      type="button"
+                      role="tab"
+                      :aria-selected="frameSub === 'menus'"
+                      @click="frameSub = 'menus'"
+                    >
+                      玩家菜单
+                    </button>
+                  </div>
+
+                  <div v-show="frameSub === 'changes'" class="sub-panel">
+                    <div v-if="resolutions.length" class="section-block">
+                      <div class="kv-row" v-for="r in resolutions" :key="r.eventSeq">
+                        <span class="kv-main">
+                          <b>{{ verdict(r) }}</b>
+                          <code v-if="r.code">{{ r.code }}</code>
+                        </span>
+                        <button v-if="allowMark" class="ghost-mark" @click="rule(r)">+ 断言</button>
+                      </div>
+                    </div>
+                    <p class="activity-note" v-for="(line, j) in activities" :key="'phase-' + j">{{ line }}</p>
+                    <p class="event-text" v-for="(line, i) in recorded" :key="i">
+                      <MessagesSquare aria-hidden="true" :size="13" /> {{ line }}
+                    </p>
+                    <div class="section-block">
+                      <h4 class="sub-heading">
+                        {{ frame.changes.length ? '状态变化' : '状态字段' }} · {{ frame.changes.length }}
+                      </h4>
+                      <div class="kv-row" v-for="(v, i) in frame.changes" :key="i">
+                        <span class="kv-main">
+                          <span class="kv-key">{{ stateName(c, v.ref, names) }}</span>
+                          <span class="kv-val">{{ brief(v.before) }} → {{ brief(v.after) }}</span>
+                        </span>
+                        <button
+                          v-if="allowMark && v.after.availability === 'captured' && boundary"
+                          class="ghost-mark"
+                          data-help="断言此世界帧时刻的该状态真值。"
+                          @click="add({ kind: 'state', ref: v.ref, at: boundary, as: 'truth', equals: v.after.value })"
+                        >
+                          + 断言
+                        </button>
+                      </div>
+                      <div
+                        class="kv-row"
+                        role="note"
+                        v-for="{ route, check, event } in frameRoutes"
+                        :key="'route-' + event.seq"
+                        :aria-label="route.title"
+                      >
+                        <span class="kv-main"
+                          ><b>{{ route.text }}</b></span
+                        >
+                        <button v-if="allowMark && check" type="button" class="ghost-mark" @click="add(check)">
+                          {{ route.action }}
+                        </button>
+                      </div>
+                      <div
+                        class="kv-row"
+                        v-for="event in frame.events.filter(e => policy(e))"
+                        :key="'policy-' + event.seq"
+                      >
+                        <span class="kv-main"
+                          ><b
+                            >{{ event.actorId ? actor(c, event.actorId) : '角色' }} · {{ policy(event)?.label }}</b
+                          ></span
+                        >
+                        <button v-if="allowMark && boundary" class="ghost-mark" @click="policyCheck(event)">
+                          + 断言
+                        </button>
+                      </div>
+                    </div>
+                    <div v-if="relatedTrees.length" role="group" aria-label="本步相关行为树记录" class="related-trees">
+                      <h4
+                        class="sub-heading"
+                        tabindex="0"
+                        data-help-label="本步相关行为树记录"
+                        data-help="列出本步同一角色的记录，实际因果需结合提交内容核对。"
+                      >
+                        相关行为树
+                      </h4>
+                      <button
+                        v-for="visit in relatedTrees"
+                        type="button"
+                        :key="visit.index"
+                        class="row"
+                        @click="showVisit(visit)"
+                      >
+                        {{ rowTitle(visit, c) }}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div v-show="frameSub === 'events'" class="sub-panel">
+                    <details v-for="event in frame.events" :key="event.seq" class="event-fold">
+                      <summary>
+                        <span class="seq-num">#{{ event.seq }}</span> {{ event.eventType }}
+                        <span v-if="event.operation" class="op-tag">{{ event.operation }}</span>
+                        <span v-if="observedBy(c, event)" class="obs-tag">观察 {{ observedBy(c, event) }}</span>
+                      </summary>
+                      <pre>{{ display(event.detail) }}</pre>
+                      <div class="rail event-actions">
+                        <button
+                          v-if="receipts.has(event.seq)"
+                          type="button"
+                          data-help="核对本步截至本帧该角色的实际观察是否包含此原文。验证知识投递需另查模型请求。"
+                          @click="add(receipts.get(event.seq)!)"
+                        >
+                          断言该角色已收到原文
+                        </button>
+                        <button
+                          v-if="allowMark && boundary"
+                          @click="
+                            add({
+                              kind: 'event',
+                              at: boundary,
+                              type: event.eventType,
+                              count: frame.events.filter(row => row.eventType === event.eventType).length,
+                            })
+                          "
+                        >
+                          断言本帧事件数
+                        </button>
+                      </div>
+                    </details>
+                    <details class="event-fold">
+                      <summary>事务凭据</summary>
+                      <pre>{{
+                        pretty({ transactionId: frame.transactionId, roundId: frame.roundId, headHash: frame.headHash })
+                      }}</pre>
+                    </details>
+                  </div>
+
+                  <div v-if="menus" v-show="frameSub === 'menus'" class="sub-panel">
+                    <details open class="projected-menus" aria-label="这次提交前后的玩家菜单">
+                      <summary
+                        data-help="只读，按世界序号展示玩家实际收到的全部可选操作（含移动和暂停），选中哪一项请核对本帧裁定。"
+                      >
+                        玩家菜单
+                        <span v-for="m in menus" :key="m.label">
+                          · {{ m.label }} {{ m.actions ? m.actions.length + ' 项' : '无记录' }}</span
+                        >
+                      </summary>
+                      <div class="menu-pair">
+                        <section v-for="m in menus" :key="m.label" :aria-label="m.label + '玩家菜单'">
+                          <strong>{{ m.label }} · #{{ m.seq }}</strong>
+                          <ol v-if="m.actions?.length">
+                            <li v-for="(text, j) in m.actions" :key="j">{{ text }}</li>
+                          </ol>
+                          <span v-else class="muted-meta">{{
+                            m.actions ? '当时没有可选操作' : '没有对应的玩家菜单记录'
+                          }}</span>
+                        </section>
+                      </div>
+                    </details>
+                  </div>
+                </template>
+
+                <!-- 角色决策（decision）子分页 -->
+                <template v-else-if="windowData">
+                  <div class="decision-meta">
+                    {{ point(windowData.prepared.at) }} · 事件 #{{ windowData.prepared.asOfWorldSeq }} ·
+                    {{ windowData.prepared.protocol }}
+                  </div>
+                  <div class="sub-tabs" role="tablist">
+                    <button
+                      v-if="submitted"
+                      type="button"
+                      role="tab"
+                      :aria-selected="decisionSub === 'receipt'"
+                      @click="decisionSub = 'receipt'"
+                    >
+                      回复与回执 ({{ windowData.calls.length }})
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      :aria-selected="decisionSub === 'context'"
+                      @click="decisionSub = 'context'"
+                    >
+                      请求上下文
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      :aria-selected="decisionSub === 'tools'"
+                      @click="decisionSub = 'tools'"
+                    >
+                      候选与工具 ({{ windowData.prepared.candidates.length + windowData.prepared.tools.length }})
+                    </button>
+                  </div>
+
+                  <section
+                    v-if="submitted"
+                    v-show="decisionSub === 'receipt'"
+                    class="receipt sub-panel"
+                    aria-label="本次决策回执"
+                  >
+                    <p v-if="!windowData.calls.length" class="muted-meta">
+                      无工具调用 · {{ decisionStatus[windowData.status] }}（{{ windowData.status }}）
+                    </p>
+                    <article v-for="call in windowData.calls" :key="call.index" class="call-card">
+                      <div class="call-top">
+                        <strong>#{{ call.index }} {{ toolName(call.name) }}</strong>
+                        <span class="call-badge" :data-status="call.status"
+                          >{{ callStatus[call.status] }}（{{ call.status }}）</span
+                        >
+                      </div>
+                      <div class="call-sub">
+                        <span v-if="call.reason">{{ call.reason }} · </span>
+                        {{ call.frames.length ? '关联帧 ' + call.frames.join('、') : '无关联帧' }} · 回填
+                        {{ call.returnedOrder ?? '未回填' }}
+                      </div>
+                      <p
+                        v-if="
+                          call.status === 'cancelled' &&
+                          call.returnedOrder === undefined &&
+                          call.reason !== 'response_format_error'
+                        "
+                        class="warn-inline"
+                      >
+                        未收到完整回执，已生效变化请核对世界帧。
+                      </p>
+                      <div class="rail call-ops">
+                        <button
+                          v-for="at in call.frames"
+                          :key="at"
+                          class="mini-btn"
+                          @click="reveal(at)"
+                          data-help="只回看此调用关联的真实提交。"
+                        >
+                          世界帧 {{ at }}
+                        </button>
+                        <button
+                          v-if="allowMark && call.status !== 'pending'"
+                          class="ghost-mark"
+                          @click="
+                            add({
+                              kind: 'call',
+                              subject: { at: windowData.prepared.at, call: call.index },
+                              status: call.status,
+                            })
+                          "
+                        >
+                          + 断言回执
+                        </button>
+                      </div>
+                      <details>
+                        <summary>回执原文</summary>
+                        <pre>{{ display(call.result) }}</pre>
+                      </details>
+                    </article>
+                    <details>
+                      <summary>桩回复原文</summary>
+                      <pre>{{ display(windowData.reply) }}</pre>
+                    </details>
+                  </section>
+
+                  <div v-show="decisionSub === 'context'" class="sub-panel">
+                    <FrameRequestBody :evidence="windowData.prepared.context" />
+                  </div>
+
+                  <div v-show="decisionSub === 'tools'" class="sub-panel">
+                    <template v-if="windowData.prepared.candidates.length">
+                      <h4
+                        class="sub-heading"
+                        tabindex="0"
+                        data-help-label="决策前可选行动"
+                        data-help="这些是决策前角色可见的候选，实际执行结果请看回复与回执和世界帧。"
+                      >
+                        可选行动 · {{ windowData.prepared.candidates.length }}
+                      </h4>
+                      <div
+                        class="kv-row"
+                        v-for="candidate in windowData.prepared.candidates"
+                        :key="pretty(candidate.selector)"
+                      >
+                        <span>{{ decisionCandidateLabel(candidate) }}</span>
+                      </div>
+                    </template>
+                    <div class="muted-meta tools-line">
+                      工具：{{ windowData.prepared.tools.map(t => t.name).join('、') || '无' }}
+                    </div>
+                    <details>
+                      <summary>工具参数与候选原文</summary>
+                      <pre>{{
+                        pretty({ tools: windowData.prepared.tools, candidates: windowData.prepared.candidates })
+                      }}</pre>
+                    </details>
+                  </div>
+                </template>
+
+                <!-- 行为树（tree） -->
+                <div v-else-if="selected.kind === 'tree'" class="tree-detail">
+                  <div class="tree-meta-row">
+                    <span
+                      class="code-ref"
+                      tabindex="0"
+                      data-help-label="行为树分支索引"
+                      :data-help="
+                        (selected.outcome === 'abstain' || selected.outcome === 'model'
+                          ? '后备前的分支数。'
+                          : '原文序号从 0 开始。') +
+                        '行为树采用角色本次可见的候选，实际变化请核对世界帧。' +
+                        (selected.outcome === 'accepted' || selected.outcome === 'rejected'
+                          ? ' 树已选择本次动作，持续命中会占用决策机会，未发起请求时无法验证知识投递。'
+                          : '')
+                      "
+                      >branch={{ selected.branch }} · {{ selected.outcome }}</span
+                    >
+                    <span class="tree-reason">{{ selected.reason }}</span>
+                  </div>
+                  <div
+                    v-if="repeatedVisits"
+                    class="repeat-alert"
+                    tabindex="0"
+                    data-help-label="重复行为树记录"
+                    data-help="事件点名唤醒和状态变化可以分别触发行动。轨迹未标明每次机会的来源。请逐次查看裁定，重复写入同一个值时可能看不到新的状态变化。"
+                  >
+                    本步这名角色的同一分支和结果共记录 {{ repeatedVisits }} 次。
+                  </div>
+                  <div class="rail">
+                    <button
+                      v-if="allowMark"
+                      data-help="记录本步角色、分支、结果和总次数；查世界变化请另加状态或事件断言。"
+                      @click="add(treeCheck(selected, visits))"
+                    >
+                      加入本步行为树断言
+                    </button>
+                    <span
+                      v-else
+                      class="muted-meta"
+                      data-help-label="行为树断言"
+                      data-help="回合结束后从实测生成用例，即可录下该角色、分支和结果。"
+                      >生成用例后可添加断言</span
+                    >
+                  </div>
+                </div>
+
+                <!-- 回合边界（round） -->
+                <div v-else-if="selected.kind === 'round'" class="round-detail">
+                  <div class="round-top">
+                    <span class="muted-meta">世界事件 #{{ selected.headSeq }}</span>
+                    <button
+                      v-if="selected.edge === 'drained' && allowMark"
+                      class="mini-btn"
+                      @click="add({ kind: 'frames', count: ordered.length })"
+                    >
+                      断言本步共 {{ ordered.length }} 帧
+                    </button>
+                  </div>
+                  <template v-if="selected.edge === 'drained'">
+                    <div v-if="visits.length" class="section-block">
+                      <h4
+                        class="sub-heading"
+                        tabindex="0"
+                        data-help-label="本步角色行为树"
+                        data-help="点选记录查看分支原因或添加断言，实际变化请核对世界帧。"
+                      >
+                        本步行为树 · {{ visits.length }}
+                      </h4>
+                      <button class="row" v-for="visit in visits" :key="visit.index" @click="showVisit(visit)">
+                        {{ rowTitle(visit, c) }}
+                      </button>
+                    </div>
+                    <div class="section-block">
+                      <h4 class="sub-heading">本步世界帧 · {{ ordered.length }}</h4>
+                      <button class="row frame-jump" v-for="f in ordered" :key="f.frame" @click="reveal(f.frame)">
+                        <span class="fj-head"
+                          ><b>世界帧 {{ f.frame }}</b> · {{ f.events.length }} 事件 · {{ f.changes.length }}
+                          {{ f.changes.length ? '变化' : '字段' }}</span
+                        >
+                        <span class="highlight" v-for="(description, i) in highlights.get(f.frame)" :key="i">{{
+                          description
+                        }}</span>
+                      </button>
+                      <p v-if="!ordered.length" class="muted-meta">本步未提交新帧。</p>
+                    </div>
+                  </template>
+                </div>
+
+                <pre v-else>{{ pretty(selected) }}</pre>
+
+                <div v-if="checks.length" class="section-block">
+                  <h4 class="sub-heading">本步其他断言 · {{ checks.length }}</h4>
+                  <details v-for="(check, i) in checks" :key="i" :open="check.status === 'failed'" class="event-fold">
+                    <summary :data-outcome="check.status">
+                      {{ outcomes[check.status] }} · {{ titles[check.kind] ?? check.kind }} ·
+                      {{ subject(check) || check.pointer }}
+                    </summary>
+                    <div v-if="comparison(check)" class="muted-meta">{{ comparison(check) }}</div>
+                    <div class="diff-mini">
+                      <span>期望</span>
+                      <pre>{{ display(check.expected) }}</pre>
+                      <span>实际</span>
+                      <pre>{{ display(check.actual) }}</pre>
+                    </div>
+                  </details>
+                </div>
+              </template>
+              <p v-else class="empty-msg">
+                {{
+                  trace?.entries.length ? '该筛选下暂无记录，请切换筛选条件。' : '选择左侧执行树中的记录以查看详情。'
+                }}
               </p>
-              <div v-if="relatedTrees.length" role="group" aria-label="本步相关行为树记录" class="related-trees">
-                <strong>本步相关行为树记录</strong>
-                <small>列出本步同一角色的记录，实际因果需结合提交内容核对。</small>
+            </div>
+
+            <div v-if="hasKnowledgeTab && trace && step" v-show="activeTab === 'knowledge'" class="tab-panel">
+              <FrameKnowledge
+                :key="JSON.stringify([trace.runId, trace.route])"
+                expanded
+                :step="step"
+                :c="c"
+                :decisions="trace.decisions"
+                :deliveries="trace.deliveries"
+                :entries="visits"
+                :checks="checksByStep"
+                @visit="showVisit"
+                :allow-mark="allowMark"
+                @mark="items => emit('mark', items)"
+              />
+            </div>
+
+            <div v-if="hasChecksTab" v-show="activeTab === 'checks'" class="tab-panel">
+              <div v-if="diagnostics.length" class="section-block">
+                <h4 class="sub-heading">轨迹诊断 · {{ diagnostics.length }}</h4>
+                <p v-for="(d, i) in diagnostics" :key="i" role="alert">{{ describe(d) }}</p>
+              </div>
+              <div v-if="checksByStep.length" class="section-block">
+                <h4 class="sub-heading">
+                  {{ report && report.routes.length > 1 ? '本路径断言' : '全部断言' }} · {{ checksByStep.length }}
+                </h4>
                 <button
-                  v-for="visit in relatedTrees"
-                  type="button"
-                  :key="visit.index"
-                  class="row"
-                  @click="showVisit(visit)"
+                  v-for="(check, i) in checksByStep"
+                  :key="i"
+                  class="row check-row"
+                  :data-outcome="check.status"
+                  @click="focusCheck(check)"
                 >
-                  {{ rowTitle(visit, c) }}
+                  <span class="cr-head">
+                    <b>{{ outcomes[check.status] }}</b> · {{ check.step.stepId }} ·
+                    {{ titles[check.kind] ?? check.kind }} {{ subject(check) }}
+                  </span>
+                  <span v-if="comparison(check)" class="cr-sub">{{ comparison(check) }}</span>
                 </button>
               </div>
-              <h4>{{ frame.changes.length ? '状态变化' : '状态字段' }} · {{ frame.changes.length }} 项</h4>
-              <article v-for="(v, i) in frame.changes" :key="i">
-                {{ stateName(c, v.ref, names) }} <strong>{{ brief(v.before) }} → {{ brief(v.after) }}</strong>
-                <button
-                  v-if="allowMark && v.after.availability === 'captured' && boundary"
-                  @click="add({ kind: 'state', ref: v.ref, at: boundary, as: 'truth', equals: v.after.value })"
-                >
-                  断言此时的值
-                </button>
-              </article>
-              <article
-                role="note"
-                v-for="{ route, check, event } in frameRoutes"
-                :key="'route-' + event.seq"
-                :aria-label="route.title"
-              >
-                <strong>{{ route.text }}</strong>
-                <button v-if="allowMark && check" type="button" @click="add(check)">{{ route.action }}</button>
-              </article>
-              <article v-for="event in frame.events.filter(e => policy(e))" :key="'policy-' + event.seq">
-                <strong>{{ event.actorId ? actor(c, event.actorId) : '角色' }} · {{ policy(event)?.label }}</strong>
-                <button v-if="allowMark && boundary" @click="policyCheck(event)">断言{{ policy(event)?.label }}</button>
-              </article>
-              <details v-for="event in frame.events" :key="event.seq">
-                <summary>
-                  {{ event.seq }} · {{ event.eventType }} {{ event.operation
-                  }}<span v-if="observedBy(c, event)"> · 观察者 {{ observedBy(c, event) }}</span>
-                </summary>
-                <pre>{{ display(event.detail) }}</pre>
-                <div v-if="receipts.has(event.seq)">
-                  <small>本步截至本帧，检查该角色的实际观察是否已包含这段文字。</small>
-                  <button
-                    type="button"
-                    data-help="只检查这名角色收到的观察。验证知识投递还需核对模型实际请求。"
-                    @click="add(receipts.get(event.seq)!)"
-                  >
-                    断言该角色已收到原文
-                  </button>
-                </div>
-                <button
-                  v-if="allowMark && boundary"
-                  @click="
-                    add({
-                      kind: 'event',
-                      at: boundary,
-                      type: event.eventType,
-                      count: frame.events.filter(row => row.eventType === event.eventType).length,
-                    })
-                  "
-                >
-                  断言本帧事件数
-                </button>
-              </details>
-              <details>
-                <summary>事务凭据</summary>
-                <pre>{{
-                  pretty({ transactionId: frame.transactionId, roundId: frame.roundId, headHash: frame.headHash })
-                }}</pre>
-              </details>
-            </template>
-            <template v-else-if="windowData">
-              <p>
-                {{ point(windowData.prepared.at) }} · 实际读取到事件 {{ windowData.prepared.asOfWorldSeq }} ·
-                {{ windowData.prepared.protocol }}
-              </p>
-              <template v-if="windowData.prepared.candidates.length">
-                <h4>本次可选行动</h4>
-                <small>这些是决策前的候选。实际执行结果请看决策回执和世界帧。</small>
-                <article v-for="candidate in windowData.prepared.candidates" :key="pretty(candidate.selector)">
-                  {{ decisionCandidateLabel(candidate) }}
-                </article>
-              </template>
-              <p>本次工具 {{ windowData.prepared.tools.map(t => t.name).join('、') || '无' }}</p>
-              <details>
-                <summary>角色收到的实际请求</summary>
-                <FrameRequestBody :evidence="windowData.prepared.context" />
-              </details>
-              <details>
-                <summary>工具参数与候选</summary>
-                <pre>{{
-                  pretty({ tools: windowData.prepared.tools, candidates: windowData.prepared.candidates })
-                }}</pre>
-              </details>
-            </template>
-            <template v-else-if="selected.kind === 'round'">
-              <p>世界事件序号 {{ selected.headSeq }}</p>
-              <template v-if="selected.edge === 'drained'">
-                <button v-if="allowMark" @click="add({ kind: 'frames', count: ordered.length })">
-                  断言本步共 {{ ordered.length }} 帧
-                </button>
-                <template v-if="visits.length">
-                  <h4>本步角色行为树</h4>
-                  <button class="row" v-for="visit in visits" :key="visit.index" @click="showVisit(visit)">
-                    {{ rowTitle(visit, c) }}
-                  </button>
-                  <small>选择记录查看原因、添加分支断言。实际变化请核对世界帧。</small>
-                </template>
-                <button class="row" v-for="f in ordered" :key="f.frame" @click="reveal(f.frame)">
-                  世界帧 {{ f.frame }} · {{ f.events.length }} 个事件 · {{ f.changes.length }} 项{{
-                    f.changes.length ? '状态变化' : '状态字段'
-                  }}
-                  <span class="highlight" v-for="(description, i) in highlights.get(f.frame)" :key="i">{{
-                    description
-                  }}</span>
-                </button>
-                <p v-if="!ordered.length">本步未提交新帧。</p>
-              </template>
-            </template>
-            <pre v-else>{{ pretty(selected) }}</pre>
-            <h4 v-if="checks.length">本步其他断言 · {{ checks.length }}</h4>
-            <details v-for="(check, i) in checks" :key="i" :open="check.status === 'failed'">
-              <summary :data-outcome="check.status">
-                {{ outcomes[check.status] }} · {{ titles[check.kind] ?? check.kind }} ·
-                {{ subject(check) || check.pointer }}
-              </summary>
-              <small v-if="subject(check)">{{ check.pointer }}</small>
-              <p>{{ comparison(check) }}</p>
-              期望
-              <pre>{{ display(check.expected) }}</pre>
-              实际
-              <pre>{{ display(check.actual) }}</pre>
-            </details>
-          </template>
-          <details
-            v-if="diagnostics.length || checksByStep.length"
-            ref="checkList"
-            class="checks"
-            :open="!!diagnostics.length && !firstFailure"
-          >
-            <summary>
-              {{ report && report.routes.length > 1 ? '本路径检查与轨迹诊断' : '全部检查与诊断' }} ·
-              {{ checksByStep.length }}
-            </summary>
-            <p v-for="(d, i) in diagnostics" :key="i" role="alert">{{ describe(d) }}</p>
-            <button
-              v-for="(check, i) in checksByStep"
-              :key="i"
-              class="row"
-              :data-outcome="check.status"
-              @click="focusCheck(check)"
-            >
-              {{ outcomes[check.status] }} · {{ check.step.stepId }} · {{ titles[check.kind] ?? check.kind }}
-              {{ subject(check) }}<br />
-              <small>{{ comparison(check) ?? check.pointer }}</small>
-            </button>
-          </details>
-        </div>
+            </div>
+
+            <div v-if="hasCase" v-show="activeTab === 'case'" class="tab-panel">
+              <slot name="case" />
+            </div>
+          </div>
+        </aside>
       </div>
     </template>
-    <p v-else>创建录制实例或打开已有用例，选择回放。世界帧按真正的事务边界记录。</p>
   </div>
 </template>
 <style scoped>
-.related-trees {
-  padding: 0.45rem 0;
-  display: grid;
-  gap: 0.3rem;
-  color: var(--work-muted, #b1c3cf);
-}
 .timeline {
   height: 100%;
   min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
+  container-type: inline-size;
 }
 .attribution {
-  font-size: 13px;
-  color: var(--work-muted, #b7bec9);
-  padding: 3px 0 4px;
+  font-size: 12px;
+  color: var(--work-muted, #a9b6c5);
+  padding: 3px 10px;
+  background: #1e242c;
+  border-bottom: 1px solid #303945;
+  flex: none;
 }
 .attribution > div {
   overflow: hidden;
@@ -1180,407 +1594,755 @@ const titles: Record<string, string> = {
   white-space: nowrap;
 }
 .attribution.outdated {
-  background: #49391d;
-  color: #ffe4ac;
-  padding: 6px 8px;
-  border-left: 3px solid #e4b151;
+  background: #44351c;
+  color: #ffe3ab;
+  border-left: 1px solid #e4b151;
 }
-.highlight {
-  display: block;
-  font-size: 13px;
-  margin-top: 3px;
-  overflow-wrap: anywhere;
-}
-.step-scope[aria-pressed='true'] {
-  color: #b9f0d9;
-  border-color: #67bd9f;
-  background: #21493d;
-}
-.position {
-  flex: 1;
-  min-width: 110px;
-}
-.review-counts {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 0.7em;
-  padding: 4px 0;
-  font-size: 13px;
-}
-.review-counts small {
-  width: 100%;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-  color: var(--work-muted);
-}
-.checks[open] {
-  max-height: 230px;
-  overflow: auto;
-}
-.reader {
-  flex: 1;
-  overflow: auto;
-  padding-right: 4px;
-}
-.timeline {
-  min-width: 0;
-  container-type: inline-size;
-}
-.highlight-note {
-  display: block;
-  color: #edcf8b;
-  line-height: 1.5;
-  margin: 5px 0;
-}
-.unused {
+.version-note {
+  margin: 0 !important;
+  padding: 4px 10px;
+  font-size: 12px;
+  border-bottom: 1px solid #333d4a;
   flex: none;
-  padding: 7px 10px;
-  margin: 0 0 5px;
-  background: #393228;
-  color: #f4d492;
-  border-radius: 6px;
-  max-height: 104px;
-  overflow: auto;
-  overflow-wrap: anywhere;
-  font-size: 13px;
-  line-height: 1.5;
-}
-.unused button {
-  margin: 4px 6px 0 0;
-  white-space: normal;
-  max-width: 100%;
-  overflow-wrap: anywhere;
 }
 .rail.route-bar {
   min-width: 0;
   justify-content: flex-start;
+  padding: 5px 10px;
+  margin: 0;
+  background: #1f252e;
+  border-bottom: 1px solid #323b47;
+  flex: none;
 }
 .route-bar select {
-  flex: 0 1 172px;
+  flex: 0 1 180px;
+  width: auto !important;
 }
-.route-bar > span {
-  font-size: 13px;
-  color: #adbccd;
+.route-bar .eye {
+  color: #96c5d8;
+  flex: none;
+}
+.trace-stat {
+  font-size: 12px;
+  color: #9db0c4;
 }
 .route-bar .outcome {
   margin-left: auto;
-  padding: 3px 9px;
-  border-radius: 5px;
-  background: #1e3732;
-  color: #a1ebce;
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: #1d3630;
+  color: #9ae8c8;
 }
 .route-bar .outcome[data-outcome='running'] {
-  background: #243b51;
-  color: #bbdcff;
+  background: #23394e;
+  color: #b8daff;
 }
 .route-bar .outcome[data-outcome='failed'] {
-  background: #472f2c;
-  color: #ffbab4;
+  background: #462d2b;
+  color: #ffb8b2;
 }
 .route-bar .outcome[data-outcome='insufficient'],
 .route-bar .outcome[data-outcome='previous'] {
-  background: #393228;
+  background: #3a3125;
   color: #f4d492;
 }
-.inbox-filters {
+.unused {
+  flex: none;
+  padding: 5px 10px;
+  background: #352d22;
+  color: #f3d28e;
+  border-bottom: 1px solid #59472e;
+  font-size: 12px;
+}
+.unused-head {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
   align-items: center;
-  margin-bottom: 8px;
+  gap: 5px 10px;
 }
-.inbox-filters select {
-  flex: 1 1 138px;
+.unused-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.unused button:not(.port) {
+  padding: 1px 6px !important;
+  min-height: 22px !important;
+  font-size: 12px !important;
+}
+.review-counts {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 5px 10px;
+  font-size: 12px;
+  background: #342529;
+  border-bottom: 1px solid #633d42;
+  color: #f6ccd0;
+}
+.review-counts button:not(.port) {
+  padding: 2px 8px !important;
+  min-height: 24px !important;
+  font-size: 12px !important;
+  color: #ffdfdc !important;
+  border-color: #a96c68 !important;
+  background: #5b363b !important;
+}
+.issue-inline {
+  color: #e4b6b8;
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 左宽右窄主从双栏 */
+.workspace-split {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(340px, 34%, 420px);
+  gap: 1px;
+  background: #343d48;
+}
+.workspace-split.single-pane {
+  grid-template-columns: minmax(0, 1fr);
+}
+.primary-pane {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: #181d24;
+}
+.tree-stage {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.dock-slot {
+  flex: none;
+  border-top: 1px solid #3c4654;
+  background: #202630;
   min-width: 0;
 }
-.timeline .inbox-filters .keep-filters {
+.inspector-pane {
+  min-width: 0;
+  min-height: 0;
   display: flex;
+  flex-direction: column;
+  background: #212730;
+}
+.inspector-tabs {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 0 8px;
+  height: 36px;
+  background: #1c2129;
+  border-bottom: 1px solid #343d48;
+}
+.tab-btn:not(.port) {
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
-  margin: 0;
+  gap: 5px;
+  border: 0 !important;
+  border-bottom: 2px solid transparent !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: #9baac0 !important;
+  font-size: 12px !important;
+  font-weight: 500;
+  padding: 0 9px !important;
+  min-height: 36px !important;
   cursor: pointer;
+}
+.tab-btn:not(.port):hover {
+  color: #dce7f5 !important;
+}
+.tab-btn.active:not(.port) {
+  color: #eef4ff !important;
+  border-bottom-color: #6cb0f5 !important;
+}
+.tab-badge {
+  font-size: 11px;
+  padding: 0 5px;
+  border-radius: 999px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.tab-badge.ok {
+  background: #1d3c34;
+  color: #8ce0bf;
+}
+.tab-badge.bad {
+  background: #532c31;
+  color: #ffa8a5;
+}
+.tab-badge.warn {
+  background: #463822;
+  color: #f6ce88;
+}
+.dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+.dot.dirty {
+  background: #f3c877;
+}
+.dot.warn {
+  background: #f88f8c;
+}
+.reader {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+  padding: 10px 12px 16px;
+  overflow-wrap: anywhere;
   font-size: 13px;
-  color: #cbd8e9;
+  line-height: 1.5;
 }
-.timeline .inbox-filters .keep-filters[aria-pressed='true'] {
-  color: #b9f0d9;
-  border-color: #67bd9f;
-  background: #21493d;
+.reader:focus-visible {
+  outline: 2px solid #71b5f8;
+  outline-offset: -2px;
 }
-.sent-actions {
+.tab-panel {
+  min-width: 0;
+}
+/* 执行树顶部筛选条 */
+.step-select {
+  flex: 0 1 155px;
+  width: auto !important;
+  min-height: 24px !important;
+  padding: 2px 5px !important;
+  font-size: 12px;
+}
+.kind-chips {
+  display: inline-flex;
+  align-items: center;
+  background: #161b22;
+  border: 1px solid #323c48;
+  border-radius: 5px;
+  padding: 1px;
+  gap: 1px;
+}
+.chip-btn:not(.port) {
+  border: 0 !important;
+  background: transparent !important;
+  color: #9fb0c3 !important;
+  font-size: 12px !important;
+  min-height: 22px !important;
+  padding: 1px 7px !important;
+  border-radius: 4px !important;
+}
+.chip-btn:not(.port):hover {
+  color: #e4edf8 !important;
+  background: #27313d !important;
+}
+.chip-btn[aria-pressed='true']:not(.port) {
+  background: #274460 !important;
+  color: #dceeff !important;
+}
+.step-scope:not(.port) {
+  border: 1px solid #36414f !important;
+}
+.step-scope[aria-pressed='true']:not(.port) {
+  color: #b4f0d8 !important;
+  border-color: #5bb194 !important;
+  background: #1d4438 !important;
+}
+.nav-arrows {
+  display: inline-flex;
+  gap: 2px;
+}
+.icon-btn:not(.port) {
+  min-width: 24px !important;
+  min-height: 24px !important;
+  padding: 0 4px !important;
+  display: inline-grid;
+  place-content: center;
+}
+.snapshot {
+  padding: 3px 10px;
+  color: #ecd194;
+  background: #3a2f20;
+  border-bottom: 1px solid #59472e;
+  font-size: 12px;
+  flex: none;
+}
+.empty-filter {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+.empty-filter-bar {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
   align-items: center;
-  padding: 6px 0;
+  gap: 6px;
+  padding: 6px 10px;
+  background: #20262f;
+  border-bottom: 1px solid #343d48;
 }
-.sent-actions b {
+.empty-state-box,
+.empty-stage {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+  text-align: center;
+  gap: 8px;
+}
+.empty-msg {
+  color: var(--work-muted, #98a7b8);
   font-size: 13px;
-  color: #b8ccdf;
-  margin-right: 3px;
+  margin: 0;
 }
-.sent-actions span,
+/* 详情头部与子分页 */
+.lead {
+  padding-bottom: 8px;
+  border-bottom: 1px solid #343f4d;
+  margin-bottom: 8px;
+}
+.lead-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.record-id {
+  font-size: 11px;
+  color: #93bce8;
+  font-variant-numeric: tabular-nums;
+}
+.lead-tools {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.lead h3 {
+  font-size: 15px;
+  line-height: 1.4;
+  font-weight: 600;
+  margin: 4px 0 6px;
+  color: #eff4fc;
+}
+.related {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.mini-btn:not(.port) {
+  font-size: 11px !important;
+  min-height: 22px !important;
+  padding: 1px 7px !important;
+  border-radius: 4px !important;
+}
+.sync-hint:not(.port) {
+  border-color: #c59b59 !important;
+  color: #f6d598 !important;
+}
+.commit-strip,
+.decision-meta {
+  font-size: 12px;
+  color: #9fd8c5;
+  margin-bottom: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.decision-meta {
+  color: #a9c4e2;
+}
+.sub-tabs {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid #333e4c;
+  margin-bottom: 8px;
+}
+.sub-tabs button:not(.port) {
+  border: 0 !important;
+  border-bottom: 2px solid transparent !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: #95a7bc !important;
+  font-size: 12px !important;
+  padding: 4px 8px !important;
+  min-height: 26px !important;
+}
+.sub-tabs button[aria-selected='true']:not(.port) {
+  color: #e9f2ff !important;
+  border-bottom-color: #71b5f8 !important;
+}
+.sub-panel {
+  min-width: 0;
+}
+.section-block {
+  margin-bottom: 10px;
+}
+.sub-heading {
+  font-size: 12px !important;
+  font-weight: 600;
+  color: #9bb3cb !important;
+  margin: 4px 0 5px !important;
+}
+.sub-heading[data-help] {
+  cursor: help;
+}
+.kv-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 0;
+  border-bottom: 1px solid #2d3642;
+  font-size: 12px;
+}
+.kv-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 7px;
+  min-width: 0;
+}
+.kv-key {
+  color: #b7c8da;
+}
+.kv-val {
+  color: #eef4fc;
+  font-weight: 600;
+  font-family: var(--work-mono, monospace);
+}
+.ghost-mark:not(.port) {
+  flex: none;
+  font-size: 11px !important;
+  min-height: 22px !important;
+  padding: 1px 6px !important;
+  background: transparent !important;
+  border-color: #3d4a59 !important;
+  color: #9fb7d0 !important;
+}
+.ghost-mark:not(.port):hover {
+  background: #283a4d !important;
+  border-color: #679bd0 !important;
+  color: #e6f2ff !important;
+}
 .activity-note {
   padding: 3px 8px;
   border-radius: 4px;
-  background: #283e4c;
-  color: #c6e5fe;
-  overflow-wrap: anywhere;
-}
-.inbox-filters span {
-  font-size: 13px;
-  color: #bdd3e9;
-  min-width: 0;
-}
-.route-bar .eye {
-  color: #9fcada;
-  flex: none;
-}
-.code-ref {
-  font:
-    12px/1.5 ui-monospace,
-    monospace;
-  color: #bed3ea;
-  background: #212a38;
-  padding: 3px 5px;
-  border-radius: 4px;
-}
-.reader .projected-menus {
-  background: #1c2e39;
-  border: 1px solid #3f6173;
-  padding: 7px 9px;
-  margin: 7px 0;
-  border-radius: 6px;
-}
-.projected-menus summary {
-  color: #c9e6ff;
-  cursor: pointer;
-}
-.menu-pair {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
-  gap: 8px;
-  margin: 8px 0;
-  overflow-wrap: anywhere;
-}
-.menu-pair section {
-  background: #14252e;
-  padding: 6px 9px;
-  border-radius: 5px;
-}
-.menu-pair strong {
-  display: block;
-  color: #bde3d8;
-}
-.menu-pair ol {
-  margin: 4px 0 0;
-  padding-inline-start: 1.55em;
-  font-size: 14px;
-  line-height: 1.6;
-}
-.menu-pair li::marker {
-  color: #97b1c3;
+  background: #243846;
+  color: #c2e2fc;
+  font-size: 12px;
+  margin: 4px 0;
 }
 .reader .event-text {
-  border-left: 2px solid #6caea4;
-  padding: 5px 9px;
-  background: #18282e;
-  line-height: 1.65;
+  border-left: 1px solid #6caea4;
+  padding: 4px 8px;
+  background: #18262c;
+  line-height: 1.55;
   color: #d2ede9;
   white-space: pre-wrap;
+  font-size: 13px;
+  margin: 5px 0;
 }
 .event-text svg {
   vertical-align: middle;
   margin-right: 3px;
   color: #85cdc0;
 }
-.navigation {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 8px;
-  padding: 3px 0 9px;
-  flex: none;
+.event-fold {
+  margin: 4px 0 !important;
+  border-top: 1px solid #303945 !important;
+  padding: 2px 0 !important;
 }
-.navigation .steps,
-.navigation .browse {
-  flex-wrap: nowrap;
-  min-width: 0;
+.event-fold > summary {
+  font-size: 12px;
+  padding: 3px 0;
+}
+.seq-num {
+  font-family: var(--work-mono, monospace);
+  color: #8ab7e8;
+}
+.op-tag {
+  color: #c2d7ec;
+}
+.obs-tag {
+  font-size: 11px;
+  color: #93c9ba;
+  margin-left: 4px;
+}
+.event-actions {
+  margin-top: 4px;
+}
+.reader .projected-menus {
+  background: #1b2a34;
+  border: 1px solid #375566;
+  padding: 6px 9px;
   margin: 0;
+  border-radius: 6px;
 }
-.navigation .rail select {
-  min-width: 0;
-  font-size: 13px;
-}
-.navigation .rail.steps select {
-  flex: 1;
-}
-.navigation .browse button:not(.port) {
-  min-height: 30px !important;
-  min-width: 30px !important;
-  display: grid;
-  place-content: center;
-  padding: 0 !important;
-  line-height: 1 !important;
-}
-.navigation .steps button:not(.port) {
-  padding: 4px 7px !important;
-  font-size: 13px !important;
-  flex: none;
-}
-.snapshot {
-  padding: 3px 7px;
-  margin-bottom: 6px;
-  color: #edd396;
-  background: #433624;
-  border-radius: 4px;
+.projected-menus summary {
+  color: #c9e6ff;
+  cursor: pointer;
   font-size: 12px;
 }
-.columns {
-  min-width: 0;
-  min-height: 0;
-  flex: 1;
+.menu-pair {
   display: grid;
-  grid-template-rows: minmax(0, 1fr);
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: 6px;
+  margin-top: 6px;
 }
-.columns.split {
-  grid-template-columns: minmax(0, 43fr) minmax(0, 57fr);
-  gap: 8px;
+.menu-pair section {
+  background: #14222a;
+  padding: 5px 8px;
+  border-radius: 4px;
 }
-.timeline .reader {
-  overflow-anchor: none;
-  min-width: 0;
-  min-height: 0;
-  overflow: auto;
-  scrollbar-gutter: stable;
-  overscroll-behavior: contain;
-  padding: 10px 9px 14px 14px;
-  border: 1px solid var(--work-line, #414954);
-  background: #262c34;
-  border-radius: 7px;
-  overflow-wrap: anywhere;
-  font-size: 14px;
+.menu-pair strong {
+  display: block;
+  font-size: 12px;
+  color: #bde3d8;
+}
+.menu-pair ol {
+  margin: 4px 0 0;
+  padding-inline-start: 1.4em;
+  font-size: 12px;
   line-height: 1.55;
 }
-.reader:focus-visible {
-  outline: 2px solid #71b5f8;
-  outline-offset: -2px;
+/* 决策回执卡片 */
+.call-card {
+  border: 1px solid #344459;
+  border-radius: 5px;
+  background: #1b232e;
+  padding: 6px 9px !important;
+  margin-bottom: 6px;
 }
-.lead {
-  padding-bottom: 7px;
-  border-bottom: 1px solid #3c4755;
+.call-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.call-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: #253447;
+  color: #b7d5f4;
+}
+.call-badge[data-status='accepted'] {
+  background: #1c3a32;
+  color: #8ee0c1;
+}
+.call-badge[data-status='rejected'],
+.call-badge[data-status='invalid'] {
+  background: #462a2e;
+  color: #ffa9a4;
+}
+.call-sub {
+  font-size: 12px;
+  color: #9bb0c6;
+  margin: 3px 0 4px;
+}
+.call-ops {
+  margin: 4px 0 2px !important;
+}
+.warn-inline {
+  font-size: 12px;
+  color: #f6ce88;
+  margin: 3px 0;
+}
+.tools-line {
+  margin: 6px 0;
+}
+.muted-meta {
+  font-size: 12px;
+  color: #96a7ba;
+}
+.code-ref {
+  font: 12px/1.5 var(--work-mono, monospace);
+  color: #bed3ea;
+  background: #1a222d;
+  padding: 2px 6px;
+  border-radius: 4px;
+  cursor: help;
+}
+.tree-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
   margin-bottom: 8px;
 }
-.record-id {
+.tree-reason {
   font-size: 12px;
-  letter-spacing: 0.02em;
-  color: #9ec4ec;
-  font-variant-numeric: tabular-nums;
+  color: #cdd8e6;
 }
-.record-id span {
-  color: #b4bdcb;
+.repeat-alert {
+  padding: 5px 8px;
+  margin-bottom: 8px;
+  border-radius: 4px;
+  background: #3d311f;
+  color: #fbd490;
+  font-size: 12px;
+  cursor: help;
 }
-.lead h3 {
-  font-size: 18px;
-  line-height: 1.4;
-  font-weight: 600;
-  margin: 5px 0;
-  color: #eff4fc;
-}
-.related {
+.round-top {
   display: flex;
-  gap: 5px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.frame-jump {
+  padding: 6px 8px !important;
+}
+.fj-head {
+  display: block;
+  font-size: 12px;
+}
+.highlight {
+  display: block;
+  font-size: 12px;
+  color: #b4c8dc;
+  margin-top: 2px;
+}
+.related-trees {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.diff-mini {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 8px;
+  align-items: start;
+  font-size: 12px;
+  margin-top: 4px;
+}
+.check-row {
+  padding: 6px 8px !important;
+}
+.cr-head {
+  display: block;
+  font-size: 12px;
+}
+.cr-sub {
+  display: block;
+  font-size: 11px;
+  color: #a4b5c7;
+  margin-top: 2px;
+}
+/* 角色收件视图 */
+.inbox-filters {
+  flex: none;
+  display: flex;
   flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 10px;
+  background: #20262f;
+  border-bottom: 1px solid #343d48;
 }
-.related button:not(.port) {
-  text-align: left;
-  white-space: normal !important;
-  font-size: 13px !important;
-}
-.commit {
-  color: #a6e1cd;
-}
-.receipt {
-  padding: 6px 12px;
-  border: 1px solid #465673;
-  border-radius: 6px;
-  background: #202936;
-  margin: 0 0 10px;
-}
-.receipt h4 {
-  color: #b8d8ff;
-  font-size: 14px;
-}
-.receipt article {
-  border-color: #394e69;
-}
-.receipt button:not(.port) {
-  margin-right: 4px;
-  margin-bottom: 4px;
-}
-.review-counts {
-  min-width: 0;
+.inbox-title {
   font-size: 13px;
-  line-height: 1.4;
+  color: #eaf1fb;
+  margin-right: 4px;
 }
-.review-counts:has(button) {
-  padding: 6px 9px;
-  margin-bottom: 4px;
-  border-radius: 5px;
-  background: #38282c;
+.inbox-filters select {
+  flex: 0 1 140px;
+  width: auto !important;
+  min-height: 26px !important;
+  padding: 2px 6px !important;
+  font-size: 12px;
 }
-.review-counts:has(button) button {
-  color: #ffdfdc !important;
-  border-color: #b17570 !important;
-  background: #623b40 !important;
+.inbox-needle {
+  flex: 1 1 150px;
+  width: auto !important;
+  min-height: 26px !important;
+  padding: 2px 7px !important;
+  font-size: 12px;
 }
-.review-counts small {
-  margin: 0;
+.keep-filters:not(.port) {
+  min-height: 26px !important;
+  padding: 2px 8px !important;
+  font-size: 12px !important;
 }
-@container (max-width:720px) {
-  .navigation {
+.keep-filters[aria-pressed='true']:not(.port) {
+  color: #b9f0d9 !important;
+  border-color: #67bd9f !important;
+  background: #21493d !important;
+}
+.inbox-stat {
+  font-size: 12px;
+  color: #9cb3c9;
+  margin-left: auto;
+}
+.inbox-card {
+  padding: 8px 10px !important;
+  margin-bottom: 8px;
+  border: 1px solid #313b47;
+  border-radius: 6px;
+  background: #1d232b;
+}
+.inbox-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.inbox-card-head h4 {
+  margin: 0 !important;
+  font-size: 13px;
+}
+.card-marks {
+  margin: 0 0 0 auto !important;
+}
+.sent-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+.sent-actions b {
+  font-size: 12px;
+  color: #b5cadf;
+}
+.sent-actions span {
+  font-size: 12px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: #253b49;
+  color: #c6e5fe;
+}
+.inline-notice {
+  font-size: 12px;
+  color: #e9cf92;
+  margin: 0 0 8px;
+}
+@container (max-width:860px) {
+  .workspace-split {
+    grid-template-columns: minmax(0, 1fr) minmax(300px, 340px);
+  }
+}
+@container (max-width:680px) {
+  .workspace-split {
     grid-template-columns: minmax(0, 1fr);
-    gap: 5px;
-  }
-  .route-bar select {
-    flex: 1;
-  }
-  .snapshot {
-    max-height: 64px;
-    overflow: auto;
-  }
-  .timeline .reader {
-    padding: 7px;
-  }
-}
-@container (max-width:535px) {
-  .columns.split {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 43fr) minmax(0, 57fr);
-  }
-  .review-counts small {
-    max-height: 70px;
-    overflow: auto;
-  }
-  .timeline .reader {
-    overscroll-behavior: auto;
-  }
-}
-@container (max-width:410px) {
-  .navigation .rail.steps {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 4px;
-  }
-  .navigation .rail.steps button:only-of-type {
-    grid-column: 1/-1;
-  }
-  .route-bar .eye {
-    display: none;
-  }
-  .route-bar select {
-    flex-basis: 100%;
+    grid-template-rows: minmax(260px, 55fr) minmax(240px, 45fr);
   }
 }
 </style>

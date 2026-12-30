@@ -69,7 +69,7 @@ import {
 import { FrontendAuthorizations, type FrontendIdentity } from '../../host/src/frontend-authorization.ts'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile, copyFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
@@ -322,8 +322,10 @@ export class LauncherCore {
   #error = ''
   /** Source pack editors opened by the launcher. */
   #editorServers = new Map<string, EditorServer>()
+  #editorLaunch: { packageId: string; path: string } | undefined
   #startingGame = false
   async #closeEditorServers(): Promise<void> {
+    this.#editorLaunch = undefined
     const servers = [...this.#editorServers.values()]
     this.#editorServers.clear()
     await Promise.all(servers.map(server => server.close()))
@@ -519,7 +521,7 @@ export class LauncherCore {
         if (!(i.lastPlayedAt === null || typeof i.lastPlayedAt === 'string')) throw new Error('lastPlayedAt')
         const lines: Storyline[] =
           i.storylines === undefined
-            ? [{ id: 'main', name: '主故事线', parentStorylineId: null, parentNodeId: null }]
+            ? [{ id: 'main', name: '主时间线', parentStorylineId: null, parentNodeId: null }]
             : (Array.isArray(i.storylines) ? i.storylines : []).map(value => {
                 const line = object(value),
                   lineId = line.id === 'main' ? 'main' : storyId(line.id)
@@ -971,6 +973,7 @@ export class LauncherCore {
     }
     if (request.operation !== 'start') return this.#dispatch(request)
     if (this.#startingGame) throw new Error('游戏正在启动。')
+    this.#editorLaunch = undefined
     this.#startingGame = true
     try {
       await Promise.all([...this.#editorServers.values()].map(server => server.waitForEditorIdle()))
@@ -1003,11 +1006,12 @@ export class LauncherCore {
   }
   async #indexDirectory(
     path: string,
-    options: { previous?: Pack; expectedHash?: string; managedImport?: ManagedImport } = {},
+    options: { previous?: Pack; expectedId?: string; expectedHash?: string; managedImport?: ManagedImport } = {},
   ): Promise<Pack> {
     const { previous, expectedHash } = options
     const compiled = (await compileWorldPackSource(path, [])) as CompiledWorldPackV5
-    if (previous && compiled.packId !== previous.id) throw new PackIdentityError()
+    const expectedId = previous?.id ?? options.expectedId
+    if (expectedId && compiled.packId !== expectedId) throw new PackIdentityError()
     if (expectedHash && expectedHash !== compiled.packHash) throw new Error('世界包在检查期间已改变，请重新载入。')
     if (!previous || previous.hash !== compiled.packHash) await inspectPackWeb(path)
     const recommended = await packPreset(path)
@@ -1039,7 +1043,26 @@ export class LauncherCore {
   async #dispatch(request: ReturnType<typeof object>): Promise<unknown> {
     switch (request.operation) {
       case 'snapshot':
-        return this.snapshot({ poll: request.poll === true, inspectId: request.inspectId })
+        return {
+          ...this.snapshot({ poll: request.poll === true, inspectId: request.inspectId }),
+          ...(request.poll === true && this.#editorLaunch && { editorLaunch: this.#editorLaunch.packageId }),
+        }
+      case 'editor-prepare': {
+        // Only consume on the desktop's explicit acknowledgement. An old poll can be discarded by the UI.
+        const launch = this.#editorLaunch
+        if (!launch || launch.packageId !== request.packageId) throw new Error('工作台启动请求已失效，请重新启动。')
+        this.#editorLaunch = undefined
+        this.#idle()
+        if (request.blocked) throw new Error('请先完成启动器中正在进行的操作，再从工作台启动。')
+        const previous = this.#index.packs.find(p => p.id === launch.packageId)
+        if (previous && realpathSync(previous.path) !== launch.path)
+          throw new Error('游戏库中的同一作品来自其他目录。请先在启动器中确认并导入当前目录。')
+        await this.#indexDirectory(
+          previous?.path ?? launch.path,
+          previous ? { previous } : { expectedId: launch.packageId },
+        )
+        return this.snapshot()
+      }
       case 'pack-cover':
         return { packageId: request.packageId, dataUrl: this.#covers[text(request.packageId, '包 ID', 200)] ?? null }
       case 'connection-save': {
@@ -1419,7 +1442,7 @@ export class LauncherCore {
         const pack = await this.#indexDirectory(previous.path, { previous })
         const instance: Instance = {
           currentStorylineId: 'main',
-          storylines: [{ id: 'main', name: '主故事线', parentStorylineId: null, parentNodeId: null }],
+          storylines: [{ id: 'main', name: '主时间线', parentStorylineId: null, parentNodeId: null }],
           id: randomUUID(),
           packageId: pack.id,
           packageVersion: pack.version,
@@ -1728,7 +1751,7 @@ export class LauncherCore {
         const pack = this.#index.packs.find(p => p.id === request.packageId)
         if (!home && !pack) throw new Error('世界包不存在。')
         // A pack that fails validation still opens: the page shows why, which is when the author needs it most.
-        if (this.#child || this.#startingGame) throw new Error('请结束游戏后再打开包编辑器。')
+        if (this.#child || this.#startingGame) throw new Error('请结束游戏后再编辑作品。')
         if (pack) checkEditorPack(pack)
         const key = pack?.id ?? ''
         const directory = pack?.path ?? this.root
@@ -1738,6 +1761,12 @@ export class LauncherCore {
         const server = await startEditorServer(directory, {
           home,
           picker: home,
+          requestLaunch: directory => {
+            if (this.#editorLaunch) throw new Error('已有启动请求，请回到启动器查看。')
+            const path = realpathSync(directory)
+            const packageId = packManifest(path).packId
+            this.#editorLaunch = { packageId, path }
+          },
           ...(pack ? { assertWorkspace: () => checkEditorPack(pack) } : {}),
           installedPlugins: () => this.#index.preferences.hostPlugins ?? [],
           editingAllowed: () => !this.#child && !this.#startingGame,

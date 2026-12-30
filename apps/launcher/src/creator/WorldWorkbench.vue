@@ -104,7 +104,6 @@ import {
   type WorldField,
 } from '@perspectra/world-pack/editor-fields'
 import type { saveRecord, worldRecords } from '../../../host/src/editor/world-records.ts'
-import type { previewOpening } from '../../../host/src/editor/workspace.ts'
 
 type Book = ReturnType<typeof worldRecords>
 type Receipt = ReturnType<typeof saveRecord>
@@ -342,10 +341,13 @@ async function readCatalog() {
     if (version === workspaceVersion.value) status('活动目录读取失败 · ' + (e as Error).message, true)
   }
 }
-async function playOpening() {
-  const result = await editorRequest<Awaited<ReturnType<typeof previewOpening>>>('opening', { text: line.value })
-  trial.value = result
-  notice.value = '试玩开局 · ' + (result.notice || result.transcript.at(-1)?.text || '已完成')
+function launch() {
+  void run(async () => {
+    await save()
+    await editorRequest('launch')
+    notice.value = '已请求启动，请回到启动器查看游戏或配置游玩模型。'
+    showDock('console')
+  })
 }
 async function simulate() {
   if (section.value !== 'activity') {
@@ -443,8 +445,7 @@ const scenarioEditor = ref<InstanceType<typeof ScenarioEditor>>()
 const testing = ref(false),
   stale = ref(false),
   testReport = ref<TestReport>(),
-  testMessage = ref(''),
-  previewUrl = ref('')
+  testMessage = ref('')
 let cancellation: AbortController | undefined
 function invalidate() {
   if (testReport.value || testing.value) stale.value = true
@@ -514,37 +515,6 @@ async function locateTest(id: string, position: number, issue?: TestAssertion) {
   await choose('tests')
   if (!error.value && section.value === 'tests')
     await scenarioEditor.value?.locate(id, position, issue, testIssues.value.get(id))
-}
-const stubHint = '桩模型 · 未配置计划的角色默认沉默 · 临时存档 · 试玩不会沿用用例回复，固定参与者仍需到场'
-let previewWindow: Window | null = null
-function previewStub(fromCase = false) {
-  if (busy.value) return
-  if (
-    previewWindow &&
-    !previewWindow.closed &&
-    !window.confirm('这个作品的上次临时试玩窗口仍开着。重新启动会断开旧舞台，是否继续？')
-  )
-    return
-  const popup = window.open('about:blank', '_blank')
-  if (popup) popup.opener = null
-  void run(async () => {
-    try {
-      await save()
-      const scenario = fromCase ? scenarioEditor.value?.scenario : undefined
-      const data = await editorRequest<{ url: string }>('interaction-preview', {
-        ...scenario?.start,
-        npcPlans: scenario?.npcPlans,
-      })
-      previewUrl.value = data.url
-      previewWindow = popup
-      if (popup && !popup.closed) popup.location.replace(data.url)
-      notice.value = stubHint + ' · 零费用，无需 API Key'
-      showDock('console')
-    } catch (e) {
-      popup?.close()
-      throw e
-    }
-  })
 }
 const gameplayLocation = ref<string>()
 const interactionId = ref<string>(),
@@ -617,11 +587,9 @@ const activityOpened = ref(false)
 const origin = ref<{ kind: RecordKind; id: string; facet: Facet }>()
 const quick = ref(''),
   quickName = ref(''),
-  modal = ref<'' | 'open' | 'new' | 'play'>(''),
+  modal = ref<'' | 'open' | 'new'>(''),
   folder = ref('')
-const opening = ref({ title: '', player: '玩家', companion: '', location: '' }),
-  line = ref(''),
-  trial = ref<Awaited<ReturnType<typeof previewOpening>>>()
+const opening = ref({ title: '', player: '玩家', companion: '', location: '' })
 const conflict = ref<{ key: string; current: string | string[]; proposed: string | string[] }>()
 const lastSave = ref<Receipt>()
 const steps = shallowRef<RecordStep[]>([])
@@ -1097,8 +1065,6 @@ async function enter() {
     testing.value = false
     testReport.value = undefined
     testMessage.value = ''
-    previewUrl.value = ''
-    previewWindow = null
     exportedDirectory.value = ''
     stale.value = false
     catalog.value = undefined
@@ -1115,8 +1081,6 @@ async function enter() {
     origin.value = undefined
     lastSave.value = undefined
     steps.value = []
-    trial.value = undefined
-    line.value = ''
     folder.value = ''
     opening.value = { title: '', player: '玩家', companion: '', location: '' }
   })
@@ -1134,11 +1098,10 @@ async function initialize() {
     pick()
   }
 }
-async function openModal(m: 'open' | 'new' | 'play') {
+async function openModal(m: 'open' | 'new') {
   await run(async () => {
     await save()
     modal.value = m
-    trial.value = undefined
     await nextTick()
     document.querySelector<HTMLInputElement>('.dialog input')?.focus()
   })
@@ -1339,25 +1302,18 @@ onMounted(() => {
             <FlaskConical />世界帧调试器
           </button>
           <button
-            class="play-offline"
-            :disabled="busy"
-            data-help="桩模型临时存档，未安排的角色默认沉默。固定参与者需到场。要复验录制回复请用调试器。重开会断开旧舞台。"
-            @click="previewStub()"
+            class="launch-game"
+            :disabled="busy || testing"
+            data-help="保存作品并通过启动器启动游戏。沿用正式档案和模型配置，调用模型可能产生费用。"
+            @click="launch"
           >
-            <Play />离线试玩
-          </button>
-          <button
-            :disabled="busy"
-            data-help="使用宿主配置的真实模型。发送前可核对设置，调用可能产生费用。"
-            @click="openModal('play')"
-          >
-            模型试玩
+            <Play />启动
           </button>
           <button
             :data-help="
               activity?.simulating
                 ? '退出推演，返回活动画布编辑。'
-                : '在当前活动中试走选项和结算。完整游玩请用离线试玩。'
+                : '在当前活动中试走选项和结算。完整游玩请点「启动」。'
             "
             :aria-pressed="!!activity?.simulating"
             :disabled="busy || activity?.busy"
@@ -1404,15 +1360,10 @@ onMounted(() => {
         </button>
       </div>
     </section>
-    <section
-      v-if="modal"
-      class="dialog"
-      role="dialog"
-      :aria-label="modal === 'play' ? '真模型试玩开局' : modal === 'new' ? '新建作品' : '打开已有包'"
-    >
+    <section v-if="modal" class="dialog" role="dialog" :aria-label="modal === 'new' ? '新建作品' : '打开已有包'">
       <button class="close" :disabled="busy" @click="closeModal">返回</button>
-      <h1>{{ modal === 'play' ? '真模型试玩开局' : modal === 'new' ? '新建作品' : '打开已有包' }}</h1>
-      <form v-if="modal !== 'play'" @submit.prevent="enter">
+      <h1>{{ modal === 'new' ? '新建作品' : '打开已有包' }}</h1>
+      <form @submit.prevent="enter">
         <label
           >{{ modal === 'new' ? '新作品目录' : '已有源包目录' }} <em>必填</em
           ><input v-model="folder" required placeholder="粘贴本机目录路径" aria-describedby="folder-hint"
@@ -1436,22 +1387,6 @@ onMounted(() => {
             >{{ label }} <em>必填</em><input required v-model="opening[key]" /></label
         ></template>
         <button class="primary" :disabled="busy">{{ modal === 'new' ? '创建并打开' : '打开世界包' }}</button>
-      </form>
-      <form v-else @submit.prevent="run(playOpening)">
-        <label
-          >玩家的第一句话<input
-            required
-            maxlength="2000"
-            v-model="line"
-            placeholder="阿林，今天怎么这么安静？" /></label
-        ><button class="primary" :disabled="busy">开新档并发言</button>
-        <p>发言会调用宿主配置的真实模型，可能产生费用。每次使用独立新档。</p>
-        <div v-if="trial" class="transcript">
-          <p v-for="(r, i) in trial.transcript" :key="i">
-            <b>{{ r.speaker }}</b> {{ r.text }}
-          </p>
-          <p v-if="trial.notice">{{ trial.notice }}</p>
-        </div>
       </form>
     </section>
     <div v-if="book" :key="workspaceVersion" v-show="!modal" class="studio-body">
@@ -1580,7 +1515,6 @@ onMounted(() => {
               :testing="testing"
               :stale="stale"
               @run="verify"
-              @preview="previewStub(true)"
               @notice="
                 text => {
                   notice = text
@@ -1608,7 +1542,7 @@ onMounted(() => {
               v-if="section === 'overview'"
               :book="book"
               @activity="id => choose('activity', id)"
-              @opening="previewStub()"
+              @launch="launch"
               @frames="frames()"
               @open="choose"
               @check="verify()"
@@ -2225,10 +2159,6 @@ onMounted(() => {
             <p v-if="exportedDirectory">
               测试用例保留在原工程。如需交付用例，请在原工程的「测试」中选择「导出验收套件」。
             </p>
-            <p v-if="previewUrl">
-              <a :href="previewUrl" target="_blank" rel="noopener">打开试玩舞台</a>
-              <small>同一作品共用临时舞台。新开试玩会断开上一舞台，测试实例仍独立保留。</small>
-            </p>
             <div id="studio-issues">
               <div v-if="conflict">
                 <b>字段发生冲突 · {{ currentFields.find(f => f.key === conflict?.key)?.label ?? conflict.key }}</b>
@@ -2657,12 +2587,6 @@ onMounted(() => {
 }
 .dialog label input {
   display: block;
-}
-.transcript p {
-  margin: 7px 0;
-}
-.transcript b {
-  margin-right: 6px;
 }
 
 @media (max-width: 680px) {

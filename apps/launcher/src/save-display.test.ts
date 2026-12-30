@@ -9,7 +9,7 @@ it('draws each save once, aligning the newest branch nearest its source and leav
   const before = JSON.stringify(game)
   const map = storyMap(game)
   expect(map.rows.map(r => [r.line.name, r.start?.column, r.points.map(p => p.node.turn)])).toEqual([
-    ['主故事线', undefined, [0, 80, 173, 284]],
+    ['主时间线', undefined, [0, 80, 173, 284]],
     ['告诉她真相', 2, []],
     ['隐瞒真相', 1, [96]],
   ])

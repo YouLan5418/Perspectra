@@ -109,7 +109,7 @@ function hide() {
 const protectedAreas = [
   'button,select,input,textarea,summary,a[href],[role=button],[contenteditable=true]',
   'pre,code,.cm-editor,.monaco-editor,[data-help],[role=alert],.warning,.studio-status',
-  '.frame-lab :is(.panel-title,.live-head,.progress,.recap,.menu-pair,.save-plan),.knowledge-check .entry',
+  '.frame-lab :is(.lab-topbar,.panel-title,.dock-head,.inspector-tabs,.sub-tabs,.menu-pair),.knowledge-check .entry',
   '.review-counts,[data-outcome],.history .point,.history .tracking,.history footer,.knowledge-check .assertions,.role-review',
 ].join(',')
 function place(el: HTMLElement, bubble: HTMLElement) {

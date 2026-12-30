@@ -93,7 +93,7 @@ export const SEAMS = [
     seam: 'wakeups',
     label: '增量唤醒',
     single: false,
-    description: '由游戏包选用的唤醒来源，可与调度器同时使用。',
+    description: '由世界包选用的唤醒来源，可与调度器同时使用。',
     official: '',
   },
   {

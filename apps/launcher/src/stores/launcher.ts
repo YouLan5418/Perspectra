@@ -44,18 +44,16 @@ import {
   mockCharacters,
 } from '../mock.ts'
 import { availableModel, historyTo, reachableSaves } from '../domain.ts'
-import type { CoreStatus, GamePackage } from '../types.ts'
+import type { CoreStatus, GameInstance, GamePackage } from '../types.ts'
 
-export type DrawerSection = 'story' | 'model' | 'preset' | 'frontend' | 'play' | 'editor' | 'pack-config'
-export type SessionSection = 'instances' | Exclude<DrawerSection, 'editor'>
+export type DrawerSection = 'story' | 'model' | 'preset' | 'frontend' | 'play'
+export type SessionSection = 'instances' | DrawerSection
 export interface DrawerRow {
   id: DrawerSection
-  group: '游玩' | '进阶'
+  group: '游玩进度' | '档案设置' | '作品设置'
   label: string
   summary: string
   action: string
-  warn?: boolean
-  disabled?: boolean
 }
 
 /** Player-facing words for why a host plugin was skipped at launch. */
@@ -68,9 +66,11 @@ export const PLUGIN_SKIP_REASON = {
   apply: '初始化失败',
 } as const
 
+const DEFAULT_THEME = 'dark'
+
 export const useLauncherStore = defineStore('launcher', () => {
   const packages = ref<GamePackage[]>(isTauri() ? [] : [...fixtures])
-  const instances = ref<import('../types.ts').GameInstance[]>(
+  const instances = ref<GameInstance[]>(
     isTauri()
       ? []
       : [
@@ -80,7 +80,7 @@ export const useLauncherStore = defineStore('launcher', () => {
         ],
   )
   const profiles = ref([...modelProfiles])
-  const selectedPackageId = ref('snow-inn')
+  const selectedPackageId = ref(packages.value[0]?.id ?? '')
   const selectedInstanceId = ref(instances.value[0]?.id ?? '')
   const core = ref<CoreStatus>({ state: 'idle', mode: isTauri() ? 'real' : 'mock' })
   const connections = ref<ModelConnection[]>([])
@@ -89,7 +89,6 @@ export const useLauncherStore = defineStore('launcher', () => {
   const storedKeys = ref(new Set<string>())
   const mockKeys = new Map<string, string>()
   const modelLists = ref<Record<string, { models: string[]; error?: string; loading: boolean }>>({})
-  const lastModels = ref<InstanceModels | undefined>()
   const globalDefaultModelId = ref<string | null>('flash')
   const dataDirectory = ref('')
   const largeText = ref(false)
@@ -109,7 +108,7 @@ export const useLauncherStore = defineStore('launcher', () => {
   const currentPlaySettings = computed(
     () => packagePlaySettings.value[selectedPackageId.value] ?? DEFAULT_PLAY_SETTINGS,
   )
-  const theme = ref<'system' | 'light' | 'dark'>('system')
+  const theme = ref<'system' | 'light' | 'dark'>(DEFAULT_THEME)
   const noticeText = ref(''),
     noticeError = ref(false),
     canResetConfig = ref(false),
@@ -160,17 +159,26 @@ export const useLauncherStore = defineStore('launcher', () => {
   const gameInstances = computed(() =>
     instances.value.filter(instance => instance.packageId === selectedPackageId.value),
   )
+  // 作品库单独按游玩时间排序，保留原始包顺序供导入流程定位新作品。
+  const recentInstances = computed(() => {
+    const recent = new Map<string, GameInstance>()
+    for (const instance of instances.value) {
+      const previous = recent.get(instance.packageId)
+      if (!previous || (instance.lastPlayedAt ?? '') > (previous.lastPlayedAt ?? ''))
+        recent.set(instance.packageId, instance)
+    }
+    return recent
+  })
+  const library = computed(() =>
+    packages.value
+      .map(pack => ({ pack, lastPlayedAt: recentInstances.value.get(pack.id)?.lastPlayedAt ?? '' }))
+      .sort((a, b) => b.lastPlayedAt.localeCompare(a.lastPlayedAt)),
+  )
   // 包之间来回切换时保留本次打开的实例，无需写入新的配置字段。
   const choices = new Map<string, string>()
   function preferredInstance() {
     const saved = choices.get(selectedPackageId.value)
-    return (
-      gameInstances.value.find(i => i.id === saved) ??
-      gameInstances.value.reduce<typeof currentInstance.value>(
-        (recent, i) => (!recent || (i.lastPlayedAt ?? '') > (recent.lastPlayedAt ?? '') ? i : recent),
-        undefined,
-      )
-    )
+    return gameInstances.value.find(i => i.id === saved) ?? recentInstances.value.get(selectedPackageId.value)
   }
   function selectPackage(id: string) {
     if (running.value || busy.value || !packages.value.some(pack => pack.id === id)) return
@@ -185,28 +193,10 @@ export const useLauncherStore = defineStore('launcher', () => {
   async function newInstance(name: string) {
     if (busy.value || running.value || !selectedPackage.value || !name.trim()) return
     if (real) {
-      let models: InstanceModels | undefined
-      const first = chatConnections.value[0]
-      // Same rule as Core: a remembered choice only counts while its connection still exists.
-      const remembered =
-        lastModels.value &&
-        chatConnections.value.some(c => c.id === lastModels.value!.decision.connectionId) &&
-        (!lastModels.value.memory || chatConnections.value.some(c => c.id === lastModels.value!.memory!.connectionId))
-      if (!remembered && first) {
-        busy.value = true
-        try {
-          await refreshModels(first.id)
-        } finally {
-          busy.value = false
-        }
-        const model = modelLists.value[first.id]?.models[0]
-        if (model) models = { decision: { connectionId: first.id, model } }
-      }
-      if (await action('create', { packageId: selectedPackageId.value, name, ...(models ? { models } : {}) })) {
+      // Core 只会沿用上次保存且连接仍有效的配置。列表顺序不代表玩家的选择。
+      if (await action('create', { packageId: selectedPackageId.value, name })) {
         selectedInstanceId.value = gameInstances.value.at(-1)?.id ?? ''
-        notice.value = chatConnections.value.length
-          ? '已创建独立实例。'
-          : '已创建独立实例；请先在模型设置添加连接，再到模型配置选择模型。'
+        notice.value = ''
         // A package's own character presets are offered once per new instance, never applied silently.
         if (bundledPreset.value) bundlePrompt.value = true
       }
@@ -229,7 +219,7 @@ export const useLauncherStore = defineStore('launcher', () => {
       instances.value = instances.value.filter(instance => instance.id !== id)
       if (selectedInstanceId.value === id) selectedInstanceId.value = gameInstances.value[0]?.id ?? ''
     }
-    notice.value = '已删除实例「' + name + '」及其存档。'
+    notice.value = '已删除「' + name + '」及其存档。'
   }
   function loadMockPackage(pack: GamePackage) {
     if (!packages.value.some(existing => existing.id === pack.id)) packages.value.push(pack)
@@ -239,13 +229,13 @@ export const useLauncherStore = defineStore('launcher', () => {
       instances.value.push(instance)
     }
     selectPackage(pack.id)
-    notice.value = '已载入示例游戏包；本阶段未读取或校验实际包内容。'
+    notice.value = '已载入示例作品；本阶段未读取或校验实际世界包内容。'
   }
   function forkAt(nodeId: string, name: string) {
     const instance = currentInstance.value
     const parent = currentStoryline.value
     const node = currentSavePoints.value.find(node => node.id === nodeId)
-    if (!instance || !parent || !node) throw new Error('请选择当前故事历史中的节点。')
+    if (!instance || !parent || !node) throw new Error('请选择当前时间线中的保存点。')
     const id = crypto.randomUUID()
     instance.storylines.push({
       id,
@@ -256,16 +246,16 @@ export const useLauncherStore = defineStore('launcher', () => {
       source: { kind: 'local', label: parent.name, storylineId: parent.id, nodeId: node.id, turn: node.turn },
     })
     instance.currentStorylineId = id
-    notice.value = '已创建新故事线，原故事与后续历史完整保留。'
+    notice.value = '已创建新时间线，原时间线与后续历史完整保留。'
   }
   function importMockStory() {
     const pack = selectedPackage.value
     if (!pack) return
-    const instance = createMockInstance(pack.id, pack.version, '从朋友的故事继续')
+    const instance = createMockInstance(pack.id, pack.version, '导入的档案')
     instance.model = { defaultModelId: globalDefaultModelId.value, overridesEnabled: false, groups: {}, characters: {} }
     instance.storylines[0]!.source = {
       kind: 'shared',
-      label: '示例玩家的故事线',
+      label: '示例玩家的时间线',
       storylineId: 'shared-main',
       nodeId: 'shared-173',
       turn: 173,
@@ -273,7 +263,7 @@ export const useLauncherStore = defineStore('launcher', () => {
     instance.storylines[0]!.currentNodeId = instance.nodes[2]!.id
     instances.value.push(instance)
     selectedInstanceId.value = instance.id
-    notice.value = '已创建独立的示例导入实例，可查看历史并从过去的节点开始。'
+    notice.value = '已创建独立的示例导入档案，可查看历史并从过去的保存点开始。'
   }
   function startMock() {
     if (
@@ -397,73 +387,57 @@ export const useLauncherStore = defineStore('launcher', () => {
       : selectedPackage.value?.validation.status === 'blocked'
         ? '世界包未通过校验'
         : broken
-          ? '模型连接已删除，请在本局设置里重新选择'
+          ? '模型连接已删除，请在「档案设置 → 模型」中重新选择'
           : !currentModel.value
-            ? '还没有可用模型，请先完成模型设置'
+            ? '尚未配置可用模型，请先完成模型配置'
             : ''
     return {
       title: selectedPackage.value?.title ?? '',
-      storyline: currentStoryline.value?.name ?? '主故事线',
+      storyline: currentStoryline.value?.name ?? '主时间线',
       model,
       frontend,
       blockedReason,
     }
   })
-  /** 本局设置的导航和摘要，直接读取快照。 */
+  /** 档案与作品设置的导航和摘要，直接读取快照。 */
   const drawerRows = computed((): DrawerRow[] => {
     const summary = stageSummary.value,
       play = currentPlaySettings.value
     const presetMode = presets.value.instances[selectedInstanceId.value]?.mode
-    const sandboxed = summary.frontend === 'sandbox'
-    const packBlocked = selectedPackage.value?.validation.status === 'blocked'
     return [
       {
         id: 'story',
-        group: '游玩',
+        group: '游玩进度',
         label: '存档',
-        summary: `${summary.storyline} · ${currentInstance.value?.storylines.length ?? 0} 条故事线`,
+        summary: `${summary.storyline} · ${currentInstance.value?.storylines.length ?? 0} 条时间线`,
         action: '管理',
       },
-      { id: 'model', group: '游玩', label: '模型', summary: summary.model, action: '更换' },
+      { id: 'model', group: '档案设置', label: '模型', summary: summary.model, action: '更换' },
       {
         id: 'preset',
-        group: '游玩',
+        group: '档案设置',
         label: '角色预设',
-        summary: presetMode === 'global' ? '仅用全局默认' : presetMode === 'custom' ? '实例自定义' : '采用包推荐',
+        summary: presetMode === 'global' ? '仅用全局默认' : presetMode === 'custom' ? '档案自定义' : '采用作品推荐',
         action: '调整',
       },
       {
         id: 'frontend',
-        group: '游玩',
+        group: '档案设置',
         label: '前端权限',
-        summary: { sandbox: '沙箱（自定义前端）', trusted: '已信任', default: '官方模板', unknown: '检查中' }[
-          summary.frontend
-        ],
-        action: sandboxed ? '解除沙箱' : '查看',
-        warn: sandboxed,
+        summary: {
+          sandbox: '自定义前端 · 沙箱',
+          trusted: '自定义前端 · 已信任',
+          default: '官方默认前端',
+          unknown: '正在检查前端',
+        }[summary.frontend],
+        action: '查看',
       },
       {
         id: 'play',
-        group: '进阶',
+        group: '作品设置',
         label: '运行参数',
         summary: `${play.maximumWaves} 波 · ${play.maximumNpcCalls} 次调用 · ${play.reactionDeadlineSeconds} 秒`,
         action: '调整',
-      },
-      {
-        id: 'pack-config',
-        group: '进阶',
-        label: '玩法配置',
-        summary: '编辑源包规则，校验后用于新的游玩实例',
-        action: '编辑',
-        disabled: running.value,
-      },
-      {
-        id: 'editor',
-        group: '进阶',
-        label: '包编辑',
-        disabled: running.value,
-        summary: running.value ? '结束游戏后可编辑' : packBlocked ? '包校验失败，打开可查看原因' : '编辑世界包源文件',
-        action: '打开',
       },
     ]
   })
@@ -472,7 +446,7 @@ export const useLauncherStore = defineStore('launcher', () => {
     return {
       packId: selectedPackageId.value,
       packHash: 'preview',
-      validation: '这是界面预览，不会修改本地游戏包。',
+      validation: '这是界面预览，不会修改本地世界包。',
       entries: [
         {
           id: 'scripts/gameplay',
@@ -491,7 +465,7 @@ export const useLauncherStore = defineStore('launcher', () => {
   }
   async function savePackConfiguration(configId: string, packHash: string, value: unknown): Promise<boolean> {
     if (!real) {
-      notice.value = '当前为界面预览，未写入本地游戏包。'
+      notice.value = '当前为界面预览，未写入本地世界包。'
       return false
     }
     return action('pack-config-save', { packageId: selectedPackageId.value, configId, packHash, value })
@@ -514,7 +488,7 @@ export const useLauncherStore = defineStore('launcher', () => {
   async function grantFrontend(expectedDigest: string, confirmed: boolean) {
     if (!(await action('frontend-grant', { instanceId: selectedInstanceId.value, expectedDigest, confirmed })))
       return false
-    notice.value = '已授权此实例的当前前端；内容变化后需重新确认。'
+    notice.value = '已授权当前档案的这份前端；内容变化后需重新确认。'
     return true
   }
   async function revokeFrontend() {
@@ -542,11 +516,10 @@ export const useLauncherStore = defineStore('launcher', () => {
     frontends.value = snapshot.frontends
     realInstances.value = snapshot.instances
     connections.value = snapshot.connections ?? []
-    lastModels.value = snapshot.lastModels
     memoryNone.value = snapshot.preferences?.memoryNone ?? false
     embeddings.value = snapshot.preferences?.embeddings ?? defaultEmbeddings()
     largeText.value = snapshot.preferences?.largeText ?? false
-    theme.value = snapshot.preferences?.theme ?? 'system'
+    theme.value = snapshot.preferences?.theme ?? DEFAULT_THEME
     reading.value = snapshot.preferences?.reading ?? { ...DEFAULT_READING }
     audio.value = snapshot.preferences?.audio ?? { ...DEFAULT_AUDIO }
     hostPlugins.value = hostPluginSettings(snapshot.preferences?.hostPlugins ?? [])
@@ -560,6 +533,7 @@ export const useLauncherStore = defineStore('launcher', () => {
       const detail = snapshot.packDetails?.[p.id]
       return {
         id: p.id,
+        path: p.path,
         version: p.version,
         title: p.title,
         subtitle: '',
@@ -597,11 +571,11 @@ export const useLauncherStore = defineStore('launcher', () => {
       storylines: i.storylines ?? [
         {
           id: 'main',
-          name: '主故事线',
+          name: '主时间线',
           parentStorylineId: null,
           parentNodeId: null,
           currentNodeId: 'head',
-          source: { kind: 'original', label: '本地实例', storylineId: null, nodeId: null, turn: 0 },
+          source: { kind: 'original', label: '本地档案', storylineId: null, nodeId: null, turn: 0 },
         },
       ],
       nodes: i.nodes ?? [
@@ -628,7 +602,7 @@ export const useLauncherStore = defineStore('launcher', () => {
       return
     }
     if (!packages.value.some(p => p.id === selectedPackageId.value))
-      selectedPackageId.value = packages.value[0]?.id ?? ''
+      selectedPackageId.value = library.value[0]?.pack.id ?? ''
     if (!gameInstances.value.some(i => i.id === selectedInstanceId.value))
       selectedInstanceId.value = preferredInstance()?.id ?? ''
   }
@@ -696,8 +670,8 @@ export const useLauncherStore = defineStore('launcher', () => {
         if (real) await setConnectionKey(connection.id, apiKey)
         else if (apiKey) mockKeys.set(connection.id, apiKey)
         else mockKeys.delete(connection.id)
-      } catch (error) {
-        showError(typeof error === 'string' ? error : '连接已保存，但 API Key 保存失败。')
+      } catch {
+        showError('连接已保存，但 API Key 保存失败。请检查系统凭据管理器后重试。')
         return false
       }
       const next = new Set(storedKeys.value)
@@ -740,18 +714,20 @@ export const useLauncherStore = defineStore('launcher', () => {
   async function configureModels(models: InstanceModels): Promise<boolean> {
     if (!real) mockModels.value = { ...mockModels.value, [selectedInstanceId.value]: models }
     else if (!(await action('configure', { instanceId: selectedInstanceId.value, models }))) return false
-    notice.value = '实例模型配置已保存。'
+    notice.value = '档案模型已保存。'
     return true
   }
   async function loadRealPackage(path: string) {
-    if (!(await action('load', { path }))) return false
+    if (running.value || !(await action('load', { path }))) return false
     selectPackage(packages.value.at(-1)?.id ?? '')
-    if (!selectedInstanceId.value) {
-      await newInstance('第一次游玩')
-      if (!selectedInstanceId.value) return false
-    }
-    notice.value = '世界包已校验；实例数据将写入独立目录。'
     return true
+  }
+  async function ensureFirstGame(packageId: string, retry = false) {
+    // 建局可能已落盘而回复中断。重试先核对游戏库，不重复解压，也不额外建局。
+    if (retry && real && !(await action('snapshot'))) return false
+    if (selectedPackageId.value !== packageId || running.value) return false
+    if (!currentInstance.value) await newInstance('第一次游玩')
+    return !!currentInstance.value
   }
   async function savePreferences(
     nextTheme: 'system' | 'light' | 'dark',
@@ -783,7 +759,7 @@ export const useLauncherStore = defineStore('launcher', () => {
     if (nextReading) reading.value = { ...nextReading }
     if (nextAudio) audio.value = { ...nextAudio }
     if (plugins) hostPlugins.value = plugins
-    notice.value = '设置已保存，下次启动游戏时生效。'
+    notice.value = '全局设置已保存。'
     return true
   }
   /** 设置窗口的草稿；“应用 / 保存”提交，“取消”回到最近一次应用的值。 */
@@ -905,34 +881,70 @@ export const useLauncherStore = defineStore('launcher', () => {
     if (real) {
       if (!(await action('play-settings', { packageId: selectedPackageId.value, settings }))) return false
     } else packagePlaySettings.value = { ...packagePlaySettings.value, [selectedPackageId.value]: settings }
-    notice.value = '游玩参数已保存，将作用于此包各实例的下一次启动。'
+    notice.value = '运行参数已保存，本作品的全部档案将于下次启动时生效。'
     return true
   }
+  const launching = ref(false)
+  const launchIssue = ref<{ kind: 'start' | 'open'; message: string }>()
+  watch([selectedInstanceId, () => currentStoryline.value?.id, running], () => {
+    launchIssue.value = undefined
+  })
   async function startGame() {
+    if (busy.value || launching.value || running.value || !currentInstance.value) return
     if (!real) {
       startMock()
       return
     }
-    notice.value = '正在启动故事线，恢复角色记忆与已提交进度。'
-    if (!(await action('start', { instanceId: selectedInstanceId.value }))) return
-    await reopenGame()
+    launching.value = true
+    launchIssue.value = undefined
+    notice.value = ''
+    try {
+      if (!(await action('start', { instanceId: selectedInstanceId.value }))) {
+        launchIssue.value = { kind: 'start', message: notice.value }
+        notice.value = ''
+        return
+      }
+      await reopenGame()
+    } finally {
+      launching.value = false
+    }
+  }
+  async function startFromEditor(packageId: string, blocked = false) {
+    if (running.value || launching.value || !(await action('editor-prepare', { packageId, blocked }))) return
+    selectPackage(packageId)
+    if (selectedPackageId.value !== packageId || selectedPackage.value?.validation.status === 'blocked') {
+      showError(selectedPackage.value?.validation.issues[0] ?? '作品未通过校验，请检查后再启动。')
+      return
+    }
+    if (!(await ensureFirstGame(packageId)) || bundlePrompt.value) return
+    if (currentInstance.value?.storyError) return 'story'
+    if (!currentModels.value || currentRealInstance.value?.brokenConnection) return 'model'
+    if (stageSummary.value.blockedReason) {
+      showError(stageSummary.value.blockedReason)
+      return
+    }
+    await startGame()
   }
   async function reopenGame() {
+    if (!running.value || busy.value) return
+    busy.value = true
+    launchIssue.value = undefined
     try {
       await openGame()
-      notice.value = memoryNone.value
-        ? '游戏已在系统浏览器打开，当前为轻量模式。'
-        : '游戏已在系统浏览器打开，Core 记忆已开启。'
+      notice.value = ''
     } catch {
-      showError('Core 已启动，浏览器打开失败；可点击重新打开。')
+      launchIssue.value = { kind: 'open', message: '游戏已在运行，未能打开浏览器。' }
+    } finally {
+      busy.value = false
     }
   }
   async function stopGame() {
+    if (!running.value || busy.value) return
     if (!real) {
       stopMock()
       return
     }
-    if (await action('stop')) notice.value = '游戏已结束；已提交进度保留，可继续游玩。'
+    if (await action('stop')) notice.value = ''
   }
   async function selectStoryline(id: string): Promise<boolean> {
     if (running.value || busy.value || !currentInstance.value?.storylines.some(line => line.id === id)) return false
@@ -956,10 +968,11 @@ export const useLauncherStore = defineStore('launcher', () => {
       return true
     }
     if (!(await action('story-fork', { instanceId: selectedInstanceId.value, nodeId, name }))) return false
-    notice.value = '新故事线已创建；首次开始恢复节点当时的角色记忆。原线保留。'
+    notice.value = '已创建新时间线，原时间线进度保留；首次启动时将恢复该保存点当时的世界进度与角色记忆。'
     return true
   }
   // 线路最新的已提交进度可能已超过最后一个保存点。精确载入一律走节点恢复，不回写原线。
+  // 返回值表示是否已经切到新线。后续启动失败也要关闭选点页，在首页重试这一条线。
   async function loadPoint(lineId: string, nodeId: string): Promise<boolean> {
     const instance = currentInstance.value
     const previous = currentStoryline.value
@@ -978,7 +991,7 @@ export const useLauncherStore = defineStore('launcher', () => {
     if (!node) return false
     const switchLine = !currentSavePoints.value.some(n => n.id === nodeId)
     if (switchLine && !(await selectStoryline(lineId))) return false
-    const name = '载入 ' + (instance.storylines.length + 1) + ' · ' + Array.from(node.title).slice(0, 30).join('')
+    const name = '分支 ' + (instance.storylines.length + 1) + ' · ' + Array.from(node.title).slice(0, 30).join('')
     if (!(await forkStory(nodeId, name))) {
       if (switchLine && selectedInstanceId.value === instance.id && currentStoryline.value?.id === lineId)
         await selectStoryline(previous.id)
@@ -990,40 +1003,44 @@ export const useLauncherStore = defineStore('launcher', () => {
       currentStoryline.value.currentNodeId !== node.id ||
       currentStoryline.value.id === previous.id
     ) {
-      showError('未能确认恢复的保存点，请核对当前故事线。')
+      showError('未能确认恢复的保存点，请核对当前时间线。')
       return false
     }
     await startGame()
-    if (!running.value) {
-      showError('已保留新故事线「' + name + '」。修正问题后可从主页继续游戏。' + notice.value)
-      return false
+    if (launchIssue.value?.kind === 'start') {
+      launchIssue.value.message = launchIssue.value.message
+        ? '已创建并保留新时间线「' + name + '」，但游戏未能启动：' + launchIssue.value.message
+        : '已创建并保留新时间线「' + name + '」，但游戏未能启动，修正后可在首页重试。'
     }
     return true
   }
   async function openCreator() {
+    if (busy.value || !running.value) return
     if (!real) {
-      notice.value = '浏览器预览没有运行中的游戏；可用 creator:dev 查看创作者页面样例。'
+      notice.value = '浏览器预览没有运行中的游戏；可用 creator:dev 查看运行调试样例。'
       return
     }
     try {
       await openCreatorPage()
-      notice.value = '创作者页面已在系统浏览器打开。'
+      notice.value = '已在系统浏览器打开 Perspectra Studio 运行调试。'
     } catch (error) {
-      showError(error instanceof Error ? error.message : '创作者页面打开失败。')
+      showError(error instanceof Error ? error.message : '运行调试打开失败。')
     }
   }
   async function openEditor(packageId?: string) {
     if (busy.value || running.value || !initialized.value) return
     if (!real) {
-      notice.value = '请通过启动器或 worldpack editor serve 打开包编辑器。'
+      notice.value = '请通过启动器或 worldpack editor serve 打开 Perspectra Studio。'
       return
     }
     busy.value = true
     try {
       await openEditorPage(packageId)
-      notice.value = '创作工作台已在系统浏览器打开。'
+      notice.value = '已在系统浏览器打开 Perspectra Studio。'
     } catch (error) {
-      showError(typeof error === 'string' ? error : error instanceof Error ? error.message : '包编辑器打开失败。')
+      showError(
+        typeof error === 'string' ? error : error instanceof Error ? error.message : 'Perspectra Studio 打开失败。',
+      )
     } finally {
       busy.value = false
     }
@@ -1031,7 +1048,7 @@ export const useLauncherStore = defineStore('launcher', () => {
   async function backupTree(path: string): Promise<boolean> {
     if (!real) return false
     if (!(await action('tree-backup', { instanceId: selectedInstanceId.value, path }))) return false
-    notice.value = '整棵已保存存档树已备份；未保存进度未包含。请妥善保管私密备份。'
+    notice.value = '已完成当前档案的备份（仅含已保存的进度，未手动保存的进度未包含）。备份含私密信息，请妥善保管。'
     return true
   }
   async function restoreTree(path: string, name: string): Promise<boolean> {
@@ -1040,7 +1057,8 @@ export const useLauncherStore = defineStore('launcher', () => {
     if (!(await action('tree-restore', { packageId: selectedPackageId.value, path, name }))) return false
     selectedInstanceId.value =
       instances.value.find(instance => !previous.has(instance.id))?.id ?? selectedInstanceId.value
-    notice.value = '整树已恢复为独立实例，原实例保留；无独立保存头的线路从已保存叉点继续。恢复未调用模型。'
+    notice.value =
+      '已将备份恢复为独立档案，原有进度不受影响；尚无新保存点的时间线将从其分支起点继续。本次恢复未调用模型。'
     return true
   }
   async function exportExcerpt(
@@ -1057,7 +1075,7 @@ export const useLauncherStore = defineStore('launcher', () => {
   async function exportStory(nodeId: string, path: string): Promise<boolean> {
     if (!real) return false
     if (!(await action('story-export', { instanceId: selectedInstanceId.value, nodeId, path }))) return false
-    notice.value = '完整节点已导出。接收者需要相同游戏包，并使用自己的模型继续。'
+    notice.value = '保存点已导出。接收方须导入内容完全一致的世界包，并使用各自的模型配置继续游玩。'
     return true
   }
   async function importStory(path: string, name: string): Promise<boolean> {
@@ -1066,7 +1084,7 @@ export const useLauncherStore = defineStore('launcher', () => {
     if (!(await action('story-import', { packageId: selectedPackageId.value, path, name }))) return false
     selectedInstanceId.value =
       instances.value.find(instance => !previous.has(instance.id))?.id ?? selectedInstanceId.value
-    notice.value = '已导入为独立实例；首次开始恢复存档中的角色记忆。已有实例保留。'
+    notice.value = '已导入为独立档案，原有进度不受影响；首次启动时将自动恢复存档中的角色记忆。'
     return true
   }
   let polling = false
@@ -1083,6 +1101,7 @@ export const useLauncherStore = defineStore('launcher', () => {
       if (!busy.value && request === revision) {
         applySnapshot(snapshot)
         if (notice.value.startsWith('后台连接中断')) notice.value = ''
+        return snapshot.editorLaunch
       }
     } catch {
       if (request === revision) showError('后台连接中断，正在重连。请核对当前进度后再操作。')
@@ -1138,7 +1157,6 @@ export const useLauncherStore = defineStore('launcher', () => {
     connections,
     storedKeys,
     modelLists,
-    lastModels,
     saveConnection,
     removeConnection,
     refreshModels,
@@ -1146,10 +1164,15 @@ export const useLauncherStore = defineStore('launcher', () => {
     initialize,
     refresh,
     loadRealPackage,
+    ensureFirstGame,
+    launchIssue,
+    launching,
     startGame,
+    startFromEditor,
     stopGame,
     reopenGame,
     packages,
+    library,
     instances,
     profiles,
     globalDefaultModelId,

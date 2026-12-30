@@ -121,9 +121,9 @@ export async function chooseStoryFile(): Promise<string | null> {
   if (!isTauri()) return null
   const { open } = await import('@tauri-apps/plugin-dialog')
   const path = await open({
-    title: '导入故事节点',
+    title: '导入保存点存档',
     multiple: false,
-    filters: [{ name: 'Perspectra 故事节点', extensions: ['perspectra-story'] }],
+    filters: [{ name: 'Perspectra 保存点存档', extensions: ['perspectra-story'] }],
   })
   return typeof path === 'string' ? path : null
 }
@@ -131,7 +131,7 @@ export async function chooseExcerptDestination(extension: 'md' | 'json'): Promis
   if (!isTauri()) return null
   const { save } = await import('@tauri-apps/plugin-dialog')
   return save({
-    title: '导出最近游玩片段',
+    title: '导出游玩片段',
     defaultPath: '游玩片段.' + extension,
     filters: [{ name: extension === 'md' ? 'Markdown' : 'JSON', extensions: [extension] }],
   })
@@ -140,9 +140,9 @@ export async function chooseStoryDestination(): Promise<string | null> {
   if (!isTauri()) return null
   const { save } = await import('@tauri-apps/plugin-dialog')
   return save({
-    title: '导出故事节点',
-    defaultPath: '故事节点.perspectra-story',
-    filters: [{ name: 'Perspectra 故事节点', extensions: ['perspectra-story'] }],
+    title: '导出保存点存档',
+    defaultPath: '保存点.perspectra-story',
+    filters: [{ name: 'Perspectra 保存点存档', extensions: ['perspectra-story'] }],
   })
 }
 
@@ -167,9 +167,9 @@ export async function chooseDataDirectory(): Promise<string | null> {
 export async function chooseTreeBackup(restore: boolean): Promise<string | null> {
   if (!isTauri()) return null
   const { open, save } = await import('@tauri-apps/plugin-dialog')
-  const filters = [{ name: 'Perspectra 整树备份', extensions: ['perspectra-backup'] }]
+  const filters = [{ name: 'Perspectra 档案备份', extensions: ['perspectra-backup'] }]
   const path = restore
     ? await open({ title: '恢复备份', multiple: false, filters })
-    : await save({ title: '备份整个存档实例', defaultPath: '存档实例.perspectra-backup', filters })
+    : await save({ title: '备份游玩档案', defaultPath: '游玩档案.perspectra-backup', filters })
   return typeof path === 'string' ? path : null
 }

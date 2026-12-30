@@ -64,7 +64,8 @@ describe('Launcher pack editor', () => {
       }),
     })
     expect(response.status).toBe(200)
-    expect((await response.json()).workspace).toBeTruthy()
+    const { workspace } = await response.json()
+    expect(workspace).toBeTruthy()
     expect(existsSync(join(directory, 'worldpack.source.json'))).toBe(true)
     expect(core.snapshot().packs).toEqual([])
     expect(core.snapshot().instances).toEqual([])
@@ -72,8 +73,60 @@ describe('Launcher pack editor', () => {
     const pack = await openEditor(core, packageId)
     expect(await (await request(pack, 'workspace-status')).json()).toEqual({ opened: true, picker: false })
     expect(pack.origin).not.toBe(home.origin)
+    const launch = await fetch(new URL('/api/editor', home), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-editor-token': home.hash.slice(7) },
+      body: JSON.stringify({ operation: 'launch', workspace, directory: KITCHEN, packageId }),
+    })
+    expect(await launch.json()).toEqual({ requested: true })
+    const poll = () => core.handle({ operation: 'snapshot', poll: true }) as Promise<{ editorLaunch?: string }>
+    const target = (await poll()).editorLaunch
+    expect(target).toBeTruthy()
+    expect(target).not.toBe(packageId)
+    expect((await poll()).editorLaunch).toBe(target)
+    expect(core.snapshot().packs).toHaveLength(1)
+    await core.handle({ operation: 'editor-prepare', packageId: target })
+    expect((await poll()).editorLaunch).toBeUndefined()
+    expect(core.snapshot().packs.find(p => p.id === target)?.title).toBe('末班车')
+    expect(core.snapshot().instances).toHaveLength(0)
+    await expect(core.handle({ operation: 'editor-prepare', packageId: target })).rejects.toThrow('已失效')
     await core.handle({ operation: 'editor-close' })
     await expect(request(home, 'workspace-status')).rejects.toThrow()
+  }, 60_000)
+  it('hands off only the bound work and requires a configured launcher model before starting', async () => {
+    const core = await service()
+    const { packageId } = await withSweetDays(core)
+    const url = await openEditor(core, packageId)
+    expect((await request(url, 'launch', '')).status).toBe(401)
+    for (const operation of ['interaction-preview', 'activity-page-preview', 'rpg-preview', 'opening'])
+      expect((await request(url, operation)).ok).toBe(false)
+    expect(await (await request(url, 'launch')).json()).toEqual({ requested: true })
+    expect((await request(url, 'launch')).ok).toBe(false)
+    await expect(core.handle({ operation: 'editor-prepare', packageId, blocked: true })).rejects.toThrow('正在进行')
+    expect(await core.handle({ operation: 'snapshot', poll: true })).not.toHaveProperty('editorLaunch')
+    expect((await request(url, 'launch')).ok).toBe(true)
+    await core.handle({ operation: 'editor-prepare', packageId })
+    await core.handle({ operation: 'create', packageId, name: '第一次游玩' })
+    const instance = core.snapshot().instances[0]!
+    expect(instance.needsModel).toBe(true)
+    await expect(core.handle({ operation: 'start', instanceId: instance.id })).rejects.toThrow('选择模型')
+    expect(core.snapshot().core.state).toBe('idle')
+  }, 60_000)
+  it('does not replace a game library entry with another directory sharing the same pack ID', async () => {
+    const core = await service()
+    const { packageId, path } = await withSweetDays(core)
+    const home = await openHome(core)
+    const post = (data: object) =>
+      fetch(new URL('/api/editor', home), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-editor-token': home.hash.slice(7) },
+        body: JSON.stringify(data),
+      })
+    const { workspace } = await (await post({ operation: 'workspace-select', directory: KITCHEN })).json()
+    expect((await post({ operation: 'launch', workspace })).ok).toBe(true)
+    await expect(core.handle({ operation: 'editor-prepare', packageId })).rejects.toThrow('其他目录')
+    expect(core.snapshot().packs.map(p => p.path)).toEqual([path])
+    expect(core.snapshot().instances).toEqual([])
   }, 60_000)
   it('opens the selected source in an authenticated editor without creating an instance', async () => {
     const core = await service()
@@ -132,6 +185,7 @@ describe('Launcher pack editor', () => {
     await expect(openHome(core)).rejects.toThrow('结束游戏')
     expect((await (await request(home, 'workspace-select')).json()).error).toContain('结束游戏')
     expect((await (await request(editor, 'record-save')).json()).error).toContain('结束游戏')
+    expect((await (await request(editor, 'launch')).json()).error).toContain('结束游戏')
     await core.handle({ operation: 'stop' })
     expect((await (await request(editor, 'open')).json()).graphs).toBeDefined()
   }, 120_000)

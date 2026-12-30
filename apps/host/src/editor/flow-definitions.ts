@@ -282,7 +282,7 @@ export const interactionEffects = {
   },
   'emit-observation': {
     title: '发送观察',
-    description: '写入所选角色的感知记录。玩家舞台可能只显示操作完成，请用离线试玩核对。',
+    description: '写入所选角色的感知记录。玩家舞台可能只显示操作完成，请在世界帧调试器中核对。',
     contexts: daily,
     fields: ['audience', 'text'],
   },

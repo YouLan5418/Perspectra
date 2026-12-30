@@ -43,22 +43,22 @@ async function save() {
 <template>
   <DialogFrame
     open
-    title="导出最近游玩片段"
-    description="把这条故事线上已发生的内容保存为本地写作素材。"
+    title="导出游玩片段"
+    description="将当前时间线上已发生的内容保存为本地文本或数据素材。"
     @close="emit('close')"
   >
     <p>{{ store.currentInstance?.name }} · {{ store.currentStoryline?.name }}</p>
     <label class="form-field"
       >范围<select v-model="mode">
         <option value="rounds">最近的游戏回合</option>
-        <option value="node" :disabled="!store.currentHistory.length">从保存节点之后开始</option>
+        <option value="node" :disabled="!store.currentHistory.length">从指定保存点之后开始</option>
       </select></label
     >
     <label v-if="mode === 'rounds'" class="form-field"
       >回合数<input type="number" min="1" step="1" v-model.number="rounds"
     /></label>
     <label v-else class="form-field"
-      >起始节点<select v-model="node">
+      >起始保存点<select v-model="node">
         <option v-for="n in store.currentHistory" :key="n.id" :value="n.id">{{ n.title }} · 时刻 {{ n.turn }}</option>
       </select></label
     >

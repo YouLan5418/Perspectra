@@ -42,15 +42,15 @@ async function save() {
       emit('close')
     }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '游玩参数无效。'
+    error.value = e instanceof Error ? e.message : '运行参数无效。'
   }
 }
 </script>
 <template>
   <DialogFrame
     :open="open"
-    :title="'运行参数 · ' + (store.selectedPackage?.title ?? '当前包')"
-    description="按游戏包保存，作用于该包所有实例的下一次启动。分叉沿用这些参数，游戏包文件与存档事实保持原样。"
+    :title="'运行参数 · ' + (store.selectedPackage?.title ?? '当前作品')"
+    description="本作品的全部档案都会在下次启动时使用这些参数。修改不会写入世界包文件或存档。"
     wide
     @close="emit('close')"
   >
@@ -83,7 +83,7 @@ async function save() {
       <Button variant="outline" :disabled="store.busy" @click="Object.assign(draft, DEFAULT_PLAY_SETTINGS)"
         >恢复默认值</Button
       ><Button variant="outline" @click="emit('close')">取消</Button
-      ><Button :disabled="store.busy" @click="save">保存游玩参数</Button>
+      ><Button :disabled="store.busy" @click="save">保存运行参数</Button>
     </div>
   </DialogFrame>
 </template>

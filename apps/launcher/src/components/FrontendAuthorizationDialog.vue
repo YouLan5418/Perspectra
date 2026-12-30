@@ -27,17 +27,17 @@ async function revoke() {
   <DialogFrame
     :open="open"
     title="游戏前端权限"
-    description="默认使用沙箱。授权只属于此实例和当前这份前端内容。"
+    description="默认使用沙箱。授权仅作用于当前档案及当前这份前端内容。"
     @close="emit('close')"
   >
     <p v-if="!info">正在检查前端内容…</p>
-    <p v-else-if="info.kind === 'default'">此游戏使用官方默认前端，无需额外授权。</p>
+    <p v-else-if="info.kind === 'default'">此作品使用官方默认前端，无需额外授权。</p>
     <template v-else>
       <p>
         当前授权：<strong>{{ info.mode === 'trusted' ? '受信任' : '沙箱' }}</strong>
       </p>
-      <p>游戏包：{{ store.selectedPackage?.title }} · {{ store.selectedPackage?.version }}</p>
-      <p>实例：{{ store.currentInstance?.name }}</p>
+      <p>作品：{{ store.selectedPackage?.title }} · {{ store.selectedPackage?.version }}</p>
+      <p>档案：{{ store.currentInstance?.name }}</p>
       <details>
         <summary>查看当前内容摘要</summary>
         <code style="overflow-wrap: anywhere">{{ info.digest }}</code>
@@ -46,11 +46,11 @@ async function revoke() {
         受信任前端可访问外部网络（包括本机其他服务）、存储浏览器数据、收集你的输入和公开游戏历史。Perspectra
         无法保证第三方代码安全。
       </p>
-      <p>受信任前端访问的远程内容可以在不改变游戏包摘要的情况下发生变化。</p>
+      <p>受信任前端访问的远程内容可以在不改变世界包摘要的情况下发生变化。</p>
       <p>
-        它仍不能读取 Core 令牌、模型密钥、角色私有上下文、实例数据库或 Launcher 原生权限；世界操作继续经过 Core 裁定。
+        它仍不能读取 Core 令牌、模型密钥、角色私有上下文、档案数据库或 Launcher 原生权限；世界操作继续经过 Core 裁定。
       </p>
-      <p>内容变化后授权失效，恢复沙箱。授权不自动应用到其他实例。</p>
+      <p>内容变化后授权失效并恢复沙箱；授权不自动应用到其他档案。</p>
       <label v-if="info.mode !== 'trusted'"
         ><input v-model="confirmed" type="checkbox" :disabled="store.busy || store.core.state === 'running'" />
         我已检查来源，愿意信任当前这份前端内容</label

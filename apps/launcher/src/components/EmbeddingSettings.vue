@@ -10,7 +10,7 @@ const store = useLauncherStore()
 const choices = computed(() => store.preferencesDraft.embeddings)
 const connections = computed(() => store.connections.filter(c => c.protocol === 'openai'))
 const sections = [
-  { id: 'memory', label: '长期记忆', hint: '用于建立记忆索引和查找相关经历。记忆整理仍使用本局的对话模型。' },
+  { id: 'memory', label: '长期记忆', hint: '用于建立记忆索引和查找相关经历。记忆整理仍使用当前档案的对话模型。' },
   { id: 'attention', label: '注意力', hint: '本地词语未命中时，可用向量判断新观察是否与角色关注的内容相关。' },
 ] as const
 type Slot = (typeof sections)[number]['id']
@@ -85,7 +85,7 @@ async function test(slot: Slot) {
 </script>
 
 <template>
-  <p class="muted">下次启动时对所有实例生效。安装包仅附带 E5，其他嵌入服务不可用时会回退到 E5。</p>
+  <p class="muted">下次启动时对全部档案生效。安装包仅附带 E5，其他嵌入服务不可用时会回退到 E5。</p>
   <section v-for="{ id, label, hint } in sections" :key="id" class="embedding-section">
     <div class="form-field">
       <label :for="'embedding-' + id">{{ label }}</label>

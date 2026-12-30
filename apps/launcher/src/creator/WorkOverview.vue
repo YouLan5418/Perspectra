@@ -22,7 +22,7 @@ const props = defineProps<{ book: ReturnType<typeof worldRecords>; validation: s
 const emit = defineEmits<{
   activity: [key?: string]
   script: [key: string]
-  opening: []
+  launch: []
   frames: []
   open: [
     section:
@@ -169,7 +169,14 @@ async function cover(e: Event) {
           <p v-if="!slots.length">没有找到玩家开局，运行校验可查看源包问题。</p>
           <div class="quick-actions">
             <button @click="emit('open', 'setup')">编辑开局设定</button>
-            <button class="play-offline" @click="emit('opening')"><Play />离线试玩</button>
+            <button
+              class="launch-game"
+              :disabled="testing"
+              title="通过启动器使用正式档案和游玩模型"
+              @click="emit('launch')"
+            >
+              <Play />启动
+            </button>
           </div>
         </section>
         <section class="content-index">

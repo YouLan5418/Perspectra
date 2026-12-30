@@ -29,7 +29,7 @@ const storyline = computed(() => store.meta.storyline || '主故事线')
 watch(
   gameTitle,
   title => {
-    document.title = title + ' · Perspectra 创作者'
+    document.title = title + ' · 运行调试 · Perspectra Studio'
   },
   { immediate: true },
 )
@@ -138,7 +138,7 @@ watch(
       <div class="cr-main" :inert="navOpen">
         <CreatorTopBar ref="top" :game-title="gameTitle" :storyline="storyline" :inert="drawer" />
         <p v-if="store.preview" class="cr-banner warn">
-          样例预览 · 要查看当前游戏，请在游戏运行时从启动器选择「打开创作者页面」。
+          样例预览 · 要查看当前游戏，请在游戏运行时从启动器选择「Perspectra Studio → 运行调试」。
         </p>
         <p v-if="store.error || store.pollError" class="cr-banner danger" role="alert">
           {{ store.error || store.pollError }}

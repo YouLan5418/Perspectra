@@ -48,8 +48,7 @@ const operations = ref<Book['operations']>([]),
   inspected = ref(''),
   busy = ref(false),
   error = ref(''),
-  message = ref(''),
-  preview = ref('')
+  message = ref('')
 const conflict = ref(false)
 const responders = ref<Record<string, string[]>>({})
 const choosing = ref<string[]>([])
@@ -76,7 +75,6 @@ const dirty = computed(
 watch(
   [source, config],
   () => {
-    preview.value = ''
     message.value = ''
   },
   { flush: 'sync' },
@@ -94,7 +92,6 @@ function load(b: Book) {
 }
 async function reload() {
   const data = await editorRequest<Document>('interactions-draft')
-  preview.value = ''
   if (data.mode === 'managed') {
     project.value = await editorRequest<EditorProject>('open')
     book.value = undefined
@@ -113,7 +110,6 @@ watch(message, text => {
 watch(
   () => managed.value?.draft,
   () => {
-    preview.value = ''
     message.value = ''
   },
   { deep: true, flush: 'sync' },
@@ -189,11 +185,6 @@ async function append() {
   label.value = ''
   message.value = '已加入草稿，可编辑出现条件和执行结果'
 }
-async function play() {
-  await save()
-  const result = await editorRequest<{ url: string }>('interaction-preview')
-  preview.value = result.url
-}
 const { pending: saving, submit: saveNow } = useExplicitSave(() => save(true))
 onMounted(() => work(reload))
 defineExpose({
@@ -234,8 +225,6 @@ defineExpose({
     <div v-show="grantId === undefined" class="strip" :inert="busy">
       <small>{{ busy ? '正在处理…' : conflict ? '草稿冲突' : modified ? '未保存' : '表格托管' }}</small>
       <button class="primary" :disabled="conflict" @click="work(saveNow)">保存并预检</button>
-      <button :disabled="conflict" @click="work(play)">预览日常交互</button>
-      <a v-if="preview" :href="preview" target="_blank" rel="noreferrer">打开试玩窗口</a>
       <button v-if="modified || conflict" @click="work(reload)">放弃草稿并重新载入</button>
       <button :disabled="conflict" @click="work(eject)">转为手写源码</button>
     </div>
@@ -364,8 +353,6 @@ defineExpose({
             {{ book.base.enabled ? '保存交互脚本' : '保存并启用脚本' }}
           </button>
           <button v-if="dirty || conflict" @click="work(reload)">放弃草稿并重新载入</button>
-          <button :disabled="conflict" @click="work(play)">试玩日常交互</button>
-          <a v-if="preview" :href="preview" target="_blank" rel="noreferrer">打开试玩窗口 ↗</a>
         </div>
       </article>
     </fieldset>

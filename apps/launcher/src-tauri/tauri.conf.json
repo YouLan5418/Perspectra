@@ -13,11 +13,14 @@
     "windows": [
       {
         "title": "Perspectra",
-        "width": 1180,
-        "height": 800,
-        "minWidth": 800,
-        "minHeight": 640,
-        "decorations": false
+        "width": 1312,
+        "height": 792,
+        "center": true,
+        "resizable": false,
+        "maximizable": false,
+        "decorations": false,
+        "shadow": false,
+        "transparent": true
       }
     ],
     "security": {

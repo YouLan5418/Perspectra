@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { editorRequest } from './editor-api.ts'
 import type { activityPages } from '../../../host/src/editor/activity-pages.ts'
 import ActivityPageRules from './ActivityPageRules.vue'
@@ -21,8 +21,7 @@ const search = ref(''),
   error = ref(''),
   notice = ref(''),
   scenes = ref<Record<string, string>>({})
-const preview = ref<{ url: string; started: boolean }>(),
-  conflict = ref<{ current: Binding | null }>()
+const conflict = ref<{ current: Binding | null }>()
 const value = computed(() =>
   html.value
     ? {
@@ -43,13 +42,6 @@ const activities = computed(() => {
   return [...rows, ...stale].filter(a => (a.title + ' ' + a.key).toLowerCase().includes(search.value.toLowerCase()))
 })
 const files = (extension: string) => book.value?.files.filter(f => f.toLowerCase().endsWith(extension)) ?? []
-watch(
-  [key, html, css, mailbox, sceneChat, scenes, elements],
-  () => {
-    preview.value = undefined
-  },
-  { deep: true },
-)
 function pick(id: string) {
   key.value = id
   base.value = book.value && Object.hasOwn(book.value.bindings, id) ? book.value.bindings[id]! : null
@@ -59,7 +51,6 @@ function pick(id: string) {
   css.value = base.value?.css ?? ''
   elements.value = JSON.parse(JSON.stringify(base.value?.elements ?? []))
   conflict.value = undefined
-  preview.value = undefined
 }
 async function refresh() {
   book.value = await editorRequest<Book>('activity-pages')
@@ -143,13 +134,6 @@ async function upload(e: Event) {
     notice.value = '文件已导入，可保存当前活动的绑定'
   })
 }
-async function play() {
-  await save()
-  preview.value = await editorRequest('activity-page-preview', {
-    key: key.value,
-    scenes: Object.fromEntries(Object.entries(scenes.value).filter(([, id]) => id)),
-  })
-}
 onMounted(
   () =>
     void run(async () => {
@@ -230,7 +214,7 @@ onMounted(
           </button>
         </div>
         <details>
-          <summary>试玩起点</summary>
+          <summary>测试起点</summary>
           <label v-for="c in book?.characters" :key="c.id"
             >{{ c.name
             }}<select v-model="scenes[c.id]">
@@ -239,11 +223,7 @@ onMounted(
             </select></label
           >
         </details>
-        <div class="actions">
-          <button :disabled="!html || !!conflict" @click="run(play)">预览活动页面</button
-          ><a v-if="preview" :href="preview.url" target="_blank" rel="noreferrer">打开试玩窗口 ↗</a>
-        </div>
-        <p v-if="preview && !preview.started">试玩已从所选起点开始，请在游戏中满足活动的进入条件。</p>
+        <p>保存后，点顶部「启动」进入游戏并触发活动，查看页面效果。</p>
       </article>
     </fieldset>
   </section>
@@ -329,9 +309,6 @@ details,
   display: flex;
   align-items: center;
   gap: 12px;
-}
-a {
-  color: #285344;
 }
 [role='alert'] {
   color: #953528;

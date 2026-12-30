@@ -25,7 +25,6 @@ const scenes = ref<Record<string, string>>({}),
   error = ref(''),
   notice = ref(''),
   conflict = ref(false)
-const preview = ref<{ url: string; started: boolean }>()
 const exitTrial = ref<Awaited<ReturnType<typeof playExit>>>()
 const journeyTrial = ref<Awaited<ReturnType<typeof playRpgJourney>>>()
 const mapFields = ref<InstanceType<typeof RpgMapItems>>()
@@ -111,13 +110,6 @@ async function openPage() {
   })
   if (key) emit('page', key)
 }
-async function play() {
-  await save()
-  preview.value = await editorRequest('rpg-preview', {
-    location: map.value?.locationId,
-    scenes: Object.fromEntries(Object.entries(scenes.value).filter(([, v]) => v)),
-  })
-}
 async function playRoute(to: string) {
   exitTrial.value = undefined
   await save()
@@ -150,7 +142,6 @@ watch(
 watch(
   [config, scenes, index],
   () => {
-    preview.value = undefined
     exitTrial.value = undefined
     cueTrial.value = undefined
   },
@@ -286,7 +277,7 @@ onMounted(async () => {
               @trial="to => run(() => playRoute(to))"
             />
             <div v-if="exitTrial" role="status">
-              <b>{{ exitTrial.passed ? '通行试玩通过' : '通行试玩停在以下步骤' }}</b>
+              <b>{{ exitTrial.passed ? '通行测试通过' : '通行测试停在以下步骤' }}</b>
               <ol>
                 <li v-for="c in exitTrial.checks" :key="c.step">
                   {{ c.passed ? '通过' : '失败' }} · {{ c.step }} · {{ c.message }}
@@ -307,7 +298,7 @@ onMounted(async () => {
             </p>
             <button @click="openPage">编辑此活动的专属页面</button>
             <fieldset>
-              <legend>试玩起点</legend>
+              <legend>通行测试起点</legend>
               <label v-for="c in book.characters" :key="c.id"
                 >{{ c.name
                 }}<select v-model="scenes[c.id]">
@@ -315,9 +306,6 @@ onMounted(async () => {
                   <option v-for="s in book.scenes" :key="s.id" :value="s.id">{{ s.name }} · {{ s.id }}</option>
                 </select></label
               >
-              <button @click="run(play)">启动战斗试玩</button
-              ><a v-if="preview" :href="preview.url" target="_blank" rel="noopener">打开玩家舞台</a>
-              <p v-if="preview && !preview.started">当前起点未触发这张地图，请核对场景或在舞台内移动。</p>
             </fieldset>
           </template>
         </template>

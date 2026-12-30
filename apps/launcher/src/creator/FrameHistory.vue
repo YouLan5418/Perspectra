@@ -176,32 +176,39 @@ defineExpose({ reveal })
 
 <template>
   <section class="history" aria-label="世界帧历史">
-    <header>
+    <header class="history-bar">
       <div class="identity">
-        <History :size="17" aria-hidden="true" />
-        <strong>世界帧历史</strong><span>{{ rows.length }} 条</span>
+        <History :size="15" aria-hidden="true" />
+        <strong>执行树</strong>
+        <span class="count-pill">{{ rows.length }}</span>
+      </div>
+      <div v-if="$slots.filters" class="slot-filters">
+        <slot name="filters" />
+      </div>
+      <div class="bar-right">
         <button
           type="button"
           ref="findButton"
-          class="find-toggle"
+          class="icon-btn find-toggle"
           :aria-expanded="searching"
           aria-label="查找历史记录"
-          data-help="在当前筛选的所有页中按角色、操作、状态或记录号定位。不会改变原顺序。"
+          data-help="在当前筛选的所有页中按角色、操作、状态或 #编号定位，不改变原顺序。"
           @click="toggleSearch"
         >
           <X v-if="searching" :size="14" aria-hidden="true" /><Search v-else :size="14" aria-hidden="true" />
         </button>
+        <button
+          v-if="pinned || !inPage"
+          type="button"
+          class="return"
+          aria-label="回到最新记录"
+          data-help="取消步骤和类型筛选，再次跟随实例最新停点（不会推进运行）。"
+          @click="emit('latest')"
+        >
+          <LocateFixed :size="13" aria-hidden="true" /> 跟随最新
+        </button>
+        <span v-else class="tracking" data-help-label="跟随状态" data-help="当前自动跟随实例最新停点。">跟随中</span>
       </div>
-      <button
-        v-if="pinned || !inPage"
-        class="return"
-        aria-label="回到最新记录"
-        data-help="取消步骤和类型筛选，再次跟随实例。不会推进运行。"
-        @click="emit('latest')"
-      >
-        <LocateFixed :size="14" aria-hidden="true" /> 全程最新
-      </button>
-      <span v-else class="tracking">跟随中</span>
     </header>
     <div v-if="searching" role="search" class="find">
       <input
@@ -220,7 +227,7 @@ defineExpose({ reveal })
         data-help="跳到上一条匹配记录（Shift + Enter）。"
         @click="jump(-1)"
       >
-        <ArrowUp :size="14" aria-hidden="true" />
+        <ArrowUp :size="13" aria-hidden="true" />
       </button>
       <button
         type="button"
@@ -229,7 +236,7 @@ defineExpose({ reveal })
         data-help="跳到下一条匹配记录（Enter）。"
         @click="jump(1)"
       >
-        <ArrowDown :size="14" aria-hidden="true" />
+        <ArrowDown :size="13" aria-hidden="true" />
       </button>
     </div>
     <div class="point" v-if="pinned || !inPage">
@@ -238,13 +245,13 @@ defineExpose({ reveal })
         type="button"
         class="aim"
         aria-label="定位选中记录"
-        data-help="让列表对准选中记录，保留详情、筛选与实例停点。"
+        data-help="滚动对准当前选中的记录，保留详情、筛选与实例停点。"
         @click="reveal(true)"
       >
-        <Crosshair :size="13" aria-hidden="true" />正在回看 #{{ current }}
+        <Crosshair :size="13" aria-hidden="true" />回看 #{{ current }}
       </button>
-      <span v-else>正在回看 #{{ current }}</span>
-      <span>当前停点 #{{ live }}</span>
+      <span v-else>回看 #{{ current }}</span>
+      <span class="live-pos">停点 #{{ live }}</span>
     </div>
     <div
       class="stream"
@@ -264,11 +271,11 @@ defineExpose({ reveal })
       >
         <div class="turn-name" v-if="group.start.step">
           <b>回合 {{ group.start.turn }}</b>
-          <span>{{ group.start.step.stepId }}</span>
-          <span :class="{ fork: group.start.step.branch !== 'main' }">{{
+          <span class="step-slug">{{ group.start.step.stepId }}</span>
+          <span class="branch-pill" :class="{ fork: group.start.step.branch !== 'main' }">{{
             group.start.step.branch === 'main' ? '主线' : '分支 · ' + group.start.step.branch
           }}</span>
-          <span v-if="group.continued">续</span>
+          <span v-if="group.continued" class="cont-pill">续</span>
         </div>
         <div class="turn-name" v-else>未关联步骤</div>
         <button
@@ -290,32 +297,44 @@ defineExpose({ reveal })
         >
           <span class="spine" aria-hidden="true"></span>
           <span class="copy">
-            <span class="name"
-              ><span class="number">#{{ row.entry.index }}</span
-              ><b>{{ rowTitle(row.entry, c) }}</b>
-              <span v-if="row.entry.index === live" class="live">停点</span>
-            </span>
-            <span class="note" v-for="(note, i) in preview.notes" :key="i">{{ note }}</span>
-            <span v-if="preview.extra" class="more">另有 {{ preview.extra }} 项，见详情</span>
-            <span class="tags" v-if="preview.tags.length || row.checks.length">
-              <span v-for="tag in preview.tags" :key="tag">{{ tag }}</span>
-              <span v-if="row.checks.length" :class="preview.failed ? 'bad' : preview.missing ? 'miss' : 'ok'">
-                {{ row.checks.length }} 项断言{{ preview.failed ? ' · ' + preview.failed + ' 失败' : ''
-                }}{{ preview.missing ? ' · ' + preview.missing + ' 未核实' : '' }}
+            <span class="row-head">
+              <span class="number">#{{ row.entry.index }}</span>
+              <b class="title">{{ rowTitle(row.entry, c) }}</b>
+              <span v-if="preview.notes.length" class="inline-notes">
+                <span class="note" v-for="(note, i) in preview.notes" :key="i">{{ note }}</span>
+              </span>
+              <span
+                v-if="preview.extra"
+                class="more"
+                :data-help-label="'记录 #' + row.entry.index"
+                :data-help="'另有 ' + preview.extra + ' 项内容，选中后在右侧详情查看。'"
+                >+{{ preview.extra }}</span
+              >
+              <span class="tail">
+                <span class="tag-chip" v-for="tag in preview.tags" :key="tag">{{ tag }}</span>
+                <span
+                  v-if="row.checks.length"
+                  class="check-chip"
+                  :class="preview.failed ? 'bad' : preview.missing ? 'miss' : 'ok'"
+                >
+                  {{ row.checks.length }} 断言{{ preview.failed ? ' · ' + preview.failed + ' 失败' : ''
+                  }}{{ preview.missing ? ' · ' + preview.missing + ' 未核实' : '' }}
+                </span>
+                <span v-if="row.entry.index === live" class="live">停点</span>
               </span>
             </span>
           </span>
         </button>
       </div>
     </div>
-    <footer>
+    <footer v-if="pages > 1 || !inPage">
       <button
         aria-label="较早一页"
         :disabled="page === 0"
         data-help="显示前一页，保留右侧正在看的记录。"
         @click="go(-1)"
       >
-        <ChevronLeft :size="15" aria-hidden="true" /> 较早
+        <ChevronLeft :size="14" aria-hidden="true" /> 较早
       </button>
       <button v-if="!inPage" data-help="返回选中记录所在页，保持当前停点和筛选。" @click="reveal(true)">
         定位 #{{ current }}
@@ -327,96 +346,127 @@ defineExpose({ reveal })
         data-help="显示后一页，保留右侧正在看的记录。"
         @click="go(1)"
       >
-        较新 <ChevronRight :size="15" aria-hidden="true" />
+        较新 <ChevronRight :size="14" aria-hidden="true" />
       </button>
     </footer>
   </section>
 </template>
 <style scoped>
 .history {
-  --grid-line: #404952;
-  --soft: #aab8c7;
-  --base: #1b2027;
+  --grid-line: #343d48;
+  --soft: #9aa9ba;
+  --base: #181d24;
   min-width: 0;
   min-height: 0;
+  flex: 1;
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--grid-line);
-  border-radius: 7px;
   background: var(--base);
   color: #dce4ef;
   font-size: 13px;
-  line-height: 1.5;
+  line-height: 1.45;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
-header,
+.history-bar,
 footer,
 .identity,
+.bar-right,
 .point,
-.name,
-.tags,
 .turn-name {
   display: flex;
   align-items: center;
+  gap: 6px;
+}
+.history-bar {
   flex-wrap: wrap;
-  gap: 4px 8px;
-}
-header,
-footer,
-.point {
   justify-content: space-between;
-  padding: 6px 10px;
-  background: #242a32;
-  color: var(--soft);
-}
-header {
-  min-height: 43px;
-  border-radius: 7px 7px 0 0;
+  min-height: 36px;
+  padding: 5px 10px;
+  background: #20262f;
   border-bottom: 1px solid var(--grid-line);
+  color: var(--soft);
+  flex: none;
+}
+.slot-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.identity {
+  flex: none;
+  gap: 5px;
 }
 .identity strong {
-  color: #eff4fb;
-  font-size: 15px;
-  letter-spacing: 0.02em;
+  color: #eaf1fb;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 .identity svg {
-  color: #90bfff;
+  color: #82b5f6;
+}
+.count-pill {
+  font-size: 11px;
+  color: #a9bacd;
+  background: #2b3340;
+  border-radius: 999px;
+  padding: 0 6px;
+  line-height: 18px;
+}
+.bar-right {
+  flex: none;
+  margin-left: auto;
 }
 .point {
-  padding: 3px 10px;
-  min-height: 32px;
-  color: #bcd8ff;
-  background: #223449;
+  justify-content: space-between;
+  padding: 2px 10px;
+  min-height: 26px;
+  font-size: 12px;
+  color: #b7d5f7;
+  background: #1d2e41;
+  border-bottom: 1px solid #2e4359;
+  flex: none;
+}
+.live-pos {
+  color: #8fd7be;
 }
 .history .point button.aim:not(.port) {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   background: transparent !important;
   color: #c8e1ff !important;
   border-color: transparent !important;
-  min-height: 25px !important;
-  padding: 1px 3px !important;
-  font-size: 13px !important;
+  min-height: 22px !important;
+  padding: 0 4px !important;
+  font-size: 12px !important;
   margin-inline-start: -4px;
 }
 .history .point button.aim:not(.port):is(:hover, :focus-visible) {
-  background: #304b68 !important;
-  border-color: #6695c5 !important;
+  background: #2d4662 !important;
+  border-color: #5b89b8 !important;
 }
 footer {
+  justify-content: space-between;
   border-top: 1px solid var(--grid-line);
-  border-radius: 0 0 7px 7px;
-  padding: 6px;
+  padding: 4px 10px;
+  background: #20262f;
+  color: var(--soft);
+  font-size: 12px;
+  flex: none;
 }
 .history .find {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 5px 7px;
-  background: #202a35;
+  padding: 4px 10px;
+  background: #1e2732;
   border-bottom: 1px solid var(--grid-line);
+  flex: none;
 }
 .history .find span {
   color: #bdd6ee;
@@ -427,29 +477,34 @@ footer {
   flex: 1;
   min-width: 0;
   width: 0;
+  min-height: 26px !important;
+  padding: 3px 7px !important;
+  font-size: 12px;
 }
 .history .find-toggle[aria-expanded='true'] {
-  background: #324e66 !important;
+  background: #2d4961 !important;
   color: #d4e9ff !important;
 }
 .history .entry[data-match='true'] .number {
   color: #ffe3a8;
-  background: #503d24;
+  background: #4e3b22;
   border-radius: 3px;
+  padding: 0 3px;
 }
 .history :is(footer, header, .find) button:not(.port) {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 3px 7px !important;
-  min-height: 28px !important;
-  font-size: 13px !important;
-  border-radius: 5px !important;
+  padding: 2px 7px !important;
+  min-height: 24px !important;
+  font-size: 12px !important;
+  border-radius: 4px !important;
 }
-.history .tracking,
-.live {
-  color: #86dfc0;
-  font-size: 12px;
+.history .tracking {
+  color: #7bd6b6;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: help;
 }
 .stream {
   min-height: 0;
@@ -457,86 +512,108 @@ footer {
   overflow: auto;
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
-  padding: 0 0 8px 7px;
+  padding: 4px 10px 10px 8px;
+}
+.turn {
+  margin-bottom: 6px;
 }
 .turn-name {
-  padding: 9px 7px 6px;
-  letter-spacing: 0.01em;
+  padding: 6px 4px 4px;
   font-size: 12px;
   color: var(--soft);
+  flex-wrap: wrap;
 }
 .turn-name b {
-  color: #dbe9ff;
+  color: #d8e7fb;
   font-weight: 600;
-  font-size: 13px;
+}
+.step-slug {
+  font-family: var(--work-mono, monospace);
+  font-size: 11px;
+  color: #a9bfd6;
+}
+.branch-pill,
+.cont-pill {
+  font-size: 11px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: #242d38;
+  color: #9bb1c7;
+}
+.branch-pill.fork {
+  background: #3d311f;
+  color: #ffc982;
 }
 .turn-name::after {
   content: '';
   height: 1px;
-  background: #35404d;
+  background: #2d3642;
   flex: 1;
 }
-.turn-name .fork {
-  color: #ffc880;
-}
 .history .stream .turn button.entry:not(.port) {
-  --mark: #8bacd1;
+  --mark: #85a6cc;
   box-sizing: border-box;
   width: 100%;
   max-width: 100%;
-  min-height: 32px;
+  min-height: 28px;
   border: 1px solid transparent !important;
-  border-radius: 6px !important;
-  padding: 6px 8px 6px 7px !important;
+  border-radius: 5px !important;
+  padding: 4px 8px 4px 6px !important;
   display: grid;
-  grid-template-columns: 13px minmax(0, 1fr);
-  gap: 8px;
-  color: #dce3ed !important;
+  grid-template-columns: 14px minmax(0, 1fr);
+  gap: 7px;
+  color: #dbe3ee !important;
   background: transparent !important;
   text-align: left;
-  line-height: 1.5 !important;
+  line-height: 1.45 !important;
   font-size: 13px !important;
   white-space: normal;
   overflow-wrap: anywhere;
   cursor: pointer;
   appearance: none;
+  margin-block: 1px;
 }
 .history .stream .turn button.entry[data-kind='commit'] {
-  --mark: #74d7b6;
+  --mark: #69d2af;
+  padding-left: 16px !important;
 }
 .history .stream .turn button.entry[data-kind='decision'] {
-  --mark: #b1b1fc;
+  --mark: #a8a9f8;
+  padding-left: 16px !important;
 }
 .history .stream .turn button.entry[data-kind='tree'] {
-  --mark: #edc17a;
+  --mark: #e8bc72;
+  padding-left: 16px !important;
 }
 .history .stream .turn button.entry[data-kind='round'] {
-  --mark: #91a9c5;
-  padding-block: 4px !important;
+  --mark: #7d96b3;
+  min-height: 24px;
+  padding-block: 2px !important;
+  opacity: 0.88;
 }
 .history .stream .turn button.entry.rejected {
-  --mark: #ffc581;
+  --mark: #f6be78;
 }
 .history .stream .turn button.entry.invalid {
-  --mark: #ff9897;
-  border-left-color: var(--mark) !important;
+  --mark: #f88f8e;
+  border-left: 1px solid var(--mark) !important;
 }
 .history .stream .turn button.entry[aria-current='step'] {
-  background: #203934 !important;
-  border-color: #37685a !important;
+  background: #1d352f !important;
+  border-color: #356558 !important;
 }
 .history .stream .turn button.entry:hover {
-  background: #2b3541 !important;
+  background: #252f3b !important;
+  opacity: 1;
 }
 .history .stream .turn button.entry[aria-pressed='true'] {
-  background: #203f5d !important;
-  border-color: #68aaf1 !important;
-  box-shadow: inset 3px 0 #8bc6ff;
+  background: #1e3a56 !important;
+  border-color: #5d9ce2 !important;
+  opacity: 1;
 }
 .history .stream .turn button.entry.invalid[aria-pressed='true'] {
-  border-color: #ec8582 !important;
-  background: #452f38 !important;
-  box-shadow: inset 3px 0 #ff9594;
+  border-color: #e47d7a !important;
+  background: #402a33 !important;
 }
 .spine {
   display: flex;
@@ -546,91 +623,127 @@ footer {
 .spine::before {
   content: '';
   position: absolute;
-  border-left: 1px solid #45525f;
-  top: -8px;
-  bottom: -9px;
+  border-left: 1px solid #394452;
+  top: -5px;
+  bottom: -6px;
 }
 .entry:first-of-type .spine::before {
-  top: 9px;
+  top: 8px;
 }
 .entry:last-of-type .spine::before {
-  bottom: calc(100% - 10px);
+  bottom: calc(100% - 9px);
 }
 .spine::after {
   z-index: 0;
   content: '';
   margin-top: 6px;
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   background: var(--mark);
-  outline: 3px solid var(--base);
+  outline: 2px solid var(--base);
   border-radius: 50%;
 }
 [data-kind='commit'] .spine::after {
   border-radius: 2px;
+  width: 8px;
+  height: 8px;
 }
 [aria-pressed='true'] .spine::after {
-  outline-color: #233851;
+  outline-color: #1e3a56;
 }
-.copy,
-.note,
-.more {
+.copy {
   display: block;
+  min-width: 0;
 }
-.name {
-  gap: 3px 7px;
-}
-.name b {
-  font-size: 14px;
-  letter-spacing: 0.005em;
-  font-weight: 600;
-  color: #edf3ff;
-}
-[data-kind='round'] .name b {
-  font-size: 13px;
-  color: #b9c8d9;
-  font-weight: 500;
-}
-[data-kind='round'] .tags {
-  float: right;
-}
-[data-kind='round'] .name {
-  display: inline-flex;
+.row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 7px;
 }
 .number {
-  font: 12px/1.65 var(--work-mono, monospace);
+  font: 11px/1.6 var(--work-mono, monospace);
   color: var(--mark);
+  flex: none;
 }
-.live {
-  margin-left: auto;
-  background: #215043;
-  border-radius: 4px;
-  padding: 0 6px;
+.title {
+  font-size: 13px;
   font-weight: 600;
+  color: #edf3ff;
+  flex: none;
 }
-.note {
-  color: #ccd5e0;
-  line-height: 1.55;
-  margin-top: 1px;
+[data-kind='round'] .title {
+  font-size: 12px;
+  color: #aebecf;
+  font-weight: 500;
 }
-.invalid .name b,
-.tags .bad {
+.inline-notes {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  color: #bcc8d6;
+  font-size: 12px;
+  min-width: 0;
+}
+.inline-notes .note {
+  display: inline;
+  color: inherit;
+}
+.inline-notes .note + .note::before {
+  content: '·';
+  margin-right: 6px;
+  color: #657689;
+}
+.more {
+  font-size: 11px;
+  color: #93a7bd;
+  background: #252e39;
+  padding: 0 5px;
+  border-radius: 3px;
+  flex: none;
+}
+.tail {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: auto;
+  flex: none;
+}
+.tag-chip,
+.check-chip,
+.live {
+  font-size: 11px;
+  padding: 0 5px;
+  border-radius: 3px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.tag-chip {
+  background: #242e3a;
+  color: #b4c4d6;
+}
+.check-chip.ok {
+  background: #1b3830;
+  color: #82dbb9;
+}
+.check-chip.bad {
+  background: #47292e;
   color: #ffa5a1;
 }
-.tags,
-.more {
-  color: var(--soft);
-  font-size: 12px;
-  margin-top: 2px;
+.check-chip.miss {
+  background: #3f3220;
+  color: #f8ca82;
 }
-[aria-pressed='true'] .tags,
-[aria-pressed='true'] .note {
-  color: #d9e9ff;
+.live {
+  background: #1d4a3d;
+  color: #89e5c6;
+  font-weight: 600;
 }
-.ok {
-  color: #85dcbf;
+.invalid .title {
+  color: #ffa5a1;
 }
-.miss {
-  color: #ffcc83;
+[aria-pressed='true'] .inline-notes {
+  color: #d7e7fb;
 }
 </style>

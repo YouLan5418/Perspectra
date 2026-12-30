@@ -1,60 +1,91 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import {
+  DropdownMenuRoot,
+  DropdownMenuTrigger,
+  DropdownMenuPortal,
+  DropdownMenuContent,
+  DropdownMenuItem,
+} from 'reka-ui'
+import {
   ArrowLeftRight,
   BookMarked,
+  BookOpen,
   ChevronRight,
   Cpu,
   ExternalLink,
   FolderOpen,
   GitBranch,
-  Layers,
-  LayoutList,
   Menu,
-  NotebookPen,
-  PanelsTopLeft,
   Play,
-  Settings2,
-  ShieldAlert,
+  Plus,
+  RefreshCw,
   ShieldCheck,
+  SlidersHorizontal,
   Square,
 } from '@lucide/vue'
 import { useLauncherStore, type SessionSection } from '../stores/launcher.ts'
-import { saveTurn } from '../save-display.ts'
+import DialogFrame from './DialogFrame.vue'
+import { Button } from './ui/button/index.ts'
 
-const emit = defineEmits<{ settings: [section?: SessionSection | 'connections']; load: [] }>()
+const emit = defineEmits<{ settings: [section: SessionSection | 'connections' | 'latest']; load: []; prepare: [] }>()
 const store = useLauncherStore()
 const pack = computed(() => store.selectedPackage)
 const instance = computed(() => store.currentInstance)
 const summary = computed(() => store.stageSummary)
-const about = ref(false)
+const info = ref<'help' | 'about'>()
 watch(
   () => store.selectedPackageId,
   () => {
-    about.value = false
+    info.value = undefined
   },
 )
 const frontendLabel = computed(
   () =>
-    ({ sandbox: '沙箱', trusted: '已信任前端', default: '官方模板', unknown: '检查前端中' })[summary.value.frontend],
+    ({
+      sandbox: '自定义前端 · 沙箱',
+      trusted: '自定义前端 · 已信任',
+      default: '官方默认前端',
+      unknown: '正在检查前端',
+    })[summary.value.frontend],
 )
+const played = computed(() => !!(instance.value?.lastPlayedAt || store.currentRealInstance?.nodes?.length))
+const needsModel = computed(() => !store.currentModels || store.currentRealInstance?.brokenConnection)
 const guide = computed(() => {
   if (store.running) return
   if (pack.value?.validation.status === 'blocked')
-    return { text: '编辑世界包', icon: NotebookPen, action: () => store.openEditor(pack.value?.id) }
-  if (!instance.value) return { text: '创建实例', icon: Layers, action: () => emit('settings', 'instances') }
-  if (!store.chatConnections.length)
-    return { text: '配置模型连接', icon: Settings2, action: () => emit('settings', 'connections') }
-  if (!store.currentModels || store.currentRealInstance?.brokenConnection)
-    return { text: '选择游玩模型', icon: Cpu, action: () => emit('settings', 'model') }
+    return { text: '重新导入作品', icon: FolderOpen, action: () => emit('load') }
+  if (instance.value?.storyError) return { text: '检查存档', icon: BookMarked, action: () => emit('settings', 'story') }
+  if (!instance.value) return { text: '新建档案', icon: Plus, action: begin }
+  if (needsModel.value)
+    return {
+      text: store.chatConnections.length ? '选择游玩模型' : '配置游玩模型',
+      icon: Cpu,
+      action: () => emit('prepare'),
+    }
 })
-const playLabel = computed(() =>
-  store.busy
-    ? '正在启动…'
-    : instance.value?.lastPlayedAt || store.currentRealInstance?.nodes?.length
-      ? '继续游戏'
-      : '开始游戏',
-)
+async function begin() {
+  if (await store.ensureFirstGame(store.selectedPackageId, true)) emit('prepare')
+}
+function openPlaySettings() {
+  info.value = undefined
+  emit('settings', 'play')
+}
+function importFromHelp() {
+  info.value = undefined
+  emit('load')
+}
+const hint = computed(() => {
+  if (store.running) return '关闭游戏标签页后，可从这里重新打开。'
+  if (store.launching) return '正在准备当前时间线与角色记忆。'
+  if (pack.value?.validation.status === 'blocked')
+    return '作品文件不可用或未通过校验，请重新导入有效版本；已有存档不受影响。'
+  if (instance.value?.storyError) return '可尝试重新读取存档，或切换至其他档案。'
+  if (!instance.value) return '从故事开端开始，独立保存进度与角色记忆。'
+  if (store.currentRealInstance?.brokenConnection) return '原模型连接已删除，请重新选择。'
+  if (needsModel.value) return '配置角色对话模型后即可开始游玩。'
+  return played.value ? '将在系统浏览器中打开。' : '将在系统浏览器中打开；使用付费模型服务可能产生费用。'
+})
 </script>
 <template>
   <main class="home-stage" :class="pack?.artwork">
@@ -62,151 +93,184 @@ const playLabel = computed(() =>
     <div v-else class="stage-art stage-fallback" aria-hidden="true"></div>
     <div class="stage-shade" aria-hidden="true"></div>
     <div v-if="pack && store.initialized" class="stage-content">
-      <section class="stage-info" :aria-label="guide ? '首次游玩' : '当前游戏'">
-        <h1 class="stage-title">{{ pack.title }}</h1>
-        <p v-if="pack.subtitle" class="stage-subtitle">{{ pack.subtitle }}</p>
-        <div class="session-card">
-          <header>
-            <button :aria-pressed="!about" @click="about = false">游玩进度</button>
-            <button :aria-pressed="about" @click="about = true">世界简介</button>
-            <span>v{{ pack.version }}</span>
-          </header>
-          <div v-if="about" class="description">
-            <p v-if="pack.genre">{{ pack.genre }}</p>
-            <p>{{ pack.description || pack.subtitle || '作者暂未填写世界简介。' }}</p>
+      <div class="stage-main">
+        <section class="stage-info" aria-label="当前游戏">
+          <div class="heading">
+            <h1 class="stage-title">{{ pack.title }}</h1>
+            <button @click="info = 'about'">作品简介 <ChevronRight :size="15" /></button>
           </div>
-          <template v-else-if="instance">
-            <button class="info-row" title="游玩实例" @click="emit('settings', 'instances')">
-              <Layers :size="17" /><strong>{{ instance.name }}</strong>
-              <span>{{ store.gameInstances.length }} 个实例</span><ArrowLeftRight :size="15" />
+          <p v-if="pack.subtitle" class="stage-subtitle">{{ pack.subtitle }}</p>
+          <div v-if="instance" class="progress-row">
+            <GitBranch :size="19" />
+            <button :title="instance.name + ' · 切换或新建档案'" @click="emit('settings', 'instances')">
+              <span>{{ instance.name }}</span
+              ><ArrowLeftRight :size="14" />
             </button>
-            <button class="info-row" title="故事线与存档" @click="emit('settings', 'story')">
-              <GitBranch :size="17" /><strong>{{ summary.storyline }}</strong
-              ><span>{{ instance.storylines.length }} 条故事线</span><ChevronRight :size="16" />
+            <span aria-hidden="true">/</span>
+            <button :title="summary.storyline" @click="emit('settings', 'story')">
+              <span>{{ summary.storyline }}</span>
             </button>
-            <button class="last-node" @click="emit('settings', 'story')">
-              <BookMarked :size="14" />
-              <span v-if="instance.storyError">存档读取异常，查看详情</span>
-              <template v-else-if="store.currentNode">
-                <span>最近保存</span><strong>{{ store.currentNode.title }}</strong
-                ><span>{{ saveTurn(store.currentNode.turn, store.real) }}</span>
-              </template>
-              <span v-else>暂无保存点，可在游戏内保存进度</span>
-            </button>
-          </template>
-          <div v-else class="description">
-            <p>这个世界还没有实例。</p>
-            <button @click="emit('settings', 'instances')">新建实例或从备份恢复 <ChevronRight :size="16" /></button>
           </div>
-        </div>
-      </section>
-      <section class="launch-controls" aria-label="游戏操作">
-        <ul v-if="pack.validation.issues.length" class="stage-issues">
-          <li v-for="issue in pack.validation.issues" :key="issue">{{ issue }}</li>
-        </ul>
-        <p
-          v-if="
-            !store.running &&
-            (summary.blockedReason || !store.chatConnections.length) &&
-            instance &&
-            !pack.validation.issues.length
-          "
-          class="stage-issues"
-        >
-          {{ !store.chatConnections.length ? '连接模型后即可游玩，离线创作可直接开始。' : summary.blockedReason }}
-        </p>
-        <div v-if="store.running" class="live-actions">
-          <span role="status"><span class="pulse-light"></span>游戏运行中</span>
-          <button :disabled="store.busy" @click="store.openCreator()"><LayoutList :size="16" />打开创作者页面</button>
-        </div>
-        <button
-          v-else-if="pack.validation.status !== 'blocked'"
-          class="edit-pack"
-          :disabled="store.busy"
-          @click="store.openEditor(pack.id)"
-        >
-          <NotebookPen :size="16" />编辑世界包
-        </button>
-        <div class="stage-actions">
-          <button class="stage-more" aria-label="本局设置" title="本局设置" @click="emit('settings', 'instances')">
-            <Menu :size="23" />
-          </button>
-          <template v-if="store.running">
-            <button v-if="store.real" class="stage-play" :disabled="store.busy" @click="store.reopenGame()">
-              <ExternalLink :size="19" />回到游戏页面
+          <button v-else @click="emit('settings', 'instances')">导入存档或恢复备份 <ChevronRight :size="16" /></button>
+          <footer class="shortcuts">
+            <button class="saves" @click="emit('settings', instance ? 'story' : 'instances')">
+              <BookOpen :size="18" />进度与存档
             </button>
             <button
-              class="stage-play stop"
-              :class="{ compact: store.real }"
-              :disabled="store.busy"
-              @click="store.stopGame()"
+              v-if="
+                store.currentNode && !instance?.storyError && (!store.real || store.currentRealInstance?.nodes?.length)
+              "
+              class="latest"
+              :title="'查看保存点「' + store.currentNode.title + '」'"
+              @click="emit('settings', 'latest')"
             >
-              <Square :size="14" fill="currentColor" />结束游戏
+              <BookMarked :size="16" /><span>最近保存点 · {{ store.currentNode.title }}</span>
             </button>
-          </template>
-          <button v-else-if="guide" class="stage-play" :disabled="store.busy" @click="guide.action()">
-            <component :is="guide.icon" :size="20" />{{ guide.text }}
-          </button>
-          <button
-            v-else
-            class="stage-play"
-            :disabled="store.busy || !!summary.blockedReason"
-            @click="store.startGame()"
+            <div v-if="instance" class="quick">
+              <button
+                :title="'档案模型 · ' + summary.model"
+                @click="needsModel && !store.running ? emit('prepare') : emit('settings', 'model')"
+              >
+                <Cpu :size="16" /><span>{{ store.chatConnections.length ? summary.model : '未连接模型' }}</span>
+              </button>
+              <button title="前端权限" @click="emit('settings', 'frontend')">
+                <ShieldCheck :size="16" />{{ frontendLabel }}
+              </button>
+            </div>
+          </footer>
+        </section>
+        <section class="launch-controls" aria-label="游戏操作">
+          <p v-if="store.launchIssue" class="stage-issues" role="alert">{{ store.launchIssue.message }}</p>
+          <p
+            v-else-if="!store.running && (pack.validation.issues.length || instance?.storyError)"
+            class="stage-issues"
+            role="alert"
           >
-            <Play :size="20" fill="currentColor" />{{ playLabel }}
-          </button>
-        </div>
-        <div v-if="instance" class="quick">
-          <button title="模型设置" @click="emit('settings', 'model')">
-            <Cpu :size="15" /><span>{{ store.chatConnections.length ? summary.model : '未连接模型' }}</span>
-          </button>
-          <button
-            title="前端权限"
-            :class="{ warn: summary.frontend === 'sandbox' }"
-            @click="emit('settings', 'frontend')"
-          >
-            <ShieldCheck
-              v-if="summary.frontend === 'trusted' || summary.frontend === 'default'"
-              :size="15"
-            /><ShieldAlert v-else :size="15" />{{ frontendLabel }}
-          </button>
-        </div>
-      </section>
+            {{ pack.validation.issues.join(' ') || instance?.storyError }}
+          </p>
+          <div v-if="store.running" class="live-actions">
+            <span role="status"><span class="pulse-light"></span>游戏运行中</span>
+            <button :disabled="store.busy" @click="store.stopGame()">
+              <Square :size="12" fill="currentColor" />结束游戏
+            </button>
+          </div>
+          <div class="play-row">
+            <DropdownMenuRoot>
+              <DropdownMenuTrigger class="game-menu" aria-label="作品菜单" title="作品菜单"
+                ><Menu :size="21"
+              /></DropdownMenuTrigger>
+              <DropdownMenuPortal>
+                <DropdownMenuContent
+                  class="launcher-game-options"
+                  side="top"
+                  align="center"
+                  :side-offset="12"
+                  :collision-padding="12"
+                >
+                  <DropdownMenuItem @select="info = 'about'"><BookOpen />作品简介</DropdownMenuItem>
+                  <DropdownMenuItem @select="emit('settings', 'instances')"
+                    ><ArrowLeftRight />游玩档案</DropdownMenuItem
+                  >
+                  <DropdownMenuItem v-if="instance" @select="emit('settings', 'story')"
+                    ><GitBranch />进度与存档</DropdownMenuItem
+                  >
+                  <DropdownMenuItem v-if="instance" @select="emit('settings', 'model')"
+                    ><Cpu />档案模型</DropdownMenuItem
+                  >
+                  <DropdownMenuItem @select="emit('settings', 'play')"><SlidersHorizontal />运行参数</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenuPortal>
+            </DropdownMenuRoot>
+            <button
+              v-if="store.running && store.real"
+              class="stage-play"
+              :disabled="store.busy"
+              @click="store.reopenGame()"
+            >
+              <ExternalLink :size="19" />{{ store.launchIssue?.kind === 'open' ? '重新打开游戏页面' : '回到游戏页面' }}
+            </button>
+            <button v-else-if="guide" class="stage-play" :disabled="store.busy" @click="guide.action()">
+              <component :is="guide.icon" :size="20" />{{ guide.text }}
+            </button>
+            <button
+              v-else-if="!store.running"
+              class="stage-play"
+              :disabled="store.busy || store.launching || !!summary.blockedReason"
+              @click="store.startGame()"
+            >
+              <RefreshCw v-if="store.launchIssue" :size="20" /><Play v-else :size="19" fill="currentColor" />
+              {{
+                store.launching ? '正在启动…' : store.launchIssue ? '重试启动' : played ? '继续上次进度' : '开始游戏'
+              }}
+            </button>
+          </div>
+          <p class="hint">{{ hint }}</p>
+        </section>
+      </div>
     </div>
     <section v-else class="welcome">
       <template v-if="store.initialized">
         <h1 class="stage-title">开始你的故事</h1>
-        <p>导入世界包开始游玩，或在创作工作台里写下自己的故事。</p>
-        <div class="stage-actions">
+        <p>导入世界包（目录或 ZIP）并配置对话模型服务后，即可开始游玩。</p>
+        <div class="welcome-actions">
           <button class="stage-play" :disabled="store.busy" @click="emit('load')">
             <FolderOpen :size="20" />导入世界包
           </button>
-          <button class="stage-ghost" :disabled="store.busy" @click="store.openEditor()">
-            <PanelsTopLeft :size="18" />新建或打开作品
-          </button>
-          <button class="edit-pack" :disabled="store.busy" @click="emit('settings', 'connections')">
+          <button @click="info = 'help'">如何获取作品 <ChevronRight :size="15" /></button>
+        </div>
+        <footer class="shortcuts">
+          <button :disabled="store.busy" @click="emit('settings', 'connections')">
             <Cpu :size="16" />{{ store.chatConnections.length ? '管理模型连接' : '配置模型连接' }}
           </button>
-        </div>
+        </footer>
       </template>
       <template v-else>
-        <h1 class="stage-title">{{ store.busy ? '正在读取本机实例…' : '本机初始化未完成' }}</h1>
-        <p v-if="store.canResetConfig">重置会清空启动器列表和偏好。原配置将备份，存档文件保留。</p>
-        <div class="stage-actions">
-          <button
-            v-if="store.canResetConfig"
-            class="stage-ghost"
-            :disabled="store.busy"
-            @click="store.resetCorruptConfig()"
-          >
-            备份损坏配置并重置
-          </button>
-          <button v-if="store.real" class="stage-play" :disabled="store.busy" @click="store.initialize()">
-            重试初始化
-          </button>
+        <h1 class="stage-title">{{ store.busy ? '正在读取游戏库…' : '未能读取游戏库' }}</h1>
+        <p v-if="store.canResetConfig">
+          重置将清空已添加的作品索引、模型连接与启动器偏好；原配置会自动备份，已有存档文件不受影响。
+        </p>
+        <div v-if="!store.busy" class="welcome-actions">
+          <button class="stage-play" @click="store.initialize()">重试初始化</button>
+          <button v-if="store.canResetConfig" @click="store.resetCorruptConfig()">备份损坏配置并重置</button>
         </div>
       </template>
     </section>
+    <DialogFrame
+      v-if="info === 'help'"
+      open
+      title="如何获取作品"
+      description="Perspectra 中的作品通过世界包加载。"
+      @close="info = undefined"
+    >
+      <p>
+        请获取作者发布的世界包 ZIP，或选择解压后包含 worldpack.source.json
+        的目录。若需导入他人分享的存档，须先导入内容完全一致的原作品。
+      </p>
+      <p>若本地包含引擎源码，可导入 examples/public-world 目录体验示例作品《门廊便笺》。</p>
+      <div class="dialog-actions">
+        <Button @click="importFromHelp">导入世界包</Button>
+      </div>
+    </DialogFrame>
+    <DialogFrame
+      v-if="info === 'about' && pack"
+      open
+      :title="pack.title"
+      :description="'作品简介 · v' + pack.version"
+      @close="info = undefined"
+    >
+      <p v-if="pack.genre">{{ pack.genre }}</p>
+      <p class="description">{{ pack.description || pack.subtitle || '作者暂未填写作品简介。' }}</p>
+      <details v-if="pack.path" class="pack-location">
+        <summary>作品位置</summary>
+        <p>{{ pack.path }}</p>
+      </details>
+      <div class="dialog-actions">
+        <Button variant="outline" :disabled="store.busy" @click="openPlaySettings"
+          ><SlidersHorizontal />运行参数</Button
+        >
+        <Button @click="info = undefined">返回</Button>
+      </div>
+    </DialogFrame>
   </main>
 </template>
 <style scoped>
@@ -214,7 +278,7 @@ const playLabel = computed(() =>
   --edge: clamp(24px, 3.3vw, 58px);
   --play-height: clamp(50px, 7vh, 64px);
   position: absolute;
-  inset: 0 0 0 var(--rail-width);
+  inset: 0;
   background: var(--stage);
   color: var(--stage-text);
 }
@@ -231,350 +295,233 @@ const playLabel = computed(() =>
 .stage-fallback {
   background: #20202f url('../assets/platform-dusk.svg') 62% center / cover no-repeat;
 }
+.inn .stage-fallback {
+  filter: sepia(0.45) saturate(1.4);
+}
+.sea .stage-fallback {
+  filter: hue-rotate(-54deg);
+}
 .stage-shade {
-  background:
-    linear-gradient(0deg, #070b17eb 0%, #09102096 18%, transparent 48%),
-    linear-gradient(90deg, #070c1c52, transparent 52%);
+  background: linear-gradient(0deg, #090e20 0%, #090e20db 15%, #090e2070 38%, transparent 67%);
 }
 .stage-content,
 .welcome {
   position: absolute;
-  inset: 64px 0 0;
+  inset: 64px 0 0 var(--rail-width);
   display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 20px;
-  padding: 0 var(--edge) clamp(24px, 5vh, 60px);
+  flex-direction: column;
+  justify-content: safe flex-end;
+  padding: 0 var(--edge) clamp(20px, 4vh, 50px);
   overflow: auto;
+  text-shadow: 0 2px 10px #020718;
 }
-.stage-info {
-  width: clamp(308px, 30vw, 405px);
-  flex-shrink: 0;
-  text-shadow: 0 2px 12px #06091eab;
+.stage-main,
+.heading,
+.welcome-actions,
+.shortcuts,
+.quick,
+.progress-row,
+.live-actions,
+.live-actions > span,
+.home-stage button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.stage-main {
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 24px;
+}
+.stage-info,
+.quick,
+.home-stage button {
+  min-width: 0;
+}
+.home-stage button {
+  min-height: 36px;
+  justify-content: center;
+  white-space: nowrap;
+}
+.home-stage button:not(.stage-play):enabled:hover {
+  color: var(--lamp);
+}
+.home-stage button:focus-visible {
+  outline-color: var(--lamp);
+}
+.home-stage button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.home-stage svg {
+  flex: none;
+}
+.heading,
+.welcome-actions {
+  flex-wrap: wrap;
+  column-gap: 24px;
+}
+.heading button,
+.hint,
+.shortcuts,
+.progress-row > span {
+  color: var(--stage-muted);
+  font-size: var(--font-body);
 }
 .stage-title {
-  font-family: var(--font-display);
-  font-weight: 700;
-  font-size: clamp(34px, 4vw, 64px);
-  line-height: 1.23;
-  letter-spacing: 0.06em;
-  overflow: auto;
-  max-height: 3.75em;
+  font: 600 clamp(36px, 4.5vw, 68px) / 1.25 var(--font-display);
   overflow-wrap: anywhere;
   text-wrap: balance;
   text-shadow: 0 3px 16px #000a;
 }
-.stage-subtitle {
-  font-size: var(--font-body);
-  color: var(--stage-text);
-  margin-top: 7px;
-  overflow: auto;
-  max-height: 4.5em;
+.pack-location summary {
+  cursor: pointer;
+}
+.pack-location p {
+  user-select: text;
+  color: var(--muted-foreground);
+}
+.pack-location,
+.stage-subtitle,
+.description {
   overflow-wrap: anywhere;
+  white-space: pre-line;
+  line-height: 1.8;
 }
-.session-card {
-  margin-top: 22px;
-  padding: 0 19px 13px;
-  background: rgb(19 24 38 / 82%);
-  border-radius: 16px;
-  backdrop-filter: blur(20px);
-  text-shadow: none;
-  box-shadow: 0 10px 30px #0308162b;
+.progress-row {
+  margin-top: 9px;
+  font-size: calc(var(--font-body) + 2px);
+  gap: 14px;
 }
-.session-card header,
-.info-row,
-.last-node,
-.stage-actions,
-.quick,
-.quick button,
-.stage-play,
-.stage-ghost,
-.edit-pack,
-.live-actions,
-.live-actions button,
-.live-actions > span,
-.description button {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-}
-.session-card header {
-  border-bottom: 1px solid #ffffff26;
-  gap: 22px;
-  margin-bottom: 8px;
-}
-.session-card header button {
-  height: 48px;
-  border-bottom: 2px solid transparent;
-  font-size: calc(var(--font-body) + 1px);
-  color: var(--stage-muted);
-}
-.session-card header button[aria-pressed='true'] {
-  font-weight: 650;
-  color: white;
-  border-color: var(--lamp);
-}
-.session-card header span {
-  font-size: 12px;
-  margin-left: auto;
-  color: var(--stage-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.info-row,
-.last-node {
-  width: 100%;
-  text-align: left;
-  height: 40px;
-}
-.info-row strong,
-.last-node strong,
-.quick button span {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.info-row strong {
-  font-size: calc(var(--font-body) + 1px);
-  font-weight: 600;
-  flex: 1;
-}
-.info-row span,
-.last-node {
-  font-size: calc(var(--font-body) - 1px);
-  color: var(--stage-muted);
-}
-.info-row svg,
-.last-node svg,
-.quick svg {
-  flex: none;
-}
-.info-row svg:first-child,
-.last-node svg {
-  color: #b7d1de;
-}
-.last-node {
-  font-variant-numeric: tabular-nums;
-  height: 36px;
-  gap: 7px;
-}
-.last-node strong {
-  font-weight: 500;
-  color: var(--stage-text);
-  flex: 1;
-}
-.info-row:hover strong,
-.last-node:hover strong,
-.quick button:hover,
-.session-card header button:hover,
-.live-actions button:hover,
-.description button:hover,
-.edit-pack:hover {
+.progress-row > svg {
   color: var(--lamp);
 }
-.description {
-  height: 116px;
-  overflow: auto;
-  line-height: 1.8;
-  overflow-wrap: anywhere;
-}
-.description p:first-child:not(:only-child) {
-  font-size: 13px;
-  color: #b7d1de;
-  margin-bottom: 6px;
+.progress-row button {
+  max-width: 55%;
 }
 .launch-controls {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   gap: 10px;
-  min-width: 0;
-  text-shadow: 0 1px 6px #020718;
-}
-.stage-actions {
-  gap: 12px;
-  justify-content: flex-end;
-  max-width: 100%;
-}
-.stage-more,
-.stage-play,
-.stage-ghost {
-  height: var(--play-height);
-  border-radius: 40px;
-  transition:
-    filter 0.16s,
-    background-color 0.16s,
-    transform 0.16s;
-}
-.stage-more,
-.stage-ghost,
-.stage-play.stop {
-  background: rgb(20 24 37 / 84%);
-  color: var(--stage-text);
-}
-.stage-more {
-  display: grid;
-  place-items: center;
-  width: var(--play-height);
+  width: max(282px, 28vw);
   flex: none;
 }
-.stage-play,
-.stage-ghost {
-  font-size: clamp(18px, 1.7vw, 23px);
-  font-weight: 700;
-  justify-content: center;
-  padding-inline: 22px;
-  white-space: nowrap;
+.live-actions {
+  gap: 24px;
+}
+.play-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.game-menu {
+  width: var(--play-height);
+  height: var(--play-height);
+  border-radius: 50%;
+  background: #0c1020cc;
+  border: 1px solid #ffffff36;
+}
+.game-menu[data-state='open'] {
+  color: var(--lamp);
 }
 .stage-play {
-  width: clamp(228px, 21vw, 336px);
-  background: linear-gradient(114deg, #10c5d0, #67e8df 58%, #29d8cb);
+  width: clamp(210px, 20.5vw, 300px);
+  height: var(--play-height);
   color: var(--lamp-ink);
+  background: var(--lamp);
+  text-shadow: none;
+  font-size: calc(var(--font-body) + 5px);
+  font-weight: 700;
+  border-radius: 40px;
+  transition: filter 0.16s;
 }
-.stage-play.stop.compact {
-  width: auto;
-  font-size: 14px;
-  padding-inline: 17px;
-}
-.stage-ghost {
-  font-size: 15px;
-}
-.stage-more:hover,
-.stage-play.stop:enabled:hover,
-.stage-ghost:enabled:hover {
-  background: #373f51;
-}
-.stage-play:hover:enabled {
-  transform: translateY(-1px);
+.stage-play:enabled:hover {
   filter: brightness(1.1);
 }
-.stage-issues {
-  max-width: 360px;
-  font-size: 13px;
+.stage-issues,
+.hint {
   text-align: right;
-  max-height: 18vh;
-  overflow: auto;
-  overflow-wrap: anywhere;
-  color: #ffe0b0;
+  font-size: calc(var(--font-body) - 1px);
   line-height: 1.6;
+  overflow-wrap: anywhere;
 }
-.edit-pack,
-.quick,
-.live-actions {
-  font-size: var(--font-body);
+.stage-issues {
+  color: #ffddca;
+  background: #111627de;
+  padding: 10px 14px;
+  border-radius: 10px;
+  max-height: 25vh;
+  overflow: auto;
 }
-.edit-pack {
-  padding: 5px 7px;
-  text-shadow: inherit;
+.shortcuts {
+  border-top: 1px solid #ffffff4a;
+  margin-top: clamp(16px, 2.5vh, 32px);
+  padding-top: clamp(12px, 2vh, 22px);
+  gap: clamp(14px, 1.6vw, 24px);
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+.saves {
+  font-weight: 650;
+  color: var(--stage-text);
+}
+.latest {
+  max-width: 38%;
 }
 .quick {
-  color: var(--stage-muted);
-  gap: 0;
-  max-width: 100%;
-  font-size: calc(var(--font-body) - 1px);
+  gap: inherit;
 }
-.quick button {
-  padding: 4px 9px;
-  min-width: 0;
-  text-shadow: inherit;
+.quick button:first-child {
+  max-width: 16vw;
 }
 .quick button:last-child {
   flex: none;
 }
-.quick button + button:before {
-  content: '';
-  height: 13px;
-  width: 1px;
-  background: #ffffff52;
-  margin-right: 9px;
+.welcome > p {
+  margin: 12px 0 22px;
+  line-height: 1.8;
+  font-size: calc(var(--font-body) + 1px);
 }
-.warn {
-  color: #ffce92;
+.clean .shortcuts,
+.clean .stage-subtitle,
+.clean .heading button {
+  display: none;
 }
-.live-actions {
-  gap: 16px;
-  padding: 4px 6px;
+.clean .stage-title {
+  font-size: clamp(28px, 3.3vw, 48px);
 }
-.live-actions button {
-  text-shadow: inherit;
+.clean .progress-row {
+  margin-top: 2px;
 }
-.live-actions > span {
-  color: #b9f0cf;
-}
-.welcome {
-  flex-direction: column;
-  justify-content: flex-end;
-  align-items: flex-start;
-  padding-bottom: 9vh;
-  gap: 16px;
-  text-shadow: 0 2px 12px #0c0e1a;
-}
-.welcome .stage-actions {
-  margin-top: 12px;
-  flex-wrap: wrap;
-  justify-content: flex-start;
-}
-@media (max-width: 1000px) {
-  .stage-info {
-    width: 292px;
+@media (max-width: 990px) {
+  .latest {
+    max-width: 56%;
   }
-  .stage-play {
-    width: 208px;
+  .quick button:first-child {
+    max-width: 19vw;
   }
-  .stage-actions {
+  .progress-row {
     gap: 8px;
   }
-  .stage-play.stop.compact {
-    position: absolute;
-    right: var(--edge);
-    top: 12px;
-    height: 40px;
-  }
-  .large-text .session-card {
-    padding-inline: 12px;
-  }
 }
-@media (max-width: 750px), (max-height: 515px) {
-  .stage-content,
-  .welcome {
+@media (max-width: 730px) {
+  .stage-main {
     flex-direction: column;
     align-items: stretch;
-    justify-content: safe flex-end;
-    padding: 16px;
-    gap: 14px;
-  }
-  .stage-info {
-    width: min(360px, 100%);
+    gap: 12px;
   }
   .launch-controls {
     align-items: flex-start;
+    width: auto;
   }
+  .hint,
   .stage-issues {
     text-align: left;
   }
-  .session-card {
-    margin-top: 12px;
-  }
-  .stage-actions {
-    flex-wrap: wrap;
-    justify-content: flex-start;
-  }
-  .stage-play.stop.compact {
-    position: static;
-  }
-  .stage-play {
-    width: auto;
-    min-width: 172px;
-  }
-  .stage-title {
-    font-size: 30px;
-  }
-  .quick button {
-    padding: 4px;
-  }
-  .stage-ghost {
-    font-size: 14px;
+  .latest,
+  .quick button:first-child {
+    max-width: 50vw;
   }
 }
 </style>

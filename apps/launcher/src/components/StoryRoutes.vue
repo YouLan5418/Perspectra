@@ -85,9 +85,9 @@ function trace(index: number) {
 }
 </script>
 <template>
-  <section class="map" aria-label="故事走向图">
+  <section class="map" aria-label="时间线走向图">
     <div class="key">
-      <span><i class="sample head"></i>当前线最近保存</span>
+      <span><i class="sample head"></i>当前时间线最近保存</span>
       <span><i class="sample chosen"></i>已选</span>
       <button v-if="current" @click="pick(active, current, true)"><LocateFixed :size="14" />定位当前</button>
     </div>
@@ -133,7 +133,7 @@ function trace(index: number) {
                     line.name,
                     saveTurn(p.node.turn, real),
                     saveDate(p.node.createdAt),
-                    current === p.node.id ? '当前线最近保存' : '',
+                    current === p.node.id ? '当前时间线最近保存' : '',
                   ]
                     .filter(Boolean)
                     .join(' · ')
@@ -150,7 +150,7 @@ function trace(index: number) {
                 v-if="!points.length && start"
                 class="unsaved"
                 :style="{ left: x(start.column + 1) + 'px', top: y(i) + 'px' }"
-                >未另存</span
+                >暂无新保存点</span
               >
             </template>
           </div>

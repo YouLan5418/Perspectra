@@ -82,7 +82,7 @@ onMounted(load)
     </p>
     <fieldset v-if="draft && book" :disabled="busy">
       <p>
-        保存后，导出和试玩会启用
+        保存后，导出和规则测试会启用
         official-pacing。只有加入节奏表的事件和选中的自动活动参加抽取。高强度的恢复期从其冷却结束后算起。
       </p>
       <div class="numbers">

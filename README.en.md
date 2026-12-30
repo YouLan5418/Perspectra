@@ -12,7 +12,7 @@ You share a persistent world with a cast of AI characters. Each character is pla
 
 Core features are largely complete and the project is now in its **stabilization and optimization stage (public beta)**—suitable for playtesting, world-pack authoring, and plugin extension, though not yet recommended for large commercial deployments requiring long-term SLA. Previously named Cordis World; some code, commands, and historical docs still use the old name.
 
-The desktop launcher accepts v5 source directories and ZIP files. Use a provider preset to configure a connection. If local memory assets are unavailable, enable lightweight mode in Settings and restart the game. Manage independent playthroughs in Instances. Select a save point on the story map and choose Load to play from there while keeping your original progress. See the [player guide](docs/current/guides/player-playtest.md).
+The desktop launcher accepts v5 source directories and ZIP files. On first import, save a connection, choose a model for the current profile, then start the game. Enable lightweight mode in Settings if local memory assets are unavailable. Resume continues your current timeline. Open Progress and Saves to branch from a save point while keeping your original progress. Choose Profiles → New Profile to start over independently. See the [player guide](docs/current/guides/player-playtest.md).
 
 Ordinary character turns default to native tool calls. If the endpoint explicitly rejects the tool format, the engine tries a batch in one tool and then a single decision, subject to the remaining call budget. See [model protocols](docs/current/model-protocols.md) (Chinese).
 
@@ -73,7 +73,7 @@ No up-to-date prebuilt binary is published right now—please run from source.
 
 ### Option 1: Launch the desktop Launcher (recommended)
 
-The desktop Launcher manages world packs, isolated save instances, multiple model connections and per-character model selection. While playing, open the creator page from the Launcher to compare a character’s observations with the conversation, locate the source event, or inspect private policies, attention counts and model usage for the latest decision.
+The desktop Launcher manages world packs, isolated save instances, multiple model connections and per-character model selection. Use the library in the lower left to find a game or the eye icon to hide the sidebar. The menu next to the play button keeps the current game’s settings within reach in either mode. While playing, choose **Perspectra Studio → Runtime debugging** in the Launcher to compare a character’s observations with the conversation, locate the source event, or inspect private policies, attention counts and model usage for the latest decision.
 
 ```powershell
 corepack pnpm@11.7.0 install --frozen-lockfile
@@ -100,7 +100,7 @@ See also: [Model protocols](docs/current/model-protocols.md) · [Launcher README
 
 ## Create your own world
 
-Use **World Pack v5** to define characters, locations, initial knowledge, rules, activities, and the stage. Open the creator workbench from the Launcher to start a project, or choose Edit World Pack to edit the selected pack. Press `Ctrl+K` to find objects, place characters on the map, choose who participates in an activity and sees each result, and turn walkthroughs into test cases. Offline previews use scripted responses. Model playtests call the model configured on the host. You can also run `corepack pnpm@11.7.0 worldpack editor serve`.
+Use **World Pack v5** to define characters, locations, initial knowledge, rules, activities, and the stage. In the upper right of the Launcher, choose **Perspectra Studio** to create a project, open an existing one, or edit the selected pack. Press `Ctrl+K` to find objects, place characters on the map, choose who participates in an activity and sees each result, and turn walkthroughs into test cases. Choose Launch to save your edits and start the game through the Launcher using its regular save and model selection. If the save has no model, the Launcher opens model setup first. You can also run `corepack pnpm@11.7.0 worldpack editor serve`.
 
 Run `worldpack catalog coverage` to check the built-in inventory. The [project report](docs/current/guides/world-workbench.md#核对覆盖和升级兼容性) lists missing declarations and supports snapshot comparisons across upgrades. The live world inspector shows mounted providers and the most recent player offers.
 

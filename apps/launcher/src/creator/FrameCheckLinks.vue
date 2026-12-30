@@ -91,22 +91,28 @@ const short = (s: string) => (s.length > 120 ? s.slice(0, 119) + '…' : s)
 </template>
 <style scoped>
 .links {
-  margin: 9px 0 13px;
+  margin: 0 0 10px;
+}
+.links h4 {
+  margin: 0 0 5px !important;
+  font-size: 12px !important;
+  color: #a9bfd6 !important;
 }
 .links > details {
-  margin: 5px 0;
-  border: 1px solid #3d4852;
-  background: #20262d;
+  margin: 4px 0;
+  border: 1px solid #394450;
+  background: #1e242c;
   border-radius: 5px;
-  padding: 3px 10px;
+  padding: 2px 9px;
 }
 .links > details[data-outcome='failed'] {
   border-color: #955155;
-  background: #39282e;
+  background: #36252b;
 }
 .links > details > summary {
   color: var(--work-ink, #edf3ff);
-  font-size: 13px;
+  font-size: 12px;
+  padding: 3px 0;
 }
 .links summary span {
   color: #b7c8d8;
@@ -121,10 +127,10 @@ const short = (s: string) => (s.length > 120 ? s.slice(0, 119) + '…' : s)
   display: grid;
   align-items: baseline;
   grid-template-columns: auto minmax(0, 1fr);
-  gap: 4px 14px;
+  gap: 3px 12px;
   color: #c3ccda;
-  font-size: 13px;
-  padding-block: 5px;
+  font-size: 12px;
+  padding-block: 4px;
 }
 .diff code {
   white-space: pre-wrap;

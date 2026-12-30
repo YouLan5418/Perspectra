@@ -221,7 +221,7 @@ onMounted(() =>
       <button v-if="dirty" @click="run(save)">保存 RPG 设置</button
       ><span v-if="notice" role="status">{{ notice }}</span>
       <fieldset v-if="kind === 'item' && (potion || gear)">
-        <legend>物品试玩</legend>
+        <legend>物品测试</legend>
         <template v-if="potion"
           ><label v-for="s in cfg.stats.filter(s => restored.includes(s.key))" :key="s.key"
             >起始{{ s.label }} · 选填<input
@@ -230,7 +230,7 @@ onMounted(() =>
               :max="player?.stats[s.key]"
               placeholder="自动设置"
               v-model.number="initial[s.key]" /></label
-          ><button @click="run(() => trial('consumable'))">试玩拾取与使用</button></template
+          ><button @click="run(() => trial('consumable'))">测试拾取与使用</button></template
         >
         <template v-if="gear"
           ><label

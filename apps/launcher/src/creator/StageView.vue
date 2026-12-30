@@ -158,7 +158,7 @@ async function save() {
     <p v-if="data && !data.editable" class="cr-banner warn">
       {{
         store.preview
-          ? '浏览器预览没有立绘；从启动器打开创作者页面后可以标记运行中游戏的立绘。'
+          ? '浏览器预览没有立绘。请从启动器进入「Perspectra Studio → 运行调试」标记立绘。'
           : '这个包没有使用默认舞台的立绘（没有 frontend/ 目录，或使用了自己的页面），没有可标记的内容。'
       }}
     </p>

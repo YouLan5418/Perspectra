@@ -135,7 +135,7 @@ async function download(all = false, current = false) {
     <h3>
       命名预设库 <small>{{ library.length }} 个</small>
     </h3>
-    <p>应用时复制内容；修改预设库不会自动改变实例或角色。</p>
+    <p>应用时复制内容；修改预设库不会自动改变档案或角色。</p>
     <input v-model="search" aria-label="搜索预设库" placeholder="搜索名称" />
     <select v-model="selected" aria-label="库中预设">
       <option value="">选择预设</option>

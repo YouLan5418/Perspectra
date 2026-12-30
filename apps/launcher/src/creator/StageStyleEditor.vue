@@ -117,7 +117,7 @@ onMounted(() => run(read))
         </div>
         <details>
           <summary>自编 CSS · {{ book.file }}</summary>
-          <p>原有规则保留在这里。表单配色会追加在源码之后。可在桩模型试玩中核对实际效果。</p>
+          <p>原有规则保留在这里。表单配色会追加在源码之后。点「启动」后可在游戏中核对实际效果。</p>
           <textarea v-model="book.source" rows="10" spellcheck="false" aria-label="舞台主题 CSS"></textarea>
         </details>
       </template>

@@ -756,7 +756,7 @@ function selectChoice(id: string) {
 }
 function locate(id: string) {
   if (!graph.value?.choices.some(c => c.id === id)) {
-    error.value = '这个选项已被删除。请重新试玩以更新记录。'
+    error.value = '这个选项已被删除。请重新推演以更新记录。'
     return
   }
   editNode(id)
@@ -1039,7 +1039,7 @@ onMounted(() => {
           保存草稿
         </button>
         <button v-if="dirty && !simulating" :disabled="busy" @click="work(discard)">放弃修改</button>
-        <button v-if="graph" :disabled="busy" @click="toggleTrial">试玩活动</button>
+        <button v-if="graph" :disabled="busy" @click="toggleTrial">推演活动</button>
       </template>
     </div>
     <Teleport to="#studio-issues" v-if="active && conflict">
@@ -1341,14 +1341,14 @@ onMounted(() => {
           ><button @click="localDraft = undefined">取消</button>
         </section>
       </aside>
-      <aside v-if="!rpgMap && drawer === 'trial'" class="trial" aria-label="试玩记录">
+      <aside v-if="!rpgMap && drawer === 'trial'" class="trial" aria-label="推演记录">
         <div class="drawer-head">
-          <h2>试玩记录</h2>
+          <h2>推演记录</h2>
           <button @click="openPanel('')">关闭</button>
         </div>
-        <button :disabled="busy" @click="run()">按当前起点试玩</button>
+        <button :disabled="busy" @click="run()">按当前起点推演</button>
         <details>
-          <summary>试玩起点</summary>
+          <summary>推演起点</summary>
           <label v-for="item in trialItems" :key="item.id"
             ><input v-model="takeItems" :disabled="busy" type="checkbox" :value="item.id" />先拿起{{ item.name }}</label
           >
@@ -1384,7 +1384,7 @@ onMounted(() => {
         </details>
         <template v-if="preview"
           ><p>
-            本次试玩 · {{ preview.graph.title }} · {{ preview.graph.opening }}
+            本次推演 · {{ preview.graph.title }} · {{ preview.graph.opening }}
             <small :title="preview.packHash"
               >源包 {{ preview.packHash.replace(/^sha256:/, '').slice(0, 12)
               }}{{ JSON.stringify(preview.graph) !== JSON.stringify(graph) ? ' · 草稿已改动' : '' }}</small
@@ -1412,7 +1412,7 @@ onMounted(() => {
           </p>
           <p v-for="(line, i) in preview.lines" :key="i">{{ line.text }}</p>
         </template>
-        <p v-else>点击「试玩」查看正式活动提供的选项。</p>
+        <p v-else>点击「按当前起点推演」查看活动提供的选项。</p>
       </aside>
     </fieldset>
   </main>

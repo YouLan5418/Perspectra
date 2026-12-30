@@ -42,37 +42,37 @@ async function run() {
 <template>
   <DialogFrame
     :open="open"
-    :title="restore ? '恢复备份' : '备份整个存档实例'"
+    :title="restore ? '恢复备份' : '备份此档案'"
     :description="
       restore
-        ? '把备份里的全部故事线和保存点恢复为独立实例。已有的实例会保留。'
-        : '打包当前实例的全部故事线和保存点。只分享一个保存点时，请用「导出所选节点」。'
+        ? '将备份中的全部时间线与保存点恢复为独立档案，原有进度不受影响。'
+        : '备份当前档案的全部时间线与保存点。若仅需分享单个保存点，请使用「导出此保存点」。'
     "
     @close="!choosing && !store.busy && emit('close')"
   >
     <p v-if="!restore">
-      将备份「{{ store.currentInstance?.name }}」的 {{ store.currentInstance?.storylines.length }} 条故事线、{{
+      将备份「{{ store.currentInstance?.name }}」的 {{ store.currentInstance?.storylines.length }} 条时间线、{{
         store.currentInstance?.nodes.length
       }}
-      个保存点。想带走最新进度，请先在游戏内点「保存进度」。
+      个保存点。如需包含最新进度，请先在游戏内点击「保存进度」。
     </p>
-    <p v-else>请选择内容完全相同的世界包。恢复时不会调用模型。尚未单独保存的故事线会从分开的那个保存点继续。</p>
-    <p class="inline-info">备份包含私密剧情、玩家已知内容和各角色记忆，请妥善保管。未手动保存的进度不会写入备份。</p>
+    <p v-else>请选择内容完全一致的世界包。恢复过程不会调用模型；尚未产生新保存点的时间线，将从其分支起点继续。</p>
+    <p class="inline-info">备份包含私密剧情、玩家已知内容与各角色记忆，请妥善保管。未手动保存的进度不会写入备份。</p>
     <details>
       <summary>文件限制与恢复条件</summary>
       <p class="muted">
-        恢复需要兼容的玩法和记忆格式。备份不包含游戏包、模型配置、凭证和诊断记录。最多 64 条故事线、256
+        恢复需要兼容的玩法与记忆格式。备份不包含世界包、模型配置、凭据与诊断记录。最多 64 条时间线、256
         个保存点，单个对象 64 MiB，去重后 192 MiB，展开后共 512 MiB。备份时请选择新文件名。
       </p>
     </details>
     <div v-if="restore" class="form-field">
-      <label for="backup-name">新实例名称</label
+      <label for="backup-name">档案名称</label
       ><input id="backup-name" v-model="name" maxlength="80" :disabled="choosing || store.busy" />
     </div>
     <p v-if="!store.real">浏览器仅作预览；真实文件选择需要桌面版。</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="store.busy" role="status">
-      正在校验和写入，请勿关闭启动器。若中断，未公布实例不会出现在列表；原实例保留，可重新恢复。
+      正在校验并写入备份文件，请勿关闭启动器。若操作中断，未完成的恢复不会写入列表；原有档案不受影响，可重新操作。
     </p>
     <div class="dialog-actions">
       <Button variant="outline" :disabled="choosing || store.busy" @click="emit('close')">取消</Button

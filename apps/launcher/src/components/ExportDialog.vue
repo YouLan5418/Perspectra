@@ -14,7 +14,7 @@ const selectedNode = computed(() => store.currentSavePoints.find(node => node.id
 const unavailable = computed(() => {
   if (!store.real) return '浏览器仅作界面预览；请启动桌面版导出真实存档。'
   if (store.currentInstance?.storyError) return store.currentInstance.storyError
-  if (!selectedNode.value) return '暂无可导出的完整节点。开始游戏后可在游戏页面工具栏“保存进度”。'
+  if (!selectedNode.value) return '暂无可导出的保存点。开始游戏后可在游戏页面工具栏点击「保存进度」。'
   return ''
 })
 watch(
@@ -48,14 +48,14 @@ async function save() {
   <DialogFrame
     :open="open"
     title="导出存档"
-    description="分享一个可继续游玩的完整节点，保留当时的世界进度与角色记忆。"
+    description="分享一个可继续游玩的保存点，保留当时的世界进度与角色记忆。"
     @close="emit('close')"
   >
     <p class="muted">
       {{ store.selectedPackage?.title }} · {{ store.selectedPackage?.version }} / {{ store.currentStoryline?.name }}
     </p>
     <div class="form-field">
-      <label for="export-story-node">选择完整节点</label
+      <label for="export-story-node">选择保存点</label
       ><select id="export-story-node" v-model="nodeId" :disabled="store.busy || choosing">
         <option v-for="node in store.currentSavePoints" :key="node.id" :value="node.id">
           时刻 {{ node.turn }} · {{ node.title }}
@@ -67,12 +67,12 @@ async function save() {
       {{ new Date(selectedNode.createdAt).toLocaleString('zh-CN') }}
     </p>
     <p class="muted">
-      导出的是所选节点当时的进度，可能早于当前游玩进度；运行中也可导出。想导出最新进度，先在游戏页面工具栏“保存进度”。
+      导出的是所选保存点当时的进度，可能早于当前游玩进度；游戏运行中也可导出。如需导出最新进度，请先在游戏页面工具栏点击「保存进度」。
     </p>
     <p class="inline-info">
-      文件包含截至节点的世界历史、角色私密状态、长期记忆和已提交的玩法状态，接收者能够查看这些内容。需要内容完全相同的游戏包，并使用对方自己的模型配置继续。
+      文件包含截至该保存点的世界历史、角色私密状态、长期记忆与已提交的玩法状态，接收方能够查看这些内容。须导入内容完全一致的世界包，并使用接收方自己的模型配置继续游玩。
     </p>
-    <p class="muted">仅导出所选节点，其他节点与线路不随文件传递。不携带游戏包、模型配置、密钥或请求记录。</p>
+    <p class="muted">仅导出所选保存点，其他保存点与时间线不随文件传递。不携带世界包、模型配置、密钥或请求记录。</p>
     <p v-if="unavailable" role="status">{{ unavailable }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="store.notice && !error" role="status">{{ store.notice }}</p>

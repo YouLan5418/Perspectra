@@ -250,6 +250,11 @@ async fn launcher_request(
             let next = if locked { core.root.clone() } else { data_location::load(&config, &core.root)? };
             return Ok(json!({"current":core.root,"next":next,"locked":locked}));
         }
+        if request["operation"] == "editor-prepare" {
+            // Bring model selection and any launch failure back to the user, even when minimized.
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
         let result = dispatch_with_store(core, request.clone(), plugin_secrets::get, plugin_secrets::set)?;
         if request["operation"] == "open" || request["operation"] == "open-creator" || request["operation"] == "editor-open" {
             let url = result["url"].as_str().ok_or("游戏地址无效。")?;
@@ -408,6 +413,30 @@ mod local_url_tests {
     }
 }
 
+// 与 style.css 的 --launcher-inset 一致。阴影留白固定，只等比缩小中间的 1280 × 760 内容区。
+fn fit_launcher(width: f64, height: f64, area: tauri::LogicalSize<f64>) -> tauri::LogicalSize<f64> {
+    let margin = 2.0 * 16.0;
+    let (w, h) = (width - margin, height - margin);
+    let scale = ((area.width - margin) / w).min((area.height - margin) / h).clamp(0.0, 1.0);
+    tauri::LogicalSize::new(w * scale + margin, h * scale + margin)
+}
+
+#[test]
+fn launcher_fits_the_work_area_without_stretching() {
+    let config: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+    let window = &config["app"]["windows"][0];
+    assert_eq!(window["decorations"], false);
+    assert_eq!(window["shadow"], false);
+    assert_eq!(window["transparent"], true);
+    let width = window["width"].as_f64().unwrap();
+    let height = window["height"].as_f64().unwrap();
+    for (w, h, expected_width) in [(1920., 1080., 1280.), (1056., 768., 1024.), (1280., 602., 960.)] {
+        let fitted = fit_launcher(width, height, tauri::LogicalSize::new(w, h));
+        assert_eq!(fitted.width - 32., expected_width);
+        assert_eq!(fitted.height - 32., expected_width * 19. / 32.);
+    }
+}
+
 fn main() {
     if let Ok(executable) = std::env::current_exe() {
         if let Some(folder) = executable.parent() {
@@ -419,6 +448,19 @@ fn main() {
     }
     tauri::Builder::default()
         .manage(Core::default())
+        .setup(|app| {
+            if let Some(window) = app.get_webview_window("main") {
+                if let Some(monitor) = window.current_monitor()? {
+                    let config = &app.config().app.windows[0];
+                    let area = monitor.work_area().size.to_logical::<f64>(monitor.scale_factor());
+                    if area.width < config.width || area.height < config.height {
+                        window.set_size(fit_launcher(config.width, config.height, area))?;
+                        window.center()?;
+                    }
+                }
+            }
+            Ok(())
+        })
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![launcher_request])
         .build(tauri::generate_context!())

@@ -76,6 +76,45 @@ it('starts a game without sending any key from the page', async () => {
   await store.startGame()
   expect(bridge.request).toHaveBeenCalledWith('start', { instanceId: 'instance-1' })
 })
+it('工作台启动按作品恢复已选档案，沿用正常的启动和浏览器打开流程', async () => {
+  const store = useLauncherStore()
+  const base = snapshot()
+  const other = { ...base.packs[0]!, id: 'pack:other' }
+  const selected = { ...base.instances[0]!, id: 'selected' }
+  const library = { ...base, packs: [...base.packs, other], instances: [...base.instances, selected] }
+  bridge.request.mockImplementation(async op => ({
+    ...library,
+    ...(op === 'snapshot' && { editorLaunch: 'pack:real' }),
+    ...(op === 'start' && { core: { state: 'running', mode: 'real', instanceId: 'selected' } }),
+  }))
+  await store.initialize()
+  store.selectInstance('selected')
+  store.selectPackage(other.id)
+  const target = await store.refresh()
+  expect(target).toBe('pack:real')
+  await store.startFromEditor(target!)
+  expect(store.selectedPackageId).toBe('pack:real')
+  expect(bridge.request).toHaveBeenLastCalledWith('start', { instanceId: 'selected' })
+  expect(bridge.open).toHaveBeenCalledTimes(1)
+})
+it('工作台第一次启动只建立一个正式档案，未配置模型或连接失效时返回模型设置', async () => {
+  const store = useLauncherStore()
+  const base = snapshot()
+  const first = base.instances[0]!
+  let created = false
+  bridge.request.mockImplementation(async op => {
+    if (op === 'create') created = true
+    return { ...base, instances: created ? [{ ...first, needsModel: true, models: undefined }] : [] }
+  })
+  await store.initialize()
+  expect(await store.startFromEditor('pack:real')).toBe('model')
+  expect(await store.startFromEditor('pack:real')).toBe('model')
+  expect(bridge.request.mock.calls.filter(([op]) => op === 'create')).toHaveLength(1)
+  bridge.request.mockResolvedValue({ ...base, instances: [{ ...first, brokenConnection: true }] })
+  expect(await store.startFromEditor('pack:real')).toBe('model')
+  expect(bridge.request.mock.calls.some(([op]) => op === 'start')).toBe(false)
+  expect(bridge.open).not.toHaveBeenCalled()
+})
 it('keeps embedding drafts independent, validates typed models, and saves connection references only', async () => {
   const store = useLauncherStore()
   await store.initialize()
@@ -139,6 +178,23 @@ it('saves the connection before its key and remembers that a key is stored', asy
   expect(bridge.setKey).toHaveBeenCalledTimes(1)
 })
 
+it('密钥写入失败会保留连接，不回显凭据错误的原文，重试复用同一连接', async () => {
+  const store = useLauncherStore()
+  bridge.request.mockResolvedValueOnce({ ...snapshot(), connections: [], instances: [] })
+  await store.initialize()
+  expect(store.chatConnections).toHaveLength(0)
+  bridge.setKey.mockRejectedValueOnce('fixture-key')
+  expect(await store.saveConnection(connection, 'fixture-key')).toBe(false)
+  expect(store.chatConnections.map(item => item.id)).toEqual([connectionId])
+  expect(store.notice).toContain('连接已保存')
+  expect(store.notice).not.toContain('fixture-key')
+  expect(store.storedKeys.has(connectionId)).toBe(false)
+  expect(await store.saveConnection(connection, 'fixture-key')).toBe(true)
+  expect(store.chatConnections.map(item => item.id)).toEqual([connectionId])
+  expect(store.storedKeys.has(connectionId)).toBe(true)
+  expect(bridge.list).not.toHaveBeenCalled()
+})
+
 it('forgets the stored key when a connection moves to another host', async () => {
   bridge.keyStatus.mockResolvedValue([connectionId])
   const store = useLauncherStore()
@@ -176,16 +232,15 @@ it('saves a connection cache override without changing its credential', async ()
   expect(bridge.setKey).not.toHaveBeenCalled()
 })
 
-it('proposes the first listed model for a new instance when nothing was chosen before', async () => {
+it('只让 Core 沿用有效的历史配置，不会擅自选择列表第一项', async () => {
   const store = useLauncherStore()
   await store.initialize()
-  bridge.list.mockResolvedValueOnce(['m1', 'm2'])
   await store.newInstance('新实例')
   expect(bridge.request).toHaveBeenCalledWith('create', {
     packageId: 'pack:real',
     name: '新实例',
-    models: { decision: { connectionId, model: 'm1' } },
   })
+  expect(bridge.list).not.toHaveBeenCalled()
   bridge.request.mockImplementation(async () => ({ ...snapshot(), connections: [] }))
   await store.refresh()
   await store.newInstance('无连接')
@@ -204,13 +259,95 @@ it('proposes the first listed model for a new instance when nothing was chosen b
     lastModels: { decision: { connectionId: '00000000-0000-4000-8000-000000000000', model: 'deleted' } },
   }))
   await store.refresh()
-  bridge.list.mockResolvedValueOnce(['m1'])
   await store.newInstance('连接已删')
   expect(bridge.request).toHaveBeenLastCalledWith('create', {
     packageId: 'pack:real',
     name: '连接已删',
-    models: { decision: { connectionId, model: 'm1' } },
   })
+  expect(bridge.list).not.toHaveBeenCalled()
+})
+
+it('建局回执中断后先核对游戏库，已成功建局就不再导入或创建', async () => {
+  const store = useLauncherStore()
+  let created = false
+  bridge.request.mockImplementation(async op => {
+    if (op === 'create') {
+      created = true
+      throw new Error('回执中断')
+    }
+    return { ...snapshot(), instances: created ? snapshot().instances : [] }
+  })
+  await store.initialize()
+  expect(await store.loadRealPackage('demo.zip')).toBe(true)
+  expect(await store.ensureFirstGame('pack:real')).toBe(false)
+  expect(await store.ensureFirstGame('pack:real', true)).toBe(true)
+  expect(store.currentInstance?.id).toBe('instance-1')
+  expect(bridge.request.mock.calls.filter(([op]) => op === 'load' || op === 'create')).toHaveLength(2)
+})
+
+it('打开浏览器失败不重启进程，重开成功后清除恢复提示', async () => {
+  const store = useLauncherStore()
+  bridge.request.mockImplementation(async op => ({
+    ...snapshot(),
+    ...(op === 'start' ? { core: { state: 'running', mode: 'real', instanceId: 'instance-1' } } : {}),
+  }))
+  await store.initialize()
+  bridge.open.mockRejectedValueOnce(new Error('failed'))
+  await Promise.all([store.startGame(), store.startGame()])
+  expect(store.running).toBe(true)
+  expect(store.launchIssue?.kind).toBe('open')
+  expect(store.notice).toBe('')
+  await store.startGame()
+  await Promise.all([store.reopenGame(), store.reopenGame()])
+  expect(store.launchIssue).toBeUndefined()
+  expect(bridge.open).toHaveBeenCalledTimes(2)
+  expect(bridge.request.mock.calls.filter(([op]) => op === 'start')).toHaveLength(1)
+})
+
+it('另开后启动失败只重试当前线，不会再创建分支', async () => {
+  const store = useLauncherStore()
+  const base = snapshot()
+  const { createMockInstance } = await import('../mock.ts')
+  const { storylines, nodes } = createMockInstance()
+  const main = storylines[0]!
+  let currentStorylineId = main.id
+  let starts = 0
+  bridge.request.mockImplementation(async (op, data) => {
+    if (op === 'story-fork') {
+      currentStorylineId = 'fork'
+      storylines.push({
+        ...main,
+        id: 'fork',
+        name: data.name,
+        parentNodeId: data.nodeId,
+        currentNodeId: data.nodeId,
+        parentStorylineId: main.id,
+      })
+    }
+    if (op === 'start' && ++starts === 1) throw new Error('启动中断')
+    return {
+      ...base,
+      instances: [{ ...base.instances[0], storylines, nodes, currentStorylineId }],
+      ...(starts > 1
+        ? { core: { state: 'running', mode: 'real', instanceId: 'instance-1', storylineId: 'fork' } }
+        : {}),
+    }
+  })
+  await store.initialize()
+  expect(await store.loadPoint(main.id, main.currentNodeId)).toBe(true)
+  expect(store.running).toBe(false)
+  expect(store.currentStoryline?.id).toBe('fork')
+  expect(store.launchIssue?.message).toMatch(/已创建并保留新时间线.*启动中断/)
+  expect(bridge.open).not.toHaveBeenCalled()
+  await store.startGame()
+  expect(store.running).toBe(true)
+  expect(store.launchIssue).toBeUndefined()
+  expect(bridge.request.mock.calls.map(([op]) => op).filter(op => op === 'start' || op.startsWith('story-'))).toEqual([
+    'story-fork',
+    'start',
+    'start',
+  ])
+  expect(bridge.open).toHaveBeenCalledTimes(1)
 })
 
 it('forwards only an explicitly confirmed digest and scopes revoke to the selected instance', async () => {
@@ -315,11 +452,16 @@ it('restores the prior selection when loading across lines fails, without starti
   expect(bridge.open).not.toHaveBeenCalled()
 })
 
-it('opens the creator page through the desktop shell and reports failures', async () => {
+it('only opens Studio debugging during a running game and reports failures', async () => {
   const store = useLauncherStore()
   await store.initialize()
   await store.openCreator()
+  expect(bridge.creator).not.toHaveBeenCalled()
+  bridge.request.mockResolvedValue({ ...snapshot(), core: { state: 'running', mode: 'real' } })
+  await store.refresh()
+  await store.openCreator()
   expect(bridge.creator).toHaveBeenCalledOnce()
+  expect(store.notice).toContain('Perspectra Studio')
   bridge.creator.mockRejectedValueOnce(new Error('游戏尚未启动。'))
   await store.openCreator()
   expect(store.notice).toBe('游戏尚未启动。')
@@ -465,7 +607,7 @@ it('summarizes the home stage: model, overrides, front-end mode and why play is 
   await store.initialize()
   expect(store.stageSummary).toMatchObject({
     title: '真实包',
-    storyline: '主故事线',
+    storyline: '主时间线',
     model: 'actual-model · 另有 1 个角色单独配置',
     frontend: 'sandbox',
     blockedReason: '',
@@ -477,7 +619,7 @@ it('summarizes the home stage: model, overrides, front-end mode and why play is 
     frontends: { 'instance-1': { kind: 'default', mode: 'sandbox', digest: 'd', capabilities: [] } },
   }))
   await store.refresh()
-  expect(store.stageSummary.blockedReason).toBe('还没有可用模型，请先完成模型设置')
+  expect(store.stageSummary.blockedReason).toBe('尚未配置可用模型，请先完成模型配置')
   expect(store.stageSummary.frontend).toBe('default')
   bridge.request.mockImplementation(async () => ({
     ...data,
@@ -487,7 +629,7 @@ it('summarizes the home stage: model, overrides, front-end mode and why play is 
   expect(store.stageSummary.frontend).toBe('trusted')
 })
 
-it('keeps import, authoring and model selection reachable at the right first-run steps', async () => {
+it('keeps import and model selection on the player home page', async () => {
   const render = async (data: unknown) => {
     const pinia = createPinia()
     const app = createSSRApp(HomeStage).use(pinia)
@@ -499,20 +641,30 @@ it('keeps import, authoring and model selection reachable at the right first-run
   const noModel = initial.instances.map(i => ({ ...i, models: undefined, needsModel: true }))
   const blank = await render({ ...initial, packs: [], instances: [], connections: [] })
   expect(blank).toContain('导入世界包')
-  expect(blank).toContain('新建或打开作品')
+  expect(blank).not.toContain('新建或打开作品')
   expect(blank).not.toContain('开始游戏')
   const opened = await render({ ...initial, instances: noModel, connections: [] })
-  expect(opened).toContain('编辑世界包')
-  expect(opened).toContain('配置模型连接')
+  expect(opened).toContain('作品简介')
+  expect(opened).toContain('配置游玩模型')
   expect(opened).not.toContain('开始游戏')
   const linked = await render({ ...initial, instances: noModel })
   expect(linked).toContain('选择游玩模型')
-  expect(linked).toContain('编辑世界包')
+  expect(linked).toContain('作品简介')
   const ready = await render(initial)
   expect(ready).toContain('开始游戏')
-  expect(ready).toContain('编辑世界包')
+  expect(ready).toContain('进度与存档')
+  expect(ready).toContain('作品简介')
+  expect(ready).not.toContain('最近保存点')
+  expect(await render({ ...initial, instances: [] })).toContain('新建档案')
+  expect(
+    await render({ ...initial, instances: initial.instances.map(i => ({ ...i, lastPlayedAt: '2026-10-10' })) }),
+  ).toContain('继续上次进度')
+  expect(
+    await render({ ...initial, instances: initial.instances.map(i => ({ ...i, storyError: '存档异常' })) }),
+  ).toContain('检查存档')
   const playing = await render({ ...initial, core: { state: 'running', mode: 'real' } })
   expect(playing).toContain('结束游戏')
+  expect(playing).toContain('回到游戏页面')
   expect(playing).not.toContain('编辑世界包')
 })
 it('opens Studio or the selected pack without a model, and blocks while playing', async () => {
@@ -543,7 +695,7 @@ it('inspects the selected front end instead of assuming the official template', 
   await vi.waitFor(() => expect(store.stageSummary.frontend).toBe('sandbox'))
 })
 
-it('lists the session drawer rows with summaries, a sandbox warning and creator availability', async () => {
+it('keeps authoring in Studio and groups player settings by scope', async () => {
   const data = snapshot()
   bridge.request.mockImplementation(async () => ({
     ...data,
@@ -552,28 +704,39 @@ it('lists the session drawer rows with summaries, a sandbox warning and creator 
   const store = useLauncherStore()
   await store.initialize()
   expect(store.drawerRows.map(r => [r.group, r.id])).toEqual([
-    ['游玩', 'story'],
-    ['游玩', 'model'],
-    ['游玩', 'preset'],
-    ['游玩', 'frontend'],
-    ['进阶', 'play'],
-    ['进阶', 'pack-config'],
-    ['进阶', 'editor'],
+    ['游玩进度', 'story'],
+    ['档案设置', 'model'],
+    ['档案设置', 'preset'],
+    ['档案设置', 'frontend'],
+    ['作品设置', 'play'],
   ])
   const row = (id: string) => store.drawerRows.find(r => r.id === id)!
-  expect(row('story').summary).toBe('主故事线 · 1 条故事线')
+  expect(row('story').summary).toBe('主时间线 · 1 条时间线')
   expect(row('model').summary).toBe('actual-model')
-  expect(row('preset').summary).toBe('采用包推荐')
-  expect(row('frontend')).toMatchObject({ summary: '沙箱（自定义前端）', warn: true, action: '解除沙箱' })
-  expect(row('editor').disabled).toBeFalsy()
-  expect(row('editor')).toMatchObject({ label: '包编辑', summary: '编辑世界包源文件' })
+  expect(row('preset').summary).toBe('采用作品推荐')
+  expect(row('frontend')).toMatchObject({ summary: '自定义前端 · 沙箱', action: '查看' })
   bridge.request.mockImplementation(async () => ({
     ...data,
     core: { state: 'running', mode: 'real', instanceId: 'instance-1', storylineId: 'main', url: '' },
   }))
   await store.refresh()
-  expect(row('editor').disabled).toBe(true)
-  expect(row('frontend')).toMatchObject({ summary: '检查中', warn: false, action: '查看' })
+  expect(store.drawerRows.map(r => r.id)).toEqual(['story', 'model', 'preset', 'frontend', 'play'])
+  expect(row('frontend')).toMatchObject({ summary: '正在检查前端', action: '查看' })
+})
+
+it('启动器缺少主题偏好时默认深色，刷新后尊重已保存的浅色或跟随系统', async () => {
+  const store = useLauncherStore()
+  expect(store.theme).toBe('dark')
+  await store.initialize()
+  expect(store.theme).toBe('dark')
+  for (const theme of ['light', 'system', undefined] as const) {
+    bridge.request.mockResolvedValue({ ...snapshot(), preferences: { largeText: false, theme } })
+    await store.refresh()
+    store.resetPreferencesDraft()
+    expect(store.theme).toBe(theme ?? 'dark')
+    expect(store.preferencesDraft.theme).toBe(store.theme)
+    expect(store.preferencesDirty).toBe(false)
+  }
 })
 
 it('applies the settings window draft once and can reset it to the last applied values', async () => {
@@ -581,17 +744,17 @@ it('applies the settings window draft once and can reset it to the last applied 
   await store.initialize()
   store.resetPreferencesDraft()
   expect(store.preferencesDirty).toBe(false)
-  store.preferencesDraft.theme = 'dark'
+  store.preferencesDraft.theme = 'light'
   store.preferencesDraft.largeText = true
   expect(store.preferencesDirty).toBe(true)
   bridge.request.mockClear()
   expect(await store.applyPreferences()).toBe(true)
   expect(bridge.request.mock.calls.filter(call => call[0] === 'preferences')).toHaveLength(1)
-  expect(store.theme).toBe('dark')
+  expect(store.theme).toBe('light')
   expect(store.preferencesDirty).toBe(false)
-  store.preferencesDraft.theme = 'light'
+  store.preferencesDraft.theme = 'dark'
   store.resetPreferencesDraft()
-  expect(store.preferencesDraft.theme).toBe('dark')
+  expect(store.preferencesDraft.theme).toBe('light')
   expect(store.preferencesDirty).toBe(false)
 })
 it('offers package role presets after a new instance and names the settings an assignment would replace', async () => {
@@ -632,7 +795,7 @@ it('deletes an instance through Core with explicit confirmation and moves the se
   expect(bridge.request).toHaveBeenLastCalledWith('instance-remove', { instanceId: 'instance-1', confirmed: true })
   expect(store.instances).toEqual([])
   expect(store.selectedInstanceId).toBe('')
-  expect(store.notice).toContain('已删除实例「实例」')
+  expect(store.notice).toContain('已删除「实例」及其存档')
 })
 
 it('saves plugin secrets only after the settings, never inside them, and forgets the typed values', async () => {
@@ -714,6 +877,36 @@ it('初始化失败保留错误状态，备份重置成功后恢复普通通知'
     store.$dispose()
     vi.useRealTimers()
   }
+})
+
+it('首次选最近游玩的作品和对应局，刷新只更新排序，不抢回选择', async () => {
+  const data = snapshot()
+  const first = { ...data.packs[0]!, title: '门廊便笺' }
+  const other = { ...first, id: 'pack:second', title: '门廊来信', path: 'D:/demo/second' }
+  const original = { ...data.instances[0]!, lastPlayedAt: '2026-08-01T12:00:00Z' }
+  const older = { ...original, packageId: other.id, id: 'older', lastPlayedAt: null }
+  const newer = { ...older, id: 'newer', lastPlayedAt: '2026-08-03T12:00:00Z' }
+  const library = { ...data, packs: [first, other], instances: [original, older, newer] }
+  bridge.request.mockResolvedValue(library)
+  const store = useLauncherStore()
+  await store.initialize()
+  expect(store.library.map(item => item.pack.title)).toEqual(['门廊来信', '门廊便笺'])
+  expect(store.packages.map(item => item.id)).toEqual([first.id, other.id])
+  expect(store.selectedPackage?.path).toBe(other.path)
+  expect(store.currentInstance?.id).toBe(newer.id)
+  store.selectPackage(first.id)
+  await store.refresh()
+  expect(store.selectedPackage?.id).toBe(first.id)
+  expect(store.currentInstance?.id).toBe(original.id)
+  store.selectPackage(other.id)
+  store.selectInstance(older.id)
+  bridge.request.mockResolvedValue({
+    ...library,
+    instances: [{ ...original, lastPlayedAt: '2026-08-04T12:00:00Z' }, older, newer],
+  })
+  await store.refresh()
+  expect(store.library[0]?.pack.id).toBe(first.id)
+  expect(store.currentInstance?.id).toBe(older.id)
 })
 
 it('remembers the chosen instance per world, honors the live one and locks destructive controls while running', async () => {

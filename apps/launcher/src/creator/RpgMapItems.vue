@@ -117,7 +117,7 @@ defineExpose({ focusField })
             <button @click="emit('item', exit.requires.holds)">{{ itemName(exit.requires.holds) }}</button> → 拾取并开锁
             → {{ placeName(exit.to) }}
           </p>
-          <button v-if="map.drops?.includes(exit.requires.holds)" @click="emit('trial', exit.to)">试玩掉落与通行</button
+          <button v-if="map.drops?.includes(exit.requires.holds)" @click="emit('trial', exit.to)">测试掉落与通行</button
           ><small v-else>此出口使用其他来源的钥匙。</small></template
         >
         <button @click="map.exits!.splice(i, 1)">移除出口</button>

@@ -11,6 +11,7 @@ export interface ModelRecommendation {
   toolCalling: boolean
 }
 export interface GamePackage {
+  readonly path?: string
   readonly id: string
   readonly version: string
   readonly title: string

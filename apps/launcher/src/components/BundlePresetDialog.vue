@@ -8,6 +8,13 @@ const store = useLauncherStore(),
 const bundle = computed(() => store.bundledPreset)
 const name = (id: string) => store.presetCharacters.find(c => c.id === id)?.name ?? id
 const characters = computed(() => Object.keys(bundle.value?.characters ?? {}).map(name))
+const affected = computed(
+  () =>
+    new Set([
+      ...Object.keys(bundle.value?.characters ?? {}),
+      ...(bundle.value?.groups.flatMap(group => group.members) ?? []),
+    ]).size,
+)
 watch(
   () => store.bundlePrompt,
   open => {
@@ -19,8 +26,12 @@ watch(
   <DialogFrame
     :open="store.bundlePrompt && !!bundle"
     title="随包角色预设"
-    description="这个游戏包带有作者推荐的角色预设，可以一键分配到当前实例。"
-    @close="store.bundlePrompt = false"
+    :description="
+      '该作品附带作者推荐的角色预设（涉及 ' +
+      affected +
+      ' 名角色）。可立即分配至当前档案，也可稍后在「角色预设」中调整。'
+    "
+    @close="!store.busy && (store.bundlePrompt = false)"
   >
     <p v-if="characters.length">
       角色专属 {{ characters.length }} 个：<strong>{{ characters.join('、') }}</strong>
@@ -32,17 +43,17 @@ watch(
         >（{{ group.members.map(name).join('、') }}）</span
       >
     </p>
-    <p>分配到：{{ store.currentInstance?.name }}。实例默认仍使用包推荐；保存后下次启动游戏时生效。</p>
+    <p>将分配给「{{ store.currentInstance?.name }}」，于下次启动游戏时生效；默认预设模式仍保持「采用作品推荐」不变。</p>
     <p v-if="store.bundleOverwrites.length" role="alert">
-      会覆盖这些现有设置：{{ store.bundleOverwrites.join('、') }}。
+      将覆盖以下现有配置：{{ store.bundleOverwrites.join('、') }}。
     </p>
     <label
-      ><input v-model="library" type="checkbox" :disabled="store.busy" /> 同时存入预设库，方便以后用于其他实例</label
+      ><input v-model="library" type="checkbox" :disabled="store.busy" /> 同时保存至预设库，以便后续用于其他档案</label
     >
     <div class="dialog-actions">
-      <Button variant="outline" @click="store.bundlePrompt = false">暂不</Button>
+      <Button variant="outline" :disabled="store.busy" @click="store.bundlePrompt = false">暂不</Button>
       <Button :disabled="store.busy || !store.currentInstance" @click="store.applyBundledPreset(library)"
-        >一键分配到「{{ store.currentInstance?.name }}」</Button
+        >分配至「{{ store.currentInstance?.name }}」</Button
       >
     </div>
   </DialogFrame>

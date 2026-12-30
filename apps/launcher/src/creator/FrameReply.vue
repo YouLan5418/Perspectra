@@ -19,6 +19,7 @@ const props = defineProps<{
   failures?: Record<string, string[]> | undefined
   strict?: boolean
   initial?: CaseReply
+  compact?: boolean
 }>()
 const emit = defineEmits<{ apply: [reply: CaseReply, expectedFailure?: CaseExpectedFailure] }>()
 type Choice = {
@@ -155,27 +156,50 @@ function apply(reply: CaseReply, expected?: CaseExpectedFailure) {
 }
 </script>
 <template>
-  <fieldset class="reply" ref="root" tabindex="-1" :disabled="blocked">
-    <h4>{{ actor(c, request.at.actorId) }} · {{ point(request.at) }}</h4>
-    <small
-      >读取到事件 {{ request.asOfWorldSeq }} · {{ request.protocol }} ·
-      {{ request.singleDecision ? '单项决策' : '允许多项提议' }}</small
-    >
-    <p v-if="request.remaining">
-      本次剩余 {{ request.remaining.worldActions }} 次行动、{{ request.remaining.readSteps }} 次查询、{{
-        request.remaining.mindOps
-      }}
-      次心智操作。
-    </p>
-    <details>
-      <summary>角色实际看到的请求与工具</summary>
-      <FrameRequestBody :evidence="request.context" />
-      <details>
-        <summary>本次工具与回复格式</summary>
-        <pre>{{ pretty(request.responseSchema ?? request.tools) }}</pre>
+  <fieldset class="reply" :class="{ compact }" ref="root" tabindex="-1" :disabled="blocked">
+    <div class="reply-head">
+      <h4 v-if="!compact">{{ actor(c, request.at.actorId) }} · {{ point(request.at) }}</h4>
+      <span
+        class="meta-pill"
+        tabindex="0"
+        data-help-label="请求上下文概要"
+        :data-help="
+          '读取到事件 #' +
+          request.asOfWorldSeq +
+          ' · 协议 ' +
+          request.protocol +
+          ' · ' +
+          (request.singleDecision ? '单项决策' : '允许多项提议') +
+          (request.remaining
+            ? ' · 剩余 ' +
+              request.remaining.worldActions +
+              ' 次行动 / ' +
+              request.remaining.readSteps +
+              ' 次查询 / ' +
+              request.remaining.mindOps +
+              ' 次心智操作'
+            : '')
+        "
+      >
+        #{{ request.asOfWorldSeq }} · {{ request.singleDecision ? '单项' : '多项'
+        }}<template v-if="request.remaining">
+          · 余 {{ request.remaining.worldActions }}/{{ request.remaining.readSteps }}/{{
+            request.remaining.mindOps
+          }}</template
+        >
+      </span>
+      <details class="req-fold">
+        <summary data-help="展开核对角色本次实际收到的请求正文与工具声明。">查看请求与工具</summary>
+        <div class="req-body">
+          <FrameRequestBody :evidence="request.context" />
+          <details>
+            <summary>工具与回复格式</summary>
+            <pre>{{ pretty(request.responseSchema ?? request.tools) }}</pre>
+          </details>
+        </div>
       </details>
-    </details>
-    <p v-if="strict">严格回放使用用例中约定的回复。继续推进即可查看回执。</p>
+    </div>
+    <p v-if="strict" class="strict-note">严格回放使用用例中约定的回复，直接推进即可查看回执。</p>
     <p v-else-if="incompatible" role="alert">
       这条旧回复无法与本次候选唯一匹配。原回复已保留，请查看原文或运行对应版本。
     </p>
@@ -189,9 +213,8 @@ function apply(reply: CaseReply, expected?: CaseExpectedFailure) {
       @apply="apply"
     />
     <template v-else>
-      <p v-if="!initial">模拟这一次角色回复。提交后继续推进，查看规则裁定和实际回填。</p>
       <template v-if="selected">
-        <div class="rail" v-if="shortcuts.length" role="group" aria-label="从本次请求快速添加">
+        <div class="rail shortcuts" v-if="shortcuts.length" role="group" aria-label="从本次请求快速添加">
           <button
             v-for="item in shortcuts"
             :key="item.index"
@@ -203,16 +226,16 @@ function apply(reply: CaseReply, expected?: CaseExpectedFailure) {
           </button>
         </div>
         <div class="proposal">
-          <label
-            >从当前候选添加提议
-            <select
-              aria-label="添加工具或操作"
-              data-help="来自本次真实请求。选择候选后点「添加调用」，参数按本次声明填写。"
-              v-model.number="selection"
-            >
-              <option v-for="(item, i) in choices" :value="i" :key="i">{{ item.label }}</option>
-            </select>
-          </label>
+          <select
+            aria-label="添加工具或操作"
+            :data-help="
+              (selected.description ? selected.description + ' · ' : '') +
+              '来自本次真实请求。选择候选后点「添加调用」，参数按本次声明填写。'
+            "
+            v-model.number="selection"
+          >
+            <option v-for="(item, i) in choices" :value="i" :key="i">{{ item.label }}</option>
+          </select>
           <button
             :disabled="!mayAdd"
             :data-help="
@@ -227,12 +250,12 @@ function apply(reply: CaseReply, expected?: CaseExpectedFailure) {
             添加调用
           </button>
         </div>
-        <small class="candidate-note">{{ selected.description }}</small>
       </template>
-      <p v-else>该请求没有可用的结构化提议。可核对声明并选择本次不行动。</p>
+      <p v-else class="empty-choices">该请求没有可用的结构化提议，可直接选择本次不行动。</p>
       <article v-for="(row, i) in entries" :key="row.key" tabindex="-1">
-        <div class="rail">
+        <div class="rail call-head">
           <b>{{ i + 1 }} · {{ row.choice.label }}</b>
+          <span class="call-spacer"></span>
           <button v-if="i" :disabled="raw" @click="earlier(i)">上移</button>
           <button :disabled="raw" @click="entries = entries.filter(e => e !== row)">移除</button>
         </div>
@@ -246,128 +269,202 @@ function apply(reply: CaseReply, expected?: CaseExpectedFailure) {
           @change="update(i, $event)"
         />
       </article>
-      <details v-if="!initial">
-        <summary data-help="记录预期拒绝原因和允许的副作用，提交时仍走正式协议。">验证非法提议</summary>
-        <p>仍经过原协议和规则。请填写预期错误与允许的副作用。</p>
-        <FrameFailure
-          :failures="failures"
-          :at="request.at"
-          :calls="entries.length"
-          :value="failure"
-          @change="failure = $event"
-        />
-      </details>
       <div class="rail" :class="{ 'live-confirm': !initial }">
-        <button
-          class="primary"
-          :disabled="raw || !entries.length || failure?.code === ''"
-          :data-help="
-            initial
-              ? '把回复写到用例草稿，另需保存。'
-              : !entries.length
-                ? '请先添加调用，或选本次不行动。'
-                : '只确认本次桩回复。继续推进，才能看到实际裁定。'
-          "
-          @click="send()"
-        >
-          {{ initial ? '应用到用例' : '提交桩回复' }}
-        </button>
-        <span v-if="!initial && entries.length" class="send-count" aria-live="polite">{{ entries.length }} 次调用</span>
-        <button
-          :disabled="raw"
-          :data-help="initial ? '只修改当前用例中的这次回复，保存后生效。' : '跳过这次决策，已添加的调用不会发送。'"
-          @click="send(true)"
-        >
-          {{ initial ? '改为不行动' : '本次不行动' }}
-        </button>
+        <div class="confirm-left">
+          <button
+            class="primary"
+            :disabled="raw || !entries.length || failure?.code === ''"
+            :data-help="
+              initial
+                ? '把回复写到用例草稿，另需保存。'
+                : !entries.length
+                  ? '请先添加调用，或选本次不行动。'
+                  : '确认本次模拟桩回复，随后推进以查看规则裁定与实际回填。'
+            "
+            @click="send()"
+          >
+            {{ initial ? '应用到用例' : '提交桩回复' }}
+          </button>
+          <button
+            :disabled="raw"
+            :data-help="initial ? '只修改当前用例中的这次回复，保存后生效。' : '跳过这次决策，已添加的调用不会发送。'"
+            @click="send(true)"
+          >
+            {{ initial ? '改为不行动' : '本次不行动' }}
+          </button>
+          <span v-if="!initial && entries.length" class="send-count" aria-live="polite"
+            >{{ entries.length }} 次调用</span
+          >
+          <button v-if="changed" :disabled="raw" @click="restore">还原</button>
+          <button v-if="liveDraft" :disabled="raw" @click="restore">放弃</button>
+        </div>
+        <details v-if="!initial" class="neg-fold">
+          <summary data-help="记录预期拒绝原因和允许的副作用，提交时仍走正式协议与规则。">验证非法提议</summary>
+          <FrameFailure
+            :failures="failures"
+            :at="request.at"
+            :calls="entries.length"
+            :value="failure"
+            @change="failure = $event"
+          />
+        </details>
       </div>
     </template>
-    <button v-if="changed" :disabled="raw" @click="restore">还原本条回复</button>
-    <button v-if="liveDraft" :disabled="raw" @click="restore">放弃未提交的回复</button>
   </fieldset>
 </template>
 <style scoped>
 .reply {
   min-inline-size: 0;
   border: 0;
-  border-block: 1px solid #4b5965;
-  padding: 8px 0;
-  margin: 8px 0;
+  border-top: 1px solid #404b57;
+  padding: 6px 0 2px;
+  margin: 4px 0;
+}
+.reply.compact {
+  border-top: 0;
+  padding: 0;
+  margin: 0;
+}
+.reply-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+  margin-bottom: 6px;
+}
+.reply-head h4 {
+  margin: 0 !important;
+  font-size: 13px;
+}
+.meta-pill {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: #a9bfd6;
+  background: #1d2530;
+  border: 1px solid #354150;
+  border-radius: 4px;
+  padding: 1px 6px;
+  cursor: help;
+}
+.req-fold {
+  border-top: 0 !important;
+  margin: 0 0 0 auto !important;
+  padding: 0 !important;
+}
+.req-fold[open] {
+  flex-basis: 100%;
+  margin: 4px 0 !important;
+  padding: 6px 8px !important;
+  background: #1a2028;
+  border: 1px solid #36414f !important;
+  border-radius: 5px;
+}
+.req-fold > summary {
+  font-size: 12px;
+  padding: 1px 4px;
+}
+.req-body {
+  max-height: 220px;
+  overflow: auto;
+  margin-top: 4px;
+}
+.strict-note,
+.empty-choices {
+  font-size: 12px;
+  color: var(--work-muted, #a7b4c4);
+  margin: 4px 0;
 }
 .reply :deep(.config-field textarea) {
-  scroll-margin-block-end: min(12rem, 25vh);
+  scroll-margin-block-end: min(10rem, 22vh);
 }
 .reply :deep(.config-field) {
-  gap: 0.3rem;
+  gap: 0.25rem;
 }
 .reply :deep(.config-field .optional) {
   margin-top: 0;
 }
 .reply :deep(.config-field label),
 .reply :deep(.config-field small) {
-  margin-block: 0.15rem;
+  margin-block: 0.1rem;
+}
+.shortcuts {
+  gap: 4px;
+  margin: 0 0 6px !important;
+}
+.shortcuts button:not(.port) {
+  font-size: 12px !important;
+  padding: 2px 7px !important;
+  min-height: 24px !important;
 }
 .reply .proposal {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  align-items: end;
+  align-items: center;
   gap: 6px;
-  margin: 6px 0;
-}
-.reply .proposal label {
-  min-width: 0;
-  margin: 0;
-}
-.reply .candidate-note {
-  display: block;
-  min-block-size: 3em;
-  line-height: 1.5;
-  color: var(--work-muted);
+  margin: 4px 0 6px;
 }
 .reply article {
-  border-left: 2px solid #7eb3d5;
-  margin: 10px 0;
-  padding: 5px 9px;
-  background: #1e242b;
+  border-left: 1px solid #6b9dc2;
+  margin: 6px 0;
+  padding: 5px 8px;
+  background: #1c222a;
+  border-radius: 0 4px 4px 0;
 }
 .reply article:focus-visible {
   outline: 2px solid #86c5fc;
   outline-offset: 2px;
 }
-.reply details {
-  margin: 6px 0;
+.call-head {
+  margin: 0 0 4px !important;
+  gap: 5px;
 }
-.reply p {
-  margin: 5px 0;
+.call-head b {
+  font-size: 12px;
+  color: #e4eefb;
+}
+.call-spacer {
+  flex: 1;
 }
 .reply .rail.live-confirm {
   position: sticky;
-  bottom: -1px;
+  bottom: 0;
   z-index: 1;
   justify-content: space-between;
   align-items: center;
-  padding: 8px 0;
-  margin: 8px 0 2px;
-  background: #272c33;
-  border-top: 1px solid #576675;
-  box-shadow: 0 -9px 9px -6px #17191f88;
+  padding: 6px 0 2px;
+  margin: 6px 0 0;
+  background: inherit;
+  border-top: 1px solid #3c4755;
+}
+.confirm-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.neg-fold {
+  border-top: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+.neg-fold[open] {
+  flex-basis: 100%;
+  margin-top: 6px !important;
+  padding-top: 6px !important;
+  border-top: 1px solid #3c4755 !important;
+}
+.neg-fold > summary {
+  font-size: 12px;
+  padding: 2px 4px;
 }
 .send-count {
   font-variant-numeric: tabular-nums;
   color: #b9d7f3;
-  font-size: 13px;
+  font-size: 12px;
 }
 .reply article :deep(:is(input, select, button, textarea)),
 .reply summary {
-  scroll-margin-block-end: 4rem;
-}
-@media (min-height: 680px) {
-  @container (min-width:891px) {
-    /* The live column already reserves the sticky controls and the submit row. */
-    .reply:has(.live-confirm) :deep(.config-field textarea) {
-      scroll-margin-block: 4px;
-    }
-  }
+  scroll-margin-block-end: 3.5rem;
 }
 @media (max-height: 560px) {
   .reply .rail.live-confirm {

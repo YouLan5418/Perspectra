@@ -669,9 +669,9 @@ onMounted(() => {
       </fieldset>
     </div>
     <section class="trial">
-      <h3>事件试玩</h3>
+      <h3>事件测试</h3>
       <label>从开局等待的回合数<input v-model.number="rounds" type="number" min="1" max="16" /></label
-      ><button :disabled="busy" @click="play">运行事件试玩</button>
+      ><button :disabled="busy" @click="play">运行事件测试</button>
       <template v-if="trial"
         ><p v-if="!trial.occurrences.length">这些回合内没有世界事件发生。</p>
         <p v-for="o in trial.occurrences" :key="o.seq + '-' + o.id">

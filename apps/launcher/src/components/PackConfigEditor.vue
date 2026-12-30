@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import ConfirmAction from './ConfirmAction.vue'
+import DialogFrame from './DialogFrame.vue'
 import { computed, onMounted, ref } from 'vue'
 import type { PackConfigDocument } from '../../../host/src/pack-config.ts'
 import { useLauncherStore } from '../stores/launcher.ts'
+const emit = defineEmits<{ close: [] }>()
 const store = useLauncherStore()
 const confirmation = ref<InstanceType<typeof ConfirmAction>>()
 const document = ref<PackConfigDocument>()
@@ -124,125 +126,134 @@ async function save() {
     }
     saved.value = text.value
     await load()
-    notice.value = '源包已保存并重新校验。已有实例保持原包版本，请创建新实例试玩。'
+    notice.value = '源包已保存并重新校验。已有档案保持原包版本，请新建档案后启动。'
   } catch (failure) {
     error.value = failure instanceof Error ? failure.message : String(failure)
   } finally {
     loading.value = false
   }
 }
-defineExpose({ dirty })
+// 先阻止 Esc 的浏览器默认行为，避免同一次按键又取消刚弹出的原生确认框。
+async function close() {
+  if (loading.value && dirty.value) return
+  if (!dirty.value || (await confirmation.value?.ask('玩法配置尚未保存，关闭后会丢失本次修改。'))) emit('close')
+}
 onMounted(() => {
   void load()
 })
 </script>
 
 <template>
-  <section class="pack-config-editor" aria-label="玩法配置">
-    <ConfirmAction ref="confirmation" />
-    <header>
-      <h3>玩法配置</h3>
-      <p>修改当前源包的规则与内容。保存会先检查字段和引用；已有存档不随配置改写。</p>
-    </header>
-    <p v-if="store.running" role="status">请结束游戏后再保存源包配置。</p>
-    <label v-if="document?.entries.length" class="config-choice"
-      >选择玩法
-      <select :value="selected" :disabled="loading" @change="selectEntry">
-        <option v-for="item in document.entries" :key="item.id" :value="item.id">{{ item.title }}</option>
-      </select>
-    </label>
-    <p v-if="entry" class="config-path">配置位置：{{ entry.path }}</p>
-    <p v-if="document?.validation" class="config-note" role="status">{{ document.validation }}</p>
-    <template v-if="entry">
-      <div class="config-modes" role="group" aria-label="配置编辑方式">
-        <button
-          type="button"
-          :aria-pressed="mode === 'form'"
-          :disabled="!parsed || invalidFields"
-          @click="mode = 'form'"
-        >
-          常用字段
-        </button>
-        <button type="button" :aria-pressed="mode === 'json'" :disabled="invalidFields" @click="mode = 'json'">
-          完整 JSON
-        </button>
-      </div>
-      <form @submit.prevent="save">
-        <fieldset :disabled="loading || store.running">
-          <template v-if="mode === 'form' && parsed">
-            <label v-for="{ key, spec } in properties" :key="key" class="config-field">
-              <span>{{ spec.title || key }}{{ required(key) ? ' *' : '（可选）' }}</span>
-              <small v-if="spec.description">{{ spec.description }}</small>
-              <select
-                v-if="Array.isArray(spec.enum)"
-                :value="display(key, spec)"
-                :required="required(key)"
-                @change="update(key, spec, ($event.target as HTMLSelectElement).value)"
-              >
-                <option value="">请选择</option>
-                <option v-for="(value, index) in spec.enum" :key="index" :value="JSON.stringify(value)">
-                  {{ value }}
-                </option>
-              </select>
-              <select
-                v-else-if="spec.type === 'boolean'"
-                :value="display(key, spec)"
-                :required="required(key)"
-                @change="update(key, spec, ($event.target as HTMLSelectElement).value)"
-              >
-                <option value="">请选择</option>
-                <option value="true">是</option>
-                <option value="false">否</option>
-              </select>
-              <input
-                v-else-if="spec.type === 'integer' || spec.type === 'number'"
-                type="number"
-                :value="display(key, spec)"
-                :min="spec.minimum as number | undefined"
-                :max="spec.maximum as number | undefined"
-                step="any"
-                :required="required(key)"
-                @input="update(key, spec, ($event.target as HTMLInputElement).value)"
-              />
-              <input
-                v-else-if="spec.type === 'string'"
-                type="text"
-                :value="display(key, spec)"
-                :minlength="spec.minLength as number | undefined"
-                :maxlength="spec.maxLength as number | undefined"
-                :required="required(key)"
-                @input="update(key, spec, ($event.target as HTMLInputElement).value)"
-              />
-              <template v-else>
-                <textarea
-                  rows="7"
+  <DialogFrame
+    open
+    wide
+    :title="'玩法配置 · ' + store.selectedPackage?.title"
+    description="保存会校验并修改世界包源文件，可能影响已有档案的兼容性。"
+    @escape-key-down.prevent="!$event.isComposing && close()"
+    @close="close"
+  >
+    <section class="pack-config-editor" aria-label="玩法配置">
+      <ConfirmAction ref="confirmation" />
+      <p v-if="store.running" role="status">请结束游戏后再保存源包配置。</p>
+      <label v-if="document?.entries.length" class="config-choice"
+        >选择玩法
+        <select :value="selected" :disabled="loading" @change="selectEntry">
+          <option v-for="item in document.entries" :key="item.id" :value="item.id">{{ item.title }}</option>
+        </select>
+      </label>
+      <p v-if="entry" class="config-path">配置位置：{{ entry.path }}</p>
+      <p v-if="document?.validation" class="config-note" role="status">{{ document.validation }}</p>
+      <template v-if="entry">
+        <div class="config-modes" role="group" aria-label="配置编辑方式">
+          <button
+            type="button"
+            :aria-pressed="mode === 'form'"
+            :disabled="!parsed || invalidFields"
+            @click="mode = 'form'"
+          >
+            常用字段
+          </button>
+          <button type="button" :aria-pressed="mode === 'json'" :disabled="invalidFields" @click="mode = 'json'">
+            完整 JSON
+          </button>
+        </div>
+        <form @submit.prevent="save">
+          <fieldset :disabled="loading || store.running">
+            <template v-if="mode === 'form' && parsed">
+              <label v-for="{ key, spec } in properties" :key="key" class="config-field">
+                <span>{{ spec.title || key }}{{ required(key) ? ' *' : '（可选）' }}</span>
+                <small v-if="spec.description">{{ spec.description }}</small>
+                <select
+                  v-if="Array.isArray(spec.enum)"
                   :value="display(key, spec)"
                   :required="required(key)"
-                  @input="update(key, spec, ($event.target as HTMLTextAreaElement).value)"
-                ></textarea
-                ><small>结构化字段使用 JSON 编辑；保存时校验完整结构和实体引用。</small></template
-              >
+                  @change="update(key, spec, ($event.target as HTMLSelectElement).value)"
+                >
+                  <option value="">请选择</option>
+                  <option v-for="(value, index) in spec.enum" :key="index" :value="JSON.stringify(value)">
+                    {{ value }}
+                  </option>
+                </select>
+                <select
+                  v-else-if="spec.type === 'boolean'"
+                  :value="display(key, spec)"
+                  :required="required(key)"
+                  @change="update(key, spec, ($event.target as HTMLSelectElement).value)"
+                >
+                  <option value="">请选择</option>
+                  <option value="true">是</option>
+                  <option value="false">否</option>
+                </select>
+                <input
+                  v-else-if="spec.type === 'integer' || spec.type === 'number'"
+                  type="number"
+                  :value="display(key, spec)"
+                  :min="spec.minimum as number | undefined"
+                  :max="spec.maximum as number | undefined"
+                  step="any"
+                  :required="required(key)"
+                  @input="update(key, spec, ($event.target as HTMLInputElement).value)"
+                />
+                <input
+                  v-else-if="spec.type === 'string'"
+                  type="text"
+                  :value="display(key, spec)"
+                  :minlength="spec.minLength as number | undefined"
+                  :maxlength="spec.maxLength as number | undefined"
+                  :required="required(key)"
+                  @input="update(key, spec, ($event.target as HTMLInputElement).value)"
+                />
+                <template v-else>
+                  <textarea
+                    rows="7"
+                    :value="display(key, spec)"
+                    :required="required(key)"
+                    @input="update(key, spec, ($event.target as HTMLTextAreaElement).value)"
+                  ></textarea
+                  ><small>结构化字段使用 JSON 编辑；保存时校验完整结构和实体引用。</small></template
+                >
+              </label>
+              <p v-if="!properties.length">此配置没有可生成表单的字段，请使用完整 JSON。</p>
+            </template>
+            <label v-else class="config-field"
+              ><span>配置 JSON</span
+              ><textarea v-model="text" rows="18" spellcheck="false" aria-label="配置 JSON"></textarea>
             </label>
-            <p v-if="!properties.length">此配置没有可生成表单的字段，请使用完整 JSON。</p>
-          </template>
-          <label v-else class="config-field"
-            ><span>配置 JSON</span
-            ><textarea v-model="text" rows="18" spellcheck="false" aria-label="配置 JSON"></textarea>
-          </label>
-        </fieldset>
-        <p v-for="(message, key) in fieldErrors" :key="key" class="config-error" role="alert">{{ message }}</p>
-        <p v-if="error" class="config-error" role="alert">{{ error }}</p>
-        <p v-if="notice" class="config-note" role="status">{{ notice }}</p>
-        <div class="config-buttons">
-          <button type="submit" :disabled="loading || store.running || !dirty || invalidFields">校验并保存源包</button
-          ><button type="button" :disabled="loading" @click="reload">重新载入</button>
-        </div>
-      </form>
-    </template>
-    <p v-else-if="!loading && !error">当前启用的玩法没有提供可编辑配置。</p>
-    <p v-if="error && !entry" class="config-error" role="alert">{{ error }}</p>
-    <p v-if="loading" role="status">正在读取或校验配置…</p>
-  </section>
+          </fieldset>
+          <p v-for="(message, key) in fieldErrors" :key="key" class="config-error" role="alert">{{ message }}</p>
+          <p v-if="error" class="config-error" role="alert">{{ error }}</p>
+          <p v-if="notice" class="config-note" role="status">{{ notice }}</p>
+          <div class="config-buttons">
+            <button type="submit" :disabled="loading || store.running || !dirty || invalidFields">校验并保存源包</button
+            ><button type="button" :disabled="loading" @click="reload">重新载入</button>
+          </div>
+        </form>
+      </template>
+      <p v-else-if="!loading && !error">当前启用的玩法没有提供可编辑配置。</p>
+      <p v-if="error && !entry" class="config-error" role="alert">{{ error }}</p>
+      <p v-if="loading" role="status">正在读取或校验配置…</p>
+    </section>
+  </DialogFrame>
 </template>
 
 <style scoped>
@@ -252,10 +263,6 @@ onMounted(() => {
   min-width: 0;
   color: var(--foreground);
 }
-header h3 {
-  margin: 0 0 6px;
-}
-header p,
 .config-note {
   margin: 0;
   line-height: 1.65;

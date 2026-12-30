@@ -25,7 +25,7 @@ watch(
   open => {
     if (!open) return
     draft.value = modelsDraft(
-      store.currentRealInstance?.brokenConnection ? undefined : store.currentModels,
+      store.currentModels,
       store.presetCharacters.map(c => c.id),
     )
     baseline.value = JSON.stringify(draft.value)
@@ -44,11 +44,11 @@ async function save() {
   <DialogFrame
     :open="open"
     title="模型配置"
-    description="选择角色默认使用的模型，也可以单独为某个角色配置。"
+    description="此处的修改仅作用于当前档案。之后新建的档案将默认沿用最近一次保存且连接有效的默认模型与记忆整理模型，不包含各角色的单独配置。"
     @close="emit('close')"
   >
     <p v-if="store.currentRealInstance?.brokenConnection" class="inline-info">
-      此实例原先使用的连接已删除，请重新选择。
+      部分原模型连接已被删除，请为标注「连接已移除」的配置项重新选择连接；其余角色与记忆配置已保留。
     </p>
     <p v-if="!connections.length" class="inline-info">
       还没有对话模型连接。<Button @click="emit('connections')">添加模型连接</Button>

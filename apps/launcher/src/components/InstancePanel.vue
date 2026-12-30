@@ -44,37 +44,39 @@ async function removeCurrent() {
       instance.name +
       '」的 ' +
       instance.storylines.length +
-      ' 条故事线、' +
+      ' 条时间线、' +
       instance.nodes.length +
-      ' 个保存点和角色记忆都会被删除，无法恢复。其他实例和世界包不受影响。',
-    '删除实例',
+      ' 个保存点与角色记忆均将被永久删除，无法恢复。其他档案与世界包不受影响。',
+    '删除档案',
   )
   if (granted && store.currentInstance?.id === instance.id && !locked.value) await store.removeInstance(instance.id)
 }
 </script>
 
 <template>
-  <section class="instances" aria-label="游玩实例">
+  <section class="instances" aria-label="游玩档案">
     <ConfirmAction ref="confirmation" />
-    <NameDialog ref="creation" title="新建实例" label="实例名称" action="创建并选用" @submit="store.newInstance">
-      从「{{ store.selectedPackage?.title }}」的开局开始，存档和角色记忆与已有实例分开保存。
+    <NameDialog ref="creation" title="新建档案" label="档案名称" action="创建并选用" @submit="store.newInstance">
+      从「{{ store.selectedPackage?.title }}」的开端开始，进度、时间线与角色记忆与其他档案彼此独立。
     </NameDialog>
     <header class="instance-tools">
       <h2>
-        游玩实例 <span>{{ entries.length }}</span>
+        游玩档案 <span>{{ entries.length }}</span>
       </h2>
-      <Button :disabled="locked" @click="create"><Plus />从头新建实例</Button>
+      <Button :disabled="locked" @click="create"><Plus />新建档案</Button>
     </header>
-    <p v-if="store.running" class="muted" role="status">游戏运行中。可查看和备份存档，结束游戏后可切换或管理实例。</p>
+    <p v-if="store.running" class="muted" role="status">
+      游戏运行中。可查看或备份存档，结束游戏后可切换或管理其他档案。
+    </p>
     <p v-else class="muted">
-      从头游玩就新建实例，存档和角色记忆彼此独立。想换个选择，去「管理存档」从保存点试另一种选择。
+      每份游玩档案的进度、时间线与角色记忆彼此独立。如需从历史保存点尝试不同选择，请前往「进度与存档」。
     </p>
     <label v-if="entries.length > 5" class="find-save"
       ><Search :size="16" /><input
         v-model="search"
         type="search"
-        aria-label="搜索实例"
-        placeholder="搜索实例、故事线或最近保存点"
+        aria-label="搜索档案名称"
+        placeholder="搜索档案名称、时间线或最近保存点"
     /></label>
     <div v-if="entries.length" ref="list" class="instance-list">
       <div
@@ -103,7 +105,7 @@ async function removeCurrent() {
             <small v-else>{{ line?.name }} · {{ node?.title || '尚无保存点' }}</small>
           </span>
           <span class="instance-date">
-            <span>{{ instance.storylines.length }} 条故事线 · {{ instance.nodes.length }} 个保存点</span>
+            <span>{{ instance.storylines.length }} 条时间线 · {{ instance.nodes.length }} 个保存点</span>
             <small>{{
               instance.lastPlayedAt
                 ? '上次游玩 ' + saveDate(instance.lastPlayedAt)
@@ -119,38 +121,40 @@ async function removeCurrent() {
           :disabled="store.busy"
           @click="emit('story')"
         >
-          管理存档<ChevronRight :size="15" />
+          进度与存档<ChevronRight :size="15" />
         </button>
         <button
           v-else
           class="use"
           :disabled="locked"
-          :aria-label="'切换到实例「' + instance.name + '」'"
+          :aria-label="'切换到「' + instance.name + '」'"
           @click="store.selectInstance(instance.id)"
         >
           切换
         </button>
       </div>
       <p v-if="!visible.length" class="muted">
-        找不到匹配的实例。<button class="text-button" @click="search = ''">清空搜索</button>
+        未找到匹配的档案。<button class="text-button" @click="search = ''">清空搜索</button>
       </p>
     </div>
     <div v-else class="empty-instances">
       <HardDrive :size="30" />
-      <strong>这个世界还没有实例</strong>
-      <p class="muted">新建实例开始游玩，或从文件恢复已有进度。</p>
+      <strong>这部作品暂无游玩档案</strong>
+      <p class="muted">新建档案，或从文件导入存档与恢复备份。</p>
     </div>
 
     <section class="transfer">
       <h3>备份与导入</h3>
-      <p class="muted">恢复备份会带回全部故事线。导入存档只带回一个保存点。两种操作都会新建实例，原有进度不变。</p>
+      <p class="muted">
+        恢复备份将还原全部时间线与保存点；导入存档仅还原单个保存点。两种操作均会创建独立档案，不影响原有进度。
+      </p>
       <div class="instance-tools">
         <Button
           v-if="store.currentInstance && selectedVisible"
           variant="outline"
           :disabled="store.busy || !!store.currentInstance.storyError || !store.currentInstance.nodes.length"
           @click="emit('backup')"
-          ><HardDrive />备份整个存档实例</Button
+          ><HardDrive />备份此档案</Button
         >
         <Button variant="outline" :disabled="locked" @click="emit('restore')"><ArchiveRestore />恢复备份</Button>
         <Button variant="outline" :disabled="locked || !store.real" @click="emit('import')"
@@ -159,7 +163,7 @@ async function removeCurrent() {
       </div>
     </section>
     <button v-if="store.currentInstance && selectedVisible" class="remove" :disabled="locked" @click="removeCurrent">
-      <Trash2 :size="15" />删除当前实例「{{ store.currentInstance.name }}」
+      <Trash2 :size="15" />删除此档案「{{ store.currentInstance.name }}」
     </button>
   </section>
 </template>

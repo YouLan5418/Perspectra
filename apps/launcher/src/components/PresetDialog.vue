@@ -151,7 +151,7 @@ function applyBundled() {
   if (scope.value === 'group' && !choice.value.groups?.[groupId.value])
     groupId.value = Object.keys(choice.value.groups ?? {})[0] ?? ''
   resetDraft()
-  bundleNote.value = '已合并到草稿；点“保存全部配置”后生效。'
+  bundleNote.value = '已合并到草稿；点击「保存全部配置」后生效。'
 }
 function addGroup() {
   const id = crypto.randomUUID()
@@ -244,7 +244,7 @@ async function save() {
         <section class="preset-fields">
           <label class="field-label"
             >编辑范围<select v-model="scope">
-              <option value="instance">实例默认</option>
+              <option value="instance">档案默认</option>
               <option value="global">全局默认</option>
               <option value="character" :disabled="!store.presetCharacters.length">角色专属</option>
               <option value="group">角色组</option>
@@ -252,16 +252,16 @@ async function save() {
           >
           <p v-if="store.bundledPreset" class="bundle-row">
             <span
-              >游戏包带有随包角色预设：角色专属 {{ Object.keys(store.bundledPreset.characters).length }} 个，角色组
+              >作品带有随包角色预设：角色专属 {{ Object.keys(store.bundledPreset.characters).length }} 个，角色组
               {{ store.bundledPreset.groups.length }} 个。</span
             ><Button variant="outline" @click="applyBundled">应用随包角色预设</Button>
           </p>
           <p v-if="bundleNote">{{ bundleNote }}</p>
           <label v-if="scope === 'instance'" class="field-label"
             >使用方式<select v-model="choice.mode">
-              <option value="auto">采用包推荐，并继承全局默认</option>
-              <option value="global">仅用全局默认，忽略包推荐</option>
-              <option value="custom">实例自定义</option>
+              <option value="auto">采用作品推荐，并继承全局默认</option>
+              <option value="global">仅用全局默认，忽略作品推荐</option>
+              <option value="custom">档案自定义</option>
             </select></label
           >
           <template v-if="scope === 'character'">
@@ -274,12 +274,14 @@ async function save() {
             >
             <label class="field-label"
               >所属角色组<select v-model="membership">
-                <option value="">不分组，继承实例默认</option>
+                <option value="">不分组，继承档案默认</option>
                 <option v-for="[id, group] in groups" :key="id" :value="id">{{ group.name }}</option>
               </select></label
             >
             <label class="toggle-label"><input v-model="characterCustom" type="checkbox" /> 启用此角色专属预设</label>
-            <p>角色专属优先于角色组；关闭后继承所属组或实例默认。这里显示包定义的角色，不包含运行时私有记忆或认知。</p>
+            <p>
+              角色专属优先于角色组；关闭后继承所属组或档案默认。这里显示世界包定义的角色，不包含运行时私有记忆或认知。
+            </p>
           </template>
           <template v-if="scope === 'group'">
             <div class="group-actions">
@@ -295,10 +297,10 @@ async function save() {
               ><button class="text-button" @click="removeGroup">删除此组并解除分组</button></template
             >
             <p>
-              在“角色专属”页面为角色选择组。每个角色最多属于一个组；组不改变角色权限或世界关系。删除组后解除成员分组，角色专属预设继续保留。
+              在「角色专属」页面为角色选择组。每个角色最多属于一个组；组不改变角色权限或世界关系。删除组后解除成员分组，角色专属预设继续保留。
             </p>
           </template>
-          <p v-if="scope === 'global'">影响继承默认的实例；包推荐中明确填写的字段优先。</p>
+          <p v-if="scope === 'global'">影响继承全局默认的档案；作品推荐中明确填写的字段优先。</p>
           <p v-if="editable && scope !== 'global'">当前配置完整替代下层预设；留空生成参数使用 Core 默认值。</p>
           <template v-if="editable">
             <label class="field-label"

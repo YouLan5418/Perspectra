@@ -280,7 +280,7 @@ const legacy = computed(() =>
 )
 </script>
 <template>
-  <div>
+  <div class="case-editor">
     <label
       >用例标题<input
         aria-label="用例标题"
@@ -308,9 +308,6 @@ const legacy = computed(() =>
           </option>
         </optgroup>
       </select></label
-    >
-    <small v-if="doc.branches?.length && selection"
-      >正在编辑 {{ selection.branch === 'main' ? '主线' : selection.branch }} · {{ selection.stepId }}</small
     >
     <section v-if="step" :key="selection?.branch + '/' + step.id">
       <label v-if="'say' in step"
@@ -346,11 +343,10 @@ const legacy = computed(() =>
       <details v-if="step.decisions?.length">
         <summary>已录制 {{ step.decisions.length }} 次桩回复</summary>
         <article v-for="stub in step.decisions" :key="pretty(stub.at)">
-          {{ actor(c, stub.at.actorId) }} · {{ point(stub.at) }}
+          <div class="stub-head">{{ actor(c, stub.at.actorId) }} · {{ point(stub.at) }}</div>
           <pre>{{ pretty(stub.reply) }}</pre>
           <details v-if="prepared(stub.at)">
-            <summary>按本次请求编辑回复</summary>
-            <p>显示当前轨迹的工具。若已改过前文，请先回放并核对新候选。</p>
+            <summary data-help="显示当前轨迹的工具。若已改过前文，请先回放并核对新候选。">按本次请求编辑回复</summary>
             <FrameReply
               v-for="request in requests(stub.at)"
               :key="pretty(stub)"
@@ -360,13 +356,22 @@ const legacy = computed(() =>
               @apply="reply => replaceReply(stub.at, reply)"
             />
           </details>
-          <p v-else>回放到此处可按实际候选编辑。也可在标准用例原文修改。</p>
+          <span
+            v-else
+            class="muted-chip"
+            data-help-label="编辑录制回复"
+            data-help="回放到此处可按实际候选编辑，也可直接切到用例原文修改。"
+            >未命中的历史窗口</span
+          >
         </article>
       </details>
-      <article v-for="(stop, index) in step.stops" :key="pretty(stop)">
-        必达 · {{ boundaryName(stop) }} <button @click="removeStop(index)">移除停点</button>
-      </article>
-      <h4>期望与断言</h4>
+      <div v-if="step.stops?.length" class="stops-list">
+        <div v-for="(stop, index) in step.stops" :key="pretty(stop)" class="stop-row">
+          <span>必达 · {{ boundaryName(stop) }}</span>
+          <button @click="removeStop(index)">移除</button>
+        </div>
+      </div>
+      <h4>期望与断言{{ step.expect?.evidence?.length ? ' · ' + step.expect.evidence.length : '' }}</h4>
       <details v-for="(e, index) in step.expect?.evidence" :key="index">
         <summary>{{ describe(e) }}</summary>
         <fieldset :disabled="pending?.kind === 'raw'">
@@ -388,6 +393,7 @@ const legacy = computed(() =>
             <label
               >事件核对范围<select
                 aria-label="事件核对范围"
+                :data-help="e.at?.unit === 'decision' ? '决策窗口可在下方断言原文中调整。' : undefined"
                 :value="e.at?.unit ?? 'step'"
                 @change="scope(index, textValue($event))"
               >
@@ -397,22 +403,20 @@ const legacy = computed(() =>
                 <option v-if="e.at?.unit === 'decision'" value="decision">{{ eventScope(c, e.at) }}</option>
               </select></label
             >
-            <template v-if="e.at?.unit === 'frame'">
-              <label
-                >步内帧序<input
-                  type="number"
-                  min="1"
-                  step="1"
-                  :value="e.at.ordinal"
-                  @change="scope(index, 'frame', Number(textValue($event)))"
-              /></label>
-              <small>从本步第一帧开始数。若只关心这一步有没有发生，可选「本步全部帧」。必达停点需单独核对。</small>
-            </template>
-            <small v-if="e.at?.unit === 'decision'">决策窗口可在断言原文中调整。</small>
-            <small v-if="e.match">事件筛选 · {{ JSON.stringify(e.match) }}</small>
+            <label
+              v-if="e.at?.unit === 'frame'"
+              data-help="从本步第一帧开始数。若只关心这一步有没有发生，可选「本步全部帧」。必达停点需单独核对。"
+              >步内帧序<input
+                type="number"
+                min="1"
+                step="1"
+                :value="e.at.ordinal"
+                @change="scope(index, 'frame', Number(textValue($event)))"
+            /></label>
+            <div v-if="e.match" class="match-chip">筛选 · {{ JSON.stringify(e.match) }}</div>
           </template>
           <template v-if="e.kind === 'knowledge'">
-            <small>{{ point(e.at) }}</small>
+            <div class="match-chip">{{ point(e.at) }}</div>
             <label
               >知识条目<select :value="e.documentId" @change="update(index, 'documentId', textValue($event))">
                 <option v-if="!c.knowledge.some(d => d.documentId === e.documentId)" :value="e.documentId">
@@ -492,7 +496,7 @@ const legacy = computed(() =>
             <select v-if="windows.length" aria-label="决策窗口" v-model.number="number">
               <option v-for="(a, i) in windows" :value="i" :key="i">{{ actor(c, a.actorId) }} · {{ point(a) }}</option>
             </select>
-            <p v-else>先从真实运行录制一次角色请求，才能选择决策窗口。</p>
+            <div v-else class="muted-chip">需先录制至少一次角色请求以选取决策窗口</div>
           </template>
           <label v-if="mode === 'knowledge'"
             >知识条目<select v-model="documentId">
@@ -503,21 +507,60 @@ const legacy = computed(() =>
             </select></label
           >
           <input v-else v-model="phrase" aria-label="检查原文" placeholder="核对请求或收件原文片段" />
-          <label><input type="checkbox" v-model="present" />应当包含，取消勾选可断言未包含</label>
+          <label data-help="取消勾选可断言未包含；缺少请求或收件证据时，负向断言也不会通过。"
+            ><input type="checkbox" v-model="present" />应当包含</label
+          >
         </template>
-        <button :disabled="!ready" @click="mark">加入本步</button>
-        <p>缺少请求或收件证据时，负向断言也不会通过。</p>
+        <button :disabled="!ready" data-help="加入当前步骤断言列表（缺少证据时负向断言也不会通过）。" @click="mark">
+          加入本步
+        </button>
       </details>
-      <button
-        v-if="selection?.branch === 'main'"
-        :disabled="!!pending"
-        data-help="保留此前的步骤，先添加一条分支发言。要换活动选项可用快照续录。"
-        @click="branch"
-      >
-        从此步后增加分支</button
-      ><small v-if="selection?.branch === 'main'"
-        >此处先加一条发言。要试走另一种活动选择或世界操作，请在相应回合结束时分叉或恢复快照，再将续录加入分支。</small
-      >
+      <div v-if="selection?.branch === 'main'" class="rail branch-bar">
+        <button
+          :disabled="!!pending"
+          data-help="保留此前的步骤，先添加一条分支发言。要试走其他活动选择或世界操作，请在回合结束时分叉或恢复快照，再将续录加入分支。"
+          @click="branch"
+        >
+          从此步后增加分支
+        </button>
+      </div>
     </section>
   </div>
 </template>
+<style scoped>
+.case-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.stub-head {
+  font-size: 13px;
+  font-weight: 600;
+  color: #dce7f5;
+}
+.stops-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0;
+}
+.stop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: #1f252e;
+  font-size: 12px;
+}
+.match-chip,
+.muted-chip {
+  font-size: 12px;
+  color: var(--work-muted, #9fb0c3);
+  margin: 4px 0;
+}
+.branch-bar {
+  margin-top: 10px;
+}
+</style>

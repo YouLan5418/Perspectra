@@ -342,7 +342,7 @@ onMounted(() => void run(() => reload(props.initialKey)))
         <section class="trial">
           <h3>预设作用范围</h3>
           <label
-            >试玩分配方式<select v-model="assigned">
+            >测试分配方式<select v-model="assigned">
               <option :value="false">仅用包推荐</option>
               <option :value="true">已分配随包角色预设</option>
             </select></label

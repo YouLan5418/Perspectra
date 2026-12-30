@@ -10,8 +10,6 @@ import {
   Users,
   ShieldCheck,
   SlidersHorizontal,
-  FileCog,
-  ExternalLink,
   Cable,
   ScanSearch,
   Palette,
@@ -30,7 +28,7 @@ import EmbeddingSettings from './EmbeddingSettings.vue'
 import PluginSettingsPage from './PluginSettingsPage.vue'
 import SessionSettings from './SessionSettings.vue'
 
-const props = defineProps<{ initial?: SessionSection | 'connections' }>()
+const props = defineProps<{ initial?: SessionSection | 'connections' | 'latest' }>()
 const emit = defineEmits<{ close: [] }>()
 provide('launcher-embedded', true)
 const store = useLauncherStore()
@@ -59,25 +57,32 @@ const icons = {
   preset: Users,
   frontend: ShieldCheck,
   play: SlidersHorizontal,
-  'pack-config': FileCog,
-  editor: ExternalLink,
 }
 const localRows = computed(() => [
-  { id: 'instances' as const, label: '游玩实例', disabled: false, summary: '切换、新建、备份与恢复实例', warn: false },
+  {
+    id: 'instances' as const,
+    label: '游玩档案',
+    disabled: false,
+    summary: '切换档案、新建档案、备份与恢复',
+    group: '游玩进度',
+  },
   ...store.drawerRows.map(row => ({
     ...row,
-    label: row.id === 'story' ? '故事线与存档' : row.id === 'editor' ? '编辑世界包' : row.label,
-    disabled: row.disabled || (!store.currentInstance && ['story', 'model', 'preset', 'frontend'].includes(row.id)),
+    label: row.id === 'story' ? '进度与存档' : row.label,
+    disabled: !store.currentInstance && ['story', 'model', 'preset', 'frontend'].includes(row.id),
   })),
 ])
-const category = ref<Category>(props.initial ?? 'connections')
+const showLatest = ref(props.initial === 'latest')
+const category = ref<Category>(props.initial === 'latest' ? 'story' : (props.initial ?? 'connections'))
 const sessionPage = ref<SessionSection>()
 const globalPage = computed(() => categories.find(item => item.id === category.value))
-const returnToModel = ref(false)
+const returnToModel = computed(() => category.value === 'connections' && sessionPage.value === 'model')
+const draftName = computed(() => localRows.value.find(item => item.id === sessionPage.value)?.label ?? '设置')
 const scrollTop = () => pane.value?.scrollTo(0, 0)
 watch(
   category,
   async id => {
+    if (id !== 'story') showLatest.value = false
     if (id in icons) sessionPage.value = id as SessionSection
     await nextTick()
     scrollTop()
@@ -94,17 +99,12 @@ watch(
     if (pack === oldPack && id === oldId) return
     // 实例相关的草稿绝不能带到另一个实例。
     sessionPage.value = undefined
-    returnToModel.value = false
     if (!globalPage.value) category.value = store.selectedPackage ? 'instances' : 'connections'
     if (category.value === 'instances') sessionPage.value = 'instances'
   },
 )
-async function navigate(id: Category | 'editor') {
+async function navigate(id: Category) {
   if (store.busy || saving.value) return
-  if (id === 'editor') {
-    void store.openEditor(store.selectedPackageId)
-    return
-  }
   if (id === category.value) {
     if (!globalPage.value) session.value?.back()
     return
@@ -113,10 +113,9 @@ async function navigate(id: Category | 'editor') {
     id in icons &&
     id !== sessionPage.value &&
     session.value?.dirty &&
-    !(await confirmation.value?.ask('本局设置有未保存的修改。切换页面后这些内容会丢失。'))
+    !(await confirmation.value?.ask(draftName.value + '有未保存的修改。切换页面后这些内容会丢失。'))
   )
     return
-  returnToModel.value = category.value === 'model' && id === 'connections'
   category.value = id
 }
 
@@ -172,7 +171,7 @@ async function cancel() {
   const message = [
     connectionEditor.value?.dirty && '模型连接',
     store.preferencesDirty && '偏好设置',
-    session.value?.dirty && '本局设置',
+    session.value?.dirty && draftName.value,
   ]
     .filter(Boolean)
     .join('和')
@@ -199,23 +198,34 @@ function onEscape(e: KeyboardEvent) {
         </button>
         <nav class="settings-nav" aria-label="设置分类">
           <h1>设置</h1>
-          <div class="settings-menu">
-            <template v-if="store.selectedPackage">
-              <h3>本局设置</h3>
+          <div v-if="store.selectedPackage" class="scopes" role="group" aria-label="设置范围">
+            <button :aria-pressed="!globalPage" @click="navigate(sessionPage ?? 'instances')">
+              当前作品<span v-if="session?.dirty && globalPage" class="draft-dot" aria-label="未保存"></span>
+            </button>
+            <button :aria-pressed="!!globalPage" @click="navigate(globalPage?.id ?? 'connections')">
+              全局设置<span
+                v-if="!globalPage && (connectionEditor?.dirty || store.preferencesDirty)"
+                class="draft-dot"
+                aria-label="未保存"
+              ></span>
+            </button>
+          </div>
+          <div v-if="!globalPage && store.selectedPackage" class="settings-menu">
+            <template v-for="(item, index) in localRows" :key="item.id">
+              <h3 v-if="item.group !== localRows[index - 1]?.group">{{ item.group }}</h3>
               <button
-                v-for="item in localRows"
-                :key="item.id"
                 :aria-current="category === item.id ? 'page' : undefined"
                 :disabled="item.disabled"
-                :title="item.disabled && !store.currentInstance ? '请先创建实例' : item.summary"
+                :title="item.disabled && !store.currentInstance ? '请先新建档案' : item.summary"
                 @click="navigate(item.id)"
               >
                 <component :is="icons[item.id]" :size="17" />{{ item.label }}
                 <span v-if="item.id === sessionPage && session?.dirty" class="draft-dot" aria-label="未保存"></span>
-                <span v-else-if="item.warn" class="draft-dot warn" aria-label="沙箱模式"></span>
               </button>
             </template>
-            <h3>全局设置</h3>
+          </div>
+          <div v-else class="settings-menu">
+            <h3>适用于所有作品</h3>
             <button
               v-for="item in categories"
               :key="item.id"
@@ -239,9 +249,10 @@ function onEscape(e: KeyboardEvent) {
               ref="session"
               :key="store.selectedInstanceId"
               :section="sessionPage"
+              :show-latest="showLatest"
               @navigate="navigate"
               @scroll-top="scrollTop"
-              @started="cancel"
+              @return-home="cancel"
             />
             <template v-if="globalPage && category !== 'connections' && category !== 'plugins'">
               <h2>{{ globalPage.label }}</h2>
@@ -259,7 +270,7 @@ function onEscape(e: KeyboardEvent) {
                 class="return-model"
                 @click="navigate('model')"
               >
-                <ChevronLeft :size="15" />返回本局模型配置
+                <ChevronLeft :size="15" />返回档案模型配置
               </button>
               <ModelSettingsDialog ref="connectionEditor" :open="true" @close="cancel" />
             </div>
@@ -288,7 +299,7 @@ function onEscape(e: KeyboardEvent) {
                 <label class="checkbox-row"
                   ><input v-model="store.preferencesDraft.largeText" type="checkbox" />使用较大文字</label
                 >
-                <p class="muted">游戏对话的字号和行距可在「阅读、声音与记忆」中单独调整。</p>
+                <p class="muted">应用后立即生效。游戏对话的字号和行距可在「阅读、声音与记忆」中单独调整。</p>
               </section>
             </template>
             <template v-else-if="category === 'reading'">
@@ -301,7 +312,7 @@ function onEscape(e: KeyboardEvent) {
                   />不使用长期记忆（轻量模式）</label
                 >
                 <p class="muted">
-                  下次启动时对所有实例生效。缺少 E5 资源时可开启，角色仅使用近期经历，已有长期档案保留。
+                  下次启动时对全部档案生效。开启后角色仅使用近期经历，已有长期记忆数据保留；正常对话仍需配置模型。
                 </p>
               </section>
               <section class="settings-block">
@@ -369,7 +380,7 @@ function onEscape(e: KeyboardEvent) {
               <div class="settings-section">
                 <div class="form-field">
                   <label for="data-directory">当前数据根目录</label
-                  ><input id="data-directory" :value="store.dataDirectory || '浏览器预览不保存实际实例数据'" readonly />
+                  ><input id="data-directory" :value="store.dataDirectory || '浏览器预览不保存实际档案数据'" readonly />
                 </div>
                 <div class="settings-folder-actions">
                   <Button variant="outline" :disabled="!store.real" @click="openFolder('root')">打开文件夹</Button
@@ -396,12 +407,12 @@ function onEscape(e: KeyboardEvent) {
                 </p>
                 <p class="muted">
                   选择空目录将建立新的游戏库；选择已有 Perspectra
-                  数据目录可继续使用其中的实例。切换需重启，旧目录中的实例、故事线和记忆不会自动搬迁。
+                  数据目录可继续使用其中的档案。切换需重启，旧目录中的档案、时间线与记忆不会自动搬迁。
                 </p>
               </div>
               <div class="settings-section">
                 <div class="form-field">
-                  <label for="instance-directory">实例、存档与角色记忆</label
+                  <label for="instance-directory">游玩档案、存档与角色记忆（instances）</label
                   ><input
                     id="instance-directory"
                     :value="store.dataDirectory ? store.dataDirectory + '/instances' : '桌面运行时可用'"
@@ -409,7 +420,7 @@ function onEscape(e: KeyboardEvent) {
                   />
                 </div>
                 <Button variant="outline" :disabled="!store.real" @click="openFolder('instances')"
-                  >打开实例文件夹</Button
+                  >打开档案文件夹</Button
                 >
                 <p class="muted">
                   启动器配置：根目录中的 launcher.json。预设：preset-settings.json 与
@@ -420,7 +431,7 @@ function onEscape(e: KeyboardEvent) {
             <template v-else-if="category === 'about'">
               <h3 class="settings-title">Perspectra {{ version }}</h3>
               <p class="muted">
-                以 AI 角色为核心的半开放式游戏运行平台原型。{{ store.real ? '本机 · 独立实例' : '浏览器预览' }}
+                以 AI 角色为核心的半开放式游戏运行平台原型。{{ store.real ? '本机 · 独立档案' : '浏览器预览' }}
               </p>
             </template>
             <p v-if="error && globalPage" role="alert">{{ error }}</p>
@@ -565,8 +576,28 @@ function onEscape(e: KeyboardEvent) {
   background: var(--primary);
   margin-left: auto;
 }
-.warn {
-  background: var(--warning);
+.scopes {
+  display: flex;
+  margin: 0 14px 6px;
+  padding: 3px;
+  background: var(--secondary);
+  border-radius: 10px;
+}
+.settings-nav .scopes button {
+  flex: 1;
+  justify-content: center;
+  font-size: calc(var(--font-body) - 1px);
+  padding: 6px 2px;
+  min-height: 32px;
+  gap: 4px;
+}
+.scopes .draft-dot {
+  margin: 0;
+}
+.settings-nav .scopes button[aria-pressed='true'] {
+  background: var(--background);
+  color: var(--primary);
+  font-weight: 650;
 }
 .settings-main {
   display: flex;
@@ -579,7 +610,9 @@ function onEscape(e: KeyboardEvent) {
   min-height: 0;
   overflow: auto;
   container: pane / inline-size;
-  padding: clamp(24px, 4.5vh, 44px) clamp(28px, 4.2vw, 60px) 25px;
+  --pane-bottom: 25px;
+  padding: clamp(24px, 4.5vh, 44px) clamp(28px, 4.2vw, 60px) var(--pane-bottom);
+  scroll-padding-bottom: 84px;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
@@ -595,6 +628,13 @@ function onEscape(e: KeyboardEvent) {
 }
 .settings-pane :deep([role='alert']) {
   color: var(--danger);
+}
+.settings-pane :deep(.session-settings .drawer-panel > .dialog-actions:last-child) {
+  position: sticky;
+  bottom: calc(-1 * var(--pane-bottom));
+  z-index: 2;
+  background: var(--background);
+  padding-block: 12px;
 }
 .settings-pane :deep(.drawer-panel-head) {
   padding-right: 26px;
@@ -772,6 +812,9 @@ function onEscape(e: KeyboardEvent) {
   .settings-nav {
     padding: 16px 0 8px;
   }
+  .scopes {
+    margin: 0 9px 4px;
+  }
   .settings-nav h1 {
     font-size: 21px;
     margin: 0 22px 4px;
@@ -790,7 +833,8 @@ function onEscape(e: KeyboardEvent) {
     margin: 9px 10px 4px;
   }
   .settings-pane {
-    padding: 20px 24px;
+    --pane-bottom: 20px;
+    padding: var(--pane-bottom) 24px;
     gap: 14px;
   }
   .settings-close {
@@ -818,6 +862,9 @@ function onEscape(e: KeyboardEvent) {
     font-size: 17px;
     margin: 4px 16px 8px;
   }
+  .scopes {
+    width: min(240px, 88%);
+  }
   .settings-nav h3 {
     display: none;
   }
@@ -826,7 +873,8 @@ function onEscape(e: KeyboardEvent) {
     background: var(--sidebar);
   }
   .settings-pane {
-    padding: 16px;
+    --pane-bottom: 16px;
+    padding: var(--pane-bottom);
   }
   .settings-foot {
     padding: 8px 12px;

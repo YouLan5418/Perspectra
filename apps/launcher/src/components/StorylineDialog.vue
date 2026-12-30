@@ -8,11 +8,12 @@ import StoryRoutes from './StoryRoutes.vue'
 import NameDialog from './NameDialog.vue'
 import { Button } from './ui/button/index.ts'
 
-const emit = defineEmits<{ export: [nodeId: string]; excerpt: []; backup: []; instances: []; started: [] }>()
+const props = defineProps<{ showLatest?: boolean }>()
+const emit = defineEmits<{ export: [nodeId: string]; excerpt: []; backup: []; instances: []; returnHome: [] }>()
 const store = useLauncherStore()
 const creation = ref<InstanceType<typeof NameDialog>>()
 const preview = ref('')
-const selection = ref('')
+const selection = ref(props.showLatest ? (store.currentNode?.id ?? '') : '')
 const query = ref('')
 const lines = computed(() => store.currentInstance?.storylines ?? [])
 const line = computed(() => lines.value.find(l => l.id === preview.value) ?? store.currentStoryline)
@@ -21,7 +22,7 @@ const graph = computed(() => {
   const game = store.currentInstance
   return game && !game.storyError && game.nodes.length ? storyMap(game) : undefined
 })
-const details = ref(false)
+const details = ref(!!props.showLatest)
 const map = computed(() => (details.value ? undefined : graph.value))
 function pick(lineId: string, nodeId: string) {
   preview.value = lineId
@@ -29,8 +30,8 @@ function pick(lineId: string, nodeId: string) {
   selection.value = nodeId
 }
 async function load() {
-  if (!line.value || !node.value || node.value.id !== selection.value) return
-  if (await store.loadPoint(line.value.id, node.value.id)) emit('started')
+  if (!line.value || !node.value || (map.value && node.value.id !== selection.value)) return
+  if (await store.loadPoint(line.value.id, node.value.id)) emit('returnHome')
 }
 const history = computed(() => {
   const instance = store.currentInstance
@@ -76,9 +77,9 @@ const inherited = computed(() => {
   return new Set(history.value.slice(0, Math.max(0, i)).map(n => n.id))
 })
 function relationship(id: string) {
-  if (id === line.value?.parentNodeId) return '从这里分开'
-  if (splitPoints.value.has(id)) return '分岔处'
-  if (inherited.value.has(id)) return '共同经历'
+  if (id === line.value?.parentNodeId) return '分支起点'
+  if (splitPoints.value.has(id)) return '含其他分支'
+  if (inherited.value.has(id)) return '共用历史'
   return latest.value?.id === id ? '最近保存' : ''
 }
 const sourceNode = ref('')
@@ -89,33 +90,44 @@ function beginFork(id: string) {
   if (!store.currentStoryline || store.running || store.busy) return
   sourceNode.value = id
   sourceLine.value = store.currentStoryline.id
-  creation.value?.open('新的选择 ' + (lines.value.length + 1))
+  creation.value?.open('分支 ' + (lines.value.length + 1))
 }
 async function fork(name: string) {
   if (!source.value || store.currentStoryline?.id !== sourceLine.value) {
-    store.notice = '当前故事线或保存点已改变，请重新选择。'
+    store.notice = '当前时间线或保存点已变化，请重新选择。'
     return
   }
   if (await store.forkStory(source.value.id, name)) showRoutes(sourceNode.value)
 }
 </script>
 <template>
-  <section class="story" aria-label="故事线与存档">
-    <NameDialog ref="creation" title="从这里试另一种选择" label="新故事线名称" action="创建并切换" @submit="fork">
-      在「{{ store.currentInstance?.name }}」里，从「{{ source?.title }}」{{
+  <section class="story" aria-label="进度与存档">
+    <NameDialog ref="creation" title="命名并创建分支" label="新时间线名称" action="创建并切换" @submit="fork">
+      将在「{{ store.currentInstance?.name }}」中从保存点「{{ source?.title }}」{{
         source ? '（' + saveTurn(source.turn, store.real) + '）' : ''
-      }}重新出发，角色记忆恢复到当时。「{{ store.currentStoryline?.name }}」会保留原来的进度，随时可以切回。
+      }}创建一条新的时间线，世界进度与角色记忆均回到该时刻。原时间线「{{
+        store.currentStoryline?.name
+      }}」的进度将完整保留，可随时切回；创建后不会自动启动游戏。
     </NameDialog>
     <header class="heading">
       <div class="views" role="group" aria-label="存档视图">
-        <button v-if="graph" :aria-pressed="!!map" @click="showRoutes(node?.id)"><Route :size="17" />故事走向</button>
+        <button v-if="graph" :aria-pressed="!!map" @click="showRoutes(node?.id)"><Route :size="17" />时间线走向</button>
         <button :aria-pressed="!map" @click="line && visit(line.id, selection)"><Bookmark :size="16" />保存点</button>
       </div>
-      <Button variant="outline" size="sm" :disabled="store.busy" @click="emit('instances')">切换实例</Button>
+      <Button variant="outline" size="sm" :disabled="store.busy" @click="emit('instances')">切换或新建档案</Button>
     </header>
-    <p v-if="store.currentInstance?.storyError" role="alert">{{ store.currentInstance.storyError }}</p>
+    <div v-if="store.currentInstance?.storyError" role="alert">
+      {{ store.currentInstance.storyError }}
+      <Button variant="outline" :disabled="store.busy" @click="store.refresh('details')">重新读取存档</Button>
+    </div>
     <p v-else-if="store.running" class="muted" role="status">
-      游戏运行中，可浏览存档。结束游戏后可载入保存点或切换故事线。
+      游戏运行中，仅可浏览存档。结束游戏后可创建分支或切换时间线。
+    </p>
+    <p v-if="!current && line" class="preview" role="status">
+      当前正在预览「{{ line.name }}」。在首页点击「继续上次进度」仍会回到「{{ store.currentStoryline?.name }}」。
+    </p>
+    <p v-else-if="history.length && !store.running" class="muted">
+      「继续上次进度」将延续当前时间线的最新已提交进度，该进度可能晚于下方最近保存点。
     </p>
     <template v-if="map && store.currentStoryline">
       <StoryRoutes
@@ -132,9 +144,17 @@ async function fork(name: string) {
         </div>
         <div v-else class="selection-info">
           <strong>选择保存点</strong>
-          <small>每行是一条故事线，每个点是一次保存。悬停可看详情。</small>
+          <small>每行代表一条时间线，每个圆点对应一个保存点；悬停可查看摘要，点击可选中。</small>
         </div>
         <div class="node-actions">
+          <Button
+            v-if="!current && line"
+            variant="outline"
+            size="sm"
+            :disabled="store.running || store.busy"
+            @click="store.selectStoryline(line.id)"
+            >设为当前时间线</Button
+          >
           <Button v-if="selection && node && line" size="sm" variant="outline" @click="visit(line.id, node.id)"
             >查看详情</Button
           >
@@ -144,21 +164,18 @@ async function fork(name: string) {
               !selection || node?.id !== selection || store.running || store.busy || !!store.stageSummary.blockedReason
             "
             @click="load"
-            ><Play :size="15" fill="currentColor" />载入</Button
+            ><Play :size="15" fill="currentColor" />从此处分叉并游玩</Button
           >
         </div>
       </div>
-      <p v-if="!store.running" class="muted load-note">
-        {{ store.stageSummary.blockedReason || '载入将从所选时刻开始一条新故事线，保留原进度。' }}
-      </p>
     </template>
     <template v-else>
       <div class="tools">
         <label class="select-line"
-          >故事线
-          <select :value="line?.id" aria-label="查看故事线" @change="visit(($event.target as HTMLSelectElement).value)">
+          >时间线
+          <select :value="line?.id" aria-label="查看时间线" @change="visit(($event.target as HTMLSelectElement).value)">
             <option v-for="l in lines" :key="l.id" :value="l.id">
-              {{ l.name }}{{ l.id === store.currentStoryline?.id ? '（当前游玩）' : '' }}
+              {{ l.name }}{{ l.id === store.currentStoryline?.id ? '（当前）' : '' }}
             </option>
           </select>
         </label>
@@ -170,12 +187,6 @@ async function fork(name: string) {
             placeholder="名称、时间或进度"
         /></label>
       </div>
-      <p v-if="!current && line" class="preview" role="status">
-        正在预览「{{ line.name }}」。下次仍从「{{ store.currentStoryline?.name }}」继续。
-      </p>
-      <p v-else-if="history.length" class="muted">
-        继续游戏会接着上次的进度。想试其他选择，选一个保存点创建新故事线，原来的进度会保留。
-      </p>
       <div :key="line?.id" ref="list" class="list" aria-label="选择保存点" role="group">
         <button
           v-for="item in results"
@@ -198,40 +209,47 @@ async function fork(name: string) {
           <BookOpen :size="24" />{{
             store.currentInstance?.storyError
               ? '暂时无法读取保存点。'
-              : '这条线还没有保存点。在游戏页面点击「保存进度」后就会出现在这里。'
+              : '当前时间线尚无保存点。在游戏中点击「保存进度」后，保存点将显示于此。'
           }}
         </p>
         <p v-else-if="!results.length" class="empty muted">
-          没有匹配的保存点。<button class="text-button" @click="query = ''">清空搜索</button>
+          未找到匹配的保存点。<button class="text-button" @click="query = ''">清空搜索</button>
         </p>
       </div>
       <div v-if="node || !current" class="node-actions">
         <button v-if="node && graph" class="go" @click="showRoutes(node.id)"><Route :size="16" />在图中定位</button>
         <Button v-if="!current && line" :disabled="store.running || store.busy" @click="store.selectStoryline(line.id)"
-          >切换到这条线</Button
+          >设为当前时间线</Button
         >
         <template v-else-if="node">
           <Button variant="outline" :disabled="!store.real || store.busy" @click="emit('export', node.id)"
-            ><Download />导出所选节点</Button
+            ><Download />导出此保存点</Button
           >
-          <Button :disabled="store.busy || store.running" @click="beginFork(node.id)"
-            ><Plus />从这里试另一种选择</Button
+          <Button variant="outline" :disabled="store.busy || store.running" @click="beginFork(node.id)"
+            ><Plus />命名并创建分支</Button
           >
         </template>
+        <Button v-if="node" :disabled="store.running || store.busy || !!store.stageSummary.blockedReason" @click="load"
+          ><Play :size="15" fill="currentColor" />从此处分叉并游玩</Button
+        >
       </div>
     </template>
+    <p v-if="store.launching" class="muted load-note" role="status">正在准备时间线并启动游戏…</p>
+    <p v-else-if="!store.running && history.length" class="muted load-note">
+      {{ store.stageSummary.blockedReason || '从保存点创建分支将新增一条时间线，原时间线的进度将完整保留。' }}
+    </p>
     <footer>
       <Button variant="ghost" size="sm" :disabled="!store.real || store.busy || !current" @click="emit('excerpt')"
-        ><FileText />导出最近游玩片段</Button
+        ><FileText />导出游玩片段</Button
       >
       <Button
         variant="ghost"
         size="sm"
         :disabled="store.busy || !!store.currentInstance?.storyError || !store.currentInstance?.nodes.length"
         @click="emit('backup')"
-        ><Archive />备份整个存档实例</Button
+        ><Archive />备份此档案</Button
       >
-      <Button variant="ghost" size="sm" @click="emit('instances')">导入存档与恢复备份</Button>
+      <Button variant="ghost" size="sm" @click="emit('instances')">前往导入与恢复</Button>
     </footer>
   </section>
 </template>

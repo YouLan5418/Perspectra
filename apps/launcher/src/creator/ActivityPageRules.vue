@@ -42,7 +42,7 @@ async function refresh(trial: boolean) {
     if (trial)
       sampledText.value = book.sampled
         ? '已读取当前活动的玩家视图。'
-        : '当前起点尚未进入该活动；可调整试玩起点后再读取。'
+        : '当前起点尚未进入该活动；可调整测试起点后再读取。'
   } catch (e) {
     if (ticket === epoch) error.value = (e as Error).message
   } finally {
@@ -108,7 +108,7 @@ const val = (e: Event) => (e.target as HTMLInputElement).value
       </select></label
     >
     <p v-if="catalog && !catalog.targets.length">在 HTML 中给需要配置的元素添加唯一的 id，然后重新读取。</p>
-    <button type="button" :disabled="loading" @click="refresh(true)">读取试玩字段和操作</button>
+    <button type="button" :disabled="loading" @click="refresh(true)">读取测试字段和操作</button>
     <span role="status">{{ loading ? '正在读取…' : sampledText }}</span>
     <div v-if="selected && catalog">
       <label v-if="target?.tag === 'button' || row?.operation"

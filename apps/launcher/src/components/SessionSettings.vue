@@ -12,10 +12,9 @@ import ModelConfigDialog from './ModelConfigDialog.vue'
 import PresetDialog from './PresetDialog.vue'
 import FrontendAuthorizationDialog from './FrontendAuthorizationDialog.vue'
 import PlaySettingsDialog from './PlaySettingsDialog.vue'
-import PackConfigEditor from './PackConfigEditor.vue'
 
-const props = defineProps<{ section: SessionSection }>()
-const emit = defineEmits<{ navigate: [id: SessionSection | 'connections']; scrollTop: []; started: [] }>()
+const props = defineProps<{ section: SessionSection; showLatest?: boolean }>()
+const emit = defineEmits<{ navigate: [id: SessionSection | 'connections']; scrollTop: []; returnHome: [] }>()
 const store = useLauncherStore()
 const draftPage = ref<{ dirty: boolean }>()
 const transfer = ref<'import' | 'export' | 'backup' | 'restore' | 'excerpt'>()
@@ -43,17 +42,18 @@ defineExpose({ dirty: computed(() => draftPage.value?.dirty), transfer, back })
         <strong>{{ store.selectedPackage?.title }}</strong>
         <small
           >v{{ store.selectedPackage?.version
-          }}<template v-if="section === 'instances' && !transfer"> · 世界包</template
+          }}<template v-if="section === 'instances' && !transfer"> · 本作品的全部档案</template
+          ><template v-else-if="section === 'play'"> · 作品设置 · 全部档案</template
           ><template v-else-if="store.currentInstance">
-            · 实例「{{ store.currentInstance.name }}」<template v-if="section === 'story' && store.currentStoryline">
-              · 当前游玩「{{ store.currentStoryline.name }}」</template
+            · 档案「{{ store.currentInstance.name }}」<template v-if="section === 'story' && store.currentStoryline">
+              · 当前时间线「{{ store.currentStoryline.name }}」</template
             ></template
           ></small
         >
       </div>
     </header>
     <button v-if="transfer" class="back" @click="back" :disabled="store.busy">
-      <ChevronLeft :size="16" />返回{{ section === 'story' ? '故事线与存档' : '游玩实例' }}
+      <ChevronLeft :size="16" />返回{{ section === 'story' ? '进度与存档' : '游玩档案' }}
     </button>
     <p v-if="store.running && !transfer && ['model', 'preset', 'play'].includes(section)" class="inline-info">
       游戏运行中，修改将在下次启动时生效。
@@ -68,9 +68,10 @@ defineExpose({ dirty: computed(() => draftPage.value?.dirty), transfer, back })
     />
     <StorylineDialog
       v-else-if="section === 'story'"
+      :show-latest="showLatest"
       v-show="!transfer"
       @instances="emit('navigate', 'instances')"
-      @started="emit('started')"
+      @return-home="emit('returnHome')"
       @export="showExport"
       @excerpt="transfer = 'excerpt'"
       @backup="transfer = 'backup'"
@@ -85,7 +86,6 @@ defineExpose({ dirty: computed(() => draftPage.value?.dirty), transfer, back })
     <PresetDialog v-else-if="section === 'preset'" ref="draftPage" open @close="emit('navigate', 'instances')" />
     <FrontendAuthorizationDialog v-else-if="section === 'frontend'" open @close="emit('navigate', 'instances')" />
     <PlaySettingsDialog v-else-if="section === 'play'" ref="draftPage" open @close="emit('navigate', 'instances')" />
-    <PackConfigEditor v-else-if="section === 'pack-config'" ref="draftPage" />
     <BackupDialog
       :open="transfer === 'backup' || transfer === 'restore'"
       :restore="transfer === 'restore'"

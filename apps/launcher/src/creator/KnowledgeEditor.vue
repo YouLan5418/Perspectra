@@ -311,7 +311,7 @@ async function saveTrial(i: number) {
   const call = frameClient()
   const { project } = await call('describe', {})
   if (!project || project.pack.exportDigest !== observed.publication)
-    throw new Error('工程自试玩后已改变，请重新核对模型请求。')
+    throw new Error('工程自测试后已改变，请重新核对模型请求。')
   const evidence = t.actors.flatMap(({ id }, j) => {
     const present = expectations.value[i]?.[j]
     return typeof present === 'boolean'
@@ -459,7 +459,7 @@ onMounted(() => void run(() => refresh(props.initialId)))
       >
         投放条件
       </button>
-      <button v-if="row && !role" :disabled="locked" @click="jump(trialLine)">对照试玩</button>
+      <button v-if="row && !role" :disabled="locked" @click="jump(trialLine)">对照测试</button>
     </div>
     <p role="status" class="status-line">{{ busy ? '正在处理…' : notice }}</p>
     <div v-if="conflict" class="conflict">
@@ -638,7 +638,7 @@ onMounted(() => void run(() => refresh(props.initialId)))
           ><button v-if="dirty" @click="run(() => refresh(base?.documentId))">放弃本次输入</button>
         </div>
         <section v-if="!role" class="trial">
-          <h3>投放对照试玩</h3>
+          <h3>投放对照测试</h3>
           <p>
             同一句发言，两个独立的开局。要看同一存档在剧情变化前后的投递，请在<button @click="emit('frames')">
               世界帧调试器</button

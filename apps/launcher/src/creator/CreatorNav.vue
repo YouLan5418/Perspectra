@@ -15,7 +15,7 @@ import {
   PanelLeftOpen,
   Users,
   Filter,
-  PanelsTopLeft,
+  Layers,
   UserRound,
 } from '@lucide/vue'
 import { useCreatorStore } from './store.ts'
@@ -64,7 +64,7 @@ function filter(id: string) {
   <nav class="cr-nav" :class="{ collapsed: store.navCollapsed }" aria-label="创作者导航">
     <div class="cr-brand">
       <span v-if="!store.navCollapsed" class="cr-brand-text">
-        <PanelsTopLeft :size="17" /><strong>创作者检查器</strong>
+        <Layers :size="17" /><strong>Perspectra Studio</strong>
       </span>
       <button
         ref="toggle"

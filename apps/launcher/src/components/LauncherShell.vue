@@ -4,7 +4,9 @@ import { X } from '@lucide/vue'
 import { PLUGIN_SKIP_REASON, useLauncherStore, type SessionSection } from '../stores/launcher.ts'
 import TitleBar from './TitleBar.vue'
 import PackRail from './PackRail.vue'
+import GameLibrary from './GameLibrary.vue'
 import HomeStage from './HomeStage.vue'
+import ModelSettingsDialog from './ModelSettingsDialog.vue'
 import ImportDialog from './ImportDialog.vue'
 import BundlePresetDialog from './BundlePresetDialog.vue'
 import SettingsWindow from './SettingsWindow.vue'
@@ -21,9 +23,7 @@ watch(
 let poll: ReturnType<typeof setInterval> | undefined
 onMounted(async () => {
   await store.initialize()
-  poll = setInterval(() => {
-    void store.refresh(panel.value === 'settings' ? 'details' : 'idle')
-  }, 2500)
+  poll = setInterval(pollLauncher, 2500)
 })
 onUnmounted(() => {
   clearInterval(poll)
@@ -49,30 +49,59 @@ watch(
   },
 )
 const dismissedSkipped = ref('')
-const panel = ref<'settings' | 'package' | null>(null)
+const libraryOpen = ref(false)
+const clean = ref(false)
+function loadPackage() {
+  libraryOpen.value = false
+  panel.value = 'package'
+}
+const panel = ref<'settings' | 'package' | 'playModel' | null>(null)
 watch([panel, () => store.selectedInstanceId], ([current]) => {
   if (current === 'settings') void store.refresh('details')
 })
-const initial = ref<SessionSection | 'connections'>('connections')
-function settings(section?: SessionSection | 'connections') {
-  initial.value = section ?? (store.selectedPackage ? 'instances' : 'connections')
+const initial = ref<SessionSection | 'connections' | 'latest'>('connections')
+function settings(section?: SessionSection | 'connections' | 'latest') {
+  if (!store.noticeError) store.notice = ''
+  initial.value = section ?? 'connections'
   panel.value = 'settings'
+}
+function preparePlay() {
+  panel.value = null
+  if (!store.currentInstance || store.running) return
+  // 已有配置的修复保留分角色与记忆配置，只给尚未选模型的局打开快速选择。
+  if (store.currentRealInstance?.brokenConnection) settings('model')
+  else if (!store.currentModels) panel.value = 'playModel'
+}
+async function pollLauncher() {
+  const packageId = await store.refresh(panel.value === 'settings' ? 'details' : 'idle')
+  if (!packageId) return
+  // Preserve unsaved settings and modal input. A declined request must not start later on its own.
+  const blocked = !!panel.value || store.bundlePrompt || !!document.querySelector('dialog[open], [role="dialog"]')
+  if (!blocked) libraryOpen.value = false
+  const next = await store.startFromEditor(packageId, blocked)
+  if (next === 'model') preparePlay()
+  else if (next === 'story') settings('story')
 }
 </script>
 
 <template>
-  <div class="launcher" :class="{ 'large-text': store.largeText }">
-    <HomeStage @settings="settings" @load="panel = 'package'" />
-    <PackRail @load="panel = 'package'" />
+  <div class="launcher" :class="{ 'large-text': store.largeText, clean }">
+    <GameLibrary v-if="libraryOpen" @close="libraryOpen = false" @load="loadPackage" />
+    <HomeStage v-else @prepare="preparePlay" @settings="settings" @load="loadPackage" />
+    <PackRail v-model:library="libraryOpen" v-model:clean="clean" @load="loadPackage" />
     <TitleBar @open-settings="settings()" />
     <Transition name="notice-fade">
-      <div v-if="store.notice" class="notice" :role="store.noticeError ? 'alert' : 'status'">
+      <div
+        v-if="store.notice && (panel !== 'playModel' || store.noticeError)"
+        class="notice"
+        :role="store.noticeError ? 'alert' : 'status'"
+      >
         <span>{{ store.notice }}</span>
         <button class="icon-button" aria-label="关闭提示" @click="store.notice = ''"><X :size="15" /></button>
       </div>
     </Transition>
     <div
-      v-if="!store.notice && store.core.state === 'error' && dismissedCore !== store.core.message"
+      v-if="!store.notice && !store.launchIssue && store.core.state === 'error' && dismissedCore !== store.core.message"
       class="notice"
       role="alert"
     >
@@ -93,7 +122,8 @@ function settings(section?: SessionSection | 'connections') {
       </button>
     </div>
 
-    <ImportDialog :open="panel === 'package'" mode="package" @close="panel = null" />
+    <ImportDialog :open="panel === 'package'" mode="package" @close="panel = null" @imported="preparePlay" />
+    <ModelSettingsDialog v-if="panel === 'playModel' && !store.bundlePrompt" open play @close="panel = null" />
     <BundlePresetDialog />
     <SettingsWindow v-if="panel === 'settings'" :initial="initial" @close="panel = null" />
   </div>

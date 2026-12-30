@@ -127,7 +127,7 @@ function remove(index: number) {
         <component :is="open.modules ? ChevronDown : ChevronRight" :size="16" aria-hidden="true" />
         <span>模块</span>
       </button>
-      <p class="muted plugin-group-note">按清单预览已允许的插件。玩法还需要游戏包选用，实际注册结果在启动时检查。</p>
+      <p class="muted plugin-group-note">按清单预览已允许的插件。玩法还需要世界包选用，实际注册结果在启动时检查。</p>
       <div v-show="open.modules" class="plugin-grid">
         <article v-for="row in visibleRows" :key="row.seam" class="plugin-card">
           <component

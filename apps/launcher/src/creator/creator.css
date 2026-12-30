@@ -57,8 +57,8 @@
 .cr-nav.collapsed { width: 46px; }
 .cr-nav-scroll { flex: 1; overflow: auto; padding-bottom: 12px; }
 .cr-brand, .cr-top-row { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 12px; }
-.cr-brand { border-bottom: 1px solid var(--gutter); }
-.cr-brand-text { display:flex; gap:8px; align-items:center; font-size:14px; }
+.cr-brand { border-bottom: 1px solid var(--gutter); gap: 4px; padding-inline: 10px; }
+.cr-brand-text { display:flex; gap:6px; align-items:center; font-size:13px; white-space:nowrap; }
 .cr-brand-text svg { color: var(--cr-blue); }
 .cr-brand .cr-icon-button { margin-left: auto; }
 .cr-nav-scroll section + section { border-top: 1px solid var(--cr-line); margin-top: 8px; }

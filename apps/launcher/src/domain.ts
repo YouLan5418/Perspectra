@@ -57,7 +57,7 @@ export function reachableSaves(
 /** Only seeded mock metadata can reach this preview. Never serialize a store or settings object. */
 export function createSharePreview(instance: GameInstance, pack: GamePackage, scope: ExportScope): StorylineShare {
   const selected = instance.storylines.find(line => line.id === instance.currentStorylineId)
-  if (!selected) throw new Error('当前故事线不存在。')
+  if (!selected) throw new Error('当前时间线不存在。')
   const lines = scope === 'tree' ? instance.storylines : [selected]
   const ids = new Set(
     lines.flatMap(line =>

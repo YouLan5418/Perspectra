@@ -50,7 +50,7 @@ operation: { id: 'investigation:set-enabled', argument: 'enabled' }
 
 ## Launcher 编辑源包配置
 
-进入本局设置的“玩法配置”，可编辑已启用且公开 configSchema 的插件配置资产，以及共同脚本在 worldpack.source.json 内的配置。常用根字段生成表单，结构化字段和完整配置可用 JSON 编辑；无效 JSON 保留草稿，不会退回旧值保存。
+选中作品后，从启动器右上角打开「Perspectra Studio → 玩法配置」，可编辑已启用且公开 configSchema 的插件配置资产，以及共同脚本在 worldpack.source.json 内的配置。常用根字段生成表单，结构化字段和完整配置可用 JSON 编辑；无效 JSON 保留草稿，不会退回旧值保存。
 
 读取和保存复用 B7 已允许的插件元数据、Schema 和实体引用校验，不启动 Provider、Python 或模型。保存校验整个组合，只写当前声明的包内配置，拒绝未知配置、越界真实路径、运行中修改及陈旧包摘要。多个 Launcher 用同源包排他文件锁覆盖“重新读取—校验—原子替换”，失败不覆盖先前内容。
 
