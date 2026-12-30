@@ -83,7 +83,7 @@ function change(value: ConfigValue) {
 }
 </script>
 <template>
-  <div class="arguments">
+  <div class="arguments" :data-no-fields="empty">
     <fieldset v-if="!empty && !problem" :disabled="source?.dirty">
       <ConfigFieldEditor
         mode="plugin"

@@ -45,15 +45,19 @@ it('读取当前角色的来源与旧引用，保存冲突不带走草稿或改�
       ? Response.json(book)
       : Response.json({ error: '版本已变更' }, { status: 409 })
   })
-  async function render(actor: string) {
-    const app = createSSRApp(OperationGrants, { actor })
+  async function render(scope: { actor: string } | { operation: string }) {
+    const app = createSSRApp(OperationGrants, scope)
     app.mixin({
       async serverPrefetch() {
         const state = Reflect.get(this.$, 'setupState')
         await state.load()
-        if (actor === 'a') {
-          state.change(id, { target: { value: 'allow' } })
+        if ('operation' in scope || scope.actor === 'a') {
+          const entry = state.visible.find(
+            (item: { actor: string; row: { id: string } }) => item.actor === 'a' && item.row.id === id,
+          )
+          state.change(entry.actor, entry.row.id, { target: { value: 'allow' } })
           await expect(state.flush()).rejects.toMatchObject({ status: 409 })
+          await expect(state.flush()).rejects.toThrow('版本已变更')
           expect(state.dirty).toBe(true)
           expect(state.draft.characters.a).toEqual({ allow: [id] })
         }
@@ -61,28 +65,33 @@ it('读取当前角色的来源与旧引用，保存冲突不带走草稿或改�
     })
     return renderToString(app)
   }
-  const first = await render('a')
+  const first = await render({ actor: 'a' })
   expect(first).toContain('版本已变更')
   expect(first).toContain('默认允许 · 组 visitors 拒绝')
   expect(first).toContain('已拒绝')
   expect(first).not.toContain('old:missing')
-  const second = await render('b')
+  const second = await render({ actor: 'b' })
   expect(second).toContain('未解析操作')
   expect(second).toContain('old:missing')
   expect(second).not.toContain('visitors')
-  expect(requests).toEqual([
-    { workspace: 'demo', operation: 'operation-grants' },
-    {
-      workspace: 'demo',
-      operation: 'operation-grants-save',
-      base: 'one',
-      operationGrants: {
-        ...book.operationGrants,
-        characters: { ...book.operationGrants.characters, a: { allow: [id] } },
-      },
+  const fromOperation = await render({ operation: id })
+  expect(fromOperation).toContain('版本已变更')
+  expect(fromOperation).toContain('授权未保存')
+  expect(fromOperation).toContain('执行者 a')
+  expect(fromOperation).toContain('执行者 b')
+  expect(fromOperation).toContain('默认允许 · 组 visitors 拒绝')
+  expect(fromOperation).toContain('已拒绝')
+  const read = { workspace: 'demo', operation: 'operation-grants' }
+  const save = {
+    workspace: 'demo',
+    operation: 'operation-grants-save',
+    base: 'one',
+    operationGrants: {
+      ...book.operationGrants,
+      characters: { ...book.operationGrants.characters, a: { allow: [id] } },
     },
-    { workspace: 'demo', operation: 'operation-grants' },
-  ])
+  }
+  expect(requests).toEqual([read, save, read, read, save])
 })
 
 it('只刷新活跃的活动目录，迟到的旧响应不能覆盖后一次保存后的操作', async () => {

@@ -17,6 +17,10 @@ const version = computed(() =>
 const summary = ref(original?.summary ?? '')
 const destination = ref(original?.destination ?? '')
 const location = ref(typeof trigger?.locationId === 'string' ? trigger.locationId : '')
+function place(id: string) {
+  const row = props.c.locations.find(l => l.id === id)
+  return !row ? id : props.c.locations.some(l => l.id !== id && l.name === row.name) ? row.name + ' · ' + id : row.name
+}
 const cycle = ref(typeof trigger?.period === 'number' ? trigger.period : 24)
 const from = ref(typeof trigger?.from === 'number' ? trigger.from : 0)
 const until = ref(typeof trigger?.until === 'number' ? trigger.until : 24)
@@ -116,17 +120,24 @@ function apply() {
       <label
         >习惯摘要<textarea aria-label="习惯摘要" v-model="summary" rows="2" placeholder="空闲时去后室巡查" />
       </label>
-      <label
-        >触发地点<select aria-label="触发地点" v-model="location">
-          <option value="">不限地点</option>
-          <option v-for="l in c.locations" :key="l.id" :value="l.id">{{ l.name }}</option>
-        </select></label
-      >
-      <label
-        >习惯目的地<select aria-label="习惯目的地" v-model="destination">
-          <option value="">选择目的地</option>
-          <option v-for="l in c.locations" :key="l.id" :value="l.id">{{ l.name }}</option>
-        </select></label
+      <div class="numbers">
+        <label
+          >触发地点<select aria-label="触发地点" v-model="location">
+            <option value="">不限地点</option>
+            <option v-for="l in c.locations" :key="l.id" :value="l.id">{{ place(l.id) }}</option>
+          </select></label
+        >
+        <label
+          >习惯目的地<select aria-label="习惯目的地" v-model="destination">
+            <option value="">选择目的地</option>
+            <option v-for="l in c.locations" :key="l.id" :value="l.id">{{ place(l.id) }}</option>
+          </select></label
+        >
+      </div>
+      <small v-if="destination" role="status"
+        >空闲时尝试从{{ location ? place(location) : '任意地点' }}前往{{
+          place(destination)
+        }}。摘要不会增加触发条件。</small
       >
       <div class="numbers">
         <label>周期长度<input type="number" min="1" v-model.number="cycle" /></label>

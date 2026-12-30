@@ -4,11 +4,27 @@ import { renderToString } from 'vue/server-renderer'
 import type { RunDelivery, RunEntry, RunEvent, RunPrepared, RunResolution } from '@perspectra/sdk/debug'
 import { provideFrameEdits } from './frame-edit-state.ts'
 import type { TestBook } from './scenario-model.ts'
-import { treeName, treeCheck, checkSummary } from './frame-model.ts'
+import { treeName, treeCheck, checkSummary, stateName } from './frame-model.ts'
 import FrameKnowledge from './FrameKnowledge.vue'
+import FramePlayer from './FramePlayer.vue'
 import FrameReply from './FrameReply.vue'
-import { activityVerdictLabel, treeTargetLabel } from './frame-labels.ts'
+import { activityVerdictLabel, treeTargetLabel, decisionCandidateLabel, observedBy } from './frame-labels.ts'
 const step = { branch: 'main', stepId: 'signal' }
+it('按决策时的真实候选区分移动与普通、活动操作，同名也不能表示当前位置或已执行', () => {
+  const site = { label: '旧渡口', selector: { move: 'pier' } }
+  const world = { label: '旧渡口', selector: { interact: 'open', select: { version: 1 } } }
+  const bound = {
+    label: '旧渡口',
+    selector: { interact: 'open', select: { version: 1, activity: { key: 'boat', phase: 'board', port: 'go' } } },
+  }
+  const local = { label: '旧渡口', selector: { activity: 'boat', operation: 'go' } }
+  expect([site, world, bound, local].map(decisionCandidateLabel)).toEqual([
+    '移动 · 旧渡口',
+    '世界 · 旧渡口',
+    '活动 · 旧渡口',
+    '活动 · 旧渡口',
+  ])
+})
 const catalog = {
   characters: [{ id: 'w', name: '钟表匠' }],
   locations: [
@@ -69,6 +85,39 @@ it('快捷按钮仅来自本次请求或封装成员，未知工具也可编辑'
     expect(html).not.toMatch(/未获授权的工具|>submit_actions<\/button>/u)
   }
 })
+it('玩家本步的活动按钮只取自本次候选，保留绑定动作与局部选项的实际顺序', async () => {
+  const menu = { argumentSchema: { type: 'object' }, actualTool: 'choose' }
+  const html = await renderToString(
+    createSSRApp({
+      setup() {
+        provideFrameEdits()
+        return () =>
+          h(FramePlayer, {
+            c: catalog,
+            count: 0,
+            canWait: false,
+            candidates: [
+              { ...menu, label: '向前', selector: { move: 'hall' } },
+              { ...menu, label: '复位', selector: { interact: 'reset', select: { version: 1 } } },
+              {
+                ...menu,
+                label: '敲铃',
+                selector: {
+                  interact: 'ring',
+                  select: { version: 1, activity: { key: 'fog', phase: 'p1', port: 'b' } },
+                },
+              },
+              { ...menu, label: '离开', selector: { activity: 'fog', operation: 'leave' } },
+            ],
+          })
+      },
+    }),
+  )
+  const actions = html.match(/aria-label="本步活动操作"([\s\S]+?)<\/div>/)?.[1] ?? ''
+  expect(actions).toMatch(/活动 · p1 \/ 敲铃[\s\S]+活动 \/ 离开/)
+  expect(actions).not.toMatch(/向前|复位|aria-pressed="true"/)
+  expect(html).not.toContain('静观并推进一回合')
+})
 it('行为树显示唯一的地点或操作名，守卫原因与歧义标识不猜测', () => {
   const tree = {
     kind: 'tree',
@@ -123,6 +172,38 @@ it('即使不同活动使用相同操作键也只标注同一次实际结算，�
     [start, { ...settled, detail: { availability: 'redacted', reason: '不可读' } as const }],
   ]) {
     expect(activityVerdictLabel(catalog, result, evidence)).toBeUndefined()
+  }
+})
+it('观察标签取自本次已记录的实际接收者，不从操作者、角色台词或受限内容推断', () => {
+  const event = {
+    seq: 14,
+    eventType: 'observation.upsert',
+    actorId: 'speaker',
+    eventHash: 'hash',
+    detail: {
+      availability: 'captured',
+      value: { id: 'o', value: { observerId: 'w', content: { observerId: 'other' } } },
+    },
+  } satisfies RunEvent
+  expect(observedBy(catalog, event)).toBe('钟表匠')
+  expect(
+    observedBy(
+      {
+        ...catalog,
+        characters: [...catalog.characters, { id: 'w2' as (typeof catalog.characters)[number]['id'], name: '钟表匠' }],
+      },
+      event,
+    ),
+  ).toBe('钟表匠 · w')
+  expect(observedBy(catalog, { ...event, eventType: 'action.resolved' })).toBeUndefined()
+  expect(observedBy(catalog, { ...event, detail: { availability: 'redacted', reason: '不可读' } })).toBeUndefined()
+  for (const value of [
+    { observerId: 'w' },
+    { value: { observerId: 4 } },
+    { value: { observerId: 'ghost' } },
+    { value: { content: { observerId: 'w' } } },
+  ]) {
+    expect(observedBy(catalog, { ...event, detail: { availability: 'captured', value } } as RunEvent)).toBeUndefined()
   }
 })
 it('只汇总本条路径同一步同角色的分支结果，界面从 1 数起，失败能定位实际选择', () => {
@@ -291,4 +372,33 @@ it('仅从同一步的实际玩家投影与公开发言观察解释收件，不�
   ])
   expect(missing).not.toContain('公开发言观察记录')
   expect(missing).not.toContain('没有可选对话对象')
+})
+it('活动状态按活动键、范围及持有人匹配保存的名称，保留确切的结构键并拒绝相近项目', () => {
+  const variables = [
+    { key: 'other', variables: [{ scope: 'shared', key: 'local-1', label: '别处的分数' }] },
+    {
+      key: 'fog',
+      variables: [
+        { scope: 'shared', key: 'local-1', label: '回声拍数' },
+        { scope: 'private', key: 'seal', label: '个人印记' },
+      ],
+    },
+  ] as const
+  const ref = { scope: 'activity', key: 'local-1', area: 'shared', activity: 'fog', openedAt: 'arrive' } as const
+  const before = structuredClone(ref)
+  const name = stateName(catalog, ref, variables)
+  expect(name).toContain('回声拍数')
+  expect(name).toContain('大雾中的钟声')
+  expect(name).toContain('local-1')
+  expect(name).not.toContain('别处')
+  expect(stateName(catalog, { ...ref, area: 'internal' }, variables)).not.toContain('回声拍数')
+  const privateName = stateName(catalog, { ...ref, area: 'private', holderId: 'w', key: 'seal' }, variables)
+  expect(privateName).toContain('钟表匠')
+  expect(privateName).toContain('个人印记')
+  expect(stateName(catalog, ref)).toContain('local-1')
+  expect(stateName(catalog, { ...ref, activity: 'missing' }, variables)).toBe('missing · 共享 / local-1')
+  expect(stateName(catalog, { ...ref, activity: 'unknown', area: 'private', holderId: 'w' }, variables)).toContain(
+    '钟表匠',
+  )
+  expect(ref).toEqual(before)
 })

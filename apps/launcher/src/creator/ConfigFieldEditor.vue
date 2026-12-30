@@ -46,9 +46,17 @@ const issue = computed(() => issueFor(props.records, props.path))
 const linked = computed(
   () => props.records.stateInputs?.find(input => input.path === configPointer(props.path))?.reference,
 )
-const validation = computed(() =>
-  issue.value ? { 'aria-invalid': 'true' as const, 'aria-describedby': controlId + '-issue' } : {},
-)
+// Hints reflect the selected descriptor, including the current oneOf alternative.
+const validation = computed(() => {
+  const declared = field.value
+  const hint = [declared.description, props.mode === 'plugin' ? fieldHelp(declared) : undefined]
+    .filter(Boolean)
+    .join(' · ')
+  return {
+    ...(issue.value ? { 'aria-invalid': 'true' as const, 'aria-describedby': controlId + '-issue' } : {}),
+    ...(hint ? { 'data-help': hint, 'data-help-label': props.label } : {}),
+  }
+})
 const manual = ref(false)
 const emit = defineEmits<{ change: [value: ConfigValue] }>()
 function fieldLabel(key: string) {

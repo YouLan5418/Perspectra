@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef } from 'vue'
+import { computed, nextTick, ref, shallowRef } from 'vue'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import type { RunPrepared, CaseExpectedFailure, CaseProposalCall, CaseReply } from '@perspectra/sdk/debug'
 import { configObject, type ConfigField } from '@perspectra/world-pack/editor-config'
 import { newField, pluginFormProblem } from './config-form.ts'
 import type { TestBook } from './scenario-model.ts'
 import { actor, point, pretty } from './frame-model.ts'
-import { trackFrameEdit, useFramePending, sameProposal, provideReplyScope } from './frame-edit-state.ts'
+import { trackFrameEdit, useFramePending, sameProposal, provideInputScope } from './frame-edit-state.ts'
+import { decisionCandidateLabel } from './frame-labels.ts'
+import FrameRequestBody from './FrameRequestBody.vue'
 import FrameArguments from './FrameArguments.vue'
 import FrameReflection from './FrameReflection.vue'
 import FrameFailure from './FrameFailure.vue'
@@ -35,14 +37,14 @@ const choices = computed(() => {
     const s = row.selector
     if ('move' in s)
       items.push({
-        label: '移动 · ' + row.label,
+        label: decisionCandidateLabel(row),
         description: '目的地 ' + s.move,
         schema: row.argumentSchema,
         build: () => ({ kind: 'move', locationId: s.move }),
       })
     else if ('interact' in s)
       items.push({
-        label: (s.select.activity ? '活动 · ' : '世界 · ') + row.label,
+        label: decisionCandidateLabel(row),
         description: [s.interact, s.target, s.select.activity?.phase].filter(Boolean).join(' / '),
         schema: row.argumentSchema,
         operation: s.interact,
@@ -73,7 +75,7 @@ const failure = ref<CaseExpectedFailure>()
 const entries = shallowRef<Entry[]>([])
 let counter = 0
 const mayAdd = computed(() => !raw.value && !(props.request.singleDecision && entries.value.length && !failure.value))
-function add(index = selection.value) {
+async function add(index = selection.value) {
   const choice = choices.value[index]
   if (!mayAdd.value || !choice) return
   selection.value = index
@@ -81,6 +83,17 @@ function add(index = selection.value) {
     ? {}
     : (configObject(newField(choice.schema as ConfigField)) as WorldJsonObject)
   entries.value = [...entries.value, { key: counter++, choice, args }]
+  // Only the newly added call can claim focus. Recorded replies and closed raw editors stay untouched.
+  await nextTick()
+  const row = root.value?.querySelector<HTMLElement>(':scope > article:last-of-type')
+  if (!row) return
+  const inputs = row.querySelectorAll<HTMLTextAreaElement>('.config-field textarea:enabled')
+  const first = Array.from(inputs).find(input => !input.value && input.getClientRects().length)
+  // The sticky submit bar may already be on screen while the new call
+  // is below the fold. Reveal the call itself, including its remove action.
+  const target = first ?? (!props.initial && row.querySelector('[data-no-fields="true"]') ? row : undefined)
+  target?.focus({ preventScroll: true })
+  target?.scrollIntoView({ block: 'center', inline: 'nearest' })
 }
 function update(i: number, args: WorldJsonObject) {
   entries.value = entries.value.map((e, k) => (k === i ? { ...e, args } : e))
@@ -117,7 +130,7 @@ if (props.initial) {
       entries.value.push({ key: counter++, choice: matches[0]!, args })
     }
 }
-const { owner, blocked } = provideReplyScope()
+const { owner, blocked } = provideInputScope()
 const pending = useFramePending()
 const raw = computed(() => pending.value?.kind === 'raw')
 const root = ref<HTMLElement>()
@@ -126,11 +139,15 @@ const reflectionKey = ref(0)
 const reflecting = ref(false)
 const changed = computed(() => !!props.initial && (reflecting.value || entries.value !== initialEntries))
 trackFrameEdit(() => changed.value, 'reply', '已修改录制的回复，请先应用到用例或还原。', root, owner)
+const liveDraft = computed(() => !props.initial && (entries.value.length > 0 || !!failure.value || reflecting.value))
+trackFrameEdit(() => liveDraft.value, 'live', '已填写现场回复。切换前请提交或放弃这条回复。', root, owner)
 function restore() {
   reflecting.value = false
+  failure.value = undefined
   reflectionKey.value++
   entries.value = initialEntries
 }
+defineExpose({ discardLocalReply: restore })
 function apply(reply: CaseReply, expected?: CaseExpectedFailure) {
   if (raw.value || blocked.value) return
   emit('apply', reply, expected)
@@ -152,8 +169,11 @@ function apply(reply: CaseReply, expected?: CaseExpectedFailure) {
     </p>
     <details>
       <summary>角色实际看到的请求与工具</summary>
-      <pre>{{ pretty(request.context) }}</pre>
-      <pre>{{ pretty(request.responseSchema ?? request.tools) }}</pre>
+      <FrameRequestBody :evidence="request.context" />
+      <details>
+        <summary>本次工具与回复格式</summary>
+        <pre>{{ pretty(request.responseSchema ?? request.tools) }}</pre>
+      </details>
     </details>
     <p v-if="strict">严格回放使用用例中约定的回复。继续推进即可查看回执。</p>
     <p v-else-if="incompatible" role="alert">
@@ -182,19 +202,35 @@ function apply(reply: CaseReply, expected?: CaseExpectedFailure) {
             {{ item.title }}
           </button>
         </div>
-        <label
-          >从当前候选添加提议
-          <select aria-label="添加工具或操作" v-model.number="selection">
-            <option v-for="(item, i) in choices" :value="i" :key="i">{{ item.label }}</option>
-          </select>
-        </label>
-        <small>{{ selected.description }}</small>
-        <div class="rail">
-          <button :disabled="!mayAdd" @click="add()">添加调用</button>
+        <div class="proposal">
+          <label
+            >从当前候选添加提议
+            <select
+              aria-label="添加工具或操作"
+              data-help="来自本次真实请求。选择候选后点「添加调用」，参数按本次声明填写。"
+              v-model.number="selection"
+            >
+              <option v-for="(item, i) in choices" :value="i" :key="i">{{ item.label }}</option>
+            </select>
+          </label>
+          <button
+            :disabled="!mayAdd"
+            :data-help="
+              mayAdd
+                ? '追加到待答列表。提交前可改参数或调整顺序。'
+                : raw
+                  ? '先处理原文修改。'
+                  : '本次请求只允许一项决策。'
+            "
+            @click="add()"
+          >
+            添加调用
+          </button>
         </div>
+        <small class="candidate-note">{{ selected.description }}</small>
       </template>
       <p v-else>该请求没有可用的结构化提议。可核对声明并选择本次不行动。</p>
-      <article v-for="(row, i) in entries" :key="row.key">
+      <article v-for="(row, i) in entries" :key="row.key" tabindex="-1">
         <div class="rail">
           <b>{{ i + 1 }} · {{ row.choice.label }}</b>
           <button v-if="i" :disabled="raw" @click="earlier(i)">上移</button>
@@ -211,7 +247,7 @@ function apply(reply: CaseReply, expected?: CaseExpectedFailure) {
         />
       </article>
       <details v-if="!initial">
-        <summary>验证非法提议</summary>
+        <summary data-help="记录预期拒绝原因和允许的副作用，提交时仍走正式协议。">验证非法提议</summary>
         <p>仍经过原协议和规则。请填写预期错误与允许的副作用。</p>
         <FrameFailure
           :failures="failures"
@@ -221,14 +257,33 @@ function apply(reply: CaseReply, expected?: CaseExpectedFailure) {
           @change="failure = $event"
         />
       </details>
-      <div class="rail">
-        <button class="primary" :disabled="raw || !entries.length || failure?.code === ''" @click="send()">
+      <div class="rail" :class="{ 'live-confirm': !initial }">
+        <button
+          class="primary"
+          :disabled="raw || !entries.length || failure?.code === ''"
+          :data-help="
+            initial
+              ? '把回复写到用例草稿，另需保存。'
+              : !entries.length
+                ? '请先添加调用，或选本次不行动。'
+                : '只确认本次桩回复。继续推进，才能看到实际裁定。'
+          "
+          @click="send()"
+        >
           {{ initial ? '应用到用例' : '提交桩回复' }}
         </button>
-        <button :disabled="raw" @click="send(true)">{{ initial ? '改为不行动' : '本次不行动' }}</button>
+        <span v-if="!initial && entries.length" class="send-count" aria-live="polite">{{ entries.length }} 次调用</span>
+        <button
+          :disabled="raw"
+          :data-help="initial ? '只修改当前用例中的这次回复，保存后生效。' : '跳过这次决策，已添加的调用不会发送。'"
+          @click="send(true)"
+        >
+          {{ initial ? '改为不行动' : '本次不行动' }}
+        </button>
       </div>
     </template>
     <button v-if="changed" :disabled="raw" @click="restore">还原本条回复</button>
+    <button v-if="liveDraft" :disabled="raw" @click="restore">放弃未提交的回复</button>
   </fieldset>
 </template>
 <style scoped>
@@ -239,16 +294,84 @@ function apply(reply: CaseReply, expected?: CaseExpectedFailure) {
   padding: 8px 0;
   margin: 8px 0;
 }
+.reply :deep(.config-field textarea) {
+  scroll-margin-block-end: min(12rem, 25vh);
+}
+.reply :deep(.config-field) {
+  gap: 0.3rem;
+}
+.reply :deep(.config-field .optional) {
+  margin-top: 0;
+}
+.reply :deep(.config-field label),
+.reply :deep(.config-field small) {
+  margin-block: 0.15rem;
+}
+.reply .proposal {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 6px;
+  margin: 6px 0;
+}
+.reply .proposal label {
+  min-width: 0;
+  margin: 0;
+}
+.reply .candidate-note {
+  display: block;
+  min-block-size: 3em;
+  line-height: 1.5;
+  color: var(--work-muted);
+}
 .reply article {
   border-left: 2px solid #7eb3d5;
   margin: 10px 0;
   padding: 5px 9px;
   background: #1e242b;
 }
+.reply article:focus-visible {
+  outline: 2px solid #86c5fc;
+  outline-offset: 2px;
+}
 .reply details {
   margin: 6px 0;
 }
 .reply p {
   margin: 5px 0;
+}
+.reply .rail.live-confirm {
+  position: sticky;
+  bottom: -1px;
+  z-index: 1;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 0;
+  margin: 8px 0 2px;
+  background: #272c33;
+  border-top: 1px solid #576675;
+  box-shadow: 0 -9px 9px -6px #17191f88;
+}
+.send-count {
+  font-variant-numeric: tabular-nums;
+  color: #b9d7f3;
+  font-size: 13px;
+}
+.reply article :deep(:is(input, select, button, textarea)),
+.reply summary {
+  scroll-margin-block-end: 4rem;
+}
+@media (min-height: 680px) {
+  @container (min-width:891px) {
+    /* The live column already reserves the sticky controls and the submit row. */
+    .reply:has(.live-confirm) :deep(.config-field textarea) {
+      scroll-margin-block: 4px;
+    }
+  }
+}
+@media (max-height: 560px) {
+  .reply .rail.live-confirm {
+    position: static;
+  }
 }
 </style>

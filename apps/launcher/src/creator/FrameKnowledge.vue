@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { RunRef, RunDecision, RunDelivery, CasePoint, RunEntry } from '@perspectra/sdk/debug'
+import type { RunRef, RunDecision, RunCheck, RunDelivery, CasePoint, RunEntry } from '@perspectra/sdk/debug'
+import { configObject } from '@perspectra/world-pack/editor-config'
 import type { TestBook } from './scenario-model.ts'
-import { sameStep, stepAudience, actor, point, rowTitle, type Mark } from './frame-model.ts'
+import { sameStep, samePoint, stepAudience, actor, point, rowTitle, type Mark } from './frame-model.ts'
 
 const props = defineProps<{
   c: TestBook['candidates']
@@ -10,15 +11,39 @@ const props = defineProps<{
   decisions: RunDecision[]
   deliveries: RunDelivery[]
   entries: RunEntry[]
+  checks?: RunCheck[]
   allowMark: boolean
 }>()
 const emit = defineEmits<{ mark: [rows: Mark[]]; visit: [entry: RunEntry] }>()
-const choice = ref('')
+const choice = ref<{ step: RunRef; id: string }>()
+// Use only checks in the observed run and path. A test being edited in
+// the other pane may have a different route, case or document entirely.
+const checked = computed(() => {
+  const ids = new Set<string>()
+  for (const check of props.checks ?? []) {
+    if (check.kind !== 'knowledge' || !sameStep(check.step, props.step) || check.expected.availability !== 'captured')
+      continue
+    const { kind, documentId } = configObject(check.expected.value)
+    if (
+      kind === 'knowledge' &&
+      typeof documentId === 'string' &&
+      props.c.knowledge.some(d => d.documentId === documentId)
+    )
+      ids.add(documentId)
+  }
+  return [...ids]
+})
+function choose(id: string) {
+  choice.value = { step: props.step, id }
+}
 const audience = computed(() => stepAudience(props.deliveries, props.step, props.c.playerId))
 const projection = computed(() => audience.value?.projection)
-const documentId = computed(
-  () => props.c.knowledge.find(d => d.documentId === choice.value)?.documentId ?? props.c.knowledge[0]?.documentId,
-)
+const selected = computed(() => {
+  const explicit = choice.value
+  const preferred = explicit && sameStep(props.step, explicit.step) ? explicit.id : (checked.value[0] ?? explicit?.id)
+  return props.c.knowledge.find(d => d.documentId === preferred) ?? props.c.knowledge[0]
+})
+const documentId = computed(() => selected.value?.documentId)
 const requests = computed(() =>
   props.decisions.filter(({ prepared }) => sameStep(prepared.step, props.step) && !prepared.at.purpose),
 )
@@ -43,13 +68,17 @@ const treeActions = computed(() =>
 type Row = { at: CasePoint; delivered?: boolean; expected?: boolean }
 const entries = ref<Row[]>([])
 watch(
-  [requests, documentId],
-  ([current, id]) => {
+  [requests, documentId, () => props.step] as const,
+  ([current, id, step], [, oldId, previous]) => {
+    // Refresh replaces the request array. Preserve explicit expectations
+    // only for a matching point, document and step in this keyed run.
+    const keep = previous && sameStep(step, previous) && oldId === id ? entries.value : []
     entries.value = current.map(({ prepared: { at, context, knowledgeDocumentIds } }) => {
       const docs = context.availability === 'captured' ? knowledgeDocumentIds : undefined
       if (!docs || !id) return { at }
       const delivered = docs.includes(id)
-      return { at, delivered, expected: delivered }
+      const chosen = keep.find(r => samePoint(r.at, at) && r.expected !== r.delivered)
+      return { at, delivered, expected: chosen?.expected ?? delivered }
     })
   },
   { immediate: true },
@@ -71,17 +100,50 @@ const marks = computed<Mark[]>(() => {
 </script>
 <template>
   <details class="knowledge-check">
-    <summary>知识投递 · {{ step.stepId }} · {{ requests.length }} 次普通请求</summary>
+    <summary data-help="只列本步实际发出的普通角色请求。没有请求时无法判断是否投递。">
+      知识投递 · {{ step.stepId }} · {{ requests.length }} 次普通请求
+      <strong v-if="selected" :class="{ unselected: !checked.includes(selected.documentId) }">{{
+        selected.title || selected.documentId
+      }}</strong>
+    </summary>
+    <div v-if="checked.length" class="checked-docs">
+      <span>本步核对 {{ checked.length }} 条知识</span>
+      <template v-if="checked.length > 1 || !documentId || !checked.includes(documentId)">
+        <button type="button" v-for="id in checked" :key="id" :aria-pressed="documentId === id" @click="choose(id)">
+          {{ c.knowledge.find(d => d.documentId === id)?.title || id }}
+        </button>
+      </template>
+    </div>
     <label
       >核对条目<select
         aria-label="核对知识条目"
         :value="documentId"
-        @change="choice = ($event.target as HTMLSelectElement).value"
+        @change="choose(($event.target as HTMLSelectElement).value)"
       >
         <option v-for="d in c.knowledge" :key="d.documentId" :value="d.documentId">
           {{ d.title }} · {{ d.documentId }}
         </option>
       </select></label
+    >
+    <div class="assertions">
+      <button
+        :data-help="
+          !allowMark
+            ? '先完成本回合并取得可编辑用例。'
+            : !marks.length
+              ? '没有包含该条目投递证据的请求。'
+              : '把本步每次请求的预期加入用例，保存并回放后才会验证。'
+        "
+        :disabled="!allowMark || !marks.length"
+        @click="emit('mark', marks)"
+        v-text="'加入本步投递断言'"
+      ></button>
+      <span>{{ marks.length }} / {{ requests.length }} 次请求可核对</span>
+    </div>
+    <small v-if="!allowMark && requests.length">回合结束后，从实测生成用例即可添加。</small>
+    <small v-if="requests.length">左侧显示实测结果，右侧用于添加断言，预期按实测预填。</small>
+    <small v-if="entries.some(r => r.expected !== r.delivered)" class="edited"
+      >您已修改预期。加入断言前，请核对角色和请求窗口。</small
     >
     <div v-for="(row, i) in entries" :key="i" class="entry">
       <span
@@ -118,9 +180,6 @@ const marks = computed<Mark[]>(() => {
     <p v-if="absent.length">
       没有请求就不能判断知识是否投递。请查「角色自主机会」的触发条件、地点和回合间隔。有行为树的角色可在未命中时转回原方式决策。
     </p>
-    <p v-if="requests.length">只核对本步实际请求的知识清单。预期按实测预填，请逐人核对，缺少证据的角色不计入。</p>
-    <button :disabled="!allowMark || !marks.length" @click="emit('mark', marks)">加入本步投递断言</button>
-    <small v-if="!allowMark">回合结束后，从实测生成用例即可添加。</small>
   </details>
 </template>
 <style scoped>
@@ -131,9 +190,54 @@ const marks = computed<Mark[]>(() => {
   border-radius: 6px;
   padding: 6px 9px;
 }
+.knowledge-check[open] {
+  max-height: min(26rem, 48vh);
+  overflow: auto;
+  scroll-padding-block-start: 4.6rem;
+}
+.knowledge-check .edited {
+  color: #ffce88 !important;
+}
 .knowledge-check summary {
+  background: #29363a;
+  position: sticky;
+  z-index: 1;
+  top: -6px;
   cursor: pointer;
   color: #b7e9db;
+}
+.knowledge-check:not([open]) summary .unselected {
+  display: none;
+}
+.knowledge-check summary strong {
+  display: block;
+  color: #e5fcf6;
+  font-size: 0.95rem;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.checked-docs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 5px 0;
+  color: #b5cfcf;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.checked-docs [aria-pressed='true'] {
+  color: #ccfff0;
+  border-color: #6db6a6;
+  background: #294d49;
+}
+.assertions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0;
 }
 .entry {
   display: flex;

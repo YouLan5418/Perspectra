@@ -60,7 +60,7 @@ description: 把构想、角色卡或大纲做成可试玩的 Perspectra v5 世�
 
 ## 用推演自查
 
-要录制标准用例、调试角色回复或与作者同看一次运行，先读[世界帧调试与标准用例](references/frame-debugger.md)。用 `worldpack debug --help` 确认目标程序支持，再查询真实工具与候选。调试只在隔离实例进行。
+要录制标准用例、调试角色回复或与作者同看一次运行，先读[世界帧调试与标准用例](references/frame-debugger.md)。用 `worldpack debug --help` 确认目标程序支持，再查询真实工具与候选。调试只在隔离实例进行。工作台按 `#` 加 `trace.entries[].index` 定位记录。先对齐实例和路径，分别核对世界帧号、工具实际回填和角色投递。回复未使用时，在同一条路径的 `report.routes[].unused` 中核对步骤和决策点。
 
 已有工程时优先调用 `worldpack editor assistant-capabilities <包目录> [--query <关键词>] [--activity <活动键>]`。使用返回的完整标识查单项详情，结果不完整时缩小范围。第三方插件需要在命令末尾添加 `--plugins <本机设置.json>`。命令失败时不要复用上次结果，不要把本机设置送给模型。
 

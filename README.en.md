@@ -104,6 +104,8 @@ Use **World Pack v5** to define characters, locations, initial knowledge, rules,
 
 Run `worldpack catalog coverage` to check the built-in inventory. The [project report](docs/current/guides/world-workbench.md#核对覆盖和升级兼容性) lists missing declarations and supports snapshot comparisons across upgrades. The live world inspector shows mounted providers and the most recent player offers.
 
+Use the [world frame debugger](docs/current/guides/creator-playtest.md#世界帧调试与外部协作) to review the order of commits, decisions and diagnostics for each turn. Search the current history by entering `#` followed by a record number, or select a character to check deliveries by step and source. Expand the player menu on an activity commit to compare the choices the player saw before and after it. The editor and an external agent can share a single isolated Host session and replay the same standard test file.
+
 After an upgrade, reopen a saved project, export to a fresh directory and compare unchanged assets and actual turn outcomes. In a development checkout, run `corepack pnpm@11.7.0 test:creator-coverage` to check built-in declarations and historical editor fixtures.
 
 Open **Rules and Gameplay → [Project capabilities](docs/current/guides/world-workbench.md#查询工程能力)** to find activities, operations and states by source. Select an entry to inspect versions and direct dependencies or open its configuration page. Run `worldpack editor capabilities <source-directory>` to query the same catalog. The runtime still checks each action against the actor and current world state.

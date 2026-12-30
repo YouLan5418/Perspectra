@@ -6,8 +6,9 @@ import { triggerIndex } from './role-config.ts'
 import { newField } from './config-form.ts'
 import { editorRequest } from './editor-api.ts'
 import ConfigFieldEditor from './ConfigFieldEditor.vue'
-
-const props = defineProps<{ initialId?: string | undefined }>()
+import ConfigReferenceSet from './ConfigReferenceSet.vue'
+import { inOutlineOrder } from './workbench-model.ts'
+const props = defineProps<{ initialId?: string | undefined; actorOrder?: string[] }>()
 const emit = defineEmits<{ frames: []; jump: [target: 'actor-tree', id?: string] }>()
 type Book = Awaited<ReturnType<typeof reflectionBook>>
 const names = {
@@ -28,6 +29,7 @@ const book = shallowRef<Book>()
 // Keep nested edits reactive without recursively expanding the JSON type of a status target.
 const draft: Ref<ReflectionDraft> = ref({ triggers: [] })
 const index = ref(0)
+const actorsInOrder = computed(() => inOutlineOrder(book.value?.actors ?? [], props.actorOrder))
 const actor = computed(() => book.value?.actors.find(a => a.id === props.initialId))
 function audience(r: TriggerDraft) {
   if (!Array.isArray(r.actors)) return r.actors === 'present' ? '在场角色' : '目击角色'
@@ -133,10 +135,18 @@ onMounted(() => run(read))
         <li>回看世界帧，分别检查「已学会自动习惯」和「习惯已执行」。可从实测生成用例，加入这两条断言再回放。</li>
       </ol>
       <p>要预先安排醒来后优先尝试的动作，请使用行为树。强流程活动的阶段与结算在活动画布配置。</p>
-      <button :disabled="busy" @click="emit('jump', 'actor-tree', actor?.id)">配置角色行为树</button>
+      <button
+        :disabled="busy"
+        data-help="预先安排醒来后优先尝试的动作，与反思后学习的习惯分开配置。"
+        @click="emit('jump', 'actor-tree', actor?.id)"
+      >
+        配置角色行为树
+      </button>
     </details>
     <p v-if="error" role="alert">{{ error }}</p>
-    <p v-if="notice && !dirty" role="status">{{ notice }}</p>
+    <p v-else class="save-state" role="status">
+      {{ dirty ? '当前反思配置有未保存修改' : notice || '先配置触发和对象，再在新录制中开启反思。' }}
+    </p>
     <p v-if="book?.warning">{{ book.warning }}</p>
     <p v-if="book?.unlisted" role="alert">发现未登记的 cognition-reflection.json，请先核对源清单。</p>
     <fieldset v-if="book" :disabled="busy || book.unlisted">
@@ -159,9 +169,14 @@ onMounted(() => run(read))
         当前角色为{{ actor.name }} · {{ actor.id }}。新增触发器会预选此角色，已有的目击和在场规则仍可能适用。
       </p>
       <div>
-        <label v-if="draft.triggers.length"
+        <label v-if="draft.triggers.length" class="trigger-picker"
           >反思触发器
-          <select v-model.number="index" aria-label="反思触发器">
+          <select
+            v-model.number="index"
+            aria-label="反思触发器"
+            :title="row ? audience(row) : undefined"
+            data-help="选择允许角色从经历中学习的时机，触发反思不会直接执行习惯。"
+          >
             <option v-if="index === -1" disabled :value="-1">选择已有触发器</option>
             <option v-for="(r, i) in draft.triggers" :key="i" :value="i">
               {{ i + 1 }} · {{ names[r.kind] }} {{ r.key }} · {{ audience(r) }}
@@ -265,16 +280,24 @@ onMounted(() => run(read))
             <option value="list">指定 NPC 名单</option>
           </select>
         </label>
-        <div v-if="Array.isArray(row.actors)">
-          <label v-for="a in book.actors" :key="a.id">
-            <input type="checkbox" v-model="row.actors" :value="a.id" />{{ a.name }} · {{ a.id }}
-          </label>
-        </div>
+        <ConfigReferenceSet
+          v-if="Array.isArray(row.actors)"
+          :key="index"
+          label="指定 NPC 名单"
+          :choices="actorsInOrder"
+          :values="row.actors"
+          :min="1"
+          @change="ids => (row!.actors = ids)"
+        />
       </template>
       <div>
         <button :disabled="!dirty" @click="run(save)">保存反思配置</button>
         <button v-if="dirty" @click="run(read)">放弃修改并重新载入</button>
-        <button v-if="draft.triggers.length" @click="emit('frames')">
+        <button
+          v-if="draft.triggers.length"
+          data-help="在新录制里授权反思，分别检查习惯学习和执行结果。"
+          @click="emit('frames')"
+        >
           {{ dirty ? '保存并打开世界帧调试器' : '打开世界帧调试器' }}
         </button>
       </div>
@@ -320,7 +343,22 @@ button {
   padding: 0.4rem;
   max-width: 100%;
 }
+.trigger-picker {
+  min-width: 0;
+  max-width: 100%;
+}
+.trigger-picker select {
+  flex: 1;
+  min-width: min(14rem, 100%);
+  width: min(18rem, 100%);
+  max-width: 100%;
+}
+.reflection .save-state {
+  margin: 0;
+  min-height: 1.55em;
+  color: var(--work-muted);
+}
 [role='alert'] {
-  color: #93372b;
+  color: #ffab9a;
 }
 </style>

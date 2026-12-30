@@ -1110,16 +1110,16 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    const tools=node('activity-manage');tools.replaceChildren();
    for(const option of manage){const button=document.createElement('button');button.type='button';button.textContent=option.label;button.onclick=()=>send('perform',{optionId:option.id});tools.append(button)}
  }
- node('activity-heading').onclick=()=>{const open=node('activity-heading').getAttribute('aria-expanded')!=='true';node('activity-heading').setAttribute('aria-expanded',String(open));node('activity-body').hidden=!open;if(!open){node('activity-card').style.height='';node('activity-card').style.maxHeight=''}};
- // Grabbing the resize grip lets the card grow down to the dialogue area, never under it, so the grip stays reachable.
- node('activity-card').addEventListener('pointerdown',event=>{
-   const card=node('activity-card'),box=card.getBoundingClientRect();
-   if(event.clientX<box.right-20||event.clientY<box.bottom-20)return;
-   card.style.height=box.height+'px';card.style.maxHeight=Math.max(box.height,activityRoom())+'px';
+ node('activity-heading').onclick=()=>{const open=node('activity-heading').getAttribute('aria-expanded')!=='true';node('activity-heading').setAttribute('aria-expanded',String(open));node('activity-body').hidden=!open;if(!open)node('activity-card').style.height=''};
+ // The card starts after the header. Keep both its scroll area and its resize grip above the action bar.
+ const activityHeader=document.querySelector('.world-header'),activityBar=document.querySelector('.stage-action-bar');
+ const activityLayout=new ResizeObserver(()=>{
+   if(inChat())return;
+   const controls=activityBar.getBoundingClientRect().top||document.querySelector('.stage-bottom').getBoundingClientRect().top;
+   const room=controls-activityHeader.getBoundingClientRect().bottom-12;
+   node('activity-card').style.setProperty('--activity-room',Math.max(96,room)+'px');
  });
- function activityRoom(){return document.querySelector('.stage-bottom').getBoundingClientRect().top-node('activity-card').getBoundingClientRect().top-12}
- // When the dialogue area grows (the composer opens), a resized card shrinks back above it.
- new ResizeObserver(()=>{const card=node('activity-card');if(!card.style.maxHeight||card.hidden)return;const room=Math.max(96,activityRoom());card.style.maxHeight=room+'px';if(parseFloat(card.style.height)>room)card.style.height=room+'px'}).observe(document.querySelector('.stage-bottom'));
+ for(const element of [activityHeader,activityBar,document.querySelector('.stage-bottom'),document.querySelector('main')])activityLayout.observe(element);
  function renderHostNotice(){
    const notice=node('host-notice'),view=latest;
    let text='',receiptId='';

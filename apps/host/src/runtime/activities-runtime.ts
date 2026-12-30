@@ -363,10 +363,15 @@ export class ActivitiesRuntime {
       state: structuredClone(entry.state(events)) ?? null,
     }))
   }
+  /**
+   * Menus lend a world to check the fixed party. Even a stale loan must be refreshed for that check.
+   * A bare request lookup needs identity and quick controls only. Starting always validates the current scene.
+   */
   view(actorId: string, world?: ActivityWorld) {
     const entry = this.#selected()
     return entry?.view(actorId, {
       state: structuredClone(this.#selection!.states.get(entry.key)),
+      checkFixedParty: world !== undefined,
       ...(world && world.headSeq === this.#snapshot?.headSeq ? { world } : {}),
     })
   }
@@ -385,6 +390,7 @@ export class ActivitiesRuntime {
         // Hooks may touch what they are given; the cached prefix stays untouched.
         state: structuredClone(states.get(entry.key)),
         foreground,
+        checkFixedParty: sharedWorld !== undefined,
         readWorld: () => (world ??= readActivityWorld(this.worldPath, this.address)),
       }),
       ...(states.get(entry.key)?.participants.includes(actorId) && waitingForLiveChild(states.get(entry.key)!, states)
@@ -537,6 +543,11 @@ export class ActivitiesRuntime {
       }
       try {
         const candidate = entry.autoStartCandidate(world)
+        // Eligibility gates must not change the author's condition count or take part in the tie-break.
+        if (candidate?.met && entry.fixedPartyAbsent(world)) {
+          evaluations.push({ ...item, checks: [...candidate.checks, { label: '固定参与者同场', met: false }] })
+          continue
+        }
         if (candidate) evaluations.push({ ...item, checks: candidate.checks })
         else {
           const state = entry.state(world.events)

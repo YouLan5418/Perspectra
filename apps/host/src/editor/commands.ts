@@ -103,7 +103,8 @@ async function dispatchEditorCommand(
     case 'tests-delete':
       return deleteTest(root, body)
     case 'tests-run':
-      return runTests(root, body.ids, signal)
+      // Private workbench response only. The CLI passes just the selected ids.
+      return runTests(root, body.ids, signal, body.includeRevisions === true)
     case 'tests-export':
       return exportTests(root, destination)
     case 'tables':

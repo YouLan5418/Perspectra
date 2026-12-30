@@ -63,7 +63,8 @@ export const flowAudiences = { self: '仅自己', participants: '活动参与者
 export const nodeDefinitions = {
   stage: {
     title: '阶段',
-    description: '等待玩家选择，按选项连接后续节点。',
+    description:
+      '在「出口与连线」选择每个选项的去向。结算可用「提交」写入变量，再连到下一阶段或结束。绑定操作只可追加活动局部赋值。',
     contexts: activity,
     fields: ['description', 'freeTalk', 'ports'],
     outputs: [],

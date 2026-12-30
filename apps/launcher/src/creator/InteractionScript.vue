@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { editorRequest } from './editor-api.ts'
 import type { interactionScript } from '../../../host/src/editor/interaction-script.ts'
 
 import { scriptConfigFields } from './interaction-config.ts'
 import { useExplicitSave } from './use-explicit-save.ts'
 import ManagedInteractions from './ManagedInteractions.vue'
+import OperationGrants from './OperationGrants.vue'
 import type { interactionsDraft } from '../../../host/src/editor/interaction-script.ts'
 import type { EditorProject } from '../../../host/src/editor/project.ts'
 defineProps<{ initialId?: string | undefined; initialField?: string | undefined }>()
@@ -18,6 +19,23 @@ function useDraft(data: Document) {
   managed.value = data
   baseline.value = JSON.stringify(data.draft)
   conflict.value = false
+}
+const grantId = ref<string>()
+const grants = ref<InstanceType<typeof OperationGrants>>()
+const grid = ref<InstanceType<typeof ManagedInteractions>>()
+const grantPanel = ref<HTMLElement>()
+async function editGrants(id: string) {
+  await work(async () => {
+    await save()
+    grantId.value = id
+  })
+  await nextTick()
+  grantPanel.value?.focus()
+}
+async function closeGrants() {
+  grantId.value = undefined
+  await nextTick()
+  grid.value?.focusGrantButton()
 }
 const modified = computed(() => !!managed.value && baseline.value !== JSON.stringify(managed.value.draft))
 type Book = ReturnType<typeof interactionScript>
@@ -179,10 +197,14 @@ async function play() {
 const { pending: saving, submit: saveNow } = useExplicitSave(() => save(true))
 onMounted(() => work(reload))
 defineExpose({
-  dirty: computed(() => !!(dirty.value || modified.value)),
+  dirty: computed(() => !!(dirty.value || modified.value || grants.value?.dirty)),
   async flush() {
     if (saving.value) return saving.value
     if (busy.value) throw Error('日常交互正在处理')
+    if (grantId.value !== undefined) {
+      if (!grants.value) throw Error('角色授权尚未载入')
+      return grants.value.flush()
+    }
     if (!book.value && !managed.value) return
     busy.value = true
     try {
@@ -195,7 +217,21 @@ defineExpose({
 </script>
 <template>
   <section v-if="managed && project" class="managed-view" :inert="busy && !saving" :aria-busy="busy">
-    <div class="strip" :inert="busy">
+    <section
+      v-if="grantId !== undefined"
+      ref="grantPanel"
+      tabindex="-1"
+      aria-label="日常交互执行者"
+      class="grant-panel"
+    >
+      <OperationGrants
+        ref="grants"
+        :operation="grantId"
+        @back="closeGrants"
+        @saved="emit('status', '角色操作授权已保存', false)"
+      />
+    </section>
+    <div v-show="grantId === undefined" class="strip" :inert="busy">
       <small>{{ busy ? '正在处理…' : conflict ? '草稿冲突' : modified ? '未保存' : '表格托管' }}</small>
       <button class="primary" :disabled="conflict" @click="work(saveNow)">保存并预检</button>
       <button :disabled="conflict" @click="work(play)">预览日常交互</button>
@@ -204,6 +240,11 @@ defineExpose({
       <button :disabled="conflict" @click="work(eject)">转为手写源码</button>
     </div>
     <ManagedInteractions
+      v-show="grantId === undefined"
+      ref="grid"
+      :modified="modified"
+      :locked="conflict"
+      @grants="editGrants"
       :draft="managed.draft"
       :saving="busy"
       :project="project"
@@ -335,6 +376,16 @@ defineExpose({
   height: 100%;
   display: flex;
   flex-direction: column;
+}
+.grant-panel {
+  overflow: auto;
+  overflow-wrap: anywhere;
+  min-height: 0;
+  padding: 1.5rem clamp(0.75rem, 4vw, 3rem);
+}
+.grant-panel :deep(.grants) {
+  max-width: 60rem;
+  margin: auto;
 }
 .interactions {
   max-width: 1200px;

@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { setImmediate as yieldToRequests } from 'node:timers/promises'
 import { WorldPackContractError } from '@perspectra/world-pack'
+import { exportDigest } from '../simulation/acceptance-identity.ts'
 import { summarizeCase, type AcceptanceCase } from '../simulation/acceptance.ts'
 import { snapshot } from './test-files.ts'
 export { saveTest, deleteTest } from './test-files.ts'
@@ -157,10 +158,14 @@ interface Diagnostic {
   code?: string
   suggestion?: string
 }
-export async function runTests(source: string, ids?: unknown, signal?: AbortSignal) {
+export async function runTests(source: string, ids?: unknown, signal?: AbortSignal, includeRevisions = false) {
   const started = performance.now()
   const root = realpathSync(source)
   const selected = snapshot(root, ids)
+  // Capture references to exactly what is run. A second read of either the
+  // working tree or the case list can already belong to another save.
+  const revisions = includeRevisions ? selected.map(({ id, mode, base }) => ({ id, mode, base })) : undefined
+  let publication: string | undefined
   const cases: TestCase[] = selected.map(row => ({
     id: row.id,
     title: row.mode === 'incompatible' ? row.id : row.scenario.title,
@@ -179,6 +184,7 @@ export async function runTests(source: string, ids?: unknown, signal?: AbortSign
     if (!signal?.aborted) {
       try {
         notice = await buildPublication(root, dir)
+        if (includeRevisions) publication = await exportDigest(dir)
         built = true
       } catch (error) {
         if (error instanceof WorldPackContractError) diagnostics.push(...error.diagnostics)
@@ -247,5 +253,15 @@ export async function runTests(source: string, ids?: unknown, signal?: AbortSign
   }
   const summary = { passed: 0, failed: 0, insufficient: 0, 'not-run': 0, cancelled: 0 }
   for (const row of cases) summary[row.status]++
-  return { built, notice, diagnostics, cases, summary, durationMs: Math.round(performance.now() - started) }
+  return {
+    built,
+    notice,
+    diagnostics,
+    cases,
+    summary,
+    durationMs: Math.round(performance.now() - started),
+    ...(revisions
+      ? { verifiedAgainst: { files: revisions, ...(publication ? { exportDigest: publication } : {}) } }
+      : {}),
+  }
 }

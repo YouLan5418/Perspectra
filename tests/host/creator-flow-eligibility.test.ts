@@ -167,6 +167,104 @@ it('keeps legacy nomination conditions as a manual gate when canStart is omitted
   }
 }, 30000)
 
+it('defers a fixed party without fault or notice until the player meets them, preserving the once-only start', async () => {
+  const sim = await open({
+    ...newFlow(key),
+    npcIds: [away],
+    canStart: { kind: 'always' },
+    autoStart: { condition: { kind: 'always' }, once: true, notice, sceneNotice },
+  })
+  try {
+    for (const step of [{ move: back }, { wait: true }] as const) {
+      await run(sim, [
+        {
+          ...step,
+          expect: {
+            notStarted: key,
+            doesNotKnow: {
+              [player]: [notice, sceneNotice],
+              [away]: [notice, sceneNotice],
+              [witness]: [notice, sceneNotice],
+            },
+          },
+        },
+      ])
+      const state = await sim.state()
+      expect(state.error, state.notice).toBe(false)
+      expect(state.debug.execution).not.toEqual(expect.objectContaining({ status: 'failed' }))
+      expect(state.activities?.find(a => a.activityKey === key)?.manualStart).toBe(false)
+      expect(sim.conditionsNow().find(a => a.activityKey === key)?.checks).toContainEqual({
+        label: '固定参与者同场',
+        met: false,
+      })
+      expect(sim.events().some(event => event.eventType === 'activity.updated')).toBe(false)
+    }
+    await run(sim, [
+      {
+        move: front,
+        expect: {
+          started: key,
+          knows: { [player]: notice, [away]: sceneNotice },
+          doesNotKnow: { [witness]: [notice, sceneNotice] },
+        },
+      },
+      end,
+      { move: back, expect: { notStarted: key } },
+      { move: front, expect: { notStarted: key } },
+    ])
+    const resumed = (await sim.state()).activities?.find(a => a.activityKey === key)
+    expect(resumed).toBeDefined()
+    expect(resumed?.manualStart).not.toBe(false)
+    await run(sim, [{ activity: key, operation: 'start', expect: { started: key } }, end])
+  } finally {
+    await sim.close()
+  }
+}, 30000)
+
+it('does not let an absent fixed party outrank a legal automatic start', async () => {
+  const fallback = 'chime'
+  saveGraph(root, null, {
+    ...newFlow(fallback),
+    npcIds: [witness],
+    autoStart: { condition: entrance, once: false },
+  })
+  const sim = await open({
+    ...newFlow(key),
+    npcIds: [away],
+    autoStart: { condition: entrance, once: true, notice, sceneNotice },
+  })
+  try {
+    await run(sim, [
+      {
+        move: back,
+        expect: { notStarted: key, started: fallback, doesNotKnow: { [player]: notice, [witness]: sceneNotice } },
+      },
+    ])
+    expect((await sim.state()).error).toBe(false)
+  } finally {
+    await sim.close()
+  }
+}, 30000)
+
+it('hides an unavailable fixed-party manual start even without a scripted gate', async () => {
+  const sim = await open({ ...newFlow(key), npcIds: [away] })
+  try {
+    const offer = async () => (await sim.state()).activities?.find(a => a.activityKey === key)
+    expect(await offer()).toBeDefined()
+    expect((await offer())?.manualStart).not.toBe(false)
+    await run(sim, [{ move: back, expect: { notStarted: key } }])
+    expect((await offer())?.manualStart).toBe(false)
+    const attempt = await sim.step({
+      kind: 'activity',
+      request: { activityKey: key, operation: 'start', activityId: null, revision: 0, parameters: {} },
+    })
+    expect(attempt.error).toContain('同一场景')
+    expect(sim.events().some(e => e.eventType === 'activity.updated')).toBe(false)
+  } finally {
+    await sim.close()
+  }
+}, 30000)
+
 it('tracks distinct canStart references and rejects unknown targets', () => {
   const project = readProject(root)
   expect(activityReferences(project, [flow()])).toContainEqual(

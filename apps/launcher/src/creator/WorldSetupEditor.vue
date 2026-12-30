@@ -11,6 +11,7 @@ type Book = ReturnType<typeof worldSetup>
 const props = defineProps<{
   initialCharacter?: string | undefined
   initialKind?: string | undefined
+  initialGoals?: boolean
   scopedActor?: boolean
 }>()
 const emit = defineEmits<{ opening: [] }>()
@@ -78,6 +79,8 @@ async function switchTo(kind: SetupKind, actor: string, event?: Event) {
   })
 }
 defineExpose({
+  setupKind: computed(() => book.value?.kind),
+  currentCharacter: character,
   dirty,
   async flush() {
     if (busy.value) throw new Error('请等开局设置操作完成')
@@ -92,6 +95,9 @@ onMounted(() => run(() => read(kinds.find(k => k === props.initialKind) ?? 'worl
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="notice" role="status">{{ notice }}</p>
     <fieldset v-if="book" :disabled="busy">
+      <legend v-if="scopedActor">
+        {{ book.records.characters.find(c => c.id === character)?.name ?? character }} · {{ formNames[book.kind] }}
+      </legend>
       <div class="choices">
         <button
           v-for="k in scopedActor ? actorKinds : kinds"
@@ -177,6 +183,7 @@ onMounted(() => run(() => read(kinds.find(k => k === props.initialKind) ?? 'worl
       <ModeConfigFields
         v-else
         :key="book.kind + '|' + character"
+        :initial-path="initialGoals && book.kind === 'cognition' ? ['goals'] : undefined"
         :mode="book.kind"
         :schema="book.schema"
         :config="draft"

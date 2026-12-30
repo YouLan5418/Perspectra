@@ -9,6 +9,7 @@ import { useExplicitSave } from './use-explicit-save.ts'
 import { editorRequest } from './editor-api.ts'
 import ScalarField from './ScalarField.vue'
 import KnowledgeConditions from './KnowledgeConditions.vue'
+import ConfigReferenceSet from './ConfigReferenceSet.vue'
 import {
   knowledgeField,
   knowledgeTermError,
@@ -18,7 +19,8 @@ import {
 } from '@perspectra/world-pack/editor-knowledge'
 import type { knowledgeFields } from '../../../host/src/editor/knowledge-fields.ts'
 
-const props = defineProps<{ initialId: string | undefined }>()
+import { inOutlineOrder } from './workbench-model.ts'
+const props = defineProps<{ initialId: string | undefined; actorOrder?: string[] }>()
 const emit = defineEmits<{ frames: [file?: string]; changed: []; reader: [id: string] }>()
 type Book = ReturnType<typeof knowledgeBook>
 type Saved = Pick<Book, 'rows' | 'maximumCharacters'>
@@ -51,6 +53,7 @@ const line = ref(''),
 const report = ref<Awaited<ReturnType<typeof playKnowledge>>>()
 const expectations = ref<Array<Array<boolean | null>>>([])
 const files = ref<string[]>([])
+const savingTrial = ref<number>()
 let settings: CaseV1['determinism'] | undefined
 const trialLabel = (index: number) => (report.value?.variable ? (index === 0 ? 'A' : 'B') : '默认')
 const conflict = ref<{ field: string; current: KnowledgeRow | number | null; proposed: KnowledgeRow | number }>()
@@ -64,7 +67,7 @@ const title = (r: KnowledgeRow) =>
 const variables = computed(
   () => book.value?.candidates.variables.filter(v => !v.editable || catalog.value?.managedKeys.includes(v.key)) ?? [],
 )
-const readers = computed(() => book.value?.candidates.readers ?? [])
+const readers = computed(() => inOutlineOrder(book.value?.candidates.readers ?? [], props.actorOrder))
 const focusedReader = computed(() => readers.value.find(r => r.id === readerFilter.value))
 const condition = computed(() => variables.value.find(v => mode.value === 'var:' + v.key))
 const trialVar = computed(() => variables.value.find(v => v.key === trialKey.value))
@@ -182,8 +185,9 @@ async function refresh(id?: string) {
     pick(rows.value.find(r => r.characterIds.includes(id)) ?? rows.value[0])
   } else pick(id ? book.value.rows.find(r => r.documentId === id) : rows.value[0])
 }
-async function run(fn: () => Promise<void>) {
+async function run(fn: () => Promise<void>, trial?: number) {
   if (busy.value) return
+  savingTrial.value = trial
   busy.value = true
   error.value = ''
   notice.value = ''
@@ -447,7 +451,14 @@ onMounted(() => void run(() => refresh(props.initialId)))
     <p v-if="error" role="alert">{{ error }}</p>
     <div class="actions">
       <small>先选读者，再按每人已知的状态设置投放条件。常驻条目也要满足条件。可对比两个开局的实际收件。</small>
-      <button v-if="row?.delivery" :disabled="locked" @click="jump(conditionField)">投放条件</button>
+      <button
+        v-if="row?.delivery"
+        :disabled="locked"
+        data-help="跳到本条知识的投放条件。只有指定读者满足条件时才有机会收到。"
+        @click="jump(conditionField)"
+      >
+        投放条件
+      </button>
       <button v-if="row && !role" :disabled="locked" @click="jump(trialLine)">对照试玩</button>
     </div>
     <p role="status" class="status-line">{{ busy ? '正在处理…' : notice }}</p>
@@ -513,11 +524,19 @@ onMounted(() => void run(() => refresh(props.initialId)))
             </select></label
           >
         </div>
-        <label v-if="row.audience === 'character_private'"
-          >指定读者 · 至少一人<select id="knowledge-selected" multiple v-model="row.characterIds">
-            <option v-for="r in readers" :key="r.id" :value="r.id">{{ r.name }} · {{ r.id }}</option>
-          </select></label
-        >
+        <template v-if="row.audience === 'character_private'">
+          <p>指定读者 · 至少一人</p>
+          <ConfigReferenceSet
+            id="knowledge-selected"
+            :key="row.documentId"
+            tabindex="-1"
+            label="指定读者"
+            :choices="readers"
+            :values="row.characterIds"
+            :min="1"
+            @change="ids => (row!.characterIds = ids)"
+          />
+        </template>
         <p v-if="row.usage === 'memory_seed'">新开局时，正文会成为指定角色的直接观察。它不参与世界书投放。</p>
         <p v-else-if="role">正文随世界包导出，不投放给角色。持有包文件的人仍可阅读，请勿写入机密。</p>
         <label
@@ -554,6 +573,8 @@ onMounted(() => void run(() => refresh(props.initialId)))
             >投放条件 · 选填<select
               ref="conditionField"
               id="knowledge-condition"
+              data-help="逐名读者检查条件。要核实线索是否投递，查看对应阶段该角色的实际请求。"
+              data-help-label="投放条件"
               :value="mode"
               @change="setMode(($event.target as HTMLSelectElement).value)"
             >
@@ -691,19 +712,42 @@ onMounted(() => void run(() => refresh(props.initialId)))
                 </tr>
                 <tr>
                   <td colspan="4">
-                    <button v-if="files[i]" @click="emit('frames', files[i])">
-                      在世界帧中打开 {{ trialLabel(i) }}
-                    </button>
-                    <button
-                      v-else
-                      class="primary"
-                      :disabled="!row.delivery || !expectations[i]?.some(v => typeof v === 'boolean')"
-                      @click="run(() => saveTrial(i))"
-                    >
-                      保存开局 {{ trialLabel(i) }} 为标准用例
-                    </button>
-                    <small v-if="files[i]">已新建 {{ files[i] }} · 请回放验证</small
-                    ><small v-else-if="!row.delivery">此文档未投放。</small>
+                    <div class="trial-save">
+                      <button
+                        v-if="files[i]"
+                        data-help="查看刚保存的标准用例，用正式回放核对每个角色的投递。"
+                        @click="emit('frames', files[i])"
+                      >
+                        在世界帧中打开 {{ trialLabel(i) }}
+                      </button>
+                      <button
+                        v-else
+                        class="primary"
+                        :disabled="!row.delivery || !expectations[i]?.some(v => typeof v === 'boolean')"
+                        :data-help="
+                          busy
+                            ? '请等待当前操作完成，不会自动排队。'
+                            : '把起点和已核对的角色请求存为独立标准用例。保存后可在世界帧中回放。'
+                        "
+                        @click="run(() => saveTrial(i), i)"
+                      >
+                        保存开局 {{ trialLabel(i) }} 为标准用例
+                      </button>
+                      <small aria-live="polite">
+                        <template v-if="files[i]">已新建 {{ files[i] }} · 请回放验证</template>
+                        <template v-else-if="savingTrial === i && busy"
+                          >正在保存开局 {{ trialLabel(i) }}，请稍候。</template
+                        >
+                        <template v-else-if="busy && savingTrial !== undefined"
+                          >正在保存开局 {{ trialLabel(savingTrial) }}，完成后可保存 {{ trialLabel(i) }}。</template
+                        >
+                        <template v-else-if="savingTrial === i && error">{{ error }}</template>
+                        <template v-else-if="!row.delivery">此文档未投放。</template>
+                        <template v-else-if="!expectations[i]?.some(v => typeof v === 'boolean')"
+                          >没有可核对的角色请求。</template
+                        >
+                      </small>
+                    </div>
                   </td>
                 </tr>
               </tbody>
@@ -859,6 +903,16 @@ onMounted(() => void run(() => refresh(props.initialId)))
 .knowledge th {
   border-bottom: 1px solid #cad3cc;
   padding: 6px;
+}
+.trial-save {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+.trial-save small {
+  flex: 1 1 14rem;
+  min-height: 1.5em;
 }
 .knowledge caption {
   text-align: left;

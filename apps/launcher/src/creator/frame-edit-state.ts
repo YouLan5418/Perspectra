@@ -1,7 +1,7 @@
 import { computed, inject, onScopeDispose, provide, shallowReactive, watch, type InjectionKey, type Ref } from 'vue'
 import type { CaseProposalCall } from '@perspectra/sdk/debug'
 
-type Edit = { owner?: symbol; kind: 'raw' | 'reply'; message: string; focus: () => void }
+type Edit = { owner?: symbol; kind: 'raw' | 'reply' | 'live'; message: string; focus: () => void }
 
 /** Only uncommitted subforms register here. Their text stays in the owning component. */
 export function frameEdits() {
@@ -31,12 +31,12 @@ function editor() {
 export function useFramePending() {
   return editor().pending
 }
-const replyScope: InjectionKey<symbol | null> = Symbol('frame-reply')
-/** Raw argument editors belong to their enclosing reply. Until it is applied
+const inputScope: InjectionKey<symbol | null> = Symbol('frame-input')
+/** Raw argument editors belong to their enclosing input. Until it is applied
  * or restored, other input changes could unmount it and discard the draft. */
-export function provideReplyScope() {
+export function provideInputScope() {
   const owner = Symbol()
-  provide(replyScope, owner)
+  provide(inputScope, owner)
   const pending = useFramePending()
   return { owner, blocked: computed(() => !!pending.value && pending.value.owner !== owner) }
 }
@@ -45,7 +45,7 @@ export function trackFrameEdit(
   kind: Edit['kind'],
   message: string,
   anchor: Ref<HTMLElement | undefined>,
-  owner: symbol | null = inject(replyScope, null),
+  owner: symbol | null = inject(inputScope, null),
 ) {
   const store = editor(),
     id = Symbol()

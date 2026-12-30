@@ -72,7 +72,7 @@ main{height:100dvh;min-height:360px;overflow:hidden;position:relative;isolation:
 
 /* —— 常驻：地点、世界名、钉住的状态；右上角三个抽屉入口 —— */
 .world-header{
-  position:absolute;top:0;left:0;right:0;z-index:3;
+  position:relative;z-index:3;
   display:flex;align-items:flex-start;justify-content:space-between;gap:18px;padding:24px var(--space-page);
 }
 .scene-heading{display:flex;gap:12px}
@@ -371,16 +371,16 @@ main:has(.panel:not(.action-panel):not(.status-panel):not([hidden])) .stage-bott
 .inventory-actions .action-form{margin-bottom:8px}
 .inventory-actions .hint{margin:8px 0 0}
 
-/* —— 进行中的活动：舞台左侧的卡片，可折叠；右下角可拖动调整大小 —— */
+/* 保留 top:auto，让卡片跟随页眉的实际高度，给地点、状态和换行后的工具栏留空间。 */
 .activity-card{
-  position:absolute;z-index:4;top:120px;left:28px;width:300px;max-height:max(150px,calc(100% - 460px));overflow:auto;padding:14px 16px;
+  position:absolute;z-index:4;left:28px;width:300px;max-height:var(--activity-room,max(150px,calc(100% - 460px)));overflow:auto;padding:14px 16px;
   background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--radius-lg);box-shadow:var(--shadow);
   resize:both;min-width:240px;min-height:96px;max-width:calc(100% - 56px);
 }
-.activity-heading{display:grid;grid-template-columns:minmax(10em,1fr) minmax(0,auto);gap:2px 8px;width:100%;padding:0;border:0;background:transparent!important;text-align:left}
+.activity-heading{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:4px 8px;width:100%;padding:0;border:0;background:transparent!important;text-align:left}
 .activity-heading small{font-size:11px;letter-spacing:.1em;color:var(--faint)}
-.activity-heading strong{grid-column:1;font:600 16px/1.4 var(--font-story);overflow-wrap:anywhere}
-.activity-heading span{grid-column:2;grid-row:1/3;align-self:center;font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.activity-heading strong{font:600 16px/1.4 var(--font-story);overflow-wrap:anywhere}
+.activity-heading span{grid-column:1/-1;font-size:12px;color:var(--muted);overflow-wrap:anywhere}
 #activity-body{margin-top:10px;display:flex;flex-direction:column;gap:10px}
 #activity-objective{font:14px/1.7 var(--font-story);color:var(--muted)}
 #activity-rules{font:13px/1.6 var(--font-story);color:var(--muted)}
@@ -447,7 +447,7 @@ main:has(.panel:not(.action-panel):not(.status-panel):not([hidden])) .stage-bott
 @media(min-width:641px) and (max-width:1000px){:root{--drawer-width:340px}.world-header{gap:10px;padding:18px}.stage-tools{gap:2px;flex-wrap:wrap;justify-content:flex-end;max-width:360px}.panel{top:100px}main:has(.panel:not(.action-panel):not(.status-panel):not([hidden])) .stage-bottom{width:calc(100% - var(--drawer-width) - 48px)}}
 @media(max-width:640px){
   main{min-height:360px}
-  .activity-card{top:188px;left:12px;right:12px;width:auto!important;min-width:0;max-width:none;max-height:27dvh;resize:vertical}
+  .activity-card{left:12px;right:12px;width:auto!important;min-width:0;max-width:none;max-height:var(--activity-room,27dvh);resize:vertical}
   .world-header{padding:16px 16px 10px;flex-direction:column;gap:12px}
   h2{font-size:18px}h1{font-size:11px;max-width:170px}
   .scene-heading{max-width:100%}.scene-heading>div{min-width:0}

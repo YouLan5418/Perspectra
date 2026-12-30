@@ -65,6 +65,12 @@ function start(id: string, port: string) {
 function target(id: string) {
   return { x: at(id).x, y: at(id).y + 17 }
 }
+const wires = computed(() =>
+  props.graph.edges.map(e => ({
+    ...e,
+    path: curve(start(e.fromNode, e.fromPort), target(e.toNode), bounds.value),
+  })),
+)
 function place(id: string, p: Point) {
   props.graph.layout ??= []
   const rows = props.graph.layout
@@ -164,6 +170,15 @@ function available(id: string, port: string) {
     preview.value.currentChecks.some(c => c.id === port && c.available)
   )
 }
+function locate(event: Event) {
+  const picker = event.target as HTMLSelectElement
+  if (picker.value) focus(picker.value, 'phase')
+  picker.value = ''
+}
+function inspectBinding(stage: string, port: string) {
+  focus(stage, 'phase')
+  void inspector.value?.focus(port, 'binding')
+}
 function focus(id: string, field: string) {
   const n = field.startsWith('condition')
     ? props.graph.nodes.find(n => n.kind === 'stage' && n.ports.some(p => p.id === id))
@@ -199,13 +214,24 @@ defineExpose({ focus, revealSelection, dragging: computed(() => !!moving.value |
         <button
           v-for="(node, kind) in nodeDefinitions"
           :key="kind"
-          :title="node.description"
+          :data-help="node.description"
           :disabled="kind === 'auto' && graph.nodes.filter(n => n.kind === 'auto').length >= 32"
           @click="add(kind)"
         >
           <Plus />{{ node.title }}
         </button>
-        <button @click="tidy"><Network />自动整理</button>
+        <button @click="tidy" data-help="重新排列节点并缩放至全图，保存时写入新布局。"><Network />自动整理</button>
+        <select
+          aria-label="定位活动节点"
+          class="locate-node"
+          data-help="居中显示并选中该节点，不改变布局。要看全图可点「适应视野」。"
+          @change="locate"
+        >
+          <option value="" disabled selected>定位活动节点…</option>
+          <option v-for="part in graph.nodes" :key="part.id" :value="part.id">
+            {{ part.title || nodeDefinitions[part.kind].title }} · {{ part.id }}
+          </option>
+        </select>
       </div>
       <div v-else class="strip">
         <b>{{ graph.title }}</b>
@@ -215,20 +241,17 @@ defineExpose({ focus, revealSelection, dragging: computed(() => !!moving.value |
       <CanvasViewport ref="viewport" :bounds="bounds">
         <svg class="wires">
           <g
-            v-for="e in graph.edges"
+            v-for="e in wires"
             :key="e.id"
             :class="{
               lit: available(e.fromNode, e.fromPort),
               dim: simulating && !available(e.fromNode, e.fromPort),
               picked: e.id === selectedEdge,
+              related: !simulating && (selected === e.fromNode || selected === e.toNode),
             }"
           >
-            <path :d="curve(start(e.fromNode, e.fromPort), target(e.toNode))" />
-            <path
-              class="hit"
-              :d="curve(start(e.fromNode, e.fromPort), target(e.toNode))"
-              @pointerdown.stop="inspectEdge(e.id)"
-            />
+            <path :d="e.path" />
+            <path class="hit" :d="e.path" @pointerdown.stop="inspectEdge(e.id)" />
           </g>
           <path v-if="wire" class="pending" :d="curve(start(wire.id, wire.port), wire.to)" />
         </svg>
@@ -309,6 +332,8 @@ defineExpose({ focus, revealSelection, dragging: computed(() => !!moving.value |
       :graph="graph"
       :project="project"
       @clear="choose()"
+      @binding="inspectBinding"
+      @locate="id => focus(id, 'phase')"
       :others="others"
       @open="emit('open', $event)"
       @script="emit('script', $event)"
@@ -317,6 +342,27 @@ defineExpose({ focus, revealSelection, dragging: computed(() => !!moving.value |
   </div>
 </template>
 <style scoped>
+@media (max-width: 700px) {
+  .canvas-layout .canvas-column {
+    min-height: 235px;
+  }
+}
+.wires g.related path:not(.hit),
+.wires g.picked path:not(.hit) {
+  stroke: var(--accent);
+  stroke-width: 2.5;
+  vector-effect: non-scaling-stroke;
+}
+.canvas-node.picked {
+  outline: 2px solid var(--accent);
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.locate-node {
+  max-width: min(15rem, 100%);
+  min-width: 0;
+  text-overflow: ellipsis;
+}
 .canvas-node button.port.relay {
   display: block;
   height: 30px;

@@ -5,6 +5,7 @@ import type { WorldVariable } from '@perspectra/world-pack/editor-fields'
 import type { InteractionsDraft } from '../../../host/src/editor/interaction-compiler.ts'
 import type { EditorProject } from '../../../host/src/editor/project.ts'
 import ManagedInteractions from './ManagedInteractions.vue'
+import ConditionBuilder from './ConditionBuilder.vue'
 
 const shared: WorldVariable = {
   key: 'fair',
@@ -156,9 +157,62 @@ it('将自己持有的状态同公共状态分开选取，条件与两组赋值�
   expect(d).toEqual(original)
   const ui = await render(d, 'interactions', 'choose-personal')
   expect(ui.split('执行效果')[1]).toContain('character.visit')
+  expect(ui).toContain('每次都写入这个固定数值，不会累加。')
   expect(ui.split('执行效果')[1]).not.toContain('world.fair')
   expect(d.interactions[0]!.effects[0]).toEqual({ kind: 'set-character-var', ref: 'visit', value: 0 })
   const blank = source()
   await render(blank, 'variables', 'new-personal')
   expect(blank.variables?.[0]).toMatchObject({ owner: 'character', initial: false, type: 'boolean' })
+})
+
+it('保存整份草稿时保留只读页签切换和等待提示，禁止新增及编辑', async () => {
+  const draft = source()
+  const html = await renderToString(
+    createSSRApp(ManagedInteractions, {
+      project: { locations: [], characters: [], items: [], rules: { variables: rules } },
+      draft,
+      saving: true,
+      modified: true,
+    }),
+  )
+  expect(html).toMatch(/<h3[^>]*>.*?逛摊.*?fair:visit.*?<\/h3>/s)
+  expect(html).toContain('请等待处理完成后再新增')
+  const tabs = html.split('class="strip"')[1]!.split('</div>')[0]!
+  expect(tabs).toContain('地点通行锁')
+  expect(tabs).toContain('日常交互')
+  expect(tabs.match(/<button/gu)).toHaveLength(3)
+  expect(tabs).not.toMatch(/disabled|inert/u)
+  expect(html).toMatch(/<div class="sheet"[^>]*\binert\b/u)
+  expect(html).toMatch(/<aside[^>]*class="studio-inspector"[^>]*\binert\b/u)
+  expect(html).toMatch(/<button[^>]+disabled[^>]*>\s*新增操作者个人状态/u)
+  expect(html).toMatch(/<button[^>]+disabled[^>]*>\s*新增日常交互/)
+  expect(draft).toEqual(source())
+})
+
+it('唯一匹配不改动草稿，筛选后的第一个控件仍是条件选择器，保留显式改用与追加', async () => {
+  const draft = source()
+  const app = createSSRApp(ManagedInteractions, {
+    project: {
+      locations: Array.from({ length: 6 }, (_, i) => ({ id: String(i), name: '地点' + i })),
+      characters: [],
+      items: [],
+      rules: { variables: rules },
+    },
+    draft,
+    modified: true,
+  })
+  app.mixin({
+    serverPrefetch() {
+      if (this.$.type !== ConditionBuilder) return
+      Reflect.get(this.$, 'setupState').query = '校庆开幕'
+    },
+  })
+  const html = await renderToString(app)
+  const form = html.split('aria-label="筛选条件"')[1]!.split('执行效果')[0]!
+  expect(form.match(/<(select|button|input)\b/)?.[1]).toBe('select')
+  expect(form).toContain('改用「世界')
+  expect(form).toContain('追加为第 2 项')
+  expect(form).toContain('条件等于')
+  expect(html).toContain('草稿未保存')
+  expect(draft).toEqual(source())
 })

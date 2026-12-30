@@ -988,7 +988,9 @@ onMounted(() => {
       <button :disabled="busy" @click="openPanel('library')">活动目录</button>
       <select
         v-if="current || project?.graphs.length"
+        class="activity-picker"
         aria-label="切换活动"
+        :title="current?.title"
         :disabled="busy"
         :value="current?.key"
         @change="selectGraph(($event.target as HTMLSelectElement).value)"
@@ -1002,7 +1004,7 @@ onMounted(() => {
       <template v-if="!rpgMap">
         <button v-if="graph" :disabled="busy" @click="newNode">新增节点</button>
         <button v-if="graph" :disabled="busy || !!localDraft" @click="upgradeGraph">升级为多阶段节点画布</button>
-        <button :disabled="busy" @click="emit('dock', 'refs')">
+        <button class="activity-references" :disabled="busy" @click="emit('dock', 'refs')">
           引用{{ references.some(r => !r.valid) ? ' · 有问题' : '' }}
         </button>
         <template v-if="flow && !simulating">
@@ -1421,6 +1423,13 @@ onMounted(() => {
   flex-direction: column;
   position: relative;
   height: 100%;
+}
+.strip > .activity-picker {
+  flex-basis: 190px;
+  min-width: 0;
+}
+.strip > .activity-references {
+  min-width: 7em;
 }
 .actions,
 .drawer-head,

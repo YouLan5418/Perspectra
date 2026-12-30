@@ -4,6 +4,8 @@ import { renderToString } from 'vue/server-renderer'
 import type { EditorProject } from '../../../host/src/editor/project.ts'
 import { newFlow, addPort, connect, routeOutput, type FlowNode } from './activity-flow-model.ts'
 import { provideOperations } from './operation-catalogue.ts'
+import type { ChoiceCondition } from '@perspectra/world-pack/editor-fields'
+import ConditionBuilder from './ConditionBuilder.vue'
 import FlowInspector from './FlowInspector.vue'
 const project: EditorProject = {
   packId: 'pack:coast' as EditorProject['packId'],
@@ -29,13 +31,13 @@ function opening() {
   addPort(graph, next)
   return { graph, stage, next }
 }
-async function render(graph: ReturnType<typeof newFlow>, node: FlowNode) {
+async function render(graph: ReturnType<typeof newFlow>, node: FlowNode, source = project) {
   const before = structuredClone(graph)
   const html = await renderToString(
     createSSRApp({
       setup() {
         provideOperations(() => false)
-        return () => h(FlowInspector, { graph, project, node, others: [], edge: undefined })
+        return () => h(FlowInspector, { graph, project: source, node, others: [], edge: undefined })
       },
     }),
   )
@@ -49,6 +51,7 @@ it('在输入处说明关闭发言的原因，显示本阶段与全局选项数�
   expect(html).toContain('开启本阶段自由发言')
   expect(html).toContain('本阶段 1 项')
   expect(html).toContain('全活动 2/16')
+  expect(html).toContain('选项条件')
   expect(html).toContain('添加条件')
   expect(html).toContain('满足任一项')
   expect(html).toContain('筛选条件')
@@ -90,6 +93,8 @@ it('按前序阶段提示提交节点的发言限制，保留已有发言；自�
   connect(graph, result.id, 'next', next.id)
   const html = await render(graph, result)
   expect(html).toContain('开启「开场」自由发言')
+  expect(html).toContain('添加赋值')
+  expect(html.indexOf('添加赋值')).toBeLessThan(html.indexOf('开启「开场」自由发言'))
   expect(html).toContain('今天送达。')
   expect(html).toContain('清空')
   expect(await render(graph, stage)).toContain('告知')
@@ -101,4 +106,110 @@ it('按前序阶段提示提交节点的发言限制，保留已有发言；自�
   expect(continued).toContain('自动步')
   expect(continued).toContain('清晨')
   expect(continued).not.toContain('开启「')
+})
+
+it('组合条件只追加明确选中的候选，空值或失效选择不会暗中加入独处限制', async () => {
+  const location = { kind: 'location' as const, ref: 'harbor0' }
+  const updates: ChoiceCondition[] = []
+  const app = createSSRApp(ConditionBuilder, {
+    project,
+    variables: [{ key: 'ready', kind: 'world', label: '已检票', type: 'boolean', initial: false }],
+    context: 'autoStart',
+    modelValue: location,
+    'onUpdate:modelValue': (value: ChoiceCondition) => updates.push(value),
+  })
+  app.mixin({
+    serverPrefetch() {
+      if (this.$parent) return
+      const state = Reflect.get(this.$, 'setupState')
+      for (const v of ['', 'always', 'world/missing', 'world/ready']) state.add(v)
+    },
+  })
+  const html = await renderToString(app)
+  expect(updates).toEqual([{ kind: 'all', conditions: [location, { kind: 'world', ref: 'ready', value: false }] }])
+  expect(html).toContain('选择要添加的条件')
+})
+
+it('仅在作者选择后添加赋值，连到绑定操作时在原值旁解释冲突，保留可恢复的草稿', async () => {
+  const { stage, graph } = opening()
+  graph.variables = [{ key: 'count', label: '检票数', scope: 'shared', type: 'number', initial: 0 }]
+  const result: FlowNode = {
+    id: 'count-entry',
+    title: '检票',
+    kind: 'effect',
+    description: '',
+    effects: [{ kind: 'world', ref: 'ready', value: true }],
+  }
+  graph.nodes.push(result)
+  const source = structuredClone(project)
+  source.rules.variables.push({
+    key: 'ready',
+    label: '已检票',
+    type: 'boolean',
+    initial: false,
+    editable: true,
+    readable: true,
+    writable: true,
+  })
+  const before = await render(graph, result, source)
+  expect(before).toContain('选择要写入的变量')
+  expect(before).toContain('本活动 · 检票数')
+  stage.ports[0]!.operation = { id: 'daily:look', version: 1, mode: 'bind' }
+  connect(graph, stage.id, stage.ports[0]!.id, result.id)
+  const bound = await render(graph, result, source)
+  expect(bound).toContain('绑定操作只能追加本活动变量')
+  expect(bound).toContain('返回选项「继续」')
+  expect(bound).toContain('daily:look@1')
+  expect(bound).toContain('绑定并追加结算')
+  const ruling: FlowNode = {
+    kind: 'ruling',
+    id: 'cost',
+    title: '扣费',
+    ruling: { kind: 'cost', amount: 1, target: { kind: 'local', ref: 'count' }, rejectReason: '余额不足。' },
+  }
+  graph.nodes.push(ruling)
+  connect(graph, result.id, 'next', ruling.id)
+  expect(await render(graph, ruling, source)).toContain('返回选项「继续」')
+  expect(bound).toContain('ready')
+  expect(bound).toContain('本活动 · 检票数')
+})
+it('更换结果变量保留兼容的数值，枚举不兼容时才采用目标初值', async () => {
+  const { graph } = opening()
+  graph.variables = [
+    { key: 'a', scope: 'shared', label: '甲', type: 'boolean', initial: false },
+    { key: 'b', scope: 'shared', label: '乙', type: 'boolean', initial: false },
+    { key: 'c', scope: 'shared', label: '进度', type: 'string', options: ['起点', '终点'], initial: '起点' },
+    { key: 'd', scope: 'shared', label: '归属', type: 'string', options: ['甲', '乙'], initial: '乙' },
+  ]
+  const node: FlowNode = {
+    id: 'result',
+    title: '换目标',
+    kind: 'effect',
+    description: '',
+    effects: [{ kind: 'local', ref: 'a', value: true }],
+  }
+  graph.nodes.push(node)
+  const app = createSSRApp({
+    setup() {
+      provideOperations(() => false)
+      return () => h(FlowInspector, { graph, project, node, others: [], edge: undefined })
+    },
+  })
+  const seen: unknown[] = []
+  app.mixin({
+    serverPrefetch() {
+      if (this.$.type !== FlowInspector) return
+      const state = Reflect.get(this.$, 'setupState')
+      for (const i of [1, 2, 3]) {
+        state.assign(node, 0, i)
+        seen.push(structuredClone(node.effects![0]))
+      }
+    },
+  })
+  await renderToString(app)
+  expect(seen).toEqual([
+    { kind: 'local', ref: 'b', value: true },
+    { kind: 'local', ref: 'c', value: '起点' },
+    { kind: 'local', ref: 'd', value: '乙' },
+  ])
 })

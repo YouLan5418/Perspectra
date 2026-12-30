@@ -58,7 +58,10 @@ function outcome(value: Tree, event: Event) {
       @change="emit('change', { ...value, count: Number(textValue($event)) })"
   /></label>
   <small
-    >从上往下数，第一个分支填
-    1。也可在右侧「本步角色行为树」点选记录，按真实结果添加。核对实际变化请另加状态或事件断言。</small
+    ><template v-if="value.outcome === 'model' || value.outcome === 'abstain'"
+      >后备策略记录前面有几个分支，原文 branch 也用这个数量。</template
+    >
+    <template v-else>从上往下数，第一个分支填 1。原文 branch 从 0 开始，当前对应 {{ value.branch }}。</template>
+    也可在「本步角色行为树」点选记录，按真实结果添加。核对实际变化请另加状态或事件断言。</small
   >
 </template>

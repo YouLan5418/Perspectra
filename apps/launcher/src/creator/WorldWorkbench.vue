@@ -45,6 +45,7 @@ import {
   openingCast,
   setupActor,
   authoringShortcuts,
+  sectionHelp,
   namedOptions,
   recordHistory,
   type RecordStep,
@@ -55,10 +56,11 @@ import {
   validationLabel,
 } from './workbench-model.ts'
 import ScenarioEditor from './ScenarioEditor.vue'
-import { validationIssue } from './frame-model.ts'
+import { suiteIssue } from './frame-model.ts'
 import { outcomes, type TestReport } from './scenario-model.ts'
 import WorldMapCanvas from './WorldMapCanvas.vue'
 import type { EditorProject } from '../../../host/src/editor/project.ts'
+import WorkbenchHelp from './WorkbenchHelp.vue'
 import InteractionScript from './InteractionScript.vue'
 import EncounterTables from './EncounterTables.vue'
 import RulingScripts from './RulingScripts.vue'
@@ -175,6 +177,21 @@ const outlineSearch = ref<HTMLInputElement>()
 const inspector = ref<HTMLElement>()
 const collapsed = ref(new Set(['规则与模块', '场景', '玩家开局']))
 const catalog = ref<EditorProject>()
+const activityNames = computed(() =>
+  catalog.value?.graphs.map(g => ({
+    key: g.key,
+    ...(g.graphVersion === 2
+      ? {
+          stages: g.nodes.flatMap(n =>
+            n.kind === 'stage'
+              ? [{ id: n.id, title: n.title, ports: n.ports.map(({ id, label }) => ({ id, label })) }]
+              : [],
+          ),
+        }
+      : {}),
+    variables: (g.variables ?? []).map(({ key, scope, label }) => ({ key, scope, label })),
+  })),
+)
 const dock = ref<'console' | 'refs' | 'validation'>('console'),
   expanded = ref(false)
 const historyLines = ref<{ text: string; failed: boolean }[]>([]),
@@ -208,7 +225,15 @@ watch(error, text => status(text, true))
 watch(notice, text => status(text))
 const groups = computed(() => {
   const q = query.value.toLowerCase().trim()
-  type Entry = { title: string; kind: WorkSection; field?: string; id?: string; tag?: string; warning?: string }
+  type Entry = {
+    title: string
+    kind: WorkSection
+    field?: string
+    id?: string
+    tag?: string
+    warning?: string
+    help?: string
+  }
   type Group = { name: string; icon: typeof Workflow; entries: Entry[]; create?: RecordKind }
   const result: Group[] = []
   const shortcuts = authoringShortcuts(q)
@@ -296,7 +321,9 @@ function treeNavigate(event: KeyboardEvent) {
   else entries[next]?.focus()
 }
 function treeSection(kind: WorkSection, id?: string) {
-  return kind === 'location' && id && section.value !== 'location' ? 'map' : kind
+  // Keep map navigation on the map. From other tools, the outline opens
+  // the place's editable record, just as it does for people and items.
+  return kind === 'location' && id && section.value === 'map' ? 'map' : kind
 }
 function highlighted(kind: WorkSection, id?: string) {
   if (section.value !== treeSection(kind, id)) return false
@@ -363,7 +390,12 @@ const facetNames = {
 }
 type Facet = keyof typeof facetNames
 const facet = ref<Facet>('basic')
-const facetEditor = ref<{ flush: (explicitSave?: boolean) => Promise<void>; dirty?: boolean | undefined }>()
+const actorSetup = ref('portrayal')
+const facetEditor = ref<{
+  setupKind?: string | undefined
+  flush: (explicitSave?: boolean) => Promise<void>
+  dirty?: boolean | undefined
+}>()
 const facets = computed<Facet[]>(() => {
   if (record.value?.kind === 'location') return ['basic', 'items', 'background']
   if (record.value?.kind !== 'character') return []
@@ -380,6 +412,7 @@ async function changeFacet(next: Facet) {
     await refresh()
     const current = book.value?.records.find(r => r.kind === section.value && r.id === record.value?.id)
     pick(current)
+    if (next === 'setup') actorSetup.value = 'portrayal'
     facet.value = facets.value.includes(next) ? next : 'basic'
   })
 }
@@ -437,7 +470,12 @@ async function verify(id?: string) {
     stale.value = false
     checkingSingle.value = !!id
     testMessage.value = id ? '正在验证当前用例…' : '正在构建并运行全部校验…'
-    const report = await editorRequest<TestReport>('tests-run', id ? { ids: [id] } : {}, undefined, controller.signal)
+    const report = await editorRequest<TestReport>(
+      'tests-run',
+      { includeRevisions: true, ...(id ? { ids: [id] } : {}) },
+      undefined,
+      controller.signal,
+    )
     if (cancellation !== controller) return
     testReport.value = report
     testMessage.value = (id ? '当前用例' : '全部校验') + ' · ' + report.durationMs + ' ms'
@@ -452,11 +490,16 @@ async function verify(id?: string) {
   }
 }
 const testCharacters = computed(() => book.value?.records.filter(r => r.kind === 'character') ?? [])
+const outlineActors = computed(() => testCharacters.value.map(c => c.id))
 const testIssues = computed(
   () =>
     new Map(
       testReport.value?.cases.map(
-        row => [row.id, validationIssue(row.id, row.report, { characters: testCharacters.value })] as const,
+        row =>
+          [
+            row.id,
+            suiteIssue(row, testReport.value?.verifiedAgainst?.files, { characters: testCharacters.value }),
+          ] as const,
       ),
     ),
 )
@@ -472,9 +515,16 @@ async function locateTest(id: string, position: number, issue?: TestAssertion) {
   if (!error.value && section.value === 'tests')
     await scenarioEditor.value?.locate(id, position, issue, testIssues.value.get(id))
 }
-const stubHint = '桩模型 · 未配置计划的角色默认沉默 · 临时存档'
+const stubHint = '桩模型 · 未配置计划的角色默认沉默 · 临时存档 · 试玩不会沿用用例回复，固定参与者仍需到场'
+let previewWindow: Window | null = null
 function previewStub(fromCase = false) {
   if (busy.value) return
+  if (
+    previewWindow &&
+    !previewWindow.closed &&
+    !window.confirm('这个作品的上次临时试玩窗口仍开着。重新启动会断开旧舞台，是否继续？')
+  )
+    return
   const popup = window.open('about:blank', '_blank')
   if (popup) popup.opener = null
   void run(async () => {
@@ -486,6 +536,7 @@ function previewStub(fromCase = false) {
         npcPlans: scenario?.npcPlans,
       })
       previewUrl.value = data.url
+      previewWindow = popup
       if (popup && !popup.closed) popup.location.replace(data.url)
       notice.value = stubHint + ' · 零费用，无需 API Key'
       showDock('console')
@@ -667,8 +718,10 @@ const pending = computed(() => {
 // A retry from the child editor clears only its own stale save error.
 let failedWrite: { section: WorkSection; message: string } | undefined
 watch(pending, changed => {
-  if (changed) invalidate()
-  else if (failedWrite?.section === section.value && error.value === failedWrite.message) {
+  if (changed) {
+    // Guard live inputs on navigation without invalidating tests of untouched files.
+    if (section.value !== 'tests' || !scenarioEditor.value?.temporaryInput) invalidate()
+  } else if (failedWrite?.section === section.value && error.value === failedWrite.message) {
     error.value = ''
     failedWrite = undefined
   }
@@ -764,6 +817,7 @@ async function refresh() {
   book.value = await editorRequest<Book>('records')
 }
 function view(kind: WorkSection, id?: string, field?: string) {
+  actorSetup.value = 'portrayal'
   facet.value = 'basic'
   if (narrow.matches) outline.value = false
   if (isRecord(kind)) collapsed.value.delete(sections[kind])
@@ -850,6 +904,16 @@ async function saveRecordForTrial() {
 function openAutoStart() {
   return choose('activity', undefined, 'autoStart')
 }
+function selectRecord(kind: WorkSection, id?: string, field?: string) {
+  if (kind === 'setup' && field === 'goals') {
+    const actor = record.value?.kind === 'character' ? record.value.id : setupEditor.value?.currentCharacter
+    return choose(kind, actor, field)
+  }
+  if (kind === 'item' && field === 'kind' && record.value?.kind === 'item') return choose(kind, record.value.id, field)
+  // Only consecutive selections in the outline or the compact selector keep a character facet.
+  const sameTask = section.value === 'character' && kind === 'character' && !!record.value && !!id && !field
+  return choose(kind, id, field, sameTask ? facet.value : undefined)
+}
 async function choose(kind: WorkSection, id?: string, field?: string, targetFacet?: Facet) {
   let focusStart = false
   await run(async () => {
@@ -858,8 +922,12 @@ async function choose(kind: WorkSection, id?: string, field?: string, targetFace
     if (kind === 'presets' && section.value === 'presets') await presetEditor.value?.reload()
     if (kind === 'knowledge' && section.value === 'knowledge') await knowledgeEditor.value?.reload()
     if (kind === 'map' && section.value === 'map' && id) await map.value?.focus(id)
+    const setupKind = targetFacet === 'setup' ? facetEditor.value?.setupKind : undefined
     view(kind, id, field)
-    if (targetFacet && facets.value.includes(targetFacet)) facet.value = targetFacet
+    if (targetFacet && facets.value.includes(targetFacet)) {
+      facet.value = targetFacet
+      if (setupKind) actorSetup.value = setupKind
+    }
     if (isRecord(kind)) await revealRecord()
     if (kind === 'activity') {
       await nextTick()
@@ -937,6 +1005,10 @@ async function createRecord(kind: RecordKind, locationId?: string, duplicate = f
   await run(async () => {
     await save()
     await refresh()
+    const fromPlace =
+      kind === 'scene' && locationId && section.value === 'location' && record.value?.id === locationId
+        ? { kind: 'location' as const, id: locationId, facet: facet.value }
+        : undefined
     const values = duplicate && record.value?.kind === kind ? copyBasicFields(record.value) : initialValues(kind)
     if (locationId && kind === 'character') values.initialLocationId = locationId
     if (locationId && kind === 'scene') {
@@ -946,6 +1018,7 @@ async function createRecord(kind: RecordKind, locationId?: string, duplicate = f
       if (rooms.length > 1) throw Error('此地有多个未关闭场景，请先处理场景绑定冲突。')
       if (rooms[0]) {
         view('scene', rooms[0].id)
+        origin.value = fromPlace
         await revealRecord()
         notice.value = '此地已有互动场景，已打开已有配置。'
         return
@@ -954,7 +1027,7 @@ async function createRecord(kind: RecordKind, locationId?: string, duplicate = f
     }
     view(kind)
     pick()
-    origin.value = undefined
+    origin.value = fromPlace
     returnRef.value = undefined
     draftNew.value = true
     form.value = values
@@ -1025,6 +1098,7 @@ async function enter() {
     testReport.value = undefined
     testMessage.value = ''
     previewUrl.value = ''
+    previewWindow = null
     exportedDirectory.value = ''
     stale.value = false
     catalog.value = undefined
@@ -1082,6 +1156,8 @@ async function revealRecord() {
   await nextTick()
   if (inspector.value) inspector.value.scrollTop = 0
   const kind = record.value?.kind
+  if (kind === 'item' && initialField.value === 'kind')
+    requestAnimationFrame(() => document.getElementById('field-kind')?.focus())
   if (recordBindings.value.length || recordIssues.value.length) {
     const id = recordBindings.value.length
       ? kind === 'scene'
@@ -1142,6 +1218,7 @@ async function shortcut(event: KeyboardEvent) {
   if (event.isComposing || event.defaultPrevented) return
   if (event.key === 'Escape' && !busy.value) {
     if (modal.value) closeModal()
+    else if (scenarioEditor.value?.focusedLab) scenarioEditor.value.restoreLayout()
     else if (query.value && document.activeElement === outlineSearch.value) query.value = ''
     else if (narrow.matches && outline.value) outline.value = false
     else if (expanded.value) expanded.value = false
@@ -1168,10 +1245,25 @@ async function shortcut(event: KeyboardEvent) {
   event.preventDefault()
   if (event.repeat || busy.value) return
   if (key === 's') return saveCurrent()
+  scenarioEditor.value?.restoreLayout()
   outline.value = true
   await nextTick()
   outlineSearch.value?.focus()
   outlineSearch.value?.select()
+}
+// A focused number field under the pointer otherwise consumes the page scroll
+// as an edit, including when the author only wanted to see the rest of a rule.
+function scrollPastNumber(event: WheelEvent) {
+  const input = event.target
+  if (
+    event.deltaY &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    input instanceof HTMLInputElement &&
+    input.type === 'number' &&
+    input === document.activeElement
+  )
+    input.blur()
 }
 function beforeUnload(event: BeforeUnloadEvent) {
   if (!pending.value) return
@@ -1189,12 +1281,16 @@ onMounted(() => {
 })
 </script>
 <template>
-  <main class="workbook">
+  <main
+    class="workbook"
+    :class="{ 'lab-focus': scenarioEditor?.focusedLab && !modal }"
+    @wheel.capture.passive="scrollPastNumber"
+  >
     <header class="studio-top">
       <div class="line">
         <button
           v-if="book && !modal"
-          title="切换层级大纲"
+          data-help="显示或收起左侧的大纲和搜索，保留当前编辑位置。"
           aria-label="切换层级大纲"
           :aria-expanded="outline"
           @click="outline = !outline"
@@ -1206,10 +1302,20 @@ onMounted(() => {
           {{ book.title }}
         </button>
         <template v-if="picker && book && !modal">
-          <button aria-label="打开作品" title="打开作品" :disabled="busy" @click="openModal('open')">
+          <button
+            aria-label="打开作品"
+            data-help="从工作区选择已有作品。切换前先保存当前内容。"
+            :disabled="busy"
+            @click="openModal('open')"
+          >
             <FolderOpen />
           </button>
-          <button aria-label="新建作品" title="新建作品" :disabled="busy" @click="openModal('new')">
+          <button
+            aria-label="新建作品"
+            data-help="在新目录创建独立作品，不会覆盖当前作品。"
+            :disabled="busy"
+            @click="openModal('new')"
+          >
             <FilePlus />
           </button>
         </template>
@@ -1218,7 +1324,9 @@ onMounted(() => {
           class="save-command"
           :class="{ changed: pending }"
           :disabled="busy || testing"
-          title="保存当前编辑 (Ctrl+S)"
+          :data-help="
+            busy || testing ? '请等待当前操作结束。' : '保存当前编辑（Ctrl+S）。调试现场需要先生成用例才能保存。'
+          "
           aria-keyshortcuts="Control+s Meta+s"
           @click="saveCurrent"
         >
@@ -1227,30 +1335,47 @@ onMounted(() => {
       </div>
       <template v-if="book && !modal">
         <div class="line play-controls">
-          <button :disabled="busy || testing" @click="frames()" title="在隔离世界中调试、录制与重放标准用例">
+          <button :disabled="busy || testing" @click="frames()" :data-help="sectionHelp('tests', 'frames')">
             <FlaskConical />世界帧调试器
           </button>
           <button
             class="play-offline"
             :disabled="busy"
-            :title="stubHint + ' · 零费用，无需 API Key'"
+            data-help="桩模型临时存档，未安排的角色默认沉默。固定参与者需到场。要复验录制回复请用调试器。重开会断开旧舞台。"
             @click="previewStub()"
           >
             <Play />离线试玩
           </button>
-          <button :disabled="busy" title="用宿主配置的真实模型测试开局，发送后可能产生费用" @click="openModal('play')">
+          <button
+            :disabled="busy"
+            data-help="使用宿主配置的真实模型。发送前可核对设置，调用可能产生费用。"
+            @click="openModal('play')"
+          >
             模型试玩
           </button>
-          <button :aria-pressed="!!activity?.simulating" :disabled="busy || activity?.busy" @click="simulate">
+          <button
+            :data-help="
+              activity?.simulating
+                ? '退出推演，返回活动画布编辑。'
+                : '在当前活动中试走选项和结算。完整游玩请用离线试玩。'
+            "
+            :aria-pressed="!!activity?.simulating"
+            :disabled="busy || activity?.busy"
+            @click="simulate"
+          >
             <StepForward />{{ activity?.simulating ? '退出推演' : '活动推演' }}
           </button>
         </div>
         <div class="line top-actions">
+          <!-- Keep the same help trigger, tooltip and listeners when the main toolbar is hidden. -->
+          <Teleport :to="scenarioEditor?.focusedBar ?? 'body'" :disabled="!scenarioEditor?.focusedBar || !!modal">
+            <WorkbenchHelp />
+          </Teleport>
           <button v-if="testing" @click="cancellation?.abort()">取消校验</button>
           <button
             v-else
             class="check-command"
-            title="保存当前编辑，运行静态校验和自动化用例"
+            data-help="保存当前编辑，再运行静态校验和所有测试用例。可在底部查看失败位置。"
             @click="verify()"
             :disabled="busy"
           >
@@ -1258,7 +1383,7 @@ onMounted(() => {
           </button>
           <button
             class="primary"
-            title="导出可交付的世界包，测试用例保留在原工程"
+            data-help="生成可交付的世界包。测试用例保留在工程内，可在调试器另行导出。"
             :disabled="busy"
             @click="run(exportPack)"
           >
@@ -1334,7 +1459,7 @@ onMounted(() => {
         <nav v-if="outline" class="outliner" aria-label="层级大纲" @keydown="treeNavigate">
           <div class="tree-title">
             <h3><Layers />层级大纲</h3>
-            <button aria-label="折叠全部" title="折叠全部" @click="collapseOutline">
+            <button aria-label="折叠全部" data-help="收起左侧所有分组，保留当前选中的对象。" @click="collapseOutline">
               <ChevronsDownUp />
             </button>
           </div>
@@ -1364,7 +1489,7 @@ onMounted(() => {
                   v-if="group.name === '活动'"
                   class="tree-add"
                   aria-label="新建活动"
-                  title="新建活动"
+                  data-help="在活动画布新建独立流程，可连接阶段和结局。"
                   @click="createActivity"
                 >
                   <Plus />
@@ -1373,7 +1498,7 @@ onMounted(() => {
                   v-if="group.create"
                   class="tree-add"
                   :aria-label="'新建' + group.name"
-                  :title="'新建' + group.name"
+                  :data-help="'新增' + group.name + '。先保存当前编辑，再打开新对象。'"
                   @click="createRecord(group.create)"
                 >
                   <Plus />
@@ -1384,9 +1509,12 @@ onMounted(() => {
                   v-for="row in group.entries"
                   :key="JSON.stringify([row.kind, row.id, row.field])"
                   class="tree-entry"
-                  :title="[row.title, row.id, row.warning].filter(Boolean).join(' · ')"
+                  :title="row.help ? undefined : [row.title, row.id, row.warning].filter(Boolean).join(' · ')"
+                  :data-help="row.help"
                   :aria-current="highlighted(row.kind, row.id) ? 'page' : undefined"
-                  @click="row.field === 'frames' ? frames() : choose(treeSection(row.kind, row.id), row.id, row.field)"
+                  @click="
+                    row.field === 'frames' ? frames() : selectRecord(treeSection(row.kind, row.id), row.id, row.field)
+                  "
                 >
                   <span>{{ row.title }}</span>
                   <small v-if="row.tag">{{ row.tag }}</small>
@@ -1424,7 +1552,13 @@ onMounted(() => {
             >
               返回引用字段
             </button>
-            <button v-for="key in activeTab.entries" :key="key" :aria-pressed="section === key" @click="choose(key)">
+            <button
+              v-for="key in activeTab.entries"
+              :key="key"
+              :aria-pressed="section === key"
+              :data-help="sectionHelp(key)"
+              @click="choose(key)"
+            >
               {{ sectionLabels[key] }}
             </button>
           </nav>
@@ -1440,7 +1574,9 @@ onMounted(() => {
             <ScenarioEditor
               v-if="section === 'tests'"
               ref="scenarioEditor"
+              :activity-names="activityNames"
               :report="testReport"
+              :single="checkingSingle"
               :testing="testing"
               :stale="stale"
               @run="verify"
@@ -1501,7 +1637,8 @@ onMounted(() => {
               <WorldSetupEditor
                 :key="(setupCharacter ?? '') + '/' + (initialField ?? '')"
                 ref="setupEditor"
-                :initial-kind="initialField"
+                :initial-kind="initialField === 'goals' ? 'cognition' : initialField"
+                :initial-goals="initialField === 'goals'"
                 :initial-character="setupCharacter"
                 @opening="choose('stage', undefined, 'autoplay')"
               />
@@ -1577,6 +1714,7 @@ onMounted(() => {
               <KnowledgeEditor
                 ref="knowledgeEditor"
                 :initial-id="knowledgeId"
+                :actor-order="outlineActors"
                 @reader="id => choose('character', id)"
                 @frames="frames"
                 @changed="invalidate"
@@ -1586,7 +1724,13 @@ onMounted(() => {
               <PluginRequirements ref="requirementEditor" />
             </div>
             <div v-if="section === 'reflection'" class="activities">
-              <ReflectionEditor ref="reflectionEditor" :initial-id="reflectionId" @frames="frames" @jump="choose" />
+              <ReflectionEditor
+                ref="reflectionEditor"
+                :initial-id="reflectionId"
+                :actor-order="outlineActors"
+                @frames="frames"
+                @jump="choose"
+              />
             </div>
             <div v-if="section === 'rules'" class="activities">
               <RuleEditor
@@ -1643,7 +1787,13 @@ onMounted(() => {
                     <h1>{{ draftNew ? '新建' + sections[section] : record?.name }}</h1>
                     <small v-if="record"
                       >{{ sections[section] }} · {{ record.id }}
-                      <button title="复制对象 ID" aria-label="复制对象 ID" @click="copyId"><Copy /></button>
+                      <button
+                        data-help="把对象标识复制到剪贴板，便于在需要原始引用时粘贴。"
+                        aria-label="复制对象 ID"
+                        @click="copyId"
+                      >
+                        <Copy />
+                      </button>
                     </small>
                   </div>
                   <div class="tools">
@@ -1652,7 +1802,7 @@ onMounted(() => {
                       v-if="!outline && rows.length > 1"
                       aria-label="切换记录"
                       :value="record?.id ?? ''"
-                      @change="choose(section, ($event.target as HTMLSelectElement).value)"
+                      @change="selectRecord(section, ($event.target as HTMLSelectElement).value)"
                     >
                       <option v-if="!record" value="" disabled>切换记录</option>
                       <option v-for="r in namedOptions(rows)" :value="r.id" :key="r.id" :title="r.id">
@@ -1661,7 +1811,7 @@ onMounted(() => {
                     </select>
                     <button
                       v-if="record && (section === 'character' || section === 'item')"
-                      title="用当前基本资料创建副本，独立设定和素材不会复制"
+                      data-help="用当前基本资料创建副本，独立设定和素材不会复制。"
                       @click="createRecord(section, undefined, true)"
                     >
                       <CopyPlus />复制基本资料
@@ -1766,6 +1916,9 @@ onMounted(() => {
                           :aria-invalid="(validateRequired && missingField?.key === f.key) || undefined"
                           v-model="form[f.key]"
                         />
+                        <small v-if="section === 'item' && f.key === 'kind'" class="kind-guide"
+                          >这里是初始种类。活动结算的「物品新外观」会更换同一个值，物品没有单独的外观图片字段。</small
+                        >
                         <p v-if="validateRequired && missingField?.key === f.key" class="warning">
                           {{ f.label }}不能为空
                         </p>
@@ -1785,7 +1938,7 @@ onMounted(() => {
                           type="button"
                           :disabled="!undoStep || testing || pending"
                           aria-keyshortcuts="Control+z Meta+z"
-                          title="撤销此对象已保存的基本资料修改 (Ctrl+Z)"
+                          data-help="撤销此对象已保存的基本资料修改（Ctrl+Z）。"
                           @click="replay(undoStep)"
                         >
                           <Undo2 />撤销
@@ -1794,7 +1947,7 @@ onMounted(() => {
                           type="button"
                           :disabled="!redoStep || testing || pending"
                           aria-keyshortcuts="Control+y Control+Shift+z Meta+Shift+z"
-                          title="重做此对象的基本资料修改 (Ctrl+Y)"
+                          data-help="恢复刚撤销的基本资料修改（Ctrl+Y）。"
                           @click="replay(redoStep)"
                         >
                           <Redo2 />重做
@@ -1835,7 +1988,7 @@ onMounted(() => {
                   ref="facetEditor"
                   scoped-actor
                   :initial-character="record.id"
-                  initial-kind="portrayal"
+                  :initial-kind="actorSetup"
                 />
                 <StageEditor
                   v-if="record && (facet === 'portrait' || facet === 'background')"
@@ -1899,16 +2052,24 @@ onMounted(() => {
                       <dd>
                         {{ choiceNames[String(record.values.controllerClass)] ?? record.values.controllerClass }}
                         <button
-                          title="每名角色各自持有，交互只读写操作者自己的值"
+                          data-help="每名角色各自持有，日常交互只读写操作者自己的值。"
                           @click="choose('interactions', undefined, 'personal')"
                         >
                           操作者个人状态
                         </button>
                         <div v-if="record.id !== playerId">
-                          <button @click="choose('autonomy', record.id)">自主机会</button>
-                          <button @click="choose('actor-tree', record.id)">角色行为树</button>
-                          <button @click="choose('reflection', record.id)">反思与习惯</button>
-                          <button @click="choose('knowledge', record.id)">该角色的知识</button>
+                          <button :data-help="sectionHelp('autonomy')" @click="choose('autonomy', record.id)">
+                            自主机会
+                          </button>
+                          <button :data-help="sectionHelp('actor-tree')" @click="choose('actor-tree', record.id)">
+                            角色行为树
+                          </button>
+                          <button :data-help="sectionHelp('reflection')" @click="choose('reflection', record.id)">
+                            反思与习惯
+                          </button>
+                          <button :data-help="sectionHelp('knowledge')" @click="choose('knowledge', record.id)">
+                            该角色的知识
+                          </button>
                         </div>
                       </dd></template
                     >
@@ -1941,11 +2102,27 @@ onMounted(() => {
                 </details>
                 <details v-if="dirty" open>
                   <summary>{{ draftNew ? '新记录' : '未保存字段 · ' + changedFields.length }}</summary>
-                  <p v-if="draftNew">保存后会生成独立的对象 ID。</p>
+                  <template v-if="draftNew">
+                    <p>保存后会生成独立的对象 ID。</p>
+                    <dl v-if="section === 'character'">
+                      <dt>开局入场</dt>
+                      <dd>初始地点决定起点。要让玩家遇见这个角色，保存后请核对开局场景的参与者。</dd>
+                      <dt>目标与线索</dt>
+                      <dd>
+                        人设摘要可写动机。在「设定与认知」填初始认知和目标。分阶段解锁的线索在知识库选读者和条件。
+                      </dd>
+                      <dt>自主行动</dt>
+                      <dd>自主机会决定何时唤醒。行为树按分支顺序尝试动作。习惯要在游戏中通过反思学会。</dd>
+                    </dl>
+                  </template>
                   <template v-else>
                     <div v-for="field in changedFields" :key="field.key" class="line pending-field">
                       {{ field.label }}
-                      <button :aria-label="'还原' + field.label" title="还原此字段" @click="revertField(field.key)">
+                      <button
+                        :aria-label="'还原' + field.label"
+                        data-help="撤销本字段尚未保存的修改，其他字段保持不变。"
+                        @click="revertField(field.key)"
+                      >
                         <RotateCcw />
                       </button>
                     </div>
@@ -2050,6 +2227,7 @@ onMounted(() => {
             </p>
             <p v-if="previewUrl">
               <a :href="previewUrl" target="_blank" rel="noopener">打开试玩舞台</a>
+              <small>同一作品共用临时舞台。新开试玩会断开上一舞台，测试实例仍独立保留。</small>
             </p>
             <div id="studio-issues">
               <div v-if="conflict">
@@ -2121,6 +2299,11 @@ onMounted(() => {
                 <p :class="{ warning: row.status !== 'passed' }">
                   <button
                     :title="'打开「' + row.title + '」'"
+                    :data-help="
+                      testIssues.get(row.id)
+                        ? '打开对应文件，核对校验时的版本。不会替你更新绑定或重跑。'
+                        : '定位到这份用例。'
+                    "
                     :disabled="busy"
                     @click="
                       locateTest(
@@ -2132,14 +2315,18 @@ onMounted(() => {
                   >
                     查看用例
                   </button>
-                  <span :title="row.id">{{ row.title }}</span> · {{ outcomes[row.status] }} · {{ row.executedSteps }} /
-                  {{ row.plannedSteps }} 步 · {{ row.durationMs }} ms
+                  <span :title="row.id">{{ row.title }}</span
+                  ><code v-if="row.status !== 'passed'" class="case-file"> · creator-tests/{{ row.id }}.json</code> ·
+                  {{ outcomes[row.status] }} · {{ row.executedSteps }} / {{ row.plannedSteps }} 步 ·
+                  {{ row.durationMs }} ms
                   {{
-                    row.reason === 'no-assertions'
-                      ? '没有有效断言'
-                      : row.reason === 'unexpected-step-error'
-                        ? '第 ' + ((row.blockedAt ?? 0) + 1) + ' 步意外中断'
-                        : row.reason
+                    testIssues.get(row.id) && !row.report
+                      ? ''
+                      : row.reason === 'no-assertions'
+                        ? '没有有效断言'
+                        : row.reason === 'unexpected-step-error'
+                          ? '第 ' + ((row.blockedAt ?? 0) + 1) + ' 步意外中断'
+                          : row.reason
                   }}
                   {{ row.stepError
                   }}<span v-if="testIssues.get(row.id)" class="test-issue">
@@ -2193,6 +2380,14 @@ onMounted(() => {
   </main>
 </template>
 <style scoped>
+/* Keep the session, drafts and workspace panels mounted. Restore the
+   same outline selection, dock height and editors on exit. */
+.workbook.lab-focus > .studio-top,
+.workbook.lab-focus .studio-viewport > .studio-tabs,
+.workbook.lab-focus .studio-split > :is(.outliner, .outline-splitter),
+.workbook.lab-focus .studio-body > :is(.studio-dock, .dock-splitter) {
+  display: none;
+}
 .test-issue {
   overflow-wrap: anywhere;
   user-select: text;

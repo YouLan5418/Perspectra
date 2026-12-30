@@ -11,7 +11,14 @@ import {
   recordHistory,
   openingCast,
   setupActor,
+  inOutlineOrder,
 } from './workbench-model.ts'
+
+it('orders only available readers and keeps unlisted candidates in provider order without touching the input', () => {
+  const rows = [{ id: 'extra1' }, { id: 'b' }, { id: 'extra2' }, { id: 'a' }]
+  expect(inOutlineOrder(rows, ['a', 'missing', 'b']).map(r => r.id)).toEqual(['a', 'b', 'extra1', 'extra2'])
+  expect(inOutlineOrder(rows).map(r => r.id)).toEqual(['extra1', 'b', 'extra2', 'a'])
+})
 
 it('opens character setup links on the same NPC as the setup selector, while respecting explicit links', () => {
   const actors = [{ id: 'player' }, { id: 'guest' }, { id: 'guide' }]
@@ -165,6 +172,10 @@ it('用作者查找的概念定位现有入口，区分活动个人值、角色�
   for (const name of ['序幕', '序章', '开场', '片头', '开局旁白'])
     expect(lookup(name)).toContainEqual(['stage', 'autoplay'])
   expect(lookup('全局节奏')).toEqual([['rules', 'tempo']])
+  expect(lookup('开场叙事')).toEqual([['stage', 'autoplay']])
+  expect(lookup('物品外观')).toEqual([['item', 'kind']])
+  expect(lookup('直接目标')).toEqual([['setup', 'goals']])
+  expect(lookup('人物目标')).toEqual([['setup', 'goals']])
   expect(lookup(' ')).toEqual([])
   expect(lookup('我的新作品')).toEqual([])
 })

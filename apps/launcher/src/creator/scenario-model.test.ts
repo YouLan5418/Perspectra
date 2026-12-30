@@ -1,5 +1,50 @@
 import { expect, it } from 'vitest'
-import { patchAssertion, patchStep, scenarioFromTrial } from './scenario-model.ts'
+import {
+  patchAssertion,
+  patchStep,
+  scenarioFromTrial,
+  changedScenarioFiles,
+  changedRevisions,
+} from './scenario-model.ts'
+it('只让对应文件内容的标准用例校验结果留在列表，旧版和未运行项分别处理', () => {
+  const live = [{ id: 'case', base: 'updated' }]
+  const original = { id: 'case', status: 'passed' as const, report: { identity: { scenarioFileDigest: 'checked' } } }
+  expect(changedScenarioFiles(live, [original])).toBe(true)
+  expect(changedScenarioFiles([], [original])).toBe(true)
+  expect(changedScenarioFiles(live, [], 'all')).toBe(true)
+  expect(changedScenarioFiles(live, [], 'selected')).toBe(false)
+  const extra = [
+    { id: 'case', base: 'checked' },
+    { id: 'new', base: 'from-cli' },
+  ]
+  expect(changedScenarioFiles(extra, [original], 'all')).toBe(true)
+  expect(changedScenarioFiles(extra, [original], 'selected')).toBe(false)
+  expect(changedScenarioFiles([{ id: 'case', base: 'checked' }], [original])).toBe(false)
+  expect(changedScenarioFiles(live, [{ id: 'old-format', status: 'passed' }])).toBe(false)
+  expect(changedScenarioFiles(live, [{ id: 'case', status: 'passed' }])).toBe(true)
+  expect(
+    changedScenarioFiles(live, [
+      { id: 'case', status: 'not-run' },
+      { id: 'case', status: 'cancelled' },
+    ]),
+  ).toBe(false)
+})
+it('tracks external edits, format changes and new files only inside the checked scope', () => {
+  const legacy = { id: 'a', base: 'old' }
+  const added = { id: 'b', base: 'checked' }
+  const before = { cases: [legacy], versioned: [added], incompatible: [] }
+  const revised = { ...before, cases: [{ ...legacy, base: 'new' }] }
+  const extra = { ...before, incompatible: [{ id: 'c', base: 'unknown' }] }
+  const a = { ...legacy, mode: 'legacy' as const }
+  const b = { ...added, mode: 'versioned' as const }
+  expect(changedRevisions(before, [b, a])).toBe(false)
+  expect(changedRevisions(revised, [b, a])).toBe(true)
+  expect(changedRevisions(revised, [a], true)).toBe(true)
+  expect(changedRevisions(revised, [b], true)).toBe(false)
+  expect(changedRevisions(extra, [a, b])).toBe(true)
+  expect(changedRevisions(extra, [a], true)).toBe(false)
+  expect(changedRevisions({ ...before, cases: [], incompatible: [legacy] }, [a], true)).toBe(true)
+})
 const trial = { graph: { key: 'read-note', title: '拆信' }, scenes: { 'character:player': 'scene:start' } }
 it('copies the actual opening, pickups and operations only through a committed refusal', () => {
   const world = { light: false, count: 0 }

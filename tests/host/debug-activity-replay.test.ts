@@ -230,8 +230,20 @@ it('compares the activity in a live decision and its initiating stimulus without
     const actual = left.trace!
     const digest = actual.normalizedDigest!
     let next = await send('replay', { expected: s.handle, ref, base, route: 'main', compareTrace: digest })
-    for (let i = 0; i < doc.steps.length; i++)
-      next = (await send('advance', { expected: next.handle, to: { unit: 'round' } })).status
+    for (const step of doc.steps) {
+      const { status, stopped, diagnostics } = await send('advance', { expected: next.handle, to: { unit: 'round' } })
+      // Keep the failing transition instead of masking it with a second advance on a stopped session.
+      const context = JSON.stringify({
+        step: step.id,
+        state: status.state,
+        stopped,
+        head: status.handle.headSeq,
+        diagnostics,
+      })
+      expect(['failed', 'budget', 'conflict'].includes(stopped), context).toBe(false)
+      expect(status.state, context).not.toBe('failed')
+      next = status
+    }
     const right = await send('result', { handle: next.handle, includeTrace: true })
     function envelope(trace: RunTrace, index = 0) {
       const request = trace.decisions[index]!.prepared.context

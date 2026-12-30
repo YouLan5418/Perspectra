@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, onMounted, nextTick } from 'vue'
+import { computed, ref, shallowRef, onMounted, nextTick, watch } from 'vue'
 import type { LensScenario, LensScenarioStep, LensScenarioExpect } from '../../../host/src/simulation/scenario.ts'
 import type { LensNpcPlan } from '../../../host/src/simulation/simulation.ts'
 import type { exportTests } from '../../../host/src/editor/tests.ts'
-import type { ValidationIssue } from './frame-model.ts'
+import type { ValidationIssue, FrameActivityNames } from './frame-model.ts'
 import FrameLab from './FrameLab.vue'
 import ScenarioArguments from './ScenarioArguments.vue'
 import { editorRequest } from './editor-api.ts'
 import {
   outcomes,
+  changedScenarioFiles,
+  changedRevisions,
+  samePack,
   stepKinds,
   stepLabel,
   patchStep,
@@ -23,7 +26,13 @@ import ScenarioStatus from './ScenarioStatus.vue'
 import { editStartStatus, toggleSkip } from './scenario-status.ts'
 import type { WorldJsonValue } from '@perspectra/sdk/contracts'
 
-const props = defineProps<{ report: TestReport | undefined; stale: boolean; testing: boolean }>()
+const props = defineProps<{
+  activityNames?: FrameActivityNames | undefined
+  report: TestReport | undefined
+  single?: boolean
+  stale: boolean
+  testing: boolean
+}>()
 const emit = defineEmits<{ run: [id?: string]; preview: []; changed: []; notice: [message: string] }>()
 type Entry = TestBook['cases'][number]
 const lab = ref<InstanceType<typeof FrameLab>>(),
@@ -58,7 +67,27 @@ function checkSpeech(key: 'knows' | 'doesNotKnow') {
   const list = phrases(key)
   if (!list.includes(text)) phrase(key, list.length, text)
 }
+// A second client may create or replace a case while the debugger stays open.
+// Compare the active reader's catalogue, never its dormant parent's old copy.
+const catalogue = computed(() => (debugging.value ? lab.value?.catalogue : book.value))
+watch([catalogue, () => lab.value?.currentPack, () => props.report], ([files, pack, report]) => {
+  if (!files || !report || props.stale) return
+  const stamp = report.verifiedAgainst
+  const changed = stamp
+    ? changedRevisions(files, stamp.files, props.single)
+    : changedScenarioFiles(files.versioned ?? [], report.cases, props.single ? 'selected' : 'all')
+  if (
+    changed ||
+    (pack && stamp?.exportDigest && pack.exportDigest !== stamp.exportDigest) ||
+    (pack && report.cases.some(r => r.report && !samePack(r.report.identity.pack, pack)))
+  )
+    emit('changed')
+})
 const result = (key: string) => props.report?.cases.find(row => row.id === key)
+function verdict(key: string) {
+  const entry = result(key)
+  return entry && props.stale ? '结果已过期' : outcomes[entry?.status ?? 'not-run']
+}
 const observed = computed(() => result(id.value)?.assertions.filter(a => a.stepIndex === index.value) ?? [])
 const actor = ref(''),
   reader = ref(''),
@@ -121,6 +150,7 @@ async function debug(file?: string, failure?: ValidationIssue) {
   })
 }
 async function leave() {
+  book.value = undefined
   debugging.value = false
   await work(load)
 }
@@ -160,7 +190,7 @@ async function deliver() {
   const result = await editorRequest<ReturnType<typeof exportTests>>('tests-export')
   emit(
     'notice',
-    (result.directory ? '验收套件已导出到 ' + result.directory : '没有可导出的断言') +
+    (result.directory ? '验收套件已导出 ' + result.count + ' 份用例 · ' + result.directory : '没有可导出的断言') +
       (result.skipped.length ? ' · 跳过无断言用例 ' + result.skipped.join('、') : ''),
   )
 }
@@ -285,13 +315,26 @@ async function locate(key: string, position: number, issue?: TestAssertion, fail
   }
   document.querySelector('.scenario-steps [aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' })
 }
-defineExpose({ dirty, flush, locate, debug, scenario: computed(() => (debugging.value ? undefined : source.value)) })
+defineExpose({
+  dirty,
+  flush,
+  locate,
+  debug,
+  focusedLab: computed(() => !!lab.value?.maximized),
+  focusedBar: computed(() => (lab.value?.maximized ? lab.value.labHeader : undefined)),
+  restoreLayout() {
+    if (lab.value) lab.value.maximized = false
+  },
+  temporaryInput: computed(() => debugging.value && !!lab.value?.dirty && !lab.value.caseDirty),
+  scenario: computed(() => (debugging.value ? undefined : source.value)),
+})
 </script>
 <template>
   <FrameLab
     v-if="debugging && book"
     ref="lab"
     :initial="book"
+    :activity-names="activityNames"
     :file="initialFile"
     :failure="initialFailure"
     @leave="leave"
@@ -307,7 +350,7 @@ defineExpose({ dirty, flush, locate, debug, scenario: computed(() => (debugging.
       <button v-if="base" @click="work(remove)">删除</button>
       <button class="primary" :disabled="!source || testing" @click="emit('run', id)">运行当前</button>
       <button :disabled="testing" @click="emit('run')">运行全部</button>
-      <button @click="work(deliver)">导出验收套件</button>
+      <button title="单独导出带断言的标准和旧版用例，以及验收清单" @click="work(deliver)">导出验收套件</button>
       <button :disabled="!source" title="沿用当前起点和 NPC 计划，不执行步骤" @click="emit('preview')">
         用此起点与计划试玩
       </button>
@@ -316,18 +359,29 @@ defineExpose({ dirty, flush, locate, debug, scenario: computed(() => (debugging.
     <p v-if="error || book?.warning" role="alert">{{ error || book?.warning }}</p>
     <div class="columns" :class="{ 'has-step': step }">
       <aside>
+        <h3>标准用例 · {{ book?.versioned?.length ?? 0 }}</h3>
+        <p>用「调试与录制」新建，或点选已有用例，在世界帧调试器里编辑、回放。可与外部 Agent 共用。</p>
+        <p>这里显示最近一次运行校验的结果，单条路径的回放结果请看调试器。</p>
+        <p>世界包不含测试。请另行导出验收套件，交付带断言的用例和清单。</p>
         <template v-if="book?.versioned?.length">
-          <h3>标准用例 · {{ book.versioned.length }}</h3>
-          <button v-for="row in book.versioned" :key="row.id" class="case" @click="debug(row.id)">
+          <button
+            v-for="row in book.versioned"
+            :key="row.id"
+            class="case"
+            :title="row.scenario.title + ' · ' + row.id"
+            @click="debug(row.id)"
+          >
+            <i :class="stale ? '' : result(row.id)?.status"></i>
             <span
-              >{{ row.scenario.title }}<small>v1 · {{ row.id }}</small></span
+              >{{ row.scenario.title }}<small>{{ verdict(row.id) }} · v1 · {{ row.id }}</small></span
             >
           </button>
         </template>
         <button v-if="book?.incompatible?.length" @click="debug()">
           待检查的文件 · {{ book.incompatible.length }}
         </button>
-        <h3>用例 · {{ book?.cases.length ?? 0 }} {{ stale ? '已过期' : '' }}</h3>
+        <h3>旧版用例 · {{ book?.cases.length ?? 0 }}</h3>
+        <p>「新建用例」使用旧版格式，可在这里编辑步骤与 NPC 计划。</p>
         <button
           v-for="entry in book?.cases"
           :key="entry.id"
@@ -339,9 +393,7 @@ defineExpose({ dirty, flush, locate, debug, scenario: computed(() => (debugging.
           <i :class="stale ? '' : result(entry.id)?.status"></i>
           <span
             >{{ entry.id === id ? source?.title : entry.scenario.title
-            }}<small
-              >{{ stale ? '已过期' : outcomes[result(entry.id)?.status ?? 'not-run'] }} · {{ entry.id }}</small
-            ></span
+            }}<small>{{ verdict(entry.id) }} · {{ entry.id }}</small></span
           >
         </button>
         <p v-if="source && !base">正在新建 · {{ id }}</p>
@@ -622,9 +674,12 @@ defineExpose({ dirty, flush, locate, debug, scenario: computed(() => (debugging.
       <section class="no-tests" v-else>
         <p v-if="working">正在读取用例…</p>
         <template v-else>
-          <h2>验证一次开局</h2>
+          <h2>录制标准用例</h2>
+          <p>从一次真实的玩家输入开始，逐帧查看世界变化和角色收到的消息。选好要检查的结果后，保存标准用例并回放。</p>
+          <button class="primary" :disabled="!book" @click="debug()">进入世界帧调试器</button>
+          <h3>用旧版表单验证一次开局</h3>
           <p>写一句玩家发言，选定能听见或不应听见它的角色，再运行用例。也可以把活动画布的推演路径保存为测试。</p>
-          <button class="primary" :disabled="!book" @click="open()">从发言开始</button>
+          <button :disabled="!book" @click="open()">从发言开始</button>
         </template>
       </section>
     </div>
@@ -670,6 +725,11 @@ fieldset {
 .no-tests h2 {
   font-size: 16px;
   font-weight: 600;
+}
+.no-tests h3 {
+  margin-top: 2rem;
+  background: none;
+  padding-inline: 0;
 }
 .no-tests p {
   max-width: 39em;

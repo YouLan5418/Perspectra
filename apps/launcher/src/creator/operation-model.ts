@@ -29,28 +29,45 @@ export function setGrant(source: Grants, actor: string, id: string, choice: Choi
 }
 
 // Explain the declarations visible in the current document. Admission remains a runtime decision.
-export function grantRows({ operations, operationGrants: grants }: OperationGrantBook, actor: string) {
+export function grantRows(book: OperationGrantBook, actor: string) {
+  const { ids, explain } = grantView(book)(actor)
+  return Array.from(ids, explain)
+}
+
+export function granteeRows(book: OperationGrantBook, id: string) {
+  if (!book.operations.some(o => o.id === id)) return []
+  const lookup = grantView(book)
+  return book.characters.map(actor => ({ actor, row: lookup(actor.id).explain(id) }))
+}
+function grantView({ operations, operationGrants: grants }: OperationGrantBook) {
   const resolver = new OperationGrantResolver(grants)
-  const shared: [string, Rule][] = grants.default ? [['默认', grants.default]] : []
-  for (const [name, group] of Object.entries(grants.groups ?? {})) {
-    if (group.members.includes(actor)) shared.push(['组 ' + name + ' ', group])
-  }
-  const own = grants.characters?.[actor] ?? {}
   const known = new Map(operations.map(op => [op.id, op]))
-  const ids = new Set(known.keys())
-  for (const rule of [...shared.map(([, rule]) => rule), own]) {
-    for (const id of [...(rule.allow ?? []), ...(rule.deny ?? [])]) ids.add(id)
-  }
-  return Array.from(ids, id => {
-    const op = known.get(id)
-    const sources: string[] = []
-    const value: Choice = own.deny?.includes(id) ? 'deny' : own.allow?.includes(id) ? 'allow' : 'inherit'
-    for (const [name, rule] of shared) {
-      if (rule.allow?.includes(id)) sources.push(name + '允许')
-      if (rule.deny?.includes(id)) sources.push(name + '拒绝')
+  return (actor: string) => {
+    const shared: [string, Rule][] = grants.default ? [['默认', grants.default]] : []
+    for (const [name, group] of Object.entries(grants.groups ?? {})) {
+      if (group.members.includes(actor)) shared.push(['组 ' + name + ' ', group])
     }
-    return { id, op, missing: !op, sources, value, ...resolver.explain(actor, id, op?.availability.access) }
-  })
+    const own = grants.characters?.[actor] ?? {}
+    return {
+      get ids() {
+        const ids = new Set(known.keys())
+        for (const rule of [...shared.map(([, rule]) => rule), own]) {
+          for (const id of [...(rule.allow ?? []), ...(rule.deny ?? [])]) ids.add(id)
+        }
+        return ids
+      },
+      explain(id: string) {
+        const op = known.get(id)
+        const sources: string[] = []
+        const value: Choice = own.deny?.includes(id) ? 'deny' : own.allow?.includes(id) ? 'allow' : 'inherit'
+        for (const [name, rule] of shared) {
+          if (rule.allow?.includes(id)) sources.push(name + '允许')
+          if (rule.deny?.includes(id)) sources.push(name + '拒绝')
+        }
+        return { id, op, missing: !op, sources, value, ...resolver.explain(actor, id, op?.availability.access) }
+      },
+    }
+  }
 }
 
 export function bindingOptions(

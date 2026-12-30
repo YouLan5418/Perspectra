@@ -104,6 +104,8 @@ corepack pnpm@11.7.0 experience:web `
 
 打开「规则与玩法 → [工程能力](docs/current/guides/world-workbench.md#查询工程能力)」，可以按来源查找活动、操作和状态，查看版本和直接依赖，并跳转到对应配置页。命令行用 `worldpack editor capabilities <源包目录>` 查询同一份目录。运行时仍需按角色和世界状态裁定操作。
 
+在[世界帧调试器](docs/current/guides/creator-playtest.md#世界帧调试与外部协作)里可按回合回看真实提交、角色决策和断言，查明哪些角色收到了线索、哪些操作获准。展开活动提交里的「玩家菜单」可对照玩家当时看到的选项。工作台与外部 Agent 可接力操作同一个隔离实例，用同一份标准用例重放。核对结果时，输入 `#` 加记录号即可在当前历史范围内定位。玩家包和验收套件分别导出。
+
 插件开发者可以给现有声明添加[状态引用、字段提示和测试参数](docs/current/guides/registry-authoring.md)。工作台可据此提供配置表单和操作候选，作者可以用同一份声明做命令行复验。
 
 让校庆开幕牌同时影响摊位选择、普通操作和角色自主机会。用[共享状态与校庆样例](docs/current/guides/shared-state.md)检查哪些角色知道变化、改名会影响哪些规则。

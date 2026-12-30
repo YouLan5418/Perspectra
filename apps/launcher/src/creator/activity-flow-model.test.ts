@@ -5,6 +5,7 @@ import {
   addPort,
   arrange,
   connect,
+  curve,
   entryLabel,
   newFlow,
   playablePath,
@@ -14,6 +15,28 @@ import {
 } from './activity-flow-model.ts'
 import type { EditorGraph } from '../../../host/src/editor/activity-graph.ts'
 describe('activity flow', () => {
+  it('回环线经过竖排卡片之间的留白，往返错开，普通向右连线不变', () => {
+    const rows = [
+      { x: 42, y: 48, width: 212, height: 92 },
+      { x: 192, y: 223, width: 212, height: 92 },
+      { x: 342, y: 62, width: 212, height: 64 },
+    ]
+    const before = structuredClone(rows)
+    const across = (from: number, to: number) => {
+      const a = rows[from]!,
+        b = rows[to]!
+      const path = curve({ x: a.x + a.width, y: a.y + 76 }, { x: b.x, y: b.y + 17 }, rows)
+      const lane = Number(path.split(' L ')[1]?.split(' ')[1])
+      expect(lane).toBeGreaterThan(140)
+      expect(lane).toBeLessThan(223)
+      return lane
+    }
+    expect(across(0, 1)).not.toEqual(across(1, 2))
+    const a = { x: 254, y: 124 },
+      b = { x: 342, y: 79 }
+    expect(curve(a, b, rows)).toBe(curve(a, b))
+    expect(rows).toEqual(before)
+  })
   it('升级保留业务绑定，仅放行的端口直接回到原阶段，不追加空结算', () => {
     const old: EditorGraph = {
       key: 'walk',

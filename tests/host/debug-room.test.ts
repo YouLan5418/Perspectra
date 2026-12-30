@@ -339,6 +339,24 @@ it.each([false, true])(
       const app = trace!.deliveries.filter(d => d.source === 'player-ui')
       expect(app.length).toBeGreaterThan(0)
       expect(JSON.stringify(app)).not.toContain('SECRET_INTERNAL')
+      // The same label can also occur in the known status or history.
+      // Its presence there cannot prove a control actually reached the player.
+      const evidence = app.at(-1)!.evidence
+      if (broken) expect(evidence.availability).toBe('missing')
+      else
+        expect(evidence).toMatchObject({
+          availability: 'captured',
+          value: {
+            pluginControls: expect.arrayContaining([
+              expect.objectContaining({
+                id: 'example-investigation/search-enabled',
+                kind: 'boolean',
+                value: true,
+                label: '允许搜查',
+              }),
+            ]),
+          },
+        })
       expect(
         checks.map(c => [c.kind, c.status]),
         JSON.stringify({ diagnostics: report.diagnostics, checks }).slice(0, 1700),

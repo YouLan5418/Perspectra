@@ -36,18 +36,22 @@ function add() {
 </script>
 <template>
   <details>
-    <summary>活动参与者 · 玩家与 {{ selected.length }} 名 NPC</summary>
+    <summary data-help="为活动指定必须同场的角色。仅用在场条件不会把角色加入活动。">
+      活动参与者 · 玩家与 {{ selected.length }} 名 NPC
+    </summary>
     <small>固定参与者最多 8 名 NPC。开始时必须与玩家同场。仅检查“在场”不会把角色加入活动，参与也不保证发言。</small>
-    <label v-for="c in available" :key="c.id" :data-result="'npcIds/' + selected.indexOf(c.id)">
+    <label class="member" v-for="c in available" :key="c.id" :data-result="'npcIds/' + selected.indexOf(c.id)">
       <input
         type="checkbox"
         :checked="selected.includes(c.id)"
         :disabled="selected.length >= 8 && !selected.includes(c.id)"
         @change="toggle(c.id, ($event.target as HTMLInputElement).checked)"
       />
-      {{ c.name }} · {{ c.id }}
+      <span
+        >{{ c.name }} <small>{{ c.id }}</small></span
+      >
     </label>
-    <label v-for="id in missing" :key="id" :data-result="'npcIds/' + selected.indexOf(id)">
+    <label class="member" v-for="id in missing" :key="id" :data-result="'npcIds/' + selected.indexOf(id)">
       <input type="checkbox" checked @change="toggle(id, false)" />失效 · {{ id }}
     </label>
     <h4>参与者个人初值</h4>
@@ -80,3 +84,13 @@ function add() {
     <small v-if="!variables.length">先新建局部变量，范围选「个人」。</small>
   </details>
 </template>
+<style scoped>
+details label.member {
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 9px;
+}
+.member small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+</style>

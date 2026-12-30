@@ -1,3 +1,5 @@
+import type { CasePack } from '@perspectra/sdk/debug'
+import { sameValue } from './frame-edit-state.ts'
 import type { TrialInput } from './activity-flow-model.ts'
 import type { LensScenario, LensScenarioStep, LensScenarioExpect } from '../../../host/src/simulation/scenario.ts'
 import type { Scalar } from '@perspectra/world-pack/editor-fields'
@@ -6,6 +8,58 @@ import type { runTests, testsBook } from '../../../host/src/editor/tests.ts'
 
 export type TestBook = Awaited<ReturnType<typeof testsBook>>
 export type TestReport = Awaited<ReturnType<typeof runTests>>
+
+type FileSet = Record<'cases' | 'versioned' | 'incompatible', readonly { id: string; base: string }[]>
+type Revision = NonNullable<TestReport['verifiedAgainst']>['files'][number]
+export function changedRevisions(book: FileSet, checked: readonly Revision[], selected = false) {
+  const current = new Map<string, string>()
+  for (const [key, mode] of [
+    ['cases', 'legacy'],
+    ['versioned', 'versioned'],
+    ['incompatible', 'incompatible'],
+  ] as const) {
+    for (const file of book[key] ?? []) current.set(file.id, mode + '/' + file.base)
+  }
+  return (
+    (!selected && current.size !== checked.length) ||
+    checked.some(file => current.get(file.id) !== file.mode + '/' + file.base)
+  )
+}
+
+export function samePack(recorded: CasePack | undefined, current: CasePack | undefined) {
+  if (!recorded || !current) return false
+  // The engine digest was optional in early v1 files.
+  return (
+    recorded.id === current.id &&
+    recorded.version === current.version &&
+    recorded.sourceSchemaVersion === current.sourceSchemaVersion &&
+    recorded.packHash === current.packHash &&
+    (!recorded.engineDigest || recorded.engineDigest === current.engineDigest) &&
+    recorded.exportDigest === current.exportDigest &&
+    sameValue(recorded.plugins, current.plugins)
+  )
+}
+// A second client can write a new scenario under the same id while the editor is open.
+export function changedScenarioFiles(
+  files: readonly Pick<TestBook['versioned'][number], 'id' | 'base'>[],
+  results: readonly {
+    id: string
+    status: TestReport['cases'][number]['status']
+    report?: { identity: { scenarioFileDigest: string } }
+  }[],
+  scope: 'selected' | 'all' = 'selected',
+) {
+  if (scope === 'all') {
+    const checked = new Set(results.map(row => row.id))
+    if (files.some(row => !checked.has(row.id))) return true
+  }
+  const bases = new Map(files.map(row => [row.id, row.base]))
+  return results.some(row =>
+    row.report
+      ? bases.get(row.id) !== row.report.identity.scenarioFileDigest
+      : bases.has(row.id) && row.status !== 'not-run' && row.status !== 'cancelled',
+  )
+}
 export const outcomes = {
   passed: '通过',
   failed: '失败',

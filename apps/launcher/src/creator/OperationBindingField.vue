@@ -22,7 +22,12 @@ function change(event: Event) {
   <div class="operation-binding">
     <label
       >绑定操作
-      <select aria-label="绑定操作" :value="port.operation ? key(port.operation) : ''" @change="change">
+      <select
+        aria-label="绑定操作"
+        data-help="让当前阶段的选项复用已声明操作。同一阶段不可重复绑定，清除后恢复本地选项。"
+        :value="port.operation ? key(port.operation) : ''"
+        @change="change"
+      >
         <option value="">活动本地选项</option>
         <option v-if="port.operation && !current" :value="key(port.operation)" disabled>
           未解析 · {{ key(port.operation) }}
@@ -39,7 +44,17 @@ function change(event: Event) {
     <template v-if="port.operation">
       <label v-if="current"
         >绑定模式
-        <select v-model="port.operation.mode" aria-label="绑定模式">
+        <select
+          v-model="port.operation.mode"
+          aria-label="绑定模式"
+          :data-help="
+            port.operation.mode === 'allow'
+              ? '仅放行原操作，不追加结算，须回到当前阶段。'
+              : port.operation.mode === 'grant'
+                ? '活动授予该操作，成功后追加局部赋值和阶段结算。'
+                : '操作成功后，在同一提交中追加局部赋值和阶段结算。'
+          "
+        >
           <option v-if="!current.modes.includes(port.operation.mode)" disabled :value="port.operation.mode">
             不可用 · {{ modes[port.operation.mode] }}
           </option>
@@ -59,7 +74,9 @@ function change(event: Event) {
         }}</small
       >
       <small v-if="port.operation.mode !== 'allow'">{{ settlementNotice }}</small>
-      <button type="button" @click="setBinding(port, undefined)">清除绑定</button>
+      <button type="button" data-help="解除此选项与操作的关联，操作定义本身保留。" @click="setBinding(port, undefined)">
+        清除绑定
+      </button>
     </template>
   </div>
 </template>

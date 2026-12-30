@@ -35,7 +35,7 @@ import {
   type Connection,
 } from './frame-model.ts'
 import { editorRequest } from './editor-api.ts'
-import { outcomes, type TestBook } from './scenario-model.ts'
+import { outcomes, samePack, type TestBook } from './scenario-model.ts'
 
 const available = new Map<string, CaseSnapshot[]>()
 const links = new Map<string, Connection>()
@@ -67,14 +67,16 @@ export function useFrameLab(initial: TestBook, notify: () => void) {
     mode = ref<'files' | 'case' | 'source'>('files'),
     snapshotIndex = ref(-1),
     connection = shallowRef<Connection>()
-  const role = ref(''),
-    details = ref<DebugCapabilities['project']>()
+  const role = ref('')
   const dirty = computed(
     () => !!doc.value && ((mode.value === 'source' ? raw.value : pretty(doc.value)) !== saved.value || !base.value),
   )
+  // Keep the project's binding plain. Rebound and converted cases must be
+  // structured-cloneable on the very next edit, even before the first save.
   const project = () => {
-    if (!details.value) throw new Error('请先刷新工程。')
-    return details.value
+    const value = cap.value?.project
+    if (!value) throw new Error('请先刷新工程。')
+    return value
   }
   const instance = () => {
     if (!status.value) throw new Error('请先打开实例。')
@@ -89,14 +91,11 @@ export function useFrameLab(initial: TestBook, notify: () => void) {
   const actorStep = computed(
     () => status.value?.pending.find(p => p.at.actorId === role.value) ?? status.value?.pending[0],
   )
-  const matched = computed(
-    () =>
-      !!details.value &&
-      !!doc.value &&
-      doc.value.pack.packHash === details.value.pack.packHash &&
-      (!doc.value.pack.engineDigest || doc.value.pack.engineDigest === details.value.pack.engineDigest) &&
-      doc.value.pack.exportDigest === details.value.pack.exportDigest &&
-      pretty(doc.value.pack.plugins) === pretty(details.value.pack.plugins),
+  const matchesProject = (pack: CaseV1['pack'] | undefined) => samePack(pack, cap.value?.project?.pack)
+  const matched = computed(() => matchesProject(doc.value?.pack))
+  // Updating a file's binding cannot change the frozen source of a live recording.
+  const currentRun = computed(
+    () => matchesProject(trace.value?.identity.pack) && matchesProject(report.value?.identity.pack),
   )
   // Only record() may map a derived route's observed steps onto a new linear
   // main path. A shared pack and two identical step names prove nothing.
@@ -123,6 +122,10 @@ export function useFrameLab(initial: TestBook, notify: () => void) {
         run.identity.scenarioFileDigest !== result.identity.scenarioFileDigest
       )
         return '请刷新实例核对结果。'
+      if (!currentRun.value)
+        return cap.value?.project
+          ? '此实例使用旧版作品。可保留原录制，验证当前作品请新建录制或重新回放。'
+          : '未取得当前作品版本，请刷新实例。'
       if (!doc.value) return ''
       if (!base.value || !active.caseId) return '录制结果仅供参考，请保存并回放当前用例。'
       if (status.value?.policy !== 'strict') return '交互录制可能含人工补答。请保存并严格回放当前用例。'
@@ -143,6 +146,7 @@ export function useFrameLab(initial: TestBook, notify: () => void) {
     const file = doc.value
     if (
       !run ||
+      !currentRun.value ||
       !file ||
       !matched.value ||
       mode.value !== 'case' ||
@@ -177,7 +181,7 @@ export function useFrameLab(initial: TestBook, notify: () => void) {
       ? trace.value?.decisions.map(({ prepared }) => ({ ...prepared, step: fileStep(prepared.step) }))
       : undefined,
   )
-  async function work(fn: () => Promise<unknown>) {
+  async function work(fn: () => Promise<unknown>, propagate = false) {
     if (working.value) return
     working.value = true
     issues.value = ''
@@ -186,14 +190,15 @@ export function useFrameLab(initial: TestBook, notify: () => void) {
       await fn()
     } catch (error) {
       problem(error)
+      if (propagate) throw error
     } finally {
       working.value = false
     }
   }
   function problem(error: unknown) {
     issues.value = (error as Error).message
-    if (error instanceof FrameError && error.diagnostic.code === 'SESSION_LIMIT' && notice.value)
-      issues.value = notice.value + '。' + issues.value
+    // A successful write and a failed refresh or replay can belong to the same action.
+    if (notice.value) issues.value = notice.value + '。' + issues.value
     if (
       error instanceof FrameError &&
       ['STALE_SESSION', 'STALE_WINDOW', 'SESSION_NOT_FOUND'].includes(error.diagnostic.code)
@@ -308,22 +313,24 @@ export function useFrameLab(initial: TestBook, notify: () => void) {
     origin.value = link
     syncPath(where, branch)
     notice.value = '已保存 creator-tests/' + file + '.json'
-    book.value = await editorRequest<TestBook>('tests-book')
+    // case.put returned the exact bytes' digest and scenario. Updating just
+    // this entry keeps the candidate directory paired with the current pack
+    // until an explicit refresh, even if another client edits the project.
+    const list = (book.value.versioned ?? []).filter(item => item.id !== file)
+    list.push({ id: file, mode: 'versioned', base: row.base, scenario: row.scenario })
+    book.value = { ...book.value, versioned: list.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) }
     notify()
   }
   async function flush() {
     if (working.value) throw new Error('调试操作尚未完成，请稍后重试。')
-    if (!dirty.value) return
-    try {
-      await save()
-    } catch (error) {
-      problem(error)
-      throw error
-    }
+    // Navigation must wait for the write and stay on the draft on failure.
+    if (dirty.value) await work(save, true)
   }
-  async function catalog() {
-    cap.value = await call('describe', {})
-    details.value = cap.value.project
+  async function catalog(refreshBook = false) {
+    const next = await call('describe', {})
+    if (refreshBook || (cap.value?.project && !matchesProject(next.project?.pack)))
+      book.value = await editorRequest<TestBook>('tests-book')
+    cap.value = next
     const key = project().projectId
     instances.value = cap.value.instances ?? []
     snapshots.value = available.get(key) ?? []
@@ -364,6 +371,7 @@ export function useFrameLab(initial: TestBook, notify: () => void) {
   }
   async function open(file: string, discard = false, failure?: ValidationIssue) {
     if (dirty.value && !discard) await save()
+    if (failure) await catalog(!!cap.value)
     const row = await call('case.get', { ref: { projectId: project().projectId, caseId: file } })
     if (row.mode === 'incompatible') throw new Error(row.diagnostics.map(describe).join(' · '))
     if ('schemaVersion' in row.scenario) setDoc(row.scenario, file, row.base)
@@ -379,7 +387,9 @@ export function useFrameLab(initial: TestBook, notify: () => void) {
         return
       }
       syncPath(failure.step, failure.route)
-      notice.value = failure.summary + '。保存并回放可查看本次路径的新轨迹。'
+      notice.value =
+        failure.summary +
+        (matched.value ? '。保存并回放可查看本次路径的新轨迹。' : ' 请先核对用例版本，再决定是否更新绑定。')
     }
   }
   function currentView(expected: DebugHandle, actual: DebugHandle) {
@@ -437,7 +447,16 @@ export function useFrameLab(initial: TestBook, notify: () => void) {
   // Once our target disappears, refreshing the list must not silently
   // redirect an author's input to another session, even a same-titled one.
   let closedInstance: string | undefined
-  async function display(next: DebugStatus, mode: 'receipt' | 'observe' = 'receipt') {
+  // Manual refresh may replace the current form after a peer has
+  // answered or closed this instance. Check the authoritative result,
+  // not the earlier catalogue, before changing the visible form.
+  type ConfirmReplacement = () => boolean
+  function guardReplacement(confirm?: ConfirmReplacement) {
+    if (!confirm || confirm()) return
+    stale.value = true
+    throw new Error('已保留未提交的内容，当前表单已过期。请先复制需要保留的输入，再重新获取当前请求。')
+  }
+  async function display(next: DebugStatus, mode: 'receipt' | 'observe' = 'receipt', confirm?: ConfirmReplacement) {
     // Publish a coherent view. Clearing first would unmount a reply even on a
     // refresh of precisely the same question. A different point gets a new key.
     const same = next.handle.instance === status.value?.handle.instance
@@ -454,6 +473,16 @@ export function useFrameLab(initial: TestBook, notify: () => void) {
         : undefined
     if (window) requireView(current.handle, window.status.handle)
     if (menu) requireView(current.handle, menu.status.handle)
+    if (confirm) {
+      const keepsReply = prior && prior.pointRef === p?.pointRef && prior.schemaDigest === p?.schemaDigest
+      const keepsPlayer =
+        same &&
+        manual.value &&
+        isManual(current) &&
+        current.lastEntry === status.value?.lastEntry &&
+        current.playerId === status.value?.playerId
+      if (!keepsReply && !keepsPlayer) guardReplacement(confirm)
+    }
     await readRole(current.handle)
     closedInstance = undefined
     status.value = current
@@ -475,10 +504,9 @@ export function useFrameLab(initial: TestBook, notify: () => void) {
   async function selectInstance(handle: DebugHandle) {
     await display(await call('read', { handle }), 'observe')
   }
-  async function refresh() {
+  async function refresh(confirm?: ConfirmReplacement) {
     const prior = status.value?.handle.instance
-    await catalog()
-    book.value = await editorRequest<TestBook>('tests-book')
+    await catalog(true)
     const row = prior
       ? instances.value.find(r => r.status.handle.instance === prior)
       : !closedInstance && instances.value.length === 1
@@ -486,11 +514,14 @@ export function useFrameLab(initial: TestBook, notify: () => void) {
         : undefined
     if (row) {
       const priorPoint = actorStep.value?.pointRef
-      await display(row.status, 'observe')
+      await display(row.status, 'observe', confirm)
       if (priorPoint && priorPoint !== actorStep.value?.pointRef)
         notice.value = '原角色请求已结束或已被其他客户端处理。已读取当前进度，未发送旧回复。'
     } else {
-      if (prior) closedInstance = prior
+      if (prior) {
+        guardReplacement(confirm)
+        closedInstance = prior
+      }
       status.value = undefined
       clear()
       if (closedInstance)
@@ -503,10 +534,7 @@ export function useFrameLab(initial: TestBook, notify: () => void) {
     }
   }
   async function boot(file?: string, failure?: ValidationIssue) {
-    if (file && failure) {
-      await catalog()
-      return open(file, false, failure)
-    }
+    if (file && failure) return open(file, false, failure)
     await refresh()
     if (file) await open(file)
     else if (!doc.value && status.value) {
@@ -625,7 +653,7 @@ export function useFrameLab(initial: TestBook, notify: () => void) {
     origin.value = { runId: s.handle.instance, flattened: true }
     if (draft.steps.length) selection.value = { branch: 'main', stepId: draft.steps.at(-1)!.id }
     mode.value = 'case'
-    notice.value = '已取得实际输入与桩回复。选择回看位置，可手动添加要验证的结果。'
+    notice.value = '已取得实际输入与桩回复，尚未保存。可回看并添加断言，再点「保存标准用例」。'
     notify()
   }
   async function recordBranch() {
@@ -634,6 +662,7 @@ export function useFrameLab(initial: TestBook, notify: () => void) {
       file = doc.value
     if (
       !run ||
+      !currentRun.value ||
       !file ||
       !isManual(s) ||
       stale.value ||
@@ -661,6 +690,7 @@ export function useFrameLab(initial: TestBook, notify: () => void) {
     notify()
   }
   async function markObserved(value: Mark | Mark[]) {
+    if (!currentRun.value) throw new Error('实例与当前作品版本不匹配。请先新建录制或重新回放。')
     if (!doc.value) await record()
     if (!binding.value) throw new Error('当前用例和实测轨迹不匹配。请先回放当前用例，或从实测生成新用例。')
     await mark((Array.isArray(value) ? value : [value]).map(item => ({ ...item, step: fileStep(item.step) })))
@@ -756,6 +786,7 @@ export function useFrameLab(initial: TestBook, notify: () => void) {
     snapshot,
     dirty,
     matched,
+    currentRun,
     binding,
     evaluation,
     requests,

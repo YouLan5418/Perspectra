@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 
-const props = defineProps<{ panel: 'outline' | 'inspector' | 'dock' | 'detail'; label: string }>()
+const props = defineProps<{ panel: 'outline' | 'inspector' | 'interaction' | 'dock' | 'detail'; label: string }>()
 const horizontal = props.panel === 'dock'
 const direction = props.panel === 'outline' ? 1 : -1
 const key = 'perspectra:studio:size:' + props.panel
@@ -20,6 +20,7 @@ function apply(value?: number) {
   const ranges = {
     outline: [176, Math.min(440, extent * 0.32), Math.min(266, Math.max(214, extent * 0.175))],
     inspector: [264, Math.min(590, extent - 285), Math.min(380, Math.max(302, extent * 0.3))],
+    interaction: [320, Math.min(1100, extent - 320), extent * 0.6],
     detail: [326, Math.min(810, extent - 364), Math.min(514, Math.max(388, extent * 0.37))],
     dock: [96, Math.min(600, extent * 0.55), Math.max(140, extent * 0.24)],
   } as const satisfies Record<string, readonly [number, number, number]>
@@ -132,7 +133,8 @@ onBeforeUnmount(() => observer?.disconnect())
   }
 }
 @media (max-width: 700px) {
-  .inspector-splitter {
+  .inspector-splitter,
+  .interaction-splitter {
     display: none;
   }
 }

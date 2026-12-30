@@ -1086,6 +1086,54 @@ it('does not load world history for fixed-roster menus or absent automatic-start
   }
 })
 
+it('rejects a quick start with a fixed NPC before it can be offered', async () => {
+  await expect(
+    fixture("activityScript.definition.operations.find(op => op.id === 'pass').quick = true;"),
+  ).rejects.toThrow('快捷操作只适用于仅玩家参与')
+})
+
+it('reuses the projected roster, refreshes a stale loan, and denies an old start after leaving the scene', async () => {
+  const f = await fixture()
+  const path = join(f.data, 'world.sqlite')
+  const player = 'character:player'
+  const world = () => readActivityWorld(path, f.runtime.address)
+  const catalog = loadActivities(
+    f.pack,
+    await compileWorldPackSource(f.pack, []),
+    path,
+    f.runtime.address,
+    player,
+    undefined,
+    createCoreRulebookRegistry({ interactionPackages: [] }),
+  )!
+  catalogs.push(catalog)
+  const here = world()
+  const start = projectPlayerView(await f.runtime.state()).actions.find(a => a.label === '开始 guess')!
+  expect(start).toBeDefined()
+  const reads = vi.spyOn(WorldStore.prototype, 'readEvents')
+  const prefixes = vi.spyOn(WorldStore.prototype, 'readEventPrefix')
+  const ranges = vi.spyOn(WorldStore.prototype, 'readEventsRange')
+  expect(catalog.view(player)!.manualStart).not.toBe(false)
+  expect(catalog.views(player)).toHaveLength(2)
+  expect(catalog.view(player, here)!.manualStart).not.toBe(false)
+  expect(catalog.views(player, here).every(v => v.manualStart !== false)).toBe(true)
+  expect(reads).not.toHaveBeenCalled()
+  expect(prefixes).not.toHaveBeenCalled()
+  expect(ranges).not.toHaveBeenCalled()
+
+  await f.runtime.submit('/act move {"locationId":"location:back-room"}')
+  expect(projectPlayerView(await f.runtime.state()).actions.some(a => a.label === '开始 guess')).toBe(false)
+  const away = world()
+  expect(catalog.view(player, here)!.manualStart).toBe(false)
+  expect(catalog.views(player, here).map(v => v.manualStart)).toEqual([false, false])
+  const before = f.events()
+  await expect(f.runtime.perform(start.action)).rejects.toThrow('同一场景')
+  expect(f.events()).toEqual(before)
+  await f.runtime.submit('/act move {"locationId":"location:front-room"}')
+  expect(catalog.view(player, away)!.manualStart).not.toBe(false)
+  expect(catalog.views(player, away).every(v => v.manualStart !== false)).toBe(true)
+}, 30_000)
+
 it('shares committed activity state, reads only the new prefix, and closes its retained connection', async () => {
   const f = await fixture(),
     active = await choose(f.runtime, '开始 guess'),

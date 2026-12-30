@@ -64,6 +64,18 @@ const base = ref<EditorVariable | RuleRow | PaceRow | null>(null),
   readOnly = ref(false)
 type RuleValue = EditorVariable | RuleRow | PaceRow
 const conflict = ref<{ base: RuleValue | null; current: RuleValue; proposed: RuleValue }>()
+// The rule's target and value form one instruction. Never silently point
+// a changed value at a different key, even when edited after a 409.
+const assignmentConflict = computed(() => {
+  const details = conflict.value
+  if (tab.value !== 'event' || !details?.base || !('set' in details.base) || !('set' in details.current)) return
+  const original = details.base.set,
+    saved = details.current.set,
+    mine = event.value.set
+  const same = (a: RuleRow['set'], b: RuleRow['set']) => a.key === b.key && a.value === b.value
+  if (same(mine, original) || same(saved, original) || same(mine, saved)) return
+  return { mine, saved }
+})
 const newFlag = ref<EditorVariable>()
 const busy = ref(false),
   error = ref(''),
@@ -71,6 +83,7 @@ const busy = ref(false),
   search = ref(''),
   eventSearch = ref('')
 const alert = ref<HTMLElement>()
+const detailPane = ref<HTMLFieldSetElement>()
 const refs = ref<RefRow[]>([]),
   rounds = ref(1),
   trial = ref<Awaited<ReturnType<typeof playRules>>>()
@@ -117,7 +130,7 @@ function suggestEvent() {
 async function refresh() {
   data.value = (await editorRequest<EditorProject>('open')).rules
 }
-async function load(kind: Kind, key?: string) {
+function showRow(kind: Kind, key?: string) {
   newFlag.value = undefined
   conflict.value = undefined
   tab.value = kind
@@ -134,7 +147,6 @@ async function load(kind: Kind, key?: string) {
       : { key: '', label: '', type: 'boolean', initial: false }
     if (selected) base.value = copy(variable.value)
   } else if (kind === 'event') {
-    options.value = await editorRequest('event-candidates')
     const selected = data.value.events.find(r => r.id === key)
     event.value = selected
       ? copy(selected)
@@ -154,6 +166,12 @@ async function load(kind: Kind, key?: string) {
     if (selected) base.value = copy(selected)
   }
   baseline.value = JSON.stringify(row.value)
+}
+async function load(kind: Kind, key?: string) {
+  // The Host may already have committed this record. Bind the key, row and
+  // baseline together before waiting for any supplemental reads.
+  showRow(kind, key)
+  if (kind === 'event') options.value = await editorRequest('event-candidates')
   if (key && kind !== 'pacing') {
     if (kind === 'variable') {
       stateReport.value = await editorRequest<StateReferenceReport>('state-references', {
@@ -169,17 +187,37 @@ async function load(kind: Kind, key?: string) {
 // A save is still in flight while its refreshed references are loading. Navigation
 // and export must wait for that same operation, without issuing a second write.
 let pending: Promise<void> | undefined
-function run(fn: () => Promise<void>) {
+// A quick click on New may land between writing the row and refreshing its
+// references. Only an explicit rule save may collect that click. Never re-run
+// the write or clear a draft after an error.
+const followSave = ref<'available' | 'new'>()
+function focusNew() {
+  const key = detailPane.value?.querySelector<HTMLInputElement>(':scope > label > input:not(:disabled)')
+  if (!key) return
+  key.focus({ preventScroll: true })
+  key.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+}
+function run(fn: () => Promise<void>, addNext = false) {
   if (busy.value) return pending
+  if (fn === save && dirty.value && !returnPace.value && tab.value !== 'pacing')
+    followSave.value = addNext ? 'new' : 'available'
   pending = execute(fn)
   return pending
 }
 async function execute(fn: () => Promise<void>) {
+  let focusKey = false
   busy.value = true
   error.value = ''
   notice.value = ''
   try {
     await fn()
+    if (followSave.value === 'new' && !dirty.value) {
+      search.value = ''
+      eventSearch.value = ''
+      showRow(tab.value)
+      focusKey = true
+      notice.value = '上一条已保存，正在新建' + labels[tab.value]
+    }
   } catch (e) {
     const detail = e as { status?: number; details?: typeof conflict.value }
     if (detail.status === 409 && detail.details?.current && detail.details?.proposed) conflict.value = detail.details
@@ -187,8 +225,13 @@ async function execute(fn: () => Promise<void>) {
     await nextTick()
     alert.value?.scrollIntoView({ block: 'nearest' })
   } finally {
+    followSave.value = undefined
     pending = undefined
     busy.value = false
+    if (focusKey) {
+      await nextTick()
+      focusNew()
+    }
   }
 }
 async function save() {
@@ -205,6 +248,8 @@ async function save() {
   try {
     data.value = await editorRequest('rule-save', { kind: tab.value, base: base.value, row: row.value })
   } catch (e) {
+    if (!base.value && tab.value === 'variable' && (e as { status?: number }).status === 409)
+      throw new Error('变量键已被占用。已保留输入，请换一个键再保存，或取消新建后打开已有变量。')
     if (tab.value !== 'event') throw e
     if (!base.value && (e as { status?: number }).status === 409)
       throw new Error('事件键已被占用，请换一个键或取消新建后打开已有事件。')
@@ -212,30 +257,40 @@ async function save() {
     if (!reason) throw e
     throw new Error(reason + (base.value ? '已保留本次输入。' : '已保留输入，也可点「取消新建」。'))
   }
-  await load(tab.value, key)
   if (returnPace.value && tab.value === 'event') {
+    // The write already returned the updated event list. Return to the waiting
+    // pacing draft before any optional event-only reads can block that handoff.
     const prior = returnPace.value
     returnPace.value = undefined
-    await load('pacing')
+    showRow('pacing')
     pace.value = { ...prior, id: key }
+  } else {
+    try {
+      await load(tab.value, key)
+    } catch (e) {
+      throw new Error('规则已保存，刷新相关信息失败。请重新打开这条记录。' + (e as Error).message)
+    }
   }
   notice.value = '已保存'
 }
-function resolveConflict(keep: boolean) {
+function resolveConflict(keep: boolean, assignment?: 'mine' | 'saved') {
   const details = conflict.value
   if (!details) return
+  const overlap = keep && assignmentConflict.value
+  if (overlap && !assignment) return
   const current = copy(details.current)
   const result = { ...current } as Record<string, unknown>
   if (keep) {
     const original = (details.base ?? {}) as Record<string, unknown>,
-      proposed = details.proposed as unknown as Record<string, unknown>
+      proposed = copy(row.value) as unknown as Record<string, unknown>
     for (const k of new Set([...Object.keys(original), ...Object.keys(proposed)])) {
       if (JSON.stringify(original[k]) === JSON.stringify(proposed[k])) continue
       if (k in proposed) result[k] = proposed[k]
       else delete result[k]
     }
   }
-  base.value = current
+  if (overlap && assignment) result.set = copy(overlap[assignment])
+  base.value = copy(current)
   baseline.value = JSON.stringify(current)
   if (tab.value === 'variable') variable.value = result as unknown as EditorVariable
   else if (tab.value === 'event') event.value = result as unknown as RuleRow
@@ -259,6 +314,10 @@ async function addFlag() {
   })
 }
 async function select(kind: Kind, key?: string, first = false) {
+  if (followSave.value && kind === tab.value && key === undefined && !first) {
+    followSave.value = 'new'
+    return pending
+  }
   await run(async () => {
     await save()
     if (returnPace.value || dirty.value) throw new Error('请先完成或取消当前节奏配置')
@@ -268,6 +327,10 @@ async function select(kind: Kind, key?: string, first = false) {
     tab.value = kind
     await load(kind, first ? rows.value[0]?.id : key)
   })
+  if (!key && !first && !busy.value && !error.value && kind === tab.value && !base.value) {
+    await nextTick()
+    focusNew()
+  }
 }
 async function createPaced() {
   await run(async () => {
@@ -291,6 +354,7 @@ function reset() {
       await refresh()
       await load(tab.value, id.value)
     } else {
+      await refresh()
       active.value = false
       conflict.value = undefined
     }
@@ -338,7 +402,7 @@ defineExpose({
       if (error.value) throw new Error(error.value)
     }
     if (busy.value) throw new Error('请等当前规则操作完成')
-    await run(save)
+    await run(() => save())
     if (error.value) throw new Error(error.value)
     if (returnPace.value || dirty.value) throw new Error('请先完成或取消当前节奏配置')
   },
@@ -358,7 +422,7 @@ onMounted(() => {
 </script>
 <template>
   <div class="rule-desk">
-    <header>
+    <header class="rule-nav">
       <h2>变量与世界事件</h2>
       <div role="group" aria-label="规则分类">
         <button
@@ -370,22 +434,50 @@ onMounted(() => {
         >
           {{ label }}
         </button>
-        <button :disabled="busy" title="跨回合记住每人自己的值，在日常交互中设置" @click="emit('personal')">
+        <button
+          :disabled="busy"
+          data-help="在日常交互中设置每位操作者跨回合保留的值。切换前会尝试保存当前规则。"
+          @click="emit('personal')"
+        >
           操作者个人状态 ↗
         </button>
       </div>
+      <div class="rule-result">
+        <p v-if="error" ref="alert" role="alert" class="feedback">{{ error }}</p>
+        <p v-else class="feedback" role="status">
+          {{
+            followSave === 'new'
+              ? '保存中，成功后自动打开新记录'
+              : followSave
+                ? '保存中，可以继续点新建'
+                : dirty
+                  ? '有未保存修改 · 切换时会尝试保存'
+                  : notice
+          }}
+        </p>
+      </div>
     </header>
-    <p v-if="error" ref="alert" role="alert" class="feedback">{{ error }}</p>
-    <p v-else class="feedback" role="status">{{ dirty ? '有未保存修改 · 切换时会尝试保存' : notice }}</p>
     <aside v-if="conflict">
       <h3>这条规则已被其他编辑修改</h3>
       <details>
-        <summary>查看已保存值和本次建议</summary>
+        <summary>查看已保存值和当前草稿</summary>
         <pre>{{ JSON.stringify(conflict.current, null, 2) }}</pre>
-        <pre>{{ JSON.stringify(conflict.proposed, null, 2) }}</pre>
+        <pre>{{ JSON.stringify(row, null, 2) }}</pre>
       </details>
-      <button @click="resolveConflict(true)">在最新记录上核对本次修改</button
-      ><button @click="resolveConflict(false)">采用已保存值</button>
+      <template v-if="assignmentConflict">
+        <p>双方都改了写入状态或值。请选择一组，其他改动会保留在草稿中。</p>
+        <button
+          v-for="choice in ['saved', 'mine'] as const"
+          :key="choice"
+          type="button"
+          @click="resolveConflict(true, choice)"
+        >
+          {{ choice === 'saved' ? '保留已保存的写入' : '保留我的写入' }} · {{ assignmentConflict[choice].key }} =
+          {{ assignmentConflict[choice].value ? '是' : '否' }}
+        </button>
+      </template>
+      <button v-else @click="resolveConflict(true)">在最新记录上核对本次修改</button>
+      <button @click="resolveConflict(false)">{{ assignmentConflict ? '放弃我的全部修改' : '采用已保存值' }}</button>
     </aside>
     <PacingSettings v-if="tab === 'pacing'" ref="tempo" :inert="busy" />
     <p v-if="tab === 'event'" class="arrival">
@@ -394,47 +486,25 @@ onMounted(() => {
       <button :disabled="busy" @click="emit('autoStart')">打开活动画布 · 自动开始</button>
       <br />玩家首次进入 RPG 地图的描述可在「RPG 玩法 → 遭遇地图 → 初到描述」设置。
     </p>
-    <fieldset :disabled="busy">
+    <div class="rule-grid">
       <section class="index">
-        <label>查找记录<input type="search" v-model="search" placeholder="按名称或键查找" /></label
-        ><button @click="select(tab)">新建{{ labels[tab] }}</button
+        <label>查找记录<input type="search" v-model="search" :disabled="busy" placeholder="按名称或键查找" /></label
         ><button
-          v-for="r in rows"
-          class="entry"
-          :key="r.id"
-          :aria-pressed="active && !!base && r.id === id"
-          @click="select(tab, r.id)"
+          class="add"
+          :disabled="busy && followSave !== 'available'"
+          @click="select(tab)"
+          :data-help="
+            followSave === 'available' ? '保存成功后自动打开下一条空草稿。' : '先保存正在编辑的规则，再打开新草稿。'
+          "
         >
-          <b>{{ r.label }}</b
-          ><small>{{ r.id }}</small>
+          新建{{ labels[tab] }}
         </button>
-      </section>
-      <section class="detail" v-if="active">
-        <header>
-          <h3>{{ base ? '编辑' : '新建' }}{{ labels[tab] }}</h3>
-          <button v-if="!base" type="button" @click="reset">取消新建{{ returnPace ? '并返回节奏表' : '' }}</button>
-        </header>
-        <template v-if="tab === 'variable'"
-          ><template v-if="readOnly">
-            <p>{{ variable.label }} · {{ variable.key }}　源脚本声明，定义见 scripts/status.js。</p>
-            <p>角色可见地点 · {{ variable.locations?.map(name).join('、') ?? '所有地点' }}</p>
-            <p v-if="variable.bar">玩家状态栏固定已知值</p>
-            <p v-if="variable.playerTruth">玩家前端可读取真值</p>
-          </template>
-          <template v-else>
-            <VariableFields v-model="variable" :locked="!!base" />
-            <small v-if="variable.type !== 'boolean'">
-              世界事件只能写入布尔变量。要用事件切换剧情阶段，可为每个阶段设置一个「是否已开始」标记。
-            </small>
-            <VariableVisibility v-model="variable" :locations="locs" />
-          </template>
-        </template>
-        <template v-if="tab === 'event'">
-          <EventGrants v-if="options" ref="subscriptions" :options="options" />
-          <figure v-if="base" class="event-flow" aria-label="世界事件流程">
+        <div v-if="tab === 'event' && active" class="event-preview">
+          <figure class="event-flow" aria-label="世界事件流程">
+            <figcaption>{{ dirty || !base ? '草稿' : '当前规则' }} · 事件流程</figcaption>
             <div>
               {{ event.when ? '日历达到门槛' : event.trigger === 'paced' ? '节奏选中' : '固定回合' }} →
-              {{ name(event.location) }} · {{ event.id }}
+              {{ name(event.location) }} · {{ event.id || '待填写事件键' }}
             </div>
             <ul>
               <li>
@@ -458,15 +528,62 @@ onMounted(() => {
           <p v-if="!base" class="identity">
             事件键在包内唯一，保存后锁定，例如 <code>town:bell</code>。事件类型供插件订阅，带版本号，例如
             <code>town.bell@1</code>。
-            <button type="button" :disabled="!!event.id && !!event.type" @click="suggestEvent">补全空白键和类型</button>
+            <button
+              type="button"
+              data-help="只为还没有填写的事件键和类型生成建议值。保存前仍可修改。"
+              :disabled="busy || (!!event.id && !!event.type)"
+              @click="suggestEvent"
+            >
+              补全空白键和类型
+            </button>
           </p>
+        </div>
+        <div class="rows">
+          <button
+            v-for="r in rows"
+            class="entry"
+            :key="r.id"
+            :disabled="busy"
+            :aria-pressed="active && !!base && r.id === id"
+            @click="select(tab, r.id)"
+          >
+            <b>{{ r.label }}</b
+            ><small>{{ r.id }}</small>
+          </button>
+        </div>
+      </section>
+      <fieldset ref="detailPane" class="detail" v-if="active" :disabled="busy">
+        <header>
+          <h3>{{ base ? '编辑' : '新建' }}{{ labels[tab] }}</h3>
+          <button v-if="!base" type="button" @click="reset">取消新建{{ returnPace ? '并返回节奏表' : '' }}</button>
+        </header>
+        <template v-if="tab === 'variable'"
+          ><template v-if="readOnly">
+            <p>{{ variable.label }} · {{ variable.key }}　源脚本声明，定义见 scripts/status.js。</p>
+            <p>角色可见地点 · {{ variable.locations?.map(name).join('、') ?? '所有地点' }}</p>
+            <p v-if="variable.bar">玩家状态栏固定已知值</p>
+            <p v-if="variable.playerTruth">玩家前端可读取真值</p>
+          </template>
+          <template v-else>
+            <VariableFields v-model="variable" :locked="!!base" />
+            <small v-if="variable.type !== 'boolean'">
+              世界事件只能写入布尔变量。要用事件切换剧情阶段，可为每个阶段设置一个「是否已开始」标记。
+            </small>
+            <VariableVisibility v-model="variable" :locations="locs" />
+          </template>
+        </template>
+        <template v-if="tab === 'event'">
+          <EventGrants v-if="options" ref="subscriptions" :options="options" />
           <label>事件键（必填）<input v-model="event.id" :disabled="!!base" placeholder="town:bell" /></label>
           <label
             >事件类型（必填）<input v-model="event.type" list="known-event-types" placeholder="town.bell@1"
           /></label>
           <datalist id="known-event-types"><option v-for="t in options?.types" :key="t" :value="t" /></datalist>
           <label
-            >发生地点（必填）<select v-model="event.location">
+            >发生地点（必填）<select
+              data-help="事件发生时看角色实际所在地点。若只通知现场角色，已离开的角色可能错过提示。"
+              v-model="event.location"
+            >
               <option
                 v-for="l in locs"
                 :key="l.id"
@@ -477,10 +594,14 @@ onMounted(() => {
               </option>
             </select></label
           >
+          <small v-if="!event.audience || event.audience === 'scene'"
+            >仅通知现场角色。开局后先离开此地的玩家可能错过提示，请在首回合移动后核对。</small
+          >
           <EventConditions v-if="options" :row="event" :options="options" @change="v => (event = v)" />
           <label>观察文字（必填）<textarea v-model="event.observation" maxlength="512" /></label>
           <label
             >唤醒角色（可选，可多选）<select
+              data-help="只给符合唤醒条件的观察者行动机会。收到事件、获得机会和实际行动需分别核对。"
               multiple
               :value="event.wakeCharacters ?? []"
               @change="wakes(Array.from(($event.target as HTMLSelectElement).selectedOptions, o => o.value))"
@@ -525,6 +646,8 @@ onMounted(() => {
         >
         <div>
           <button class="primary" :disabled="!dirty" @click="run(save)">保存规则</button
+          ><button v-if="tab !== 'pacing' && !returnPace" :disabled="!dirty" @click="run(save, true)">
+            保存并新建{{ labels[tab] }}</button
           ><button v-if="base && dirty" @click="reset">放弃本次输入</button>
         </div>
         <section v-if="base && tab !== 'pacing'">
@@ -543,8 +666,8 @@ onMounted(() => {
             <p v-if="!refs.length">尚无表单引用</p>
           </template>
         </section>
-      </section>
-    </fieldset>
+      </fieldset>
+    </div>
     <section class="trial">
       <h3>事件试玩</h3>
       <label>从开局等待的回合数<input v-model.number="rounds" type="number" min="1" max="16" /></label
@@ -564,15 +687,18 @@ onMounted(() => {
 </template>
 <style scoped>
 .rule-desk {
-  padding: 22px 26px;
+  container-type: inline-size;
+  padding: 8px clamp(12px, 1.5vw, 26px) 22px;
   color: #243e35;
   min-width: 0;
 }
 .event-flow {
-  margin: 0 0 16px;
-  padding: 10px 14px;
-  border-block: 1px solid var(--work-line, #c4d0c8);
-  background: #edf2eb;
+  margin: 0;
+  padding: 0.72rem 0.88rem;
+  color: var(--work-ink, #243e35);
+  border-left: 3px solid var(--accent, #507161);
+  background: var(--bar, #edf2eb);
+  overflow-wrap: anywhere;
 }
 .event-flow ul {
   margin: 6px 0 0;
@@ -606,13 +732,14 @@ onMounted(() => {
   opacity: 0.55;
   cursor: default;
 }
-.rule-desk fieldset {
+.rule-grid {
   border: 0;
   border-top: 1px solid #cad3cc;
   padding: 0;
   display: grid;
-  grid-template-columns: minmax(140px, 32%) 1fr;
-  margin: 17px 0;
+  grid-template-columns: clamp(245px, 28%, 410px) minmax(0, 1fr);
+  gap: 0.6rem;
+  margin: 12px 0;
 }
 .index,
 .detail {
@@ -621,7 +748,107 @@ onMounted(() => {
 }
 .index {
   border-right: 1px solid #cad3cc;
+  align-self: start;
 }
+.index .rows {
+  overflow-y: auto;
+  max-height: 42vh;
+  scrollbar-gutter: stable;
+}
+.index .add {
+  width: calc(100% - 6px);
+  margin-block: 4px;
+}
+.rule-nav {
+  padding-block: 6px;
+  border-bottom: 1px solid var(--work-line);
+}
+.rule-nav .rule-result {
+  flex: 1 1 12rem;
+  text-align: right;
+  min-width: 0;
+}
+.rule-nav .feedback {
+  margin: 0;
+  max-height: 4.5em;
+  overflow: auto;
+}
+.rule-nav .feedback[role='status'] {
+  color: var(--work-muted);
+}
+.rule-desk .detail > header {
+  min-height: 38px;
+}
+.event-preview {
+  margin: 0.6rem 0;
+}
+.event-flow figcaption {
+  color: var(--accent);
+  font-weight: 600;
+  margin-bottom: 0.25rem;
+}
+.event-preview .event-flow > div,
+.event-preview .event-flow li {
+  background: transparent !important;
+}
+.event-flow li + li {
+  margin-top: 0.26rem;
+}
+.rule-desk :deep(:is(input, button, textarea, select)) {
+  scroll-margin-top: 5rem;
+}
+@media (min-height: 650px) {
+  @container (min-width:850px) {
+    .rule-desk > header.rule-nav {
+      position: sticky;
+      top: 0;
+      z-index: 5;
+      gap: 0.4rem 0.9rem;
+      background: var(--panel);
+    }
+    .index {
+      position: sticky;
+      top: 4.75rem;
+      max-height: calc(100vh - 16rem);
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+    }
+    .index .rows {
+      max-height: none;
+      min-height: 6rem;
+    }
+    .index :is(.add, label, .event-preview) {
+      flex-shrink: 0;
+    }
+  }
+}
+@container (max-width:849px) {
+  .rule-nav .rule-result {
+    text-align: left;
+    flex-basis: 100%;
+  }
+  .rule-desk header.rule-nav {
+    gap: 0.35rem;
+  }
+}
+@container (max-width:680px) {
+  .rule-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .index,
+  .detail {
+    padding-inline: 0;
+  }
+  .index {
+    border-inline: none;
+  }
+  .index .rows {
+    max-height: 24vh;
+  }
+}
+
 .entry {
   display: block;
   width: 100%;
@@ -632,6 +859,8 @@ onMounted(() => {
   overflow-wrap: anywhere;
 }
 .detail {
+  border: 0;
+  margin: 0;
   max-width: 680px;
 }
 .detail h3,
@@ -669,7 +898,7 @@ onMounted(() => {
   line-height: 1.55;
 }
 .rule-desk [role='alert'] {
-  color: #9f3028;
+  color: #ffab9a;
 }
 .trial {
   border-top: 1px solid #c3cec6;
@@ -679,7 +908,7 @@ onMounted(() => {
   max-width: 100px;
 }
 @media (max-width: 760px) {
-  .rule-desk fieldset {
+  .rule-grid {
     grid-template-columns: 1fr;
   }
   .index {

@@ -210,10 +210,27 @@ export function playablePath(steps: ({ operation: string; rejectReason?: string 
   }
   return path
 }
-export function curve(a: Point, b: Point) {
+type Card = Point & { width: number; height: number }
+
+// Route a return edge through a gap in the existing layout. Never move the author's nodes.
+function returnLane(a: Point, b: Point, cards: readonly Card[]) {
+  const span = cards.filter(r => r.x <= a.x && r.x + r.width >= b.x).sort((u, v) => u.y - v.y)
+  if (!span.length) return Math.min(a.y, b.y) - 76
+  const top = span[0]!.y
+  let bottom = top
+  for (const card of span) {
+    const gap = card.y - bottom
+    if (gap >= 24 && bottom > Math.min(a.y, b.y) && card.y < Math.max(a.y, b.y))
+      return bottom + gap * (a.y < b.y ? 1 / 3 : 2 / 3)
+    bottom = Math.max(bottom, card.y + card.height)
+  }
+  return top - 28
+}
+export function curve(a: Point, b: Point, cards: readonly Card[] = []) {
   const dx = Math.max(50, Math.abs(b.x - a.x) * 0.48)
   const start = `M ${a.x} ${a.y}`
   if (b.x > a.x) return `${start} C ${a.x + dx} ${a.y} ${b.x - dx} ${b.y} ${b.x} ${b.y}`
-  const y = Math.min(a.y, b.y) - 76
-  return `${start} C ${a.x + 72} ${a.y} ${a.x + 72} ${y} ${a.x} ${y} L ${b.x} ${y} C ${b.x - 72} ${y} ${b.x - 72} ${b.y} ${b.x} ${b.y}`
+  const y = returnLane(a, b, cards)
+  const bend = cards.length ? 42 : 72
+  return `${start} C ${a.x + bend} ${a.y} ${a.x + bend} ${y} ${a.x} ${y} L ${b.x} ${y} C ${b.x - bend} ${y} ${b.x - bend} ${b.y} ${b.x} ${b.y}`
 }

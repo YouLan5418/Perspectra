@@ -4,7 +4,7 @@ import { renderToString } from 'vue/server-renderer'
 import type { CaseEvidence, CaseStep, CaseV1, RunDelivery } from '@perspectra/sdk/debug'
 import type { TestBook } from './scenario-model.ts'
 import { provideFrameEdits, trackFrameEdit } from './frame-edit-state.ts'
-import { changeEventScope, playerRecap, validationIssue } from './frame-model.ts'
+import { changeEventScope, playerRecap, validationIssue, suiteIssue } from './frame-model.ts'
 import FrameCase from './FrameCase.vue'
 
 const step = { branch: 'main', stepId: 'patrol' }
@@ -250,4 +250,26 @@ it('includes only the failed step author site when there are earlier expected er
   const summary = validationIssue('fault', report, { characters: [] })!.summary
   expect(summary).toContain('resolve:search')
   expect(summary).not.toContain('之前的预期异常')
+})
+
+it('用例在生成报告前停止时按当次核对的标准文件定位，不依据同名、文字或旧文件猜测', () => {
+  const row = { id: 'second', status: 'not-run' as const, reason: '/pack/packHash · source changed' }
+  const files = [
+    { id: 'first', base: 'same', mode: 'versioned' as const },
+    { id: 'second', base: 'checked', mode: 'versioned' as const },
+  ]
+  const cast = { characters: [] }
+  expect(suiteIssue(row, files, cast)).toMatchObject({
+    id: 'second',
+    route: 'main',
+    base: 'checked',
+    summary: expect.stringContaining('/pack/packHash'),
+  })
+  expect(suiteIssue(row, undefined, cast)).toBeUndefined()
+  expect(suiteIssue(row, files.slice(0, 1), cast)).toBeUndefined()
+  for (const mode of ['incompatible', 'legacy'] as const)
+    expect(suiteIssue(row, [{ ...files[1]!, mode }], cast)).toBeUndefined()
+  for (const status of ['cancelled', 'passed'] as const)
+    expect(suiteIssue({ ...row, status }, files, cast)).toBeUndefined()
+  expect(suiteIssue({ ...row, reason: 'invalid-export' }, files, cast)).toBeUndefined()
 })

@@ -8,11 +8,11 @@ import {
   isOutcomeField,
   nodeDefinitions,
 } from '@perspectra/host/editor/activity-references'
-import { variableCandidates, type VariableUse } from '@perspectra/world-pack/editor-fields'
+import { acceptsVariableValue, variableCandidates, type VariableUse } from '@perspectra/world-pack/editor-fields'
 import type { EditorProject } from '../../../host/src/editor/project.ts'
 import type { EditorGraphV2 } from '../../../host/src/editor/activity-graph.ts'
 import { addPort, removeNode, removePort, outputs, uniqueId, type FlowNode, type Edge } from './activity-flow-model.ts'
-import { settlementNotice } from './operation-model.ts'
+import { settlementNotice, bindingLabels } from './operation-model.ts'
 import ChoiceRuling from './ChoiceRuling.vue'
 import OperationBindingField from './OperationBindingField.vue'
 import ScalarField from './ScalarField.vue'
@@ -29,7 +29,14 @@ const props = defineProps<{
   node: FlowNode | undefined
   edge: Edge | undefined
 }>()
-const emit = defineEmits<{ script: [key: string]; uses: [key: string]; open: [key: string]; clear: [] }>()
+const emit = defineEmits<{
+  script: [key: string]
+  uses: [key: string]
+  open: [key: string]
+  clear: []
+  binding: [stage: string, port: string]
+  locate: [id: string]
+}>()
 const receives = computed(() =>
   props.others.some(g => g.nodes.some(n => n.kind === 'end' && n.nextActivity === props.graph.key)),
 )
@@ -55,6 +62,21 @@ const conflicts = computed(() =>
   limits.value.filter(v => v.origin.id === props.node?.id && v.node.kind === 'effect' && v.node.speech),
 )
 const binding = computed(() => props.node && boundContinuations(props.graph).get(props.node.id))
+const source = computed(() => {
+  if (!binding.value) return
+  for (const stage of props.graph.nodes) {
+    if (stage.kind !== 'stage') continue
+    const port = stage.ports.find(p => p.id === binding.value && p.operation)
+    if (port?.operation) return { stage, port, operation: port.operation }
+  }
+})
+// Keep the variable and outcome controls stationary when a predecessor changes speech eligibility.
+const fields = computed(() =>
+  props.node
+    ? [...nodeDefinitions[props.node.kind].fields].sort((a, b) => Number(a === 'speech') - Number(b === 'speech'))
+    : [],
+)
+const incoming = computed(() => props.graph.edges.filter(e => e.toNode === props.node?.id))
 const writers = computed(() =>
   variableCandidates(props.project.rules.variables, props.graph.variables ?? [], props.graph.key, 'effect').filter(
     v => !binding.value || v.kind === 'local',
@@ -66,7 +88,13 @@ function assign(node: Extract<FlowNode, { kind: 'effect' | 'auto' }>, index: num
   const v = writers.value[target]
   if (!v) return
   node.effects ??= []
-  node.effects[index] = { kind: v.kind, ref: v.key, value: v.initial }
+  const previous = node.effects[index]?.value
+  node.effects[index] = { kind: v.kind, ref: v.key, value: acceptsVariableValue(v, previous) ? previous : v.initial }
+}
+function addAssignment(node: Extract<FlowNode, { kind: 'effect' | 'auto' }>, event: Event) {
+  const select = event.target as HTMLSelectElement
+  if (select.value !== '') assign(node, node.effects?.length ?? 0, Number(select.value))
+  select.value = ''
 }
 const count = computed(() => props.graph.nodes.reduce((n, x) => n + (x.kind === 'stage' ? x.ports.length : 0), 0))
 const root = ref<HTMLElement>(),
@@ -92,24 +120,36 @@ async function focus(id: string, field: string) {
   }
   const index = Number(field.split('/')[1] ?? 0)
   const group =
-    root.value?.querySelector('[data-result="' + CSS.escape(field) + '"]') ??
-    (field === 'local'
-      ? root.value?.querySelectorAll('details[data-variable]')[
-          props.graph.variables?.findIndex(v => v.key === id) ?? -1
-        ]
-      : field.startsWith('canStart')
-        ? root.value?.querySelector('[data-eligibility] [data-condition="' + index + '"]')
-        : field.startsWith('autoStart')
-          ? (root.value?.querySelector('[data-start] [data-condition="' + index + '"]') ??
-            root.value?.querySelector('[data-start]'))
-          : field === 'nextActivity'
-            ? root.value?.querySelector('[data-handoff]')
-            : field.startsWith('condition')
-              ? root.value?.querySelector('[data-port="' + CSS.escape(id) + '"] [data-condition="' + index + '"]')
-              : root.value?.querySelector('[data-effect="' + index + '"]'))
+    field === 'binding'
+      ? root.value?.querySelector('details[data-port="' + CSS.escape(id) + '"] .operation-binding')
+      : (root.value?.querySelector('[data-result="' + CSS.escape(field) + '"]') ??
+        (field === 'local'
+          ? root.value?.querySelectorAll('details[data-variable]')[
+              props.graph.variables?.findIndex(v => v.key === id) ?? -1
+            ]
+          : field.startsWith('canStart')
+            ? root.value?.querySelector('[data-eligibility] [data-condition="' + index + '"]')
+            : field.startsWith('autoStart')
+              ? (root.value?.querySelector('[data-start] [data-condition="' + index + '"]') ??
+                root.value?.querySelector('[data-start]'))
+              : field === 'nextActivity'
+                ? root.value?.querySelector('[data-handoff]')
+                : field.startsWith('condition')
+                  ? root.value?.querySelector('[data-port="' + CSS.escape(id) + '"] [data-condition="' + index + '"]')
+                  : root.value?.querySelector('[data-effect="' + index + '"]')))
   if (!group) return
   for (let p: Element | null = group; p; p = p.parentElement) if (p instanceof HTMLDetailsElement) p.open = true
-  group.querySelector<HTMLElement>('input,select')?.focus()
+  const control = group.querySelector<HTMLElement>('input,select')
+  control?.focus()
+  if (field === 'binding') control?.scrollIntoView({ block: 'center' })
+}
+const locals = ref<HTMLDetailsElement>()
+const selection = ref<HTMLDetailsElement>()
+function showSection(section?: HTMLDetailsElement) {
+  if (!section) return
+  section.open = true
+  section.querySelector('summary')?.focus({ preventScroll: true })
+  section.scrollIntoView({ block: 'start' })
 }
 function variable() {
   props.graph.variables ??= []
@@ -129,9 +169,28 @@ function variable() {
 defineExpose({ focus })
 </script>
 <template>
-  <aside class="studio-inspector" ref="root">
+  <aside class="studio-inspector flow-inspector" ref="root" aria-label="活动检查器">
     <h3>
-      检查器 <small>{{ node ? nodeDefinitions[node.kind].title + ' · ' + node.id : edge ? '连线' : graph.key }}</small>
+      <button type="button" data-help="回到活动属性、参与者和启动资格，保留当前选择。" @click="root?.scrollTo(0, 0)">
+        活动
+      </button>
+      <button
+        v-if="node || edge"
+        class="show-selection"
+        type="button"
+        :data-help="node ? '定位当前节点属性 · ' + node.id : '定位起点、端口与去向。'"
+        @click="showSection(selection)"
+      >
+        {{ node ? nodeDefinitions[node.kind].title + ' · ' + (node.title || node.id) : '连线' }}
+      </button>
+      <button
+        type="button"
+        aria-label="定位本活动变量"
+        data-help="查看或新建只在这项活动中生效的变量。"
+        @click="showSection(locals)"
+      >
+        局部变量 {{ graph.variables?.length ?? 0 }} ↓
+      </button>
     </h3>
     <details open>
       <summary>活动属性</summary>
@@ -146,7 +205,9 @@ defineExpose({ focus })
     </details>
     <FlowParticipants :graph="graph" :project="project" />
     <details data-start>
-      <summary>自动开始条件（autoStart）· 首访剧情</summary>
+      <summary data-help="普通回合结束时检查当前位置和条件。首次未满足时，之后仍可能触发。">
+        自动开始条件（autoStart）· 首访剧情
+      </summary>
       <small>
         选「位于…」并勾选「仅自动触发一次」。「位于」在普通回合结束时检查玩家当前位置，不追踪玩家或 NPC 的到访历史。
         首访时若其他条件或独立启动资格未满足，复访仍可能触发。
@@ -154,11 +215,19 @@ defineExpose({ focus })
       <p><small>次数按本存档中的活动计算，手动开始也计入。要让每个地点各触发一次，请分建活动。</small></p>
       <label
         >启用自动开始<input
+          data-help="按普通回合结束时的条件尝试启动。未设独立资格时，手动开始也会受限。"
           type="checkbox"
           :checked="!!graph.autoStart"
           @change="toggleStart(($event.target as HTMLInputElement).checked)"
       /></label>
       <template v-if="graph.autoStart">
+        <p v-if="graph.npcIds?.length">
+          <small
+            >需与{{
+              graph.npcIds.map(id => project.characters.find(c => c.id === id)?.name ?? id).join('、')
+            }}同场。缺人时先等待，手动开始也不可用。会合后在普通回合结束时重新检查，不消耗本次自动开始机会。</small
+          >
+        </p>
         <ConditionBuilder
           v-model="graph.autoStart.condition"
           :project="project"
@@ -167,6 +236,7 @@ defineExpose({ focus })
         />
         <label
           >仅自动触发一次<input
+            data-help="限制本存档中这个活动的自动触发次数，手动开始也计入。"
             type="checkbox"
             :checked="graph.autoStart.once !== false"
             @change="graph.autoStart.once = ($event.target as HTMLInputElement).checked"
@@ -183,7 +253,7 @@ defineExpose({ focus })
       /></label>
     </details>
     <FlowEligibility :graph="graph" :project="project" @automatic="focus('', 'autoStart')" />
-    <details v-if="edge" open :key="edge.id">
+    <details v-if="edge" ref="selection" open :key="edge.id">
       <summary>连线</summary>
       <p>起点　{{ byId(edge.fromNode).title }} · {{ edge.fromNode }}</p>
       <p>端口　{{ outputs(byId(edge.fromNode)).find(p => p.id === edge?.fromPort)?.label }} · {{ edge.fromPort }}</p>
@@ -200,17 +270,40 @@ defineExpose({ focus })
       </button>
     </details>
     <template v-else-if="node">
-      <details open :key="node.id">
-        <summary>{{ nodeDefinitions[node.kind].title }}属性</summary>
+      <details open ref="selection" :key="node.id" class="node-settings">
+        <summary>
+          {{ nodeDefinitions[node.kind].title }}属性 · {{ node.id }}
+          <small>{{
+            node.id === graph.entryStageId ? '入口' : incoming.length ? incoming.length + ' 条入线' : '未接入'
+          }}</small>
+        </summary>
         <small>{{ nodeDefinitions[node.kind].description }}</small>
-        <small v-if="binding" class="invalid"
-          >此节点由操作绑定「{{ binding }}」到达。只可追加活动局部赋值、个人说明和阶段变化。{{
-            settlementNotice
-          }}物品、移动、告知和个人记录请移到下一阶段的独立选项，或解除绑定。</small
-        >
         <label>标题<input v-model="node.title" maxlength="80" /></label>
-        <FlowDestinations :node="node" :graph="graph" />
-        <template v-for="field in nodeDefinitions[node.kind].fields" :key="field">
+        <FlowDestinations :node="node" :graph="graph" @locate="emit('locate', $event)" />
+        <div v-if="source" class="settlement">
+          <button
+            type="button"
+            data-help="回到前序阶段的绑定操作，可在原选项调整条件与模式。"
+            @click="emit('binding', source.stage.id, source.port.id)"
+          >
+            返回选项「{{ source.port.label || source.port.id }}」
+          </button>
+          <small
+            >{{ bindingLabels[source.operation.mode] }} · {{ source.operation.id }}@{{
+              source.operation.version
+            }}</small
+          >
+          <small v-if="source.operation.mode === 'allow'" class="invalid">仅放行的出口须直接连回原阶段。</small>
+          <small v-else-if="node.kind === 'auto' || node.kind === 'ruling'" class="invalid"
+            >绑定操作不能追加裁定或自动步。请调整连线，或解除绑定。</small
+          >
+          <small v-else
+            >只可追加局部赋值、个人说明与阶段变化。{{
+              settlementNotice
+            }}物品、移动、告知和个人记录请改用独立选项。</small
+          >
+        </div>
+        <template v-for="field in fields" :key="field">
           <label v-if="field === 'description' && node.kind !== 'ruling'"
             >{{ node.kind === 'end' ? '结局描述' : '描述'
             }}<textarea v-model="node.description" rows="3" maxlength="2000" />
@@ -221,6 +314,11 @@ defineExpose({ focus })
             <label>
               {{ node.kind === 'end' ? '结局文字受众' : '结果文字受众' }}
               <select
+                :data-help="
+                  binding
+                    ? '绑定操作的追加说明只给操作者。'
+                    : '仅决定这段文字的读者。告知状态真值请在提交节点单独设置。'
+                "
                 :value="node.audience === 'scene' ? 'participants' : (node.audience ?? 'self')"
                 @change="node.audience = ($event.target as HTMLSelectElement).value as keyof typeof flowAudiences"
               >
@@ -265,6 +363,7 @@ defineExpose({ focus })
             ><label
               >自由发言<input
                 type="checkbox"
+                data-help="关闭后本阶段选项与后续提交不可代玩家发言。已填文字保留，请先核对。"
                 :checked="node.freeTalk !== false"
                 @change="node.freeTalk = ($event.target as HTMLInputElement).checked"
             /></label>
@@ -276,6 +375,10 @@ defineExpose({ focus })
                 {{ i + 1 }} · {{ port.label }} <small>{{ port.id }}</small>
               </summary>
               <label>选项文案<input data-option-label v-model="port.label" maxlength="80" /></label>
+              <fieldset class="option-condition">
+                <legend>选项条件</legend>
+                <ConditionBuilder v-model="port.condition" :project="project" :variables="readers" context="activity" />
+              </fieldset>
               <OperationBindingField :graph="graph" :port="port" />
               <label
                 >玩家发言<input
@@ -299,7 +402,6 @@ defineExpose({ focus })
                 <button type="button" @click="node.freeTalk = true">开启本阶段自由发言</button>
               </div>
               <small v-if="port.speech">同一次结算的选项和结果中的玩家发言合计最多 2000 字，含段间换行。</small>
-              <ConditionBuilder v-model="port.condition" :project="project" :variables="readers" context="activity" />
               <button :disabled="!i" @click="node.ports.splice(i - 1, 0, ...node.ports.splice(i, 1))">上移</button>
               <button @click="removePort(graph, node, port)">移除选项</button>
             </details>
@@ -348,6 +450,7 @@ defineExpose({ focus })
               <small v-if="node.speech">同一次结算的选项和结果中的玩家发言合计最多 2000 字，含段间换行。</small>
             </template>
             <template v-else-if="field === 'effects'">
+              <h4 class="effects-title">{{ binding ? '追加结算 · 本活动变量' : '变量赋值' }}</h4>
               <div v-for="(effect, i) in node.effects" :key="i" class="line" :data-effect="i">
                 <select
                   aria-label="结果变量"
@@ -367,8 +470,29 @@ defineExpose({ focus })
                 />
                 <button @click="node.effects?.splice(i, 1)">移除</button>
               </div>
-              <button :disabled="!writers.length" @click="assign(node, node.effects?.length ?? 0, 0)">添加赋值</button>
-              <small v-if="!writers.length">请先声明可写变量</small>
+              <small v-if="binding && node.effects?.some(effect => effect.kind === 'world')" class="invalid">
+                绑定操作只能追加本活动变量。原有世界变量赋值仍在，请改选本活动变量、移除赋值，或解除操作绑定。
+              </small>
+              <label
+                >添加赋值<select
+                  aria-label="添加赋值"
+                  :data-help="
+                    binding
+                      ? '操作成功时一并写入本活动变量，基础效果由原操作结算。'
+                      : '选择变量后设置新值，随本次提交生效。'
+                  "
+                  :disabled="!writers.length"
+                  @change="addAssignment(node, $event)"
+                >
+                  <option value="" disabled selected>选择要写入的变量</option>
+                  <option v-for="(v, j) in writers" :key="v.kind + v.key" :value="j">
+                    {{ assignmentDefinitions[v.kind].scope }} · {{ v.label }}
+                  </option>
+                </select></label
+              >
+              <small v-if="!writers.length">{{
+                binding ? '请先在下方「本活动变量」中新建局部变量。' : '请先声明可写变量'
+              }}</small>
             </template>
             <FlowOutcomes
               v-else-if="isOutcomeField(field)"
@@ -381,6 +505,8 @@ defineExpose({ focus })
           </template>
         </template>
         <button
+          class="remove-node"
+          data-help="同时移除连接此节点的所有线，可用画布撤销恢复。"
           v-if="node.id !== graph.entryStageId"
           @click="
             () => {
@@ -393,7 +519,7 @@ defineExpose({ focus })
         </button>
       </details>
     </template>
-    <details open>
+    <details open ref="locals">
       <summary>本活动变量 · {{ graph.variables?.length ?? 0 }}</summary>
       <details v-for="(v, i) in graph.variables" :key="i" data-variable>
         <summary>{{ v.label }} · {{ v.key }}</summary>
@@ -412,3 +538,77 @@ defineExpose({ focus })
     </details>
   </aside>
 </template>
+<style scoped>
+.flow-inspector {
+  scroll-padding-block-start: 52px;
+  container-type: inline-size;
+}
+.flow-inspector.studio-inspector h3:first-child {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  gap: 5px;
+}
+.flow-inspector h3 button {
+  flex-shrink: 0;
+}
+.flow-inspector h3 button.show-selection {
+  display: block;
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--accent) !important;
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--work-line)) !important;
+}
+.flow-inspector .node-settings > summary {
+  box-shadow: inset 3px 0 var(--accent);
+  background: color-mix(in srgb, var(--selection) 60%, var(--panel)) !important;
+}
+.node-settings > summary small {
+  margin-left: 0.5em;
+}
+.flow-inspector :deep(details > small),
+.settlement small,
+.speech-limit small {
+  display: block;
+  line-height: 1.5;
+  margin-block: 5px;
+}
+.flow-inspector :deep(details > label:has(textarea)) {
+  align-items: baseline;
+}
+.option-condition,
+.settlement {
+  min-width: 0;
+  border: 1px solid var(--work-line);
+  background: color-mix(in srgb, var(--bar) 48%, var(--panel));
+  border-radius: 5px;
+  margin: 9px 0;
+  padding: 5px 8px;
+}
+.flow-inspector .option-condition legend,
+.flow-inspector .effects-title {
+  color: var(--accent);
+  font-weight: 600;
+}
+.effects-title {
+  margin: 10px 0 5px;
+}
+.flow-inspector .settlement button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.flow-inspector .remove-node {
+  display: block;
+  margin-top: 12px;
+}
+@container (max-width: 300px) {
+  .flow-inspector h3 button {
+    font-size: 12px;
+  }
+  .option-condition {
+    padding-inline: 4px;
+  }
+}
+</style>

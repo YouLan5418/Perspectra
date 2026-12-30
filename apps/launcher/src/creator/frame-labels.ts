@@ -1,7 +1,27 @@
-import type { RunEntry, RunEvent, RunResolution } from '@perspectra/sdk/debug'
+import type { RunEntry, RunEvent, RunResolution, RunCandidate } from '@perspectra/sdk/debug'
 import { configObject } from '@perspectra/world-pack/editor-config'
 import type { TestBook } from './scenario-model.ts'
 type Catalog = TestBook['candidates']
+
+export function decisionCandidateLabel({ selector, label }: Pick<RunCandidate, 'selector' | 'label'>) {
+  const kind = 'move' in selector ? '移动' : 'activity' in selector || selector.select.activity ? '活动' : '世界'
+  return kind + ' · ' + label
+}
+
+/** Show an ID only when a name on its own would be ambiguous. */
+export function distinctName(rows: readonly { id: string; name: string }[], id: string) {
+  const person = rows.find(row => row.id === id)
+  if (!person) return
+  return rows.some(row => row.id !== id && row.name === person.name) ? person.name + ' · ' + id : person.name
+}
+
+/** An observation can belong to someone other than the actor of the triggering operation. */
+export function observedBy(c: Pick<Catalog, 'characters'>, event: RunEvent) {
+  if (event.eventType !== 'observation.upsert' || event.detail.availability !== 'captured') return
+  const { observerId } = configObject(configObject(event.detail.value).value)
+  if (typeof observerId !== 'string') return
+  return distinctName(c.characters, observerId)
+}
 
 /** Tree submissions name a target in reason. A skipped guard reports a message instead. */
 export function treeTargetLabel(c: Catalog, visit: Extract<RunEntry, { kind: 'tree' }>) {

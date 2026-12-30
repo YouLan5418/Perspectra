@@ -16,6 +16,7 @@ import {
   caption,
   pretty,
   locateStep,
+  type FrameActivityNames,
   stateName,
   treeName,
   boundaryName,
@@ -37,6 +38,7 @@ import FrameJson from './FrameJson.vue'
 import FrameArguments from './FrameArguments.vue'
 const props = defineProps<{
   doc: CaseV1
+  activityNames?: FrameActivityNames | undefined
   c: TestBook['candidates']
   selection: RunRef | undefined
   preparedWindows: RunPrepared[] | undefined
@@ -143,12 +145,14 @@ function describe(e: CaseEvidence) {
         ' · ' +
         (e.present ? '应收到' : '应未收到') +
         '知识 · ' +
-        (props.c.knowledge.find(d => d.documentId === e.documentId)?.title ?? e.documentId)
+        (props.c.knowledge.find(d => d.documentId === e.documentId)?.title ?? e.documentId) +
+        ' · ' +
+        point(e.at)
       )
     case 'request':
-      return actor(props.c, e.at.actorId) + ' 的请求' + (e.present ? '含 ' : '不含 ') + e.text
+      return actor(props.c, e.at.actorId) + ' 的请求' + (e.present ? '含 ' : '不含 ') + e.text + ' · ' + point(e.at)
     case 'state':
-      return stateName(props.c, e.ref) + ' = ' + JSON.stringify(e.equals)
+      return stateName(props.c, e.ref, props.activityNames) + ' = ' + JSON.stringify(e.equals)
     case 'failure':
       return '预期失败 · ' + e.layer + ' / ' + e.code
     case 'tree':
@@ -447,7 +451,7 @@ const legacy = computed(() =>
         <button @click="emit('raw')">编辑用例原文</button>
       </details>
       <details>
-        <summary>添加断言</summary>
+        <summary data-help="为此步骤设置预期结果。保存后严格回放，实际结果不符时会标出失败。">添加断言</summary>
         <select aria-label="断言类型" v-model="mode">
           <option v-for="(name, id) in modes" :key="id" :value="id">{{ name }}</option>
         </select>
@@ -504,7 +508,13 @@ const legacy = computed(() =>
         <button :disabled="!ready" @click="mark">加入本步</button>
         <p>缺少请求或收件证据时，负向断言也不会通过。</p>
       </details>
-      <button v-if="selection?.branch === 'main'" :disabled="!!pending" @click="branch">从此步后增加分支</button
+      <button
+        v-if="selection?.branch === 'main'"
+        :disabled="!!pending"
+        data-help="保留此前的步骤，先添加一条分支发言。要换活动选项可用快照续录。"
+        @click="branch"
+      >
+        从此步后增加分支</button
       ><small v-if="selection?.branch === 'main'"
         >此处先加一条发言。要试走另一种活动选择或世界操作，请在相应回合结束时分叉或恢复快照，再将续录加入分支。</small
       >

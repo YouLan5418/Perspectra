@@ -1,4 +1,5 @@
-import { treeTargetLabel } from './frame-labels.ts'
+import type { LocalVariable } from '@perspectra/world-pack/editor-fields'
+import { distinctName, treeTargetLabel } from './frame-labels.ts'
 import type {
   DebugRequest,
   DebugResponse,
@@ -26,7 +27,7 @@ import type {
 } from '@perspectra/sdk/debug'
 import { configObject } from '@perspectra/world-pack/editor-config'
 import { sameValue } from './frame-edit-state.ts'
-import { outcomes, type TestBook } from './scenario-model.ts'
+import { outcomes, type TestBook, type TestReport } from './scenario-model.ts'
 import { editorRequest, currentEditorWorkspace } from './editor-api.ts'
 
 export class FrameError extends Error {
@@ -121,17 +122,25 @@ export const point = (p: CasePoint) =>
   (p.attempt > 1 ? ' · 尝试 ' + p.attempt : '')
 type Cast = { characters: readonly { id: string; name: string }[] }
 export const actor = (c: Cast, key: string) =>
-  key === 'test-author' ? '作者视角' : (c.characters.find(a => a.id === key)?.name ?? key)
-export function stateName(c: TestBook['candidates'], ref: CaseState) {
-  const label = ref.scope === 'activity' ? ref.key : (c.statuses.find(s => s.key === ref.key)?.label ?? ref.key)
-  return [
-    ref.scope === 'world'
-      ? '世界'
-      : ref.scope === 'character'
-        ? actor(c, ref.holderId)
-        : ref.activity + ' · ' + { shared: '共享', private: '个人', internal: '内部' }[ref.area],
-    label,
-  ].join(' / ')
+  distinctName(c.characters, key) ?? (key === 'test-author' ? '作者视角' : key)
+// Labels are presentation-only and come from the saved graph. A trace's
+// structured reference, including its activation, is always left intact.
+export type FrameActivityNames = ReadonlyArray<{
+  key: string
+  variables: ReadonlyArray<Pick<LocalVariable, 'key' | 'scope' | 'label'>>
+  stages?: ReadonlyArray<{ id: string; title: string; ports: ReadonlyArray<{ id: string; label: string }> }>
+}>
+export function stateName(c: TestBook['candidates'], ref: CaseState, names?: FrameActivityNames) {
+  if (ref.scope !== 'activity') {
+    const label = c.statuses.find(s => s.key === ref.key)?.label ?? ref.key
+    return (ref.scope === 'world' ? '世界' : actor(c, ref.holderId)) + ' / ' + label
+  }
+  const withKey = (label: string | undefined, key: string) => (label && label !== key ? label + '（' + key + '）' : key)
+  const owner = c.activities.find(a => a.key === ref.activity)
+  const local =
+    owner && names?.find(a => a.key === owner.key)?.variables.find(v => v.scope === ref.area && v.key === ref.key)
+  const area = ref.area === 'private' ? '个人 · ' + actor(c, ref.holderId) : ref.area === 'shared' ? '共享' : '内部'
+  return withKey(owner?.title, ref.activity) + ' · ' + area + ' / ' + withKey(local?.label, ref.key)
 }
 export const boundaryName = (b: CaseBoundary) =>
   b.unit === 'frame'
@@ -178,6 +187,12 @@ export function checkSummary(c: Cast, check: RunCheck) {
   const expected = configObject(check.expected.value)
   const count = expected.count,
     actual = check.actual.value
+  if (check.kind === 'execution') {
+    const summary = actual === 'rejected' ? '操作遭拒' : actual === 'incomplete' ? '执行未完成' : actual
+    return [check.reason, typeof summary === 'string' && summary !== check.reason ? summary : undefined]
+      .filter(Boolean)
+      .join(' · ')
+  }
   if (
     check.kind === 'tree' &&
     typeof expected.actorId === 'string' &&
@@ -219,10 +234,25 @@ export function checkSummary(c: Cast, check: RunCheck) {
   const unit = check.kind === 'frames' ? ' 帧' : ' 次'
   return '预期 ' + count + unit + '，实际 ' + actual + unit
 }
+// Checks are recorded in assertion order. A failed count can precede the
+// execution failure explaining it. Keep both and never use another step.
+export function issueSummary(c: Cast, check: RunCheck, checks: RunCheck[]) {
+  const detail = checkSummary(c, check)
+  if (check.kind === 'execution') return detail
+  const execution = checks.find(
+    row =>
+      row.kind === 'execution' &&
+      (row.status === 'failed' || row.status === 'insufficient') &&
+      sameStep(row.step, check.step),
+  )
+  return execution ? [checkSummary(c, execution), detail].filter(Boolean).join(' · ') : detail
+}
 export type ValidationIssue = { id: string; base: string; route: string; step?: RunRef; summary: string }
 export function validationIssue(id: string, report: RunReport | undefined, c: Cast): ValidationIssue | undefined {
   if (!report || report.status === 'passed') return
-  const checks = report.routes.flatMap(row => row.checks.map(check => ({ route: row.route, check })))
+  const checks = report.routes.flatMap(row =>
+    row.checks.map(check => ({ route: row.route, check, checks: row.checks })),
+  )
   const target =
     checks.find(r => r.check.status === 'failed') ??
     checks.find(r => r.check.status === 'insufficient') ??
@@ -239,7 +269,7 @@ export function validationIssue(id: string, report: RunReport | undefined, c: Ca
     relevant[0] ??
     report.diagnostics.find(d => !d.step)
   const step = target?.check.step ?? diagnostic?.step
-  const detail = target ? checkSummary(c, target.check) : diagnostic ? describe(diagnostic) : ''
+  const detail = target ? issueSummary(c, target.check, target.checks) : diagnostic ? describe(diagnostic) : ''
   const site =
     target && step
       ? report.diagnostics.find(
@@ -254,6 +284,19 @@ export function validationIssue(id: string, report: RunReport | undefined, c: Ca
     .filter(Boolean)
     .join(' · ')
   return { id, base: report.identity.scenarioFileDigest, route, ...(step ? { step } : {}), summary }
+}
+// A case can fail before a RunReport exists. Use the exact revision that
+// was checked, never a guess based on a localized message or display title.
+export function suiteIssue(
+  row: Pick<TestReport['cases'][number], 'id' | 'report' | 'status' | 'reason'>,
+  files: NonNullable<TestReport['verifiedAgainst']>['files'] | undefined,
+  c: Cast,
+): ValidationIssue | undefined {
+  if (row.report) return validationIssue(row.id, row.report, c)
+  if (row.status !== 'not-run' || !row.reason || row.reason === 'invalid-export') return
+  const checked = files?.find(file => file.id === row.id && file.mode === 'versioned')
+  if (!checked) return
+  return { id: row.id, base: checked.base, route: 'main', summary: '校验未生成执行报告 · ' + row.reason }
 }
 export function changeEventScope(s: CaseStep, index: number, at: CaseBoundary | undefined) {
   const e = s.expect?.evidence?.[index]

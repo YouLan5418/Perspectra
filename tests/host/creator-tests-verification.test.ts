@@ -29,6 +29,27 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true })
 })
 
+it('binds workbench results to the exact files and publication executed, without extending CLI results', async () => {
+  const first = add('initial', { title: '确认之前', steps: [{ wait: true }] })
+  add('other', empty)
+  const publication = await exportProject(source, join(root, 'external'))
+  const digest = await exportDigest(publication.directory)
+  // A peer replaces the selected legacy file as soon as the run has started.
+  const running = editorCommand(source, { operation: 'tests-run', ids: ['initial'], includeRevisions: true })
+  const later = saveTest(source, { ...first, scenario: { ...first.scenario, title: '另一端已改' } })
+  expect(later.base).not.toBe(first.base)
+  expect(await running).toMatchObject({
+    built: true,
+    cases: [{ id: 'initial', title: '确认之前' }],
+    verifiedAgainst: { exportDigest: digest, files: [{ id: 'initial', mode: 'legacy', base: first.base }] },
+  })
+  const request = join(root, 'request.json')
+  writeFileSync(request, JSON.stringify({ ids: ['initial'], includeRevisions: true }))
+  const cli = await runEditorCli(['tests-run', source, request])
+  expect(cli).toMatchObject({ built: true, cases: [{ id: 'initial', title: '另一端已改' }] })
+  expect(cli).not.toHaveProperty('verifiedAgainst')
+})
+
 it('keeps private cases out of player exports and delivers independent CLI checkpoints', async () => {
   const hash = async () => (await compileWorldPackSource(source)).packHash
   const original = await hash()

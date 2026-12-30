@@ -203,3 +203,27 @@ describe('共享操作绑定', () => {
     expect(action).toEqual(original)
   })
 })
+
+it('按操作选择执行者与按角色查看授权使用同一套声明、组拒绝与未解析保护', () => {
+  const before = structuredClone(book)
+  for (const op of book.operations) {
+    const rows = model.granteeRows(book, op.id)
+    expect(rows.map(item => item.actor)).toEqual(book.characters)
+    for (const item of rows) expect(item.row).toEqual(grantRows(book, item.actor.id).find(r => r.id === op.id))
+  }
+  const other = book.characters[1]!
+  const next = {
+    ...book,
+    operationGrants: setGrant(setGrant(book.operationGrants, actor, search, 'allow'), other.id, search, 'deny'),
+  }
+  const rows = model.granteeRows(next, search)
+  expect(rows[0]?.row).toMatchObject({
+    value: 'allow',
+    denied: true,
+    granted: false,
+    sources: ['默认允许', '组 visitors 拒绝'],
+  })
+  expect(rows[1]?.row).toMatchObject({ value: 'deny', denied: true, granted: false })
+  expect(model.granteeRows(book, 'missing:old')).toEqual([])
+  expect(book).toEqual(before)
+})

@@ -29,11 +29,18 @@ const sceneNotice = message('sceneNotice')
 </script>
 <template>
   <details data-eligibility data-can-start>
-    <summary>启动资格与自动提示</summary>
+    <summary data-help="分开设置手动启动资格与自动提示。自动开始还要满足自动条件和次数限制。">
+      启动资格与自动提示
+    </summary>
     <label
       >独立启动资格（canStart）<input
         type="checkbox"
         v-model="independent"
+        :data-help="
+          graph.handoffOnly
+            ? '仅由接力开始时不可用，请先取消该限制。'
+            : '开启后单独判断手动启动资格。关闭后手动启动也要满足已设置的自动条件。'
+        "
         :disabled="!!graph.handoffOnly && !independent"
     /></label>
     <small v-if="graph.handoffOnly">请先取消「仅由接力开始」，再设置独立资格。</small>
@@ -42,7 +49,9 @@ const sceneNotice = message('sceneNotice')
       <small
         >要按世界变量限制选择，请设置阶段选项的条件。要让手动进入沿用自动条件，请关闭独立资格并启用自动开始。</small
       >
-      <button type="button" @click="emit('automatic')">查看自动开始条件</button>
+      <button type="button" data-help="在原画布定位触发时机、玩家位置与次数限制。" @click="emit('automatic')">
+        查看自动开始条件
+      </button>
     </template>
     <template v-if="graph.canStart">
       <ConditionBuilder v-model="graph.canStart" :project="project" :variables="[]" context="canStart" />

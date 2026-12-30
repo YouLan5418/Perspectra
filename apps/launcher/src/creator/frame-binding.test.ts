@@ -31,7 +31,7 @@ function rig(policy = 'strict') {
   const trace = {
     runId: 'run1',
     route: 'main',
-    identity: { scenarioFileDigest: 'v1' },
+    identity: { scenarioFileDigest: 'v1', pack },
     entries: [{ kind: 'round', step: branch, edge: 'begin' }],
     decisions: [{ prepared: { step: branch } }],
   }
@@ -68,6 +68,9 @@ function rig(policy = 'strict') {
   })
   return {
     lab: useFrameLab({} as TestBook, () => {}),
+    replaceGame: () => {
+      project.pack = { ...pack, exportDigest: 'updated export' }
+    },
     replaceInstance: () => {
       instances = [
         { status: { ...status, handle: { ...status.handle, instance: 'run2' } }, caseId: 'a', title: '同题' },
@@ -195,7 +198,7 @@ it('快照续录与主线使用同名后续步骤时，断言和桩回复只指�
   const trace = {
     complete: true,
     fromSnapshot: { digest: 'snapshot' },
-    identity: { scenarioFileDigest: 'new' },
+    identity: { scenarioFileDigest: 'new', pack },
     runId: 'trial2',
     route: 'main',
     entries: ['begin', 'drained'].map(edge => ({ kind: 'round', edge, step: current })),
@@ -415,4 +418,111 @@ it('提交回执已过期时显示最新排队内容并拦住复合按钮的自�
   await expect(click()).rejects.toThrow('已由其他客户端')
   expect(lab.status.value?.nextStepId).toBe('peer')
   expect(bridge.mock.calls.map(([method]) => method)).toEqual(['submit', 'result'])
+})
+
+it('作品修改后区分仍在运行的旧录制，允许导出原稿，显式更新绑定也不能沿用旧帧判定', async () => {
+  const { lab, replaceGame } = rig('interactive')
+  await lab.refresh()
+  expect(lab.evaluation.value?.reason).toBe('')
+  replaceGame()
+  await lab.refresh()
+  expect(lab.evaluation.value?.reason).toContain('旧版作品')
+  expect(lab.evaluation.value?.reason).toContain('新建录制')
+  expect(lab.doc.value).toBeUndefined()
+  expect(lab.status.value?.handle.instance).toBe('run1')
+  await expect(lab.markObserved(mark)).rejects.toThrow('当前作品版本')
+  expect(lab.doc.value).toBeUndefined()
+  await lab.record()
+  expect(lab.doc.value?.pack.exportDigest).toBe('same export')
+  expect(lab.matched.value).toBe(false)
+  await lab.rebind()
+  expect(lab.matched.value).toBe(true)
+  expect(lab.binding.value).toBeUndefined()
+  await expect(lab.markObserved(mark)).rejects.toThrow()
+  expect(lab.doc.value?.steps[0]?.expect).toBeUndefined()
+  expect(lab.evaluation.value?.reason).toContain('旧版作品')
+})
+it.each(['核对绑定', '导入旧用例'])('%s 后仍可编辑并写入更新后的标题和原步骤', async source => {
+  const { lab } = rig()
+  if (source === '导入旧用例') {
+    const original = bridge.getMockImplementation()!
+    bridge.mockImplementation(async (method: string, params: unknown) =>
+      method === 'case.get'
+        ? { base: 'v0', scenario: { title: '旧用例', steps: [{ say: '你好' }] } }
+        : original(method, params),
+    )
+  }
+  await lab.boot('a')
+  if (source === '核对绑定') await lab.rebind()
+  const before = lab.doc.value!
+  lab.edit(d => {
+    d.title = '雾前的对照'
+  })
+  expect(lab.doc.value?.title).toBe('雾前的对照')
+  expect(before.title).not.toBe('雾前的对照')
+  bridge.mockClear()
+  await lab.flush()
+  const updated = { ...before, title: '雾前的对照' }
+  expect(bridge.mock.calls.map(([method, args]) => [method, args.scenario])).toEqual([
+    ['case.validate', updated],
+    ['case.put', updated],
+  ])
+  expect(lab.doc.value).toEqual(updated)
+  expect(lab.dirty.value).toBe(false)
+})
+it.each(['成功', '失败'])('返回列表时锁定编辑和重复提交，写入%s后恢复', async outcome => {
+  const { lab } = rig()
+  await lab.boot('a')
+  lab.edit(d => {
+    d.title = '已输入'
+  })
+  const original = bridge.getMockImplementation()!
+  let finish!: () => void
+  const response = new Promise<void>(resolve => {
+    finish = resolve
+  })
+  bridge.mockClear()
+  bridge.mockImplementation(async (method: string, params: unknown) => {
+    if (method === 'case.put') {
+      await response
+      if (outcome === '失败') throw Error('保存冲突')
+    }
+    return original(method, params)
+  })
+  const saving = lab.flush()
+  expect(lab.working.value).toBe(true)
+  await vi.waitFor(() => expect(bridge.mock.calls.map(([method]) => method)).toEqual(['case.validate', 'case.put']))
+  expect(lab.working.value).toBe(true)
+  await expect(lab.flush()).rejects.toThrow('尚未完成')
+  finish()
+  if (outcome === '失败') {
+    await expect(saving).rejects.toThrow('保存冲突')
+    expect(lab.issues.value).toContain('保存冲突')
+  } else await saving
+  expect(lab.working.value).toBe(false)
+  expect(lab.dirty.value).toBe(outcome === '失败')
+  expect(lab.doc.value?.title).toBe('已输入')
+  expect(bridge.mock.calls.map(([method]) => method)).toEqual(['case.validate', 'case.put'])
+})
+
+it('从已在回看的实例定位别的未启动文件，重新读取发布身份且不附带旧结果或改写文件', async () => {
+  const { lab, replaceGame, change } = rig()
+  await lab.boot('a')
+  expect(lab.trace.value?.entries).toHaveLength(1)
+  const failure = { id: 'b', route: 'main', base: 'v1', summary: '启动失败' }
+  replaceGame()
+  bridge.mockClear()
+  await lab.open('b', false, failure)
+  expect(bridge.mock.calls.map(([method]) => method)).toEqual(['describe', 'case.get'])
+  expect(lab.id.value).toBe('b')
+  expect(lab.matched.value).toBe(false)
+  expect(lab.trace.value).toBeUndefined()
+  expect(lab.report.value).toBeUndefined()
+  expect(lab.status.value).toBeUndefined()
+  expect(lab.notice.value).toContain(failure.summary)
+  change()
+  await lab.open('b', false, failure)
+  expect(lab.notice.value).toContain('文件已变化')
+  expect(lab.notice.value).not.toContain(failure.summary)
+  expect(bridge.mock.calls.some(([method]) => method === 'case.put')).toBe(false)
 })

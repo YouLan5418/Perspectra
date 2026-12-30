@@ -306,6 +306,7 @@ export class ActivityRuntime {
       world?: ActivityWorld
       readWorld?: () => ActivityWorld
       foreground?: boolean
+      checkFixedParty?: boolean
     } = {},
   ): WorldJsonObject {
     const state = 'state' in shared ? shared.state : this.current()
@@ -373,6 +374,9 @@ export class ActivityRuntime {
       !state?.game.active &&
       state?.suspendedTurn === undefined &&
       (((this.#mechanism.canStart !== undefined || this.hasAutoStart) && !this.#manualStartAllowed(read())) ||
+        (this.npcIds.length > 0 &&
+          (shared.checkFixedParty || snapshot !== undefined) &&
+          this.fixedPartyAbsent(read())) ||
         !this.#visibleOperation(actorId, 'start', read, true))
         ? { manualStart: false }
         : {}),
@@ -1009,6 +1013,24 @@ export class ActivityRuntime {
     return parseActivityAutoStart(output, this.participantSelection)
   }
 
+  /** Only a valid fixed roster can be deferred. An undeclared NPC must still fail on submission. */
+  fixedPartyAbsent(snapshot: ActivityWorld) {
+    return this.npcIds.length > 0 && this.#partyWorld(snapshot, this.npcIds) === 'absent'
+  }
+
+  #partyWorld(snapshot: ActivityWorld, npcIds: readonly string[]) {
+    if (
+      npcIds.some(
+        id =>
+          !snapshot.manifest.characters.some(row => row.characterId === id) ||
+          snapshot.manifest.playerBindings.some(row => row.characterId === id),
+      )
+    )
+      return 'undeclared'
+    const world = snapshot.worldView(this.playerId)
+    return npcIds.some(id => !(world.characterIds as readonly string[]).includes(id)) ? 'absent' : world
+  }
+
   #startMembers(snapshot: ActivityWorld, parameters: WorldJsonObject, manual: boolean, releasingId?: string) {
     const result = this.#startEligibility(snapshot, parameters, manual, releasingId)
     if (typeof result === 'string') throw new TypeError(result)
@@ -1028,16 +1050,9 @@ export class ActivityRuntime {
     else if (Object.keys(parameters).length) throw new TypeError('开始操作没有参数')
     const npcIds = this.participantSelection ? strings(parameters.npcIds) : this.npcIds
     if (!this.#rules.validParticipants([this.playerId, ...npcIds])) return '选择的活动参与者不符合人数或候选限制'
-    if (
-      npcIds.some(
-        id =>
-          !snapshot.manifest.characters.some(row => row.characterId === id) ||
-          snapshot.manifest.playerBindings.some(row => row.characterId === id),
-      )
-    )
-      throw new TypeError('活动 NPC 未声明')
-    const world = snapshot.worldView(this.playerId)
-    if (npcIds.some(id => !(world.characterIds as readonly string[]).includes(id))) return '需要与游戏参与者在同一场景'
+    const world = this.#partyWorld(snapshot, npcIds)
+    if (world === 'undeclared') throw new TypeError('活动 NPC 未声明')
+    if (world === 'absent') return '需要与游戏参与者在同一场景'
     return { npcIds, world, current }
   }
   #startState(snapshot: ActivityWorld, parameters: WorldJsonObject, manual: boolean, id = 'activity:' + randomUUID()) {
