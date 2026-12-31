@@ -14,7 +14,13 @@ import { isPluginFault, PluginFaultError } from './plugin-runtime.ts'
 import type { ActivitiesInstance, DiceInstance } from '@perspectra/sdk'
 import { WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import { RulebookRegistry, type RulebookEvent, type RulebookResolver } from '@perspectra/core/kernel'
-import { activityProgress, waitingForLiveChild, executeWorldRound, type WorldRoundSnapshot } from '@perspectra/core'
+import {
+  activityProgress,
+  waitingForLiveChild,
+  executeWorldRound,
+  type SceneDecisionService,
+  type WorldRoundSnapshot,
+} from '@perspectra/core'
 import { pendingActivityReturn } from '../gameplay/activity-state.ts'
 import { activityWorldFromEvents, readActivityWorld, type ActivityWorld } from '../gameplay/world-view.ts'
 import { ActivityRuntime } from './activity-runtime.ts'
@@ -53,6 +59,7 @@ export class ActivitiesRuntime {
     private readonly ownerId: string,
     private readonly isCoreError: (error: unknown) => boolean,
     private readonly drawRandom: () => number,
+    private readonly scenes: SceneDecisionService | string,
   ) {}
   static open(
     mechanism: ActivitiesInstance,
@@ -68,6 +75,7 @@ export class ActivitiesRuntime {
     native?: import('../gameplay/gameplay-runtime.ts').GameplayRuntime,
     eventReader?: (key: string) => ((actor: string, through: number) => string[]) | undefined,
     drawRandom: () => number = () => Math.random(),
+    scenes?: SceneDecisionService,
   ): ActivitiesRuntime | undefined {
     if (!mechanism.entries.length) return undefined
     const catalog = new ActivitiesRuntime(
@@ -79,6 +87,7 @@ export class ActivitiesRuntime {
       ownerId,
       isCoreError,
       drawRandom,
+      scenes ?? worldPath,
     )
     for (const entry of mechanism.entries) {
       if (catalog.#entries.has(entry.key)) throw new TypeError('重复的活动标识：' + entry.key)
@@ -86,6 +95,7 @@ export class ActivitiesRuntime {
       const activity = new ActivityRuntime(entry, worldPath, address, playerId, entry.key, status, coreRules, {
         ...(witnessed ? { witnessed } : {}),
         ...(native ? { native } : {}),
+        ...(scenes ? { scenes } : {}),
         randomSource: drawRandom,
         readCurrent: () => catalog.#current(entry.key),
         lookup: key => catalog.#entries.get(key),
@@ -166,7 +176,7 @@ export class ActivitiesRuntime {
     const entry = this.#selected()
     return structuredClone(entry ? this.#selection!.states.get(entry.key) : undefined)
   }
-  operationInteractions(
+  operationPolicy(
     key: string,
     state: ActivityState,
     actorId: string,
@@ -178,10 +188,10 @@ export class ActivitiesRuntime {
     return entry.policy(
       state,
       actorId,
-      () => activityWorldFromEvents(this.worldPath, this.address, events.length, events, manifest).worldView(actorId),
+      () => activityWorldFromEvents(this.scenes, this.address, events.length, events, manifest).worldView(actorId),
       events,
       events.length,
-    ).interactions
+    )
   }
   get hasNestedActivities() {
     return [...this.#entries.values()].some(entry => entry.hasNestedActivity)
@@ -294,7 +304,7 @@ export class ActivitiesRuntime {
       const matches = entry.matchingAutomaticEntries(state, snapshot.events, afterSeq)
       if (!matches.length) continue
       const world = activityWorldFromEvents(
-        this.worldPath,
+        this.scenes,
         this.address,
         snapshot.head.headSeq,
         snapshot.events,
@@ -314,7 +324,7 @@ export class ActivitiesRuntime {
     const parent = this.#entries.get(pending[0])
     if (!parent) throw new TypeError('父活动不可用：' + pending[0])
     const world = activityWorldFromEvents(
-      this.worldPath,
+      this.scenes,
       this.address,
       snapshot.head.headSeq,
       snapshot.events,

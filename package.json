@@ -18,7 +18,7 @@
     "desktop:build": "node scripts/build/build-backend.mjs && node scripts/build/copy-frontend-assets.mjs",
     "worldpack": "node --import tsx apps/host/src/cli/worldpack.ts",
     "preset:import": "node --import tsx apps/host/src/cli/preset-import.ts",
-    "experience:web": "node --import tsx apps/host/src/runtime/web-entry.ts",
+    "experience:web": "node --optimize-for-size --import tsx apps/host/src/runtime/web-entry.ts",
     "check": "node scripts/check-host-boundaries.mjs && corepack pnpm@11.7.0 typecheck && corepack pnpm@11.7.0 lint && corepack pnpm@11.7.0 format:check && corepack pnpm@11.7.0 test",
     "test:related": "vitest run --config vitest.config.ts",
     "launcher:dev": "corepack pnpm@11.7.0 --filter @perspectra/launcher dev",

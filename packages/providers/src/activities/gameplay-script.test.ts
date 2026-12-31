@@ -31,6 +31,37 @@ it('keeps functions in the VM, copies inputs, and forwards only call-scoped comp
   expect(() => op.resolve({} as never)).toThrow('closed')
 })
 
+it('keeps declaration order and original references across nested and repeated exports', () => {
+  const script = new GameplayScript(`
+    const shared = { resolve() { return 'first' } }
+    const method = { resolve() { return 'method' } }
+    const nested = Object.create(null)
+    nested.items = [shared, undefined, shared, { ["__proto__"]: () => 'own' }]
+    module.exports = {
+      nested, methods: [method],
+      operations: [{ resolve(input) { return [shared, method, input.compute(method, {}), nested.items] } }],
+    }
+  `)
+  try {
+    const nested = Reflect.get(script.definition, 'nested').items
+    const method = script.definition.methods![0]!
+    const result = script.definition.operations[0]!.resolve({
+      compute: (ref: unknown) => {
+        expect(ref).toBe(method)
+        return 'computed'
+      },
+    } as never) as unknown as unknown[]
+    expect(result[0]).toBe(nested[0])
+    expect(result[1]).toBe(method)
+    expect(result[2]).toBe('computed')
+    expect(result[3]).toBe(nested)
+    expect(nested[2].resolve()).toBe('first')
+    expect(nested[3]['__proto__']()).toBe('own')
+  } finally {
+    script.close()
+  }
+})
+
 it('bounds synchronous hooks and refuses async or non-JSON results', () => {
   for (const body of ['while(true) {}', 'return Promise.resolve({})', 'return {n:NaN}', 'return new Map()']) {
     const script = new GameplayScript('module.exports = { operations: [{ resolve() { ' + body + ' } }] }')

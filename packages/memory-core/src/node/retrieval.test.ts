@@ -1,7 +1,8 @@
 import { expect, it, vi } from 'vitest'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { aliasTable, clean, lexicalTerms, queryProjection } from './queries.ts'
-import { atomSearchText } from './projections.ts'
+import { atomSearchText, retrievalProjection } from './projections.ts'
+import { retain } from './episodes.ts'
 import { buildIndex, recallQuality } from './retrieval.ts'
 import { object, same, sourceRef } from './archive.ts'
 
@@ -20,6 +21,21 @@ const source: WorldJsonObject = {
   epistemicKind: 'observed_action',
   text: '{}',
 }
+
+it('counts a short passage once and keeps Unicode boundaries and counts for split passages', async () => {
+  const quote = '星期四🌙我想学琴'
+  const speech = { ...source, epistemicKind: 'reported_speech', text: 'character:player said: ' + quote }
+  const data = await retain({ scope, sources: [speech] }, async () => ({ atoms: [] }))
+  const count = vi.fn((value: string) => [...value].length)
+  const project = async (limit: number) => (await retrievalProjection(data, count, aliasTable(data), limit)).facts
+  expect(await project(8)).toMatchObject([{ text: quote, searchTokens: 8 }])
+  expect(count).toHaveBeenCalledTimes(1)
+  expect(await project(4)).toMatchObject([
+    { text: '星期四🌙', searchTokens: 4 },
+    { text: '我想学琴', searchTokens: 4 },
+  ])
+  await expect(project(0)).rejects.toThrow('Search token budget too small')
+})
 
 function retrievalIndex(): WorldJsonObject {
   const ref = sourceRef(source),
@@ -207,8 +223,8 @@ it('counts repeated Han terms once for document frequency and twice for term fre
   expect(scores[2]!.bm25Score).toBe(0)
 })
 
-it('keeps one searchable Han character below the Python low-information threshold', () => {
-  const projection = queryProjection(
+it('keeps one searchable Han character below the Python low-information threshold', async () => {
+  const projection = await queryProjection(
     {
       context: { character: { characterId: scope.characterId }, scene: {}, stimulus: [] },
       recallEvidence: { query: '钥' },
@@ -226,7 +242,7 @@ it('keeps one searchable Han character below the Python low-information threshol
 })
 
 it('projects exact accepted object actions and retrieves only non-action evidence without an E5 query', async () => {
-  const query = queryProjection(
+  const query = await queryProjection(
       {
         context: {
           character: { characterId: 'character:player', name: '旅人' },

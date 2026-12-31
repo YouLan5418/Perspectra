@@ -110,6 +110,18 @@ function fixture() {
   return { build, calls, payload, reply }
 }
 
+it('loads a cold local E5 session once before tokenization and skips it for empty indexes', async () => {
+  const { build } = fixture()
+  encode.mockClear()
+  await build(1, [])
+  expect(encode).not.toHaveBeenCalled()
+  const sources = [source(2, '小满约在车站见面。')]
+  const first = await build(2, sources)
+  expect(encode.mock.calls.map(([texts]) => texts.length)).toEqual([0, 2])
+  await build(3, sources, first.archive)
+  expect(encode.mock.calls.map(([texts]) => texts.length)).toEqual([0, 2, 2])
+})
+
 it('revises the same self and relationship views using original dated evidence across episodes', async () => {
   const { build, reply, calls, payload } = fixture()
   const old = [source(1, '排练时我漏了一段。'), source(2, '她没赴约。')]

@@ -1,13 +1,15 @@
 /** Core CPU and request worker. Only the model-specific config crosses into this thread. */
 import { parentPort, workerData } from 'node:worker_threads'
+import { localTextClient } from './shared-e5.ts'
 import { queryProvenance, recallSlots } from './recall-transfer.ts'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
-import { createCoreRuntime, type CoreRuntimeConfig } from './runtime.ts'
+import { createWorkerRuntime, type CoreRuntimeConfig } from './runtime.ts'
 
 if (!parentPort) throw new Error('Core worker requires a parent thread')
 const snapshots = new Map<number, WorldJsonObject>()
+const { runtimeConfig, sharedE5 } = workerData as { runtimeConfig: CoreRuntimeConfig; sharedE5?: boolean }
 const port = parentPort,
-  runtime = createCoreRuntime((workerData as { runtimeConfig: CoreRuntimeConfig }).runtimeConfig),
+  runtime = createWorkerRuntime(runtimeConfig, sharedE5 ? localTextClient(port) : undefined),
   controllers = new Map<number, AbortController>()
 let running = false,
   closing = false

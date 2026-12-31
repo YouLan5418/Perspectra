@@ -391,7 +391,8 @@ export class WorldStore {
   }
 
   #auditLog(): OperationalAuditLog {
-    return (this.#audit ??= new OperationalAuditLog(`${this.path}.audit.sqlite`, this.operationalNow))
+    const path = this.path === ':memory:' ? this.path : `${this.path}.audit.sqlite`
+    return (this.#audit ??= new OperationalAuditLog(path, this.operationalNow))
   }
 
   /** Recheck even an empty async adjudication, which bypasses commitRound. */

@@ -8,7 +8,7 @@ import {
   isActivityControl,
   type SelectedBinding,
 } from './activity-bindings.ts'
-import type { ActivityState } from '@perspectra/sdk/contracts'
+import type { ActivityPolicy, ActivityState } from '@perspectra/sdk/contracts'
 import { OfferResolver } from './operation-offers.ts'
 import type { GameplayPlayerView } from '@perspectra/sdk'
 import { assertGameplayServices, type GameplayService } from './required-services.ts'
@@ -155,12 +155,12 @@ export interface GameplayRuntimeOptions extends GameplayAccess {
     readonly contacts: (events: readonly RulebookEvent[], actorId: string) => readonly string[]
     readonly resolve: RulebookResolver['resolve']
   }
-  readonly activityInteractions?: (
+  readonly activityPolicy?: (
     key: string,
     state: ActivityState,
     actorId: CharacterId,
     events: readonly RulebookEvent[],
-  ) => readonly string[] | undefined
+  ) => ActivityPolicy | undefined
   readonly operations?: OperationRegistry
   /** Bound status owner for explicit references. The legacy projection below lacks freshness evidence. */
   readonly sharedStatus?: StatusPort
@@ -634,17 +634,22 @@ export class GameplayRuntime {
               this.#ready()
               // The engine may already have captured its hook list before this registration was revoked.
               if (this.#modules.get(data.id) !== module) return undefined
-              const owned = this.#truth(module, snapshot.events)
+              // The cycle has one immutable module snapshot. Imported facts still
+              // depend on the observer and must never be put into this shared input.
+              const owned = readonlyData(this.#truth(module, snapshot.events))
+              const imports = this.#stateLinks.get(module)?.readers.size
               const effects = this.#call(module, 'onCycleEnd', () =>
                 data.onCycleEnd!({
                   cycleId,
-                  state: readonlyData(owned),
+                  state: owned,
                   activities: readonlyData(this.#ownedActivities(module, snapshot.events)),
                   actors: readonlyData(
                     Object.fromEntries(
                       this.options.manifest.characters.map(row => [
                         row.characterId,
-                        this.#project(module, snapshot.events, row.characterId),
+                        imports
+                          ? this.#project(module, snapshot.events, row.characterId)
+                          : this.#projectState(module, row.characterId, owned),
                       ]),
                     ),
                   ),
@@ -740,10 +745,13 @@ export class GameplayRuntime {
     } else truth = this.#truth(module, events)
     const links = this.#stateLinks.get(module)
     if (links) projectStateReferences(links, events, actorId, truth)
+    return this.#projectState(module, actorId, module.definition.projectState ? readonlyData(truth) : truth)
+  }
+  #projectState(module: Module, actorId: CharacterId, truth: StatusTruth): WorldJsonObject {
     return this.#call(module, 'projectState', () =>
       copy(
         module.definition.projectState
-          ? module.definition.projectState({ actorId, state: readonlyData(truth) })
+          ? module.definition.projectState({ actorId, state: truth })
           : { ...truth.public, ...truth.characters[actorId] },
       ),
     )
@@ -893,10 +901,10 @@ export class GameplayRuntime {
     for (const entry of progress) if (entry[1].game.active && entry[1].participants.includes(actorId)) return entry
   }
 
-  #interactions(active: [string, ActivityState] | undefined, events: readonly RulebookEvent[], actorId: CharacterId) {
+  #activityPolicy(active: [string, ActivityState] | undefined, events: readonly RulebookEvent[], actorId: CharacterId) {
     if (!active) return
     const [key, state] = active
-    const mounted = this.options.activityInteractions?.(key, state, actorId, events)
+    const mounted = this.options.activityPolicy?.(key, state, actorId, events)
     if (mounted) return mounted
     const owner = this.operations.activity(key)
     if (!owner?.definition.behavior) return
@@ -904,7 +912,7 @@ export class GameplayRuntime {
     const policy = this.#call(owner.module, 'activity.policy', () =>
       owner.definition.behavior!.policy(this.#policyInput(rules, state, events, actorId, owner.module), actorId),
     )
-    return rules.policy(policy, state, actorId).interactions
+    return rules.policy(policy, state, actorId)
   }
   #findActivity(key: string) {
     return this.operations.activity(key)
@@ -2116,7 +2124,9 @@ export class GameplayRuntime {
     if (!this.operations.inScope(operationId, selected)) return this.#notGranted()
     const activityRejection = this.#activityAdmission(operation, events, actorId)
     if (activityRejection) return this.#reject({ code: 'GAMEPLAY_ACTIVITY_NOT_AVAILABLE', message: activityRejection })
-    const interactions = operation.definition.activity ? undefined : this.#interactions(foreground, events, actorId)
+    const interactions = operation.definition.activity
+      ? undefined
+      : this.#activityPolicy(foreground, events, actorId)?.interactions
     if (interactions && !interactions.includes(operationId))
       return this.#reject({ code: 'GAMEPLAY_ACTIVITY_PERMISSION', message: '活动期间禁止此交互' })
     const params = operation.contract.parseParameters(parameters)
@@ -2367,25 +2377,27 @@ export class GameplayRuntime {
           },
     )
   }
+  #moveOffer(offer: ActionAffordance, events: readonly RulebookEvent[], actorId: CharacterId, views?: AffordanceViews) {
+    if (offer.actionType !== 'move' || !offer.destinations) return offer
+    return {
+      ...offer,
+      destinations: offer.destinations.filter(
+        destination => !this.#restrict(events, actorId, 'move', { locationId: destination.locationId }, true, views),
+      ),
+    }
+  }
   #baseOffers(
     base: Pick<RulebookResolver, 'affordances'>,
     context: Parameters<RulebookResolver['affordances']>[0],
     limits: readonly string[] | undefined,
     views?: AffordanceViews,
+    deferMoves = false,
   ) {
     const actorId = brandId(String(context.characterId), 'CharacterId')
     let activity: string | undefined
     const offers = base.affordances(context).flatMap(offer => {
       if (offer.actionType === 'move' && offer.destinations)
-        return [
-          {
-            ...offer,
-            destinations: offer.destinations.filter(
-              destination =>
-                !this.#restrict(context.events, actorId, 'move', { locationId: destination.locationId }, true, views),
-            ),
-          },
-        ]
+        return [deferMoves ? offer : this.#moveOffer(offer, context.events, actorId, views)]
       if (offer.actionType === 'interact') {
         const interactions: WorldJsonObject[] = []
         for (const option of offer.interactions ?? []) {
@@ -2447,6 +2459,11 @@ export class GameplayRuntime {
           })
         }
         // All offers in this query share the same event snapshot and observer.
+        const progress = activityProgress(context.events)
+        const active = this.#foreground(context.events, actorId, progress)
+        const policy = this.#activityPolicy(active, context.events, actorId)
+        const limits = policy?.interactions
+        const hideMoves = policy?.move === false
         const projections = new Map<Module, WorldJsonObject>()
         let world: WorldJsonObject | undefined
         let candidates: readonly ActionAffordance[] | undefined
@@ -2460,14 +2477,16 @@ export class GameplayRuntime {
             return state
           },
           world: () => (world ??= readonlyData(this.#world(context.events, actorId, true))),
-          candidates: value => (candidates ??= readonlyData(value)),
+          // A hidden move is still an input to authored offers. Check its destinations
+          // only if there is such an offer, and before the candidate list leaves the Host.
+          candidates: value =>
+            (candidates ??= readonlyData(
+              hideMoves ? value.map(offer => this.#moveOffer(offer, context.events, actorId, views)) : value,
+            )),
           location: () =>
             location === undefined ? (location = currentLocation(context.events, actorId) ?? null) : location,
         }
-        const progress = activityProgress(context.events)
-        const active = this.#foreground(context.events, actorId, progress)
-        const limits = this.#interactions(active, context.events, actorId)
-        const baseOffers = this.#baseOffers(base, context, limits, views)
+        const baseOffers = this.#baseOffers(base, context, limits, views, hideMoves)
         const activities = active
           ? progress.size === 1
             ? [active[0]]
@@ -2480,15 +2499,20 @@ export class GameplayRuntime {
           const allowedIds = new Set(options.interactions)
           only = limits.filter(id => allowedIds.has(id))
         }
+        // Every attachment uses the same empty-parameter channel check in this query.
+        // Delivery rechecks the actual recipient and text at submission.
+        let messageBlocked: boolean | undefined
         return this.#offerResolver.resolve({
           actorId,
           activities,
           only,
-          base: baseOffers,
+          base: hideMoves ? baseOffers.filter(offer => offer.actionType !== 'move') : baseOffers,
           binding: operation => {
             if (
               operation.definition.messageOutcomeField &&
-              this.#restrict(context.events, actorId, MESSAGE_DEFINITION_ID, {}, true, views)
+              (messageBlocked ??= Boolean(
+                this.#restrict(context.events, actorId, MESSAGE_DEFINITION_ID, {}, true, views),
+              ))
             )
               return
             if (!allowed(operation) || this.#activityAdmission(operation, context.events, actorId, progress)) return
@@ -2526,7 +2550,7 @@ export class GameplayRuntime {
           return this.#reject({ code: 'GAMEPLAY_ACTIVITY_PERMISSION', message: '活动期间禁止此交互' })
         if (bound) return base.resolve(context)
         if (reference && !control && !local) {
-          const limits = this.#interactions(active, context.events, actorId)
+          const limits = this.#activityPolicy(active, context.events, actorId)?.interactions
           if (limits && !limits.includes(operationId))
             return this.#reject({ code: 'GAMEPLAY_ACTIVITY_PERMISSION', message: '活动期间禁止此交互' })
         }

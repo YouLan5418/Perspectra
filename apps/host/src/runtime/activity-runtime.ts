@@ -106,6 +106,7 @@ function gameplayMovers(events: readonly WorldEventDraft[]): string[] {
 /** What the catalog lends each activity: one round's random sequence, the live committed prefix, its lifetime, and
  * the dice that roll from that sequence while resolve runs. */
 export interface ActivityBindings {
+  readonly scenes?: SceneDecisionService
   readonly witnessed?: (actor: string, through: number) => string[]
   readonly native?: import('../gameplay/gameplay-runtime.ts').GameplayRuntime
   readonly randomSource: () => number
@@ -907,7 +908,14 @@ export class ActivityRuntime {
     actorId: string,
     asOfWorldSeq: number | undefined,
   ): WorldJsonObject {
-    return actorWorldView(this.worldPath, this.address, manifest, events, actorId, asOfWorldSeq)
+    return actorWorldView(
+      this.#bindings.scenes ?? this.worldPath,
+      this.address,
+      manifest,
+      events,
+      actorId,
+      asOfWorldSeq,
+    )
   }
   #speechObservations(
     events: readonly RulebookEvent[],

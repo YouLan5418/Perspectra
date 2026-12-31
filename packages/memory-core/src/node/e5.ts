@@ -4,37 +4,46 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { Tokenizer } from '@huggingface/tokenizers'
-import * as ort from 'onnxruntime-node'
+import type { Tokenizer } from '@huggingface/tokenizers'
+import type * as ort from 'onnxruntime-node'
+import { e5Tokens, parseTokenizer, releaseAsset, TOKENIZER_ASSETS } from './e5-tokenizer.ts'
+export { E5_MAX_TOKENS } from './e5-tokenizer.ts'
 
 export const E5_REVISION = '761b726dd34fb83930e26aab4e9ac3899aa1fa78'
-export const E5_MAX_TOKENS = 256
 export const E5_BATCH_SIZE = 8
 const ASSETS = {
   'config.json': 'cb99455288675345e1a4f411438d5d0adbba5fbd3a67ea4fb03c015433b996c1',
   'sentencepiece.bpe.model': 'cfc8146abe2a0488e9e2a0c56de7952f7c11ab059eca145a0a727afce0db2865',
   'special_tokens_map.json': 'd05497f1da52c5e09554c0cd874037a083e1dc1b9cfd48034d1c717f1afc07a7',
-  'tokenizer.json': '0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39',
-  'tokenizer_config.json': 'a1d6bc8734a6f635dc158508bef000f8e2e5a759c7d92f984b2c86e5ff53425b',
+  ...TOKENIZER_ASSETS,
   'onnx/model_quantized.onnx': 'f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193',
 } as const
 
 /** Return verified bytes, so the session does not reopen an unchecked replacement. No download fallback. */
-async function assets(directory: string) {
+async function assets(directory: string, pretokenized: boolean) {
   const verified = new Map<string, Buffer>()
   for (const [name, hash] of Object.entries(ASSETS)) {
     const bytes = await readFile(join(directory, name))
     if (createHash('sha256').update(bytes).digest('hex') !== hash) throw new Error('E5 asset hash mismatch: ' + name)
-    verified.set(name, bytes)
+    if (name === 'onnx/model_quantized.onnx' || (!pretokenized && Object.hasOwn(TOKENIZER_ASSETS, name)))
+      verified.set(name, bytes)
+    else releaseAsset(bytes)
   }
   return verified
 }
 
 /** Python len() counts Unicode code points, not UTF-16 code units. Stable ties preserve input order. */
 export function e5Batches(texts: readonly string[], batchSize = E5_BATCH_SIZE): number[][] {
+  return batchesForLengths(
+    texts.map(t => [...t].length),
+    batchSize,
+  )
+}
+
+function batchesForLengths(lengths: readonly number[], batchSize = E5_BATCH_SIZE): number[][] {
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 32) throw new Error('Invalid E5 batch size')
-  const order = texts.map((_, i) => i)
-  if (texts.length > batchSize) order.sort((a, b) => [...texts[b]!].length - [...texts[a]!].length)
+  const order = lengths.map((_, i) => i)
+  if (lengths.length > batchSize) order.sort((a, b) => lengths[b]! - lengths[a]!)
   const windows: number[][] = []
   for (let i = 0; i < order.length; i += batchSize) windows.push(order.slice(i, i + batchSize))
   return windows
@@ -64,60 +73,63 @@ export function meanNormalize(hidden: Float32Array, mask: readonly number[], row
 }
 
 export class NodeE5 {
-  private readonly tokenizer: Tokenizer
+  private readonly tokenizer: Tokenizer | undefined
   private readonly session: ort.InferenceSession
-  private constructor(tokenizer: Tokenizer, session: ort.InferenceSession) {
+  private constructor(tokenizer: Tokenizer | undefined, session: ort.InferenceSession) {
     this.tokenizer = tokenizer
     this.session = session
   }
 
-  static async open(directory: string): Promise<NodeE5> {
-    const files = await assets(directory)
-    const tokenizer = new Tokenizer(
-      JSON.parse(files.get('tokenizer.json')!.toString()),
-      JSON.parse(files.get('tokenizer_config.json')!.toString()),
-    )
-    if (
-      tokenizer.token_to_id('<s>') !== 0 ||
-      tokenizer.token_to_id('</s>') !== 2 ||
-      tokenizer.token_to_id('<pad>') !== 1
-    )
-      throw new Error('Frozen E5 special tokens differ')
-    const session = await ort.InferenceSession.create(files.get('onnx/model_quantized.onnx')!, {
+  static async open(directory: string, pretokenized = false): Promise<NodeE5> {
+    const files = await assets(directory, pretokenized)
+    const model = files.get('onnx/model_quantized.onnx')!
+    // A worker may only count tokens for a remote provider. Keep the native
+    // binding out of that path, including in the bundled desktop runtime.
+    const { InferenceSession } = await import('onnxruntime-node')
+    const session = await InferenceSession.create(model, {
       executionProviders: ['cpu'],
       enableCpuMemArena: false,
     })
-    return new NodeE5(tokenizer, session)
+    try {
+      // ORT parses this frozen ONNX protobuf during create(). Reclaim its private
+      // readFile allocation before the vocabulary is built. Never detach a pool.
+      releaseAsset(model)
+      if (pretokenized) return new NodeE5(undefined, session)
+      const tokenizer = parseTokenizer(files.get('tokenizer.json')!, files.get('tokenizer_config.json')!, true)
+      return new NodeE5(tokenizer, session)
+    } catch (error) {
+      await session.release()
+      throw error
+    }
   }
 
   tokens(text: string, query = false, truncate = true): number[] {
-    const encoded = this.tokenizer.encode((query ? 'query: ' : 'passage: ') + text).ids
-    // Frozen XLM-R uses one leading <s> and one trailing </s>. Truncate content before the final token.
-    if (encoded[0] !== 0 || encoded.at(-1) !== 2) throw new Error('Frozen E5 sequence framing differs')
-    return truncate && encoded.length > E5_MAX_TOKENS ? [...encoded.slice(0, E5_MAX_TOKENS - 1), 2] : encoded
+    if (!this.tokenizer) throw new Error('Expected tokenized E5 input')
+    return e5Tokens(this.tokenizer, text, query, truncate)
   }
 
   async encode(texts: readonly string[], query = false): Promise<number[][]> {
     return this.encodeTokens(
-      texts,
+      texts.map(text => [...text].length),
       texts.map(text => this.tokens(text, query)),
     )
   }
 
-  async encodeTokens(texts: readonly string[], tokens: readonly number[][], batchSize?: number): Promise<number[][]> {
-    const vectors: number[][] = Array.from({ length: texts.length }, () => [])
-    for (const order of e5Batches(texts, batchSize)) {
+  async encodeTokens(lengths: readonly number[], tokens: readonly number[][], batchSize?: number): Promise<number[][]> {
+    const { Tensor } = await import('onnxruntime-node')
+    const vectors: number[][] = Array.from({ length: lengths.length }, () => [])
+    for (const order of batchesForLengths(lengths, batchSize)) {
       const ids = order.map(i => tokens[i]!)
       const length = Math.max(...ids.map(row => row.length))
       const padded = ids.map(row => [...row, ...Array<number>(length - row.length).fill(1)])
       const masks = ids.map(row => [...row.map(() => 1), ...Array<number>(length - row.length).fill(0)])
       const dims = [ids.length, length]
       const feeds: Record<string, ort.Tensor> = {
-        input_ids: new ort.Tensor('int64', BigInt64Array.from(padded.flat(), BigInt), dims),
-        attention_mask: new ort.Tensor('int64', BigInt64Array.from(masks.flat(), BigInt), dims),
+        input_ids: new Tensor('int64', BigInt64Array.from(padded.flat(), BigInt), dims),
+        attention_mask: new Tensor('int64', BigInt64Array.from(masks.flat(), BigInt), dims),
       }
       if (this.session.inputNames.includes('token_type_ids'))
-        feeds.token_type_ids = new ort.Tensor('int64', new BigInt64Array(ids.length * length), dims)
+        feeds.token_type_ids = new Tensor('int64', new BigInt64Array(ids.length * length), dims)
       let result: ort.InferenceSession.ReturnType = {}
       try {
         result = await this.session.run(feeds)

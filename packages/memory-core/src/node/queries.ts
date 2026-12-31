@@ -142,30 +142,30 @@ export function actionText(content: WorldJsonObject, names: Map<string, string>)
   }
   return ''
 }
-export function bounded(
+export async function bounded(
   value: string,
-  count: (v: string) => number,
+  count: (v: string) => number | Promise<number>,
   limit = 256,
-): { value: string; count: number; clipped: boolean } {
-  const size = count(value)
+): Promise<{ value: string; count: number; clipped: boolean }> {
+  const size = await count(value)
   if (size <= limit) return { value, count: size, clipped: false }
   const chars = [...value]
   let lo = 0,
     hi = chars.length
   while (lo < hi) {
     const mid = Math.floor((lo + hi + 1) / 2)
-    if (count(chars.slice(0, mid).join('')) <= limit) lo = mid
+    if ((await count(chars.slice(0, mid).join(''))) <= limit) lo = mid
     else hi = mid - 1
   }
   const result = chars.slice(0, lo).join('')
-  return { value: result, count: count(result), clipped: true }
+  return { value: result, count: await count(result), clipped: true }
 }
-export function queryProjection(
+export async function queryProjection(
   request: WorldJsonObject,
   aliases: WorldJsonObject | undefined,
-  count: (v: string) => number,
+  count: (v: string) => number | Promise<number>,
   limit?: number,
-): WorldJsonObject {
+): Promise<WorldJsonObject> {
   const context = object(request.context),
     scene = record(context.scene),
     names = new Map<string, string>()
@@ -296,7 +296,7 @@ export function queryProjection(
   const chars = contentLength(full),
     low = chars < 2
   if (low) keyword = ''
-  const semantic = low ? { value: '', count: 0, clipped: false } : bounded(full, count, limit)
+  const semantic = low ? { value: '', count: 0, clipped: false } : await bounded(full, count, limit)
   return {
     semanticQuery: semantic.value,
     keywordTerms: sorted(lexicalTerms(semantic.clipped ? semantic.value : keyword)),

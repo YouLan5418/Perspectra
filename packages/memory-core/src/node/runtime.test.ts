@@ -52,7 +52,7 @@ function recallInput(cognition?: WorldJsonObject, retrievalAliases?: WorldJsonVa
   }
 }
 
-it('searches the same authorized speech from NPC segments and player fields without reading hidden content', () => {
+it('searches the same authorized speech from NPC segments and player fields without reading hidden content', async () => {
   const project = (speech: WorldJsonObject, restricted = false) =>
     queryProjection(
       {
@@ -72,17 +72,17 @@ it('searches the same authorized speech from NPC segments and player fields with
       undefined,
       value => value.length,
     )
-  const player = project({ text: '记得车站的约定吗？' })
+  const player = await project({ text: '记得车站的约定吗？' })
   expect(player.mode).toBe('search')
-  expect(project({ segments: [{ type: 'speech', text: '记得车站的约定吗？' }] })).toEqual(player)
-  const mixed = project({
+  expect(await project({ segments: [{ type: 'speech', text: '记得车站的约定吗？' }] })).toEqual(player)
+  const mixed = await project({
     segments: [
       { type: 'narration', text: '捏紧车票。' },
       { type: 'speech', text: '我到了。' },
     ],
   })
   expect(mixed.semanticQuery).toBe('外显叙述：捏紧车票。 我到了。')
-  expect(project({ segments: [{ type: 'speech', text: '隐藏内容' }] }, true)).toMatchObject({
+  expect(await project({ segments: [{ type: 'speech', text: '隐藏内容' }] }, true)).toMatchObject({
     mode: 'skip',
     entitySeeds: [],
   })

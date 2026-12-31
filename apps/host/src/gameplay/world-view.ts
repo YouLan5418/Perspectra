@@ -32,10 +32,14 @@ export function statusPlaceView(
   }
 }
 
-/** Short-lived scene readers for one authorized projection; never held across asynchronous work. */
-export function withSceneDecisions<T>(worldPath: string, work: (scene: SceneDecisionService) => T): T {
-  const store = new WorldStore(worldPath),
-    availability = new CharacterRuntimeAvailabilityService(worldPath)
+/** A mounted Host lends its world-scoped readers. Standalone projections own temporary ones. */
+export function withSceneDecisions<T>(
+  source: string | SceneDecisionService,
+  work: (scene: SceneDecisionService) => T,
+): T {
+  if (typeof source !== 'string') return work(source)
+  const store = new WorldStore(source),
+    availability = new CharacterRuntimeAvailabilityService(source)
   try {
     return work(new SceneDecisionService(store, availability))
   } finally {
@@ -47,7 +51,7 @@ export function withSceneDecisions<T>(worldPath: string, work: (scene: SceneDeci
 /** Actor-scoped facts from the same candidate prefix; never a global inventory.
  * Shared by activity and status script hooks as their `world` argument. */
 export function actorWorldView(
-  worldPath: string,
+  source: string | SceneDecisionService,
   address: WorldAddress,
   manifest: CompiledWorldManifest,
   events: readonly RulebookEvent[],
@@ -56,7 +60,7 @@ export function actorWorldView(
 ): WorldJsonObject {
   if (asOfWorldSeq === undefined) throw new TypeError('活动世界视图缺少提交前缀')
   const actor = brandId(actorId, 'CharacterId')
-  const scene = withSceneDecisions(worldPath, service => service.decideFromEvents(address, actor, events, asOfWorldSeq))
+  const scene = withSceneDecisions(source, service => service.decideFromEvents(address, actor, events, asOfWorldSeq))
   return {
     locationId: currentLocation(events, actorId) ?? null,
     arrivedAtSeq: arrivedAtSeq(events, actorId),
@@ -67,14 +71,14 @@ export function actorWorldView(
 
 /** Core physical input for trusted gameplay computation. Contains no cognition or private status values. */
 export function gameplayWorldView(
-  worldPath: string,
+  source: string | SceneDecisionService,
   address: WorldAddress,
   manifest: CompiledWorldManifest,
   events: readonly RulebookEvent[],
   actorId: string,
 ): WorldJsonObject {
   const head = events.reduce((max, event) => Math.max(max, Number((event as { seq?: number }).seq ?? 0)), 0)
-  const world = actorWorldView(worldPath, address, manifest, events, actorId, head)
+  const world = actorWorldView(source, address, manifest, events, actorId, head)
   const state = [...activityProgress(events).values()].find(
     value => value.game.active && value.participants.includes(actorId),
   )
@@ -149,7 +153,7 @@ export function readActivityWorld(worldPath: string, address: WorldAddress): Act
 
 /** Share only this presentation pass's committed history; authorized actor views remain separately projected. */
 export function activityWorldFromEvents(
-  worldPath: string,
+  source: string | SceneDecisionService,
   address: WorldAddress,
   headSeq: number,
   events: readonly RulebookEvent[],
@@ -162,8 +166,7 @@ export function activityWorldFromEvents(
     events,
     manifest,
     worldView(actorId) {
-      if (!views.has(actorId))
-        views.set(actorId, actorWorldView(worldPath, address, manifest, events, actorId, headSeq))
+      if (!views.has(actorId)) views.set(actorId, actorWorldView(source, address, manifest, events, actorId, headSeq))
       // Script hooks receive their own copy, as with a fresh read.
       return structuredClone(views.get(actorId)!)
     },

@@ -113,6 +113,26 @@ afterEach(() => {
 })
 
 describe('SQLite ownership helpers', () => {
+  it('keeps operational audit histories isolated between in-memory worlds', () => {
+    const first = new WorldStore(':memory:')
+    const second = new WorldStore(':memory:')
+    const record = vi.spyOn(OperationalAuditLog.prototype, 'record')
+    try {
+      first.createBranch(fixtureAddress())
+      first.createBranch(fixtureAddress('another'))
+      second.createBranch(fixtureAddress())
+      expect(record.mock.results.map(result => result.value)).toMatchObject([
+        { auditSeq: 1, previousHash: 'genesis' },
+        { auditSeq: 2 },
+        { auditSeq: 1, previousHash: 'genesis' },
+      ])
+    } finally {
+      record.mockRestore()
+      second.close()
+      first.close()
+    }
+  })
+
   it('opens audit storage only for audited operations and rejects audit failures before changing the world', () => {
     const path = database('lazy-audit.sqlite'),
       store = new WorldStore(path)

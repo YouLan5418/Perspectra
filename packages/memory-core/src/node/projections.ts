@@ -12,7 +12,7 @@ import {
   unionRefs,
   validateUnits,
 } from './archive.ts'
-import { actionText, aliasTable, clean, contentLength, ID, record, RULE, sorted } from './queries.ts'
+import { actionText, clean, contentLength, ID, record, RULE, sorted } from './queries.ts'
 
 export function archive(doc: WorldJsonObject) {
   const units = validateUnits(doc),
@@ -126,32 +126,32 @@ export function bindActivity(doc: WorldJsonObject): WorldJsonObject {
     })),
   }
 }
-export function retrievalProjection(
+export async function retrievalProjection(
   doc: WorldJsonObject,
-  count: (v: string) => number,
-  history: WorldJsonObject[] = [],
+  count: (v: string) => number | Promise<number>,
+  aliases: WorldJsonObject,
   maxTokens = 220,
-): WorldJsonObject {
+): Promise<WorldJsonObject> {
   const { byId, atomActivity } = associations(doc),
-    aliases = aliasTable(doc, history),
     views: WorldJsonObject[] = []
-  const add = (unit: WorldJsonObject, atoms: WorldJsonObject[], value: string) => {
+  const add = async (unit: WorldJsonObject, atoms: WorldJsonObject[], value: string) => {
     while (value) {
-      const chars = [...value]
-      let end = chars.length
-      if (count(value) > maxTokens) {
+      let piece = value
+      let searchTokens = await count(piece)
+      if (searchTokens > maxTokens) {
+        const chars = [...value]
         let lo = 1,
-          hi = end
+          hi = chars.length
         while (lo < hi) {
           const mid = Math.floor((lo + hi + 1) / 2)
-          if (count(chars.slice(0, mid).join('')) <= maxTokens) lo = mid
+          if ((await count(chars.slice(0, mid).join(''))) <= maxTokens) lo = mid
           else hi = mid - 1
         }
-        end = lo
+        piece = chars.slice(0, lo).join('')
+        searchTokens = await count(piece)
+        if (searchTokens > maxTokens) throw new Error('Search token budget too small')
       }
-      const piece = chars.slice(0, end).join('')
-      value = chars.slice(end).join('')
-      if (count(piece) > maxTokens) throw new Error('Search token budget too small')
+      value = value.slice(piece.length)
       const cleaned = clean(piece, aliases)
       if (contentLength(cleaned) < 2) continue
       const roles = new Map(entityRoles(atoms).map(r => [text(r.id), new Set(list(r.roles).map(text))]))
@@ -181,12 +181,12 @@ export function retrievalProjection(
         channels: sorted(atoms.map(a => text(object(a.evidence).channel))),
         entities: entityRows.map(r => r.id),
         entityRoles: entityRows,
-        searchTokens: count(piece),
+        searchTokens,
       })
     }
   }
   for (const unit of byId.values()) {
-    if (unit.memoryLevel === 'event_atom') add(unit, [unit], atomSearchText(unit))
+    if (unit.memoryLevel === 'event_atom') await add(unit, [unit], atomSearchText(unit))
     else if (unit.memoryLevel === 'episode') {
       let chunk: WorldJsonObject[] = [],
         texts: string[] = []
@@ -194,17 +194,17 @@ export function retrievalProjection(
         const atom = byId.get(id)!
         const value = atomSearchText(atom)
         if (contentLength(clean(value, aliases)) < 2) continue
-        if (texts.length && count([...texts, value].join('\n')) > maxTokens) {
-          add(unit, chunk, texts.join('\n'))
+        if (texts.length && (await count([...texts, value].join('\n'))) > maxTokens) {
+          await add(unit, chunk, texts.join('\n'))
           chunk = []
           texts = []
         }
         chunk.push(atom)
         texts.push(value)
       }
-      if (texts.length) add(unit, chunk, texts.join('\n'))
+      if (texts.length) await add(unit, chunk, texts.join('\n'))
     } else if (unit.memoryLevel === 'observation')
-      add(
+      await add(
         unit,
         list(unit.sourceFactIds)
           .map(text)

@@ -1609,6 +1609,8 @@ export class LauncherCore {
         const child = spawn(
           process.execPath,
           [
+            // Reclaim short-lived world script contexts early, without capping the live game heap.
+            '--optimize-for-size',
             ...(process.env.PERSPECTRA_RUNTIME_ROOT
               ? [join(process.env.PERSPECTRA_RUNTIME_ROOT, 'playtest.mjs')]
               : ['--import', 'tsx', join(this.repository, 'apps/host/src/runtime/web-entry.ts')]),

@@ -54,28 +54,43 @@ function requireSynchronousScript(source: string): void {
 const BOOTSTRAP = String.raw`
 const module = { exports: {} };
 const __functions = [], __objects = [];
-function __encode(value, references = false, seen = new Set()) {
-  if (value === undefined) return { t: 'undefined' };
+// Declaration and invocation must assign the same ids, including repeated entries.
+// On invocation only the lookup tables survive. Do not build another wire tree.
+function __encode(value, mode, seen = new Set()) {
+  const index = mode === 'index';
+  if (value === undefined) return index ? undefined : { t: 'undefined' };
   if (typeof value === 'function') {
-    if (references) throw new TypeError('Functions are not results');
+    if (mode === 'result') throw new TypeError('Functions are not results');
     const id = __functions.push(value) - 1;
-    return { t: 'function', id };
+    return index ? undefined : { t: 'function', id };
   }
   if (value === null || typeof value === 'string' || typeof value === 'boolean' ||
-      (typeof value === 'number' && Number.isFinite(value))) return { t: 'value', v: value };
+      (typeof value === 'number' && Number.isFinite(value))) return index ? undefined : { t: 'value', v: value };
   if (value && typeof value.then === 'function') {
     throw new TypeError('Expected synchronous JSON');
   }
   if (!value || typeof value !== 'object') throw new TypeError('Expected synchronous JSON');
-  if (references && __objects.includes(value)) return { t: 'ref', id: __objects.indexOf(value) };
+  if (mode === 'result') {
+    const ref = __objects.indexOf(value);
+    if (ref !== -1) return { t: 'ref', id: ref };
+  }
   if (seen.has(value)) throw new TypeError('Cyclic result');
   seen.add(value);
-  const id = references ? undefined : __objects.push(value) - 1;
+  const id = mode === 'result' ? undefined : __objects.push(value) - 1;
   let result;
-  if (Array.isArray(value)) result = { t: 'array', id, v: Array.from(value, entry => __encode(entry, references, seen)) };
-  else {
-    if (![Object.prototype, null].includes(Object.getPrototypeOf(value))) throw new TypeError('Expected plain object');
-    result = { t: 'object', id, v: Object.fromEntries(Object.keys(value).map(key => [key, __encode(value[key], references, seen)])) };
+  if (Array.isArray(value)) {
+    if (index) {
+      for (const entry of value) __encode(entry, mode, seen);
+    } else result = { t: 'array', id, v: Array.from(value, entry => __encode(entry, mode, seen)) };
+  } else {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) throw new TypeError('Expected plain object');
+    const fields = index ? undefined : Object.create(null);
+    for (const key of Object.keys(value)) {
+      const entry = __encode(value[key], mode, seen);
+      if (!index) fields[key] = entry;
+    }
+    if (!index) result = { t: 'object', id, v: fields };
   }
   seen.delete(value);
   return result;
@@ -85,16 +100,18 @@ function __decode(value, bridge) {
   if (value.t === 'value') return value.v;
   if (value.t === 'ref') return __objects[value.id];
   if (value.t === 'callback') return (...args) => {
-    const response = JSON.parse(bridge(value.id, JSON.stringify(__encode(args, true))));
+    const response = JSON.parse(bridge(value.id, JSON.stringify(__encode(args, 'result'))));
     if (response.error) throw new Error('Controlled capability failed');
     return __decode(response.value, bridge);
   };
-  if (value.t === 'array') return value.v.map(entry => __decode(entry, bridge));
-  return Object.fromEntries(Object.entries(value.v).map(([key, entry]) => [key, __decode(entry, bridge)]));
+  // Only the VM owns this JSON.parse result. Unwrap its own fields in place.
+  const data = value.v;
+  for (const key of Object.keys(data)) data[key] = __decode(data[key], bridge);
+  return data;
 }
 function __invoke(id, input, bridge) {
   const result = __functions[id](...__decode(JSON.parse(input), bridge));
-  return JSON.stringify(__encode(result, true));
+  return JSON.stringify(__encode(result, 'result'));
 }
 Math.random = () => { throw new Error('Use the supplied recorded random capability'); };
 // Keep only synchronous data/algorithm primitives. New VM globals do not gain authority implicitly.
@@ -113,9 +130,9 @@ delete Array.fromAsync;
 // Compile the loader and the author's source once. Reusing a module instance would let an
 // extra offer/preview mutate closures or globals observed by the next adjudication.
 const bootstrap = new Script(BOOTSTRAP, { filename: 'gameplay-loader' })
-const metadata = new Script('JSON.stringify(__encode(module.exports))')
+const metadata = new Script("JSON.stringify(__encode(module.exports, 'declare'))")
 const invoke = new Script(`(() => {
-  __encode(module.exports);
+  __encode(module.exports, 'index');
   const __result = __invoke(__id, __input, __bridge);
   if (__checkPurity && __result !== __invoke(__id, __input, __bridge))
     throw new TypeError('Gameplay hooks must be deterministic for the same inputs');

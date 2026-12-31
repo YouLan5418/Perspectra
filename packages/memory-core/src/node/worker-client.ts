@@ -1,4 +1,5 @@
-import { Worker } from 'node:worker_threads'
+import { MessagePort, Worker } from 'node:worker_threads'
+import { sharedE5, type E5Request } from './shared-e5.ts'
 import { resolve } from 'node:path'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { assertCoreAssets, coreAssetDirectory, coreE5WorkerEntry, coreWorkerEntry } from '../node-paths.ts'
@@ -83,8 +84,16 @@ export function assertCoreEnvironment(): void {
 
 /** One request per worker thread. Builds get their own thread and release it on completion. */
 export function coreRunner(environment: NodeJS.ProcessEnv = {}, options: CoreWorkerOptions = {}): CoreRunner {
+  return isolatedRunner(environment, options)
+}
+
+function isolatedRunner(
+  environment: NodeJS.ProcessEnv,
+  options: CoreWorkerOptions,
+  shared?: ReturnType<typeof sharedE5>,
+): CoreRunner {
   return async (input, signal) => {
-    const worker = createCoreWorker(environment, options)
+    const worker = openWorker(environment, options, shared)
     try {
       return await worker.run(input, signal)
     } finally {
@@ -95,6 +104,10 @@ export function coreRunner(environment: NodeJS.ProcessEnv = {}, options: CoreWor
 
 /** A lazy, reusable Core thread. A new worker always starts with empty slots. */
 export function createCoreWorker(environment: NodeJS.ProcessEnv = {}, options: CoreWorkerOptions = {}) {
+  return openWorker(environment, options)
+}
+
+function openWorker(environment: NodeJS.ProcessEnv, options: CoreWorkerOptions, shared?: ReturnType<typeof sharedE5>) {
   const config = { ...runtimeConfig(environment), ...(options.embedding && { embedding: options.embedding }) },
     entry = options.entry ?? coreWorkerEntry(),
     buildTimeoutMs = positiveTimeout(options.buildTimeoutMs, 600_000, 'build timeout'),
@@ -159,7 +172,7 @@ export function createCoreWorker(environment: NodeJS.ProcessEnv = {}, options: C
 
   const startWorker = (): Worker => {
     const current = new Worker(entry, {
-      workerData: { runtimeConfig: config },
+      workerData: { runtimeConfig: config, sharedE5: !!shared },
       env: {},
       execArgv: workerExecArgv(entry),
     })
@@ -167,6 +180,14 @@ export function createCoreWorker(environment: NodeJS.ProcessEnv = {}, options: C
     replacement = 0
     worker = current
     current.on('message', (value: unknown) => {
+      if (shared && (value as WorkerReply)?.type === 'e5') {
+        const batch = value as E5Request
+        if (batch.reply instanceof MessagePort) {
+          if (current === worker && pending) shared.accept(batch)
+          else batch.reply.close()
+        }
+        return
+      }
       if (value !== null && typeof value === 'object' && (value as WorkerReply).type === 'closed') {
         closeAck?.()
         return
@@ -328,12 +349,13 @@ export function coreRunnerGroups(
   start?: (environment: NodeJS.ProcessEnv) => MemoryRunners,
   embedding?: EmbeddingTarget,
 ) {
+  const shared = start ? undefined : sharedE5(embedding?.parameters)
   const open =
     start ??
     ((environment: NodeJS.ProcessEnv) => {
       const options = embedding ? { embedding } : {}
-      const worker = createCoreWorker(environment, options)
-      return { recall: worker.run, build: coreRunner(environment, options), close: worker.close }
+      const worker = openWorker(environment, options, shared)
+      return { recall: worker.run, build: isolatedRunner(environment, options, shared), close: worker.close }
     })
   const groups = new Map<string, MemoryRunners>()
   let closed = false,
@@ -361,7 +383,9 @@ export function coreRunnerGroups(
     async close(): Promise<void> {
       if (closing) return closing
       closed = true
-      closing = Promise.all([...groups.values()].map(runners => runners.close?.())).then(() => undefined)
+      closing = Promise.all([shared?.close(), ...[...groups.values()].map(runners => runners.close?.())]).then(
+        () => undefined,
+      )
       await closing
     },
   }

@@ -17,7 +17,7 @@ const scope = {
   asOfWorldSeq: 8,
 }
 
-it('replaces a failed E5 client for the next request without retrying the failed request', async () => {
+it.each(['load', 'inference'])('replaces E5 after %s failure without retrying', async stage => {
   const assetDirectory = await mkdtemp(join(tmpdir(), 'memory-e5-restart-'))
   try {
     await writeFile(
@@ -38,7 +38,8 @@ it('replaces a failed E5 client for the next request without retrying the failed
 
     const failure = new Error('injected E5 worker failure'),
       first = {
-        encode: vi.fn(async () => {
+        encode: vi.fn(async (texts: readonly string[]) => {
+          if (stage === 'inference' && !texts.length) return { tokens: [], vectors: [] }
           throw failure
         }),
         close: vi.fn(async () => {}),
@@ -76,13 +77,13 @@ it('replaces a failed E5 client for the next request without retrying the failed
 
     try {
       await expect(build()).rejects.toBe(failure)
-      expect(first.encode).toHaveBeenCalledTimes(1)
+      expect(first.encode.mock.calls.map(([texts]) => texts.length)).toEqual(stage === 'load' ? [0] : [0, 1])
       expect(first.close).toHaveBeenCalledTimes(1)
       expect(second.encode).not.toHaveBeenCalled()
       expect(createE5WorkerMock).toHaveBeenCalledTimes(2)
 
       const result = await build()
-      expect(second.encode).toHaveBeenCalledTimes(1)
+      expect(second.encode.mock.calls.map(([texts]) => texts.length)).toEqual(stage === 'load' ? [0, 1] : [1])
       expect((result.index as WorldJsonObject).vectors).toHaveLength(1)
     } finally {
       await runtime.close()

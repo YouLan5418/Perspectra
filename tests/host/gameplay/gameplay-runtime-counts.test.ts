@@ -4,8 +4,8 @@ import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { WorldApplication, type GameplayAccess } from '@perspectra/core'
 import { defineGameplay, defineOperation, type ActivitySettlementInput, type ActivitySettlement } from '@perspectra/sdk'
-import { brandId, type RulebookEvent } from '@perspectra/sdk/contracts'
-import { GameplayRuntime } from '../../../apps/host/src/gameplay/gameplay-runtime.ts'
+import { brandId, MESSAGE_DEFINITION_ID, type RulebookEvent } from '@perspectra/sdk/contracts'
+import { GameplayRuntime, type GameplayRuntimeOptions } from '../../../apps/host/src/gameplay/gameplay-runtime.ts'
 import { OfferResolver } from '../../../apps/host/src/gameplay/operation-offers.ts'
 import { investigationGameplay, searchOperation } from '../../../packages/sdk/src/gameplay.example.ts'
 import { basicInteractionPackage, frozenInteractionWorld } from '../../fixtures/frozen-interaction-world.ts'
@@ -53,7 +53,10 @@ function traceBindings() {
   return () => visited.splice(0)
 }
 
-async function fixture(interactions?: readonly string[]) {
+async function fixture(
+  interactions?: readonly string[],
+  options: Pick<GameplayRuntimeOptions, 'activityPolicy' | 'messageChannel'> = {},
+) {
   const root = mkdtempSync(join(tmpdir(), 'operation-counts-'))
   const app = new WorldApplication({
     worldPath: join(root, 'world.sqlite'),
@@ -82,6 +85,7 @@ async function fixture(interactions?: readonly string[]) {
       read = access.read
       return new GameplayRuntime({
         ...access,
+        ...options,
         scope,
         engine,
         availableServices: ['status', 'activities'],
@@ -101,8 +105,140 @@ async function fixture(interactions?: readonly string[]) {
   )
   const offers = (events: readonly RulebookEvent[], characterId = player) =>
     rules.affordances({ manifest, characterId, events }).flatMap(row => row.interactions ?? [])
-  return { gameplay, offers, genesisEvents, read, manifestReads: () => characters.reads() + locations.reads() }
+  return {
+    gameplay,
+    offers,
+    manifest,
+    genesisEvents,
+    read,
+    manifestReads: () => characters.reads() + locations.reads(),
+  }
 }
+
+it('同一菜单内飞讯附件只预检一次，重新查询与切换角色时重新检查', async () => {
+  const npc = brandId('character:npc', 'CharacterId')
+  const { gameplay, offers, genesisEvents } = await fixture(undefined, {
+    messageChannel: {
+      contacts: (_, actor) => [actor === player ? npc : player],
+      resolve: () => {
+        throw new Error('preview must not send a message')
+      },
+    },
+  })
+  gameplay.operations.delegate({
+    id: MESSAGE_DEFINITION_ID,
+    label: '发送消息',
+    kind: 'interaction',
+    version: 1,
+    owner: 'communication',
+    ownerVersion: '1',
+  })
+  let locked = true
+  const checks: string[] = []
+  const operations = ['letter', 'card'].map(id =>
+    defineOperation<Empty>()<Empty, { text: string }>({
+      id: 'sample:' + id,
+      messageOutcomeField: 'text',
+      argumentSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+      resultSchema: {
+        type: 'object',
+        properties: { text: { type: 'string' } },
+        required: ['text'],
+        additionalProperties: false,
+      },
+      offer: ({ actorId }) => [{ id, label: id, targetId: actorId === player ? npc : player, parameters: {} }],
+      resolve: () => ({ status: 'accepted', outcome: { text: id }, effects: [] }),
+    }),
+  )
+  gameplay.register(
+    {
+      ...empty('sample:phone'),
+      operations,
+      restrictions: [
+        {
+          id: 'sample:locked',
+          operations: [MESSAGE_DEFINITION_ID],
+          check: ({ actorId, parameters }) => {
+            expect(parameters).toEqual({})
+            checks.push(actorId)
+            if (locked && actorId === player) return { code: 'LOCKED', message: '未解锁' }
+          },
+        },
+      ],
+    },
+    {},
+  )
+  await gameplay.initialize()
+  expect(offers(genesisEvents)).toEqual([])
+  expect(offers(genesisEvents, npc).map(row => row.label)).toEqual(['letter', 'card'])
+  locked = false
+  expect(offers(genesisEvents).map(row => row.label)).toEqual(['letter', 'card'])
+  expect(checks).toEqual([player, npc, player])
+})
+
+it('禁止移动时略过无用的目的地检查，依赖候选的操作仍只得到过滤后的目的地', async () => {
+  let move = false
+  const interactions: string[] = []
+  const { gameplay, manifest, read } = await fixture(undefined, {
+    activityPolicy: () => ({ speech: 'free', speechChoices: [], narration: false, move, interactions, operations: [] }),
+  })
+  const check = vi.fn(({ parameters }: { parameters: { readonly locationId?: unknown } }) =>
+    parameters.locationId === 'location:room' ? { code: 'BLOCKED', message: '不可进入' } : undefined,
+  )
+  const operations = ['look', 'inspect'].map(id =>
+    defineOperation<Empty>()<Empty, null>({
+      id: 'sample:' + id,
+      argumentSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+      resultSchema: { type: 'null', nullable: true },
+      offer: ({ candidates }) =>
+        candidates.flatMap(row =>
+          (row.destinations ?? []).map(({ locationId }) => ({
+            id: locationId,
+            label: id,
+            targetId: locationId,
+            parameters: {},
+          })),
+        ),
+      resolve: () => ({ status: 'accepted', outcome: null, effects: [] }),
+    }),
+  )
+  gameplay.register(investigationGameplay, { cluePrefix: 'clue:', maxEnergy: 3 })
+  gameplay.register(
+    {
+      ...empty('sample:walk'),
+      operations,
+      restrictions: [{ id: 'sample:block', operations: ['move'], check }],
+    },
+    {},
+  )
+  await gameplay.initialize()
+  await gameplay.startActivity('principal:player', investigationGameplay.activities![0]!.key, [
+    brandId('character:npc', 'CharacterId'),
+  ])
+  const events = (await read()).events
+  const rules = gameplay.resolver({
+    affordances: () => [{ actionType: 'move', actionVersion: 1, destinations: manifest.locations }],
+    resolve: () => {
+      throw new Error('preview must not move')
+    },
+  })
+  const menu = () => rules.affordances({ manifest, events, characterId: player })
+  expect(menu().find(a => a.actionType === 'move')).toBeUndefined()
+  expect(check).not.toHaveBeenCalled()
+  interactions.push(...operations.map(op => op.id))
+  const actions = menu()
+  expect(actions.find(a => a.actionType === 'move')).toBeUndefined()
+  expect(actions.flatMap(a => a.interactions ?? []).map(row => row.targetRef)).toEqual([
+    { kind: 'location', id: 'location:next' },
+    { kind: 'location', id: 'location:next' },
+  ])
+  expect(check).toHaveBeenCalledTimes(2)
+  move = true
+  expect(menu().find(a => a.actionType === 'move')?.destinations).toEqual([
+    { locationId: 'location:next', name: 'Next' },
+  ])
+  expect(check).toHaveBeenCalledTimes(4)
+})
 
 it('多个目标复用已装配的类型索引，仍逐次调用 offer', async () => {
   const { gameplay, offers, genesisEvents, manifestReads } = await fixture()

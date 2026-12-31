@@ -1,8 +1,5 @@
-import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { Tokenizer } from '@huggingface/tokenizers'
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
 import {
   atomText,
@@ -19,14 +16,14 @@ import {
 } from './archive.ts'
 import { admit } from './admission.ts'
 import { consolidate, group, updateWindow } from './episodes.ts'
-import { queryProjection } from './queries.ts'
-import { bindActivity, retrievalProjection } from './projections.ts'
+import { aliasTable, clean, contentLength, queryProjection } from './queries.ts'
+import { atomSearchText, bindActivity, retrievalProjection } from './projections.ts'
 import { buildIndex, readIndex, recallQuality, type Encode } from './retrieval.ts'
 import { withEmbedding, type EmbeddingTarget } from './embedding.ts'
 import { retainPrefix, validateRetainedPrefix } from './retain-prefix.ts'
 import { createUtility, type MemoryModel } from './utility.ts'
 import { deliver, understandings } from './delivery.ts'
-import { createE5Worker } from './e5-client.ts'
+import { localText, type localTextClient } from './shared-e5.ts'
 import { coreE5WorkerEntry } from '../node-paths.ts'
 
 const OBSERVATIONS_MISSION =
@@ -90,6 +87,13 @@ export function reprojectArchive(archive: WorldJsonObject): WorldJsonObject {
 }
 
 export function createCoreRuntime(config: CoreRuntimeConfig): CoreRuntime {
+  return createWorkerRuntime(config)
+}
+
+export function createWorkerRuntime(
+  config: CoreRuntimeConfig,
+  shared?: ReturnType<typeof localTextClient>,
+): CoreRuntime {
   const target = config.embedding
   const parameters = target?.parameters
   // A switched model or temporary outage must not rewrite a story node. Keep only bounded, scope-keyed rebuilds.
@@ -99,35 +103,16 @@ export function createCoreRuntime(config: CoreRuntimeConfig): CoreRuntime {
       ? new URL(config.e5WorkerEntry)
       : pathToFileURL(config.e5WorkerEntry)
     : coreE5WorkerEntry()
-  let encoder = createE5Worker(config.assetDirectory, e5Entry),
-    tokenizer: Tokenizer | undefined,
-    activeSignal: AbortSignal | undefined,
+  const encoder = shared ?? localText(config.assetDirectory, e5Entry, parameters)
+  let activeSignal: AbortSignal | undefined,
     closed = false,
     running = false
-  const close = async () => encoder.close()
-  const countTokens = (value: string, prefix: 'query' | 'passage'): number => {
-      tokenizer ??= new Tokenizer(
-        JSON.parse(readFileSync(join(config.assetDirectory, 'tokenizer.json'), 'utf8')),
-        JSON.parse(readFileSync(join(config.assetDirectory, 'tokenizer_config.json'), 'utf8')),
-      )
-      return tokenizer.encode(prefix + ': ' + value).ids.length
-    },
-    encodeE5: Encode = async (values, query) => {
-      const signal = activeSignal
-      if (!signal) throw new Error('Core E5 request has no active signal')
-      const current = encoder
-      try {
-        return (await current.encode(values, query, signal, parameters?.e5BatchSize, parameters?.e5TimeoutMs)).vectors
-      } catch (error) {
-        try {
-          await current.close()
-        } catch {
-          // Preserve the failed encode as the request's error.
-        }
-        if (!closed && encoder === current) encoder = createE5Worker(config.assetDirectory, e5Entry)
-        throw error
-      }
-    }
+  const active = () => {
+    if (!activeSignal) throw new Error('Core E5 request has no active signal')
+    return activeSignal
+  }
+  const countTokens = (value: string, prefix: 'query' | 'passage') => encoder.count(value, prefix, active())
+  const encodeE5: Encode = (values, query) => encoder.encode(values, query, active())
 
   const utility = (stage: string, input: WorldJsonObject, signal: AbortSignal) => {
     const scope = object(input.scope),
@@ -183,15 +168,30 @@ export function createCoreRuntime(config: CoreRuntimeConfig): CoreRuntime {
     validateUnits(data)
     if (!same(data.sources!, original)) throw new Error('Source evidence changed during Core build')
     signal.throwIfAborted()
-    const projected = retrievalProjection(
-      data,
-      value => countTokens(value, 'passage'),
-      rows(input.aliasHistory ?? []),
-      parameters?.passageTokens,
-    )
-    const index = await withEmbedding(target, signal, encodeE5, (encode, identity) =>
-      buildIndex(projected, encode, identity, parameters),
-    )
+    const aliases = aliasTable(data, rows(input.aliasHistory ?? []))
+    let projected: WorldJsonObject | undefined
+    const index = await withEmbedding(target, signal, encodeE5, async (encode, identity) => {
+      // Only after provider selection, including an offline fallback. A zero-row
+      // batch parses the ONNX file before allocating the cold tokenizer, without
+      // sending any text or running inference. Reuse the projection on a retry.
+      if (
+        encode === encodeE5 &&
+        !projected &&
+        rows(data.facts).some(
+          atom => atom.memoryLevel === 'event_atom' && contentLength(clean(atomSearchText(atom), aliases)) >= 2,
+        )
+      ) {
+        await encodeE5([], false)
+        signal.throwIfAborted()
+      }
+      projected ??= await retrievalProjection(
+        data,
+        value => countTokens(value, 'passage'),
+        aliases,
+        parameters?.passageTokens,
+      )
+      return buildIndex(projected, encode, identity, parameters)
+    })
     signal.throwIfAborted()
     return {
       archive: data,
@@ -234,7 +234,7 @@ export function createCoreRuntime(config: CoreRuntimeConfig): CoreRuntime {
         index.retrievalAliases === undefined || index.retrievalAliases === null
           ? undefined
           : object(index.retrievalAliases),
-      query = queryProjection(request, aliases, value => countTokens(value, 'query'), parameters?.queryTokens)
+      query = await queryProjection(request, aliases, value => countTokens(value, 'query'), parameters?.queryTokens)
     const checked = readIndex(index, query)
     if (!same(index.sources!, data.sources!)) throw new Error('Index sources differ from archive')
     const semantic =
@@ -265,10 +265,10 @@ export function createCoreRuntime(config: CoreRuntimeConfig): CoreRuntime {
                 worldSeq: person.knownByWorldSeq!,
                 people: [person],
               }))
-              const projected = retrievalProjection(
+              const projected = await retrievalProjection(
                 data,
                 value => countTokens(value, 'passage'),
-                history,
+                aliasTable(data, history),
                 parameters?.passageTokens,
               )
               replacement = await buildIndex(
@@ -338,6 +338,7 @@ export function createCoreRuntime(config: CoreRuntimeConfig): CoreRuntime {
         }
         throw new Error('Unknown Core operation')
       } finally {
+        shared?.close()
         activeSignal = undefined
         running = false
       }
@@ -346,7 +347,7 @@ export function createCoreRuntime(config: CoreRuntimeConfig): CoreRuntime {
       if (closed) return
       closed = true
       rebuilt.clear()
-      await close()
+      await encoder.close()
     },
   }
 }

@@ -6,7 +6,7 @@ import { expect, it, vi } from 'vitest'
 import { WorldStore } from '@perspectra/core/store'
 import { currentLocation } from '@perspectra/core/kernel'
 import { AuthorizedSourceStore } from '@perspectra/core/memory'
-import { brandId, type WorldJsonObject, type WorldJsonValue } from '@perspectra/sdk/contracts'
+import { brandId, messageParameters, type WorldJsonObject, type WorldJsonValue } from '@perspectra/sdk/contracts'
 import { projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
 import { playSettings } from '../../apps/host/src/play-settings.ts'
 import { fakeModels, startFakeProvider } from '../support/fake-provider.ts'
@@ -169,7 +169,7 @@ it.each(['改约赴约', '婉拒后独行', '约好后在家休息', '骑士展�
           ) ?? v.actions.find(o => o.label.startsWith(label))
         if (!option) throw Error(label + ' 当前可用：' + v.actions.map(o => o.label).join('、') + ' ' + v.status)
         const action = option.action
-        return game.perform({
+        const result = await game.perform({
           ...action,
           parameters: {
             ...action.parameters,
@@ -178,6 +178,8 @@ it.each(['改约赴约', '婉拒后独行', '约好后在家休息', '骑士展�
               : {}),
           },
         })
+        expect(result.error, label + ' ' + result.notice).toBe(false)
+        return result
       }
       const read = async () => {
         const responses = route === '改约赴约' ? ['taste', 'encourage', 'explain'] : ['pass', 'cheer', 'follow']
@@ -291,17 +293,24 @@ it.each(['改约赴约', '婉拒后独行', '约好后在家休息', '骑士展�
         '〔邀约〕',
       )
       expect(friday.messages?.at(-1)?.attachment).toBe('dream:invite')
+      const responses = friday.actions.filter(
+        o => (o.action.parameters.definitionRef as WorldJsonObject)?.id === 'dream:invite',
+      )
+      expect(responses.map(o => (o.action.parameters.arguments as WorldJsonObject).verb).sort()).toEqual([
+        'accept',
+        'counter',
+        'decline',
+      ])
+      expect(responses.every(o => o.target?.id === cart && o.messageAttachment)).toBe(true)
       const freeDreamText = friday.actions.find(
         o => (o.action.parameters.definitionRef as WorldJsonObject)?.id === 'dream:text-cartethyia',
       )
       expect(freeDreamText).toBeUndefined()
-      const textOption = friday.actions.find(
-        o => o.action.parameters.bindingId === 'experiment:message' && o.target?.id === cart,
-      )
-      if (textOption) {
-        const rejectedSend = await act(textOption.label, { text: '折页我留着呢。' })
-        expect(rejectedSend.notice).toContain('短信没有投递')
-      }
+      const rejectedSend = await game.perform({
+        actionType: 'interact',
+        parameters: messageParameters(cart, '折页我留着呢。'),
+      })
+      expect(rejectedSend.notice).toContain('短信没有投递')
       const afterLockedAttempt = await view()
       expect(afterLockedAttempt.messages?.some(line => line.contactId === cart && line.text === '折页我留着呢。')).toBe(
         false,
@@ -1410,12 +1419,20 @@ it('阶段3实机回归：周五未回应邀约入睡正常过期、周四在家
     const vFri = await view()
     expect(vFri.activity?.public.unlockedPhones).toEqual([])
     expect(JSON.stringify(vFri.panels)).toContain('卡提希娅发来了邀约')
+    const oldInvite = vFri.actions.find(o => o.label.startsWith('同意 · 周六'))
+    expect(oldInvite).toBeDefined()
     await act('回家休息')
     await act('确认休息')
     const sat = await view()
     expect(sat.activity?.public.clock).toBe(46)
     expect(sat.activity?.public.title).toBe('第一个周末的早饭')
     expect(JSON.stringify(sat.panels)).toContain('邀约已过期')
+    expect(sat.actions.some(o => (o.action.parameters.definitionRef as WorldJsonObject)?.id === 'dream:invite')).toBe(
+      false,
+    )
+    await expect(game.perform(oldInvite!.action)).rejects.toMatchObject({ code: 'GAMEPLAY_ACTIVITY_PERMISSION' })
+    expect((await view()).messages).toEqual(sat.messages)
+    expect(JSON.stringify((await view()).panels)).toContain('邀约已过期')
     await read()
 
     // 过完周末到周四傍晚 (clock === 57)：先在餐厅赠礼千咲至「相识」并完成剧情解锁，再确认回家后可发送 dream:text-chisa
@@ -2178,6 +2195,7 @@ it('五月阶段2回归：05/06~05/30 校庆月、05/23 四大游园会场、礼
           : {}),
       },
     })
+    expect(result.error, label + ' ' + result.notice).toBe(false)
     currentView = projectPlayerView(result)
     return result
   }
@@ -2731,12 +2749,27 @@ it('飞讯收发端到端回归：未完成相识剧情前不解锁联系人、0
     canSpeak: false,
     public: { clock: 45, unlockedPhones: [], smsDays: {} },
     actions: [
+      { id: 'plain', operation: 'experiment:message', contactId: 'character:cartethyia', label: '给 卡提希娅 发短信' },
+      {
+        id: 'invite-counter',
+        operation: 'dream:invite',
+        contactId: 'character:cartethyia',
+        label: '改约 · 周六 社团活动中心 · 玩双人冒险',
+        parameters: { verb: 'counter', plan: 'club', revision: 1 },
+      },
       {
         id: 'invite-accept',
         operation: 'dream:invite',
         contactId: 'character:cartethyia',
         label: '同意 · 周六',
         parameters: { verb: 'accept', plan: 'museum', revision: 1 },
+      },
+      {
+        id: 'invite-decline',
+        operation: 'dream:invite',
+        contactId: 'character:cartethyia',
+        label: '婉拒 · 周六',
+        parameters: { verb: 'decline', plan: 'museum', revision: 1 },
       },
     ],
     mailbox: {
@@ -2760,7 +2793,9 @@ it('飞讯收发端到端回归：未完成相识剧情前不解锁联系人、0
   })
   expect(collectByClass(getEl('contacts'), 'phone-contact-btn').map(fullText).join('')).toContain('临时邀约')
   expect((getEl('phoneText') as { disabled: boolean }).disabled).toBe(true)
-  expect((getEl('inviteChoices').children as Record<string, unknown>[]).length).toBe(1)
+  expect(getEl('phoneSend').disabled).toBe(true)
+  const replies = getEl('inviteChoices').children as Record<string, unknown>[]
+  expect(replies.map(fullText)).toEqual(['同意', '改约 · 周六 社团活动中心 · 玩双人冒险', '婉拒'])
 
   phoneSubscribe({
     phase: 'home',

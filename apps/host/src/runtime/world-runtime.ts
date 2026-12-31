@@ -451,6 +451,7 @@ export class WorldHostCore implements HostRuntime {
   }
   #refreshStore!: WorldStore
   #refreshAvailability!: CharacterRuntimeAvailabilityService
+  #refreshScenes!: SceneDecisionService
   readonly #callbackErrors = new HostCallbackErrors()
   readonly #address
   readonly #principalId: string
@@ -1302,8 +1303,12 @@ export class WorldHostCore implements HostRuntime {
   }
 
   async #initializeGameplay({ generated, initializing }: PreparedWorld, opened: OpenedMechanisms, firstOpen: boolean) {
+    const availability = new CharacterRuntimeAvailabilityService(this.#gameplay.world.worldPath)
+    this.#refreshAvailability = this.#scope.own('host:refreshAvailability', availability, () => availability.close())
+    this.#refreshScenes = new SceneDecisionService(this.#refreshStore, this.#refreshAvailability)
     await initializeGameplay(this.#gameplay, generated, opened, {
       application: this.#application,
+      scenes: this.#refreshScenes,
       validatePresentation: this.#policies.gameplayPresentation,
       scope: this.#scope,
       engine: this.#execution,
@@ -1320,6 +1325,7 @@ export class WorldHostCore implements HostRuntime {
     const status = this.#gameplay.status
     mountActivitiesAndPacing(this.#gameplay, opened, {
       scope: this.#scope,
+      scenes: this.#refreshScenes,
       activitiesId: options.plugins.activities?.id,
       isCoreError: error => this.#callbackErrors.has(error),
       eventTables: sources.activitySource?.eventTables,
@@ -1367,12 +1373,9 @@ export class WorldHostCore implements HostRuntime {
         throw error
       }
     }
-    const refreshPath = resolve(this.#dataDirectory, 'world.sqlite')
     // Bound writers already prohibit history. With no writer the ledger can only shrink
     // through explicit reconciliation, so ordinary projections need no extra SQL scan.
     if (!this.#capabilities?.externalEffects) this.#unpairedHistory = unpairedExternalHistory(this.#dataDirectory)
-    const availability = new CharacterRuntimeAvailabilityService(refreshPath)
-    this.#refreshAvailability = this.#scope.own('host:refreshAvailability', availability, () => availability.close())
     this.#installCycleHooks()
   }
 
@@ -2294,7 +2297,7 @@ export class WorldHostCore implements HostRuntime {
                 this.#worldEvents,
               )
             const world = activityWorldFromEvents(
-              resolve(this.#dataDirectory, 'world.sqlite'),
+              this.#refreshScenes,
               this.#address,
               snapshot.head.headSeq,
               snapshot.events,
@@ -3798,13 +3801,7 @@ export class WorldHostCore implements HostRuntime {
     this.#projectPlayerReadout(displayView, events, scene.observerIds)
     if (this.#gameplay.activity)
       this.#projectActivity(
-        activityWorldFromEvents(
-          resolve(this.#dataDirectory, 'world.sqlite'),
-          this.#address,
-          head.headSeq,
-          events,
-          this.#entities,
-        ),
+        activityWorldFromEvents(this.#refreshScenes, this.#address, head.headSeq, events, this.#entities),
       )
     this.#scene = this.#readout.scene(view, scene.observerIds, events, this.#names, this.#locationNames)
     this.#debug = {
@@ -3843,21 +3840,20 @@ export class WorldHostCore implements HostRuntime {
     if (this.#round !== owner) return
     this.#availableActions = availableActions
 
-    const worldPath = resolve(this.#dataDirectory, 'world.sqlite')
-    const world = this.#refreshStore,
-      availability = this.#refreshAvailability
+    const world = this.#refreshStore
     let activityWorld: ActivityWorld | undefined
     const events = world.readEventPrefix(this.#address, view.asOfWorldSeq)
     if (this.#gameplay.modules?.hasContexts) this.#contextProjectionEvents = events
     this.#boardChoices = this.#worldEvents?.boardChoices(this.#playerId, events, view.asOfWorldSeq) ?? []
     if (this.#gameplay.activity)
-      activityWorld = activityWorldFromEvents(worldPath, this.#address, view.asOfWorldSeq, events, this.#entities)
-    const scene = new SceneDecisionService(world, availability).decideFromEvents(
-      this.#address,
-      this.#playerId,
-      events,
-      view.asOfWorldSeq,
-    )
+      activityWorld = activityWorldFromEvents(
+        this.#refreshScenes,
+        this.#address,
+        view.asOfWorldSeq,
+        events,
+        this.#entities,
+      )
+    const scene = this.#refreshScenes.decideFromEvents(this.#address, this.#playerId, events, view.asOfWorldSeq)
     if (this.#gameplay.status) {
       const projected = projectStatus(
         this.#gameplay.status,

@@ -1,10 +1,14 @@
 import { expect, it, vi } from 'vitest'
-import { Tensor } from 'onnxruntime-node'
+import { InferenceSession, Tensor } from 'onnxruntime-node'
+import { Tokenizer } from '@huggingface/tokenizers'
 import { readFile, mkdtemp, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { markAsUntransferable } from 'node:worker_threads'
 import { e5Batches, meanNormalize, NodeE5, E5_REVISION } from './e5.ts'
 import { createE5Worker } from './e5-client.ts'
+import { projectionTokenizer, releaseAsset } from './e5-tokenizer.ts'
+import { coreAssetDirectory, hasCoreAssets } from '../node-paths.ts'
 
 it('keeps the frozen E5 identity and Python code-point batching, including stable ties', async () => {
   const manifest = JSON.parse(await readFile('packages/memory-core/e5-assets.json', 'utf8'))
@@ -32,6 +36,66 @@ it('fails closed on changed local assets before any inference or remote fallback
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+it.runIf(hasCoreAssets())('releases the native session if the verified tokenizer fails its framing check', async () => {
+  const release = vi.fn(async () => {})
+  const open = vi.spyOn(InferenceSession, 'create').mockResolvedValue({ release } as unknown as InferenceSession)
+  const special = vi.spyOn(Tokenizer.prototype, 'token_to_id').mockReturnValue(-1)
+  try {
+    await expect(NodeE5.open(coreAssetDirectory())).rejects.toThrow('special tokens differ')
+    expect(release).toHaveBeenCalledTimes(1)
+  } finally {
+    special.mockRestore()
+    open.mockRestore()
+  }
+})
+it('leaves sliced, shared and explicitly protected buffers intact when releasing E5 assets', () => {
+  const owned = Buffer.alloc(8192, 42)
+  releaseAsset(owned.subarray(1))
+  expect(owned.at(-1)).toBe(42)
+  markAsUntransferable(owned.buffer)
+  releaseAsset(owned)
+  expect(owned[0]).toBe(42)
+  const shared = Buffer.from(new SharedArrayBuffer(8192))
+  releaseAsset(shared)
+  expect(shared.byteLength).toBe(8192)
+})
+it.runIf(hasCoreAssets())('reclaims the private ONNX file buffer only after the native load completes', async () => {
+  const release = vi.fn(async () => {})
+  let bytes: Uint8Array | undefined
+  const open = vi.spyOn(InferenceSession, 'create').mockImplementation(async input => {
+    if (!(input instanceof Uint8Array)) throw new Error('Expected verified bytes')
+    bytes = input
+    await Promise.resolve()
+    expect(bytes.byteLength).toBeGreaterThan(0)
+    return { release } as unknown as InferenceSession
+  })
+  try {
+    const encoder = await NodeE5.open(coreAssetDirectory(), true)
+    await encoder.close()
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(bytes?.byteLength).toBe(0)
+  } finally {
+    open.mockRestore()
+  }
+})
+it.runIf(hasCoreAssets())('shares the budget tokenizer without changing E5 query or passage vectors', async () => {
+  const directory = coreAssetDirectory()
+  const texts = ['我喜欢热茶。', '🌙 Meet at 8?', '周末去博物馆。'.repeat(70)]
+  const signal = new AbortController().signal
+  async function encode(tokenize?: (text: string, query: boolean) => number[]) {
+    const client = createE5Worker(directory, undefined, tokenize)
+    try {
+      return [await client.encode(texts, false, signal, 2), await client.encode(texts, true, signal, 2)]
+    } finally {
+      await client.close()
+    }
+  }
+  const standalone = await encode()
+  const shared = projectionTokenizer(directory)
+  expect(shared.count(texts[2]!, 'passage')).toBeGreaterThan(256)
+  expect(shared.tokens(texts[2]!, false)).toHaveLength(256)
+  expect(await encode(shared.tokens)).toEqual(standalone)
 })
 it('runs in a Node worker and rejects missing assets without exposing paths; closes idempotently', async () => {
   const client = createE5Worker('/nonexistent/private-asset-location')

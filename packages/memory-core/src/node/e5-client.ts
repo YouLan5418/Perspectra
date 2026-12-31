@@ -1,6 +1,21 @@
 import { Worker } from 'node:worker_threads'
+
+export interface E5Rows {
+  tokens: number[][]
+  /** Original Unicode lengths preserve batch ordering even when tokens were truncated. */
+  lengths: number[]
+}
+
+function prepareE5(texts: readonly string[], tokenize: (text: string) => number[]): E5Rows {
+  return { tokens: texts.map(t => tokenize(t)), lengths: texts.map(t => [...t].length) }
+}
+
 /** Isolated CPU work; abort terminates the thread/native session. Caller creates another client to retry. */
-export function createE5Worker(directory: string, entry = new URL('./e5-worker.ts', import.meta.url)) {
+export function createE5Worker(
+  directory: string,
+  entry = new URL('./e5-worker.ts', import.meta.url),
+  tokenize?: (text: string, query: boolean) => number[],
+) {
   let worker: Worker | undefined
   let closed = false
   let pending: { reject: (error: Error) => void; cleanup: () => void } | undefined
@@ -22,7 +37,7 @@ export function createE5Worker(directory: string, entry = new URL('./e5-worker.t
       if (closed || signal.aborted) return Promise.reject(new Error('E5 request cancelled'))
       if (pending) return Promise.reject(new Error('E5 worker is busy'))
       worker ??= new Worker(entry, {
-        workerData: { directory },
+        workerData: { directory, pretokenized: !!tokenize },
         env: {},
         execArgv: entry.pathname.endsWith('.ts') ? ['--experimental-transform-types'] : [],
       })
@@ -58,7 +73,14 @@ export function createE5Worker(directory: string, entry = new URL('./e5-worker.t
         active.once('error', failure)
         active.once('exit', exit)
         signal.addEventListener('abort', abort, { once: true })
-        active.postMessage({ texts, query, batchSize })
+        try {
+          const input = tokenize ? prepareE5(texts, t => tokenize(t, query)) : { texts }
+          active.postMessage({ ...input, query, batchSize })
+        } catch (error) {
+          cleanup()
+          pending = undefined
+          reject(error)
+        }
       })
     },
     close,

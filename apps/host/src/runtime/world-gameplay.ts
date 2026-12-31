@@ -1,4 +1,4 @@
-import type { WorldApplication } from '@perspectra/core'
+import type { SceneDecisionService, WorldApplication } from '@perspectra/core'
 import type { RulebookEvent } from '@perspectra/core/kernel'
 import type { WorldInstanceScope } from '@perspectra/core/runtime'
 import type { ReflectionConfig } from '@perspectra/providers/mind'
@@ -16,6 +16,7 @@ import { autonomyCatalog } from '../gameplay/autonomy-state.ts'
 import { validateStatusTriggers } from '../gameplay/status-trigger.ts'
 import { validateStateReferences } from '../gameplay/state-bindings.ts'
 import { createGameplayRuntime } from '../gameplay/index.ts'
+import { gameplayWorldView } from '../gameplay/world-view.ts'
 import type { GameplayRuntimeOptions } from '../gameplay/gameplay-runtime.ts'
 import { availableGameplayServices } from '../gameplay/required-services.ts'
 import { ActivitiesRuntime } from './activities-runtime.ts'
@@ -149,11 +150,13 @@ export async function initializeGameplay(
   opened: OpenedMechanisms,
   {
     application,
+    scenes,
     drawRandom,
     initializationRandom,
     ...execution
   }: Required<Pick<GameplayRuntimeOptions, 'engine' | 'scope' | 'validatePresentation'>> & {
     application: WorldApplication
+    scenes: SceneDecisionService
     drawRandom: () => number
     initializationRandom?: () => number
   },
@@ -169,8 +172,9 @@ export async function initializeGameplay(
     const native = await createGameplayRuntime(application, {
       ...execution,
       operations,
-      activityInteractions: (key, state, actor, events) =>
-        gameplay.activity?.operationInteractions(key, state, actor, events, gameplay.world.manifest),
+      projectWorld: (events, actorId) => gameplayWorldView(scenes, address, gameplay.world.manifest, events, actorId),
+      activityPolicy: (key, state, actor, events) =>
+        gameplay.activity?.operationPolicy(key, state, actor, events, gameplay.world.manifest),
       address,
       ...(communication
         ? {
@@ -223,6 +227,7 @@ export function mountActivitiesAndPacing(
   { activities, dice, pacing }: OpenedMechanisms,
   {
     scope,
+    scenes,
     activitiesId,
     isCoreError,
     eventTables,
@@ -230,6 +235,7 @@ export function mountActivitiesAndPacing(
     drawRandom,
   }: {
     scope: WorldInstanceScope
+    scenes: SceneDecisionService
     activitiesId: string | undefined
     isCoreError: (error: unknown) => boolean
     eventTables: readonly string[] | undefined
@@ -253,6 +259,7 @@ export function mountActivitiesAndPacing(
       native,
       key => (eventTables?.includes(key) ? witnessedRules : undefined),
       drawRandom,
+      scenes,
     )
     if (activity) {
       gameplay.activity = scope.own('instance:activitiesRuntime', activity, () => activity.close())

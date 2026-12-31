@@ -1,8 +1,10 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { runInNewContext } from 'node:vm'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { WorldJsonObject } from '@perspectra/sdk/contracts'
+import { WorldStore } from '@perspectra/core/store'
+import { messageParameters, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
 import { playSettings } from '../../apps/host/src/play-settings.ts'
 import { fakeModels, startFakeProvider } from '../support/fake-provider.ts'
@@ -14,6 +16,48 @@ const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn()
 })
+
+// Feed the real store view through the pack's renderer. Only its visible buttons have an authored order.
+function shopButtons(view: ReturnType<typeof projectPlayerView>) {
+  function element() {
+    const children: { textContent: string }[] = []
+    return {
+      children,
+      textContent: '',
+      hidden: false,
+      dataset: {},
+      classList: { toggle() {} },
+      addEventListener() {},
+      onclick() {},
+      append(...nodes: typeof children) {
+        children.push(...nodes)
+      },
+      replaceChildren(...nodes: typeof children) {
+        children.splice(0, children.length, ...nodes)
+      },
+    }
+  }
+  const elements = new Map<string, ReturnType<typeof element>>()
+  function getElementById(id: string) {
+    if (!elements.has(id)) elements.set(id, element())
+    return elements.get(id)!
+  }
+  const script = readFileSync(resolve('examples/world-packs/second-sola-club/frontend/campus.js'), 'utf8')
+  runInNewContext(script, {
+    document: { getElementById, createElement: element },
+    drawCampus() {},
+    window: { Perspectra: { ready: Promise.resolve({}), subscribe: (fn: (event: unknown) => void) => fn({ view }) } },
+  })
+  const choices = getElementById('introActions')
+  const passage = getElementById('currentPassage')
+  const notebook = view.panels?.find(p => p.id.endsWith('/notebook'))
+  if (notebook?.kind !== 'property-table') throw new Error('手帐缺失')
+  const pages = notebook.properties.find(p => p.key === 'passages')!.value as { text: string }[]
+  for (const _ of pages.at(-1)!.text.split('\n').slice(1)) passage.onclick()
+  expect(choices.hidden).toBe(false)
+  expect(getElementById('phoneBtn').hidden).toBe(true)
+  return choices.children.map(button => button.textContent)
+}
 
 async function school() {
   const answers: WorldJsonObject[] = []
@@ -84,10 +128,15 @@ async function school() {
   }
   const readToShop = async () => {
     await read(['列车抵达终点', '一年份的钥匙', '火锅桌边的校长', '压在零钱下的便条'])
-    expect((await view()).actions.filter(a => a.group === '归乡序章').map(a => a.label)).toEqual([
-      '再来一瓶',
-      '一口就够了',
-    ])
+    const shop = await view()
+    const offered = shop.actions.filter(a => a.group === '归乡序章')
+    expect(offered).toHaveLength(2)
+    expect(
+      Object.fromEntries(
+        offered.map(a => [String((a.action.parameters.arguments as WorldJsonObject).choice), a.label]),
+      ),
+    ).toEqual({ taste: '再来一瓶', pass: '一口就够了' })
+    expect(shopButtons(shop)).toEqual(['再来一瓶', '一口就够了'])
   }
   const readToFreedom = async () => {
     await read([
@@ -127,7 +176,7 @@ async function school() {
     }
     throw new Error('未能走到三月 ' + date + ' 日')
   }
-  return { view, core, option, act, panel, go, morning, readToShop, readToFreedom, answers, contexts }
+  return { root, view, core, option, act, panel, go, morning, readToShop, readToFreedom, answers, contexts }
 }
 
 const move = (locationId: string) => ({ decision: 'perform', actionType: 'move', parameters: { locationId } })
@@ -159,8 +208,24 @@ it('玩家报名后换合排场地，实际到场写下的起拍在开放日展�
   const atStart = (await g.view()).actions
   expect(atStart.some(a => a.kind === 'move')).toBe(false)
   expect(atStart.some(a => (a.action.parameters.definitionRef as WorldJsonObject)?.id === 'club:advance')).toBe(false)
-  const atStation = await g.act('给 卡提希娅 发短信', { text: '列车刚刚进站。' })
+  expect(atStart.some(a => a.action.parameters.bindingId === 'experiment:message')).toBe(false)
+  const atStation = await g.core.perform({
+    actionType: 'interact',
+    parameters: messageParameters(cart, '列车刚刚进站。'),
+  })
   expect(atStation.transcript.some(line => line.text.includes('列车刚刚进站'))).toBe(false)
+  const store = new WorldStore(join(g.root, 'world.sqlite'))
+  try {
+    const events = store.readEvents(g.core.address)
+    expect(events.findLast(e => e.eventType === 'action.resolved')?.data).toMatchObject({
+      accepted: false,
+      actorId: player,
+      rejection: { code: 'READING_PROLOGUE' },
+    })
+    expect(events.some(e => e.eventType === 'character.speak')).toBe(false)
+  } finally {
+    store.close()
+  }
   await g.readToShop()
   expect((await g.view()).scene?.locationName).toBe('学院商店')
   const declined = await g.option('一口就够了')

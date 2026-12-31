@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
 import { WorldApplication } from '@perspectra/core'
 import { WorldStore } from '@perspectra/core/store'
-import { defineGameplay, defineOperation, type GameplayEffect } from '@perspectra/sdk'
+import { defineGameplay, defineOperation, type GameplayCycleEndInput, type GameplayEffect } from '@perspectra/sdk'
 import type { StateReference, StatusDefinition, WorldJsonObject } from '@perspectra/sdk/contracts'
 import { createGameplayRuntime } from '../../../apps/host/src/gameplay/index.ts'
 import { basicInteractionPackage, frozenInteractionWorld } from '../../fixtures/frozen-interaction-world.ts'
@@ -94,8 +94,54 @@ async function fixture() {
       store.close()
     }
   }
-  return { game, events, run: () => game.executePlayer(world.manifest.playerBindings[0]!.principalId, call, {}) }
+  return {
+    game,
+    engine,
+    events,
+    run: () => game.executePlayer(world.manifest.playerBindings[0]!.principalId, call, {}),
+  }
 }
+
+it('shares one frozen owner snapshot per cycle and projects imported values for each observer', async () => {
+  const { game, engine } = await fixture()
+  const snapshots = new Set<object>()
+  const cycles: GameplayCycleEndInput<WorldJsonObject>[] = []
+  game.register(
+    {
+      ...owner(),
+      projectState: ({ actorId, state }) => {
+        snapshots.add(state)
+        return { actorId, supplies: state.characters[actorId]!.supplies! }
+      },
+      onCycleEnd: () => [],
+    },
+    {},
+  )
+  game.register(
+    {
+      ...consumer([day, supplies, secret]),
+      onCycleEnd: input => {
+        cycles.push(input)
+        return []
+      },
+    },
+    {},
+  )
+  await game.initialize()
+  const request = engine.beginRequest()
+  try {
+    expect((await request.runCycle(async () => {})).status).toBe('completed')
+  } finally {
+    request.close()
+  }
+  expect(snapshots.size).toBe(1)
+  expect(Object.isFrozen([...snapshots][0])).toBe(true)
+  expect(cycles).toHaveLength(1)
+  expect(cycles[0]!.state.public).toEqual({})
+  expect(cycles[0]!.actors[player]).toEqual({ day: 1, supplies: 3 })
+  expect(cycles[0]!.actors['character:npc']).toEqual({ day: 1, supplies: 4 })
+  expect(JSON.stringify(cycles)).not.toContain('secret')
+})
 
 it('checks main and afterAction proposals together without charging an address twice', async () => {
   const f = await fixture()
