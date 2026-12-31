@@ -1312,20 +1312,25 @@ defineExpose({
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px 10px;
+  gap: 5px 8px;
   padding: 6px 10px;
   background: #1c222b;
   border-bottom: 1px solid #323c48;
-  min-height: 42px;
+  min-height: 40px;
 }
 .bar-left,
 .bar-transport,
 .bar-right {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+  gap: 5px;
+  flex-wrap: nowrap;
   min-width: 0;
+}
+.frame-lab .lab-topbar :is(select, input, button) {
+  width: auto !important;
+  flex: 0 0 auto;
+  margin: 0 !important;
 }
 .bar-transport {
   background: #151a21;
@@ -1354,15 +1359,11 @@ defineExpose({
   color: #82b5f6;
 }
 .case-picker {
-  max-width: 190px;
-  min-width: 110px;
+  max-width: 148px;
+  min-width: 92px;
   min-height: 26px !important;
   padding: 2px 6px !important;
   font-size: 12px;
-  background: #141920;
-  color: #e4ebf5;
-  border: 1px solid #384352;
-  border-radius: 4px;
 }
 .status-pill,
 .outcome-pill {
@@ -1412,7 +1413,7 @@ defineExpose({
   align-items: center;
   gap: 4px;
   min-height: 24px !important;
-  padding: 2px 8px !important;
+  padding: 2px 7px !important;
   font-size: 12px !important;
   border-radius: 4px !important;
 }
@@ -1422,38 +1423,27 @@ defineExpose({
   color: #ffe3b0 !important;
 }
 .aim-select {
-  width: auto;
-  max-width: 118px;
+  max-width: 96px;
   min-height: 24px !important;
   padding: 1px 5px !important;
   font-size: 12px;
-  background: #1c232d;
-  color: #dce6f3;
-  border: 1px solid #394555;
-  border-radius: 4px;
 }
 .role-box {
   display: inline-flex !important;
+  flex-wrap: nowrap !important;
   align-items: center;
   gap: 4px;
   margin: 0 !important;
-  padding: 0 4px 0 6px;
-  background: #151a21;
-  border: 1px solid #35404f;
-  border-radius: 5px;
+  padding: 0;
 }
 .role-box .eye {
   color: #89bfd6;
   flex: none;
 }
 .role-box select {
-  width: auto;
-  max-width: 150px;
-  border: 0 !important;
-  background: transparent !important;
-  color: #e4ecf6;
-  min-height: 24px !important;
-  padding: 2px 4px !important;
+  max-width: 124px;
+  min-height: 26px !important;
+  padding: 2px 6px !important;
   font-size: 12px;
 }
 /* 顶栏弹出菜单 */
@@ -2001,13 +1991,20 @@ defineExpose({
 :deep([data-outcome='insufficient']) {
   color: #f3d298;
 }
+@container (max-width:1180px) {
+  .bar-left,
+  .bar-transport,
+  .bar-right {
+    flex-wrap: wrap;
+  }
+}
 @container (max-width:960px) {
   .lab-topbar {
     padding: 5px 8px;
     gap: 5px 6px;
   }
   .case-picker {
-    max-width: 150px;
+    max-width: 140px;
   }
   .pop-panel {
     right: 0;

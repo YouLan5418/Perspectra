@@ -211,6 +211,20 @@ function onEscape(e: KeyboardEvent) {
             </button>
           </div>
           <div v-if="!globalPage && store.selectedPackage" class="settings-menu">
+            <div class="nav-context">
+              <img v-if="store.selectedPackage.cover" :src="store.selectedPackage.cover" alt="" />
+              <span v-else class="nav-context-badge">{{ store.selectedPackage.title.slice(0, 1) }}</span>
+              <div class="nav-context-copy">
+                <strong>{{ store.selectedPackage.title }}</strong>
+                <small>{{
+                  category === 'play'
+                    ? '全部档案 · 作品级'
+                    : store.currentInstance
+                      ? '当前档案 · ' + store.currentInstance.name
+                      : '尚未新建档案'
+                }}</small>
+              </div>
+            </div>
             <template v-for="(item, index) in localRows" :key="item.id">
               <h3 v-if="item.group !== localRows[index - 1]?.group">{{ item.group }}</h3>
               <button
@@ -220,7 +234,17 @@ function onEscape(e: KeyboardEvent) {
                 @click="navigate(item.id)"
               >
                 <component :is="icons[item.id]" :size="17" />{{ item.label }}
-                <span v-if="item.id === sessionPage && session?.dirty" class="draft-dot" aria-label="未保存"></span>
+                <span
+                  v-if="item.id === 'model' && store.currentRealInstance?.brokenConnection"
+                  class="nav-pill warn"
+                  aria-label="连接失效"
+                  >需修复</span
+                >
+                <span
+                  v-else-if="item.id === sessionPage && session?.dirty"
+                  class="draft-dot"
+                  aria-label="未保存"
+                ></span>
               </button>
             </template>
           </div>
@@ -238,6 +262,9 @@ function onEscape(e: KeyboardEvent) {
                 aria-label="未保存"
                 class="draft-dot"
               ></span>
+              <span v-else-if="item.id === 'connections' && store.connections.length" class="nav-pill">{{
+                store.connections.length
+              }}</span>
             </button>
           </div>
         </nav>
@@ -254,7 +281,7 @@ function onEscape(e: KeyboardEvent) {
               @scroll-top="scrollTop"
               @return-home="cancel"
             />
-            <template v-if="globalPage && category !== 'connections' && category !== 'plugins'">
+            <template v-if="globalPage && !['connections', 'embeddings', 'plugins'].includes(category)">
               <h2>{{ globalPage.label }}</h2>
             </template>
             <p
@@ -575,6 +602,66 @@ function onEscape(e: KeyboardEvent) {
   border-radius: 50%;
   background: var(--primary);
   margin-left: auto;
+}
+.nav-context {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 4px 2px 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  min-width: 0;
+}
+.nav-context img,
+.nav-context-badge {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex: none;
+  background: var(--secondary);
+  color: var(--primary);
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  font-size: 13px;
+}
+.nav-context-copy {
+  display: grid;
+  min-width: 0;
+  gap: 1px;
+}
+.nav-context-copy strong,
+.nav-context-copy small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nav-context-copy strong {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--foreground);
+}
+.nav-context-copy small {
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.nav-pill {
+  margin-left: auto;
+  flex: none;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 7px;
+  border-radius: 9999px;
+  background: var(--card-bg);
+  color: var(--muted-foreground);
+}
+.nav-pill.warn {
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-weight: 600;
 }
 .scopes {
   display: flex;

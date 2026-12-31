@@ -573,17 +573,17 @@ footer {
   appearance: none;
   margin-block: 1px;
 }
+.history .stream .turn button.entry:not([data-kind='round']):not(.port) {
+  padding-left: 16px !important;
+}
 .history .stream .turn button.entry[data-kind='commit'] {
   --mark: #69d2af;
-  padding-left: 16px !important;
 }
 .history .stream .turn button.entry[data-kind='decision'] {
   --mark: #a8a9f8;
-  padding-left: 16px !important;
 }
 .history .stream .turn button.entry[data-kind='tree'] {
   --mark: #e8bc72;
-  padding-left: 16px !important;
 }
 .history .stream .turn button.entry[data-kind='round'] {
   --mark: #7d96b3;

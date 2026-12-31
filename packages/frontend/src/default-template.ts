@@ -1998,6 +1998,10 @@ export const DEFAULT_SCRIPT = String.raw`(() => {
    if(event.type==='disconnected'){connected=false;if(pending&&posting)setRequestIssue(pending,{kind:'unknown'});controls()}
  });
  controls();api.ready.then(info=>{canRegenerate=info.capabilities.includes('regenerate');hasSpeech=info.capabilities.includes('speech');hasBgm=info.capabilities.includes('bgm');node('setting-bgm').disabled=!hasBgm;node('setting-bgm').checked=hasBgm;node('bgm-hint').textContent=hasBgm?'随阅读进度切换音乐':'尚未安装背景音乐插件';canSave=info.canSave===true;stageAssets=info.stageAssets||[];stageConfig=info.stageConfig||null;selectComponents();preferences=normalizePreferences(info.stagePreferences,{...info.view.settings?.reading,...info.view.settings?.audio,...(info.view.settings?.appearance?{appearance:info.view.settings.appearance}:{})});applyPreferences();node('setting-voiceEnabled').disabled=!hasSpeech;node('voice-hint').textContent=hasSpeech?'朗读当前角色的对白':'尚未安装语音服务';node('save-unavailable').hidden=canSave;connected=true;render(info.view)}).catch(()=>{node('notice').textContent='舞台暂时无法连接。';controls()});
+ let lastHostPointer=0;
+ const notifyHostPointer=event=>{if(event.clientY<=52)return;const now=Date.now();if(now-lastHostPointer<160)return;lastHostPointer=now;parent.postMessage({type:'frontend-pointer'},'*')};
+ document.addEventListener('pointermove',notifyHostPointer,{passive:true});
+ document.addEventListener('pointerdown',notifyHostPointer,{passive:true});
 })();`
 
 /** Explicit trusted renderer composition; generic default assets contain no gameplay imports. */

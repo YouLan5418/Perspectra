@@ -8,7 +8,7 @@ export const HOST_ACTIVITY_PAGE = String.raw`<!doctype html>
 <title>Perspectra 试玩</title>
 <style>
 ${PARTICIPANT_PICKER_STYLE}
-/* 宿主外壳：与舞台、启动器同一套主题色；只保留一层很薄的顶栏。 */
+/* 宿主外壳：舞台 100dvh 全屏，宿主控件收进顶部居中极薄透明暗槽与自动收起悬浮胶囊。 */
 /* 黑白两色，跟随系统浅色／深色；变量名沿用舞台的旧名字，外壳其余规则不变。 */
 :root{--ink:#f7f7f7;--ink-0:#ffffff;--ink-2:#efefef;--ink-3:#ffffff;--lamp:#111111;--lamp-strong:#000000;--lamp-deep:#333333;--lamp-ink:#ffffff;--text:#111111;--muted:#555555;--faint:#8c8c8c;--say:#111111;--act:#5a5a5a;--narr:#333333;--danger-text:#92281d}
 @media(prefers-color-scheme:dark){:root{--ink:#0d0d0d;--ink-0:#080808;--ink-2:#171717;--ink-3:#222222;--lamp:#f2f2f2;--lamp-strong:#ffffff;--lamp-deep:#cccccc;--lamp-ink:#111111;--text:#f2f2f2;--muted:#b3b3b3;--faint:#7c7c7c;--say:#f5f5f5;--act:#a6a6a6;--narr:#d0d0d0;--danger-text:#f2a497}}
@@ -40,44 +40,119 @@ button{
 button:hover:not(:disabled){background:color-mix(in srgb,var(--text) 10.0%,transparent);border-color:color-mix(in srgb,var(--text) 28.0%,transparent)}
 button:active:not(:disabled){transform:scale(.98)}
 button:disabled{opacity:.36;cursor:default;transform:none!important}
-:focus-visible{outline:2px solid var(--gold);outline-offset:3px}
+:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+
+/* 顶部居中宿主浮囊：不占舞台高度，悬停或点击小耳片展开，异常与菜单打开时自动保持展开 */
+#host-shell{
+  position:fixed;top:0;left:50%;transform:translateX(-50%);z-index:20;
+  display:flex;flex-direction:column;align-items:center;max-width:calc(100% - 20px);
+  padding:8px 6px 6px;pointer-events:none;
+}
+#host-shell:is([data-open="true"],[data-pinned="true"],:has(:focus-visible),:has(#tools[open]),:has(#frontend-status:not(:empty))){
+  pointer-events:auto;
+}
+#host-moat{
+  position:absolute;inset:10px -34px -26px;z-index:-1;pointer-events:none;
+}
+#host-shell[data-open="true"][data-pinned="false"]:not(:has(#tools[open])) #host-moat{
+  pointer-events:auto;
+}
+#host-hotzone{
+  position:absolute;top:0;left:50%;transform:translateX(-50%);z-index:1;
+  width:min(220px,46vw);height:14px;pointer-events:auto;
+}
+#host-tab{
+  position:absolute;top:0;left:50%;transform:translateX(-50%);z-index:3;
+  pointer-events:auto;display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  height:14px;padding:0 11px;border-radius:0 0 9px 9px;
+  border:1px solid color-mix(in srgb,var(--text) 10%,transparent);border-top:0;
+  background:color-mix(in srgb,var(--ink-0) 38%,transparent);
+  backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+  color:var(--muted);font-size:10px;opacity:.42;
+  transition:opacity .16s var(--ease-out),transform .18s var(--ease-out),background .18s var(--ease-out);
+}
+#host-tab::after{content:"";position:absolute;inset:-2px -12px -8px;background:transparent}
+#host-tab:hover,#host-tab:focus-visible{opacity:.9;background:color-mix(in srgb,var(--ink-0) 72%,transparent)}
+#host-tab .host-grip{width:22px;height:2px;border-radius:999px;background:currentColor;opacity:.6}
+#host-tab-dot{display:none;width:5px;height:5px;border-radius:50%;background:var(--gold)}
+#host-shell:has(#stage-toggle:not([hidden])) #host-tab-dot{display:inline-block}
 
 header{
-  position:absolute;inset:0 0 auto;z-index:10;height:40px;
-  display:flex;align-items:center;justify-content:space-between;
-  padding:4px 16px 4px 20px;background:var(--ink-0);
-  border-bottom:1px solid color-mix(in srgb,var(--text) 6.0%,transparent);
+  position:relative;z-index:2;pointer-events:none;
+  display:flex;align-items:center;flex-wrap:wrap;justify-content:center;gap:5px;
+  padding:3px 6px 3px 10px;border-radius:999px;
+  background:color-mix(in srgb,var(--ink-0) 70%,transparent);
+  border:1px solid color-mix(in srgb,var(--text) 13%,transparent);
+  backdrop-filter:blur(18px) saturate(135%);-webkit-backdrop-filter:blur(18px) saturate(135%);
+  box-shadow:0 6px 20px rgba(0,0,0,.16);
+  opacity:0;visibility:hidden;transform:translateY(-10px) scale(.97);
+  transition:opacity .16s var(--ease-out),transform .18s var(--ease-out),visibility 0s linear .18s;
 }
-.brand strong{font:700 14px var(--font-story);letter-spacing:.14em;color:var(--gold)}
+#host-shell:is([data-open="true"],[data-pinned="true"],:has(:focus-visible),:has(#tools[open]),:has(#frontend-status:not(:empty))) #host-tab{
+  opacity:0;transform:translate(-50%,-100%);pointer-events:none;
+}
+#host-shell:is([data-open="true"],[data-pinned="true"],:has(:focus-visible),:has(#tools[open]),:has(#frontend-status:not(:empty))) header{
+  pointer-events:auto;opacity:1;visibility:visible;transform:translateY(0) scale(1);
+  transition:opacity .16s var(--ease-out),transform .18s var(--ease-out),visibility 0s linear 0s;
+}
+
+.brand{display:inline-flex;align-items:center;padding-right:5px;border-right:1px solid var(--line)}
+.brand strong{font:600 11.5px var(--font-story);letter-spacing:.1em;color:var(--gold);opacity:.88;user-select:none}
 .brand small,#frontend-status:empty{display:none}
-#frontend-status{color:var(--danger-text);font-size:13px;overflow-wrap:anywhere;line-height:1.35}
-.toolbar{display:flex;align-items:center;gap:6px}
-.toolbar button{padding:4px 12px;font-size:12px;border-radius:999px}
-#host-tail-tools{display:flex;align-items:center;gap:4px;margin-right:4px}
-#host-candidate-count{font-size:11.5px;color:var(--faint)}
-#escape{margin-left:4px;color:var(--danger-text);border-color:rgba(240,138,126,.3);background:transparent}
-#escape:hover:not(:disabled){background:rgba(240,138,126,.1);border-color:rgba(240,138,126,.55)}
+#frontend-status{
+  color:var(--danger-text);font-size:11.5px;overflow-wrap:anywhere;line-height:1.3;
+  padding:1px 7px;border-radius:999px;border:1px solid rgba(240,138,126,.35);
+  background:color-mix(in srgb,var(--ink-0) 85%,transparent);
+}
+.toolbar{display:flex;align-items:center;flex-wrap:wrap;justify-content:center;gap:4px}
+.toolbar button{padding:2.5px 9px;font-size:11.5px;line-height:1.45;border-radius:999px}
+#play-view-switch{
+  display:inline-flex;align-items:center;padding:2px;gap:1px;border-radius:999px;
+  background:color-mix(in srgb,var(--text) 7%,transparent);
+}
+#play-view-switch button{
+  padding:1.5px 8px;border:0;border-radius:999px;background:transparent;
+  color:var(--muted);font-size:11.5px;line-height:1.4;
+}
+#play-view-switch button[aria-pressed="true"]{
+  background:var(--ink-0);color:var(--text);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.14);
+}
+#host-tail-tools{display:inline-flex;align-items:center;gap:3px}
+#host-tail-tools button{padding:2px 7px}
+#host-candidate-count{font-size:11px;color:var(--faint);font-variant-numeric:tabular-nums}
+#stage-toggle{background:var(--gold);color:var(--lamp-ink);border-color:var(--gold);font-weight:600}
+#stage-toggle:hover:not(:disabled){opacity:.88;background:var(--gold)}
+#escape{color:var(--danger-text);border-color:rgba(240,138,126,.36);background:transparent}
+#escape:hover:not(:disabled){background:rgba(240,138,126,.14);border-color:rgba(240,138,126,.65)}
+#host-pin{
+  width:24px;height:24px;padding:0;border:0;border-radius:50%;
+  display:inline-flex;align-items:center;justify-content:center;
+  background:transparent;color:var(--muted);
+}
+#host-pin:hover:not(:disabled){color:var(--text);background:color-mix(in srgb,var(--text) 10%,transparent)}
+#host-pin[aria-pressed="true"]{background:var(--gold);color:var(--lamp-ink)}
 #tools{position:relative}
 #tools>summary{
-  list-style:none;padding:4px 12px;border:1px solid var(--line-strong);
-  border-radius:999px;font-size:12px;color:var(--muted);transition:all .2s var(--ease-out);
+  list-style:none;padding:2.5px 8px;border:1px solid var(--line-strong);
+  border-radius:999px;font-size:11.5px;line-height:1.45;color:var(--muted);transition:all .2s var(--ease-out);
 }
 #tools>summary:hover{color:var(--text);background:color-mix(in srgb,var(--text) 6.0%,transparent)}
 #tools>summary::-webkit-details-marker{display:none}
 .tool-menu{
-  position:absolute;right:0;top:36px;width:230px;padding:8px;
-  background:color-mix(in srgb,var(--ink-2) 97.0%,transparent);
+  position:absolute;right:0;top:calc(100% + 7px);width:206px;padding:6px;
+  background:color-mix(in srgb,var(--ink-2) 92.0%,transparent);
+  backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
   border:1px solid var(--line-strong);border-radius:12px;
-  box-shadow:0 16px 48px rgba(0,0,0,.6);display:grid;gap:2px;
-  animation:menuPop .2s var(--ease-out);
+  box-shadow:0 14px 36px rgba(0,0,0,.42);display:grid;gap:2px;
+  animation:menuPop .18s var(--ease-out);
 }
-@keyframes menuPop{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:translateY(0)}}
-.tool-menu button{text-align:left;border:0;background:transparent;border-radius:8px;padding:7px 10px;font-size:12.5px}
+@keyframes menuPop{from{opacity:0;transform:translateY(-5px)}to{opacity:1;transform:translateY(0)}}
+.tool-menu button{text-align:left;border:0;background:transparent;border-radius:8px;padding:6px 9px;font-size:12px}
 .tool-menu button:hover:not(:disabled){color:var(--gold-hover);background:color-mix(in srgb,var(--lamp) 10.0%,transparent)}
-.tool-menu p{margin:6px 10px 2px;font-size:11px;color:var(--faint)}
+.tool-menu p{margin:4px 9px 2px;font-size:11px;color:var(--faint)}
 
 iframe{
-  position:absolute;inset:40px 0 0;width:100%;height:calc(100dvh - 40px);
+  position:absolute;inset:0;width:100%;height:100dvh;
   border:0;background:var(--ink);
 }
 
@@ -141,33 +216,44 @@ body:has(#activity-page) #game{display:none}
 #activity-feedback[data-type="error"]{color:#f2a497}
 #activity-feedback:empty,#management:empty{display:none}
 
+.host-notices{
+  position:fixed;z-index:18;top:42px;left:50%;transform:translateX(-50%);
+  display:flex;flex-direction:column;align-items:center;gap:6px;
+  max-width:min(560px,calc(100% - 32px));pointer-events:none;
+}
 #notice,#memory-status{
-  position:absolute;z-index:11;top:52px;left:20px;max-width:min(680px,calc(100% - 40px));
-  margin:0;color:var(--lamp-strong);border-radius:12px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12.5px;
+  margin:0;color:var(--lamp-strong);border-radius:999px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;text-align:center;
 }
-#memory-status{top:96px}
 #notice:not(:empty),#memory-status:not(:empty){
-  padding:10px 18px;background:color-mix(in srgb,var(--ink-2) 96.0%,transparent);border:1px solid var(--line-strong);
-  box-shadow:0 12px 38px rgba(0,0,0,.6);
+  pointer-events:auto;padding:6px 15px;
+  background:color-mix(in srgb,var(--ink-2) 88.0%,transparent);
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  border:1px solid var(--line-strong);box-shadow:0 10px 28px rgba(0,0,0,.35);
 }
-#notice[data-type="error"]{color:#f2a497;border-color:rgba(240,138,126,.35)}
+#notice[data-type="error"]{color:var(--danger-text);border-color:rgba(240,138,126,.4)}
 
 @media(min-width:1600px){
   #game{right:28px;width:340px;padding:20px}
   #game:not([open]){width:340px}
 }
-@media(max-width:540px){header{height:auto;min-height:40px;flex-wrap:wrap;gap:4px;padding:4px 8px!important}.brand{display:none}.toolbar{width:100%;justify-content:flex-end}#save-progress{display:none}}
+@media(max-width:540px){
+  header{border-radius:16px;padding:4px 8px}
+  .brand,#save-progress{display:none}
+}
 @media(max-width:760px){
-  header{padding:4px 10px 4px 14px}
-  .toolbar{gap:4px}.toolbar button{font-size:11px;padding:4px 9px}
-  #game{right:12px;top:50px;width:calc(100% - 24px);max-height:38dvh}
+  .toolbar{gap:3px}.toolbar button{font-size:11px;padding:2.5px 8px}
+  #game{right:12px;top:46px;width:calc(100% - 24px);max-height:38dvh}
   #game:not([open]){width:220px;max-height:90px}
-  #escape{font-size:11px;margin-left:2px}
-  #notice,#memory-status{left:12px}
+  #escape{font-size:11px}
 }
 </style></head><body>
-<header><div class="brand"><strong>Perspectra</strong><small>游玩中</small></div><span id="frontend-status" role="status">正在载入</span><div class="toolbar"><span id="host-tail-tools" hidden><button id="host-candidate-prev" type="button" aria-label="上一个候选">‹</button><span id="host-candidate-count"></span><button id="host-candidate-next" type="button" aria-label="下一个候选">›</button><button id="regenerate" type="button" aria-label="重新生成" title="重新生成此回合" disabled>↻</button></span><details id="tools"><summary>工具 ···</summary><div class="tool-menu"><button id="play-view-toggle" type="button" hidden>切换到聊天视图</button><button id="cancel-regenerate" type="button" hidden>取消重新生成</button><button id="reload-frontend" type="button">重新加载界面</button><button id="default-frontend" type="button">切换官方默认界面</button><button id="memory" type="button" hidden>整理长期记忆</button><p>这些操作不会清空已提交的进度。</p></div></details><button id="stage-toggle" type="button" hidden aria-pressed="false" title="仅切换查看界面，活动继续进行">返回活动</button><button id="save-progress" type="button">保存进度</button><button id="escape" type="button" title="逃生：中止活动并恢复自由互动">中止活动</button></div></header>
-<p id="notice" role="status"></p><p id="memory-status" role="status"></p>
+<div id="host-shell" data-open="false" data-pinned="false">
+  <div id="host-moat" aria-hidden="true"></div>
+  <div id="host-hotzone" aria-hidden="true"></div>
+  <button id="host-tab" type="button" aria-expanded="false" aria-controls="host-dock" title="展开宿主控制栏"><span class="host-grip" aria-hidden="true"></span><span id="host-tab-dot" aria-hidden="true"></span></button>
+  <header id="host-dock"><div class="brand"><strong>Perspectra</strong><small>游玩中</small></div><span id="frontend-status" role="status">正在载入</span><div class="toolbar"><div id="play-view-switch" role="group" aria-label="切换游玩视图" hidden><button id="play-view-stage" type="button" aria-pressed="true">舞台</button><button id="play-view-chat" type="button" aria-pressed="false">聊天</button></div><span id="host-tail-tools" hidden><button id="host-candidate-prev" type="button" aria-label="上一个候选">‹</button><span id="host-candidate-count"></span><button id="host-candidate-next" type="button" aria-label="下一个候选">›</button><button id="regenerate" type="button" aria-label="重新生成" title="重新生成此回合" disabled>↻</button></span><button id="stage-toggle" type="button" hidden aria-pressed="false" title="仅切换查看界面，活动继续进行">返回活动</button><button id="save-progress" type="button">保存进度</button><details id="tools"><summary>更多 ▾</summary><div class="tool-menu"><button id="cancel-regenerate" type="button" hidden>取消重新生成</button><button id="reload-frontend" type="button">重新加载界面</button><button id="default-frontend" type="button">切换官方默认界面</button><button id="memory" type="button" hidden>整理长期记忆</button><p>这些操作不会清空已提交的进度。</p></div></details><button id="escape" type="button" title="逃生：中止活动并恢复自由互动">中止活动</button><button id="host-pin" type="button" aria-pressed="false" title="固定显示（取消自动收起）" aria-label="固定显示宿主栏"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg></button></div></header>
+</div>
+<div class="host-notices"><p id="notice" role="status"></p><p id="memory-status" role="status"></p></div>
 <details id="game" hidden><summary class="activity-heading"><small>当前活动</small><strong id="title"></strong><span id="activity-toggle"></span><span id="card-status"></span></summary><p id="round"></p><p id="activity-objective"></p><dl id="activity-state"></dl><p class="activity-section-label">可执行操作</p><div id="options"></div><p id="activity-feedback" role="status"></p><div id="management"></div></details>
 <iframe id="experience" title="游戏界面" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
 <script>
@@ -312,11 +398,11 @@ body:has(#activity-page) #game{display:none}
   let preferenceTimer=null;
   function syncShellAppearance(preferences){
     const root=document.documentElement;
-    const toggle=node('play-view-toggle');
-    toggle.hidden=!preferences;
-    toggle.value=preferences?.playView==='chat'?'stage':'chat';
-    toggle.textContent=toggle.value==='chat'?'切换到聊天视图':'切换到 Galgame 舞台';
-    if(preferences?.playView==='chat')root.dataset.chatAppearance=preferences.appearance;
+    const sw=node('play-view-switch'),isChat=preferences?.playView==='chat';
+    sw.hidden=!preferences;
+    node('play-view-stage').setAttribute('aria-pressed',String(!isChat));
+    node('play-view-chat').setAttribute('aria-pressed',String(isChat));
+    if(isChat)root.dataset.chatAppearance=preferences.appearance;
     else delete root.dataset.chatAppearance;
   }
   function readPreferences(){
@@ -385,12 +471,14 @@ body:has(#activity-page) #game{display:none}
       setTimeout(()=>{if(!controller.signal.aborted)events()},1500);
     }
   }
-  node('play-view-toggle').onclick=()=>{
+  function switchPlayView(target){
     if(!connected||init?.frontend!=='default')return;
-    node('tools').open=false;node('tools').querySelector('summary').focus();
+    node('tools').open=false;
     // Release the activity and select the destination reader in the same presentation update.
-    stageOpen=false;presentStage(node('play-view-toggle').value);
-  };
+    stageOpen=false;presentStage(target);
+  }
+  node('play-view-stage').onclick=()=>switchPlayView('stage');
+  node('play-view-chat').onclick=()=>switchPlayView('chat');
   node('reload-frontend').onclick=()=>{node('tools').open=false;mount(useDefault).catch(()=>node('frontend-status').textContent='前端载入失败')};
   node('default-frontend').onclick=()=>{node('tools').open=false;mount(true).catch(()=>node('frontend-status').textContent='默认模板载入失败')};
   window.addEventListener('pagehide',revoke);
@@ -576,6 +664,64 @@ body:has(#activity-page) #game{display:none}
     catch(error){setNotice('error','escape',error.message)}
     finally{node('escape').disabled=false;signature='';await refresh()}
   };
+  const shell=node('host-shell'),moat=node('host-moat'),hostTab=node('host-tab'),hostDock=node('host-dock'),hostPin=node('host-pin');
+  let dockPinned=false,dockTimer=null;
+  function setDockOpen(open){
+    clearTimeout(dockTimer);
+    shell.dataset.open=open?'true':'false';
+    hostTab.setAttribute('aria-expanded',String(open||dockPinned));
+  }
+  function scheduleDockClose(delay=220){
+    clearTimeout(dockTimer);
+    dockTimer=setTimeout(()=>setDockOpen(false),delay);
+  }
+  function closeDock(){
+    node('tools').open=false;
+    setDockOpen(false);
+    if(shell.contains?.(document.activeElement))document.activeElement?.blur?.();
+  }
+  function onExitDock(event){
+    const next=event?.relatedTarget;
+    if(next&&next!==moat&&shell.contains?.(next))return;
+    scheduleDockClose();
+  }
+  node('host-hotzone').onpointerenter=hostTab.onpointerenter=hostDock.onpointerenter=hostDock.onmouseenter=()=>setDockOpen(true);
+  moat.onpointerenter=moat.onpointermove=()=>scheduleDockClose(140);
+  moat.onclick=closeDock;
+  hostDock.onpointerleave=hostDock.onmouseleave=shell.onpointerleave=shell.onmouseleave=()=>scheduleDockClose();
+  hostDock.onpointerout=hostDock.onmouseout=onExitDock;
+  hostTab.onclick=()=>{setDockOpen(true)};
+  hostPin.onclick=()=>{
+    dockPinned=!dockPinned;
+    shell.dataset.pinned=dockPinned?'true':'false';
+    hostPin.setAttribute('aria-pressed',String(dockPinned));
+    hostPin.title=dockPinned?'取消固定（恢复自动收起）':'固定显示（取消自动收起）';
+    setDockOpen(false);
+  };
+  document.addEventListener?.('pointerover',event=>{
+    if(event.target===moat)scheduleDockClose(140);
+    else if(shell.contains?.(event.target))setDockOpen(true);
+    else scheduleDockClose();
+  });
+  document.addEventListener?.('pointerout',event=>{
+    if(shell.contains?.(event.target)&&(!event.relatedTarget||event.relatedTarget===moat||!shell.contains?.(event.relatedTarget)))scheduleDockClose();
+  });
+  document.addEventListener?.('click',event=>{
+    if(event.target!==moat&&shell.contains?.(event.target))return;
+    closeDock();
+  });
+  window.addEventListener('message',event=>{
+    if(event.source!==frame.contentWindow||event.data?.type!=='frontend-pointer')return;
+    if(!dockPinned&&shell.dataset.open==='true')scheduleDockClose(180);
+  });
+  window.addEventListener('blur',()=>{
+    if(dockPinned)return;
+    closeDock();
+  });
+  document.addEventListener?.('keydown',event=>{
+    if(event.key!=='Escape')return;
+    closeDock();
+  });
   setInterval(refresh,2500);refresh();
 })();
 </script></body></html>`

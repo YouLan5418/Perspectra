@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import ConfirmAction from './ConfirmAction.vue'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { Plus } from '@lucide/vue'
 import { useLauncherStore } from '../stores/launcher.ts'
 import { testModelConnection } from '../services/desktop.ts'
 import type { ModelConnection } from '../core-types.ts'
@@ -20,6 +21,12 @@ const protocolLabel = {
   'openai-responses': 'OpenAI Responses',
   anthropic: 'Anthropic Messages',
   google: 'Google Gemini',
+} as const
+const protocolBadge = {
+  openai: 'OpenAI 兼容',
+  'openai-responses': 'Responses',
+  anthropic: 'Anthropic',
+  google: 'Gemini',
 } as const
 const quickConnections = [
   { name: 'DeepSeek', protocol: 'openai', endpoint: 'https://api.deepseek.com' },
@@ -278,24 +285,19 @@ if (props.play) {
   if (first) chooseConnection(first.id)
   else startEdit()
 }
+const endpointHint = computed(() =>
+  draft.protocol === 'openai-responses'
+    ? '可填写 /v1 基址或完整的 /v1/responses 地址。游戏需要接口支持流式响应与工具调用，请单独填写 API Key。'
+    : draft.protocol === 'openai'
+      ? `可填写 /v1 基址或完整的 /chat/completions 地址${props.play ? '' : '；嵌入专用连接可填写 /v1/embeddings 地址'}。请单独填写 API Key。`
+      : '可填写服务商基址或完整请求地址。使用 Google 基址时将按所选模型自动补全，请单独填写 API Key。',
+)
 </script>
 <template>
   <DialogFrame
     :open="open"
     :wide="!play"
-    :title="
-      play
-        ? editing
-          ? saved
-            ? '编辑模型连接'
-            : '添加模型连接'
-          : '选择游玩模型'
-        : editing
-          ? saved
-            ? '编辑模型连接'
-            : '添加模型连接'
-          : '模型接口'
-    "
+    :title="play ? (editing ? (saved ? '编辑模型连接' : '添加模型连接') : '选择游玩模型') : ''"
     :description="
       play
         ? editing
@@ -305,13 +307,48 @@ if (props.play) {
           : '为「' +
             store.currentInstance?.name +
             '」选择默认对话模型。选定后将返回首页；仅在测试连接或开始游戏时发起模型请求。'
-        : editing
-          ? '连接单独保存，API Key 由系统凭据管理器保管。'
-          : '连接供所有作品共用，修改会影响正在使用它的档案。如需为特定档案选择对话模型，请前往「当前作品 → 模型」。'
+        : ''
     "
     @close="close"
   >
     <ConfirmAction ref="confirmation" />
+
+    <!-- 设置页嵌入模式：清爽页头 + 主按钮 -->
+    <header v-if="!play" class="iface-head">
+      <div class="iface-head-title">
+        <h2>{{ editing ? (saved ? '编辑模型连接' : '添加模型连接') : '模型接口' }}</h2>
+        <span class="hint-tip below align-left">
+          <button type="button" class="hint-tip-btn" aria-label="模型接口说明">?</button>
+          <span class="hint-tip-bubble">
+            {{
+              editing
+                ? '连接单独保存，API Key 由系统凭据管理器加密保管。修改会影响正在使用此连接的档案。'
+                : '接口连接由所有作品共用。添加连接后，请前往「当前作品 → 模型」为具体档案选择对话模型。'
+            }}
+          </span>
+        </span>
+      </div>
+      <Button v-if="!editing" size="sm" :disabled="store.busy" @click="startEdit()">
+        <Plus :size="15" />添加连接
+      </Button>
+    </header>
+
+    <!-- 快捷服务商预设（嵌入模式列表态） -->
+    <div v-if="!play && !editing" class="preset-strip" role="group" aria-label="快速添加服务商">
+      <span class="preset-label">快速添加</span>
+      <button
+        v-for="item in quickConnections"
+        :key="item.name"
+        type="button"
+        class="preset-chip"
+        :disabled="store.busy"
+        @click="startPreset(item)"
+      >
+        + {{ item.name }}
+      </button>
+    </div>
+
+    <!-- 首页快速选模型弹窗模式 -->
     <template v-if="play && !editing">
       <div class="play-model">
         <div class="service-row">
@@ -390,24 +427,47 @@ if (props.play) {
         </div>
       </div>
     </template>
+
+    <!-- 全局模型接口卡片列表 -->
     <ul v-else-if="!editing && store.connections.length" class="connection-list">
       <li v-for="connection in store.connections" :key="connection.id" class="connection-item">
         <div class="connection-head">
           <div class="connection-copy">
-            <strong>{{ connection.name }}</strong>
-            <small>{{ protocolLabel[connection.protocol] }} · {{ connection.endpoint }}</small>
-            <small>{{ store.storedKeys.has(connection.id) ? '已保存 API Key' : '未保存 API Key' }}</small>
-            <small v-if="connection.endpoint.endsWith('/embeddings')">嵌入专用</small>
-            <small v-else>缓存优化：{{ cacheLabel(connection) }} · 命中情况需在游玩中查看</small>
+            <div class="conn-title-row">
+              <strong>{{ connection.name }}</strong>
+              <span class="proto-badge">{{ protocolBadge[connection.protocol] }}</span>
+              <span v-if="connection.endpoint.endsWith('/embeddings')" class="proto-badge">嵌入专用</span>
+              <span class="key-badge" :class="store.storedKeys.has(connection.id) ? 'ok' : 'empty'">
+                <i></i>{{ store.storedKeys.has(connection.id) ? '已配密钥' : '未配密钥' }}
+              </span>
+              <span
+                v-if="users(connection.id).length"
+                class="usage-tag"
+                :title="'正在使用此连接的档案：' + users(connection.id).join('、')"
+              >
+                {{ users(connection.id).length }} 个档案使用
+              </span>
+            </div>
+            <div class="conn-sub-row">
+              <code class="endpoint-text">{{ connection.endpoint }}</code>
+              <span v-if="!connection.endpoint.endsWith('/embeddings')" class="cache-tag">
+                缓存：{{ cacheLabel(connection) }}
+                <span class="hint-tip align-right">
+                  <button type="button" class="hint-tip-btn" aria-label="缓存优化说明">?</button>
+                  <span class="hint-tip-bubble">提示词缓存适配策略，实际命中情况需在游玩中查看。</span>
+                </span>
+              </span>
+            </div>
           </div>
           <div class="connection-actions">
             <Button variant="outline" size="sm" @click="toggle(connection.id)">{{
-              expanded === connection.id ? '收起模型' : '查看模型'
+              expanded === connection.id ? '收起' : '模型与测试'
             }}</Button>
             <Button variant="outline" size="sm" :disabled="store.busy" @click="startEdit(connection)">编辑</Button>
             <Button variant="outline" size="sm" :disabled="store.busy" @click="remove(connection.id)">删除</Button>
           </div>
         </div>
+
         <div v-if="expanded === connection.id" class="connection-models">
           <div class="connection-models-head">
             <small v-if="store.modelLists[connection.id]?.loading" class="muted">正在获取模型列表…</small>
@@ -415,11 +475,9 @@ if (props.play) {
               store.modelLists[connection.id]!.error
             }}</small>
             <small v-else class="muted"
-              >共 {{ store.modelLists[connection.id]?.models.length ?? 0 }} 个可用模型。{{
-                connection.endpoint.endsWith('/embeddings')
-                  ? '在「嵌入模型」中选择。'
-                  : '在「当前作品 → 模型」中选择对话模型。'
-              }}</small
+              >共 {{ store.modelLists[connection.id]?.models.length ?? 0 }} 个可用模型 · 点选填入测试框（{{
+                connection.endpoint.endsWith('/embeddings') ? '在「嵌入模型」中使用' : '在「当前作品 → 模型」中指派'
+              }}）</small
             >
             <Button
               variant="outline"
@@ -429,14 +487,23 @@ if (props.play) {
               >刷新</Button
             >
           </div>
-          <ul v-if="store.modelLists[connection.id]?.models.length" class="model-chips">
-            <li v-for="model in store.modelLists[connection.id]!.models" :key="model">{{ model }}</li>
-          </ul>
+          <div v-if="store.modelLists[connection.id]?.models.length" class="model-chips">
+            <button
+              v-for="model in store.modelLists[connection.id]!.models"
+              :key="model"
+              type="button"
+              class="model-chip-btn"
+              :class="{ active: testModel === model }"
+              @click="testModel = model"
+            >
+              {{ model }}
+            </button>
+          </div>
           <div class="connection-test">
             <input
               v-model="testModel"
               :list="'test-' + connection.id"
-              placeholder="测试用模型（默认列表第一个）"
+              placeholder="输入或点选上方测试模型（默认列表首个）"
               autocomplete="off"
               spellcheck="false"
             />
@@ -444,21 +511,28 @@ if (props.play) {
               <option v-for="model in store.modelLists[connection.id]?.models ?? []" :key="model" :value="model" />
             </datalist>
             <Button variant="outline" size="sm" :disabled="!store.real || testing" @click="test(connection.id)">{{
-              testing ? '正在测试…' : '测试连接（可能计费）'
+              testing ? '正在测试…' : '测试连通性'
             }}</Button>
+            <span class="hint-tip align-right">
+              <button type="button" class="hint-tip-btn" aria-label="测试连通性说明">?</button>
+              <span class="hint-tip-bubble">
+                {{
+                  connection.endpoint.endsWith('/embeddings')
+                    ? '仅发送示例文本验证连通性（可能计费）。要验证前缀和维度请前往「嵌入模型」。'
+                    : '发送一次简短请求验证地址与密钥可用（可能计费），不验证工具调用、结构化输出或缓存命中。'
+                }}
+              </span>
+            </span>
           </div>
-          <small v-if="connection.endpoint.endsWith('/embeddings')" class="muted"
-            >测试只发送示例文本。要验证自定义前缀和维度，请到「嵌入模型」中测试。</small
-          >
-          <small v-else class="muted"
-            >测试会发送一次简短请求，仅验证接口连通性，不验证工具调用、结构化输出或缓存命中。</small
-          >
-          <p v-if="testNotice" role="status">{{ testNotice }}</p>
+          <p v-if="testNotice" class="test-status" role="status">{{ testNotice }}</p>
         </div>
       </li>
     </ul>
-    <p v-else-if="!editing" class="muted">选择服务商可自动填充协议与接口地址；本地网关请点击「添加连接」。</p>
+    <div v-else-if="!editing" class="empty-connections">
+      选择上方服务商快速预设可自动填充协议与地址，或点击右上角「添加连接」配置本地网关。
+    </div>
 
+    <!-- 新建 / 编辑连接表单 -->
     <form v-if="editing" class="connection-form" :class="{ 'play-form': play }" @submit.prevent="save">
       <div v-if="play && !saved" class="form-field full">
         <label for="play-provider">服务商</label>
@@ -468,26 +542,32 @@ if (props.play) {
         </select>
       </div>
       <div class="form-field">
-        <label for="connection-name">名称</label
-        ><input
+        <label for="connection-name">名称</label>
+        <input
           ref="nameField"
           required
           id="connection-name"
           v-model="draft.name"
-          placeholder="例如：本地网关"
+          placeholder="例如：DeepSeek / 本地网关"
           maxlength="80"
           autocomplete="off"
         />
       </div>
       <div class="form-field">
-        <label for="connection-protocol">接口协议</label
-        ><select id="connection-protocol" v-model="draft.protocol">
+        <label for="connection-protocol">接口协议</label>
+        <select id="connection-protocol" v-model="draft.protocol">
           <option v-for="(label, protocol) in protocolLabel" :key="protocol" :value="protocol">{{ label }}</option>
         </select>
       </div>
       <div class="form-field full">
-        <label for="connection-endpoint">接口地址</label
-        ><input
+        <label for="connection-endpoint" class="label-with-tip">
+          接口地址
+          <span class="hint-tip align-left">
+            <button type="button" class="hint-tip-btn" aria-label="接口地址说明">?</button>
+            <span class="hint-tip-bubble">{{ endpointHint }}</span>
+          </span>
+        </label>
+        <input
           required
           id="connection-endpoint"
           v-model="draft.endpoint"
@@ -497,19 +577,18 @@ if (props.play) {
         />
       </div>
       <p v-if="play && saved" class="muted full">修改此连接会影响正在使用它的其他档案。</p>
-      <p v-if="draft.protocol === 'openai-responses'" class="muted full">
-        可填写 /v1 基址或完整的 /v1/responses 地址。游戏需要接口支持流式响应与工具调用，请单独填写 API Key。
-      </p>
-      <p v-else-if="draft.protocol === 'openai'" class="muted full">
-        可填写 /v1 基址或完整的 /chat/completions 地址{{
-          play ? '' : '；嵌入专用连接可填写 /v1/embeddings 地址'
-        }}。请单独填写 API Key。
-      </p>
-      <p v-else class="muted full">
-        可填写服务商基址或完整请求地址。使用 Google 基址时将按所选模型自动补全，请单独填写 API Key。
-      </p>
       <div class="form-field full">
-        <label for="connection-key">API Key</label>
+        <label for="connection-key" class="label-with-tip">
+          API Key
+          <span class="hint-tip align-left">
+            <button type="button" class="hint-tip-btn" aria-label="API Key 说明">?</button>
+            <span class="hint-tip-bubble">
+              密钥由系统凭据管理器加密保管，不写入明文配置。{{
+                play && !saved ? '切换服务商会清空本次填写的密钥。' : '本地网关无需密钥可留空。'
+              }}
+            </span>
+          </span>
+        </label>
         <input
           ref="keyField"
           id="connection-key"
@@ -520,27 +599,32 @@ if (props.play) {
           autocomplete="off"
           spellcheck="false"
         />
-        <small v-if="play" class="muted"
-          >密钥由系统凭据管理器保管。{{ !saved ? '切换服务商会清空本次填写的密钥。' : '' }}</small
-        >
-        <small v-if="hostChanged && store.storedKeys.has(draft.id) && !draft.apiKey" class="muted"
+        <small v-if="hostChanged && store.storedKeys.has(draft.id) && !draft.apiKey" class="warn-hint"
           >接口主机已变化：保存后会清除原 API Key，如需要请重新填写。</small
         >
         <label v-if="store.storedKeys.has(draft.id)" class="checkbox-row"
           ><input v-model="draft.clearKey" type="checkbox" />清除已保存的 API Key</label
         >
       </div>
-      <details v-if="play" class="full">
+      <details v-if="play" class="full advanced-fold">
         <summary>如何准备模型</summary>
         <p class="muted">
           请从模型服务商获取接口地址与 API Key，或填写本地已启动网关的地址（OpenAI 兼容接口可填写 /v1
           基址）。获取模型列表不会发起对话请求；测试连接与正式游玩可能按服务商标准计费。
         </p>
       </details>
-      <details class="full">
-        <summary>高级设置</summary>
+      <details class="full advanced-fold">
+        <summary>高级设置（缓存适配 · 当前：{{ cacheLabel(draft) }}）</summary>
         <div class="form-field">
-          <label for="connection-cache">缓存适配</label>
+          <label for="connection-cache" class="label-with-tip">
+            缓存适配
+            <span class="hint-tip align-left">
+              <button type="button" class="hint-tip-btn" aria-label="缓存适配说明">?</button>
+              <span class="hint-tip-bubble">
+                自定义中转仅在确认支持后手动选择；不主动优化仍可能使用上游自动缓存。仅用于角色决策，重开游戏后重新预热。
+              </span>
+            </span>
+          </label>
           <select id="connection-cache" v-model="draft.cacheMode">
             <option value="auto">自动（默认）</option>
             <option value="passive">不主动优化</option>
@@ -550,11 +634,6 @@ if (props.play) {
             <option v-if="supportsPrefix" value="openrouter">OpenRouter 角色会话</option>
             <option value="opencode-go">OpenCode Go 角色会话</option>
           </select>
-          <small class="muted"
-            >当前适配：{{
-              cacheLabel(draft)
-            }}。自定义中转仅在确认支持后手动选择；不主动优化仍可能使用上游自动缓存。仅用于角色决策，重开游戏后重新预热。</small
-          >
         </div>
       </details>
       <div class="dialog-actions full">
@@ -564,28 +643,60 @@ if (props.play) {
           variant="outline"
           :disabled="store.busy || saving"
           @click="play ? backToList() : cancelEdit()"
-          >{{ play ? (store.chatConnections.length ? '返回列表' : '稍后设置') : '取消编辑' }}</Button
+          >{{ play ? (store.chatConnections.length ? '返回列表' : '稍后设置') : '取消' }}</Button
         >
         <Button type="submit" :disabled="saving || store.busy || !draft.name.trim() || !draft.endpoint.trim()">{{
           play ? '保存连接并查看模型' : '保存连接'
         }}</Button>
       </div>
     </form>
-    <div v-else-if="!play" class="dialog-actions">
-      <Button
-        v-for="item in quickConnections"
-        :key="item.name"
-        variant="outline"
-        :disabled="store.busy"
-        @click="startPreset(item)"
-        >{{ item.name }}</Button
-      >
-      <Button :disabled="store.busy" @click="startEdit()">添加连接</Button>
-    </div>
   </DialogFrame>
 </template>
 
 <style scoped>
+.iface-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-right: 26px;
+}
+.iface-head-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.iface-head-title h2 {
+  margin: 0;
+}
+.preset-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.preset-label {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  margin-right: 2px;
+}
+.preset-chip {
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 9999px;
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+  color: var(--foreground);
+  cursor: pointer;
+  transition:
+    border-color 0.14s ease,
+    background 0.14s ease;
+}
+.preset-chip:hover:enabled {
+  border-color: var(--primary);
+  background: var(--secondary);
+}
 .play-model {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -626,34 +737,47 @@ if (props.play) {
 .play-form {
   overflow-wrap: anywhere;
 }
-.play-form .full {
+.connection-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px 14px;
+  padding: 16px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+}
+.connection-form.play-form {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.connection-form .full {
   grid-column: 1 / -1;
 }
-.play-form summary {
-  cursor: pointer;
-  color: var(--primary);
-}
-.play-form [role='alert'] {
+.connection-form [role='alert'] {
   width: 100%;
 }
+.label-with-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 @media (min-width: 550px) {
-  .connection-form.play-form {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.55fr);
-    gap: 10px 14px;
-    padding-top: 0;
-    border-top: 0;
-  }
-  .play-form .form-field {
-    gap: 5px;
+  .connection-form {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
   }
 }
-
 .connection-form .dialog-actions {
   position: sticky;
   bottom: 0;
-  background: var(--background);
-  padding-block: 10px;
+  background: var(--card-bg);
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
   z-index: 1;
+}
+.connection-form.play-form .dialog-actions {
+  background: var(--background);
+  border-top: 0;
 }
 .connection-list {
   list-style: none;
@@ -661,40 +785,97 @@ if (props.play) {
   padding: 0;
   display: grid;
   gap: 10px;
-  max-height: 46vh;
-  overflow: auto;
 }
 .connection-item {
   border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 12px 14px;
-  display: grid;
-  gap: 10px;
+  border-radius: 14px;
+  background: var(--card-bg);
+  overflow: hidden;
 }
 .connection-head {
   display: flex;
   gap: 12px;
   justify-content: space-between;
-  align-items: flex-start;
+  align-items: center;
   flex-wrap: wrap;
+  padding: 13px 15px;
 }
 .connection-copy {
   display: grid;
-  gap: 2px;
+  gap: 5px;
   min-width: 0;
+  flex: 1;
 }
-.connection-copy small {
+.conn-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.conn-title-row strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+.proto-badge,
+.key-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--secondary);
+  color: var(--foreground);
+}
+.key-badge i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.key-badge.ok {
+  color: var(--success);
+  background: color-mix(in srgb, var(--success) 14%, transparent);
+}
+.key-badge.empty {
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 16%, transparent);
+}
+.usage-tag {
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.conn-sub-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.endpoint-text {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
   color: var(--muted-foreground);
   overflow-wrap: anywhere;
+}
+.cache-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 .connection-actions {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 .connection-models {
   display: grid;
-  gap: 8px;
+  gap: 10px;
+  padding: 12px 15px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--muted);
 }
 .connection-models-head {
   display: flex;
@@ -703,24 +884,34 @@ if (props.play) {
   gap: 8px;
 }
 .model-chips {
-  list-style: none;
-  margin: 0;
-  padding: 0;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  max-height: 140px;
+  max-height: 132px;
   overflow: auto;
 }
-.model-chips li {
+.model-chip-btn {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: 12px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: var(--muted);
+  padding: 3px 9px;
+  border-radius: 9999px;
+  border: 1px solid var(--border);
+  background: var(--card-bg);
   color: var(--foreground);
+  cursor: pointer;
+  transition:
+    border-color 0.14s ease,
+    background 0.14s ease;
+}
+.model-chip-btn:hover,
+.model-chip-btn.active {
+  border-color: var(--primary);
+  background: var(--selected);
+  color: var(--primary);
 }
 .connection-test {
   display: flex;
+  align-items: center;
   gap: 8px;
 }
 .connection-test input {
@@ -729,19 +920,46 @@ if (props.play) {
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 6px 10px;
-  background: transparent;
+  background: var(--card-bg);
   color: inherit;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
 }
-.connection-form {
-  display: grid;
-  gap: 12px;
+.test-status {
+  margin: 0;
+  font-size: 12px;
+  color: var(--foreground);
+}
+.empty-connections {
+  padding: 18px;
+  border-radius: 14px;
+  border: 1px dashed var(--border-strong);
+  background: var(--card-bg);
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+.warn-hint {
+  color: var(--warning);
+  font-size: 12px;
+}
+.advanced-fold {
   border-top: 1px solid var(--border);
-  padding-top: 14px;
+  padding-top: 10px;
+}
+.advanced-fold summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.advanced-fold .form-field {
+  margin-top: 10px;
 }
 .checkbox-row {
   display: flex;
   align-items: center;
   gap: 6px;
   font-weight: 400 !important;
+  font-size: 13px;
 }
 </style>

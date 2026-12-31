@@ -8,6 +8,8 @@ const props = defineProps<{
   connectionId?: string | undefined
   model: string
   label: string
+  inline?: boolean
+  hint?: string
 }>()
 const emit = defineEmits<{ 'update:modelValue': [ThinkingLevel] }>()
 const options = [
@@ -39,16 +41,21 @@ watch(
 )
 </script>
 <template>
-  <div class="form-field">
-    <label>{{ label }}</label>
-    <div class="thinking-options" role="group" :aria-label="label">
+  <div :class="inline ? 'thinking-inline' : 'form-field'">
+    <div class="thinking-label">
+      <span>{{ label }}</span>
+      <span v-if="hint" class="hint-tip">
+        <button type="button" class="hint-tip-btn" :aria-label="label + '说明'">?</button>
+        <span class="hint-tip-bubble">{{ hint }}</span>
+      </span>
+    </div>
+    <div class="seg-control accent thinking-seg" role="group" :aria-label="label">
       <button
         v-for="option in options"
         :key="option.value"
         type="button"
         :disabled="!offered.includes(option.value)"
         :aria-pressed="modelValue === option.value"
-        :class="{ selected: modelValue === option.value }"
         @click="emit('update:modelValue', option.value)"
       >
         {{ option.label }}
@@ -57,32 +64,24 @@ watch(
   </div>
 </template>
 <style scoped>
-.thinking-options {
+.thinking-inline {
   display: flex;
-  gap: 4px;
-  padding: 4px;
-  background: var(--muted);
-  border-radius: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
 }
-.thinking-options button {
-  flex: 1;
-  border: 0;
-  border-radius: 8px;
-  padding: 9px 14px;
-  background: transparent;
-  cursor: pointer;
-  color: inherit;
+.thinking-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--foreground);
 }
-.thinking-options button.selected {
-  background: #2563eb;
-  color: white;
-}
-.thinking-options button:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-.thinking-options button:focus-visible {
-  outline: 2px solid #2563eb;
-  outline-offset: 2px;
+.thinking-seg button {
+  min-width: 48px;
 }
 </style>

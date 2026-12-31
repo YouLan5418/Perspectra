@@ -345,18 +345,47 @@ export const useLauncherStore = defineStore('launcher', () => {
     return true
   }
   async function inspectPreset() {
+    if (!real) return true
     return action('preset-inspect')
   }
   async function saveGlobalPreset(preset: RolePreset) {
+    if (!real) {
+      presets.value.global = preset
+      return true
+    }
     return action('preset-global', { preset })
   }
   async function saveInstancePreset(choice: PresetChoice) {
+    if (!real) {
+      presets.value.instances[selectedInstanceId.value] = choice
+      return true
+    }
     return action('preset-instance', { instanceId: selectedInstanceId.value, choice })
   }
   async function savePresetDrafts(global: RolePreset, choice: PresetChoice) {
+    if (!real) {
+      presets.value.global = global
+      presets.value.instances[selectedInstanceId.value] = choice
+      return true
+    }
     return action('preset-save', { instanceId: selectedInstanceId.value, global, choice })
   }
   async function libraryAction(operation: string, data: Record<string, unknown>) {
+    if (!real) {
+      const list = presets.value.library ?? []
+      if (operation === 'preset-library-add' && data.entry) {
+        const entry = data.entry as { name: string; preset: RolePreset }
+        presets.value.library = [...list, { id: crypto.randomUUID(), name: entry.name, preset: entry.preset }]
+      } else if (operation === 'preset-library-update' && typeof data.id === 'string' && data.entry) {
+        const entry = data.entry as { name: string; preset: RolePreset }
+        presets.value.library = list.map(item =>
+          item.id === data.id ? { ...item, name: entry.name, preset: entry.preset } : item,
+        )
+      } else if (operation === 'preset-library-remove' && typeof data.id === 'string') {
+        presets.value.library = list.filter(item => item.id !== data.id)
+      }
+      return true
+    }
     return action(operation, data)
   }
   const frontends = ref<CoreSnapshot['frontends']>({})

@@ -8,9 +8,9 @@ const embedded = inject('launcher-embedded', false)
 </script>
 <template>
   <section v-if="embedded && open" class="drawer-panel" :aria-label="title">
-    <header class="drawer-panel-head">
-      <h2>{{ title }}</h2>
-      <p>{{ description }}</p>
+    <header v-if="title || description" class="drawer-panel-head">
+      <h2 v-if="title">{{ title }}</h2>
+      <p v-if="description">{{ description }}</p>
     </header>
     <slot />
   </section>
@@ -20,7 +20,7 @@ const embedded = inject('launcher-embedded', false)
       @escape-key-down="$emit('escapeKeyDown', $event)"
       ><DialogHeader
         ><DialogTitle>{{ title }}</DialogTitle
-        ><DialogDescription>{{ description }}</DialogDescription></DialogHeader
+        ><DialogDescription v-if="description">{{ description }}</DialogDescription></DialogHeader
       ><slot /></DialogContent
   ></Dialog>
 </template>
