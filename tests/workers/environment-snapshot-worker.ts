@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { readPluginSet } from '../../apps/host/src/runtime/plugin-set.ts'
-import { DebugFault } from '../../apps/host/src/simulation/debug/validate.ts'
+import { EnvironmentFault } from '../../apps/host/src/simulation/environment/validate.ts'
 import { EnvironmentSnapshotStore, type PreparedRestore } from '../../apps/host/src/simulation/environment/snapshots.ts'
 
 export type SnapshotCommand =
@@ -45,7 +45,7 @@ process.on('message', async (command: SnapshotCommand) => {
       process.send!({ code: 'RESTORED' })
     }
   } catch (error) {
-    if (!(error instanceof DebugFault)) throw error
+    if (!(error instanceof EnvironmentFault)) throw error
     process.send!({ code: error.diagnostic.code, errno: (error.cause as NodeJS.ErrnoException | undefined)?.code })
   }
 })

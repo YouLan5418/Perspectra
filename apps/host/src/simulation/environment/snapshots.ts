@@ -13,58 +13,59 @@ import {
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { isDeepStrictEqual as same } from 'node:util'
-import { hashWorldJson, type WorldJsonValue } from '@perspectra/sdk/contracts'
-import type { CaseDeterminism, CaseLegacyStart, CaseV1, RunEngine } from '@perspectra/sdk/debug'
+import { CharacterViewBuilder, WorldStore } from '@perspectra/core/store'
+import { brandId, hashWorldJson, type WorldJsonValue } from '@perspectra/sdk/contracts'
+import type { CaseLegacyStart, CaseV1, RunEngine } from '@perspectra/sdk/debug'
 import { readPluginSet, writePluginSet, type PluginSetRecord } from '../../runtime/plugin-set.ts'
 import type { ExperimentSource } from '../../runtime/world-runtime.ts'
 import { durableJson, restoreTail } from '../../tail-storage.ts'
 import { digest } from '../acceptance-identity.ts'
 import type { ExperimentTime } from '../debug/experiment.ts'
-import { DebugFault } from '../debug/validate.ts'
 import type { LensSimulation } from '../simulation.ts'
-import type { EnvironmentPack } from './publication.ts'
+import {
+  DEFAULT_PAGE_MAX_BYTES,
+  ENVIRONMENT_SNAPSHOT_FORMAT,
+  normalizeProtocols,
+  publicationIdPattern,
+  type EnvironmentDeterminism,
+  type EnvironmentPack,
+  type EnvironmentPage,
+  type EnvironmentProtocols,
+  type EnvironmentResult,
+  type EnvironmentSnapshotInfo,
+  type EnvironmentSnapshotOrigin,
+  type EnvironmentSnapshotRef,
+} from './protocol.ts'
+import {
+  EnvironmentFault,
+  isEnvironmentPage,
+  isEnvironmentProtocols,
+  isEnvironmentSnapshotRef,
+  isSnapshotIdentity,
+} from './validate.ts'
 
-const format = 'perspectra/env-snapshot/v1'
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
 const sha256 = /^sha256:[0-9a-f]{64}$/u
-type Head = { headSeq: number; headHash: string; tick: number }
-type Protocol = 'native_multi' | 'batch_single' | 'legacy_single'
-export interface EnvironmentProtocols {
-  default?: Protocol
-  actors?: Record<string, Protocol>
-}
+type Head = EnvironmentSnapshotInfo['head']
 
-export interface EnvironmentSnapshotRef {
-  id: string
-  publicationId: string
-  format: typeof format
-  digest: string
-  prefixDigest: string
-  producerEngineDigest: string
-}
-
-interface Source {
-  sourceProjectId: string
-  sourceCreateSeq?: number
-  sourceRequestId: string
-}
-
-export interface EnvironmentSnapshotPrefix extends Source {
+export interface EnvironmentSnapshotPrefix extends EnvironmentSnapshotOrigin {
+  title?: string
   pack: EnvironmentPack
   start: CaseLegacyStart
-  determinism: CaseDeterminism
+  determinism: EnvironmentDeterminism
   cursor: ReturnType<ExperimentTime['cursor']>
   head: Head
   queue: NonNullable<ExperimentSource['resume']>
   nextStepCount: number
   activeActivities: [string, string, string, number][]
-  protocols: EnvironmentProtocols
+  protocols?: EnvironmentProtocols
   mind?: CaseV1['mind']
   playerMenuDigest: string
 }
 
 interface Checkpoint extends EnvironmentSnapshotPrefix {
   id: string
+  title: string
+  protocols: EnvironmentProtocols
   publicationId: string
   savedAt: string
   engine: RunEngine
@@ -82,39 +83,37 @@ export interface PreparedRestore {
 }
 
 export function playerMenuDigest(menu: {
-  candidates: readonly { selector: unknown }[]
+  candidates: readonly { selector: unknown; argumentSchema: unknown }[]
   expression: unknown
   canWait: boolean
 }) {
   return hashWorldJson('perspectra/env-player-menu/v1', {
-    selectors: menu.candidates.map(candidate => candidate.selector),
+    candidates: menu.candidates.map(({ selector, argumentSchema }) => ({ selector, argumentSchema })),
     expression: menu.expression,
     canWait: menu.canWait,
   } as WorldJsonValue)
 }
 
 function fail(code: string, message: string, cause?: unknown) {
-  const fault = new DebugFault('checkpoint', code, '/snapshot', message, { retryable: code === 'SNAPSHOT_BUSY' })
+  const fault = new EnvironmentFault('checkpoint', code, '/snapshot', message, { retryable: code === 'SNAPSHOT_BUSY' })
   if (cause !== undefined) fault.cause = cause
   return fault
 }
 const corrupt = (cause?: unknown) => fail('SNAPSHOT_CORRUPT', '快照元数据或备份不完整，拒绝恢复。', cause)
 const unknown = (cause?: unknown) => fail('UNKNOWN_SNAPSHOT', '快照不存在或已停止发布。', cause)
 const errno = (cause: unknown) => (cause as NodeJS.ErrnoException).code
-const label = (id: string) =>
-  typeof id === 'string' && !!id.trim() && !/[/\\:]/u.test(id) && !id.includes('\0') && id !== '.' && id !== '..'
+
+function storage<T>(access: () => T): T {
+  try {
+    return access()
+  } catch (cause) {
+    if (cause instanceof EnvironmentFault) throw cause
+    throw fail('SNAPSHOT_STORAGE_FAILED', '无法访问本机快照存储。', cause)
+  }
+}
 
 function validate(ref: EnvironmentSnapshotRef) {
-  if (
-    !ref ||
-    ref.format !== format ||
-    !label(ref.id) ||
-    typeof ref.publicationId !== 'string' ||
-    !uuid.test(ref.publicationId) ||
-    ![ref.digest, ref.prefixDigest, ref.producerEngineDigest].every(s => typeof s === 'string' && sha256.test(s)) ||
-    Object.keys(ref).length !== 6
-  )
-    throw fail('INVALID_SNAPSHOT', '请使用服务返回的完整快照引用。')
+  if (!isEnvironmentSnapshotRef(ref)) throw fail('INVALID_SNAPSHOT', '请使用服务返回的完整快照引用。')
 }
 
 function privateDir(parent: string, name: string) {
@@ -135,7 +134,26 @@ function privateDir(parent: string, name: string) {
 }
 
 function views(sim: LensSimulation) {
-  return hashWorldJson('perspectra/env-views/v1', sim.perceived())
+  const perceived = sim.perceived()
+  const { address, dataDirectory } = sim.previewRuntime
+  const store = new WorldStore(join(dataDirectory, 'world.sqlite'))
+  try {
+    const builder = new CharacterViewBuilder(store)
+    const { headSeq } = store.head(address)
+    const events = store.readEventPrefix(address, headSeq)
+    // Text alone loses e.g. location, lifecycle, goals and visibility. Only persist
+    // a digest of the actor-scoped projection, never raw private records or runtime paths.
+    const actors = Object.keys(perceived)
+      .sort()
+      .map(id => {
+        const { locationId, lifecycleState, scenes, observations, selfObservations, claims, goals, visibility } =
+          builder.readFieldsFromEvents(address, brandId(id, 'CharacterId'), headSeq, events)
+        return { id, locationId, lifecycleState, scenes, observations, selfObservations, claims, goals, visibility }
+      })
+    return hashWorldJson('perspectra/env-views/v1', { perceived, actors })
+  } finally {
+    store.close()
+  }
 }
 
 // Only persist the published identity, even if a caller paired it with local installation data.
@@ -174,7 +192,7 @@ function prefix(p: EnvironmentSnapshotPrefix) {
     playerMenuDigest: p.playerMenuDigest,
   }
 }
-function source(p: Source) {
+function source(p: EnvironmentSnapshotOrigin) {
   return {
     sourceProjectId: p.sourceProjectId,
     ...(p.sourceCreateSeq !== undefined ? { sourceCreateSeq: p.sourceCreateSeq } : {}),
@@ -191,9 +209,27 @@ function prefixDigest(value: Checkpoint) {
     views,
   } as unknown as WorldJsonValue)
 }
+function metadataDigest(value: Checkpoint, prefixDigest: string) {
+  const { id, title, publicationId, savedAt } = value
+  return hashWorldJson('perspectra/env-snapshot-metadata/v1', {
+    id,
+    title,
+    publicationId,
+    savedAt,
+    ...source(value),
+    prefixDigest,
+  })
+}
 function reference(value: Checkpoint, checksum: string, prefixDigest: string): EnvironmentSnapshotRef {
   const { id, publicationId, engine } = value
-  return { id, publicationId, format, digest: checksum, prefixDigest, producerEngineDigest: engine.digest }
+  return {
+    id,
+    publicationId,
+    format: ENVIRONMENT_SNAPSHOT_FORMAT,
+    digest: checksum,
+    prefixDigest,
+    producerEngineDigest: engine.digest,
+  }
 }
 
 function readCheckpoint(path: string, publicationId: string, expected?: EnvironmentSnapshotRef) {
@@ -203,23 +239,28 @@ function readCheckpoint(path: string, publicationId: string, expected?: Environm
     const bytes = readFileSync(file)
     const checksum = digest(bytes)
     if (expected && expected.digest !== checksum) throw corrupt()
-    const { prefixDigest: stored, ...value } = JSON.parse(bytes.toString('utf8')) as Checkpoint & {
+    const {
+      prefixDigest: stored,
+      metadataDigest: metadata,
+      ...value
+    } = JSON.parse(bytes.toString('utf8')) as Checkpoint & {
       prefixDigest: string
+      metadataDigest: string
     }
     const snapshot = reference(value, checksum, prefixDigest(value))
     validate(snapshot)
     if (
       value.publicationId !== publicationId ||
+      !isSnapshotIdentity(value) ||
       stored !== snapshot.prefixDigest ||
+      metadata !== metadataDigest(value, stored) ||
       (expected && !same(snapshot, expected)) ||
       !sha256.test(value.playerMenuDigest) ||
       value.pack.engineDigest !== value.engine.digest ||
       value.queue.mind !== value.mind ||
       !Number.isSafeInteger(value.nextStepCount) ||
       value.nextStepCount < 0 ||
-      !value.sourceProjectId ||
-      !value.sourceRequestId ||
-      !value.savedAt ||
+      new Date(value.savedAt).toISOString() !== value.savedAt ||
       !value.pluginSet ||
       'snapshot' in value.start ||
       'steps' in value
@@ -227,7 +268,7 @@ function readCheckpoint(path: string, publicationId: string, expected?: Environm
       throw corrupt()
     return { value, snapshot }
   } catch (cause) {
-    if (cause instanceof DebugFault && cause.diagnostic.code === 'SNAPSHOT_CORRUPT') throw cause
+    if (cause instanceof EnvironmentFault && cause.diagnostic.code === 'SNAPSHOT_CORRUPT') throw cause
     throw corrupt(cause)
   }
 }
@@ -240,8 +281,32 @@ function published(path: string) {
     return readers
   } catch (cause) {
     if (errno(cause) === 'ENOENT') throw unknown(cause)
-    throw cause
+    if (cause instanceof EnvironmentFault) throw cause
+    throw corrupt(cause)
   }
+}
+
+function listingBounds(after: EnvironmentPage['after']) {
+  if (after === undefined || after === 0) return
+  const valid = (key: string) => {
+    const date = key.slice(0, 24)
+    return (
+      publicationIdPattern.test(key.slice(24)) &&
+      Number.isFinite(Date.parse(date)) &&
+      new Date(date).toISOString() === date
+    )
+  }
+  const [lower, upper, ...ties] = after.split('|')
+  if (
+    !lower ||
+    !upper ||
+    !valid(lower) ||
+    !valid(upper) ||
+    lower > upper ||
+    ties.some(id => !publicationIdPattern.test(id))
+  )
+    throw fail('INVALID_PAGE', '快照列表游标无效。')
+  return { lower, upper, ties: new Set(ties) }
 }
 
 export class EnvironmentSnapshotStore {
@@ -249,19 +314,21 @@ export class EnvironmentSnapshotStore {
   readonly canOnlineDrop = process.platform === 'win32' || process.platform === 'linux'
 
   constructor(projectRoot: string, home = homedir()) {
-    const key = digest(Buffer.from(realpathSync(projectRoot))).slice(7)
-    this.#directory = privateDir(privateDir(privateDir(realpathSync(home), '.perspectra-env'), 'snapshots'), key)
+    this.#directory = storage(() => {
+      const key = digest(Buffer.from(realpathSync(projectRoot))).slice(7)
+      return privateDir(privateDir(privateDir(realpathSync(home), '.perspectra-env'), 'snapshots'), key)
+    })
   }
 
   async save(id: string, sim: LensSimulation, engine: RunEngine, input: EnvironmentSnapshotPrefix) {
+    const { title = id, protocols = {} } = input
+    const identity = { id, title, pack: snapshotPack(input.pack), ...source(input) }
     if (
-      !label(id) ||
+      !isSnapshotIdentity({ ...identity, determinism: input.determinism, protocols }) ||
       !Number.isSafeInteger(input.nextStepCount) ||
       input.nextStepCount < 0 ||
       !sha256.test(input.playerMenuDigest) ||
       input.pack.engineDigest !== engine.digest ||
-      !input.sourceProjectId ||
-      !input.sourceRequestId ||
       'snapshot' in input.start
     )
       throw fail('INVALID_SNAPSHOT', '快照标签、来源或恢复前缀无效。')
@@ -269,8 +336,9 @@ export class EnvironmentSnapshotStore {
     const experiment = runtime.experiment
     if (!experiment || input.mind !== input.queue.mind || !same(input.queue, experiment.queue()))
       throw fail('NOT_SETTLED', '无法核实保存点的调度状态。')
+    const savedPrefix = { ...prefix(input), ...identity, protocols: normalizeProtocols(protocols) }
     const publicationId = randomUUID()
-    const stage = mkdtempSync(join(this.#directory, '.pending-'))
+    const stage = storage(() => mkdtempSync(join(this.#directory, '.pending-')))
     try {
       const saved = await experiment.snapshot(join(stage, 'tail'))
       if (
@@ -282,29 +350,26 @@ export class EnvironmentSnapshotStore {
       const pluginSet = readPluginSet(runtime.dataDirectory)
       if (!pluginSet) throw fail('NOT_SETTLED', '缺少运行实例的插件兼容记录。')
       const value: Checkpoint = {
-        ...prefix(input),
-        pack: snapshotPack(input.pack),
-        ...source(input),
-        id,
+        ...savedPrefix,
         publicationId,
         engine,
         pluginSet,
-        savedAt: new Date().toISOString(),
         views: views(sim),
         baseDigest: saved.baseDigest,
+        savedAt: new Date().toISOString(),
       }
       const file = join(stage, 'checkpoint.json')
-      // list() has no caller-supplied digest. Keep the prefix checksum in the
-      // publication too, so it cannot mint a fresh reference for a damaged prefix.
+      // list() has no caller-supplied checksum. Bind the publication separately
+      // so identical world prefixes keep their identity across saves and forks.
       const checksum = prefixDigest(value)
-      durableJson(file, { ...value, prefixDigest: checksum })
+      durableJson(file, { ...value, prefixDigest: checksum, metadataDigest: metadataDigest(value, checksum) })
       const ref = reference(value, digest(readFileSync(file)), checksum)
       mkdirSync(join(stage, 'readers'), { mode: 0o700 })
       renameSync(stage, join(this.#directory, publicationId))
       return ref
     } catch (cause) {
-      rmSync(stage, { recursive: true, force: true, maxRetries: 5 })
-      if (cause instanceof DebugFault) throw cause
+      storage(() => rmSync(stage, { recursive: true, force: true, maxRetries: 5 }))
+      if (cause instanceof EnvironmentFault) throw cause
       throw fail('SNAPSHOT_SAVE_FAILED', '备份或发布快照失败。', cause)
     }
   }
@@ -313,7 +378,7 @@ export class EnvironmentSnapshotStore {
     ref: EnvironmentSnapshotRef,
     expectedPack: EnvironmentPack,
     engine: RunEngine,
-    determinism: CaseDeterminism,
+    determinism: EnvironmentDeterminism,
     expectedMind: CaseV1['mind'] = undefined,
     expectedProtocols: EnvironmentProtocols = {},
   ): PreparedRestore {
@@ -329,6 +394,7 @@ export class EnvironmentSnapshotStore {
     }
     let released = false
     let copying = false
+    let restored = false
     function release() {
       if (released || copying) return
       try {
@@ -345,14 +411,15 @@ export class EnvironmentSnapshotStore {
         !same(value.engine, engine) ||
         !same(value.determinism, determinism) ||
         value.mind !== expectedMind ||
-        !same(value.protocols, expectedProtocols)
+        !isEnvironmentProtocols(expectedProtocols) ||
+        !same(normalizeProtocols(value.protocols), normalizeProtocols(expectedProtocols))
       )
         throw fail('INCOMPATIBLE_SNAPSHOT', '快照的包、插件、引擎、时钟、心智或连接协议不匹配。')
       return {
         value: structuredClone(value),
         release,
         async restore(targetDataDir) {
-          if (released || copying) throw fail('READER_CLOSED', '同一快照恢复句柄只能复制一次。')
+          if (released || copying || restored) throw fail('READER_CLOSED', '同一快照恢复句柄只能复制一次。')
           copying = true
           try {
             await restoreTail(join(path, 'tail'), targetDataDir, value.baseDigest)
@@ -363,15 +430,20 @@ export class EnvironmentSnapshotStore {
             copying = false
             release()
           }
+          restored = true
         },
         verify(sim, head, menu) {
+          if (!restored) throw fail('RESTORE_NOT_COMPLETED', '当前句柄尚未成功恢复快照。')
           const runtime = sim.previewRuntime
           if (
             !same(head, value.head) ||
             !same(runtime.experiment?.queue(), value.queue) ||
-            views(sim) !== value.views ||
+            storage(() => views(sim)) !== value.views ||
             menu !== value.playerMenuDigest ||
-            !same(readPluginSet(runtime.dataDirectory), value.pluginSet)
+            !same(
+              storage(() => readPluginSet(runtime.dataDirectory)),
+              value.pluginSet,
+            )
           )
             throw fail('RESTORE_DIVERGED', '恢复后的世界头、调度、授权视图、玩家菜单或插件与保存点不一致。')
         },
@@ -382,36 +454,68 @@ export class EnvironmentSnapshotStore {
     }
   }
 
-  list(after?: string, limit = 50) {
-    if ((after !== undefined && !uuid.test(after)) || !Number.isInteger(limit) || limit < 1 || limit > 500)
-      throw fail('INVALID_PAGE', '快照分页需要有效游标和 1–500 的条数。')
-    const items: (Source & { snapshot: EnvironmentSnapshotRef; savedAt: string; head: Head; nextStepCount: number })[] =
-      []
-    let more = false
-    for (const id of readdirSync(this.#directory).sort()) {
-      if (!uuid.test(id) || (after && id <= after)) continue
+  list(page: EnvironmentPage = {}): EnvironmentResult<'snapshot.list'> {
+    if (!isEnvironmentPage(page)) throw fail('INVALID_PAGE', '快照列表分页参数无效。')
+    const { after, limit = 50, maxBytes = DEFAULT_PAGE_MAX_BYTES } = page
+    const bounds = listingBounds(after)
+    const items = new Map<string, EnvironmentSnapshotInfo>()
+    for (const id of storage(() => readdirSync(this.#directory))) {
+      if (!publicationIdPattern.test(id)) continue
       const path = join(this.#directory, id)
       try {
         published(path)
         const { snapshot, value } = readCheckpoint(path, id)
         published(path)
-        if (items.length === limit) {
-          more = true
-          break
+        const key = value.savedAt + id
+        if (bounds) {
+          if (key <= bounds.lower || key > bounds.upper) continue
+          if (key !== bounds.upper && bounds.upper.startsWith(value.savedAt) && !bounds.ties.has(id)) continue
         }
-        items.push({
-          ...source(value),
+        items.set(key, {
+          origin: source(value),
+          title: value.title,
           snapshot,
           savedAt: value.savedAt,
           head: value.head,
           nextStepCount: value.nextStepCount,
         })
       } catch (cause) {
-        if (!(cause instanceof DebugFault) || !['UNKNOWN_SNAPSHOT', 'SNAPSHOT_CORRUPT'].includes(cause.diagnostic.code))
+        if (
+          !(cause instanceof EnvironmentFault) ||
+          !['UNKNOWN_SNAPSHOT', 'SNAPSHOT_CORRUPT'].includes(cause.diagnostic.code)
+        )
           throw cause
       }
     }
-    return { items, more, cursor: items.at(-1)?.snapshot.publicationId ?? after }
+    // Keep both ends of the original range in the cursor, even if its last
+    // publication disappears. The same cursor works in another host process.
+    const keys = [...items.keys()].sort()
+    if (!keys.length) return { snapshots: [], cursor: '', more: false }
+    // Random UUIDs do not encode publication order. Pin the other IDs sharing
+    // the ceiling millisecond so a later publication cannot sort into that tie.
+    const upper = bounds?.upper ?? keys.at(-1)!
+    const ties =
+      bounds?.ties ??
+      keys
+        .slice(0, -1)
+        .filter(key => key.startsWith(upper.slice(0, 24)))
+        .map(key => key.slice(24))
+    const ceiling = [upper, ...ties].join('|')
+    const snapshots: EnvironmentSnapshotInfo[] = []
+    let cursor = ''
+    let used = 0
+    for (const key of keys.slice(0, limit)) {
+      const item = items.get(key)!
+      const next = key + '|' + ceiling
+      const more = snapshots.length + 1 < keys.length
+      const overhead = Buffer.byteLength(JSON.stringify({ snapshots: [], cursor: next, more }))
+      const bytes = Buffer.byteLength(JSON.stringify(item)) + (snapshots.length ? 1 : 0)
+      if (snapshots.length && overhead + used + bytes > maxBytes) break
+      snapshots.push(item)
+      cursor = next
+      used += bytes
+    }
+    return { snapshots, cursor, more: snapshots.length < keys.length }
   }
 
   drop(ref: EnvironmentSnapshotRef) {
@@ -423,9 +527,12 @@ export class EnvironmentSnapshotStore {
       readers = published(path)
       readCheckpoint(path, ref.publicationId, ref)
     } catch (cause) {
-      if (cause instanceof DebugFault && cause.diagnostic.code === 'UNKNOWN_SNAPSHOT') return { dropped: false }
+      if (cause instanceof EnvironmentFault && cause.diagnostic.code === 'UNKNOWN_SNAPSHOT') return { dropped: false }
       // A concurrent drop can retire the publication between discovery and reading its metadata.
-      if (cause instanceof DebugFault && !lstatSync(join(path, 'readers'), { throwIfNoEntry: false }))
+      if (
+        cause instanceof EnvironmentFault &&
+        !storage(() => lstatSync(join(path, 'readers'), { throwIfNoEntry: false }))
+      )
         return { dropped: false }
       throw cause
     }
@@ -436,7 +543,7 @@ export class EnvironmentSnapshotStore {
       if (code === 'ENOENT') return { dropped: false }
       if (code && ['ENOTEMPTY', 'EEXIST', 'EBUSY', 'EPERM'].includes(code))
         throw fail('SNAPSHOT_BUSY', '快照仍被读取，请在恢复结束后重试。', cause)
-      throw cause
+      throw fail('SNAPSHOT_DROP_FAILED', '无法撤销快照发布。', cause)
     }
     // No future reader can enter this publication, even if physical cleanup fails.
     const trash = join(this.#directory, '.trash-' + ref.publicationId)

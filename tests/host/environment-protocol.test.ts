@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  DEFAULT_PAGE_MAX_BYTES,
   EnvironmentFault,
   MAX_RAW_ARGUMENTS_LENGTH,
   MAX_REQUEST_BYTES,
@@ -8,6 +9,7 @@ import {
   type EnvironmentParams,
   type EnvironmentPending,
   type EnvironmentReply,
+  type EnvironmentSnapshotRef,
 } from '../../apps/host/src/simulation/environment/protocol.ts'
 import {
   decodeEnvironmentRequest,
@@ -16,7 +18,14 @@ import {
 } from '../../apps/host/src/simulation/environment/validate.ts'
 
 const digest = 'sha256:' + 'a'.repeat(64)
-const snapshot = { id: 'save-1', publicationId: 'publication-1', digest }
+const snapshot = {
+  id: 'save-1',
+  publicationId: 'ede48aff-bfeb-4c72-be21-e5dd9ef77cfc',
+  format: 'perspectra/env-snapshot/v1',
+  digest,
+  prefixDigest: digest,
+  producerEngineDigest: digest,
+} satisfies EnvironmentSnapshotRef
 const target = { instance: 'instance-a', generation: 1 }
 const handle = { ...target, branch: 'main', revision: 0, headSeq: 12, headHash: 'head-12' }
 const actorId = 'character:cheng'
@@ -41,6 +50,7 @@ const create = {
     plugins: [plugin],
   },
   start: {},
+  protocols: { default: 'native_multi' },
   determinism: { profile: 'recorded', generator: 'splitmix64/v1', seed: '0000000000000042', clock },
 } satisfies EnvironmentParams<'create'>
 const valid = {
@@ -73,9 +83,9 @@ function player(input: unknown) {
 function stub(reply: unknown, point = pending) {
   return request('submit', { expected: handle, proposal: { kind: 'stub', pending: point, reply } })
 }
-function accepts(value: unknown) {
-  expect(inspectEnvironmentRequest(value)).toStrictEqual(value)
-  expect(decodeEnvironmentRequest(Buffer.from(JSON.stringify(value)))).toStrictEqual(value)
+function accepts(value: unknown, expected: unknown = value) {
+  expect(inspectEnvironmentRequest(value)).toStrictEqual(expected)
+  expect(decodeEnvironmentRequest(Buffer.from(JSON.stringify(value)))).toStrictEqual(expected)
 }
 function fault(run: () => unknown, code: string, pointer: string | RegExp) {
   try {
@@ -156,9 +166,19 @@ describe('creation and snapshot identity', () => {
     rejects(request('create', { ...create, start: { snapshot, scenes: {} } }), /^\/params\/start\//)
     rejects(request('fork', { ...valid.fork, snapshot }), '/params/snapshot')
     rejects(request('snapshot.save', { expected: handle, id: '../save' }), '/params/id')
+    accepts(request('snapshot.save', { expected: handle, id: 'A'.repeat(80), title: '夜班' }))
+    rejects(request('snapshot.save', { expected: handle, id: 'A'.repeat(81) }), '/params/id')
+    rejects(request('snapshot.save', { expected: handle, id: 'ok', title: '' }), '/params/title')
   })
   it.each([
     { id: snapshot.id, digest },
+    { id: snapshot.id, publicationId: snapshot.publicationId, digest },
+    { ...snapshot, id: 'a'.repeat(81) },
+    { ...snapshot, format: 'perspectra/env-snapshot/v2' },
+    { ...snapshot, publicationId: 'ede48aff-bfeb-1c72-be21-e5dd9ef77cfc' },
+    { ...snapshot, publicationId: 'ede48aff-bfeb-4c72-1e21-e5dd9ef77cfc' },
+    { ...snapshot, prefixDigest: '' },
+    { ...snapshot, producerEngineDigest: 'bad' },
     { ...snapshot, publicationId: '' },
     { ...snapshot, digest: 'wrong' },
     { ...snapshot, path: './file' },
@@ -168,6 +188,14 @@ describe('creation and snapshot identity', () => {
   })
   it('checks sequence, plugin digest, configured protocols and recorded determinism', () => {
     rejects(request('create', { ...create, createSeq: 0 }), '/params/createSeq')
+    const { engineDigest, ...noEngine } = create.pack
+    const { configDigest, ...noConfig } = plugin
+    expect([engineDigest, configDigest]).toEqual([digest, digest])
+    rejects(request('create', { ...create, pack: noEngine }), '/params/pack/engineDigest')
+    rejects(
+      request('create', { ...create, pack: { ...create.pack, plugins: [noConfig] } }),
+      '/params/pack/plugins/0/configDigest',
+    )
     const pack = { ...create.pack, plugins: [{ ...plugin, configDigest: 'invalid' }] }
     rejects(request('create', { ...create, pack }), '/params/pack/plugins/0/configDigest')
     rejects(request('create', { ...create, protocols: { default: 'reflection' } }), '/params/protocols/default')
@@ -179,6 +207,18 @@ describe('creation and snapshot identity', () => {
       const determinism = { ...create.determinism, [key]: value }
       rejects(request('create', { ...create, determinism }), '/params/determinism/' + key)
     }
+  })
+  it('canonicalizes omitted and empty protocol settings on both paths without mutating the caller', () => {
+    const { protocols, ...implicit } = create
+    expect(protocols.default).toBe('native_multi')
+    const expected = request('create', create)
+    accepts(request('create', implicit), expected)
+    accepts(request('create', { ...create, protocols: {} }), expected)
+    const characters = { [actorId]: 'legacy_single' }
+    const input = { ...create, protocols: { characters } }
+    accepts(request('create', input), request('create', { ...create, protocols: { ...protocols, characters } }))
+    expect(input.protocols).toStrictEqual({ characters })
+    rejects(request('create', { ...create, protocols: { actors: characters } }), '/params/protocols/actors')
   })
   it('requires a real UTC instant with millisecond precision and a positive virtual tick', () => {
     const withClock = (fields: object) =>
@@ -269,6 +309,11 @@ describe('player and decision proposals', () => {
     { ...model, abstain: true },
   ]
   it.each(replies)('preserves $mode $protocol output and call order %#', reply => accepts(stub(reply)))
+  it('allows empty calls on abstention but rejects a simultaneous tool invocation', () => {
+    accepts(stub({ ...model, abstain: true, toolCalls: [] }))
+    accepts(stub({ ...model, abstain: false, toolCalls: [{ name: 'move' }] }))
+    rejects(stub({ ...model, abstain: true, toolCalls: [{ name: 'move' }] }), '/params/proposal/reply/toolCalls')
+  })
   it('keeps structured calls separate from model envelopes and requires complete pending identity', () => {
     for (const reply of [
       { protocol: 'native_multi', abstain: true },
@@ -332,7 +377,9 @@ describe('paging and frame ranges', () => {
     method => {
       const page = (fields: object) => request(method, { ...valid[method], ...fields })
       accepts(page({ after: 0, limit: 1, maxBytes: 1 }))
-      accepts(page({ after: 'opaque:next', limit: 500, maxBytes: Number.MAX_SAFE_INTEGER }))
+      accepts(page({ after: 'opaque:next', limit: 500, maxBytes: DEFAULT_PAGE_MAX_BYTES }))
+      rejects(page({ maxBytes: DEFAULT_PAGE_MAX_BYTES + 1 }), '/params/maxBytes')
+      rejects(page({ maxBytes: Number.MAX_SAFE_INTEGER }), '/params/maxBytes')
       for (const limit of [0, 501]) rejects(page({ limit }), '/params/limit')
       for (const after of [-1, 1, '']) rejects(page({ after }), '/params/after')
       rejects(page({ maxBytes: 0 }), '/params/maxBytes')
@@ -349,6 +396,9 @@ describe('paging and frame ranges', () => {
 })
 
 describe('strict transport decoding', () => {
+  it('classifies duplicate keys whose object value was replaced by null as invalid JSON', () => {
+    fault(() => decodeEnvironmentRequest('{"params":{"nested":1},"params":null}'), 'INVALID_JSON', '')
+  })
   it('rejects invalid UTF-8, malformed JSON and unpaired surrogates before schema validation', () => {
     fault(() => decodeEnvironmentRequest(Uint8Array.of(0xc3, 0x28)), 'INVALID_UTF8', '')
     fault(() => decodeEnvironmentRequest('{"method":'), 'INVALID_JSON', '')

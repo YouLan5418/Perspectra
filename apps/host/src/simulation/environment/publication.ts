@@ -1,8 +1,10 @@
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { isDeepStrictEqual as same } from 'node:util'
-import type { CasePack, RunEngine } from '@perspectra/sdk/debug'
+import { isPromise } from 'node:util/types'
+import type { RunEngine } from '@perspectra/sdk/debug'
 import { authoringPlugins, withAuthoringPlugins } from '../../authoring-installation.ts'
 import { capabilityContent } from '../../editor/capability-content.ts'
 import { buildPublication } from '../../editor/export.ts'
@@ -12,14 +14,11 @@ import { officialPackPlugins } from '../../official-pack-metadata.ts'
 import { manifest } from '../../pack-source.ts'
 import { readPluginManifest } from '../../plugin-manifest-file.ts'
 import { digest, engineIdentity, exportDigest } from '../acceptance-identity.ts'
-import { DebugFault } from '../debug/validate.ts'
+import type { EnvironmentPack } from './protocol.ts'
+import { EnvironmentFault } from './validate.ts'
 
 type Catalog = Awaited<ReturnType<typeof capabilityContent>>
 type Approved = Catalog['selection']['approved'][number]
-export interface EnvironmentPack extends CasePack {
-  engineDigest: string
-  plugins: (CasePack['plugins'][number] & { configDigest: string })[]
-}
 
 export interface FrozenPublication {
   readonly root: string
@@ -40,16 +39,24 @@ type Options =
   | { plugins?: readonly HostPluginSettings[] | (() => readonly HostPluginSettings[]); settingsFile?: never }
 
 function changed() {
-  return new DebugFault('identity', 'PLUGINS_CHANGED', '/pack/plugins', '获准插件或配置已改变，请重启环境服务。')
+  return new EnvironmentFault('identity', 'PLUGINS_CHANGED', '/pack/plugins', '获准插件或配置已改变，请重启环境服务。')
 }
 
 function invalidConfig() {
-  return new DebugFault('identity', 'INVALID_PLUGIN_CONFIG', '/pack/plugins', '插件配置无效，凭据不能写入普通设置。')
+  return new EnvironmentFault(
+    'identity',
+    'INVALID_PLUGIN_CONFIG',
+    '/pack/plugins',
+    '插件配置无效，凭据不能写入普通设置。',
+  )
 }
 
-// Host config is flat and can contain fractional numbers. Resolve the actual defaults
-// without a credential store, then sort keys before hashing. Reject mislabeled keys
-// rather than allowing a behavior-affecting value to fall outside the identity.
+const credentialKey =
+  /^(?:(?:access|api|auth|bearer|id|refresh|session)?token|(?:api|access|private|secret)key|(?:api|app|client)?secret|credentials?|password|passphrase|authorization)$/iu
+const credentialValue = /^(?:sk-\S+|(?:Bearer|Basic)\s+\S+|AIza[\w-]{20,}|-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----)/iu
+
+// resolvePluginConfig already rejects saved values for every declared secret.
+// Check even the ordinary defaults for mislabeled credentials before hashing.
 function configDigest(manifest: Approved['manifest'], setting: HostPluginSettings) {
   try {
     const config = resolvePluginConfig(manifest, setting.config)
@@ -57,10 +64,8 @@ function configDigest(manifest: Approved['manifest'], setting: HostPluginSetting
     for (const name of names) {
       const value = config[name]
       if (
-        /token|secret|credential|password|passphrase|apikey|privatekey|authorization/iu.test(
-          name.replaceAll('_', ''),
-        ) ||
-        (typeof value === 'string' && /^(?:sk-[\w-]+|Bearer\s+\S+|AIza[\w-]{20,})$/iu.test(value.trim()))
+        credentialKey.test(name.replaceAll('_', '')) ||
+        (typeof value === 'string' && credentialValue.test(value.trim()))
       )
         throw invalidConfig()
     }
@@ -70,14 +75,55 @@ function configDigest(manifest: Approved['manifest'], setting: HostPluginSetting
   }
 }
 
-// Node retains file: modules even when publication fails after importing a validator.
+// Follow literal relative imports, re-exports and requires only. A plugin can share
+// its directory with unrelated installations, launcher settings and credentials.
+const localModule = /\b(?:from\s*|import\s*(?:\(\s*)?|require\s*\(\s*)(['"`])(\.\.?\/[^'"`\r\n]+)\1/gu
+
+function pluginDigest(entry: string, pending?: Map<string, string>) {
+  const root = dirname(entry)
+  const files = new Set([entry])
+  const parts: [string, string][] = []
+  for (const path of files) {
+    const bytes = readFileSync(path)
+    const hash = digest(bytes)
+    pending?.set(path, hash)
+    parts.push([relative(root, path).replaceAll('\\', '/'), hash])
+    if (/\.json$/iu.test(path)) continue
+    const resolver = createRequire(path)
+    for (const match of bytes.toString('utf8').matchAll(localModule)) {
+      let dependency: string
+      try {
+        dependency = resolver.resolve(match[2]!)
+      } catch (error) {
+        // Absent optional imports and examples in comments belong to the native loader.
+        if ((error as NodeJS.ErrnoException).code === 'MODULE_NOT_FOUND') continue
+        throw error
+      }
+      if (/\.(?:[cm]?js|json)$/iu.test(dependency)) files.add(dependency)
+    }
+  }
+  return parts.length === 1 ? parts[0]![1] : digest(Buffer.from(JSON.stringify(parts)))
+}
+
+// Node retains modules even after failed publication. Pin each resolved file (two
+// entries can share one cached dependency) as well as each entry's complete graph.
 const imported = new Map<string, string>()
 
 export async function openFrozenPublication(projectRoot: string, options: Options = {}): Promise<FrozenPublication> {
+  try {
+    return await freeze(projectRoot, options)
+  } catch (cause) {
+    if (cause instanceof EnvironmentFault) throw cause
+    // File and validator messages can contain local paths or settings.
+    throw new EnvironmentFault('identity', 'PUBLICATION_FAILED', '/pack', '无法读取或冻结世界包发布内容。')
+  }
+}
+
+async function freeze(projectRoot: string, options: Options): Promise<FrozenPublication> {
   const root = realpathSync(projectRoot)
   const identity = engineIdentity()
   if ((identity.kind !== 'source-and-lockfile' && identity.kind !== 'cli-bundle') || !identity.digest)
-    throw new DebugFault('identity', 'UNKNOWN_ENGINE', '/pack/engineDigest', '无法核实环境服务的引擎身份。')
+    throw new EnvironmentFault('identity', 'UNKNOWN_ENGINE', '/pack/engineDigest', '无法核实环境服务的引擎身份。')
   const engine: RunEngine = Object.freeze({ ...identity, kind: identity.kind, digest: identity.digest })
   const source = options.plugins ?? authoringPlugins()
   const readSettings = () => {
@@ -94,13 +140,14 @@ export async function openFrozenPublication(projectRoot: string, options: Option
     }
   }
   const settings = readSettings()
-  // Pin the entry bytes before buildPublication can import a validator. Never open
+  // Pin local modules before buildPublication can import a validator. Never open
   // unapproved modules or include unrelated launcher settings in the public identity.
   const initial = new Map<
     string,
     { path: string; artifactDigest: string; configDigest: string; manifest: Approved['manifest'] }
   >()
   if (settings.length) {
+    const pending = new Map<string, string>()
     const selected = manifest(root).plugins
     const discovered = await Promise.all(
       settings.map(async setting => ({
@@ -123,15 +170,18 @@ export async function openFrozenPublication(projectRoot: string, options: Option
       const config = configDigest(sidecar, setting)
       try {
         const path = realpathSync(setting.path)
-        const artifactDigest = digest(readFileSync(path))
-        const previous = imported.get(path)
-        if (previous && previous !== artifactDigest) throw changed()
+        const artifactDigest = pluginDigest(path, pending)
+        pending.set('graph:' + path, artifactDigest)
         initial.set(setting.id, { path, artifactDigest, configDigest: config, manifest: sidecar })
       } catch {
         throw changed()
       }
     }
-    for (const entry of initial.values()) imported.set(entry.path, entry.artifactDigest)
+    for (const [key, hash] of pending) {
+      const previous = imported.get(key)
+      if (previous && previous !== hash) throw changed()
+    }
+    for (const [key, hash] of pending) imported.set(key, hash)
   }
   const path = mkdtempSync(join(tmpdir(), 'perspectra-env-publication-'))
   let closed = false
@@ -140,8 +190,8 @@ export async function openFrozenPublication(projectRoot: string, options: Option
     try {
       rmSync(path, { recursive: true, force: true, maxRetries: 5 })
       closed = true
-    } catch (cause) {
-      throw new Error('清理环境冻结发布目录失败。', { cause })
+    } catch {
+      throw new EnvironmentFault('identity', 'PUBLICATION_CLEANUP_FAILED', '/pack', '清理环境冻结发布目录失败。')
     }
   }
   try {
@@ -181,7 +231,7 @@ export async function openFrozenPublication(projectRoot: string, options: Option
       plugins,
     })
     function verifyLivePlugins() {
-      if (closed) throw new DebugFault('identity', 'PUBLICATION_CLOSED', '/pack', '冻结发布已关闭。')
+      if (closed) throw new EnvironmentFault('identity', 'PUBLICATION_CLOSED', '/pack', '冻结发布已关闭。')
       if (!installed.length) return
       try {
         const live = readSettings().filter(setting => initial.has(setting.id))
@@ -192,7 +242,7 @@ export async function openFrozenPublication(projectRoot: string, options: Option
           if (
             !same(manifest, current) ||
             realpathSync(setting.path) !== pinned.path ||
-            digest(readFileSync(pinned.path)) !== pinned.artifactDigest
+            pluginDigest(pinned.path) !== pinned.artifactDigest
           )
             throw changed()
         }
@@ -212,7 +262,12 @@ export async function openFrozenPublication(projectRoot: string, options: Option
       verifyLivePlugins,
       withPlugins<T>(run: () => T) {
         verifyLivePlugins()
-        return withAuthoringPlugins(installed, run)
+        const result = withAuthoringPlugins(installed, run)
+        function checked<V>(value: V): V {
+          verifyLivePlugins()
+          return value
+        }
+        return isPromise(result) ? (result.then(checked) as T) : checked(result)
       },
       close,
     })

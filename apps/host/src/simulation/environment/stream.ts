@@ -69,6 +69,12 @@ export class EnvironmentStream {
     traceBytes: 0,
     branches: 0,
   }
+  // A continuation can be replayed after any counter grows. Reserve its widest
+  // safe representation so live usage never changes the cut or exceeds the budget.
+  readonly #resultContinuationBytes = bytes({
+    entries: [],
+    usage: Object.fromEntries(Object.keys(this.#usage).map(key => [key, Number.MAX_SAFE_INTEGER])),
+  })
 
   /** Include every real actor, with undefined for NPCs without an initial observation.
    * Retain the initial projection until disposal, including across ack and reconnects. */
@@ -160,7 +166,7 @@ export class EnvironmentStream {
     return Buffer.concat([payload, this.#tag(actor, payload)]).toString('base64url')
   }
   #start(actor: string | null, after: EnvironmentPage['after'], first: number): Position {
-    if (after === undefined || after === 0) return { position: first - 1, through: this.#released, ceiling: this.#last }
+    if (after === undefined || after === 0) return { position: first - 1, through: this.#released, ceiling: 0 }
     if (typeof after !== 'string' || after.length !== 75) invalidCursor()
     const token = Buffer.from(after, 'base64url')
     if (
@@ -180,7 +186,7 @@ export class EnvironmentStream {
         '此游标早于已释放位置，请从保留范围重新读取。',
         { releasedThrough: this.#released },
       )
-    return { position, through, ceiling: ceiling || this.#last }
+    return { position, through, ceiling }
   }
   #page<T>(
     actor: string | null,
@@ -193,13 +199,18 @@ export class EnvironmentStream {
     const { after, limit = 100, maxBytes = DEFAULT_PAGE_MAX_BYTES } = options
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_PAGE_LIMIT)
       throw new EnvironmentFault('schema', 'INVALID_FIELD', '/params/limit', '每页应为 1 至 500 条。')
-    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1)
-      throw new EnvironmentFault('schema', 'INVALID_FIELD', '/params/maxBytes', '分页字节数必须为正整数。')
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > DEFAULT_PAGE_MAX_BYTES)
+      throw new EnvironmentFault(
+        'schema',
+        'INVALID_FIELD',
+        '/params/maxBytes',
+        `分页字节数应为 1 至 ${DEFAULT_PAGE_MAX_BYTES} 的整数。`,
+      )
     const start = this.#start(actor, after, first)
-    const { ceiling } = start
+    const ceiling = start.ceiling || this.#last
     let position = start.position
     const values: T[] = []
-    let used = bytes(metadata)
+    let used = actor === null && start.ceiling !== 0 ? this.#resultContinuationBytes : bytes(metadata)
     // Count the result object, including the cursor and any initial baseline. The outer
     // transport envelope is the service's responsibility. One oversized item still advances.
     const info = () => {

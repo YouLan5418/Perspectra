@@ -1,6 +1,10 @@
 import type { WorldJsonValue } from '@perspectra/sdk/contracts'
 import { describe, expect, it } from 'vitest'
-import type { EnvironmentRecord, EnvironmentSettlement } from '../../apps/host/src/simulation/environment/protocol.ts'
+import {
+  DEFAULT_PAGE_MAX_BYTES,
+  type EnvironmentRecord,
+  type EnvironmentSettlement,
+} from '../../apps/host/src/simulation/environment/protocol.ts'
 import { EnvironmentStream, type AuthorizedDelivery } from '../../apps/host/src/simulation/environment/stream.ts'
 
 function stream(baseline?: WorldJsonValue, instance = 'world') {
@@ -221,6 +225,34 @@ describe('EnvironmentStream pagination', () => {
     })
   })
 
+  it('keeps a byte-limited continuation stable as live usage grows from 3 to 100 rounds', () => {
+    const log = stream()
+    const round = (n: number) => {
+      log.count('cycles')
+      log.append(frame(n))
+      log.append(sealed(n))
+    }
+    for (let n = 1; n <= 3; n++) round(n)
+    const after = log.result({ limit: 2 }).cursor
+    const remaining = log.result({ after })
+    expect(remaining.entries.map(row => row.entry)).toEqual([3, 4, 5, 6])
+    const options = { after, maxBytes: bytes(remaining) }
+    const page = log.result(options)
+    const tailOptions = { ...options, after: page.cursor }
+    const tail = log.result(tailOptions)
+    expect([...page.entries, ...tail.entries]).toEqual(remaining.entries)
+    for (let n = 4; n <= 100; n++) {
+      round(n)
+      const replay = log.result(options)
+      expect(replay).toEqual({ ...page, usage: log.usage })
+      expect(bytes(replay)).toBeLessThanOrEqual(options.maxBytes)
+      expect(log.result(tailOptions)).toEqual({ ...tail, usage: log.usage })
+    }
+    expect(page).toMatchObject({ entries: [{ entry: 3 }, { entry: 4 }], more: true, usage: { cycles: 3 } })
+    expect(tail).toMatchObject({ entries: [{ entry: 5 }, { entry: 6 }], more: false })
+    expect(log.usage.cycles).toBe(100)
+  })
+
   it('counts the entire UTF-8 page including cursor, metadata, delimiters and baseline', () => {
     const log = stream({ title: '开局🌙' })
     log.append(frame(1), [message('player', '第一条')])
@@ -261,8 +293,12 @@ describe('EnvironmentStream pagination', () => {
     expect(log.result({ limit: 500 })).toMatchObject({ entries: [], more: false })
     for (const limit of [0, 1.5, 501])
       expect(() => log.result({ limit })).toThrow(fault('INVALID_FIELD', { pointer: '/params/limit' }))
-    for (const maxBytes of [0, 1.5, Infinity])
+    expect(log.result({ maxBytes: DEFAULT_PAGE_MAX_BYTES })).toEqual(log.result())
+    expect(log.observe('alice', { maxBytes: DEFAULT_PAGE_MAX_BYTES })).toEqual(log.observe('alice'))
+    for (const maxBytes of [0, 1.5, Infinity, DEFAULT_PAGE_MAX_BYTES + 1]) {
+      expect(() => log.result({ maxBytes })).toThrow(fault('INVALID_FIELD', { pointer: '/params/maxBytes' }))
       expect(() => log.observe('alice', { maxBytes })).toThrow(fault('INVALID_FIELD', { pointer: '/params/maxBytes' }))
+    }
     const result = log.result().cursor
     const alice = log.observe('alice').cursor
     const invalid = fault('INVALID_CURSOR', { pointer: '/params/after' })

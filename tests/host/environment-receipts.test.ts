@@ -1,4 +1,5 @@
 import { assert, describe, expect, it, vi } from 'vitest'
+import { DebugFault } from '../../apps/host/src/simulation/debug/validate.ts'
 import {
   EnvironmentFault,
   type EnvironmentHandle,
@@ -103,7 +104,11 @@ describe('InstanceReceipts', () => {
 
   it('执行失败不回退预留版本，失败回执保留诊断且调用方改写不影响重试', async () => {
     const { receipts, current, reserve } = writer()
-    const failure = new EnvironmentFault('session', 'WRITE_FAILED', '/params', '写入失败', { committedThroughSeq: 7 })
+    const failure = new EnvironmentFault('session', 'WRITE_FAILED', '/params', '写入失败', {
+      committedThroughSeq: 7,
+      nextCreateSeq: 3,
+      releasedThrough: 5,
+    })
     const perform = vi.fn(async () => {
       throw failure
     })
@@ -113,13 +118,49 @@ describe('InstanceReceipts', () => {
     error.diagnostic.committedThroughSeq = 99
     failure.diagnostic.committedThroughSeq = 88
     await expect(retry()).rejects.toMatchObject({
-      diagnostic: { code: 'WRITE_FAILED', message: '写入失败', committedThroughSeq: 7 },
+      diagnostic: {
+        code: 'WRITE_FAILED',
+        message: '写入失败',
+        committedThroughSeq: 7,
+        nextCreateSeq: 3,
+        releasedThrough: 5,
+      },
     })
     expect(reserve).toHaveBeenCalledOnce()
     expect(perform).toHaveBeenCalledOnce()
     await expect(receipts.run(ack('old'), reserve, perform)).rejects.toMatchObject(stale)
     expect(current.revision).toBe(1)
     await expect(receipts.run(ack('new', 1), reserve, () => 2)).resolves.toBe(2)
+  })
+
+  it('复用调试操作的失败转为独立的环境回执，只保留环境协议诊断字段', async () => {
+    const { receipts, reserve } = writer()
+    const failure = new DebugFault('checkpoint', 'SNAPSHOT_BUSY', '/snapshot', '快照正在使用。', {
+      retryable: true,
+      committedThroughSeq: 0,
+      hint: '调试专用提示',
+    })
+    const perform = vi.fn(() => {
+      throw failure
+    })
+    const retry = () => receipts.run(ack('busy'), reserve, perform).catch((reason: unknown) => reason)
+    const diagnostic = {
+      layer: 'checkpoint',
+      code: 'SNAPSHOT_BUSY',
+      pointer: '/snapshot',
+      message: '快照正在使用。',
+      retryable: true,
+      committedThroughSeq: 0,
+    }
+    const first = await retry()
+    assert.instanceOf(first, EnvironmentFault)
+    expect(first.diagnostic).toStrictEqual(diagnostic)
+    first.diagnostic.retryable = false
+    failure.diagnostic.committedThroughSeq = 99
+    const replay = await retry()
+    assert.instanceOf(replay, EnvironmentFault)
+    expect(replay.diagnostic).toStrictEqual(diagnostic)
+    expect(perform).toHaveBeenCalledOnce()
   })
 
   it('销毁后不再回放或接收写入，已登记任务完成也不会重新开放', async () => {
@@ -150,6 +191,7 @@ function create(createSeq: number, requestId = 'create-' + createSeq): Environme
         sourceSchemaVersion: 'worldpack-source/v5',
         packHash: hash,
         exportDigest: hash,
+        engineDigest: hash,
         plugins: [],
       },
       start: {},
@@ -168,6 +210,20 @@ function created(instance: string) {
 type Created = ReturnType<typeof created>
 
 describe('CreateAdmission', () => {
+  it('重试开局时缺省、空协议和显式默认协议复用同一次开局', async () => {
+    const admission = new CreateAdmission<Created>()
+    const open = vi.fn(() => created('a'))
+    const request = create(1)
+    await admission.run(request, open)
+    request.params.protocols = {}
+    await expect(admission.run(request, open)).resolves.toEqual(created('a'))
+    request.params.protocols = { default: 'native_multi' }
+    await expect(admission.run(request, open)).resolves.toEqual(created('a'))
+    request.params.protocols = { characters: { 'character:other': 'legacy_single' } }
+    await expect(admission.run(request, open)).rejects.toMatchObject(fault('REQUEST_ID_CONFLICT', '/params/createSeq'))
+    expect(open).toHaveBeenCalledOnce()
+  })
+
   it('缺口不占号，补齐后同步连续登记、并发初始化，逆序完成时 drain 仍等待慢任务', async () => {
     const admission = new CreateAdmission<Created>(1)
     const gate = Promise.withResolvers<Created>()
@@ -209,6 +265,7 @@ describe('CreateAdmission', () => {
     const first = admission.run(create(1), open)
     const seqConflict = fault('REQUEST_ID_CONFLICT', '/params/createSeq')
     await expect(admission.run(create(2, 'create-1'), open)).rejects.toMatchObject(conflict)
+    await expect(admission.run(create(3, 'create-1'), open)).rejects.toMatchObject(conflict)
     await expect(admission.run(create(1, 'other'), open)).rejects.toMatchObject(seqConflict)
     gate.resolve(created('a'))
     const result = await first

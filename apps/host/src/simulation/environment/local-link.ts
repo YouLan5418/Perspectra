@@ -5,6 +5,7 @@ import {
   readFileSync,
   readdirSync,
   renameSync,
+  rmSync,
   rmdirSync,
   unlinkSync,
   writeFileSync,
@@ -174,12 +175,15 @@ export class EnvironmentLinks {
         startedAt: new Date().toISOString(),
       }
       const temporary = file + '.' + nonce() + '.tmp'
-      writeFileSync(temporary, JSON.stringify(link), { flag: 'wx', mode: 0o600 })
+      let written = false
       try {
+        writeFileSync(temporary, JSON.stringify(link), { flag: 'wx', mode: 0o600 })
+        written = true
         if (current) unlinkSync(file)
         renameSync(temporary, file)
       } catch (error) {
-        unlinkSync(temporary)
+        // A failed write may leave a partial file. An exclusive-open collision belongs to someone else.
+        if (written || (error as NodeJS.ErrnoException).code !== 'EEXIST') rmSync(temporary, { force: true })
         throw error
       }
       this.#links.set(service, link)
@@ -187,7 +191,7 @@ export class EnvironmentLinks {
     })
   }
   resolve(secret: unknown): string | undefined {
-    if (typeof secret !== 'string' || !secretPattern.test(secret)) return
+    if (this.#closed || typeof secret !== 'string' || !secretPattern.test(secret)) return
     for (const link of this.#links.values()) {
       if (timingSafeEqual(Buffer.from(link.secret), Buffer.from(secret))) return link.service
     }
@@ -204,7 +208,15 @@ export class EnvironmentLinks {
   }
   close() {
     this.#closed = true
-    for (const service of this.#links.keys()) this.revoke(service)
+    const errors: unknown[] = []
+    for (const service of this.#links.keys()) {
+      try {
+        this.revoke(service)
+      } catch (error) {
+        errors.push(error)
+      }
+    }
+    if (errors.length) throw new AggregateError(errors, '未能撤销全部本机环境连接。')
   }
 }
 

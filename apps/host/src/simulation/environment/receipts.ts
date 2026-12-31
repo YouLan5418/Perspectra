@@ -1,6 +1,9 @@
 import { hashWorldJson } from '@perspectra/sdk/contracts'
+import { DebugFault } from '../debug/validate.ts'
 import {
   EnvironmentFault,
+  normalizeProtocols,
+  type EnvironmentDiagnostic,
   type EnvironmentHandle,
   type EnvironmentOrigin,
   type EnvironmentRequest,
@@ -17,7 +20,11 @@ function conflict(pointer = '/requestId'): never {
   throw new EnvironmentFault('session', 'REQUEST_ID_CONFLICT', pointer, '请求编号或创建序号已用于其他操作。')
 }
 function digest(request: Write | Create) {
-  return hashWorldJson('perspectra/environment/request', request)
+  const canonical =
+    request.method === 'create'
+      ? { ...request, params: { ...request.params, protocols: normalizeProtocols(request.params.protocols) } }
+      : request
+  return hashWorldJson('perspectra/environment/request', canonical)
 }
 function notFound(): never {
   throw new EnvironmentFault('session', 'INSTANCE_NOT_FOUND', '/params/target', '找不到指定实例或其终止回执。')
@@ -28,8 +35,13 @@ async function copy<T>(result: Promise<T>): Promise<T> {
   try {
     return structuredClone(await result)
   } catch (error) {
-    if (error instanceof EnvironmentFault) {
-      const { layer, code, pointer, message, ...extra } = error.diagnostic
+    if (error instanceof EnvironmentFault || error instanceof DebugFault) {
+      // Debug diagnostics can also contain disclosures outside the environment protocol.
+      const diagnostic: EnvironmentDiagnostic = error.diagnostic
+      const { layer, code, pointer, message, retryable } = diagnostic
+      const extra: Partial<EnvironmentDiagnostic> = { retryable }
+      for (const field of ['committedThroughSeq', 'nextCreateSeq', 'releasedThrough'] as const)
+        if (diagnostic[field] !== undefined) extra[field] = diagnostic[field]
       throw new EnvironmentFault(layer, code, pointer, message, extra)
     }
     throw structuredClone(error)
@@ -142,13 +154,13 @@ export class CreateAdmission<T extends Created = EnvironmentResult<'create'>> {
       projectId,
       params: { createSeq },
     } = request
+    const seq = this.#byRequest.get(requestId)
+    if (seq !== undefined && seq !== createSeq) conflict()
     if (createSeq > this.#next)
       throw new EnvironmentFault('session', 'CREATE_SEQ_GAP', '/params/createSeq', '请先登记缺失的创建序号。', {
         nextCreateSeq: this.#next,
         retryable: true,
       })
-    const seq = this.#byRequest.get(requestId)
-    if (seq !== undefined && seq !== createSeq) conflict()
     if (createSeq < this.#next) {
       const prior = this.#recent.get(createSeq)
       if (!prior)

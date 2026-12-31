@@ -28,6 +28,8 @@ export const MAX_REQUEST_BYTES = 8 * 1024 * 1024
 export const DEFAULT_PAGE_MAX_BYTES = 4 * 1024 * 1024
 export const MAX_PAGE_LIMIT = 500
 export const MAX_RAW_ARGUMENTS_LENGTH = 1024 * 1024
+export const ENVIRONMENT_SNAPSHOT_FORMAT = 'perspectra/env-snapshot/v1'
+export const publicationIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
 export const environmentProtocols = [
   'native_multi',
   'batch_single',
@@ -97,16 +99,44 @@ export type EnvironmentUsage = {
 }
 
 export type EnvironmentPack = Omit<CasePack, 'plugins'> & {
-  plugins: Array<CasePack['plugins'][number] & { configDigest?: string }>
+  engineDigest: string
+  plugins: Array<CasePack['plugins'][number] & { configDigest: string }>
 }
-export type EnvironmentSnapshot = { id: string; publicationId: string; digest: string }
+export type EnvironmentSnapshotRef = {
+  id: string
+  publicationId: string
+  format: typeof ENVIRONMENT_SNAPSHOT_FORMAT
+  digest: string
+  prefixDigest: string
+  producerEngineDigest: string
+}
+export type EnvironmentSnapshotOrigin = {
+  sourceProjectId: string
+  sourceCreateSeq?: number
+  sourceRequestId: string
+}
+export type EnvironmentSnapshotInfo = {
+  snapshot: EnvironmentSnapshotRef
+  title: string
+  origin: EnvironmentSnapshotOrigin
+  savedAt: string
+  head: { headSeq: number; headHash: string; tick: number }
+  nextStepCount: number
+}
 export type EnvironmentOrigin = { projectId: string; createSeq: number; requestId: string }
 export type EnvironmentProtocols = { default?: ToolProtocolMode; characters?: Record<string, ToolProtocolMode> }
+export function normalizeProtocols({ default: mode = 'native_multi', characters }: EnvironmentProtocols = {}) {
+  return {
+    default: mode,
+    ...(characters && Object.keys(characters).length ? { characters: { ...characters } } : {}),
+  }
+}
+export type EnvironmentDeterminism = CaseDeterminism & { profile: 'recorded' }
 export type EnvironmentCreate = {
   createSeq: number
   pack: EnvironmentPack
-  start: CaseLegacyStart | { snapshot: EnvironmentSnapshot }
-  determinism: CaseDeterminism & { profile: 'recorded' }
+  start: CaseLegacyStart | { snapshot: EnvironmentSnapshotRef }
+  determinism: EnvironmentDeterminism
   title?: string
   mind?: 'reflect' | 'move-habits'
   protocols?: EnvironmentProtocols
@@ -152,10 +182,10 @@ type Params = {
   result: Read & EnvironmentPage
   diff: Read & EnvironmentPage & { afterFrame: number; throughFrame: number }
   ack: Write & { throughEntry: number }
-  'snapshot.save': Write & { id: string }
+  'snapshot.save': Write & { id: string; title?: string }
   'snapshot.list': EnvironmentPage
   fork: Write & { route: string }
-  'snapshot.drop': { snapshot: EnvironmentSnapshot }
+  'snapshot.drop': { snapshot: EnvironmentSnapshotRef }
 }
 export type EnvironmentMethod = keyof Params
 export type EnvironmentParams<M extends EnvironmentMethod> = Params[M]
@@ -292,10 +322,8 @@ type Results = {
   result: EnvironmentResultPage
   diff: PageInfo & { changes: readonly RunStateChange[]; events: readonly RunEvent[] }
   ack: WithStatus & { releasedThrough: number }
-  'snapshot.save': WithStatus & { snapshot: EnvironmentSnapshot }
-  'snapshot.list': PageInfo & {
-    snapshots: readonly { snapshot: EnvironmentSnapshot; origin: EnvironmentOrigin; title: string }[]
-  }
+  'snapshot.save': WithStatus & { snapshot: EnvironmentSnapshotRef }
+  'snapshot.list': PageInfo & { snapshots: readonly EnvironmentSnapshotInfo[] }
   fork: WithStatus & { sourceStatus: EnvironmentStatus }
   'snapshot.drop': { dropped: boolean }
 }

@@ -3,14 +3,20 @@ import { canonicalizeWorldJson, isJsonObject, type WorldJsonValue } from '@persp
 import { debugSchemas } from '@perspectra/sdk/debug'
 import { CaseTextError, decodeCaseText } from '../debug/case-text.ts'
 import {
+  DEFAULT_PAGE_MAX_BYTES,
+  ENVIRONMENT_SNAPSHOT_FORMAT,
   EnvironmentFault,
   environmentProtocols,
   MAX_PAGE_LIMIT,
   MAX_RAW_ARGUMENTS_LENGTH,
   MAX_REQUEST_BYTES,
+  normalizeProtocols,
+  publicationIdPattern,
   type EnvironmentMethod,
   type EnvironmentRequest,
+  type EnvironmentSnapshotRef,
 } from './protocol.ts'
+export { EnvironmentFault }
 
 const scenario = debugSchemas.scenario.$defs
 const service = debugSchemas.service.$defs
@@ -27,20 +33,36 @@ const target = { instance: text, generation: positive }
 const page = {
   after: { anyOf: [{ const: 0 }, text] },
   limit: { ...positive, maximum: MAX_PAGE_LIMIT },
-  maxBytes: positive,
+  maxBytes: { ...positive, maximum: DEFAULT_PAGE_MAX_BYTES },
 }
 function closed(properties: Record<string, object>, required = Object.keys(properties)) {
   return { type: 'object', properties, required, additionalProperties: false }
 }
-const snapshot = closed({ id, publicationId: id, digest: scenario.sha256 })
+const snapshot = closed({
+  id,
+  publicationId: { type: 'string', pattern: publicationIdPattern.source },
+  format: { const: ENVIRONMENT_SNAPSHOT_FORMAT },
+  digest: scenario.sha256,
+  prefixDigest: scenario.sha256,
+  producerEngineDigest: scenario.sha256,
+} satisfies Record<keyof EnvironmentSnapshotRef, object>)
+const protocols = closed(
+  { default: protocol, characters: { type: 'object', propertyNames: actorId, additionalProperties: protocol } },
+  [],
+)
 const plugin = scenario.pack.properties.plugins.items
 const pack = {
   ...scenario.pack,
+  required: [...scenario.pack.required, 'engineDigest'],
   properties: {
     ...scenario.pack.properties,
     plugins: {
       type: 'array',
-      items: { ...plugin, properties: { ...plugin.properties, configDigest: scenario.sha256 } },
+      items: {
+        ...plugin,
+        required: [...plugin.required, 'configDigest'],
+        properties: { ...plugin.properties, configDigest: scenario.sha256 },
+      },
     },
   },
 }
@@ -102,10 +124,7 @@ const params = {
       determinism,
       title: text,
       mind: service.initial.properties.mind,
-      protocols: closed(
-        { default: protocol, characters: { type: 'object', propertyNames: actorId, additionalProperties: protocol } },
-        [],
-      ),
+      protocols,
     },
     ['createSeq', 'pack', 'start', 'determinism'],
   ),
@@ -124,7 +143,7 @@ const params = {
     'throughFrame',
   ]),
   ack: closed({ expected, throughEntry: natural }),
-  'snapshot.save': closed({ expected, id }),
+  'snapshot.save': closed({ expected, id, title: text }, ['expected', 'id']),
   'snapshot.list': closed(page, []),
   fork: closed({ expected, route: id }),
   'snapshot.drop': closed({ snapshot }),
@@ -146,6 +165,25 @@ ajv.addFormat('date-time', (value: string) => {
   if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/u.test(value)) return false
   const date = new Date(value)
   return Number.isFinite(+date) && date.toISOString().slice(0, 19) === value.slice(0, 19)
+})
+// Store callers, including in-process forks, share the wire identity checks.
+export const isEnvironmentSnapshotRef = ajv.compile<EnvironmentSnapshotRef>(snapshot)
+export const isEnvironmentPage = ajv.compile(closed(page, []))
+export const isEnvironmentProtocols = ajv.compile(protocols)
+export const isSnapshotIdentity = ajv.compile({
+  $defs: definitions,
+  type: 'object',
+  properties: {
+    id,
+    title: text,
+    sourceProjectId: id,
+    sourceCreateSeq: positive,
+    sourceRequestId: service.requestId,
+    pack,
+    determinism,
+    protocols,
+  },
+  required: ['id', 'title', 'sourceProjectId', 'sourceRequestId', 'pack', 'determinism', 'protocols'],
 })
 function validator(method: EnvironmentMethod) {
   const cached = validators.get(method)
@@ -178,10 +216,25 @@ function checked(value: unknown): EnvironmentRequest {
     throw new EnvironmentFault('schema', 'UNKNOWN_METHOD', '/method', '未知的环境方法。')
   const validate = validator(value.method as EnvironmentMethod)
   if (!validate(value)) throw issue(validate.errors!)
+  if (value.method === 'create')
+    return { ...value, params: { ...value.params, protocols: normalizeProtocols(value.params.protocols) } }
   if (value.method === 'diff' && value.params.throughFrame < value.params.afterFrame)
     throw new EnvironmentFault('schema', 'INVALID_RANGE', '/params/throughFrame', '结束帧不能早于起始帧。')
   if (value.method === 'submit') {
     const p = value.params.proposal
+    if (
+      p.kind === 'stub' &&
+      p.reply.mode === 'model' &&
+      p.reply.protocol !== 'reflection' &&
+      p.reply.abstain === true &&
+      p.reply.toolCalls?.length
+    )
+      throw new EnvironmentFault(
+        'schema',
+        'INVALID_FIELD',
+        '/params/proposal/reply/toolCalls',
+        '放弃行动时不能同时提交工具调用。',
+      )
     if (p.kind === 'stub' && (p.pending.at.purpose === 'reflection') !== (p.reply.protocol === 'reflection'))
       throw new EnvironmentFault(
         'tool-protocol',
@@ -223,6 +276,10 @@ export function decodeEnvironmentRequest(raw: string | Uint8Array): EnvironmentR
   } catch (error) {
     if (error instanceof CaseTextError)
       throw new EnvironmentFault('schema', 'INVALID_JSON', error.pointer, error.message)
+    // JSON.parse keeps the last duplicate. Token traversal can encounter null
+    // while visiting an earlier object before it reaches the duplicate key.
+    if (error instanceof TypeError)
+      throw new EnvironmentFault('schema', 'INVALID_JSON', '', '请求中的 JSON 字段结构无效或含重复键。')
     // A single string near the wire limit can exhaust V8's regexp stack during tokenization.
     // Reject it without falling back to JSON.parse, which loses duplicate keys and number spellings.
     if (error instanceof RangeError)

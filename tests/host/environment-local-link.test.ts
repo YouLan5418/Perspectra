@@ -1,10 +1,20 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import fs, {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { createServer, type RequestListener } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   EnvironmentLinks,
   checkEnvironmentLine,
@@ -12,12 +22,18 @@ import {
 } from '../../apps/host/src/simulation/environment/local-link.ts'
 import { MAX_REQUEST_BYTES } from '../../apps/host/src/simulation/environment/protocol.ts'
 
+vi.mock('node:fs', async original => {
+  const fs = await original<typeof import('node:fs')>()
+  return { ...fs, writeFileSync: vi.fn(fs.writeFileSync), unlinkSync: vi.fn(fs.unlinkSync) }
+})
+
 let directory: string
 const dispose: Array<() => void> = []
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'perspectra-env-test-'))
 })
 afterEach(() => {
+  vi.resetAllMocks()
   for (const close of dispose.splice(0).reverse()) close()
   rmSync(directory, { recursive: true, force: true })
 })
@@ -47,6 +63,65 @@ const deadPid = 2147483647
 const marker = (pid: number) => pid + '-' + 'a'.repeat(32)
 
 describe('environment local registration', () => {
+  it('disables every credential before close I/O and collects errors without skipping later files', async () => {
+    const owner = new EnvironmentLinks(directory)
+    const first = await owner.publish(1234, 'first')
+    const second = await owner.publish(1234, 'second')
+    const last = await owner.publish(1234, 'last')
+    const secrets = [first, second, last].map(link => descriptor(link.file).secret)
+    const resolveAll = () => secrets.map(secret => owner.resolve(secret))
+    expect(resolveAll()).toEqual(['first', 'second', 'last'])
+    const failures = [new Error('first unlink failed'), new Error('second unlink failed')]
+    const duringClose: (string | undefined)[][] = []
+    vi.mocked(unlinkSync).mockImplementation(file => {
+      if (file === first.file || file === second.file) {
+        duringClose.push(resolveAll())
+        throw failures[file === first.file ? 0 : 1]
+      }
+      fs.unlinkSync(file)
+    })
+    try {
+      owner.close()
+      assert.fail('expected cleanup errors')
+    } catch (error) {
+      assert.instanceOf(error, AggregateError)
+      expect(error.errors).toEqual(failures)
+    }
+    const disabled = [undefined, undefined, undefined]
+    expect(duringClose).toEqual([disabled, disabled])
+    expect(resolveAll()).toEqual(disabled)
+    expect(readdirSync(directory).sort()).toEqual(['first.json', 'second.json'])
+    await expect(owner.publish(1234, 'new')).rejects.toThrow(/关闭/)
+    vi.mocked(unlinkSync).mockReset()
+    owner.close()
+    expect(readdirSync(directory)).toEqual([])
+  })
+
+  it('does not remove an existing file when exclusive temporary creation fails', async () => {
+    const owner = new EnvironmentLinks(directory)
+    vi.mocked(writeFileSync).mockImplementation((file, data, options) => {
+      if (String(file).endsWith('.tmp')) fs.writeFileSync(file, 'prior', options)
+      fs.writeFileSync(file, data, options)
+    })
+    await expect(owner.publish(1234, 'study')).rejects.toMatchObject({ code: 'EEXIST' })
+    const [file] = readdirSync(directory)
+    expect(file).toMatch(/\.tmp$/)
+    expect(readFileSync(join(directory, file!), 'utf8')).toBe('prior')
+  })
+
+  it.each([false, true])('preserves ENOSPC and cleans up temporary descriptors (partial write: %s)', async partial => {
+    const owner = new EnvironmentLinks(directory)
+    const error = Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+    vi.mocked(writeFileSync).mockImplementation((file, data, options) => {
+      if (!String(file).endsWith('.tmp')) return fs.writeFileSync(file, data, options)
+      if (partial) fs.writeFileSync(file, '{', options)
+      throw error
+    })
+    await expect(owner.publish(1234, 'study')).rejects.toBe(error)
+    expect(readdirSync(directory)).toEqual([])
+    owner.close()
+  })
+
   it('publishes a private descriptor, probes without credentials and never replaces a living PID', async () => {
     const owner = new EnvironmentLinks(directory)
     let probes = 0
