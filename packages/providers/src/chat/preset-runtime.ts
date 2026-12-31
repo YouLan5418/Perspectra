@@ -236,7 +236,9 @@ export async function presetOutput(
   }
   if (decision?.decision === 'perform' && decision.before !== undefined) {
     const before = object(decision.before)
-    if (!before || Object.keys(before).some(key => !['segments', 'scope', 'addresseeIds'].includes(key)))
+    // Leave malformed wire values intact for the decision schema and its format retry.
+    if (!before) return raw
+    if (Object.keys(before).some(key => !['segments', 'scope', 'addresseeIds'].includes(key)))
       throw new TypeError('行动前表达包含不支持的字段。')
     const revised = object(
       await presetOutput({ decision: 'publish', ...before }, preset, signal, expression, maximumCharacters),

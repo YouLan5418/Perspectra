@@ -1,6 +1,7 @@
-import { Ajv } from 'ajv'
+import { Ajv, type ValidateFunction } from 'ajv'
 import { isJsonObject, type WorldJsonObject, type WorldJsonValue } from '@perspectra/sdk/contracts'
-import type { CasePort, CaseStep, RunCandidate } from '@perspectra/sdk/debug'
+import type { CasePort, CaseStep, CaseWritableInput, RunCandidate } from '@perspectra/sdk/debug'
+import { boardCommand, type BoardOperation } from '../../runtime/notice-commission.ts'
 import { projectPlayerView } from '../../runtime/frontend-adapter.ts'
 import type { HostState, HostAction } from '../../runtime/http-server.ts'
 import type { LensStep } from '../simulation.ts'
@@ -21,9 +22,9 @@ export function stableAssignment(values: WorldJsonObject) {
 }
 
 /** Present the same options as the real player, keeping dispatch keys private. */
-function offered(state: HostState, opened: Opened) {
+function offered(state: HostState, opened: Opened, actions = projectPlayerView(state).actions) {
   const rows: Offer[] = []
-  for (const option of projectPlayerView(state).actions) {
+  for (const option of actions) {
     const { label, action } = option
     const p = action.parameters
     const ref = object(p.definitionRef)
@@ -107,8 +108,17 @@ export function options(state: HostState, opened: Opened): RunCandidate[] {
     argumentSchema,
   }))
 }
+// The frontend projects fresh schema objects on every read. Bound the cache
+// even for a pack whose choices change on every turn.
+const validators = new Map<string, ValidateFunction>()
 export function inputError(schema: WorldJsonObject, values: WorldJsonValue, pointer: string) {
-  const check = new Ajv({ strict: false, ownProperties: true, validateFormats: false }).compile(schema)
+  const key = JSON.stringify(schema)
+  let check = validators.get(key)
+  if (!check) {
+    check = new Ajv({ strict: false, ownProperties: true, validateFormats: false }).compile(structuredClone(schema))
+    if (validators.size >= 64) validators.delete(validators.keys().next().value!)
+    validators.set(key, check)
+  }
   if (check(values)) return
   const error = check.errors![0]!
   const extra = error.params.missingProperty ?? error.params.additionalProperty
@@ -119,6 +129,16 @@ export function inputError(schema: WorldJsonObject, values: WorldJsonValue, poin
   return new DebugFault('proposal', 'ARGUMENTS_INVALID', path, '参数不符合本次菜单的约束 · ' + error.message)
 }
 export function resolveInput(step: CaseStep, state: HostState, opened: Opened, pointer: string): LensStep {
+  return resolvePlayer(step, state, opened, pointer, negativeInput(step))
+}
+
+function resolvePlayer(
+  step: CaseWritableInput,
+  state: HostState,
+  opened: Opened,
+  pointer: string,
+  negative: boolean,
+): LensStep {
   if ('say' in step) {
     const text = step.say
     return {
@@ -140,7 +160,7 @@ export function resolveInput(step: CaseStep, state: HostState, opened: Opened, p
   if ('move' in step) return { kind: 'action', action: option.action }
   const args = ('activity' in step ? step.parameters : step.arguments) ?? {}
   const error = inputError(option.argumentSchema, args, pointer + ('activity' in step ? '/parameters' : '/arguments'))
-  if (error && (!negativeInput(step) || option.start)) throw error
+  if (error && (!negative || option.start)) throw error
   const { action } = option
   const fixed = object(action.parameters.arguments)
   for (const name of Object.keys(args)) {
@@ -153,4 +173,91 @@ export function resolveInput(step: CaseStep, state: HostState, opened: Opened, p
       ? { ...action.parameters, arguments: { ...fixed, ...args } }
       : action.parameters
   return { kind: 'action', action: { ...action, parameters } }
+}
+
+type BoardInput = { board: string; operation: BoardOperation }
+export type EnvironmentPlayerInput = CaseWritableInput | BoardInput
+type EnvironmentCandidate = Omit<RunCandidate, 'selector'> & { selector: RunCandidate['selector'] | BoardInput }
+
+function boardOffers(actions: ReturnType<typeof projectPlayerView>['actions']) {
+  return actions.flatMap(({ action, label }) => {
+    const board = boardCommand(action)
+    if (!board) return []
+    return [
+      {
+        selector: { board: board.occurrenceId, operation: board.operation },
+        label,
+        action,
+        actualTool: 'host:notice-board',
+        argumentSchema: emptySchema,
+      },
+    ]
+  })
+}
+
+export function environmentOptions(state: HostState, opened: Opened) {
+  const view = projectPlayerView(state)
+  const expression = view.expression!
+  const candidates: EnvironmentCandidate[] = [
+    ...offered(state, opened, view.actions),
+    ...boardOffers(view.actions),
+  ].map(({ selector, label, actualTool, argumentSchema }) => ({
+    selector,
+    label,
+    actualTool,
+    argumentSchema: structuredClone(argumentSchema),
+  }))
+  const canWait = state.canWait === true
+  return {
+    candidates,
+    canWait,
+    expression,
+    supportedInputs: {
+      say: expression.speech === 'free' || (expression.speech === 'choices' && expression.speechChoices.length > 0),
+      move: candidates.some(c => 'move' in c.selector),
+      interact: candidates.some(c => 'interact' in c.selector),
+      activity: candidates.some(c => 'activity' in c.selector),
+      board: candidates.some(c => 'board' in c.selector),
+      wait: canWait,
+      narration: false,
+      directedSpeech: false,
+      composite: false,
+    },
+  }
+}
+
+export function resolveEnvironmentInput(
+  input: EnvironmentPlayerInput,
+  state: HostState,
+  opened: Opened,
+  pointer = '/params/proposal/input',
+): LensStep {
+  if ('board' in input) {
+    const offers = boardOffers(projectPlayerView(state).actions)
+    const matches = offers.filter(
+      ({ selector }) => selector.board === input.board && selector.operation === input.operation,
+    )
+    if (matches.length !== 1 || Object.keys(input).length !== 2)
+      throw new DebugFault('selection', 'NO_CANDIDATE', pointer, '请使用本次菜单提供的告示操作。')
+    return { kind: 'action', action: matches[0]!.action }
+  }
+  // Do not silently drop a narration or action attached to a speech or wait request.
+  const fields =
+    'interact' in input
+      ? ['interact', 'target', 'select', 'arguments']
+      : 'activity' in input
+        ? ['activity', 'operation', 'parameters']
+        : 'say' in input
+          ? ['say']
+          : 'move' in input
+            ? ['move']
+            : ['wait']
+  if (Object.keys(input).some(name => !fields.includes(name)))
+    throw new DebugFault('selection', 'NO_CANDIDATE', pointer, '请只提交一项当前菜单支持的玩家输入。')
+  if ('say' in input) {
+    const { speech, speechChoices } = projectPlayerView(state).expression!
+    if (!input.say.trim() || speech === 'none' || (speech === 'choices' && !speechChoices.includes(input.say)))
+      throw new DebugFault('selection', 'NO_CANDIDATE', pointer + '/say', '当前表达不在创作者许可内。')
+  }
+  return resolvePlayer(input, state, opened, pointer, false)
 }

@@ -233,7 +233,7 @@ export function decisionMenu(
   }
   return {
     request,
-    resolve(reply: CaseReply, negative: boolean, pointer: string): ScriptedReply['calls'] {
+    resolve(reply: CaseReply, negative: boolean, pointer: string): NonNullable<ScriptedReply['calls']> {
       if (reply.protocol !== protocol)
         throw new DebugFault(
           'tool-protocol',

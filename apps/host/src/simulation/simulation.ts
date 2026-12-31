@@ -27,7 +27,7 @@ import type { ActivityRequest } from '@perspectra/sdk/contracts'
 import type { AutoStartEvaluation } from '@perspectra/sdk/contracts'
 import { StatusState, committedStatusTruth } from '../gameplay/status-state.ts'
 import { assembleRoleplay, withScheduleTime, type WorldComposition } from '../official-bundle.ts'
-import { WorldHostRuntime } from '../runtime/world-runtime.ts'
+import { WorldHostRuntime, type ExperimentSource, type WorldHostOptions } from '../runtime/world-runtime.ts'
 import { loadPackContent } from '../runtime/pack-content.ts'
 import { loadAuthoringGameplay } from '../authoring-installation.ts'
 import type { HostPlugins } from '../host-plugins.ts'
@@ -551,16 +551,26 @@ export class LensSimulation {
       dispatch: ScriptedPeer
       timeout(ms: number, lifetime: AbortSignal): AbortSignal
       restore?: (data: string) => Promise<void>
-      experiment: import('../runtime/world-runtime.ts').ExperimentSource
+      experiment: ExperimentSource
       modes: ReadonlyMap<string, ScriptedDispatch['protocol']>
+      defaultProtocol?: ScriptedDispatch['protocol']
+      tailBackup?: boolean
+      recordScriptedInputs?: boolean
+      tempDirectoryPrefix?: string
+      onCycleOpened?: WorldHostOptions['onCycleOpened']
+      onFormatFailure?: ExperimentSource['onFormatFailure']
+      /** Full model JSON goes directly to the Core reflection policy. */
+      reflection?: ExperimentSource['reflection']
     },
   ): Promise<LensSimulation> {
     const opened = performance.now()
     const source = resolve(packPath)
-    sweepStaleLensCopies()
+    const prefix = debug?.tempDirectoryPrefix ?? COPY_PREFIX
+    if (!/^[a-zA-Z0-9_-]+$/.test(prefix)) throw new TypeError('推演副本前缀无效。')
+    if (prefix === COPY_PREFIX) sweepStaleLensCopies()
     let root: string
     try {
-      root = mkdtempSync(join(tmpdir(), COPY_PREFIX))
+      root = mkdtempSync(join(tmpdir(), prefix))
     } catch (error) {
       throw new Error(`无法在系统临时目录 ${tmpdir()} 新建推演副本：${message(error)}${FILE_ACCESS_HINT}`, {
         cause: error,
@@ -584,15 +594,19 @@ export class LensSimulation {
       const generated = new Set(content?.activities.map(a => a.key))
       content?.close()
       rewriteCopy(copy, pack, start, generated)
-      const scripted = new ScriptedModel()
-      const prefixes = new WeakMap<AbortSignal, number>()
+      const scripted = new ScriptedModel(debug?.recordScriptedInputs)
+      const prefixes = new WeakMap<AbortSignal, { asOfWorldSeq: number; decisionId: string }>()
       let active: LensSimulation | undefined
       const peer: ScriptedPeer | undefined = debug
         ? async window => {
             const prefix = prefixes.get(window.activation)
-            if (prefix !== undefined) window = { ...window, asOfWorldSeq: prefix }
+            if (prefix !== undefined) window = { ...window, ...prefix }
             if (active) active.#asked.add(window.actorId)
-            scripted.inputs.push({ characterId: window.actorId, input: { messages: structuredClone(window.messages) } })
+            if (debug.recordScriptedInputs !== false)
+              scripted.inputs.push({
+                characterId: window.actorId,
+                input: { messages: structuredClone(window.messages) },
+              })
             const response = await debug.dispatch(window)
             return { ...response, receiptNow: () => debug.experiment.now() }
           }
@@ -608,11 +622,15 @@ export class LensSimulation {
       runtime = await WorldHostRuntime.create({
         ...(debug
           ? {
+              ...(debug.tailBackup === undefined ? {} : { tailBackup: debug.tailBackup }),
+              ...(debug.onCycleOpened && { onCycleOpened: debug.onCycleOpened }),
               experiment: {
                 ...debug.experiment,
+                ...(debug.reflection && { reflection: debug.reflection }),
+                ...(debug.onFormatFailure && { onFormatFailure: debug.onFormatFailure }),
                 opportunities,
-                preparedPrefix: (activation: AbortSignal, seq: number) => {
-                  prefixes.set(activation, seq)
+                preparedPrefix: (activation: AbortSignal, seq: number, decisionId: string) => {
+                  prefixes.set(activation, { asOfWorldSeq: seq, decisionId })
                 },
               },
             }
@@ -622,7 +640,10 @@ export class LensSimulation {
         dataDirectory: join(root, 'data'),
         models: debug
           ? {
-              default: { ...scripted.models.default, decision: { ...decision, toolProtocolMode: 'native_multi' } },
+              default: {
+                ...scripted.models.default,
+                decision: { ...decision, toolProtocolMode: debug.defaultProtocol ?? 'native_multi' },
+              },
               characters: Object.fromEntries(
                 [...debug.modes].map(([id, toolProtocolMode]) => [
                   id,

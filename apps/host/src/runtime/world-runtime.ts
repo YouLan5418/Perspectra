@@ -59,7 +59,7 @@ import {
 import type { RuntimeRoleModels } from '../model-connections.ts'
 import { readNoticeCatalog, registerNotice, type NoticeRegistration } from './notice-registration.ts'
 import { TailRoundRuntime } from './tail-runtime.ts'
-import { HostRound, type HostRoundKind } from './host-round.ts'
+import { HostRound, observeExperiment, type HostRoundKind } from './host-round.ts'
 import { tailEnvironmentIdentity } from './tail-environment-identity.ts'
 import { recoverAcceptedPlayerWork, restoreStoryMemory } from './world-recovery.ts'
 import { assertSettled, snapshotTail, TailSnapshotCache } from '../tail-storage.ts'
@@ -217,6 +217,7 @@ import type {
 
 /** Per-host only. Resource deadlines, leases and authentication keep their real clocks. */
 export interface ExperimentSource {
+  readonly onFormatFailure?: (event: import('./decision-format.ts').FormatFailure) => void
   readonly reflection?: (
     actorId: string,
     call: import('@perspectra/sdk').LlmCall,
@@ -228,7 +229,7 @@ export interface ExperimentSource {
   /** Identifiers only. The script's exception, inputs and stack remain private. */
   readonly pluginFailure?: (plugin: string, operation: string, actor?: string) => void
   readonly treeVisit?: (entry: import('../official-pack-metadata.ts').ActorVisit) => void
-  readonly preparedPrefix?: (activation: AbortSignal, headSeq: number) => void
+  readonly preparedPrefix?: (activation: AbortSignal, headSeq: number, decisionId: string) => void
   readonly opportunities?: ReadonlyMap<CharacterId, number>
   readonly activeNow?: () => number
   readonly resume?: {
@@ -246,6 +247,9 @@ export interface ExperimentSource {
 }
 
 export interface WorldHostOptions extends Omit<ModelOptions, 'models' | 'playSettings'> {
+  /** Isolated workspaces may omit the automatic regeneration copy. */
+  readonly tailBackup?: boolean
+  readonly onCycleOpened?: (kind: HostRoundKind) => void
   /** Opened as a regeneration candidate; told to plugins through WorldServices. */
   readonly candidate?: boolean
   readonly experiment?: ExperimentSource
@@ -608,9 +612,9 @@ export class WorldHostCore implements HostRuntime {
 
     // A player can preempt idle work. It drains its own activation without running settlement.
     const round = this.#beginWork('idle')
-    this.#lastExternalIdle = this.#options.experiment?.now() ?? Date.now()
-    this.#externalRoleCooldowns.set(wake.recipient, this.#lastExternalIdle + 10_000)
     try {
+      this.#lastExternalIdle = this.#options.experiment?.now() ?? Date.now()
+      this.#externalRoleCooldowns.set(wake.recipient, this.#lastExternalIdle + 10_000)
       await this.#application.yieldWriter(this.#address)
       await this.#runWakeDecisions(round, round.cycle.control, service, [wake])
     } finally {
@@ -868,7 +872,7 @@ export class WorldHostCore implements HostRuntime {
   #activationCycle: SchedulerResult | undefined
   #scheduler!: SchedulerInstance
   #schedulerContext!: PluginCallContext
-  #characterLoop!: import('@perspectra/sdk').CharacterLoopInstance
+  #characterLoop!: import('@perspectra/sdk').CharacterLoopInstance & { readonly directSubmissionSource?: 'actor_tree' }
   readonly #manifestVersion: number
   readonly #intentEnabled: boolean
   readonly #dataDirectory: string
@@ -911,7 +915,8 @@ export class WorldHostCore implements HostRuntime {
     if (this.#pluginFailures.has(characterId) && this.#pluginFailureCauses.get(characterId) === error) return
     this.#pluginFailureCauses.set(characterId, error)
     const sourceId = isPluginFault(error) ? error.pluginId : pluginId
-    if (isPluginFault(error)) this.#options.experiment?.pluginFailure?.(sourceId, error.operation, characterId)
+    if (isPluginFault(error))
+      observeExperiment(() => this.#options.experiment?.pluginFailure?.(sourceId, error.operation, characterId))
     const publicFailure = publicPluginFailure(error)
     console.error(`[插件 ${sourceId}] 角色决策失败${publicFailure === undefined ? '。' : `：${publicFailure}`}`)
     this.#pluginFailures.set(characterId, sourceId)
@@ -1061,6 +1066,7 @@ export class WorldHostCore implements HostRuntime {
     beforeModelCall?: () => void,
     checkPrepared?: () => void,
     authorizedView?: string,
+    onActivityScript?: () => void,
   ): Promise<unknown> {
     const characterId = String((request.context.character as WorldJsonObject).characterId)
     const location = (request.context.scene as WorldJsonObject | undefined)?.locationId
@@ -1102,10 +1108,15 @@ export class WorldHostCore implements HostRuntime {
       }
     checkPrepared?.()
     const parts: DecisionParts = {
+      onFormatFailure: this.#options.experiment?.onFormatFailure,
       llm: this.#llm,
       memory: this.#memory,
       presetsPrepare: this.#options.plugins.llm === undefined,
-      simulate: visible => (useActivitySimulation ? this.#gameplay.activity?.simulate(visible) : undefined),
+      simulate: visible => {
+        const simulated = useActivitySimulation ? this.#gameplay.activity?.simulate(visible) : undefined
+        if (simulated !== undefined) onActivityScript?.()
+        return simulated
+      },
       ...(checkPrepared ? { checkPrepared } : {}),
       ...(independent
         ? {
@@ -1896,6 +1907,7 @@ export class WorldHostCore implements HostRuntime {
       pacingEnabled: this.#pacingEnabled,
       hasWakeRules: kind === 'interaction' && this.#worldEvents?.hasWakeRules === true,
       executionBudget: this.#options.executionBudget,
+      onCycleOpened: this.#options.onCycleOpened,
       signal,
     })
     this.#round = round
@@ -1916,6 +1928,9 @@ export class WorldHostCore implements HostRuntime {
     return round
   }
   #occupyHost(): void {
+    // Without a durable candidate the host slot itself owns the settlement
+    // window. This also covers board actions and idle work during drain.
+    if (this.#options.tailBackup === false) this.setTailAnchored(false)
     this.#busy = true
     this.#phaseLabel = '正在提交操作'
     this.#workDone = new Promise<void>(done => {
@@ -2065,7 +2080,7 @@ export class WorldHostCore implements HostRuntime {
         const failure = result.failure
         this.#error = true
         if (typeof failure === 'object') {
-          this.#options.experiment?.pluginFailure?.(failure.pluginId, failure.operation)
+          observeExperiment(() => this.#options.experiment?.pluginFailure?.(failure.pluginId, failure.operation))
           console.error(`[插件 ${failure.pluginId}] ${failure.operation}：${failure.message}`)
           this.#notice = `插件 ${failure.pluginId} 的周期结算失败；已提交事实保留，未提交结算已停止。`
         }
@@ -2095,6 +2110,7 @@ export class WorldHostCore implements HostRuntime {
     }
   }
   #releaseHost(): void {
+    if (this.#options.tailBackup === false) this.setTailAnchored(true)
     // Board and observation writes take the host slot without a Core execution request.
     this.#round?.cycle.request.close()
     this.#round = undefined
@@ -3134,7 +3150,10 @@ export class WorldHostCore implements HostRuntime {
         loop: this.#characterLoop,
         onReceipts: completeTurnTools,
         ...(this.#options.experiment?.preparedPrefix
-          ? { onPreparedPrefix: this.#options.experiment.preparedPrefix }
+          ? {
+              onPreparedPrefix: (signal, seq, id) =>
+                observeExperiment(() => this.#options.experiment?.preparedPrefix?.(signal, seq, id)),
+            }
           : {}),
         queries: mergedQueries,
         ...(this.#options.maxReadSteps === undefined ? {} : { maxReadSteps: this.#options.maxReadSteps }),
@@ -3152,8 +3171,7 @@ export class WorldHostCore implements HostRuntime {
         publicationCharacters: this.#playSettings.publicationCharacters,
         activationTimeoutMs: this.#playSettings.activationTimeoutSeconds * 1000,
         rulebooks: base,
-        decide: (request, signal, reserveFormatRetry, beforeModelCall, checkPrepared, authorizedView) =>
-          this.#decide(round, request, signal, reserveFormatRetry, beforeModelCall, checkPrepared, authorizedView),
+        decide: (...args) => this.#decide(round, ...args),
         propagateDecisionError: error => !isPluginFault(error) && this.#callbackErrors.has(error),
         onTrace: (kind, characterId, decisionId, data) => {
           if (this.#inspector.enabled) this.#records.trace(kind, characterId, decisionId, data)
@@ -3578,8 +3596,16 @@ export class WorldHostCore implements HostRuntime {
       file => lockedPackAsset(this.#options.packPath, pack, file),
       generated?.gameplay ?? [],
     )
-    const provider = roleLoopProvider(this.#options.plugins.characterLoop!, trees, this.#options.experiment?.treeVisit)
-    this.#characterLoop = await openCharacterLoop(this.#openProvider, provider)
+    const visit = this.#options.experiment?.treeVisit
+    const provider = roleLoopProvider(
+      this.#options.plugins.characterLoop!,
+      trees,
+      visit ? entry => observeExperiment(() => visit(entry)) : undefined,
+    )
+    const loop = await openCharacterLoop(this.#openProvider, provider)
+    // roleLoopProvider admits trees only on the official loop. Its direct
+    // submit bypasses decide, unlike a model fallback on the same tree.
+    this.#characterLoop = trees?.characters.length ? { ...loop, directSubmissionSource: 'actor_tree' } : loop
     this.#modulesInForce.characterLoop = [{ id: provider.id, version: provider.version }]
   }
 

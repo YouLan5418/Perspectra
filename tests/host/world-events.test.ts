@@ -29,6 +29,7 @@ import {
   CharacterTurn,
   BranchOperationCoordinator,
   executeWorldRound,
+  withTestBoundaries,
   WorldExecutionEngine,
   WorldApplication,
 } from '@perspectra/core'
@@ -56,6 +57,9 @@ import { readStoryNodes, restoreStoryNode } from '../../apps/host/src/story-node
 import { readTailSelection } from '../../apps/host/src/tail-storage.ts'
 import { officialWorldEvents } from '@perspectra/plugins/world-events'
 import { FrontendActions, projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
+import { readCommitted } from '../../apps/host/src/simulation/debug/journal.ts'
+import { LiveStep } from '../../apps/host/src/simulation/debug/live-step.ts'
+import { environmentOptions, resolveEnvironmentInput } from '../../apps/host/src/simulation/debug/player-menu.ts'
 
 const cleanup: (() => unknown)[] = []
 afterEach(async () => {
@@ -2874,6 +2878,82 @@ async function boardOptions(f: Fixture) {
     action => (action.action.parameters.definitionRef as WorldJsonObject | undefined)?.id === 'host:notice-board',
   )
 }
+
+it('executes environment board choices through LiveStep without opening cycles or duplicating transactions', async () => {
+  const onCycleOpened = vi.fn()
+  const create = WorldHostRuntime.create
+  const spy = vi
+    .spyOn(WorldHostRuntime, 'create')
+    .mockImplementationOnce(options => create({ ...options, tailBackup: false, onCycleOpened }))
+  const f = await boardFixture().finally(() => spy.mockRestore())
+  const { runtime } = f
+  installNoticeExperiment(runtime)
+  runtime.registerPendingNotice(signupRequest(f))
+  await runtime.submit(work)
+  await runtime.submit('/act move {"locationId":"location:back-room"}')
+  expect(onCycleOpened).toHaveBeenCalledWith('interaction')
+  onCycleOpened.mockClear()
+  const board = String(postings(f)[0]!.occurrenceId)
+  const opened = () => undefined
+  const store = new WorldStore(join(runtime.dataDirectory, 'world.sqlite'))
+  cleanup.push(() => store.close())
+  const head = () => {
+    const { tick, headSeq, eventHash } = store.head(runtime.address)
+    return { tick, headSeq, headHash: eventHash }
+  }
+  let cursor = head()
+  const frames: ReturnType<typeof readCommitted> = []
+  const trace = {
+    journal: { frames },
+    sync() {
+      const end = head()
+      const events = store.readEvents(runtime.address).slice(cursor.headSeq)
+      frames.push(...readCommitted(cursor, end, events, id => store.committedRound(runtime.address, id)))
+      cursor = end
+    },
+  }
+  for (const operation of ['read', 'enroll', 'withdraw'] as const) {
+    const state = await runtime.state()
+    const menu = environmentOptions(state, opened)
+    const choices = menu.candidates.filter(c => 'board' in c.selector)
+    expect(menu.supportedInputs.board).toBe(true)
+    expect(choices).toMatchObject([{ selector: { board, operation }, actualTool: 'host:notice-board' }])
+    if (operation === 'read') expect(JSON.stringify(menu)).not.toContain(postText)
+    const selector = choices[0]!.selector
+    const input = resolveEnvironmentInput(selector, state, opened)
+    expect(input).toEqual({ kind: 'action', action: boardAction(operation, board) })
+    if (input.kind !== 'action') throw new Error('Expected a board action')
+
+    // A repeated delivery of the same resolved Host action is idempotent.
+    // A new proposal must instead match the refreshed menu.
+    for (const repeat of [false, true]) {
+      const id = operation + (repeat ? '-repeat' : '')
+      const row = { ref: { branch: 'main', stepId: id }, step: { id, wait: true as const }, pointer: '' }
+      const meter = { require: vi.fn(), charge: vi.fn() }
+      const gate = new LiveStep(trace, meter, row, true, () => {}, { strictSingleFrame: false })
+      const start = frames.length
+      const result = gate.advance({ unit: 'round' })
+      await withTestBoundaries(gate, () => runtime.perform(input.action))
+      expect(gate.capture()).toBe(0)
+      expect(gate.error).toBeUndefined()
+      gate.finish(frames.length === start ? 'no-frame' : 'drained')
+      await expect(result).resolves.toEqual({
+        stopped: repeat ? 'no-frame' : 'drained',
+        goalReached: true,
+        exact: true,
+        diagnostics: [],
+      })
+      expect(meter.charge.mock.calls).toEqual(repeat ? [] : [['frames', 1]])
+      const events = operation === 'read' ? ['observation.upsert', 'world.tick-advanced'] : ['world.tick-advanced']
+      expect(frames.slice(start).map(tx => tx.events.map(e => e.eventType))).toEqual(repeat ? [] : [events])
+      expect(onCycleOpened).not.toHaveBeenCalled()
+    }
+    const next = await runtime.state()
+    expect(() => resolveEnvironmentInput(selector, next, opened)).toThrow(/请使用本次菜单提供的告示操作/u)
+  }
+  expect(environmentOptions(await runtime.state(), opened).supportedInputs.board).toBe(false)
+  expect(f.history(commissionSource).commits.map(row => row.a.operation)).toEqual(['enroll', 'withdraw'])
+})
 
 it.each(['before', 'after'] as const)(
   'reconciles a board receipt and its choices after a %s-commit interruption',

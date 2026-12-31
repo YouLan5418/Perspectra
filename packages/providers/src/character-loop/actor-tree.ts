@@ -173,10 +173,11 @@ export function withActorTrees(
   original: CharacterLoopInstance,
   config: ActorTrees,
   visit?: (entry: ActorVisit) => void,
-): CharacterLoopInstance {
+): CharacterLoopInstance & { readonly directSubmissionSource: 'actor_tree' } {
   const roles = new Map(config.characters.map(tree => [tree.characterId, tree]))
   return {
     ...original,
+    directSubmissionSource: 'actor_tree',
     async run(activation) {
       const characterId = activation.characterId
       const tree = roles.get(characterId)

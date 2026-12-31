@@ -7,6 +7,16 @@ import type { WorldAdapters } from './world-adapters.ts'
 
 export type HostRoundKind = 'interaction' | 'character' | 'maintenance' | 'idle'
 
+/** Read-only measurements must never delay or veto a cycle. Gates and clocks are not observers. */
+export function observeExperiment(notify: () => unknown): void {
+  try {
+    const result = notify()
+    if (result !== undefined) void Promise.resolve(result).catch(() => {})
+  } catch {
+    // A broken recorder has no effect on the operation it observes.
+  }
+}
+
 /** One admission owns one Core request. Only the Host keeps the last published result across admissions. */
 export class HostRound {
   readonly cycle: WorldExecutionCycle
@@ -36,6 +46,7 @@ export class HostRound {
       pacingEnabled: boolean
       hasWakeRules: boolean
       executionBudget: Partial<ExecutionCycleBudget> | undefined
+      onCycleOpened?: ((kind: HostRoundKind) => void) | undefined
       signal: AbortSignal | undefined
     },
   ) {
@@ -75,6 +86,7 @@ export class HostRound {
       request.close()
       throw error
     }
+    if (options.onCycleOpened) observeExperiment(() => options.onCycleOpened?.(kind))
   }
 
   get signal() {

@@ -1,8 +1,15 @@
 import Ajv, { type ErrorObject, type ValidateFunction } from 'ajv'
-import { completeTurnTools, objectValue, type ChatCall } from '@perspectra/providers/chat'
+import {
+  completeTurnTools,
+  objectValue,
+  pendingRawReply,
+  type ChatCall,
+  type ToolProtocolMode,
+} from '@perspectra/providers/chat'
 import { parseExpressionSegments } from '@perspectra/sdk/contracts'
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
 import { InvalidCharacterOutputError } from '@perspectra/core'
+import { observeExperiment } from './host-round.ts'
 
 // Ajv caches by object identity. Intern only the generated, strict decision
 // schema per model instance. Tool arguments and repair schemas stay call-local.
@@ -145,6 +152,13 @@ function proposalIssue(ajv: Ajv, call: ChatCall, schema: WorldJsonObject, raw: W
   }
 }
 
+export type FormatFailure = {
+  readonly activation: AbortSignal
+  readonly protocol: ToolProtocolMode
+  readonly attempt: number
+  readonly status: 'invalid_output'
+}
+
 /** Shared schema-only retry; ordinary turns reserve its call, activities retain their existing handling.
  * Execution and permissions are still validated by the turn. */
 export async function decideWithFormatRetry(
@@ -154,9 +168,24 @@ export async function decideWithFormatRetry(
   schema: WorldJsonObject = call.schema,
   reserveRetry?: () => boolean,
   model?: object,
+  onFormatFailure?: (event: FormatFailure) => void,
 ): Promise<WorldJsonValue> {
   const compiler = model && !call.toolProtocolMode ? undefined : new Ajv({ strict: false, allErrors: true })
   const validate = compiler ? compiler.compile(schema) : decisionValidator(model!, schema)
+  function invalid(attempt: number) {
+    const raw = pendingRawReply(signal)
+    if (onFormatFailure)
+      observeExperiment(() =>
+        onFormatFailure({
+          activation: signal,
+          protocol: call.toolProtocolMode ?? 'legacy_single',
+          attempt,
+          status: 'invalid_output',
+        }),
+      )
+    if (call.toolProtocolMode || raw) completeTurnTools(signal, [], false, true)
+    return raw
+  }
   if (call.toolProtocolMode) {
     for (let attempt = 0; ; attempt++) {
       signal.throwIfAborted()
@@ -173,7 +202,7 @@ export async function decideWithFormatRetry(
         }
         return value.decision !== undefined ? value : { abstain: value.abstain === true, ops: value.ops ?? [] }
       }
-      completeTurnTools(signal, [], false, true)
+      invalid(attempt + 1)
       if (call.turnToolPlan?.singleDecision || attempt || !reserveRetry?.())
         throw new InvalidCharacterOutputError('角色输出无效。' + issue)
       call = {
@@ -187,7 +216,8 @@ export async function decideWithFormatRetry(
   const first = await decide(call)
   signal.throwIfAborted()
   if (validate(first)) return first
-  if (reserveRetry !== undefined && !reserveRetry())
+  const raw = invalid(1)
+  if (reserveRetry !== undefined ? !reserveRetry() : raw)
     throw new InvalidCharacterOutputError('角色输出格式无效，剩余预算不足以修正；本次未执行操作。')
   const ajv = compiler ?? new Ajv({ strict: false, allErrors: true })
   if (!compiler) ajv.compile(schema)
@@ -293,6 +323,9 @@ export async function decideWithFormatRetry(
   }
   const second = await decide(revised)
   signal.throwIfAborted()
-  if (!validate(second)) throw new InvalidCharacterOutputError('角色输出格式修正后仍无效；本次未执行操作。')
+  if (!validate(second)) {
+    invalid(2)
+    throw new InvalidCharacterOutputError('角色输出格式修正后仍无效；本次未执行操作。')
+  }
   return second
 }

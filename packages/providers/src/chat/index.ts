@@ -3,6 +3,7 @@ export {
   turnToolDeclarations,
   withTurnDispatch,
   completeTurnTools,
+  pendingRawReply,
   toolProtocolMode,
   type ToolProtocolMode,
   type ToolFallbackTrial,

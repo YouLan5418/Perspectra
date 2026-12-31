@@ -1,13 +1,14 @@
 import type { AssistantMessage, ToolCall } from '@earendil-works/pi-ai'
-import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
+import { isJsonObject, type WorldJsonObject, type WorldJsonValue } from '@perspectra/sdk/contracts'
 import type { ChatCall } from '../chat/wire.ts'
 import { defaultSubmissionTool, nativeProposal, turnTranscript, type ToolProtocolMode } from '../chat/turn-proposal.ts'
-import { context, payloadOf, singleToolSchema } from '../chat/provider.ts'
+import { ChatTransportError, context, payloadOf, singleToolSchema } from '../chat/provider.ts'
 
 /** Only an isolated in-process Lens channel can supply this peer. An installed
  * transport cannot opt in by choosing a particular name. */
 export interface ScriptedDispatch {
   actorId: string
+  decisionId?: string
   asOfWorldSeq?: number
   activation: AbortSignal
   signal: AbortSignal
@@ -17,10 +18,14 @@ export interface ScriptedDispatch {
   messages: WorldJsonValue
   tools: readonly { name: string; description: string; schema: WorldJsonObject }[]
 }
-export type ScriptedReply = {
+type Calls = readonly { name: string; arguments: WorldJsonObject }[]
+type RawReply = {
+  content?: string
+  toolCalls?: readonly { id?: string; name: string; arguments?: WorldJsonObject; rawArguments?: string }[]
+}
+export type ScriptedReply = ({ calls: Calls; raw?: undefined } | { raw: RawReply; calls?: Calls }) & {
   /** Process-local metadata for the Host's isolated transport. Never accepted on the reply wire. */
   receiptNow?: () => number
-  calls: readonly { name: string; arguments: WorldJsonObject }[]
   settle: (
     receipts: readonly WorldJsonObject[],
     invalidated: boolean,
@@ -29,6 +34,19 @@ export type ScriptedReply = {
   ) => void
 }
 export type ScriptedPeer = (window: ScriptedDispatch) => Promise<ScriptedReply>
+
+function rawCall(call: NonNullable<RawReply['toolCalls']>[number], fallbackId: string): ToolCall {
+  const base = { type: 'toolCall' as const, name: call.name, id: call.id ?? fallbackId }
+  if (call.rawArguments === undefined) return { ...base, arguments: structuredClone(call.arguments ?? {}) }
+  try {
+    const args: unknown = JSON.parse(call.rawArguments)
+    if (isJsonObject(args)) return { ...base, arguments: args as WorldJsonObject }
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+  }
+  // Match toolArguments in the official transport, including non-object JSON.
+  return { ...base, arguments: {}, argumentsError: 'Invalid arguments\n\nReceived arguments:\n' + call.rawArguments }
+}
 
 function asMessage(content: AssistantMessage['content']): AssistantMessage {
   return {
@@ -96,14 +114,21 @@ export async function scriptedSend(
     messages: structuredClone(wire.messages) as unknown as WorldJsonValue,
   })
   signal.throwIfAborted()
-  const calls: ToolCall[] = response.calls.map(({ name, arguments: args }, i) => ({
-    type: 'toolCall',
-    name,
-    arguments: args,
-    id: 'lens_' + transcript.history.length + '_' + (i + 1),
-  }))
+  const id = (i: number) => 'lens_' + transcript.history.length + '_' + (i + 1)
+  const calls: ToolCall[] = response.raw
+    ? (response.raw.toolCalls ?? []).map((call, i) => rawCall(call, id(i)))
+    : response.calls.map(({ name, arguments: args }, i) => ({
+        type: 'toolCall',
+        name,
+        arguments: args,
+        id: id(i),
+      }))
   let answer: AssistantMessage
-  if (protocol === 'native_multi') {
+  if (response.raw) {
+    const content: AssistantMessage['content'] = []
+    if (response.raw.content !== undefined) content.push({ type: 'text', text: response.raw.content })
+    answer = asMessage([...content, ...calls])
+  } else if (protocol === 'native_multi') {
     answer = asMessage(calls.length ? calls : [{ type: 'text', text: 'abstain' }])
   } else {
     const first = calls[0]
@@ -125,7 +150,15 @@ export async function scriptedSend(
       { type: 'toolCall', name: defaultSubmissionTool, id: 'lens_batch_' + transcript.history.length, arguments: args },
     ])
   }
-  const result = payloadOf(answer, defaultSubmissionTool, prepared, false)
+  let result: WorldJsonValue
+  try {
+    result = payloadOf(answer, defaultSubmissionTool, prepared, false)
+  } catch (error) {
+    // The isolated peer already answered. An empty answer or malformed legacy
+    // envelope is an invalid payload, not a transport/plugin failure.
+    if (!response.raw || !(error instanceof ChatTransportError)) throw error
+    result = null
+  }
   transcript.append(
     answer,
     (rows, invalidated, formatError) =>
@@ -136,6 +169,7 @@ export async function scriptedSend(
         calls.map(c => c.id),
       ),
     response.receiptNow,
+    !!response.raw,
   )
   return result
 }

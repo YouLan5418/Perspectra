@@ -1,4 +1,4 @@
-import { testBoundaries } from './experiment-boundaries.ts'
+import { observeTest, testBoundaries } from './experiment-boundaries.ts'
 import type { LlmCall } from '@perspectra/sdk'
 import {
   WorldError,
@@ -296,13 +296,14 @@ export async function settleReflections(input: {
     const receiptId = 'context-receipt:' + receiptHash.slice(7)
     const contextSources = [...evidence, ...cognitionSources, ...sources]
     let rebased = false
+    const gate = testBoundaries()
+    let settlement: 'answered' | 'abstained' | 'rejected' | 'invalid_output' | 'stale' | 'interrupted' | 'failed' =
+      'failed'
+    let submitted = false
     const result = await control.activate(id, async signal => {
       const skipped = { status: 'abstained', controlledCommitted: false, publicationCommitted: false } as const
       let output: unknown
-      const limited = AbortSignal.any([
-        signal,
-        testBoundaries()?.timeout(25_000, signal) ?? AbortSignal.timeout(25_000),
-      ])
+      const limited = AbortSignal.any([signal, gate?.timeout(25_000, signal) ?? AbortSignal.timeout(25_000)])
       if (limited.aborted || !fresh()) return { ...skipped, calls: 0 }
       try {
         sent++
@@ -317,11 +318,19 @@ export async function settleReflections(input: {
           initialHead,
         )
       } catch {
+        if (limited.aborted) settlement = 'interrupted'
         return { ...skipped, calls: 1 }
       }
-      if (limited.aborted || !currentRuntime(prefix)) return { ...skipped, calls: 1 }
+      if (limited.aborted || !currentRuntime(prefix)) {
+        settlement = limited.aborted ? 'interrupted' : 'stale'
+        return { ...skipped, calls: 1 }
+      }
+      submitted = true
       const proposals = prepared.propose(output)
-      if (!proposals) return { ...skipped, calls: 1 }
+      if (!proposals) {
+        settlement = 'invalid_output'
+        return { ...skipped, calls: 1 }
+      }
       const source = {
         sourceKind: 'context_receipt',
         sourceId: receiptId,
@@ -347,7 +356,15 @@ export async function settleReflections(input: {
         if (ref.sourceId !== row.sourceId) return []
         return [{ ...proposal, actorId: id, sourceRefs: [ref] }]
       })
-      if (!operations.length && !habits.length) return { ...skipped, calls: 1 }
+      if (!operations.length && !habits.length) {
+        if (gate?.decisionSettled) {
+          const data = object(output)
+          settlement = [data?.updates, data?.habitProposals].some(items => Array.isArray(items) && items.length)
+            ? 'rejected'
+            : 'abstained'
+        }
+        return { ...skipped, calls: 1 }
+      }
       const owner = 'reflection:' + receiptHash.slice(7)
       try {
         const committed = await commitReflectionRound(
@@ -390,6 +407,18 @@ export async function settleReflections(input: {
             return {
               cognition: operations.length ? { actorId: id, ...provenance, operations } : undefined,
               habits: changes.map(change => ({ ...change, ...provenance })),
+              ...(gate?.operationCommitIntent && {
+                intent: {
+                  actorId: id,
+                  source: 'reflection' as const,
+                  opKind: 'reflection' as const,
+                  reflection: {
+                    operationIds: operations.map(op => op.operationId),
+                    recordIds: operations.map(op => op.recordId),
+                    habits: changes.map(({ habitId, version }) => ({ habitId, version })),
+                  },
+                },
+              }),
               authority: {
                 source: 'character-reflection',
                 contextReceipt: {
@@ -403,6 +432,7 @@ export async function settleReflections(input: {
             }
           },
         )
+        settlement = committed ? 'answered' : 'rejected'
         if (committed && currentRuntime())
           expectedHead = store.committedRound(address, brandId(owner, 'TransactionId'))!.headSeq
       } catch (error) {
@@ -413,13 +443,21 @@ export async function settleReflections(input: {
           !(error instanceof WorldError && error.envelope.errorCode === 'WRITER_LEASE_LOST')
         )
           throw error
+        settlement = limited.aborted ? 'interrupted' : 'stale'
       }
       return { ...skipped, calls: 1 }
     })
     // This point is outside both the activation slot and the writer lease.
     // A reflection proposal can be rejected by policy or committed in its
     // own world frame; receiving the model output is too early to observe it.
-    const observed = result.calls && testBoundaries()?.afterReflection?.(id)
+    if (result.calls && gate?.decisionSettled)
+      observeTest(gate.decisionSettled, {
+        actorId: id,
+        source: 'reflection',
+        status: settlement,
+        submitted,
+      })
+    const observed = result.calls && gate?.afterReflection?.(id)
     if (observed) await observed
     if (!result.calls || !fresh()) return expectedHead
     input.pending.delete(id)

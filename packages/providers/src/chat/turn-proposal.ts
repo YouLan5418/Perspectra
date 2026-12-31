@@ -155,6 +155,7 @@ export interface CommittedTurn {
 type ObservedReceipts = (results: readonly WorldJsonObject[], invalidated: boolean, formatError: boolean) => void
 type Transcript = {
   observe?: ObservedReceipts
+  scriptedRaw?: boolean
   receiptNow?: () => number
   owner: string
   messages: Message[]
@@ -255,6 +256,9 @@ export function reserveToolFallback(candidate: ToolProtocolMode, accept: () => v
   )
 }
 const turns = new WeakMap<AbortSignal, Transcript>()
+export function pendingRawReply(signal: AbortSignal) {
+  return turns.get(signal)?.scriptedRaw === true
+}
 export function completeTurnTools(
   signal: AbortSignal,
   receipts: readonly WorldJsonObject[],
@@ -276,10 +280,18 @@ export function completeTurnTools(
       ? [{ ...receipts[0]!, callId: turn.pending[0]!.id }]
       : receipts
   const observer = turn.observe
+  delete turn.scriptedRaw
   delete turn.observe
   const receiptNow = turn.receiptNow
   delete turn.receiptNow
-  observer?.(paired, invalidate, formatError)
+  if (observer) {
+    try {
+      const result: unknown = observer(paired, invalidate, formatError)
+      if (result !== undefined) void Promise.resolve(result).catch(() => {})
+    } catch {
+      // Receipt observation cannot interrupt transcript settlement or format repair.
+    }
+  }
   const covered = !invalidate && !formatError && coversReceipts(turn, paired)
   if (turn.outcome) {
     if (!invalidate && !formatError && !receipts.length && !turn.pending.length) turn.outcome.calls = []
@@ -359,8 +371,9 @@ export function turnTranscript(signal: AbortSignal, owner: string, call: ChatCal
     history: state.messages,
     check: activation?.check,
     activation: signal,
-    append(message: AssistantMessage, observe?: ObservedReceipts, receiptNow?: () => number) {
+    append(message: AssistantMessage, observe?: ObservedReceipts, receiptNow?: () => number, scriptedRaw = false) {
       signal.throwIfAborted()
+      if (scriptedRaw) state.scriptedRaw = true
       if (observe) state.observe = observe
       if (receiptNow) state.receiptNow = receiptNow
       if (outcome) state.outcome = outcome

@@ -1,4 +1,4 @@
-import { testBoundaries, testWrite } from './experiment-boundaries.ts'
+import { observeTest, testBoundaries, testWrite, type CommitIntent } from './experiment-boundaries.ts'
 import {
   brandId,
   deterministicId,
@@ -183,6 +183,7 @@ export function executeDeferredRound(
 export async function commitMindPolicy(
   input: ClockInput,
   decide: (snapshot: WorldRoundSnapshot) => MindPolicyChange | undefined,
+  intent?: Omit<CommitIntent, 'transactionId'>,
 ) {
   if (hasDueEffects(input)) await settleDueEffects(input)
   const { store, address, leases, signal } = input
@@ -195,6 +196,7 @@ export async function commitMindPolicy(
       return {
         events: [{ eventType: mindPolicyEvent, eventVersion: 1, data }],
         authority: { source: 'mind-policy', actorId: data.actorId, op: data.op },
+        intent,
       }
     },
     mindPolicyCommit,
@@ -209,6 +211,7 @@ export function commitReflectionRound(
         cognition: WorldJsonObject | undefined
         habits: readonly Extract<MindPolicyChange, { op: 'upsert_habit' }>[]
         authority: WorldJsonObject
+        intent?: Omit<CommitIntent, 'transactionId'>
       }
     | undefined,
 ) {
@@ -223,7 +226,7 @@ export function commitReflectionRound(
         const events: WorldEventDraft[] = []
         if (cognition) events.push({ eventType: 'character.reflect', eventVersion: 1, data: cognition })
         for (const data of habits) events.push({ eventType: mindPolicyEvent, eventVersion: 1, data })
-        return { events, authority }
+        return { events, authority, intent: result.intent }
       },
       mindPolicyCommit,
     )
@@ -338,7 +341,7 @@ async function writeWorldRound(
       events: clock?.due.length === 0 ? [] : store.readEventPrefix(address, head.headSeq),
       prior: clock ? undefined : store.readRoundAuthority(address, brandId(owner, 'TransactionId')),
     }
-    let effects: WorldRoundEffects | undefined
+    let effects: (WorldRoundEffects & { intent?: Omit<CommitIntent, 'transactionId'> | undefined }) | undefined
     if (typeof adjudicate === 'function') {
       effects = await store.withExternalActionFence(
         address,
@@ -388,7 +391,12 @@ async function writeWorldRound(
     validateWorldRoundEffects(snapshot, effects, input.actorId)
     const roundId = brandId(owner, 'InteractionRoundId')
     const transactionId = brandId(owner, 'TransactionId')
-    testBoundaries()?.beforeCommit()
+    const control = testBoundaries()
+    control?.beforeCommit()
+    // Clock settlement has its own fenced transaction. Only the installed
+    // private policy batch can carry a decision or reflection intent.
+    if (internal === mindPolicyCommit && control?.operationCommitIntent && effects.intent)
+      observeTest(control.operationCommitIntent, { ...effects.intent, transactionId })
     const commit = store.commitRound(
       {
         address,

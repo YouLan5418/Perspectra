@@ -3,6 +3,7 @@ import type { LlmTransportInstance, SeamProvider } from '@perspectra/sdk'
 
 /** In-process transport only: Default DecisionService and the official prompt/preset path remain in force. */
 export class ScriptedModel {
+  constructor(private readonly recordInputs = true) {}
   readonly inputs: { characterId: string; input: WorldJsonObject }[] = []
   decide: (characterId: string, input: WorldJsonObject) => WorldJsonObject = () => ({ decision: 'abstain' })
   // Host metadata only. The selected transport never opens an endpoint or reads credentials.
@@ -24,7 +25,7 @@ export class ScriptedModel {
         const content = call.messages.findLast(message => message.role === 'user')?.content
         if (!content) throw new TypeError('Lens requires the official JSON decision request')
         const input = JSON.parse(content) as WorldJsonObject
-        this.inputs.push({ characterId, input: structuredClone(input) })
+        if (this.recordInputs) this.inputs.push({ characterId, input: structuredClone(input) })
         return { value: this.decide(characterId, input) }
       },
     }),

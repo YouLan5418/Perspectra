@@ -1,10 +1,68 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
+export type DecisionOrigin = {
+  readonly actorId: string
+  readonly source: 'decision' | 'actor_tree' | 'activity_script' | 'reflection' | 'other'
+  readonly decisionId?: string
+}
+export type CommitIntent = DecisionOrigin & {
+  readonly transactionId: string
+  readonly opIndex?: number
+  readonly opKind: 'express' | 'world_action' | 'mind_op' | 'reflection'
+  readonly reflection?: {
+    readonly operationIds: readonly string[]
+    readonly recordIds: readonly string[]
+    readonly habits: readonly { readonly habitId: string; readonly version: number }[]
+  }
+}
+
+// Observers receive only detached metadata. Unlike the pausing gates below,
+// they have no vote on a write, and their return values are never awaited.
+export function observeTest<T>(observer: (event: T) => void, event: T) {
+  try {
+    const result: unknown = observer.call(testBoundaries(), event)
+    if (result !== undefined) void Promise.resolve(result).catch(() => {})
+  } catch {
+    // A broken recorder must not change the outcome of an operation.
+  }
+}
+
 /** Private Host instrumentation, installed only around an isolated test step.
  * No world object, store, callback or capability is supplied to a pack.
  * The scheduler has already chosen the writer. A test can delay it, never
  * choose a different proposal, change a fact or split a transaction. */
 export interface TestBoundaries {
+  decisionPrepared?(event: {
+    readonly actorId: string
+    readonly decisionId: string
+    readonly activation: AbortSignal
+  }): void
+  operationCommitIntent?(event: CommitIntent): void
+  operationOutcome?(
+    event: DecisionOrigin & {
+      readonly opIndex: number
+      readonly opKind: Exclude<CommitIntent['opKind'], 'reflection'> | 'query'
+      readonly callId?: string
+      readonly status: 'accepted' | 'rejected' | 'skipped'
+      readonly reason?: string
+    },
+  ): void
+  decisionSettled?(
+    event: DecisionOrigin & {
+      readonly status:
+        | 'answered'
+        | 'abstained'
+        | 'rejected'
+        | 'budget_exhausted'
+        | 'invalid_output'
+        | 'interrupted'
+        | 'stale'
+        | 'inactive'
+        | 'failed'
+      readonly submitted: boolean
+      readonly reason?: string
+    },
+  ): void
   beforeLease(): void | Promise<void>
   beforeCommit(): void
   released(): void | Promise<void>

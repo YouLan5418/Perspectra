@@ -611,18 +611,9 @@ export class WorldTestSession implements SessionEndpoint {
         const reply = gate.advance(request.params.to)
         if (!this.#active)
           this.#active = withTestBoundaries(gate, () => Promise.resolve().then(() => this.#run(run, gate)))
-        const stopped = await reply
+        const { stopped, diagnostics: stepDiagnostics } = await reply
         const diagnostics = journal.diagnostics.slice(diagnosis)
-        if (stopped === 'drained' && request.params.to.unit === 'decision') {
-          diagnostics.push({
-            layer: 'scheduler',
-            code: 'DECISION_NOT_REACHED',
-            message: '本回合已结束，未到达指定的角色决策点。没有补发请求。',
-            pointer: '/params/to',
-            retryable: false,
-            step: row.ref,
-          })
-        }
+        if (stopped === 'drained') diagnostics.push(...stepDiagnostics)
         return {
           status: this.status(),
           stopped,

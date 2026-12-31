@@ -16,7 +16,7 @@ import { CharacterPresetError } from '@perspectra/core'
 import type { CoreMemoryAdapter } from '@perspectra/memory-core'
 import { CORE_MEMORY_ID, isContextForwarder } from '../official-bundle.ts'
 import { withTurnDispatch, characterTurnCall, type ChatCall, type ToolFallbackTrial } from '@perspectra/providers/chat'
-import { decideWithFormatRetry } from './decision-format.ts'
+import { decideWithFormatRetry, type FormatFailure } from './decision-format.ts'
 import {
   callPluginAsync,
   callPluginForValue,
@@ -42,6 +42,7 @@ interface DecisionMemory extends MemoryInstance {
 }
 
 export interface DecisionParts {
+  readonly onFormatFailure?: ((event: FormatFailure) => void) | undefined
   readonly llm: LlmInstance
   readonly memory?: DecisionMemory | undefined
   /** Whether a failed prompt can only be a preset's fault, which is true of the official channel alone. */
@@ -152,6 +153,7 @@ export async function runDecision(
         ? (reserveFormatRetry ?? (() => false))
         : undefined,
       llm,
+      parts.onFormatFailure,
     )
   } catch (error) {
     if (error !== retryProtocol || !next) throw error

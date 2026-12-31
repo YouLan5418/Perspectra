@@ -1,4 +1,6 @@
 import { evaluateHabit, reflectionPolicy } from '@perspectra/providers/mind'
+import { officialCharacterLoop, withActorTrees } from '@perspectra/providers/character-loop'
+import { withTestBoundaries, type TestBoundaries, type CommitIntent } from './experiment-boundaries.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -143,6 +145,194 @@ async function fixture() {
     })
   return { ...input, input, habit, source, publish, run, availability, reflect, proposal, updates, path }
 }
+
+function observeOperations() {
+  const intents: CommitIntent[] = []
+  const outcomes: Parameters<NonNullable<TestBoundaries['operationOutcome']>>[0][] = []
+  const settled: Parameters<NonNullable<TestBoundaries['decisionSettled']>>[0][] = []
+  const prepared: Parameters<NonNullable<TestBoundaries['decisionPrepared']>>[0][] = []
+  const control: TestBoundaries = {
+    beforeLease() {},
+    beforeCommit() {},
+    released() {},
+    afterSubmit() {},
+    activeNow: () => performance.now(),
+    timeout: ms => AbortSignal.timeout(ms),
+    decisionPrepared(event) {
+      prepared.push(event)
+    },
+    operationCommitIntent(event) {
+      intents.push(event)
+      throw new Error('recorder unavailable')
+    },
+    operationOutcome(event) {
+      outcomes.push(event)
+    },
+    decisionSettled(event) {
+      settled.push(event)
+    },
+  }
+  return { control, intents, outcomes, settled, prepared }
+}
+
+it('attributes normalized before + perform writes individually and direct actor-tree submissions without a model id', async () => {
+  const { input, store, address, availability } = await fixture()
+  const recorder = observeOperations()
+  const options = {
+    ...input,
+    availability,
+    beforeActionExpression: true,
+    rulebooks: createCoreRulebookRegistry({ interactionPackages: [basicInteractionPackage] }),
+  }
+  const take = {
+    decision: 'perform',
+    actionType: 'interact',
+    parameters: {
+      targetRef: { kind: 'entity', id: 'entity:cup' },
+      bindingId: 'binding:entity:cup:base:take',
+      definitionRef: { id: 'base:take', version: 1 },
+      arguments: {},
+    },
+  }
+  const turn = new CharacterTurn({
+    ...options,
+    loop: officialCharacterLoop,
+    decide: async (request, signal) => {
+      expect(recorder.prepared.at(-1)).toEqual({ actorId, activation: signal, decisionId: request.decisionId })
+      return request.continuation
+        ? { decision: 'abstain' }
+        : { ...take, before: { segments: [{ type: 'speech', text: '我拿一下。' }] } }
+    },
+  })
+  const result = await withTestBoundaries(recorder.control, () => turn.run(actorId))
+  expect(result).toMatchObject({ controlledCommitted: true, publicationCommitted: true })
+  const decisionId = recorder.prepared[0]!.decisionId
+  expect(recorder.intents).toMatchObject([
+    { source: 'decision', decisionId, opIndex: 0, opKind: 'express' },
+    { source: 'decision', decisionId, opIndex: 1, opKind: 'world_action' },
+  ])
+  const commits = recorder.intents.map(
+    row => store.committedRound(address, brandId(row.transactionId, 'TransactionId'))!,
+  )
+  expect(commits[0]!.headSeq).toBeLessThan(commits[1]!.headSeq)
+  expect(recorder.settled.at(-1)).toMatchObject({ status: 'abstained', submitted: true })
+  const tree = new CharacterTurn({
+    ...options,
+    loop: withActorTrees(officialCharacterLoop, {
+      characters: [
+        {
+          characterId: actorId,
+          fallback: 'abstain',
+          branches: [{ action: { kind: 'move', locationId: 'location:next' } }],
+        },
+      ],
+    }),
+    decide: async () => {
+      throw new Error('unexpected model call')
+    },
+  })
+  const direct = await withTestBoundaries(recorder.control, () => tree.run(actorId))
+  expect(direct).toMatchObject({ calls: 0, controlledCommitted: true })
+  expect(recorder.intents.at(-1)).toMatchObject({ source: 'actor_tree', opIndex: 0 })
+  expect(recorder.intents.at(-1)).not.toHaveProperty('decisionId')
+})
+
+it('observes the final consumed reply when the official loop cannot afford to submit a repaired perform', async () => {
+  const { input, store, address, availability } = await fixture()
+  const recorder = observeOperations()
+  const before = store.head(address)
+  const turn = new CharacterTurn({
+    ...input,
+    availability,
+    loop: officialCharacterLoop,
+    rulebooks: createCoreRulebookRegistry({ interactionPackages: [basicInteractionPackage] }),
+    decide: async (_request, _signal, reserve) => {
+      expect(reserve!()).toBe(true)
+      return { decision: 'perform', actionType: 'move', parameters: { locationId: 'location:next' } }
+    },
+  })
+  const result = await withTestBoundaries(recorder.control, () => turn.run(actorId, { maxModelCalls: 2 }))
+  expect(result).toMatchObject({ status: 'budget_exhausted', calls: 2 })
+  expect(recorder.settled).toEqual([
+    {
+      actorId,
+      decisionId: recorder.prepared[0]!.decisionId,
+      source: 'decision',
+      status: 'budget_exhausted',
+      reason: 'budget_exhausted',
+      submitted: false,
+    },
+  ])
+  expect(recorder.intents).toEqual([])
+  expect(store.head(address)).toEqual(before)
+})
+
+it('separates an intervening clock transaction from a retirement and observes preflight without a write', async () => {
+  const { input, store, address, habit, run } = await fixture()
+  await upsertHabit(input, habit)
+  const recorder = observeOperations()
+  const op = { kind: 'mind_op', op: 'retire_habit', habitId: 'walk' }
+  const denied = await withTestBoundaries(recorder.control, () =>
+    run({ ops: [op, op, { kind: 'express', segments: [{ type: 'speech', text: '不应发表' }] }] }),
+  )
+  expect(denied.result.publicationCommitted).toBe(false)
+  expect(recorder.intents).toHaveLength(0)
+  expect(recorder.outcomes).toMatchObject([
+    { opIndex: 0, status: 'rejected', reason: 'conflicting_habit' },
+    { opIndex: 1, status: 'rejected', reason: 'conflicting_habit' },
+    { opIndex: 2, status: 'skipped', reason: 'conflicting_habit' },
+  ])
+  const before = store.head(address)
+  const result = await withTestBoundaries(recorder.control, () =>
+    run(retire, {
+      dispatched: () => registerDueEffect(input, { dueAt: 0, resolve: () => [] }),
+    }),
+  )
+  expect(result.result.mindOpsCommitted).toBe(1)
+  const rows = store.readEvents(address).slice(before.headSeq)
+  expect(rows.map(e => e.eventType)).toEqual(['world.tick-advanced', 'character.mind-policy', 'world.tick-advanced'])
+  expect(recorder.intents).toEqual([
+    {
+      actorId,
+      decisionId: recorder.prepared.at(-1)!.decisionId,
+      source: 'decision',
+      opIndex: 0,
+      opKind: 'mind_op',
+      transactionId: rows[1]!.transactionId,
+    },
+  ])
+  expect(rows[0]!.transactionId).not.toBe(recorder.intents[0]!.transactionId)
+})
+
+it('reports only installed reflection record ids and habit versions in their single transaction', async () => {
+  const { store, address, reflect, proposal, updates, source } = await fixture()
+  const recorder = observeOperations()
+  await withTestBoundaries(recorder.control, () =>
+    reflect(async () => ({
+      updates: [
+        ...updates,
+        { kind: 'character-goal', text: 'check rain', status: 'active', evidenceSeq: source.sourceSeq },
+      ],
+      habitProposals: [proposal, { ...proposal, habitId: 'bad', version: 7 }],
+    })),
+  )
+  expect(recorder.intents).toHaveLength(1)
+  const intent = recorder.intents[0]!
+  const events = store.committedRound(address, brandId(intent.transactionId, 'TransactionId'))!.events
+  expect(events.map(e => e.eventType)).toEqual(['character.reflect', 'character.mind-policy', 'world.tick-advanced'])
+  const operations = (events[0]!.data as WorldJsonObject).operations as WorldJsonObject[]
+  expect(operations).toHaveLength(2)
+  expect(intent).toMatchObject({
+    actorId,
+    source: 'reflection',
+    opKind: 'reflection',
+    reflection: {
+      operationIds: operations.map(op => op.operationId),
+      recordIds: operations.map(op => op.recordId),
+      habits: [{ habitId: 'walk', version: 1 }],
+    },
+  })
+})
 
 it('delivers the same authorized sentinel summaries in regular turns and frozen baselines', async () => {
   const { input, publish, run, source } = await fixture()

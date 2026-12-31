@@ -74,13 +74,15 @@ export class TailRoundRuntime {
   ) {
     this.#runtime = runtime
     this.#selection = selection
-    runtime.setTailAnchored(!!selection.tail)
+    runtime.setTailAnchored(options.tailBackup === false || !!selection.tail)
   }
   static async open(options: WorldHostOptions, factory: Factory): Promise<TailRoundRuntime> {
     const root = resolve(options.dataDirectory),
       release = ownStoryline(root)
     try {
       const previous = readTailSelection(root)
+      if (options.tailBackup === false && previous?.tail)
+        throw new TypeError('不能在已有末端候选的故事线上关闭备份。请使用隔离副本。')
       const selection = previous ?? { directory: '.', version: randomUUID(), tail: null }
       const runtime = await factory(
         {
@@ -89,7 +91,9 @@ export class TailRoundRuntime {
           logicalDirectory: root,
           worldVersion: selection.version,
         },
-        previous ? undefined : () => durableJson(join(root, 'current-world.json'), selection),
+        previous || options.tailBackup === false
+          ? undefined
+          : () => durableJson(join(root, 'current-world.json'), selection),
       )
       const owner = new TailRoundRuntime({ ...options, dataDirectory: root }, factory, runtime, selection, release)
       try {
@@ -223,6 +227,7 @@ export class TailRoundRuntime {
         () => this.#write({ ...this.#selection, tail: null }),
         onCommitted,
       )
+      if (this.options.tailBackup === false) await host.settleRound()
       this.#notice = ''
     } catch (error) {
       // A failed write can keep the old regeneration candidate only if its settled game head still matches.
@@ -429,6 +434,7 @@ export class TailRoundRuntime {
     }
   }
   #write(selection: TailSelection): void {
+    if (this.options.tailBackup === false) return
     this.#drainRetirement()
     durableJson(join(this.options.dataDirectory, 'current-world.json'), selection)
     // A candidate is already sealed before validation. Only a durable invalidation
@@ -580,9 +586,10 @@ export class TailRoundRuntime {
       const environment = this.#startingEnvironment
       // Old eligibility is invalidated durably BEFORE the next world operation.
       this.#write({ ...this.#selection, tail: null })
-      const snapshot = this.supportsHistoryRestore()
-        ? await this.#runtime.snapshotRound(join(this.options.dataDirectory, '.tail', 'bases', base))
-        : undefined
+      const snapshot =
+        this.options.tailBackup !== false && this.supportsHistoryRestore()
+          ? await this.#runtime.snapshotRound(join(this.options.dataDirectory, '.tail', 'bases', base))
+          : undefined
       unused = snapshot
       const before = snapshot ?? (await this.#runtime.settleRound())
       const committed: PlayerInputProgress = () => {
@@ -638,7 +645,7 @@ export class TailRoundRuntime {
       }
       return result
     } finally {
-      if (!this.#selection.tail) this.#runtime.setTailAnchored(false)
+      if (this.options.tailBackup !== false && !this.#selection.tail) this.#runtime.setTailAnchored(false)
       if (unused && !this.#closed && !this.#escaping && !this.#selection.tail) {
         const attempt = { ...unused, base }
         this.#deferRetirement(() => {

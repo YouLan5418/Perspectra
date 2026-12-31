@@ -7,14 +7,27 @@ import type {
   DebugStop,
   DebugSubmitInput,
   DebugAdvanceResult,
+  RunDiagnostic,
 } from '@perspectra/sdk/debug'
 import type { WindowRequest } from './decision-round.ts'
-import type { BudgetLedger } from './experiment.ts'
-import type { WorldTrace } from './timeline.ts'
 import { checkIntent, type RouteStep } from './routes.ts'
 import { DebugFault } from './validate.ts'
 
 type Reason = DebugAdvanceResult['stopped']
+export interface StepMeter {
+  require(unit: 'frames'): void
+  charge(unit: 'frames', count: number): RunDiagnostic | undefined | void
+}
+interface StepTrace {
+  readonly journal: { readonly frames: { readonly length: number } }
+  sync(ref: RouteStep['ref']): void
+}
+type Advance = {
+  stopped: Reason
+  goalReached: boolean
+  exact: boolean
+  diagnostics: RunDiagnostic[]
+}
 type Pause = 'boundary' | 'needs-input' | 'frozen'
 type Answer = { reply: CaseReply; negative: boolean }
 type Waiting = { input: WindowRequest; required: boolean; answer?: Answer }
@@ -42,8 +55,9 @@ export class LiveStep implements TestBoundaries {
   readonly #windows = new Map<string, Waiting>()
   readonly #timers = new Set<Timer>()
   readonly #cancel = new AbortController()
-  readonly #world: WorldTrace
-  readonly #ledger: BudgetLedger
+  readonly #world: StepTrace
+  readonly #ledger: StepMeter
+  readonly #strictSingleFrame: boolean
   readonly #row: RouteStep
   readonly #interactive: boolean
   readonly #notify: (paused: boolean) => void
@@ -52,21 +66,26 @@ export class LiveStep implements TestBoundaries {
   #goal: DebugStop = { unit: 'round' }
   #reason: Pause | undefined
   #pause: ReturnType<typeof signal<void>> | undefined
-  #client: ReturnType<typeof signal<Reason>> | undefined
+  #client: ReturnType<typeof signal<Advance>> | undefined
+  #goalReached = false
+  #frameStart = 0
+  #nonSteppable: RunDiagnostic | undefined
   #error: DebugFault | undefined
   #publishing = false
   #pausedAt = 0
   #pausedMs = 0
   constructor(
-    world: WorldTrace,
-    ledger: BudgetLedger,
+    world: StepTrace,
+    ledger: StepMeter,
     row: RouteStep,
     interactive: boolean,
     notify: (paused: boolean) => void,
+    options: { strictSingleFrame?: boolean } = {},
   ) {
     this.#world = world
     this.#charged = world.journal.frames.length
     this.#ledger = ledger
+    this.#strictSingleFrame = options.strictSingleFrame ?? true
     this.#row = row
     this.#interactive = interactive
     this.#notify = notify
@@ -113,7 +132,7 @@ export class LiveStep implements TestBoundaries {
       const reply = this.#client
       this.#client = undefined
       this.#notify(true)
-      reply.resolve(this.needsInput ? 'needs-input' : this.#reason)
+      reply.resolve(this.#result(this.needsInput ? 'needs-input' : this.#reason))
     })
   }
   #release() {
@@ -132,10 +151,30 @@ export class LiveStep implements TestBoundaries {
     this.#assert()
     if (this.#client) throw new DebugFault('session', 'BUSY', '/params/expected', '本次推进仍在执行。')
     this.#goal = to
-    const client = (this.#client = signal<Reason>())
-    if (this.needsInput) this.#publish()
-    else this.#release()
+    this.#goalReached = false
+    this.#nonSteppable = undefined
+    this.#frameStart = this.#charged
+    const client = (this.#client = signal<Advance>())
+    if (this.needsInput) {
+      this.#goalReached = this.pending.some(window => this.#matches(window.at, 'before'))
+      this.#publish()
+    } else this.#release()
     return client.promise
+  }
+  #result(stopped: Reason): Advance {
+    const sealed = stopped === 'drained' || stopped === 'no-frame'
+    const goalReached = this.#goalReached || (sealed && this.#goal.unit === 'round')
+    const diagnostics = this.#nonSteppable ? [this.#nonSteppable] : []
+    if (sealed && !goalReached && this.#goal.unit === 'decision')
+      diagnostics.push({
+        layer: 'scheduler',
+        code: 'DECISION_NOT_REACHED',
+        pointer: '/params/to',
+        retryable: false,
+        message: '本回合已结束，未到达指定的角色决策点。没有补发请求。',
+        step: this.#row.ref,
+      })
+    return { stopped, goalReached, exact: !this.#nonSteppable, diagnostics }
   }
   freeze() {
     this.#hold('frozen')
@@ -146,7 +185,7 @@ export class LiveStep implements TestBoundaries {
     this.#release()
   }
   finish(reason: Reason) {
-    this.#client?.resolve(reason)
+    this.#client?.resolve(this.#result(reason))
     this.#client = undefined
     this.#windows.clear()
     this.#cancel.abort()
@@ -174,13 +213,18 @@ export class LiveStep implements TestBoundaries {
     if (count > 0) {
       const over = this.#ledger.charge('frames', count)
       if (over) this.#error ??= new DebugFault('budget', over.code, over.pointer, over.message)
-      if (count > 1)
-        this.#error ??= new DebugFault(
+      const stepping = this.#goal.unit === 'frame'
+      if (stepping) this.#goalReached = true
+      if (this.#strictSingleFrame ? count > 1 : stepping && this.#charged - this.#frameStart > 1) {
+        const diagnostic = new DebugFault(
           'scheduler',
           'NON_STEPPABLE',
           '/params/to',
           '此段连续提交无法逐帧暂停，已列出全部提交。',
         )
+        if (this.#strictSingleFrame) this.#error ??= diagnostic
+        else this.#nonSteppable = diagnostic.diagnostic
+      }
     }
     return count
   }
@@ -208,13 +252,17 @@ export class LiveStep implements TestBoundaries {
   }
   answered(at: CasePoint) {
     // Called synchronously by the provider. The actual wait is outside submit.
-    if (!this.#error && this.#matches(at, 'after')) this.#hold('boundary')
+    if (!this.#error && this.#matches(at, 'after')) {
+      this.#goalReached = true
+      this.#hold('boundary')
+    }
   }
   async prepared(input: WindowRequest) {
     this.#assert()
     const { pending, signal: owner } = input
     const required = this.#interactive && !input.plan
     const match = this.#matches(pending.at, 'before')
+    if (match) this.#goalReached = true
     if (!required && !match && !this.#pause) return
     const item: Waiting = { input, required }
     this.#windows.set(pending.pointRef, item)
