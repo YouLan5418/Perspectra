@@ -1,4 +1,5 @@
 import { Context } from '@deepseek-ai/cordis'
+import { getEventListeners } from 'node:events'
 import { afterEach, expect, it, vi } from 'vitest'
 import { brandId } from '@perspectra/sdk/contracts'
 import { createWorldInstanceScope } from '@perspectra/core/runtime'
@@ -32,6 +33,67 @@ async function fixture(limits = {}) {
   const request = engine.beginRequest()
   return { engine, request, scope, settle }
 }
+
+it('bounds parent links to live requests and forwards the first cancellation reason to descendants', async () => {
+  const { scope, engine, request } = await fixture()
+  request.close()
+  const caller = new AbortController()
+  const any = vi.spyOn(AbortSignal, 'any')
+  try {
+    const activation = engine.beginRequest()
+    await activation.runCycle(async control => {
+      await control.activate(npc, async signal => {
+        expect(await scope.invoke(inner => inner, signal)).toBe(signal)
+        return abstain()
+      })
+    })
+    activation.close()
+    for (let i = 0; i < 1000; i++) {
+      const current = engine.beginRequest({ signal: caller.signal })
+      const nested = await scope.invoke(signal => scope.invoke(inner => inner, signal), current.signal)
+      expect(nested).toBe(current.signal)
+      current.close()
+      expect(nested.aborted).toBe(true)
+    }
+    expect(getEventListeners(scope.signal, 'abort')).toHaveLength(0)
+    expect(getEventListeners(caller.signal, 'abort')).toHaveLength(0)
+    expect(any.mock.calls.some(([signals]) => signals.includes(scope.signal))).toBe(false)
+  } finally {
+    any.mockRestore()
+  }
+  const active = engine.beginRequest({ signal: caller.signal })
+  const descendant = AbortSignal.any([active.signal, new AbortController().signal])
+  const reason = new Error('cancel request')
+  caller.abort(reason)
+  expect(getEventListeners(scope.signal, 'abort')).toHaveLength(0)
+  expect(descendant.reason).toBe(reason)
+  expect(engine.beginRequest({ signal: caller.signal }).signal.reason).toBe(reason)
+  const sibling = engine.beginRequest()
+  await scope.close()
+  expect(sibling.signal.reason).toBe(scope.signal.reason)
+  expect(active.signal.reason).toBe(reason)
+})
+
+it('does not transfer request ownership to another instance or lose cancellation at an activation', async () => {
+  const { scope, request } = await fixture()
+  const peer = await createWorldInstanceScope(new Context())
+  cleanups.push(() => peer.close())
+  const cycle = request.openCycle()
+  const entered = Promise.withResolvers<AbortSignal>()
+  const activation = cycle.control.activate(npc, async signal => {
+    const foreign = await peer.invoke(child => child, signal)
+    expect(foreign).not.toBe(signal)
+    await peer.close()
+    expect(foreign.reason).toBe(peer.signal.reason)
+    expect(signal.aborted).toBe(false)
+    entered.resolve(AbortSignal.any([signal, new AbortController().signal]))
+    return new Promise<never>(() => {})
+  })
+  const downstream = await entered.promise
+  await scope.context.fiber.dispose()
+  expect(downstream.reason).toBe(scope.signal.reason)
+  expect((await activation).status).toBe('interrupted')
+})
 
 it('atomically admits only the last available slot and keeps quota across cycle boundaries', async () => {
   const { request } = await fixture({ maxActivations: 1 })

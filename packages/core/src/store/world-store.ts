@@ -187,7 +187,12 @@ function assertManifestEvents(manifest: WorldJsonValue, events: readonly WorldEv
 }
 
 // Transient coordination is shared only by live handles to the same file in this runtime.
-const databases = new Map<string | DatabaseSync, { handles: number; branches: Map<string, object> }>()
+interface LiveDatabase {
+  handles: number
+  branches: Map<string, object>
+  previousRead?: { key: string; prefix: EventReadPrefix }
+}
+const databases = new Map<string | DatabaseSync, LiveDatabase>()
 export class SettlementClosedError extends Error {}
 const anchored = new WeakSet<object>()
 const withdrawals = new WeakMap<object, { headSeq: number; hash: string; index: ReturnType<typeof extendSources> }>()
@@ -215,7 +220,7 @@ export class WorldStore {
   private readonly path: string
   readonly #db: DatabaseSync
   readonly #eventCacheKey: string | DatabaseSync
-  #previousRead: { key: string; head: EventReadPrefix['head']; events: StoredWorldEvent[] } | undefined
+  readonly #database: LiveDatabase
   #audit: OperationalAuditLog | undefined
 
   constructor(
@@ -229,6 +234,7 @@ export class WorldStore {
       typeof source === 'string' ? openWorldDatabase(path) : new DatabaseSync(sqliteFilePath(path), { readOnly: true })
     this.#eventCacheKey = path === ':memory:' ? this.#db : realpathSync.native(path)
     const database = databases.get(this.#eventCacheKey) ?? { handles: 0, branches: new Map() }
+    this.#database = database
     database.handles++
     databases.set(this.#eventCacheKey, database)
   }
@@ -256,6 +262,10 @@ export class WorldStore {
     return this.#activeEpoch(worldAddressKey(address))
   }
 
+  get isInTransaction(): boolean {
+    return this.#db.isTransaction
+  }
+
   /** Capture this mount only. A retired Host cannot unlock its successor or a candidate copy. */
   settlementBoundary(address: WorldAddress) {
     const scope = this[branchScope](address)
@@ -267,14 +277,21 @@ export class WorldStore {
 
   revokedSources(address: WorldAddress, through = this.head(address).headSeq): ReadonlySet<number> {
     const head = this.head(address)
-    const scope = this[branchScope](address)
-    const cached = withdrawals.get(scope)
+    const scope = this.#db.isTransaction ? undefined : this[branchScope](address)
+    const cached = scope && withdrawals.get(scope)
     if (head.headSeq === through && cached?.hash === head.eventHash) return cached.index.revoked
-    // A live branch only appends. Historical cutoffs never replace its cache.
-    const prior = cached && cached.headSeq < through ? cached : undefined
+    // Restoring a longer history can replace grants even before the old head.
+    const prior =
+      cached && cached.headSeq < through && this.eventHashAt(address, cached.headSeq) === cached.hash
+        ? cached
+        : undefined
     const events = this.readEventsRange(address, prior?.headSeq ?? 0, through, sourceEvents)
     const index = extendSources(events, prior?.index)
-    if (head.headSeq === through) withdrawals.set(scope, { headSeq: through, hash: head.eventHash, index })
+    if (scope && head.headSeq === through && !this.#db.isTransaction) {
+      const current = this.head(address)
+      if (current.headSeq === through && current.eventHash === head.eventHash)
+        withdrawals.set(scope, { headSeq: through, hash: head.eventHash, index })
+    }
     return index.revoked
   }
 
@@ -292,7 +309,7 @@ export class WorldStore {
     if (!row) throw new Error('branch runtime inactive')
     this.#epochs.set(key, row.runtime_epoch as number)
     // Retire pending Phase 1A ordering slots and due proposals with their owner.
-    databases.get(this.#eventCacheKey)!.branches.delete(key)
+    this.#database.branches.delete(key)
   }
 
   retireRuntime() {
@@ -332,7 +349,7 @@ export class WorldStore {
 
   [branchScope](address: WorldAddress): object {
     if (!this.#db.isOpen) throw new Error('world store is closed')
-    const branches = databases.get(this.#eventCacheKey)!.branches
+    const branches = this.#database.branches
     const key = worldAddressKey(address)
     let scope = branches.get(key)
     if (!scope) branches.set(key, (scope = {}))
@@ -350,7 +367,7 @@ export class WorldStore {
     if (!Number.isSafeInteger(throughSeq) || throughSeq < 0) throw new RangeError('invalid logical time prefix')
     const ranges = this.#eventRangesByKey(worldAddressKey(address), 0, throughSeq)
     const latest = this.#db.prepare(
-      `SELECT ${jsonColumn(this.#db, 'data_json')} FROM events
+      `SELECT ${jsonColumn(this.#db, 'data_json')} FROM events ${this.#singleTypeIndex()}
        WHERE address_key = ? AND event_type = ? AND seq > ? AND seq <= ? ORDER BY seq DESC LIMIT 1`,
     )
     for (const range of ranges.reverse()) {
@@ -367,7 +384,7 @@ export class WorldStore {
     return 0
   }
 
-  /** Publish only the last successful immutable event prefix per open store. Projections stay operation-local. */
+  /** A short-lived writer may be the next reader. Publish one successful prefix per live database. */
   static async withEventReadCache<T>(operation: () => Promise<T>): Promise<T> {
     if (eventReadScope.getStore()?.active) return operation()
     const scope: EventReadScope = {
@@ -378,8 +395,20 @@ export class WorldStore {
     return eventReadScope.run(scope, async () => {
       try {
         const result = await operation()
-        for (const [store, { key, prefix }] of scope.pendingRows) {
-          if (store.#db.isOpen) store.#previousRead = { key, head: prefix.head, events: prefix.events }
+        for (const [store, { key, address, prefix }] of scope.pendingRows) {
+          if (!store.#db.isOpen || store.#db.isTransaction || !prefix.throughSeq) continue
+          const previous = store.#database.previousRead
+          if (previous?.key === key && previous.prefix.throughSeq >= prefix.throughSeq) {
+            const prior = previous.prefix
+            if (
+              prior.events === prefix.events ||
+              store.eventHashAt(address, prior.throughSeq) === prior.events.at(-1)?.eventHash
+            )
+              continue
+          }
+          // A suspended operation may finish after a restore or a newer reader.
+          if (store.eventHashAt(address, prefix.throughSeq) === prefix.events.at(-1)?.eventHash)
+            store.#database.previousRead = { key, prefix: { ...prefix } }
         }
         return result
       } finally {
@@ -1311,24 +1340,33 @@ export class WorldStore {
     if (!scope?.active || this.#db.isTransaction) return this.#readEventsByKey(key, afterSeq, asOfSeq, types)
     const head = this.head(address)
     const throughSeq = Math.max(0, Math.min(asOfSeq, head.headSeq))
-    let branches = scope.prefixes.get(this.#eventCacheKey)
-    if (!branches) scope.prefixes.set(this.#eventCacheKey, (branches = new Map()))
+    let branches = scope.prefixes.get(this.#database)
+    if (!branches) scope.prefixes.set(this.#database, (branches = new Map()))
     let prefix = branches.get(key)
-    const previous = this.#previousRead
-    if (!prefix && previous?.key === key) {
-      prefix = {
-        head: previous.head,
-        events: previous.events,
-        throughSeq: previous.events.length,
-      }
+    const previous = this.#database.previousRead
+    // Each operation owns its cursor. Only the frozen rows and their fold checkpoints are shared.
+    if (!prefix && previous?.key === key) prefix = { ...previous.prefix }
+    const discard = (stale: EventReadPrefix) => {
+      branches.delete(key)
+      for (const [reader, pending] of scope.pendingRows) if (pending.prefix === stale) scope.pendingRows.delete(reader)
+      if (
+        previous?.key === key &&
+        previous.prefix.events === stale.events &&
+        this.#database.previousRead?.prefix === previous.prefix
+      )
+        delete this.#database.previousRead
     }
     if (
       prefix &&
       (head.headSeq < prefix.head.headSeq ||
         (head.headSeq === prefix.head.headSeq &&
-          (head.eventHash !== prefix.head.eventHash || head.tick !== prefix.head.tick)))
+          (head.eventHash !== prefix.head.eventHash || head.tick !== prefix.head.tick)) ||
+        (head.headSeq > prefix.head.headSeq &&
+          throughSeq <= prefix.throughSeq &&
+          prefix.throughSeq > 0 &&
+          this.eventHashAt(address, prefix.throughSeq) !== prefix.events.at(-1)!.eventHash))
     ) {
-      branches.delete(key)
+      discard(prefix)
       prefix = undefined
     }
     // A narrow suffix on a cold connection must not materialize the whole history.
@@ -1342,8 +1380,7 @@ export class WorldStore {
       const added = this.#readEventsByKey(key, prefix.throughSeq, throughSeq)
       if (prefix.throughSeq && added[0]?.previousHash !== prefix.events.at(-1)?.eventHash) {
         // A different lineage has replaced this prefix. Discard all derived hash identities too.
-        branches.delete(key)
-        this.#previousRead = undefined
+        discard(prefix)
         return this.#readRange(address, afterSeq, asOfSeq, types, share)
       }
       let previousHash = prefix.events.at(-1)?.eventHash ?? 'genesis'
@@ -1363,7 +1400,9 @@ export class WorldStore {
     }
     prefix.head = head
     branches.set(key, prefix)
-    scope.pendingRows.set(this, { key, prefix })
+    // Keep publication independent of mutations to a caller-owned address across awaits.
+    if (scope.pendingRows.get(this)?.prefix !== prefix)
+      scope.pendingRows.set(this, { key, address: { ...address }, prefix })
     if (share && throughSeq === prefix.throughSeq && throughSeq > 0) return prefix.events
     if (!types) return prefix.events.slice(afterSeq, throughSeq)
     const rows: StoredWorldEvent[] = []
@@ -1383,7 +1422,7 @@ export class WorldStore {
   ): { prefix: EventReadPrefix; events: StoredWorldEvent[] } | undefined {
     const scope = eventReadScope.getStore()
     if (!scope?.active) return
-    const prefix = scope.prefixes.get(this.#eventCacheKey)?.get(worldAddressKey(address))
+    const prefix = scope.prefixes.get(this.#database)?.get(worldAddressKey(address))
     if (!prefix || prefix.throughSeq < at || !rows.length) return
     const exact: StoredWorldEvent[] = []
     for (const event of prefix.events) {
@@ -1976,10 +2015,13 @@ export class WorldStore {
 
   close(): void {
     eventReadScope.getStore()?.pendingRows.delete(this)
-    this.#previousRead = undefined
     this.#audit?.close()
     this.#db.close()
-    if (--databases.get(this.#eventCacheKey)!.handles === 0) databases.delete(this.#eventCacheKey)
+    if (--this.#database.handles === 0) {
+      this.#database.branches.clear()
+      delete this.#database.previousRead
+      databases.delete(this.#eventCacheKey)
+    }
   }
 
   #headRow(addressKey: string): HeadRow {

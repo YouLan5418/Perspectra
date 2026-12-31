@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { isProxy } from 'node:util/types'
 
 export type WorldJsonPrimitive = null | boolean | string | number
 export type WorldJsonValue = WorldJsonPrimitive | readonly WorldJsonValue[] | WorldJsonObject
@@ -30,6 +31,33 @@ function assertLegalUnicode(value: string): void {
   }
 }
 
+// Committed projections replace arrays but retain their unchanged records. Cache
+// only the canonical text of immutable data, never the order or membership of a list.
+const frozenRecords = new WeakMap<object, string>()
+
+function frozenData(value: unknown, seen: Set<object>): boolean {
+  if (typeof value !== 'object' || value === null) return true
+  if (isProxy(value) || !Object.isFrozen(value)) return false
+  const prototype = Object.getPrototypeOf(value)
+  const array = Array.isArray(value)
+  if (array ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null) return false
+  if (seen.has(value)) return true // serialize still rejects cycles before publication
+  seen.add(value)
+  if (array) {
+    for (let index = 0; index < value.length; index++) {
+      const property = Object.getOwnPropertyDescriptor(value, index)
+      if (!property?.enumerable || !('value' in property) || !frozenData(property.value, seen)) return false
+    }
+    return true
+  }
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key !== 'string') return false
+    const property = Object.getOwnPropertyDescriptor(value, key)!
+    if (!property.enumerable || !('value' in property) || !frozenData(property.value, seen)) return false
+  }
+  return true
+}
+
 function serialize(value: unknown, ancestors: Set<object>): string {
   if (value === null) return 'null'
   if (typeof value === 'boolean') return value ? 'true' : 'false'
@@ -51,9 +79,22 @@ function serialize(value: unknown, ancestors: Set<object>): string {
   try {
     if (Array.isArray(value)) {
       const entries: string[] = []
+      const frozen = !isProxy(value) && Object.getPrototypeOf(value) === Array.prototype && Object.isFrozen(value)
       for (let index = 0; index < value.length; index += 1) {
         if (!Object.hasOwn(value, index)) throw new TypeError('WorldJson arrays cannot contain holes')
-        entries.push(serialize(value[index], ancestors))
+        const row = value[index]
+        if (!frozen || row === null || typeof row !== 'object' || Array.isArray(row)) {
+          entries.push(serialize(row, ancestors))
+          continue
+        }
+        let text = frozenRecords.get(row)
+        if (text === undefined) {
+          // An array getter can replace itself and freeze its container during serialization.
+          const cacheable = frozenData(row, new Set())
+          text = serialize(row, ancestors)
+          if (cacheable) frozenRecords.set(row, text)
+        }
+        entries.push(text)
       }
       return `[${entries.join(',')}]`
     }

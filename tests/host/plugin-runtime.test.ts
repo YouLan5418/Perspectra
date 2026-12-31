@@ -3,6 +3,9 @@ import { guardedCommunication } from '../../apps/host/src/runtime/gameplay-servi
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createWorldInstanceScope } from '@perspectra/core/runtime'
+import { composeDecisions, CORE_MEMORY_ID } from '../../apps/host/src/official-bundle.ts'
+import { guardedDecision, guardedMemory } from '../../apps/host/src/runtime/character-decision.ts'
+import type { DecisionInstance, MemoryRequest } from '@perspectra/sdk'
 import {
   callPluginAsync,
   callPluginSync,
@@ -19,6 +22,28 @@ async function context() {
   scopes.push(scope)
   return createPluginCallContext(scope)
 }
+it('isolates memory and decision replacements that use official IDs and mutate both sides of the call', async () => {
+  const ctx = await context()
+  const [official] = composeDecisions([])
+  const retained = { nested: { text: 'returned' } }
+  const mutate = async <T extends MemoryRequest>(request: T) => {
+    Object.assign(request.context.character!, { name: 'mutated input' })
+    return { ...request, context: { ...request.context, evidence: retained } }
+  }
+  const instance: DecisionInstance = { context: mutate }
+  const replacement = { ...official!, open: async () => instance }
+  const decision = guardedDecision(instance, replacement, ctx, vi.fn())
+  const memory = guardedMemory({ project: mutate }, CORE_MEMORY_ID, ctx, vi.fn())
+  for (const project of [decision.context!, memory.project]) {
+    retained.nested.text = 'returned'
+    const request = { context: { character: { characterId: 'character:a', name: 'original' } } }
+    const projected: MemoryRequest = await project(request, ctx.scope.signal)
+    retained.nested.text = 'mutated after return'
+    expect(request.context.character.name).toBe('original')
+    expect(projected.context.evidence).toEqual({ nested: { text: 'returned' } })
+  }
+})
+
 it('keeps an observed plugin fault when the plugin aborts and fails in the same call', async () => {
   const log = vi.spyOn(console, 'error').mockImplementation(() => {})
   const ctx = await context(),

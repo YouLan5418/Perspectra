@@ -589,15 +589,22 @@ export class WorldApplication {
         this.#assertOpen()
         scope.assertActive()
         // Snapshot reads can run while an NPC is awaiting its model. They must not reclaim its writer lease.
-        const current = await this.#branch(address, false)
-        const record = requireRuntimeManifest(current.store.store, address)
-        return {
-          head: current.store.store.head(address),
-          manifest: record.manifest,
-          manifestHash: record.manifestHash,
-          events: current.store.store.readEventPrefix(address),
-          prior: undefined,
-        }
+        const { store } = (await this.#branch(address, false)).store
+        scope.assertActive()
+        return WorldStore.withEventReadCache(async () => {
+          const { manifest, manifestHash } = requireRuntimeManifest(store, address)
+          const head = store.head(address)
+          const events = store.readEventPrefix(address, head.headSeq)
+          if (events.length !== head.headSeq || (head.headSeq !== 0 && events.at(-1)?.eventHash !== head.eventHash))
+            throw new Error('Gameplay history does not match the captured branch head')
+          return {
+            head,
+            manifest,
+            manifestHash,
+            events,
+            prior: undefined,
+          }
+        })
       },
       execute: async (owner, actorId, adjudicate) => {
         this.#assertOpen()

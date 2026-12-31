@@ -1,4 +1,5 @@
 import { canonicalizeWorldJson, type WorldJsonValue } from '@perspectra/sdk/contracts'
+import { combineExecutionSignals } from '../runtime/instance-scope.ts'
 import type { SchedulerCycle, SchedulerResult, SchedulerRound, SchedulerInstance } from '@perspectra/sdk'
 import {
   hostCallback,
@@ -156,11 +157,14 @@ export function trackSchedulerTurns(round: SchedulerRound): { round: SchedulerRo
   return {
     round: {
       ...round,
-      signal: AbortSignal.any([round.signal, controller.signal]),
+      signal: combineExecutionSignals([round.signal, controller.signal]),
       turn: (id, options) => {
         if (!open) return handled(Promise.reject(new TypeError('this round has ended')))
         const turn = handled(
-          round.turn(id, { ...options, signal: AbortSignal.any([options.signal, round.signal, controller.signal]) }),
+          round.turn(id, {
+            ...options,
+            signal: combineExecutionSignals([options.signal, round.signal, controller.signal]),
+          }),
         )
         running.push(turn)
         return turn
@@ -188,7 +192,7 @@ export async function executeSchedulerRound(input: {
 }): Promise<SchedulerResult> {
   const { scheduler, pluginId, context, control } = input
   const { validateTurn, forReactions: _forReactions, ...capabilities } = input.round
-  const round = { ...capabilities, signal: AbortSignal.any([input.round.signal, control.signal]) }
+  const round = { ...capabilities, signal: combineExecutionSignals([input.round.signal, control.signal]) }
   let open = true
   const tracked = trackSchedulerTurns({
     ...guardSchedulerReads(round, context, () => open),
@@ -199,7 +203,7 @@ export async function executeSchedulerRound(input: {
         return control.activate(id, (activationSignal, onProgress) =>
           round.turn(id, {
             ...options,
-            signal: AbortSignal.any([operationSignal, activationSignal]),
+            signal: combineExecutionSignals([operationSignal, activationSignal]),
             onProgress,
             ...(onCommitted
               ? {

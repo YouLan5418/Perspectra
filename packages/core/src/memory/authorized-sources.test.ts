@@ -13,6 +13,7 @@ import {
   type WorldJsonObject,
 } from '@perspectra/sdk/contracts'
 import { WorldStore } from '@perspectra/core/store'
+import { CharacterViewBuilder } from '../store/character-view.ts'
 import { AuthorizedSourceStore } from './authorized-sources.ts'
 import { MEMORY_MIGRATIONS, MEMORY_APPLICATION_ID } from './memory-schema.ts'
 import { openMigratedDatabase } from '@perspectra/core/store'
@@ -175,6 +176,92 @@ async function fixture() {
 }
 
 describe('Cognitive Memory v2', () => {
+  const remove = (id: string): WorldEventDraft => ({
+    eventType: 'observation.remove',
+    eventVersion: 1,
+    data: { id: 'observation:' + id },
+  })
+
+  it('matches clean replay for a historical first read on a longer replacement chain', async () => {
+    const live = await fixture()
+    const replay = await fixture()
+    const at = address()
+    const snapshot = ({ world, memory }: typeof live, seq: number) => {
+      const events = world.readEventPrefix(at, seq)
+      const revoked = [...world.revokedSources(at, seq)]
+      const view = new CharacterViewBuilder(world).rebuildAt(at, alice, seq)
+      memory.synchronize(at, alice, seq, 'capture')
+      return { events, revoked, view, sources: memory.sources(at, alice, seq) }
+    }
+    try {
+      await commit(live.world, 'old', [remove('rain')])
+      const old = await WorldStore.withEventReadCache(async () => snapshot(live, 9))
+      expect(old.revoked).toEqual([4])
+      const db = new DatabaseSync(live.path.world)
+      try {
+        db.exec(`BEGIN IMMEDIATE;
+          DELETE FROM events WHERE seq > 8;
+          DELETE FROM round_commits WHERE head_seq > 8;
+          UPDATE heads SET head_seq = 8, tick = 1, event_hash = (SELECT event_hash FROM events WHERE seq = 8);
+          COMMIT`)
+      } finally {
+        db.close()
+      }
+      for (const { world } of [live, replay]) {
+        await commit(world, 'new', [remove('speech'), remove('bob'), remove('missing')])
+        expect(world.verifyBranchIntegrity(at).headSeq).toBe(11)
+      }
+      for (const seq of [9, 10, 11]) {
+        const expected = snapshot(replay, seq)
+        const actual = await WorldStore.withEventReadCache(async () => snapshot(live, seq))
+        expect(actual).toEqual(expected)
+        expect(actual.sources.map(row => row.sourceSeq)).toContain(4)
+        expect(actual.sources.map(row => row.sourceSeq)).not.toContain(5)
+      }
+    } finally {
+      for (const { memory, world } of [live, replay]) {
+        memory.close()
+        world.close()
+      }
+    }
+  })
+
+  it('never publishes transaction-local withdrawals or rows after rollback and a longer commit', async () => {
+    const { path, world, memory } = await fixture()
+    const at = address()
+    const committed = world.revokedSources(at)
+    const writer = new WorldStore(path.world, {
+      hit(point) {
+        if (point === 'store.after-event-insert') {
+          expect(writer.head(at).headSeq).toBe(8)
+          expect(writer.revokedSources(at)).not.toBe(committed)
+        }
+        if (point !== 'store.before-commit') return
+        expect(writer.readEventPrefix(at)).toHaveLength(9)
+        expect([...writer.revokedSources(at)]).toEqual([4])
+        expect(world.head(at).headSeq).toBe(8)
+        throw new Error('rollback')
+      },
+    })
+    try {
+      await WorldStore.withEventReadCache(async () => {
+        expect([...world.revokedSources(at)]).toEqual([])
+        await expect(commit(writer, 'uncommitted', [remove('rain')])).rejects.toThrow('rollback')
+        expect(world.revokedSources(at)).toBe(committed)
+        await commit(world, 'committed', [remove('speech'), remove('bob')])
+        expect([...writer.revokedSources(at)]).toEqual([5, 6])
+        expect(writer.readEventPrefix(at)[8]?.data).toEqual(remove('speech').data)
+      })
+      expect([...world.revokedSources(at)]).toEqual([5, 6])
+      memory.synchronize(at, alice, 10, 'after rollback')
+      expect(memory.sources(at, alice, 10).map(row => row.sourceSeq)).toEqual([4, 7, 8])
+    } finally {
+      writer.close()
+      memory.close()
+      world.close()
+    }
+  })
+
   it('keeps silent narration as attributed communication and only in the recipient memory', async () => {
     const path = paths()
     const world = new WorldStore(path.world)

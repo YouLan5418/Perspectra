@@ -245,6 +245,15 @@ export class ActivitiesRuntime {
     signal: AbortSignal,
     yieldWriter: () => Promise<void>,
   ): Promise<'changed' | 'waiting' | 'limit'> {
+    // A manual-only catalog has no work that can outlive this check.
+    signal.throwIfAborted()
+    this.signal.throwIfAborted()
+    if (
+      !this.hasNestedActivities &&
+      !this.hasAutomaticSteps &&
+      (afterSeq === undefined || !this.#selected()?.automaticEntries.length)
+    )
+      return 'waiting'
     signal = AbortSignal.any([signal, this.signal])
     let changed = false
     let steps = 0

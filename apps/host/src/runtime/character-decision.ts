@@ -10,13 +10,15 @@ import type {
   LlmTransportInstance,
   MemoryInstance,
   MemoryRequest,
+  SeamProvider,
 } from '@perspectra/sdk'
 import { CharacterPresetError } from '@perspectra/core'
 import type { CoreMemoryAdapter } from '@perspectra/memory-core'
-import { CORE_MEMORY_ID } from '../official-bundle.ts'
+import { CORE_MEMORY_ID, isContextForwarder } from '../official-bundle.ts'
 import { withTurnDispatch, characterTurnCall, type ChatCall, type ToolFallbackTrial } from '@perspectra/providers/chat'
 import { decideWithFormatRetry } from './decision-format.ts'
 import {
+  callPluginAsync,
   callPluginForValue,
   callPluginForValueAsync,
   hostCallback,
@@ -149,6 +151,7 @@ export async function runDecision(
       request.context.activity === undefined && simulated === undefined
         ? (reserveFormatRetry ?? (() => false))
         : undefined,
+      llm,
     )
   } catch (error) {
     if (error !== retryProtocol || !next) throw error
@@ -362,7 +365,7 @@ export function guardedMemory(
   }
 }
 
-function guard(context: PluginCallContext, id: string, report: ReportPluginFailure) {
+function guard(context: PluginCallContext, id: string, report: ReportPluginFailure, invoke = callPluginForValueAsync) {
   return async <T>(
     operation: string,
     actorId: string,
@@ -370,7 +373,7 @@ function guard(context: PluginCallContext, id: string, report: ReportPluginFailu
     work: (signal: AbortSignal) => T | PromiseLike<T>,
   ) => {
     try {
-      return await callPluginForValueAsync(context, id, operation, signal, work)
+      return await invoke(context, id, operation, signal, work)
     } catch (error) {
       if (isPluginFault(error)) report(id, actorId, error)
       throw error
@@ -481,11 +484,14 @@ export function guardedLlmTransport(
 /** A plugin's decision implementation, with its own failures named. A failure inside `next` is not the plugin's. */
 export function guardedDecision(
   instance: DecisionInstance,
-  id: string,
+  provider: SeamProvider<DecisionInstance>,
   context: PluginCallContext,
   report: ReportPluginFailure,
 ): DecisionInstance {
+  const { id } = provider
+  const forward = isContextForwarder(provider)
   const guarded = guard(context, id, report),
+    guardedContext = forward ? guard(context, id, report, callPluginAsync) : guarded,
     reportSync = <T>(operation: string, work: () => T): T => {
       try {
         return callPluginForValue(context, id, operation, work)
@@ -499,11 +505,11 @@ export function guardedDecision(
     ...(instance.context
       ? {
           context: <T extends MemoryRequest>(request: T, signal: AbortSignal) =>
-            guarded(
+            guardedContext(
               'context',
               String((request.context.character as WorldJsonObject).characterId),
               signal,
-              operationSignal => instance.context!(structuredClone(request), operationSignal),
+              operationSignal => instance.context!(forward ? request : structuredClone(request), operationSignal),
             ),
         }
       : {}),

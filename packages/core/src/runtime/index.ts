@@ -1,4 +1,5 @@
 export {
+  combineExecutionSignals,
   createWorldInstanceScope,
   type ProviderCleanupReport,
   type WorldInstanceScope,

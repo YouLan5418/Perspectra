@@ -87,6 +87,50 @@ it('adds to the context a character decides on, in load order', async () => {
   expect(contexts[0]).toMatchObject({ weather: '下雨', mood: '安静' })
 })
 
+it('detaches mutating third-party inputs and retained results on both sides of the official context steps', async () => {
+  const before = { value: 'before' }
+  const after = { value: 'after' }
+  const observed: string[] = []
+  const first = provider(
+    {
+      context: async request => {
+        before.value = 'before'
+        Object.assign(request.context, { before })
+        return request
+      },
+    },
+    'before',
+  )
+  const last = provider(
+    {
+      context: async request => {
+        before.value = 'retained-before'
+        observed.push(JSON.stringify(request.context.before))
+        Object.assign(request.context.before!, { value: 'updated-by-last' })
+        after.value = 'after'
+        Object.assign(request.context, { after })
+        return request
+      },
+      decide: async (request, next) => {
+        after.value = 'retained-after'
+        return next(request)
+      },
+    },
+    'after',
+  )
+  const { runtime, contexts } = await start([first, last], {
+    serialScheduling: true,
+    plugins: { decisionOrder: [first.id, ...officialContextOrder, last.id] },
+  })
+  await runtime.submit('你好')
+  expect(contexts.length).toBeGreaterThan(0)
+  expect(observed).toEqual(contexts.map(() => JSON.stringify({ value: 'before' })))
+  expect(before.value).toBe('retained-before')
+  expect(after.value).toBe('retained-after')
+  for (const context of contexts)
+    expect(context).toMatchObject({ before: { value: 'updated-by-last' }, after: { value: 'after' } })
+})
+
 it('wraps the decision and can decide again with a revised request', async () => {
   const { runtime, contexts } = await start(
     [

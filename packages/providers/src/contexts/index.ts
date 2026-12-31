@@ -10,21 +10,26 @@ const steps = [
 
 export const officialContextOrder: readonly string[] = steps.map(([id]) => id)
 
-/** These steps consume the same authorized projections a third-party replacement can use. */
-export const officialContextProviders: readonly SeamProvider<DecisionInstance>[] = steps.map(([id, source]) => ({
-  id,
-  version: '1.0.0',
-  open: async world => {
-    const sources = world.contextSources
-    if (!sources) throw new TypeError('decision context sources unavailable')
-    return {
-      context: (request, signal) => sources[source](request, signal),
-      ...(source === 'memory' && sources.memoryAfterSeq
-        ? { shortTermAfterSeq: sources.memoryAfterSeq.bind(sources) }
-        : {}),
-    }
-  },
-}))
+/** These steps only forward to Host projections. Keep the exact implementations immutable:
+ * the Host can share its own request with them, never with a replacement bearing the same ID. */
+export const officialContextProviders: readonly SeamProvider<DecisionInstance>[] = Object.freeze(
+  steps.map(([id, source]) =>
+    Object.freeze<SeamProvider<DecisionInstance>>({
+      id,
+      version: '1.0.0',
+      open: async world => {
+        const sources = world.contextSources
+        if (!sources) throw new TypeError('decision context sources unavailable')
+        return Object.freeze<DecisionInstance>({
+          context: (request, signal) => sources[source](request, signal),
+          ...(source === 'memory' && sources.memoryAfterSeq
+            ? { shortTermAfterSeq: sources.memoryAfterSeq.bind(sources) }
+            : {}),
+        })
+      },
+    }),
+  ),
+)
 
 /** Explicit order omits disabled official steps. Unpositioned third-party steps retain registration order. */
 export function composeDecisions(

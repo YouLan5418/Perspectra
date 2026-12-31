@@ -1,4 +1,6 @@
 import { createPluginCallContext, type PluginCallContext } from '@perspectra/core/runtime'
+import { addAbortListener } from 'node:events'
+import { combineExecutionSignals, registerRequestSignal } from '../runtime/instance-scope.ts'
 import { testBoundaries } from './experiment-boundaries.ts'
 import { executeSchedulerRound } from './scheduler-execution.ts'
 import type { ExecutionSchedulerRound } from './scheduler-round.ts'
@@ -239,11 +241,18 @@ export class WorldExecutionRequest {
   ) {
     this.#decisions = { remainingBudget: limits.maxActivations }
     this.#deadlineAt = this.#now() + limits.deadlineMs
-    this.signal = AbortSignal.any([
-      engine.options.scope.signal,
-      this.#controller.signal,
-      ...(signal === undefined ? [] : [signal]),
-    ])
+    this.signal = this.#controller.signal
+    // Descendant any() calls must depend on this request, not the entire instance.
+    for (const source of new Set([engine.options.scope.signal, signal])) {
+      if (!source) continue
+      if (source.aborted) {
+        this.#controller.abort(source.reason)
+        break
+      }
+      const link = addAbortListener(source, () => this.#controller.abort(source.reason))
+      addAbortListener(this.signal, () => link[Symbol.dispose]())
+    }
+    registerRequestSignal(engine.options.scope, this.signal)
     if (this.#testClock) {
       // Human think time is outside a test request's aggregate deadline.
       // Cancellation and normal production budgets remain live.
@@ -419,7 +428,7 @@ export class WorldExecutionCycle {
         }
         let entered = false
         const lifetime = this.#activationLifetime
-        const signal = AbortSignal.any([this.request.signal, lifetime.signal])
+        const signal = combineExecutionSignals([this.request.signal, lifetime.signal])
         const progress = (value: ActivationCommitProgress) => Object.assign(result, structuredClone(value))
         const operation = this.run(async () => {
           try {

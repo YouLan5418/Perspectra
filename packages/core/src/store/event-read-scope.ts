@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import type { DatabaseSync } from 'node:sqlite'
-import type { RulebookEvent, StoredWorldEvent } from '@perspectra/sdk/contracts'
+import type { RulebookEvent, StoredWorldEvent, WorldAddress } from '@perspectra/sdk/contracts'
 import type { WorldStore } from './world-store.ts'
 
 export interface EventReadPrefix {
@@ -11,8 +10,8 @@ export interface EventReadPrefix {
 
 export interface EventReadScope {
   active: boolean
-  pendingRows: Map<WorldStore, { key: string; prefix: EventReadPrefix }>
-  prefixes: Map<string | DatabaseSync, Map<string, EventReadPrefix>>
+  pendingRows: Map<WorldStore, { key: string; address: WorldAddress; prefix: EventReadPrefix }>
+  prefixes: Map<object, Map<string, EventReadPrefix>>
 }
 
 /** Private to Core. Only WorldStore publishes recursively frozen rows here. */

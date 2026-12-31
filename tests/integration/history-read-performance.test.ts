@@ -98,10 +98,29 @@ describe('Phase 8.3 fixed-data performance gates', () => {
     prepare.mockClear()
     const due = hasDueEffects({ store, address: target })
     const deferredSql = statements()
+    prepare.mockClear()
+    const initialTime = store.logicalTime(target)
+    const clockSql = statements()
     prepare.mockRestore()
-    store.close()
     try {
       expect(due).toBe(false)
+      expect(initialTime).toBe(0)
+      expect(clockSql).toHaveLength(1)
+      const clock = 'world.logical-time-advanced'
+      const checkpoint = seed.prepare('UPDATE events SET event_type = ?, data_json = ? WHERE seq = ?')
+      checkpoint.run(clock, '{"time":42}', 3)
+      expect(store.logicalTime(target)).toBe(42)
+      checkpoint.run(clock, '{"time":99}', HISTORY_ROWS)
+      expect(store.logicalTime(target, 2)).toBe(0)
+      expect(store.logicalTime(target, HISTORY_ROWS - 1)).toBe(42)
+      expect(store.logicalTime(target)).toBe(99)
+      const clockPlan = planDetails(seed, clockSql[0]!, key, clock, 0, HISTORY_ROWS)
+      expect(clockPlan).toEqual([
+        expect.stringMatching(/SEARCH events USING INDEX events_type_range .*event_type=\? AND seq>/),
+      ])
+      checkpoint.run(clock, '{"time":-1}', HISTORY_ROWS)
+      expect(() => store.logicalTime(target)).toThrow('invalid logical time checkpoint')
+      expect(() => store.logicalTime(target, -1)).toThrow('invalid logical time prefix')
       for (const [queries, after, kind] of [
         [observationSql, HISTORY_ROWS - MAX_EVENT_WINDOW, 'observation.upsert'],
         [deferredSql, 0, 'world.deferred-work'],
@@ -114,6 +133,7 @@ describe('Phase 8.3 fixed-data performance gates', () => {
         expect.soft(plan, kind).toEqual([expect.stringMatching(/events_type_range .*event_type=\? AND seq>/)])
       }
     } finally {
+      store.close()
       seed.close()
     }
     expect(events).toHaveLength(MAX_EVENT_WINDOW / 2)
@@ -132,10 +152,10 @@ describe('Phase 8.3 fixed-data performance gates', () => {
       archive
         .prepare('INSERT INTO branches VALUES (?, ?, ?, ?, NULL, NULL)')
         .run(key, target.tenantId, target.worldId, target.branchId)
-      archive.prepare("INSERT INTO heads VALUES (?, 1, 1, 'sha256:one')").run(key)
+      archive.prepare("INSERT INTO heads VALUES (?, 2, 1, 'sha256:two')").run(key)
       archive
         .prepare(
-          "INSERT INTO round_commits VALUES ('tx:one', ?, 'sha256:input', 'round:one', 0, 0, 1, 1, 'sha256:bundle')",
+          "INSERT INTO round_commits VALUES ('tx:one', ?, 'sha256:input', 'round:one', 0, 0, 2, 1, 'sha256:bundle')",
         )
         .run(key)
       archive
@@ -143,6 +163,11 @@ describe('Phase 8.3 fixed-data performance gates', () => {
           "INSERT INTO events VALUES (?, 1, 1, 'observation.upsert', 1, ?, 'genesis', 'sha256:one', 'tx:one', 0)",
         )
         .run(key, JSON.stringify({ id: 'obs:one', value: { text: '在门廊。' } }))
+      archive
+        .prepare(
+          "INSERT INTO events VALUES (?, 2, 1, 'world.logical-time-advanced', 1, ?, 'sha256:one', 'sha256:two', 'tx:one', 1)",
+        )
+        .run(key, '{"time":8}')
     } finally {
       archive.close()
     }
@@ -153,6 +178,8 @@ describe('Phase 8.3 fixed-data performance gates', () => {
       expect(all.map(event => event.seq)).toEqual([1])
       expect(reader.readEventsRange(target, 0, 1, ['observation.upsert'])).toEqual(all)
       expect(hasDueEffects({ store: reader, address: target })).toBe(false)
+      expect(reader.logicalTime(target, 1)).toBe(0)
+      expect(reader.logicalTime(target)).toBe(8)
     } finally {
       reader.close()
     }

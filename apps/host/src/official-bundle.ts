@@ -24,7 +24,7 @@ export function roleLoopProvider(
 }
 
 export { composeDecisions, officialContextOrder } from '@perspectra/providers/contexts'
-import { composeDecisions } from '@perspectra/providers/contexts'
+import { composeDecisions, officialContextProviders } from '@perspectra/providers/contexts'
 import { officialLlmProvider } from '@perspectra/providers/llm'
 import { officialMemoryNoneProvider } from '@perspectra/providers/memory-none'
 import type { Context } from '@deepseek-ai/cordis'
@@ -102,6 +102,11 @@ export interface HostSeams {
 export { officialRpgContent, officialTrpgContent, officialCardsContent }
 
 export const officialPolicies = { evaluateHabit, reflectionPolicy, parseReflectionConfig, gameplayPresentation }
+
+/** Only these frozen providers delegate directly to the Host without retaining the request. */
+export function isContextForwarder(provider: SeamProvider<unknown>): boolean {
+  return officialContextProviders.some(step => step === provider)
+}
 
 /** Explicit entry composition. An omitted optional mechanism stays absent in this selection. */
 export interface WorldComposition {

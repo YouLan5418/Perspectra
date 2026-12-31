@@ -1,4 +1,5 @@
 import { testBoundaries, testWrite } from './experiment-boundaries.ts'
+import { combineExecutionSignals } from '../runtime/instance-scope.ts'
 import { keys, turnProposal, refusals, queryStep, type Receipt, type TurnQuery } from './turn-proposal.ts'
 export type { TurnQuery } from './turn-proposal.ts'
 import { assertObservationSources } from './deferred-work.ts'
@@ -333,7 +334,7 @@ export class CharacterTurn {
     const control = testBoundaries()
     const lifetime = new AbortController()
     const timeoutMs = this.options.activationTimeoutMs ?? 120_000
-    const signal = AbortSignal.any([
+    const signal = combineExecutionSignals([
       lifetime.signal,
       control?.timeout(timeoutMs, lifetime.signal) ?? AbortSignal.timeout(timeoutMs),
       ...(options.signal ? [options.signal] : []),

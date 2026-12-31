@@ -1,4 +1,5 @@
 import { Context } from '@deepseek-ai/cordis'
+import { getEventListeners } from 'node:events'
 import type { SeamProvider, WorldServices } from '@perspectra/sdk'
 import { describe, expect, it, vi } from 'vitest'
 import { createWorldInstanceScope, DEFAULT_CLEANUP_TIMEOUT_MS } from './instance-scope.ts'
@@ -14,6 +15,133 @@ function provider<T>(open: (signal: AbortSignal) => Promise<T>): SeamProvider<T>
 }
 
 describe('WorldInstanceScope', () => {
+  it('bounds signal composition across repeated and nested calls, including rejection', async () => {
+    const scope = await createWorldInstanceScope(new Context())
+    const caller = new AbortController()
+    const any = vi.spyOn(AbortSignal, 'any')
+    try {
+      const first = await scope.invoke(signal => signal, caller.signal)
+      const second = await scope.invoke(
+        signal =>
+          scope.invoke(inner => {
+            expect(inner).toBe(signal)
+            return inner
+          }, signal),
+        caller.signal,
+      )
+      expect(first).not.toBe(second)
+      expect(await scope.invoke(signal => signal, scope.signal)).toBe(scope.signal)
+      const error = new Error('failed')
+      await expect(scope.invoke(() => Promise.reject(error), caller.signal)).rejects.toBe(error)
+      expect(getEventListeners(scope.signal, 'abort')).toHaveLength(0)
+      expect(getEventListeners(caller.signal, 'abort')).toHaveLength(0)
+      expect(any).toHaveBeenCalledTimes(3)
+    } finally {
+      any.mockRestore()
+      await scope.close()
+    }
+  })
+
+  it('leaves no abort listeners on never-cancelled callers or the scope after completion', async () => {
+    const scope = await createWorldInstanceScope(new Context())
+    const callers = Array.from({ length: 2000 }, () => new AbortController())
+    try {
+      for (const caller of callers) await scope.invoke(signal => signal.throwIfAborted(), caller.signal)
+      expect(getEventListeners(scope.signal, 'abort')).toHaveLength(0)
+      expect(callers.every(({ signal }) => !signal.aborted && !getEventListeners(signal, 'abort').length)).toBe(true)
+    } finally {
+      await scope.close()
+    }
+  })
+
+  it('cancels a retained downstream composite on Fiber disposal after the operation returns', async () => {
+    const scope = await createWorldInstanceScope(new Context())
+    const other = new AbortController()
+    const downstream = await scope.invoke(
+      signal => AbortSignal.any([signal, other.signal]),
+      new AbortController().signal,
+    )
+    expect(downstream.aborted).toBe(false)
+    await scope.context.fiber.dispose()
+    expect(downstream.aborted).toBe(true)
+    expect(downstream.reason).toBe(scope.signal.reason)
+    expect(other.signal.aborted).toBe(false)
+    await scope.close()
+  })
+
+  it('keeps captured signals live after return, with independent lifetimes for sibling scopes', async () => {
+    const root = new Context()
+    const a = await createWorldInstanceScope(root)
+    const b = await createWorldInstanceScope(root)
+    const caller = new AbortController()
+    const fromA = await a.invoke(signal => signal, caller.signal)
+    const fromB = await b.invoke(signal => signal, caller.signal)
+    const opened = await b.open(
+      'retained',
+      provider(async signal => ({ signal })),
+      services,
+      caller.signal,
+    )
+    await a.close()
+    expect(fromA.reason).toBe(a.signal.reason)
+    expect(fromB.aborted).toBe(false)
+    const timeout = new DOMException('deadline', 'TimeoutError')
+    caller.abort(timeout)
+    expect(fromB.reason).toBe(timeout)
+    expect(opened.signal.reason).toBe(timeout)
+    await b.close()
+    expect(fromB.reason).toBe(timeout)
+  })
+
+  it('still interrupts sibling waits when a shared caller times out and a listener stops propagation', async () => {
+    const scope = await createWorldInstanceScope(new Context())
+    const timeout = AbortSignal.timeout(0)
+    const pending = new Promise<never>(() => {})
+    const first = scope.invoke(signal => {
+      signal.addEventListener('abort', event => event.stopImmediatePropagation())
+      return pending
+    }, timeout)
+    await Promise.resolve()
+    const second = scope.invoke(() => pending, timeout)
+    await expect(first).rejects.toMatchObject({ name: 'TimeoutError' })
+    await expect(second).rejects.toBe(timeout.reason)
+    await scope.close()
+  })
+
+  it('keeps nested caller cancellation independent from a sibling cancelled by Fiber disposal', async () => {
+    const scope = await createWorldInstanceScope(new Context())
+    const caller = new AbortController()
+    const sibling = new AbortController()
+    const entered = Promise.withResolvers<AbortSignal>()
+    const waiting = Promise.withResolvers<AbortSignal>()
+    const pending = new Promise<never>(() => {})
+    const child = scope.invoke(
+      signal =>
+        scope.invoke(inner => {
+          entered.resolve(inner)
+          return pending
+        }, signal),
+      caller.signal,
+    )
+    const other = scope.invoke(signal => {
+      waiting.resolve(signal)
+      return pending
+    }, sibling.signal)
+    const [nested, independent] = await Promise.all([entered.promise, waiting.promise])
+    const reason = new DOMException('deadline', 'TimeoutError')
+    caller.abort(reason)
+    expect(nested.reason).toBe(reason)
+    await expect(child).rejects.toBe(reason)
+    expect(independent.aborted).toBe(false)
+    const disposing = scope.context.fiber.dispose()
+    expect(independent.reason).toBe(scope.signal.reason)
+    await expect(other).rejects.toBe(scope.signal.reason)
+    await disposing
+    expect(sibling.signal.aborted).toBe(false)
+    expect(getEventListeners(sibling.signal, 'abort')).toHaveLength(0)
+    await scope.close()
+  })
+
   it('isolates the same binding in sibling scopes and closes only the selected scope', async () => {
     const root = new Context()
     const scopeA = await createWorldInstanceScope(root)

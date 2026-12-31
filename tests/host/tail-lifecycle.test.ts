@@ -2,7 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { LlmInstance, MemoryInstance, SeamProvider } from '@perspectra/sdk'
+import type { LlmInstance, MemoryInstance, SeamProvider, WorldReader } from '@perspectra/sdk'
+import { CORE_MEMORY_ID } from '../../apps/host/src/official-bundle.ts'
+import { TailSnapshotCache } from '../../apps/host/src/tail-storage.ts'
+import { WorldStore } from '@perspectra/core/store'
 import { expect, it, vi } from 'vitest'
 import { WorldHostCore, WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { fakeModels } from '../support/fake-provider.ts'
@@ -41,6 +44,87 @@ async function runHost(
 function memory(open: SeamProvider<MemoryInstance>['open']): SeamProvider<MemoryInstance> {
   return { id: 'strict-holds', version: '1.0.0', open }
 }
+
+it('refuses memory reads during shutdown while the Fiber still waits for snapshot preparation', async () => {
+  const preparing = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const closing = Promise.withResolvers<void>()
+  const close = WorldHostCore.prototype.close
+  vi.spyOn(TailSnapshotCache.prototype, 'prepare').mockImplementationOnce(async () => {
+    preparing.resolve()
+    await release.promise
+  })
+  vi.spyOn(WorldHostCore.prototype, 'close').mockImplementationOnce(function (this: WorldHostCore) {
+    const result = close.call(this)
+    closing.resolve()
+    return result
+  })
+  let reader!: WorldReader
+  await runHost(
+    async host => {
+      try {
+        await host.submit('打开备份。')
+        await preparing.promise
+        expect(reader.head().headSeq).toBeGreaterThan(0)
+        const done = host.close()
+        await closing.promise
+        expect(() => reader.head()).toThrow('branch runtime expired')
+        release.resolve()
+        await done
+        expect(() => reader.head()).toThrow('closed')
+      } finally {
+        release.resolve()
+      }
+    },
+    {
+      memory: {
+        id: CORE_MEMORY_ID,
+        version: '1.0.0',
+        open: async services => {
+          reader = services.world
+          return { project: async request => request }
+        },
+      },
+    },
+  )
+})
+
+it('binds each retained memory reader to its own live runtime across a tail switch', async () => {
+  const readers: WorldReader[] = []
+  await runHost(
+    async host => {
+      const first = await host.submit('切换故事。')
+      const original = readers[0]!
+      const borrowed = vi.spyOn(WorldStore.prototype, 'isInTransaction', 'get')
+      expect(original.head().headSeq).toBe(first.debug.headSeq)
+      original.head()
+      expect(borrowed.mock.contexts).toHaveLength(2)
+      expect(borrowed.mock.contexts[0]).toBe(borrowed.mock.contexts[1])
+      const next = await host.regenerate(first.tailRound!.id!, randomUUID())
+      expect(() => original.head()).toThrow(/closed|expired/)
+      const replacement = readers.at(-1)!
+      expect(replacement).not.toBe(original)
+      expect(replacement.head().headSeq).toBe(next.debug.headSeq)
+      const peer = new WorldStore(join(host.dataDirectory, 'world.sqlite'))
+      try {
+        peer.takeControl(host.address)
+        expect(() => replacement.head()).toThrow('branch runtime expired')
+      } finally {
+        peer.close()
+      }
+    },
+    {
+      memory: {
+        id: CORE_MEMORY_ID,
+        version: '1.0.0',
+        open: async services => {
+          readers.push(services.world)
+          return { project: async request => request }
+        },
+      },
+    },
+  )
+})
 
 it.each(['holdInstallation', 'beginPlayerInput', 'finishInput', 'releaseInstallation'] as const)(
   'releases the turn gate and all acquired holds when %s throws',

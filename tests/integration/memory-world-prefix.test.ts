@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
-import { WorldStore } from '@perspectra/core/store'
+import { WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import { AuthorizedSourceStore } from '@perspectra/core/memory'
 import { brandId } from '@perspectra/sdk/contracts'
 import { createWorldReader } from '../../apps/host/src/runtime/world-reader.ts'
@@ -51,6 +51,51 @@ function fixture() {
 }
 
 const npc = brandId('character:npc', 'CharacterId')
+
+it('never borrows a transaction-local head or reopens a rejected world', async () => {
+  const f = fixture()
+  const head = await f.initial.head(f.address)
+  await f.initial.close()
+  let expired = false
+  const writer = new WorldStore(f.options.worldPath, {
+    hit(point) {
+      if (point !== 'store.before-commit') return
+      expect(writer.isInTransaction).toBe(true)
+      expect(writer.head(f.address).headSeq).toBe(head.headSeq + 1)
+      expect(reader.head().headSeq).toBe(head.headSeq)
+      throw new Error('discard transaction')
+    },
+  })
+  const reader = createWorldReader(f.options.worldPath, f.address, () => {
+    if (expired) throw new Error('branch runtime expired')
+    return writer
+  })
+  const leases = new WriterLeaseService(f.options.worldPath)
+  const lease = leases.acquire(f.address, 'pending')
+  try {
+    expect(reader.head().headSeq).toBe(head.headSeq)
+    await expect(
+      writer.commitRound({
+        address: f.address,
+        writerFencingToken: lease.fencingToken,
+        transactionId: brandId('transaction:pending', 'TransactionId'),
+        roundId: brandId('round:pending', 'InteractionRoundId'),
+        expectedHeadSeq: head.headSeq,
+        expectedTick: head.tick,
+        nextTick: head.tick + 1,
+        events: [{ eventType: 'observation.remove', eventVersion: 1, data: { id: 'pending' } }],
+        outbox: [],
+        correlationId: 'transaction',
+      }),
+    ).rejects.toThrow('discard transaction')
+    expired = true
+    expect(() => reader.head()).toThrow('branch runtime expired')
+  } finally {
+    leases.release(f.address, 'pending', lease.fencingToken)
+    leases.close()
+    writer.close()
+  }
+})
 
 it.each(['catchUp', 'synchronize'] as const)(
   'keeps a foreign capture and its receipts intact until %s replaces them atomically',
@@ -273,6 +318,8 @@ it.each(['hot', 'cold', 'trace', 'archive'] as const)(
       if (mode === 'archive') {
         await adapter.refresh([npc], AbortSignal.timeout(5000), () => {})
         expect(adapter.shortTermAfterSeq(npc)).toBe(left.headSeq)
+        expect(adapter.snapshotArchives([npc])).toHaveProperty(npc)
+        expect(JSON.stringify(adapter.snapshotAliases([npc]))).toContain('left-only-name')
       }
       if (mode === 'cold' || mode === 'trace') {
         await adapter.close()
@@ -285,6 +332,13 @@ it.each(['hot', 'cold', 'trace', 'archive'] as const)(
       if (mode === 'archive') {
         expect(() => adapter.shortTermAfterSeq(npc)).toThrow('memory source prefix changed')
         expect(() => adapter.archivePrefix(npc)).toThrow('memory source prefix changed')
+        expect(() => adapter.snapshotAliases([npc])).toThrow('memory source prefix changed')
+        await expect(
+          adapter.project(
+            { context: { character: { characterId: npc }, scene: { people: [] } } },
+            AbortSignal.timeout(5000),
+          ),
+        ).rejects.toThrow('memory source prefix changed')
         return
       }
       expect(JSON.stringify(adapter.snapshotAliases([npc]))).not.toContain('left-only-name')
@@ -295,6 +349,38 @@ it.each(['hot', 'cold', 'trace', 'archive'] as const)(
     }
   },
 )
+
+it('rejects a warm archive from a longer future after rolling back both stores', async () => {
+  const a = fixture(),
+    b = fixture()
+  await a.say(a.initial, 'after checkpoint')
+  const previous = await a.initial.head(a.address)
+  const restored = await b.initial.head(b.address)
+  await a.initial.close()
+  await b.initial.close()
+  createWorldReader(b.options.worldPath, b.address).sourceDelta(npc, restored.headSeq, 0, 0)
+  const adapter = coreAdapter(dirname(a.options.worldPath), a.address, async input => {
+    if (input.operation !== 'build') throw new Error('stale archive was recalled')
+    return { archive: { scope: input.scope!, sources: input.sources! }, index: { scope: input.scope! } }
+  })
+  try {
+    await adapter.refresh([npc], AbortSignal.timeout(5000), () => {})
+    expect(adapter.archivePrefix(npc)).toBe(previous.headSeq)
+    expect(JSON.stringify(adapter.snapshotArchives([npc]))).toContain('after checkpoint')
+    copyFileSync(b.options.worldPath, a.options.worldPath)
+    copyFileSync(b.options.memoryPath, a.options.memoryPath)
+    expect(() => adapter.shortTermAfterSeq(npc)).toThrow('future prefix')
+    expect(() => adapter.snapshotAliases([npc])).toThrow('future prefix')
+    await expect(
+      adapter.project(
+        { context: { character: { characterId: npc }, scene: { people: [] } } },
+        AbortSignal.timeout(5000),
+      ),
+    ).rejects.toThrow('future prefix')
+  } finally {
+    await adapter.close()
+  }
+})
 
 it('rebinds a cache from a longer future exactly once, keeping subsequent deltas incremental', async () => {
   const a = fixture(),

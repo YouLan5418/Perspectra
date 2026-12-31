@@ -1,9 +1,46 @@
 import Ajv from 'ajv'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { gatewayTurnCall } from '../../packages/providers/src/llm/gateway-turn-call.ts'
 import { characterTurnCall } from '@perspectra/providers/chat'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { decideWithFormatRetry } from '../../apps/host/src/runtime/decision-format.ts'
+
+it('reuses identical strict schemas per model without retaining caller mutations or expired choices', async () => {
+  const owner = {}
+  const call = characterTurnCall({ continuation: false, context: {} })
+  const check = (schema: WorldJsonObject, text: string, model = owner) =>
+    decideWithFormatRetry(
+      call,
+      async () => ({ text }),
+      new AbortController().signal,
+      schema,
+      () => false,
+      model,
+    )
+  const choice = (text: string) => ({ type: 'object', properties: { text: { const: text } } })
+  const compile = vi.spyOn(Ajv.prototype, 'compile')
+  try {
+    const input = choice('a')
+    await check(input, 'a')
+    const first = compile.mock.results.at(-1)!.value
+    const compiled = compile.mock.calls.length
+    input.properties.text.const = 'b'
+    await check(choice('a'), 'a')
+    expect(compile).toHaveBeenCalledTimes(compiled)
+    expect(compile.mock.results.at(-1)!.value).toBe(first)
+    await check(choice('a'), 'a', {})
+    expect(compile.mock.results.at(-1)!.value).not.toBe(first)
+    await expect(check(input, 'a')).rejects.toThrow('格式无效')
+    await check(input, 'b')
+    for (let i = 0; i < 8; i++) await check(choice(String(i)), String(i))
+    const beforeEviction = compile.mock.calls.length
+    await check(choice('a'), 'a')
+    expect(compile.mock.calls.length).toBeGreaterThan(beforeEviction)
+    expect(compile.mock.results.at(-1)!.value).not.toBe(first)
+  } finally {
+    compile.mockRestore()
+  }
+})
 
 it('compiles a local tool schema when interactions share targets and bindings', () => {
   const interactions = ['take', 'inspect'].map(action => ({

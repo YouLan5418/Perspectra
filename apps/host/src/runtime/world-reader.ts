@@ -4,9 +4,11 @@ import { AuthorizedSourceStore } from '@perspectra/core/memory'
 import { CharacterViewBuilder, WorldStore } from '@perspectra/core/store'
 import { dirname, join } from 'node:path'
 
-/** The read access plugins get. Each call opens its own handle, so none outlives the call. */
-export function createWorldReader(worldPath: string, address: WorldAddress) {
+/** A synchronous read can borrow the active Host's store. Standalone readers own a handle per call. */
+export function createWorldReader(worldPath: string, address: WorldAddress, borrow?: () => WorldStore | undefined) {
   const withStore = <T>(read: (store: WorldStore) => T): T => {
+    const active = borrow?.()
+    if (active && !active.isInTransaction) return read(active)
     const store = new WorldStore(worldPath)
     try {
       return read(store)
@@ -46,21 +48,41 @@ export function createWorldReader(worldPath: string, address: WorldAddress) {
   }
 
   // Private Host/Core optimization. SDK readers keep their original full-prefix contract.
-  function sourceDelta(actor: CharacterId, through: number, after: number, epoch: number, priorHash?: string) {
+  function sourceDelta(
+    actor: CharacterId,
+    through: number,
+    after: number,
+    epoch: number,
+    priorHash?: string,
+    priorRuntimeEpoch?: number,
+  ) {
     return withStore(store => {
       const memory = new AuthorizedSourceStore(join(dirname(worldPath), 'memory.sqlite'), store)
       try {
+        const previous = after > 0 ? memory.watermark(address, actor) : undefined
         memory.synchronize(address, actor, through, 'authorized-sources')
         const current = memory.watermark(address, actor)!
+        const runtimeEpoch = store.runtimeEpoch(address)
         const start =
+          previous &&
+          previous.capturedThroughSeq >= after &&
+          previous.memoryEpoch === epoch &&
           current.memoryEpoch === epoch &&
           after <= through &&
+          (priorRuntimeEpoch === undefined || priorRuntimeEpoch === runtimeEpoch) &&
           (priorHash === undefined || priorHash === store.eventHashAt(address, after))
             ? after
             : 0
-        const sources = memory.sources(address, actor, through, start)
+        const sources = start === through ? [] : memory.sources(address, actor, through, start)
         const ticks = sources.length ? store.readEventTicks(address, through, start) : []
-        return { start, epoch: current.memoryEpoch, hash: store.eventHashAt(address, through)!, sources, ticks }
+        return {
+          start,
+          epoch: current.memoryEpoch,
+          runtimeEpoch,
+          hash: store.eventHashAt(address, through)!,
+          sources,
+          ticks,
+        }
       } finally {
         memory.close()
       }
@@ -70,12 +92,7 @@ export function createWorldReader(worldPath: string, address: WorldAddress) {
     return withStore(store => {
       const head = store.head(address)
       const epoch = store.runtimeEpoch(address)
-      const hash =
-        through === undefined || through === head.headSeq
-          ? head.eventHash
-          : through === 0
-            ? 'genesis'
-            : store.readEventsRange(address, through - 1, through)[0]?.eventHash
+      const hash = through === undefined ? head.eventHash : store.eventHashAt(address, through)
       return {
         epoch,
         hash,
@@ -83,14 +100,9 @@ export function createWorldReader(worldPath: string, address: WorldAddress) {
         headSeq: head.headSeq,
         ...(actor === undefined
           ? {}
-          : {
-              capturedThroughSeq: AuthorizedSourceStore.capturedThrough(
-                join(dirname(worldPath), 'memory.sqlite'),
-                store,
-                address,
-                actor,
-              ),
-            }),
+          : (AuthorizedSourceStore.captureStatus(join(dirname(worldPath), 'memory.sqlite'), store, address, actor) ?? {
+              capturedThroughSeq: 0,
+            })),
       }
     })
   }

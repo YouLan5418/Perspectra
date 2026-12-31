@@ -44,6 +44,7 @@ export function officialLlmProvider(
       readonly transport?: {
         readonly id: string
         readonly instance: LlmTransportInstance
+        readonly combineSignals?: (signals: AbortSignal[]) => AbortSignal
         readonly failure: (characterId: string, error: unknown) => void
       }
     },

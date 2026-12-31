@@ -24,6 +24,7 @@ import {
   roleLoopProvider,
   assembleRoleplay,
   composeModelChannel,
+  isContextForwarder,
   officialPolicies,
   type WorldComposition,
 } from '../official-bundle.ts'
@@ -187,7 +188,7 @@ import { ExternalTurnNotAdmitted, type ExternalTurnBlock } from './external-char
 import { CORE_MEMORY_ID, llmTimeoutMs, type HostSeams, type ModelOptions } from '../official-bundle.ts'
 import { playerSchedulerSummary } from './scheduler-result.ts'
 import { createWorldReader } from './world-reader.ts'
-import type { WorldInstanceScope } from '@perspectra/core/runtime'
+import { combineExecutionSignals, type WorldInstanceScope } from '@perspectra/core/runtime'
 import {
   callPluginOpen,
   callPluginSync,
@@ -1186,7 +1187,7 @@ export class WorldHostCore implements HostRuntime {
 
   readonly #openProvider: OpenWorldProvider = async (binding, provider, source) => {
     const context = createPluginCallContext(this.#scope, this.#callbackErrors)
-    const services = this.#services(provider.id, context)
+    const services = this.#services(provider.id, context, isContextForwarder(provider))
     const opened = await callPluginOpen(
       context,
       binding,
@@ -2158,12 +2159,7 @@ export class WorldHostCore implements HostRuntime {
       if (changed) {
         round.clockAfterSeq = round.inputAfterSeq
         // Show the operation's result before the next participant spends its model call.
-        const store = new WorldStore(resolve(this.#dataDirectory, 'world.sqlite'))
-        try {
-          await this.#projectCommitted(round, store)
-        } finally {
-          store.close()
-        }
+        await this.#projectCommitted(round, this.#refreshStore)
         await this.#activateCharacters(round, 'activity')
         if (committed) round.playerTurn = true
       }
@@ -3305,15 +3301,28 @@ export class WorldHostCore implements HostRuntime {
     return true
   }
 
-  #services(id: string, pluginContext: PluginCallContext): WorldServices {
-    const reader = this.#worldReader()
-    const callback = <T>(work: () => T): T =>
+  #services(id: string, pluginContext: PluginCallContext, forwardContext: boolean): WorldServices {
+    // The scope owns refreshStore. Resolve it afresh inside each synchronous memory read,
+    // including worker callbacks after an await. No handle crosses the service boundary.
+    const reader = this.#worldReader(
+      id === CORE_MEMORY_ID
+        ? () => {
+            if (this.#closing || this.#runtimeCurrent?.() === false) throw new Error('branch runtime expired')
+            // Restore can read before plugins are enabled. Only borrow after initialization.
+            return this.#pluginsReady ? this.#refreshStore : undefined
+          }
+        : undefined,
+    )
+    const callback = <T>(work: () => T, copy: (value: T) => T = structuredClone): T =>
       hostCallback(pluginContext.callbacks, () => {
         pluginContext.scope.assertActive()
-        return structuredClone(work())
+        return copy(work())
       })
-    const callbackAsync = <T>(signal: AbortSignal, work: (signal: AbortSignal) => T | PromiseLike<T>): Promise<T> =>
-      hostCallbackAsync(pluginContext, signal, async operationSignal => structuredClone(await work(operationSignal)))
+    // A built-in context step just forwards this same request. Actual memory and knowledge
+    // implementations still receive isolated copies from guardedMemory and guardedKnowledge.
+    const copyRequest = <T>(value: T): T => (forwardContext ? value : structuredClone(value))
+    const contextAsync = <T>(signal: AbortSignal, work: (signal: AbortSignal) => T | PromiseLike<T>): Promise<T> =>
+      hostCallbackAsync(pluginContext, signal, async operationSignal => copyRequest(await work(operationSignal)))
     return {
       address: structuredClone(this.#address),
       worldVersion: this.#worldVersion,
@@ -3331,10 +3340,7 @@ export class WorldHostCore implements HostRuntime {
         ...(id === CORE_MEMORY_ID
           ? {
               sourceStatus: (...args: Parameters<typeof reader.sourceStatus>) =>
-                callback(() => {
-                  if (!this.#runtimeCurrent()) throw new Error('branch runtime expired')
-                  return reader.sourceStatus(...args)
-                }),
+                callback(() => reader.sourceStatus(...args)),
               sourceDelta: (...args: Parameters<typeof reader.sourceDelta>) =>
                 callback(() => reader.sourceDelta(...args)),
             }
@@ -3344,38 +3350,40 @@ export class WorldHostCore implements HostRuntime {
       },
       contextSources: {
         memory: (request, signal) =>
-          callbackAsync(signal, async operationSignal => {
-            if (!this.#memory) return structuredClone(request)
-            return this.#memory.project(structuredClone(request), operationSignal)
+          contextAsync(signal, async operationSignal => {
+            if (!this.#memory) return copyRequest(request)
+            return this.#memory.project(copyRequest(request), operationSignal)
           }),
         memoryAfterSeq: actor => callback(() => this.#memory?.shortTermAfterSeq?.(actor)),
         recentExecution: (request, signal) =>
-          callbackAsync(signal, async () => {
-            const copy = structuredClone(request)
+          contextAsync(signal, async () => {
+            const copy = copyRequest(request)
             return this.#options.recentExecutionEvidence === true
               ? { ...copy, context: recentExecutionContext(copy.context) }
               : copy
           }),
         status: async request =>
-          callback(() =>
-            this.#gameplay.statusContext(
-              structuredClone(request),
-              String((request.context.character as WorldJsonObject).characterId),
-            ),
+          callback(
+            () =>
+              this.#gameplay.statusContext(
+                copyRequest(request),
+                String((request.context.character as WorldJsonObject).characterId),
+              ),
+            copyRequest,
           ),
         knowledge: async (request, signal) => {
           pluginContext.scope.assertActive(signal)
-          const copy = structuredClone(request)
+          const copy = copyRequest(request)
           const selected = this.#knowledge?.select(copy.context)
           return selected === undefined ? copy : { ...copy, context: { ...copy.context, knowledge: selected } }
         },
         expressions: async request =>
           callback(() => {
-            const copy = structuredClone(request),
+            const copy = copyRequest(request),
               characterId = String((copy.context.character as WorldJsonObject).characterId),
               expressions = this.#options.stageExpressions?.[characterId]
             return expressions?.length ? { ...copy, context: { ...copy.context, expressions: [...expressions] } } : copy
-          }),
+          }, copyRequest),
       },
     }
   }
@@ -3446,6 +3454,7 @@ export class WorldHostCore implements HostRuntime {
               transport: {
                 id: adapter.id,
                 instance: transport,
+                combineSignals: combineExecutionSignals,
                 failure: (characterId: string, error: unknown) => this.#reportPlugin(adapter.id, characterId, error),
               },
             }
@@ -3507,7 +3516,7 @@ export class WorldHostCore implements HostRuntime {
       ) {
         throw new TypeError('a memory cutoff requires a single delivery implementation')
       }
-      this.#decisions.push(guardedDecision(opened, provider.id, context, this.#reportPlugin))
+      this.#decisions.push(guardedDecision(opened, provider, context, this.#reportPlugin))
       ;(this.#modulesInForce.decisions ??= []).push({ id: provider.id, version: provider.version })
     }
   }
@@ -3574,8 +3583,8 @@ export class WorldHostCore implements HostRuntime {
     this.#modulesInForce.characterLoop = [{ id: provider.id, version: provider.version }]
   }
 
-  #worldReader() {
-    return createWorldReader(resolve(this.#dataDirectory, 'world.sqlite'), this.#address)
+  #worldReader(borrow?: () => WorldStore | undefined) {
+    return createWorldReader(resolve(this.#dataDirectory, 'world.sqlite'), this.#address, borrow)
   }
 
   async #scheduleRound(control: ExecutionCycleControl, round: ExecutionSchedulerRound): Promise<SchedulerResult> {

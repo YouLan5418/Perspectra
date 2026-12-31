@@ -1,4 +1,5 @@
 import { Context, normalizeServiceName, type Fiber } from '@deepseek-ai/cordis'
+import { addAbortListener } from 'node:events'
 import type { SeamProvider, WorldServices } from '@perspectra/sdk'
 
 const instanceScope = Symbol('harness-world.instance-scope')
@@ -134,7 +135,7 @@ export function waitForAbort<T>(promise: Promise<T>, signal: AbortSignal, onAbor
     const finish = (callback: () => void) => {
       if (settled) return
       settled = true
-      signal.removeEventListener('abort', handleAbort)
+      listener[Symbol.dispose]()
       callback()
     }
     const handleAbort = () =>
@@ -142,11 +143,7 @@ export function waitForAbort<T>(promise: Promise<T>, signal: AbortSignal, onAbor
         onAbort?.()
         reject(abortedError(signal))
       })
-    signal.addEventListener('abort', handleAbort, { once: true })
-    if (signal.aborted) {
-      handleAbort()
-      return
-    }
+    const listener = addAbortListener(signal, handleAbort)
     promise.then(
       value => finish(() => resolve(value)),
       error => finish(() => reject(error)),
@@ -170,10 +167,31 @@ function isolationMap(root: Context): Context[typeof Context.isolate] {
   })
 }
 
+// Only Core-created composites inherit a request's proven connection to its instance.
+// The weak set does not keep the instance or its other requests alive.
+const requestOwners = new WeakMap<AbortSignal, WeakSet<AbortSignal>>()
+function bindRequestSignal(owner: WeakSet<AbortSignal>, signal: AbortSignal) {
+  owner.add(signal)
+  requestOwners.set(signal, owner)
+}
+
+export function combineExecutionSignals(signals: AbortSignal[]) {
+  const combined = AbortSignal.any(signals)
+  for (const signal of signals) {
+    const owner = requestOwners.get(signal)
+    if (owner) {
+      bindRequestSignal(owner, combined)
+      break
+    }
+  }
+  return combined
+}
+
 class CordisWorldInstanceScope implements WorldInstanceScope {
   readonly context: Context
   readonly signal: AbortSignal
   readonly #controller = new AbortController()
+  readonly #boundSignals = new WeakSet<AbortSignal>()
   readonly #fiber: Fiber
   readonly #cleanupTimeoutMs: number
   readonly #resources: OwnedResource[] = []
@@ -222,6 +240,19 @@ class CordisWorldInstanceScope implements WorldInstanceScope {
     return this.#active
   }
 
+  static registerRequestSignal(scope: WorldInstanceScope, signal: AbortSignal) {
+    if (scope instanceof CordisWorldInstanceScope) bindRequestSignal(scope.#boundSignals, signal)
+  }
+
+  #operationSignal(signal?: AbortSignal): AbortSignal {
+    if (!signal || signal === this.signal) return this.signal
+    if (this.#boundSignals.has(signal)) return signal
+    // Each external call owns its signal. Re-entry can use that same cancellation chain.
+    const combined = AbortSignal.any([this.signal, signal])
+    this.#boundSignals.add(combined)
+    return combined
+  }
+
   assertActive(signal?: AbortSignal): void {
     if (!this.#active) throw closedError()
     if (signal?.aborted === true) throw abortedError(signal)
@@ -231,7 +262,7 @@ class CordisWorldInstanceScope implements WorldInstanceScope {
     this.assertActive(signal)
     validateBinding(binding)
     const releaseReservation = this.#reserveBinding(binding)
-    const operationSignal = signal === undefined ? this.signal : AbortSignal.any([this.signal, signal])
+    const operationSignal = this.#operationSignal(signal)
     const opening = (async () => {
       const resource = await provider.open(services, operationSignal)
       if (!this.#active || operationSignal.aborted) {
@@ -255,7 +286,7 @@ class CordisWorldInstanceScope implements WorldInstanceScope {
 
   async invoke<T>(work: (signal: AbortSignal) => T | PromiseLike<T>, signal?: AbortSignal): Promise<T> {
     this.assertActive(signal)
-    const operationSignal = signal === undefined ? this.signal : AbortSignal.any([this.signal, signal])
+    const operationSignal = this.#operationSignal(signal)
     const execution = Promise.resolve().then(() => {
       this.assertActive(operationSignal)
       return work(operationSignal)
@@ -420,6 +451,9 @@ class CordisWorldInstanceScope implements WorldInstanceScope {
       })
   }
 }
+
+/** Core only. The request must already forward cancellation from this specific scope. */
+export const registerRequestSignal = CordisWorldInstanceScope.registerRequestSignal
 
 export function createWorldInstanceScope(
   root: Context,

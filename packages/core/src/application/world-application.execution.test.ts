@@ -766,6 +766,63 @@ it.each([
   expect(settle).not.toHaveBeenCalled()
 })
 
+it('reuses only immutable gameplay history while another writer owns the branch', async () => {
+  const { root, app, scope, engine, address } = await fixture()
+  const { read } = await app.attachGameplay({
+    scope,
+    engine,
+    address,
+    create: ({ read }) => ({ read, resolver: vi.fn(), projectContext: vi.fn(), close: vi.fn() }),
+  })
+  const path = join(root, 'world.sqlite')
+  const store = new WorldStore(path)
+  const leases = new WriterLeaseService(path)
+  try {
+    const first = await read()
+    const lease = leases.acquire(address, 'npc')
+    const [a, b] = await Promise.all([read(), read()])
+    expect(a.events).toBe(first.events)
+    expect(b.events).toBe(first.events)
+    expect(Object.isFrozen(a.events)).toBe(true)
+    expect(Object.isFrozen(a.events[0]!.data)).toBe(true)
+    expect(a.head).not.toBe(b.head)
+    expect(a.manifest).not.toBe(b.manifest)
+    expect(leases.release(address, lease.ownerId, lease.fencingToken)).toBe(true)
+
+    await advanceLogicalTime({ store, address, leases }, 7)
+    const next = await read()
+    expect(next.events[0]).toBe(first.events[0])
+    expect(next.events.length).toBeGreaterThan(first.events.length)
+    expect(next.events.at(-1)!.eventHash).toBe(next.head.eventHash)
+    expect(first.events).toHaveLength(first.head.headSeq)
+  } finally {
+    leases.close()
+    store.close()
+  }
+})
+
+it('fails closed on a different gameplay prefix or disposal during branch lookup', async () => {
+  const { app, scope, engine, address } = await fixture()
+  const { read } = await app.attachGameplay({
+    scope,
+    engine,
+    address,
+    create: ({ read }) => ({ read, resolver: vi.fn(), projectContext: vi.fn(), close: vi.fn() }),
+  })
+  const { events } = await read()
+  const prefix = vi.spyOn(WorldStore.prototype, 'readEventPrefix')
+  prefix.mockReturnValueOnce(events.slice(1))
+  await expect(read()).rejects.toThrow('captured branch head')
+  prefix.mockReturnValueOnce([...events.slice(0, -1), { ...events.at(-1)!, eventHash: 'sha256:replaced' }])
+  await expect(read()).rejects.toThrow('captured branch head')
+  prefix.mockClear()
+  const pending = read()
+  const closing = scope.close()
+  await expect(pending).rejects.toThrow('WorldInstanceScope is closed')
+  expect(prefix).not.toHaveBeenCalled()
+  await closing
+})
+
 it('only constructs one gameplay binding for concurrent mounts and releases it with the owning scope', async () => {
   const { app, scope, engine, address } = await fixture()
   const otherScope = await app.createInstanceScope()

@@ -19,6 +19,7 @@ async function sent<T>(work: () => Promise<T>, signal: AbortSignal): Promise<T> 
 export function transportSend(options: {
   readonly id: string
   readonly instance: LlmTransportInstance
+  readonly combineSignals?: (signals: AbortSignal[]) => AbortSignal
   readonly inspector: RequestInspector
   readonly timeoutMs: number
   readonly onCall: (observation: ChatCallObservation) => void
@@ -57,7 +58,9 @@ export function transportSend(options: {
           options.instance.model,
         )
     const started = performance.now()
-    const limited = AbortSignal.any([signal, AbortSignal.timeout(options.timeoutMs)])
+    const limited = options.combineSignals
+      ? options.combineSignals([signal, AbortSignal.timeout(options.timeoutMs)])
+      : AbortSignal.any([signal, AbortSignal.timeout(options.timeoutMs)])
     try {
       const reply = await sent(() => options.instance.send(characterId, call, limited), limited)
       if (!reply || !Object.hasOwn(reply, 'value')) throw new TypeError('transport must return a value envelope')

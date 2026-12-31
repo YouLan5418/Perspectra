@@ -39,6 +39,93 @@ describe('world-json/v1', () => {
     expect(deterministicId('thing', { a: 1 })).toMatch(/^thing:[0-9a-f]{24}$/)
   })
 
+  it('reuses only immutable records and preserves the exact ordered envelope across replacements and removals', () => {
+    const kind = 'turn-visible-state'
+    const one = Object.freeze({ id: '一', value: Object.freeze({ text: '雪🌠\n"' }) })
+    const two = Object.freeze({ id: '二', value: Object.freeze({ text: 'reply' }) })
+    const updated = Object.freeze({ ...one, value: two.value })
+    const check = (observations: readonly WorldJsonValue[]) => {
+      const value = { view: { observations: Object.freeze(observations) } }
+      const digest = hashWorldJson(kind, value)
+      expect(digest).toBe(hashWorldJson(kind, structuredClone(value)))
+      return digest
+    }
+    const initial = check([one, two])
+    expect(check([one, two])).toBe(initial)
+    expect(check([two, one])).not.toBe(initial)
+    expect(check([updated, two])).not.toBe(initial)
+    expect(check([two])).not.toBe(initial)
+    const nested = { text: 'old' }
+    const shallow = Object.freeze({ nested })
+    const old = check([shallow])
+    nested.text = 'new'
+    expect(check([shallow])).not.toBe(old)
+    const unstable = Object.freeze(Object.defineProperty([], '0', { get: () => nested.text }))
+    const withGetter = Object.freeze([Object.freeze({ unstable })])
+    const first = hashWorldJson(kind, withGetter)
+    nested.text = 'changed'
+    expect(hashWorldJson(kind, withGetter)).not.toBe(first)
+    const cycle: Record<string, WorldJsonValue> = {}
+    cycle.self = cycle
+    expect(() => hashWorldJson(kind, Object.freeze([Object.freeze(cycle)]))).toThrow('cycles')
+  })
+
+  it('does not cache a stale value when a nested getter replaces itself and freezes its array', () => {
+    const nested = [1]
+    Object.defineProperty(nested, '0', {
+      get() {
+        Object.defineProperty(nested, '0', { value: 2 })
+        Object.freeze(nested)
+        return 1
+      },
+    })
+    const rows = Object.freeze([Object.freeze({ nested })])
+    const encode = () => Buffer.from(canonicalizeWorldJson(rows)).toString()
+    expect(encode()).toBe('[{"nested":[1]}]')
+    expect(encode()).toBe('[{"nested":[2]}]')
+  })
+
+  it('keeps cold and warm WorldJson errors identical for non-data records and sparse or cyclic arrays', () => {
+    const cycle: unknown[] = []
+    cycle.push(cycle)
+    const getter = Object.defineProperty({}, 'text', { enumerable: true, get: () => 'x' })
+    const invalid = [
+      [new Date(), 'prototype'],
+      [new Map(), 'prototype'],
+      [new Set(), 'prototype'],
+      [Object.defineProperty({}, 'hidden', { value: 1 }), 'enumerable'],
+      [getter, 'enumerable'],
+      [{ [Symbol('hidden')]: 1 }, 'symbol'],
+      [Array(2), 'holes'],
+      [cycle, 'cycles'],
+    ] as const
+    const valid = Object.freeze(Object.assign(Object.create(null), { ok: 1 }))
+    for (const [child, message] of invalid) {
+      const row = Object.freeze({ child: Object.freeze(child) }) as unknown as WorldJsonValue
+      for (const input of [[valid, row], Object.freeze([valid, row]), Object.freeze([valid, row])]) {
+        expect(() => canonicalizeWorldJson(input)).toThrow(TypeError)
+        expect(() => hashWorldJson('nested', input)).toThrow(message)
+      }
+    }
+    const proxy = Proxy.revocable(Object.freeze({ text: 'initial' }), {})
+    const record = Object.freeze({ item: proxy.proxy })
+    const warm = Object.freeze([record])
+    expect(hashWorldJson('proxy', warm)).toBe(hashWorldJson('proxy', [record]))
+    proxy.revoke()
+    expect(() => canonicalizeWorldJson(warm)).toThrow(TypeError)
+    expect(() => hashWorldJson('proxy', warm)).toThrow(TypeError)
+    const list = Object.freeze(
+      Object.defineProperty([1], 'ignored', {
+        get: () => {
+          throw new Error('extra property')
+        },
+      }),
+    )
+    expect(hashWorldJson('array', Object.freeze([Object.freeze({ list })]))).toBe(
+      hashWorldJson('array', [{ list: [1] }]),
+    )
+  })
+
   it('hashes long UTF-8 text as the exact canonical envelope and rejects malformed keys, values and domains', () => {
     const kind = '对话🌠/v1'
     const text = '台词🍵\n"\\\u0000e\u0301'.repeat(4000)

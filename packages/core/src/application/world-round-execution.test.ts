@@ -273,6 +273,12 @@ it('seeks checkpoints through fork cutoffs and reopens with independent player, 
     f.store.forkBranch(f.address, child, cut.headSeq)
     expect(f.store.logicalTime(child)).toBe(10)
     await advanceLogicalTime({ ...f, address: child }, 11)
+    const grandchild = { ...child, branchId: brandId('branch:third', 'BranchId') }
+    f.store.forkBranch(child, grandchild, f.store.head(child).headSeq)
+    expect(f.store.logicalTime(grandchild, cut.headSeq)).toBe(10)
+    expect(f.store.logicalTime(grandchild)).toBe(11)
+    await advanceLogicalTime({ ...f, address: grandchild }, 12)
+    expect(f.store.logicalTime(grandchild)).toBe(12)
     expect(f.store.head(f.address).tick).toBe(2)
     expect(playerRoundNumber(f.store.readEvents(f.address), 0, false).round).toBe(0)
   })

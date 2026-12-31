@@ -178,8 +178,24 @@ async function fixture() {
 
 it('duel attack commits activity and status in one transaction', async () => {
   const f = await fixture()
-  await f.duel('start')
-  await f.duel('attack')
+  const reader = new WorldStore({ readOnly: join(f.runtime.dataDirectory, 'world.sqlite') })
+  try {
+    const read = () => WorldStore.withEventReadCache(async () => reader.readEventPrefix(f.runtime.address))
+    const before = await read()
+    const started = await f.duel('start')
+    const active = await read()
+    expect(active[0]).toBe(before[0])
+    expect(active.length).toBe(started.debug.headSeq)
+    const result = await f.duel('attack')
+    const after = await read()
+    expect(after[active.length - 1]).toBe(active.at(-1))
+    expect(after.length).toBe(result.debug.headSeq)
+    expect(after.slice(active.length).map(event => event.eventType)).toEqual(
+      expect.arrayContaining(['activity.updated', 'status.updated']),
+    )
+  } finally {
+    reader.close()
+  }
   const attack = f.events().find(e => e.eventType === 'activity.updated' && object(e.data).operation === 'attack')!
   const update = f.statusEvents().find(e => source(e).kind === 'activity')!
   expect(update.transactionId).toBe(attack.transactionId)

@@ -3,7 +3,7 @@ import { coreAdapter } from '../support/core-adapter.ts'
 import { createRuntimeWithCore } from '../support/core-memory-options.ts'
 import { type Server } from 'node:http'
 import { once } from 'node:events'
-import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -686,11 +686,169 @@ describe('optional web Core memory', () => {
       await adapter.project(query, AbortSignal.timeout(5000))
       const changed = JSON.parse(original)
       const beforeText = changed.archive.sources[0].text as string
-      changed.archive.sources[0].text = 'unexpected'
+      changed.archive.sources[0].text = 'x'.repeat(Buffer.byteLength(beforeText))
       expect(beforeText).not.toBe(changed.archive.sources[0].text)
-      writeFileSync(path, JSON.stringify(changed))
+      expect(Buffer.byteLength(JSON.stringify(changed))).toBe(Buffer.byteLength(original))
+      writeFileSync(path + '.tmp', JSON.stringify(changed))
+      renameSync(path + '.tmp', path)
+      expect(() => adapter.snapshotAliases([actor])).toThrow('source prefix changed')
       await expect(adapter.project(query, AbortSignal.timeout(5000))).rejects.toThrow('source prefix changed')
     } finally {
+      await adapter.close()
+    }
+  })
+
+  it.each(['build', 'recall'])(
+    'rejects a %s result after reset and same-head recapture during the await',
+    async operation => {
+      const f = await fixture(async () => empty)
+      const started = Promise.withResolvers<void>()
+      const gate = Promise.withResolvers<void>()
+      const adapter = coreAdapter(f.data, f.runtime.address, async input => {
+        if (input.operation === operation) {
+          started.resolve()
+          await gate.promise
+        }
+        return input.operation === 'build' ? built(input) : empty
+      })
+      const world = new WorldStore(join(f.data, 'world.sqlite'))
+      const memory = new AuthorizedSourceStore(join(f.data, 'memory.sqlite'), world)
+      const signal = AbortSignal.timeout(5000)
+      const refresh = () => adapter.refresh([actor], signal, () => {})
+      try {
+        if (operation === 'recall') await refresh()
+        const pending =
+          operation === 'build'
+            ? refresh()
+            : adapter.project({ context: { character: { characterId: actor }, scene: { people: [] } } }, signal)
+        await started.promise
+        const epoch = memory.watermark(f.runtime.address, actor)!.memoryEpoch
+        memory.reset(f.runtime.address, actor)
+        memory.synchronize(f.runtime.address, actor, f.head(), 'recapture')
+        expect(memory.watermark(f.runtime.address, actor)!.memoryEpoch).toBeGreaterThan(epoch)
+        gate.resolve()
+        await expect(pending).rejects.toThrow('memory task role epoch expired')
+        if (operation === 'build') {
+          expect(adapter.backgroundState().completed).toBe(0)
+          expect(adapter.snapshotArchives([actor])).toEqual({})
+        }
+      } finally {
+        gate.resolve()
+        await adapter.close()
+        memory.close()
+        world.close()
+      }
+    },
+  )
+
+  it('replaces warm aliases when a same-prefix archive is restored, exchanged or removed', async () => {
+    const f = await fixture(async () => empty)
+    const adapter = coreAdapter(f.data, f.runtime.address, async input =>
+      input.operation === 'build' ? built(input) : empty,
+    )
+    try {
+      await adapter.refresh([actor], AbortSignal.timeout(5000), () => {})
+      const archive = adapter.snapshotArchives([actor])[actor] as WorldJsonObject
+      const scope = (archive.archive as WorldJsonObject).scope as WorldJsonObject
+      const version = (name: string) => ({
+        ...archive,
+        aliasHistory: [
+          {
+            scope,
+            worldSeq: scope.asOfWorldSeq!,
+            people: [{ characterId: 'character:player', name }],
+          },
+        ],
+      })
+      const aliases = () => JSON.stringify(adapter.snapshotAliases([actor]))
+      adapter.restoreArchives({ [actor]: version('old-name') }, [actor])
+      expect(aliases()).toContain('old-name')
+      await adapter.project(
+        { context: { character: { characterId: actor }, scene: { people: [] } } },
+        AbortSignal.timeout(5000),
+      )
+      const path = join(f.data, 'memory-core', Buffer.from(actor).toString('base64url') + '.json')
+      writeFileSync(path + '.tmp', JSON.stringify(version('new-name')))
+      renameSync(path + '.tmp', path)
+      expect(aliases()).toContain('new-name')
+      expect(aliases()).not.toContain('old-name')
+      adapter.restoreArchives({ [actor]: version('restored') }, [actor])
+      expect(aliases()).toContain('restored')
+      expect(aliases()).not.toContain('new-name')
+      adapter.restoreArchives({}, [actor])
+      expect(aliases()).not.toContain('restored')
+    } finally {
+      await adapter.close()
+    }
+  })
+
+  it.each(['reset', 'withdrawal'])('drops archive-only aliases from warm snapshots after %s', async mode => {
+    const run: CoreRunner = async input => (input.operation === 'build' ? built(input) : empty)
+    const f = await fixture(run)
+    if (mode === 'withdrawal') await changeObservation(f, false)
+    const warm = coreAdapter(f.data, f.runtime.address, run)
+    try {
+      await warm.refresh([actor], AbortSignal.timeout(5000), () => {})
+      const archive = warm.snapshotArchives([actor])[actor] as WorldJsonObject
+      const scope = (archive.archive as WorldJsonObject).scope as WorldJsonObject
+      const entry = {
+        scope,
+        worldSeq: scope.asOfWorldSeq!,
+        people: [{ characterId: 'character:player', name: 'archive-only' }],
+      }
+      warm.restoreArchives({ [actor]: { ...archive, aliasHistory: [entry] } }, [actor])
+      expect(warm.snapshotAliases([actor])).toEqual({ [actor]: [entry] })
+
+      if (mode === 'reset') {
+        const world = new WorldStore(join(f.data, 'world.sqlite'))
+        const memory = new AuthorizedSourceStore(join(f.data, 'memory.sqlite'), world)
+        try {
+          memory.reset(f.runtime.address, actor)
+        } finally {
+          memory.close()
+          world.close()
+        }
+      } else await changeObservation(f, true)
+
+      const cold = coreAdapter(f.data, f.runtime.address, run)
+      try {
+        const expected = cold.snapshotAliases([actor])
+        expect(expected).toEqual({ [actor]: [] })
+        expect(warm.snapshotAliases([actor])).toEqual(expected)
+      } finally {
+        await cold.close()
+      }
+    } finally {
+      await warm.close()
+    }
+  })
+
+  it('rechecks a warm cutoff when the role namespace is reset and recaptured at the same world head', async () => {
+    const f = await fixture(async () => empty)
+    const run: CoreRunner = async input => (input.operation === 'build' ? built(input) : empty)
+    const adapter = coreAdapter(f.data, f.runtime.address, run)
+    const world = new WorldStore(join(f.data, 'world.sqlite'))
+    const memory = new AuthorizedSourceStore(join(f.data, 'memory.sqlite'), world)
+    try {
+      const head = f.head()
+      await adapter.refresh([actor], AbortSignal.timeout(5000), () => {})
+      expect(adapter.archivePrefix(actor)).toBe(head)
+      adapter.snapshotAliases([actor])
+      const epoch = memory.watermark(f.runtime.address, actor)!.memoryEpoch
+      expect(memory.reset(f.runtime.address, actor)).toBeGreaterThan(epoch)
+      expect(adapter.archivePrefix(actor)).toBe(0)
+      memory.synchronize(f.runtime.address, actor, head, 'recaptured')
+      const rows = memory.sources(f.runtime.address, actor, head)
+      expect(rows.length).toBeGreaterThan(0)
+      const sources = vi.spyOn(AuthorizedSourceStore.prototype, 'sources')
+      sources.mockReturnValue([{ ...rows[0]!, text: 'different capture' }, ...rows.slice(1)])
+      expect(() => adapter.shortTermAfterSeq(actor)).toThrow('memory source prefix changed')
+      expect(() => adapter.snapshotArchives([actor])).toThrow('memory source prefix changed')
+      sources.mockRestore()
+      expect(adapter.archivePrefix(actor)).toBe(head)
+    } finally {
+      memory.close()
+      world.close()
       await adapter.close()
     }
   })
@@ -1554,6 +1712,12 @@ it('withdraws a cached source from the archive, incremental reader and entire HT
   const adapter = coreAdapter(f.data, f.runtime.address, run)
   try {
     expect(adapter.archivePrefix(actor)).toBeGreaterThanOrEqual(seq)
+    const other = 'character:gpt'
+    const warm = adapter.snapshotArchives([actor, other])
+    expect(JSON.stringify(warm[actor])).toContain('PRIVATE_HTTP_MARKER')
+    expect(warm[other]).toBeDefined()
+    expect(JSON.stringify(warm[other])).not.toContain('PRIVATE_HTTP_MARKER')
+    adapter.snapshotAliases([actor, other])
     const prior = reader.sourceDelta(actor, f.head(), 0, 0)
     const through = f.head()
     const history = reader.readEvents(0, through, ['action.resolved', 'character.moved', 'status.updated'])
@@ -1561,6 +1725,8 @@ it('withdraws a cached source from the archive, incremental reader and entire HT
     await changeObservation(f, true)
     expect(reader.readEvents(0, f.head(), ['action.resolved', 'character.moved', 'status.updated'])).toEqual(history)
     expect(adapter.archivePrefix(actor)).toBe(0)
+    expect(adapter.snapshotArchives([other, actor])).toEqual({ [other]: warm[other] })
+    expect(adapter.shortTermAfterSeq(actor)).toBe(0)
     expect(JSON.stringify(reader.characterObservations(actor, seq))).not.toContain('PRIVATE_HTTP_MARKER')
     const current = reader.sourceDelta(actor, f.head(), through, prior.epoch)
     expect(current.start).toBe(0)

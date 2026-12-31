@@ -184,17 +184,23 @@ export class AuthorizedSourceStore {
 
   /** An inspection cannot migrate a v9 file or trust a height unbound to this World. */
   static capturedThrough(path: string, world: WorldStore, address: WorldAddress, characterId: CharacterId): number {
-    if (!existsSync(path)) return 0
+    return this.captureStatus(path, world, address, characterId)?.capturedThroughSeq ?? 0
+  }
+
+  static captureStatus(path: string, world: WorldStore, address: WorldAddress, characterId: CharacterId) {
+    if (!existsSync(path)) return undefined
     const db = new DatabaseSync(sqliteFilePath(path), { readOnly: true })
     try {
       const kind = readPragmaInteger(db, 'application_id'),
         version = readPragmaInteger(db, 'user_version')
-      if (!kind && !version && !db.prepare('SELECT 1 FROM sqlite_schema LIMIT 1').get()) return 0
+      if (!kind && !version && !db.prepare('SELECT 1 FROM sqlite_schema LIMIT 1').get()) return undefined
       if (kind !== MEMORY_APPLICATION_ID) throw new Error('SQLite memory application_id mismatch')
-      if (version < 10) return 0
+      if (version < 10) return undefined
       if (version > MEMORY_SCHEMA_VERSION) throw new Error('SQLite memory user_version mismatch')
       const row = captureRow(db, address, characterId)
-      return row && belongsToWorld(world, address, row) ? row.captured_through_seq : 0
+      return row && belongsToWorld(world, address, row)
+        ? { capturedThroughSeq: row.captured_through_seq, memoryEpoch: row.memory_epoch }
+        : undefined
     } finally {
       db.close()
     }

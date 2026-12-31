@@ -1,8 +1,23 @@
-import Ajv, { type ErrorObject } from 'ajv'
+import Ajv, { type ErrorObject, type ValidateFunction } from 'ajv'
 import { completeTurnTools, objectValue, type ChatCall } from '@perspectra/providers/chat'
 import { parseExpressionSegments } from '@perspectra/sdk/contracts'
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
 import { InvalidCharacterOutputError } from '@perspectra/core'
+
+// Ajv caches by object identity. Intern only the generated, strict decision
+// schema per model instance. Tool arguments and repair schemas stay call-local.
+const validators = new WeakMap<object, Map<string, ValidateFunction>>()
+function decisionValidator(owner: object, schema: WorldJsonObject) {
+  let cache = validators.get(owner)
+  if (!cache) validators.set(owner, (cache = new Map()))
+  const key = JSON.stringify(schema)
+  const hit = cache.get(key)
+  if (hit) return hit
+  const validate = new Ajv({ strict: false, allErrors: true }).compile(structuredClone(schema))
+  if (cache.size >= 8) cache.delete(cache.keys().next().value!)
+  cache.set(key, validate)
+  return validate
+}
 
 function fieldDiagnostic(error: ErrorObject): string {
   const path = error.instancePath || '根对象'
@@ -138,15 +153,16 @@ export async function decideWithFormatRetry(
   signal: AbortSignal,
   schema: WorldJsonObject = call.schema,
   reserveRetry?: () => boolean,
+  model?: object,
 ): Promise<WorldJsonValue> {
-  const ajv = new Ajv({ strict: false, allErrors: true })
-  const validate = ajv.compile(schema)
+  const compiler = model && !call.toolProtocolMode ? undefined : new Ajv({ strict: false, allErrors: true })
+  const validate = compiler ? compiler.compile(schema) : decisionValidator(model!, schema)
   if (call.toolProtocolMode) {
     for (let attempt = 0; ; attempt++) {
       signal.throwIfAborted()
       const raw = await decide(call)
       signal.throwIfAborted()
-      const issue = proposalIssue(ajv, call, schema, raw)
+      const issue = proposalIssue(compiler!, call, schema, raw)
       if (!issue) {
         const value = objectValue(raw)!
         if (call.turnToolPlan?.singleDecision) {
@@ -173,6 +189,8 @@ export async function decideWithFormatRetry(
   if (validate(first)) return first
   if (reserveRetry !== undefined && !reserveRetry())
     throw new InvalidCharacterOutputError('角色输出格式无效，剩余预算不足以修正；本次未执行操作。')
+  const ajv = compiler ?? new Ajv({ strict: false, allErrors: true })
+  if (!compiler) ajv.compile(schema)
   const chosen = first !== null && typeof first === 'object' && !Array.isArray(first) ? (first as WorldJsonObject) : {}
   const branches = Array.isArray(schema.oneOf) ? (schema.oneOf as WorldJsonObject[]) : []
   const selected = branches.filter(branch => {

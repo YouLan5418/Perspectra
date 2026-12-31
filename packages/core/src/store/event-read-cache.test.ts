@@ -1,6 +1,6 @@
 import type { WorldEventDraft } from '@perspectra/sdk/contracts'
 import { interactionFacts, currentCharacterLifecycle, currentEntityState, currentLocation } from '../kernel/rulebook.ts'
-import { foldEvents, withDrafts } from './event-read-scope.ts'
+import { eventReadScope, foldEvents, withDrafts } from './event-read-scope.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,7 +15,7 @@ import {
   type WorldAddress,
 } from '@perspectra/sdk/contracts'
 import { candidatePrefixHash } from '../kernel/interaction-prefix.ts'
-import { WorldStore } from './world-store.ts'
+import { branchScope, WorldStore } from './world-store.ts'
 
 const roots: string[] = []
 afterEach(() => {
@@ -225,6 +225,147 @@ it('shares parsed prefixes across connections and awaited phases, then reads onl
   }
 })
 
+it('lets a short-lived round reader extend a published prefix but never share an in-flight suffix', async () => {
+  const { store, address, path } = fixture()
+  const read = (db: WorldStore) => WorldStore.withEventReadCache(async () => db.readEventPrefix(address))
+  const peer = new WorldStore(path)
+  try {
+    await append(store, address, 1)
+    const prior = await read(store)
+    check(prior)
+    await append(store, address, 2)
+    const other = await WorldStore.withEventReadCache(async () => {
+      const rows = peer.readEventPrefix(address)
+      expect(rows[0]).toBe(prior[0])
+      expect(rows).toHaveLength(2)
+      check(rows)
+      return rows
+    })
+    expect(await read(store)).toBe(other)
+    await append(store, address, 3)
+    let rejected: unknown
+    await expect(
+      WorldStore.withEventReadCache(async () => {
+        rejected = peer.readEventPrefix(address)[2]
+        throw new Error('discard')
+      }),
+    ).rejects.toThrow('discard')
+    const next = await read(store)
+    expect(next[2]).not.toBe(rejected)
+    expect(next[1]).toBe(other[1])
+    check(next)
+  } finally {
+    peer.close()
+    store.close()
+  }
+})
+
+it('rejects a changed lineage at the same height and on a historical read after an advance', async () => {
+  const { store, address, path } = fixture()
+  const raw = new DatabaseSync(path)
+  const peer = new WorldStore({ readOnly: path })
+  const read = () => WorldStore.withEventReadCache(async () => peer.readEventPrefix(address, 1))
+  try {
+    await append(store, address, 1)
+    const original = await WorldStore.withEventReadCache(async () => store.readEventPrefix(address))
+    const replace = (value: number) => {
+      raw
+        .prepare('UPDATE events SET event_hash=?, data_json=? WHERE seq=1')
+        .run('sha256:' + value, JSON.stringify({ value }))
+      raw.prepare('UPDATE heads SET event_hash=?').run('sha256:' + value)
+    }
+    replace(2)
+    const replaced = await read()
+    expect(replaced[0]!.data).toEqual({ value: 2 })
+    expect(check(replaced)).not.toBe(check(original))
+    replace(3)
+    await append(store, address, 4)
+    expect((await read())[0]!.data).toEqual({ value: 3 })
+    expect(() => store.verifyBranchIntegrity(address)).toThrow('divergent')
+  } finally {
+    peer.close()
+    raw.close()
+    store.close()
+  }
+})
+
+it('preserves the newest successful prefix across reversed completions and releases the last handle', async () => {
+  const { store, address, path } = fixture()
+  const peer = new WorldStore(path)
+  const gate = Promise.withResolvers<void>()
+  let storeClosed = false,
+    peerClosed = false
+  const read = () => WorldStore.withEventReadCache(async () => peer.readEventPrefix(address))
+  try {
+    await append(store, address, 1)
+    const slow = WorldStore.withEventReadCache(async () => {
+      store[branchScope](address)
+      store.readEventPrefix(address)
+      const [database] = eventReadScope.getStore()!.prefixes.keys()
+      await gate.promise
+      return database
+    })
+    await append(peer, address, 2)
+    const latest = await read()
+    gate.resolve()
+    const database = await slow
+    expect(await read()).toBe(latest)
+    expect(database).toMatchObject({ handles: 2, previousRead: { prefix: { throughSeq: 2 } } })
+    expect(Reflect.get(database!, 'branches').size).toBe(1)
+    store.close()
+    storeClosed = true
+    expect(await read()).toBe(latest)
+    peer.close()
+    peerClosed = true
+    expect(database).not.toHaveProperty('previousRead')
+    expect(Reflect.get(database!, 'branches').size).toBe(0)
+    const reopened = new WorldStore(path)
+    try {
+      const fresh = await WorldStore.withEventReadCache(async () => reopened.readEventPrefix(address))
+      expect(fresh[0]).not.toBe(latest[0])
+    } finally {
+      reopened.close()
+    }
+  } finally {
+    gate.resolve()
+    if (storeClosed === false) store.close()
+    if (peerClosed === false) peer.close()
+  }
+})
+
+it('discards stale pending rows without deleting a replacement published by a peer', async () => {
+  const { store, address, path } = fixture()
+  const peer = new WorldStore(path)
+  const raw = new DatabaseSync(path)
+  const gate = Promise.withResolvers<void>()
+  const read = () => WorldStore.withEventReadCache(async () => peer.readEventPrefix(address))
+  try {
+    await append(store, address, 1)
+    await read()
+    const slow = WorldStore.withEventReadCache(async () => {
+      store.readEventPrefix(address)
+      peer.readEventPrefix(address)
+      await gate.promise
+      expect(store.readEventPrefix(address)[0]?.data).toEqual({ value: 2 })
+      expect(eventReadScope.getStore()!.pendingRows.has(peer)).toBe(false)
+      throw new Error('discard old scope')
+    })
+    raw.exec(
+      "BEGIN; DELETE FROM events; DELETE FROM round_commits; UPDATE heads SET head_seq=0,tick=0,event_hash='genesis'; COMMIT",
+    )
+    await append(peer, address, 2, 2)
+    const latest = await read()
+    gate.resolve()
+    await expect(slow).rejects.toThrow('discard old scope')
+    expect(await read()).toBe(latest)
+  } finally {
+    gate.resolve()
+    raw.close()
+    peer.close()
+    store.close()
+  }
+})
+
 it('keeps fork prefixes and different databases separate', async () => {
   const f = fixture(),
     other = fixture(),
@@ -271,6 +412,45 @@ it('always verifies current storage and discards the snapshot after an operation
   } finally {
     raw.close()
     f.store.close()
+  }
+})
+
+it('does not publish a rolled-back prefix or reuse a different chain at the same height', async () => {
+  const { store, path, address } = fixture()
+  const raw = new DatabaseSync(path)
+  const read = () => WorldStore.withEventReadCache(async () => store.readEventPrefix(address))
+  const writer = new WorldStore(path, {
+    hit(point) {
+      if (point !== 'store.before-commit') return
+      expect(writer.readEventPrefix(address).at(-1)!.data).toEqual({ value: 2 })
+      throw new Error('rollback')
+    },
+  })
+  try {
+    await append(store, address, 1)
+    const first = await read()
+    await WorldStore.withEventReadCache(async () => {
+      expect(store.readEventPrefix(address)).toBe(first)
+      await expect(append(writer, address, 2)).rejects.toThrow('rollback')
+      expect(store.readEventPrefix(address)).toBe(first)
+    })
+    await append(store, address, 3)
+    const old = await read()
+    expect(old.at(-1)!.data).toEqual({ value: 3 })
+    // Restore the previous head and append a different suffix before the next read.
+    raw.exec('BEGIN; DELETE FROM events WHERE seq=2')
+    raw.prepare('UPDATE heads SET head_seq=1, tick=1, event_hash=?').run(first[0]!.eventHash)
+    raw.exec('COMMIT')
+    await append(store, address, 4)
+    const replaced = await read()
+    expect(replaced).toHaveLength(old.length)
+    expect(replaced.at(-1)!.data).toEqual({ value: 4 })
+    expect(replaced.at(-1)!.eventHash).toBe(store.head(address).eventHash)
+    expect(old.at(-1)!.data).toEqual({ value: 3 })
+  } finally {
+    writer.close()
+    raw.close()
+    store.close()
   }
 })
 
