@@ -16,6 +16,7 @@
 | 创作者／外部 Agent | 打开已有作品，创建玩家、角色和同场开局，试玩第一句对白 | [整包创作工作台](world-workbench.md) |
 | 创作者 | 用 Launcher 或源码进行真实模型验收 | [创作者试玩](creator-playtest.md) |
 | 创作者 | 在浏览器里只读查看对话、物品去向、模型请求与记忆 | [创作者调试接口](../creator-debug-api.md) |
+| 开发者／评测者 | 用 `worldpack env` 从同一快照运行多局，比较外部策略的输入和裁定 | [环境模式与外部策略评测](environment-mode.md)（实验性源码入口，2027-01-01 核对） |
 | 创作者 | 添加活动、经裁定的状态与状态栏 | [活动与状态](activity-and-variables.md) |
 | 创作者 | 为单个活动绑定沙箱页面与交互视图 | [活动专属舞台](activity-stages.md) |
 | 创作者／插件开发者 | 接入外部程序，区分动作回执、角色观察与可选唤醒 | [包内插件与 Cordis 宿主能力](dual-plugin-entrypoints.md) |
