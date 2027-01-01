@@ -19,41 +19,25 @@ export function knowledgeDocuments(knowledge: unknown) {
   return documents
 }
 
-export function decisionEnvelope(row: unknown) {
-  const message = configObject(row)
-  if (message.role !== 'user' || typeof message.content !== 'string') return
-  try {
-    const value = configObject(JSON.parse(message.content))
-    if (!Object.hasOwn(value, 'context')) return
-    if (Object.hasOwn(value, 'toolProtocolMode')) return value
-    // The single-action continuation omits the tool protocol. Require the
-    // complete runtime envelope, never infer a request from a 'context' field.
-    if (
-      typeof value.continuation === 'boolean' &&
-      typeof value.canPerform === 'boolean' &&
-      typeof value.canExpressBeforeAction === 'boolean' &&
-      typeof value.turnInstructions === 'string' &&
-      Array.isArray(configObject(value.context).history)
-    )
-      return value
-  } catch {
-    // Ordinary dialogue can also occupy a user message.
-  }
+/** Evidence is attached by the renderer, never inferred from the words of a message. */
+export function deliveredDocuments(input: unknown, actorId: string) {
+  const context = configObject(configObject(input).context)
+  if (configObject(context.character).characterId !== actorId) return
+  return knowledgeDocuments(context.knowledge)
 }
 
-/** Read only the actor's actual decision envelope. A missing or ambiguous
- * knowledge channel cannot prove absence. Never search dialogue for a grant. */
-export function requestKnowledge(messages: unknown, actorId: string): string[] | undefined {
+export function requestKnowledge(messages: unknown, actorId: string) {
   if (!Array.isArray(messages)) return
-  let documents: string[] | undefined
-  for (const row of messages) {
-    const value = decisionEnvelope(row)
-    if (!value) continue
-    const context = configObject(value.context)
-    if (documents || configObject(context.character).characterId !== actorId) return
-    const entries = knowledgeDocuments(context.knowledge)
-    if (!entries) return
-    documents = [...entries.keys()]
-  }
-  return documents
+  const windows = messages.filter(row => row?.role === 'user' && row.rendered?.input)
+  if (windows.length !== 1) return
+  const { sections, input } = windows[0].rendered
+  const { content } = windows[0]
+  if (!Array.isArray(sections) || typeof content !== 'string') return
+  const grants = sections.filter(s => s?.name === 'knowledge')
+  if (grants.length !== 1) return
+  const { start, end } = grants[0]
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start || end > content.length)
+    return
+  const documents = deliveredDocuments(input, actorId)
+  return documents && [...documents.keys()]
 }

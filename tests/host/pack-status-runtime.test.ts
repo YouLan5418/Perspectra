@@ -1,3 +1,4 @@
+import { useDecisionInputs } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { movementAttention, watchMovement } from '../support/watch-movement.ts'
 import { officialCharacterLoop } from '@perspectra/providers/character-loop'
@@ -26,6 +27,7 @@ import { WAIT_ACTION } from '../../apps/host/src/runtime/http-server.ts'
 import { withItemRules } from '../support/item-rules.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
 
+const inputFor = useDecisionInputs()
 const roots: string[] = [],
   runtimes: WorldHostRuntime[] = [],
   servers: Server[] = []
@@ -196,8 +198,7 @@ async function fixture(
     })
     request.on('end', () => {
       try {
-        const messages = JSON.parse(body).messages as { role: string; content: string }[]
-        const input = JSON.parse(messages.findLast(m => m.role === 'user')!.content) as WorldJsonObject
+        const input = inputFor({ body: JSON.parse(body) })
         requests.push(input)
         if (hold) return
         const output = decide(input)

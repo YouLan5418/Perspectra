@@ -1,6 +1,5 @@
 import { hashWorldJson, isJsonObject, type WorldJsonValue, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import type { RunDisclosure, RunTrace, RunDiagnostic, RunCheck, RunRef } from '@perspectra/sdk/debug'
-import { decisionEnvelope } from '../knowledge-delivery.ts'
 import { captured, missing } from './evidence.ts'
 import { validateTrace } from './validate.ts'
 
@@ -79,55 +78,38 @@ export function projectTrace(trace: RunTrace) {
     if (!isJsonObject(payload) || !isJsonObject(payload.resultMetadata)) return
     activityRef(payload.resultMetadata.activity)
   }
-  // Resolve a bound operation only for the matching committed version of the
-  // activity in this actor's continuation. A loose nonce in text is never an alias.
-  function continuation(value: Record<string, unknown>, context: Record<string, unknown>, position: Position) {
-    const result = value.result
-    if (
-      value.continuation !== true ||
-      !isJsonObject(result) ||
-      result.status !== 'accepted' ||
-      !isJsonObject(result.action) ||
-      result.action.actionType !== 'interact' ||
-      !isJsonObject(context.character)
-    )
-      return
-    const params = result.action.parameters
-    if (
-      !isJsonObject(params) ||
-      typeof params.bindingId !== 'string' ||
-      !/^operation:[0-9a-f]{24}$/u.test(params.bindingId)
-    )
-      return
-    const key = operationKey(position.step, context.character.characterId, context.activity, params.definitionRef)
-    const commit = key ? operations.get(key) : undefined
-    if (commit !== undefined && commit <= position.asOfWorldSeq) field(params, 'bindingId', 'binding')
-  }
-  // Only canonical JSON emitted as a structured request by the runtime, never
-  // free-form dialogue, a character's own claim, or arbitrary JSON in a result.
-  function actionRequest(raw: string, position: Position) {
-    if (!raw.startsWith('{')) return raw
-    const value: unknown = decisionEnvelope({ role: 'user', content: raw })
-    if (
-      !isJsonObject(value) ||
-      !isJsonObject(value.context) ||
-      !Array.isArray(value.context.history) ||
-      JSON.stringify(value) !== raw
-    )
-      return raw
-    // A handoff projects the same engine-issued activity into the live
-    // view, the initiating receipt and history. Never walk game data or prose.
-    continuation(value, value.context, position)
-    activityRef(value.context.activity)
-    if (Array.isArray(value.context.stimulus)) {
-      for (const item of value.context.stimulus) {
-        if (isJsonObject(item)) metadata(item.content)
-      }
+  function markedText(content: string, rendered: unknown, position: Position) {
+    if (!isJsonObject(rendered) || !Array.isArray(rendered.marks)) return content
+    let result = '',
+      cursor = 0
+    for (const mark of rendered.marks) {
+      if (!isJsonObject(mark)) continue
+      const { kind, id, start, end } = mark
+      if (
+        typeof kind !== 'string' ||
+        typeof id !== 'string' ||
+        typeof start !== 'number' ||
+        typeof end !== 'number' ||
+        start < cursor ||
+        content.slice(start, end) !== JSON.stringify(id)
+      )
+        continue
+      if (kind === 'binding') {
+        const key = operationKey(position.step, mark.actor, mark.activity, mark.ref)
+        const commit = key ? operations.get(key) : undefined
+        if (!/^operation:[0-9a-f]{24}$/u.test(id) || commit === undefined || commit > position.asOfWorldSeq) continue
+      } else if (
+        kind === 'activity'
+          ? !activities.has(id)
+          : kind === 'cycle'
+            ? !issuedCycles.has(id)
+            : kind !== 'observation' || !ids.get('observation')?.has(id)
+      )
+        continue
+      result += content.slice(cursor, start) + JSON.stringify(token(kind, id))
+      cursor = end
     }
-    for (const row of value.context.history) {
-      if (isJsonObject(row) && row.kind === 'observed' && isJsonObject(row.content)) metadata(row.content.content)
-    }
-    return JSON.stringify(value)
+    return result + content.slice(cursor)
   }
   function data(disclosure: RunDisclosure) {
     if (disclosure.availability === 'captured') return disclosure.value
@@ -141,19 +123,14 @@ export function projectTrace(trace: RunTrace) {
     field(value, key, 'observation')
     return true
   }
-  function messages(disclosure: RunDisclosure, position: Position, reflection = false) {
+  function messages(disclosure: RunDisclosure, position: Position) {
     const rows = data(disclosure)
     if (!Array.isArray(rows)) return
     for (const msg of rows) {
       if (!isJsonObject(msg)) continue
-      if (!reflection && msg.role === 'user' && typeof msg.content === 'string')
-        msg.content = actionRequest(msg.content, position)
-      if (reflection && msg.role === 'user' && typeof msg.content === 'string') {
-        const ctx = JSON.parse(msg.content)
-        if (Array.isArray(ctx.evidence) && JSON.stringify(ctx) === msg.content) {
-          for (const row of ctx.evidence) if (row.kind === 'observation') observation(row, 'id')
-          msg.content = JSON.stringify(ctx)
-        }
+      if (msg.role === 'user' && typeof msg.content === 'string') {
+        msg.content = markedText(msg.content, msg.rendered, position)
+        delete msg.rendered
       }
       // Tool receipts use the instance clock. Their timestamps are part of the next request.
       if (msg.role === 'toolResult') field(msg, 'toolCallId', 'call')
@@ -233,13 +210,13 @@ export function projectTrace(trace: RunTrace) {
     return { ...frame, events: contents }
   })
   const decisions = structuredClone(trace.decisions)
-  for (const d of decisions) messages(d.prepared.context, d.prepared, d.prepared.protocol === 'reflection')
+  for (const d of decisions) messages(d.prepared.context, d.prepared)
   const deliveries = structuredClone(trace.deliveries)
   // The authorized view emits lines in the same order as its structured observations.
   // Only rewrite the exact JSON fallback of a paired record, never an authored string.
   let lines: { values: unknown[]; next: number; actor: string; seq: number } | undefined
   for (const row of deliveries) {
-    if (row.source === 'request') messages(row.evidence, row, row.at?.purpose === 'reflection')
+    if (row.source === 'request') messages(row.evidence, row)
     else if (row.source === 'authorized') {
       const value = data(row.evidence)
       lines = Array.isArray(value) ? { values: value, next: 0, actor: row.actorId, seq: row.asOfWorldSeq } : undefined

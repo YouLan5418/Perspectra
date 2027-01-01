@@ -8,6 +8,7 @@ import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import { createHostServer } from '../../apps/host/src/runtime/http-server.ts'
 import { creatorInspectionQuery } from '../../apps/host/src/runtime/creator-inspection.ts'
+import { renderRequest } from '../../packages/providers/src/chat/wire.ts'
 import { RequestInspector } from '../../packages/providers/src/chat/request-inspector.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
 
@@ -146,13 +147,10 @@ it('keeps creator data behind host authentication and accepts only bounded GET q
 it('preserves the latest request per character when other characters evict global calls, and clears on disable', () => {
   const inspector = new RequestInspector()
   inspector.configure(true)
-  const body = {
-    model: 'test',
-    messages: [
-      { role: 'user', content: JSON.stringify({ context: { history: ['PRIVATE_A'], memories: ['MEMORY_A'] } }) },
-    ],
-  }
+  const { content, rendered } = renderRequest({ context: { history: ['PRIVATE_A'], memories: ['MEMORY_A'] } })
+  const body = { model: 'test', messages: [{ role: 'user', content }] }
   const first = inspector.begin(body, {
+    rendered,
     characterId: 'a',
     continuation: false,
     asOfWorldSeq: 3,

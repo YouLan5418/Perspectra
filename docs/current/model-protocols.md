@@ -27,7 +27,7 @@ DeepSeek 官方填 `https://api.deepseek.com/chat/completions`（OpenAI 兼容�
 
 ## 角色工具调用
 
-官方模型通道在连接未指定 `toolProtocolMode` 时使用 `native_multi`。当接口返回 HTTP 400 或 422 且错误信息明确指出工具定义或选择方式不兼容时，依次尝试 `batch_single` 和 `legacy_single`。每次发送占用一次模型调用预算。当前世界实例为该角色记住降级结果，重启后重新尝试默认模式。显式指定模式的连接沿用指定值。工具格式切换始终使用原来的接口协议和地址。
+官方模型通道在连接未指定 `toolProtocolMode` 时使用 `native_multi`。接口返回 HTTP 400 或 422 时，该次请求失败。官方通道不会自动改用其他工具协议。请在启动器「模型接口 → 编辑连接 → 高级设置 → 角色决策工具协议」手动选择模式。角色覆盖使用所选连接的协议，记忆模型不携带该设置。工具格式切换始终使用原来的接口协议和地址。
 
 | 模式 | 一次回复可以提交的内容 |
 | --- | --- |
@@ -104,7 +104,7 @@ DeepSeek 自动不加 user_id（2026-11-07 调整）：例如玩家点“重新�
 - `native_multi` 通常使用自动工具选择，允许一次返回多个原生调用。DeepSeek 官方接口在关闭思考且使用编号行动时可要求必须调用工具。两种单工具模式只声明 `submit_actions`，OpenAI 兼容一般强制指定该工具，Anthropic 通过提示要求调用并禁用并行，Google 使用 ANY 并限定函数名。
 - 未设置思考强度时请求不含任何思考字段（包括 OpenRouter 的 `reasoning`；pi-ai 默认会写入“关闭”，适配层剥掉），唯一例外是 DeepSeek 思考格式的角色决策沿用 `thinking: disabled`。显式“关闭”由 pi-ai 按协议发送；OpenAI 兼容模型没有声明关闭映射时，适配层补默认 `off: none`，使普通兼容接口收到 `reasoning_effort: none`，目录里的禁用档位与供应商映射仍优先。低、中、高交给 pi-ai 换算，开启思考时输出上限至少提到 8192 / 16384 / 32768。
 - 没有继承到兼容声明的地址，按改造前的请求形状发送：OpenAI 兼容保留 system 角色和位置、用 `max_tokens`、不发 `store`；Anthropic 不发 eager 工具流；缓存字段和标记由连接的缓存适配决定；未知地址的 auto 与显式 passive 不主动添加。
-- pi-ai 总是流式请求（OpenAI 兼容带 `stream_options.include_usage`）。接口返回非 SSE 时明确报“未返回流式响应”。传输层的 `maxRetries` 为 0。上层的工具协议降级与输出格式修正分别计入调用预算。
+- pi-ai 总是流式请求（OpenAI 兼容带 `stream_options.include_usage`）。接口返回非 SSE 时明确报“未返回流式响应”。传输层的 `maxRetries` 为 0。启用传输重试时，每次重发和输出格式修正均单独计入调用预算。
 - 两种 OpenAI 协议与 Anthropic 请求拒绝跟随重定向，避免 Key 随跳转发往其他主机；pi-ai 的 Google 实现不能注入请求函数，这一防护对 Google 协议不生效，是已知限制。工具参数不是合法 JSON 时，模型原文交给 Host 校验与检查器，不当作空对象。OpenAI 兼容协议下，后置的 system 预设节点在 DeepSeek 等目录内模型上同样保持原位。
 - Anthropic 总是走 SDK 的 beta 客户端（请求地址带 `?beta=true` 并附 beta 头），这一点无法关闭。
 - 当前 Node 记忆整理通过 [utility.ts](../../packages/memory-core/src/node/utility.ts) 直接请求该角色生效的记忆模型。Responses 使用 `store: false` 和 [`text.format.type: json_object`](https://developers.openai.com/api/docs/guides/structured-outputs/)，仅解析已完成的助手消息中的 `output_text`。决策思考强度不传给记忆整理。

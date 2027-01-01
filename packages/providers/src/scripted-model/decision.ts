@@ -1,7 +1,12 @@
 import type { AssistantMessage, ToolCall } from '@earendil-works/pi-ai'
 import { isJsonObject, type WorldJsonObject, type WorldJsonValue } from '@perspectra/sdk/contracts'
 import type { ChatCall } from '../chat/wire.ts'
-import { defaultSubmissionTool, turnTranscript, type ToolProtocolMode } from '../chat/turn-proposal.ts'
+import {
+  defaultSubmissionTool,
+  turnTranscript,
+  type ModelDispatch,
+  type ToolProtocolMode,
+} from '../chat/turn-proposal.ts'
 import { decodeNativeCalls } from '../chat/tool-encoding.ts'
 import { ChatTransportError, context, payloadOf, singleToolSchema } from '../chat/provider.ts'
 
@@ -15,6 +20,8 @@ export interface ScriptedDispatch {
   signal: AbortSignal
   protocol: ToolProtocolMode
   prepared: ChatCall
+  rendered?: NonNullable<ChatCall['rendered']>
+  contextIndex?: number
   authorized: WorldJsonObject
   messages: WorldJsonValue
   tools: readonly { name: string; description: string; schema: WorldJsonObject }[]
@@ -78,10 +85,17 @@ export async function scriptedSend(
   authorized: WorldJsonObject,
   signal: AbortSignal,
   prompt?: string,
+  dispatch?: ModelDispatch,
 ) {
   signal.throwIfAborted()
   const protocol = prepared.toolProtocolMode ?? 'legacy_single'
-  const transcript = turnTranscript(signal, 'lens:' + actorId + ':' + protocol, prepared)
+  const transcript = turnTranscript(
+    dispatch?.session ?? {},
+    'lens:' + actorId + ':' + protocol,
+    prepared,
+    !!prepared.historySeqs,
+    dispatch?.activation ?? signal,
+  )
   const messages = [...prepared.messages]
   let index = prepared.inspection?.sources.findIndex(s => s.source === 'context') ?? -1
   if (prompt?.trim()) {
@@ -103,13 +117,23 @@ export async function scriptedSend(
     prepared.formatRepair,
     prepared.historySeqs ? prepared.toolProtocolMode : undefined,
   )
-  transcript.check?.()
+  dispatch?.check()
+  // normalizeContext adds one leading tool definition message. Signed history may precede the window.
+  const contextIndex = index + (tools.length ? 1 : 0) + (prepared.historySeqs ? 0 : transcript.history.length)
+  const rendered = transcript.rendered ?? prepared.rendered
+  const contextMessage = wire.messages[contextIndex]
   const response = await peer({
     actorId,
     signal,
     protocol,
-    activation: transcript.activation,
+    activation: dispatch?.activation ?? signal,
+    ...(dispatch?.asOfWorldSeq !== undefined && { asOfWorldSeq: dispatch.asOfWorldSeq }),
+    ...(prepared.inspection?.decisionId && { decisionId: prepared.inspection.decisionId }),
     prepared,
+    ...(index >= 0 &&
+      rendered &&
+      contextMessage?.role === 'user' &&
+      contextMessage.content === messages[index]?.content && { rendered, contextIndex }),
     authorized,
     tools,
     messages: structuredClone(wire.messages) as unknown as WorldJsonValue,

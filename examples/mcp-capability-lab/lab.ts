@@ -5,7 +5,7 @@ import { createHostServer } from '../../apps/host/src/runtime/http-server.ts'
 import { startExternalDiagnostics } from '../../apps/host/src/runtime/external-diagnostics.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { listenOnSafePort } from '../../apps/host/src/safe-port.ts'
-import { startStubModel } from '../../tests/support/stub-model.ts'
+import { ScriptedModel } from '@perspectra/providers/scripted-model'
 import { demoPlugin, labPluginSecret, setupLab } from './setup.ts'
 
 export const diagnosticsPath = '/operator/v1/external-capabilities'
@@ -13,11 +13,11 @@ type LabSetup = Awaited<ReturnType<typeof setupLab>>
 
 /** A public pack with the same Host, HTTP frontend and SQLite as the production launcher. */
 export async function startLab(paths: LabSetup, options: { enabled?: boolean; secret?: string; models?: RuntimeRoleModels } = {}) {
-  const model = await startStubModel()
+  const model = new ScriptedModel(false)
   const token = randomBytes(32).toString('hex')
   const operator = randomBytes(32).toString('hex')
   const secret = options.secret ?? labPluginSecret()
-  const resources: (() => Promise<unknown>)[] = [() => model.close()]
+  const resources: (() => Promise<unknown>)[] = []
   let closing: Promise<unknown> | undefined
   const close = () => closing ??= Promise.allSettled([...resources].reverse().map(release => release()))
   try {
@@ -27,7 +27,7 @@ export async function startLab(paths: LabSetup, options: { enabled?: boolean; se
     resources.push(() => plugins.close())
     const runtime = await WorldHostRuntime.create({
       packPath:paths.packPath,dataDirectory:paths.dataDirectory,models:options.models??model.models,capabilities:plugins.capabilities,
-      plugins:plugins.seams, playerFeed:plugins.playerFeed, storyNodes:true,
+      plugins:options.models ? plugins.seams : {...plugins.seams,llmTransport:model.provider}, playerFeed:plugins.playerFeed, storyNodes:true,
     })
     resources.push(() => runtime.close())
     const web = createHostServer(runtime,token)

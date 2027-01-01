@@ -13,7 +13,7 @@ import { expect, it, vi } from 'vitest'
 import { WorldStore } from '@perspectra/core/store'
 import { brandId, type WorldAddress } from '@perspectra/sdk/contracts'
 import { startExternalInterface } from '../../apps/host/src/runtime/external-interface.ts'
-import { startStubModel } from '../support/stub-model.ts'
+import { startStubModel, stubRoleModels } from '../support/stub-model.ts'
 
 const exec = promisify(execFile)
 const rootPath = '/external/v1'
@@ -105,7 +105,7 @@ it('uses a distinct host-scoped grant and lets an independent native client quer
         windowsHide: true,
         env: {
           ...callEnv,
-          PERSPECTRA_ROLE_MODELS: JSON.stringify(model.models),
+          PERSPECTRA_ROLE_MODELS: JSON.stringify(stubRoleModels(model, ally, friend)),
           PERSPECTRA_HOST_PLUGINS: JSON.stringify([
             {
               id: 'demo-device',

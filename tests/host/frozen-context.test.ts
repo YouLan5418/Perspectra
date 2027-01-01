@@ -11,6 +11,7 @@ import { upsertHabit } from '../../packages/core/src/application/mind-policy.ts'
 import { settleAttention } from '../../packages/core/src/application/attention.ts'
 import { observationSource } from '../../packages/core/src/application/deferred-work.ts'
 import { DEFAULT_RUNTIME_TUNING } from '../../apps/host/src/runtime/runtime-tuning.ts'
+import { useDecisionInputs } from '../support/decision-inputs.ts'
 import { fakeModels, startFakeProvider, type FakeProviderCall } from '../support/fake-provider.ts'
 import { createRoleplayCore } from '../support/roleplay-runtime.ts'
 import { withCoreMemory } from '../support/core-memory-options.ts'
@@ -23,8 +24,16 @@ const observation = (id: string, eventNotice: string): WorldEventDraft => ({
   eventVersion: 1,
   data: { id, value: { observerId: actorId, content: { eventNotice } } },
 })
-const owner = (call: FakeProviderCall) => JSON.parse(call.userText).context.character.characterId === actorId
-const context = (call: FakeProviderCall) => JSON.parse(call.userText).context
+const inputFor = useDecisionInputs()
+const context = (call: FakeProviderCall) =>
+  inputFor(call).context as {
+    character: { characterId: string }
+    mindPolicies: { activeSentinels: unknown[] }
+    criticalHistory: string[]
+    deltas: unknown[]
+    cognition: unknown
+  }
+const owner = (call: FakeProviderCall) => context(call).character.characterId === actorId
 const bodies = new WeakMap<FakeProviderCall, string>()
 
 it('appends independent native NPC wakes by default, using only committed, still-authorized replies', async () => {
@@ -66,7 +75,7 @@ it('appends independent native NPC wakes by default, using only committed, still
   const wake = async (id: string = actorId) => {
     const before = provider.calls.length
     await host.requestExternalCharacter(id, new AbortController().signal, () => {})
-    const calls = provider.calls.slice(before).filter(c => JSON.parse(c.userText).context.character.characterId === id)
+    const calls = provider.calls.slice(before).filter(c => context(c).character.characterId === id)
     expect(calls).toHaveLength(1)
     return calls[0]!.body.messages as {
       role: string

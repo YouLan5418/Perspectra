@@ -13,6 +13,16 @@ export interface StubModel {
   close(): Promise<void>
 }
 
+/** For a child host, address each scripted character by model ID without changing the HTTP schema. */
+export function stubRoleModels({ models }: StubModel, ...actors: string[]): RuntimeRoleModels {
+  return {
+    ...models,
+    characters: Object.fromEntries(
+      actors.map(id => [id, { ...models.default, decision: { ...models.default.decision, model: id } }]),
+    ),
+  }
+}
+
 /** One streamed chat completion whose text is the decision JSON. */
 function stream(text: string): string {
   const base = { id: 'chatcmpl-lens', object: 'chat.completion.chunk', created: 0, model: 'lens-stub' }
@@ -27,15 +37,8 @@ function stream(text: string): string {
   )
 }
 
-function lastUserText(body: WorldJsonObject): string {
-  const messages = (body.messages ?? []) as { role: string; content: unknown }[]
-  const content = messages.findLast(m => m.role === 'user')?.content
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  return content.map(part => (typeof part?.text === 'string' ? part.text : '')).join('')
-}
-
-export async function startStubModel(): Promise<StubModel> {
+/** HTTP tests inspect the envelope directly. A test that also runs the renderer can supply its local projection. */
+export async function startStubModel(resolveInput?: (body: WorldJsonObject) => WorldJsonObject): Promise<StubModel> {
   let decide: StubModel['decide'] = () => ({ decision: 'abstain' })
   const server = createServer((request: IncomingMessage, response: ServerResponse) => {
     let raw = ''
@@ -44,9 +47,10 @@ export async function startStubModel(): Promise<StubModel> {
     })
     request.on('end', () => {
       try {
-        const input = JSON.parse(lastUserText(JSON.parse(raw) as WorldJsonObject)) as WorldJsonObject
-        const character = (input.context as WorldJsonObject | undefined)?.character as WorldJsonObject | undefined
-        const decision = decide(String(character?.characterId ?? ''), input)
+        const body = JSON.parse(raw) as WorldJsonObject
+        const input = resolveInput?.(body)
+        const character = (input?.context as WorldJsonObject | undefined)?.character as WorldJsonObject | undefined
+        const decision = decide(String(character?.characterId ?? body.model ?? ''), input ?? body)
         response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
         response.end(stream(JSON.stringify(decision)))
       } catch (error) {

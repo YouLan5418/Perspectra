@@ -1,4 +1,4 @@
-import { AsyncLocalStorage } from 'node:async_hooks'
+import { isDeepStrictEqual } from 'node:util'
 import { recordExecutionModelSend } from '@perspectra/core'
 import type { CharacterTurnRequest } from '@perspectra/core'
 import { isJsonObject } from '@perspectra/sdk/contracts'
@@ -16,11 +16,13 @@ import { CharacterPresetError } from '@perspectra/core'
 import type { CoreMemoryAdapter } from '@perspectra/memory-core'
 import { CORE_MEMORY_ID, isContextForwarder } from '../official-bundle.ts'
 import {
-  withTurnDispatch,
+  forkSession,
+  completeTurnTools,
+  type ModelDispatch,
+  type TurnSession,
   characterTurnCall,
   prepareCatalog,
   type ChatCall,
-  type ToolFallbackTrial,
 } from '@perspectra/providers/chat'
 import { decideWithFormatRetry, type FormatFailure } from './decision-format.ts'
 import {
@@ -34,10 +36,69 @@ import {
   type PluginCallContext,
 } from './plugin-runtime.ts'
 
-// Carry callbacks, never the private request, into deferred sends and transport retries.
-export const dispatchGuard = new AsyncLocalStorage<() => void>()
-export const dispatchBudget = new AsyncLocalStorage<() => void>()
-const guardedSends = new WeakSet<LlmInstance['send']>()
+export type Reader = Pick<ModelDispatch, 'check' | 'spend'>
+type Dispatch = (signal: AbortSignal, reader: Reader) => Promise<WorldJsonValue>
+
+// Third-party instances retain the four SDK arguments. Only the official channel receives the dispatch.
+type Send = (...args: [...Parameters<LlmInstance['send']>, ModelDispatch, boolean]) => Promise<unknown>
+type Channel = LlmInstance & { sendGuarded?: Send }
+type OfficialSend = (...args: [...Parameters<LlmInstance['send']>, ModelDispatch]) => Promise<unknown>
+export function sendModel(llm: Channel, ...args: Parameters<Send>) {
+  return llm.sendGuarded ? llm.sendGuarded(...args) : sendAttempt(llm, ...args)
+}
+function sendAttempt(
+  llm: LlmInstance,
+  characterId: string,
+  call: Parameters<LlmInstance['send']>[1],
+  request: MemoryRequest,
+  signal: AbortSignal,
+  dispatch: ModelDispatch,
+  official: boolean,
+): Promise<unknown> {
+  signal.throwIfAborted()
+  dispatch.check()
+  dispatch.spend()
+  recordExecutionModelSend()
+  if (official) return (llm.send as OfficialSend)(characterId, call, request, signal, dispatch)
+  return llm.send(characterId, call, request, signal)
+}
+
+/** A middleware can return an earlier candidate, a copy, or a new decision. A loop can also replace it at submit. */
+export class DecisionHistory {
+  session: TurnSession = {}
+  selected?: { raw: unknown }
+  async decide(
+    decisions: readonly DecisionInstance[],
+    parts: DecisionParts,
+    request: CharacterTurnRequest,
+    signal: AbortSignal,
+    reserve: () => boolean,
+  ) {
+    const candidates: { session: TurnSession; raw?: unknown }[] = []
+    const inner = async (visible: CharacterTurnRequest) => {
+      const candidate: { session: TurnSession; raw?: unknown } = { session: forkSession(this.session) }
+      candidates.push(candidate)
+      const raw = await runDecision(parts, visible, signal, reserve, candidate.session)
+      candidate.raw = structuredClone(raw)
+      return raw
+    }
+    try {
+      const raw = await wrapDecision(decisions, inner, signal)(request)
+      const matches = candidates.filter(c => Object.hasOwn(c, 'raw') && isDeepStrictEqual(c.raw, raw))
+      const winner = matches.length === 1 ? matches[0] : undefined
+      this.session = winner?.session ?? {}
+      if (winner) this.selected = { raw: winner.raw }
+      return raw
+    } finally {
+      for (const c of candidates) if (c.session !== this.session) completeTurnTools(c.session, [], true)
+    }
+  }
+  settle(receipts: readonly WorldJsonObject[], invalidate: boolean, submitted?: unknown) {
+    const matches = this.selected && isDeepStrictEqual(this.selected.raw, submitted)
+    completeTurnTools(this.session, matches ? receipts : [], invalidate || !matches)
+    delete this.selected
+  }
+}
 
 // Host-private bridge for Core. Replacement memories continue to observe only visible text.
 interface DecisionMemory extends MemoryInstance {
@@ -49,7 +110,8 @@ interface DecisionMemory extends MemoryInstance {
 
 export interface DecisionParts {
   readonly onFormatFailure?: ((event: FormatFailure) => void) | undefined
-  readonly llm: LlmInstance
+  readonly llm: Channel
+  readonly asOfWorldSeq?: number
   readonly memory?: DecisionMemory | undefined
   /** Whether a failed prompt can only be a preset's fault, which is true of the official channel alone. */
   readonly presetsPrepare: boolean
@@ -57,10 +119,7 @@ export interface DecisionParts {
   readonly simulate: (request: CharacterTurnRequest) => unknown
   /** Called before each model call; throws when the round has no calls left. */
   readonly checkPrepared?: () => void
-  readonly offsceneSend?: (
-    call: ChatCall,
-    dispatch: (signal: AbortSignal) => Promise<WorldJsonValue>,
-  ) => Promise<WorldJsonValue>
+  readonly offsceneSend?: (call: ChatCall, reader: Reader, dispatch: Dispatch) => Promise<WorldJsonValue>
   readonly spendCall: () => void
   readonly trace: (characterId: string, request: CharacterTurnRequest, source: 'model' | 'script', raw: unknown) => void
 }
@@ -70,16 +129,15 @@ export async function runDecision(
   parts: DecisionParts,
   request: CharacterTurnRequest,
   signal: AbortSignal,
-  reserveFormatRetry?: (reason?: 'protocol') => boolean,
-  trial?: ToolFallbackTrial,
+  reserveFormatRetry?: () => boolean,
+  session: TurnSession = {},
 ): Promise<unknown> {
   const { llm, memory } = parts
   const characterId = String((request.context.character as WorldJsonObject).characterId)
   let prepared: ChatCall
   try {
-    const prepare = () => llm.prepare!(characterId, request, signal)
     prepared = llm.prepare
-      ? ((await (trial ? trial.prepare(prepare) : prepare())) as ChatCall)
+      ? ((await llm.prepare(characterId, request, signal)) as ChatCall)
       : characterTurnCall(request)
   } catch (error) {
     signal.throwIfAborted()
@@ -100,87 +158,68 @@ export async function runDecision(
         (llm.promptText?.(characterId) ?? ''),
     )
   }
-  // This marker stays outside the plugin boundary. No model output can request a protocol retry.
-  const retryProtocol = Symbol()
-  let next: ToolFallbackTrial | undefined
-  // Preset output rules clean up model text. A scripted line is the author's exact text, which activity hooks
-  // check verbatim on publication, so it bypasses them.
+  const reader: Reader = {
+    check: () => {
+      signal.throwIfAborted()
+      parts.checkPrepared?.()
+    },
+    spend: parts.spendCall,
+  }
   const decide = async (call: ChatCall) => {
     if (simulated !== undefined) return simulated as WorldJsonValue
-    signal.throwIfAborted()
-    const dispatch = async (owner: AbortSignal) => {
-      owner.throwIfAborted()
-      // A guarded channel starts in a later microtask and charges there, after its cancellation check.
-      if (!guardedSends.has(llm.send)) dispatchBudget.getStore()?.()
-      if (!parts.presetsPrepare) {
-        const { catalog: _private, ...wire } = call
-        return (await llm.send(characterId, wire, request, owner)) as WorldJsonValue
+    reader.check()
+    const dispatch: Dispatch = async (owner, current) => {
+      const invocation: ModelDispatch = {
+        session,
+        activation: signal,
+        ...current,
+        ...(parts.asOfWorldSeq !== undefined && { asOfWorldSeq: parts.asOfWorldSeq }),
+        ...(observeWindow && {
+          observeInput: (inputTokens, inputCapacity, currentWindow) => {
+            current.check()
+            observeWindow(request, {
+              inputTokens,
+              ...(inputCapacity !== undefined && { inputCapacity }),
+              ...(currentWindow && { currentWindow }),
+            })
+          },
+        }),
       }
-      return (await llm.send(characterId, call, request, owner)) as WorldJsonValue
+      const { catalog: _catalog, rendered: _rendered, inspection: _inspection, ...wire } = call
+      return (await sendModel(
+        llm,
+        characterId,
+        parts.presetsPrepare ? call : wire,
+        request,
+        owner,
+        invocation,
+        parts.presetsPrepare,
+      )) as WorldJsonValue
     }
-    const send = () => (parts.offsceneSend ? parts.offsceneSend(call, dispatch) : dispatch(signal))
-    const fallback = (candidate: ToolFallbackTrial) => {
-      parts.checkPrepared?.()
-      if (reserveFormatRetry?.('protocol') !== true) return false
-      next = candidate
-      return true
-    }
-    const result = await dispatchBudget.run(parts.spendCall, () =>
-      withTurnDispatch(
-        signal,
-        parts.checkPrepared,
-        send,
-        call.toolProtocolMode ? fallback : undefined,
-        () => dispatchBudget.getStore()?.(),
-        observeWindow
-          ? (inputTokens, inputCapacity, currentWindow) => {
-              const owner = dispatchGuard.getStore()
-              if (owner) owner()
-              else {
-                signal.throwIfAborted()
-                parts.checkPrepared?.()
-              }
-              observeWindow(request, {
-                inputTokens,
-                ...(inputCapacity === undefined ? {} : { inputCapacity }),
-                ...(currentWindow && { currentWindow }),
-              })
-            }
-          : undefined,
-      ),
-    )
-    if (next) throw retryProtocol
-    return result
+    return parts.offsceneSend ? parts.offsceneSend(call, reader, dispatch) : dispatch(signal, reader)
   }
-  let raw
-  try {
-    let validation = prepared
-    if (simulated !== undefined) {
-      const { toolProtocolMode: _mode, ...rest } = prepared
-      validation = { ...rest, catalog: prepareCatalog(request, undefined, { strict: true }).catalog }
-    } else if ((llm.prepare && !parts.presetsPrepare) || !prepared.catalog) {
-      validation = { ...prepared, catalog: prepareCatalog(request, undefined, { strict: true }).catalog }
-    }
-    raw = await decideWithFormatRetry(
-      validation,
-      decide,
-      signal,
-      request.context.activity === undefined && simulated === undefined
-        ? (reserveFormatRetry ?? (() => false))
-        : undefined,
-      llm,
-      parts.onFormatFailure,
-    )
-  } catch (error) {
-    if (error !== retryProtocol || !next) throw error
-    signal.throwIfAborted()
-    return runDecision(parts, request, signal, reserveFormatRetry, next)
+  let validation = prepared
+  if (simulated !== undefined) {
+    const { toolProtocolMode: _mode, ...rest } = prepared
+    validation = { ...rest, catalog: prepareCatalog(request, undefined, { strict: true }).catalog }
+  } else if ((llm.prepare && !parts.presetsPrepare) || !prepared.catalog) {
+    validation = { ...prepared, catalog: prepareCatalog(request, undefined, { strict: true }).catalog }
   }
+  const raw = await decideWithFormatRetry(
+    validation,
+    decide,
+    signal,
+    request.context.activity === undefined && simulated === undefined
+      ? (reserveFormatRetry ?? (() => false))
+      : undefined,
+    llm,
+    parts.onFormatFailure,
+    session,
+  )
   parts.checkPrepared?.()
   parts.trace(characterId, request, simulated === undefined ? 'model' : 'script', raw)
   memory?.recordDecision?.(request, raw)
   signal.throwIfAborted()
-  if (simulated === undefined) trial?.accept()
   return raw
 }
 
@@ -406,7 +445,7 @@ export function guardedLlm(
   context: PluginCallContext,
   report: ReportPluginFailure,
   displaySignal: AbortSignal = context.scope.signal,
-): LlmInstance {
+): Channel {
   const guarded = guard(context, id, report),
     prompt = (characterId: string) => {
       try {
@@ -418,24 +457,34 @@ export function guardedLlm(
     }
   const { prepare, promptText, dispatch } = instance
   const display = instance.display?.bind(instance)
-  const send: LlmInstance['send'] = (characterId, call, request, signal) =>
+  const sendGuarded: Send = (characterId, call, request, signal, dispatch, official) =>
     guarded('send', characterId, signal, operationSignal => {
-      const spend = dispatchBudget.getStore()
-      const admit = () =>
+      const protect = (work: () => void) => () =>
         hostCallback(context.callbacks, () => {
           operationSignal.throwIfAborted()
-          dispatchGuard.getStore()?.()
-          spend?.()
+          work()
         })
-      const prepared = structuredClone(call)
-      const visible = structuredClone(request)
-      admit()
-      recordExecutionModelSend()
-      return dispatchBudget.run(admit, () => instance.send(characterId, prepared, visible, operationSignal))
+      return sendAttempt(
+        instance,
+        characterId,
+        structuredClone(call),
+        structuredClone(request),
+        operationSignal,
+        { ...dispatch, check: protect(dispatch.check), spend: protect(dispatch.spend) },
+        official,
+      )
     })
-  guardedSends.add(send)
   return {
-    send,
+    sendGuarded,
+    send: (id, call, request, signal) =>
+      sendGuarded(
+        id,
+        call,
+        request,
+        signal,
+        { activation: signal, session: {}, check: () => signal.throwIfAborted(), spend: () => {} },
+        false,
+      ),
     ...(prepare
       ? {
           prepare: (characterId: string, request: MemoryRequest, signal: AbortSignal) =>
@@ -483,7 +532,6 @@ export function guardedLlmTransport(
     send: async (characterId, call, signal) => {
       try {
         return await callPluginForValueAsync(context, id, 'send', signal, async operationSignal => {
-          dispatchGuard.getStore()?.()
           const response = await instance.send(characterId, structuredClone(call), operationSignal)
           if (!isTransportResponse(response)) throw invalidPluginResult(context, id, 'send')
           return {

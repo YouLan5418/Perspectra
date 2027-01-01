@@ -4,7 +4,8 @@ import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import * as turns from '../../packages/providers/src/chat/character-turn-call.ts'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { knowledgeEquality, knowledgeWhen } from '../../packages/world-pack/src/editor-fields.ts'
 import {
   knowledgeBook,
@@ -464,4 +465,33 @@ it('uses a pending managed enum for known-state conditions after reopening an ex
   expect(() => saveRule(directory, { kind: 'variable', base: next, row: original })).toThrow('知识条件')
   const reopened = await exportProject(directory, join(temp, 'again'))
   expect(readKnowledgeCondition(knowledgeBook(reopened.directory).rows[0]!.delivery!.when)).toEqual(condition('雪'))
+})
+
+it('non-JSON: the scripted peer and editor prove only actual knowledge deliveries', async () => {
+  await setup()
+  saveKnowledge(root, { base: null, row })
+  const prepare = turns.prepareToolCall
+  using spy = vi.spyOn(turns, 'prepareToolCall').mockImplementation((...args) => {
+    const call = prepare(...args)
+    const input = call.rendered!.input
+    const grant = input.context.knowledge as { entries: { content: string }[] } | undefined
+    const content = '当前授权内容 ' + (grant?.entries.map(item => item.content).join(' ') ?? '')
+    const rendered = { input, sections: grant ? [{ name: 'knowledge', start: 0, end: content.length }] : [] }
+    return { ...call, rendered, messages: call.messages.map(m => (m.role === 'user' ? { ...m, content } : m)) }
+  })
+  const { trials } = await playKnowledge(root, {
+    documentId: row.documentId,
+    variable: 'light',
+    values: [true, false],
+    text: '备用灯在哪里？',
+  })
+  expect(spy).toHaveBeenCalled()
+  expect(trials.map(t => t.actors.find(a => a.id === 'character:companion')?.requests[0]?.received)).toEqual([
+    false,
+    true,
+  ])
+  expect(trials.flatMap(t => t.actors.find(a => a.id === 'character:visitor')!.requests.map(r => r.received))).toEqual([
+    false,
+    false,
+  ])
 })

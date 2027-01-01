@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { startStubModel, type StubModel } from '../../tests/support/stub-model.ts'
+import { startStubModel, stubRoleModels, type StubModel } from '../../tests/support/stub-model.ts'
 import type { PlayerView } from '@perspectra/frontend'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
@@ -57,7 +57,7 @@ export async function startCarrierLab(
       execArgv: ['--import', 'tsx'],
       env: {
         ...cleanEnvironment(),
-        PERSPECTRA_ROLE_MODELS: JSON.stringify(model.models),
+        PERSPECTRA_ROLE_MODELS: JSON.stringify(options.decide ? stubRoleModels(model, 'character:companion') : model.models),
         PERSPECTRA_CARRIER_TOKEN: token,
         PERSPECTRA_CARRIER_SCOPE: JSON.stringify(options.scope ?? { permissions: ['view', 'player-input'] }),
       },

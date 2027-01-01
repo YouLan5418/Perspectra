@@ -3,24 +3,31 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { it, expect, onTestFinished } from 'vitest'
+import { useDecisionInputs } from '../support/decision-inputs.ts'
 import { fakeModels, startFakeProvider } from '../support/fake-provider.ts'
 import { createRoleplayCore } from '../support/roleplay-runtime.ts'
 import { estimateRequestTokens } from '@perspectra/providers/chat'
 import { WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import { executeWorldRound } from '@perspectra/core'
 
-it('charges both tool fallbacks to one decision and publishes only the accepted response', async () => {
+const inputFor = useDecisionInputs()
+it.each([400, 422, 200])('keeps the configured frozen decision protocol on HTTP %i', async status => {
   const dataDirectory = mkdtempSync(join(tmpdir(), 'protocol-fallback-'))
   const provider = await startFakeProvider('openai', call => {
-    if (call.body.tool_choice === 'auto') return { status: 400, body: 'multiple tools not supported' }
-    if (JSON.stringify(call.body.tools).includes('"ops"')) return { status: 422, body: 'invalid tool schema' }
-    return { tool: { decision: 'publish', segments: [{ type: 'speech', text: '听见了。' }] } }
+    if (status !== 200 && call.body.tool_choice === 'auto') return { status, body: 'multiple tools not supported' }
+    return { tool: { ops: [{ kind: 'express', segments: [{ type: 'speech', text: '听见了。' }], endTurn: true }] } }
   })
   const target = fakeModels(provider.endpoint, 'openai', 'google-vertex/gemini-3.8-flash').default.memory
   const host = await createRoleplayCore({
     dataDirectory,
     packPath: packFixture('cross-scene-activity'),
-    models: { default: { decision: target, memory: target }, characters: {} },
+    models: {
+      default: {
+        decision: { ...target, toolProtocolMode: status === 200 ? 'batch_single' : 'native_multi' },
+        memory: target,
+      },
+      characters: {},
+    },
     executionBudget: { maxActivations: 1 },
     frozenContext: { softLimitTokens: 24000 },
   })
@@ -31,14 +38,20 @@ it('charges both tool fallbacks to one decision and publishes only the accepted 
   })
   host.requestInspection(true)
   const state = await host.submit('在吗？')
-  expect(state.transcript.filter(line => line.text === '听见了。')).toHaveLength(1)
-  expect(provider.calls).toHaveLength(3)
+  expect(provider.calls).toHaveLength(1)
+  if (status === 200) {
+    const ops = '0.function.parameters.properties.ops'
+    expect(provider.calls[0]!.body.tools).toHaveProperty(ops + '.items.properties.parameters.properties.choice')
+    expect(provider.calls[0]!.body.tools).toHaveProperty(ops + '.maxItems', 16)
+    expect(state.transcript.filter(line => line.text === '听见了。')).toHaveLength(1)
+    return
+  }
+  expect(state.transcript.filter(line => line.text === '听见了。')).toHaveLength(0)
   expect(JSON.stringify(provider.calls[0]!.body.tools)).toContain('recall_observations')
-  const ops = '0.function.parameters.properties.ops'
-  expect(provider.calls[1]!.body.tools).toHaveProperty(ops + '.items.properties.parameters.properties.choice')
-  expect(provider.calls[1]!.body.tools).toHaveProperty(ops + '.maxItems', 16)
   const detail = host.creatorInspection({ characterId: 'character:companion' }).character!
-  expect(detail.mind.decision?.usage).toMatchObject({ logicalDecisions: 1, sends: 3, observedHttpAttempts: 3 })
+  expect(detail.mind.decision?.usage).toMatchObject({ logicalDecisions: 1, sends: 1, observedHttpAttempts: 1 })
+  await host.submit('再问一次。')
+  expect(provider.calls.map(c => c.body.tool_choice)).toEqual(['auto', 'auto'])
 })
 
 it.each(['native_multi', 'batch_single'] as const)(
@@ -48,7 +61,7 @@ it.each(['native_multi', 'batch_single'] as const)(
     const actor = 'character:companion'
     let first = true
     const provider = await startFakeProvider('openai', call => {
-      if (first && call.userText.includes(actor) && JSON.parse(call.userText).context.character.characterId === actor) {
+      if (first && (inputFor(call).context.character as { characterId: string }).characterId === actor) {
         first = false
         return {
           thinking: 'PRIVATE_THOUGHT' + '想'.repeat(7000),

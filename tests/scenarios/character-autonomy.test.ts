@@ -1,3 +1,4 @@
+import { useDecisionInputs } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { type Server } from 'node:http'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -25,6 +26,7 @@ import { WAIT_ACTION } from '../../apps/host/src/runtime/http-server.ts'
 import type { PlaySettings } from '../../apps/host/src/play-settings.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
 
+const inputFor = useDecisionInputs()
 const roots: string[] = [],
   servers: Server[] = [],
   runtimes: WorldHostRuntime[] = [],
@@ -92,9 +94,7 @@ async function fixture(
     request.on('end', () => {
       void (async () => {
         try {
-          const input = JSON.parse(
-            JSON.parse(body).messages.findLast((message: { role: string }) => message.role === 'user').content,
-          ) as WorldJsonObject
+          const input = inputFor({ body: JSON.parse(body) })
           requests.push(input)
           const output = await decision(input)
           if (!response.destroyed) {

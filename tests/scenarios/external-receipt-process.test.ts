@@ -11,7 +11,7 @@ import { createInterface } from 'node:readline'
 import { expect, it, vi } from 'vitest'
 import { loadHostPlugins } from '../../apps/host/src/host-plugins.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
-import { startStubModel } from '../support/stub-model.ts'
+import { startDecisionStub } from '../support/decision-inputs.ts'
 
 const ally = 'character:companion',
   friend = 'character:friend'
@@ -146,7 +146,7 @@ it('settles async actions from a standalone external process without asking it t
     cleanup.push(() => {
       vi.unstubAllEnvs()
     })
-    const model = await startStubModel()
+    const model = await startDecisionStub()
     cleanup.push(() => model.close())
     const calls: { actor: string; context: WorldJsonObject }[] = []
     let queue = false

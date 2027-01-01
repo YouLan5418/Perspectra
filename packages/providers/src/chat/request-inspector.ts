@@ -1,5 +1,5 @@
 import type { ToolEvidence } from './tool-evidence.ts'
-import type { ChatMessage } from './wire.ts'
+import type { ChatMessage, RenderedRequest } from './wire.ts'
 import { randomUUID } from 'node:crypto'
 import { inspectResponse, type InspectedResponse } from './inspection-response.ts'
 import type { RolePreset } from './preset.ts'
@@ -45,6 +45,7 @@ export interface ContextSegments {
   readonly softLimitTokens: number
 }
 export interface CallInspection {
+  rendered?: Pick<RenderedRequest, 'sections'> & Partial<Pick<RenderedRequest, 'input'>>
   segments?: ContextSegments
   cacheMode?: EffectivePromptCacheMode
   characterId: string
@@ -179,15 +180,10 @@ export class RequestInspector {
       }))
       for (const [index, message] of messages.entries()) {
         if (info.sources[index]?.source !== 'context') continue
-        try {
-          const context = JSON.parse(message.content).context as Record<string, unknown> | undefined
-          if (!context || typeof context !== 'object') continue
-          for (const [name, value] of Object.entries(context)) {
-            const content = JSON.stringify(value)
-            request.contextParts.push({ name, content, estimatedTokens: estimateRequestTokens(content) })
-          }
-        } catch {
-          /* Plain prompt messages have no structured context parts. */
+        for (const { name, start, end } of info.rendered?.sections ?? []) {
+          if (start < 0 || end > message.content.length || end <= start) continue
+          const content = message.content.slice(start, end)
+          request.contextParts.push({ name, content, estimatedTokens: estimateRequestTokens(content) })
         }
       }
     }

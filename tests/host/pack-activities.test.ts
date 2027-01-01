@@ -1,3 +1,4 @@
+import { useDecisionInputs } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { createRuntimeWithCore } from '../support/core-memory-options.ts'
 import { type Server } from 'node:http'
@@ -28,6 +29,7 @@ import { restoreStoryNode } from '../../apps/host/src/story-nodes.ts'
 import type { CoreRunner } from '../../packages/memory-core/src/node/worker-client.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
 
+const inputFor = useDecisionInputs()
 const roots: string[] = [],
   servers: Server[] = [],
   runtimes: WorldHostRuntime[] = [],
@@ -98,8 +100,7 @@ async function fixture(
       body += String(chunk)
     })
     request.on('end', async () => {
-      const wire = JSON.parse(body),
-        input = JSON.parse(wire.messages.findLast((message: { role: string }) => message.role === 'user').content)
+      const input = inputFor({ body: JSON.parse(body) })
       inputs.push(input)
       await hooks.onModel?.()
       response.writeHead(200, { 'content-type': 'application/json' })

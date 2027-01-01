@@ -1,3 +1,4 @@
+import { useDecisionInputs } from '../support/decision-inputs.ts'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -15,12 +16,15 @@ const helper = 'character:companion'
 const player = 'character:player'
 const toolNames = (call: FakeProviderCall) =>
   (call.body.tools as { function: { name: string } }[]).map(t => t.function.name)
-function contextOf(call: FakeProviderCall) {
-  const tail = (call.body.messages as WorldJsonObject[]).findLast(
-    m => m.role === 'user' && typeof m.content === 'string' && m.content.startsWith('{"context":'),
-  )
-  return JSON.parse(String(tail?.content ?? call.userText)).context
-}
+const inputFor = useDecisionInputs()
+const contextOf = (call: FakeProviderCall) =>
+  inputFor(call).context as {
+    character: { characterId: string }
+    actionRules: WorldJsonObject[]
+    affordances: { rule?: number; options?: [number, unknown, string][] }[]
+    autonomy?: unknown
+    statusChanges?: unknown
+  }
 function action(view: ReturnType<typeof projectPlayerView>, id: string) {
   return view.actions.find(a => (a.action.parameters.definitionRef as WorldJsonObject | undefined)?.id === id)?.action
 }
@@ -47,7 +51,7 @@ it.each(['native', 'booth'] as const)(
       if (mode !== 'native' || selected || !names.includes('stamp_card')) return { text: 'abstain' }
       const context = contextOf(call)
       const rule = (context.actionRules as WorldJsonObject[]).findIndex(r => r.tool === 'stamp_card') + 1
-      const option = context.affordances.find((r: WorldJsonObject) => r.rule === rule)?.options?.[0]
+      const option = context.affordances.find(r => r.rule === rule)?.options?.[0]
       if (!option || option[2] !== helper) return { text: 'abstain' }
       selected++
       return { calls: [{ name: 'stamp_card', args: { choice: option[0], arguments: {} } }] }

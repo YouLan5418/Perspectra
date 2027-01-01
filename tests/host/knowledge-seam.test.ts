@@ -1,3 +1,4 @@
+import { useDecisionInputs } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -10,6 +11,7 @@ import { loadHostPlugins, type HostPlugins } from '../../apps/host/src/host-plug
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { startFakeProvider, fakeModels } from '../support/fake-provider.ts'
 
+const inputFor = useDecisionInputs()
 const roots: string[] = [],
   sessions: HostPlugins[] = [],
   runtimes: WorldHostRuntime[] = [],
@@ -54,7 +56,10 @@ it('loads an external knowledge service and uses it through the official context
   await runtime.submit('你好')
   expect(calls.length).toBeGreaterThan(0)
   for (const call of calls) {
-    const request = JSON.parse(call.userText)
+    const request = inputFor(call) as {
+      context: { knowledge: { entries: [{ content: string }] }; character: { characterId: string } }
+    }
+    expect(call.userText).toContain(request.context.knowledge.entries[0].content)
     expect(request.context.knowledge.entries[0].content).toBe(
       'knowledge-marker:' + request.context.character.characterId,
     )

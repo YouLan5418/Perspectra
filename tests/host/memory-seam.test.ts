@@ -1,3 +1,4 @@
+import { useDecisionInputs } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { Server } from 'node:http'
@@ -11,6 +12,7 @@ import { restoreStoryNode } from '../../apps/host/src/story-nodes.ts'
 import { exportStoryNode, importStoryNode } from '../../apps/host/src/story-share.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
 
+const inputFor = useDecisionInputs()
 const roots: string[] = [],
   servers: Server[] = [],
   runtimes: WorldHostRuntime[] = []
@@ -40,7 +42,7 @@ async function start(memory: SeamProvider<MemoryInstance>, extra: Record<string,
       body += String(chunk)
     })
     request.on('end', () => {
-      contexts.push(JSON.parse(JSON.parse(body).messages.at(-1).content).context)
+      contexts.push(inputFor({ body: JSON.parse(body) }).context)
       response.writeHead(200, { 'content-type': 'application/json' })
       response.end(JSON.stringify({ message: { content: JSON.stringify({ decision: 'abstain' }) } }))
     })

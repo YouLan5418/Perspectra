@@ -2,9 +2,8 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { isJsonObject } from '@perspectra/sdk/contracts'
 import { acceptsVariableValue, type Scalar } from '@perspectra/world-pack/editor-fields'
-import { knowledgeDocuments } from '../simulation/knowledge-delivery.ts'
+import { deliveredDocuments } from '../simulation/knowledge-delivery.ts'
 import { LensSimulation } from '../simulation/simulation.ts'
 import { exportDigest } from '../simulation/acceptance-identity.ts'
 import { buildPublication, assertStep } from './export.ts'
@@ -57,8 +56,7 @@ export async function playKnowledge(source: string, body: Record<string, unknown
             requests: calls
               .filter(call => call.characterId === r.id)
               .map(({ input }) => {
-                const knowledge = isJsonObject(input.context) ? input.context.knowledge : undefined
-                const entries = knowledgeDocuments(knowledge)
+                const entries = deliveredDocuments(input, r.id)
                 const match = entries?.get(row.documentId)
                 return {
                   received: !entries || (match !== undefined && match !== expectedContent) ? null : match !== undefined,

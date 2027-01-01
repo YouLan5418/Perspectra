@@ -3,7 +3,7 @@ import type { ContextSourceRef, WorldJsonObject } from '@perspectra/sdk/contract
 import { estimateRequestTokens, type ContextSegments } from '../chat/request-inspector.ts'
 import type { CommittedTurn } from '../chat/turn-proposal.ts'
 import { objectValue } from '../chat/value.ts'
-import type { ChatMessage } from '../chat/wire.ts'
+import { renderRequest, type RenderedRequest, type ChatMessage } from '../chat/wire.ts'
 import { dialogueHistory, type DialogueHistory, type DialogueTurn } from './dialogue.ts'
 
 type Change = { sourceSeq: number; value: WorldJsonObject }
@@ -130,6 +130,7 @@ export class FrozenContext {
   render(
     payload: Record<string, unknown>,
     messages: ChatMessage[],
+    input: RenderedRequest['input'],
     index: number,
     actor: string,
     through: number,
@@ -142,7 +143,7 @@ export class FrozenContext {
     const { softLimitTokens } = this.options
     const original = messages[index]!.content
     const replace = contextSlot(payload, original)
-    const { context, ...stage } = JSON.parse(original) as { context: WorldJsonObject }
+    const { context, ...stage } = input
     const {
       character,
       history,
@@ -332,7 +333,7 @@ export class FrozenContext {
         ...(items === undefined ? {} : { items: itemView ? itemRows : items }),
         ...(trigger === undefined ? {} : { stimulus: trigger }),
       }
-      const content = JSON.stringify({
+      const { content, rendered } = renderRequest({
         context: {
           ...frame.profile,
           ...frame.state,
@@ -344,11 +345,11 @@ export class FrozenContext {
           ...(!frame.targetsAtEnd ? { affordances } : {}),
           deltas,
           ...current,
-        },
+        } as WorldJsonObject,
         ...stage,
       })
       replace(content)
-      return { frame, lists, current, content, size: tokens(payload) }
+      return { frame, lists, current, content, rendered, size: tokens(payload) }
     }
     const limit = Math.min(softLimitTokens, inputCapacity ?? Infinity)
     let window = write(epoch)
@@ -444,6 +445,6 @@ export class FrozenContext {
       requestTokens,
       softLimitTokens,
     }
-    return segments
+    return { segments, rendered: window.rendered }
   }
 }

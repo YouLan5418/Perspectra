@@ -25,6 +25,7 @@ export function roleLoopProvider(
 
 export { composeDecisions, officialContextOrder } from '@perspectra/providers/contexts'
 import { composeDecisions, officialContextProviders } from '@perspectra/providers/contexts'
+import { ScriptedModel } from '@perspectra/providers/scripted-model'
 import { officialLlmProvider } from '@perspectra/providers/llm'
 import { officialMemoryNoneProvider } from '@perspectra/providers/memory-none'
 import type { Context } from '@deepseek-ai/cordis'
@@ -191,10 +192,14 @@ export function installOfficialBundle(ctx: Context, memory?: () => SeamProvider<
 
 /** Credentials and observation callbacks are supplied by the entry, not exposed through WorldServices. */
 export function composeModelChannel(
-  options: Parameters<typeof officialLlmProvider>[0],
+  options: Parameters<typeof officialLlmProvider>[0] & { plugins?: Pick<HostSeams, 'llmTransport'> },
   replacement?: SeamProvider<LlmInstance>,
 ) {
-  return replacement ?? officialLlmProvider(options)
+  if (replacement) return replacement
+  const adapter = options.plugins?.llmTransport
+  return officialLlmProvider(
+    adapter instanceof ScriptedModel && !options.scriptedPeer ? { ...options, scriptedPeer: adapter.peer } : options,
+  )
 }
 
 export { GameplayScript } from '@perspectra/providers/activities'

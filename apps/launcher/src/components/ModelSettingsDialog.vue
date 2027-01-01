@@ -51,7 +51,9 @@ const draft = reactive({
   apiKey: '',
   clearKey: false,
   cacheMode: 'auto' as PromptCacheMode,
+  toolProtocolMode: 'native_multi' as NonNullable<ModelConnection['toolProtocolMode']>,
 })
+const embeddingOnly = computed(() => /\/embeddings\/*$/.test(draft.endpoint.trim()))
 const nameField = ref<HTMLInputElement>()
 const keyField = ref<HTMLInputElement>()
 const saved = computed(() => store.connections.find(c => c.id === editing.value))
@@ -62,6 +64,7 @@ const dirty = computed(
       draft.endpoint !== (saved.value?.endpoint ?? '') ||
       draft.protocol !== (saved.value?.protocol ?? 'openai') ||
       draft.cacheMode !== (saved.value?.cacheMode ?? 'auto') ||
+      (!embeddingOnly.value && draft.toolProtocolMode !== (saved.value?.toolProtocolMode ?? 'native_multi')) ||
       draft.apiKey.length > 0 ||
       draft.clearKey),
 )
@@ -135,7 +138,7 @@ const hostChanged = computed(() => {
 function startEdit(connection?: ModelConnection) {
   Object.assign(
     draft,
-    { cacheMode: 'auto' },
+    { cacheMode: 'auto', toolProtocolMode: 'native_multi' },
     connection
       ? { ...connection, apiKey: '', clearKey: false }
       : { id: crypto.randomUUID(), name: '', protocol: 'openai', endpoint: '', apiKey: '', clearKey: false },
@@ -159,15 +162,12 @@ async function save() {
     issue.value = '这是嵌入接口，请填写对话模型接口。'
     return
   }
-  const previous = store.connections.find(c => c.id === draft.id)
   const connection: ModelConnection = {
     id: draft.id,
     name: draft.name.trim(),
     protocol: draft.protocol,
     endpoint: draft.endpoint.trim(),
-    ...(previous?.protocol === draft.protocol && previous.toolProtocolMode
-      ? { toolProtocolMode: previous.toolProtocolMode }
-      : {}),
+    ...(!embeddingOnly.value && { toolProtocolMode: draft.toolProtocolMode }),
     ...(draft.cacheMode === 'auto' ? {} : { cacheMode: draft.cacheMode }),
   }
   const key = draft.clearKey ? '' : draft.apiKey ? draft.apiKey : undefined
@@ -246,7 +246,10 @@ function chooseConnection(id: string) {
 function changeProvider() {
   const item = quickConnections.find(c => c.name === preset.value)
   draft.apiKey = ''
-  Object.assign(draft, item ?? { name: '', protocol: 'openai', endpoint: '' }, { cacheMode: 'auto' })
+  Object.assign(draft, item ?? { name: '', protocol: 'openai', endpoint: '' }, {
+    cacheMode: 'auto',
+    toolProtocolMode: 'native_multi',
+  })
   issue.value = ''
 }
 async function close() {
@@ -614,7 +617,16 @@ const endpointHint = computed(() =>
         </p>
       </details>
       <details class="full advanced-fold">
-        <summary>高级设置（缓存适配 · 当前：{{ cacheLabel(draft) }}）</summary>
+        <summary>高级设置（工具协议与缓存适配）</summary>
+        <div v-if="!embeddingOnly" class="form-field">
+          <label for="connection-tool-protocol">角色决策工具协议</label>
+          <select id="connection-tool-protocol" v-model="draft.toolProtocolMode">
+            <option value="native_multi">原生多工具（默认）</option>
+            <option value="batch_single">单工具批量提交</option>
+            <option value="legacy_single">单工具单次提交（兼容）</option>
+          </select>
+          <p class="muted">仅用于角色决策。接口拒绝多工具时可手动改用单工具，记忆模型不受影响。</p>
+        </div>
         <div class="form-field">
           <label for="connection-cache" class="label-with-tip">
             缓存适配

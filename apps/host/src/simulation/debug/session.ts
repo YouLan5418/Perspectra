@@ -183,13 +183,14 @@ export class WorldTestSession implements SessionEndpoint {
                 signal: AbortSignal,
                 asOfWorldSeq: number,
                 locations: ReadonlyMap<string, string>,
+                context: import('@perspectra/sdk/contracts').WorldJsonObject,
               ) => {
                 const current = session
                 const round = current && current.#decisions
                 if (!round) throw unavailable('反思不在执行步骤中。')
                 const blocked = current && current.#gate?.beforeDispatch()
                 if (blocked) await blocked
-                return round.reflect({ actorId, call, asOfWorldSeq, signal, mode: mind, locations })
+                return round.reflect({ actorId, call, asOfWorldSeq, signal, mode: mind, locations, context })
               },
             }
           : {}),

@@ -9,7 +9,7 @@ import { createHostServer } from '../../apps/host/src/runtime/http-server.ts'
 import { loadHostPlugins } from '../../apps/host/src/host-plugins.ts'
 import { listenOnSafePort } from '../../apps/host/src/safe-port.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
-import { startStubModel } from '../../tests/support/stub-model.ts'
+import { ScriptedModel } from '@perspectra/providers/scripted-model'
 import { makeUnityLabPack, queueDecision } from './pack.mjs'
 
 const executable = process.argv[2] ?? join(tmpdir(), 'PerspectraUnityBridgeLab', 'UnityBridgeLab.exe')
@@ -71,8 +71,7 @@ try {
   process.env.PERSPECTRA_UNITY_LAB_PORT = String(await readPort(child, log))
   process.env.PERSPECTRA_UNITY_LAB_TOKEN = token
 
-  const model = await startStubModel()
-  cleanup.push(model.close)
+  const model = new ScriptedModel(false)
   model.decide = (actor, input) => {
     if (actor !== 'character:companion' || input.continuation === true) return { decision: 'abstain' }
     const context = input.context as WorldJsonObject | undefined
@@ -88,7 +87,7 @@ try {
     path: resolve('examples/host-plugins/unity-bridge-lab.mjs'),
   }])
   cleanup.push(() => plugins.close())
-  const runtime = await WorldHostRuntime.create({ packPath, dataDirectory, models: model.models, capabilities: plugins.capabilities })
+  const runtime = await WorldHostRuntime.create({ packPath, dataDirectory, models: model.models, capabilities: plugins.capabilities, plugins: { llmTransport: model.provider } })
   cleanup.push(() => runtime.close())
   const hostToken = randomBytes(32).toString('hex')
   const server = createHostServer(runtime, hostToken)

@@ -1,14 +1,14 @@
 import { Context } from '@deepseek-ai/cordis'
 import { createPluginCallContext, createWorldInstanceScope } from '@perspectra/core/runtime'
-import { createChatProvider, type ChatCall, type ChatCallObservation } from '@perspectra/providers/chat'
+import {
+  createChatProvider,
+  type ChatCall,
+  type ModelDispatch,
+  type ChatCallObservation,
+} from '@perspectra/providers/chat'
 import type { LlmInstance } from '@perspectra/sdk'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import {
-  dispatchGuard,
-  guardedLlm,
-  runDecision,
-  type DecisionParts,
-} from '../../apps/host/src/runtime/character-decision.ts'
+import { guardedLlm, runDecision, type DecisionParts } from '../../apps/host/src/runtime/character-decision.ts'
 import { OffsceneInference } from '../../apps/host/src/runtime/offscene-inference.ts'
 import { streamingFetch } from '../support/fake-provider.ts'
 
@@ -16,7 +16,7 @@ const silent = { decision: 'abstain' }
 const accepted = () => Response.json({ message: { content: JSON.stringify(silent) } })
 const limited = () => new Response('retry', { status: 429, headers: { 'retry-after-ms': '1' } })
 
-async function fixture(send: LlmInstance['send']) {
+async function fixture(send: (...args: [...Parameters<LlmInstance['send']>, ModelDispatch?]) => Promise<unknown>) {
   const scope = await createWorldInstanceScope(new Context())
   onTestFinished(async () => {
     await scope.close()
@@ -25,7 +25,7 @@ async function fixture(send: LlmInstance['send']) {
   const llm = guardedLlm({ send }, 'fixture', createPluginCallContext(scope), report)
   const decide = (spendCall: () => void, signal = new AbortController().signal, extras: Partial<DecisionParts> = {}) =>
     runDecision(
-      { llm, spendCall, simulate: () => undefined, presetsPrepare: false, trace: () => {}, ...extras },
+      { llm, spendCall, simulate: () => undefined, presetsPrepare: true, trace: () => {}, ...extras },
       { context: { character: { characterId: 'alice' } }, continuation: false },
       signal,
       () => true,
@@ -43,12 +43,13 @@ async function channel(first: () => Promise<Response>) {
     maxRetries: 1,
     fetch: streamingFetch(fetch),
     onAttempt: ordinal => {
-      dispatchGuard.getStore()?.()
       attempts.push(ordinal)
     },
     onCall: call => observed.push(call),
   })
-  const host = await fixture((_id, call, _request, signal) => provider.decide(call as ChatCall, signal))
+  const host = await fixture((_id, call, _request, signal, dispatch) =>
+    provider.decide(call as ChatCall, signal, dispatch),
+  )
   return { ...host, attempts, observed, fetch }
 }
 
@@ -118,8 +119,7 @@ it('marks legacy repairs and never reuses a rejected first answer after off-scen
   })
   const read = (signal: AbortSignal) =>
     decide(() => {}, signal, {
-      offsceneSend: (call, dispatch) =>
-        slot.send('alice', 'same view', call, signal, 5000, () => signal.throwIfAborted(), dispatch),
+      offsceneSend: (call, reader, dispatch) => slot.send('alice', 'same view', call, signal, 5000, reader, dispatch),
     })
   const old = new AbortController()
   const finish = slot.beginInput()
@@ -158,7 +158,7 @@ it.each([false, true])('charges an adopting reader only for a new HTTP attempt (
     const check = () => signal.throwIfAborted()
     return f.decide(spend, signal, {
       checkPrepared: check,
-      offsceneSend: (call, dispatch) => slot.send('alice', 'view', call, signal, 5000, check, dispatch),
+      offsceneSend: (call, reader, dispatch) => slot.send('alice', 'view', call, signal, 5000, reader, dispatch),
     })
   }
   const first = new AbortController()
@@ -183,4 +183,43 @@ it.each([false, true])('charges an adopting reader only for a new HTTP attempt (
   expect(f.attempts).toEqual(retry ? [1, 2] : [1])
   expect(f.fetch).toHaveBeenCalledTimes(retry ? 2 : 1)
   finish()
+})
+
+it('D1: separately charges a transient network failure and its successful retry', async () => {
+  const f = await channel(async () => {
+    throw new TypeError('fetch failed')
+  })
+  const spend = vi.fn()
+  await expect(f.decide(spend)).resolves.toEqual(silent)
+  expect(f.attempts).toEqual([1, 2])
+  expect(spend).toHaveBeenCalledTimes(2)
+})
+it('Reader: refuses a real HTTP retry while there is no authorized reader', async () => {
+  const response = Promise.withResolvers<Response>(),
+    started = Promise.withResolvers<void>(),
+    done = Promise.withResolvers<void>()
+  const f = await channel(() => {
+    started.resolve()
+    return response.promise
+  })
+  const slot = new OffsceneInference(),
+    first = new AbortController(),
+    spend = vi.fn()
+  const end = slot.beginInput()
+  const pending = f.decide(spend, first.signal, {
+    offsceneSend: (call, reader, dispatch) =>
+      slot.send('alice', 'view', call, first.signal, 5000, reader, (signal, current) =>
+        dispatch(signal, current).finally(done.resolve),
+      ),
+  })
+  await started.promise
+  slot.interrupt()
+  first.abort()
+  await expect(pending).rejects.toBe(first.signal.reason)
+  end()
+  response.resolve(limited())
+  await done.promise
+  expect(f.fetch).toHaveBeenCalledOnce()
+  expect(spend).toHaveBeenCalledOnce()
+  slot.clear()
 })

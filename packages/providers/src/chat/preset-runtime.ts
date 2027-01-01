@@ -186,6 +186,7 @@ export function presetCall(
     ...call,
     messages: [...call.messages.slice(0, 1), ...before, ...call.messages.slice(1), ...after],
     inspection: {
+      ...(call.rendered && { rendered: call.rendered }),
       characterId: String(character?.characterId ?? ''),
       continuation: request.continuation,
       ...(request.decisionId === undefined ? {} : { decisionId: request.decisionId }),

@@ -4,6 +4,7 @@ import { officialLlmProvider } from '@perspectra/providers/llm'
 import { fakeModels, startFakeProvider } from '../support/fake-provider.ts'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { ChoiceSequence } from '../../packages/providers/src/chat/tool-catalog.ts'
+import { sendModel } from '../../apps/host/src/runtime/character-decision.ts'
 import { validateAndBind } from '../../apps/host/src/runtime/decision-format.ts'
 import { decodeNativeCalls } from '../../packages/providers/src/chat/tool-encoding.ts'
 import { type ToolProtocolMode } from '../../packages/providers/src/chat/turn-proposal.ts'
@@ -250,9 +251,21 @@ it.each([
       : {},
     mode,
   )
+  const session = {}
   const invoke = async () => {
     const call = (await llm.prepare!(actor, input, signal)) as ChatCall
-    return validateAndBind(call, (await llm.send(actor, call, input, signal)) as WorldJsonObject)
+    return validateAndBind(
+      call,
+      (await sendModel(
+        llm,
+        actor,
+        call,
+        input,
+        signal,
+        { session, activation: signal, check: () => signal.throwIfAborted(), spend: () => {} },
+        true,
+      )) as WorldJsonObject,
+    )
   }
   const result = await invoke()
   expect(raw[0]).not.toMatch(
@@ -287,7 +300,7 @@ it.each([
     ],
   })
   const receipt = { status: 'accepted', kind: 'world_action' }
-  completeTurnTools(signal, [receipt])
+  completeTurnTools(session, [receipt])
   await invoke()
   expect(inspector.confirmedTools(actor)?.recordId).not.toBe(evidence?.recordId)
   const tool = JSON.parse(raw[1]!).messages.find((m: { role: string }) => m.role === 'tool')

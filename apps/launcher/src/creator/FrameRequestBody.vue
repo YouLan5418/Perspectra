@@ -8,7 +8,19 @@ import FrameExcerpt from './FrameExcerpt.vue'
 const props = defineProps<{ evidence: RunDisclosure; needle?: string }>()
 const raw = computed(() => {
   const d = props.evidence
-  return d.availability !== 'captured' ? d.reason : typeof d.value === 'string' ? d.value : pretty(d.value)
+  return d.availability !== 'captured'
+    ? d.reason
+    : typeof d.value === 'string'
+      ? d.value
+      : pretty(
+          Array.isArray(d.value)
+            ? d.value.map(row => {
+                if (!Object.hasOwn(configObject(row), 'rendered')) return row
+                const { rendered: _metadata, ...message } = configObject(row)
+                return message
+              })
+            : d.value,
+        )
 })
 const titles = new Map(
   Object.entries({
@@ -29,7 +41,7 @@ const titles = new Map(
 )
 // Only read the received message body. Never complete it from the author's
 // state, the pack, a different request or even the tool/candidate catalogue.
-function contextFields(content: string) {
+function legacyRecordingFields(content: string) {
   if (!content.startsWith('{')) return []
   try {
     const value: unknown = JSON.parse(content)
@@ -55,7 +67,7 @@ function contextFields(content: string) {
 const text = (value: unknown) => (typeof value === 'string' ? value : JSON.stringify(value))
 // Only resolve the wire format's exact pointer against the same user message.
 // Keep the unmodified stimulus and complete request separately available.
-function observations(value: unknown, history: unknown) {
+function legacyObservations(value: unknown, history: unknown) {
   if (!Array.isArray(value) || !Array.isArray(history)) return []
   const notes = new Map<number, string>()
   for (const item of value) {
@@ -76,18 +88,44 @@ const sections = computed(() => {
   const d = props.evidence
   if (d.availability !== 'captured' || !Array.isArray(d.value)) return []
   return d.value.flatMap((row, i) => {
-    const { role, content } = configObject(row)
+    const { role, content, rendered } = configObject(row)
     if (typeof role !== 'string' || content === undefined || content === '') return []
-    const fields = role === 'user' && typeof content === 'string' ? contextFields(content) : []
+    const fields: [string, unknown][] = []
+    if (role === 'user' && typeof content === 'string') {
+      const ranges = configObject(rendered).sections
+      if (rendered === undefined) fields.push(...legacyRecordingFields(content))
+      else if (Array.isArray(ranges))
+        for (const range of ranges) {
+          const { name, start, end } = configObject(range)
+          if (
+            typeof name === 'string' &&
+            typeof start === 'number' &&
+            typeof end === 'number' &&
+            Number.isSafeInteger(start) &&
+            Number.isSafeInteger(end) &&
+            start >= 0 &&
+            end > start &&
+            end <= content.length
+          )
+            fields.push([name, content.slice(start, end)])
+        }
+    }
     const prefix = i + 1 + ' · ' + role
     const history = fields.find(([key]) => key === 'history')?.[1]
+    const recorded = configObject(rendered).notes
+    const notes = Array.isArray(recorded)
+      ? recorded.filter(
+          (entry): entry is [number, string] =>
+            Array.isArray(entry) && Number.isSafeInteger(entry[0]) && typeof entry[1] === 'string',
+        )
+      : []
     const base = { message: i, key: '', notes: [] as [number, string][] }
     if (fields.length)
       return [
         ...fields.map(([key, value]) => ({
           ...base,
           key,
-          notes: key === 'stimulus' ? observations(value, history) : [],
+          notes: key === 'stimulus' ? (rendered === undefined ? legacyObservations(value, history) : notes) : [],
           name: prefix + ' · ' + (titles.has(key) ? titles.get(key) + ' · ' : '') + key,
           body: text(value),
           priority: key === 'stimulus' ? 3 : key === 'history' ? 2 : 0,

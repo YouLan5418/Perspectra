@@ -1756,12 +1756,18 @@ it.each([true, false])(
       return { thinking: 'PRIVATE_CHAIN', calls: [{ name: 'look', args: {} }] }
     })
     const chat = createChatProvider({ protocol: 'openai', endpoint: new URL(server.endpoint), model: 'fixture' })
+    const session = {}
     const f = fixture(
       async ({ request, signal }) =>
-        chat.decide(prepareToolCall({ ...request, toolProtocolMode: 'native_multi' }), signal),
+        chat.decide(prepareToolCall({ ...request, toolProtocolMode: 'native_multi' }), signal, {
+          session,
+          activation: signal,
+          check: () => signal.throwIfAborted(),
+          spend: () => {},
+        }),
       [source],
       {
-        onReceipts: completeTurnTools,
+        onReceipts: (_, rows, invalid) => completeTurnTools(session, rows, invalid),
         queries: new Map([
           [
             'look',
@@ -1817,6 +1823,7 @@ it.each([false, true])('catalog routes abstain as a read through a real turn (na
     requests.length === 1 ? { calls: [{ name: 'abstain', args: {} }] } : { text: 'abstain' },
   )
   const chat = createChatProvider({ protocol: 'openai', endpoint: new URL(server.endpoint), model: 'fixture' })
+  const session = {}
   const f = fixture(
     async ({ request, signal }) => {
       requests.push(request)
@@ -1833,7 +1840,13 @@ it.each([false, true])('catalog routes abstain as a read through a real turn (na
       expect(call.tools?.some(t => t.name === 'take_cup')).toBe(named)
       return decideWithFormatRetry(
         call,
-        c => chat.decide(c, signal),
+        c =>
+          chat.decide(c, signal, {
+            session,
+            activation: signal,
+            check: () => signal.throwIfAborted(),
+            spend: () => {},
+          }),
         signal,
         () => false,
       )
@@ -1841,7 +1854,7 @@ it.each([false, true])('catalog routes abstain as a read through a real turn (na
     [],
     {
       batchEnabled: () => true,
-      onReceipts: completeTurnTools,
+      onReceipts: (_, rows, invalid) => completeTurnTools(session, rows, invalid),
       queries: new Map([
         [
           'abstain',

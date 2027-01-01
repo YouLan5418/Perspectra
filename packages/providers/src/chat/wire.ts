@@ -16,8 +16,33 @@ export interface ChatMessage {
 // Private review grants stay local and never become part of the serialized call.
 export const attentionGrants = new WeakMap<ChatCall, () => boolean>()
 
+export type RequestSection = { name: string; start: number; end: number }
+export type RenderedRequest = {
+  input: WorldJsonObject & { context: WorldJsonObject }
+  sections: RequestSection[]
+}
+
+/** Serialize the same compact envelope while retaining the exact UTF-16 ranges of the written fields. */
+export function renderRequest(input: RenderedRequest['input']) {
+  const sections: RequestSection[] = []
+  let content = '{"context":{'
+  for (const [name, value] of Object.entries(input.context)) {
+    if (value === undefined) continue
+    const body = JSON.stringify(value)
+    content += (sections.length ? ',' : '') + JSON.stringify(name) + ':'
+    const start = content.length
+    content += body
+    sections.push({ name, start, end: content.length })
+  }
+  const { context: _context, ...stage } = input
+  const rest = JSON.stringify(stage)
+  content += '}' + (rest === '{}' ? '' : ',' + rest.slice(1, -1)) + '}'
+  return { content, rendered: { input, sections } }
+}
+
 /** One prepared call: the messages to send, the JSON Schema the answer is bound to, and what to ask for. */
 export interface ChatCall {
+  readonly rendered?: RenderedRequest
   /** Private to one prepared decision, including its format retry. Never transmitted. */
   readonly catalog?: import('./tool-catalog.ts').ToolCatalog
   readonly historySeqs?: readonly number[]

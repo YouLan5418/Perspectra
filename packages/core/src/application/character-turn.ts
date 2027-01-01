@@ -160,10 +160,16 @@ interface RunOptions {
   }
 }
 
+interface DecisionHistory {
+  settle(receipts: readonly WorldJsonObject[], invalidate: boolean, submitted?: unknown): void
+}
+
 export interface DecisionInvocation {
+  readonly history: DecisionHistory | undefined
+  readonly asOfWorldSeq: number
   readonly request: CharacterTurnRequest
   readonly signal: AbortSignal
-  readonly reserveFormatRetry: (reason?: 'protocol') => boolean
+  readonly reserveFormatRetry: () => boolean
   readonly beforeModelCall: () => void
   readonly checkPrepared: () => void
   /** Private equality token, never part of the model request. */
@@ -184,7 +190,8 @@ interface Activation {
   readonly signal: AbortSignal
   readonly budget: TurnBudget
   order?: ReturnType<typeof reserveOrder>
-  pendingDecision?: { origin: DecisionOrigin; receipts?: Receipt[] }
+  readonly history: DecisionHistory | undefined
+  pendingDecision?: { origin: DecisionOrigin; receipts?: Receipt[]; submitted?: unknown }
   attempt: number
   decisionId: string | null
   asOfWorldSeq?: number
@@ -302,7 +309,7 @@ export class CharacterTurn {
       readonly queries?: ReadonlyMap<string, TurnQuery>
       readonly maxReadSteps?: number
       /** Capture the exact authorized prefix outside the model payload. */
-      readonly onPreparedPrefix?: (signal: AbortSignal, headSeq: number, decisionId: string) => void
+      readonly createDecisionHistory?: () => DecisionHistory
       readonly onReceipts?: (signal: AbortSignal, receipts: readonly WorldJsonObject[], invalidate: boolean) => void
       readonly instanceSignal?: AbortSignal
       readonly loop: CharacterLoopInstance & { readonly directSubmissionSource?: 'actor_tree' }
@@ -473,6 +480,7 @@ export class CharacterTurn {
       control,
       signal,
       budget,
+      history: this.options.createDecisionHistory?.(),
       attempt: 0,
       decisionId: null,
       mindOpsCommitted: 0,
@@ -663,6 +671,7 @@ export class CharacterTurn {
     if (control?.decisionSettled)
       observeTest(control.decisionSettled, { ...origin, ...terminal, submitted: receipts !== undefined })
     // An interrupted prefix is evidence only. Never reuse it as complete tool history.
+    state.history?.settle(receipts ?? [], reset ?? true, pendingDecision.submitted)
     if (receipts && (reset !== undefined || receipts.length)) this.options.onReceipts?.(signal, receipts, reset ?? true)
   }
 
@@ -743,6 +752,7 @@ export class CharacterTurn {
     if (state.checkContinuation && !state.checkContinuation()) {
       state.previousReceipts = undefined
       state.checkContinuation = undefined
+      state.history?.settle([], true)
       this.options.onReceipts?.(signal, [], true)
     }
     const offered = projection?.offered ?? rules.affordances(this.#ruleContext(characterId, history, prefix.headSeq))
@@ -1002,25 +1012,23 @@ export class CharacterTurn {
     state.decisionId = decisionId
     recordExecutionModelObservation({ logicalDecision: true })
     let repaired = false
-    let fallbacks = 0
     options.onProgress?.(this.#progress(state))
     state.modelFailure = 'provider_failed'
     checkPrepared()
     reserved.thinking(local?.thinking)
     try {
-      this.options.onPreparedPrefix?.(signal, prepared.prefix.headSeq, decisionId)
       state.pendingDecision = { origin: { actorId: characterId, decisionId, source: 'decision' } }
       if (control?.decisionPrepared)
         observeTest(control.decisionPrepared, { actorId: characterId, decisionId, activation: signal })
       const raw = await this.options.decide({
         request: { ...request, decisionId },
         signal,
-        reserveFormatRetry: reason => {
+        history: state.history,
+        asOfWorldSeq: prepared.prefix.headSeq,
+        reserveFormatRetry: () => {
           this.#assertLive(state)
-          if (repaired || (reason === 'protocol' && fallbacks >= 2) || !budget.reserveCall(reserveFormatRetry))
-            return false
-          if (reason === 'protocol') fallbacks++
-          else repaired = true
+          if (repaired || !budget.reserveCall(reserveFormatRetry)) return false
+          repaired = true
           options.onProgress?.(this.#progress(state))
           return true
         },
@@ -1068,6 +1076,7 @@ export class CharacterTurn {
       if (feedbackExhausted && !batch && proposal.ops.some(op => op.kind === 'world_action'))
         throw new ActivationStopped('budget_exhausted')
       state.pendingDecision.receipts = receipts
+      state.pendingDecision.submitted = decision
       this.options.validateDecision?.(decision, request)
       const record = (receipt: Receipt) => {
         const opIndex = receipts.length

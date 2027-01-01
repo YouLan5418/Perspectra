@@ -11,7 +11,7 @@ import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { HostCapabilities } from '../../apps/host/src/host-capabilities.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
-import { startStubModel } from '../support/stub-model.ts'
+import { startDecisionStub } from '../support/decision-inputs.ts'
 
 const player = 'character:player',
   guest = 'character:companion',
@@ -31,7 +31,7 @@ async function openSalon() {
   const catalog = new HostCapabilities(context)
   const plugin = await import(pathToFileURL(resolve('examples/host-plugins/external-salon.mjs')).href)
   await context.plugin(plugin.default)
-  const model = await startStubModel()
+  const model = await startDecisionStub()
   cleanup.push(() => model.close())
   const runtime = await WorldHostRuntime.create({
     packPath: resolve('examples/world-packs/external-salon'),

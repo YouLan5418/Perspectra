@@ -1,8 +1,7 @@
-import { AsyncLocalStorage } from 'node:async_hooks'
 import type { AssistantMessage, Message, ToolCall } from '@earendil-works/pi-ai'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { objectValue } from './value.ts'
-import type { ChatCall, ChatMessage } from './wire.ts'
+import { renderRequest, type ChatCall, type ChatMessage } from './wire.ts'
 
 export type ToolProtocolMode = 'legacy_single' | 'batch_single' | 'native_multi'
 export const nativeReminder =
@@ -41,10 +40,10 @@ export interface CommittedTurn {
   calls?: { id: string; name: string; args: WorldJsonObject }[]
 }
 
-// The activation signal is unique even for simultaneous candidates of the same role.
 // No pi-ai message is attached to the logical request, the loop or the inspector.
 type ObservedReceipts = (results: readonly WorldJsonObject[], invalidated: boolean, formatError: boolean) => void
 type Transcript = {
+  activation?: AbortSignal
   observe?: ObservedReceipts
   scriptedRaw?: boolean
   receiptNow?: () => number
@@ -75,24 +74,41 @@ function coversReceipts(turn: Transcript, receipts: readonly WorldJsonObject[]) 
 
 // Restrict compaction to the provider's marked, complete decision window.
 // Keep other user messages, preset nodes and the original logical request intact.
-function decisionWindow(message: ChatMessage | undefined, closed?: string) {
-  if (message?.role !== 'user' || !message.content.startsWith('{"context":')) return
-  if (!closed || !message.content.includes('"operationReceipts":')) return message
-  const request = JSON.parse(message.content) as { context: WorldJsonObject }
-  const { operationReceipts, ...context } = request.context
-  if (JSON.stringify(operationReceipts) !== closed) return message
-  return { ...message, content: JSON.stringify({ ...request, context }) }
+function decisionWindow(message: ChatMessage | undefined, closed?: string, rendered?: ChatCall['rendered']) {
+  if (message?.role !== 'user' || !rendered) return
+  if (!closed) return { message, rendered }
+  const { operationReceipts, ...context } = rendered.input.context
+  if (JSON.stringify(operationReceipts) !== closed) return { message, rendered }
+  const compact = renderRequest({ ...rendered.input, context })
+  return { message: { role: 'user', content: compact.content }, rendered: compact.rendered }
 }
 
-// A candidate belongs to one recursive decision attempt. The Host confirms
-// it only after validation, including any permitted format repair.
-export interface ToolFallbackTrial {
-  prepare<T>(load: () => Promise<T>): Promise<T>
-  accept(): void
+/** Activation-local history. Only settled messages may be inherited by a new middleware candidate. */
+export interface TurnSession {
+  turn?: Transcript
+}
+export function forkSession({ turn }: TurnSession): TurnSession {
+  return turn && !turn.pending.length
+    ? {
+        turn: {
+          owner: turn.owner,
+          batch: turn.batch,
+          messages: structuredClone(turn.messages),
+          pending: [],
+          ...(turn.closedReceipts && { closedReceipts: turn.closedReceipts }),
+        },
+      }
+    : {}
 }
 
-// WorldInstanceScope creates a fresh cancellation signal for every plugin call.
-// Keep that signal for HTTP cancellation, and use the parent only for transcript identity.
+export interface ModelDispatch {
+  readonly session: TurnSession
+  readonly activation: AbortSignal
+  readonly asOfWorldSeq?: number
+  readonly check: () => void
+  readonly spend: () => void
+  readonly observeInput?: InputObserver
+}
 // Core may choose the smaller authorized window during this synchronous preflight.
 // Only sizes cross this boundary. Neither candidate's messages leave the provider.
 type InputObserver = (
@@ -100,25 +116,12 @@ type InputObserver = (
   inputCapacity?: number,
   currentWindow?: { readonly inputTokens: number; selected: boolean },
 ) => void
-const dispatch = new AsyncLocalStorage<{
-  signal: AbortSignal
-  check: (() => void) | undefined
-  candidate?: ToolProtocolMode
-  reserveFallback: ((trial: ToolFallbackTrial) => boolean) | undefined
-  beforeRetry: (() => void) | undefined
-  observeInput: InputObserver | undefined
-}>()
-export function withTurnDispatch<T>(
-  signal: AbortSignal,
-  check: (() => void) | undefined,
-  send: () => Promise<T>,
-  reserveFallback?: (trial: ToolFallbackTrial) => boolean,
-  beforeRetry?: () => void,
-  observeInput?: InputObserver,
+export function observeTurnInput(
+  observe: InputObserver | undefined,
+  input: number,
+  capacity?: number,
+  currentTokens?: () => number,
 ) {
-  return dispatch.run({ signal, check, reserveFallback, beforeRetry, observeInput }, send)
-}
-export function observeTurnInput(input: number, capacity?: number, currentTokens?: () => number) {
   // Most requests never reach the memory trigger. Only measure an alternative
   // if Core needs its size, and reuse that measurement when it is selected.
   let measured: number | undefined
@@ -128,36 +131,21 @@ export function observeTurnInput(input: number, capacity?: number, currentTokens
     },
     selected: false,
   }
-  dispatch.getStore()?.observeInput?.(input, capacity, current)
+  observe?.(input, capacity, current)
   return current?.selected ? current.inputTokens : input
 }
-export function beforeTransportRetry() {
-  dispatch.getStore()?.beforeRetry?.()
-}
-export function fallbackCandidate() {
-  return dispatch.getStore()?.candidate
-}
-export function reserveToolFallback(candidate: ToolProtocolMode, accept: () => void) {
-  const active = dispatch.getStore()
-  return (
-    active?.reserveFallback?.({
-      prepare: load => dispatch.run({ ...active, candidate }, load),
-      accept,
-    }) === true
-  )
-}
-const turns = new WeakMap<AbortSignal, Transcript>()
-export function pendingRawReply(signal: AbortSignal) {
-  return turns.get(signal)?.scriptedRaw === true
+export function pendingRawReply(session: TurnSession) {
+  return session.turn?.scriptedRaw === true
 }
 export function completeTurnTools(
-  signal: AbortSignal,
+  session: TurnSession,
   receipts: readonly WorldJsonObject[],
   invalidate = false,
   formatError = false,
 ) {
-  const turn = turns.get(signal)
+  const turn = session.turn
   if (!turn) return
+  if (turn.activation?.aborted) invalidate = true
   // Some custom loops return receipts without IDs. Pair only this response's unique call
   // with its unique receipt and keep the original receipt intact for window comparison.
   const paired =
@@ -231,39 +219,43 @@ export function completeTurnTools(
     delete turn.windowIndex
   }
   turn.pending = []
-  if (invalidate) turns.delete(signal)
+  if (invalidate) delete session.turn
 }
-export function turnTranscript(signal: AbortSignal, owner: string, call: ChatCall, windowFirst = !!call.historySeqs) {
-  const activation = dispatch.getStore()
-  signal = activation?.signal ?? signal
-  let turn = turns.get(signal)
+export function turnTranscript(
+  session: TurnSession,
+  owner: string,
+  call: ChatCall,
+  windowFirst = !!call.historySeqs,
+  activation?: AbortSignal,
+) {
+  let turn = session.turn
   if (turn && (turn.owner !== owner || turn.pending.length)) {
-    completeTurnTools(signal, [], true)
+    completeTurnTools(session, [], true)
     turn = undefined
   }
   if (!turn) {
     turn = { owner, messages: [], pending: [], batch: call.toolProtocolMode === 'batch_single' }
-    turns.set(signal, turn)
-    signal.addEventListener('abort', () => completeTurnTools(signal, [], true), { once: true })
+    session.turn = turn
   }
   const state = turn
+  if (activation) state.activation = activation
   const outcome: CommittedTurn | undefined =
     call.historySeqs && call.toolProtocolMode === 'native_multi' && !call.formatRepair && !state.messages.length
       ? {}
       : undefined
   const context = call.messages.find((_, i) => call.inspection?.sources[i]?.source === 'context')
-  const window = decisionWindow(context, state.closedReceipts)
+  const current = decisionWindow(context, state.closedReceipts, call.rendered)
+  const window = current?.message
   const user = call.formatRepair
     ? call.messages.at(-1)
     : (window ?? context ?? call.messages.findLast(m => m.role === 'user'))
   return {
     window,
+    rendered: current?.rendered,
     outcome,
     history: state.messages,
-    check: activation?.check,
-    activation: signal,
     append(message: AssistantMessage, observe?: ObservedReceipts, receiptNow?: () => number, scriptedRaw = false) {
-      signal.throwIfAborted()
+      activation?.throwIfAborted()
       if (scriptedRaw) state.scriptedRaw = true
       if (observe) state.observe = observe
       if (receiptNow) state.receiptNow = receiptNow

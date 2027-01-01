@@ -25,7 +25,13 @@ export function transportSend(options: {
   readonly onCall: (observation: ChatCallObservation) => void
   readonly failure: (characterId: string, error: unknown) => void
 }) {
-  return async (characterId: string, prepared: ChatCall, preset: RolePreset, signal: AbortSignal) => {
+  return async (
+    characterId: string,
+    prepared: ChatCall,
+    preset: RolePreset,
+    signal: AbortSignal,
+    check?: () => void,
+  ) => {
     const reflection = prepared.purpose === 'reflection'
     const generation = Object.fromEntries(
       ['temperature', 'topP', 'frequencyPenalty', 'presencePenalty', 'maxOutputTokens', 'stop']
@@ -62,7 +68,10 @@ export function transportSend(options: {
       ? options.combineSignals([signal, AbortSignal.timeout(options.timeoutMs)])
       : AbortSignal.any([signal, AbortSignal.timeout(options.timeoutMs)])
     try {
-      const reply = await sent(() => options.instance.send(characterId, call, limited), limited)
+      const reply = await sent(() => {
+        check?.()
+        return options.instance.send(characterId, call, limited)
+      }, limited)
       if (!reply || !Object.hasOwn(reply, 'value')) throw new TypeError('transport must return a value envelope')
       const durationMs = performance.now() - started
       options.inspector.finish(

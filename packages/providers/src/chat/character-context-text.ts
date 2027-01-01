@@ -150,7 +150,7 @@ function plainEventNotice(value: WorldJsonValue): string | undefined {
 }
 
 /** Final model-only presentation. Host requests, memory evidence and commits retain their original fields. */
-export function characterRequestText(
+export function characterRequest(
   request: {
     readonly context: WorldJsonObject
     readonly decisionId?: string
@@ -159,7 +159,7 @@ export function characterRequestText(
   },
   turnInstructions?: string,
   historySeqs?: number[],
-): string {
+): WorldJsonObject & { context: WorldJsonObject } {
   const { character, observations, selfObservations, cognition, memories, focusObservationSeq, ...dynamic } =
     request.context
   const profile = isObject(character)
@@ -254,7 +254,7 @@ export function characterRequestText(
   const result = (stage as WorldJsonObject).result
   const moved =
     isObject(result) && result.status === 'accepted' && isObject(result.action) && result.action.actionType === 'move'
-  return JSON.stringify({
+  return {
     context: ordered({ ...context, ...(explanations.length ? { actionExplanations: explanations } : {}) }),
     ...stage,
     ...(!isObject((stage as WorldJsonObject).result)
@@ -278,7 +278,10 @@ export function characterRequestText(
       : {}),
     // Last, after every flag, so what changes between steps never precedes the reusable context.
     ...(turnInstructions ? { turnInstructions } : {}),
-  })
+  }
+}
+export function characterRequestText(...args: Parameters<typeof characterRequest>) {
+  return JSON.stringify(characterRequest(...args))
 }
 export const characterContextGuide =
   '先看 context.stimulus 了解本次刺激。条目直接给出内容或受众说明时，按该条理解；若 observation 指向 context.history[n]，读取该索引的 content。历史可能还有更晚的记录。' +

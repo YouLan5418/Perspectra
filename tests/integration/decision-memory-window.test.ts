@@ -1,3 +1,4 @@
+import * as turns from '../../packages/providers/src/chat/character-turn-call.ts'
 import { Context } from '@deepseek-ai/cordis'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -148,4 +149,23 @@ it('keeps plain text observation for a replacement memory and never forwards sig
   expect(observeContext).toHaveBeenCalledOnce()
   expect(observeContext.mock.calls[0]![1]).toContain('旧记录')
   expect(JSON.stringify(observeContext.mock.calls)).not.toMatch(/PRIVATE_REASONING|format_error|providerWindow/)
+})
+
+it('non-JSON: Core still receives the authorized request and measured provider window', async () => {
+  const prepare = turns.prepareToolCall
+  using spy = vi.spyOn(turns, 'prepareToolCall').mockImplementation((...args) => {
+    const call = prepare(...args)
+    return {
+      ...call,
+      messages: call.messages.map(m => (m.role === 'user' ? { ...m, content: '当前授权文本 旧记录 近况' } : m)),
+    }
+  })
+  const { decide, wire, read } = await fixture('fixture', false, 1000)
+  await decide()
+  expect(spy).toHaveBeenCalled()
+  expect(wire[0]).toContain('当前授权文本')
+  expect(wire[0]).not.toMatch(/rendered|providerWindow|obs:one/)
+  expect(read('compaction')).toMatchObject([
+    { actor, cutoff: 1, estimatedPromptTokens: estimateRequestTokens(wire[0]!) + 512 },
+  ])
 })

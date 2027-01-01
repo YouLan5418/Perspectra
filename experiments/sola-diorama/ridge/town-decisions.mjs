@@ -250,9 +250,9 @@ export async function retire(world, id, op) {
 
 // Hand back only the correlation IDs. The map calls this after the chosen
 // operation has actually finished, never on receipt of a model response.
-function confirmation(signal, proposal) {
+function confirmation(session, proposal) {
   const receipts = proposal.ops.map(({ kind, callId }) => ({ kind, callId, status: 'accepted' }))
-  return () => completeTurnTools(signal, receipts)
+  return () => completeTurnTools(session, receipts)
 }
 
 export async function townChannel(life, roles, model) {
@@ -309,7 +309,8 @@ export async function townChannel(life, roles, model) {
     return scope.run({ kind: view.kind ? 'talk' : 'decision', afterSeq, dialogue }, async () => {
       const request = await memory.project(townRequest(life, view, afterSeq), signal)
       try {
-        return await runDecision(parts, request, signal, () => false)
+        const session = {}
+        return { raw: await runDecision(parts, request, signal, () => false, session), session }
       } finally {
         if (!world.abort.signal.aborted) memory.startPending()
       }
@@ -318,11 +319,11 @@ export async function townChannel(life, roles, model) {
   return {
     async decide(view, signal) {
       const policies = life.world.active(view.actor)
-      const raw = await call(view, signal)
+      const { raw, session } = await call(view, signal)
       const choice = proposedAction({ ...view, policies }, raw)
       return {
         ...choice,
-        confirm: confirmation(signal, raw),
+        confirm: confirmation(session, raw),
         requiresHabit: raw.ops[0]?.parameters?.bindingId === 'routine',
       }
     },
@@ -334,7 +335,7 @@ export async function townChannel(life, roles, model) {
               ...(view.kind === 'meet' ? { openingFor: who('player') } : {}),
             }
           : undefined
-      const raw = await call(view, signal, dialogue)
+      const { raw, session } = await call(view, signal, dialogue)
       if (raw.abstain === true) return { silent: true }
       const lines = raw.ops.map(op => expression(op, 'player'))
       const visible = lines.filter(l => l.scope !== 'self')
@@ -346,7 +347,7 @@ export async function townChannel(life, roles, model) {
       return {
         lines,
         speech: output.observations.map(r => formatted(r.value.content.speech.segments)).join('\n'),
-        ...(dialogue && visible.length === lines.length ? { confirm: confirmation(signal, raw) } : {}),
+        ...(dialogue && visible.length === lines.length ? { confirm: confirmation(session, raw) } : {}),
       }
     },
   }

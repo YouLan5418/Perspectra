@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { ChatCall } from '@perspectra/providers/chat'
 import type { WorldJsonValue } from '@perspectra/sdk/contracts'
-import { dispatchBudget, dispatchGuard } from './character-decision.ts'
+import type { Reader } from './character-decision.ts'
 
 interface Input {
   interrupted: boolean
@@ -13,8 +13,7 @@ interface Flight {
   readonly stop: AbortController
   readonly deadline: AbortSignal
   readonly response: Promise<WorldJsonValue>
-  check: (() => void) | undefined
-  spend: (() => void) | undefined
+  reader: Reader | undefined
 }
 
 /** One mounted Host, private to successive player inputs. Only a model response can
@@ -38,10 +37,7 @@ export class OffsceneInference {
   interrupt() {
     if (!this.#input) return
     this.#input.interrupted = true
-    if (this.#flight) {
-      this.#flight.check = undefined
-      this.#flight.spend = undefined
-    }
+    if (this.#flight) this.#flight.reader = undefined
   }
 
   clear() {
@@ -52,7 +48,7 @@ export class OffsceneInference {
   /** Do not let an older request compete with a different off-scene actor. */
   select(id: string, present: boolean, reusable: boolean) {
     const previous = this.#flight
-    if (previous && (previous.id === id ? !reusable : !previous.check && !present)) this.clear()
+    if (previous && (previous.id === id ? !reusable : !previous.reader && !present)) this.clear()
   }
 
   /** A returned response may still be queued behind another decision. It can
@@ -69,7 +65,7 @@ export class OffsceneInference {
 
   pending(id: string) {
     const flight = this.#flight
-    return !!this.#input && !this.#input.interrupted && flight?.id === id && !flight.check && !flight.deadline.aborted
+    return !!this.#input && !this.#input.interrupted && flight?.id === id && !flight.reader && !flight.deadline.aborted
   }
 
   async send(
@@ -78,21 +74,22 @@ export class OffsceneInference {
     call: ChatCall,
     signal: AbortSignal,
     timeoutMs: number,
-    check: () => void,
-    dispatch: (signal: AbortSignal) => Promise<WorldJsonValue>,
+    reader: Reader,
+    dispatch: (signal: AbortSignal, reader: Reader) => Promise<WorldJsonValue>,
   ) {
     signal.throwIfAborted()
+    const owner = this.#input
+    if (owner?.interrupted || (!owner && this.#flight)) throw new Error('off-scene decision has no active reader')
     // Never detach tool conversations or format repairs from their owning activation.
     if (call.toolProtocolMode || call.formatRepair) {
       if (this.#flight?.id === id) this.clear()
-      return dispatch(signal)
+      return dispatch(signal, reader)
     }
-    const owner = this.#input
-    if (!owner || owner.interrupted || this.#flight?.check) return dispatch(signal)
-    check()
+    if (!owner || this.#flight?.reader) return dispatch(signal, reader)
+    reader.check()
     // Compare both the full authorized view (including evidence identities) and
     // the prepared model input. Inspection-only IDs and the global seq can differ.
-    const { inspection: _inspection, ...wire } = call
+    const { inspection: _inspection, rendered: _rendered, ...wire } = call
     const digest = createHash('sha256').update(view).update(JSON.stringify(wire)).digest('hex')
     let flight = this.#flight
     if (flight && (flight.id !== id || flight.digest !== digest || flight.deadline.aborted)) {
@@ -102,42 +99,36 @@ export class OffsceneInference {
     if (!flight) {
       const stop = new AbortController()
       const deadline = AbortSignal.any([stop.signal, AbortSignal.timeout(timeoutMs)])
+      const currentReader = () => {
+        deadline.throwIfAborted()
+        if (!entry.reader) throw new Error('off-scene decision has no active reader')
+        return entry.reader
+      }
       const entry: Flight = {
         owner,
         id,
         digest,
         stop,
         deadline,
-        check,
-        spend: dispatchBudget.getStore(),
+        reader,
         response: Promise.resolve()
           .then(() =>
-            dispatchGuard.run(
-              () => {
-                // A retry is a fresh send. It always requires a currently authorized observer.
-                deadline.throwIfAborted()
-                if (!entry.check) throw new Error('off-scene decision has no active reader')
-                entry.check()
-              },
-              () =>
-                dispatchBudget.run(
-                  () => entry.spend?.(),
-                  () => dispatch(deadline),
-                ),
-            ),
+            dispatch(deadline, {
+              check: () => currentReader().check(),
+              spend: () => currentReader().spend(),
+            }),
           )
           .catch(error => {
             // A failed send is never a reusable answer. A live reader still
             // receives the original error and handles it through the normal path.
-            if (this.#flight === entry && !entry.check) this.clear()
+            if (this.#flight === entry && !entry.reader) this.clear()
             throw error
           }),
       }
       this.#flight = flight = entry
     }
     flight.owner = owner
-    flight.check = check
-    flight.spend = dispatchBudget.getStore()
+    flight.reader = reader
     const interrupted = Promise.withResolvers<never>()
     const cancel = () => interrupted.reject(signal.reason)
     signal.addEventListener('abort', cancel, { once: true })
@@ -146,7 +137,7 @@ export class OffsceneInference {
       const value = await Promise.race([flight.response, interrupted.promise])
       signal.throwIfAborted()
       flight.deadline.throwIfAborted()
-      check()
+      reader.check()
       answered = true
       return value
     } finally {

@@ -65,9 +65,10 @@ async function setup(
     } as never,
     signal,
   )
+  const session = {}
   const recorded: unknown[] = []
   let spent = 0
-  const decide = (continuation = false, extra: WorldJsonObject = {}, retry = true, owner = signal) =>
+  const decide = (continuation = false, extra: WorldJsonObject = {}, retry = true, owner = signal, history = session) =>
     runDecision(
       {
         llm,
@@ -84,9 +85,10 @@ async function setup(
       { context: { character: { characterId: actor }, ...extra }, canExpressBeforeAction: true, continuation },
       owner,
       () => retry,
+      history,
     )
   return {
-    signal,
+    session,
     decide,
     raw,
     calls: server.calls,
@@ -161,7 +163,7 @@ it.each([
       affordances: [{ actionType: 'move', destinations: offered }],
     })
     expect(output).toMatchObject(mode === 'legacy_single' ? move : { ops: [move] })
-    completeTurnTools(f.signal, [], true)
+    completeTurnTools(f.session, [], true)
     const view = windows(f.raw.at(-1)!)[0].context
     expect(view.affordances[0].destinations).toEqual(
       frozen ? offered.map((d, i) => [i + 1, d.name, d.locationId]) : offered,
@@ -204,6 +206,7 @@ it('carries only completed native decisions between wakes with the same scene an
   )
   const wake = async (label: string, person = 'neighbour') => {
     const controller = new AbortController()
+    const history = {}
     const answer = (await f.decide(
       false,
       {
@@ -215,6 +218,7 @@ it('carries only completed native decisions between wakes with the same scene an
       },
       true,
       controller.signal,
+      history,
     )) as { ops: { callId: string }[] }
     const receipt = {
       callId: answer.ops[0]!.callId,
@@ -226,21 +230,21 @@ it('carries only completed native decisions between wakes with the same scene an
     expect(wire).not.toContain(secret)
     expect(wire).not.toContain(signature)
     expect(wire).not.toContain('PRIVATE_RESULT')
-    return { controller, receipt, wire }
+    return { controller, receipt, wire, history }
   }
   for (const mode of ['cancelled', 'unsettled', 'rejected', 'mismatched', 'invalidated', 'format', 'accepted']) {
-    const { controller, receipt, wire } = await wake(mode)
+    const { controller, receipt, wire, history } = await wake(mode)
     expect(windows(wire)).toHaveLength(1)
     if (mode === 'cancelled') controller.abort()
     if (mode === 'unsettled') continue
     if (mode === 'rejected') receipt.status = 'rejected'
     if (mode === 'mismatched') receipt.callId = 'different'
-    completeTurnTools(controller.signal, [receipt], mode === 'invalidated', mode === 'format')
+    completeTurnTools(history, [receipt], mode === 'invalidated', mode === 'format')
   }
   const next = await wake('after')
   expect(windows(next.wire)).toHaveLength(2)
   expect(next.wire).toContain('tool_calls')
-  completeTurnTools(next.controller.signal, [next.receipt])
+  completeTurnTools(next.history, [next.receipt])
   const changed = await wake('alone', 'visitor')
   expect(windows(changed.wire)).toHaveLength(1)
   expect(changed.wire).not.toContain('neighbour')
@@ -290,7 +294,7 @@ it.each([
       const result = (await f.decide(i > 0, step(i, receipts))) as { ops: { callId: string }[] }
       expect(result).toMatchObject({ ops: [{ kind: 'query', callId: expect.any(String) }] })
       receipts = [{ status: 'accepted', value: 'FOUND_' + i, callId: result.ops[0]!.callId }]
-      completeTurnTools(f.signal, structuredClone(receipts))
+      completeTurnTools(f.session, structuredClone(receipts))
     }
     expect(await f.decide(true, step(2, receipts))).toEqual({ abstain: true, ops: [] })
     const sample = wireSample(f.raw)
@@ -354,7 +358,7 @@ it.each(['unclosed', 'revoked', 'partial', 'changed', 'wrong id', 'closed'])(
       { callId: state === 'wrong id' ? 'call_other' : 'call_1', status: 'rejected', reason: 'query_failed' },
     ]
     if (state !== 'unclosed')
-      completeTurnTools(f.signal, state === 'partial' ? receipts.slice(0, 1) : receipts, state === 'revoked')
+      completeTurnTools(f.session, state === 'partial' ? receipts.slice(0, 1) : receipts, state === 'revoked')
     const current =
       state === 'revoked' ? receipts.map(({ status }) => ({ status: status! })) : structuredClone(receipts)
     if (state === 'changed') current[1] = { callId: 'call_1', status: 'skipped' }
@@ -375,7 +379,7 @@ it('preserves next-window receipts after a text-only batch without any tool resu
   )
   await f.decide(false, step(0))
   const receipts = [{ status: 'accepted', value: 'ONLY_IN_CONTEXT' }]
-  completeTurnTools(f.signal, receipts)
+  completeTurnTools(f.session, receipts)
   await f.decide(true, step(1, receipts))
   expect(windows(f.raw[1]!).at(-1).context.operationReceipts).toEqual(receipts)
   expect(f.raw[1]).not.toContain('tool_call_id')
@@ -391,9 +395,9 @@ it('keeps the current window through a format repair without repeating a prior c
   const f = await setup('openai', 'native_multi', () => replies.shift()!)
   const receipt = (i: number) => [{ status: 'accepted', callId: 'call_0', value: 'FOUND_' + i }]
   await f.decide(false, step(0))
-  completeTurnTools(f.signal, receipt(0))
+  completeTurnTools(f.session, receipt(0))
   await f.decide(true, step(1, receipt(0)))
-  completeTurnTools(f.signal, receipt(1))
+  completeTurnTools(f.session, receipt(1))
   await f.decide(true, step(2, receipt(1)))
   expect(f.spent()).toBe(4)
   const retry = f.raw[2]!
@@ -501,44 +505,25 @@ it('preserves the one-segment fixed dialogue limit on an activity', async () => 
 })
 
 const unsupported = { status: 400, body: 'multiple tools are not supported' }
-it('uses native calls by default and falls back to an ordinary Gemini batch on explicit rejection', async () => {
-  let n = 0
-  const f = await setup(
-    'openai',
-    undefined,
-    () => (++n === 1 ? unsupported : { tool: { ops: [express] } }),
-    'gemini-3.8-flash',
-  )
-  expect(await f.decide()).toMatchObject({ ops: [express] })
-  expect(f.calls[0]!.body.tool_choice).toBe('auto')
-  expect(f.calls[0]!.body.tools).toHaveProperty('0.function.name', 'express')
-  expect(f.calls[1]!.body.tools).toHaveProperty('0.function.parameters.properties.ops')
-  expect(f.calls[1]!.body.tools).not.toHaveProperty('0.function.parameters.properties.ops.maxItems')
-  expect(f.spent()).toBe(2)
-})
-
 it.each(['openai', 'openai-responses'] as const)(
-  '%s rebuilds each rejected protocol once and remembers the fallback for this role',
+  '%s never probes a different protocol when tools are rejected',
   async protocol => {
-    let n = 0
-    const path = protocol === 'openai' ? '0.function' : '0'
-    const f = await setup(protocol, undefined, () =>
-      ++n <= 2 ? unsupported : { tool: { decision: 'publish', ...expression } },
-    )
-    expect(await f.decide(false, { turnLimits: { readSteps: 2 }, turnQueries: [] })).toMatchObject({
-      decision: 'publish',
-    })
-    expect(await f.decide()).toMatchObject({ decision: 'publish' })
-    expect(f.spent()).toBe(4)
-    expect(f.calls[0]!.body.tools).toHaveProperty(path + '.name', 'express')
-    expect(f.calls[1]!.body.tools).toHaveProperty(path + '.parameters.properties.ops')
-    for (const { body } of f.calls.slice(2)) {
-      expect(JSON.stringify(body.messages ?? body.input)).not.toContain('turnQueries')
-      expect(body.tools).toHaveProperty(path + '.name', 'submit_actions')
-      expect(body.tools).not.toHaveProperty(path + '.parameters.properties.ops')
+    const f = await setup(protocol, undefined, () => unsupported)
+    for (const n of [1, 2]) {
+      await expect(f.decide(false, { turnLimits: { readSteps: 2 }, turnQueries: [] })).rejects.toThrow('HTTP 400')
+      expect(f.spent()).toBe(n)
+      expect(f.calls[n - 1]!.body.tools).toHaveProperty(protocol === 'openai' ? '0.function.name' : '0.name', 'express')
     }
   },
 )
+
+it('respects an explicitly configured Gemini batch without an ops array bound', async () => {
+  const f = await setup('openai', 'batch_single', () => ({ tool: { ops: [express] } }), 'gemini-3.8-flash')
+  expect(await f.decide()).toMatchObject({ ops: [express] })
+  expect(f.spent()).toBe(1)
+  expect(f.calls[0]!.body.tools).toHaveProperty('0.function.parameters.properties.ops')
+  expect(f.calls[0]!.body.tools).not.toHaveProperty('0.function.parameters.properties.ops.maxItems')
+})
 
 it.each([
   'invalid tool schema',
@@ -546,90 +531,15 @@ it.each([
   'Only one tool is allowed',
   'unknown parameter: tool_choice',
   '{"error":{"code":"unsupported_parameter","param":"parallel_tool_calls"}}',
-] as const)('probes a compatible protocol for an explicit 422 rejection (%s)', async body => {
-  let n = 0
-  const f = await setup('openai', undefined, () => (n++ ? { tool: { abstain: true } } : { status: 422, body }))
-  expect(await f.decide()).toMatchObject({ abstain: true })
-  expect(f.spent()).toBe(2)
-  expect(f.calls[1]!.body.tools).toHaveProperty('0.function.parameters.properties.ops')
-})
-
-it.each([
-  ['explicit parameter', { code: 'unsupported_parameter', param: 'parallel_tool_calls' }, true],
-  ['explicit schema', { message: 'invalid tool schema' }, true],
-  ['ordinary arguments', { message: 'invalid tool arguments' }, false],
-  ['ordinary capacity', { message: 'invalid context length for messages and tools' }, false],
-] as const)('classifies a long 422 JSON envelope before clipping diagnostics (%s)', async (_, error, retry) => {
+  'invalid tool arguments',
+  'invalid context length for messages and tools',
+])('clips long 422 diagnostics without probing another protocol (%s)', async message => {
   const marker = 'TRAILING_PROVIDER_DETAIL'
-  const trace = 'x'.repeat(600)
-  const body = JSON.stringify(
-    'code' in error ? { error, trace, marker } : { trace, error, note: 'tools not supported', marker },
-  )
-  let n = 0
-  const f = await setup('openai', undefined, () => (n++ ? { tool: { abstain: true } } : { status: 422, body }))
-  if (retry) {
-    await expect(f.decide()).resolves.toMatchObject({ abstain: true })
-    expect(f.calls[1]!.body.tools).toHaveProperty('0.function.parameters.properties.ops')
-  } else {
-    await expect(f.decide()).rejects.toMatchObject({
-      message: 'chat endpoint returned HTTP 422: ' + body.slice(0, 512),
-    })
-  }
-  expect(f.spent()).toBe(retry ? 2 : 1)
+  const body = JSON.stringify({ error: { message }, trace: 'x'.repeat(600), marker })
+  const f = await setup('openai', undefined, () => ({ status: 422, body }))
+  await expect(f.decide()).rejects.toMatchObject({ message: 'chat endpoint returned HTTP 422: ' + body.slice(0, 512) })
+  expect(f.spent()).toBe(1)
   expect(f.diagnostics()).not.toContain(marker)
-})
-
-it.each(['transport', 'format', 'cancel', 'legacy'] as const)(
-  'does not remember an unsuccessful fallback after %s failure',
-  async kind => {
-    const owner = new AbortController()
-    let n = 0
-    const f = await setup('openai', undefined, call => {
-      n++
-      if (n === 1 || (kind === 'legacy' && n === 2)) return unsupported
-      if (kind === 'format' && n <= 3) return { tool: { ops: [] } }
-      if (kind === 'cancel' && n === 2) owner.abort(new Error('stop trial'))
-      if ((kind === 'transport' && n === 2) || (kind === 'legacy' && n === 3))
-        return { status: 503, body: 'retry later' }
-      return call.body.tool_choice === 'auto' ? { text: 'abstain' } : { tool: { decision: 'abstain' } }
-    })
-    await expect(f.decide(false, {}, true, owner.signal)).rejects.toThrow(
-      kind === 'cancel' ? 'stop trial' : kind === 'format' ? '角色输出无效' : 'HTTP 503',
-    )
-    const spent = kind === 'format' || kind === 'legacy' ? 3 : 2
-    expect(f.spent()).toBe(spent)
-    await f.decide()
-    expect(f.calls[spent]!.body.tool_choice).toBe('auto')
-    expect(f.spent()).toBe(spent + 1)
-  },
-)
-
-it('keeps a fallback local to its decision until a valid repaired answer succeeds', async () => {
-  const started = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
-  let n = 0
-  const f = await setup('openai', undefined, async () => {
-    if (++n === 1) return unsupported
-    if (n === 2) return { tool: { ops: [] } }
-    if (n === 3) {
-      started.resolve()
-      await release.promise
-      return { tool: { abstain: true } }
-    }
-    return { text: '{"abstain":true}' }
-  })
-  const first = f.decide()
-  try {
-    await Promise.race([started.promise, first])
-    await f.decide(false, {}, true, new AbortController().signal)
-  } finally {
-    release.resolve()
-  }
-  await first
-  await f.decide(false, {}, true, new AbortController().signal)
-  expect(f.calls[3]!.body.tool_choice).toBe('auto')
-  expect(f.calls[4]!.body.tools).toHaveProperty('0.function.parameters.properties.ops')
-  expect(f.spent()).toBe(5)
 })
 
 it.each([
@@ -689,7 +599,7 @@ it.each(['openai', 'openai-responses', 'anthropic', 'google'] as const)(
         { kind: 'world_action', actionType: 'move' },
       ],
     })
-    completeTurnTools(f.signal, [{ status: 'accepted' }, { status: 'skipped', reason: 'test_skip' }])
+    completeTurnTools(f.session, [{ status: 'accepted' }, { status: 'skipped', reason: 'test_skip' }])
     expect(await f.decide(true)).toEqual({ abstain: true, ops: [] })
     const body = f.calls[1]!.body
     const json = JSON.stringify(body)
@@ -741,7 +651,7 @@ it.each(['openai', 'openai-responses', 'anthropic', 'google'] as const)(
       expect(json).toContain('AUTO')
     }
     for (const privateData of [secret, signature]) expect(f.diagnostics()).not.toContain(privateData)
-    completeTurnTools(f.signal, [], true)
+    completeTurnTools(f.session, [], true)
     await f.decide(true)
     expect(JSON.stringify(f.calls[2]!.body)).not.toMatch(
       /test_skip|PRIVATE_REASONING|functionResponse|tool_use_id|tool_call_id|function_call_output|encrypted_content/,
@@ -774,7 +684,7 @@ it.each(['native_multi', 'batch_single'] as const)(
     expect(messages.filter(m => m.role === 'tool' && String(m.content).includes('format_error'))).toHaveLength(
       mode === 'native_multi' ? 2 : 1,
     )
-    completeTurnTools(f.signal, [{ status: 'accepted' }, { status: 'rejected' }])
+    completeTurnTools(f.session, [{ status: 'accepted' }, { status: 'rejected' }])
     await f.decide(true)
     const results = (f.calls[2]!.body.messages as WorldJsonObject[]).filter(m => m.role === 'tool')
     if (mode === 'batch_single')
@@ -971,4 +881,23 @@ it('catalog rejects duplicate ids before a batch can execute', async () => {
   }))
   await expect(f.decide(false, {}, false)).rejects.toThrow('callId 缺失或重复')
   expect(f.calls).toHaveLength(1)
+})
+
+it.each([400, 422])('D1: HTTP %i rejects once and the next decision still uses native tools', async status => {
+  const f = await setup('openai', undefined, call => {
+    if (f.calls.length === 1) return { status, body: 'multiple tools not supported' }
+    return call.body.tool_choice === 'auto' ? { text: 'abstain' } : { tool: { abstain: true } }
+  })
+  const first = await f.decide().then(
+    () => 'resolved',
+    error => String(error),
+  )
+  const sends = f.spent()
+  await f.decide()
+  expect({ first, sends, total: f.spent(), wire: f.calls.map(c => c.body.tool_choice) }).toEqual({
+    first: expect.stringContaining('HTTP ' + status),
+    sends: 1,
+    total: 2,
+    wire: ['auto', 'auto'],
+  })
 })

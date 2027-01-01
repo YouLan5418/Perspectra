@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { HostCapabilities, type CapabilityWorld } from '../../apps/host/src/host-capabilities.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
-import { startStubModel } from '../support/stub-model.ts'
+import { startDecisionStub } from '../support/decision-inputs.ts'
 
 const PLAYER = 'character:player',
   ALLY = 'character:companion',
@@ -76,7 +76,7 @@ async function fixture() {
       return { invoke: async () => ({ completion: 'completed', data: {} }), close: async () => {} }
     },
   })
-  const model = await startStubModel()
+  const model = await startDecisionStub()
   cleanup.push(() => model.close())
   const calls: { actor: string; context: WorldJsonObject }[] = []
   model.decide = (actor, input) => {

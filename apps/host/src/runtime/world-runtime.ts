@@ -28,12 +28,7 @@ import {
   officialPolicies,
   type WorldComposition,
 } from '../official-bundle.ts'
-import {
-  completeTurnTools,
-  RequestInspector,
-  type ChatCallObservation,
-  type ChatProvider,
-} from '@perspectra/providers/chat'
+import { RequestInspector, type ChatCallObservation, type ChatProvider } from '@perspectra/providers/chat'
 import { CreatorRecords, type CreatorRecordsQuery } from './creator-records.ts'
 import { type CreatorHistoryQuery } from './creator-history.ts'
 import {
@@ -87,7 +82,6 @@ import {
   recordExecutionModelObservation,
   recordExecutionModelAttempt,
   withoutExecutionObservation,
-  type CharacterTurnRequest,
   type DecisionInvocation,
   type CharacterTurnResult,
   type TurnQuery,
@@ -98,9 +92,8 @@ import type { ActivityPolicy, ActivityRequest, ActivityState } from '@perspectra
 import {
   guardedDecision,
   guardedMemory,
-  dispatchGuard,
-  runDecision,
-  wrapDecision,
+  DecisionHistory,
+  sendModel,
   type DecisionParts,
   type ReportPluginFailure,
 } from './character-decision.ts'
@@ -225,12 +218,12 @@ export interface ExperimentSource {
     signal: AbortSignal,
     asOfWorldSeq: number,
     locations: ReadonlyMap<string, string>,
+    context: WorldJsonObject,
   ) => Promise<unknown>
   readonly habitMoves?: boolean
   /** Identifiers only. The script's exception, inputs and stack remain private. */
   readonly pluginFailure?: (plugin: string, operation: string, actor?: string) => void
   readonly treeVisit?: (entry: import('../official-pack-metadata.ts').ActorVisit) => void
-  readonly preparedPrefix?: (activation: AbortSignal, headSeq: number, decisionId: string) => void
   readonly opportunities?: ReadonlyMap<CharacterId, number>
   readonly activeNow?: () => number
   readonly resume?: {
@@ -1072,6 +1065,8 @@ export class WorldHostCore implements HostRuntime {
       request,
       signal,
       reserveFormatRetry,
+      history,
+      asOfWorldSeq,
       beforeModelCall,
       checkPrepared,
       authorizedView,
@@ -1119,6 +1114,7 @@ export class WorldHostCore implements HostRuntime {
     const parts: DecisionParts = {
       onFormatFailure: this.#options.experiment?.onFormatFailure,
       llm: this.#llm,
+      asOfWorldSeq,
       memory: this.#memory,
       presetsPrepare: this.#options.plugins.llm === undefined,
       simulate: visible => {
@@ -1129,7 +1125,7 @@ export class WorldHostCore implements HostRuntime {
       checkPrepared,
       ...(independent
         ? {
-            offsceneSend: (call, dispatch) =>
+            offsceneSend: (call, reader, dispatch) =>
               this.#offscene.send(
                 characterId,
                 authorizedView,
@@ -1137,7 +1133,7 @@ export class WorldHostCore implements HostRuntime {
                 signal,
                 Math.min(this.#playSettings.activationTimeoutSeconds, this.#playSettings.autonomyDeadlineSeconds) *
                   1000,
-                checkPrepared,
+                reader,
                 dispatch,
               ),
           }
@@ -1148,14 +1144,14 @@ export class WorldHostCore implements HostRuntime {
           this.#records.trace('decision', id, visible.decisionId ?? null, { source, value: raw as WorldJsonObject })
       },
     }
-    const inner = async (visible: CharacterTurnRequest) => {
-      const raw = await dispatchGuard.run(checkPrepared, () => runDecision(parts, visible, signal, reserveFormatRetry))
-      if (this.#closing || this.#round !== round || round.interruption) throw new Error('角色任务世界版本已失效。')
-      return raw
-    }
+    if (!(history instanceof DecisionHistory)) throw new TypeError('Missing decision history')
     const account = new ExecutionModelAccount()
     try {
-      return await withDecisionObservation(account, () => wrapDecision(this.#decisions, inner, signal)(request))
+      const raw = await withDecisionObservation(account, () =>
+        history.decide(this.#decisions, parts, request, signal, reserveFormatRetry),
+      )
+      if (this.#closing || this.#round !== round || round.interruption) throw new Error('角色任务世界版本已失效。')
+      return raw
     } finally {
       const call = this.#roleCalls.get(characterId)
       this.#decisionMetrics.set(characterId, {
@@ -2053,11 +2049,20 @@ export class WorldHostCore implements HostRuntime {
                   ? { occurrences: through => this.#worldEvents!.reflectionOccurrences(through) }
                   : {}),
                 control,
-                send: async (id, call, signal, check, asOfWorldSeq) => {
+                send: async (id, call, signal, check, asOfWorldSeq, context) => {
                   const reflect = this.#options.experiment?.reflection
-                  if (!reflect) return dispatchGuard.run(check, () => this.#llm.send(id, call, { context: {} }, signal))
+                  if (!reflect)
+                    return sendModel(
+                      this.#llm,
+                      id,
+                      call,
+                      { context: {} },
+                      signal,
+                      { session: {}, activation: signal, check, spend: () => {} },
+                      !this.#options.plugins.llm,
+                    )
                   check()
-                  const output = await reflect(id, call, signal, asOfWorldSeq, this.#locationNames)
+                  const output = await reflect(id, call, signal, asOfWorldSeq, this.#locationNames, context)
                   check()
                   return output
                 },
@@ -3155,13 +3160,7 @@ export class WorldHostCore implements HostRuntime {
         )
       return bindTurn({
         loop: this.#characterLoop,
-        onReceipts: completeTurnTools,
-        ...(this.#options.experiment?.preparedPrefix
-          ? {
-              onPreparedPrefix: (signal, seq, id) =>
-                observeExperiment(() => this.#options.experiment?.preparedPrefix?.(signal, seq, id)),
-            }
-          : {}),
+        createDecisionHistory: () => new DecisionHistory(),
         queries: mergedQueries,
         ...(this.#options.maxReadSteps === undefined ? {} : { maxReadSteps: this.#options.maxReadSteps }),
         batchEnabled: id => {
@@ -3484,10 +3483,7 @@ export class WorldHostCore implements HostRuntime {
               },
             }
           : {}),
-        onAttempt: ordinal => {
-          dispatchGuard.getStore()?.()
-          recordExecutionModelAttempt(ordinal)
-        },
+        onAttempt: recordExecutionModelAttempt,
         onCall: observation => {
           recordExecutionModelObservation({
             ...(observation.invalidUsage ? { invalidUsage: true } : {}),

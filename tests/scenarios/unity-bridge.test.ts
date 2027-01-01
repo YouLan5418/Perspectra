@@ -12,7 +12,7 @@ import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { loadHostPlugins } from '../../apps/host/src/host-plugins.ts'
 import { createHostServer } from '../../apps/host/src/runtime/http-server.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
-import { startStubModel } from '../support/stub-model.ts'
+import { startDecisionStub } from '../support/decision-inputs.ts'
 // The same generated package and decision drive the manual browser demo.
 // @ts-expect-error The example runner is plain Node ESM.
 import { makeUnityLabPack, queueDecision } from '../../examples/unity-bridge-lab/pack.mjs'
@@ -125,7 +125,7 @@ it.skipIf(!playerExecutable)(
       cleanup.push(() => {
         vi.unstubAllEnvs()
       })
-      const model = await startStubModel()
+      const model = await startDecisionStub()
       cleanup.push(model.close)
       const calls: { actor: string; context: WorldJsonObject }[] = []
       let queue = false

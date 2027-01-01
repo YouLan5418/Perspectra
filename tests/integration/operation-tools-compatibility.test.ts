@@ -13,8 +13,10 @@ import { runDecision } from '../../apps/host/src/runtime/character-decision.ts'
 import { characterExecutionResult } from '../../apps/host/src/runtime/execution-feedback.ts'
 import { createWorldReader } from '../../apps/host/src/runtime/world-reader.ts'
 import { basicInteractionPackage, frozenInteractionWorld } from '../fixtures/frozen-interaction-world.ts'
+import { useDecisionInputs } from '../support/decision-inputs.ts'
 import { fakeModels, startFakeProvider } from '../support/fake-provider.ts'
 
+const inputFor = useDecisionInputs()
 const actor = brandId('character:npc', 'CharacterId')
 const cup = 'entity:cup'
 type Option = [number, string, string, { recipientId?: string }?]
@@ -48,12 +50,9 @@ it.each([
   const server = await startFakeProvider('openai', call => {
     if (gifts.length)
       return native ? { text: 'abstain' } : { tool: legacy ? { decision: 'abstain' } : { abstain: true } }
-    const window = (call.body.messages as { role: string; content: string }[]).find(
-      row => row.role === 'user' && row.content.startsWith('{"context":'),
-    )
-    const { context } = JSON.parse(window!.content)
-    // Choose from the actual wire menu. Both options share the same target, binding and definition.
-    const groups: { options?: Option[] }[] = context.affordances
+    const groups = inputFor(call).context.affordances as { options?: Option[] }[]
+    // Correlate both authorized choices with the real serialized request.
+    expect(call.userText).toContain(JSON.stringify(groups))
     gifts = groups.flatMap(group => group.options ?? []).filter(row => row[2] === cup && row[3]?.recipientId)
     const choice = gifts.find(row => row[3]?.recipientId === recipient)?.[0]
     const parameters = { choice, arguments: {} }
@@ -133,6 +132,7 @@ it.each([
     }).run(actor)
     expect(take.performResult?.status).toBe('accepted')
     const before = store.head(address)
+    const session = {}
     const receipts: WorldJsonObject[] = []
     const result = await createTurn({
       ...shared,
@@ -150,10 +150,11 @@ it.each([
           request,
           signal,
           reserve,
+          session,
         ),
-      onReceipts(signal, rows, reset) {
+      onReceipts(_signal, rows, reset) {
         receipts.push(...rows)
-        completeTurnTools(signal, rows, reset)
+        completeTurnTools(session, rows, reset)
       },
     }).run(actor, { maxModelCalls: 2 })
 

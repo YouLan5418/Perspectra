@@ -9,6 +9,7 @@ import { WorldStore } from '@perspectra/core/store'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
+import { useDecisionInputs } from '../support/decision-inputs.ts'
 import { fakeModels, startFakeProvider, type FakeProviderCall } from '../support/fake-provider.ts'
 
 const cheng = 'character:cheng',
@@ -16,13 +17,15 @@ const cheng = 'character:cheng',
   search = 'investigation:search'
 const toolNames = (call: FakeProviderCall) =>
   (call.body.tools as { function: { name: string } }[]).map(t => t.function.name)
-const wireContext = (call: FakeProviderCall) => {
-  const messages = call.body.messages as { role: string; content: string }[]
-  const row = messages.findLast(
-    m => m.role === 'user' && typeof m.content === 'string' && m.content.startsWith('{"context":'),
-  )
-  return JSON.parse(row?.content ?? call.userText).context
-}
+const inputFor = useDecisionInputs()
+const wireContext = (call: FakeProviderCall) =>
+  inputFor(call).context as {
+    activity?: unknown
+    autonomy?: unknown
+    locationId?: string
+    actionRules: WorldJsonObject[]
+    affordances: { rule?: number; interactions?: WorldJsonObject[]; options?: number[][] }[]
+  }
 const begin = {
   activityKey: 'field-study',
   operation: 'start',
@@ -109,7 +112,7 @@ async function fixture(
     if (options.inspectMenu || selected || !names.includes('search_room')) return { text: 'abstain' }
     const context = wireContext(call)
     const rule = (context.actionRules as WorldJsonObject[]).findIndex(row => row.tool === 'search_room') + 1
-    const group = context.affordances.find((entry: WorldJsonObject) => entry.rule === rule)
+    const group = context.affordances.find(entry => entry.rule === rule)
     const choice = group?.options?.[0]?.[0]
     selected++
     const operation = { name: 'search_room', args: { choice, arguments: {} } }

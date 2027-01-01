@@ -36,6 +36,7 @@ type Send = (
   signal: AbortSignal,
   check: () => void,
   asOfWorldSeq: number,
+  context: WorldJsonObject,
 ) => Promise<unknown>
 
 export interface ReflectionCandidate {
@@ -316,6 +317,7 @@ export async function settleReflections(input: {
             if (!fresh()) throw new Error('reflection context expired')
           },
           initialHead,
+          prepared.context,
         )
       } catch {
         if (limited.aborted) settlement = 'interrupted'

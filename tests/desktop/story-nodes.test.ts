@@ -1,3 +1,4 @@
+import { useDecisionInputs } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { createRuntimeWithCore } from '../support/core-memory-options.ts'
 import { type Server } from 'node:http'
@@ -32,6 +33,7 @@ import { knownTime, statusMarketWithoutRoundHook } from '../fixtures/status-mark
 import { withItemRules } from '../support/item-rules.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
 
+const inputFor = useDecisionInputs()
 const roots: string[] = [],
   servers: Server[] = [],
   runtimes: WorldHostRuntime[] = []
@@ -79,14 +81,14 @@ async function fixture() {
     })
     request.on('end', () => {
       void (async () => {
-        const input = JSON.parse(JSON.parse(body).messages.at(-1).content)
+        const input = inputFor({ body: JSON.parse(body) })
         requests.push(input)
         if (gate) await gate
         let answer: unknown = { decision: 'abstain' }
         if (
           follow &&
           !followed &&
-          input.context.character.characterId === 'character:companion' &&
+          (input.context.character as WorldJsonObject).characterId === 'character:companion' &&
           !input.continuation
         ) {
           followed = true

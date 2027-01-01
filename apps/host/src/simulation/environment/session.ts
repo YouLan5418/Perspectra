@@ -259,8 +259,8 @@ export class EnvironmentSession {
         onFormatFailure: event => current()?.formatFailure(event),
         dispatch: async input => (await active()).dispatch(input),
         ...(mind && {
-          reflection: async (actorId, call, signal, asOfWorldSeq, locations) =>
-            (await active()).reflect({ actorId, call, signal, asOfWorldSeq, locations, mode: mind }),
+          reflection: async (actorId, call, signal, asOfWorldSeq, locations, context) =>
+            (await active()).reflect({ actorId, call, signal, asOfWorldSeq, locations, mode: mind, context }),
         }),
       })
       signal.throwIfAborted()

@@ -37,7 +37,7 @@ import type { ThinkingLevel } from './thinking.ts'
 import { objectValue, textValue } from './value.ts'
 import {
   abstainDeclaration,
-  beforeTransportRetry,
+  type ModelDispatch,
   defaultSubmissionTool,
   nativeReminder,
   observeTurnInput,
@@ -102,7 +102,6 @@ export interface ChatProviderOptions {
 
 /** A call the endpoint did not answer with a payload at all. That is a provider failure, not a proposal. */
 export class ChatTransportError extends Error {}
-export class ToolProtocolError extends ChatTransportError {}
 class CapacityError extends ChatTransportError {
   readonly limit: 'context' | 'output'
   constructor(limit: 'context' | 'output', message: string) {
@@ -392,9 +391,10 @@ function measureDecision(
   proposed: number,
   current: (() => number) | undefined,
   signal?: AbortSignal,
+  dispatch?: ModelDispatch,
 ) {
   signal?.throwIfAborted()
-  const input = observeTurnInput(proposed, capacity, current)
+  const input = observeTurnInput(dispatch?.observeInput, proposed, capacity, current)
   signal?.throwIfAborted()
   if (capacity !== undefined) {
     if (output > model.maxTokens)
@@ -502,7 +502,6 @@ interface Exchange {
   usageObserved?: boolean
   httpStatus?: number
   detail?: string
-  rejectedTools?: boolean
   notStreamed?: boolean
   invalidResponse?: string
   stopped?: { reason: unknown }
@@ -582,6 +581,7 @@ function observingFetch(
   exchange: Exchange,
   onAttempt?: (ordinal: number) => void,
   check?: () => void,
+  retry?: () => void,
 ): typeof globalThis.fetch {
   return (async (input, init) => {
     // A redirect could carry the key to another host; the old adapter refused them and so does this one.
@@ -591,7 +591,7 @@ function observingFetch(
       init?.signal?.throwIfAborted()
       check?.()
       // The channel already reserved the first send. A retry has to use the current reader's budget.
-      if (ordinal > 1) beforeTransportRetry()
+      if (ordinal > 1) retry?.()
       onAttempt?.(ordinal)
       // An attempt observer may synchronously cancel or replace the mounted world.
       init?.signal?.throwIfAborted()
@@ -610,10 +610,6 @@ function observingFetch(
     if (!response.ok) {
       const detail = await response.clone().text()
       exchange.detail = detail.slice(0, 512)
-      // A clipped JSON envelope is invalid. Classify it while the full body is
-      // available, keeping only the verdict and the existing diagnostic prefix.
-      if (response.status === 400 || response.status === 422)
-        exchange.rejectedTools = rejectsToolProtocol(detail.trimStart().startsWith('{') ? detail : exchange.detail)
     } else if (!(response.headers.get('content-type') ?? '').includes('text/event-stream')) {
       exchange.notStreamed = true
       throw new ChatTransportError(NOT_STREAMED)
@@ -680,46 +676,6 @@ export function singleToolSchema(schema: WorldJsonObject, omitOpsLimit = false):
   return schema.properties ? { ...schema, properties: fields } : schema
 }
 
-// A word like "invalid" elsewhere in a request error says nothing about tool support.
-// Match a direct rejection of the protocol, its selection policy or its definition.
-function rejectsToolProtocol(detail: string) {
-  let message = detail.trim()
-  if (message.startsWith('{')) {
-    try {
-      const body = objectValue(JSON.parse(message))
-      const error = objectValue(body?.error) ?? body
-      if (
-        error?.code === 'unsupported_parameter' &&
-        /^(tools|tool_choice|parallel_tool_calls|functions|function_call|function_declarations)$/.test(
-          String(error.param),
-        )
-      )
-        return true
-      message = textValue(error?.message) ?? textValue(body?.error) ?? ''
-    } catch {
-      // An incomplete error envelope is not evidence of an unsupported protocol.
-      return false
-    }
-  }
-  const text = message
-    .toLowerCase()
-    .replace(/["']/g, '')
-    .replace(/[_\s]+/g, ' ')
-  return (
-    /\b(?:tools?|tool call(?:s|ing)|tool choice|functions?|function call(?:s|ing)?|function declarations?|(?:tool|function) (?:schema|definition)s?) (?:is |are )?(?:not supported|unsupported|not allowed|too complex)\b/.test(
-      text,
-    ) ||
-    /\b(?:unsupported|not support|unknown parameter:?|unsupported parameter:?) (?:multiple |parallel )?(?:tools|tool calling|tool calls|tool choice|functions|function calling|function declarations)\b/.test(
-      text,
-    ) ||
-    /\b(?:invalid|unsupported) (?:(?:tool|function) (?:schema|definition)s?|schema for (?:tool|function)|tool choice|parallel tool calls)\b/.test(
-      text,
-    ) ||
-    /\b(?:only (?:one|a single) tool|too many tools)\b/.test(text) ||
-    /(?:不支持|不允许)(?:多个|并行)?工具(?:调用|定义|选择)?|工具(?:调用|定义|选择)(?:不支持|不允许|无效)/.test(text)
-  )
-}
-
 function failure(message: AssistantMessage, exchange: Exchange): ChatTransportError {
   if (exchange.notStreamed) return new ChatTransportError(NOT_STREAMED)
   const responses = message.api === 'openai-responses'
@@ -729,11 +685,11 @@ function failure(message: AssistantMessage, exchange: Exchange): ChatTransportEr
     const detail = exchange.detail ?? message.errorMessage ?? ''
     // Requests always stream; a gateway that refuses the stream fields should say so in the player's language.
     const hint = status === 400 && /stream/i.test(detail) ? '（接口可能不支持流式响应或 stream_options）' : ''
-    const rejectedTools = (status === 400 || status === 422) && (exchange.rejectedTools ?? rejectsToolProtocol(detail))
-    const Failure = rejectedTools ? ToolProtocolError : ChatTransportError
     // A gateway error can echo an API key, prompt or signed item. Only expose the classification.
-    if (responses) return new Failure('OpenAI Responses 接口返回 HTTP ' + status + hint)
-    return new Failure(`chat endpoint returned HTTP ${status}${hint}${detail ? `: ${detail.slice(0, 512)}` : ''}`)
+    if (responses) return new ChatTransportError('OpenAI Responses 接口返回 HTTP ' + status + hint)
+    return new ChatTransportError(
+      `chat endpoint returned HTTP ${status}${hint}${detail ? `: ${detail.slice(0, 512)}` : ''}`,
+    )
   }
   return new ChatTransportError(
     responses ? 'OpenAI Responses 请求失败或流式响应中断。' : (message.errorMessage ?? 'chat endpoint failed'),
@@ -798,7 +754,7 @@ export async function testTextCall(
 
 export interface ChatProvider {
   /** One already prepared prototype decision; no tool orchestration or implicit retries. */
-  decide(request: ChatCall, signal: AbortSignal): Promise<WorldJsonValue>
+  decide(request: ChatCall, signal: AbortSignal, dispatch?: ModelDispatch): Promise<WorldJsonValue>
   /** An interpretation call, with the Host's own profile limits. */
   dispatch(request: WorldJsonValue, profile: ChatCallProfile, signal: AbortSignal): Promise<WorldJsonValue>
 }
@@ -826,16 +782,18 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
     maximum: number,
     kind: ChatCallObservation['kind'],
     signal?: AbortSignal,
+    dispatch?: ModelDispatch,
   ): Promise<WorldJsonValue> {
     const multi = prepared.toolProtocolMode === 'native_multi'
     const windowFirst = !!prepared.historySeqs && !options.epoch?.automatic
     const transcript =
       prepared.toolProtocolMode && signal
         ? turnTranscript(
-            signal,
+            dispatch?.session ?? {},
             cacheKey + ':' + prepared.inspection?.characterId + ':' + prepared.toolProtocolMode,
             prepared,
             windowFirst,
+            dispatch?.activation ?? signal,
           )
         : undefined
     const authorized = attentionGrants.get(prepared)
@@ -897,6 +855,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
       sources.splice(1, 0, { source: 'preset', name: '附加角色提示', original: generation.prompt })
     const contextIndex = sources.findIndex(source => source.source === 'context')
     if (transcript?.window && contextIndex >= 0) messages[contextIndex] = transcript.window
+    let rendered = transcript?.rendered ?? prepared.rendered
     const inspection =
       kind === 'character' && prepared.inspection
         ? {
@@ -948,12 +907,13 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
                 options.fetch ?? globalThis.fetch,
                 exchange,
                 options.onAttempt,
-                authorized && checkAttention,
+                authorized ? checkAttention : dispatch?.check,
+                dispatch?.spend,
               ),
             }),
         onPayload: raw => {
           checkAttention()
-          transcript?.check?.()
+          dispatch?.check()
           const payload = promptCachePayload(
             decisionPayload(
               model,
@@ -975,7 +935,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
           let inputTokens: number | undefined
           const selectInput = (proposed: number, current?: () => number) => {
             try {
-              inputTokens = measureDecision(model, limits!, proposed, current, signal)
+              inputTokens = measureDecision(model, limits!, proposed, current, signal, dispatch)
               return inputTokens
             } catch (reason) {
               // Keep preflight and cancellation errors intact across stream normalization.
@@ -986,9 +946,11 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
           }
           if (frozen && prepared.historySeqs && inspection) {
             if (inspection.asOfWorldSeq === undefined) throw new TypeError('Missing decision cutoff')
-            segments = frozen.render(
+            if (!rendered) throw new TypeError('Missing structured decision window')
+            const selected = frozen.render(
               wire,
               messages,
+              rendered.input,
               contextIndex,
               inspection.characterId,
               inspection.asOfWorldSeq,
@@ -998,11 +960,14 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
               limits?.capacity,
               limits && selectInput,
             )
+            segments = selected.segments
+            rendered = selected.rendered
           }
           // Frozen windows may already have run preflight to select their
           // final input. All other requests take the same check exactly once.
           if (limits && inputTokens === undefined)
             selectInput(segments?.requestTokens ?? estimateRequestTokens(JSON.stringify(wire)))
+          if (inspection && rendered) inspection.rendered = rendered
           // The wire history contains opaque signatures and private reasoning. Inspect only the logical request.
           if (!privateCall)
             inspectionId = options.inspector?.begin(
@@ -1115,7 +1080,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
   }
 
   return {
-    async decide(request: ChatCall, signal: AbortSignal): Promise<WorldJsonValue> {
+    async decide(request: ChatCall, signal: AbortSignal, dispatch?: ModelDispatch): Promise<WorldJsonValue> {
       return await send(
         request,
         options.model,
@@ -1123,6 +1088,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
         options.maxOutputTokens ?? 2_048,
         'character',
         signal,
+        dispatch,
       )
     },
     async dispatch(request: WorldJsonValue, profile: ChatCallProfile, signal: AbortSignal): Promise<WorldJsonValue> {

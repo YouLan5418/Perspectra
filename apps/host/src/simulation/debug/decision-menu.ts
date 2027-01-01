@@ -3,6 +3,7 @@ import { hashWorldJson, isJsonObject, type WorldJsonValue, type WorldJsonObject 
 import type { CaseReply, CaseProposalCall, CasePoint, RunCandidate, RunPrepared, RunRef } from '@perspectra/sdk/debug'
 import type { ScriptedDispatch, ScriptedReply } from '@perspectra/providers/scripted-model'
 import { captured } from './evidence.ts'
+import { recordMessages } from './request-recording.ts'
 import { requestKnowledge } from '../knowledge-delivery.ts'
 import { pickCandidate } from './selector.ts'
 import { object, stableAssignment, inputError, type Opened } from './player-menu.ts'
@@ -133,6 +134,7 @@ export function decisionMenu(
   step: RunRef,
   asOfWorldSeq: number,
   opened: Opened,
+  record = false,
 ) {
   const { protocol, authorized, prepared } = input
   const rows = projected(input, opened)
@@ -175,14 +177,18 @@ export function decisionMenu(
     typeof worldActions === 'number' && typeof mindOps === 'number' && typeof readSteps === 'number'
       ? { worldActions, mindOps, readSteps }
       : undefined
-  const knowledgeDocumentIds = requestKnowledge(input.messages, at.actorId)
+  const selected =
+    Array.isArray(input.messages) && input.contextIndex !== undefined ? input.messages[input.contextIndex] : undefined
+  const knowledgeDocumentIds = isJsonObject(selected)
+    ? requestKnowledge([{ ...selected, rendered: input.rendered }], at.actorId)
+    : undefined
   const request: RunPrepared = {
     ...(knowledgeDocumentIds ? { knowledgeDocumentIds } : {}),
     step,
     at,
     asOfWorldSeq,
     ...menu,
-    context: captured(input.messages),
+    context: captured(record ? recordMessages(input.messages, input.contextIndex, input.rendered) : input.messages),
     schemaDigest: hashWorldJson('perspectra/dispatch/v1', menu as WorldJsonValue),
     ...(remaining ? { remaining } : {}),
   }

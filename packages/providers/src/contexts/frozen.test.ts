@@ -136,7 +136,7 @@ function directDialogue(softLimitTokens = 200000) {
     }
     const seqs = [...grants.keys()].filter(n => n > shortTermAfterSeq)
     const history = seqs.map(n => past.get(n))
-    const content = JSON.stringify({
+    const input = {
       context: {
         character: { characterId: 'actor' },
         history,
@@ -148,7 +148,8 @@ function directDialogue(softLimitTokens = 200000) {
       continuation: false,
       canPerform: false,
       toolProtocolMode: 'native_multi',
-    })
+    } as WorldJsonObject & { context: WorldJsonObject }
+    const content = JSON.stringify(input)
     const messages = [
       { role: 'system', content: 'rules' },
       { role: 'user', content },
@@ -156,7 +157,7 @@ function directDialogue(softLimitTokens = 200000) {
     ]
     const payload = { messages: structuredClone(messages) }
     const outcome: CommittedTurn = {}
-    const segments = renderer.render(payload, messages, 1, 'actor', seq, seqs, [], outcome, capacity)
+    const { segments } = renderer.render(payload, messages, input, 1, 'actor', seq, seqs, [], outcome, capacity)
     expect(segments.requestTokens).toBe(estimateRequestTokens(JSON.stringify(payload)))
     const commit = (reply: string, stated = reply) => {
       add({
@@ -263,7 +264,7 @@ it('never replays the earlier transcript across a budget rotation', () => {
   expect(third.serialized).not.toMatch(/reply-|石/)
 })
 
-function fixture(limit = 200000, selectInput?: Parameters<FrozenContext['render']>[9]) {
+function fixture(limit = 200000, selectInput?: Parameters<FrozenContext['render']>[10]) {
   const grants = new Map<number, ContextSourceRef>()
   const renderer = new FrozenContext({
     softLimitTokens: limit,
@@ -288,22 +289,24 @@ function fixture(limit = 200000, selectInput?: Parameters<FrozenContext['render'
       grants.set(sourceSeq, { sourceSeq } as ContextSourceRef)
       return { kind: 'observed', content: { content: { text } } }
     })
-    const content = JSON.stringify({
+    const input = {
       context: {
         character: { characterId: 'actor' },
         history,
         stimulus: [{ content: { text: rows.at(-1)?.[1] ?? '' }, audienceHint: 'private' }],
         ...fields,
       },
-    })
+    } as WorldJsonObject & { context: WorldJsonObject }
+    const content = JSON.stringify(input)
     const messages = [
       { role: 'system', content: contract },
       { role: 'user', content },
     ]
     const payload = { messages: structuredClone(messages) }
-    const segments = renderer.render(
+    const { segments } = renderer.render(
       payload,
       messages,
+      input,
       1,
       'actor',
       through,

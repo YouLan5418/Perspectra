@@ -595,12 +595,9 @@ export class LensSimulation {
       content?.close()
       rewriteCopy(copy, pack, start, generated)
       const scripted = new ScriptedModel(debug?.recordScriptedInputs)
-      const prefixes = new WeakMap<AbortSignal, { asOfWorldSeq: number; decisionId: string }>()
       let active: LensSimulation | undefined
       const peer: ScriptedPeer | undefined = debug
         ? async window => {
-            const prefix = prefixes.get(window.activation)
-            if (prefix !== undefined) window = { ...window, ...prefix }
             if (active) active.#asked.add(window.actorId)
             if (debug.recordScriptedInputs !== false)
               scripted.inputs.push({
@@ -629,9 +626,6 @@ export class LensSimulation {
                 ...(debug.reflection && { reflection: debug.reflection }),
                 ...(debug.onFormatFailure && { onFormatFailure: debug.onFormatFailure }),
                 opportunities,
-                preparedPrefix: (activation: AbortSignal, seq: number, decisionId: string) => {
-                  prefixes.set(activation, { asOfWorldSeq: seq, decisionId })
-                },
               },
             }
           : {}),

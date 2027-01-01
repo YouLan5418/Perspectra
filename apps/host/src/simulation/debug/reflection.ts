@@ -2,6 +2,7 @@ import type { LlmCall } from '@perspectra/sdk'
 import { hashWorldJson, isJsonObject, type WorldJsonObject, type WorldJsonValue } from '@perspectra/sdk/contracts'
 import type { CasePoint, CaseReply, CaseV1, RunPrepared, RunRef } from '@perspectra/sdk/debug'
 import { DebugFault } from './validate.ts'
+import { recordMessages } from './request-recording.ts'
 import { captured } from './evidence.ts'
 import { inputError } from './player-menu.ts'
 
@@ -9,6 +10,7 @@ export interface ReflectionDispatch {
   readonly locations: ReadonlyMap<string, string>
   readonly actorId: string
   readonly call: LlmCall
+  readonly context: WorldJsonObject
   readonly asOfWorldSeq: number
   readonly signal: AbortSignal
   readonly mode: NonNullable<CaseV1['mind']>
@@ -38,14 +40,11 @@ function evidenceText(excerpt: string): string | undefined {
   }
   for (const key of ['text', 'description', 'message']) if (typeof content[key] === 'string') return content[key]
 }
-/** The only dynamic evidence number comes from the actual request of this actor.
- * Parse the private reflection supplied by Core, never reconstruct another view of the world. */
-export function reflectionMenu(input: ReflectionDispatch, at: CasePoint, step: RunRef) {
-  const { call, mode, asOfWorldSeq } = input
-  const value = call.messages.findLast(m => m.role === 'user')?.content
-  if (!value || call.purpose !== 'reflection')
+export function reflectionMenu(input: ReflectionDispatch, at: CasePoint, step: RunRef, record = false) {
+  const { call, mode, asOfWorldSeq, context } = input
+  if (call.purpose !== 'reflection')
     throw new DebugFault('tool-protocol', 'REFLECTION_UNAVAILABLE', '', '当前请求没有可核实的角色反思上下文。')
-  const context = JSON.parse(value) as WorldJsonObject
+  const messages = call.messages as unknown as WorldJsonValue
   const observations = (Array.isArray(context.evidence) ? context.evidence : []).flatMap(row => {
     if (
       !isJsonObject(row) ||
@@ -68,7 +67,16 @@ export function reflectionMenu(input: ReflectionDispatch, at: CasePoint, step: R
     protocol: 'reflection',
     asOfWorldSeq,
     schemaDigest: hashWorldJson('perspectra/reflection-schema/v1', call.schema),
-    context: captured(call.messages as unknown as WorldJsonValue),
+    context: captured(
+      record
+        ? recordMessages(
+            messages,
+            call.messages.findLastIndex(m => m.role === 'user'),
+            undefined,
+            context,
+          )
+        : messages,
+    ),
     singleDecision: true,
     tools: [],
     candidates: [],

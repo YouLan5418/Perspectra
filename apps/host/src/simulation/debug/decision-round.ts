@@ -148,7 +148,7 @@ export class DecisionRound {
       this.#world.sync(ref)
       if (asOfWorldSeq > journal.head.headSeq)
         throw new DebugFault('trace', 'MISSING_PREFIX', pointer, '无法核实反思证据对应的世界位置。')
-      const menu = reflectionMenu(input, at, ref)
+      const menu = reflectionMenu(input, at, ref, true)
       const { reply, result, pending, planned } = await this.#exchange(menu, signal, i => {
         index = i
       })
@@ -235,7 +235,7 @@ export class DecisionRound {
         throw new DebugFault('trace', 'MISSING_PREFIX', pointer, '无法核实这次决策实际读取的世界位置。')
       // A replacement attempt can reuse the decision id, but never the previous reply's evidence.
       this.#outstanding.get(decisionId)?.close()
-      const menu = decisionMenu(input, at, ref, input.asOfWorldSeq, this.#world.opened)
+      const menu = decisionMenu(input, at, ref, input.asOfWorldSeq, this.#world.opened, true)
       const {
         reply,
         result: calls,

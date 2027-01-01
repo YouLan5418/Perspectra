@@ -1,11 +1,5 @@
 import { scriptedSend, type ScriptedPeer } from '../scripted-model/decision.ts'
-import {
-  fallbackCandidate,
-  reserveToolFallback,
-  toolProtocolMode,
-  type ToolProtocolMode,
-} from '../chat/turn-proposal.ts'
-import { ToolProtocolError } from '../chat/provider.ts'
+import { toolProtocolMode, type ModelDispatch } from '../chat/turn-proposal.ts'
 import { ChoiceSequence } from '../chat/tool-catalog.ts'
 import { transportSend } from './transport.ts'
 import {
@@ -55,7 +49,6 @@ export function officialLlmProvider(
     open: async world => {
       const { cast } = world
       const menus = new Map<string, ChoiceSequence>()
-      const fallbackModes = new Map<string, ToolProtocolMode>()
       const connectionFor = (id: string) => options.models.characters[id]?.decision ?? options.models.default.decision
       const transport = options.transport
       const scripted = options.scriptedPeer
@@ -106,9 +99,9 @@ export function officialLlmProvider(
           const mode =
             !scripted && (transport?.id === 'lens-scripted-transport' || (transport && !connection.toolProtocolMode))
               ? 'legacy_single'
-              : (fallbackCandidate() ?? fallbackModes.get(characterId) ?? toolProtocolMode(connection.toolProtocolMode))
+              : toolProtocolMode(connection.toolProtocolMode)
           if (mode === 'legacy_single' && projected.context.turnLimits) {
-            // A fallback reuses the authorized view, but the single decision has no query tools or batch budget.
+            // A single decision has no query tools or batch budget.
             const {
               turnQueries: _queries,
               turnLimits: _limits,
@@ -154,7 +147,7 @@ export function officialLlmProvider(
             }
           return prepared
         },
-        send: async (characterId, call, request, signal) => {
+        send: async (characterId, call, request, signal, dispatch?: ModelDispatch) => {
           let raw
           if (scripted && call.purpose !== 'reflection') {
             raw = await scriptedSend(
@@ -164,6 +157,7 @@ export function officialLlmProvider(
               request.context,
               signal,
               portrayal.presets.get(characterId)?.prompt,
+              dispatch,
             )
           } else if (transport) {
             raw = await sendFor(characterId)!(
@@ -171,25 +165,10 @@ export function officialLlmProvider(
               call as ChatCall,
               portrayal.presets.get(characterId)!,
               signal,
+              dispatch?.check,
             )
           } else {
-            const prepared = call as ChatCall
-            try {
-              raw = await providerFor(characterId).decide(prepared, signal)
-            } catch (error) {
-              signal.throwIfAborted()
-              const mode = prepared.toolProtocolMode
-              if (
-                !(error instanceof ToolProtocolError) ||
-                !mode ||
-                prepared.formatRepair ||
-                connectionFor(characterId).toolProtocolMode !== undefined
-              )
-                throw error
-              const next = mode === 'native_multi' ? 'batch_single' : 'legacy_single'
-              if (!reserveToolFallback(next, () => fallbackModes.set(characterId, next))) throw error
-              return undefined
-            }
+            raw = await providerFor(characterId).decide(call as ChatCall, signal, dispatch)
           }
           if (call.purpose === 'reflection') return raw
           return presetOutput(

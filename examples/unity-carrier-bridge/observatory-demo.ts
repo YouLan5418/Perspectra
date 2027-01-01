@@ -149,41 +149,17 @@ export async function startCarrierObservatory({
 }: { template?: string; menu?: boolean; model?: StubModel; menuTtlMs?: number } = {}) {
   let sealIssued = false
   const calls = { wakes: 0, sealOffers: 0 }
-  const decide: StubModel['decide'] = (actor, input) => {
-    if (actor !== companion || input.continuation === true) return { decision: 'abstain' }
-    const context = (input.context ?? {}) as Record<string, unknown>
-    const stimulus = JSON.stringify(context.stimulus ?? [])
-    if (!sealIssued && input.canPerform && stimulus.includes(sealSpeech)) {
+  // The carrier runs in another process. Its HTTP fixture sees only the real wire, not Host metadata.
+  const decide: StubModel['decide'] = (actor, wire) => {
+    if (actor !== companion) return { decision: 'abstain' }
+    const messages = JSON.stringify(wire.messages)
+    if (!sealIssued && messages.includes(sealSpeech) && messages.includes('status:observatory-seal')) {
       sealIssued = true
       calls.sealOffers++
       if (!menu) return sealDecision
-      const affordances = (context.affordances ?? []) as readonly {
-        interactions?: readonly {
-          definitionRef: { id: string }
-          targetRef: object
-          bindingId: string
-          arguments: object
-        }[]
-      }[]
-      const offered = affordances
-        .flatMap(offer => offer.interactions ?? [])
-        .find(candidate => candidate.definitionRef.id === 'status:observatory-seal')
-      if (!offered) return { decision: 'abstain' }
-      return {
-        decision: 'perform',
-        actionType: 'interact',
-        parameters: {
-          definitionRef: offered.definitionRef,
-          targetRef: offered.targetRef,
-          bindingId: offered.bindingId,
-          arguments: { ...offered.arguments, skill: 'seal' },
-        },
-      } as ReturnType<StubModel['decide']>
+      return { ...sealDecision, parameters: { ...sealDecision.parameters, arguments: { skill: 'seal' } } }
     }
-    if (
-      stimulus.includes('context.history[') &&
-      JSON.stringify(context.history ?? []).includes('The relay is sealed.')
-    ) {
+    if (!calls.wakes && messages.includes('The relay is sealed.')) {
       calls.wakes++
       return { decision: 'publish', segments: [{ type: 'speech', text: awakeSpeech }] }
     }

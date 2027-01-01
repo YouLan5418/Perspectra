@@ -546,3 +546,27 @@ it('长收件只在实际原文中突出首个字面命中，保留其余内容�
   expect(await show('  ')).not.toContain('<mark')
   expect(await show('无权限', { availability: 'redacted', reason: '无权限' })).not.toContain('<mark')
 })
+
+it('renders literal marked sections of a non-JSON request without parsing adjacent author text', async () => {
+  const evidence = {
+    availability: 'captured' as const,
+    value: [
+      {
+        role: 'user',
+        content: '甲 乙  丙',
+        rendered: {
+          notes: [[0, '甲']],
+          sections: [
+            { name: 'history', start: 0, end: 1 },
+            { name: 'stimulus', start: 2, end: 6 },
+          ],
+        },
+      },
+    ],
+  }
+  const html = await renderToString(createSSRApp(FrameRequestBody, { evidence }))
+  expect(html).toContain('本次输入')
+  expect(html).toContain('经历记录')
+  expect(html).toContain('>乙  丙<')
+  expect(html).toContain('第 1 条 · 甲')
+})

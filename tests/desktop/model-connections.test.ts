@@ -1,3 +1,5 @@
+import { officialLlmProvider } from '@perspectra/providers/llm'
+import { RequestInspector, type ChatCall } from '@perspectra/providers/chat'
 import { describe, expect, it } from 'vitest'
 import {
   environmentRoleModels,
@@ -542,3 +544,59 @@ it('常用模型基址补全，Google 列表与每个运行模型各用自己的
   expect(roles.default.memory.endpoint).toBe('https://g.test/v1beta/models/gemini-b:generateContent')
   expect(resolveRoleModels(models, [google]).default.decision.endpoint).toBe(google.endpoint)
 })
+
+it.each(['native_multi', 'batch_single', 'legacy_single'] as const)(
+  'D1: persists %s, resolving separate role and memory connections',
+  async toolProtocolMode => {
+    const other = toolProtocolMode === 'native_multi' ? 'batch_single' : 'native_multi'
+    const special = '8a7e8f13-224a-4a00-a1a2-5fcddf576ec0'
+    const connections = [
+      modelConnection({ ...openai, toolProtocolMode }),
+      modelConnection({ ...anthropic, id: special, toolProtocolMode: other }),
+    ]
+    const reopened = connections.map(c => modelConnection(JSON.parse(JSON.stringify(c))))
+    const targets = {
+      decision: { connectionId: id, model: 'main' },
+      characters: {
+        npc: { decision: { connectionId: special, model: 'alt' }, memory: { connectionId: special, model: 'memo' } },
+      },
+    }
+    const env = modelEnvironment(targets, reopened, {})
+    const roles = runtimeRoleModels(JSON.parse(env.PERSPECTRA_ROLE_MODELS), JSON.parse(env.PERSPECTRA_MODEL_KEYS))
+    expect(roles.default.decision.toolProtocolMode).toBe(toolProtocolMode)
+    expect(roles.characters.npc!.decision.toolProtocolMode).toBe(other)
+    const signal = new AbortController().signal
+    const llm = await officialLlmProvider({
+      models: roles,
+      inspector: new RequestInspector(),
+      settings: { publicationCharacters: 2000, modelTimeoutSeconds: 10 },
+      onCall: () => {},
+      onRoleCall: () => {},
+    }).open(
+      {
+        cast: {
+          characterIds: ['default', 'npc'],
+          characterNames: new Map(),
+          locationNames: new Map(),
+          playerName: 'Player',
+        },
+      } as never,
+      signal,
+    )
+    for (const [characterId, mode] of [
+      ['default', toolProtocolMode],
+      ['npc', other],
+    ] as const) {
+      const request = {
+        context: { character: { characterId }, history: [], affordances: [] },
+        continuation: false,
+        canPerform: true,
+        canExpressBeforeAction: true,
+      }
+      const call = (await llm.prepare!(characterId, request, signal)) as ChatCall
+      expect(call.toolProtocolMode ?? 'legacy_single').toBe(mode)
+    }
+    for (const entry of [roles.default, roles.characters.npc!])
+      expect(entry.memory).not.toHaveProperty('toolProtocolMode')
+  },
+)

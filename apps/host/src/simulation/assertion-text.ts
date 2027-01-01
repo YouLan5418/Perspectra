@@ -1,5 +1,3 @@
-import { decisionEnvelope } from './knowledge-delivery.ts'
-
 export function includesText(value: unknown, text: string, includeKeys = false): boolean {
   if (typeof value === 'string') return value.includes(text)
   if (value === null || typeof value !== 'object') return false
@@ -9,11 +7,12 @@ export function includesText(value: unknown, text: string, includeKeys = false):
   return Object.values(value).some(child => includesText(child, text, includeKeys))
 }
 
-/** The transport can contain JSON inside an actual decision message.
- * Only decode the model protocol wrapper, never arbitrary player prose. */
+/** Check the exact sent text, including the escaping of a quoted excerpt. */
 export function requestIncludes(messages: unknown, text: string) {
   return (
-    includesText(messages, text) ||
-    (Array.isArray(messages) && messages.some(row => includesText(decisionEnvelope(row), text)))
+    Array.isArray(messages) &&
+    messages.some(
+      ({ content }) => includesText(content, text) || includesText(content, JSON.stringify(text).slice(1, -1)),
+    )
   )
 }

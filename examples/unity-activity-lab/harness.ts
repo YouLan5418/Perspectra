@@ -12,7 +12,7 @@ import { loadHostPlugins } from '../../apps/host/src/host-plugins.ts'
 import { createHostServer } from '../../apps/host/src/runtime/http-server.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { listenOnSafePort } from '../../apps/host/src/safe-port.ts'
-import { startStubModel } from '../../tests/support/stub-model.ts'
+import { ScriptedModel } from '@perspectra/providers/scripted-model'
 // @ts-expect-error Shared plain ESM example.
 import { makeUnityObservatoryPack, sealDecision } from './pack.mjs'
 
@@ -91,8 +91,7 @@ export async function startObservatoryLab(executable = windowsPlayer, v2 = false
       if (oldToken === undefined) delete process.env.PERSPECTRA_UNITY_ACTIVITY_TOKEN
       else process.env.PERSPECTRA_UNITY_ACTIVITY_TOKEN = oldToken
     })
-    const model = await startStubModel()
-    cleanup.push(model.close)
+    const model = new ScriptedModel(false)
     const calls: { actor: string; context: WorldJsonObject }[] = []
     let npcReserved = false
     model.decide = (actor, input) => {
@@ -133,7 +132,7 @@ export async function startObservatoryLab(executable = windowsPlayer, v2 = false
         path: resolve('examples/host-plugins/unity-observatory.mjs'),
       }])
       cleanup.push(() => plugins.close())
-      const runtime = await WorldHostRuntime.create({ packPath, dataDirectory: data, models: model.models, capabilities: plugins.capabilities })
+      const runtime = await WorldHostRuntime.create({ packPath, dataDirectory: data, models: model.models, capabilities: plugins.capabilities, plugins: { llmTransport: model.provider } })
       cleanup.push(() => runtime.close())
       const hostToken = randomBytes(32).toString('hex')
       const server = createHostServer(runtime, hostToken)

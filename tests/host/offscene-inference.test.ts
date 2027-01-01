@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest'
-import { dispatchGuard } from '../../apps/host/src/runtime/character-decision.ts'
 import { OffsceneInference } from '../../apps/host/src/runtime/offscene-inference.ts'
 
+const reader = (check = () => {}) => ({ check, spend: () => {} })
 const call = { messages: [], schema: {}, description: 'decision' }
 
 async function interrupted() {
@@ -12,12 +12,25 @@ async function interrupted() {
   const sent = Promise.withResolvers<{ transport: AbortSignal; retry: () => void }>()
   const response = Promise.withResolvers<string>()
   const oldCheck = vi.fn()
-  const decision = slot.send('alice', 'view', call, first.signal, 5000, oldCheck, async transport => {
-    sent.resolve({ transport, retry: dispatchGuard.getStore()! })
-    return response.promise
-  })
+  const decision = slot.send(
+    'alice',
+    'view',
+    call,
+    first.signal,
+    5000,
+    reader(oldCheck),
+    async (transport, current) => {
+      sent.resolve({ transport, retry: current.check })
+      return response.promise
+    },
+  )
   const { transport, retry } = await sent.promise
   slot.interrupt()
+  const gapSend = vi.fn(async () => 'invalid')
+  await expect(slot.send('alice', 'view', call, first.signal, 5000, reader(), gapSend)).rejects.toThrow(
+    'no active reader',
+  )
+  expect(gapSend).not.toHaveBeenCalled()
   first.abort()
   await expect(decision).rejects.toBe(first.signal.reason)
   end()
@@ -35,7 +48,7 @@ it('allows no sends in the handoff gap and uses the new authorization on transpo
   expect(transport.aborted).toBe(false)
   const live = vi.fn()
   const duplicate = vi.fn(async () => 'duplicate')
-  const decision = slot.send('alice', 'view', call, new AbortController().signal, 5000, live, duplicate)
+  const decision = slot.send('alice', 'view', call, new AbortController().signal, 5000, reader(live), duplicate)
   lateCleanup(false)
   expect(transport.aborted).toBe(false)
   oldCheck.mockClear()
@@ -57,7 +70,7 @@ it('releases the single off-scene slot when fairness selects somebody else', asy
   expect(slot.pending('alice')).toBe(false)
   response.resolve('too late')
   const next = vi.fn(async () => 'bob')
-  await expect(slot.send('bob', 'view', call, new AbortController().signal, 5000, () => {}, next)).resolves.toBe('bob')
+  await expect(slot.send('bob', 'view', call, new AbortController().signal, 5000, reader(), next)).resolves.toBe('bob')
   expect(next).toHaveBeenCalledOnce()
   finish()
 })
@@ -69,7 +82,7 @@ it('does not reuse a failed transport when a new input has yet to claim the oppo
   expect(slot.pending('alice')).toBe(false)
   expect(transport.aborted).toBe(true)
   const next = vi.fn(async () => 'fresh')
-  await expect(slot.send('alice', 'view', call, new AbortController().signal, 5000, () => {}, next)).resolves.toBe(
+  await expect(slot.send('alice', 'view', call, new AbortController().signal, 5000, reader(), next)).resolves.toBe(
     'fresh',
   )
   expect(next).toHaveBeenCalledOnce()
@@ -79,15 +92,7 @@ it('does not reuse a failed transport when a new input has yet to claim the oppo
 it('does not mask a transport failure for the current reader', async () => {
   const { slot, finish, response } = await interrupted()
   const abort = new AbortController()
-  const decision = slot.send(
-    'alice',
-    'view',
-    call,
-    abort.signal,
-    5000,
-    () => {},
-    async () => 'duplicate',
-  )
+  const decision = slot.send('alice', 'view', call, abort.signal, 5000, reader(), async () => 'duplicate')
   const failure = new Error('failed after adoption')
   response.reject(failure)
   await expect(decision).rejects.toBe(failure)
@@ -100,7 +105,7 @@ it('discards identical model text when the evidence behind it changed', async ()
   response.resolve('old')
   const next = vi.fn(async () => 'fresh')
   await expect(
-    slot.send('alice', 'new sources', call, new AbortController().signal, 5000, () => {}, next),
+    slot.send('alice', 'new sources', call, new AbortController().signal, 5000, reader(), next),
   ).resolves.toBe('fresh')
   expect(transport.aborted).toBe(true)
   expect(next).toHaveBeenCalledOnce()
@@ -117,15 +122,7 @@ it('expires the first request on its original deadline while a later input is be
     expect(slot.pending('alice')).toBe(false)
     response.resolve('expired')
     await expect(
-      slot.send(
-        'alice',
-        'view',
-        call,
-        new AbortController().signal,
-        5000,
-        () => {},
-        async () => 'fresh',
-      ),
+      slot.send('alice', 'view', call, new AbortController().signal, 5000, reader(), async () => 'fresh'),
     ).resolves.toBe('fresh')
     finish()
   } finally {

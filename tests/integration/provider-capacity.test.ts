@@ -8,14 +8,12 @@ import {
   estimateRequestTokens,
   piModel,
   presetCall,
-  withTurnDispatch,
   type ChatCall,
   type ChatCallObservation,
   type ChatProviderOptions,
   type ProviderProtocol,
 } from '@perspectra/providers/chat'
 import { ChoiceSequence } from '../../packages/providers/src/chat/tool-catalog.ts'
-import { ToolProtocolError } from '../../packages/providers/src/chat/provider.ts'
 import { prepareToolCall } from '../../packages/providers/src/chat/character-turn-call.ts'
 import { startFakeProvider, type FakeAnswer } from '../support/fake-provider.ts'
 
@@ -51,18 +49,17 @@ async function fixture(
     onCall: entry => observations.push(entry),
     ...options,
   })
-  const send = (call: ChatCall, signal = new AbortController().signal, observe?: () => void) =>
-    withTurnDispatch(
-      signal,
-      undefined,
-      () => provider.decide(call, signal),
-      undefined,
-      undefined,
-      (input: number, capacity?: number) => {
+  const send = (call: ChatCall, signal = new AbortController().signal, observe?: () => void, session = {}) =>
+    provider.decide(call, signal, {
+      session,
+      activation: signal,
+      check: () => signal.throwIfAborted(),
+      spend: () => {},
+      observeInput: (input, capacity) => {
         measured.push([input, capacity])
         observe?.()
       },
-    )
+    })
   return { send, wire, measured, observations, inspector, model: piModel(target) }
 }
 
@@ -76,11 +73,14 @@ it.each(['openai', 'anthropic', 'google'] as const)(
     ])
     const signal = new AbortController().signal
     const call = prepare()
-    await f.send(call, signal)
-    completeTurnTools(signal, [], false, true)
+    const session = {}
+    await f.send(call, signal, undefined, session)
+    completeTurnTools(session, [], false, true)
     await f.send(
       { ...call, formatRepair: true, messages: [...call.messages, { role: 'user', content: '本步未执行，请修正。' }] },
       signal,
+      undefined,
+      session,
     )
     const requests = f.inspector.snapshot().requests
     expect(f.wire).toHaveLength(2)
@@ -154,7 +154,7 @@ it('allows equality and stops one estimated input token over capacity before any
   const failed = f.send(prepare({ note: '界'.repeat(fill + 1) }))
   await expect(failed).rejects.toThrow(/估算.*上下文/)
   await expect(failed).rejects.toBeInstanceOf(ChatTransportError)
-  await expect(failed).rejects.not.toBeInstanceOf(ToolProtocolError)
+  await expect(failed).rejects.toMatchObject({ limit: 'context' })
   expect(f.measured.slice(1)).toEqual([
     [capacity, capacity],
     [capacity + 1, capacity],
@@ -170,9 +170,10 @@ it('counts the tool result even when the next logical window is small', async ()
   const call = prepare({
     turnQueries: [{ name: 'lookup', description: '查询', schema: { type: 'object', properties: {} } }],
   })
-  await f.send(call, signal)
-  completeTurnTools(signal, [{ callId: 'call_0', status: 'accepted', value: '历史结果'.repeat(2500) }])
-  await expect(f.send(call, signal)).rejects.toThrow(/估算.*上下文/)
+  const session = {}
+  await f.send(call, signal, undefined, session)
+  completeTurnTools(session, [{ callId: 'call_0', status: 'accepted', value: '历史结果'.repeat(2500) }])
+  await expect(f.send(call, signal, undefined, session)).rejects.toThrow(/估算.*上下文/)
   expect(f.measured[1]![0]).toBeGreaterThan(f.model.contextWindow)
   expect(f.wire).toHaveLength(1)
   expect(f.observations.at(-1)).toMatchObject({ status: 'failed', httpAttempts: 0 })

@@ -3,6 +3,7 @@ import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import { RequestInspector } from '../../packages/providers/src/chat/request-inspector.ts'
 import { createChatProvider } from '../../packages/providers/src/chat/provider.ts'
+import { renderRequest } from '../../packages/providers/src/chat/wire.ts'
 import { presetCall } from '../../packages/providers/src/chat/preset-runtime.ts'
 import { createHostServer, type HostRuntime } from '../../apps/host/src/runtime/http-server.ts'
 import { startFakeProvider } from '../support/fake-provider.ts'
@@ -35,13 +36,17 @@ it('captures exact requests, preset sources and returned model content, without 
     inspector,
     preset: { prompt: '附加规则', temperature: 0.8, maxOutputTokens: 333 },
   })
+  const { content, rendered } = renderRequest({
+    context: { character: { characterId: 'npc:a' }, memories: ['PRIVATE_MEMORY'] },
+  })
   const call = presetCall(
     {
+      rendered,
       messages: [
         { role: 'system', content: '契约' },
         {
           role: 'user',
-          content: JSON.stringify({ context: { character: { characterId: 'npc:a' }, memories: ['PRIVATE_MEMORY'] } }),
+          content,
         },
       ],
       schema: { type: 'object' },
@@ -213,4 +218,38 @@ it('correlates successful tool evidence only with the newest active request with
   inspector.configure(false)
   expect(inspector.confirmedTools(actor)).toBeNull()
   expect(new RequestInspector().confirmedTools(actor)).toBeNull()
+})
+
+it('non-JSON: inspects the actual context slices without treating user prose as a context', () => {
+  const inspector = new RequestInspector()
+  inspector.configure(true)
+  const content = '开头 雨停了。 结尾'
+  const sources = [{ source: 'context', name: 'context' }]
+  const rendered = { sections: [{ name: 'scene', start: 3, end: 7 }] }
+  const metadata = { ...info, sources, rendered }
+  inspector.begin({ messages: [{ role: 'user', content }] }, structuredClone(metadata))
+  expect(inspector.latest(info.characterId)?.contextParts).toEqual([
+    { name: 'scene', content: '雨停了。', estimatedTokens: 4 },
+  ])
+  inspector.begin(
+    { messages: [{ role: 'user', content: JSON.stringify({ context: { scene: '假' } }) }] },
+    { ...info, sources },
+  )
+  expect(inspector.latest(info.characterId)?.contextParts).toEqual([])
+})
+
+it('non-JSON: the HTTP stub accepts a real wire request and never interprets user text as a request', async () => {
+  const { startStubModel } = await import('../support/stub-model.ts')
+  const stub = await startStubModel()
+  try {
+    const messages = [{ role: 'user', content: '普通文本' }]
+    const response = await fetch(stub.models.default.decision.endpoint, {
+      method: 'POST',
+      body: JSON.stringify({ model: 'lens-stub', messages }),
+    })
+    expect(response.status).toBe(200)
+    expect(await response.text()).toContain('abstain')
+  } finally {
+    await stub.close()
+  }
 })

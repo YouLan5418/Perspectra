@@ -8,6 +8,7 @@ import {
   bindChoice,
   objectValue,
   pendingRawReply,
+  type TurnSession,
   type ChatCall,
   type ToolProtocolMode,
 } from '@perspectra/providers/chat'
@@ -155,6 +156,7 @@ export async function decideWithFormatRetry(
   reserveRetry?: () => boolean,
   model?: object,
   onFormatFailure?: (event: FormatFailure) => void,
+  session: TurnSession = {},
 ): Promise<WorldJsonValue> {
   const owner = model ?? call
   for (let attempt = 1; ; attempt++) {
@@ -165,7 +167,7 @@ export async function decideWithFormatRetry(
       return validateAndBind(call, raw, owner)
     } catch (error) {
       if (!(error instanceof TypeError)) throw error
-      const scripted = pendingRawReply(signal)
+      const scripted = pendingRawReply(session)
       if (onFormatFailure)
         observeExperiment(() =>
           onFormatFailure({
@@ -175,7 +177,7 @@ export async function decideWithFormatRetry(
             status: 'invalid_output',
           }),
         )
-      if (call.toolProtocolMode || scripted) completeTurnTools(signal, [], false, true)
+      if (call.toolProtocolMode || scripted) completeTurnTools(session, [], false, true)
       const issue =
         (
           {

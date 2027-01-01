@@ -10,9 +10,11 @@ import { readTailSelection, restoreTail } from '../../apps/host/src/tail-storage
 import { WorldStore } from '@perspectra/core/store'
 import { afterEach, expect, it, vi } from 'vitest'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
-import { createChatServer, fakeModels } from '../support/fake-provider.ts'
+import { createChatServer, fakeModels, startFakeProvider } from '../support/fake-provider.ts'
+import { useDecisionInputs } from '../support/decision-inputs.ts'
 import { movementAttention, watchMovement } from '../support/watch-movement.ts'
 
+const inputFor = useDecisionInputs()
 const roots: string[] = [],
   servers: Server[] = [],
   runtimes: WorldHostRuntime[] = []
@@ -46,7 +48,7 @@ async function start(decisions: readonly SeamProvider<DecisionInstance>[], extra
       body += String(chunk)
     })
     request.on('end', () => {
-      contexts.push(JSON.parse(JSON.parse(body).messages.at(-1).content).context)
+      contexts.push(inputFor({ body: JSON.parse(body) }).context)
       setTimeout(() => {
         timing.active--
         response.writeHead(200, { 'content-type': 'application/json' })
@@ -463,3 +465,73 @@ it('B11 snapshots every durable byte but skips an explicitly disposable plugin c
   expect(existsSync(join(restored, 'plugin-cache', 'cache-demo', 'same-name.bin'))).toBe(false)
   expect(readFileSync(join(cache, 'same-name.bin')).length).toBe(temporary.length)
 }, 30000)
+
+it.each(['serial', 'parallel', 'replaced', 'ambiguous'] as const)(
+  'candidate history: selects only A across two next calls (%s)',
+  async mode => {
+    const server = await startFakeProvider('openai', call => {
+      const variant = inputFor(call).context.variant
+      const tag = variant === 'CANDIDATE_A' ? 'A' : variant === 'CANDIDATE_B' ? 'B' : undefined
+      return tag
+        ? {
+            calls: [{ name: 'recall_observations', args: { keyword: 'SEARCH_' + (mode === 'ambiguous' ? 'A' : tag) } }],
+          }
+        : { text: 'abstain' }
+    })
+    const base = fakeModels(server.endpoint).default
+    let decided = false
+    const answers: unknown[] = []
+    try {
+      const { runtime } = await start(
+        [
+          provider({
+            decide: async (request, next) => {
+              if (decided) return next(request)
+              decided = true
+              const ask = (tag: string) =>
+                next({ ...request, context: { ...request.context, variant: 'CANDIDATE_' + tag } })
+              const a = ask('A')
+              if (mode !== 'parallel') await a
+              const b = ask('B')
+              answers.push(...structuredClone(await Promise.all([a, b])))
+              if (mode === 'replaced')
+                return {
+                  ops: [{ kind: 'query', tool: 'recall_observations', args: { keyword: 'third' }, callId: 'call_0' }],
+                }
+              return a
+            },
+          }),
+        ],
+        {
+          serialScheduling: true,
+          executionBudget: { maxActivations: 1 },
+          models: {
+            default: { ...base, decision: { ...base.decision, toolProtocolMode: 'native_multi' } },
+            characters: {},
+          },
+        },
+      )
+      const state = await runtime.submit('你好')
+      expect(answers).toMatchObject(
+        ['A', mode === 'ambiguous' ? 'A' : 'B'].map(tag => ({ ops: [{ args: { keyword: 'SEARCH_' + tag } }] })),
+      )
+      expect(state.debug.execution).toMatchObject({ usage: { logicalDecisions: 2, sends: 3, observedHttpAttempts: 3 } })
+      expect(server.calls).toHaveLength(3)
+      const wire = server.calls.map(c => JSON.stringify(c.body.messages))
+      expect(
+        wire
+          .slice(0, 2)
+          .map(row => row.match(/CANDIDATE_[AB]/g))
+          .sort(),
+      ).toEqual([['CANDIDATE_A'], ['CANDIDATE_B']])
+      expect(wire[2]).not.toContain('SEARCH_B')
+      if (mode === 'replaced' || mode === 'ambiguous')
+        expect(server.calls[2]!.body.messages).not.toEqual(
+          expect.arrayContaining([expect.objectContaining({ role: 'assistant', tool_calls: expect.anything() })]),
+        )
+      else expect(wire[2]).toContain('SEARCH_A')
+    } finally {
+      await server.close()
+    }
+  },
+)

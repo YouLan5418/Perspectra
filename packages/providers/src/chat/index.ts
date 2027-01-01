@@ -1,12 +1,13 @@
 export * from './character-execution-result.ts'
 export {
   turnToolDeclarations,
-  withTurnDispatch,
+  type ModelDispatch,
+  type TurnSession,
+  forkSession,
   completeTurnTools,
   pendingRawReply,
   toolProtocolMode,
   type ToolProtocolMode,
-  type ToolFallbackTrial,
 } from './turn-proposal.ts'
 export { chatMessages, intentCall, operationSchemas, type ChatCall, type ChatMessage } from './wire.ts'
 export {

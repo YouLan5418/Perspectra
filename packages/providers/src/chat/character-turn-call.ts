@@ -1,10 +1,10 @@
-import { characterContextGuide, characterContextNote, characterRequestText } from './character-context-text.ts'
+import { characterContextGuide, characterContextNote, characterRequest } from './character-context-text.ts'
 import { menuNote, prepareCatalog, type ChoiceSequence, type TurnRequest, type CatalogOptions } from './tool-catalog.ts'
 import { singleSchema } from './tool-encoding.ts'
 import { nativeReminder } from './turn-proposal.ts'
 import { gameplayNote } from '../contexts/gameplay-text.ts'
 import { objectValue } from './value.ts'
-import { type ChatCall } from './wire.ts'
+import { renderRequest, type ChatCall } from './wire.ts'
 
 const publicationChoice =
   '先决定自己此刻要做什么。若已决定现在移动或交互，可直接用行动工具，无需先说话。如果要先说再做，表达填 endTurn=false，下一步再实际执行。说完就结束或想等回应，填 endTurn=true。'
@@ -129,7 +129,11 @@ export function prepareToolCall(
           : '') +
       (numbered && request.toolProtocolMode === 'native_multi' ? nativeReminder : '')
     : (single && !numbered ? protocolGuide : '') + turnInstructions
+  const { content, rendered } = renderRequest(
+    characterRequest(request, instructions + (frozen && !canRetire ? '当前不可使用 retire_habit。' : ''), historySeqs),
+  )
   const prepared: ChatCall = {
+    rendered,
     ...(historySeqs ? { historySeqs } : {}),
     ...(frozen && Array.isArray(request.context.stimulus)
       ? {
@@ -194,11 +198,7 @@ export function prepareToolCall(
       },
       {
         role: 'user',
-        content: characterRequestText(
-          request,
-          instructions + (frozen && !canRetire ? '当前不可使用 retire_habit。' : ''),
-          historySeqs,
-        ),
+        content,
       },
     ],
   }
