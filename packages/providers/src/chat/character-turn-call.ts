@@ -41,7 +41,7 @@ export function prepareToolCall(
   { frozen = !!sequence, strict = false, numbered: useNumbers = !!sequence }: CatalogOptions = {},
 ): ChatCall {
   if (request.context.activity !== undefined) {
-    const { turnQueries: _queries, turnLimits: _limits, remainingReadSteps: _reads, ...context } = request.context
+    const { turnLimits: _limits, remainingReadSteps: _reads, ...context } = request.context
     request = { ...request, context, canExpressBeforeAction: false }
   }
   const { catalog, context, fixedSpeech, named } = prepareCatalog(request, sequence, {
@@ -54,7 +54,7 @@ export function prepareToolCall(
   const numbered = !!catalog.bindings
   const historySeqs = frozen || useNumbers ? ([] as number[]) : undefined
   const notes: [number, string][] = []
-  const expression = request.context.expressionPolicy
+  const expression = catalog.expressionPolicy
   const canPerform = request.canPerform ?? !request.continuation
   const { canRetire, singleDecision: single } = catalog
   const beforeAction = canPerform && !!catalog.before
@@ -67,14 +67,22 @@ export function prepareToolCall(
       : native || batch
         ? '最多 16 项。被拒绝、移动或活动改变时停止余项。'
         : '',
+    single && canPerform && !catalog.actions.move ? '本步禁止移动。' : '',
+    single && catalog.entries.some(e => e.kind === 'query') ? '活动中禁止只读查询。' : '',
     expression ? '临时玩法以当前表达许可和程序裁定为准。' : '',
+    expression?.speech === 'none'
+      ? expression.narration === false
+        ? '本步禁止表达，不可使用 express。'
+        : '本步禁止对白，只可旁白。'
+      : '',
+    expression?.narration === false && expression.speech !== 'none' ? '本步禁止旁白。' : '',
     fixedSpeech ? '固定对白从 expressionPolicy.speechChoices 原样选一句，仅填一个对白片段，不改写或拼接。' : '',
     !canPerform
       ? '本步不能移动或执行交互。'
       : numbered && native
         ? '每行依次是编号、名称、目标ID、可选参数提示。' +
-          (useNumbers ? '移动填编号 choice。' : '移动填目标ID locationId。') +
-          '交互用候选标明的工具，未标明用 interact。填编号 choice，按 rule 补充的业务参数放在 arguments。' +
+          (single && !catalog.actions.move ? '' : useNumbers ? '移动填编号 choice。' : '移动填目标ID locationId。') +
+          '交互用候选标明的工具，未标明用 interact。填编号 choice，按 rule 补充的业务参数放在 arguments，无需填值时省略 arguments。' +
           (named ? '具名工具只有一个候选且目标是当前地点时可省略编号。' : '')
         : numbered
           ? menuNote

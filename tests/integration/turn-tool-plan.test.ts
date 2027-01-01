@@ -79,7 +79,10 @@ it('does not route a local control through the same short id as a named gameplay
     ),
   )
   expect(names(call)).toContain('interact')
-  expect(call.catalog?.bindings?.[1]?.tool).toBe('search_room')
+  expect(names(call)).not.toContain('search_room')
+  expect(proposal(call, invoke('interact', 1))[0]).toMatchObject({
+    parameters: { bindingId: 'operation:175c7e33038ed5bca4418bab' },
+  })
   expect(() => proposal(call, invoke('search_room', 2))).toThrow(TypeError)
   expect(proposal(call, invoke('interact', 2))[0]).toMatchObject({
     kind: 'world_action',
@@ -195,7 +198,8 @@ it('orders named schemas independently of the current menu and rejects a withdra
   expect(names(first).filter(name => ['study', 'annotate'].includes(name))).toEqual(['annotate', 'study'])
   expect(next.tools).toEqual(first.tools)
   expect(JSON.stringify(next.tools)).not.toMatch(/desk|window|private-/)
-  expect(names(next)).not.toContain('interact')
+  expect(names(next)).toContain('interact')
+  expect(() => proposal(next, invoke('interact', 2))).toThrow(TypeError)
   expect(proposal(first, invoke('study', 1))[0]).toMatchObject({ parameters: { arguments: { area: 'desk' } } })
   for (const invalid of [invoke('study', 1), invoke('annotate', 2), invoke('study', 3)])
     expect(() => proposal(next, invalid)).toThrow(TypeError)
@@ -248,11 +252,12 @@ it('uses a single native activity decision, with no extra writes, habits or quer
   const row = { ...offer(search, 'study'), activityBinding: { key: 'club', id: 'record', mode: 'bind' } }
   const call = prepareToolCall(request([row], { activity }))
   expect(call.catalog?.singleDecision).toBe(true)
-  expect(names(call)).toContain('study')
-  expect(names(call)).not.toContain('read_map')
+  expect(names(call)).not.toContain('study')
+  expect(names(call)).toContain('read_map')
+  expect(() => proposal(call, { name: 'read_map', id: 'read', arguments: {} })).toThrow('不可查询')
   expect(names(call)).not.toContain('retire_habit')
-  expect(proposal(call, invoke('study', 1))[0]).toMatchObject({ kind: 'world_action', callId: 'original-id' })
-  expect(() => proposal(call, invoke('study', 1, 'first'), invoke('study', 1, 'second'))).toThrow('只能执行一项')
+  expect(proposal(call, invoke('interact', 1))[0]).toMatchObject({ kind: 'world_action', callId: 'original-id' })
+  expect(() => proposal(call, invoke('interact', 1, 'first'), invoke('interact', 1, 'second'))).toThrow('只能执行一项')
   const batch = prepareToolCall(request([row], { activity }, 'batch_single'))
   expect(batch.toolProtocolMode).toBe('batch_single')
   expect(batch.catalog?.singleDecision).toBe(true)
@@ -266,12 +271,13 @@ it.each([
   ['legacy_single', false, 'google'],
 ] as const)('projects only the authorized wire fields through %s (activity=%s, %s)', async (mode, active, protocol) => {
   const native = mode === 'native_multi'
+  const toolName = active ? 'interact' : 'study'
   const raw: string[] = []
   const server = await startFakeProvider(protocol, (_, body) => {
     raw.push(body)
     if (!native) return { tool: mode === 'legacy_single' ? { decision: 'abstain' } : { abstain: true } }
     if (raw.length > 1) return { text: 'abstain' }
-    return { calls: [{ name: 'study', args: { choice: 1, arguments: { note: '记录' } } }] }
+    return { calls: [{ name: toolName, args: { choice: 1, arguments: { note: '记录' } } }] }
   })
   onTestFinished(server.close)
   const signal = new AbortController().signal
@@ -334,12 +340,17 @@ it.each([
   expect(JSON.stringify(evidence)).not.toMatch(/desk|private-|parameters|arguments|schema|choice|记录|调查/)
   if (!native) {
     expect(evidence?.tools.every(t => !t.operations)).toBe(true)
+    if (mode === 'batch_single') {
+      expect(raw[0]).not.toMatch(/private-binding|targetRef|definitionRef/)
+      expect(raw[0]).toContain('choice')
+      return
+    }
     expect(raw[0]).toContain('private-binding-desk')
     expect(raw[0]).toContain('targetRef')
     expect(raw[0]).toContain('definitionRef')
     return
   }
-  expect(evidence?.tools.find(t => t.name === 'study')?.operations).toEqual([{ id: search, version: 1 }])
+  expect(evidence?.tools.find(t => t.name === toolName)?.operations).toEqual([{ id: search, version: 1 }])
   expect(raw[0]).not.toContain('private-binding')
   expect(result).toMatchObject({
     ops: [
@@ -362,11 +373,11 @@ it.each([
   // Withdraw the entire projected tool set, including its menu. Returning should allocate a fresh number.
   await llm.prepare!(actor, request([]), signal)
   const restored = (await llm.prepare!(actor, input, signal)) as ChatCall
-  expect(Object.entries(restored.catalog!.bindings!).map(([n, b]) => [n, b.tool])).toEqual([['2', 'study']])
+  expect(Object.entries(restored.catalog!.bindings!).map(([n, b]) => [n, b.tool])).toEqual([['2', toolName]])
   expect(names(restored)).not.toContain('retire_habit')
   expect(() => proposal(restored, invokeExpired())).toThrow(TypeError)
   function invokeExpired() {
-    return { id: 'expired', name: 'study', arguments: { choice: 1, arguments: { note: '记录' } } }
+    return { id: 'expired', name: toolName, arguments: { choice: 1, arguments: { note: '记录' } } }
   }
 })
 
@@ -376,10 +387,16 @@ it('keeps authored argument keys intact when removing internal fields on an unnu
     sourceBinding: 'private-source',
     arguments: { offerId: 'authored', sourceBinding: 'authored' },
   }
-  const call = prepareToolCall(request([row], { activity: { id: 'game' } }, 'batch_single'))
+  const call = prepareToolCall(request([row], { activity: { id: 'game' } }, 'legacy_single'))
   const options = (call.rendered!.input.context as Record<string, any>).affordances[1].interactions
   expect(options[0]).not.toHaveProperty('sourceBinding')
   expect(options[0].arguments).toEqual(row.arguments)
+  const compact = prepareToolCall(request([row], { activity: { id: 'game' } }, 'batch_single'))
+  expect(compact.rendered!.input.context.affordances).toMatchObject([
+    {},
+    { options: [[1, '查看desk', 'room', row.arguments]] },
+  ])
+  expect(JSON.stringify(compact.messages)).not.toContain('private-source')
 })
 
 it.each(['openai', 'google', 'anthropic', 'openai-responses'] as const)(

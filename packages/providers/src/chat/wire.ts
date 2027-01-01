@@ -40,7 +40,7 @@ const labels = new Map(
     actionRules: '交互规则',
     autonomy: '自主活动',
     expressions: '表情',
-    turnQueries: '可用查询',
+    turnQueries: '通用查询（使用以本步许可为准）',
     cognition: '主观认知',
     claims: '看法',
     goals: '目标',
@@ -75,15 +75,7 @@ const labels = new Map(
     toolProtocolMode: '调用方式',
   }),
 )
-const reference = [
-  'knowledge',
-  'knownStatusNote',
-  'communicationInstruction',
-  'autonomy',
-  'expressions',
-  'turnQueries',
-  'actionRules',
-]
+const reference = ['knowledge', 'knownStatusNote', 'communicationInstruction', 'autonomy', 'expressions', 'turnQueries']
 const current = [
   'cognition',
   'claims',
@@ -98,6 +90,7 @@ const current = [
   'scene',
   'activity',
   'expressionPolicy',
+  'actionRules',
   'affordances',
   'actionExplanations',
   'actionIndex',

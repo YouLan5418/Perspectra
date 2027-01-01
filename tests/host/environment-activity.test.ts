@@ -38,6 +38,12 @@ async function passBook(
 
   const settle = vi.fn<ScriptedReply['settle']>()
   const dispatch = vi.fn<ScriptedPeer>(async ({ prepared, authorized }) => {
+    const choiceFor = (id: string) =>
+      Number(
+        Object.entries(prepared.catalog?.bindings ?? {}).find(
+          ([, row]) => row.tool === 'interact' && (row.parameters.definitionRef as WorldJsonObject).id === id,
+        )?.[0],
+      )
     if (protocol) {
       if (mode === 'silent' || prepared.messages.some(m => m.content.includes('operationReceipts')))
         return { calls: [], settle }
@@ -55,7 +61,13 @@ async function passBook(
         .find(row => row.definitionRef.id === 'activity:pass')
       if (!option) return { calls: [], settle }
       const { targetRef, bindingId, definitionRef, arguments: args } = option
-      const action = { name: 'interact', arguments: { targetRef, bindingId, definitionRef, arguments: args } }
+      const action = {
+        name: 'interact',
+        arguments:
+          protocol === 'legacy_single'
+            ? { targetRef, bindingId, definitionRef, arguments: args }
+            : { choice: choiceFor('activity:pass') },
+      }
       const speech = {
         name: 'express',
         arguments: { segments: [{ type: 'speech', text: mode === 'wrong' ? '改写' : '轮到你了' }] },
@@ -76,11 +88,9 @@ async function passBook(
         }
       return { calls, settle }
     }
-    const choice = Number(
-      Object.entries(prepared.catalog?.bindings ?? {}).find(([, row]) => row.tool === 'search_room')?.[0],
-    )
+    const choice = choiceFor('investigation:search')
     if (!Number.isSafeInteger(choice)) return { calls: [], settle }
-    const search = { id: 'record', name: 'search_room', arguments: { choice, arguments: {} } }
+    const search = { id: 'record', name: 'interact', arguments: { choice } }
     return { raw: { toolCalls: mode === 'multiple' ? [search, { ...search, id: 'again' }] : [search] }, settle }
   })
   const onFormatFailure = vi.fn()
@@ -196,8 +206,11 @@ for (const protocol of ['native_multi', 'batch_single', 'legacy_single'] as cons
       expect(first.protocol).toBe(protocol)
       expect(first.prepared.catalog?.singleDecision).toBe(true)
       expect(first.tools.map(t => t.name)).toEqual(
-        protocol === 'native_multi' ? ['express', 'interact'] : ['submit_actions'],
+        protocol === 'native_multi'
+          ? ['express', 'move', 'interact', 'recall_observations', 'recall_messages']
+          : ['submit_actions'],
       )
+      if (protocol !== 'legacy_single') expect(JSON.stringify(first.tools)).not.toMatch(/activityId|revision|轮到你了/u)
       expect(first.authorized.activity).toMatchObject({ id: expect.any(String), revision: 2 })
       const updates = events.filter(
         e => e.eventType === 'activity.updated' && (e.data as { operation?: string }).operation === 'pass',

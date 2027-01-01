@@ -6,6 +6,7 @@ import type { HostAction } from './http-server.ts'
 import { isPluginFault } from './plugin-runtime.ts'
 import type { RoundStatus } from './round-notices.ts'
 import type { WorldAdapters } from './world-adapters.ts'
+import { isActivityControl } from '../gameplay/activity-bindings.ts'
 
 // Preserve ordinary standalone IDs. Escape the generated namespace for callers that supply it themselves.
 const stepPrefix = 'input-step:v1:'
@@ -116,6 +117,15 @@ export async function routeGameplayInput(input: {
 }): Promise<GameplayInputOutcome | undefined> {
   const { gameplay, status, worldPath, address, playerId, manifest, publicationCharacters, text, key, inActivity } =
     input
+  // A stale local control must not open an ordinary player round after the activity ends.
+  if (!inActivity && gameplay.activity && text.startsWith('/act interact ')) {
+    const parameters = JSON.parse(text.slice('/act interact '.length)) as WorldJsonObject
+    const id = (parameters?.definitionRef as WorldJsonObject | undefined)?.id
+    if (typeof id === 'string' && isActivityControl(id, parameters.bindingId)) {
+      status.set('操作未成功，活动请求已失效，请刷新。', false)
+      return { accepted: false, react: false }
+    }
+  }
   // SMS uses the delivery rulebook below, which also enforces the foreground activity's policy.
   if (inActivity && !text.startsWith('/message ')) {
     let speechListeners: readonly string[] = []

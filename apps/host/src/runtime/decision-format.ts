@@ -12,7 +12,7 @@ import {
   type ChatCall,
   type ToolProtocolMode,
 } from '@perspectra/providers/chat'
-import { parseExpressionSegments } from '@perspectra/sdk/contracts'
+import { checkExpressionPolicy, parseExpressionSegments } from '@perspectra/sdk/contracts'
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
 import { InvalidCharacterOutputError, turnProposal } from '@perspectra/core'
 import { observeExperiment } from './host-round.ts'
@@ -100,7 +100,7 @@ export function validateAndBind(call: ChatCall, raw: WorldJsonValue, owner: obje
         }),
       }
   }
-  const proposal = turnProposal(value, !!catalog.before, catalog.singleDecision)
+  const proposal = turnProposal(value, !!catalog.before, catalog.singleDecision, !!catalog.actions.move)
   for (const [index, op] of proposal.ops.entries()) {
     const { kind, callId, ...fields } = op
     const path = legacy ? '' : 'ops[' + index + ']' + (callId ? ' callId=' + JSON.stringify(callId) : '')
@@ -119,7 +119,8 @@ export function validateAndBind(call: ChatCall, raw: WorldJsonValue, owner: obje
       check(owner, entry.schema, mind, path)
     } else {
       check(owner, entry.schema, fields, path)
-      parseExpressionSegments(fields.segments, catalog.maximum)
+      const segments = parseExpressionSegments(fields.segments, catalog.maximum)
+      if (catalog.expressionPolicy) checkExpressionPolicy(segments, catalog.expressionPolicy)
     }
   }
   // Preserve SDK middleware's single-decision envelope. Core normalizes it again on submit.
@@ -178,6 +179,7 @@ export async function decideWithFormatRetry(
     } catch (error) {
       if (!(error instanceof TypeError)) throw error
       const scripted = pendingRawReply(session)
+      const scriptedActivity = call.catalog?.singleDecision && !!session.turn?.observe
       if (onFormatFailure)
         observeExperiment(() =>
           onFormatFailure({
@@ -198,11 +200,13 @@ export async function decideWithFormatRetry(
             'invalid proposal': 'ops 应为 1 至 16 项的数组。',
           } as Record<string, string>
         )[error.message] ?? error.message
+      const ops = objectValue(raw)?.ops
+      const singleExpression = Array.isArray(ops) && ops.length === 1 && objectValue(ops[0])?.kind === 'express'
       if (
         attempt === 2 ||
-        // A legacy activity may correct a malformed single envelope once. Never retry multiple calls.
+        // Only a single expression or legacy envelope can be repaired. Never retry a mixed batch.
         (call.catalog?.singleDecision &&
-          (call.toolProtocolMode || raw === null || Array.isArray(objectValue(raw)?.ops))) ||
+          (call.toolProtocolMode ? !singleExpression || scriptedActivity : raw === null || Array.isArray(ops))) ||
         !(reserveRetry ? reserveRetry() : !scripted && !call.toolProtocolMode)
       )
         throw new InvalidCharacterOutputError(

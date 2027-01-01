@@ -62,7 +62,7 @@
 2. 修改前保留最新 `base`，仅将它和完整 `operationGrants` 写进新请求文件。执行 `worldpack editor operation-grants-save <包目录> <请求.json>`。预检失败或发生冲突时先保留草稿，再读当前工程。
 3. 在选项或阶段出口选择「绑定操作」。只需放行时用 `allow`，要记录成功次数时用 `bind`。限活动的定义使用 `activity` 范围和 `grant`，也要检查参与者与个人授权。旧局部操作可原样保留。外部设备写入与短信不可追加活动结算。
 4. 手写活动在 `definition.bindings` 中放 `{ id: 'record', operation: { id: 'investigation:search', version: 1 }, mode: 'bind', requiresTurn: true }`，策略按角色把 `record` 列入 `operations`。`settle` 接收基础结果，返回新的 `game`、可选说明和已声明的挂载点。只有在成功结算中明确写 `audience: 'self'` 时才将 `description` 发给实际操作者，省略时仅记入活动记录。保持原来的 `resolve` 处理活动自己的局部动作，别再次扣费。
-5. 试玩核对普通成功一次、活动内基础效果和登记各一次、未授权角色无候选、暂停后无活动结算、失败不扣费。开启模型请求采集并等角色决策后，再看「授权观察 → 操作与模型工具」。在旧构建上先核对支持范围，避免写入未知字段。
+5. 试玩核对普通成功一次、活动内基础效果和登记各一次、未授权角色无候选、暂停后无活动结算、失败不扣费。开启模型请求采集并等角色决策后，再看「授权观察 → 操作与模型工具」。自由探索可出现 `search_room`。活动内原生交互统一用 `interact`，从当前候选取 `choice`，按本步许可核查表达和行动。在旧构建上先核对支持范围，避免写入未知字段。
 
 列入 assetFiles 只说明它是资产，不会自动启用玩法。添加或删除玩法时同步修改 worldpack.source.json 的 plugins；无需填满 services。
 

@@ -17,6 +17,7 @@ const cheng = 'character:cheng',
   search = 'investigation:search'
 const toolNames = (call: FakeProviderCall) =>
   (call.body.tools as { function: { name: string } }[]).map(t => t.function.name)
+const activityTools = ['express', 'move', 'interact', 'retire_habit', 'recall_observations', 'recall_messages']
 const inputFor = useDecisionInputs()
 const wireContext = (call: FakeProviderCall) =>
   inputFor(call).context as {
@@ -86,9 +87,15 @@ async function fixture(
   let selected = 0
   const stub = await startFakeProvider('openai', call => {
     const names = toolNames(call)
+    const context = wireContext(call)
+    const rule = context.actionRules?.findIndex(row => row.definition === (options.rename ?? search)) + 1
+    const choice = context.affordances.find(entry => entry.rule === rule)?.options?.[0]?.[0]
     if (names.includes('submit_actions')) {
-      const context = wireContext(call)
-      if (!selected && context.activity && (mode === 'legacy_single' || mode === 'batch_single')) {
+      if (!selected && context.activity && mode === 'batch_single' && choice) {
+        selected++
+        return { tool: { ops: [{ kind: 'world_action', actionType: 'interact', parameters: { choice } }] } }
+      }
+      if (!selected && context.activity && mode === 'legacy_single') {
         const option = context.affordances
           .flatMap((row: { interactions?: WorldJsonObject[] }) => row.interactions ?? [])
           .find((row: WorldJsonObject) => (row.definitionRef as WorldJsonObject).id === search)
@@ -99,23 +106,14 @@ async function fixture(
             actionType: 'interact',
             parameters: { targetRef, bindingId, definitionRef, arguments: args },
           }
-          return {
-            tool:
-              mode === 'batch_single'
-                ? { ops: [{ kind: 'world_action', ...action }] }
-                : { decision: 'perform', ...action },
-          }
+          return { tool: { decision: 'perform', ...action } }
         }
       }
       return { tool: mode === 'batch_single' ? { abstain: true } : { decision: 'abstain' } }
     }
-    if (options.inspectMenu || selected || !names.includes('search_room')) return { text: 'abstain' }
-    const context = wireContext(call)
-    const rule = (context.actionRules as WorldJsonObject[]).findIndex(row => row.tool === 'search_room') + 1
-    const group = context.affordances.find(entry => entry.rule === rule)
-    const choice = group?.options?.[0]?.[0]
+    if (options.inspectMenu || selected || !choice) return { text: 'abstain' }
     selected++
-    const operation = { name: 'search_room', args: options.direct ? {} : { choice, arguments: {} } }
+    const operation = { name: context.activity ? 'interact' : 'search_room', args: options.direct ? {} : { choice } }
     return { calls: mode === 'multiple' ? [operation, operation] : [operation] }
   })
   onTestFinished(stub.close)
@@ -171,7 +169,8 @@ it.each(['ordinary', 'bound', 'inspect'] as const)(
         requestId: 'pass',
       })
     else await runtime.submit('澄，看看门廊里的线索。', 'say')
-    expect(calls.some(c => toolNames(c).includes('search_room'))).toBe(true)
+    expect(calls.some(c => toolNames(c).includes('search_room'))).toBe(path === 'ordinary')
+    if (start) expect(toolNames(calls[0]!)).toEqual(activityTools)
     const delta = events().slice(before)
     const effects = delta.filter(e => e.eventType === 'status.updated')
     const receipts = delta.filter(
@@ -182,7 +181,7 @@ it.each(['ordinary', 'bound', 'inspect'] as const)(
       const data = view(cheng)
       expect.soft(current).toContainEqual(ref)
       expect.soft(data.candidates?.operations).toContainEqual(ref)
-      expect(data.confirmedTools?.tools).toContainEqual({ name: 'search_room', operations: [ref] })
+      expect(data.confirmedTools?.tools).toContainEqual({ name: 'interact', operations: [ref] })
     } else {
       expect(effects).toHaveLength(1)
       expect(receipts).toHaveLength(Number(path === 'bound'))
@@ -329,15 +328,17 @@ it.each(['study', 'unassigned'] as const)(
     expect(wire.decisionId).toBe(data.candidates?.decisionId)
     expect(wire.asOfWorldSeq).toBeLessThanOrEqual(Number(end.debug.headSeq))
     expect(n - offset).toBe(1)
+    expect(wire.tools.map(t => t.name)).toEqual(activityTools)
     if (mode === 'study') {
       expect(data.candidates!.operations).toContainEqual(ref)
-      expect(wire.tools).toContainEqual({ name: 'search_room', operations: [ref] })
+      expect(wire.tools).toContainEqual({ name: 'interact', operations: [ref] })
     } else {
       expect(data.candidates!.operations).not.toContainEqual(ref)
+      expect(wire.tools.flatMap(t => t.operations ?? [])).not.toContainEqual(ref)
       expect(wire.tools.map(t => t.name)).not.toContain('search_room')
     }
     expect(JSON.stringify(data)).not.toMatch(
-      /clue:letter|bindingId|offerId|arguments|private|targetRef|schema|apiKey|parameters|messages/,
+      /clue:letter|bindingId|offerId|arguments|private|targetRef|schema|apiKey|parameters|(?<!recall_)messages/,
     )
     expect(JSON.stringify(end)).not.toMatch(/operationProjection|confirmedTools|trial-choice/)
     expect(projection(player).confirmedTools).toBeNull()
@@ -352,7 +353,7 @@ it.each(['study', 'unassigned'] as const)(
   30000,
 )
 
-it('replaces a named activity projection with the actual follow-up request on the newer prefix', async () => {
+it('withdraws a settled activity choice on the newer prefix without changing the wire tools', async () => {
   const { runtime, calls } = await fixture('study')
   runtime.requestInspection(true)
   const start = await runtime.activityAction(begin)
@@ -366,14 +367,17 @@ it('replaces a named activity projection with the actual follow-up request on th
   })
   const requests = runtime.requestInspection().requests.filter(r => r.characterId === cheng)
   const detail = runtime.creatorInspection({ characterId: cheng }).character!.operationProjection!
-  expect(calls.slice(offset).map(toolNames)).toEqual([['express', 'search_room'], ['express']])
+  expect(calls.slice(offset).map(toolNames)).toEqual([activityTools, activityTools])
+  expect(calls[offset]!.body.tools).toEqual(calls[offset + 1]!.body.tools)
+  expect(wireContext(calls[offset]!).actionRules).toContainEqual(expect.objectContaining({ definition: search }))
+  expect(wireContext(calls[offset + 1]!).actionRules).toEqual([])
   expect(requests).toHaveLength(2)
   expect(requests[0]!.asOfWorldSeq).toBeLessThan(requests[1]!.asOfWorldSeq!)
   expect(detail.confirmedTools).toMatchObject({
     recordId: requests[1]!.recordId,
     mode: 'native_multi',
     singleDecision: true,
-    tools: [{ name: 'express' }],
+    tools: activityTools.map(name => ({ name })),
   })
   expect(detail.candidates).toMatchObject({ asOfWorldSeq: requests[1]!.asOfWorldSeq, operations: [] })
 }, 30000)
@@ -398,14 +402,12 @@ it.each(['ordinary', 'study', 'multiple', 'unassigned', 'legacy_single', 'batch_
     const requests = calls.slice(offset)
     expect(requests.length).toBeGreaterThan(0)
     const delta = events().slice(before)
-    const named = mode === 'ordinary' || mode === 'study'
-    const applied = named || mode === 'legacy_single' || mode === 'batch_single'
+    const applied = ordinary || mode === 'study' || mode === 'legacy_single' || mode === 'batch_single'
     const charges = delta.filter(e => e.eventType === 'status.updated' && JSON.stringify(e.data).includes('"energy"'))
     const settlements = delta.filter(
       e => e.eventType === 'activity.updated' && (e.data as WorldJsonObject).operation === 'record',
     )
-    const rows = requests.filter(call => toolNames(call).includes('search_room'))
-    expect(rows.length > 0).toBe(named || mode === 'multiple')
+    expect(requests.some(call => toolNames(call).includes('search_room'))).toBe(ordinary)
     expect(selected()).toBe(Number(applied || mode === 'multiple'))
     expect(charges).toHaveLength(Number(applied))
     expect(settlements).toHaveLength(Number(applied && !ordinary))
@@ -417,13 +419,13 @@ it.each(['ordinary', 'study', 'multiple', 'unassigned', 'legacy_single', 'batch_
         ],
       })
     }
-    if (named) {
-      expect(JSON.stringify(rows[0]!.body)).not.toMatch(
+    if (ordinary || mode === 'study' || mode === 'multiple' || mode === 'batch_single') {
+      expect(JSON.stringify(requests[0]!.body)).not.toMatch(
         /clue:letter|toolProjection|offerId|sourceBinding|activityBinding|turnToolPlan/,
       )
-      expect(wireContext(rows[0]!).actionRules).toContainEqual(
-        expect.objectContaining({ definition: search, tool: 'search_room' }),
-      )
+      const rule = wireContext(requests[0]!).actionRules.find(row => row.definition === search)
+      expect(rule).toBeDefined()
+      expect(rule!.tool).toBe(ordinary ? 'search_room' : undefined)
     }
     if (ordinary) {
       const continuation = requests
@@ -440,18 +442,21 @@ it.each(['ordinary', 'study', 'multiple', 'unassigned', 'legacy_single', 'batch_
     if (applied && !ordinary) {
       expect(settlements[0]!.transactionId).toBe(charges[0]!.transactionId)
       expect(state.activity).toMatchObject({ revision: 3, game: { turn: player, public: { records: 1 } } })
-      expect(toolNames(requests[0]!)).not.toContain('retire_habit')
+      if (mode === 'study') expect(toolNames(requests[0]!)).toEqual(activityTools)
     }
     if (mode === 'unassigned') expect(JSON.stringify(requests.map(call => call.body))).not.toContain(search)
     if (mode === 'legacy_single' || mode === 'batch_single') {
       expect(toolNames(requests[0]!)).toEqual(['submit_actions'])
       if (mode === 'batch_single')
-        expect(requests[0]!.body.tools).toHaveProperty('0.function.parameters.properties.ops.maxItems', 1)
+        expect(requests[0]!.body.tools).toHaveProperty('0.function.parameters.properties.ops.maxItems', 16)
       else expect(requests[0]!.body.tools).not.toHaveProperty('0.function.parameters.properties.ops')
       expect(JSON.stringify(requests.map(call => call.body))).not.toMatch(
         /toolProjection|offerId|sourceBinding|activityBinding|turnToolPlan/,
       )
     }
-    if (mode === 'multiple') expect(state.activity).toMatchObject({ revision: 2, game: { public: { records: 0 } } })
+    if (mode === 'multiple') {
+      expect(requests).toHaveLength(1)
+      expect(state.activity).toMatchObject({ revision: 2, game: { public: { records: 0 } } })
+    }
   },
 )

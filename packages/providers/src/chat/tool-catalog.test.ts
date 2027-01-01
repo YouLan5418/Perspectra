@@ -110,14 +110,14 @@ it('retains distinct same-name destinations across reordering without reusing wi
   expect(resolveChoice(move(4), restored.catalog)).toMatchObject({ parameters: { locationId: 'b' } })
 })
 
-it('shares a rule across required option constants and validates the original contract on expansion', () => {
+it.each([true, false])('binds offered constants and validates the original contract (required=%s)', required => {
   const menu = new ChoiceSequence()
   const job = (task: string) => ({
     ...offer('a'),
     arguments: { task },
     argumentSchema: {
       type: 'object',
-      required: ['task'],
+      ...(required && { required: ['task'] }),
       additionalProperties: false,
       properties: { task: { type: 'string', const: task } },
     },

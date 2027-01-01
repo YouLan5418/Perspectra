@@ -96,12 +96,19 @@ function operation(value: WorldJsonValue, batch = true): TurnOperation {
   return value as TurnOperation
 }
 
-export function turnProposal(raw: WorldJsonObject, beforeAllowed: boolean, singleDecision = false): TurnProposal {
+export function turnProposal(
+  raw: WorldJsonObject,
+  beforeAllowed: boolean,
+  singleDecision = false,
+  activityMove = false,
+): TurnProposal {
   const proposal = parseProposal(raw, beforeAllowed && !singleDecision)
   if (singleDecision && !proposal.abstain) {
     const [op] = proposal.ops
     if (proposal.ops.length !== 1 || !op || (op.kind !== 'express' && op.kind !== 'world_action'))
-      throw new TypeError('activity requires a single decision')
+      throw new TypeError('活动中只能选择一次表达或一项获准行动，不可查询或停用习惯。')
+    if (op.kind === 'world_action' && op.actionType === 'move' && !activityMove)
+      throw new TypeError('本步禁止移动，请重新选择。')
   }
   return proposal
 }

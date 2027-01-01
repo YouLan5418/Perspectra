@@ -100,10 +100,10 @@ export function validateActivityDecision(
 ): void {
   let proposal
   try {
-    proposal = turnProposal(decision, false, true)
+    proposal = turnProposal(decision, false, true, policy.move)
   } catch (cause) {
     if (!(cause instanceof TypeError)) throw cause
-    throw new TypeError('非法混合输出整包拒绝', { cause })
+    throw new TypeError('非法混合输出整包拒绝。' + cause.message, { cause })
   }
   const [op] = proposal.ops
   if (op?.kind === 'express') checkExpressionPolicy(parseExpressionSegments(op.segments, publicationCharacters), policy)

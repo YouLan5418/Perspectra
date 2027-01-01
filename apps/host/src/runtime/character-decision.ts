@@ -211,7 +211,17 @@ export async function runDecision(
   let validation = prepared
   if (simulated !== undefined) {
     const { toolProtocolMode: _mode, ...rest } = prepared
-    validation = { ...rest, catalog: prepareCatalog(request, undefined, { strict: true }).catalog }
+    const { catalog } = prepareCatalog(request, undefined, { strict: true })
+    validation = { ...rest, catalog }
+    // A forbidden scripted move is a pack error, not a model format failure.
+    if (
+      catalog.singleDecision &&
+      !catalog.actions.move &&
+      isJsonObject(simulated) &&
+      simulated.decision === 'perform' &&
+      simulated.actionType === 'move'
+    )
+      throw new TypeError('活动期间禁止移动')
   } else if ((llm.prepare && !parts.presetsPrepare) || !prepared.catalog) {
     validation = { ...prepared, catalog: prepareCatalog(request, undefined, { strict: true }).catalog }
   }
@@ -219,7 +229,7 @@ export async function runDecision(
     validation,
     decide,
     signal,
-    request.context.activity === undefined && simulated === undefined
+    simulated === undefined && (request.context.activity === undefined || prepared.toolProtocolMode)
       ? (reserveFormatRetry ?? (() => false))
       : undefined,
     llm,

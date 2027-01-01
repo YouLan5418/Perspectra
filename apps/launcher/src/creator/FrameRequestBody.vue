@@ -26,6 +26,7 @@ const titles = new Map(
   Object.entries({
     stimulus: '本次输入',
     history: '经历记录',
+    historyDelta: '新增经历',
     knownStatus: '上次确认的状态',
     knownStatusNote: '状态说明',
     scene: '所在场景',

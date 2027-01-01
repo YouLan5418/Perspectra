@@ -2,6 +2,7 @@ import { characterTurnCall } from '@perspectra/providers/chat'
 import Ajv from 'ajv'
 import { expect, it } from 'vitest'
 import { prepareToolCall } from '../../packages/providers/src/chat/character-turn-call.ts'
+import { decideWithFormatRetry } from '../../apps/host/src/runtime/decision-format.ts'
 
 const REVISION = 5
 const request = {
@@ -9,8 +10,7 @@ const request = {
   context: {
     publicationCharacters: 2000,
     character: { characterId: 'character:wolf' },
-    // Arguments keep the author's schema only during an activity, whose revision changes every step anyway.
-    activity: { activityId: 'activity:game' },
+    activity: { id: 'activity:game', revision: REVISION },
     affordances: [
       {
         actionType: 'interact',
@@ -39,23 +39,61 @@ const request = {
       },
     ],
   },
-} as never
+}
 
 const argumentsOf = (schema: unknown) =>
   (schema as { properties: { parameters: { properties: { arguments: { properties: Record<string, object> } } } } })
     .properties.parameters.properties.arguments.properties
 
-it('sends single numeric arguments as equal bounds, because the gateway returns those constants as strings', () => {
-  const sent = argumentsOf(prepareToolCall(request).schema)
-  expect(sent.revision).toEqual({ type: 'integer', minimum: REVISION, maximum: REVISION })
-  expect(sent.round).toEqual({ type: 'integer', minimum: 2, maximum: 2 })
+it('keeps the numeric revision private on the initial gateway request, including a numbered activity', () => {
+  for (const toolProtocolMode of ['legacy_single', 'native_multi', 'batch_single'] as const) {
+    const call = prepareToolCall({ ...request, toolProtocolMode })
+    expect(JSON.stringify([call.schema, call.tools])).not.toMatch(/revision|activityId/u)
+    if (toolProtocolMode !== 'legacy_single') {
+      expect(call.catalog!.bindings![1]!.parameters.arguments).toEqual({
+        activityId: 'activity:game',
+        revision: REVISION,
+      })
+      expect(call.rendered!.input.context.actionRules).toMatchObject([
+        { argumentSchema: { required: ['target'], properties: { target: { enum: ['Claude', 'GPT'] } } } },
+      ])
+    }
+  }
 })
 
-it('leaves every other argument as the author wrote it', () => {
-  const sent = argumentsOf(prepareToolCall(request).schema)
-  expect(sent.activityId).toEqual({ const: 'activity:game', type: 'string' })
-  expect(sent.target).toEqual({ type: 'string', enum: ['Claude', 'GPT'] })
-  expect(sent.seat).toEqual({ type: 'integer', enum: [1, 2] })
+it('uses equal numeric bounds only on a targeted legacy repair and preserves the other author constraints', async () => {
+  const call = prepareToolCall(request)
+  const option = request.context.affordances[0]!.interactions[0]!
+  const { targetRef, bindingId, definitionRef } = option
+  const repair = await decideWithFormatRetry(
+    call,
+    async step => {
+      if (step.formatRepair) {
+        const sent = argumentsOf(step.schema)
+        expect(sent.revision).toEqual({ type: 'integer', minimum: REVISION, maximum: REVISION })
+        expect(sent.round).toEqual({ type: 'integer', minimum: 2, maximum: 2 })
+        expect(sent.activityId).toEqual({ const: 'activity:game', type: 'string' })
+        expect(sent.target).toEqual({ type: 'string', enum: ['Claude', 'GPT'] })
+        expect(sent.seat).toEqual({ type: 'integer', enum: [1, 2] })
+      }
+      return {
+        decision: 'perform',
+        actionType: 'interact',
+        parameters: {
+          targetRef,
+          bindingId,
+          definitionRef,
+          arguments: {
+            activityId: 'activity:game',
+            revision: step.formatRepair ? REVISION : String(REVISION),
+            target: 'GPT',
+          },
+        },
+      }
+    },
+    new AbortController().signal,
+  )
+  expect(repair).toMatchObject({ parameters: { arguments: { revision: REVISION } } })
 })
 
 it('does not loosen what the host accepts', () => {

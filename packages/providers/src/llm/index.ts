@@ -106,7 +106,7 @@ export function officialLlmProvider(
           !scripted && (transport?.id === 'lens-scripted-transport' || (transport && !connection.toolProtocolMode))
             ? 'legacy_single'
             : (trial ?? negotiated.get(characterId) ?? toolProtocolMode(connection.toolProtocolMode))
-        if (mode === 'legacy_single' && projected.context.turnLimits) {
+        if (mode === 'legacy_single') {
           // A single decision has no query tools or batch budget.
           const {
             turnQueries: _queries,
@@ -124,8 +124,7 @@ export function officialLlmProvider(
               mode === 'legacy_single' &&
               models!.protocols.get(characterId) === 'google' &&
               (!options.epoch || !!options.epoch.automatic)
-        const numbered =
-          !transport && !!options.epoch && !options.epoch.automatic && projected.context.activity === undefined
+        const numbered = !transport && !!options.epoch && !options.epoch.automatic
         const sequence = menus.get(characterId) ?? new ChoiceSequence()
         const window = prepareToolCall(
           {
@@ -135,7 +134,7 @@ export function officialLlmProvider(
           sequence,
           {
             frozen:
-              numbered || (!transport && mode === 'native_multi' && options.epoch?.automatic?.(characterId) === true),
+              numbered || (!transport && mode !== 'legacy_single' && options.epoch?.automatic?.(characterId) === true),
             strict,
             numbered,
           },

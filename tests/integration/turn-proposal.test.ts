@@ -11,6 +11,9 @@ import { officialLlmProvider } from '@perspectra/providers/llm'
 import { turnProposal } from '../../packages/core/src/application/turn-proposal.ts'
 import { validateActivityDecision } from '../../apps/host/src/gameplay/activity-projection.ts'
 import { runDecision } from '../../apps/host/src/runtime/character-decision.ts'
+import { validateAndBind } from '../../apps/host/src/runtime/decision-format.ts'
+import { prepareToolCall } from '../../packages/providers/src/chat/character-turn-call.ts'
+import { ChoiceSequence } from '../../packages/providers/src/chat/tool-catalog.ts'
 import { fakeModels, startFakeProvider, type FakeAnswer, type FakeProviderCall } from '../support/fake-provider.ts'
 
 const inputFromWire = useModelInput()
@@ -547,8 +550,10 @@ it('keeps the 16-operation limit in the Host when Gemini needs an unbounded arra
     expect(body.tools).toHaveProperty(batch + '.items.required', ['kind'])
     const fields = batch + '.items.properties.'
     expect(body.tools).toHaveProperty(fields + 'parameters.properties.locationId')
-    expect(body.tools).toHaveProperty(fields + 'parameters.properties.targetRef.required', ['kind', 'id'])
-    expect(body.tools).toHaveProperty(fields + 'parameters.properties.definitionRef.required', ['id', 'version'])
+    expect(body.tools).toHaveProperty(fields + 'parameters.properties.choice.type', 'integer')
+    expect(body.tools).toHaveProperty(fields + 'parameters.properties.arguments.type', 'object')
+    expect(body.tools).not.toHaveProperty(fields + 'parameters.properties.targetRef')
+    expect(body.tools).not.toHaveProperty(fields + 'parameters.properties.definitionRef')
     expect(body.tools).toHaveProperty(fields + 'tool.enum', ['recall_observations'])
     expect(body.tools).toHaveProperty(fields + 'op.enum', ['retire_habit'])
   }
@@ -557,6 +562,210 @@ it('keeps the 16-operation limit in the Host when Gemini needs an unbounded arra
 const fixedDialogue = { speech: 'choices' as const, speechChoices: ['是'], narration: false }
 const activityPolicy: ActivityPolicy = { ...fixedDialogue, move: false, interactions: [], operations: [] }
 const activitySpeech = { decision: 'publish', segments: [{ type: 'speech', text: '是' }] }
+
+const recall = { name: 'recall_observations', description: '查阅经历', schema: { type: 'object', properties: {} } }
+function activityStep(revision: number, expressionPolicy: WorldJsonObject = fixedDialogue) {
+  const common = {
+    cognition: { asOfWorldSeq: 1 },
+    turnQueries: [recall],
+    knowledge: { entries: [{ documentId: 'file', content: '这份资料始终可见。' }] },
+    mindPolicies: { activeHabits: [{ habitId: 'read' }] },
+  }
+  if (!revision) return { ...common, affordances: [{ actionType: 'move', destinations: [{ locationId: 'hall' }] }] }
+  const operation = (id: string, withText: boolean) => ({
+    label: id,
+    targetRef: { kind: 'character', id: 'npc' },
+    bindingId: 'activity:book',
+    definitionRef: { id: 'activity:' + id, version: 1 },
+    arguments: { activityId: 'activity:book', revision },
+    argumentSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['activityId', 'revision', ...(withText ? ['text'] : [])],
+      properties: {
+        activityId: { type: 'string', const: 'activity:book' },
+        revision: { type: 'integer', const: revision },
+        ...(withText && { text: { type: 'string', minLength: 1 } }),
+      },
+    },
+    ...(withText && { toolProjection: { presentation: 'native', name: 'write_note' } }),
+  })
+  return {
+    ...common,
+    activity: { id: 'activity:book', revision },
+    expressionPolicy,
+    affordances: [{ actionType: 'interact', interactions: [operation('open', false), operation('write', true)] }],
+  }
+}
+
+it.each([
+  ['openai', 'native_multi', true],
+  ['openai', 'batch_single', true],
+  ['openai', 'batch_single', false],
+  ['openai-responses', 'native_multi', false],
+  ['anthropic', 'native_multi', false],
+  ['google', 'native_multi', false],
+] as const)(
+  'keeps the S0–S3 wire prefix across activity revisions and exit on %s %s (frozen=%s)',
+  async (protocol, mode, frozen) => {
+    const f = await setup(
+      protocol,
+      mode,
+      () => (mode === 'native_multi' ? { text: 'abstain' } : { tool: { abstain: true } }),
+      mode === 'batch_single' ? 'gemini-3.8-flash' : undefined,
+      frozen,
+      frozen,
+    )
+    for (const step of [
+      activityStep(0),
+      activityStep(1),
+      activityStep(2, { ...fixedDialogue, speechChoices: ['稍等。'], narration: true }),
+      activityStep(3, { speech: 'none', narration: false }),
+      activityStep(0),
+    ])
+      await f.decide(false, step, true, new AbortController().signal, {})
+    expect(f.calls).toHaveLength(5)
+    const tools = f.calls.map(c => JSON.stringify(c.body.tools))
+    expect.soft(new Set(tools).size).toBe(1)
+    expect.soft(tools.join('').match(/revision|activityId|write_note|稍等。/u)?.[0]).toBeUndefined()
+    const systems = f.raw.map(raw => {
+      const { system, systemInstruction, instructions, messages, input } = JSON.parse(raw)
+      return JSON.stringify(
+        system ??
+          systemInstruction ??
+          instructions ??
+          (messages ?? input).filter((m: { role: string }) => ['system', 'developer'].includes(m.role)),
+      )
+    })
+    expect(new Set(systems).size).toBe(1)
+    const prefixes = f.calls.map(c => c.userText.split('【当前处境】')[0]!)
+    expect(prefixes[0]).toContain('这份资料始终可见。')
+    expect(new Set(prefixes).size).toBe(1)
+    expect(f.calls[2]!.userText.split('【当前处境】')[1]).toMatch(/稍等。/u)
+    expect(f.calls[2]!.userText.split('【当前处境】')[1]).toContain('activity:write')
+    expect(f.calls[4]!.userText).not.toContain('activity:write')
+  },
+)
+
+it.each(['native_multi', 'batch_single'] as const)(
+  'binds a private activity revision for %s and never recycles a withdrawn choice',
+  mode => {
+    const menu = new ChoiceSequence()
+    const window = (n: number) =>
+      prepareToolCall({ context: activityStep(n), continuation: false, toolProtocolMode: mode }, menu, {
+        frozen: true,
+        numbered: false,
+      })
+    const first = window(0),
+      active = window(1),
+      next = window(2),
+      last = window(0)
+    const numbers = [first, active, next, last].map(call => Object.keys(call.catalog!.bindings ?? {}))
+    expect(numbers).toEqual([['1'], ['2', '3'], ['4', '5'], ['6']])
+    expect(JSON.stringify([active.tools, active.schema])).not.toMatch(/revision|activityId|write_note/u)
+    const bind = (choice: number, args?: WorldJsonObject) =>
+      validateAndBind(active, {
+        ops: [
+          { kind: 'world_action', actionType: 'interact', parameters: { choice, ...(args && { arguments: args }) } },
+        ],
+      })
+    expect(bind(2)).toMatchObject({
+      ops: [
+        {
+          parameters: {
+            targetRef: { kind: 'character', id: 'npc' },
+            definitionRef: { id: 'activity:open', version: 1 },
+            bindingId: 'activity:book',
+            arguments: { activityId: 'activity:book', revision: 1 },
+          },
+        },
+      ],
+    })
+    expect(bind(3, { text: '蓝色' })).toMatchObject({
+      ops: [{ parameters: { arguments: { text: '蓝色', revision: 1 } } }],
+    })
+    for (const invalid of [
+      () => bind(4),
+      () => bind(3),
+      () => bind(2, { revision: 2 }),
+      () => bind(2, { activityId: 'other' }),
+    ])
+      expect(invalid).toThrow(TypeError)
+  },
+)
+
+it.each(['native_multi', 'batch_single'] as const)(
+  'enforces activity permissions independently of the %s shell',
+  mode => {
+    const prepare = (policy: WorldJsonObject) =>
+      prepareToolCall(
+        { context: activityStep(1, policy), continuation: false, toolProtocolMode: mode },
+        new ChoiceSequence(),
+      )
+    const call = prepare(fixedDialogue)
+    expect
+      .soft(call.tools?.map(t => t.name))
+      .toEqual(['express', 'move', 'interact', 'retire_habit', 'recall_observations'])
+    const instructions = call.messages.at(-1)!.content.split('本步许可').at(-1)!
+    for (const word of ['移动', 'retire_habit', '查询', '原样']) expect.soft(instructions).toContain(word)
+    const speech = { type: 'speech', text: '是' },
+      narration = { type: 'narration', text: '她点头。' }
+    const publish = (...segments: WorldJsonObject[]) => ({ kind: 'express', segments })
+    for (const ops of [
+      [{ kind: 'query', tool: recall.name, args: {} }],
+      [{ kind: 'mind_op', op: 'retire_habit', habitId: 'read' }],
+      [publish(speech), publish(speech)],
+    ]) {
+      expect(() => validateAndBind(call, { ops })).toThrow(TypeError)
+      expect(() => turnProposal({ ops }, true, true)).toThrow(TypeError)
+    }
+    expect(() =>
+      validateAndBind(call, { ops: [{ kind: 'world_action', actionType: 'move', parameters: { choice: 1 } }] }),
+    ).toThrow(TypeError)
+    expect
+      .soft(() =>
+        validateActivityDecision(
+          { decision: 'perform', actionType: 'move', parameters: { locationId: 'hall' } },
+          activityPolicy,
+          2000,
+        ),
+      )
+      .toThrow(/移动/u)
+    for (const [policy, op, hint] of [
+      [{ ...activityPolicy, speech: 'none' }, publish(speech), /禁止/u],
+      [activityPolicy, publish(narration), /禁止/u],
+      [activityPolicy, publish({ ...speech, text: '是。' }), /对白/u],
+      [{ ...activityPolicy, narration: true }, publish(speech, narration, speech), /最多/u],
+    ] as const) {
+      const raw = { ops: [op] }
+      expect.soft(() => validateAndBind(prepare(policy), raw)).toThrow(hint)
+      expect(() => validateActivityDecision(raw, policy, 2000)).toThrow(hint)
+    }
+    expect(validateAndBind(call, { ops: [publish(speech)] })).toMatchObject({ ops: [publish(speech)] })
+    expect(validateAndBind(prepare({ speech: 'none', narration: true }), { ops: [publish(narration)] })).toMatchObject({
+      ops: [publish(narration)],
+    })
+  },
+)
+
+it.each(['native_multi', 'batch_single'] as const)(
+  'repairs one invalid activity expression on %s without replaying a mixed batch',
+  async mode => {
+    let attempts = 0
+    const f = await setup('openai', mode, () => {
+      const args = attempts++ ? { segments: activitySpeech.segments } : expression
+      return mode === 'native_multi'
+        ? { calls: [{ name: 'express', args }] }
+        : { tool: { ops: [{ kind: 'express', ...args }] } }
+    })
+    expect(await f.decide(false, activityStep(1))).toMatchObject({
+      ops: [{ kind: 'express', segments: activitySpeech.segments }],
+    })
+    expect(f.spent()).toBe(2)
+    expect(f.calls[1]!.userText).toContain('对白')
+    expect(f.calls[1]!.body.tools).toEqual(f.calls[0]!.body.tools)
+  },
+)
 
 it.each([false, true])('accepts an activity publication with endTurn=%s through final validation', async endTurn => {
   const args = { segments: activitySpeech.segments, endTurn }
@@ -579,12 +788,17 @@ it('keeps activity expression policy and the single decision boundary when accep
 })
 
 it('preserves the one-segment fixed dialogue limit on an activity', async () => {
-  const f = await setup('openai', undefined, () => ({ text: 'abstain' }))
-  await f.decide(false, {
-    activity: {},
-    expressionPolicy: { speech: 'choices', speechChoices: ['是'], narration: false },
-  })
-  expect(f.calls[0]!.body.tools).toHaveProperty('0.function.parameters.properties.segments.maxItems', 1)
+  const f = await setup('openai', undefined, () => ({
+    calls: [{ name: 'express', args: { segments: [...activitySpeech.segments, ...activitySpeech.segments] } }],
+  }))
+  await expect(
+    f.decide(false, {
+      activity: {},
+      expressionPolicy: { speech: 'choices', speechChoices: ['是'], narration: false },
+    }),
+  ).rejects.toThrow('最多选择一项')
+  expect(f.calls[0]!.body.tools).toHaveProperty('0.function.parameters.properties.segments.maxItems', 2000)
+  expect(f.calls).toHaveLength(2)
 })
 
 const unsupported = { status: 400, body: 'multiple tools are not supported' }
@@ -948,7 +1162,11 @@ it.each([{ text: '我已经到家了。' }, { calls: [{ name: 'other', args: {} 
 it('limits activities to one batch operation and accepts legacy decisions on batch gateways', async () => {
   const f = await setup('openai', 'batch_single', () => ({ tool: { decision: 'abstain' } }))
   expect(await f.decide(false, { activity: {} })).toEqual({ decision: 'abstain' })
-  expect(f.calls[0]!.body.tools).toHaveProperty('0.function.parameters.properties.ops.maxItems', 1)
+  expect(f.calls[0]!.body.tools).toHaveProperty('0.function.parameters.properties.ops.maxItems', 16)
+  expect(f.calls[0]!.userText).toContain('本步只作一次决定')
+  const mixed = await setup('openai', 'batch_single', () => ({ tool: { ops: [express, express] } }))
+  await expect(mixed.decide(false, { activity: {} })).rejects.toThrow('只能执行一项')
+  expect(mixed.calls).toHaveLength(1)
   expect(await f.decide()).toEqual({ decision: 'abstain' })
   expect(JSON.stringify(f.calls[1]!.body.tools)).toContain('"ops"')
 })

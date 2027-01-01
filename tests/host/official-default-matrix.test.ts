@@ -147,21 +147,11 @@ it('uses native recall and expression with shared Core archives, then drops a wi
 it('keeps the native channel during single-action play and recovers the activity at the committed revision', async () => {
   const f = await world(packFixture('cross-scene-activity'), call => {
     if (!tools(call).includes('interact')) return { text: 'abstain' }
-    const activity = inputFromWire(call.body).context.activity
+    const { activity, actionRules, affordances } = inputFromWire(call.body).context
     if (!activity) return { text: 'abstain' }
-    return {
-      calls: [
-        {
-          name: 'interact',
-          args: {
-            targetRef: { kind: 'character', id: companion },
-            bindingId: activity.id,
-            definitionRef: { id: 'activity:pass', version: 1 },
-            arguments: { activityId: activity.id, revision: activity.revision },
-          },
-        },
-      ],
-    }
+    const rule = actionRules.findIndex((row: WorldJsonObject) => row.definition === 'activity:pass') + 1
+    const choice = affordances.find((row: WorldJsonObject) => row.rule === rule)?.options?.[0]?.[0]
+    return choice ? { calls: [{ name: 'interact', args: { choice } }] } : { text: 'abstain' }
   })
   await f.runtime.submit('开始前打声招呼。')
   expect(tools(f.calls[0]!)).toContain('express')
@@ -185,7 +175,19 @@ it('keeps the native channel during single-action play and recovers the activity
   })
   expect(f.calls.length).toBeGreaterThan(offset)
   for (const call of f.calls.slice(offset)) {
-    expect(tools(call)).toEqual(call === f.calls[offset] ? ['express', 'interact'] : ['express'])
+    expect(tools(call)).toEqual([
+      'express',
+      'move',
+      'interact',
+      'retire_habit',
+      'recall_observations',
+      'recall_messages',
+    ])
+    expect(call.body.tools).toEqual(f.calls[0]!.body.tools)
+    expect(JSON.stringify(call.body.tools)).not.toMatch(/activityId|revision/u)
+    expect(
+      inputFromWire(call.body).context.actionRules.some((row: WorldJsonObject) => row.definition === 'activity:pass'),
+    ).toBe(call === f.calls[offset])
     expect(call.userText).not.toMatch(/"answer"\s*:\s*73\b/u)
     expect(JSON.stringify(call.body)).not.toContain('"answer":73')
   }

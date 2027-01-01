@@ -896,7 +896,8 @@ export class CharacterTurn {
       }
     const policies = projection?.policies ?? mindContext(this.options, history, characterId)
     if (policies.mindPolicies) context = { ...context, ...policies }
-    const batchEnabled = context.activity === undefined && this.options.batchEnabled?.(characterId) === true
+    const supportsBatch = this.options.batchEnabled?.(characterId) === true
+    const batchEnabled = context.activity === undefined && supportsBatch
     if (batchEnabled) {
       context = {
         ...context,
@@ -908,11 +909,11 @@ export class CharacterTurn {
       }
     }
     const queries = this.options.queries
-    if (queries?.size && context.activity === undefined && (this.options.batchEnabled === undefined || batchEnabled)) {
+    if (queries?.size && (supportsBatch || (context.activity === undefined && !this.options.batchEnabled))) {
       context = {
         ...context,
         turnQueries: [...queries].map(([name, { description, schema }]) => ({ name, description, schema })),
-        remainingReadSteps: budget.remainingReads,
+        ...(context.activity === undefined && { remainingReadSteps: budget.remainingReads }),
       }
     }
     if (state.previousReceipts) context = { ...context, operationReceipts: state.previousReceipts }
@@ -1074,7 +1075,10 @@ export class CharacterTurn {
       const decision = object(structuredClone(raw))
       const activity = request.context.activity !== undefined
       const batch = !activity && Array.isArray(decision.ops)
-      const proposal = turnProposal(decision, request.canExpressBeforeAction === true, activity)
+      const offers = request.context.affordances
+      const activityMove =
+        activity && Array.isArray(offers) && offers.some(offer => object(offer).actionType === 'move')
+      const proposal = turnProposal(decision, request.canExpressBeforeAction === true, activity, activityMove)
       // A single decision has no per-operation refusal step, regardless of its wire protocol.
       if (feedbackExhausted && !batch && proposal.ops.some(op => op.kind === 'world_action'))
         throw new ActivationStopped('budget_exhausted')

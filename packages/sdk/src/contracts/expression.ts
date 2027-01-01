@@ -91,16 +91,15 @@ export function publicationSourceText(publication: WorldJsonObject): string {
 
 export function checkExpressionPolicy(segments: readonly ExpressionSegment[], policy: WorldJsonObject): void {
   const speech = segments.filter(segment => segment.type === 'speech')
-  if (
-    (segments.some(segment => segment.type === 'narration') && policy.narration === false) ||
-    (speech.length > 0 && policy.speech === 'none')
-  )
-    throw new TypeError('当前玩法禁止该表达字段。')
+  if (policy.narration === false && policy.speech === 'none') throw new TypeError('本步禁止表达，请勿调用 express。')
+  if (policy.narration === false && segments.some(segment => segment.type === 'narration'))
+    throw new TypeError('本步禁止旁白，请移除 narration 片段。')
+  if (speech.length > 0 && policy.speech === 'none') throw new TypeError('本步禁止对白，请移除 speech 片段。')
   if (
     policy.speech === 'choices' &&
     (speech.length > 1 ||
       speech.some(segment => !Array.isArray(policy.speechChoices) || !policy.speechChoices.includes(segment.text)))
   ) {
-    throw new TypeError('原始对白不属于当前玩法选项；一次发布最多选择一项。')
+    throw new TypeError('原始对白必须从当前固定对白中原样选取，一次发布最多选择一项，只填一个 speech 片段。')
   }
 }

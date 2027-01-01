@@ -112,7 +112,7 @@ corepack pnpm@11.7.0 experience:web `
 
 让校庆开幕牌同时影响摊位选择、普通操作和角色自主机会。用[共享状态与校庆样例](docs/current/guides/shared-state.md)检查哪些角色知道变化、改名会影响哪些规则。
 
-在「日常交互」定义一次搜查，在角色页给澄授权，再让勘查簿记录活动中的成功次数。参见[统一操作与可运行样例](docs/current/guides/unified-operations.md)。
+在「日常交互」定义一次搜查，在角色页给澄授权，再让勘查簿记录活动中的成功次数。自由探索时可使用具名工具，活动内的原生交互用 `interact` 选择本步获准的候选。参见[统一操作与可运行样例](docs/current/guides/unified-operations.md)。
 
 用[工作台能力表](docs/current/guides/creator-editor-coverage.md)区分表单、源码和运行时能力。升级后用旧稿保存、重开并导出，核对未编辑的文件和真实回合。开发检出可用 `corepack pnpm@11.7.0 test:creator-coverage` 复查登记与历史作品。
 

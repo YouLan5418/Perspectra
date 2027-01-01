@@ -14,6 +14,9 @@ import { CharacterViewBuilder, WorldStore } from '@perspectra/core/store'
 import { WorldHostRuntime, type WorldHostOptions } from '../../apps/host/src/runtime/world-runtime.ts'
 import { createHostServer } from '../../apps/host/src/runtime/http-server.ts'
 import { characterRequest } from '../../packages/providers/src/chat/character-context-text.ts'
+import { prepareToolCall } from '../../packages/providers/src/chat/character-turn-call.ts'
+import { ChoiceSequence } from '../../packages/providers/src/chat/tool-catalog.ts'
+import { validateAndBind } from '../../apps/host/src/runtime/decision-format.ts'
 import type { ActivityRequest } from '@perspectra/sdk/contracts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
 
@@ -172,6 +175,45 @@ function action(input: WorldJsonObject, operation = 'guess', value = 50) {
   }
 }
 describe('creator activity and host escape', () => {
+  it('rejects an expanded activity choice after a revision change and after closure without any commit', async () => {
+    const f = await fixture()
+    const start = await f.runtime.activityAction(request(await f.runtime.state(), 'start'))
+    const actor = 'character:player'
+    const activity = start.activity!
+    const parameters = {
+      targetRef: { kind: 'character', id: actor },
+      definitionRef: { id: 'activity:guess', version: 1 },
+      bindingId: activity.id!,
+      arguments: { activityId: activity.id!, revision: activity.revision!, value: 50 },
+    }
+    const call = prepareToolCall(
+      {
+        toolProtocolMode: 'native_multi',
+        continuation: false,
+        context: {
+          activity,
+          character: { characterId: actor },
+          affordances: [{ actionType: 'interact', interactions: [parameters] }],
+        },
+      },
+      new ChoiceSequence(),
+      { frozen: true, numbered: false },
+    )
+    const raw = { ops: [{ kind: 'world_action', actionType: 'interact', parameters: { choice: 1 } }] }
+    const [expanded] = validateAndBind(call, raw).ops as WorldJsonObject[]
+    expect(expanded!.parameters).toEqual(parameters)
+    const stale = { actionType: 'interact' as const, parameters: expanded!.parameters as WorldJsonObject }
+    const next = await f.runtime.activityAction(request(start, 'pass'))
+    expect(next.activity!.revision).toBe(2)
+    const before = f.events()
+    await expect(f.runtime.perform(stale)).rejects.toThrow(/失效/u)
+    expect(f.events()).toEqual(before)
+    const closed = await f.runtime.activityAction(request(next, 'quit'))
+    expect(closed.activity).toMatchObject({ game: { active: false } })
+    const after = f.events()
+    expect((await f.runtime.perform(stale)).notice).toContain('活动请求已失效')
+    expect(f.events()).toEqual(after)
+  })
   it('selects knowledge from only the active participant activity view, never internal or other private data', async () => {
     const fields = (properties: WorldJsonObject): WorldJsonObject => ({
       type: 'object',

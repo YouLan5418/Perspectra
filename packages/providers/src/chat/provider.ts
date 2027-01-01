@@ -871,10 +871,10 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
     const enabled = level !== undefined && level !== 'off'
     if (enabled) maximum = Math.max(maximum, THINKING_FLOOR[level])
     const model = callModel({ protocol, endpoint: options.endpoint, model: modelId })
-    // Vertex rejects maxItems: 16 with full interaction references, but accepts numbered choices.
+    // Keep the Gemini batch compatibility setting stable even when an activity has numbered choices.
     // The prompt, Host validator and Core still enforce the original batch size.
     const omitOpsLimit =
-      prepared.toolProtocolMode === 'batch_single' && !prepared.catalog?.bindings && /(?:^|\/)gemini-/i.test(modelId)
+      prepared.toolProtocolMode === 'batch_single' && !prepared.historySeqs && /(?:^|\/)gemini-/i.test(modelId)
     // Only the non-thinking official DeepSeek endpoint supports this policy here.
     // A custom query using the same name must keep its own semantics.
     const requireNative =

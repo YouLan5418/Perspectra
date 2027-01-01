@@ -73,7 +73,7 @@ export function singleSchema(catalog: ToolCatalog, strict: boolean, batch: boole
         abstain: { type: 'boolean' },
         ops: {
           type: 'array',
-          maxItems: catalog.singleDecision ? 1 : 16,
+          maxItems: 16,
           items: {
             type: 'object',
             additionalProperties: false,
@@ -122,9 +122,7 @@ export function singleSchema(catalog: ToolCatalog, strict: boolean, batch: boole
               then: {
                 properties: {
                   parameters: {
-                    required: compact
-                      ? ['choice', 'arguments']
-                      : ['targetRef', 'bindingId', 'definitionRef', 'arguments'],
+                    required: compact ? ['choice'] : ['targetRef', 'bindingId', 'definitionRef', 'arguments'],
                   },
                 },
               },

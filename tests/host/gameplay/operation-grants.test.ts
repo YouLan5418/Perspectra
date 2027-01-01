@@ -9,6 +9,8 @@ import { fakeModels } from '../../support/fake-provider.ts'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { admitCandidate } from '../../../apps/host/src/gameplay/operation-admission.ts'
 import { OperationGrantResolver } from '../../../apps/host/src/gameplay/operation-grants.ts'
+import { prepareToolCall } from '../../../packages/providers/src/chat/character-turn-call.ts'
+import { validateAndBind } from '../../../apps/host/src/runtime/decision-format.ts'
 const search = 'investigation:search'
 const player = 'character:player'
 const role = 'character:cheng'
@@ -84,10 +86,36 @@ it('rechecks a previously permitted offer against the current grant and revision
   const targetRef = { kind: 'location', id: 'room' }
   const parameters = { activityId: 'club', revision: 2, choice: { key: 'left' } }
   const candidate = { label: '查看', targetRef, parameters }
+  const offer = {
+    targetRef,
+    label: candidate.label,
+    bindingId: 'operation:search',
+    definitionRef: { id: search, version: 1 },
+    arguments: parameters,
+  }
+  const call = prepareToolCall({
+    toolProtocolMode: 'native_multi',
+    continuation: false,
+    context: {
+      character: { characterId: role },
+      activity: { id: 'club', revision: 2 },
+      affordances: [{ actionType: 'interact', interactions: [offer] }],
+    },
+  })
+  const proposal = validateAndBind(call, {
+    ops: [{ kind: 'world_action', actionType: 'interact', parameters: { choice: 1 } }],
+  })
+  const expanded = (proposal.ops as WorldJsonObject[])[0]!.parameters as WorldJsonObject
+  expect(expanded).toEqual({
+    targetRef,
+    bindingId: offer.bindingId,
+    definitionRef: offer.definitionRef,
+    arguments: parameters,
+  })
   const admit = (revision: number, revoke: boolean) =>
     admitCandidate(
       [{ ...candidate, parameters: { ...parameters, revision } }],
-      structuredClone(parameters),
+      structuredClone(expanded.arguments as WorldJsonObject),
       targetRef,
       () => grants.allows(role, search, 'assigned', revoke ? [{ deny: new Set([search]) }] : []),
     )

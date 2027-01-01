@@ -116,7 +116,7 @@ Developers can use [plugin declarations](docs/current/guides/registry-authoring.
 
 In the [campus fair example](docs/current/guides/shared-state.md) (Chinese), one opening sign controls ordinary actions, activity choices and opportunities for characters who saw it change. Check the references before renaming a state.
 
-Define a search once, grant it to a specific character and let an activity record successful searches. The [field study guide](docs/current/guides/unified-operations.md) includes a runnable example, role assignments and a way to inspect the native tools sent to the model.
+Define a search once, grant it to a specific character and let an activity record successful searches. Free exploration can offer a named tool. During an activity, native interactions use `interact` with a choice from the current step. The [field study guide](docs/current/guides/unified-operations.md) includes a runnable example, role assignments and a way to inspect the tools sent to the model.
 
 External assistants can run `worldpack editor assistant-capabilities <source-directory> --query <keyword>` and optionally restrict the search with `--activity <key>`. This read-only command returns compact JSON without starting a model.
 

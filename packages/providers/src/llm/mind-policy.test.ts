@@ -15,7 +15,10 @@ for (const prepare of [characterTurnCall, prepareToolCall]) {
       { ...request, context: { ...request.context, mindPolicies: { activeHabits: [] } } },
     ]) {
       const call = prepare(limited)
-      expect(call.schema).toEqual(normal.schema)
+      const baseline = prepare({ ...limited, context: { ...limited.context, mindPolicies: { activeHabits: [] } } })
+      expect(call.schema).toEqual(baseline.schema)
+      if ('activity' in limited.context) expect(call.catalog!.actions.move).toBeUndefined()
+      else expect(call.schema).toEqual(normal.schema)
       expect(call.messages[0]).toEqual(normal.messages[0])
       expect(JSON.stringify(call)).not.toContain('retire_habit')
     }

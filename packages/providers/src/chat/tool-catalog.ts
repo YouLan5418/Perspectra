@@ -29,6 +29,7 @@ type Entry = ToolSpec &
 export interface ToolCatalog {
   readonly entries: readonly Entry[]
   readonly singleDecision: boolean
+  readonly expressionPolicy?: WorldJsonObject
   readonly bindings?: Readonly<Record<number, Binding>>
   readonly actions: Partial<Record<'move' | 'interact', WorldJsonObject>>
   readonly byReference?: Readonly<Record<string, WorldJsonObject>>
@@ -96,38 +97,25 @@ function operationTools(context: WorldJsonObject): Projection | undefined {
 function actionArguments(option: WorldJsonObject, target: WorldJsonValue) {
   const args = objectValue(option.arguments) ?? {}
   const schema = objectValue(option.argumentSchema)
-  if (!schema) return { fixed: args, rule: {}, preset: args }
+  const id = objectValue(option.definitionRef)?.id
+  const control = typeof id === 'string' && id.startsWith('activity:') && isMechanismOperation(id, option.bindingId)
+  const visible = (key: string) => !control || (key !== 'activityId' && key !== 'revision')
+  const preset = (targets: string[]) =>
+    Object.fromEntries(Object.entries(args).filter(([key]) => visible(key) && !targets.includes(key)))
+  if (!schema) return { fixed: args, rule: {}, preset: preset([]) }
   const fields = objectValue(schema.properties)
   const fixed: Record<string, WorldJsonValue> = Object.create(null) as Record<string, WorldJsonValue>
   const targets: string[] = []
   const choices: string[] = []
-  if (
-    fields &&
-    Array.isArray(schema.required) &&
-    Object.keys(schema).every(k =>
-      ['type', 'properties', 'required', 'additionalProperties', 'title', 'description'].includes(k),
-    )
-  ) {
-    for (const name of schema.required) {
-      if (typeof name !== 'string' || !Object.hasOwn(args, name)) continue
-      const field = objectValue(fields[name])
-      if (
-        field &&
-        typeof field.const !== 'object' &&
-        field.const !== undefined &&
-        field.const === args[name] &&
-        Object.keys(field).every(k => ['type', 'const', 'enum'].includes(k)) &&
-        (!Array.isArray(field.enum) || field.enum.includes(field.const))
-      ) {
-        fixed[name] = field.const
-        if (field.const === target) targets.push(name)
-        else choices.push(name)
-      }
-    }
+  for (const [name, value] of Object.entries(args)) {
+    if (objectValue(fields?.[name])?.const !== value) continue
+    fixed[name] = value
+    if (value === target) targets.push(name)
+    else if (visible(name)) choices.push(name)
   }
   const remaining = (source: WorldJsonObject) =>
     Object.fromEntries(Object.entries(source).filter(([key]) => !Object.hasOwn(fixed, key)))
-  if (!Object.keys(fixed).length) return { fixed, rule: { argumentSchema: schema }, preset: args }
+  if (!Object.keys(fixed).length) return { fixed, rule: { argumentSchema: schema }, preset: preset([]) }
   return {
     fixed,
     rule: {
@@ -136,10 +124,12 @@ function actionArguments(option: WorldJsonObject, target: WorldJsonValue) {
       argumentSchema: {
         ...schema,
         properties: remaining(fields!),
-        required: (schema.required as string[]).filter(k => !Object.hasOwn(fixed, k)),
+        ...(Array.isArray(schema.required) && {
+          required: schema.required.filter(k => typeof k !== 'string' || !Object.hasOwn(fixed, k)),
+        }),
       },
     },
-    preset: Object.fromEntries(Object.entries(args).filter(([key]) => !targets.includes(key))),
+    preset: preset(targets),
   }
 }
 
@@ -161,10 +151,18 @@ export class ChoiceSequence {
     const rules: WorldJsonObject[] = []
     const groups: WorldJsonObject[] = []
     const character = objectValue(context.character)
+    const activity = objectValue(context.activity)
     const visible = objectValue(context.items)?.current
     const items = Array.isArray(visible) ? visible.map(objectValue) : []
     const choose = (binding: Binding, source: WorldJsonObject) => {
-      const key = JSON.stringify([character?.characterId, character?.locationId, binding.actionType, source])
+      const key = JSON.stringify([
+        character?.characterId,
+        character?.locationId,
+        activity?.id,
+        activity?.revision,
+        binding.actionType,
+        source,
+      ])
       const number = current.get(key) ?? this.#last.get(key) ?? this.#next++
       current.set(key, number)
       actions[number] = binding
@@ -273,7 +271,7 @@ export class ChoiceSequence {
 
 export const menuNote =
   '只可选当前候选中的编号 choice。移动 destinations 每行和交互 options 每行均为 [编号,名称,目标ID,可选参数提示]。移动成功只代表你抵达。' +
-  '交互的 rule 从 1 起对应交互规则，使用规则标明的工具，未标明时用 interact。规则本身不授予行动。按该规则的 argumentSchema 填 arguments，自由文本自己写，枚举选列出的值。targetFields 和 choiceFields 由系统分别绑定目标和选项中的固定值，不填。没有参数契约时参数已固定，传空对象。受控结果以实际裁定为准。'
+  '交互的 rule 从 1 起对应交互规则，使用规则标明的工具，未标明时用 interact。规则本身不授予行动。按该规则的 argumentSchema 填 arguments，自由文本自己写，枚举选列出的值。targetFields 和 choiceFields 由系统分别绑定目标和选项中的固定值，不填。无需填值时可省略 arguments。受控结果以实际裁定为准。'
 
 /** Equal bounds avoid this gateway returning a single numeric const or enum as a string. Host validation stays strict. */
 export function equalBounds(value: WorldJsonValue): WorldJsonValue {
@@ -285,27 +283,6 @@ export function equalBounds(value: WorldJsonValue): WorldJsonValue {
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, equalBounds(item as WorldJsonValue)]))
 }
 
-/**
- * During an activity (a vote, a round of a game) the arguments carry a revision that changes every step, so the
- * tool cannot be stable anyway; there the author's argument schema still guides the model.
- */
-function activityArguments(context: WorldJsonObject): WorldJsonObject | undefined {
-  if (context.activity === undefined) return undefined
-  const affordances = Array.isArray(context.affordances) ? (context.affordances as WorldJsonObject[]) : []
-  const choices = (affordances.find(entry => entry.actionType === 'interact')?.interactions ?? []) as WorldJsonObject[]
-  if (!Array.isArray(choices) || choices.length === 0 || choices.some(c => c.argumentSchema === undefined))
-    return undefined
-  const schemas = choices.map(choice => choice.argumentSchema as WorldJsonObject)
-  return {
-    type: 'object',
-    additionalProperties: false,
-    required: ((schemas[0]!.required as string[] | undefined) ?? []).filter(field =>
-      schemas.every(schema => Array.isArray(schema.required) && (schema.required as string[]).includes(field)),
-    ),
-    properties: equalBounds(Object.assign({}, ...schemas.map(schema => schema.properties))),
-  }
-}
-
 export type CatalogOptions = { frozen?: boolean; strict?: boolean; numbered?: boolean }
 export function prepareCatalog(
   request: TurnRequest,
@@ -315,22 +292,24 @@ export function prepareCatalog(
   const canPerform = request.canPerform ?? !request.continuation
   const singleDecision = request.context.activity !== undefined
   const native = !strict && request.toolProtocolMode === 'native_multi'
-  const project = native && canPerform ? operationTools(request.context) : undefined
+  const multi = native || (!strict && request.toolProtocolMode === 'batch_single')
+  const project = native && canPerform && !singleDecision ? operationTools(request.context) : undefined
   const offers = request.context.affordances
-  const interactions =
-    sequence && Array.isArray(offers) && offers.some(group => objectValue(group)?.actionType === 'interact')
+  const interactions = Array.isArray(offers) && offers.some(group => objectValue(group)?.actionType === 'interact')
   const compact =
-    numbered || project || (native && !singleDecision && (frozen || interactions))
+    numbered || project || (multi && (singleDecision || frozen || (sequence && interactions)))
       ? (sequence ?? new ChoiceSequence()).number(request.context, canPerform, project)
       : undefined
   const named = !!project
   const bindings = compact?.actions
   const habits = objectValue(request.context.mindPolicies)?.activeHabits
-  const canRetire = !request.expressionOnly && !singleDecision && Array.isArray(habits) && habits.length > 0
+  const hasHabits = Array.isArray(habits) && habits.length > 0
+  const canRetire = !request.expressionOnly && !singleDecision && hasHabits
   const maximum = Number(request.context.publicationCharacters ?? 2000)
   if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 16000)
     throw new TypeError('invalid publication character limit')
-  const expression = request.context.expressionPolicy as WorldJsonObject | undefined
+  const expressionPolicy = objectValue(request.context.expressionPolicy)
+  const expression = multi ? undefined : expressionPolicy
   const fixedSpeech = expression?.speech === 'choices'
   const choices = Array.isArray(expression?.speechChoices) ? expression.speechChoices : []
   const speechAllowed = expression?.speech !== 'none' && (!fixedSpeech || choices.length > 0)
@@ -417,20 +396,22 @@ export function prepareCatalog(
       : undefined
   if (express) entries.push({ kind: 'express', name: 'express', description: actionTools.express, schema: express })
   const locationId = { type: 'string', description: '当前可达目的地的目标ID。' }
-  const parameters: WorldJsonObject = compact
+  // A move-only window can retain its locationId presentation without switching
+  // the interaction declaration back to a full reference envelope.
+  const choiceShell = !!compact || (multi && !!sequence)
+  const parameters: WorldJsonObject = choiceShell
     ? {
         type: 'object',
         additionalProperties: false,
         properties: {
+          ...(!numbered && { locationId }),
           choice: { type: 'integer', minimum: 1, description: '当前候选中本步对应操作的编号。' },
           arguments: {
             type: 'object',
-            description: native
-              ? '按当前交互规则填业务参数，没有参数时省略。'
-              : '仅 interact 填，按交互规则的 argumentSchema 填值。无须填值时传 {}。',
+            description: '按当前交互规则填业务参数，没有参数时省略。',
           },
         },
-        description: 'move 只填 choice，interact 填 choice 和 arguments。',
+        description: 'move 按当前候选填写目的地，interact 填 choice 和可选的 arguments。',
       }
     : {
         type: 'object',
@@ -450,7 +431,7 @@ export function prepareCatalog(
             required: ['id', 'version'],
             properties: { id: { type: 'string' }, version: { type: 'integer' } },
           },
-          arguments: activityArguments(request.context) ?? {
+          arguments: {
             type: 'object',
             description:
               '有 argumentSchema 时按约束填值，自由文本填实际内容。没有 argumentSchema 时照用所选项的 arguments。',
@@ -466,7 +447,6 @@ export function prepareCatalog(
     for (const { actionType, parameters, byReference: offered } of operationSchemas(request.context.affordances)) {
       if (
         singleDecision &&
-        (request.toolProtocolMode === 'native_multi' || request.toolProtocolMode === 'batch_single') &&
         actionType === 'move' &&
         !(request.context.affordances as WorldJsonObject[] | undefined)?.some(a => a.actionType === 'move')
       )
@@ -479,22 +459,21 @@ export function prepareCatalog(
   for (const actionType of ['move', 'interact'] as const) {
     const keys =
       actionType === 'move'
-        ? [numbered ? 'choice' : 'locationId']
-        : compact
+        ? [numbered || (!native && compact) ? 'choice' : 'locationId']
+        : choiceShell
           ? ['choice', 'arguments']
           : ['targetRef', 'bindingId', 'definitionRef', 'arguments']
     const schema = {
       type: 'object',
       additionalProperties: false,
-      required: native && bindings && actionType === 'interact' ? ['choice'] : keys,
+      required: choiceShell && actionType === 'interact' ? ['choice'] : keys,
       properties: Object.fromEntries(keys.map(k => [k, k === 'locationId' ? locationId : fields[k]!])),
     }
     if (bindings && offeredActions.some(b => b.actionType === actionType)) actions[actionType] = schema
-    const generic = bindings ? offeredActions.some(b => b.tool === actionType) : !!actions[actionType]
-    if (generic || (!named && !singleDecision))
+    if (multi || !singleDecision || actions[actionType])
       entries.push({ kind: 'world_action', actionType, name: actionType, description: actionTools[actionType], schema })
   }
-  if (canRetire || (frozen && !named && !singleDecision))
+  if (multi ? frozen || hasHabits : canRetire || (frozen && !singleDecision))
     entries.push({
       kind: 'mind_op',
       name: 'retire_habit',
@@ -523,7 +502,7 @@ export function prepareCatalog(
         },
       },
     })
-  if (!singleDecision)
+  if (multi || !singleDecision)
     for (const { name, description, schema } of (request.context.turnQueries ?? []) as ToolSpec[])
       entries.push({ kind: 'query', name, description, schema })
   for (const name of [...visible.keys()].sort()) {
@@ -531,7 +510,11 @@ export function prepareCatalog(
       kind: 'world_action',
       actionType: 'interact',
       ...visible.get(name)!,
-      schema: { ...actions.interact!, required: [], description: '仅有一个候选且目标为当前地点时可省略 choice。' },
+      schema: {
+        ...actions.interact!,
+        required: [],
+        description: '有多个候选或目标非当前地点时必填 choice；仅单个当前地点候选时可省略。',
+      },
     })
   }
   let before: WorldJsonObject | undefined
@@ -545,6 +528,7 @@ export function prepareCatalog(
       actions,
       parameters,
       singleDecision,
+      ...(expressionPolicy && { expressionPolicy }),
       canRetire,
       maximum,
       ...(before ? { before } : {}),
@@ -557,7 +541,7 @@ export function prepareCatalog(
     context: compact?.context ?? request.context,
     maximum,
     expressions,
-    fixedSpeech,
+    fixedSpeech: expressionPolicy?.speech === 'choices',
     narrationAllowed,
     named,
   }
@@ -584,11 +568,11 @@ export function bindChoice(
     if (Object.keys(input).length !== 1) throw new TypeError(choiceHint)
     return { ...op, parameters }
   }
-  const args = objectValue(input.arguments)
+  const args = Object.hasOwn(input, 'arguments') ? objectValue(input.arguments) : {}
   const fixed = objectValue(parameters.arguments)!
   if (
     !args ||
-    Object.keys(input).length !== 2 ||
+    Object.keys(input).some(key => key !== 'choice' && key !== 'arguments') ||
     Object.keys(args).some(k =>
       Object.hasOwn(fixed, k) ? JSON.stringify(args[k]) !== JSON.stringify(fixed[k]) : !binding.schema,
     )

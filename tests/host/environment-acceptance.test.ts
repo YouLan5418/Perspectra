@@ -604,7 +604,9 @@ it(
     await game.submit(retry)
     const { pointRef } = await game.prompt()
     const { controlMeta } = await game.tools(pointRef)
-    const bound = controlMeta.candidates.find(c => c.actualTool === 'search_room')?.selector
+    const bound = controlMeta.candidates.find(
+      c => c.actualTool === 'interact' && 'interact' in c.selector && c.selector.interact === 'investigation:search',
+    )?.selector
     if (!bound || !('interact' in bound)) throw new Error('Missing bound search')
     await game.answer({ mode: 'structured', protocol: 'native_multi', calls: [{ kind: 'operation', ...bound }] })
     expect(await game.finish()).toMatchObject({ stopped: 'drained' })
