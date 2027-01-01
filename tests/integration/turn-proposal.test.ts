@@ -25,6 +25,7 @@ async function setup(
   answer: (call: FakeProviderCall) => FakeAnswer | Promise<FakeAnswer>,
   model?: string,
   frozen = false,
+  automatic = false,
 ) {
   const raw: string[] = []
   const server = await startFakeProvider(protocol, (call, body) => {
@@ -43,6 +44,7 @@ async function setup(
       ? {
           epoch: {
             softLimitTokens: 40000,
+            ...(automatic ? { automatic: () => true } : {}),
             read: () => ({
               scope: 'scene',
               sources: [],
@@ -907,3 +909,108 @@ it.each([400, 422])('D1: HTTP %i rejects once and the next decision still uses n
     wire: ['auto', 'auto'],
   })
 })
+
+it.each(['openai', 'openai-responses', 'anthropic', 'google'] as const)(
+  'keeps the authorized context prefix before continuation tool receipts in automatic frozen mode on %s',
+  async protocol => {
+    let step = 0
+    const f = await setup(
+      protocol,
+      'native_multi',
+      () => {
+        step++
+        if (step === 1) return { thinking: secret, calls: [{ name: 'move', args: { locationId: 'room' }, signature }] }
+        if (step === 2) return { calls: [{ name: 'express', args: {} }] }
+        return { calls: [{ name: 'express', args: expression }] }
+      },
+      undefined,
+      true,
+      true,
+    )
+    const character = {
+      characterId: 'npc',
+      displayName: '阿林',
+      portrayal: { summary: '稳定前缀档案：' + '门廊青石苔痕。'.repeat(40) },
+    }
+    const extra: WorldJsonObject = {
+      character,
+      cognition: { asOfWorldSeq: 0 },
+      scene: { name: '门廊' },
+      affordances: [{ actionType: 'move', destinations: [{ name: '书房', locationId: 'room' }] }],
+    }
+    await f.decide(false, extra)
+    completeTurnTools(f.session, [{ status: 'accepted' }])
+    expect(await f.decide(true, { ...extra, scene: { name: '书房' } })).toMatchObject({
+      abstain: false,
+      ops: [express],
+    })
+    expect(f.calls).toHaveLength(3)
+    const firstUserOf = (body: Record<string, unknown>) => {
+      if (protocol === 'openai') {
+        const list = body.messages as WorldJsonObject[]
+        const firstUser = list.find(m => m.role === 'user')
+        return typeof firstUser?.content === 'string' ? firstUser.content : ''
+      }
+      if (protocol === 'openai-responses') {
+        const list = body.input as WorldJsonObject[]
+        const firstUser = list.find(m => m.role === 'user')
+        const content = firstUser?.content
+        return typeof content === 'string'
+          ? content
+          : Array.isArray(content)
+            ? String((content[0] as WorldJsonObject)?.text ?? '')
+            : ''
+      }
+      if (protocol === 'anthropic') {
+        const list = body.messages as WorldJsonObject[]
+        expect(list[0]?.role).toBe('user')
+        if (list.length > 1) {
+          expect(list[1]?.role).toBe('assistant')
+          const blocks = list[2]?.content as WorldJsonObject[] | undefined
+          expect(blocks?.[0]?.type).toBe('tool_result')
+        }
+        const content = list[0]?.content
+        return typeof content === 'string'
+          ? content
+          : Array.isArray(content)
+            ? String((content[0] as WorldJsonObject)?.text ?? '')
+            : ''
+      }
+      const list = body.contents as WorldJsonObject[]
+      const windowIndex = list.findIndex(
+        item =>
+          item.role === 'user' &&
+          Array.isArray(item.parts) &&
+          item.parts.some(
+            p =>
+              typeof (p as WorldJsonObject).text === 'string' &&
+              String((p as WorldJsonObject).text).startsWith('【角色档案】'),
+          ),
+      )
+      const firstToolIndex = list.findIndex(
+        item =>
+          Array.isArray(item.parts) &&
+          item.parts.some(
+            p => 'functionCall' in (p as WorldJsonObject) || 'functionResponse' in (p as WorldJsonObject),
+          ),
+      )
+      if (firstToolIndex >= 0) expect(windowIndex).toBeLessThan(firstToolIndex)
+      const parts = list[windowIndex]?.parts as WorldJsonObject[] | undefined
+      return String(parts?.find(p => typeof p.text === 'string')?.text ?? '')
+    }
+    const step1Prefix = firstUserOf(f.calls[0]!.body)
+    const step2Prefix = firstUserOf(f.calls[1]!.body)
+    const step2RepairPrefix = firstUserOf(f.calls[2]!.body)
+    expect(step1Prefix.startsWith('【角色档案】')).toBe(true)
+    expect(step2Prefix.startsWith('【角色档案】')).toBe(true)
+    expect(step2RepairPrefix.startsWith('【角色档案】')).toBe(true)
+    // Shared S1-S3 prefix up to 【当前处境】 must survive intact on continuation & repair calls.
+    const stableBoundary = step1Prefix.indexOf('\n【当前处境】')
+    expect(stableBoundary).toBeGreaterThan(200)
+    expect(step2Prefix.slice(0, stableBoundary)).toBe(step1Prefix.slice(0, stableBoundary))
+    expect(step2RepairPrefix.slice(0, stableBoundary)).toBe(step1Prefix.slice(0, stableBoundary))
+    expect(JSON.stringify(f.calls[1]!.body)).not.toContain('此前步骤的工具调用与回执，已处理。')
+    expect(JSON.stringify(f.calls[1]!.body)).toContain('以上是本次唤醒中已经处理的工具调用与回执')
+    for (const privateData of [secret, signature]) expect(f.diagnostics()).not.toContain(privateData)
+  },
+)

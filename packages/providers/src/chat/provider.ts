@@ -784,7 +784,8 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
     dispatch?: ModelDispatch,
   ): Promise<WorldJsonValue> {
     const multi = prepared.toolProtocolMode === 'native_multi'
-    const windowFirst = !!prepared.historySeqs && !options.epoch?.automatic
+    // Keep the authorized context window ahead of in-wake tool history whenever frozen context is active.
+    const windowFirst = !!prepared.historySeqs
     const transcript =
       prepared.toolProtocolMode && signal
         ? turnTranscript(
