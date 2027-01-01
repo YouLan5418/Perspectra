@@ -51,7 +51,7 @@ const draft = reactive({
   apiKey: '',
   clearKey: false,
   cacheMode: 'auto' as PromptCacheMode,
-  toolProtocolMode: 'native_multi' as NonNullable<ModelConnection['toolProtocolMode']>,
+  toolProtocolMode: 'auto' as 'auto' | NonNullable<ModelConnection['toolProtocolMode']>,
 })
 const embeddingOnly = computed(() => /\/embeddings\/*$/.test(draft.endpoint.trim()))
 const nameField = ref<HTMLInputElement>()
@@ -64,7 +64,7 @@ const dirty = computed(
       draft.endpoint !== (saved.value?.endpoint ?? '') ||
       draft.protocol !== (saved.value?.protocol ?? 'openai') ||
       draft.cacheMode !== (saved.value?.cacheMode ?? 'auto') ||
-      (!embeddingOnly.value && draft.toolProtocolMode !== (saved.value?.toolProtocolMode ?? 'native_multi')) ||
+      (!embeddingOnly.value && draft.toolProtocolMode !== (saved.value?.toolProtocolMode ?? 'auto')) ||
       draft.apiKey.length > 0 ||
       draft.clearKey),
 )
@@ -138,7 +138,7 @@ const hostChanged = computed(() => {
 function startEdit(connection?: ModelConnection) {
   Object.assign(
     draft,
-    { cacheMode: 'auto', toolProtocolMode: 'native_multi' },
+    { cacheMode: 'auto', toolProtocolMode: 'auto' },
     connection
       ? { ...connection, apiKey: '', clearKey: false }
       : { id: crypto.randomUUID(), name: '', protocol: 'openai', endpoint: '', apiKey: '', clearKey: false },
@@ -167,7 +167,7 @@ async function save() {
     name: draft.name.trim(),
     protocol: draft.protocol,
     endpoint: draft.endpoint.trim(),
-    ...(!embeddingOnly.value && { toolProtocolMode: draft.toolProtocolMode }),
+    ...(!embeddingOnly.value && draft.toolProtocolMode !== 'auto' && { toolProtocolMode: draft.toolProtocolMode }),
     ...(draft.cacheMode === 'auto' ? {} : { cacheMode: draft.cacheMode }),
   }
   const key = draft.clearKey ? '' : draft.apiKey ? draft.apiKey : undefined
@@ -248,7 +248,7 @@ function changeProvider() {
   draft.apiKey = ''
   Object.assign(draft, item ?? { name: '', protocol: 'openai', endpoint: '' }, {
     cacheMode: 'auto',
-    toolProtocolMode: 'native_multi',
+    toolProtocolMode: 'auto',
   })
   issue.value = ''
 }
@@ -621,11 +621,14 @@ const endpointHint = computed(() =>
         <div v-if="!embeddingOnly" class="form-field">
           <label for="connection-tool-protocol">角色决策工具协议</label>
           <select id="connection-tool-protocol" v-model="draft.toolProtocolMode">
-            <option value="native_multi">原生多工具（默认）</option>
+            <option value="auto">自动（优先原生多工具）</option>
+            <option value="native_multi">原生多工具</option>
             <option value="batch_single">单工具批量提交</option>
             <option value="legacy_single">单工具单次提交（兼容）</option>
           </select>
-          <p class="muted">仅用于角色决策。接口拒绝多工具时可手动改用单工具，记忆模型不受影响。</p>
+          <p class="muted">
+            自动模式只在接口明确拒绝工具格式且额度允许时尝试单工具。手动选择后固定使用该格式。记忆模型不受影响。
+          </p>
         </div>
         <div class="form-field">
           <label for="connection-cache" class="label-with-tip">

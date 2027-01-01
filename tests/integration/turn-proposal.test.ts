@@ -588,10 +588,141 @@ it('preserves the one-segment fixed dialogue limit on an activity', async () => 
 })
 
 const unsupported = { status: 400, body: 'multiple tools are not supported' }
+it('uses native calls by default and falls back to an ordinary Gemini batch on explicit rejection', async () => {
+  let n = 0
+  const f = await setup(
+    'openai',
+    undefined,
+    () => (++n === 1 ? unsupported : { tool: { ops: [express] } }),
+    'gemini-3.8-flash',
+  )
+  expect(await f.decide()).toMatchObject({ ops: [express] })
+  expect(f.calls[0]!.body.tool_choice).toBe('auto')
+  expect(f.calls[0]!.body.tools).toHaveProperty('0.function.name', 'express')
+  expect(f.calls[1]!.body.tools).toHaveProperty('0.function.parameters.properties.ops')
+  expect(f.calls[1]!.body.tools).not.toHaveProperty('0.function.parameters.properties.ops.maxItems')
+  expect(f.spent()).toBe(2)
+})
+
 it.each(['openai', 'openai-responses'] as const)(
-  '%s never probes a different protocol when tools are rejected',
+  '%s rebuilds each rejected protocol once and remembers the fallback for this role',
   async protocol => {
-    const f = await setup(protocol, undefined, () => unsupported)
+    let n = 0
+    const path = protocol === 'openai' ? '0.function' : '0'
+    const f = await setup(protocol, undefined, () =>
+      ++n <= 2 ? unsupported : { tool: { decision: 'publish', ...expression } },
+    )
+    expect(await f.decide(false, { turnLimits: { readSteps: 2 }, turnQueries: [] })).toMatchObject({
+      decision: 'publish',
+    })
+    expect(await f.decide()).toMatchObject({ decision: 'publish' })
+    expect(f.spent()).toBe(4)
+    expect(f.calls[0]!.body.tools).toHaveProperty(path + '.name', 'express')
+    expect(f.calls[1]!.body.tools).toHaveProperty(path + '.parameters.properties.ops')
+    for (const { body } of f.calls.slice(2)) {
+      expect(JSON.stringify(body.messages ?? body.input)).not.toContain('turnQueries')
+      expect(body.tools).toHaveProperty(path + '.name', 'submit_actions')
+      expect(body.tools).not.toHaveProperty(path + '.parameters.properties.ops')
+    }
+  },
+)
+
+it.each([
+  'invalid tool schema',
+  'Invalid schema for function "move": unsupported property',
+  'Only one tool is allowed',
+  'unknown parameter: tool_choice',
+  '{"error":{"code":"unsupported_parameter","param":"parallel_tool_calls"}}',
+] as const)('probes a compatible protocol for an explicit 422 rejection (%s)', async body => {
+  let n = 0
+  const f = await setup('openai', undefined, () => (n++ ? { tool: { abstain: true } } : { status: 422, body }))
+  expect(await f.decide()).toMatchObject({ abstain: true })
+  expect(f.spent()).toBe(2)
+  expect(f.calls[1]!.body.tools).toHaveProperty('0.function.parameters.properties.ops')
+})
+
+it.each([
+  ['explicit parameter', { code: 'unsupported_parameter', param: 'parallel_tool_calls' }, true],
+  ['explicit schema', { message: 'invalid tool schema' }, true],
+  ['ordinary arguments', { message: 'invalid tool arguments' }, false],
+  ['ordinary capacity', { message: 'invalid context length for messages and tools' }, false],
+] as const)('classifies a long 422 JSON envelope before clipping diagnostics (%s)', async (_, error, retry) => {
+  const marker = 'TRAILING_PROVIDER_DETAIL'
+  const trace = 'x'.repeat(600)
+  const body = JSON.stringify(
+    'code' in error ? { error, trace, marker } : { trace, error, note: 'tools not supported', marker },
+  )
+  let n = 0
+  const f = await setup('openai', undefined, () => (n++ ? { tool: { abstain: true } } : { status: 422, body }))
+  if (retry) {
+    await expect(f.decide()).resolves.toMatchObject({ abstain: true })
+    expect(f.calls[1]!.body.tools).toHaveProperty('0.function.parameters.properties.ops')
+  } else {
+    await expect(f.decide()).rejects.toMatchObject({
+      message: 'chat endpoint returned HTTP 422: ' + body.slice(0, 512),
+    })
+  }
+  expect(f.spent()).toBe(retry ? 2 : 1)
+  expect(f.diagnostics()).not.toContain(marker)
+})
+
+it.each(['transport', 'format', 'cancel', 'legacy'] as const)(
+  'does not remember an unsuccessful fallback after %s failure',
+  async kind => {
+    const owner = new AbortController()
+    let n = 0
+    const f = await setup('openai', undefined, call => {
+      n++
+      if (n === 1 || (kind === 'legacy' && n === 2)) return unsupported
+      if (kind === 'format' && n <= 3) return { tool: { ops: [] } }
+      if (kind === 'cancel' && n === 2) owner.abort(new Error('stop trial'))
+      if ((kind === 'transport' && n === 2) || (kind === 'legacy' && n === 3))
+        return { status: 503, body: 'retry later' }
+      return call.body.tool_choice === 'auto' ? { text: 'abstain' } : { tool: { decision: 'abstain' } }
+    })
+    await expect(f.decide(false, {}, true, owner.signal)).rejects.toThrow(
+      kind === 'cancel' ? 'stop trial' : kind === 'format' ? '角色输出无效' : 'HTTP 503',
+    )
+    const spent = kind === 'format' || kind === 'legacy' ? 3 : 2
+    expect(f.spent()).toBe(spent)
+    await f.decide()
+    expect(f.calls[spent]!.body.tool_choice).toBe('auto')
+    expect(f.spent()).toBe(spent + 1)
+  },
+)
+
+it('keeps a fallback local to its decision until a valid repaired answer succeeds', async () => {
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let n = 0
+  const f = await setup('openai', undefined, async () => {
+    if (++n === 1) return unsupported
+    if (n === 2) return { tool: { ops: [] } }
+    if (n === 3) {
+      started.resolve()
+      await release.promise
+      return { tool: { abstain: true } }
+    }
+    return { text: '{"abstain":true}' }
+  })
+  const first = f.decide()
+  try {
+    await Promise.race([started.promise, first])
+    await f.decide(false, {}, true, new AbortController().signal)
+  } finally {
+    release.resolve()
+  }
+  await first
+  await f.decide(false, {}, true, new AbortController().signal)
+  expect(f.calls[3]!.body.tool_choice).toBe('auto')
+  expect(f.calls[4]!.body.tools).toHaveProperty('0.function.parameters.properties.ops')
+  expect(f.spent()).toBe(5)
+})
+
+it.each(['openai', 'openai-responses'] as const)(
+  '%s never probes a different protocol when native is pinned',
+  async protocol => {
+    const f = await setup(protocol, 'native_multi', () => unsupported)
     for (const n of [1, 2]) {
       await expect(f.decide(false, { turnLimits: { readSteps: 2 }, turnQueries: [] })).rejects.toThrow('HTTP 400')
       expect(f.spent()).toBe(n)
@@ -619,7 +750,7 @@ it.each([
 ])('clips long 422 diagnostics without probing another protocol (%s)', async message => {
   const marker = 'TRAILING_PROVIDER_DETAIL'
   const body = JSON.stringify({ error: { message }, trace: 'x'.repeat(600), marker })
-  const f = await setup('openai', undefined, () => ({ status: 422, body }))
+  const f = await setup('openai', 'native_multi', () => ({ status: 422, body }))
   await expect(f.decide()).rejects.toMatchObject({ message: 'chat endpoint returned HTTP 422: ' + body.slice(0, 512) })
   expect(f.spent()).toBe(1)
   expect(f.diagnostics()).not.toContain(marker)
@@ -966,8 +1097,8 @@ it('catalog rejects duplicate ids before a batch can execute', async () => {
   expect(f.calls).toHaveLength(1)
 })
 
-it.each([400, 422])('D1: HTTP %i rejects once and the next decision still uses native tools', async status => {
-  const f = await setup('openai', undefined, call => {
+it.each([400, 422])('HTTP %i rejects once and the next decision still uses pinned native tools', async status => {
+  const f = await setup('openai', 'native_multi', call => {
     if (f.calls.length === 1) return { status, body: 'multiple tools not supported' }
     return call.body.tool_choice === 'auto' ? { text: 'abstain' } : { tool: { abstain: true } }
   })

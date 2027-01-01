@@ -6,7 +6,7 @@ import { useLauncherStore } from '../stores/launcher.ts'
 import ModelSettingsDialog from './ModelSettingsDialog.vue'
 import type { ModelConnection } from '../core-types.ts'
 
-it.each(['native_multi', 'batch_single', 'legacy_single'] as const)(
+it.each(['auto', 'native_multi', 'batch_single', 'legacy_single'] as const)(
   'D1: selects, saves and reopens %s in the connection editor',
   async mode => {
     const pinia = createPinia()
@@ -32,12 +32,13 @@ it.each(['native_multi', 'batch_single', 'legacy_single'] as const)(
     }
     const { editor, html } = await render()
     expect(html).toContain('id="connection-tool-protocol"')
-    for (const value of ['native_multi', 'batch_single', 'legacy_single'])
+    for (const value of ['auto', 'native_multi', 'batch_single', 'legacy_single'])
       expect(html).toContain('value="' + value + '"')
     Object.assign(editor.draft, { name: 'Test', endpoint: 'http://localhost/v1', toolProtocolMode: mode })
     await editor.save()
     const connection = saved.mock.calls[0]![0]
-    expect(connection.toolProtocolMode).toBe(mode)
+    if (mode === 'auto') expect(connection).not.toHaveProperty('toolProtocolMode')
+    else expect(connection.toolProtocolMode).toBe(mode)
     expect((await render(connection)).editor.draft.toolProtocolMode).toBe(mode)
     const embedding = await render({ ...connection, endpoint: 'http://localhost/v1/embeddings' }, false)
     expect(embedding.html).not.toContain('id="connection-tool-protocol"')

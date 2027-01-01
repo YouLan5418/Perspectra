@@ -108,6 +108,7 @@ export interface ModelDispatch {
   readonly asOfWorldSeq?: number
   readonly check: () => void
   readonly spend: () => void
+  readonly retryProtocol?: (next: ChatCall, accept: () => void) => boolean
   readonly observeInput?: InputObserver
 }
 // Core may choose the smaller authorized window during this synchronous preflight.

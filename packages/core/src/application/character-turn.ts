@@ -169,7 +169,7 @@ export interface DecisionInvocation {
   readonly asOfWorldSeq: number
   readonly request: CharacterTurnRequest
   readonly signal: AbortSignal
-  readonly reserveFormatRetry: () => boolean
+  readonly reserveFormatRetry: (reason?: 'protocol') => boolean
   readonly beforeModelCall: () => void
   readonly checkPrepared: () => void
   /** Private equality token, never part of the model request. */
@@ -1012,6 +1012,7 @@ export class CharacterTurn {
     state.decisionId = decisionId
     recordExecutionModelObservation({ logicalDecision: true })
     let repaired = false
+    let protocolRetries = 0
     options.onProgress?.(this.#progress(state))
     state.modelFailure = 'provider_failed'
     checkPrepared()
@@ -1025,10 +1026,12 @@ export class CharacterTurn {
         signal,
         history: state.history,
         asOfWorldSeq: prepared.prefix.headSeq,
-        reserveFormatRetry: () => {
+        reserveFormatRetry: reason => {
           this.#assertLive(state)
-          if (repaired || !budget.reserveCall(reserveFormatRetry)) return false
-          repaired = true
+          if (repaired || (reason === 'protocol' && protocolRetries >= 2) || !budget.reserveCall(reserveFormatRetry))
+            return false
+          if (reason === 'protocol') protocolRetries++
+          else repaired = true
           options.onProgress?.(this.#progress(state))
           return true
         },

@@ -1,5 +1,6 @@
 import { scriptedSend, type ScriptedPeer } from '../scripted-model/decision.ts'
-import { toolProtocolMode, type ModelDispatch } from '../chat/turn-proposal.ts'
+import { toolProtocolMode, type ModelDispatch, type ToolProtocolMode } from '../chat/turn-proposal.ts'
+import { ToolProtocolError } from '../chat/provider.ts'
 import { ChoiceSequence } from '../chat/tool-catalog.ts'
 import { transportSend } from './transport.ts'
 import {
@@ -49,6 +50,7 @@ export function officialLlmProvider(
     open: async world => {
       const { cast } = world
       const menus = new Map<string, ChoiceSequence>()
+      const negotiated = new Map<string, ToolProtocolMode>()
       const connectionFor = (id: string) => options.models.characters[id]?.decision ?? options.models.default.decision
       const transport = options.transport
       const scripted = options.scriptedPeer
@@ -88,65 +90,71 @@ export function officialLlmProvider(
         if (!provider) throw new TypeError('当前角色没有可调用的预设配置。')
         return provider
       }
-      const instance: LlmInstance = {
-        prepare: async (characterId, request, signal) => {
-          if (!transport) providerFor(characterId)
-          const preset = portrayal.presets.get(characterId)
-          if (!preset) throw new TypeError('当前角色没有可调用的预设配置。')
-          let projected = await presetContext(request as TurnRequest, preset, cast.playerId, signal)
-          const locationId = (projected.context.scene as WorldJsonObject | undefined)?.locationId
-          const connection = connectionFor(characterId)
-          const mode =
-            !scripted && (transport?.id === 'lens-scripted-transport' || (transport && !connection.toolProtocolMode))
-              ? 'legacy_single'
-              : toolProtocolMode(connection.toolProtocolMode)
-          if (mode === 'legacy_single' && projected.context.turnLimits) {
-            // A single decision has no query tools or batch budget.
-            const {
-              turnQueries: _queries,
-              turnLimits: _limits,
-              remainingReadSteps: _reads,
-              ...context
-            } = projected.context
-            projected = { ...projected, context }
-          }
+      const prepare = async (
+        characterId: string,
+        request: Parameters<NonNullable<LlmInstance['prepare']>>[1],
+        signal: AbortSignal,
+        trial?: ToolProtocolMode,
+      ) => {
+        if (!transport) providerFor(characterId)
+        const preset = portrayal.presets.get(characterId)
+        if (!preset) throw new TypeError('当前角色没有可调用的预设配置。')
+        let projected = await presetContext(request as TurnRequest, preset, cast.playerId, signal)
+        const locationId = (projected.context.scene as WorldJsonObject | undefined)?.locationId
+        const connection = connectionFor(characterId)
+        const mode =
+          !scripted && (transport?.id === 'lens-scripted-transport' || (transport && !connection.toolProtocolMode))
+            ? 'legacy_single'
+            : (trial ?? negotiated.get(characterId) ?? toolProtocolMode(connection.toolProtocolMode))
+        if (mode === 'legacy_single' && projected.context.turnLimits) {
+          // A single decision has no query tools or batch budget.
+          const {
+            turnQueries: _queries,
+            turnLimits: _limits,
+            remainingReadSteps: _reads,
+            ...context
+          } = projected.context
+          projected = { ...projected, context }
+        }
 
-          const strict =
-            transport && !scripted
-              ? mode !== 'batch_single' && transport.instance.schemaMode !== 'gateway'
-              : !transport &&
-                mode === 'legacy_single' &&
-                models!.protocols.get(characterId) === 'google' &&
-                (!options.epoch || !!options.epoch.automatic)
-          const numbered =
-            !transport && !!options.epoch && !options.epoch.automatic && projected.context.activity === undefined
-          const sequence = menus.get(characterId) ?? new ChoiceSequence()
-          const window = prepareToolCall(
-            {
-              ...projected,
-              toolProtocolMode: transport && !scripted && mode !== 'batch_single' ? 'legacy_single' : mode,
-            },
-            sequence,
-            {
-              frozen:
-                numbered || (!transport && mode === 'native_multi' && options.epoch?.automatic?.(characterId) === true),
-              strict,
-              numbered,
-            },
-          )
-          if (window.catalog?.bindings) menus.set(characterId, sequence)
-          else if (projected.canPerform ?? !projected.continuation) sequence.withdraw()
-          const prepared = presetCall(window, preset, projected, cast.playerName, {
-            character: cast.characterNames.get(characterId) ?? characterId,
-            scene: cast.locationNames.get(String(locationId)) ?? String(locationId ?? ''),
-          })
-          if (transport && prepared.inspection)
-            prepared.inspection.preset = {
-              origin: (portrayal as ReturnType<typeof resolveRolePresets>).origins.get(characterId)!,
-              value: preset,
-            }
-          return prepared
-        },
+        const strict =
+          transport && !scripted
+            ? mode !== 'batch_single' && transport.instance.schemaMode !== 'gateway'
+            : !transport &&
+              mode === 'legacy_single' &&
+              models!.protocols.get(characterId) === 'google' &&
+              (!options.epoch || !!options.epoch.automatic)
+        const numbered =
+          !transport && !!options.epoch && !options.epoch.automatic && projected.context.activity === undefined
+        const sequence = menus.get(characterId) ?? new ChoiceSequence()
+        const window = prepareToolCall(
+          {
+            ...projected,
+            toolProtocolMode: transport && !scripted && mode !== 'batch_single' ? 'legacy_single' : mode,
+          },
+          sequence,
+          {
+            frozen:
+              numbered || (!transport && mode === 'native_multi' && options.epoch?.automatic?.(characterId) === true),
+            strict,
+            numbered,
+          },
+        )
+        if (window.catalog?.bindings) menus.set(characterId, sequence)
+        else if (projected.canPerform ?? !projected.continuation) sequence.withdraw()
+        const prepared = presetCall(window, preset, projected, cast.playerName, {
+          character: cast.characterNames.get(characterId) ?? characterId,
+          scene: cast.locationNames.get(String(locationId)) ?? String(locationId ?? ''),
+        })
+        if (transport && prepared.inspection)
+          prepared.inspection.preset = {
+            origin: (portrayal as ReturnType<typeof resolveRolePresets>).origins.get(characterId)!,
+            value: preset,
+          }
+        return prepared
+      }
+      const instance: LlmInstance = {
+        prepare,
         send: async (characterId, call, request, signal, dispatch?: ModelDispatch) => {
           let raw
           if (scripted && call.purpose !== 'reflection') {
@@ -168,7 +176,24 @@ export function officialLlmProvider(
               dispatch?.check,
             )
           } else {
-            raw = await providerFor(characterId).decide(call as ChatCall, signal, dispatch)
+            const prepared = call as ChatCall
+            try {
+              raw = await providerFor(characterId).decide(prepared, signal, dispatch)
+            } catch (error) {
+              signal.throwIfAborted()
+              if (
+                !(error instanceof ToolProtocolError) ||
+                !dispatch?.retryProtocol ||
+                !prepared.toolProtocolMode ||
+                prepared.formatRepair ||
+                connectionFor(characterId).toolProtocolMode !== undefined
+              )
+                throw error
+              const next = prepared.toolProtocolMode === 'native_multi' ? 'batch_single' : 'legacy_single'
+              const retry = await prepare(characterId, request, signal, next)
+              if (!dispatch.retryProtocol(retry, () => negotiated.set(characterId, next))) throw error
+              return undefined
+            }
           }
           if (call.purpose === 'reflection') return raw
           return presetOutput(

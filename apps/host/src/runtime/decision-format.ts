@@ -149,9 +149,14 @@ function repair(call: ChatCall, raw: WorldJsonValue, issue: string): ChatCall {
   }
 }
 
+// Only the host can construct this value. Transport JSON cannot trigger a retry.
+export class ProtocolRetry {
+  constructor(readonly call: ChatCall) {}
+}
+
 export async function decideWithFormatRetry(
   call: ChatCall,
-  decide: (call: ChatCall) => Promise<WorldJsonValue>,
+  decide: (call: ChatCall) => Promise<WorldJsonValue | ProtocolRetry>,
   signal: AbortSignal,
   reserveRetry?: () => boolean,
   model?: object,
@@ -161,7 +166,12 @@ export async function decideWithFormatRetry(
   const owner = model ?? call
   for (let attempt = 1; ; attempt++) {
     signal.throwIfAborted()
-    const raw = await decide(call)
+    let raw = await decide(call)
+    while (raw instanceof ProtocolRetry) {
+      signal.throwIfAborted()
+      call = raw.call
+      raw = await decide(call)
+    }
     signal.throwIfAborted()
     try {
       return validateAndBind(call, raw, owner)

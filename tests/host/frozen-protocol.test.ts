@@ -11,6 +11,36 @@ import { WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import { executeWorldRound } from '@perspectra/core'
 
 const inputFor = useDecisionInputs()
+it('negotiates an unpinned connection through the guarded Host, charging both sends and committing once', async () => {
+  const dataDirectory = mkdtempSync(join(tmpdir(), 'protocol-auto-'))
+  const provider = await startFakeProvider('openai', call =>
+    call.body.tool_choice === 'auto'
+      ? { status: 422, body: 'multiple tools not supported' }
+      : { tool: { ops: [{ kind: 'express', segments: [{ type: 'speech', text: '听见了。' }], endTurn: true }] } },
+  )
+  onTestFinished(provider.close)
+  const target = fakeModels(provider.endpoint).default.memory
+  const host = await createRoleplayCore({
+    dataDirectory,
+    packPath: packFixture('cross-scene-activity'),
+    models: { default: { decision: target, memory: target }, characters: {} },
+    executionBudget: { maxActivations: 1 },
+    frozenContext: { softLimitTokens: 24000 },
+  })
+  onTestFinished(async () => {
+    await host.close()
+    rmSync(dataDirectory, { recursive: true, force: true })
+  })
+  host.requestInspection(true)
+  const state = await host.submit('在吗？')
+  expect(provider.calls).toHaveLength(2)
+  expect(provider.calls[0]!.body.tool_choice).toBe('auto')
+  expect(provider.calls[1]!.body.tools).toHaveProperty('0.function.parameters.properties.ops')
+  expect(state.transcript.filter(line => line.text === '听见了。')).toHaveLength(1)
+  const detail = host.creatorInspection({ characterId: 'character:companion' }).character!
+  expect(detail.mind.decision?.usage).toMatchObject({ logicalDecisions: 1, sends: 2, observedHttpAttempts: 2 })
+})
+
 it.each([400, 422, 200])('keeps the configured frozen decision protocol on HTTP %i', async status => {
   const dataDirectory = mkdtempSync(join(tmpdir(), 'protocol-fallback-'))
   const provider = await startFakeProvider('openai', call => {

@@ -102,6 +102,7 @@ export interface ChatProviderOptions {
 
 /** A call the endpoint did not answer with a payload at all. That is a provider failure, not a proposal. */
 export class ChatTransportError extends Error {}
+export class ToolProtocolError extends ChatTransportError {}
 class CapacityError extends ChatTransportError {
   readonly limit: 'context' | 'output'
   constructor(limit: 'context' | 'output', message: string) {
@@ -496,6 +497,7 @@ export function payloadOf(
 }
 
 interface Exchange {
+  rejectedTools?: boolean
   invalidUsage?: boolean
   httpAttempts?: number
   usageObserved?: boolean
@@ -609,6 +611,9 @@ function observingFetch(
     if (!response.ok) {
       const detail = await response.clone().text()
       exchange.detail = detail.slice(0, 512)
+      exchange.rejectedTools =
+        (response.status === 400 || response.status === 422) &&
+        rejectsToolProtocol(detail.trimStart().startsWith('{') ? detail : exchange.detail)
     } else if (!(response.headers.get('content-type') ?? '').includes('text/event-stream')) {
       exchange.notStreamed = true
       throw new ChatTransportError(NOT_STREAMED)
@@ -675,6 +680,46 @@ export function singleToolSchema(schema: WorldJsonObject, omitOpsLimit = false):
   return schema.properties ? { ...schema, properties: fields } : schema
 }
 
+// A word like "invalid" elsewhere in a request error says nothing about tool support.
+// Match a direct rejection of the protocol, its selection policy or its definition.
+function rejectsToolProtocol(detail: string) {
+  let message = detail.trim()
+  if (message.startsWith('{')) {
+    try {
+      const body = objectValue(JSON.parse(message))
+      const error = objectValue(body?.error) ?? body
+      if (
+        error?.code === 'unsupported_parameter' &&
+        /^(tools|tool_choice|parallel_tool_calls|functions|function_call|function_declarations)$/.test(
+          String(error.param),
+        )
+      )
+        return true
+      message = textValue(error?.message) ?? textValue(body?.error) ?? ''
+    } catch {
+      // An incomplete error envelope is not evidence of an unsupported protocol.
+      return false
+    }
+  }
+  const text = message
+    .toLowerCase()
+    .replace(/["']/g, '')
+    .replace(/[_\s]+/g, ' ')
+  return (
+    /\b(?:tools?|tool call(?:s|ing)|tool choice|functions?|function call(?:s|ing)?|function declarations?|(?:tool|function) (?:schema|definition)s?) (?:is |are )?(?:not supported|unsupported|not allowed|too complex)\b/.test(
+      text,
+    ) ||
+    /\b(?:unsupported|not support|unknown parameter:?|unsupported parameter:?) (?:multiple |parallel )?(?:tools|tool calling|tool calls|tool choice|functions|function calling|function declarations)\b/.test(
+      text,
+    ) ||
+    /\b(?:invalid|unsupported) (?:(?:tool|function) (?:schema|definition)s?|schema for (?:tool|function)|tool choice|parallel tool calls)\b/.test(
+      text,
+    ) ||
+    /\b(?:only (?:one|a single) tool|too many tools)\b/.test(text) ||
+    /(?:不支持|不允许)(?:多个|并行)?工具(?:调用|定义|选择)?|工具(?:调用|定义|选择)(?:不支持|不允许|无效)/.test(text)
+  )
+}
+
 function failure(message: AssistantMessage, exchange: Exchange): ChatTransportError {
   if (exchange.notStreamed) return new ChatTransportError(NOT_STREAMED)
   const responses = message.api === 'openai-responses'
@@ -685,10 +730,9 @@ function failure(message: AssistantMessage, exchange: Exchange): ChatTransportEr
     // Requests always stream; a gateway that refuses the stream fields should say so in the player's language.
     const hint = status === 400 && /stream/i.test(detail) ? '（接口可能不支持流式响应或 stream_options）' : ''
     // A gateway error can echo an API key, prompt or signed item. Only expose the classification.
-    if (responses) return new ChatTransportError('OpenAI Responses 接口返回 HTTP ' + status + hint)
-    return new ChatTransportError(
-      `chat endpoint returned HTTP ${status}${hint}${detail ? `: ${detail.slice(0, 512)}` : ''}`,
-    )
+    const Failure = exchange.rejectedTools ? ToolProtocolError : ChatTransportError
+    if (responses) return new Failure('OpenAI Responses 接口返回 HTTP ' + status + hint)
+    return new Failure(`chat endpoint returned HTTP ${status}${hint}${detail ? `: ${detail.slice(0, 512)}` : ''}`)
   }
   return new ChatTransportError(
     responses ? 'OpenAI Responses 请求失败或流式响应中断。' : (message.errorMessage ?? 'chat endpoint failed'),

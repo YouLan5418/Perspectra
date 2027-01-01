@@ -24,7 +24,7 @@ import {
   prepareCatalog,
   type ChatCall,
 } from '@perspectra/providers/chat'
-import { decideWithFormatRetry, type FormatFailure } from './decision-format.ts'
+import { decideWithFormatRetry, ProtocolRetry, type FormatFailure } from './decision-format.ts'
 import {
   callPluginAsync,
   callPluginForValue,
@@ -72,7 +72,7 @@ export class DecisionHistory {
     parts: DecisionParts,
     request: CharacterTurnRequest,
     signal: AbortSignal,
-    reserve: () => boolean,
+    reserve: (reason?: 'protocol') => boolean,
   ) {
     const candidates: { session: TurnSession; raw?: unknown }[] = []
     const inner = async (visible: CharacterTurnRequest) => {
@@ -129,7 +129,7 @@ export async function runDecision(
   parts: DecisionParts,
   request: CharacterTurnRequest,
   signal: AbortSignal,
-  reserveFormatRetry?: () => boolean,
+  reserveFormatRetry?: (reason?: 'protocol') => boolean,
   session: TurnSession = {},
 ): Promise<unknown> {
   const { llm, memory } = parts
@@ -165,14 +165,23 @@ export async function runDecision(
     },
     spend: parts.spendCall,
   }
+  let acceptProtocol: (() => void) | undefined
   const decide = async (call: ChatCall) => {
     if (simulated !== undefined) return simulated as WorldJsonValue
     reader.check()
+    let retry: ProtocolRetry | undefined
     const dispatch: Dispatch = async (owner, current) => {
       const invocation: ModelDispatch = {
         session,
         activation: signal,
         ...current,
+        retryProtocol(next, accept) {
+          current.check()
+          if (!reserveFormatRetry?.('protocol')) return false
+          retry = new ProtocolRetry(next)
+          acceptProtocol = accept
+          return true
+        },
         ...(parts.asOfWorldSeq !== undefined && { asOfWorldSeq: parts.asOfWorldSeq }),
         ...(observeWindow && {
           observeInput: (inputTokens, inputCapacity, currentWindow) => {
@@ -196,7 +205,8 @@ export async function runDecision(
         parts.presetsPrepare,
       )) as WorldJsonValue
     }
-    return parts.offsceneSend ? parts.offsceneSend(call, reader, dispatch) : dispatch(signal, reader)
+    const value = await (parts.offsceneSend ? parts.offsceneSend(call, reader, dispatch) : dispatch(signal, reader))
+    return retry ?? value
   }
   let validation = prepared
   if (simulated !== undefined) {
@@ -220,6 +230,7 @@ export async function runDecision(
   parts.trace(characterId, request, simulated === undefined ? 'model' : 'script', raw)
   memory?.recordDecision?.(request, raw)
   signal.throwIfAborted()
+  acceptProtocol?.()
   return raw
 }
 

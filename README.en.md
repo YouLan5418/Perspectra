@@ -14,7 +14,7 @@ Core features are largely complete and the project is now in its **stabilization
 
 The desktop launcher accepts v5 source directories and ZIP files. On first import, save a connection, choose a model for the current profile, then start the game. Enable lightweight mode in Settings if local memory assets are unavailable. Resume continues your current timeline. Open Progress and Saves to branch from a save point while keeping your original progress. Choose Profiles → New Profile to start over independently. See the [player guide](docs/current/guides/player-playtest.md).
 
-Ordinary character turns default to native tool calls. For endpoints that accept only one tool, edit the connection in Launcher and select batch or single-decision mode under Advanced settings. See [model protocols](docs/current/model-protocols.md) (Chinese).
+Character turns try native tool calls first. If the endpoint explicitly rejects the tool format and the call budget permits, automatic mode tries a single tool. Pin a format under Advanced settings in the Launcher connection editor. See [model protocols](docs/current/model-protocols.md) (Chinese).
 
 For OpenAI-compatible Chat with native tools, the built-in provider tries to reuse each character’s previous messages across wake-ups. It appends confirmed actions and new observations when the current permissions and preset still allow it. Select the passive cache setting to opt out. See [character prompt caching](docs/current/model-protocols.md#角色缓存适配与观测) (Chinese).
 
