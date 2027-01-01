@@ -29,8 +29,9 @@ type Advance = {
   diagnostics: RunDiagnostic[]
 }
 type Pause = 'boundary' | 'needs-input' | 'frozen'
-type Answer = { reply: CaseReply; negative: boolean }
-type Waiting = { input: WindowRequest; required: boolean; answer?: Answer }
+type StepWindow<R> = Omit<WindowRequest, 'check'> & { check(reply: R, negative: boolean): void }
+type Waiting<R> = { input: StepWindow<R>; required: boolean; answer?: { reply: R; negative: boolean } }
+type StepIdentity = RouteStep | { ref: RouteStep['ref']; step?: never }
 type Timer = { suspend: () => void; resume: () => void }
 function signal<T>() {
   let resolve!: (value: T) => void
@@ -51,14 +52,14 @@ function stale() {
 /** One continuation per *real* round. No dequeueing, speculative execution
  * or replay to manufacture intermediate states. Only the original writer
  * can consume a frame, even if several characters are still thinking. */
-export class LiveStep implements TestBoundaries {
-  readonly #windows = new Map<string, Waiting>()
+export class LiveStep<R = CaseReply> implements TestBoundaries {
+  readonly #windows = new Map<string, Waiting<R>>()
   readonly #timers = new Set<Timer>()
   readonly #cancel = new AbortController()
   readonly #world: StepTrace
   readonly #ledger: StepMeter
   readonly #strictSingleFrame: boolean
-  readonly #row: RouteStep
+  readonly #row: StepIdentity
   readonly #interactive: boolean
   readonly #notify: (paused: boolean) => void
   #admitted = 0
@@ -77,7 +78,7 @@ export class LiveStep implements TestBoundaries {
   constructor(
     world: StepTrace,
     ledger: StepMeter,
-    row: RouteStep,
+    row: StepIdentity,
     interactive: boolean,
     notify: (paused: boolean) => void,
     options: { strictSingleFrame?: boolean } = {},
@@ -257,14 +258,14 @@ export class LiveStep implements TestBoundaries {
       this.#hold('boundary')
     }
   }
-  async prepared(input: WindowRequest) {
+  async prepared(input: StepWindow<R>) {
     this.#assert()
     const { pending, signal: owner } = input
     const required = this.#interactive && !input.plan
     const match = this.#matches(pending.at, 'before')
     if (match) this.#goalReached = true
     if (!required && !match && !this.#pause) return
-    const item: Waiting = { input, required }
+    const item: Waiting<R> = { input, required }
     this.#windows.set(pending.pointRef, item)
     this.#hold(required ? 'needs-input' : 'boundary')
     const abort = () => {
@@ -291,11 +292,21 @@ export class LiveStep implements TestBoundaries {
     const { pending, request } = matches[0]!.input
     return { actorId, kind: 'prepared' as const, request, pointRef: pending.pointRef }
   }
-  submit(proposal: Extract<DebugSubmitInput, { kind: 'stub' }>) {
-    checkIntent(proposal)
-    const { pending, reply, expectedFailure } = proposal
+  #waiting(pending: WindowRequest['pending']) {
     const item = this.#windows.get(pending.pointRef)
     if (!item || item.answer || item.input.signal.aborted || !same(item.input.pending, pending)) throw stale()
+    return item
+  }
+  /** Interactive peers can carry their own transport reply without fabricating a scenario step. */
+  respond(pending: WindowRequest['pending'], reply: R) {
+    const item = this.#waiting(pending)
+    item.input.check(reply, false)
+    item.answer = { reply, negative: false }
+  }
+  submit(this: LiveStep<CaseReply>, proposal: Extract<DebugSubmitInput, { kind: 'stub' }>) {
+    checkIntent(proposal)
+    const { pending, reply, expectedFailure } = proposal
+    const item = this.#waiting(pending)
     const negative = proposal.intent === 'negative'
     item.input.check(reply, negative)
     if (expectedFailure) {
@@ -314,6 +325,7 @@ export class LiveStep implements TestBoundaries {
         )
       const failure = { ...expectedFailure, subject: { at: pending.at, ...(call === undefined ? {} : { call }) } }
       const { step } = this.#row
+      if (!step) throw stale()
       step.intent = 'negative'
       step.expect = { ...step.expect, evidence: [...(step.expect?.evidence ?? []), failure] }
     }

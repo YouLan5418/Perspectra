@@ -554,7 +554,14 @@ export class WorldHostCore implements HostRuntime {
   }
   experimentCycle() {
     if (!this.#options.experiment || !this.#lastExecutionResult) return
-    const { cycleId, status } = this.#lastExecutionResult
+    const { cycleId, status, activations, failure } = this.#lastExecutionResult
+    // A rejected final model output also ends its Host cycle as failed. Expose
+    // only the actor IDs needed to check it against the isolated peer's receipts.
+    if (status === 'failed' && !failure) {
+      const failed = activations.filter(a => a.status === 'failed')
+      if (failed.length && failed.every(a => a.failure === 'invalid_output'))
+        return { cycleId, status, invalidOutputs: failed.map(a => a.characterId) }
+    }
     return { cycleId, status }
   }
   experimentQueue() {

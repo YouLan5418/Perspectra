@@ -10,7 +10,7 @@ import {
   rmdirSync,
   rmSync,
 } from 'node:fs'
-import { homedir } from 'node:os'
+import { constants, homedir } from 'node:os'
 import { join } from 'node:path'
 import { isDeepStrictEqual as same } from 'node:util'
 import { CharacterViewBuilder, WorldStore } from '@perspectra/core/store'
@@ -102,6 +102,19 @@ function fail(code: string, message: string, cause?: unknown) {
 const corrupt = (cause?: unknown) => fail('SNAPSHOT_CORRUPT', '快照元数据或备份不完整，拒绝恢复。', cause)
 const unknown = (cause?: unknown) => fail('UNKNOWN_SNAPSHOT', '快照不存在或已停止发布。', cause)
 const errno = (cause: unknown) => (cause as NodeJS.ErrnoException).code
+
+export function removeSnapshotTemp(path: string, onFailure?: (error: EnvironmentFault) => void) {
+  try {
+    rmSync(path, { recursive: true, force: true, maxRetries: 5 })
+  } catch (cause) {
+    const code = errno(cause)
+    // File system messages can contain a private local path.
+    const detail = code && Object.hasOwn(constants.errno, code) ? ' (' + code + ')' : ''
+    const error = fail('SNAPSHOT_CLEANUP_FAILED', '清理快照临时目录失败。' + detail, cause)
+    onFailure?.(error)
+    throw error
+  }
+}
 
 function storage<T>(access: () => T): T {
   try {
@@ -320,7 +333,13 @@ export class EnvironmentSnapshotStore {
     })
   }
 
-  async save(id: string, sim: LensSimulation, engine: RunEngine, input: EnvironmentSnapshotPrefix) {
+  async save(
+    id: string,
+    sim: LensSimulation,
+    engine: RunEngine,
+    input: EnvironmentSnapshotPrefix,
+    onCleanupFailure?: (error: EnvironmentFault) => void,
+  ) {
     const { title = id, protocols = {} } = input
     const identity = { id, title, pack: snapshotPack(input.pack), ...source(input) }
     if (
@@ -368,7 +387,7 @@ export class EnvironmentSnapshotStore {
       renameSync(stage, join(this.#directory, publicationId))
       return ref
     } catch (cause) {
-      storage(() => rmSync(stage, { recursive: true, force: true, maxRetries: 5 }))
+      removeSnapshotTemp(stage, onCleanupFailure)
       if (cause instanceof EnvironmentFault) throw cause
       throw fail('SNAPSHOT_SAVE_FAILED', '备份或发布快照失败。', cause)
     }

@@ -26,7 +26,8 @@ const interactionPackages = interactionImplementations.map(interactionPackageDes
 try {
   const args = process.argv.slice(2)
   let selection: Awaited<ReturnType<typeof resolvePackPlugins>> | undefined
-  const settingsIndex = args.indexOf('--plugins')
+  // Environment startup owns the settings file so it can recheck the live approval on create and fork.
+  const settingsIndex = args[0] === 'env' ? -1 : args.indexOf('--plugins')
   let settings: readonly HostPluginSettings[] = []
   if (settingsIndex !== -1) {
     const editor =
@@ -137,6 +138,9 @@ try {
       result = { command: 'catalog.detail', ...describeAuthoringCapability(args[2]!) }
     else throw new TypeError(usage)
     process.stdout.write(JSON.stringify(result) + '\n')
+  } else if (args[0] === 'env') {
+    const { runEnvironmentCli } = await import('./environment.ts')
+    await runEnvironmentCli(args.slice(1))
   } else if (args[0] === 'debug') {
     const { runDebugCli } = await import('./debug.ts')
     await runDebugCli(args.slice(1), settings)
