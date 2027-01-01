@@ -5,7 +5,6 @@ type Cause = 'initial' | 'publication' | 'action-result' | 'reconsider'
 interface Policy {
   step: number
   cause: Cause
-  remainingActions: number
   deliveryRecoveryLimit?: number
 }
 
@@ -18,7 +17,6 @@ export const officialCharacterLoop: CharacterLoopInstance = {
     const policy: Policy = {
       step: activation.continuation ? 1 : 0,
       cause: activation.continuation ? 'action-result' : 'initial',
-      remainingActions: activation.continuation ? 0 : Math.max(1, maxCalls - 1),
     }
     const remaining = () => (policy.deliveryRecoveryLimit ?? activation.maxModelCalls) - activation.calls
 
@@ -29,7 +27,6 @@ export const officialCharacterLoop: CharacterLoopInstance = {
       if (result.exhausted) return 'budget_exhausted'
       if (result.readStep) return
 
-      policy.remainingActions -= result.controlledAttempts ?? Number(result.controlledCommitted)
       if (result.publicationRejected) {
         if (policy.deliveryRecoveryLimit !== undefined) return 'failed'
         policy.deliveryRecoveryLimit = activation.maxModelCalls === Infinity ? maxCalls : activation.maxModelCalls
@@ -60,10 +57,8 @@ export const officialCharacterLoop: CharacterLoopInstance = {
       const canContinueAfterPublish = continuing && policy.step === 0 && remaining() >= 3
       activation.prepare({
         continuation: policy.cause !== 'initial' || activation.calls > 0,
-        canPerform:
-          policy.remainingActions > 0 &&
-          remaining() >= 2 &&
-          (continuing ? policy.step < maximumSteps - 1 : policy.step === 0 || (policy.step === 1 && maxCalls === 3)),
+        // Reserve a chance to see the result. Core owns the actual action allowance.
+        canPerform: remaining() >= 2 && (policy.step === 0 || (maximumSteps === 3 && policy.step === 1)),
         ...(continuing
           ? { canContinueAfterPublish, ...(policy.cause === 'publication' ? { afterPublication: true } : {}) }
           : {}),

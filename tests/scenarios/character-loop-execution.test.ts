@@ -100,6 +100,21 @@ it('keeps actor, request and result authority inside the activation', async () =
   expect(currentEntityState(f.store.readEvents(f.address), 'entity:cup')?.holderId).toBe(npc)
 })
 
+it('stops offering controlled actions when a replacement loop requests more than the activation permits', async () => {
+  const f = fixture({
+    async run(a) {
+      expect(a.prepare({ canPerform: true, continuation: false }).canPerform).toBe(true)
+      expect((await a.submit(take)).controlledCommitted).toBe(true)
+      const last = a.prepare({ canPerform: true, continuation: true })
+      expect(last.canPerform).toBe(false)
+      expect(last.result).toMatchObject({ status: 'accepted' })
+      expect((await a.submit(speech)).status).toBe('accepted')
+      return 'published'
+    },
+  })
+  expect(await f.turn.run(npc, { maxCalls: 2 })).toMatchObject({ status: 'published' })
+})
+
 it('consumes each prepared request once and invalidates capabilities after run', async () => {
   let saved!: CharacterLoopActivation
   const f = fixture({

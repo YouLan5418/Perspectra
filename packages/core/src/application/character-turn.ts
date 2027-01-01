@@ -716,7 +716,8 @@ export class CharacterTurn {
     this.#settleDecision(state, { status: 'stale', reason: 'superseded' })
     state.modelFailure = undefined
     const { canContinueAfterPublish, afterPublication } = settings
-    const mayPerform = settings.canPerform && options.continuationOf === undefined
+    const remainingActions = Math.max(1, (options.maxCalls ?? 2) - 1) - controlledAttempts
+    const mayPerform = settings.canPerform && options.continuationOf === undefined && remainingActions > 0
     const attemptId = state.attempt++
     const prefix = this.options.store.head(this.options.address)
     state.asOfWorldSeq = prefix.headSeq
@@ -896,7 +897,6 @@ export class CharacterTurn {
     const policies = projection?.policies ?? mindContext(this.options, history, characterId)
     if (policies.mindPolicies) context = { ...context, ...policies }
     const batchEnabled = context.activity === undefined && this.options.batchEnabled?.(characterId) === true
-    const remainingActions = Math.max(1, (options.maxCalls ?? 2) - 1) - controlledAttempts
     if (batchEnabled) {
       context = {
         ...context,
