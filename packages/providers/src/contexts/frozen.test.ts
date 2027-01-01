@@ -312,6 +312,26 @@ function fixture(limit = 200000, selectInput?: Parameters<ReturnType<FrozenConte
   return { render, grants }
 }
 
+it('keeps granted knowledge before growing history when a change in live state prevents message replay', () => {
+  const { render } = fixture()
+  const content = '固定的参考资料。'.repeat(500)
+  const knowledge = { entries: [{ documentId: 'guide', content }] }
+  const step = (n: number) => render(n, [[n, 'letter-' + n]], { knowledge, knownStatus: [{ key: 'time', value: n }] })
+  const first = step(1)
+  const second = step(2)
+  const third = step(3)
+  const end = first.wire.indexOf('\n【当前处境】')
+  expect(first.wire.slice(0, end)).toContain(content)
+  expect(second.wire.slice(0, end)).toBe(first.wire.slice(0, end))
+  expect(third.wire.slice(0, third.wire.indexOf('letter-2'))).toBe(
+    second.wire.slice(0, second.wire.indexOf('letter-2')),
+  )
+  expect(third.wire).toMatch(/letter-1.*固定的参考资料.*letter-2.*letter-3/s)
+  expect(third.context.history).toHaveLength(3)
+  expect(third.segments).toMatchObject({ rotation: 'append', baselineSeq: 1, deltaCount: 2 })
+  expect(render(4, [[4, 'new']]).wire).not.toContain(content)
+})
+
 it('selects the current grant under pressure without mutating a rejected candidate', () => {
   let select = false
   let probes = 0

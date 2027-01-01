@@ -142,16 +142,21 @@ function describe(name: string, value: WorldJsonValue) {
 }
 
 /** Emit UTF-16 ranges as we write. The structured grant stays on the local call. */
-export function renderRequest(input: RenderedRequest['input'], notes: [number, string][] = [], appendOnly = false) {
+export function renderRequest(
+  input: RenderedRequest['input'],
+  notes: [number, string][] = [],
+  appendOnly = false,
+  baselineRows?: number,
+) {
   const { context, ...stage } = input
   const sections: RequestSection[] = []
   const rows = { history: [] as number[], stimulus: [] as number[] }
   const written = new Set<string>()
   let content = ''
-  function field(name: string, value = context[name], body?: string) {
-    if (value === undefined || written.has(name)) return
+  function field(name: string, value = context[name], body?: string, delta = false) {
+    if (value === undefined || (written.has(name) && !delta)) return
     written.add(name)
-    const heading = labels.get(name) ?? name
+    const heading = delta ? '【新增经历】' : (labels.get(name) ?? name)
     content += '\n'
     if (name !== 'history') content += heading + '\n'
     const start = content.length
@@ -178,7 +183,7 @@ export function renderRequest(input: RenderedRequest['input'], notes: [number, s
         else content += JSON.stringify(event)
       }
     } else if (name !== 'history' || !Array.isArray(value)) content += body ?? describe(name, value)
-    sections.push({ name, start, end: content.length })
+    sections.push({ name: delta ? 'historyDelta' : name, start, end: content.length })
   }
   const boundaries = [0]
   if (!appendOnly) content += '【角色档案】'
@@ -186,7 +191,11 @@ export function renderRequest(input: RenderedRequest['input'], notes: [number, s
   boundaries.push(content.length)
   content += appendOnly ? '【新增经历】' : '\n【经历原文】'
   field('criticalHistory')
-  field('history')
+  // Keep a single authorized history and its row offsets, even when its two
+  // parts straddle the current reference material on the wire.
+  const history = Array.isArray(context.history) ? context.history : undefined
+  const split = baselineRows !== undefined && history && baselineRows < history.length
+  field('history', split ? history.slice(0, baselineRows) : context.history)
   boundaries.push(content.length)
   if (!appendOnly) content += '\n【本次资料】'
   for (const key of reference) field(key)
@@ -197,6 +206,7 @@ export function renderRequest(input: RenderedRequest['input'], notes: [number, s
   if (gameplay) field('gameplay', context.gameplay, gameplay.roster)
   boundaries.push(content.length)
   content += '\n【当前处境】'
+  if (split) field('history', history.slice(baselineRows), undefined, true)
   for (const key of current) field(key)
   for (const key of Object.keys(context)) if (key !== 'stimulus') field(key)
   for (const [key, v] of Object.entries(stage)) field(key, v, typeof v === 'boolean' ? (v ? '是' : '否') : undefined)

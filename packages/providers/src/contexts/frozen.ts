@@ -33,6 +33,7 @@ type Epoch = {
   contract: string
   through: number
   baseline: number
+  layout?: { reference: string; beforeReference: number; longerHistory: boolean }
   sources: readonly ContextSourceRef[]
   history: Map<number, WorldJsonObject>
   excerpts: { seq: number; text: string; row: WorldJsonObject }[]
@@ -147,7 +148,7 @@ export class FrozenContext {
     }
     if (!this.options.automatic) fresh.history = new Map([...current].filter(([, row]) => notice(row) === undefined))
     const additions = [...current].filter(([seq]) => seq > (last?.through ?? through))
-    const make = (epoch: Epoch, reason: Frame['rotation']): Frame => {
+    const make = (epoch: Epoch, reason: Frame['rotation'], beforeReference = epoch.history.size): Frame => {
       const entries = [...epoch.history]
       const context = {
         ...input.context,
@@ -159,7 +160,15 @@ export class FrozenContext {
         const at = entries.findIndex(([seq]) => seq === seqs[i])
         return at < 0 ? [] : [[at, note]]
       })
-      const block = renderRequest({ ...input, context }, notes)
+      const block = renderRequest({ ...input, context }, notes, false, beforeReference)
+      const boundaries = block.rendered.boundaries!
+      const reference = block.content.slice(boundaries[2], boundaries[3])
+      const delta = block.rendered.sections.find(section => section.name === 'historyDelta')
+      const layout = {
+        reference: digest(reference),
+        beforeReference,
+        longerHistory: !!delta && delta.end - delta.start > reference.length,
+      }
       const logical = Object.freeze(
         messages.map((m, i) => Object.freeze(i === index ? { role: 'user', content: block.content } : { ...m })),
       )
@@ -178,7 +187,7 @@ export class FrozenContext {
         )
       return {
         weight: weight(block.content),
-        epoch: { ...epoch, ...(dialogue ? { dialogue } : {}) },
+        epoch: { ...epoch, layout, ...(dialogue ? { dialogue } : {}) },
         messages: logical,
         rendered: block.rendered,
         rotation: reason,
@@ -196,6 +205,11 @@ export class FrozenContext {
             sources: [...last.sources, ...view.sources.filter(ref => ref.sourceSeq > last.through)],
           },
           'append',
+          // Only advance the split if the reference changed and prior additions
+          // are the larger reusable block. Never retain former reference text.
+          last.layout?.longerHistory && last.layout.reference !== compact.epoch.layout?.reference
+            ? last.history.size
+            : last.layout?.beforeReference,
         )
       : compact
     const replay = normal.epoch.dialogue?.tail.length ? normal.epoch.dialogue : undefined
