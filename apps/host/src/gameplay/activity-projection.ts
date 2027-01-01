@@ -1,3 +1,4 @@
+import { turnProposal } from '@perspectra/core'
 import {
   checkExpressionPolicy,
   parseExpressionSegments,
@@ -97,17 +98,15 @@ export function validateActivityDecision(
   policy: ActivityPolicy,
   publicationCharacters: number,
 ): void {
-  if (decision.decision === 'publish') {
-    if (
-      Object.keys(decision).some(k => !['decision', 'segments', 'scope', 'addresseeIds', 'endTurn'].includes(k)) ||
-      (decision.endTurn !== undefined && typeof decision.endTurn !== 'boolean')
-    )
-      throw new TypeError('非法混合输出整包拒绝')
-    checkExpressionPolicy(parseExpressionSegments(decision.segments, publicationCharacters), policy)
-  } else if (decision.decision === 'perform') {
-    if (Object.keys(decision).sort().join(',') !== 'actionType,decision,parameters')
-      throw new TypeError('非法混合输出整包拒绝')
+  let proposal
+  try {
+    proposal = turnProposal(decision, false, true)
+  } catch (cause) {
+    if (!(cause instanceof TypeError)) throw cause
+    throw new TypeError('非法混合输出整包拒绝', { cause })
   }
+  const [op] = proposal.ops
+  if (op?.kind === 'express') checkExpressionPolicy(parseExpressionSegments(op.segments, publicationCharacters), policy)
 }
 
 /** The shape of a mechanism's operation result. An author refusal is an answer; a malformed result is a fault. */

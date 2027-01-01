@@ -1,9 +1,9 @@
 import { expect, it } from 'vitest'
 import { characterTurnCall } from '@perspectra/providers/chat'
-import { gatewayTurnCall } from './gateway-turn-call.ts'
+import { prepareToolCall } from '../chat/character-turn-call.ts'
 
 const mindPolicies = { activeHabits: [{ habitId: 'walk', version: 2, summary: '雨后散步' }] }
-for (const prepare of [characterTurnCall, gatewayTurnCall]) {
+for (const prepare of [characterTurnCall, prepareToolCall]) {
   it(prepare.name + ' only offers retirement on unrestricted steps with active habits', () => {
     const base = { continuation: false, context: { character: { characterId: 'npc' } } }
     const normal = prepare(base)

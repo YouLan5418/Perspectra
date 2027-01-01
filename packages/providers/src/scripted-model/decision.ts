@@ -1,7 +1,8 @@
 import type { AssistantMessage, ToolCall } from '@earendil-works/pi-ai'
 import { isJsonObject, type WorldJsonObject, type WorldJsonValue } from '@perspectra/sdk/contracts'
 import type { ChatCall } from '../chat/wire.ts'
-import { defaultSubmissionTool, nativeProposal, turnTranscript, type ToolProtocolMode } from '../chat/turn-proposal.ts'
+import { defaultSubmissionTool, turnTranscript, type ToolProtocolMode } from '../chat/turn-proposal.ts'
+import { decodeNativeCalls } from '../chat/tool-encoding.ts'
 import { ChatTransportError, context, payloadOf, singleToolSchema } from '../chat/provider.ts'
 
 /** Only an isolated in-process Lens channel can supply this peer. An installed
@@ -124,6 +125,7 @@ export async function scriptedSend(
         id: id(i),
       }))
   let answer: AssistantMessage
+  let invalid = false
   if (response.raw) {
     const content: AssistantMessage['content'] = []
     if (response.raw.content !== undefined) content.push({ type: 'text', text: response.raw.content })
@@ -135,24 +137,31 @@ export async function scriptedSend(
     const args =
       protocol === 'batch_single'
         ? calls.length
-          ? nativeProposal(
+          ? decodeNativeCalls(
               calls.map(c => ({ id: c.id, name: c.name, arguments: c.arguments as WorldJsonValue })),
-              prepared.tools ?? [],
-              prepared.turnToolPlan,
+              prepared.catalog,
             )
           : { abstain: true, ops: [] }
-        : !first
-          ? { decision: 'abstain' }
-          : first.name === defaultSubmissionTool
-            ? first.arguments
-            : { decision: 'perform', actionType: first.name, parameters: first.arguments }
+        : calls.length > 1
+          ? null
+          : !first
+            ? { decision: 'abstain' }
+            : first.name === defaultSubmissionTool
+              ? first.arguments
+              : { decision: 'perform', actionType: first.name, parameters: first.arguments }
+    invalid = args === null
     answer = asMessage([
-      { type: 'toolCall', name: defaultSubmissionTool, id: 'lens_batch_' + transcript.history.length, arguments: args },
+      {
+        type: 'toolCall',
+        name: defaultSubmissionTool,
+        id: 'lens_batch_' + transcript.history.length,
+        arguments: args ?? {},
+      },
     ])
   }
   let result: WorldJsonValue
   try {
-    result = payloadOf(answer, defaultSubmissionTool, prepared, false)
+    result = invalid ? null : payloadOf(answer, defaultSubmissionTool, prepared, false)
   } catch (error) {
     // The isolated peer already answered. An empty answer or malformed legacy
     // envelope is an invalid payload, not a transport/plugin failure.

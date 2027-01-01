@@ -3,7 +3,7 @@ import { characterExecutionResult } from '../../apps/host/src/runtime/execution-
 import { officialCharacterLoop } from '@perspectra/providers/character-loop'
 import { coreAdapter } from '../support/core-adapter.ts'
 import Ajv from 'ajv'
-import { gatewayTurnCall } from '../../packages/providers/src/llm/gateway-turn-call.ts'
+import { prepareToolCall } from '../../packages/providers/src/chat/character-turn-call.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { AuthorizedSourceStore } from '@perspectra/core/memory'
 import { withTestBoundaries, type TestBoundaries } from '@perspectra/core'
@@ -169,7 +169,6 @@ it('does not continue when formatting the first publication consumes its remaini
         characterTurnCall(request),
         async () => (++requests === 1 ? { ...repairedSpeech, scope: 'private' } : repairedSpeech),
         signal,
-        characterTurnCall(request).schema,
         reserve,
       ),
     [],
@@ -192,7 +191,6 @@ it('preserves publication and action when the third output is malformed and ther
           return { decision: 'publish', segments: ['speech:非法片段形状'] }
         },
         signal,
-        characterTurnCall(request).schema,
         reserve,
       ),
     [],
@@ -394,7 +392,6 @@ it('explains an out-of-scene recipient on the next call without publishing the r
           return repairedSpeech
         },
         signal,
-        characterTurnCall(request).schema,
         reserve,
       ),
     playerElsewhere,
@@ -419,7 +416,7 @@ it('commits a private pre-action expression, one action and a result-based expre
     async ({ request }) => {
       if (++calls === 1) {
         expect(request.canExpressBeforeAction).toBe(true)
-        for (const call of [characterTurnCall(request), gatewayTurnCall(request)]) {
+        for (const call of [characterTurnCall(request), prepareToolCall(request)]) {
           expect(new Ajv({ strict: false }).compile(call.schema)({ ...take, before })).toBe(true)
           expect(
             new Ajv({ strict: false }).compile(call.schema)({ ...take, before: { ...before, scope: 'scene_public' } }),
@@ -510,7 +507,7 @@ it('rejects a pre-generated post-action expression before any commit', async () 
   }
   const f = fixture(
     async ({ request }) => {
-      for (const call of [characterTurnCall(request), gatewayTurnCall(request)])
+      for (const call of [characterTurnCall(request), prepareToolCall(request)])
         expect(new Ajv({ strict: false }).compile(call.schema)(decision)).toBe(false)
       return decision
     },
@@ -571,7 +568,7 @@ it('stops after the committed pre-action expression when interrupted before exec
   expect(events.filter(e => e.eventType === 'entity.transferred')).toHaveLength(0)
 })
 
-it.each([characterTurnCall, gatewayTurnCall])(
+it.each([characterTurnCall, prepareToolCall])(
   'rejects audience contradictions and missing interaction arguments before execution',
   async call => {
     const f = fixture(async ({ request }) => {
@@ -605,7 +602,6 @@ it('repairs ordinary output once, counts the call and never publishes the invali
       characterTurnCall(request),
       async () => (++requests === 1 ? { ...repairedSpeech, scope: 'direct' } : repairedSpeech),
       signal,
-      characterTurnCall(request).schema,
       reserve,
     ),
   )
@@ -624,7 +620,6 @@ it('does not call a format repair beyond the activation budget', async () => {
         return { ...repairedSpeech, scope: 'direct' }
       },
       signal,
-      characterTurnCall(request).schema,
       reserve,
     ),
   )
@@ -651,7 +646,6 @@ it('reserves a result continuation after repairing an action, or leaves it uncom
             : take
         },
         signal,
-        characterTurnCall(request).schema,
         reserve,
       ),
     )
@@ -674,7 +668,6 @@ it('keeps a committed action when both continuation outputs have invalid audienc
         return request.continuation ? { ...repairedSpeech, scope: 'direct' } : take
       },
       signal,
-      characterTurnCall(request).schema,
       reserve,
     ),
   )
@@ -814,12 +807,32 @@ it('prepares and commits a dynamic decision with one history read and one author
   expect(bundles).not.toHaveBeenCalled()
 })
 
-it.each([false, true])(
-  'rechecks the authorized view after acquiring the writer lease and releases it when stale (dynamic=%s)',
-  async allowUnrelatedCommits => {
+it.each([
+  [false, false],
+  [true, false],
+  [false, true],
+] as const)(
+  'rechecks the authorized view after acquiring the writer lease (dynamic=%s, revision change=%s)',
+  async (allowUnrelatedCommits, revision) => {
+    const update = (revision: number) => ({
+      eventType: 'activity.updated',
+      eventVersion: 1,
+      data: {
+        activityKey: 'test',
+        operation: 'update',
+        actorId: npc,
+        state: { id: 'instance', revision, game: { active: true } },
+      },
+    })
+    let encoded = false
     const f = fixture(
-      async () => ({ decision: 'publish', segments: [{ type: 'speech', text: '基于旧观察的答复' }] }),
-      [],
+      async ({ request, signal }) => {
+        if (!revision) return { decision: 'publish', segments: [{ type: 'speech', text: '基于旧观察的答复' }] }
+        const checked = await decideWithFormatRetry(characterTurnCall(request), async () => take, signal)
+        encoded = true
+        return checked
+      },
+      revision ? [update(1)] : [],
       { allowUnrelatedCommits },
     )
     const acquire = f.leases.acquire.bind(f.leases)
@@ -838,23 +851,25 @@ it.each([false, true])(
           expectedTick: head.tick,
           nextTick: head.tick + 1,
           events: [
-            {
-              eventType: 'observation.upsert',
-              eventVersion: 1,
-              data: {
-                id: 'observation:lease-race',
-                value: {
-                  observerId: npc,
-                  actionId: 'external:action',
-                  content: {
-                    actorId: 'character:player',
-                    actionType: 'speak',
-                    status: 'accepted',
-                    speech: { characterId: 'character:player', text: '新的可见信息' },
+            revision
+              ? update(2)
+              : {
+                  eventType: 'observation.upsert',
+                  eventVersion: 1,
+                  data: {
+                    id: 'observation:lease-race',
+                    value: {
+                      observerId: npc,
+                      actionId: 'external:action',
+                      content: {
+                        actorId: 'character:player',
+                        actionType: 'speak',
+                        status: 'accepted',
+                        speech: { characterId: 'character:player', text: '新的可见信息' },
+                      },
+                    },
                   },
                 },
-              },
-            },
             {
               eventType: 'world.tick-advanced',
               eventVersion: 1,
@@ -873,6 +888,15 @@ it.each([false, true])(
     const result = await f.turn.run(npc)
     await injectedCommit
     expect(injected).toBe(true)
+    expect(encoded).toBe(revision)
+    if (revision) {
+      const events = f.store.readEvents(f.address)
+      expect(events.filter(e => e.eventType === 'activity.updated').map(e => e.data)).toMatchObject([
+        { state: { revision: 1 } },
+        { state: { revision: 2 } },
+      ])
+      expect(events.filter(e => e.eventType === 'entity.transferred' || e.eventType === 'action.resolved')).toEqual([])
+    }
     expect(result.status).toBe('stale')
     expect(f.store.readEvents(f.address).filter(event => event.eventType === 'character.speak')).toHaveLength(0)
     const next = acquire(f.address, 'writer-after-stale-result')
@@ -1114,7 +1138,7 @@ it('preserves speech/narration alternation in one atomic publication, authorized
   const f = fixture(async ({ request }) => {
     calls++
     const decision = { decision: 'publish', segments, addresseeIds: [player] }
-    for (const call of [characterTurnCall(request), gatewayTurnCall(request)]) {
+    for (const call of [characterTurnCall(request), prepareToolCall(request)]) {
       const validate = new Ajv({ strict: false }).compile(call.schema)
       expect(validate(decision)).toBe(true)
     }
@@ -1305,7 +1329,7 @@ it.each(['scene_public', 'direct', 'private', 'self'])(
     }
     const f = fixture(async ({ request }) => {
       if (!request.continuation) return take
-      for (const call of [characterTurnCall(request), gatewayTurnCall(request)]) {
+      for (const call of [characterTurnCall(request), prepareToolCall(request)]) {
         expect(new Ajv({ strict: false }).compile(call.schema)(decision)).toBe(true)
         expect(JSON.stringify(call.schema)).toContain('private')
       }
@@ -1345,7 +1369,11 @@ it('keeps local interaction versions numeric, and leaves a wrong version to the 
   let calls = 0
   const f = fixture(async ({ request }) => {
     if (++calls > 1) return { decision: 'abstain' }
-    const validate = new Ajv({ strict: false }).compile(gatewayTurnCall(request).schema)
+    const tool = prepareToolCall({ ...request, toolProtocolMode: 'native_multi' }).tools!.find(
+      t => t.name === 'interact',
+    )!
+    const check = new Ajv({ strict: false }).compile(tool.schema)
+    const validate = (value: { parameters: unknown }) => check(value.parameters)
     expect(validate(take)).toBe(true)
     expect(
       validate({
@@ -1594,10 +1622,9 @@ it('distinguishes an exhausted batch after format repair from an explicit choice
   const f = fixture(
     async ({ request, signal, reserveFormatRetry: reserve }) =>
       decideWithFormatRetry(
-        gatewayTurnCall({ ...request, toolProtocolMode: 'batch_single' }),
+        prepareToolCall({ ...request, toolProtocolMode: 'batch_single' }),
         async () => (++attempts === 1 ? { ops: [{ kind: 'express', segments: [] }] } : { ops: [takeOp] }),
         signal,
-        characterTurnCall(request).schema,
         reserve,
       ),
     [],
@@ -1731,7 +1758,7 @@ it.each([true, false])(
     const chat = createChatProvider({ protocol: 'openai', endpoint: new URL(server.endpoint), model: 'fixture' })
     const f = fixture(
       async ({ request, signal }) =>
-        chat.decide(gatewayTurnCall({ ...request, toolProtocolMode: 'native_multi' }), signal),
+        chat.decide(prepareToolCall({ ...request, toolProtocolMode: 'native_multi' }), signal),
       [source],
       {
         onReceipts: completeTurnTools,
@@ -1782,3 +1809,61 @@ it.each([true, false])(
     }
   },
 )
+
+it.each([false, true])('catalog routes abstain as a read through a real turn (named=%s)', async named => {
+  const read = vi.fn(async () => ({ value: [], sourceRefs: [] }))
+  const requests: CharacterTurnRequest[] = []
+  const server = await startFakeProvider('openai', () =>
+    requests.length === 1 ? { calls: [{ name: 'abstain', args: {} }] } : { text: 'abstain' },
+  )
+  const chat = createChatProvider({ protocol: 'openai', endpoint: new URL(server.endpoint), model: 'fixture' })
+  const f = fixture(
+    async ({ request, signal }) => {
+      requests.push(request)
+      const context = { ...request.context }
+      if (named)
+        context.affordances = [
+          {
+            actionType: 'interact',
+            interactions: [{ ...take.parameters, toolProjection: { presentation: 'native', name: 'take_cup' } }],
+          },
+        ]
+      const call = prepareToolCall({ ...request, context, toolProtocolMode: 'native_multi' })
+      expect(call.tools?.map(t => t.name)).toContain('abstain')
+      expect(call.tools?.some(t => t.name === 'take_cup')).toBe(named)
+      return decideWithFormatRetry(
+        call,
+        c => chat.decide(c, signal),
+        signal,
+        () => false,
+      )
+    },
+    [],
+    {
+      batchEnabled: () => true,
+      onReceipts: completeTurnTools,
+      queries: new Map([
+        [
+          'abstain',
+          { description: '只读查询', schema: { type: 'object', additionalProperties: false, properties: {} }, read },
+        ],
+      ]),
+    },
+  )
+  try {
+    const before = f.store.head(f.address)
+    const result = await f.turn.run(npc, { maxModelCalls: 3 })
+    expect(result).toMatchObject({
+      status: 'abstained',
+      calls: 2,
+      controlledCommitted: false,
+      publicationCommitted: false,
+    })
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(requests.map(r => r.context.remainingReadSteps)).toEqual([2, 1])
+    expect(requests[1]!.context.operationReceipts).toMatchObject([{ callId: 'call_0', status: 'accepted', value: [] }])
+    expect(f.store.head(f.address)).toEqual(before)
+  } finally {
+    await server.close()
+  }
+})

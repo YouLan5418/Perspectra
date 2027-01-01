@@ -10,7 +10,7 @@ import {
 import { parseHostLaunchArguments } from '../../apps/host/src/runtime/launch-arguments.ts'
 import { characterTurnCall } from '@perspectra/providers/chat'
 import { parseExpressionSegments } from '@perspectra/sdk/contracts'
-import { gatewayTurnCall } from '../../packages/providers/src/llm/gateway-turn-call.ts'
+import { prepareToolCall } from '../../packages/providers/src/chat/character-turn-call.ts'
 it('validates local settings and rejects contradictory memory limits', () => {
   expect(playSettings({})).toEqual(DEFAULT_PLAY_SETTINGS)
   expect(playSettings({ maximumWaves: 5 }).maximumWaves).toBe(5)
@@ -67,7 +67,7 @@ it('uses the same publication limit in native/local schemas, instructions and ag
     continuation: false,
     context: { publicationCharacters: 3000, character: { characterId: 'npc' }, affordances: [] },
   }
-  for (const call of [characterTurnCall(request), gatewayTurnCall(request)]) {
+  for (const call of [characterTurnCall(request), prepareToolCall(request)]) {
     expect(JSON.stringify(call.schema)).toContain('"maxLength":3000')
     expect(call.messages[0]!.content).toContain('最多 3000 字符')
   }

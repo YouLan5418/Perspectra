@@ -99,8 +99,10 @@ it('replays a real single-decision activity without changing the same actor’s 
     const { draft } = await send('record', { handle: state.handle, route: 'main' })
     const actor = 'character:gpt'
     const expected = draft.steps.flatMap(s => s.decisions?.map(d => [d.at.actorId, d.reply.protocol]) ?? [])
-    expect(expected).toContainEqual([actor, 'native_multi'])
-    expect(expected).toContainEqual([actor, 'legacy_single'])
+    expect(expected.filter(([id]) => id === actor)).toEqual([
+      [actor, 'native_multi'],
+      [actor, 'native_multi'],
+    ])
     draft.steps[0]!.expect = {
       evidence: [{ kind: 'request', at: { ...at, actorId: actor }, text: '大家早上好', present: true }],
     }

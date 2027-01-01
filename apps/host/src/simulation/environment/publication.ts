@@ -26,7 +26,6 @@ export interface FrozenPublication {
   readonly path: string
   readonly engine: RunEngine
   readonly pack: EnvironmentPack
-  readonly hasActivities: boolean
   readonly catalog: Omit<Catalog, 'selection'>
   verifyLivePlugins(): void
   /** Use the same approval and installation order in asynchronous create/fork handlers. */
@@ -257,7 +256,6 @@ async function freeze(projectRoot: string, options: Options): Promise<FrozenPubl
       path,
       engine,
       pack,
-      hasActivities: catalog.menus.size > 0,
       catalog,
       verifyLivePlugins,
       withPlugins<T>(run: () => T) {

@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { parseExpressionSegments } from '@perspectra/sdk/contracts'
 import { characterTurnCall } from '@perspectra/providers/chat'
-import { gatewayTurnCall } from '../../packages/providers/src/llm/gateway-turn-call.ts'
+import { prepareToolCall } from '../../packages/providers/src/chat/character-turn-call.ts'
 
 const context = (extra: object = {}) => ({
   character: { characterId: 'character:claude' },
@@ -22,7 +22,7 @@ it('keeps an expression on a segment as presentation and refuses names that are 
 })
 
 it('offers expressions to a character only when its pack declares some', () => {
-  for (const call of [characterTurnCall, gatewayTurnCall]) {
+  for (const call of [characterTurnCall, prepareToolCall]) {
     const plain = call({ context: context(), continuation: false })
     expect(JSON.stringify(plain.schema)).not.toContain('expression"')
     expect(plain.messages[0]!.content).not.toContain('expression')

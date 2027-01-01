@@ -96,7 +96,17 @@ function operation(value: WorldJsonValue, batch = true): TurnOperation {
   return value as TurnOperation
 }
 
-export function turnProposal(raw: WorldJsonObject, beforeAllowed: boolean): TurnProposal {
+export function turnProposal(raw: WorldJsonObject, beforeAllowed: boolean, singleDecision = false): TurnProposal {
+  const proposal = parseProposal(raw, beforeAllowed && !singleDecision)
+  if (singleDecision && !proposal.abstain) {
+    const [op] = proposal.ops
+    if (proposal.ops.length !== 1 || !op || (op.kind !== 'express' && op.kind !== 'world_action'))
+      throw new TypeError('activity requires a single decision')
+  }
+  return proposal
+}
+
+function parseProposal(raw: WorldJsonObject, beforeAllowed: boolean): TurnProposal {
   const { decision, ...fields } = raw
   switch (decision) {
     case 'abstain':

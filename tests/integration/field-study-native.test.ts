@@ -92,16 +92,19 @@ async function fixture(
         if (option) {
           const { targetRef, bindingId, definitionRef, arguments: args } = option
           selected++
+          const action = {
+            actionType: 'interact',
+            parameters: { targetRef, bindingId, definitionRef, arguments: args },
+          }
           return {
-            tool: {
-              decision: 'perform',
-              actionType: 'interact',
-              parameters: { targetRef, bindingId, definitionRef, arguments: args },
-            },
+            tool:
+              mode === 'batch_single'
+                ? { ops: [{ kind: 'world_action', ...action }] }
+                : { decision: 'perform', ...action },
           }
         }
       }
-      return { tool: mode === 'batch_single' && !context.activity ? { abstain: true } : { decision: 'abstain' } }
+      return { tool: mode === 'batch_single' ? { abstain: true } : { decision: 'abstain' } }
     }
     if (options.inspectMenu || selected || !names.includes('search_room')) return { text: 'abstain' }
     const context = wireContext(call)
@@ -302,7 +305,7 @@ it.each(['study', 'unassigned'] as const)(
     const wire = data.confirmedTools!
     expect(wire).toMatchObject({
       protocol: 'openai',
-      mode: mode === 'study' ? 'native_multi' : 'legacy_single',
+      mode: 'native_multi',
       singleDecision: true,
       recordId: expect.any(String),
     })
@@ -348,13 +351,14 @@ it('replaces a named activity projection with the actual follow-up request on th
   })
   const requests = runtime.requestInspection().requests.filter(r => r.characterId === cheng)
   const detail = runtime.creatorInspection({ characterId: cheng }).character!.operationProjection!
-  expect(calls.slice(offset).map(toolNames)).toEqual([['express', 'search_room'], ['submit_actions']])
+  expect(calls.slice(offset).map(toolNames)).toEqual([['express', 'search_room'], ['express']])
   expect(requests).toHaveLength(2)
   expect(requests[0]!.asOfWorldSeq).toBeLessThan(requests[1]!.asOfWorldSeq!)
   expect(detail.confirmedTools).toMatchObject({
     recordId: requests[1]!.recordId,
-    mode: 'legacy_single',
-    tools: [{ name: 'submit_actions' }],
+    mode: 'native_multi',
+    singleDecision: true,
+    tools: [{ name: 'express' }],
   })
   expect(detail.candidates).toMatchObject({ asOfWorldSeq: requests[1]!.asOfWorldSeq, operations: [] })
 }, 30000)
@@ -426,6 +430,9 @@ it.each(['ordinary', 'study', 'multiple', 'unassigned', 'legacy_single', 'batch_
     if (mode === 'unassigned') expect(JSON.stringify(requests.map(call => call.body))).not.toContain(search)
     if (mode === 'legacy_single' || mode === 'batch_single') {
       expect(toolNames(requests[0]!)).toEqual(['submit_actions'])
+      if (mode === 'batch_single')
+        expect(requests[0]!.body.tools).toHaveProperty('0.function.parameters.properties.ops.maxItems', 1)
+      else expect(requests[0]!.body.tools).not.toHaveProperty('0.function.parameters.properties.ops')
       expect(JSON.stringify(requests.map(call => call.body))).not.toMatch(
         /toolProjection|offerId|sourceBinding|activityBinding|turnToolPlan/,
       )

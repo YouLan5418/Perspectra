@@ -396,7 +396,7 @@ S = call("ack", {expected: S.handle, throughEntry: S.sealedThrough}).status
 | 从已保存快照打开新局（无论来源实例或原服务是否仍在） | `create({createSeq, start: {snapshot}, …})` | 无父实例锁争用与版本影响 |
 | 外部框架需要 `reset` | 新实例初始化成功后切换引用，再 `stop` 旧实例 | 创建失败时仍可保留原实例 |
 
-首版不开放角色正在思考时的内存复制。要比较**同一个角色决策窗口**的多种答法，应先在该轮输入前保存或分叉，再让各实例推进到目标窗口，核对实际请求与观察前缀后比较。不同实例的 `pointRef` 与临时 `choice` 编号（[action-menu.ts](../../packages/providers/src/chat/action-menu.ts#L62)）不可互换，跨恢复比较须使用稳定业务 `selector`。
+首版不开放角色正在思考时的内存复制。要比较**同一个角色决策窗口**的多种答法，应先在该轮输入前保存或分叉，再让各实例推进到目标窗口，核对实际请求与观察前缀后比较。不同实例的 `pointRef` 与临时 `choice` 编号（[tool-catalog.ts](../../packages/providers/src/chat/tool-catalog.ts)）不可互换，跨恢复比较须使用稳定业务 `selector`。
 
 ### 6.2 快照包含什么与恢复核验
 

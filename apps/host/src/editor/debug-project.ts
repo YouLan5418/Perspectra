@@ -58,7 +58,7 @@ export async function bindPublishedCase(path: string, doc: CaseV1) {
   const { actual, catalog } = await publishedIdentity(path, engine)
   verifyPack(doc.pack, actual)
   resolveReferences(doc, catalog)
-  return { engine, hasActivities: catalog.menus.size > 0 }
+  return engine
 }
 async function publish<T>(
   root: string,
@@ -92,8 +92,7 @@ function resolveReferences(
   saved?: SavedConnections,
 ) {
   requireRecordedTime(doc.determinism)
-  for (const id of ['main', ...(doc.branches ?? []).map(b => b.id)])
-    connectionModes(routePlan(doc, id), menus.size > 0, saved)
+  for (const id of ['main', ...(doc.branches ?? []).map(b => b.id)]) connectionModes(routePlan(doc, id), saved)
   const characters = new Set<string>(content.characters.map(c => c.characterId))
   const places = new Set<string>(content.locations.map(l => l.locationId))
   function exists(ok: boolean, path: string, kind: string) {
@@ -223,7 +222,6 @@ export function openDebugProject(source: string): DebugProject {
       verifyPack(args.pack, pack)
       const { title, start, determinism, budget } = args
       return {
-        hasActivities: catalog.menus.size > 0,
         doc: {
           title,
           start,
@@ -260,7 +258,6 @@ export function openDebugProject(source: string): DebugProject {
     if (args.route !== 'main') ledger.reserveBranch()
     return {
       doc,
-      hasActivities: catalog.menus.size > 0,
       base: args.base,
       caseId: args.ref.caseId,
       engine: engine!,

@@ -14,18 +14,18 @@ import {
   type ChatProviderOptions,
   type ProviderProtocol,
 } from '@perspectra/providers/chat'
-import { ActionMenu } from '../../packages/providers/src/chat/action-menu.ts'
+import { ChoiceSequence } from '../../packages/providers/src/chat/tool-catalog.ts'
 import { ToolProtocolError } from '../../packages/providers/src/chat/provider.ts'
-import { gatewayTurnCall } from '../../packages/providers/src/llm/gateway-turn-call.ts'
+import { prepareToolCall } from '../../packages/providers/src/chat/character-turn-call.ts'
 import { startFakeProvider, type FakeAnswer } from '../support/fake-provider.ts'
 
-function prepare(extra: WorldJsonObject = {}, menu?: ActionMenu) {
+function prepare(extra: WorldJsonObject = {}, menu?: ChoiceSequence) {
   const request = {
     context: { character: { characterId: 'npc' }, cognition: { asOfWorldSeq: 1 }, ...extra },
     continuation: false,
     toolProtocolMode: 'native_multi' as const,
   }
-  return presetCall(gatewayTurnCall(request, menu), {}, request, 'player')
+  return presetCall(prepareToolCall(request, menu), {}, request, 'player')
 }
 
 async function fixture(
@@ -127,7 +127,7 @@ it.each(['openai', 'anthropic', 'google'] as const)(
         observations: [{ sourceSeq: 1, value: { content: { text: history } } }],
         stimulus: [{ content: { text: '必需刺激' } }],
       },
-      new ActionMenu(),
+      new ChoiceSequence(),
     )
     expect(call.messages[1]!.content).toContain(history)
     await f.send(call)

@@ -18,7 +18,7 @@
 
 1. [AuthoringRegistry](../../../apps/host/src/authoring-registry.ts) 加载纯描述。工作台、CLI 和实例共用[定义规范化](../../../apps/host/src/gameplay/operation-descriptor.ts)，并在[导出预检](../../../apps/host/src/editor/operation-catalog.ts)核对授权与绑定。
 2. [WorldAdapters](../../../apps/host/src/runtime/world-adapters.ts) 持有每个世界自己的 [OperationRegistry](../../../apps/host/src/gameplay/operation-registry.ts)。Host 将已有 Core、状态、旧活动和通信声明路由给既有规则，按所选服务装配 `ContentGameplay`。`GameplayRuntime.register` 接受所属世界的 Cordis 上下文并注册清理函数。`seal` 后不能随意增加、覆盖或热切换定义。释放实例时移除其处理器与索引。
-3. [OfferResolver](../../../apps/host/src/gameplay/operation-offers.ts) 结合[角色授权](../../../apps/host/src/gameplay/operation-grants.ts)、当前可见状态、目标和活动策略计算候选。静态授权不能授予观察。玩家、角色循环、模型与外部表现采用本次候选，模型多一步[工具投影](../../../packages/providers/src/chat/turn-tool-plan.ts)。
+3. [OfferResolver](../../../apps/host/src/gameplay/operation-offers.ts) 结合[角色授权](../../../apps/host/src/gameplay/operation-grants.ts)、当前可见状态、目标和活动策略计算候选。静态授权不能授予观察。玩家、角色循环、模型与外部表现采用本次候选，模型多一步[工具投影](../../../packages/providers/src/chat/tool-catalog.ts)。
 4. [玩法运行时](../../../apps/host/src/gameplay/gameplay-runtime.ts)在当前提交前缀上重查资格、目标和固定参数，基础效果与[唯一活动追加结果](../../../apps/host/src/gameplay/activity-settlement.ts)进入同一 Core 候选。显式 `audience: 'self'` 只为本次操作者生成独立观察，不携带原始状态或基础操作返回值。未标记的旧稿只记录结算文字。拒绝或冲突不会留下局部成功。直接读[运行诊断](../../../apps/host/src/runtime/creator-operations.ts)只用已采集的快照，不能提交行动。
 
 每个装配版本共用一次操作索引。没有活动时按角色复用普通提供者清单，进入活动时从当前参与活动和策略允许的操作取候选来源，合并后维持注册顺序。外部消息仍保留原有前置检查。索引不缓存会变化的目标、设备、状态或策略答案。同一轮投影内可以共用一个角色视角，提交时仍从最新事件前缀重查。撤销提供者会使当前索引和旧诊断快照失效。

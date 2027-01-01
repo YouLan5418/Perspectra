@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
-import { createChatProvider, characterTurnCall, type ChatCall } from '@perspectra/providers/chat'
+import { createChatProvider, type ChatCall } from '@perspectra/providers/chat'
 import { runActivations } from '../support/run-activations.ts'
-import { gatewayTurnCall } from '../../packages/providers/src/llm/gateway-turn-call.ts'
+import { prepareToolCall } from '../../packages/providers/src/chat/character-turn-call.ts'
 import { crossSceneRuntime } from '../support/cross-scene-runtime.ts'
 import { CrossScenePhone, phoneCalls } from '../support/cross-scene-phone.ts'
 import { decideWithFormatRetry } from '../../apps/host/src/runtime/decision-format.ts'
@@ -28,10 +28,10 @@ const runtime = await crossSceneRuntime(root, async (request, signal) => {
     appendFileSync(join(root, 'decisions.jsonl'), JSON.stringify({ actor, phase, continuation: request.continuation, output: JSON.stringify(raw).slice(0, 16000) }) + '\n')
     return raw
   }
-  const prepared = gatewayTurnCall(projected)
+  const prepared = prepareToolCall(projected)
   // Match the ordinary activity host's existing one-shot schema correction, without coercing values.
   return request.context.activity === undefined ? decide(prepared)
-    : decideWithFormatRetry(prepared, decide, signal, characterTurnCall(projected).schema)
+    : decideWithFormatRetry(prepared, decide, signal)
 }, { phone: medium === 'phone', activities: true, packPath: 'examples/world-packs/cross-scene-activity' })
 const results: unknown[] = []
 const run = async (actor: string) => {

@@ -3,10 +3,12 @@ import { completeTurnTools, createChatProvider, RequestInspector } from '@perspe
 import { officialLlmProvider } from '@perspectra/providers/llm'
 import { fakeModels, startFakeProvider } from '../support/fake-provider.ts'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
-import { ActionMenu, expandActionChoices } from '../../packages/providers/src/chat/action-menu.ts'
-import { nativeProposal, type ToolProtocolMode } from '../../packages/providers/src/chat/turn-proposal.ts'
+import { ChoiceSequence } from '../../packages/providers/src/chat/tool-catalog.ts'
+import { validateAndBind } from '../../apps/host/src/runtime/decision-format.ts'
+import { decodeNativeCalls } from '../../packages/providers/src/chat/tool-encoding.ts'
+import { type ToolProtocolMode } from '../../packages/providers/src/chat/turn-proposal.ts'
 import type { ChatCall } from '../../packages/providers/src/chat/wire.ts'
-import { gatewayTurnCall } from '../../packages/providers/src/llm/gateway-turn-call.ts'
+import { prepareToolCall } from '../../packages/providers/src/chat/character-turn-call.ts'
 
 const search = 'field:search'
 const map = {
@@ -60,14 +62,13 @@ const invoke = (name: string, choice: number, id = 'original-id', args: WorldJso
   arguments: { choice, arguments: args },
 })
 function proposal(call: ChatCall, ...calls: ReturnType<typeof invoke>[]) {
-  const raw = nativeProposal(calls, call.tools ?? [], call.turnToolPlan)
-  const result = call.actionBindings ? expandActionChoices(raw, call.actionBindings) : raw
+  const result = validateAndBind(call, decodeNativeCalls(calls, call.catalog))
   return (result as WorldJsonObject).ops as WorldJsonObject[]
 }
 
 it('does not route a local control through the same short id as a named gameplay offer', () => {
   const id = 'activity:leave'
-  const call = gatewayTurnCall(
+  const call = prepareToolCall(
     request(
       [
         { ...offer(id, 'search_room'), bindingId: 'operation:175c7e33038ed5bca4418bab' },
@@ -77,8 +78,8 @@ it('does not route a local control through the same short id as a named gameplay
     ),
   )
   expect(names(call)).toContain('interact')
-  expect(call.turnToolPlan?.routes).toEqual([{ name: 'search_room', choices: [1] }])
-  expect(proposal(call, invoke('search_room', 2))[0]).toMatchObject({ kind: 'invalid_tool' })
+  expect(call.catalog?.bindings?.[1]?.tool).toBe('search_room')
+  expect(() => proposal(call, invoke('search_room', 2))).toThrow(TypeError)
   expect(proposal(call, invoke('interact', 2))[0]).toMatchObject({
     kind: 'world_action',
     parameters: { bindingId: 'activity:session' },
@@ -93,15 +94,13 @@ it('keeps one stable named operation with separate fixed choices and preserves o
   ]
   const original = request(rows)
   const copy = structuredClone(original)
-  const call = gatewayTurnCall(original)
+  const call = prepareToolCall(original)
   expect(original).toEqual(copy)
   expect(names(call).filter(name => name === 'study')).toHaveLength(1)
   expect(names(call)).toContain('interact')
-  expect(call.turnToolPlan).toMatchObject({
-    routes: [{ name: 'study', choices: [1, 2] }],
-    queryNames: ['read_map'],
-    singleDecision: false,
-  })
+  expect(call.catalog?.singleDecision).toBe(false)
+  expect(Object.values(call.catalog!.bindings!).map(b => b.tool)).toEqual(['study', 'study', 'interact'])
+  expect(call.catalog?.entries.filter(e => e.kind === 'query').map(e => e.name)).toEqual(['read_map'])
   const serialized = JSON.stringify([call.messages, call.tools])
   expect(serialized).not.toMatch(/private-binding|private-offer|toolProjection|turnToolPlan/)
   const prompt = JSON.parse(call.messages[1]!.content).context
@@ -124,36 +123,32 @@ it('keeps one stable named operation with separate fixed choices and preserves o
     kind: 'world_action',
     parameters: { definitionRef: { id: 'field:fold' } },
   })
-  expect(proposal(call, invoke('study', 1, 'wrong', { area: 'window', note: '修改' }))[0]).toMatchObject({
-    parameters: { choice: 1 },
-  })
-  expect(proposal(call, invoke('study', 1, 'missing', {}))[0]).toMatchObject({ parameters: { choice: 1 } })
+  expect(() => proposal(call, invoke('study', 1, 'wrong', { area: 'window', note: '修改' }))).toThrow('choice')
+  expect(() => proposal(call, invoke('study', 1, 'missing', {}))).toThrow('note')
   for (const invalid of [invoke('study', 3), invoke('interact', 2), invoke('study', 0), invoke('unknown', 1)])
-    expect(proposal(call, invalid)[0]).toMatchObject({ kind: 'invalid_tool', callId: 'original-id' })
-  expect(
-    nativeProposal([{ name: 'read_map', id: 'read', arguments: {} }], call.tools!, call.turnToolPlan),
-  ).toMatchObject({
+    expect(() => proposal(call, invalid)).toThrow(TypeError)
+  expect(decodeNativeCalls([{ name: 'read_map', id: 'read', arguments: {} }], call.catalog)).toMatchObject({
     ops: [{ kind: 'query', tool: 'read_map', callId: 'read' }],
   })
 })
 
 it('orders named schemas independently of the current menu and rejects a withdrawn number in a new call', () => {
-  const menu = new ActionMenu()
+  const menu = new ChoiceSequence()
   const desk = offer(search, 'study'),
     window = offer(search, 'study', 'window'),
     annotate = offer('field:annotate', 'annotate')
-  const first = gatewayTurnCall(request([desk, window, annotate]), menu)
-  const next = gatewayTurnCall(request([annotate, window]), menu)
+  const first = prepareToolCall(request([desk, window, annotate]), menu)
+  const next = prepareToolCall(request([annotate, window]), menu)
   expect(names(first).filter(name => ['study', 'annotate'].includes(name))).toEqual(['annotate', 'study'])
   expect(next.tools).toEqual(first.tools)
   expect(JSON.stringify(next.tools)).not.toMatch(/desk|window|private-/)
   expect(names(next)).not.toContain('interact')
   expect(proposal(first, invoke('study', 1))[0]).toMatchObject({ parameters: { arguments: { area: 'desk' } } })
   for (const invalid of [invoke('study', 1), invoke('annotate', 2), invoke('study', 3)])
-    expect(proposal(next, invalid)[0]).toMatchObject({ kind: 'invalid_tool' })
+    expect(() => proposal(next, invalid)).toThrow(TypeError)
   expect(proposal(next, invoke('study', 2))[0]).toMatchObject({ parameters: { arguments: { area: 'window' } } })
-  const limited = gatewayTurnCall({ ...request([window]), canPerform: false }, menu)
-  expect(limited.turnToolPlan).toBeUndefined()
+  const limited = prepareToolCall({ ...request([window]), canPerform: false }, menu)
+  expect(limited.catalog?.bindings).toEqual({})
   expect(names(limited)).not.toContain('study')
 })
 
@@ -172,8 +167,10 @@ it('reserves query and built-in tool names, and falls back all ambiguous or malf
     offer('field:note', undefined),
     offer('auto', 'collect', 'desk', 'auto'),
   ]
-  const call = gatewayTurnCall(request(rows))
-  expect(call.turnToolPlan?.routes.map(r => r.name)).toEqual(['collect', 'field_note'])
+  const call = prepareToolCall(request(rows))
+  expect(
+    call.catalog?.entries.filter(e => e.kind === 'world_action' && e.name !== e.actionType).map(e => e.name),
+  ).toEqual(['collect', 'field_note'])
   expect(new Set(names(call)).size).toBe(names(call).length)
   expect(names(call)).toContain('interact')
   expect(names(call)).not.toContain('same')
@@ -182,13 +179,12 @@ it('reserves query and built-in tool names, and falls back all ambiguous or malf
 
 it('keeps old calls, fallbacks and prior windows free of private routes', () => {
   const { toolProjection: _hint, ...old } = offer(search, 'study')
-  const legacy = gatewayTurnCall(request([old]))
-  expect(legacy.turnToolPlan).toBeUndefined()
-  expect(legacy.actionBindings).toBeUndefined()
+  const legacy = prepareToolCall(request([old]))
+  expect(legacy.catalog?.bindings).toBeUndefined()
   expect(names(legacy)).toContain('interact')
   for (const mode of ['batch_single', 'legacy_single'] as const) {
-    const call = gatewayTurnCall(request([offer(search, 'study')], {}, mode), new ActionMenu())
-    expect(call.turnToolPlan).toBeUndefined()
+    const call = prepareToolCall(request([offer(search, 'study')], {}, mode), new ChoiceSequence())
+    expect(call.catalog?.bindings?.[1]?.tool).toBe('interact')
     expect(names(call)).not.toContain('study')
     expect(call.messages.map(m => m.content).join('')).not.toContain('toolProjection')
   }
@@ -197,20 +193,16 @@ it('keeps old calls, fallbacks and prior windows free of private routes', () => 
 it('uses a single native activity decision, with no extra writes, habits or queries', () => {
   const activity = { id: 'club', revision: 3 }
   const row = { ...offer(search, 'study'), activityBinding: { key: 'club', id: 'record', mode: 'bind' } }
-  const call = gatewayTurnCall(request([row], { activity }))
-  expect(call.turnToolPlan?.singleDecision).toBe(true)
+  const call = prepareToolCall(request([row], { activity }))
+  expect(call.catalog?.singleDecision).toBe(true)
   expect(names(call)).toContain('study')
   expect(names(call)).not.toContain('read_map')
   expect(names(call)).not.toContain('retire_habit')
   expect(proposal(call, invoke('study', 1))[0]).toMatchObject({ kind: 'world_action', callId: 'original-id' })
-  const multiple = proposal(call, invoke('study', 1, 'first'), invoke('study', 1, 'second'))
-  expect(multiple).toEqual([
-    { kind: 'invalid_tool', callId: 'first' },
-    { kind: 'invalid_tool', callId: 'second' },
-  ])
-  expect(
-    gatewayTurnCall(request([offer(search, 'study')], { activity }, 'batch_single')).toolProtocolMode,
-  ).toBeUndefined()
+  expect(() => proposal(call, invoke('study', 1, 'first'), invoke('study', 1, 'second'))).toThrow('只能执行一项')
+  const batch = prepareToolCall(request([row], { activity }, 'batch_single'))
+  expect(batch.toolProtocolMode).toBe('batch_single')
+  expect(batch.catalog?.singleDecision).toBe(true)
 })
 
 it.each([
@@ -258,7 +250,10 @@ it.each([
       : {},
     mode,
   )
-  const invoke = async () => llm.send(actor, await llm.prepare!(actor, input, signal), input, signal)
+  const invoke = async () => {
+    const call = (await llm.prepare!(actor, input, signal)) as ChatCall
+    return validateAndBind(call, (await llm.send(actor, call, input, signal)) as WorldJsonObject)
+  }
   const result = await invoke()
   expect(raw[0]).not.toMatch(
     /private-source|private-activity|private-offer|toolProjection|activityBinding|sourceBinding|offerId|turnToolPlan/,
@@ -302,11 +297,12 @@ it.each([
   // Withdraw the entire projected tool set, including its menu. Returning should allocate a fresh number.
   await llm.prepare!(actor, request([]), signal)
   const restored = (await llm.prepare!(actor, input, signal)) as ChatCall
-  expect(restored.turnToolPlan?.routes).toEqual([{ name: 'study', choices: [2] }])
+  expect(Object.entries(restored.catalog!.bindings!).map(([n, b]) => [n, b.tool])).toEqual([['2', 'study']])
   expect(names(restored)).not.toContain('retire_habit')
-  expect(
-    proposal(restored, { id: 'expired', name: 'study', arguments: { choice: 1, arguments: { note: '记录' } } })[0],
-  ).toEqual({ kind: 'invalid_tool', callId: 'expired' })
+  expect(() => proposal(restored, invokeExpired())).toThrow(TypeError)
+  function invokeExpired() {
+    return { id: 'expired', name: 'study', arguments: { choice: 1, arguments: { note: '记录' } } }
+  }
 })
 
 it('keeps authored argument keys intact when removing internal fields on an unnumbered fallback', () => {
@@ -315,7 +311,7 @@ it('keeps authored argument keys intact when removing internal fields on an unnu
     sourceBinding: 'private-source',
     arguments: { offerId: 'authored', sourceBinding: 'authored' },
   }
-  const call = gatewayTurnCall(request([row], { activity: { id: 'game' } }, 'batch_single'))
+  const call = prepareToolCall(request([row], { activity: { id: 'game' } }, 'batch_single'))
   const options = JSON.parse(call.messages[1]!.content).context.affordances[1].interactions
   expect(options[0]).not.toHaveProperty('sourceBinding')
   expect(options[0].arguments).toEqual(row.arguments)
@@ -330,7 +326,7 @@ it.each(['openai', 'google', 'anthropic', 'openai-responses'] as const)(
     onTestFinished(server.close)
     const target = fakeModels(server.endpoint, protocol).default.decision
     const provider = createChatProvider({ ...target, endpoint: new URL(target.endpoint), inspector })
-    const requestCall = gatewayTurnCall(
+    const requestCall = prepareToolCall(
       request([
         offer(search, 'study'),
         offer(search, 'study', 'window'),
@@ -360,3 +356,20 @@ it.each(['openai', 'google', 'anthropic', 'openai-responses'] as const)(
     expect(JSON.stringify(record)).not.toMatch(/private|window|desk|arguments|choice|schema|corner|note|查看/)
   },
 )
+
+it('does not bind a withdrawn number after its alias falls back to interact and returns', () => {
+  const menu = new ChoiceSequence()
+  const row = offer(search, 'study')
+  const conflict = offer('field:note', 'express', 'window')
+  const prepare = (rows: WorldJsonObject[]) => prepareToolCall(request(rows), menu)
+  const first = prepare([row, conflict])
+  const removed = prepare([conflict])
+  const restored = prepare([conflict, row])
+  expect(proposal(first, invoke('study', 1))[0]).toMatchObject({ parameters: { bindingId: 'private-binding-desk' } })
+  expect(proposal(removed, invoke('interact', 2))[0]).toMatchObject({
+    parameters: { bindingId: 'private-binding-window' },
+  })
+  expect(proposal(restored, invoke('study', 3))[0]).toMatchObject({ parameters: { bindingId: 'private-binding-desk' } })
+  expect(() => proposal(restored, invoke('study', 1))).toThrow(TypeError)
+  expect(JSON.stringify([restored.messages, restored.tools])).not.toMatch(/private-binding|private-offer/)
+})

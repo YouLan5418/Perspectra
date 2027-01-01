@@ -7,6 +7,7 @@ import {
   type ToolProtocolMode,
 } from '@perspectra/providers/chat'
 import { officialLlmProvider } from '@perspectra/providers/llm'
+import { turnProposal } from '../../packages/core/src/application/turn-proposal.ts'
 import { validateActivityDecision } from '../../apps/host/src/gameplay/activity-projection.ts'
 import { runDecision } from '../../apps/host/src/runtime/character-decision.ts'
 import { fakeModels, startFakeProvider, type FakeAnswer, type FakeProviderCall } from '../support/fake-provider.ts'
@@ -471,8 +472,9 @@ const activityPolicy: ActivityPolicy = { ...fixedDialogue, move: false, interact
 const activitySpeech = { decision: 'publish', segments: [{ type: 'speech', text: '是' }] }
 
 it.each([false, true])('accepts an activity publication with endTurn=%s through final validation', async endTurn => {
-  const proposal = { ...activitySpeech, endTurn }
-  const f = await setup('openai', undefined, () => ({ tool: proposal }))
+  const args = { segments: activitySpeech.segments, endTurn }
+  const proposal = { abstain: false, ops: [{ kind: 'express', ...args, callId: 'call_0' }] }
+  const f = await setup('openai', undefined, () => ({ calls: [{ name: 'express', args }] }))
   const decision = await f.decide(false, { activity: {}, expressionPolicy: fixedDialogue })
   expect(f.calls[0]!.body.tools).toHaveProperty('0.function.parameters.properties.endTurn.type', 'boolean')
   expect(f.spent()).toBe(1)
@@ -490,7 +492,7 @@ it('keeps activity expression policy and the single decision boundary when accep
 })
 
 it('preserves the one-segment fixed dialogue limit on an activity', async () => {
-  const f = await setup('openai', undefined, () => ({ tool: { decision: 'abstain' } }))
+  const f = await setup('openai', undefined, () => ({ text: 'abstain' }))
   await f.decide(false, {
     activity: {},
     expressionPolicy: { speech: 'choices', speechChoices: ['是'], narration: false },
@@ -819,10 +821,10 @@ it.each([{ text: '我已经到家了。' }, { calls: [{ name: 'other', args: {} 
     expect(f.spent()).toBe(2)
   },
 )
-it('keeps activities on the single tool and accepts legacy decisions on batch gateways', async () => {
+it('limits activities to one batch operation and accepts legacy decisions on batch gateways', async () => {
   const f = await setup('openai', 'batch_single', () => ({ tool: { decision: 'abstain' } }))
   expect(await f.decide(false, { activity: {} })).toEqual({ decision: 'abstain' })
-  expect(JSON.stringify(f.calls[0]!.body.tools)).not.toContain('"ops"')
+  expect(f.calls[0]!.body.tools).toHaveProperty('0.function.parameters.properties.ops.maxItems', 1)
   expect(await f.decide()).toEqual({ decision: 'abstain' })
   expect(JSON.stringify(f.calls[1]!.body.tools)).toContain('"ops"')
 })
@@ -883,3 +885,90 @@ it.each(['legacy_single', 'batch_single', 'native_multi'] as const)(
     }
   },
 )
+
+it.each(['native_multi', 'batch_single', 'legacy_single'] as const)(
+  'catalog binds nested author keys identically on %s',
+  async mode => {
+    const args = { choice: '作者选项', arguments: { choice: 7 }, fixed: 'desk' }
+    const parameters = {
+      bindingId: 'private-binding',
+      definitionRef: { id: 'field:pick', version: 1 },
+      targetRef: { kind: 'location', id: 'room' },
+      arguments: args,
+    }
+    const row = {
+      ...parameters,
+      arguments: { fixed: 'desk' },
+      toolProjection: { presentation: 'native', name: 'pick' },
+      argumentSchema: {
+        type: 'object',
+        required: ['choice', 'arguments', 'fixed'],
+        additionalProperties: false,
+        properties: {
+          choice: { type: 'string' },
+          arguments: { type: 'object', required: ['choice'], properties: { choice: { type: 'integer' } } },
+          fixed: { type: 'string', const: 'desk' },
+        },
+      },
+    }
+    const op = { kind: 'world_action', actionType: 'interact', parameters }
+    const selected = { choice: 2, arguments: { choice: args.choice, arguments: args.arguments } }
+    const f = await setup(
+      'openai',
+      mode,
+      () =>
+        mode === 'native_multi'
+          ? { calls: [{ name: 'pick', args: selected }] }
+          : {
+              tool:
+                mode === 'batch_single'
+                  ? { ops: [{ ...op, parameters: selected, callId: 'call_0' }] }
+                  : { decision: 'perform', actionType: 'interact', parameters: selected },
+            },
+      undefined,
+      true,
+    )
+    const result = await f.decide(false, {
+      cognition: { asOfWorldSeq: 1 },
+      scene: { name: '大厅' },
+      affordances: [
+        { actionType: 'move', destinations: [{ name: '大厅', locationId: 'hall' }] },
+        { actionType: 'interact', interactions: [row] },
+      ],
+    })
+    const actual = turnProposal(result as WorldJsonObject, false)
+    expect(actual).toEqual({
+      abstain: false,
+      ops: [{ ...op, ...(mode === 'legacy_single' ? {} : { callId: 'call_0' }) }],
+    })
+    expect(f.raw[0]).not.toContain('private-binding')
+    if (mode === 'native_multi') {
+      const tools = (
+        f.calls[0]!.body.tools as { function: { name: string; parameters: { properties: object } } }[]
+      ).map(t => t.function)
+      expect(Object.keys(tools.find(t => t.name === 'pick')!.parameters.properties)).toEqual(['choice', 'arguments'])
+      expect(Object.keys(tools.find(t => t.name === 'move')!.parameters.properties)).toEqual(['choice'])
+    }
+  },
+)
+it.each(['openai', 'openai-responses', 'anthropic', 'google'] as const)(
+  'catalog rejects a mixed query on the final %s wire',
+  async protocol => {
+    const f = await setup(protocol, 'native_multi', () => ({
+      calls: [query(0), { name: 'express', args: expression }],
+    }))
+    await expect(f.decide(false, { turnQueries: [lookup] }, false)).rejects.toThrow('查询必须独立成批')
+    expect(f.calls).toHaveLength(1)
+    const tools = JSON.stringify(f.calls[0]!.body.tools)
+    expect(tools).toContain(lookup.name)
+    expect(tools).toContain('express')
+    expect(f.diagnostics()).not.toContain(signature)
+  },
+)
+it('catalog rejects duplicate ids before a batch can execute', async () => {
+  const f = await setup('openai', 'batch_single', () => ({
+    tool: { ops: [1, 2].map(() => ({ ...express, callId: 'same' })) },
+  }))
+  await expect(f.decide(false, {}, false)).rejects.toThrow('callId 缺失或重复')
+  expect(f.calls).toHaveLength(1)
+})

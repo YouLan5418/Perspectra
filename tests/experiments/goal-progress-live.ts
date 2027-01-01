@@ -9,7 +9,7 @@ import { characterTurnCall } from '@perspectra/providers/chat'
 import { recentExecutionContext } from '../../packages/core/src/application/recent-execution-context.ts'
 import type { CharacterTurnRequest } from '../../packages/core/src/application/character-turn.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
-import { gatewayTurnCall } from '../../packages/providers/src/llm/gateway-turn-call.ts'
+import { prepareToolCall } from '../../packages/providers/src/chat/character-turn-call.ts'
 import { goalProgressPacks, goalProgressScenarios } from './goal-progress-content.ts'
 import { estimateContextTokens } from '../../packages/memory-core/src/core-memory.ts'
 import { playSettings } from '../../apps/host/src/play-settings.ts'
@@ -93,7 +93,7 @@ async function main() {
   for(const [index,scenario] of goalProgressScenarios.entries())for(let repetition=1;repetition<=3;repetition++) {
    for(const mode of (index+repetition)%2?['A','B']:['B','A']) {
     const original=frozen[scenario]!.request,request=mode==='B'?{...original,context:recentExecutionContext(original.context)}:original
-    const call=gatewayTurnCall(request),validate=new Ajv({strict:false}).compile(characterTurnCall(request).schema)
+    const call=prepareToolCall(request),validate=new Ajv({strict:false}).compile(characterTurnCall(request).schema)
     const row:Record<string,unknown>={scenario,repetition,mode,input:JSON.parse(call.messages.at(-1)!.content),hostRequest:request,schema:call.schema,
      estimatedEvidenceTokens:estimateContextTokens(JSON.stringify((request.context.recentExecutionEvidence??{})))}
     replays.push(row);const start=performance.now()

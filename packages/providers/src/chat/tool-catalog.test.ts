@@ -1,11 +1,21 @@
 import { expect, it } from 'vitest'
 import Ajv from 'ajv'
-import { ActionMenu, expandActionChoices } from './action-menu.ts'
-import { characterTurnCall } from './character-turn-call.ts'
-import { gatewayTurnCall } from '../llm/gateway-turn-call.ts'
-import { nativeProposal } from './turn-proposal.ts'
+import { ChoiceSequence, bindChoice, prepareCatalog, type ToolCatalog } from './tool-catalog.ts'
+import { characterTurnCall, prepareToolCall } from './character-turn-call.ts'
+import { decodeNativeCalls } from './tool-encoding.ts'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 
+function resolveChoice(op: WorldJsonObject, catalog: ToolCatalog) {
+  return bindChoice(catalog, op, (schema, fields) => {
+    if (!new Ajv({ strict: false }).validate(schema, fields)) throw new TypeError('invalid author arguments')
+  })
+}
+function windowOf(sequence: ChoiceSequence, context: WorldJsonObject, canPerform: boolean) {
+  const { catalog, context: visible } = prepareCatalog({ continuation: false, canPerform, context }, sequence)
+  expect(Object.isFrozen(catalog)).toBe(true)
+  expect(Object.isFrozen(catalog.bindings)).toBe(true)
+  return { catalog, context: visible, actions: catalog.bindings! }
+}
 function offer(id: string, maximum = 20) {
   return {
     definitionRef: { id: 'author:invite', version: 3 },
@@ -50,9 +60,10 @@ const context = (locationId = 'front') => ({
   items: { current: [{ entityId: 'cup', kind: '白杯' }], lastObserved: [] },
 })
 it('keeps operation aliases and tool hints out of the stable rule prefix', () => {
-  const menu = new ActionMenu()
+  const menu = new ChoiceSequence()
   const prepare = (epoch: string) =>
-    menu.prepare(
+    windowOf(
+      menu,
       {
         affordances: [
           {
@@ -78,9 +89,10 @@ it('keeps operation aliases and tool hints out of the stable rule prefix', () =>
 
 const move = (choice: number) => ({ decision: 'perform', actionType: 'move', parameters: { choice } })
 it('retains distinct same-name destinations across reordering without reusing withdrawn numbers', () => {
-  const menu = new ActionMenu()
+  const menu = new ChoiceSequence()
   const choices = (ids: string[], enabled = true) =>
-    menu.prepare(
+    windowOf(
+      menu,
       {
         character: { characterId: 'actor', locationId: 'home' },
         affordances: [{ actionType: 'move', destinations: ids.map(locationId => ({ locationId, name: '大厅' })) }],
@@ -91,15 +103,15 @@ it('retains distinct same-name destinations across reordering without reusing wi
   expect(choices([], false).actions).toEqual({})
   const later = choices(['c', 'a'])
   expect(later.context.actionIndex).toEqual(['移动 3,1'])
-  expect(expandActionChoices(move(2), later.actions)).toEqual(move(2))
-  expect(expandActionChoices(move(2), first.actions)).toMatchObject({ parameters: { locationId: 'b' } })
+  expect(() => resolveChoice(move(2), later.catalog)).toThrow(TypeError)
+  expect(resolveChoice(move(2), first.catalog)).toMatchObject({ parameters: { locationId: 'b' } })
   const restored = choices(['c', 'b', 'a'])
   expect(restored.context.actionIndex).toEqual(['移动 3,4,1'])
-  expect(expandActionChoices(move(4), restored.actions)).toMatchObject({ parameters: { locationId: 'b' } })
+  expect(resolveChoice(move(4), restored.catalog)).toMatchObject({ parameters: { locationId: 'b' } })
 })
 
 it('shares a rule across required option constants and validates the original contract on expansion', () => {
-  const menu = new ActionMenu()
+  const menu = new ChoiceSequence()
   const job = (task: string) => ({
     ...offer('a'),
     arguments: { task },
@@ -111,7 +123,8 @@ it('shares a rule across required option constants and validates the original co
     },
   })
   const prepare = (tasks: string[]) =>
-    menu.prepare(
+    windowOf(
+      menu,
       { character: { characterId: 'actor' }, affordances: [{ actionType: 'interact', interactions: tasks.map(job) }] },
       true,
     )
@@ -119,14 +132,14 @@ it('shares a rule across required option constants and validates the original co
   const b = prepare(['draft'])
   expect(a.context.actionRules).toEqual(b.context.actionRules)
   expect(a.context.actionRules).toHaveLength(1)
-  expect(a.context.actionRules[0]).toMatchObject({ choiceFields: ['task'] })
+  expect(a.context.actionRules).toMatchObject([{ choiceFields: ['task'] }])
   expect(JSON.stringify(a.context.actionRules)).not.toMatch(/audit|draft/)
   expect(JSON.stringify(b.context.affordances)).not.toContain('audit')
-  expect(expandActionChoices(interaction(2, {}), b.actions)).toMatchObject({
+  expect(resolveChoice(interaction(2, {}), b.catalog)).toMatchObject({
     parameters: { arguments: { task: 'draft' } },
   })
-  expect(expandActionChoices(interaction(1, {}), b.actions)).toMatchObject({ parameters: { choice: 1 } })
-  expect(expandActionChoices(interaction(2, { task: 'audit' }), b.actions)).toMatchObject({ parameters: { choice: 2 } })
+  expect(() => resolveChoice(interaction(1, {}), b.catalog)).toThrow(TypeError)
+  expect(() => resolveChoice(interaction(2, { task: 'audit' }), b.catalog)).toThrow(TypeError)
 })
 const interaction = (choice: number, args: WorldJsonObject) => ({
   decision: 'perform',
@@ -136,10 +149,10 @@ const interaction = (choice: number, args: WorldJsonObject) => ({
 const validate = (value: unknown) =>
   new Ajv({ strict: false }).compile(characterTurnCall({ continuation: false, context: context() }).schema)(value)
 it('keeps distinct contracts and all choices while sharing only identical rules', () => {
-  const menu = new ActionMenu(),
+  const menu = new ChoiceSequence(),
     request = { continuation: false, context: context() }
   const original = structuredClone(request)
-  const call = gatewayTurnCall(request, menu)
+  const call = prepareToolCall(request, menu)
   const body = JSON.parse(call.messages[1]!.content).context
   expect(request).toEqual(original)
   expect(body.actionExplanations).toBeUndefined()
@@ -153,8 +166,8 @@ it('keeps distinct contracts and all choices while sharing only identical rules'
   expect(body.affordances[2].options).toHaveLength(2)
   expect(body.affordances[4].options[0]).toEqual([5, '拿起：白杯', 'cup', { variant: 'left' }])
   expect(JSON.stringify([body, call.schema])).not.toMatch(/internal-binding|definitionRef/)
-  expect(Object.keys(call.actionBindings!)).toHaveLength(5)
-  const resolve = (op: WorldJsonObject) => expandActionChoices(op, call.actionBindings!)
+  expect(Object.keys(call.catalog!.bindings!)).toHaveLength(5)
+  const resolve = (op: WorldJsonObject) => resolveChoice(op, call.catalog!)
   expect(resolve(move(1))).toEqual({ decision: 'perform', actionType: 'move', parameters: { locationId: 'room' } })
   expect(resolve(interaction(3, { text: '来吗' }))).toMatchObject({
     parameters: { targetRef: { id: 'b' }, arguments: { withId: 'b', text: '来吗' } },
@@ -178,37 +191,42 @@ it('keeps distinct contracts and all choices while sharing only identical rules'
     interaction(5, { extra: true }),
     interaction(9, {}),
   ])
-    expect(validate(resolve(invalid))).toBe(false)
-  const later = gatewayTurnCall({ ...request, context: context('back') }, menu)
+    expect(() => resolve(invalid)).toThrow(TypeError)
+  const later = prepareToolCall({ ...request, context: context('back') }, menu)
   expect(later.schema).toEqual(call.schema)
-  expect(validate(expandActionChoices(move(1), later.actionBindings!))).toBe(false)
+  expect(() => resolveChoice(move(1), later.catalog!)).toThrow(TypeError)
   expect(validate(resolve(move(1)))).toBe(true)
 })
 it.each(['batch_single', 'native_multi'] as const)(
-  'preserves order, ids, and invalid siblings of %s',
+  'preserves order and ids, rejects a malformed sibling of %s',
   toolProtocolMode => {
-    const menu = new ActionMenu()
-    const call = gatewayTurnCall({ continuation: false, context: context(), toolProtocolMode }, menu)
+    const menu = new ChoiceSequence()
+    const call = prepareToolCall({ continuation: false, context: context(), toolProtocolMode }, menu)
     const calls = [
       { id: 'one', name: 'interact', arguments: { choice: 2, arguments: { text: '明天见' } } },
       { id: 'two', name: 'move', arguments: { choice: 1 } },
       { id: 'three', name: 'move', arguments: { choice: 123 } },
     ]
     const ops = calls.map(c => ({ kind: 'world_action', callId: c.id, actionType: c.name, parameters: c.arguments }))
-    const raw = toolProtocolMode === 'native_multi' ? nativeProposal(calls, call.tools!) : { abstain: false, ops }
+    const decode = (length: number) => {
+      const raw =
+        toolProtocolMode === 'native_multi'
+          ? decodeNativeCalls(calls.slice(0, length), call.catalog)
+          : { ops: ops.slice(0, length) }
+      if (!raw) throw new TypeError('invalid tool')
+      return (raw.ops as WorldJsonObject[]).map(op => resolveChoice(op, call.catalog!))
+    }
     expect(JSON.stringify(call.tools)).not.toContain('bindingId')
-    expect(expandActionChoices(raw, call.actionBindings!)).toMatchObject({
-      ops: [
-        { callId: 'one', parameters: { targetRef: { id: 'a' }, arguments: { text: '明天见', withId: 'a' } } },
-        { callId: 'two', parameters: { locationId: 'room' } },
-        { callId: 'three', parameters: { choice: 123 } },
-      ],
-    })
-    const disabled = gatewayTurnCall(
+    expect(() => decode(3)).toThrow(TypeError)
+    expect(decode(2)).toMatchObject([
+      { callId: 'one', parameters: { targetRef: { id: 'a' }, arguments: { text: '明天见', withId: 'a' } } },
+      { callId: 'two', parameters: { locationId: 'room' } },
+    ])
+    const disabled = prepareToolCall(
       { continuation: true, canPerform: false, context: context(), toolProtocolMode },
       menu,
     )
-    expect(disabled.actionBindings).toEqual({})
+    expect(disabled.catalog?.bindings).toEqual({})
     expect(disabled.tools).toEqual(call.tools)
     expect(JSON.parse(disabled.messages[1]!.content).context.affordances).toEqual([{ actionType: 'speak' }])
   },

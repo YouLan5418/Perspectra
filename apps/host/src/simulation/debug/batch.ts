@@ -79,7 +79,7 @@ export async function runPublished(
   snapshots = new CheckpointStore(path),
 ) {
   const { bindPublishedCase } = await import('../../editor/debug-project.ts')
-  const { engine, hasActivities } = await bindPublishedCase(path, doc)
+  const engine = await bindPublishedCase(path, doc)
   const ledger = new BudgetLedger(doc.budget)
   ledger.require('branches', doc.branches?.length ?? 0)
   const results: RunReport[] = []
@@ -106,7 +106,6 @@ export async function runPublished(
     const session = await WorldTestSession.open(path, {
       doc,
       engine,
-      hasActivities,
       route,
       policy: 'strict',
       base,

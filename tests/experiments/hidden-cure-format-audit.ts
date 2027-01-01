@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import Ajv from 'ajv'
 import { characterTurnCall } from '@perspectra/providers/chat'
-import { gatewayTurnCall } from '../../packages/providers/src/llm/gateway-turn-call.ts'
+import { prepareToolCall } from '../../packages/providers/src/chat/character-turn-call.ts'
 import { decideWithFormatRetry } from '../../apps/host/src/runtime/decision-format.ts'
 import type { CharacterTurnRequest } from '../../packages/core/src/application/character-turn.ts'
 import type { WorldJsonValue } from '@perspectra/sdk/contracts'
@@ -15,7 +15,7 @@ const failed=record.calls.find((call:{round:number;proposal?:{scope?:string;addr
   call.round===6&&call.proposal?.scope==='direct'&&call.proposal.addresseeIds===undefined)
 if(!failed)throw new Error('No matching recorded B6 failure')
 const request=failed.input as CharacterTurnRequest
-const local=gatewayTurnCall(request), generic=characterTurnCall(request)
+const local=prepareToolCall(request), generic=characterTurnCall(request)
 const ajv=new Ajv({strict:false,allErrors:true})
 let repairCalls=0
 await decideWithFormatRetry(local,async()=>{repairCalls++;return failed.proposal as WorldJsonValue},new AbortController().signal)

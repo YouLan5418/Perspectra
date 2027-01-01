@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import { appendFileSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { createChatProvider, characterTurnCall, type ChatCall } from '@perspectra/providers/chat'
+import { createChatProvider, type ChatCall } from '@perspectra/providers/chat'
 import { type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { restoreStoryNode } from '../../apps/host/src/story-nodes.ts'
 import { exportStoryNode, importStoryNode } from '../../apps/host/src/story-share.ts'
 import { crossSceneRuntime } from '../support/cross-scene-runtime.ts'
 import { CrossScenePhone } from '../support/cross-scene-phone.ts'
-import { gatewayTurnCall } from '../../packages/providers/src/llm/gateway-turn-call.ts'
+import { prepareToolCall } from '../../packages/providers/src/chat/character-turn-call.ts'
 import { decideWithFormatRetry } from '../../apps/host/src/runtime/decision-format.ts'
 import { createCoreWorker, coreRunner } from '../../packages/memory-core/src/node/worker-client.ts'
 
@@ -34,8 +34,8 @@ async function open(path: string, label: string) {
         continuation: request.continuation, output: JSON.stringify(raw).slice(0, 16000) }) + '\n')
       return raw
     }
-    const prepared = gatewayTurnCall(request)
-    return request.context.activity === undefined ? decide(prepared) : decideWithFormatRetry(prepared, decide, signal, characterTurnCall(request).schema)
+    const prepared = prepareToolCall(request)
+    return request.context.activity === undefined ? decide(prepared) : decideWithFormatRetry(prepared, decide, signal)
   }, { phone: medium === 'phone', packPath, activities: true, storyNodes: true,
     ...(worker ? { memoryCoreRun: worker.run, memoryCoreBuildRun: coreRunner(environment),
       memoryContextBudget: { triggerTokens: 170000, compactTokens: 120000, minimumRecentTokens: 0 } } : {}) })

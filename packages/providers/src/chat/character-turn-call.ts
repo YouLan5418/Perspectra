@@ -1,12 +1,10 @@
-// JSON Schema conditionals use a data property named `then`, not a Promise method.
-/* oxlint-disable unicorn/no-thenable */
-import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { characterContextGuide, characterContextNote, characterRequestText } from './character-context-text.ts'
-import { menuNote } from './action-menu.ts'
+import { menuNote, prepareCatalog, type ChoiceSequence, type TurnRequest, type CatalogOptions } from './tool-catalog.ts'
+import { singleSchema } from './tool-encoding.ts'
 import { nativeReminder } from './turn-proposal.ts'
 import { gameplayNote } from '../contexts/gameplay-text.ts'
 import { objectValue } from './value.ts'
-import { operationSchemas, type ChatCall } from './wire.ts'
+import { type ChatCall } from './wire.ts'
 
 const publicationChoice =
   '先决定自己此刻要做什么。若已决定现在移动或交互，可直接用行动工具，无需先说话。如果要先说再做，表达填 endTurn=false，下一步再实际执行。说完就结束或想等回应，填 endTurn=true。'
@@ -28,60 +26,36 @@ export const characterDecisionPrinciples =
   '你可以犹豫、拖延、拒绝、放弃或改变主意。不要为了表现主动性而强行行动，也不必为了结束处理而勉强补一句对白。' +
   '行动、表达和沉默都是正常选择，没有固定优先级。依据角色当下的意图作出选择，只使用自己的授权信息；具体选择仍受本次工具契约、预算和规则裁定约束。'
 
-/** Reuse the existing definition-derived parameter schemas; only the decision shape changes. */
-export function characterTurnCall(
-  request: {
-    readonly context: WorldJsonObject
-    readonly toolProtocolMode?: import('./turn-proposal.ts').ToolProtocolMode
-    readonly continuation: boolean
-    readonly canPerform?: boolean
-    readonly expressionOnly?: boolean
-    readonly result?: WorldJsonObject
-    readonly canContinueAfterPublish?: boolean
-    readonly afterPublication?: boolean
-    readonly canExpressBeforeAction?: boolean
-  },
-  frozen = false,
+export function characterTurnCall(request: TurnRequest, frozen = false): ChatCall {
+  return prepareToolCall(request, undefined, { frozen, strict: true })
+}
+
+export function prepareToolCall(
+  request: TurnRequest,
+  sequence?: ChoiceSequence,
+  { frozen = !!sequence, strict = false, numbered: useNumbers = !!sequence }: CatalogOptions = {},
 ): ChatCall {
-  const historySeqs = frozen ? ([] as number[]) : undefined
-  const numbered = frozen && Array.isArray(request.context.actionRules)
-  const maximum = Number(request.context.publicationCharacters ?? 2000)
-  if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 16000)
-    throw new TypeError('invalid publication character limit')
-  const expression = request.context.expressionPolicy as WorldJsonObject | undefined
-  const fixedSpeech = expression?.speech === 'choices'
-  const choices = Array.isArray(expression?.speechChoices) ? expression.speechChoices : []
-  const speechAllowed = expression?.speech !== 'none' && (!fixedSpeech || choices.length > 0)
-  const narrationAllowed = expression?.narration !== false
-  // The pack's stage declares this character's expressions; without any, nothing about them is shown or asked.
-  const expressions = Array.isArray(request.context.expressions)
-    ? request.context.expressions.filter((name): name is string => typeof name === 'string')
-    : []
-  const expressionSchema = expressions.length ? { expression: { type: 'string', enum: expressions } } : {}
-  const speechChoices = fixedSpeech && speechAllowed ? { enum: choices } : undefined
-  const variants = numbered ? [] : operationSchemas(request.context.affordances)
+  if (request.context.activity !== undefined) {
+    const { turnQueries: _queries, turnLimits: _limits, remainingReadSteps: _reads, ...context } = request.context
+    request = { ...request, context, canExpressBeforeAction: false }
+  }
+  const { catalog, context, maximum, expressions, narrationAllowed, fixedSpeech, named } = prepareCatalog(
+    request,
+    sequence,
+    { frozen, strict, numbered: useNumbers },
+  )
+  request = { ...request, context }
+  frozen ||= named
+  const numbered = !!catalog.bindings
+  const historySeqs = frozen || numbered ? ([] as number[]) : undefined
+  const expression = request.context.expressionPolicy
   const canPerform = request.canPerform ?? !request.continuation
-  const perform = canPerform
-    ? variants.map(variant => {
-        return {
-          type: 'object',
-          additionalProperties: false,
-          required: ['decision', 'actionType', 'parameters'],
-          properties: {
-            decision: { const: 'perform' },
-            actionType: { type: 'string', const: variant.actionType },
-            parameters: variant.parameters,
-          },
-        }
-      })
-    : []
-  // Rules that change between the steps of one activation or between rounds stay out of the opening contract,
-  // so the contract, tools and authorized history form a prefix a provider can reuse; they follow the context.
-  const interests = (request.context.mindPolicies as WorldJsonObject | undefined)?.activeSentinels
-  const habits = (request.context.mindPolicies as WorldJsonObject | undefined)?.activeHabits
-  const canRetire =
-    !request.expressionOnly && request.context.activity === undefined && Array.isArray(habits) && habits.length > 0
-  const beforeAction = canPerform && request.canExpressBeforeAction === true && (speechAllowed || narrationAllowed)
+  const { canRetire, singleDecision: single } = catalog
+  const beforeAction = canPerform && !!catalog.before
+  const interests = objectValue(request.context.mindPolicies)?.activeSentinels
+  const mode = strict ? undefined : request.toolProtocolMode
+  const native = mode === 'native_multi'
+  const batch = mode === 'batch_single'
   const turnInstructions =
     (request.context.recentExecutionEvidence === undefined
       ? ''
@@ -115,20 +89,19 @@ export function characterTurnCall(
     (canRetire && Array.isArray(request.context.lastMoveConflict)
       ? 'lastMoveConflict 列出上次同时符合条件、尚未代你执行的移动习惯。此刻要不要行动、去哪里，由你自己决定。'
       : '')
-  const named =
-    numbered &&
-    request.toolProtocolMode === 'native_multi' &&
-    (request.context.actionRules as WorldJsonObject[]).some(rule => typeof rule.tool === 'string')
-  const single = named && request.context.activity !== undefined
   const projectionGuide =
     '交互按对应 actionRules 的 tool 字段调用，未标工具的交互使用 interact。不同工具的编号不可混用。'
   const multi =
     request.context.activity === undefined &&
     (request.toolProtocolMode === 'native_multi' || request.toolProtocolMode === 'batch_single')
   const protocolGuide = single
-    ? '本步只作一次决定，只调用一个工具。publish 对应 express，perform 用移动或交互工具。' +
-      projectionGuide +
-      nativeReminder
+    ? native
+      ? '本步只作一次决定，只调用一个工具。publish 对应 express，perform 用移动或交互工具。' +
+        (named ? projectionGuide : '') +
+        nativeReminder
+      : batch
+        ? '本步只提交一项 ops，或选择 abstain。'
+        : ''
     : multi
       ? (request.toolProtocolMode === 'native_multi'
           ? numbered
@@ -155,7 +128,7 @@ export function characterTurnCall(
           ? '你已发表过表达。本步若仍决定马上行动，请直接选行动工具。可以改主意或沉默，再次表达后本次唤醒结束。'
           : '') +
       (numbered && request.toolProtocolMode === 'native_multi' ? nativeReminder : '')
-    : turnInstructions
+    : (single && !numbered ? protocolGuide : '') + turnInstructions
   const prepared: ChatCall = {
     ...(historySeqs ? { historySeqs } : {}),
     ...(frozen && Array.isArray(request.context.stimulus)
@@ -169,121 +142,20 @@ export function characterTurnCall(
           }),
         }
       : {}),
-    schema: {
-      type: 'object',
-      oneOf: [
-        {
-          type: 'object',
-          additionalProperties: false,
-          required: ['decision'],
-          properties: { decision: { const: 'abstain' } },
-        },
-        ...(speechAllowed || narrationAllowed
-          ? [
-              {
-                type: 'object',
-                additionalProperties: false,
-                required: ['decision', 'segments'],
-                properties: {
-                  decision: { const: 'publish' },
-                  endTurn: {
-                    type: 'boolean',
-                    description: '本次表达后结束本次唤醒填 true。还要主动行动填 false。仅最后一项表达可结束。',
-                  },
-                  // The same choices whoever is present: the people a character can address are in
-                  // context.scene, and the host delivers only to those present, so the tools stay a stable prefix.
-                  scope: {
-                    type: 'string',
-                    enum: ['scene_public', 'direct', 'private', 'self'],
-                    description:
-                      '整次发布的受众：scene_public 公开；direct 仅指定对象；private 指定对象收到内容、旁观者只知道发生交流；self 仅自己。direct/private 必须填写非空 addresseeIds，scene_public/self 不填或留空。',
-                  },
-                  addresseeIds: {
-                    type: 'array',
-                    uniqueItems: true,
-                    items: { type: 'string' },
-                    description: '只填 context.scene.people 中除你以外的角色 characterId。',
-                  },
-                  segments: {
-                    type: 'array',
-                    minItems: 1,
-                    maxItems: fixedSpeech && !narrationAllowed ? 1 : maximum,
-                    description:
-                      `按发生顺序排列的表达片段；所有 text 合计最多 ${maximum} 字符。` +
-                      (fixedSpeech
-                        ? '对白只能从 context.expressionPolicy.speechChoices 原样选一句，最多一个 speech 片段。'
-                        : ''),
-                    items: {
-                      type: 'object',
-                      additionalProperties: false,
-                      required: ['type', 'text'],
-                      properties: {
-                        type: {
-                          type: 'string',
-                          enum: [...(speechAllowed ? ['speech'] : []), ...(narrationAllowed ? ['narration'] : [])],
-                        },
-                        text: {
-                          type: 'string',
-                          minLength: 1,
-                          maxLength: maximum,
-                          ...(!narrationAllowed ? speechChoices : {}),
-                        },
-                        ...expressionSchema,
-                      },
-                      ...(speechChoices && narrationAllowed
-                        ? {
-                            if: { properties: { type: { const: 'speech' } }, required: ['type'] },
-                            then: { properties: { text: speechChoices } },
-                          }
-                        : {}),
-                    },
-                  },
-                },
-                allOf: [
-                  {
-                    if: { required: ['scope'], properties: { scope: { enum: ['direct', 'private'] } } },
-                    then: { required: ['addresseeIds'], properties: { addresseeIds: { minItems: 1 } } },
-                  },
-                  {
-                    if: { required: ['scope'], properties: { scope: { enum: ['scene_public', 'self'] } } },
-                    then: { properties: { addresseeIds: { maxItems: 0 } } },
-                  },
-                ],
-              },
-            ]
-          : []),
-        ...perform,
-        ...(canRetire || (frozen && !named)
-          ? [
-              {
-                type: 'object',
-                additionalProperties: false,
-                required: ['decision', 'habitId'],
-                properties: {
-                  decision: { const: 'retire_habit' },
-                  habitId: {
-                    type: 'string',
-                    minLength: 1,
-                    description: '仅 decision=retire_habit 时填写；publish/perform/abstain 严禁填写。',
-                  },
-                  expectedVersion: {
-                    type: 'integer',
-                    minimum: 1,
-                    description: '仅 decision=retire_habit 时可选填写；其他决策严禁填写。',
-                  },
-                  reason: {
-                    type: 'string',
-                    minLength: 1,
-                    maxLength: 240,
-                    description: '仅 decision=retire_habit 时可选填写；publish/perform/abstain 严禁填写。',
-                  },
-                },
-              },
-            ]
-          : []),
-      ],
-    },
-    description: '选择表达、不补充内容，或在剩余预算内执行一次声明交互；执行提交后才会收到真实结果。',
+
+    catalog,
+    ...(native || batch
+      ? {
+          toolProtocolMode: mode,
+          tools: catalog.entries.flatMap(({ kind, name, description, schema }) =>
+            kind === 'abstain' ? [] : [{ name, description, schema }],
+          ),
+        }
+      : {}),
+    schema: native ? {} : singleSchema(catalog, strict, batch),
+    description: batch
+      ? '按序提交 ops 或选择 abstain。'
+      : '选择表达、不补充内容，或在剩余预算内执行一次声明交互；执行提交后才会收到真实结果。',
     messages: [
       {
         role: 'system',
@@ -311,7 +183,7 @@ export function characterTurnCall(
           '记忆的 sourceAgeTicks 是其最新来源距当前的轮次差，不是现实时间；听到转述的轮次也不证明转述之事发生于那时，旧记录不自动代表现状。' +
           '他人说过的话只证明对方说过，不能因此断定所说之事发生。即使没找到记忆，也不能断定事情没发生。' +
           'perform 的参数来自可尝试选项，结果由世界裁定。执行后会给你真实成功或失败结果与刷新后的场景。' +
-          (single
+          (single && (native || batch)
             ? '本步仅可选择一次表达或行动，或沉默。'
             : multi && frozen
               ? '再次唤醒时可能只追加新的 deltas、当前刺激和本步额度。场景和许可按最近提供的值，额度看本次 turnLimits。每次独立判断，历史行动无需重复。受控行动用对应工具提交，表达无需声明操作成功。'
@@ -329,22 +201,6 @@ export function characterTurnCall(
         ),
       },
     ],
-  }
-  if (beforeAction) {
-    const branches = prepared.schema.oneOf as WorldJsonObject[]
-    const publish = branches.find(
-      branch => ((branch.properties as WorldJsonObject).decision as WorldJsonObject).const === 'publish',
-    )
-    if (publish) {
-      const { decision: _decision, endTurn: _end, ...properties } = publish.properties as WorldJsonObject
-      const before = { ...publish, required: ['segments'], properties }
-      const revised = branches.map(branch =>
-        ((branch.properties as WorldJsonObject).decision as WorldJsonObject).const === 'perform'
-          ? { ...branch, properties: { ...(branch.properties as WorldJsonObject), before } }
-          : branch,
-      )
-      return { ...prepared, schema: { ...prepared.schema, oneOf: revised } }
-    }
   }
   return prepared
 }

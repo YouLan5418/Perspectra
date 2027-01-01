@@ -6,7 +6,7 @@
 
 2026-12-28 补充核对了[共享状态与校庆样例](docs/current/guides/shared-state.md)。跟随[身份和读取](packages/sdk/src/contracts/state.ts)、[归属与引用](apps/host/src/editor/interaction-compiler.ts)、[影响预检](apps/host/src/editor/state-references.ts)、[提供方和提案](apps/host/src/gameplay/state-bindings.ts)、[自主调度](apps/host/src/runtime/autonomy-runtime.ts)，对照[原生回合](tests/integration/campus-fair-native.test.ts)与[跨版本重开](tests/experiments/state-save-reopen.mjs)。
 
-2026-12-28 补充核对了[统一操作](docs/current/guides/unified-operations.md)。沿[定义描述](apps/host/src/gameplay/operation-descriptor.ts)、[实例注册](apps/host/src/gameplay/operation-registry.ts)、[角色授权](apps/host/src/gameplay/operation-grants.ts)、[当次候选](apps/host/src/gameplay/operation-offers.ts)、[工具投影](packages/providers/src/chat/turn-tool-plan.ts)和[活动结算](apps/host/src/gameplay/activity-settlement.ts)阅读。用[玩家与行为树](tests/host/gameplay/field-study.test.ts)、[真实 Host 与模型桩](tests/integration/field-study-native.test.ts)、[工作台](tests/experiments/operation-editor-browser.mjs)和[创作者页](tests/experiments/operation-creator-browser.mjs)核对实际入口。
+2026-12-28 补充核对了[统一操作](docs/current/guides/unified-operations.md)。沿[定义描述](apps/host/src/gameplay/operation-descriptor.ts)、[实例注册](apps/host/src/gameplay/operation-registry.ts)、[角色授权](apps/host/src/gameplay/operation-grants.ts)、[当次候选](apps/host/src/gameplay/operation-offers.ts)、[工具投影](packages/providers/src/chat/tool-catalog.ts)和[活动结算](apps/host/src/gameplay/activity-settlement.ts)阅读。用[玩家与行为树](tests/host/gameplay/field-study.test.ts)、[真实 Host 与模型桩](tests/integration/field-study-native.test.ts)、[工作台](tests/experiments/operation-editor-browser.mjs)和[创作者页](tests/experiments/operation-creator-browser.mjs)核对实际入口。
 
 ## 按功能查找
 

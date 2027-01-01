@@ -37,11 +37,8 @@ export function toolEvidence(protocol: ProviderProtocol, tools: unknown, call: C
   if (!names) return
   const mode = call.toolProtocolMode ?? 'legacy_single'
   const operations = new Map<string, Map<string, OperationRef>>()
-  if (mode === 'native_multi' && call.actionBindings) {
-    const routes = new Map<number, string>()
-    for (const route of call.turnToolPlan?.routes ?? [])
-      for (const choice of route.choices) routes.set(choice, route.name)
-    for (const [choice, binding] of Object.entries(call.actionBindings)) {
+  if (mode === 'native_multi' && call.catalog?.bindings) {
+    for (const binding of Object.values(call.catalog.bindings)) {
       if (binding.actionType !== 'interact') continue
       const ref = objectValue(binding.parameters.definitionRef)
       // A local activity may create ephemeral options, e.g. one per card.
@@ -54,7 +51,7 @@ export function toolEvidence(protocol: ProviderProtocol, tools: unknown, call: C
         ref.version < 1
       )
         continue
-      const name = routes.get(Number(choice)) ?? 'interact'
+      const name = binding.tool
       const refs = operations.get(name) ?? new Map<string, OperationRef>()
       refs.set(JSON.stringify([ref.id, ref.version]), { id: ref.id, version: ref.version })
       operations.set(name, refs)
@@ -63,7 +60,7 @@ export function toolEvidence(protocol: ProviderProtocol, tools: unknown, call: C
   return {
     protocol,
     mode,
-    singleDecision: mode === 'legacy_single' || call.turnToolPlan?.singleDecision === true,
+    singleDecision: mode === 'legacy_single' || call.catalog?.singleDecision === true,
     tools: names.map(name => {
       const refs = operations.get(name)
       return refs ? { name, operations: [...refs.values()] } : { name }

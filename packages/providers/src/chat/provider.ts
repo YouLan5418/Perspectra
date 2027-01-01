@@ -39,11 +39,11 @@ import {
   abstainDeclaration,
   beforeTransportRetry,
   defaultSubmissionTool,
-  nativeProposal,
   nativeReminder,
   observeTurnInput,
   turnTranscript,
 } from './turn-proposal.ts'
+import { decodeNativeCalls } from './tool-encoding.ts'
 import { toolEvidence, type ToolEvidence } from './tool-evidence.ts'
 import { attentionGrants, intentCall, type ChatCall, type ChatMessage } from './wire.ts'
 
@@ -466,10 +466,9 @@ export function payloadOf(
       return calls.length === 1 && args && !Object.keys(args).length ? { abstain: true, ops: [] } : null
     }
     if (calls.length)
-      return nativeProposal(
+      return decodeNativeCalls(
         calls.map(call => ({ id: call.id, name: call.name, arguments: toolArguments(call) })),
-        prepared.tools ?? [],
-        prepared.turnToolPlan,
+        prepared.catalog,
       )
     const text = message.content
       .map(block => (block.type === 'text' ? block.text : ''))
@@ -481,8 +480,10 @@ export function payloadOf(
       : text
   }
   if (calls.length) {
-    if (prepared.toolProtocolMode && (calls.length !== 1 || calls[0]!.name !== toolName)) return null
-    if (calls.length !== 1 || calls[0]!.name !== toolName) throw new ChatTransportError('模型须返回一次指定工具调用。')
+    if (calls.length !== 1 || calls[0]!.name !== toolName) {
+      if (prepared.toolProtocolMode || prepared.catalog?.singleDecision) return null
+      throw new ChatTransportError('模型须返回一次指定工具调用。')
+    }
     return toolArguments(calls[0]!)
   }
   const text = message.content.map(block => (block.type === 'text' ? block.text : '')).join('')
@@ -672,7 +673,7 @@ export function singleToolSchema(schema: WorldJsonObject, omitOpsLimit = false):
   if (before) fields.before = singleToolSchema(before)
   if (ops && items) {
     const batch = { ...ops }
-    if (omitOpsLimit) delete batch.maxItems
+    if (omitOpsLimit && batch.maxItems === 16) delete batch.maxItems
     batch.items = singleToolSchema(items)
     fields.ops = batch
   }
@@ -871,12 +872,12 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
     // Vertex rejects maxItems: 16 with full interaction references, but accepts numbered choices.
     // The prompt, Host validator and Core still enforce the original batch size.
     const omitOpsLimit =
-      prepared.toolProtocolMode === 'batch_single' && !prepared.actionBindings && /(?:^|\/)gemini-/i.test(modelId)
+      prepared.toolProtocolMode === 'batch_single' && !prepared.catalog?.bindings && /(?:^|\/)gemini-/i.test(modelId)
     // Only the non-thinking official DeepSeek endpoint supports this policy here.
     // A custom query using the same name must keep its own semantics.
     const requireNative =
       multi &&
-      !!prepared.actionBindings &&
+      !!prepared.catalog?.bindings &&
       protocol === 'openai' &&
       options.endpoint.hostname === 'api.deepseek.com' &&
       !enabled &&

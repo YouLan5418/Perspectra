@@ -37,3 +37,12 @@ export * from './preset-library.ts'
 export * from './preset-runtime.ts'
 export * from './request-inspector.ts'
 export { piBaseUrl, piModel, supportedThinkingLevels, usesDeepSeekThinking, type ModelTarget } from './pi-model.ts'
+export {
+  actionContract,
+  bindChoice,
+  choiceHint,
+  prepareCatalog,
+  equalBounds,
+  type ToolCatalog,
+} from './tool-catalog.ts'
+export { legacyBranch } from './tool-encoding.ts'

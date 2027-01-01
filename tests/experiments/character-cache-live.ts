@@ -6,7 +6,7 @@ import Ajv from 'ajv'
 import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { RequestInspector, type ChatCallObservation } from '@perspectra/providers/chat'
 import { createRoleProviders } from '../../packages/providers/src/llm/role-providers.ts'
-import { gatewayTurnCall } from '../../packages/providers/src/llm/gateway-turn-call.ts'
+import { prepareToolCall } from '../../packages/providers/src/chat/character-turn-call.ts'
 import { playSettings } from '../../apps/host/src/play-settings.ts'
 
 // Controlled request replay. Saved observations are selected by their original owner; no world is opened for writing.
@@ -122,7 +122,7 @@ function loadHistorySave(directory: string): Record<Role, SavedRole> {
         const histories = frames.map(
           frame =>
             JSON.parse(
-              gatewayTurnCall({ context: frame.context, canPerform: false, continuation: false }).messages.find(
+              prepareToolCall({ context: frame.context, canPerform: false, continuation: false }).messages.find(
                 message => message.role === 'user',
               )!.content,
             ).context.history as WorldJsonObject[],
@@ -386,7 +386,7 @@ try {
         sample.asOfSeq = frame.asOfSeq
       }
       const stableHistoryEntries = savedHistory?.[entry.role].stableHistoryEntries ?? 64
-      const prepared = gatewayTurnCall({ context, canPerform: false, continuation: false })
+      const prepared = prepareToolCall({ context, canPerform: false, continuation: false })
       // Experimental layout only: keep all authorized data, separating the frozen archive from the changing tail.
       const call = splitContext
         ? {

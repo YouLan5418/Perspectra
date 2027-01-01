@@ -48,7 +48,6 @@ import { DebugFault, validateReport } from './validate.ts'
 
 export interface RunSource {
   doc: CaseV1
-  hasActivities: boolean
   engine: RunEngine
   route: string
   policy: 'interactive' | 'strict'
@@ -155,7 +154,7 @@ export class WorldTestSession implements SessionEndpoint {
     const start = restored?.value.start ?? begin
     if ('snapshot' in start) throw unavailable('快照缺少原始开局。')
     const plan = source.plan ?? routePlan(source.doc, source.route)
-    const modes = connectionModes(plan, source.hasActivities, restored?.value.modes)
+    const modes = connectionModes(plan, restored?.value.modes)
     let session: WorldTestSession | undefined
     const initial: Sample[] = []
     const clock = new ExperimentTime(
@@ -301,7 +300,6 @@ export class WorldTestSession implements SessionEndpoint {
       return await WorldTestSession.open(path, {
         doc: { ...header, start: { snapshot }, steps: [] },
         route: branch,
-        hasActivities: this.#source.hasActivities,
         policy: 'interactive',
         plan: [],
         engine,

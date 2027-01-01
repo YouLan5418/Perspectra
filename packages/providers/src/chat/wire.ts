@@ -19,8 +19,7 @@ export const attentionGrants = new WeakMap<ChatCall, () => boolean>()
 /** One prepared call: the messages to send, the JSON Schema the answer is bound to, and what to ask for. */
 export interface ChatCall {
   /** Private to one prepared decision, including its format retry. Never transmitted. */
-  readonly actionBindings?: import('./action-menu.ts').ActionBindings
-  readonly turnToolPlan?: import('./turn-tool-plan.ts').TurnToolPlan
+  readonly catalog?: import('./tool-catalog.ts').ToolCatalog
   readonly historySeqs?: readonly number[]
   readonly stimulusSeqs?: readonly (number | null)[]
   readonly formatRepair?: boolean
@@ -164,19 +163,33 @@ export function intentCall(request: WorldJsonObject): ChatCall {
   }
 }
 
+// Route by the authorized reference. The contract still checks version, fixed arguments and all other fields.
+export function interactionKey(fields: WorldJsonObject) {
+  const target = object(fields.targetRef)
+  return JSON.stringify([fields.bindingId, target?.kind, target?.id, object(fields.definitionRef)?.id])
+}
+
 /** Parameters offered to the current single-character perform tool, in stable move/interact order. */
 export function operationSchemas(affordances: WorldJsonValue | undefined): readonly {
   readonly actionType: 'move' | 'interact'
   readonly parameters: WorldJsonObject
+  readonly byReference?: Readonly<Record<string, WorldJsonObject>>
 }[] {
   const entries = Array.isArray(affordances) ? affordances.map(object) : []
   const move = entries.find(entry => entry?.actionType === 'move')
   const interactions = entries.find(entry => entry?.actionType === 'interact')?.interactions
-  const steps = Array.isArray(interactions) ? interactions.map(choice => optionSchema(choice as WorldJsonObject)) : []
+  const groups = new Map<string, WorldJsonObject[]>()
+  const steps = (Array.isArray(interactions) ? (interactions as WorldJsonObject[]) : []).map(choice => {
+    const key = interactionKey(choice)
+    const schema = optionSchema(choice)
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key)!.push(schema)
+    return schema
+  })
+  const contract = (rows: WorldJsonObject[]) => (rows.length === 1 ? rows[0]! : { oneOf: rows })
+  const byReference = Object.fromEntries(Array.from(groups, ([key, rows]) => [key, contract(rows)]))
   return [
     { actionType: 'move', parameters: moveParameters(move as OfferedAffordance | undefined) },
-    ...(steps.length === 0
-      ? []
-      : [{ actionType: 'interact' as const, parameters: steps.length === 1 ? steps[0]! : { oneOf: steps } }]),
+    ...(steps.length === 0 ? [] : [{ actionType: 'interact' as const, parameters: contract(steps), byReference }]),
   ]
 }

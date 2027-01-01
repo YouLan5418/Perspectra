@@ -1,8 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { AssistantMessage, Message, ToolCall } from '@earendil-works/pi-ai'
-import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
+import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { objectValue } from './value.ts'
-import type { TurnToolPlan } from './turn-tool-plan.ts'
 import type { ChatCall, ChatMessage } from './wire.ts'
 
 export type ToolProtocolMode = 'legacy_single' | 'batch_single' | 'native_multi'
@@ -16,7 +15,7 @@ export function toolProtocolMode(value: unknown): ToolProtocolMode {
 export type ToolSpec = { name: string; description: string; schema: WorldJsonObject }
 
 // These names and descriptions also back the read-only creator catalog. No per-turn inputs are published.
-const actionTools = {
+export const actionTools = {
   express: '按顺序表达，共用同一受众。',
   move: '请求移动到可达的地点。',
   interact: '请求执行一个可用交互。',
@@ -33,114 +32,6 @@ export function turnToolDeclarations() {
     { ...abstainDeclaration },
     { name: defaultSubmissionTool, description: '单工具协议下的默认决策提交入口，实际名称由模型通道决定。' },
   ]
-}
-
-export function proposalCall(
-  flat: ChatCall,
-  mode: Exclude<ToolProtocolMode, 'legacy_single'>,
-  context: WorldJsonObject,
-): ChatCall {
-  const properties = objectValue(flat.schema.properties)!
-  const parameters = objectValue(objectValue(properties.parameters)?.properties)!
-  const fields = (source: WorldJsonObject, keys: string[]) =>
-    Object.fromEntries(keys.filter(key => source[key] !== undefined).map(key => [key, source[key]!]))
-  const tool = (
-    name: keyof typeof actionTools,
-    source: WorldJsonObject,
-    required: string[],
-    optional: string[] = [],
-  ): ToolSpec => ({
-    name,
-    description: actionTools[name],
-    schema: {
-      type: 'object',
-      additionalProperties: false,
-      required,
-      properties: fields(source, [...required, ...optional]),
-    },
-  })
-  const queries = (context.turnQueries ?? []) as ToolSpec[]
-  const tools = [
-    tool('express', properties, ['segments'], ['scope', 'addresseeIds', 'endTurn']),
-    tool('move', parameters, [flat.actionBindings ? 'choice' : 'locationId']),
-    tool(
-      'interact',
-      parameters,
-      flat.actionBindings ? ['choice', 'arguments'] : ['targetRef', 'bindingId', 'definitionRef', 'arguments'],
-    ),
-    ...(properties.habitId ? [tool('retire_habit', properties, ['habitId'], ['expectedVersion', 'reason'])] : []),
-    ...queries,
-  ]
-  const { decision: _decision, before: _before, ...common } = properties
-  const schema: WorldJsonObject = {
-    type: 'object',
-    additionalProperties: false,
-    properties: {
-      ...properties,
-      abstain: { type: 'boolean' },
-      ops: {
-        type: 'array',
-        maxItems: 16,
-        items: {
-          type: 'object',
-          additionalProperties: false,
-          required: ['kind'],
-          properties: {
-            ...common,
-            kind: {
-              type: 'string',
-              enum: [
-                'express',
-                'world_action',
-                ...(properties.habitId ? ['mind_op'] : []),
-                ...(queries.length ? ['query'] : []),
-              ],
-            },
-            ...(properties.habitId ? { op: { type: 'string', enum: ['retire_habit'] } } : {}),
-            ...(queries.length
-              ? { tool: { type: 'string', enum: queries.map(q => q.name) }, args: { type: 'object' } }
-              : {}),
-            callId: { type: 'string' },
-          },
-        },
-      },
-    },
-  }
-  return { ...flat, toolProtocolMode: mode, schema, tools, description: '按序提交 ops 或选择 abstain。' }
-}
-
-export function nativeProposal(
-  calls: readonly { id: string; name: string; arguments: WorldJsonValue }[],
-  tools: readonly ToolSpec[],
-  plan?: TurnToolPlan,
-): WorldJsonObject {
-  return {
-    abstain: false,
-    ops: calls.map(({ id: callId, name, arguments: input }): WorldJsonObject => {
-      if (plan?.singleDecision && calls.length !== 1) return { kind: 'invalid_tool', callId }
-      const args = objectValue(input)
-      if (!args || !tools.some(tool => tool.name === name)) return { kind: 'invalid_tool', callId }
-      if (plan) {
-        const route = plan.routes.find(row => row.name === name)
-        if (route) {
-          if (typeof args.choice !== 'number' || !route.choices.includes(args.choice))
-            return { kind: 'invalid_tool', callId }
-          return { kind: 'world_action', callId, actionType: 'interact', parameters: args }
-        }
-        const choice = args.choice
-        if (name === 'interact' && typeof choice === 'number' && plan.routes.some(row => row.choices.includes(choice)))
-          return { kind: 'invalid_tool', callId }
-      }
-      if (name === 'move' || name === 'interact')
-        return { kind: 'world_action', callId, actionType: name, parameters: args }
-      if (name !== 'express' && name !== 'retire_habit') {
-        if (plan && !plan.queryNames.includes(name)) return { kind: 'invalid_tool', callId }
-        return { kind: 'query', callId, tool: name, args }
-      }
-      if (['kind', 'callId', 'op'].some(key => Object.hasOwn(args, key))) return { kind: 'invalid_arguments', callId }
-      return name === 'express' ? { kind: 'express', callId, ...args } : { kind: 'mind_op', callId, op: name, ...args }
-    }),
-  }
 }
 
 // A single-use link from the dispatched window to the Host's settlement.
@@ -267,7 +158,7 @@ export function completeTurnTools(
 ) {
   const turn = turns.get(signal)
   if (!turn) return
-  // Core's single activity decision predates call IDs. Pair only this response's unique call
+  // Some custom loops return receipts without IDs. Pair only this response's unique call
   // with its unique receipt and keep the original receipt intact for window comparison.
   const paired =
     !invalidate &&
@@ -378,7 +269,7 @@ export function turnTranscript(signal: AbortSignal, owner: string, call: ChatCal
       if (receiptNow) state.receiptNow = receiptNow
       if (outcome) state.outcome = outcome
       state.batch = call.toolProtocolMode === 'batch_single'
-      state.singleDecision = call.toolProtocolMode === 'native_multi' && call.turnToolPlan?.singleDecision === true
+      state.singleDecision = call.toolProtocolMode === 'native_multi' && call.catalog?.singleDecision === true
       state.pending = message.content.filter(block => block.type === 'toolCall')
       // Explicit compact menus put the fresh window before the signed steps.
       // In ordinary multi-tool turns retain the current window until settlement.

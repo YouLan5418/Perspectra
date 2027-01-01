@@ -1,9 +1,9 @@
 // Explicit fault injection against a real provider, kept separate from natural playtest failures.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { resolve, join } from 'node:path'
-import { createChatProvider, characterTurnCall } from '@perspectra/providers/chat'
+import { createChatProvider } from '@perspectra/providers/chat'
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
-import { gatewayTurnCall } from '../../packages/providers/src/llm/gateway-turn-call.ts'
+import { prepareToolCall } from '../../packages/providers/src/chat/character-turn-call.ts'
 import { decideWithFormatRetry } from '../../apps/host/src/runtime/decision-format.ts'
 import type { CharacterTurnRequest } from '../../packages/core/src/application/character-turn.ts'
 
@@ -38,10 +38,10 @@ for(const entry of cases) {
   let invocations=0,repairs=0
   const started=performance.now(),signal=AbortSignal.timeout(60000)
   try {
-    const output=await decideWithFormatRetry(gatewayTurnCall(request),async call=>{
+    const output=await decideWithFormatRetry(prepareToolCall(request),async call=>{
       if(++invocations===1)return entry.invalid as unknown as WorldJsonValue
       return provider.decide(call,signal)
-    },signal,characterTurnCall(request).schema,()=>++repairs===1)
+    },signal,()=>++repairs===1)
     results.push({name:entry.name,injectedFault:true,firstWasModelOutput:false,providerCalls:invocations-1,
       repairs,elapsedMs:Math.round(performance.now()-started),output,worldCommits:0})
   } catch(error) {

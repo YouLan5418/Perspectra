@@ -51,8 +51,7 @@ function projected(input: ScriptedDispatch, opened: Opened) {
   function add(binding: Binding, choice?: number) {
     const { actionType, parameters: p } = binding
     const selected = choice === undefined ? {} : { choice }
-    const actualTool =
-      prepared.turnToolPlan?.routes.find(r => choice !== undefined && r.choices.includes(choice))?.name ?? actionType
+    const actualTool = choice !== undefined ? (prepared.catalog?.bindings?.[choice]?.tool ?? actionType) : actionType
     if (input.protocol === 'native_multi' && !prepared.tools?.some(t => t.name === actualTool)) return
     if (actionType === 'move' && typeof p.locationId === 'string') {
       rows.push({
@@ -120,8 +119,8 @@ function projected(input: ScriptedDispatch, opened: Opened) {
     }
     rows.push({ ...selected, binding, selector, actualTool, argumentSchema, label: source?.label ?? def.id })
   }
-  if (prepared.actionBindings) {
-    for (const [key, binding] of Object.entries(prepared.actionBindings)) add(binding, Number(key))
+  if (prepared.catalog?.bindings) {
+    for (const [key, binding] of Object.entries(prepared.catalog?.bindings)) add(binding, Number(key))
   } else if (!input.authorized.turnLimits || object(input.authorized.turnLimits).worldActions !== 0) {
     for (const binding of supplied) add(binding)
   }
@@ -144,11 +143,9 @@ export function decisionMenu(
     argumentSchema,
     ...(choice === undefined ? {} : { choice }),
   }))
-  const queries = new Set(list(authorized.turnQueries).map(t => t.name))
-  const selectedTools = new Set(['move', 'interact', ...(prepared.turnToolPlan?.routes ?? []).map(r => r.name)])
   function category(name: string) {
-    if (selectedTools.has(name)) return 'candidate' as const
-    return queries.has(name) ? ('query' as const) : ('tool' as const)
+    const kind = prepared.catalog?.entries.find(entry => entry.name === name && entry.kind !== 'abstain')?.kind
+    return kind === 'world_action' ? ('candidate' as const) : kind === 'query' ? ('query' as const) : ('tool' as const)
   }
   const inner = prepared.tools ?? input.tools
   const batch = protocol === 'batch_single'
@@ -169,7 +166,7 @@ export function decisionMenu(
   const people = list(object(authorized.scene).people).flatMap(({ characterId: id, name }) =>
     typeof id === 'string' && id && id !== at.actorId ? [{ id, name: typeof name === 'string' ? name : id }] : [],
   )
-  const singleDecision = !!prepared.turnToolPlan?.singleDecision || protocol === 'legacy_single'
+  const singleDecision = !!prepared.catalog?.singleDecision || protocol === 'legacy_single'
   const menu = { protocol, tools, candidates, people, singleDecision, ...(members ? { members } : {}) }
   const limits = object(authorized.turnLimits)
   const { worldActions, mindOps } = limits,

@@ -316,7 +316,7 @@ it('keeps the real activity decision pending after a two-call refusal and then c
     pointRef: pending.pointRef,
     actorId: pending.at.actorId,
   })
-  expect(menu).toMatchObject({ singleDecision: true, protocol: 'legacy_single', at: { actorId: 'character:gpt' } })
+  expect(menu).toMatchObject({ singleDecision: true, protocol: 'native_multi', at: { actorId: 'character:gpt' } })
   const selector = menu.candidates.find(
     c => 'interact' in c.selector && c.selector.interact === 'activity:pass',
   )?.selector
@@ -326,11 +326,11 @@ it('keeps the real activity decision pending after a two-call refusal and then c
   const proposal = {
     kind: 'stub' as const,
     pending,
-    reply: { protocol: 'legacy_single' as const, calls: [call, call] },
+    reply: { protocol: 'native_multi' as const, calls: [call, call] },
   }
   expect(await request('submit', { expected: status.handle, proposal })).toMatchObject({
     ok: false,
-    error: { layer: 'schema', code: 'INVALID_FIELD', pointer: '/params/proposal/reply/calls' },
+    error: { layer: 'tool-protocol', code: 'SINGLE_DECISION', pointer: '/params/proposal/reply/calls' },
   })
   expect(await send('read', { handle: status.handle })).toEqual(status)
   const answer = await send(
@@ -346,7 +346,7 @@ it('keeps the real activity decision pending after a two-call refusal and then c
   expect(next.at.actorId).toBe(pending.at.actorId)
   expect(next.pointRef).not.toBe(pending.pointRef)
   const follow = await send('tools', { handle: end.status.handle, pointRef: next.pointRef, actorId: next.at.actorId })
-  expect(follow.request.singleDecision).toBe(true)
+  expect(follow.request).toMatchObject({ singleDecision: true, protocol: 'native_multi' })
   expect(JSON.stringify(follow.request.context)).not.toContain('player-only')
   const closed = await send('submit', {
     expected: end.status.handle,

@@ -8,8 +8,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { brandId, resolutionAuthority, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { currentLocation } from '@perspectra/core/kernel'
 import { crossSceneRuntime } from '../support/cross-scene-runtime.ts'
-import { CoreMemoryAdapter } from '../../packages/memory-core/src/core-memory.ts'
-import { gatewayTurnCall } from '../../packages/providers/src/llm/gateway-turn-call.ts'
+import { prepareToolCall } from '../../packages/providers/src/chat/character-turn-call.ts'
 
 const directories: string[] = [],
   runtimes: Awaited<ReturnType<typeof crossSceneRuntime>>[] = []
@@ -31,7 +30,7 @@ const companion = 'character:companion',
 
 it('leaves free message arguments to the option in context, without unrelated activity fields', async () => {
   const { runtime: r } = await fixture()
-  const call = gatewayTurnCall({
+  const call = prepareToolCall({
     continuation: false,
     canPerform: true,
     context: {

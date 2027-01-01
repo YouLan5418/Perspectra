@@ -1,19 +1,35 @@
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { readFileSync, writeFileSync, appendFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { withTestBoundaries, type TestBoundaries } from '@perspectra/core'
+import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import type { ScriptedPeer, ScriptedReply } from '@perspectra/providers/scripted-model'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { applyScenario } from '../../apps/host/src/simulation/scenario.ts'
 import { LensSimulation } from '../../apps/host/src/simulation/simulation.ts'
 
 const actorId = 'character:cheng'
-async function passBook(mode: 'script' | 'search' | 'multiple') {
+async function passBook(
+  mode: 'script' | 'search' | 'multiple' | 'pass' | 'silent' | 'fixed' | 'mixed' | 'wrong',
+  protocol?: 'native_multi' | 'legacy_single' | 'batch_single',
+) {
   const home = mkdtempSync(join(tmpdir(), 'environment-activity-'))
   onTestFinished(() => rmSync(home, { recursive: true, force: true }))
   const pack = join(home, 'study')
   execFileSync(process.execPath, ['examples/gameplay/build-field-study.mjs', pack])
+  if (protocol) {
+    const file = join(pack, 'scripts/activities/field-study.js')
+    writeFileSync(
+      file,
+      readFileSync(file, 'utf8')
+        .replaceAll("'leave'", "'pass'")
+        .replace("['record']", "['pass']")
+        .replace("speech: 'free'", "speech: 'choices'")
+        .replace('speechChoices: []', "speechChoices: ['轮到你了']")
+        .replace('narration: true', 'narration: false'),
+    )
+  }
   if (mode === 'script')
     appendFileSync(
       join(pack, 'scripts/activities/field-study.js'),
@@ -21,9 +37,49 @@ async function passBook(mode: 'script' | 'search' | 'multiple') {
     )
 
   const settle = vi.fn<ScriptedReply['settle']>()
-  const dispatch = vi.fn<ScriptedPeer>(async ({ prepared }) => {
-    const choice = prepared.turnToolPlan?.routes.find(route => route.name === 'search_room')?.choices[0]
-    if (choice === undefined) return { calls: [], settle }
+  const dispatch = vi.fn<ScriptedPeer>(async ({ prepared, authorized }) => {
+    if (protocol) {
+      if (mode === 'silent' || prepared.messages.some(m => m.content.includes('operationReceipts')))
+        return { calls: [], settle }
+      const option = (
+        authorized.affordances as {
+          interactions?: {
+            targetRef: WorldJsonObject
+            bindingId: string
+            definitionRef: WorldJsonObject
+            arguments: WorldJsonObject
+          }[]
+        }[]
+      )
+        .flatMap(a => a.interactions ?? [])
+        .find(row => row.definitionRef.id === 'activity:pass')
+      if (!option) return { calls: [], settle }
+      const { targetRef, bindingId, definitionRef, arguments: args } = option
+      const action = { name: 'interact', arguments: { targetRef, bindingId, definitionRef, arguments: args } }
+      const speech = {
+        name: 'express',
+        arguments: { segments: [{ type: 'speech', text: mode === 'wrong' ? '改写' : '轮到你了' }] },
+      }
+      const calls = mode === 'mixed' ? [action, speech] : [mode === 'pass' ? action : speech]
+      if (protocol === 'legacy_single')
+        return {
+          raw: {
+            toolCalls: calls.map(c => ({
+              name: 'submit_actions',
+              arguments:
+                c.name === 'express'
+                  ? { decision: 'publish', ...c.arguments }
+                  : { decision: 'perform', actionType: 'interact', parameters: c.arguments },
+            })),
+          },
+          settle,
+        }
+      return { calls, settle }
+    }
+    const choice = Number(
+      Object.entries(prepared.catalog?.bindings ?? {}).find(([, row]) => row.tool === 'search_room')?.[0],
+    )
+    if (!Number.isSafeInteger(choice)) return { calls: [], settle }
     const search = { id: 'record', name: 'search_room', arguments: { choice, arguments: {} } }
     return { raw: { toolCalls: mode === 'multiple' ? [search, { ...search, id: 'again' }] : [search] }, settle }
   })
@@ -35,7 +91,7 @@ async function passBook(mode: 'script' | 'search' | 'multiple') {
     onFormatFailure,
     timeout,
     modes: new Map(),
-    defaultProtocol: 'native_multi',
+    defaultProtocol: protocol ?? 'native_multi',
     tailBackup: false,
     recordScriptedInputs: false,
     tempDirectoryPrefix: 'perspectra-env-',
@@ -99,7 +155,7 @@ it('links one native activity call to operation zero and its committed record', 
     actorId,
     protocol: 'native_multi',
     decisionId: expect.any(String),
-    prepared: { turnToolPlan: { singleDecision: true } },
+    prepared: { catalog: { singleDecision: true } },
   })
   const origin = { actorId, source: 'decision', decisionId: first.decisionId }
   const op = { ...origin, opIndex: 0, opKind: 'world_action' }
@@ -116,7 +172,7 @@ it('rejects multiple calls in a single activity decision without dispatching a f
   const { dispatch, settle, onFormatFailure, decisions, intents, outcomes, events } = await passBook('multiple')
   expect(dispatch).toHaveBeenCalledTimes(1)
   const [first] = dispatch.mock.calls[0]!
-  expect(first.prepared.turnToolPlan?.singleDecision).toBe(true)
+  expect(first.prepared.catalog?.singleDecision).toBe(true)
   expect(onFormatFailure.mock.calls).toMatchObject([
     [{ protocol: 'native_multi', attempt: 1, status: 'invalid_output' }],
   ])
@@ -130,3 +186,42 @@ it('rejects multiple calls in a single activity decision without dispatching a f
     expect.objectContaining({ eventType: 'activity.updated', data: expect.objectContaining({ operation: 'record' }) }),
   )
 }, 30000)
+
+for (const protocol of ['native_multi', 'batch_single', 'legacy_single'] as const) {
+  it.each(['pass', 'silent', 'fixed', 'mixed', 'wrong'] as const)(
+    'unnamed activity keeps ' + protocol + ' and admits one logical choice (%s)',
+    async mode => {
+      const { dispatch, intents, outcomes, events, onFormatFailure } = await passBook(mode, protocol)
+      const first = dispatch.mock.calls[0]![0]
+      expect(first.protocol).toBe(protocol)
+      expect(first.prepared.catalog?.singleDecision).toBe(true)
+      expect(first.tools.map(t => t.name)).toEqual(
+        protocol === 'native_multi' ? ['express', 'interact'] : ['submit_actions'],
+      )
+      expect(first.authorized.activity).toMatchObject({ id: expect.any(String), revision: 2 })
+      const updates = events.filter(
+        e => e.eventType === 'activity.updated' && (e.data as { operation?: string }).operation === 'pass',
+      )
+      expect(updates).toHaveLength(Number(mode === 'pass'))
+      if (mode === 'pass')
+        expect(updates[0]!.data).toMatchObject({
+          state: { revision: 3, id: (first.authorized.activity as { id: string }).id },
+        })
+      if (mode === 'wrong' || mode === 'mixed') {
+        expect(dispatch).toHaveBeenCalledTimes(1)
+        expect(onFormatFailure.mock.calls).toMatchObject([[{ protocol, attempt: 1, status: 'invalid_output' }]])
+      } else expect(onFormatFailure).not.toHaveBeenCalled()
+      if (mode === 'pass' || mode === 'fixed') {
+        expect(intents).toHaveLength(1)
+        expect(outcomes).toMatchObject([{ status: 'accepted', opKind: mode === 'pass' ? 'world_action' : 'express' }])
+      } else {
+        expect(intents).toEqual([])
+        expect(outcomes).toEqual([])
+      }
+      expect(
+        events.filter(e => e.eventType === 'character.speak' && JSON.stringify(e.data).includes('轮到你了')),
+      ).toHaveLength(Number(mode === 'fixed'))
+    },
+    30000,
+  )
+}

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { characterTurnCall } from '@perspectra/providers/chat'
-import { gatewayTurnCall } from '../../packages/providers/src/llm/gateway-turn-call.ts'
+import { prepareToolCall } from '../../packages/providers/src/chat/character-turn-call.ts'
 
 const context = (extra: object = {}) => ({
   character: { characterId: 'character:claude' },
@@ -19,7 +19,7 @@ const variants = [
 ]
 
 it('keeps the opening contract identical across steps, so a provider can reuse the cached prefix', () => {
-  for (const call of [characterTurnCall, gatewayTurnCall]) {
+  for (const call of [characterTurnCall, prepareToolCall]) {
     const openings = new Set(variants.map(request => call(request).messages[0]!.content))
     expect(openings.size).toBe(1)
   }
@@ -52,7 +52,7 @@ it('offers the same gateway tool whoever is present, wherever she can go and whe
   ]
   for (const canExpressBeforeAction of [false, true]) {
     const tools = new Set(
-      requests.map(request => JSON.stringify(gatewayTurnCall({ ...request, canExpressBeforeAction }).schema)),
+      requests.map(request => JSON.stringify(prepareToolCall({ ...request, canExpressBeforeAction }).schema)),
     )
     expect(tools.size).toBe(1)
   }

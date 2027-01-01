@@ -2,7 +2,7 @@
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import Ajv from 'ajv'
-import { gatewayTurnCall } from '../../packages/providers/src/llm/gateway-turn-call.ts'
+import { prepareToolCall } from '../../packages/providers/src/chat/character-turn-call.ts'
 import { characterActionIntentPrinciples, characterTurnCall } from '../../packages/providers/src/chat/character-turn-call.ts'
 import { characterActionExplanations, characterActionExplanationsNote } from '../../packages/providers/src/chat/character-action-explanations.ts'
 
@@ -30,7 +30,7 @@ persist()
 for(const [index,target] of selected.entries()) {
   const record=JSON.parse(readFileSync(join(base,target.record),'utf8'))
   const captured=record.calls[target.callIndex]
-  const call=gatewayTurnCall(captured.input)
+  const call=prepareToolCall(captured.input)
   if(!call.messages[0].content.includes(addedPrompt))throw new Error('Missing new prompt')
   if(!captured.schema.properties.decision.enum.includes('perform')||captured.input.canPerform!==true)throw new Error('Replay must offer perform')
   const validate=new Ajv({strict:false,allErrors:true}).compile(characterTurnCall(captured.input).schema)

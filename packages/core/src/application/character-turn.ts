@@ -27,7 +27,6 @@ import { characterVisibleItems } from './character-visible-items.ts'
 import { canActivateCharacter } from './runtime-availability.ts'
 import { randomUUID } from 'node:crypto'
 import {
-  isJsonObject,
   hashWorldJson,
   brandId,
   canonicalizeWorldJson,
@@ -220,6 +219,7 @@ interface PreparedActivation {
 interface Submission {
   readonly origin: DecisionOrigin
   readonly decision: WorldJsonObject
+  readonly batch: boolean
   readonly proposal: Proposal
   readonly receipts: Receipt[]
   readonly canObserveResult: boolean
@@ -1048,31 +1048,26 @@ export class CharacterTurn {
     const { characterId, control, budget } = state
     const { request } = prepared
     const canObserveResult = budget.canObserveResult(state.lastDecision, state.options.maxCalls)
-    // A repair or middleware send can use up the feedback window after preparation.
-    // Legacy actions have no per-operation refusal receipt. Leave that reply unsubmitted.
-    if (
-      state.pendingDecision &&
-      request.canPerform &&
-      !canObserveResult &&
-      isJsonObject(raw) &&
-      raw.decision === 'perform'
-    )
-      throw new ActivationStopped('budget_exhausted')
+    // A repair or middleware send can exhaust the feedback window after preparation.
+    const feedbackExhausted = state.pendingDecision && request.canPerform && !canObserveResult
     state.pendingDecision ??= {
       origin: { actorId: characterId, source: this.options.loop.directSubmissionSource ?? 'other' },
     }
     const { origin } = state.pendingDecision
     const receipts: Receipt[] = []
-    state.pendingDecision.receipts = receipts
     prepared.checkPrepared()
     state.modelFailure = 'invalid_output'
     let submission: Submission
     let writes: Write[]
     try {
       const decision = object(structuredClone(raw))
-      if (decision.decision === undefined && request.context.activity !== undefined)
-        throw new TypeError('activity requires a single decision')
-      const proposal = turnProposal(decision, request.canExpressBeforeAction === true)
+      const activity = request.context.activity !== undefined
+      const batch = !activity && Array.isArray(decision.ops)
+      const proposal = turnProposal(decision, request.canExpressBeforeAction === true, activity)
+      // A single decision has no per-operation refusal step, regardless of its wire protocol.
+      if (feedbackExhausted && !batch && proposal.ops.some(op => op.kind === 'world_action'))
+        throw new ActivationStopped('budget_exhausted')
+      state.pendingDecision.receipts = receipts
       this.options.validateDecision?.(decision, request)
       const record = (receipt: Receipt) => {
         const opIndex = receipts.length
@@ -1093,6 +1088,7 @@ export class CharacterTurn {
         origin,
         decision,
         proposal,
+        batch,
         receipts,
         record,
         canObserveResult,
@@ -1271,8 +1267,7 @@ export class CharacterTurn {
     const { store, address } = this.options
     const { signal, characterId, control, options } = state
     const { local, remainingActions, stillAuthorized } = prepared
-    const { proposal, decision, receipts, origin, record, priorMind, priorAttempts, canObserveResult } = submission
-    const batch = decision.decision === undefined
+    const { proposal, batch, receipts, origin, record, priorMind, priorAttempts, canObserveResult } = submission
     const denied = refusals(proposal, !canObserveResult && batch ? 0 : remainingActions, 4 - state.mindOpsCommitted)
     let stop: string | undefined
     const apply = async (early: boolean) => {
@@ -1527,10 +1522,9 @@ export class CharacterTurn {
     submission: Submission,
     summary: CharacterLoopSubmission,
   ): CharacterLoopSubmission {
-    const { decision, proposal, receipts, priorMind, priorAttempts } = submission
+    const { batch, proposal, receipts, priorMind, priorAttempts } = submission
     const { batchEnabled, stillAuthorized } = prepared
     const { mindOpsCommitted, controlledAttempts } = state
-    const batch = decision.decision === undefined
     const tracked = batch || batchEnabled
     const reset = submission.reset || (tracked && !stillAuthorized())
     state.previousReceipts = tracked

@@ -197,7 +197,7 @@ it('compares the activity in a live decision and its initiating stimulus without
           operation: 'pass-book',
           decisions: [
             { at, reply: { protocol: 'native_multi', calls: [{ kind: 'operation', ...search }] } },
-            { at: { ...at, window: 2 }, reply: { protocol: 'legacy_single', abstain: true } },
+            { at: { ...at, window: 2 }, reply: { protocol: 'native_multi', abstain: true } },
           ],
           expect: {
             status: { 'character:player.energy': 2, 'character:cheng.energy': 2 },

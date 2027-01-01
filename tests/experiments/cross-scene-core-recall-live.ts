@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { createChatProvider, characterTurnCall, type ChatCall } from '@perspectra/providers/chat'
+import { createChatProvider, type ChatCall } from '@perspectra/providers/chat'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { crossSceneRuntime } from '../support/cross-scene-runtime.ts'
 import { coreRunner, createCoreWorker } from '../../packages/memory-core/src/node/worker-client.ts'
-import { gatewayTurnCall } from '../../packages/providers/src/llm/gateway-turn-call.ts'
+import { prepareToolCall } from '../../packages/providers/src/chat/character-turn-call.ts'
 import { decideWithFormatRetry } from '../../apps/host/src/runtime/decision-format.ts'
 
 // Use only after the source experiment has stopped. Copy into a new directory, retaining its evidence.
@@ -23,8 +23,8 @@ const requests: WorldJsonObject[] = [], decisions: unknown[] = []
 const runtime = await crossSceneRuntime(data, async (request, signal) => {
   requests.push(request.context)
   const decide = async (call: ChatCall) => { const decision = await provider.decide(call, signal); decisions.push(decision); return decision }
-  const call = gatewayTurnCall(request)
-  return request.context.activity === undefined ? decide(call) : decideWithFormatRetry(call, decide, signal, characterTurnCall(request).schema)
+  const call = prepareToolCall(request)
+  return request.context.activity === undefined ? decide(call) : decideWithFormatRetry(call, decide, signal)
 }, { phone: medium === 'phone', packPath: resolve('examples/world-packs/cross-scene-activity'), activities: true, storyNodes: true,
   memoryCoreRun: worker.run, memoryCoreBuildRun: coreRunner(environment),
   memoryContextBudget: { triggerTokens: 170000, compactTokens: 120000, minimumRecentTokens: 0 } })

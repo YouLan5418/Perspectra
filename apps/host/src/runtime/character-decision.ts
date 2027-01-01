@@ -15,7 +15,13 @@ import type {
 import { CharacterPresetError } from '@perspectra/core'
 import type { CoreMemoryAdapter } from '@perspectra/memory-core'
 import { CORE_MEMORY_ID, isContextForwarder } from '../official-bundle.ts'
-import { withTurnDispatch, characterTurnCall, type ChatCall, type ToolFallbackTrial } from '@perspectra/providers/chat'
+import {
+  withTurnDispatch,
+  characterTurnCall,
+  prepareCatalog,
+  type ChatCall,
+  type ToolFallbackTrial,
+} from '@perspectra/providers/chat'
 import { decideWithFormatRetry, type FormatFailure } from './decision-format.ts'
 import {
   callPluginAsync,
@@ -90,7 +96,7 @@ export async function runDecision(
     memory?.observeContext?.(
       request,
       prepared.messages.map(message => message.content).join('\n') +
-        JSON.stringify(prepared.schema) +
+        JSON.stringify(prepared.toolProtocolMode === 'native_multi' ? prepared.tools : prepared.schema) +
         (llm.promptText?.(characterId) ?? ''),
     )
   }
@@ -106,6 +112,10 @@ export async function runDecision(
       owner.throwIfAborted()
       // A guarded channel starts in a later microtask and charges there, after its cancellation check.
       if (!guardedSends.has(llm.send)) dispatchBudget.getStore()?.()
+      if (!parts.presetsPrepare) {
+        const { catalog: _private, ...wire } = call
+        return (await llm.send(characterId, wire, request, owner)) as WorldJsonValue
+      }
       return (await llm.send(characterId, call, request, owner)) as WorldJsonValue
     }
     const send = () => (parts.offsceneSend ? parts.offsceneSend(call, dispatch) : dispatch(signal))
@@ -144,11 +154,17 @@ export async function runDecision(
   }
   let raw
   try {
+    let validation = prepared
+    if (simulated !== undefined) {
+      const { toolProtocolMode: _mode, ...rest } = prepared
+      validation = { ...rest, catalog: prepareCatalog(request, undefined, { strict: true }).catalog }
+    } else if ((llm.prepare && !parts.presetsPrepare) || !prepared.catalog) {
+      validation = { ...prepared, catalog: prepareCatalog(request, undefined, { strict: true }).catalog }
+    }
     raw = await decideWithFormatRetry(
-      simulated !== undefined && prepared.toolProtocolMode ? characterTurnCall(request) : prepared,
+      validation,
       decide,
       signal,
-      characterTurnCall(request).schema,
       request.context.activity === undefined && simulated === undefined
         ? (reserveFormatRetry ?? (() => false))
         : undefined,

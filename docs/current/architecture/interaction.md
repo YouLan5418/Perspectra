@@ -24,7 +24,7 @@
 
 ## 表达与行动
 
-2026-12-28 核对。[TurnToolPlan](../../../packages/providers/src/chat/turn-tool-plan.ts) 将注册定义给出的名称映射到本次可用的选择编号。[请求构造](../../../packages/providers/src/llm/gateway-turn-call.ts)保留静态参数形状，目标和固定字段留在当次菜单。调用只能选择相应编号，Host 在最新前缀上复查。普通决策中多项业务请求依次处理，前一项已完成的事实不会因后一项拒绝撤回。活动始终只准一次决策。工具回执按调用 ID 关联，不用新名称改写既有历史。参见[协议](../model-protocols.md)和[兼容测试](../../../tests/integration/turn-tool-plan.test.ts)。
+2026-12-28 核对。[ToolCatalog](../../../packages/providers/src/chat/tool-catalog.ts) 将注册定义给出的名称映射到本次可用的选择编号。[请求构造](../../../packages/providers/src/chat/tool-encoding.ts)保留静态参数形状，目标和固定字段留在当次菜单。调用只能选择相应编号，Host 在最新前缀上复查。普通决策中多项业务请求依次处理，前一项已完成的事实不会因后一项拒绝撤回。活动始终只准一次决策。工具回执按调用 ID 关联，不用新名称改写既有历史。参见[协议](../model-protocols.md)和[兼容测试](../../../tests/integration/turn-tool-plan.test.ts)。
 
 自由文本表达角色的说法、姿态或意图，不独立证明重要状态变化。玩家普通自然语言不会自动执行移动、取物或交接；日常游玩使用页面提供的当前选项。创作者调试物品操作可用 `/status take@entity:brass-key {}` 等写法；`/take`、`/give`、`/drop` 已删除，`/act` 保留用于其他受控行动调试。
 

@@ -7,6 +7,7 @@ import { projectPlayerView } from '../../../apps/host/src/runtime/frontend-adapt
 import { WorldHostRuntime } from '../../../apps/host/src/runtime/world-runtime.ts'
 import { fakeModels } from '../../support/fake-provider.ts'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
+import { admitCandidate } from '../../../apps/host/src/gameplay/operation-admission.ts'
 import { OperationGrantResolver } from '../../../apps/host/src/gameplay/operation-grants.ts'
 const search = 'investigation:search'
 const player = 'character:player'
@@ -76,4 +77,21 @@ it('diagnoses a grant to a missing implementation without installing the plugin'
       models: fakeModels('https://fixture.invalid/v1/chat/completions'),
     }),
   ).rejects.toThrow(/missing:skill/)
+})
+
+it('rechecks a previously permitted offer against the current grant and revision', () => {
+  const grants = new OperationGrantResolver({ characters: { [role]: { allow: [search] } } })
+  const targetRef = { kind: 'location', id: 'room' }
+  const parameters = { activityId: 'club', revision: 2, choice: { key: 'left' } }
+  const candidate = { label: '查看', targetRef, parameters }
+  const admit = (revision: number, revoke: boolean) =>
+    admitCandidate(
+      [{ ...candidate, parameters: { ...parameters, revision } }],
+      structuredClone(parameters),
+      targetRef,
+      () => grants.allows(role, search, 'assigned', revoke ? [{ deny: new Set([search]) }] : []),
+    )
+  expect(admit(2, false)).toEqual(candidate)
+  expect(admit(2, true)).toBeUndefined()
+  expect(admit(3, false)).toBeUndefined()
 })

@@ -1,7 +1,7 @@
 import { characterTurnCall } from '@perspectra/providers/chat'
 import Ajv from 'ajv'
 import { expect, it } from 'vitest'
-import { gatewayTurnCall } from '../../packages/providers/src/llm/gateway-turn-call.ts'
+import { prepareToolCall } from '../../packages/providers/src/chat/character-turn-call.ts'
 
 const REVISION = 5
 const request = {
@@ -46,13 +46,13 @@ const argumentsOf = (schema: unknown) =>
     .properties.parameters.properties.arguments.properties
 
 it('sends single numeric arguments as equal bounds, because the gateway returns those constants as strings', () => {
-  const sent = argumentsOf(gatewayTurnCall(request).schema)
+  const sent = argumentsOf(prepareToolCall(request).schema)
   expect(sent.revision).toEqual({ type: 'integer', minimum: REVISION, maximum: REVISION })
   expect(sent.round).toEqual({ type: 'integer', minimum: 2, maximum: 2 })
 })
 
 it('leaves every other argument as the author wrote it', () => {
-  const sent = argumentsOf(gatewayTurnCall(request).schema)
+  const sent = argumentsOf(prepareToolCall(request).schema)
   expect(sent.activityId).toEqual({ const: 'activity:game', type: 'string' })
   expect(sent.target).toEqual({ type: 'string', enum: ['Claude', 'GPT'] })
   expect(sent.seat).toEqual({ type: 'integer', enum: [1, 2] })

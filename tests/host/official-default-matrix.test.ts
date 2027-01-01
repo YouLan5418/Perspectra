@@ -32,7 +32,7 @@ async function world(
   onTestFinished(() => rmSync(dataDirectory, { recursive: true, force: true }))
   const provider = await startFakeProvider('openai', answer)
   onTestFinished(provider.close)
-  // Let the production provider pick its protocol, including the activity-specific override.
+  // Let the production provider pick its default protocol across ordinary and activity steps.
   const models = fakeModels(provider.endpoint, 'openai', 'fixture', 'fixture-key', 'official')
   const recall = vi.fn<CoreRunner>(async () => ({
     delivery: [],
@@ -141,22 +141,23 @@ it('uses native recall and expression with shared Core archives, then drops a wi
   expect(JSON.stringify(f.recall.mock.calls)).not.toContain(privateText)
 })
 
-it('switches the ordinary native channel to single-action play and recovers the activity at the committed revision', async () => {
+it('keeps the native channel during single-action play and recovers the activity at the committed revision', async () => {
   const f = await world(packFixture('cross-scene-activity'), call => {
-    if (!tools(call).includes('submit_actions')) return { text: 'abstain' }
+    if (!tools(call).includes('interact')) return { text: 'abstain' }
     const activity = JSON.parse(call.userText).context.activity
-    if (!activity) return { tool: { decision: 'abstain' } }
+    if (!activity) return { text: 'abstain' }
     return {
-      tool: {
-        decision: 'perform',
-        actionType: 'interact',
-        parameters: {
-          targetRef: { kind: 'character', id: companion },
-          bindingId: activity.id,
-          definitionRef: { id: 'activity:pass', version: 1 },
-          arguments: { activityId: activity.id, revision: activity.revision },
+      calls: [
+        {
+          name: 'interact',
+          args: {
+            targetRef: { kind: 'character', id: companion },
+            bindingId: activity.id,
+            definitionRef: { id: 'activity:pass', version: 1 },
+            arguments: { activityId: activity.id, revision: activity.revision },
+          },
         },
-      },
+      ],
     }
   })
   await f.runtime.submit('开始前打声招呼。')
@@ -181,7 +182,7 @@ it('switches the ordinary native channel to single-action play and recovers the 
   })
   expect(f.calls.length).toBeGreaterThan(offset)
   for (const call of f.calls.slice(offset)) {
-    expect(tools(call)).toEqual(['submit_actions'])
+    expect(tools(call)).toEqual(call === f.calls[offset] ? ['express', 'interact'] : ['express'])
     expect(call.userText).not.toMatch(/"answer"\s*:\s*73\b/u)
     expect(JSON.stringify(call.body)).not.toContain('"answer":73')
   }

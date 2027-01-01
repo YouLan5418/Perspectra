@@ -27,9 +27,7 @@ export function requireRecordedTime({ profile }: CaseV1['determinism']) {
 
 type Connection = Exclude<CaseReply['protocol'], 'reflection'>
 export type SavedConnections = [string, Connection][]
-/** The provider can narrow an activity window to legacy_single without changing
- * the actor's connection. The real window still has to match on dispatch. */
-export function connectionModes(plan: RouteStep[], hasActivities: boolean, saved?: SavedConnections) {
+export function connectionModes(plan: RouteStep[], saved?: SavedConnections) {
   const modes = new Map<string, Connection>(saved)
   for (const { step, pointer } of plan) {
     for (const [i, { at, reply }] of (step.decisions ?? []).entries()) {
@@ -37,14 +35,12 @@ export function connectionModes(plan: RouteStep[], hasActivities: boolean, saved
       if (mode === 'reflection') continue
       const previous = modes.get(at.actorId) ?? (saved ? 'native_multi' : undefined)
       if (previous && previous !== mode) {
-        if (hasActivities && mode === 'legacy_single') continue
-        if (saved || !hasActivities || previous !== 'legacy_single')
-          throw new DebugFault(
-            'tool-protocol',
-            'INCOMPATIBLE_PROFILE',
-            pointer + '/decisions/' + i + '/reply/protocol',
-            '同一角色的连接不能按步骤切换协议。活动的单次决策以实际窗口为准。',
-          )
+        throw new DebugFault(
+          'tool-protocol',
+          'INCOMPATIBLE_PROFILE',
+          pointer + '/decisions/' + i + '/reply/protocol',
+          '同一角色的连接不能按步骤切换协议。活动的单次决策以实际窗口为准。',
+        )
       }
       modes.set(at.actorId, mode)
     }

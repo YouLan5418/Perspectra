@@ -6,7 +6,7 @@ import {
   type ToolProtocolMode,
 } from '../chat/turn-proposal.ts'
 import { ToolProtocolError } from '../chat/provider.ts'
-import { ActionMenu, expandActionChoices } from '../chat/action-menu.ts'
+import { ChoiceSequence } from '../chat/tool-catalog.ts'
 import { transportSend } from './transport.ts'
 import {
   characterTurnCall,
@@ -20,7 +20,7 @@ import {
 } from '@perspectra/providers/chat'
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
 import type { LlmInstance, LlmTransportInstance, SeamProvider } from '@perspectra/sdk'
-import { gatewayTurnCall, turnProjection } from './gateway-turn-call.ts'
+import { prepareToolCall } from '../chat/character-turn-call.ts'
 import {
   createRoleProviders,
   resolveRolePresets,
@@ -54,7 +54,7 @@ export function officialLlmProvider(
     version: '1.0.0',
     open: async world => {
       const { cast } = world
-      const menus = new Map<string, ActionMenu>()
+      const menus = new Map<string, ChoiceSequence>()
       const fallbackModes = new Map<string, ToolProtocolMode>()
       const connectionFor = (id: string) => options.models.characters[id]?.decision ?? options.models.default.decision
       const transport = options.transport
@@ -103,13 +103,10 @@ export function officialLlmProvider(
           let projected = await presetContext(request as TurnRequest, preset, cast.playerId, signal)
           const locationId = (projected.context.scene as WorldJsonObject | undefined)?.locationId
           const connection = connectionFor(characterId)
-          const requested =
+          const mode =
             !scripted && (transport?.id === 'lens-scripted-transport' || (transport && !connection.toolProtocolMode))
               ? 'legacy_single'
               : (fallbackCandidate() ?? fallbackModes.get(characterId) ?? toolProtocolMode(connection.toolProtocolMode))
-          const projection =
-            transport && !scripted ? undefined : turnProjection({ ...projected, toolProtocolMode: requested })
-          const mode = projected.context.activity !== undefined && !projection ? 'legacy_single' : requested
           if (mode === 'legacy_single' && projected.context.turnLimits) {
             // A fallback reuses the authorized view, but the single decision has no query tools or batch budget.
             const {
@@ -120,37 +117,36 @@ export function officialLlmProvider(
             } = projected.context
             projected = { ...projected, context }
           }
-          let menu: ActionMenu | undefined
-          if (
-            projection ||
-            (options.epoch && !options.epoch.automatic && !transport && projected.context.activity === undefined)
-          ) {
-            menu = menus.get(characterId) ?? new ActionMenu()
-            menus.set(characterId, menu)
-          } else if (projected.canPerform ?? !projected.continuation) menus.get(characterId)?.withdraw()
-          const prepared = presetCall(
-            mode !== 'legacy_single' && (!transport || scripted || mode === 'batch_single')
-              ? gatewayTurnCall(
-                  { ...projected, toolProtocolMode: mode },
-                  menu,
-                  !!menu || (!transport && mode === 'native_multi' && options.epoch?.automatic?.(characterId) === true),
-                  projection ?? null,
-                )
-              : (
-                    transport
-                      ? !!scripted || transport.instance.schemaMode === 'gateway'
-                      : menu || models!.protocols.get(characterId) !== 'google'
-                  )
-                ? gatewayTurnCall(projected, menu)
-                : characterTurnCall(projected),
-            preset,
-            projected,
-            cast.playerName,
+
+          const strict =
+            transport && !scripted
+              ? mode !== 'batch_single' && transport.instance.schemaMode !== 'gateway'
+              : !transport &&
+                mode === 'legacy_single' &&
+                models!.protocols.get(characterId) === 'google' &&
+                (!options.epoch || !!options.epoch.automatic)
+          const numbered =
+            !transport && !!options.epoch && !options.epoch.automatic && projected.context.activity === undefined
+          const sequence = menus.get(characterId) ?? new ChoiceSequence()
+          const window = prepareToolCall(
             {
-              character: cast.characterNames.get(characterId) ?? characterId,
-              scene: cast.locationNames.get(String(locationId)) ?? String(locationId ?? ''),
+              ...projected,
+              toolProtocolMode: transport && !scripted && mode !== 'batch_single' ? 'legacy_single' : mode,
+            },
+            sequence,
+            {
+              frozen:
+                numbered || (!transport && mode === 'native_multi' && options.epoch?.automatic?.(characterId) === true),
+              strict,
+              numbered,
             },
           )
+          if (window.catalog?.bindings) menus.set(characterId, sequence)
+          else if (projected.canPerform ?? !projected.continuation) sequence.withdraw()
+          const prepared = presetCall(window, preset, projected, cast.playerName, {
+            character: cast.characterNames.get(characterId) ?? characterId,
+            scene: cast.locationNames.get(String(locationId)) ?? String(locationId ?? ''),
+          })
           if (transport && prepared.inspection)
             prepared.inspection.preset = {
               origin: (portrayal as ReturnType<typeof resolveRolePresets>).origins.get(characterId)!,
@@ -190,17 +186,14 @@ export function officialLlmProvider(
                 connectionFor(characterId).toolProtocolMode !== undefined
               )
                 throw error
-              // During an activity prepare() maps batch to the legacy single decision.
-              // Ordinary turns can still use the role's accepted single-tool protocol.
               const next = mode === 'native_multi' ? 'batch_single' : 'legacy_single'
               if (!reserveToolFallback(next, () => fallbackModes.set(characterId, next))) throw error
               return undefined
             }
           }
           if (call.purpose === 'reflection') return raw
-          const bindings = (call as ChatCall).actionBindings
           return presetOutput(
-            bindings ? expandActionChoices(raw as WorldJsonValue, bindings) : (raw as WorldJsonValue),
+            raw as WorldJsonValue,
             portrayal.presets.get(characterId)!,
             signal,
             request.context.expressionPolicy as WorldJsonObject | undefined,
