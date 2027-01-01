@@ -692,6 +692,7 @@ export class WorldTestSession implements SessionEndpoint {
         input => gate.prepared(input),
         at => gate.answered(at),
       ))
+      Object.assign(gate, decisions.hooks)
       gate.afterReflection = actorId => {
         decisions.settledReflection(actorId)
         return gate.afterSubmit()

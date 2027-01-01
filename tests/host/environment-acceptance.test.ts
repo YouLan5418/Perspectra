@@ -17,6 +17,7 @@ import type {
   EnvironmentStatus,
 } from '../../apps/host/src/simulation/environment/protocol.ts'
 import { EnvironmentService } from '../../apps/host/src/simulation/environment/service.ts'
+import { EnvironmentStream } from '../../apps/host/src/simulation/environment/stream.ts'
 import { registerDueEffect } from '../../packages/core/src/application/world-round-execution.ts'
 import { acceptanceProject, boardProject, registerBoard, restrictStudy } from '../fixtures/environment-acceptance.ts'
 
@@ -152,7 +153,8 @@ async function open(projectDir: string, options: Pick<EnvironmentCreate, 'mind' 
       },
       result: () => call('result', { handle: state.handle, limit: 500 }),
       tools: (pointRef: string) => call('tools', { handle: state.handle, actorId, pointRef }),
-      observe: () => call('observe', { handle: state.handle, perspective: state.playerId, after: 0, limit: 500 }),
+      observe: (perspective = state.playerId) =>
+        call('observe', { handle: state.handle, perspective, after: 0, limit: 500 }),
       diff: (afterFrame = 0, throughFrame = state.lastFrame) =>
         call('diff', { handle: state.handle, afterFrame, throughFrame, limit: 500 }),
       stop() {
@@ -164,10 +166,15 @@ async function open(projectDir: string, options: Pick<EnvironmentCreate, 'mind' 
   return branch(created.status)
 }
 
-function settlements(entries: readonly EnvironmentEntry[], pointRef: string) {
+function preparedId(entries: readonly EnvironmentEntry[], pointRef: string) {
   const prepared = entries.find(e => e.kind === 'decision.prepared' && e.pointRef === pointRef)
   if (prepared?.kind !== 'decision.prepared') throw new Error('Missing decision for the submitted window')
-  return entries.filter(e => e.kind === 'decision.settled' && e.decisionId === prepared.decisionId)
+  return prepared.decisionId
+}
+
+function settlements(entries: readonly EnvironmentEntry[], pointRef: string) {
+  const decisionId = preparedId(entries, pointRef)
+  return entries.filter(e => e.kind === 'decision.settled' && e.decisionId === decisionId)
 }
 
 function frames(entries: readonly EnvironmentEntry[]) {
@@ -372,11 +379,18 @@ it.each(['stop', 'resume'])(
     expect(events.some(e => e.eventType === 'character.moved')).toBe(false)
     expect(events.at(-1)).toMatchObject({ seq: first.headSeq, eventHash: first.headHash })
     if (mode === 'stop') {
+      const decisionId = preparedId(partial.entries, pointRef)
+      using append = vi.spyOn(EnvironmentStream.prototype, 'append')
       expect(await game.stop()).toMatchObject({
         complete: false,
         committedThroughSeq: first.headSeq,
         status: { lastFrame: first.frame, handle: { headSeq: first.headSeq, headHash: first.headHash } },
       })
+      const records = append.mock.calls.map(([row]) => row)
+      expect(records.filter(row => row.kind === 'frame.committed')).toEqual([])
+      const rows = records.filter(row => row.kind === 'decision.settled' && row.decisionId === decisionId)
+      expect.soft(rows).toMatchObject([{ ...verified(first, 0), decisionId, callId: 'depart', status: 'accepted' }])
+      expect(rows[0]).not.toHaveProperty('reason')
       return
     }
     expect(await game.finish()).toMatchObject({ stopped: 'drained', status: { lastFrame: before + 2 } })
@@ -391,6 +405,72 @@ it.each(['stop', 'resume'])(
     expect((await game.diff(first.frame)).events.find(e => e.eventType === 'character.moved')).toMatchObject({
       detail: { value: { toLocationId: destination } },
     })
+  },
+  timeout,
+)
+
+it(
+  'E08 keeps a verified search when projecting the first native operation fails',
+  async () => {
+    const game = await open(project())
+    await game.submit({ say: '看看那封信。' })
+    const { pointRef } = await game.prompt()
+    const before = game.state.lastFrame
+    const failure = new Error('FAULT_IN_PLAYER_FEED')
+    const commitRound = WorldStore.prototype.commitRound
+    const publish = WorldHostCore.prototype.publishPlayerFeed
+    const transactions: string[] = []
+    let hits = 0
+    using commit = vi.spyOn(WorldStore.prototype, 'commitRound').mockImplementation(async function (
+      this: WorldStore,
+      ...args
+    ) {
+      const result = await commitRound.apply(this, args)
+      const [request] = args
+      if (request.authority?.actorId === actorId) transactions.push(request.transactionId)
+      return result
+    })
+    using projection = vi.spyOn(WorldHostCore.prototype, 'publishPlayerFeed').mockImplementation(function (
+      this: WorldHostCore,
+    ) {
+      if (transactions.length === 1 && hits === 0) {
+        hits++
+        throw failure
+      }
+      publish.call(this)
+    })
+    await game.answer({
+      mode: 'structured',
+      protocol: 'native_multi',
+      calls: [
+        search,
+        {
+          kind: 'tool',
+          name: 'express',
+          arguments: { segments: [{ type: 'speech', text: '不应送达' }], endTurn: true },
+        },
+      ],
+    })
+    const stopped = await game.advance()
+    expect(commit).toHaveBeenCalled()
+    expect(projection).toHaveBeenCalled()
+    expect(hits).toBe(1)
+    expect(stopped).toMatchObject({ stopped: 'failed', status: { state: 'failed', canSubmitPlayer: false } })
+    const { entries } = await game.result()
+    expect(entries.some(row => row.kind === 'round.sealed')).toBe(false)
+    const added = frames(entries).slice(before)
+    expect(added).toHaveLength(1)
+    expect(transactions).toEqual([added[0]!.transactionId])
+    const { events } = await game.diff(before)
+    expect(events.filter(e => e.eventType === 'action.resolved')).toMatchObject([
+      { detail: { value: { actorId, actionType: 'interact', accepted: true } } },
+    ])
+    expect(events.some(e => e.eventType === 'character.speak')).toBe(false)
+    for (const perspective of [actorId, game.state.playerId])
+      expect(JSON.stringify((await game.observe(perspective)).deliveries)).not.toContain(failure.message)
+    const rows = settlements(entries, pointRef)
+    expect(rows).toMatchObject([{ ...verified(added[0]!, 0), status: 'accepted' }])
+    expect(rows[0]).not.toHaveProperty('reason')
   },
   timeout,
 )

@@ -205,14 +205,17 @@ export class EnvironmentRound {
       const intent = index === undefined ? undefined : intents.get(index)
       const op = index === undefined ? undefined : outcomes.get(index)
       const frame = intent && this.#facts.frameOf(intent.transactionId)
+      // Reflections settle as a single decision. A verified turn write needs its own outcome.
+      if (intent && !reflection && !op && (frame !== undefined || status === 'accepted'))
+        throw new EnvironmentFault('trace', 'INCOMPLETE_SETTLEMENT', '', '无法核实角色操作的逐项结果。')
       // Core's normalized operation ID may be generated or nested inside a batch.
       const callId = index !== undefined && decision.nativeCallIds ? decision.nativeCallIds[index] : decision.callId
-      const why = op?.reason ?? reason
+      const why = op ? op.reason : reason
       const row = {
         kind: 'decision.settled' as const,
         decisionId,
         source,
-        status: op?.status ?? status,
+        status: op ? op.status : status,
         ...(why && { reason: why }),
         ...(index !== undefined && !reflection && { opIndex: index }),
         ...(callId && { callId }),

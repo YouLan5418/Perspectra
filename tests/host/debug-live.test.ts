@@ -5,6 +5,7 @@ import { WorldExecutionEngine } from '@perspectra/core'
 import { WorldStore } from '@perspectra/core/store'
 import type { DebugHandle, DebugParams, CaseV1 } from '@perspectra/sdk/debug'
 import { answerPending, entry, example, workspace } from '../support/debug-entry.ts'
+import { Journal } from '../../apps/host/src/simulation/debug/journal.ts'
 
 const actorId = 'character:cheng'
 const first = { actorId, activation: 1, window: 1, attempt: 1 }
@@ -30,7 +31,7 @@ const toRound = { unit: 'round' as const }
 const toBefore = { unit: 'decision' as const, edge: 'before' as const, actorId }
 const toAfter = { ...toBefore, edge: 'after' as const }
 type Client = Awaited<ReturnType<typeof entry>>
-async function start({ send, share }: Client) {
+async function start({ send, share }: Client, budget: Partial<CaseV1['budget']> = {}) {
   await share()
   const { scenario, ref } = await example(send)
   const ready = await send('create', {
@@ -38,7 +39,7 @@ async function start({ send, share }: Client) {
     pack: scenario.pack,
     start: {},
     policy: 'interactive',
-    budget: scenario.budget,
+    budget: { ...scenario.budget, ...budget },
     title: '雾中问候',
     determinism: scenario.determinism,
   })
@@ -66,6 +67,77 @@ function watch() {
   }
   return { held, count: () => spy.mock.calls.length, close: () => spy.mockRestore() }
 }
+it.each(['budget', 'stop'])(
+  'retains both sides of the search frame link after %s interrupts a native batch',
+  async mode => {
+    const client = await entry(workspace())
+    const { server, send } = client
+    const db = watch()
+    try {
+      const { status } = await start(client, mode === 'budget' ? { frames: 2 } : {})
+      using prepared = vi.spyOn(Journal.prototype, 'prepared')
+      const before = await send('advance', { expected: status.handle, to: toBefore })
+      expect(before).toMatchObject({ committed: [1], stopped: 'needs-input', status: { pending: [{ at: first }] } })
+      const pending = before.status.pending[0]!
+      const queued = await send('submit', {
+        expected: before.status.handle,
+        proposal: {
+          kind: 'stub',
+          pending,
+          reply: {
+            protocol: 'native_multi',
+            calls: [{ kind: 'operation', interact: 'investigation:search', select: { version: 1 } }, speech.calls[0]!],
+          },
+        },
+      })
+      const search = await send('advance', { expected: queued.status.handle, to: toFrame })
+      expect(search).toMatchObject({ committed: [2], stopped: 'boundary' })
+      const { handle } = search.status
+      db.held(handle)
+      const count = db.count()
+      let evidence: Pick<Journal, 'frames' | 'decisions' | 'resolutions'>
+      if (mode === 'stop') {
+        expect(prepared).toHaveBeenCalledOnce()
+        const journal = prepared.mock.contexts[0]
+        expect(journal).toBeInstanceOf(Journal)
+        await send('stop', { expected: handle })
+        evidence = journal as Journal
+      } else {
+        const blocked = await send('advance', { expected: handle, to: toRound })
+        expect(blocked).toMatchObject({ stopped: 'budget', committed: [] })
+        const { report, trace } = await send('result', { handle: blocked.status.handle, includeTrace: true })
+        expect(report).toMatchObject({ status: 'failed', spent: { frames: 2 } })
+        expect(report.diagnostics).toContainEqual(
+          expect.objectContaining({
+            layer: 'budget',
+            code: 'BUDGET_EXCEEDED',
+            pointer: '/budget/frames',
+          }),
+        )
+        evidence = trace!
+      }
+      expect(db.count()).toBe(count)
+      const { decisions, resolutions, frames } = evidence
+      expect(frames).toMatchObject([{ frame: 1 }, { frame: 2, headSeq: handle.headSeq, headHash: handle.headHash }])
+      expect(frames[1]!.events.some(e => e.eventType === 'character.speak')).toBe(false)
+      expect(resolutions.filter(r => r.frame === 1)).toMatchObject([{ actorId: 'character:player' }])
+      expect(resolutions.find(r => r.frame === 1)).not.toHaveProperty('subject')
+      expect(decisions).toMatchObject([{ prepared: { at: first } }])
+      expect.soft(decisions[0]!.calls).toMatchObject([
+        { index: 1, status: 'accepted', frames: [2], result: { availability: 'captured' } },
+        { index: 2, status: 'cancelled', frames: [] },
+      ])
+      expect(resolutions.filter(r => r.actorId === actorId)).toMatchObject([
+        { frame: 2, actorId, operation: 'investigation:search', status: 'accepted', subject: { at: first, call: 1 } },
+      ])
+    } finally {
+      db.close()
+      await server.close()
+    }
+  },
+  60000,
+)
+
 it('parks after each real commit outside the lease, checks one pending reply across clients and resumes the same activation', async () => {
   const client = await entry(workspace())
   const { server, send, request } = client

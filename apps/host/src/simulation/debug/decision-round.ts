@@ -1,6 +1,7 @@
 import { reflectionMenu, type ReflectionDispatch } from './reflection.ts'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual as same } from 'node:util'
+import type { TestBoundaries } from '@perspectra/core'
 import type { ScriptedDispatch, ScriptedReply } from '@perspectra/providers/scripted-model'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import type { CasePoint, CaseReply, DebugPending, RunCall, RunPrepared } from '@perspectra/sdk/debug'
@@ -35,7 +36,15 @@ export class DecisionRound {
   readonly answers: { pending: DebugPending; reply: CaseReply }[] = []
   readonly #activations = new WeakMap<AbortSignal, Activation>()
   readonly #counts = new Map<string, number>()
-  readonly #outstanding = new Set<ScriptedReply['settle']>()
+  readonly #outstanding = new Map<
+    string,
+    {
+      transactions: string[]
+      receipts: WorldJsonObject[]
+      deferred: boolean
+      close: () => void
+    }
+  >()
   readonly #plan
   readonly #row: RouteStep
   readonly #world: WorldTrace
@@ -82,8 +91,23 @@ export class DecisionRound {
   get error() {
     return this.#error
   }
+  readonly hooks: Pick<TestBoundaries, 'operationCommitIntent' | 'operationOutcome' | 'decisionSettled'> = {
+    operationCommitIntent: ({ decisionId, opIndex, transactionId }) => {
+      const pending = decisionId && this.#outstanding.get(decisionId)
+      if (pending && opIndex !== undefined) pending.transactions[opIndex] = transactionId
+    },
+    operationOutcome: ({ decisionId, opIndex, opKind, status, reason, callId }) => {
+      const pending = decisionId && this.#outstanding.get(decisionId)
+      if (!pending || opKind === 'query') return
+      pending.receipts[opIndex] = { kind: opKind, status, ...(reason && { reason }), ...(callId && { callId }) }
+    },
+    decisionSettled: ({ decisionId }) => {
+      const pending = decisionId ? this.#outstanding.get(decisionId) : undefined
+      if (pending?.deferred) pending.close()
+    },
+  }
   drain() {
-    for (const settle of this.#outstanding) settle([], true, false)
+    for (const pending of this.#outstanding.values()) pending.close()
     for (const settle of this.#reflections.values()) settle(false)
     this.#reflections.clear()
     return this.#plan.unused()
@@ -206,9 +230,11 @@ export class DecisionRound {
       if (this.#error) throw this.#error
       this.#ledger.require('decisions')
       this.#world.sync(ref)
-      const start = journal.frames.length
-      if (input.asOfWorldSeq === undefined || input.asOfWorldSeq > journal.head.headSeq)
+      const { decisionId } = input
+      if (!decisionId || input.asOfWorldSeq === undefined || input.asOfWorldSeq > journal.head.headSeq)
         throw new DebugFault('trace', 'MISSING_PREFIX', pointer, '无法核实这次决策实际读取的世界位置。')
+      // A replacement attempt can reuse the decision id, but never the previous reply's evidence.
+      this.#outstanding.get(decisionId)?.close()
       const menu = decisionMenu(input, at, ref, input.asOfWorldSeq, this.#world.opened)
       const {
         reply,
@@ -222,12 +248,14 @@ export class DecisionRound {
       this.#ledger.charge('toolCalls', calls.length)
       if (planned) this.#plan.markUsed(at)
       this.answers.push({ pending, reply })
+      const transactions: string[] = []
+      const receipts: WorldJsonObject[] = []
       const settle: ScriptedReply['settle'] = (rows, invalidated, invalid, wireIds) => {
-        if (!this.#outstanding.delete(settle)) return
+        if (this.#outstanding.get(decisionId) !== progress) return
+        this.#outstanding.delete(decisionId)
         this.#world.sync(ref)
         const results: RunCall[] = []
         const queries: WorldJsonObject[] = []
-        const resolved = journal.resolutions.filter(r => r.frame > start && r.actorId === at.actorId && !r.subject)
         // The protocol rejects the whole response before dispatching any
         // member. Only a singleton can be linked to an individual call.
         const rejectedBatch = invalid && calls.length > 1
@@ -242,11 +270,13 @@ export class DecisionRound {
           })
         for (const [i, call] of calls.entries()) {
           const offset =
-            wireIds && rows.some(r => r.callId !== undefined)
-              ? rows.findIndex(r => r.callId === wireIds[i])
-              : calls.length === 1 && rows.length === 1
-                ? 0
-                : -1
+            !wireIds && i < rows.length
+              ? i
+              : wireIds && rows.some(r => r.callId !== undefined)
+                ? rows.findIndex(r => r.callId === wireIds[i])
+                : calls.length === 1 && rows.length === 1
+                  ? 0
+                  : -1
           const receipt = offset < 0 ? undefined : rows[offset]
           const status = invalid
             ? rejectedBatch
@@ -267,16 +297,13 @@ export class DecisionRound {
                   : undefined
           const subject = { at, call: i + 1 }
           const frames: number[] = []
-          if (
-            !isQuery(input, call.name) &&
-            !['abstain', 'retire_habit'].includes(call.name) &&
-            receipt &&
-            status !== 'skipped'
-          ) {
-            const action = resolved[0]
-            if (action && action.status === status) {
+          const transactionId = transactions[offset]
+          if (transactionId && receipt && status !== 'skipped') {
+            const frame = journal.frames.findLast(f => f.transactionId === transactionId)
+            const action =
+              frame && journal.resolutions.findLast(r => r.frame === frame.frame && r.actorId === at.actorId)
+            if (action && !action.subject && action.status === status) {
               action.subject = subject
-              resolved.shift()
               frames.push(action.frame)
             }
           }
@@ -326,8 +353,31 @@ export class DecisionRound {
           })
         this.#answered?.(at)
       }
-      this.#outstanding.add(settle)
-      return { calls, settle }
+      // Abort can close the provider transcript before Core leaves the write boundary.
+      // Keep the wire ids and drain only the outcomes actually observed for this reply.
+      let ids: readonly string[] | undefined
+      const progress = {
+        transactions,
+        receipts,
+        deferred: false,
+        close: () => settle(receipts, true, false, ids),
+      }
+      this.#outstanding.set(decisionId, progress)
+      return {
+        calls,
+        settle(rows, invalidated, invalid, wireIds) {
+          if (
+            invalidated &&
+            !invalid &&
+            !rows.length &&
+            calls.length > 0 &&
+            (input.signal.aborted || receipts.length > 0)
+          ) {
+            ids = wireIds
+            progress.deferred = true
+          } else settle(rows, invalidated, invalid, wireIds)
+        },
+      }
     } catch (error) {
       this.#failed(error, pointer, index)
       throw error

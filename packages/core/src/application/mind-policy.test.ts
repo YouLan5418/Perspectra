@@ -4,7 +4,7 @@ import { withTestBoundaries, type TestBoundaries, type CommitIntent } from './ex
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it, onTestFinished } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { brandId, hashWorldJson, type WorldEventDraft, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import {
   currentLocation,
@@ -39,6 +39,16 @@ import {
 const actorId = brandId('character:npc', 'CharacterId')
 const other = brandId('character:bob', 'CharacterId')
 const retire = { decision: 'retire_habit', habitId: 'walk' }
+const takeCup = {
+  decision: 'perform',
+  actionType: 'interact',
+  parameters: {
+    targetRef: { kind: 'entity', id: 'entity:cup' },
+    bindingId: 'binding:entity:cup:base:take',
+    definitionRef: { id: 'base:take', version: 1 },
+    arguments: {},
+  },
+}
 const observation = {
   eventType: 'observation.upsert',
   eventVersion: 1,
@@ -83,6 +93,7 @@ async function fixture() {
     decision: WorldJsonObject,
     options: {
       expressionOnly?: boolean
+      beforeActionExpression?: boolean
       activity?: boolean
       actor?: typeof actorId
       dispatched?: () => void
@@ -94,6 +105,7 @@ async function fixture() {
       ...input,
       availability,
       allowUnrelatedCommits: true,
+      beforeActionExpression: options.beforeActionExpression === true,
       rulebooks: createCoreRulebookRegistry({ interactionPackages: [basicInteractionPackage] }),
       projectContext: ctx => (options.activity ? { ...ctx, activity: {} } : ctx),
       loop: {
@@ -184,16 +196,6 @@ it('attributes normalized before + perform writes individually and direct actor-
     beforeActionExpression: true,
     rulebooks: createCoreRulebookRegistry({ interactionPackages: [basicInteractionPackage] }),
   }
-  const take = {
-    decision: 'perform',
-    actionType: 'interact',
-    parameters: {
-      targetRef: { kind: 'entity', id: 'entity:cup' },
-      bindingId: 'binding:entity:cup:base:take',
-      definitionRef: { id: 'base:take', version: 1 },
-      arguments: {},
-    },
-  }
   const turn = new CharacterTurn({
     ...options,
     loop: officialCharacterLoop,
@@ -201,7 +203,7 @@ it('attributes normalized before + perform writes individually and direct actor-
       expect(recorder.prepared.at(-1)).toEqual({ actorId, activation: signal, decisionId: request.decisionId })
       return request.continuation
         ? { decision: 'abstain' }
-        : { ...take, before: { segments: [{ type: 'speech', text: '我拿一下。' }] } }
+        : { ...takeCup, before: { segments: [{ type: 'speech', text: '我拿一下。' }] } }
     },
   })
   const result = await withTestBoundaries(recorder.control, () => turn.run(actorId))
@@ -253,6 +255,8 @@ it('observes the final consumed reply when the official loop cannot afford to su
   })
   const result = await withTestBoundaries(recorder.control, () => turn.run(actorId, { maxModelCalls: 2 }))
   expect(result).toMatchObject({ status: 'budget_exhausted', calls: 2 })
+  expect(recorder.prepared).toHaveLength(1)
+  expect(recorder.outcomes).toEqual([])
   expect(recorder.settled).toEqual([
     {
       actorId,
@@ -265,6 +269,159 @@ it('observes the final consumed reply when the official loop cannot afford to su
   ])
   expect(recorder.intents).toEqual([])
   expect(store.head(address)).toEqual(before)
+})
+
+const speech = { kind: 'express', segments: [{ type: 'speech', text: '我来看看。' }] }
+const move = { kind: 'world_action', actionType: 'move', parameters: { locationId: 'location:next' } }
+const interact = { kind: 'world_action', actionType: 'interact', parameters: takeCup.parameters }
+
+it('records the committed retirement before a projection failure interrupts the batch', async () => {
+  const { input, store, address, habit, availability } = await fixture()
+  await upsertHabit(input, habit)
+  const recorder = observeOperations()
+  const failure = new Error('mind projection failed')
+  const atProjection: number[] = []
+  const atRelease: number[] = []
+  recorder.control.released = () => {
+    atRelease.push(recorder.outcomes.length)
+  }
+  const onReceipts = vi.fn()
+  const turn = new CharacterTurn({
+    ...input,
+    availability,
+    onReceipts,
+    loop: officialCharacterLoop,
+    rulebooks: createCoreRulebookRegistry({ interactionPackages: [basicInteractionPackage] }),
+    decide: async () => ({
+      ops: [
+        { kind: 'mind_op', op: 'retire_habit', habitId: 'walk', callId: 'retire-1' },
+        { kind: 'express', callId: 'speech-2', segments: [{ type: 'speech', text: '不应送达' }] },
+      ],
+    }),
+    onCommitted: async () => {
+      atProjection.push(recorder.outcomes.length)
+      throw failure
+    },
+  })
+  const before = store.head(address)
+  await expect(withTestBoundaries(recorder.control, () => turn.run(actorId))).rejects.toBe(failure)
+  const rows = store.readEvents(address).slice(before.headSeq)
+  expect(rows.map(e => e.eventType)).toEqual(['character.mind-policy', 'world.tick-advanced'])
+  expect(store.head(address).tick - before.tick).toBe(1)
+  expect(recorder.prepared).toHaveLength(1)
+  const { decisionId } = recorder.prepared[0]!
+  const origin = { actorId, decisionId, source: 'decision', opIndex: 0, opKind: 'mind_op' }
+  expect(recorder.intents).toEqual([{ ...origin, transactionId: rows[0]!.transactionId }])
+  expect(recorder.settled).toMatchObject([{ decisionId, status: 'failed', submitted: true }])
+  expect.soft(recorder.outcomes).toEqual([{ ...origin, callId: 'retire-1', status: 'accepted' }])
+  expect.soft(atRelease).toEqual([1])
+  expect.soft(atProjection).toEqual([1])
+  expect(onReceipts).toHaveBeenCalledExactlyOnceWith(
+    recorder.prepared[0]!.activation,
+    [{ kind: 'mind_op', callId: 'retire-1', status: 'accepted' }],
+    true,
+  )
+})
+
+it.each([
+  {
+    name: 'three accepted writes',
+    ops: [speech, interact, speech],
+    statuses: ['accepted', 'accepted', 'accepted'],
+    ticks: 3,
+    terminal: 'answered',
+  },
+  {
+    name: 'conflicting moves',
+    ops: [move, move, speech],
+    statuses: ['rejected', 'rejected', 'skipped'],
+    ticks: 0,
+    terminal: 'rejected',
+  },
+  {
+    name: 'rulebook rejection',
+    ops: [{ ...interact, parameters: { ...takeCup.parameters, bindingId: 'missing' } }, speech],
+    statuses: ['rejected', 'skipped'],
+    ticks: 1,
+    terminal: 'rejected',
+  },
+])('settles exactly one decision for $name', async ({ ops, statuses, ticks, terminal }) => {
+  const { run, store, address } = await fixture()
+  const recorder = observeOperations()
+  const before = store.head(address)
+  await withTestBoundaries(recorder.control, () => run({ ops }, { beforeActionExpression: true }))
+  expect(recorder.prepared).toHaveLength(1)
+  const { decisionId } = recorder.prepared[0]!
+  expect(recorder.settled).toMatchObject([{ decisionId, status: terminal, submitted: true }])
+  expect(recorder.outcomes).toMatchObject(
+    statuses.map((status, opIndex) => ({ decisionId, opIndex, status, opKind: ops[opIndex]!.kind })),
+  )
+  expect(store.head(address).tick - before.tick).toBe(ticks)
+  expect(recorder.intents).toHaveLength(ticks)
+  for (const [opIndex, intent] of recorder.intents.entries()) {
+    expect(intent).toMatchObject({ decisionId, opIndex })
+    const tx = store.committedRound(address, brandId(intent.transactionId, 'TransactionId'))!
+    expect(tx.tick).toBe(before.tick + opIndex + 1)
+    expect(tx.events.filter(e => e.eventType === 'action.resolved')).toMatchObject([
+      { data: { actorId, accepted: statuses[opIndex] === 'accepted' } },
+    ])
+  }
+  expect(
+    store
+      .readEvents(address)
+      .slice(before.headSeq)
+      .filter(e => e.eventType === 'character.speak'),
+  ).toHaveLength(ticks === 3 ? 2 : 0)
+})
+
+it('settles the superseded reply once and keeps the next decision independent', async () => {
+  const { input, availability } = await fixture()
+  const recorder = observeOperations()
+  const turn = new CharacterTurn({
+    ...input,
+    availability,
+    rulebooks: createCoreRulebookRegistry({ interactionPackages: [basicInteractionPackage] }),
+    loop: {
+      async run(a) {
+        const options = { continuation: false, canPerform: true }
+        a.prepare(options)
+        await a.decide()
+        a.prepare(options)
+        await a.submit(await a.decide())
+        return 'abstained'
+      },
+    },
+    decide: async () => (recorder.prepared.length === 1 ? { ops: [speech] } : { decision: 'abstain' }),
+  })
+  const result = await withTestBoundaries(recorder.control, () => turn.run(actorId))
+  expect(result).toMatchObject({ status: 'abstained', calls: 2 })
+  const ids = recorder.prepared.map(row => row.decisionId)
+  expect(new Set(ids).size).toBe(2)
+  expect(recorder.settled).toMatchObject([
+    { decisionId: ids[0], status: 'stale', submitted: false, reason: 'superseded' },
+    { decisionId: ids[1], status: 'abstained', submitted: true },
+  ])
+  expect(recorder.intents).toEqual([])
+  expect(recorder.outcomes).toEqual([])
+})
+
+it('never turns a failed commit intent into an accepted operation', async () => {
+  const { store, address, run } = await fixture()
+  const before = store.head(address)
+  const recorder = observeOperations()
+  const failure = new Error('commit refused')
+  using commit = vi.spyOn(store, 'commitRound').mockRejectedValueOnce(failure)
+  await expect(withTestBoundaries(recorder.control, () => run({ ops: [interact, speech] }))).rejects.toBe(failure)
+  expect(commit).toHaveBeenCalledOnce()
+  expect(recorder.prepared).toHaveLength(1)
+  const { decisionId } = recorder.prepared[0]!
+  expect(recorder.intents).toMatchObject([
+    { decisionId, opIndex: 0, transactionId: commit.mock.calls[0]![0].transactionId },
+  ])
+  expect(store.committedRound(address, commit.mock.calls[0]![0].transactionId)).toBeUndefined()
+  expect(store.head(address)).toEqual(before)
+  expect(recorder.outcomes).toEqual([])
+  expect(recorder.settled).toMatchObject([{ decisionId, status: 'failed', submitted: true }])
 })
 
 it('separates an intervening clock transaction from a retirement and observes preflight without a write', async () => {

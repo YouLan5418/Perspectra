@@ -184,6 +184,7 @@ export async function commitMindPolicy(
   input: ClockInput,
   decide: (snapshot: WorldRoundSnapshot) => MindPolicyChange | undefined,
   intent?: Omit<CommitIntent, 'transactionId'>,
+  committed?: () => void,
 ) {
   if (hasDueEffects(input)) await settleDueEffects(input)
   const { store, address, leases, signal } = input
@@ -200,6 +201,7 @@ export async function commitMindPolicy(
       }
     },
     mindPolicyCommit,
+    committed,
   )
 }
 
@@ -310,16 +312,18 @@ async function commitWorldRound(
   input: WorldRoundInput,
   adjudicate: Adjudicate | ClockBatch,
   internal?: typeof deferredCommit | typeof mindPolicyCommit | HabitCommit,
+  committed?: () => void,
 ): Promise<{ readonly afterSeq: number } | undefined> {
   const control = testBoundaries()
-  if (control) return testWrite(control, () => writeWorldRound(input, adjudicate, internal))
-  return writeWorldRound(input, adjudicate, internal)
+  const write = () => writeWorldRound(input, adjudicate, internal, committed)
+  return control ? testWrite(control, write) : write()
 }
 
 async function writeWorldRound(
   input: WorldRoundInput,
   adjudicate: Adjudicate | ClockBatch,
   internal?: typeof deferredCommit | typeof mindPolicyCommit | HabitCommit,
+  committed?: () => void,
 ): Promise<{ readonly afterSeq: number } | undefined> {
   input.signal?.throwIfAborted()
   const { store, leases, address, owner } = input
@@ -450,6 +454,8 @@ async function writeWorldRound(
       )
         throw error
     }
+    // Record the durable operation before testWrite can park or cancel at the frame boundary.
+    committed?.()
     return { afterSeq: head.headSeq }
   } finally {
     leases.release(address, owner, lease.fencingToken)

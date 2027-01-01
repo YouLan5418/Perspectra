@@ -1,4 +1,10 @@
-import { observeTest, testBoundaries, testWrite, type DecisionOrigin } from './experiment-boundaries.ts'
+import {
+  observeTest,
+  testBoundaries,
+  testWrite,
+  type DecisionOrigin,
+  type TestBoundaries,
+} from './experiment-boundaries.ts'
 import { combineExecutionSignals } from '../runtime/instance-scope.ts'
 import { keys, turnProposal, refusals, queryStep, type Receipt, type TurnQuery } from './turn-proposal.ts'
 export type { TurnQuery } from './turn-proposal.ts'
@@ -333,8 +339,7 @@ export class CharacterTurn {
     active.add(characterId)
     const ownerId = `character-turn:${randomUUID()}`
     const control = testBoundaries()
-    const observing = control && (control.operationCommitIntent || control.operationOutcome || control.decisionSettled)
-    let observed: DecisionOrigin | undefined
+    let pendingDecision: { origin: DecisionOrigin; receipts?: Receipt[] } | undefined
     const lifetime = new AbortController()
     const timeoutMs = this.options.activationTimeoutMs ?? 120_000
     const signal = combineExecutionSignals([
@@ -375,21 +380,27 @@ export class CharacterTurn {
         ...(performResult === undefined ? {} : { performResult }),
         ...(lastDecision === undefined ? {} : { lastDecision }),
       })
+    type Terminal = Pick<Parameters<NonNullable<TestBoundaries['decisionSettled']>>[0], 'status' | 'reason'>
+    const settleDecision = (terminal: Terminal, reset?: boolean) => {
+      if (!pendingDecision) return
+      const { origin, receipts } = pendingDecision
+      pendingDecision = undefined
+      if (control?.decisionSettled)
+        observeTest(control.decisionSettled, { ...origin, ...terminal, submitted: receipts !== undefined })
+      // An interrupted prefix is evidence only. Never reuse it as complete tool history.
+      if (receipts && (reset !== undefined || receipts.length))
+        this.options.onReceipts?.(signal, receipts, reset ?? true)
+    }
+    let exit: Terminal = { status: 'failed' }
     const done = (status: CharacterTurnResult['status']): CharacterTurnResult => {
-      // A loop can consume a reply and exhaust its budget before calling submit.
-      if (observed && control?.decisionSettled) {
-        observeTest(control.decisionSettled, {
-          ...observed,
-          status:
-            status === 'failed' && modelFailure === 'invalid_output'
-              ? 'invalid_output'
-              : status === 'published'
-                ? 'answered'
-                : status,
-          submitted: pendingSubmit === undefined,
-          reason: status === 'failed' ? (modelFailure ?? status) : status,
-        })
-        observed = undefined
+      exit = {
+        status:
+          status === 'failed' && modelFailure === 'invalid_output'
+            ? 'invalid_output'
+            : status === 'published'
+              ? 'answered'
+              : status,
+        reason: status === 'failed' ? (modelFailure ?? status) : status,
       }
       this.options.onTrace?.('turn', characterId, decisionId, {
         status,
@@ -416,11 +427,6 @@ export class CharacterTurn {
     let authorizedView: string | undefined
     let pendingRequest: CharacterTurnRequest | undefined
     let pendingSubmit: ((raw: unknown) => Promise<CharacterLoopSubmission>) | undefined
-    const discardUnsubmitted = () => {
-      if (observed && control?.decisionSettled)
-        observeTest(control.decisionSettled, { ...observed, status: 'stale', reason: 'superseded', submitted: false })
-      observed = undefined
-    }
     let published = false
     const assertLive = () => {
       signal.throwIfAborted()
@@ -479,7 +485,7 @@ export class CharacterTurn {
       const prepare = (settings: CharacterLoopPreparation): CharacterTurnRequest => {
         assertLive()
         if (busy) throw new Error('character activation operation is busy')
-        if (observed) discardUnsubmitted()
+        settleDecision({ status: 'stale', reason: 'superseded' })
         modelFailure = undefined
         const { canContinueAfterPublish, afterPublication } = settings
         const mayPerform = settings.canPerform && options.continuationOf === undefined
@@ -755,8 +761,12 @@ export class CharacterTurn {
         }
         pendingRequest = request
         pendingSubmit = async (raw: unknown): Promise<CharacterLoopSubmission> => {
-          if (observing && !observed)
-            observed = { actorId: characterId, source: this.options.loop.directSubmissionSource ?? 'other' }
+          pendingDecision ??= {
+            origin: { actorId: characterId, source: this.options.loop.directSubmissionSource ?? 'other' },
+          }
+          const { origin } = pendingDecision
+          const receipts: Receipt[] = []
+          pendingDecision.receipts = receipts
           checkPrepared()
           modelFailure = 'invalid_output'
           let controlledCommitted = false
@@ -775,7 +785,20 @@ export class CharacterTurn {
           const priorMind = mindOpsCommitted
           const priorAttempts = controlledAttempts
           let reset = false
-          const receipts: Receipt[] = []
+          const record = (receipt: Receipt) => {
+            const opIndex = receipts.length
+            const op = proposal.ops[opIndex]!
+            receipts.push(op.callId ? { ...receipt, callId: op.callId } : receipt)
+            if (control?.operationOutcome)
+              observeTest(control.operationOutcome, {
+                ...origin,
+                opIndex,
+                opKind: op.kind,
+                status: receipt.status,
+                ...(op.callId && { callId: op.callId }),
+                ...(typeof receipt.reason === 'string' && { reason: receipt.reason }),
+              })
+          }
           const audience = JSON.stringify([scene.sceneId, scene.observerIds])
           const authorizedSources = view.observations.map(row => row.sourceSeq)
           const stillAuthorized = () => {
@@ -792,45 +815,21 @@ export class CharacterTurn {
             )
           }
           const finish = (summary: CharacterLoopSubmission, extra: WorldJsonObject = {}): CharacterLoopSubmission => {
-            const results = receipts.map((receipt, i) => ({
-              ...receipt,
-              ...(proposal.ops[i]?.callId ? { callId: proposal.ops[i]!.callId } : {}),
-            }))
             const batch = decision.decision === undefined
             const tracked = batch || batchEnabled
             if (tracked && !reset && !stillAuthorized()) reset = true
             previousReceipts = tracked
               ? reset
                 ? receipts.map(({ status }) => ({ status }))
-                : structuredClone(results)
+                : structuredClone(receipts)
               : undefined
             checkContinuation = tracked && !reset ? stillAuthorized : undefined
-            if (observed) {
-              if (control?.operationOutcome)
-                for (const [opIndex, receipt] of receipts.entries()) {
-                  const op = proposal.ops[opIndex]!
-                  observeTest(control.operationOutcome, {
-                    ...observed,
-                    opIndex,
-                    opKind: op.kind,
-                    status: receipt.status,
-                    ...(op.callId && { callId: op.callId }),
-                    ...(typeof receipt.reason === 'string' && { reason: receipt.reason }),
-                  })
-                }
-              if (control?.decisionSettled)
-                observeTest(control.decisionSettled, {
-                  ...observed,
-                  status: proposal.abstain
-                    ? 'abstained'
-                    : summary.status === 'rejected' || !receipts.some(row => row.status === 'accepted')
-                      ? 'rejected'
-                      : 'answered',
-                  submitted: true,
-                })
-              observed = undefined
-            }
-            this.options.onReceipts?.(signal, results, reset)
+            const status = proposal.abstain
+              ? 'abstained'
+              : summary.status === 'rejected' || !receipts.some(row => row.status === 'accepted')
+                ? 'rejected'
+                : 'answered'
+            settleDecision({ status }, reset)
             return {
               ...summary,
               // Only a successful publication can waive a discretionary follow-up.
@@ -842,7 +841,7 @@ export class CharacterTurn {
                 ? { endTurn: true }
                 : {}),
               ...(mindOpsCommitted > priorMind ? { mindOpsCommitted: mindOpsCommitted - priorMind } : {}),
-              ...(batch ? { receipts: results, controlledAttempts: controlledAttempts - priorAttempts, ...extra } : {}),
+              ...(batch ? { receipts, controlledAttempts: controlledAttempts - priorAttempts, ...extra } : {}),
             }
           }
           try {
@@ -903,17 +902,19 @@ export class CharacterTurn {
               order?.release()
               order = undefined
               const exhausted = readSteps >= maxReadSteps || spent() >= limit
-              if (exhausted) for (const _op of reads) receipts.push({ status: 'rejected', reason: 'budget_exceeded' })
+              if (exhausted) for (const _op of reads) record({ status: 'rejected', reason: 'budget_exceeded' })
               else {
                 readSteps++
+                let answers: Receipt[]
                 try {
-                  receipts.push(...(await queryStep(reads, readSignal)))
+                  answers = await queryStep(reads, readSignal)
                 } catch (error) {
                   if (readSignal.aborted && error === readSignal.reason) assertLive()
                   throw error
                 }
                 assertLive()
                 if (!stillAuthorized()) throw new ActivationStopped('stale')
+                answers.forEach(record)
               }
               return finish(silent, { readStep: true, exhausted })
             }
@@ -1064,9 +1065,9 @@ export class CharacterTurn {
               assertLive()
               control?.beforeCommit()
               const transactionId = brandId(`${roundId}:commit`, 'TransactionId')
-              if (observed && control?.operationCommitIntent)
+              if (control?.operationCommitIntent)
                 observeTest(control.operationCommitIntent, {
-                  ...observed,
+                  ...origin,
                   transactionId,
                   opIndex: index,
                   opKind: action.actionType === 'speak' ? 'express' : 'world_action',
@@ -1091,6 +1092,11 @@ export class CharacterTurn {
                   reason: resolution.reason ?? null,
                   resolutionAuthority: ruleContext.resolutionAuthority,
                 },
+              })
+              record({
+                kind: proposal.ops[index]!.kind,
+                status: resolution.status,
+                ...(resolution.reason ? { reason: resolution.reason } : {}),
               })
               if (action.actionType !== 'speak') {
                 controlledAttempts++
@@ -1129,10 +1135,7 @@ export class CharacterTurn {
               await this.options.onCommitted?.()
               options.onCommitted?.(asOfWorldSeq!, ownPrefix)
               if (action.actionType === 'speak' && resolution.status === 'accepted') published = true
-              return {
-                status: resolution.status,
-                ...(resolution.reason ? { reason: resolution.reason } : {}),
-              } satisfies Receipt
+              return resolution
             } finally {
               this.options.leases.release(address, ownerId, lease.fencingToken)
               lease = undefined
@@ -1150,11 +1153,11 @@ export class CharacterTurn {
               // observe the same stop as a rejection from the rulebook.
               if (refusal && (!stop || stop === refusal)) {
                 stop = refusal
-                receipts.push({ status: 'rejected', reason: refusal })
+                record({ status: 'rejected', reason: refusal })
                 continue
               }
               if (stop) {
-                receipts.push({ status: 'skipped', reason: stop })
+                record({ status: 'skipped', reason: stop })
                 continue
               }
               assertLive()
@@ -1172,24 +1175,23 @@ export class CharacterTurn {
                     )
                     return { ...change, retiredAtLogicalTime: store.logicalTime(address, snapshot.head.headSeq) }
                   },
-                  observed && control?.operationCommitIntent
-                    ? { ...observed, opIndex: index, opKind: 'mind_op' }
-                    : undefined,
+                  control?.operationCommitIntent ? { ...origin, opIndex: index, opKind: 'mind_op' } : undefined,
+                  () => {
+                    mindOpsCommitted++
+                    record({ status: 'accepted', kind: 'mind_op' })
+                  },
                 )
-                mindOpsCommitted++
                 ownPrefix = store.head(address).headSeq
                 if (!controlledCommitted && !receipts.some(row => row.status === 'accepted' && row.kind === 'express'))
                   lastDecision = { decision: 'abstain', mindOpsCommitted: mindOpsCommitted - priorMind }
                 progress()
                 await this.options.onCommitted?.()
                 options.onCommitted?.(asOfWorldSeq!, ownPrefix)
-                receipts.push({ status: 'accepted', kind: 'mind_op' })
               } else {
                 const receipt = control
                   ? await testWrite(control, () => commitAction(write.action, index, early))
                   : await commitAction(write.action, index, early)
                 if (!receipt) return false
-                receipts.push({ ...receipt, kind: proposal.ops[index]!.kind })
                 if (receipt.status === 'rejected') stop = receipt.reason ?? 'prior_rejected'
                 else if (write.action.actionType === 'move') stop = 'scene_changed'
               }
@@ -1200,7 +1202,7 @@ export class CharacterTurn {
             }
             return true
           }
-          if (denied.every(Boolean)) for (const reason of denied) receipts.push({ status: 'rejected', reason: reason! })
+          if (denied.every(Boolean)) for (const reason of denied) record({ status: 'rejected', reason: reason! })
           else {
             const write = writes.length === 1 ? writes[0] : undefined
             const access = write && 'action' in write && local?.permits(write.action) ? local.access : undefined
@@ -1248,7 +1250,7 @@ export class CharacterTurn {
             if (spent() >= limit) throw new CharacterLoopError('model budget exhausted')
             const request = structuredClone(pendingRequest)
             const reserved = decisionOrder()
-            if (observed) discardUnsubmitted()
+            settleDecision({ status: 'stale', reason: 'superseded' })
             decisionId = randomUUID()
             recordExecutionModelObservation({ logicalDecision: true })
             let repaired = false
@@ -1259,7 +1261,7 @@ export class CharacterTurn {
             checkPrepared()
             reserved.thinking(local?.thinking)
             this.options.onPreparedPrefix?.(signal, asOfWorldSeq!, decisionId)
-            if (observing) observed = { actorId: characterId, decisionId, source: 'decision' }
+            pendingDecision = { origin: { actorId: characterId, decisionId, source: 'decision' } }
             if (control?.decisionPrepared)
               observeTest(control.decisionPrepared, { actorId: characterId, decisionId, activation: signal })
             const raw = await this.options
@@ -1290,9 +1292,10 @@ export class CharacterTurn {
                 },
                 checkPrepared,
                 authorizedView,
-                observing
+                control
                   ? () => {
-                      if (observed) observed = { ...observed, source: 'activity_script' }
+                      if (pendingDecision)
+                        pendingDecision.origin = { ...pendingDecision.origin, source: 'activity_script' }
                     }
                   : undefined,
               )
@@ -1354,13 +1357,21 @@ export class CharacterTurn {
     } finally {
       order?.release()
       closed = true
-      lifetime.abort(new Error('character activation has ended'))
-      await pendingOperation?.catch(() => undefined)
-      if (observed && control?.decisionSettled)
-        observeTest(control.decisionSettled, { ...observed, status: 'failed', submitted: pendingSubmit === undefined })
-      if (lease !== undefined) this.options.leases.release(this.options.address, ownerId, lease.fencingToken)
-      active.delete(characterId)
-      if (active.size === 0) activeCharacters.delete(scope)
+      const ended = new Error('character activation has ended')
+      try {
+        // Abort abandoned work before waiting. Otherwise deliver the committed prefix
+        // before the activation's abort listener discards the tool transcript.
+        if (busy) {
+          lifetime.abort(ended)
+          await pendingOperation?.catch(() => undefined)
+        }
+        settleDecision(exit)
+      } finally {
+        lifetime.abort(ended)
+        if (lease !== undefined) this.options.leases.release(this.options.address, ownerId, lease.fencingToken)
+        active.delete(characterId)
+        if (active.size === 0) activeCharacters.delete(scope)
+      }
     }
   }
 }

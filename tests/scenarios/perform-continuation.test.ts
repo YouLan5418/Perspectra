@@ -6,6 +6,7 @@ import Ajv from 'ajv'
 import { gatewayTurnCall } from '../../packages/providers/src/llm/gateway-turn-call.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { AuthorizedSourceStore } from '@perspectra/core/memory'
+import { withTestBoundaries, type TestBoundaries } from '@perspectra/core'
 import { CharacterViewBuilder } from '@perspectra/core/store'
 import {
   publicationSourceText,
@@ -1370,6 +1371,77 @@ it('keeps local interaction versions numeric, and leaves a wrong version to the 
 const sayOp = { kind: 'express', segments: repairedSpeech.segments }
 const takeOp = { kind: 'world_action', actionType: 'interact', parameters: take.parameters }
 const moveOp = { kind: 'world_action', actionType: 'move', parameters: { locationId: 'location:next' } }
+
+it.each(['abort', 'throw'])('preserves the committed action before projection can %s the batch', async mode => {
+  const controller = new AbortController()
+  const failure = new Error('projection failed')
+  const prepared = vi.fn<NonNullable<TestBoundaries['decisionPrepared']>>()
+  const intents = vi.fn<NonNullable<TestBoundaries['operationCommitIntent']>>()
+  const outcomes = vi.fn<NonNullable<TestBoundaries['operationOutcome']>>()
+  const settled = vi.fn<NonNullable<TestBoundaries['decisionSettled']>>()
+  const control: TestBoundaries = {
+    beforeLease() {},
+    beforeCommit() {},
+    released() {},
+    afterSubmit() {},
+    activeNow: () => performance.now(),
+    timeout: ms => AbortSignal.timeout(ms),
+    decisionPrepared: prepared,
+    operationCommitIntent: intents,
+    operationOutcome: outcomes,
+    decisionSettled: settled,
+  }
+  const onCommitted = vi.fn(async () => {
+    if (mode === 'throw') throw failure
+    controller.abort(new Error('stop after one commit'))
+  })
+  const ops = [
+    { ...takeOp, callId: 'take-1' },
+    { ...sayOp, callId: 'speech-2' },
+  ]
+  const onReceipts = vi.fn()
+  const { store, address, turn } = fixture(async () => ({ ops }), [], { onCommitted, onReceipts })
+  const before = store.head(address)
+  const run = withTestBoundaries(control, () => turn.run(npc, { maxModelCalls: 2, signal: controller.signal }))
+  if (mode === 'throw') await expect(run).rejects.toBe(failure)
+  else
+    expect(await run).toMatchObject({
+      status: 'interrupted',
+      calls: 1,
+      controlledCommitted: true,
+      publicationCommitted: false,
+      performResult: { status: 'accepted' },
+    })
+  const after = store.head(address)
+  expect(after.tick - before.tick).toBe(1)
+  expect(prepared).toHaveBeenCalledOnce()
+  const { decisionId } = prepared.mock.calls[0]![0]
+  const origin = { actorId: npc, decisionId, source: 'decision', opIndex: 0, opKind: 'world_action' }
+  expect(intents.mock.calls.map(([event]) => event)).toMatchObject([origin])
+  const tx = store.committedRound(address, brandId(intents.mock.calls[0]![0].transactionId, 'TransactionId'))
+  expect(tx).toMatchObject({ baseHeadSeq: before.headSeq, headSeq: after.headSeq, tick: after.tick })
+  expect(tx!.events.at(-1)!.eventHash).toBe(after.eventHash)
+  const events = store.readEvents(address)
+  const added = events.slice(before.headSeq)
+  expect(added.filter(e => e.eventType === 'action.resolved')).toMatchObject([
+    { data: { actorId: npc, actionType: 'interact', accepted: true } },
+  ])
+  expect(currentEntityState(events, 'entity:cup')?.holderId).toBe(npc)
+  expect(added.some(e => e.eventType === 'character.speak')).toBe(false)
+  expect(settled.mock.calls.map(([event]) => event)).toMatchObject([
+    { decisionId, status: mode === 'throw' ? 'failed' : 'interrupted', submitted: true },
+  ])
+  expect(onCommitted).toHaveBeenCalledOnce()
+  expect
+    .soft(outcomes.mock.calls.map(([event]) => event))
+    .toEqual([{ ...origin, callId: 'take-1', status: 'accepted' }])
+  expect.soft(outcomes).toHaveBeenCalledBefore(onCommitted)
+  expect(onReceipts).toHaveBeenCalledExactlyOnceWith(
+    prepared.mock.calls[0]![0].activation,
+    [{ kind: 'world_action', callId: 'take-1', status: 'accepted' }],
+    true,
+  )
+})
 
 it.each([false, true])(
   'does not commit an action when middleware used the last physical send (batch=%s)',
