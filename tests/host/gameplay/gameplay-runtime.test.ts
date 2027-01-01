@@ -952,7 +952,7 @@ it('runs the native search through the public engine and gives only the actor it
             return 'abstained'
           },
         },
-        decide: async input => {
+        decide: async ({ request: input }) => {
           requestText = JSON.stringify(characterActionExplanations(input.context))
           const choices = (input.context.affordances as readonly WorldJsonValue[])
             .flatMap(entry => {

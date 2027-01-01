@@ -5,7 +5,13 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { brandId, hashWorldJson, type WorldEventDraft, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { createCoreRulebookRegistry, currentEntityState } from '@perspectra/core/kernel'
 import { RoundInbox, CharacterRuntimeAvailabilityService, WorldStore, WriterLeaseService } from '@perspectra/core/store'
-import { executeWorldRound, RoundCoordinator, CharacterTurn, type CharacterTurnRequest } from '@perspectra/core'
+import {
+  executeWorldRound,
+  RoundCoordinator,
+  CharacterTurn,
+  type CharacterTurnRequest,
+  type DecisionInvocation,
+} from '@perspectra/core'
 import { officialCharacterLoop } from '@perspectra/providers/character-loop'
 import type { CharacterLoopActivation, CharacterLoopInstance } from '@perspectra/sdk'
 import { frozenInteractionWorld, basicInteractionPackage } from '../fixtures/frozen-interaction-world.ts'
@@ -63,7 +69,7 @@ function fixture(
     leases,
     availability,
     rulebooks: createCoreRulebookRegistry({ interactionPackages: [basicInteractionPackage] }),
-    decide,
+    decide: ({ request }: DecisionInvocation) => decide(request),
   }
   return { path, world, store, address, options, turn: new CharacterTurn({ ...options, loop }) }
 }
@@ -150,7 +156,7 @@ it('cancels and settles a decision the loop abandoned without blaming the model'
         return 'abstained'
       },
     },
-    decide: async (_request, signal) => {
+    decide: async ({ signal }) => {
       await new Promise<void>(done => signal.addEventListener('abort', () => done(), { once: true }))
       settled = true
       return speech
@@ -201,6 +207,113 @@ it.each([
   const before = f.store.head(f.address)
   expect(await f.turn.run(npc)).toMatchObject({ status: 'failed', failure: 'invalid_output' })
   expect(f.store.head(f.address)).toEqual(before)
+})
+
+it.each([true, false])('admits a real early commit only for disjoint scenes (disjoint=%s)', async disjoint => {
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const submitted = Promise.withResolvers<void>()
+  const f = fixture(
+    officialCharacterLoop,
+    undefined,
+    disjoint
+      ? [
+          {
+            eventType: 'character.moved',
+            eventVersion: 1,
+            data: { characterId: bob, fromLocationId: 'location:room', toLocationId: 'location:next' },
+          },
+          { eventType: 'scene.member_left', eventVersion: 1, data: { sceneId: 'scene:room', characterId: bob } },
+          {
+            eventType: 'scene.upsert',
+            eventVersion: 1,
+            data: {
+              sceneId: 'scene:next',
+              value: { lifecycle: 'active', locationId: 'location:next', participantIds: [bob] },
+            },
+          },
+        ]
+      : [],
+  )
+  const reader = new WorldStore(f.path)
+  cleanup.push(() => reader.close())
+  const before = reader.head(f.address)
+  const acquire = vi.spyOn(f.options.leases, 'acquire')
+  const turn = new CharacterTurn({
+    ...f.options,
+    allowUnrelatedCommits: true,
+    localItemOffer: () => true,
+    loop: {
+      async run(a) {
+        // Neither actor may move into the other scene during this reservation.
+        a.prepare({ canPerform: false, continuation: false })
+        const pending = a.submit(await a.decide())
+        if (a.characterId === npc) submitted.resolve()
+        const result = await pending
+        return result.decision === 'publish' ? 'published' : 'abstained'
+      },
+    },
+    decide: async ({ request }) => {
+      if ((request.context.character as WorldJsonObject).characterId === npc) return speech
+      entered.resolve()
+      await release.promise
+      return { decision: 'abstain' }
+    },
+  })
+  const slow = turn.run(bob)
+  await entered.promise
+  const fast = turn.run(npc)
+  await submitted.promise
+  try {
+    if (disjoint) {
+      await vi.waitFor(() => expect(reader.head(f.address).tick).toBe(before.tick + 1))
+      const events = reader.readEvents(f.address).slice(before.headSeq)
+      const spoken = events.filter(event => event.eventType === 'character.speak')
+      expect(spoken).toMatchObject([{ data: { characterId: npc } }])
+      expect(reader.committedRound(f.address, spoken[0]!.transactionId)?.headSeq).toBe(reader.head(f.address).headSeq)
+    } else {
+      expect(acquire).not.toHaveBeenCalled()
+      expect(reader.head(f.address)).toEqual(before)
+    }
+  } finally {
+    release.resolve()
+    await Promise.all([slow, fast])
+  }
+  expect(await slow).toMatchObject({ status: 'abstained' })
+  expect(await fast).toMatchObject({ status: 'published' })
+  expect(reader.head(f.address).tick).toBe(before.tick + 1)
+})
+
+it('allows a loop to replace a preparation and decide twice but consume it only once', async () => {
+  const requests: CharacterTurnRequest[] = []
+  const f = fixture(
+    {
+      async run(a) {
+        a.prepare({ canPerform: true, continuation: false })
+        a.prepare({ canPerform: false, continuation: true })
+        const first = a.decide()
+        expect(() => a.prepare({ canPerform: true, continuation: false })).toThrow('busy')
+        expect(() => a.decide()).toThrow('busy')
+        expect(() => a.submit(take)).toThrow('busy')
+        await first
+        await a.submit(await a.decide())
+        await expect(a.decide()).rejects.toThrow('prepare')
+        return 'published'
+      },
+    },
+    async request => {
+      requests.push(request)
+      return requests.length === 1 ? { decision: 'abstain' } : speech
+    },
+  )
+  const before = f.store.head(f.address)
+  expect(await f.turn.run(npc, { maxModelCalls: 2 })).toMatchObject({ status: 'published', calls: 2 })
+  expect(requests.map(r => [r.canPerform, r.continuation])).toEqual([
+    [false, true],
+    [false, true],
+  ])
+  expect(new Set(requests.map(r => r.decisionId)).size).toBe(2)
+  expect(f.store.head(f.address).tick).toBe(before.tick + 1)
 })
 
 it('rejects concurrent activations of the same actor even from separate execution objects', async () => {

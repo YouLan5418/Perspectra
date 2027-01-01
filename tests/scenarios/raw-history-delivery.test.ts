@@ -47,7 +47,7 @@ async function fixture() {
     executionResult: actionResult,
     recentObservations: 4,
     recentSelfObservations: 4,
-    decide: async r => {
+    decide: async ({ request: r }) => {
       request = r
       return { decision: 'abstain' }
     },

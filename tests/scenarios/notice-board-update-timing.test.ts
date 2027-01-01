@@ -53,7 +53,7 @@ it('resumes committed second inspection once with its actual evidence and does n
     const resumed = await new CharacterTurn({
       loop: officialCharacterLoop,
       ...options,
-      decide: async request => {
+      decide: async ({ request }) => {
         calls++
         expect(request.continuation).toBe(true)
         expect(request.canPerform).toBe(false)

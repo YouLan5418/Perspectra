@@ -146,7 +146,7 @@ export async function perform(input, decide) {
       },
     },
 
-    decide,
+    decide: ({ request, signal }) => decide(request, signal),
     propagateDecisionError: () => true,
   })
   return turn.run(actor, { maxCalls: 1 })

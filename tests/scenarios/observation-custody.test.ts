@@ -98,7 +98,8 @@ async function attempt(witnesses: CharacterId[], revoke?: 'remove' | 'replace') 
       loop: officialCharacterLoop,
       rulebooks: createCoreRulebookRegistry({ interactionPackages }),
       executionResult: characterExecutionResult,
-      decide: async request => (request.continuation ? { decision: 'abstain' } : { decision: 'perform', ...action }),
+      decide: async ({ request }) =>
+        request.continuation ? { decision: 'abstain' } : { decision: 'perform', ...action },
     }).run(npc),
   )
   expect(result.performResult?.status).toBe('rejected')

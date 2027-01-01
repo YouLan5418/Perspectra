@@ -58,7 +58,7 @@ for (const scenario of ['success', 'rejected'] as const) {
     let calls = 0
     const turn = new CharacterTurn({ loop: officialCharacterLoop, address, store, leases, availability,
       rulebooks: createCoreRulebookRegistry({ interactionPackages: [basicInteractionPackage] }),
-      decide: async (request, signal) => {
+      decide: async ({ request, signal }) => {
         calls += 1
         const prepared = characterTurnCall(request)
         // The refusal case deliberately submits an unavailable take. This is a scripted proposal,

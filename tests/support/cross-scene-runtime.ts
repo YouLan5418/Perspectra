@@ -192,7 +192,7 @@ export async function crossSceneRuntime(
       String((input.action.parameters as WorldJsonObject).bindingId).startsWith('experiment:')
         ? communication.executionResult(input)
         : (activities?.executionResult(input) ?? communication.executionResult(input)),
-    decide: async (request, signal) => {
+    decide: async ({ request, signal }) => {
       const projected = memoryCore ? await memoryCore.project(request, signal) : request
       const decision = await decide(projected, signal)
       memoryCore?.recordDecision(projected, decision)

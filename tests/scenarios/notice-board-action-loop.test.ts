@@ -35,7 +35,7 @@ it('exposes both acquisition choices and both destinations without disclosing hi
     projectContext: actionContext,
     executionResult: actionResult,
     rulebooks: f.rules,
-    decide: async request => {
+    decide: async ({ request }) => {
       expect(JSON.stringify(request)).not.toContain(staffText)
       expect(JSON.stringify(request)).not.toContain(terminalText)
       const affordances = request.context.affordances as WorldJsonObject[]
@@ -60,7 +60,7 @@ it.each([
     rulebooks: f.rules,
     executionResult: actionResult,
     projectContext: actionContext,
-    decide: async r => {
+    decide: async ({ request: r }) => {
       if (++calls === 1) return evidenceDecision(id)
       expect(r.result?.status).toBe('accepted')
       expect(r.result?.description).toContain(text)
@@ -104,7 +104,7 @@ it('forged arguments produce no acquired evidence', async () => {
     ...f,
     rulebooks: f.rules,
     executionResult: actionResult,
-    decide: async r =>
+    decide: async ({ request: r }) =>
       r.continuation
         ? { decision: 'abstain' }
         : { ...d, parameters: { ...d.parameters, arguments: { text: 'forged' } } },
@@ -119,7 +119,7 @@ it('a stale acquisition after moving is rejected without a Source', async () => 
     ...f,
     rulebooks: f.rules,
     executionResult: actionResult,
-    decide: async r =>
+    decide: async ({ request: r }) =>
       r.continuation
         ? { decision: 'abstain' }
         : { decision: 'perform', actionType: 'move', parameters: { locationId: 'location:105' } },
@@ -130,7 +130,7 @@ it('a stale acquisition after moving is rejected without a Source', async () => 
     ...f,
     rulebooks: f.rules,
     executionResult: actionResult,
-    decide: async r => (r.continuation ? { decision: 'abstain' } : evidenceDecision()),
+    decide: async ({ request: r }) => (r.continuation ? { decision: 'abstain' } : evidenceDecision()),
   })
   expect((await stale.run(npc)).performResult?.status).toBe('rejected')
   expect(f.sources().some(s => String(s.text_value).includes(staffText))).toBe(false)

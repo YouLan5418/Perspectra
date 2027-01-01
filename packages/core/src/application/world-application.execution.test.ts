@@ -1141,9 +1141,9 @@ it.each(['prepare', 'dispatch', 'submit', 'takeover', 'late', 'release', 'scope'
             return 'published'
           },
         },
-        decide: async (_request, _signal, _retry, beforeCall) => {
+        decide: async ({ beforeModelCall: beforeCall }) => {
           if (stage === 'dispatch') await revoke()
-          beforeCall!()
+          beforeCall()
           return send()
         },
         rulebooks: (await import('@perspectra/core/kernel')).createCoreRulebookRegistry({

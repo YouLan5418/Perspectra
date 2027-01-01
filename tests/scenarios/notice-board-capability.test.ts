@@ -30,7 +30,7 @@ function turn(f: ReturnType<typeof setup>, decide: (r: CharacterTurnRequest) => 
     rulebooks: f.rules,
     projectContext: noticeBoardContext,
     executionResult: noticeBoardResult,
-    decide,
+    decide: ({ request }) => decide(request),
   })
 }
 function reads(f: ReturnType<typeof setup>) {

@@ -146,7 +146,7 @@ for (const mode of ['existing', 'core-recall', 'core-recall-observation'] as con
     const before = store.head(world.manifest.address).headSeq
     const turn = new CharacterTurn({ address: world.manifest.address, store, memory, leases, availability,
       rulebooks: createCoreRulebookRegistry({ interactionPackages: [basicInteractionPackage] }),
-      decide: async (request, signal) => {
+      decide: async ({ request, signal }) => {
         const visible: CharacterTurnRequest = mode === 'existing' ? request : {
           ...request,
           context: { ...request.context, memories: asMemories(selected) },

@@ -88,6 +88,7 @@ import {
   recordExecutionModelAttempt,
   withoutExecutionObservation,
   type CharacterTurnRequest,
+  type DecisionInvocation,
   type CharacterTurnResult,
   type TurnQuery,
 } from '@perspectra/core'
@@ -1067,20 +1068,21 @@ export class WorldHostCore implements HostRuntime {
   /** One character decision: authorized context projection, preset, model call, format retry and optional audit. */
   async #decide(
     round: HostRound,
-    request: CharacterTurnRequest,
-    signal: AbortSignal,
-    reserveFormatRetry?: (reason?: 'protocol') => boolean,
-    beforeModelCall?: () => void,
-    checkPrepared?: () => void,
-    authorizedView?: string,
-    onActivityScript?: () => void,
+    {
+      request,
+      signal,
+      reserveFormatRetry,
+      beforeModelCall,
+      checkPrepared,
+      authorizedView,
+      onActivityScript,
+    }: DecisionInvocation,
   ): Promise<unknown> {
     const characterId = String((request.context.character as WorldJsonObject).characterId)
     const location = (request.context.scene as WorldJsonObject | undefined)?.locationId
     const present = this.#scene?.present.some(id => id === characterId)
     const independent =
       authorizedView !== undefined &&
-      checkPrepared &&
       typeof location === 'string' &&
       this.#scene?.locationId != null &&
       location !== this.#scene.locationId &&
@@ -1110,10 +1112,10 @@ export class WorldHostCore implements HostRuntime {
     this.#pluginFailureCauses.delete(characterId)
     for (const decision of this.#decisions)
       if (decision.context) {
-        checkPrepared?.()
+        checkPrepared()
         request = await decision.context(request, signal)
       }
-    checkPrepared?.()
+    checkPrepared()
     const parts: DecisionParts = {
       onFormatFailure: this.#options.experiment?.onFormatFailure,
       llm: this.#llm,
@@ -1124,7 +1126,7 @@ export class WorldHostCore implements HostRuntime {
         if (simulated !== undefined) onActivityScript?.()
         return simulated
       },
-      ...(checkPrepared ? { checkPrepared } : {}),
+      checkPrepared,
       ...(independent
         ? {
             offsceneSend: (call, dispatch) =>
@@ -1140,16 +1142,14 @@ export class WorldHostCore implements HostRuntime {
               ),
           }
         : {}),
-      spendCall: beforeModelCall ?? (() => {}),
+      spendCall: beforeModelCall,
       trace: (id, visible, source, raw) => {
         if (this.#inspector.enabled)
           this.#records.trace('decision', id, visible.decisionId ?? null, { source, value: raw as WorldJsonObject })
       },
     }
     const inner = async (visible: CharacterTurnRequest) => {
-      const raw = await dispatchGuard.run(checkPrepared ?? (() => signal.throwIfAborted()), () =>
-        runDecision(parts, visible, signal, reserveFormatRetry),
-      )
+      const raw = await dispatchGuard.run(checkPrepared, () => runDecision(parts, visible, signal, reserveFormatRetry))
       if (this.#closing || this.#round !== round || round.interruption) throw new Error('角色任务世界版本已失效。')
       return raw
     }
@@ -3178,7 +3178,7 @@ export class WorldHostCore implements HostRuntime {
         publicationCharacters: this.#playSettings.publicationCharacters,
         activationTimeoutMs: this.#playSettings.activationTimeoutSeconds * 1000,
         rulebooks: base,
-        decide: (...args) => this.#decide(round, ...args),
+        decide: invocation => this.#decide(round, invocation),
         propagateDecisionError: error => !isPluginFault(error) && this.#callbackErrors.has(error),
         onTrace: (kind, characterId, decisionId, data) => {
           if (this.#inspector.enabled) this.#records.trace(kind, characterId, decisionId, data)

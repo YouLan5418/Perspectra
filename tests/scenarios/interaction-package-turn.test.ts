@@ -78,7 +78,7 @@ it('executes the exact offered definition, then publishes freely from its commit
       leases,
       availability,
       rulebooks: rules,
-      decide: async request => {
+      decide: async ({ request }) => {
         calls++
         if (calls === 1) {
           const affordances = request.context.affordances as WorldJsonObject[]

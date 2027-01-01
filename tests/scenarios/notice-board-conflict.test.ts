@@ -27,7 +27,7 @@ it('a newly reachable second sign creates separate evidence without changing the
       rulebooks: f.rules,
       projectContext: noticeBoardContext,
       executionResult: noticeBoardResult,
-      decide: async r => {
+      decide: async ({ request: r }) => {
         if (r.continuation) {
           expect(r.result?.description).toContain(target === secondBoardId ? secondBoardText : boardText)
           return { decision: 'abstain' }

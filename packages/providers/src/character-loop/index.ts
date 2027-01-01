@@ -1,5 +1,13 @@
 export { actorTreeDescriptor, withActorTrees, type ActorTrees, type ActorVisit } from './actor-tree.ts'
-import type { CharacterLoopInstance, SeamProvider } from '@perspectra/sdk'
+import type { CharacterLoopInstance, CharacterLoopStatus, CharacterLoopSubmission, SeamProvider } from '@perspectra/sdk'
+
+type Cause = 'initial' | 'publication' | 'action-result' | 'reconsider'
+interface Policy {
+  step: number
+  cause: Cause
+  remainingActions: number
+  deliveryRecoveryLimit?: number
+}
 
 /** The default policy; all reads, decisions and submissions use the same capabilities as plugins. */
 export const officialCharacterLoop: CharacterLoopInstance = {
@@ -7,79 +15,62 @@ export const officialCharacterLoop: CharacterLoopInstance = {
     const maxCalls = activation.continuation ? 2 : activation.maxCalls
     const continuing = activation.continueAfterPublish && !activation.continuation && maxCalls >= 2
     const maximumSteps = continuing ? 3 : maxCalls
-    let modelCallLimit = activation.maxModelCalls
-    let performedAttempts = 0
-    let afterPublication = false
-    let queried = false
-    let retriedPublication = false
-    for (let step = activation.continuation ? 1 : 0; step < maximumSteps; step += 1) {
+    const policy: Policy = {
+      step: activation.continuation ? 1 : 0,
+      cause: activation.continuation ? 'action-result' : 'initial',
+      remainingActions: activation.continuation ? 0 : Math.max(1, maxCalls - 1),
+    }
+    const remaining = () => (policy.deliveryRecoveryLimit ?? activation.maxModelCalls) - activation.calls
+
+    function advance(
+      result: CharacterLoopSubmission,
+      canContinueAfterPublish: boolean,
+    ): CharacterLoopStatus | undefined {
+      if (result.exhausted) return 'budget_exhausted'
+      if (result.readStep) return
+
+      policy.remainingActions -= result.controlledAttempts ?? Number(result.controlledCommitted)
+      if (result.publicationRejected) {
+        if (policy.deliveryRecoveryLimit !== undefined) return 'failed'
+        policy.deliveryRecoveryLimit = activation.maxModelCalls === Infinity ? maxCalls : activation.maxModelCalls
+        if (remaining() <= 0) return 'failed'
+        policy.cause = 'reconsider'
+        return
+      }
+      if (result.needsDecision && policy.step + 1 < maximumSteps && remaining() > 0) {
+        policy.step++
+        policy.cause = 'reconsider'
+        return
+      }
+      if (result.decision === 'abstain') return result.status === 'rejected' ? 'failed' : 'abstained'
+      if (result.decision === 'perform' && !result.controlledCommitted) return 'failed'
+      if (result.decision === 'publish') {
+        if (result.status !== 'accepted') return 'failed'
+        if (result.endTurn || !canContinueAfterPublish || remaining() < 2) return 'published'
+        policy.cause = 'publication'
+      } else {
+        policy.cause = 'action-result'
+      }
+      policy.step++
+    }
+
+    while (policy.step < maximumSteps) {
       activation.signal.throwIfAborted()
-      if (activation.calls >= modelCallLimit) return 'budget_exhausted'
-      const remaining = modelCallLimit - activation.calls
-      const canPerform =
-        performedAttempts < Math.max(1, maxCalls - 1) &&
-        remaining >= 2 &&
-        !activation.continuation &&
-        (continuing
-          ? performedAttempts < maxCalls - 1 && step < maximumSteps - 1
-          : step === 0 || (step === 1 && maxCalls === 3))
-      const canContinueAfterPublish = continuing && step === 0 && remaining >= 3
+      if (remaining() <= 0) return 'budget_exhausted'
+      const canContinueAfterPublish = continuing && policy.step === 0 && remaining() >= 3
       activation.prepare({
-        continuation: step !== 0 || retriedPublication || queried,
-        canPerform,
-        ...(continuing ? { canContinueAfterPublish, ...(afterPublication ? { afterPublication: true } : {}) } : {}),
+        continuation: policy.cause !== 'initial' || activation.calls > 0,
+        canPerform:
+          policy.remainingActions > 0 &&
+          remaining() >= 2 &&
+          (continuing ? policy.step < maximumSteps - 1 : policy.step === 0 || (policy.step === 1 && maxCalls === 3)),
+        ...(continuing
+          ? { canContinueAfterPublish, ...(policy.cause === 'publication' ? { afterPublication: true } : {}) }
+          : {}),
       })
-      const raw = await activation.decide(() => activation.calls < modelCallLimit)
-      if (
-        (raw as { decision?: unknown } | null)?.decision === 'perform' &&
-        canPerform &&
-        activation.calls + 1 > modelCallLimit
-      )
-        return 'budget_exhausted'
-      const submitted = (await activation.submit(raw)) as Awaited<ReturnType<typeof activation.submit>> & {
-        readStep?: boolean
-        exhausted?: boolean
-        controlledAttempts?: number
-        needsDecision?: boolean
-        endTurn?: boolean
-      }
-      if (submitted.exhausted) return 'budget_exhausted'
-      if (submitted.readStep) {
-        queried = true
-        step--
-        continue
-      }
-      if (submitted.publicationRejected) {
-        const limit = activation.maxModelCalls === Infinity ? maxCalls : activation.maxModelCalls
-        if (retriedPublication || activation.calls >= limit) return 'failed'
-        retriedPublication = true
-        modelCallLimit = limit
-        performedAttempts += submitted.controlledAttempts ?? 0
-        afterPublication = false
-        step--
-        continue
-      }
-      if (submitted.needsDecision && step + 1 < maximumSteps && activation.calls < modelCallLimit) {
-        performedAttempts += submitted.controlledAttempts ?? 0
-        afterPublication = false
-        continue
-      }
-      if (submitted.decision === 'abstain') return submitted.status === 'rejected' ? 'failed' : 'abstained'
-      if (submitted.decision === 'perform' && !submitted.controlledCommitted) return 'failed'
-      if (submitted.decision === 'publish') {
-        if (
-          submitted.status === 'accepted' &&
-          !submitted.endTurn &&
-          canContinueAfterPublish &&
-          modelCallLimit - activation.calls >= 2
-        ) {
-          afterPublication = true
-          continue
-        }
-        return submitted.status === 'accepted' ? 'published' : 'failed'
-      }
-      performedAttempts += submitted.controlledAttempts ?? 1
-      afterPublication = false
+      const raw = await activation.decide(() => remaining() > 0)
+      const status = advance(await activation.submit(raw), canContinueAfterPublish)
+      if (status) return status
     }
     return 'budget_exhausted'
   },

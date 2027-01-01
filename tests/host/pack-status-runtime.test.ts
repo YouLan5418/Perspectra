@@ -312,7 +312,7 @@ it('interleaved private status operations keep each continuation bound to its ow
     rulebooks: rules,
     allowUnrelatedCommits: true,
     executionResult: input => f.status.executionResult(input) ?? characterExecutionResult(input),
-    decide: async request => {
+    decide: async ({ request }) => {
       const id = String(object(request.context.character).characterId)
       if (request.continuation) {
         continuations.set(id, request.result!)

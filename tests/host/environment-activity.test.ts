@@ -71,12 +71,17 @@ async function passBook(mode: 'script' | 'search' | 'multiple') {
     outcomes: operationOutcome.mock.calls.flat(),
     decisions: decisionSettled.mock.calls.flat(),
     events: sim.events(),
+    state: await sim.state(),
   }
 }
 
 it('attributes the activity script publication and its transaction without dispatching externally', async () => {
-  const { dispatch, decisions, intents, outcomes, events } = await passBook('script')
+  const { dispatch, decisions, intents, outcomes, events, state } = await passBook('script')
   expect(dispatch).not.toHaveBeenCalled()
+  const tx = events.filter(e => e.transactionId === intents[0]!.transactionId)
+  expect(tx.filter(e => e.eventType === 'world.tick-advanced')).toHaveLength(1)
+  expect(tx.filter(e => e.eventType === 'action.resolved')).toMatchObject([{ data: { actorId, accepted: true } }])
+  expect(state.transcript.filter(line => line.text.includes('我来登记。'))).toHaveLength(1)
   const origin = { actorId, source: 'activity_script', decisionId: expect.any(String) }
   expect(decisions).toMatchObject([{ ...origin, status: 'answered', submitted: true }])
   const op = { ...origin, decisionId: decisions[0]!.decisionId, opIndex: 0, opKind: 'express' }

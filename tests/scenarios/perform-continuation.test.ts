@@ -54,7 +54,7 @@ const take = {
 it.each([true, false])('uses the publication choice for this activation only (batch=%s)', async batch => {
   let calls = 0
   const f = fixture(
-    async request => {
+    async ({ request }) => {
       calls++
       if (request.afterPublication) return { decision: 'abstain' }
       const endTurn = calls === 1
@@ -74,7 +74,7 @@ it.each([true, false])('uses the publication choice for this activation only (ba
 it('continues from a committed expression to one action and its result within three calls', async () => {
   let calls = 0
   const f = fixture(
-    async request => {
+    async ({ request }) => {
       calls++
       if (calls === 1) {
         expect(request.canContinueAfterPublish).toBe(true)
@@ -106,7 +106,7 @@ it('continues from a committed expression to one action and its result within th
 it.each([false, true])('ends after publication with less than three calls available (enabled=%s)', async enabled => {
   let calls = 0
   const f = fixture(
-    async request => {
+    async ({ request }) => {
       calls++
       expect(request.canContinueAfterPublish ?? false).toBe(false)
       return repairedSpeech
@@ -122,7 +122,7 @@ it('shows its own accepted speech once, as self history, not again as an observe
   let second: CharacterTurnRequest | undefined
   let calls = 0
   const f = fixture(
-    async request => {
+    async ({ request }) => {
       calls++
       if (calls === 1) return repairedSpeech
       second = request
@@ -145,7 +145,7 @@ it('ends on the second publication and never loops endlessly', async () => {
 it('keeps the first expression and discards a cancelled post-publication action', async () => {
   const controller = new AbortController()
   const f = fixture(
-    async request => {
+    async ({ request }) => {
       if (!request.afterPublication) return repairedSpeech
       controller.abort()
       return take
@@ -164,7 +164,7 @@ it('keeps the first expression and discards a cancelled post-publication action'
 it('does not continue when formatting the first publication consumes its remaining action budget', async () => {
   let requests = 0
   const f = fixture(
-    async (request, signal, reserve) =>
+    async ({ request, signal, reserveFormatRetry: reserve }) =>
       decideWithFormatRetry(
         characterTurnCall(request),
         async () => (++requests === 1 ? { ...repairedSpeech, scope: 'private' } : repairedSpeech),
@@ -182,7 +182,7 @@ it('does not continue when formatting the first publication consumes its remaini
 it('preserves publication and action when the third output is malformed and there is no repair margin', async () => {
   let calls = 0
   const f = fixture(
-    async (request, signal, reserve) =>
+    async ({ request, signal, reserveFormatRetry: reserve }) =>
       decideWithFormatRetry(
         characterTurnCall(request),
         async () => {
@@ -211,12 +211,7 @@ it('preserves publication and action when the third output is malformed and ther
 })
 
 function fixture(
-  decide: (
-    request: CharacterTurnRequest,
-    signal: AbortSignal,
-    reserveFormatRetry?: () => boolean,
-    beforeModelCall?: () => void,
-  ) => Promise<unknown>,
+  decide: ConstructorParameters<typeof CharacterTurn>[0]['decide'],
   extra: WorldEventDraft[] = [],
   limits: {
     publicationCharacters?: number
@@ -226,6 +221,7 @@ function fixture(
     allowUnrelatedCommits?: boolean
     onCommitted?: () => Promise<void>
     loop?: ConstructorParameters<typeof CharacterTurn>[0]['loop']
+    batchEnabled?: () => boolean
     queries?: NonNullable<ConstructorParameters<typeof CharacterTurn>[0]['queries']>
     onReceipts?: NonNullable<ConstructorParameters<typeof CharacterTurn>[0]['onReceipts']>
     resolveAction?: NonNullable<ConstructorParameters<typeof CharacterTurn>[0]['resolveAction']>
@@ -286,7 +282,7 @@ const unreachableSpeech = {
 
 it('returns failed delivery to the NPC and permits its own movement and result-based expression', async () => {
   let calls = 0
-  const f = fixture(async request => {
+  const f = fixture(async ({ request }) => {
     if (++calls === 1) return unreachableSpeech
     expect(request.continuation).toBe(true)
     if (calls === 2) {
@@ -334,7 +330,7 @@ it('does not execute the attached operation after its pre-action speech fails de
   let calls = 0
   const { decision: _decision, ...before } = unreachableSpeech
   const f = fixture(
-    async request => {
+    async ({ request }) => {
       if (++calls === 1) return { ...take, before }
       expect(request.result).toMatchObject({ status: 'rejected', action: { actionType: 'speak' } })
       return { decision: 'abstain' }
@@ -348,7 +344,7 @@ it('does not execute the attached operation after its pre-action speech fails de
 
 it('preserves a committed operation while recovering from an unreachable result expression', async () => {
   let calls = 0
-  const f = fixture(async request => {
+  const f = fixture(async ({ request }) => {
     if (++calls === 1) return take
     if (calls === 2) return unreachableSpeech
     expect(request.canPerform).toBe(false)
@@ -375,7 +371,7 @@ it('stops a cancelled recovery and does not expand the implicit call budget', as
     calls: 1,
   })
   let calls = 0
-  const bounded = fixture(async request => {
+  const bounded = fixture(async ({ request }) => {
     if (++calls === 1) return unreachableSpeech
     expect(request.canPerform).toBe(false)
     return { decision: 'abstain' }
@@ -388,7 +384,7 @@ it('stops a cancelled recovery and does not expand the implicit call budget', as
 it('explains an out-of-scene recipient on the next call without publishing the rejected words', async () => {
   let requests = 0
   const f = fixture(
-    async (request, signal, reserve) =>
+    async ({ request, signal, reserveFormatRetry: reserve }) =>
       decideWithFormatRetry(
         characterTurnCall(request),
         async () => {
@@ -420,7 +416,7 @@ it('commits a private pre-action expression, one action and a result-based expre
     addresseeIds: ['character:player'],
   }
   const f = fixture(
-    async request => {
+    async ({ request }) => {
       if (++calls === 1) {
         expect(request.canExpressBeforeAction).toBe(true)
         for (const call of [characterTurnCall(request), gatewayTurnCall(request)]) {
@@ -462,7 +458,7 @@ it('commits a private pre-action expression, one action and a result-based expre
 
 it('keeps the pre-action expression when the controlled action is rejected and returns the actual failure', async () => {
   const f = fixture(
-    async request => {
+    async ({ request }) => {
       if (!request.continuation)
         return {
           ...take,
@@ -487,7 +483,7 @@ it('keeps the pre-action expression when the controlled action is rejected and r
 
 it('retains the pre-action expression and committed operation when result expression fails', async () => {
   const f = fixture(
-    async request =>
+    async ({ request }) =>
       request.continuation
         ? { decision: 'publish', segments: [] }
         : { ...take, before: { segments: [{ type: 'speech', text: '我现在试试。' }] } },
@@ -513,7 +509,7 @@ it('rejects a pre-generated post-action expression before any commit', async () 
     after: { segments: [{ type: 'speech', text: '拿到了。' }] },
   }
   const f = fixture(
-    async request => {
+    async ({ request }) => {
       for (const call of [characterTurnCall(request), gatewayTurnCall(request)])
         expect(new Ajv({ strict: false }).compile(call.schema)(decision)).toBe(false)
       return decision
@@ -546,7 +542,7 @@ it.each([false, true])('rejects malformed pre-action expressions before any comm
 
 it('cannot pre-publish and act without a reserved result call', async () => {
   const f = fixture(
-    async request => {
+    async ({ request }) => {
       expect(request.canPerform).toBe(false)
       return { ...take, before: { segments: [{ type: 'speech', text: '预算不足不应发布' }] } }
     },
@@ -578,7 +574,7 @@ it('stops after the committed pre-action expression when interrupted before exec
 it.each([characterTurnCall, gatewayTurnCall])(
   'rejects audience contradictions and missing interaction arguments before execution',
   async call => {
-    const f = fixture(async request => {
+    const f = fixture(async ({ request }) => {
       const validate = new Ajv({ strict: false }).compile(call(request).schema)
       for (const value of [
         { ...repairedSpeech, scope: 'direct' },
@@ -604,7 +600,7 @@ it.each([characterTurnCall, gatewayTurnCall])(
 
 it('repairs ordinary output once, counts the call and never publishes the invalid expression', async () => {
   let requests = 0
-  const f = fixture(async (request, signal, reserve) =>
+  const f = fixture(async ({ request, signal, reserveFormatRetry: reserve }) =>
     decideWithFormatRetry(
       characterTurnCall(request),
       async () => (++requests === 1 ? { ...repairedSpeech, scope: 'direct' } : repairedSpeech),
@@ -620,7 +616,7 @@ it('repairs ordinary output once, counts the call and never publishes the invali
 
 it('does not call a format repair beyond the activation budget', async () => {
   let requests = 0
-  const f = fixture(async (request, signal, reserve) =>
+  const f = fixture(async ({ request, signal, reserveFormatRetry: reserve }) =>
     decideWithFormatRetry(
       characterTurnCall(request),
       async () => {
@@ -644,7 +640,7 @@ it('does not call a format repair beyond the activation budget', async () => {
 it('reserves a result continuation after repairing an action, or leaves it uncommitted', async () => {
   for (const budget of [2, 3]) {
     let requests = 0
-    const f = fixture(async (request, signal, reserve) =>
+    const f = fixture(async ({ request, signal, reserveFormatRetry: reserve }) =>
       decideWithFormatRetry(
         characterTurnCall(request),
         async () => {
@@ -670,7 +666,7 @@ it('reserves a result continuation after repairing an action, or leaves it uncom
 
 it('keeps a committed action when both continuation outputs have invalid audiences', async () => {
   let requests = 0
-  const f = fixture(async (request, signal, reserve) =>
+  const f = fixture(async ({ request, signal, reserveFormatRetry: reserve }) =>
     decideWithFormatRetry(
       characterTurnCall(request),
       async () => {
@@ -696,7 +692,7 @@ it('keeps a committed action when both continuation outputs have invalid audienc
 
 it('commits perform before continuation, then publishes the result-aware expression', async () => {
   let calls = 0
-  const f = fixture(async request => {
+  const f = fixture(async ({ request }) => {
     if (++calls === 1) return take
     expect(request.result?.status).toBe('accepted')
     expect(currentEntityState(f.store.readEvents(f.address), 'entity:cup')?.holderId).toBe(npc)
@@ -730,7 +726,7 @@ it('can execute a second bounded operation after seeing the first result, then p
       arguments: {},
     },
   }
-  const f = fixture(async request => {
+  const f = fixture(async ({ request }) => {
     calls++
     if (calls === 1) {
       expect(request.canPerform).toBe(true)
@@ -762,7 +758,7 @@ it('can execute a second bounded operation after seeing the first result, then p
 
 it('returns a real rejection before the character reacts, without changing possession', async () => {
   let calls = 0
-  const f = fixture(async request => {
+  const f = fixture(async ({ request }) => {
     if (++calls === 1)
       return {
         ...take,
@@ -783,7 +779,7 @@ it('returns a real rejection before the character reacts, without changing posse
 
 it('rechecks a stale item proposal against the latest possession before execution', async () => {
   let calls = 0
-  const f = fixture(async request => {
+  const f = fixture(async ({ request }) => {
     calls++
     if (request.continuation) return { decision: 'abstain' }
     return take
@@ -798,7 +794,7 @@ it('rechecks a stale item proposal against the latest possession before executio
 
 it('prepares and commits a dynamic decision with one history read and one authorized view build', async () => {
   const f = fixture(
-    async request => {
+    async ({ request }) => {
       expect(history).toHaveBeenCalledTimes(1)
       expect(views).toHaveBeenCalledTimes(1)
       expect(request.context.character).toMatchObject({ characterId: npc, locationId: 'location:room' })
@@ -938,7 +934,7 @@ it('does not accept a legacy performance payload inside perform parameters', asy
 it('refreshes character and scene locations after moving, including the next activation, and uses only the new audience', async () => {
   let calls = 0
   const requests: CharacterTurnRequest[] = []
-  const f = fixture(async request => {
+  const f = fixture(async ({ request }) => {
     requests.push(request)
     if (++calls === 1) return { decision: 'perform', actionType: 'move', parameters: { locationId: 'location:next' } }
     expect(currentLocation(f.store.readEvents(f.address), npc)).toBe('location:next')
@@ -970,7 +966,7 @@ it('refreshes character and scene locations after moving, including the next act
 it('keeps another character private observations out of both model calls', async () => {
   let calls = 0
   const f = fixture(
-    async request => {
+    async ({ request }) => {
       expect(JSON.stringify(request)).not.toContain('PLAYER_ONLY_SECRET')
       expect(JSON.stringify(request)).toContain('NPC_VISIBLE_REQUEST')
       return ++calls === 1 ? take : { decision: 'abstain' }
@@ -1029,7 +1025,7 @@ it('ignores a late first decision when activation has been cancelled', async () 
 it.each(['before-perform', 'after-perform'] as const)(
   'drops a late provider answer on timeout %s without undoing committed effects',
   async stage => {
-    const f = fixture(async (_request, signal) => {
+    const f = fixture(async ({ signal }) => {
       if (
         stage === 'after-perform' &&
         f.store.readEvents(f.address).some(event => event.eventType === 'entity.transferred')
@@ -1056,7 +1052,7 @@ it.each(['before-perform', 'after-perform'] as const)(
 )
 
 it('publishes a directed continuation to a visible addressee after an executed operation', async () => {
-  const f = fixture(async request => {
+  const f = fixture(async ({ request }) => {
     if (!request.continuation) return take
     const people = ((request.context.scene as WorldJsonObject).people as WorldJsonObject[]).map(p => p.characterId)
     expect(people).toContain('character:player')
@@ -1070,7 +1066,7 @@ it('publishes a directed continuation to a visible addressee after an executed o
 
 it('temporary tabletop handling keeps custody and later transfer authority with the custodian', async () => {
   let stage = 'acquire'
-  const f = fixture(async request => {
+  const f = fixture(async ({ request }) => {
     if (stage === 'acquire') return request.continuation ? { decision: 'abstain' } : take
     if (stage === 'inspect')
       return {
@@ -1115,7 +1111,7 @@ it('preserves speech/narration alternation in one atomic publication, authorized
   const player = brandId('character:player', 'CharacterId'),
     bob = brandId('character:bob', 'CharacterId')
   let calls = 0
-  const f = fixture(async request => {
+  const f = fixture(async ({ request }) => {
     calls++
     const decision = { decision: 'publish', segments, addresseeIds: [player] }
     for (const call of [characterTurnCall(request), gatewayTurnCall(request)]) {
@@ -1263,7 +1259,7 @@ it('enforces the configured aggregate publication ceiling before committing expr
     { type: 'narration', text: 'b'.repeat(1000) },
   ]
   const allowed = fixture(
-    async request => {
+    async ({ request }) => {
       expect(request.context.publicationCharacters).toBe(3000)
       return { decision: 'publish', segments }
     },
@@ -1280,7 +1276,7 @@ it('enforces the configured aggregate publication ceiling before committing expr
 it('bounds a configured activation without losing an already committed action', async () => {
   let calls = 0
   const f = fixture(
-    async (_request, signal) => {
+    async ({ signal }) => {
       if (++calls === 1) return take
       return new Promise((_done, reject) =>
         signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
@@ -1307,7 +1303,7 @@ it.each(['scene_public', 'direct', 'private', 'self'])(
         { type: 'narration', text: '轻轻点头' },
       ],
     }
-    const f = fixture(async request => {
+    const f = fixture(async ({ request }) => {
       if (!request.continuation) return take
       for (const call of [characterTurnCall(request), gatewayTurnCall(request)]) {
         expect(new Ajv({ strict: false }).compile(call.schema)(decision)).toBe(true)
@@ -1347,7 +1343,7 @@ it('keeps local interaction versions numeric, and leaves a wrong version to the 
     parameters: { ...take.parameters, definitionRef: { ...take.parameters.definitionRef, version: 2 } },
   }
   let calls = 0
-  const f = fixture(async request => {
+  const f = fixture(async ({ request }) => {
     if (++calls > 1) return { decision: 'abstain' }
     const validate = new Ajv({ strict: false }).compile(gatewayTurnCall(request).schema)
     expect(validate(take)).toBe(true)
@@ -1371,6 +1367,111 @@ it('keeps local interaction versions numeric, and leaves a wrong version to the 
 const sayOp = { kind: 'express', segments: repairedSpeech.segments }
 const takeOp = { kind: 'world_action', actionType: 'interact', parameters: take.parameters }
 const moveOp = { kind: 'world_action', actionType: 'move', parameters: { locationId: 'location:next' } }
+
+const look = { kind: 'query', tool: 'look', args: {} }
+const end = { ...sayOp, endTurn: true }
+
+it.each([
+  { path: 'read twice', ops: [look, look, sayOp], reads: [2, 1, 0], actions: [1, 1, 1], ticks: 1 },
+  { path: 'read then act', ops: [look, takeOp, sayOp], reads: [2, 1, 1], actions: [1, 1, 0], ticks: 2 },
+  { path: 'publish then act', ops: [sayOp, takeOp, sayOp], reads: [2, 2, 2], actions: [1, 1, 0], ticks: 3 },
+  {
+    path: 'read after publication',
+    ops: [sayOp, look, takeOp, sayOp],
+    reads: [2, 2, 1, 1],
+    actions: [1, 1, 1, 0],
+    ticks: 3,
+  },
+])('accounts for each physical send and prepared opportunity: $path', async ({ ops, reads, actions, ticks }) => {
+  const read = vi.fn(async () => ({ value: [], sourceRefs: [] }))
+  const sends = vi.fn()
+  const requests: CharacterTurnRequest[] = []
+  const f = fixture(
+    async ({ request, beforeModelCall: send }) => {
+      send()
+      requests.push(request)
+      return { ops: [ops[requests.length - 1]] }
+    },
+    [],
+    {
+      continueAfterPublish: ops[0] === sayOp,
+      batchEnabled: () => true,
+      queries: new Map([['look', { description: 'look', schema: { type: 'object' }, read }]]),
+    },
+  )
+  const before = f.store.head(f.address)
+  const result = await f.turn.run(npc, { maxModelCalls: ops.length + 1, beforeModelCall: sends })
+  expect(result).toMatchObject({ status: 'published', calls: ops.length, controlledCommitted: ops.includes(takeOp) })
+  expect(sends).toHaveBeenCalledTimes(ops.length)
+  expect(read).toHaveBeenCalledTimes(ops.filter(op => op === look).length)
+  expect(requests.map(r => r.context.remainingReadSteps)).toEqual(reads)
+  expect(requests.map(r => r.context.turnLimits)).toEqual(
+    reads.map((readSteps, i) => ({ readSteps, mindOps: 4, worldActions: actions[i] })),
+  )
+  expect(requests.map(r => r.continuation)).toEqual(ops.map((_, i) => i > 0))
+  expect(requests.map(r => !!r.afterPublication)).toEqual(
+    ops.map((_, i) => ops[0] === sayOp && i > 0 && i <= ops.indexOf(takeOp)),
+  )
+  if (ops.includes(takeOp))
+    expect(requests.at(-1)?.result).toMatchObject({ status: 'accepted', action: { actionType: 'interact' } })
+  expect(f.store.head(f.address).tick).toBe(before.tick + ticks)
+})
+
+it.each([
+  { ops: [end, sayOp], status: 'failed', calls: 1, ticks: 0 },
+  { ops: [sayOp, end], status: 'published', calls: 1, ticks: 2 },
+  { ops: [takeOp, end], status: 'published', calls: 2, ticks: 3 },
+  { ops: [{ ...end, scope: 'private', addresseeIds: ['character:player'] }], status: 'published', calls: 2, ticks: 2 },
+])(
+  'honors endTurn only on a final successful publication with no action awaiting feedback ($ticks ticks)',
+  async ({ ops, status, calls, ticks }) => {
+    const requests: CharacterTurnRequest[] = []
+    const f = fixture(
+      async ({ request }) => {
+        requests.push(request)
+        return { ops: requests.length === 1 ? ops : [end] }
+      },
+      playerElsewhere,
+      { continueAfterPublish: true },
+    )
+    const before = f.store.head(f.address)
+    expect(await f.turn.run(npc, { maxModelCalls: 4 })).toMatchObject({ status, calls })
+    if (calls === 2) expect(requests[1]?.result?.status).toBe(ticks === 3 ? 'accepted' : 'rejected')
+    expect(f.store.head(f.address).tick).toBe(before.tick + ticks)
+    expect(JSON.stringify(f.store.readEvents(f.address))).not.toContain('endTurn')
+  },
+)
+
+it('keeps the implicit recovery ceiling when a repair would leave no action feedback', async () => {
+  const f = fixture(async ({ request, reserveFormatRetry }) => {
+    if (!request.continuation) return unreachableSpeech
+    expect(request.canPerform).toBe(true)
+    expect(reserveFormatRetry()).toBe(true)
+    return take
+  }, playerElsewhere)
+  const before = f.store.head(f.address)
+  expect(await f.turn.run(npc, { maxCalls: 3 })).toMatchObject({
+    status: 'budget_exhausted',
+    calls: 3,
+    controlledCommitted: false,
+  })
+  expect(f.store.head(f.address).tick).toBe(before.tick + 1)
+  expect(f.store.readEvents(f.address).filter(e => e.eventType === 'entity.transferred')).toEqual([])
+})
+
+it('caps implicit delivery recovery even when the recovery itself reads before replying', async () => {
+  const read = vi.fn(async () => ({ value: [], sourceRefs: [] }))
+  const f = fixture(
+    async ({ request }) => (request.continuation ? { ops: [look] } : unreachableSpeech),
+    playerElsewhere,
+    {
+      queries: new Map([['look', { description: 'look', schema: { type: 'object' }, read }]]),
+    },
+  )
+  expect(await f.turn.run(npc)).toMatchObject({ status: 'budget_exhausted', calls: 2 })
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(f.store.readEvents(f.address).filter(e => e.eventType === 'action.rejected')).toHaveLength(1)
+})
 
 it.each(['abort', 'throw'])('preserves the committed action before projection can %s the batch', async mode => {
   const controller = new AbortController()
@@ -1447,9 +1548,9 @@ it.each([false, true])(
   'does not commit an action when middleware used the last physical send (batch=%s)',
   async batch => {
     let sends = 0
-    const f = fixture(async (_request, _signal, _reserve, send) => {
-      send?.()
-      send?.()
+    const f = fixture(async ({ beforeModelCall: send }) => {
+      send()
+      send()
       return batch ? { ops: [takeOp] } : take
     })
     const before = f.store.head(f.address)
@@ -1475,7 +1576,7 @@ it.each([
   { ops: [takeOp, takeOp, sayOp], statuses: ['accepted', 'rejected', 'skipped'], reason: 'budget_exceeded', ticks: 1 },
 ])('does not publish a dependent claim after preflight $reason', async ({ ops, statuses, reason, ticks }) => {
   const receipts: WorldJsonObject[] = []
-  const f = fixture(async request => (request.continuation ? { decision: 'abstain' } : { ops }), [], {
+  const f = fixture(async ({ request }) => (request.continuation ? { decision: 'abstain' } : { ops }), [], {
     onReceipts: (_, rows) => receipts.push(...rows),
   })
   const before = f.store.head(f.address)
@@ -1491,7 +1592,7 @@ it('distinguishes an exhausted batch after format repair from an explicit choice
   const receipts: WorldJsonObject[] = []
   let attempts = 0
   const f = fixture(
-    async (request, signal, reserve) =>
+    async ({ request, signal, reserveFormatRetry: reserve }) =>
       decideWithFormatRetry(
         gatewayTurnCall({ ...request, toolProtocolMode: 'batch_single' }),
         async () => (++attempts === 1 ? { ops: [{ kind: 'express', segments: [] }] } : { ops: [takeOp] }),
@@ -1562,7 +1663,7 @@ it.each([
   'adjudicates a batch in order with $ticks committed rounds and $reason',
   async ({ ops, ticks, statuses, reason }) => {
     const receipts: WorldJsonObject[] = []
-    const f = fixture(async r => (r.continuation ? { decision: 'abstain' } : { ops }), playerElsewhere, {
+    const f = fixture(async ({ request: r }) => (r.continuation ? { decision: 'abstain' } : { ops }), playerElsewhere, {
       beforeActionExpression: true,
       onReceipts: (_, rows) => receipts.push(...rows),
     })
@@ -1579,29 +1680,33 @@ it.each([
 
 it('stops after a publication commits an activity revision, without rolling back the publication', async () => {
   const receipts: WorldJsonObject[] = []
-  const f = fixture(async r => (r.continuation ? { decision: 'abstain' } : { ops: [sayOp, sayOp] }), [], {
-    onReceipts: (_, rows) => receipts.push(...rows),
-    resolveAction: async ({ actionId }, _, resolve) => {
-      const accepted = resolve()
-      return {
-        ...accepted,
-        events: [
-          ...accepted.events,
-          {
-            eventType: 'activity.updated',
-            eventVersion: 1,
-            data: {
-              activityKey: 'test',
-              operation: 'onPublished',
-              actionId: actionId!,
-              actorId: npc,
-              state: { id: 'instance', revision: 2, game: { active: true } },
+  const f = fixture(
+    async ({ request: r }) => (r.continuation ? { decision: 'abstain' } : { ops: [sayOp, sayOp] }),
+    [],
+    {
+      onReceipts: (_, rows) => receipts.push(...rows),
+      resolveAction: async ({ actionId }, _, resolve) => {
+        const accepted = resolve()
+        return {
+          ...accepted,
+          events: [
+            ...accepted.events,
+            {
+              eventType: 'activity.updated',
+              eventVersion: 1,
+              data: {
+                activityKey: 'test',
+                operation: 'onPublished',
+                actionId: actionId!,
+                actorId: npc,
+                state: { id: 'instance', revision: 2, game: { active: true } },
+              },
             },
-          },
-        ],
-      }
+          ],
+        }
+      },
     },
-  })
+  )
   const head = f.store.head(f.address)
   await f.turn.run(npc)
   expect(receipts).toMatchObject([{ status: 'accepted' }, { status: 'skipped', reason: 'context_changed' }])
@@ -1625,7 +1730,8 @@ it.each([true, false])(
     })
     const chat = createChatProvider({ protocol: 'openai', endpoint: new URL(server.endpoint), model: 'fixture' })
     const f = fixture(
-      async (request, signal) => chat.decide(gatewayTurnCall({ ...request, toolProtocolMode: 'native_multi' }), signal),
+      async ({ request, signal }) =>
+        chat.decide(gatewayTurnCall({ ...request, toolProtocolMode: 'native_multi' }), signal),
       [source],
       {
         onReceipts: completeTurnTools,

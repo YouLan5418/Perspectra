@@ -199,7 +199,7 @@ it('attributes normalized before + perform writes individually and direct actor-
   const turn = new CharacterTurn({
     ...options,
     loop: officialCharacterLoop,
-    decide: async (request, signal) => {
+    decide: async ({ request, signal }) => {
       expect(recorder.prepared.at(-1)).toEqual({ actorId, activation: signal, decisionId: request.decisionId })
       return request.continuation
         ? { decision: 'abstain' }
@@ -233,7 +233,17 @@ it('attributes normalized before + perform writes individually and direct actor-
       throw new Error('unexpected model call')
     },
   })
-  const direct = await withTestBoundaries(recorder.control, () => tree.run(actorId))
+  const before = store.head(address)
+  const send = vi.fn()
+  const direct = await withTestBoundaries(recorder.control, () => tree.run(actorId, { beforeModelCall: send }))
+  expect(send).not.toHaveBeenCalled()
+  expect(store.head(address).tick).toBe(before.tick + 1)
+  const events = store.readEvents(address)
+  expect(currentLocation(events, actorId)).toBe('location:next')
+  const tx = events.slice(before.headSeq)
+  expect(new Set(tx.map(row => row.transactionId))).toEqual(new Set([recorder.intents.at(-1)!.transactionId]))
+  expect(tx.filter(row => row.eventType === 'character.moved')).toHaveLength(1)
+  expect(recorder.outcomes.at(-1)).toMatchObject({ source: 'actor_tree', opIndex: 0, status: 'accepted' })
   expect(direct).toMatchObject({ calls: 0, controlledCommitted: true })
   expect(recorder.intents.at(-1)).toMatchObject({ source: 'actor_tree', opIndex: 0 })
   expect(recorder.intents.at(-1)).not.toHaveProperty('decisionId')
@@ -248,7 +258,7 @@ it('observes the final consumed reply when the official loop cannot afford to su
     availability,
     loop: officialCharacterLoop,
     rulebooks: createCoreRulebookRegistry({ interactionPackages: [basicInteractionPackage] }),
-    decide: async (_request, _signal, reserve) => {
+    decide: async ({ reserveFormatRetry: reserve }) => {
       expect(reserve!()).toBe(true)
       return { decision: 'perform', actionType: 'move', parameters: { locationId: 'location:next' } }
     },

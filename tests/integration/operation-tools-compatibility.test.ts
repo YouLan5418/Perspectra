@@ -117,7 +117,7 @@ it.each([
     }
     const take = await createTurn({
       ...shared,
-      decide: async request =>
+      decide: async ({ request }) =>
         request.continuation
           ? { decision: 'abstain' }
           : {
@@ -138,13 +138,13 @@ it.each([
       ...shared,
       propagateDecisionError: () => true,
       batchEnabled: () => !legacy,
-      decide: (request, signal, reserve, spendCall) =>
+      decide: ({ request, signal, reserveFormatRetry: reserve, beforeModelCall: spendCall }) =>
         runDecision(
           {
             llm,
             presetsPrepare: true,
             simulate: () => undefined,
-            spendCall: () => spendCall?.(),
+            spendCall,
             trace: () => {},
           },
           request,

@@ -254,7 +254,7 @@ for(const test of selectedCases) {
             const before=store.head(address).headSeq
             const turn=new CharacterTurn({address,store,memory,leases,availability,
               rulebooks:createCoreRulebookRegistry({interactionPackages:[basicInteractionPackage]}),
-              decide:async(request,signal)=>{
+              decide:async({request,signal})=>{
                 const query=typeof request.recallEvidence?.query==='string'?request.recallEvidence.query:probe.stimulus
                 let visible=request
                 if(mode==='no-long-memory') {
