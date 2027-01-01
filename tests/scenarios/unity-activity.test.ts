@@ -176,7 +176,9 @@ it.skipIf(!executable)(
       const extra = lab.calls
         .slice(callsBeforeLoss)
         .filter(
-          call => call.actor === companion && JSON.stringify(call.context.stimulus ?? []).includes('context.history['),
+          call =>
+            call.actor === companion &&
+            JSON.stringify(call.context.stimulus ?? []).includes('perspectra.action-receipt@1'),
         )
       expect(extra).toHaveLength(1)
       expect(medal(await reopened.runtime.state())).toBe(1)

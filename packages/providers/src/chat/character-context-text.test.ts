@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
-import { characterRequestText } from './character-context-text.ts'
+import { characterRequest, characterRequestText } from './character-context-text.ts'
 import { characterTurnCall } from './character-turn-call.ts'
 import { presetCall } from './preset-runtime.ts'
 const source = { sourceKind: 'reported_speech', sourceId: 'event:private', sourceHash: 'sha256:internal' }
@@ -15,14 +15,15 @@ it('keeps decision correlation in the inspector without varying the prompt or hi
     const call = presetCall(characterTurnCall(request), {}, request, '玩家')
     expect(call.inspection?.decisionId).toBe(decisionId)
     expect(request.decisionId).toBe(decisionId)
-    return call.messages
+    return call
   }
-  const messages = render('trace-a')
-  const user = JSON.parse(messages.at(-1)!.content)
+  const { messages, rendered } = render('trace-a')
+  const user = rendered!.input as Record<string, any>
+  expect(messages[1]!.content).not.toContain('trace-a')
   expect(user).not.toHaveProperty('decisionId')
   expect(user.context.activity.game.decisionId).toBe('authored')
   expect(user.result.action.parameters.decisionId).toBe('selected')
-  expect(messages).toEqual(render('trace-b'))
+  expect(messages).toEqual(render('trace-b').messages)
 })
 
 it('highlights only the newly authorized scene after a successful move', () => {
@@ -36,14 +37,14 @@ it('highlights only the newly authorized scene after a successful move', () => {
     continuation: true,
     result: { status: 'accepted', action: { actionType: 'move', parameters: { locationId: 'church' } } },
   }
-  const rendered = JSON.parse(characterRequestText(request))
+  const rendered = characterRequest(request) as Record<string, any>
   expect(rendered.currentSceneAfterMove).toMatchObject({
     locationId: 'church',
     people: context.scene && (context.scene as WorldJsonObject).people,
   })
   expect(JSON.stringify(rendered.currentSceneAfterMove)).not.toContain('乙')
   const rejected = { ...request, result: { ...request.result, status: 'rejected' } }
-  expect(JSON.parse(characterRequestText(rejected)).currentSceneAfterMove).toBeUndefined()
+  expect(characterRequest(rejected).currentSceneAfterMove).toBeUndefined()
   expect(request.context).toEqual(context)
 })
 it('removes host evidence metadata while preserving subjective provenance, original speech and action references', () => {
@@ -141,7 +142,7 @@ it('removes host evidence metadata while preserving subjective provenance, origi
     },
   }
   const before = JSON.stringify(request),
-    rendered = JSON.parse(characterTurnCall(request).messages.at(-1)!.content)
+    rendered = characterTurnCall(request).rendered!.input as Record<string, any>
   for (const text of [
     'sha256:internal',
     'sha256:bundle',
@@ -199,7 +200,7 @@ it('merges observed and self history in stable chronological order, leaving new 
     continuation: false,
   }
   const before = characterRequestText(request),
-    initial = JSON.parse(before)
+    initial = characterRequest(request) as Record<string, any>
   expect(initial.context.history.map((r: WorldJsonObject) => r.kind)).toEqual(['observed', 'self', 'observed'])
   expect(initial.context.history[0].content.content.speech.segments[0].text).toBe('最早的对白')
   request.context.selfObservations.push({
@@ -208,10 +209,10 @@ it('merges observed and self history in stable chronological order, leaving new 
   })
   request.context.stimulus = [{ content: { text: '另一个刺激' } }]
   const after = characterRequestText(request),
-    next = JSON.parse(after)
+    next = characterRequest(request) as Record<string, any>
   expect(next.context.history.slice(0, 3)).toEqual(initial.context.history)
   // Everything up to the end of the earlier history is unchanged, so a provider can reuse that whole prefix.
-  expect(after.startsWith(before.slice(0, before.indexOf('],"locationId"')))).toBe(true)
+  expect(after.startsWith(before.slice(0, before.indexOf('【本次资料】') - 1))).toBe(true)
   expect(after.indexOf('新回答')).toBeLessThan(after.indexOf('另一个刺激'))
   expect(next.context.observations).toBeUndefined()
   expect(next.context.selfObservations).toBeUndefined()
@@ -233,45 +234,48 @@ it('keeps occurrence-only private observations occurrence-only and preserves cus
       selfObservations: [],
     },
   }
-  const rendered = JSON.parse(characterRequestText(request))
+  const rendered = characterRequest(request) as Record<string, any>
   expect(rendered.context.history[0].content).toEqual({
     content: { actorId: 'b', actionType: 'private_interaction', contentVisibility: 'occurrence_only' },
   })
   expect(rendered.context.history[1].content).toEqual({ text: '授权的自定义观察' })
 })
 it('puts only the unchanging profile before the growing history, everything that can change after it and the new stimulus last', () => {
-  const rendered = JSON.parse(
-    characterRequestText({
-      context: {
-        character: { characterId: 'a', locationId: 'kitchen' },
-        observations: [{ sourceSeq: 1, value: { content: { text: '早先的经历' } } }],
-        cognition: { observations: [] },
-        publicationCharacters: [],
-        stimulus: [{ content: { text: '新刺激' } }],
-        scene: { people: [] },
-        items: { current: [], lastObserved: [] },
-        affordances: [],
-        knownStatus: [],
-        knownStatusNote: '只列已确认的状态。',
-        activity: { title: '活动' },
-        statusChanges: [{ key: 'slot', label: '时段', from: '深夜', to: '清晨' }],
-      },
-      canPerform: false,
-    }),
-  )
-  expect(Object.keys(rendered.context)).toEqual([
+  const rendered = characterTurnCall({
+    continuation: false,
+    context: {
+      character: { characterId: 'a', locationId: 'kitchen' },
+      observations: [{ sourceSeq: 1, value: { content: { text: '早先的经历' } } }],
+      cognition: { observations: [] },
+      publicationCharacters: 2000,
+      stimulus: [{ content: { text: '新刺激' } }],
+      scene: { people: [] },
+      items: { current: [], lastObserved: [] },
+      affordances: [],
+      knownStatus: [],
+      knownStatusNote: '只列已确认的状态。',
+      activity: { title: '活动' },
+      statusChanges: [{ key: 'slot', label: '时段', from: '深夜', to: '清晨' }],
+    },
+    canPerform: false,
+  }).rendered!
+  expect(rendered.sections.map(s => s.name)).toEqual([
     'character',
-    'publicationCharacters',
-    'knownStatusNote',
     'history',
+    'knownStatusNote',
     'cognition',
     'locationId',
     'knownStatus',
+    'statusChanges',
     'items',
     'scene',
-    'affordances',
     'activity',
-    'statusChanges',
+    'affordances',
+    'publicationCharacters',
+    'continuation',
+    'canPerform',
+    'canExpressBeforeAction',
+    'turnInstructions',
     'stimulus',
   ])
 })
@@ -280,10 +284,10 @@ it('explains a newly confirmed public value without dating the underlying change
   const statusChanges = [{ key: 'festival', label: '校庆开幕', from: false, to: true }]
   const context = { character: { characterId: 'character:a' }, statusChanges }
   const call = characterTurnCall({ context, continuation: false })
-  const guide = call.messages.find(message => message.role === 'system')!.content
+  const guide = call.messages[1]!.content
   expect(guide).not.toContain('自你上次行动以来已经实际发生')
-  expect(guide).toMatch(/context\.statusChanges.*上次行动.*初始状态.*重新确认.*无法.*时间/)
-  expect(JSON.parse(call.messages.at(-1)!.content).context.statusChanges).toEqual(statusChanges)
+  expect(guide).toMatch(/状态差异.*上次行动.*初始状态.*重新确认.*无法.*时间/)
+  expect(call.rendered!.input.context.statusChanges).toEqual(statusChanges)
 })
 
 it('keeps identical notices as separate experiences and uses only a complete visible observation for focus', () => {
@@ -295,9 +299,12 @@ it('keeps identical notices as separate experiences and uses only a complete vis
     activity: { activityKey: 'undercover' },
     stimulus: [{ ...notice, sourceSeq: 45 }],
   }
-  const wire = () => JSON.parse(characterRequestText({ context })).context
+  const wire = () => characterRequest({ context }).context as Record<string, any>
   const ordinary = wire()
   expect(ordinary.stimulus).toEqual([])
+  expect(characterTurnCall({ context, continuation: false }).rendered?.notes).toEqual([])
+  context.stimulus = [{ ...notice, sourceSeq: 45, audienceHint: '只对你说' }]
+  expect(wire().stimulus).toEqual([{ content: notice.content, audienceHint: '只对你说' }])
   expect(ordinary.history.map((r: { kind: string }) => r.kind)).toEqual(['observed', 'self', 'observed'])
   for (const [seq, index] of [
     [12, 0],
@@ -305,7 +312,8 @@ it('keeps identical notices as separate experiences and uses only a complete vis
   ] as const) {
     context.focusObservationSeq = seq
     context.stimulus = [{ ...notice, sourceSeq: seq }]
-    expect(wire().stimulus).toEqual([{ observation: `context.history[${index}]` }])
+    expect(wire().stimulus).toEqual([{ content: notice.content }])
+    expect(characterTurnCall({ context, continuation: false }).rendered?.notes).toEqual([[index, '灯灭了。']])
     expect(wire().history).toEqual(ordinary.history)
   }
   // The same words at another sequence and a summary of the target are insufficient.
@@ -320,4 +328,69 @@ it('keeps identical notices as separate experiences and uses only a complete vis
   context.observations = [{ sourceSeq: 45, value: notice }]
   context.history = [{ kind: 'summary', text: '记得一场雷雨' }]
   expect(wire().stimulus).toEqual([{ content: notice.content }])
+})
+
+it('D3 places the exact granted text and a direct stimulus in ordered sections', () => {
+  const request = (seqs: number[]) => {
+    const observations = seqs.map(sourceSeq => ({
+      sourceSeq,
+      value: { observerId: 'a', content: { eventNotice: '🧭原文' + sourceSeq } },
+    }))
+    const last = observations.at(-1)!
+    const input = {
+      context: {
+        character: { characterId: 'a', name: '甲' },
+        observations,
+        knowledge: {
+          entries: [
+            { documentId: 'z', content: '后文' },
+            { documentId: 'a', content: '前文' },
+          ],
+        },
+        cognition: { goals: ['当下目标'] },
+        scene: { name: '现场' },
+        affordances: [],
+        turnLimits: { remaining: 1 },
+        stimulus: [{ ...last.value, sourceSeq: last.sourceSeq }],
+        focusObservationSeq: last.sourceSeq,
+      },
+      continuation: false,
+    }
+    const call = presetCall(
+      characterTurnCall(input),
+      {
+        nodes: [
+          { id: 'p', name: '前置', position: 'beforeContext', role: 'system', enabled: true, content: '前置预设' },
+        ],
+      },
+      input,
+      '玩家',
+    )
+    expect(call.messages[1]?.content).toBe('前置预设')
+    const body = call.messages[2]!.content
+    let cursor = 0
+    const parts = Object.fromEntries(
+      call.rendered!.sections.map(({ start, end, name }) => {
+        expect(start).toBeGreaterThanOrEqual(cursor)
+        expect(end).toBeGreaterThan(start)
+        expect(end).toBeLessThanOrEqual(body.length)
+        cursor = end
+        return [name, body.slice(start, end)]
+      }),
+    )
+    expect(body.startsWith('{')).toBe(false)
+    expect(body).toMatch(/【角色档案】.*【经历原文】.*【本次资料】.*【当前处境】/s)
+    expect(body).not.toContain('context.history[')
+    expect(parts.stimulus).toContain('🧭原文' + last.sourceSeq)
+    expect(parts.knowledge!.indexOf('前文')).toBeLessThan(parts.knowledge!.indexOf('后文'))
+    expect(parts.cognition).toContain('当下目标')
+    expect(Object.keys(parts)).toEqual(expect.arrayContaining(['scene', 'turnLimits', 'affordances']))
+    expect(call.rendered).toMatchObject({ notes: [[seqs.length - 1, '🧭原文' + last.sourceSeq]] })
+    return { body, history: parts.history! }
+  }
+  const first = request([1]),
+    next = request([1, 2])
+  expect(next.history.startsWith(first.history)).toBe(true)
+  expect(next.body.startsWith(first.body.slice(0, first.body.indexOf(first.history) + first.history.length))).toBe(true)
+  expect(request([2]).body).not.toContain('🧭原文1')
 })

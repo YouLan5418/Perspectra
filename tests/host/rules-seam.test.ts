@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { Server } from 'node:http'
@@ -8,6 +9,8 @@ import { WorldStore } from '@perspectra/core/store'
 import { afterEach, expect, it, vi } from 'vitest'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 
 const roots: string[] = [],
   servers: Server[] = [],
@@ -67,7 +70,7 @@ async function start(
     request.on('end', () => {
       // A format retry's last message is a plain correction, not a request body.
       const last = String(JSON.parse(body).messages.at(-1).content)
-      if (last.startsWith('{')) contexts.push(JSON.parse(last).context)
+      if (last.startsWith('【角色档案】')) contexts.push(inputFromWire(JSON.parse(body)).context)
       response.writeHead(200, { 'content-type': 'application/json' })
       response.end(JSON.stringify({ message: { content: JSON.stringify(answer) } }))
     })

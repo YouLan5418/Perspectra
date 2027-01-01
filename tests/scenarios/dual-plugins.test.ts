@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { seedWakeHistory } from '../support/wake-history.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import type { SeamProvider, StatusInstance } from '@perspectra/sdk'
@@ -36,6 +37,8 @@ import {
   type CapabilityWorld,
 } from '../../apps/host/src/host-capabilities.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 
 const PLAYER = 'character:player',
   ALLY = 'character:companion',
@@ -109,9 +112,7 @@ async function fixture(
     })
     request.on('end', () => {
       const messages = JSON.parse(body).messages as { role: string; content: string }[]
-      const input = JSON.parse(
-        messages.findLast(m => m.role === 'user' && m.content.trimStart().startsWith('{'))!.content,
-      ) as WorldJsonObject
+      const input = inputFromWire({ messages }) as WorldJsonObject
       requests.push(input)
       const actor = obj(obj(input.context).character).characterId
       const decision = input.continuation

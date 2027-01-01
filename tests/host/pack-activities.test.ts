@@ -918,7 +918,7 @@ it('lets only listeners answer a standalone line while the activity waits for th
     expect(JSON.stringify(context)).not.toContain('other-internal-secret')
     expect(JSON.stringify(context).includes('other-npc-secret')).toBe(listener === 'character:companion')
     expect((context.affordances as WorldJsonObject[]).every(offer => offer.actionType === 'speak')).toBe(true)
-    expect(calls[0]!.turnInstructions).toContain('本步不能 perform')
+    expect(calls[0]!.turnInstructions).toContain('本步不能移动或执行交互')
     expect(progress(answered, 'other')).toEqual(before)
     expect(options(answered)).toEqual(options(started))
     await f.runtime.submit(line, key)
@@ -1049,7 +1049,7 @@ it('counts a private answer toward the same listener’s autonomous opportunity'
   await choose(runtime, '开始 other')
   await runtime.submit('/act speak {"text":"你听见了吗？","scope":"private","addresseeIds":["character:friend"]}')
   expect(f.inputs).toHaveLength(1)
-  expect(f.inputs[0]!.turnInstructions).toContain('本步不能 perform')
+  expect(f.inputs[0]!.turnInstructions).toContain('本步不能移动或执行交互')
 })
 
 it('shows the player operation in the activity panel while the next participant is still deciding', async () => {

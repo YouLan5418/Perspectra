@@ -4,7 +4,9 @@ const object = (value: WorldJsonValue | undefined): WorldJsonObject =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as WorldJsonObject) : {}
 
 /** Render only already-authorized options. No world lookup, extra target or inferred custom effect. */
-export function characterActionExplanations(context: WorldJsonObject): WorldJsonObject[] {
+export function characterActionExplanations(context: WorldJsonObject, native = true): WorldJsonObject[] {
+  const operation = (actionType: string, parameters: WorldJsonObject): WorldJsonObject =>
+    native ? { tool: actionType, arguments: parameters } : { actionType, parameters }
   const scene = object(context.scene),
     current = typeof scene.name === 'string' ? scene.name : '当前位置'
   const items = object(context.items)
@@ -21,7 +23,7 @@ export function characterActionExplanations(context: WorldJsonObject): WorldJson
         if (explanation) {
           explanation = {
             meaning: '移动',
-            description: `你现在可以请求离开${current}，从 context.affordances 中 move 选项的 destinations 选一个目的地，照抄其 locationId。成功后你会抵达该处，不表示其他人与你同行。`,
+            description: `你现在可以请求离开${current}，从当前移动选项中选一个目的地，照抄其 locationId。成功后你会抵达该处，不表示其他人与你同行。`,
           }
           break
         }
@@ -29,7 +31,7 @@ export function characterActionExplanations(context: WorldJsonObject): WorldJson
         explanation = {
           meaning: `前往${name}`,
           description: `你现在可以请求离开${current}，实际移动到${name}。成功后，你的位置会发生变化；不表示其他人与你同行。`,
-          operation: { decision: 'perform', actionType: 'move', parameters: { locationId: destination.locationId } },
+          operation: operation('move', { locationId: destination.locationId }),
         }
       }
       if (explanation) options.push(explanation)
@@ -54,16 +56,12 @@ export function characterActionExplanations(context: WorldJsonObject): WorldJson
         options.push({
           meaning,
           description,
-          operation: {
-            decision: 'perform',
-            actionType: 'interact',
-            parameters: {
-              targetRef: option.targetRef!,
-              bindingId: option.bindingId,
-              definitionRef: option.definitionRef!,
-              arguments: option.arguments ?? {},
-            },
-          },
+          operation: operation('interact', {
+            targetRef: option.targetRef!,
+            bindingId: option.bindingId,
+            definitionRef: option.definitionRef!,
+            arguments: option.arguments ?? {},
+          }),
           ...(option.argumentSchema === undefined ? {} : { argumentSchema: option.argumentSchema }),
         })
       }
@@ -71,6 +69,3 @@ export function characterActionExplanations(context: WorldJsonObject): WorldJson
   }
   return options
 }
-
-export const characterActionExplanationsNote =
-  '需要行动时，可用 context.actionExplanations 理解 context.affordances 列出的操作。选定交互后，从同一选项照抄 targetRef、bindingId、definitionRef。有 argumentSchema 时按它填写 arguments：固定值照用，枚举从列出的值中选，自由文本填写你要表达的内容。没有 argumentSchema 时才原样使用该选项的 arguments。行动效果以实际裁定为准。'

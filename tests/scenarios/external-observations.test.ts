@@ -152,12 +152,14 @@ it('stimulates only requested author-approved visible NPCs exactly once, with th
   const reopened = await f.open()
   await reopened.perform(wait)
   expect(f.calls.map(call => call.actor)).toEqual([ALLY])
-  expect(f.calls[0]!.context.stimulus).toEqual([{ observation: expect.stringMatching(/^context\.history\[\d+\]$/) }])
+  expect(f.calls[0]!.context.stimulus).toEqual([
+    { content: { eventNotice: '收到外部转述：' + entry.text, externalObservationType: TYPE } },
+  ])
   expect(
     Object.entries(f.calls[0]!.context)
       .filter(([, value]) => JSON.stringify(value)?.includes(entry.text))
       .map(([key]) => key),
-  ).toEqual(['history'])
+  ).toEqual(['history', 'stimulus'])
   await expect(f.submit(entry)).resolves.toEqual({ admission: 'duplicate', processing: 'recorded' })
   await reopened.perform(wait)
   expect(f.calls.map(call => call.actor)).toEqual([ALLY])

@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -7,6 +8,8 @@ import { brandId, playerRoundNumber, type WorldJsonObject } from '@perspectra/sd
 import { CognitionProjectionRebuilder, WorldStore } from '@perspectra/core/store'
 import { fakeModels, startFakeProvider } from '../support/fake-provider.ts'
 import { createRoleplayCore } from '../support/roleplay-runtime.ts'
+
+const inputFromWire = useModelInput()
 
 const cleanups: (() => Promise<void> | void)[] = []
 afterEach(async () => {
@@ -107,7 +110,7 @@ async function world(
   const requests: { actor: string; text: string }[] = []
   const reflections: { text: string; maximum: unknown }[] = []
   const server = await startFakeProvider('openai', call => {
-    const input = JSON.parse(call.userText) as WorldJsonObject
+    const input = inputFromWire(call.body) as WorldJsonObject
     if (Array.isArray(input.evidence)) {
       reflections.push({ text: call.userText, maximum: call.body.max_tokens ?? call.body.max_completion_tokens })
       if (reflection?.respond) return { tool: { updates: reflection.respond(input) } }

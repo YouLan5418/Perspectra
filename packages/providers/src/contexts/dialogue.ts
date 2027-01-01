@@ -1,5 +1,8 @@
 import { isDeepStrictEqual } from 'node:util'
-import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
+import type { Message, AssistantMessage } from '@earendil-works/pi-ai'
+import type { ChatMessage, RenderedRequest } from '../chat/wire.ts'
+import { renderRequest } from '../chat/wire.ts'
+import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import type { CommittedTurn } from '../chat/turn-proposal.ts'
 import { objectValue, textValue } from '../chat/value.ts'
 
@@ -16,8 +19,8 @@ export interface DialogueHistory {
   envelope: string
   partner: string | undefined
   speech: WorldJsonObject | undefined
-  offset: number
-  messages: readonly unknown[]
+  messages: readonly ChatMessage[]
+  tail: Message[]
 }
 
 // A receipt closes a tool call. The current grant must independently contain
@@ -52,12 +55,37 @@ function exchange(last: DialogueHistory, additions: WorldJsonObject[]) {
       )
         return
     } else if (last.session || (name !== 'move' && name !== 'interact')) return
-    calls.push({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } })
+    calls.push({ id, type: 'toolCall' as const, name, arguments: args })
   }
-  if (!calls.length) return [{ role: 'assistant', content: 'abstain' }]
+  const reply: AssistantMessage = {
+    role: 'assistant',
+    api: 'openai-completions',
+    provider: 'openai',
+    model: 'committed',
+    timestamp: 0,
+    stopReason: calls.length ? 'toolUse' : 'stop',
+    usage: {
+      input: 0,
+      output: 0,
+      totalTokens: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      cost: { input: 0, output: 0, total: 0, cacheRead: 0, cacheWrite: 0 },
+    },
+    content: calls.length ? calls : [{ type: 'text', text: 'abstain' }],
+  }
   return [
-    { role: 'assistant', content: '', tool_calls: calls },
-    ...calls.map(call => ({ role: 'tool', tool_call_id: call.id, content: '{"status":"accepted"}' })),
+    reply,
+    ...calls.map(
+      (call): Message => ({
+        role: 'toolResult',
+        toolCallId: call.id,
+        toolName: call.name,
+        content: [{ type: 'text', text: '{"status":"accepted"}' }],
+        isError: false,
+        timestamp: 0,
+      }),
+    ),
   ]
 }
 
@@ -65,21 +93,16 @@ export function dialogueHistory(
   outcome: CommittedTurn,
   turn: DialogueTurn | undefined,
   last: DialogueHistory | undefined,
-  payload: Record<string, unknown>,
+  messages: readonly ChatMessage[],
   index: number,
   actor: string,
   digest: (value: unknown) => string,
-  originalStimulus: WorldJsonValue | undefined,
+  request: RenderedRequest['input'],
+  additions: WorldJsonObject[],
 ): DialogueHistory | undefined {
-  const messages = payload.messages
-  if (
-    !Array.isArray(messages) ||
-    messages[index]?.role !== 'user' ||
-    messages.some((m, i) => (i !== index && m.role !== 'system') || typeof m.content !== 'string')
-  )
-    return
-  const { context, ...stage } = JSON.parse(messages[index].content)
-  const { stimulus, deltas, ...fixed } = context
+  if (messages[index]?.role !== 'user' || messages.some((m, i) => i !== index && m.role !== 'system')) return
+  const { context, ...stage } = request
+  const { stimulus, history: _history, ...fixed } = context
   if (
     stage.continuation ||
     stage.afterPublication ||
@@ -89,25 +112,26 @@ export function dialogueHistory(
     fixed.operationReceipts
   )
     return
-  const input = stimulus?.[0]?.content
+  const input = Array.isArray(stimulus) ? objectValue(objectValue(stimulus[0])?.content) : undefined
   const speech = turn ? objectValue(input?.speech) : undefined
   const partner = turn?.openingFor ?? textValue(speech?.characterId)
   if (turn) {
     if (
       !stage.expressionOnly ||
       stage.canPerform ||
-      stimulus?.length !== 1 ||
+      !Array.isArray(stimulus) ||
+      stimulus.length !== 1 ||
       !partner ||
       (turn.openingFor
         ? speech || !textValue(input?.eventNotice)
         : speech?.scope !== 'direct' || !isDeepStrictEqual(speech.addresseeIds, [actor])) ||
-      fixed.affordances?.length ||
-      fixed.memories?.length
+      (Array.isArray(fixed.affordances) && fixed.affordances.length) ||
+      (Array.isArray(fixed.memories) && fixed.memories.length)
     )
       return
   } else if (stage.expressionOnly || stage.canPerform === false || !fixed.scene) return
 
-  // Epoch appends keep earlier deltas immutable. Everything else, including presets
+  // The earlier authorized history must be an exact prefix. Everything else, including presets
   // after the user block, must still be granted and byte-identical on this turn.
   // When the same public menu still lists both positions, only the actor's
   // own position can change. Never carry a withdrawn target, scene detail
@@ -116,50 +140,45 @@ export function dialogueHistory(
   const publicPosition =
     !turn &&
     typeof locationId === 'string' &&
-    scene.locationId === locationId &&
+    objectValue(scene)?.locationId === locationId &&
     Array.isArray(fixed.affordances) &&
     fixed.affordances.some(
-      (offer: WorldJsonObject) =>
-        offer.actionType === 'move' &&
-        Array.isArray(offer.destinations) &&
-        offer.destinations.some(
+      offer =>
+        objectValue(offer)?.actionType === 'move' &&
+        Array.isArray(objectValue(offer)?.destinations) &&
+        (objectValue(offer)!.destinations as WorldJsonObject[]).some(
           target => (Array.isArray(target) ? target[2] : objectValue(target)?.locationId) === locationId,
         ),
     )
-  const stable = publicPosition ? { ...rest, scene: { ...scene, locationId: null } } : fixed
-  const envelope = digest({
-    ...payload,
-    messages: messages.map((m, i) => (i === index ? { fixed: stable, stage } : m)),
-  })
-  const frame = { outcome, session: turn?.session, envelope, partner, speech, offset: deltas.length }
+  const stable = publicPosition ? { ...rest, scene: { ...objectValue(scene), locationId: null } } : fixed
+  const envelope = digest(messages.map((m, i) => (i === index ? { fixed: stable, stage } : m)))
+  const frame = { outcome, session: turn?.session, envelope, partner, speech }
   if (
     last &&
-    last.session === frame.session &&
+    last.session === turn?.session &&
     envelope === last.envelope &&
     partner === last.partner &&
     (!turn || speech)
   ) {
-    const additions = deltas.slice(last.offset)
-    const tail = exchange(last, additions)
+    const tail = exchange(last, additions.slice())
     if (tail) {
-      // A stimulus pointing into the entire frozen window would be ambiguous
-      // in a suffix. Use the original authorized body in the new user message.
-      const next = turn
-        ? { context: { stimulus } }
-        : {
-            context: {
-              character: { characterId: actor },
-              deltas: additions,
-              ...(publicPosition ? { locationId, scene } : {}),
-              stimulus: originalStimulus,
-              turnLimits: fixed.turnLimits,
-            },
-          }
+      const next: WorldJsonObject = {
+        ...(turn
+          ? {}
+          : {
+              history: additions,
+              ...(publicPosition ? { locationId: locationId!, scene: scene! } : {}),
+              ...(fixed.turnLimits !== undefined ? { turnLimits: fixed.turnLimits } : {}),
+            }),
+        ...(stimulus !== undefined ? { stimulus } : {}),
+      }
+      const { content } = renderRequest({ context: next }, [], true)
       return {
         ...frame,
-        messages: [...last.messages, ...tail, { role: 'user', content: JSON.stringify(next) }],
+        messages: last.messages,
+        tail: [...last.tail, ...tail, { role: 'user', content, timestamp: 0 }],
       }
     }
   }
-  return { ...frame, messages }
+  return { ...frame, messages, tail: [] }
 }

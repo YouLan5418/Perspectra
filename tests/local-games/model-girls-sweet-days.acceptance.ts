@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { playSettings, type PlaySettings } from '../../apps/host/src/play-settings.ts'
 import { createRoleplayCore } from '../support/roleplay-runtime.ts'
 import { type Server } from 'node:http'
@@ -14,6 +15,8 @@ import { PacingScript } from '../../packages/plugins/src/pacing/index.ts'
 import { FrontendActions, projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
 import { loadStatus } from '../support/status-runtime.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 
 const roots: string[] = [],
   servers: Server[] = [],
@@ -122,10 +125,9 @@ async function openPack(
     request.on('data', chunk => (body += String(chunk)))
     request.on('end', () => {
       const messages = JSON.parse(body).messages as { role: string; content: string }[]
-      const user = messages.findLast(m => m.role === 'user')
       let answer = decision
-      if (user?.content.startsWith('{"context"')) {
-        const input = JSON.parse(user.content)
+      if (messages.some(m => m.role === 'user' && m.content.startsWith('【角色档案】'))) {
+        const input = inputFromWire({ messages })
         contexts.push(input.context)
         requests.push({ actorId: input.context.character.characterId, messages })
         const activity = input.context.activity
@@ -1025,7 +1027,8 @@ it('runs a declared witness decision after the limited clock settlement, outside
     .at(-1)!
     .messages.map(m => m.content)
     .join(' ')
-  expect(wake.split(direct)).toHaveLength(2)
+  expect(wake.split(direct)).toHaveLength(3)
+  expect(f.contexts.at(-1)!.stimulus).toEqual([{ content: { eventNotice: direct } }])
   expect(wake).not.toContain('wakeRecipients')
   expect(f.truth().public['power-on']).toBe(false)
   expect((await f.runtime.state()).activities?.some(a => (a.game as WorldJsonObject)?.active)).toBe(false)
@@ -1461,9 +1464,10 @@ it('keeps an event decision pending through actual RPG turns and the following a
   expect(after).toHaveLength(1)
   expect(after[0]).toMatchObject({
     character: { characterId: 'character:gpt' },
-    stimulus: [{ observation: expect.stringMatching(/^context\.history\[\d+\]$/) }],
+    stimulus: [{ content: { eventNotice: '训练场的顶灯熄灭。' } }],
   })
-  expect(JSON.stringify(after[0]).split('训练场的顶灯熄灭。')).toHaveLength(2)
+  expect(JSON.stringify(after[0]!.history).split('训练场的顶灯熄灭。')).toHaveLength(2)
+  expect(JSON.stringify(f.requests.at(-1)!.messages).split('训练场的顶灯熄灭。')).toHaveLength(3)
 })
 
 async function epilogue(

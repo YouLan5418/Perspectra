@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { type Server } from 'node:http'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -9,6 +10,8 @@ import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 
 const PLAYER = 'character:player'
 const roots: string[] = [],
@@ -86,7 +89,7 @@ async function fixture(
     })
     request.on('end', () => {
       const wire = JSON.parse(body)
-      inputs.push(JSON.parse(wire.messages.findLast((message: { role: string }) => message.role === 'user').content))
+      inputs.push(inputFromWire(wire))
       response.writeHead(200, { 'content-type': 'application/json' })
       response.end(
         JSON.stringify({

@@ -212,7 +212,12 @@ it('settles async actions from a standalone external process without asking it t
     await first.runtime.perform(wait)
     expect(calls.slice(before).map(call => call.actor)).toEqual([ally])
     expect(calls.at(-1)!.context.stimulus).toEqual([
-      { observation: expect.stringMatching(/^context\.history\[\d+\]$/) },
+      {
+        content: {
+          eventNotice: expect.stringContaining('Receipt lab pulse applied.'),
+          externalObservationType: 'perspectra.action-receipt@1',
+        },
+      },
     ])
     expect(JSON.stringify(calls.at(-1)!.context.history)).toContain('Receipt lab pulse applied.')
     await first.close()

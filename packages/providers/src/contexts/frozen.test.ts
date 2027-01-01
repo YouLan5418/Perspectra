@@ -1,9 +1,10 @@
 import { it, expect } from 'vitest'
+import { prepareToolCall } from '../chat/character-turn-call.ts'
 import { FrozenContext } from './frozen.ts'
 import type { CommittedTurn } from '../chat/turn-proposal.ts'
 import { estimateRequestTokens } from '../chat/request-inspector.ts'
 import type { ContextSourceRef, WorldJsonObject } from '@perspectra/sdk/contracts'
-import { gameplayText } from './gameplay-text.ts'
+import { gameplaySections } from './gameplay-text.ts'
 
 it('shares identical fresh values within one module and owner only, preserving stale and extra information', () => {
   const big = { secret: 'reference'.repeat(30) }
@@ -33,42 +34,26 @@ it('shares identical fresh values within one module and owner only, preserving s
     { moduleId: 'custom', known: [{ extension: 'preserve' }] },
   ] as WorldJsonObject[]
   const original = structuredClone(gameplay)
-  const result = gameplayText(gameplay, 'me')
+  const { roster, current } = gameplaySections(gameplay, 'me')
   expect(gameplay).toEqual(original)
-  expect(JSON.stringify(result).split(big.secret)).toHaveLength(2)
-  expect(result).toMatchObject({
-    gameplay: [
-      {
-        known: {
-          public: [
-            ['k', 'k说明'],
-            ['flag', 'flag说明'],
-            ['qty', 'qty说明'],
-          ],
-          self: [
-            ['text', 'text说明'],
-            ['empty', 'empty说明'],
-          ],
-          others: [
-            {
-              key: 'v',
-              rows: [
-                ['other', true, 1],
-                ['me', false, 1],
-              ],
-            },
-            { key: 'k', rows: [['me', true, 'old']] },
-          ],
-        },
-        state: { public: { k: big }, self: { v: 1 } },
-      },
-      { known: { others: [{ key: 'flag', rows: [[null, true, false]] }] }, state: { public: { flag: true } } },
-      gameplay[2],
-    ],
-    gameplayNow: [{ moduleId: 'one', public: { flag: false, qty: 0 }, self: { text: '', empty: null } }],
-  })
+  expect(roster.split(big.secret)).toHaveLength(2)
+  expect(roster).toContain(JSON.stringify(gameplay[2]))
+  expect(roster).toContain('"self":{"v":1}')
+  expect(roster).toContain('"public":{"flag":true}')
+  expect(current.split('\n').sort()).toEqual(
+    [
+      '"one" 公共当前 "flag"（flag说明）=false',
+      '"one" 公共当前 "qty"（qty说明）=0',
+      '"one" 本人当前 "text"（text说明）=""',
+      '"one" 本人当前 "empty"（empty说明）=null',
+      '"one" 当前 "v"（v说明） "other"=1',
+      '"one" 本人失效，仅上次确认 "v"（v说明） "me"=1',
+      '"one" 本人当前 "k"（k说明） "me"="old"',
+      '"two" 公共当前 "flag"（flag说明） null=false',
+    ].sort(),
+  )
 })
-it('splits sparse state from definitions using only this grant and drops expired exceptions', () => {
+it('keeps literal keys and separates expired rows from the current roster', () => {
   function render(who: string | null, points: number, stale = false) {
     const value = Object.fromEntries(
       ['a.b', 'b', 'c', 'd'].map((id, i) => [id, { title: '项目'.repeat(50), owner: i === 0 ? who : null }]),
@@ -83,23 +68,17 @@ it('splits sparse state from definitions using only this grant and drops expired
         value: id === 'b' ? points : 0,
       })),
     ]
-    return gameplayText([{ moduleId: 'm', state: { public: { tasks: value } }, known }], 'actor')
+    return gameplaySections([{ moduleId: 'm', state: { public: { tasks: value } }, known }], 'actor')
   }
   const base = render(null, 0)
   const changed = render('private-name', 3)
-  expect(changed.gameplay).toEqual(base.gameplay)
-  expect(changed).toMatchObject({
-    gameplayNow: [
-      {
-        moduleId: 'm',
-        updates: [{ scope: 'public', key: 'tasks', entries: [[['a.b', 'owner'], 'private-name']] }],
-        exceptions: [[1, 'b', 3]],
-      },
-    ],
-  })
+  expect(changed.roster).toEqual(base.roster)
+  expect(changed.current).toContain('"a.b"=["private-name"]，其余=[null]')
+  expect(changed.current).toContain('"b"=3，其余=0')
   const lost = render(null, 4, true)
   expect(JSON.stringify(lost)).not.toMatch(/private-name|exceptions|holders/)
-  expect(JSON.stringify(lost)).toContain('["b",false,4]')
+  expect(lost.current).toMatch(/失效.*"b"=4/)
+  expect(lost.current).not.toContain('其余=0')
   expect(render(null, 0)).toEqual(base)
 })
 
@@ -155,10 +134,17 @@ function directDialogue(softLimitTokens = 200000) {
       { role: 'user', content },
       { role: 'system', content: preset },
     ]
-    const payload = { messages: structuredClone(messages) }
     const outcome: CommittedTurn = {}
-    const { segments } = renderer.render(payload, messages, input, 1, 'actor', seq, seqs, [], outcome, capacity)
-    expect(segments.requestTokens).toBe(estimateRequestTokens(JSON.stringify(payload)))
+    const plan = renderer.prepare(messages, { input, sections: [] }, 1, 'actor', seq, seqs, [], outcome)
+    const combine = (choice: typeof plan.initial) => [...choice.messages, ...(choice.tail ?? [])]
+    const payload = { messages: combine(plan.initial) }
+    const before = structuredClone(payload)
+    const selected = plan.preflight(payload, capacity)
+    selected.commit()
+    expect(payload).toEqual(before)
+    const { segments } = selected
+    const wire = combine(selected.transport)
+    expect(segments.requestTokens).toBe(estimateRequestTokens(JSON.stringify({ messages: wire })))
     const commit = (reply: string, stated = reply) => {
       add({
         kind: 'observed',
@@ -167,7 +153,7 @@ function directDialogue(softLimitTokens = 200000) {
       add({ kind: 'self', content: { actionType: 'speak', segments: [{ type: 'speech', text: reply }] } })
       outcome.calls = [{ id: 'reply-' + seq, name: 'express', args: { segments: [{ type: 'speech', text: stated }] } }]
     }
-    return { commit, segments, wire: payload.messages, logical: messages, serialized: JSON.stringify(payload.messages) }
+    return { commit, segments, wire, logical: selected.messages, serialized: JSON.stringify(wire) }
   }
   return {
     send,
@@ -264,7 +250,7 @@ it('never replays the earlier transcript across a budget rotation', () => {
   expect(third.serialized).not.toMatch(/reply-|石/)
 })
 
-function fixture(limit = 200000, selectInput?: Parameters<FrozenContext['render']>[10]) {
+function fixture(limit = 200000, selectInput?: Parameters<ReturnType<FrozenContext['prepare']>['preflight']>[2]) {
   const grants = new Map<number, ContextSourceRef>()
   const renderer = new FrozenContext({
     softLimitTokens: limit,
@@ -282,7 +268,7 @@ function fixture(limit = 200000, selectInput?: Parameters<FrozenContext['render'
     through: number,
     rows: [number, string][],
     fields: WorldJsonObject = {},
-    focus = through,
+    _focus = through,
     contract = 'rules',
   ) {
     const history = rows.map(([sourceSeq, text]) => {
@@ -302,59 +288,63 @@ function fixture(limit = 200000, selectInput?: Parameters<FrozenContext['render'
       { role: 'system', content: contract },
       { role: 'user', content },
     ]
-    const payload = { messages: structuredClone(messages) }
-    const { segments } = renderer.render(
-      payload,
+    const plan = renderer.prepare(
       messages,
-      input,
+      { input, sections: [] },
       1,
       'actor',
       through,
       rows.map(r => r[0]),
-      [focus],
-      undefined,
-      undefined,
-      selectInput,
+      [],
     )
-    const wire = payload.messages[1]!.content
-    expect(messages[1]!.content).toEqual(wire)
-    return { wire, segments, context: JSON.parse(wire).context }
+    expect(Object.isFrozen(plan.initial.messages)).toBe(true)
+    expect(plan.initial.messages.every(Object.isFrozen)).toBe(true)
+    const payload = { messages: plan.initial.messages }
+    const original = structuredClone(payload)
+    const selected = plan.preflight(payload, undefined, selectInput)
+    expect(payload).toEqual(original)
+    expect(messages[1]!.content).toBe(content)
+    selected.commit()
+    const wire = selected.messages[1]!.content
+    expect(selected.segments.requestTokens).toBe(estimateRequestTokens(JSON.stringify({ messages: selected.messages })))
+    return { wire, segments: selected.segments, context: selected.rendered.input.context as Record<string, any> }
   }
   return { render, grants }
 }
 
-it('can fold obsolete state without any replay and leaves a rejected baseline probe off the wire', () => {
+it('selects the current grant under pressure without mutating a rejected candidate', () => {
   let select = false
+  let probes = 0
   const { render } = fixture(200000, (input, measure) => {
+    if (!measure) return input
+    probes++
     const fresh = measure()
     expect(fresh).toBeLessThan(input)
     return select ? fresh : input
   })
-  const rows: [number, string][] = []
-  const step = (i: number) => {
-    rows.push([i, 'memory-' + i])
-    return render(i, rows, { cognition: { status: 'state-' + i + '海'.repeat(200) } })
-  }
+  const step = (i: number) =>
+    render(i, [[i, 'memory-' + i]], { cognition: { status: 'state-' + i + '海'.repeat(200) } })
   step(1)
   const kept = step(2)
   expect(kept.segments.rotation).toBe('append')
-  expect(kept.context.cognition.status).toContain('state-1')
-  expect(kept.context.deltas.at(-1).cognition.status).toContain('state-2')
-  expect(kept.context.stimulus[0].observation).toBe('context.deltas[0]')
+  expect(kept.context.history).toHaveLength(2)
+  expect(kept.wire).toContain('state-2')
+  expect(kept.wire).not.toContain('state-1')
   select = true
   const fresh = step(3)
+  expect(probes).toBe(2)
   expect(fresh.segments).toMatchObject({ rotation: 'budget', epoch: 2, baselineSeq: 3, deltaCount: 0 })
   expect(fresh.context.cognition.status).toContain('state-3')
-  expect(fresh.wire).not.toMatch(/state-[12]|replaceState/)
-  expect(fresh.context.history).toHaveLength(3)
-  expect(fresh.context.stimulus[0].observation).toBe('context.history[2]')
+  expect(fresh.wire).not.toMatch(/state-[12]|memory-[12]|replaceState/)
+  expect(fresh.context.history).toHaveLength(1)
+  expect(fresh.context.stimulus[0]).toEqual({ content: { text: 'memory-3' }, audienceHint: 'private' })
   select = false
   const after = step(4)
-  expect(after.segments).toMatchObject({ rotation: 'append', epoch: 2, baselineSeq: 3, deltaCount: 2 })
-  expect(after.context.stimulus[0].observation).toBe('context.deltas[0]')
-  expect(after.wire).not.toMatch(/state-[12]/)
+  expect(after.segments).toMatchObject({ rotation: 'append', epoch: 2, baselineSeq: 3, deltaCount: 1 })
+  expect(after.context.history).toHaveLength(2)
+  expect(after.wire).not.toMatch(/state-[123]/)
 })
-it('keeps the initial subjective view stable, appends a revision once and forgets revoked evidence on rebase', () => {
+it('keeps history stable, shows the latest subjective view once and forgets revoked evidence', () => {
   const { render, grants } = fixture()
   const before = [{ perspective: 'relationship', text: '旧印象' }]
   const now = [
@@ -363,10 +353,11 @@ it('keeps the initial subjective view stable, appends a revision once and forget
   ]
   const a = render(1, [[1, 'first']], { understandings: before })
   const b = render(2, [[2, 'second']], { understandings: now })
-  expect(b.context.understandings).toEqual(a.context.understandings)
-  expect(b.context.deltas.at(-1)).toEqual({ op: 'replaceUnderstandings', understandings: now })
+  expect(a.context.understandings).toEqual(before)
+  expect(b.context.understandings).toEqual(now)
+  expect(b.wire).not.toContain('旧印象')
   const c = render(3, [[3, 'third']], { understandings: now })
-  expect(c.wire.match(/replaceUnderstandings/g)).toHaveLength(1)
+  expect(c.wire.match(/修正判断/g)).toHaveLength(1)
   const fresh = render(4, [[4, 'reload']], { understandings: now }, 4, 'new contract')
   expect(fresh.context.understandings).toEqual(now)
   expect(fresh.wire).not.toMatch(/旧印象|replaceUnderstandings/)
@@ -375,7 +366,7 @@ it('keeps the initial subjective view stable, appends a revision once and forget
   expect(revoked.segments.rotation).toBe('invalidated')
   expect(revoked.wire).not.toMatch(/修正判断|自己的偏好/)
 })
-it('appends across public and personal lists but rebuilds every visible entry from this grant', () => {
+it('preserves order within public and personal lists and rebuilds every visible entry from this grant', () => {
   const { render } = fixture()
   function frame(step: number, posts: string[], notices: string[]) {
     const state = { public: { posts }, self: { notices } }
@@ -383,20 +374,21 @@ it('appends across public and personal lists but rebuilds every visible entry fr
       { key: 'posts', label: '论坛', holderId: null, current: true, value: posts },
       { key: 'notices', label: '公告', holderId: 'actor', current: true, value: notices },
     ]
-    return render(step, [[step, 'seen']], gameplayText([{ moduleId: 'school', state, known }], 'actor'))
+    return render(step, [[step, 'seen']], { gameplay: [{ moduleId: 'school', state, known }] })
   }
   const a = frame(1, ['old'], ['private-notice'])
   const b = frame(2, ['old', 'added'], ['private-notice'])
-  expect(b.context.gameplay).toEqual(a.context.gameplay)
-  expect(b.context.gameplayLists.slice(0, 2)).toEqual(a.context.gameplayLists)
-  expect(b.context.gameplayLists[2]).toEqual({ moduleId: 'school', scope: 'public', key: 'posts', entries: ['added'] })
+  expect(a.wire).toContain('公共当前 "posts"（论坛）=["old"]')
+  expect(b.wire).toContain('公共当前 "posts"（论坛）=["old","added"]')
+  expect(b.wire).toContain('本人当前 "notices"（公告）=["private-notice"]')
   const c = frame(3, ['edited'], [])
   expect(c.wire).not.toMatch(/private-notice|old|added/)
-  expect(c.context.gameplayLists.map((list: WorldJsonObject) => list.entries)).toEqual([['edited'], []])
+  expect(c.wire).toContain('公共当前 "posts"（论坛）=["edited"]')
+  expect(c.wire).toContain('本人当前 "notices"（公告）=[]')
   const d = frame(4, ['edited'], ['new'])
-  expect(d.context.gameplayLists.slice(0, 2)).toEqual(c.context.gameplayLists)
-  expect(d.context.gameplayLists[2].entries).toEqual(['new'])
-  expect(render(5, [[5, 'seen']]).wire).not.toMatch(/gameplayLists|edited|private-notice/)
+  expect(d.wire).toContain('本人当前 "notices"（公告）=["new"]')
+  expect(d.wire).toContain('公共当前 "posts"（论坛）=["edited"]')
+  expect(render(5, [[5, 'seen']]).wire).not.toMatch(/school|edited|private-notice/)
 })
 it('keeps changing targets after the growing history without retaining rules on a restricted step', () => {
   const { render } = fixture()
@@ -404,29 +396,29 @@ it('keeps changing targets after the growing history without retaining rules on 
     render(i, [[i, 'observation']], { actionRules: [{ definition: 'invite' }], affordances: [target] })
   const a = step(1, 'first-target')
   const b = step(2, 'second-target')
-  expect(b.wire.slice(0, b.wire.indexOf('"actionRules"'))).toEqual(a.wire.slice(0, a.wire.indexOf('"actionRules"')))
-  expect(b.wire.indexOf('second-target')).toBeGreaterThan(b.wire.indexOf('"deltas"'))
+  expect(b.wire.startsWith(a.wire.split('【本次资料】')[0]!.trimEnd())).toBe(true)
+  expect(b.wire.indexOf('second-target')).toBeGreaterThan(b.wire.indexOf('【当前处境】'))
   expect(b.wire).not.toContain('first-target')
   expect(render(3, [[3, 'seen']], { actionRules: [], affordances: [] }).wire).not.toMatch(/invite|second-target/)
 })
-it('carries a large authorized burst past archive advancement, keeps only current grant and indexes the right stimulus', () => {
+it('carries a large authorized burst past archive advancement, keeps only current grant and delivers the right stimulus', () => {
   const { render, grants } = fixture()
   const start = render(1, [[1, 'first']], { knowledge: 'former-lore', memories: ['one-time'] })
-  expect(start.context.stimulus[0]).toEqual({ observation: 'context.history[0]', audienceHint: 'private' })
+  expect(start.context.stimulus[0]).toEqual({ content: { text: 'first' }, audienceHint: 'private' })
   const burst = Array.from({ length: 36 }, (_, i): [number, string] => [2 + i, 'event-' + i + '树'.repeat(2100)])
   const a = render(37, burst, { knowledge: 'former-lore' })
-  expect(a.context.deltas).toHaveLength(36)
+  expect(a.context.history).toHaveLength(37)
   expect(a.wire).not.toContain('one-time')
   const b = render(38, [[38, 'same text']], {
     knowledge: 'new-lore',
     gameplay: [{ moduleId: 'a', state: { secret: 'once' } }],
   })
-  expect(b.context.priorDeltas).toEqual(a.context.deltas)
+  expect(b.context.history.slice(0, 37)).toEqual(a.context.history)
   expect(b.wire).not.toContain('former-lore')
   const c = render(39, [[39, 'same text']], {}, 39)
   expect(c.wire).not.toMatch(/new-lore|once/)
-  expect(c.context.stimulus[0]).toMatchObject({ observation: 'context.deltas[0]' })
-  expect(c.context.priorDeltas).toHaveLength(37)
+  expect(c.context.stimulus[0]).toMatchObject({ content: { text: 'same text' } })
+  expect(c.context.history).toHaveLength(39)
   expect(c.wire.slice(0, 74000)).toEqual(b.wire.slice(0, 74000))
   const d = render(40, [[40, 'same text']], {}, 1)
   expect(d.context.stimulus[0]).toEqual({ content: { text: 'same text' }, audienceHint: 'private' })
@@ -457,7 +449,7 @@ it('drops only the oldest overflow from an initial long window and keeps the liv
   const measured = fixture().render(30, rows)
   const result = fixture(measured.segments.requestTokens - 10).render(30, rows)
   expect(result.context.history).toEqual(measured.context.history.slice(1))
-  expect(result.context.stimulus[0].observation).toBe('context.history[28]')
+  expect(result.context.stimulus[0].content.text).toBe(rows.at(-1)![1])
   expect(result.segments.requestTokens).toBeLessThanOrEqual(result.segments.softLimitTokens)
 })
 
@@ -466,11 +458,97 @@ it('reuses unchanged knowledge across a small gameplay change without carrying t
   const common = { knowledge: ['校规'.repeat(600)], affordances: [{ actionType: 'speak' }] }
   const first = render(1, [[1, 'first']], { ...common, gameplay: [{ state: 'former grant' }] })
   const next = render(2, [[2, 'second']], { ...common, gameplay: [{ state: 'former grant' }] })
+  const third = render(3, [[3, 'third']], { ...common, gameplay: [{ state: 'former grant' }] })
   const changed = render(3, [[3, 'third']], { ...common, gameplay: [{ state: 'new grant' }] })
   expect(changed.wire).not.toContain('former grant')
   expect(changed.wire).toContain('new grant')
-  expect(changed.context.deltas).toHaveLength(2)
-  expect(changed.wire.slice(0, first.wire.indexOf('former grant'))).toBe(
-    next.wire.slice(0, first.wire.indexOf('former grant')),
-  )
+  expect(changed.context.history).toHaveLength(3)
+  expect(next.wire.startsWith(first.wire.split('【本次资料】')[0]!.trimEnd())).toBe(true)
+  expect(changed.wire.startsWith(third.wire.split('former grant')[0]!)).toBe(true)
+})
+
+it('D3 groups only current scalar peers and keeps 64 rooms and 64 people stable in both directions', () => {
+  const ids = Array.from({ length: 64 }, (_, i) => i + 1)
+  const action = { choice: 9, arguments: { 'a.b': ['未改', null, { literal: false }] } }
+  function sample(hot: number) {
+    const rooms = Object.fromEntries(
+      ids.map(i => [
+        'room' + i,
+        {
+          title: '完整房间说明' + i + '光'.repeat(20),
+          owner: hot === i ? '小青' : null,
+          locked: hot === i ? false : null,
+        },
+      ]),
+    )
+    const known = [
+      { key: 'rooms', label: '房间', holderId: null, current: true, value: rooms },
+      ...ids.map(i => ({
+        key: 'points',
+        label: '关系',
+        holderId: 'person' + i,
+        current: true,
+        value: hot === i ? 5 : 0,
+      })),
+      { key: 'points', label: '关系', holderId: 'absent', current: false, value: 8 },
+      { key: 'points', label: '关系', holderId: 'me', current: true, value: 2 },
+    ]
+    const gameplay = [{ moduleId: 'campus', state: { public: { rooms }, self: { points: 2 } }, known }]
+    const call = prepareToolCall(
+      {
+        context: { character: { characterId: 'me' }, gameplay, action },
+        continuation: false,
+        toolProtocolMode: 'native_multi',
+      },
+      undefined,
+      { frozen: true },
+    )
+    const body = call.messages[1]!.content
+    const [front, tail] = body.split('【当前处境】')
+    expect(tail !== undefined).toBe(true)
+    expect(body).not.toMatch(/templates|updates|exceptions|priorDeltas|deltas/)
+    expect(body).toContain(JSON.stringify(action))
+    expect(body.match(/完整房间说明/g)).toHaveLength(64)
+    expect(front).toContain('owner')
+    expect(front).toContain('locked')
+    for (const i of ids) {
+      expect(front).toContain('"room' + i + '"')
+      expect(front).toContain('"person' + i + '"')
+    }
+    expect(tail).toContain('本人')
+    expect(tail).toMatch(/失效.*absent.*8/)
+    expect(tail).toMatch(/本人.*points.*2/)
+    expect(tail).toContain(hot ? '"room' + hot + '"=["小青",false]，其余=[null,null]' : '全部=[null,null]')
+    expect(tail).toContain(hot ? '"person' + hot + '"=5，其余=0' : '全部=0')
+    expect(tail!.match(/小青/g)?.length ?? 0).toBe(hot ? 1 : 0)
+    return body
+  }
+  const base = sample(0),
+    a = sample(1),
+    b = sample(64)
+  for (const [before, after] of [
+    [base, a],
+    [a, base],
+    [a, b],
+  ] as const) {
+    let n = 0
+    while (n < before.length && before[n] === after[n]) n++
+    console.info('64×64 offline prefix', n, 'suffix', after.length - n)
+    expect(after.length - n).toBeLessThan(190)
+  }
+})
+
+it('drops clipped notices when their author rendering changes or the grant disappears', () => {
+  const { render, grants } = fixture()
+  const notices = (text: string) => ({ history: [{ kind: 'observed', content: { content: { eventNotice: text } } }] })
+  const initial = render(1, [[1, 'original']], notices('旧通知'))
+  expect(initial.wire).toContain('旧通知')
+  const corrected = render(2, [[1, 'updated']], notices('新通知'))
+  expect(corrected.segments.rotation).toBe('contract')
+  expect(corrected.wire).toContain('新通知')
+  expect(corrected.wire).not.toContain('旧通知')
+  grants.delete(1)
+  const next = render(3, [[3, '独立观察']])
+  expect(next.segments.rotation).toBe('invalidated')
+  expect(next.wire).not.toContain('通知')
 })

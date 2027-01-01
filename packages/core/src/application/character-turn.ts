@@ -104,7 +104,7 @@ function object(value: unknown): WorldJsonObject {
 }
 
 const privateAudienceHint =
-  '这句话是只对你说的（不是公开发言）。若你决定回应，受众由你选择：想只让对方听到，publish 时设 scope 为 private 或 direct，并把对方放进 addresseeIds；省略 scope 且不填 addresseeIds 时，你的回应全场可闻。同一次 publish 的所有片段共用一个受众，叙述里写“压低声音”不会改变实际受众。'
+  '这句话只对你说。若你决定回应，受众由你选择。想只让对方听到，将 scope 设为 private 或 direct，并把对方放进 addresseeIds。省略 scope 且不填 addresseeIds 时，你的回应全场可闻。同一次表达的所有片段共用一个受众，叙述里写“压低声音”不会改变实际受众。'
 
 /** Marks speech addressed only to this character, so the reply audience is a conscious choice; never chooses it. */
 function withAudienceHints(

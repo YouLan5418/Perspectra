@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture as fixturePath } from '../support/pack-fixture.ts'
 import type { Server } from 'node:http'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -16,6 +17,8 @@ const loadKnowledge = (root: string, pack: CompiledWorldPackV5) => {
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 
 const roots: string[] = [],
   runtimes: WorldHostRuntime[] = [],
@@ -319,7 +322,7 @@ it.each(['ollama', 'local'] as const)(
         try {
           expect(body).not.toContain('character-state:update')
           const messages = JSON.parse(body).messages as { role: string; content: string }[]
-          const input = JSON.parse(messages.findLast(m => m.role === 'user')!.content) as WorldJsonObject
+          const input = inputFromWire({ messages }) as WorldJsonObject
           requests.push(input)
           const c = input.context as WorldJsonObject,
             actor = String((c.character as WorldJsonObject).characterId)

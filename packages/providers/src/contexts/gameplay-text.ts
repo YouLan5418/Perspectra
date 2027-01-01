@@ -1,159 +1,126 @@
-import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
+import type { WorldJsonValue } from '@perspectra/sdk/contracts'
 import { objectValue } from '../chat/value.ts'
 
-// Identify sparse columns of repeated records from this grant alone. Their neutral
-// template contains nulls, never an earlier role's state. Arrays stay atomic.
-function sparseRecord(value: WorldJsonObject) {
-  const columns = new Map<string, { empty: number; total: number }>()
-  function visit(node: WorldJsonObject, depth: number) {
-    for (const [key, v] of Object.entries(node)) {
-      const child = objectValue(v)
-      if (child) visit(child, depth + 1)
-      else if (depth > 0) {
-        const id = depth + ':' + key
-        const counts = columns.get(id) ?? { empty: 0, total: 0 }
-        counts.total++
-        if (v === null) counts.empty++
-        columns.set(id, counts)
-      }
-    }
-  }
-  visit(value, 0)
-  const sparse = new Set([...columns].filter(([, c]) => c.empty >= 2 && c.empty * 2 >= c.total).map(([id]) => id))
-  if (!sparse.size) return
-  const updates: WorldJsonValue[] = []
-  function template(node: WorldJsonObject, path: string[]): WorldJsonObject {
-    return Object.fromEntries(
-      Object.entries(node).map(([key, v]) => {
-        const child = objectValue(v)
-        if (child) return [key, template(child, [...path, key])]
-        if (v !== null && !Array.isArray(v) && sparse.has(path.length + ':' + key)) {
-          updates.push([[...path, key], v])
-          return [key, null]
-        }
-        return [key, v]
-      }),
-    )
-  }
-  return { base: template(value, []), updates }
+const json = (value: unknown) => JSON.stringify(value)
+const scalar = (value: unknown) =>
+  value === null ||
+  typeof value === 'boolean' ||
+  typeof value === 'number' ||
+  (typeof value === 'string' && value.length <= 32)
+
+function statement(rows: [string, string][]) {
+  const counts = new Map<string, number>()
+  for (const [, value] of rows) counts.set(value, (counts.get(value) ?? 0) + 1)
+  if (counts.size === 1) return '全部=' + rows[0]![1]
+  const common = [...counts].find(([, n]) => n > rows.length / 2)?.[0]
+  const lines = rows.filter(([, v]) => v !== common).map(([id, v]) => json(id) + '=' + v)
+  if (common !== undefined) lines.push('其余=' + common)
+  return lines.join('，')
 }
 
-// The author projection is arbitrary JSON. Share a value only with a *current*, same-holder
-// status in the same module. Stale observations, unknown extensions and distinct labels survive.
-export function gameplayText(gameplay: WorldJsonValue | undefined, actor: string) {
-  if (!Array.isArray(gameplay)) return gameplay === undefined ? {} : { gameplay }
-  const now: WorldJsonObject[] = []
-  const lists: WorldJsonObject[] = []
-  const modules = gameplay.map(value => {
-    const module = objectValue(value)
-    if (!module || !Array.isArray(module.known) || typeof module.moduleId !== 'string' || !module.known.length)
-      return value
-    const state = objectValue(module.state)
-    const base = { ...state }
-    const live: Record<string, Record<string, WorldJsonValue>> = {}
-    const labels: Record<string, WorldJsonValue[]> = {}
-    const others: WorldJsonObject[] = []
-    const templates: WorldJsonObject[] = []
-    const updates: WorldJsonValue[] = []
-    const streams: WorldJsonObject[] = []
-    const exceptions: WorldJsonValue[] = []
-    const grouped = new Map<string, WorldJsonValue[]>()
-    for (const raw of module.known) {
-      const row = objectValue(raw)
-      if (
-        !row ||
-        typeof row.key !== 'string' ||
-        typeof row.label !== 'string' ||
-        typeof row.current !== 'boolean' ||
-        !(row.holderId === null || typeof row.holderId === 'string') ||
-        row.value === undefined ||
-        Object.keys(row).length !== 5
-      )
-        return value
-      const { key, label, holderId, current } = row
-      const scope = holderId === null ? 'public' : holderId === actor ? 'self' : undefined
-      const source = scope && objectValue(state?.[scope])
-      if (
-        scope &&
-        source &&
-        current &&
-        Object.hasOwn(source, key) &&
-        JSON.stringify(row.value) === JSON.stringify(source[key])
-      ) {
-        ;(labels[scope] ??= []).push([key, label])
-        // Keep short, frequently changing values together at the end. Large structures are
-        // rendered from the fresh grant too, never accumulated in the character's history.
-        const nested = objectValue(row.value)
-        const size = JSON.stringify(row.value).length
-        const sparse = nested && size > 256 ? sparseRecord(nested) : undefined
-        if (Array.isArray(row.value) || size <= 32 || sparse) {
-          if (base[scope] === source) base[scope] = { ...source }
-          delete (base[scope] as Record<string, WorldJsonValue>)[key]
-          if (Array.isArray(row.value)) {
-            streams.push({ moduleId: module.moduleId, scope, key, entries: row.value })
-          } else if (sparse) {
-            templates.push({ scope, key, base: sparse.base })
-            if (sparse.updates.length) updates.push({ scope, key, entries: sparse.updates })
-          } else {
-            const container = (live[scope] ??= Object.create(null) as Record<string, WorldJsonValue>)
-            container[key] = row.value
-          }
-        }
-      } else {
-        const id = JSON.stringify([key, label])
-        let rows = grouped.get(id)
-        if (!rows) {
-          rows = []
-          grouped.set(id, rows)
-          others.push({ key, label, rows })
-        }
-        rows.push([holderId, current, row.value])
-      }
-    }
-    // Only current rows with unique holders can share a default. Keep stale, mixed
-    // or composite observations verbatim, including their individual validity flags.
-    const groups = others.map((entry, index) => {
-      const rows = entry.rows as [string | null, boolean, WorldJsonValue][]
-      if (
-        rows.length < 4 ||
-        rows.some(([id, current]) => !current || id === null) ||
-        new Set(rows.map(([id]) => id)).size !== rows.length
-      )
-        return entry
-      const counts = new Map<WorldJsonValue, number>()
-      for (const [, , v] of rows) {
-        if ((typeof v === 'object' && v !== null) || (typeof v === 'string' && v.length > 32)) continue
-        const n = (counts.get(v) ?? 0) + 1
-        if (n > rows.length / 2) {
-          for (const [holder, , actual] of rows) if (actual !== v) exceptions.push([index + 1, holder, actual])
-          return { key: entry.key!, label: entry.label!, group: index + 1, holders: rows.map(([id]) => id), default: v }
-        }
-        counts.set(v, n)
-      }
-      return entry
-    })
-    // Commit only after every row has passed validation. Unknown modules stay intact.
-    lists.push(...streams)
-    if (Object.keys(live).length || updates.length || exceptions.length)
-      now.push({
-        moduleId: module.moduleId,
-        ...live,
-        ...(updates.length ? { updates } : {}),
-        ...(exceptions.length ? { exceptions } : {}),
-      })
-    return {
-      ...module,
-      known: { ...labels, ...(groups.length ? { others: groups } : {}), ...(templates.length ? { templates } : {}) },
-      ...(state ? { state: base } : {}),
-    }
+// A flat table can share column headings. Keep arbitrary nested author data intact.
+function table(value: WorldJsonValue) {
+  const source = objectValue(value)
+  if (!source) return
+  const ids = Object.keys(source).sort()
+  if (ids.length < 4) return
+  const rows = ids.map(id => objectValue(source[id]))
+  const first = rows[0]
+  if (!first) return
+  const cols = Object.keys(first).filter(
+    key => rows.every(r => r && Object.hasOwn(r, key) && scalar(r[key])) && rows.some(r => typeof r![key] !== 'string'),
+  )
+  if (!cols.length) return
+  const names = ids.map((id, i) => {
+    const detail = Object.fromEntries(Object.entries(rows[i]!).filter(([key]) => !cols.includes(key)))
+    return json(id) + (Object.keys(detail).length ? ' ' + json(detail) : '')
   })
   return {
-    gameplay: modules,
-    ...(lists.length ? { gameplayLists: lists } : {}),
-    ...(now.length ? { gameplayNow: now } : {}),
+    names: names.join('\n'),
+    cols: json(cols),
+    values: statement(ids.map((id, i) => [id, json(cols.map(key => rows[i]![key]))])),
   }
 }
 
-export const gameplayNote =
-  'gameplayLists 按 moduleId、scope、key 分组，同组 entries 按出现顺序拼接就是本次可见的完整列表，不沿用旧请求。' +
-  'gameplay 各模块 known.public/self 为你已确认的 [键,含义]，值见同模块 state 和末尾 gameplayNow 的 public（公共）或 self（本人）。known.templates 是稀疏状态模板，按同模块、scope 和 key 合入 gameplayNow.updates 的 [路径数组,现值]，覆盖模板空值后才是现状。known.others 的 rows 各行为 [持有人或null,是否仍有效,上次确认值]，false 不代表现状。holders 全部有效，共用 default，但 gameplayNow.exceptions 中的 [group,持有人,现值] 优先。'
+type Known = { key: string; label: string; holderId: string | null; current: boolean; value: WorldJsonValue }
+function known(value: WorldJsonValue): value is Known {
+  const row = objectValue(value)
+  return (
+    !!row &&
+    Object.keys(row).length === 5 &&
+    typeof row.key === 'string' &&
+    typeof row.label === 'string' &&
+    (row.holderId === null || typeof row.holderId === 'string') &&
+    typeof row.current === 'boolean' &&
+    row.value !== undefined
+  )
+}
+
+/** Derive both the roster and its current statements from one authorization. No remembered defaults. */
+export function gameplaySections(gameplay: WorldJsonValue, actor: unknown) {
+  const roster: string[] = [],
+    singles: string[] = [],
+    groups: string[] = []
+  const modules = Array.isArray(gameplay)
+    ? gameplay.toSorted((a, b) => {
+        const x = String(objectValue(a)?.moduleId),
+          y = String(objectValue(b)?.moduleId)
+        return x < y ? -1 : x > y ? 1 : 0
+      })
+    : [gameplay]
+  for (const value of modules) {
+    const module = objectValue(value)
+    if (!module || typeof module.moduleId !== 'string' || !Array.isArray(module.known) || !module.known.every(known)) {
+      roster.push(json(value))
+      continue
+    }
+    const { known: entries, ...info } = module
+    const state = objectValue(module.state)
+    const remainder = { ...state }
+    const lines: string[] = []
+    const peers = new Map<string, Known[]>()
+    for (const row of entries) {
+      const { key, holderId, current, label, value: v } = row
+      const scope = holderId === null ? 'public' : holderId === actor ? 'self' : undefined
+      const field = json(key) + '（' + label + '）'
+      const title =
+        json(module.moduleId) +
+        ' ' +
+        (scope === 'self' ? '本人' : scope ? '公共' : '他人') +
+        (current ? '当前' : '失效，仅上次确认') +
+        ' ' +
+        field
+      const source = scope && objectValue(state?.[scope])
+      if (scope && source && current && Object.hasOwn(source, key) && json(v) === json(source[key])) {
+        if (remainder[scope] === source) remainder[scope] = { ...source }
+        delete (remainder[scope] as Record<string, unknown>)[key]
+        const grid = table(v)
+        if (grid) {
+          lines.push(title + ' 名录，列为' + grid.cols + '\n' + grid.names)
+          groups.push(title + ' ' + grid.cols + ' ' + grid.values)
+        } else if (scalar(v)) singles.push(title + '=' + json(v))
+        else lines.push(title + '=' + json(v))
+      } else if (!scope && scalar(v)) {
+        const id = json([key, label, current])
+        if (!peers.has(id)) peers.set(id, [])
+        peers.get(id)!.push(row)
+      } else singles.push(title + ' ' + json(holderId) + '=' + json(v))
+    }
+    for (const rows of peers.values()) {
+      const { key, label, current } = rows[0]!
+      const title =
+        json(module.moduleId) + ' ' + (current ? '当前' : '失效，仅上次确认') + ' ' + json(key) + '（' + label + '）'
+      const values = rows
+        .map((r): [string, string] => [r.holderId!, json(r.value)])
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      if (values.length < 4 || new Set(values.map(([id]) => id)).size !== values.length)
+        for (const [id, v] of values) singles.push(title + ' ' + json(id) + '=' + v)
+      else {
+        lines.push(title + ' 角色名录 ' + json(values.map(([id]) => id)))
+        groups.push(title + ' ' + statement(values))
+      }
+    }
+    roster.push(json(state ? { ...info, state: remainder } : info), ...lines.sort())
+  }
+  return { roster: roster.join('\n') || '无', current: [...singles.sort(), ...groups.sort()].join('\n') }
+}

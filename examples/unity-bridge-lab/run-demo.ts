@@ -77,7 +77,7 @@ try {
     const context = input.context as WorldJsonObject | undefined
     const stimulus = JSON.stringify(context?.stimulus ?? [])
     if (input.canPerform && stimulus.includes('请 Unity 闪一次灯')) return queueDecision as WorldJsonObject
-    if (stimulus.includes('context.history['))
+    if (stimulus.includes('externalObservationType'))
       return { decision: 'publish', segments: [{ type: 'speech', text: '收到 Unity 的消息。' }] }
     return { decision: 'abstain' }
   }

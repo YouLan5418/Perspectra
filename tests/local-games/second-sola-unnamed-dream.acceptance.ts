@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -11,6 +12,8 @@ import { projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.
 import { playSettings } from '../../apps/host/src/play-settings.ts'
 import { fakeModels, startFakeProvider } from '../support/fake-provider.ts'
 import { createRoleplayCore } from '../support/roleplay-runtime.ts'
+
+const inputFromWire = useModelInput()
 
 it('工作日可以改约本周日，卡提希娅只在确认的日间前往博物馆', () => {
   const player = 'character:player'
@@ -123,12 +126,14 @@ it.each(['改约赴约', '婉拒后独行', '约好后在家休息', '骑士展�
   async route => {
     const player = 'character:player',
       cart = 'character:cartethyia'
+    const wire: string[] = []
     const replies: WorldJsonObject[] = []
     const summerReplies: WorldJsonObject[] = []
-    const characterInputs: string[] = []
+    const characterInputs: ReturnType<typeof inputFromWire>[] = []
     const provider = await startFakeProvider('openai', async call => {
-      characterInputs.push(call.userText)
-      const req = JSON.parse(call.userText)
+      const req = inputFromWire(call.body)
+      characterInputs.push(req)
+      wire.push(call.userText)
       const role = req.context?.character?.characterId
       const blue = req.context?.affordances
         ?.find((action: WorldJsonObject) => action.actionType === 'interact')
@@ -316,7 +321,7 @@ it.each(['改约赴约', '婉拒后独行', '约好后在家休息', '骑士展�
         false,
       )
       expect(afterLockedAttempt.activity?.public.clock).toBe(45)
-      expect(characterInputs.some(input => input.includes('骑士展的折页还留着'))).toBe(true)
+      expect(wire.some(input => input.includes('骑士展的折页还留着'))).toBe(true)
       expect(afterLockedAttempt.activity?.public.unlockedPhones).toEqual([])
       const companion = (choice: string) => ({
         decision: 'perform',
@@ -526,10 +531,7 @@ it.each(['改约赴约', '婉拒后独行', '约好后在家休息', '骑士展�
         expect(characterInputs.length).toBe(sundayCalls)
         const answer = await game.submit('今天在练什么？')
         expect(answer.error, answer.notice).toBe(false)
-        const request = characterInputs
-          .slice(sundayCalls)
-          .map(text => JSON.parse(text))
-          .find(r => r.context?.character?.characterId === cart)
+        const request = characterInputs.slice(sundayCalls).find(r => r.context?.character?.characterId === cart)
         expect(JSON.stringify(request?.context.knownStatus)).toContain(run.text)
         expect(JSON.stringify(request?.context)).not.toContain(practice.text)
         await act('返回地图')
@@ -594,10 +596,7 @@ it.each(['改约赴约', '婉拒后独行', '约好后在家休息', '骑士展�
         const calls = characterInputs.length
         replies.push({ decision: 'publish', segments: [{ type: 'speech', text: '周日我在社团活动中心待了一阵。' }] })
         await game.submit('昨天过得怎么样？')
-        const prompt = characterInputs
-          .slice(calls)
-          .map(t => JSON.parse(t))
-          .find(r => r.context?.character?.characterId === cart)
+        const prompt = characterInputs.slice(calls).find(r => r.context?.character?.characterId === cart)
         expect(JSON.stringify(prompt?.context.knownStatus)).toContain(run.text)
         expect(JSON.stringify(prompt?.context)).not.toContain(practice.text)
         const store = new WorldStore(join(dir, 'world.sqlite'))
@@ -731,8 +730,8 @@ it.each(['改约赴约', '婉拒后独行', '约好后在家休息', '骑士展�
             expect(
               characterInputs
                 .slice(calls)
-                .filter(raw => !JSON.parse(raw).continuation)
-                .map(raw => JSON.parse(raw).context.character.characterId),
+                .filter(raw => !raw.continuation)
+                .map(raw => raw.context.character.characterId),
             ).toEqual(['character:ciaccona'])
             expect((await view()).messages?.at(-1)?.text).toBe('好，我去操场找你们。')
             expect((await view()).scene?.recipients.map(p => p.name)).toContain('夏空')
@@ -745,10 +744,7 @@ it.each(['改约赴约', '婉拒后独行', '约好后在家休息', '骑士展�
             const afterHelp = await view()
             expect(afterHelp.activity?.public.clock).toBe(57)
             expect(afterHelp.activity?.public.lastGesture).toBe('你' + routine.gesture.replace('她', '卡提希娅') + '。')
-            const reactions = characterInputs
-              .slice(beforeHelping)
-              .map(raw => JSON.parse(raw))
-              .filter(r => !r.continuation)
+            const reactions = characterInputs.slice(beforeHelping).filter(r => !r.continuation)
             expect(reactions.map(r => r.context.character.characterId)).toEqual([cart])
             expect(JSON.stringify(reactions[0]?.context)).toContain(afterHelp.activity?.public.lastGesture as string)
             await act('返回地图')
@@ -797,10 +793,7 @@ it.each(['改约赴约', '婉拒后独行', '约好后在家休息', '骑士展�
           const start = characterInputs.length
           const answer = await game.submit('周三放学以后，你做了什么？')
           expect(answer.error, answer.notice).toBe(false)
-          const prompt = characterInputs
-            .slice(start)
-            .map(t => JSON.parse(t))
-            .find(r => r.context?.character?.characterId === id)
+          const prompt = characterInputs.slice(start).find(r => r.context?.character?.characterId === id)
           const known = JSON.stringify(prompt?.context?.knownStatus)
           expect(known).toContain('3月27日（周三）傍晚，我在' + venue + '参加了公开合排')
           expect(known).toContain(ownPart)
@@ -851,7 +844,7 @@ it.each(['改约赴约', '婉拒后独行', '约好后在家休息', '骑士展�
         const spoken = await game.submit('刚才那一小节你听着怎么样？')
         expect(spoken.error, spoken.notice).toBe(false)
         expect(characterInputs.length).toBeGreaterThan(beforeChat)
-        expect(characterInputs.slice(beforeChat).join(' ')).toContain(room ? note : '给了起拍')
+        expect(wire.slice(beforeChat).join(' ')).toContain(room ? note : '给了起拍')
         await act('返回地图')
         await go(site)
         expect((await view()).activity?.public.subphase).toBe('after')
@@ -1096,10 +1089,10 @@ it('阶段2：二周目预设、日程自习练琴打工、五维好感熟度与
 it('阶段3：10角色阵容与16点位锁定、商店购礼、好感阶段触发与周末同行约定', async () => {
   const createSession = async (prefix: string) => {
     const replies = new Map<string, WorldJsonObject[]>()
-    const characterInputs: string[] = []
+    const characterInputs: ReturnType<typeof inputFromWire>[] = []
     const provider = await startFakeProvider('openai', async call => {
-      characterInputs.push(call.userText)
-      const req = JSON.parse(call.userText)
+      const req = inputFromWire(call.body)
+      characterInputs.push(req)
       const who = String(req.context?.character?.characterId || '')
       const queued = !req.continuation ? replies.get(who)?.shift() : undefined
       return { tool: queued || { decision: 'abstain' } }
@@ -1192,7 +1185,7 @@ it('阶段3：10角色阵容与16点位锁定、商店购礼、好感阶段触�
     ])
     const beforeGift1Calls = s1.characterInputs.length
     await s1.act('现场行动', { id: 'gift', text: 'character:roccia|chips' })
-    const wokenByGift = s1.characterInputs.slice(beforeGift1Calls).map(raw => JSON.parse(raw))
+    const wokenByGift = s1.characterInputs.slice(beforeGift1Calls)
     expect(wokenByGift).toHaveLength(1)
     expect(wokenByGift[0]?.context?.character?.characterId).toBe('character:roccia')
     expect(JSON.stringify(wokenByGift[0])).toContain('你把「海盐限定薯片桶」递给洛可可')
@@ -1218,7 +1211,7 @@ it('阶段3：10角色阵容与16点位锁定、商店购礼、好感阶段触�
     const callsBefore = s1.characterInputs.length
     const chatRes = await s1.game.submit('店里最近新进的薯片桶和手抄谱本怎么样？')
     expect(chatRes.error, chatRes.notice).toBe(false)
-    const spawned = s1.characterInputs.slice(callsBefore).map(raw => JSON.parse(raw))
+    const spawned = s1.characterInputs.slice(callsBefore)
     expect(spawned).toHaveLength(1)
     expect(spawned[0]?.context?.character?.characterId).toBe('character:roccia')
     const knownList = (spawned[0]?.context?.knownStatus ?? []) as {
@@ -1268,9 +1261,7 @@ it('阶段3：10角色阵容与16点位锁定、商店购礼、好感阶段触�
     const beforeTbGift = s2.characterInputs.length
     await s2.act('现场行动', { id: 'gift', text: 'character:changli|teabox' })
     await s2.act('现场行动', { id: 'gift', text: 'character:changli|bookmark' })
-    const tbGiftWoken = s2.characterInputs
-      .slice(beforeTbGift)
-      .map(raw => JSON.parse(raw)?.context?.character?.characterId)
+    const tbGiftWoken = s2.characterInputs.slice(beforeTbGift).map(raw => raw.context?.character?.characterId)
     expect(tbGiftWoken).toEqual(['character:changli', 'character:changli'])
     expect(JSON.stringify((await s2.game.state()).transcript)).toContain('谢谢漂泊者，这份乌龙茶我很喜欢。')
     const afterChangli = (await s2.view()).activity!.public
@@ -1337,7 +1328,7 @@ it('阶段3实机回归：周五未回应邀约入睡正常过期、周四在家
   const dir = mkdtempSync(join(tmpdir(), 'sola-stage3-reg-'))
   const cartReplies: WorldJsonObject[] = []
   const provider = await startFakeProvider('openai', async call => {
-    const req = JSON.parse(call.userText)
+    const req = inputFromWire(call.body)
     const cid = req.context?.character?.characterId
     if (!req.continuation && cid === 'character:cartethyia' && cartReplies.length) {
       return { tool: cartReplies.shift()! }
@@ -1500,9 +1491,9 @@ it('阶段3实机回归：周五未回应邀约入睡正常过期、周四在家
 }, 180000)
 
 it('四月阶段1回归：菲比/卜灵入列、背景视觉切镜、友情折扣与 04/01~04/22 校庆筹备主线全通', async () => {
-  const characterInputs: string[] = []
+  const characterInputs: ReturnType<typeof inputFromWire>[] = []
   const provider = await startFakeProvider('openai', async call => {
-    characterInputs.push(call.userText)
+    characterInputs.push(inputFromWire(call.body))
     return { tool: { decision: 'abstain' } }
   })
   const dir = mkdtempSync(join(tmpdir(), 'sola-april-stage1-'))
@@ -1686,7 +1677,7 @@ it('四月阶段1回归：菲比/卜灵入列、背景视觉切镜、友情折�
     expect(phoebeSms).toBeUndefined()
     expect(rocciaSms).toBeDefined()
     const beforeSmsCalls = characterInputs.length
-    expect(characterInputs.map(raw => JSON.parse(raw)?.context?.character?.characterId)).toEqual([
+    expect(characterInputs.map(raw => raw.context?.character?.characterId)).toEqual([
       'character:roccia',
       'character:roccia',
       'character:cartethyia',
@@ -1696,9 +1687,9 @@ it('四月阶段1回归：菲比/卜灵入列、背景视觉切镜、友情折�
       parameters: { ...rocciaSms!.action.parameters, arguments: { text: '今天理事会火锅聚餐后还适应吗？' } },
     })
     expect(smsRes.error, smsRes.notice).toBe(false)
-    const smsWoken = characterInputs.slice(beforeSmsCalls).map(raw => JSON.parse(raw)?.context?.character?.characterId)
+    const smsWoken = characterInputs.slice(beforeSmsCalls).map(raw => raw.context?.character?.characterId)
     expect(smsWoken).toEqual(['character:roccia'])
-    expect(characterInputs.map(raw => JSON.parse(raw)?.context?.character?.characterId)).toEqual([
+    expect(characterInputs.map(raw => raw.context?.character?.characterId)).toEqual([
       'character:roccia',
       'character:roccia',
       'character:cartethyia',
@@ -1778,9 +1769,7 @@ it('四月阶段1回归：菲比/卜灵入列、背景视觉切镜、友情折�
       await act('现场行动', { id: 'gift', text: 'character:phoebe|plant' })
     }
     expect(((await view()).activity?.public.activeHook as WorldJsonObject)?.id).toBe('aff:phoebe:30')
-    const apr17GiftWoken = characterInputs
-      .slice(beforeApr17Gifts)
-      .map(raw => JSON.parse(raw)?.context?.character?.characterId)
+    const apr17GiftWoken = characterInputs.slice(beforeApr17Gifts).map(raw => raw.context?.character?.characterId)
     expect(apr17GiftWoken).toContain('character:changli')
     expect(apr17GiftWoken).toContain('character:phoebe')
     expect(apr17GiftWoken).not.toContain('character:buling')
@@ -1802,7 +1791,7 @@ it('四月阶段1回归：菲比/卜灵入列、背景视觉切镜、友情折�
     expect(apr22After.clock).toBe(107)
     expect((apr22After.stats as Record<string, number>).coins).toBe(coinsBeforeFund + 300)
     expect(apr22After.journal).toContain('4月22日')
-    expect(characterInputs.map(raw => JSON.parse(raw)?.context?.character?.characterId)).toEqual([
+    expect(characterInputs.map(raw => raw.context?.character?.characterId)).toEqual([
       'character:roccia',
       'character:roccia',
       'character:cartethyia',
@@ -2920,7 +2909,7 @@ it('飞讯收发端到端回归：未完成相识剧情前不解锁联系人、0
   const wokenBySms: string[] = []
   let replyArmed = false
   const provider = await startFakeProvider('openai', async call => {
-    const req = JSON.parse(call.userText) as {
+    const req = inputFromWire(call.body) as {
       continuation?: boolean
       context?: {
         character?: { characterId?: string; name?: string }
@@ -3256,7 +3245,7 @@ it('先在聊天框发言后隐藏同场景搭把手行动，且搭把手行动�
   const setupSession = async (prefix: string) => {
     const replies: WorldJsonObject[] = []
     const provider = await startFakeProvider('openai', async call => {
-      const req = JSON.parse(call.userText)
+      const req = inputFromWire(call.body)
       const next = !req.continuation ? replies.shift() : undefined
       return { tool: next || { decision: 'abstain' } }
     })
@@ -3697,7 +3686,7 @@ it('周四傍晚广场推荐不再因卡提希娅位置漂移而报错卡死，�
   const cart = 'character:cartethyia'
   const seenCartRequests: string[] = []
   const provider = await startFakeProvider('openai', async call => {
-    const req = JSON.parse(call.userText)
+    const req = inputFromWire(call.body)
     if (req.context?.character?.characterId === cart && !req.continuation) {
       seenCartRequests.push(call.userText)
       return {

@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -18,6 +19,8 @@ import { EditConflict, saveGraph } from '../../apps/host/src/editor/project.ts'
 import { saveRule } from '../../apps/host/src/editor/rules.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { startFakeProvider, fakeModels } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 type Book = Awaited<ReturnType<typeof reflectionBook>>
 const file = 'cognition-reflection.json',
   mf = 'worldpack.source.json',
@@ -163,7 +166,7 @@ it('runs an edited conversation trigger in a real Host with a local stub and rec
   const out = await exportProject(root, join(temp, 'out'))
   const inputs: WorldJsonObject[] = []
   const server = await startFakeProvider('openai', input => {
-    const request = JSON.parse(input.userText) as WorldJsonObject
+    const request = inputFromWire(input.body) as WorldJsonObject
     if (!Array.isArray(request.evidence)) return { tool: { decision: 'abstain' } }
     inputs.push(request)
     const anchor = request.evidence.find(r => JSON.stringify(r).includes('带上那封信')) as WorldJsonObject

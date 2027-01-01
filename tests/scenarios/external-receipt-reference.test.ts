@@ -17,8 +17,10 @@ type Entry = {
   kind?: string
   content?: { content?: { resultDescription?: string; eventNotice?: string; externalObservationType?: string } }
 }
-type Window = 'history' | 'priorDeltas' | 'deltas'
-type Prompt = Partial<Record<Window, Entry[]>> & { stimulus?: { observation?: string }[] }
+type Prompt = {
+  history: Entry[]
+  stimulus?: { content?: { eventNotice?: string; externalObservationType?: string } }[]
+}
 
 const cleanup: (() => void | Promise<void>)[] = []
 afterEach(async () => {
@@ -122,13 +124,10 @@ it.each([false, true])(
     const focused = wakes.map(({ input }) => {
       const context = input.context as Prompt
       expect(context.stimulus).toHaveLength(1)
-      const pointer = context.stimulus![0]!.observation
-      const match = /^context\.(history|priorDeltas|deltas)\[(\d+)\]$/u.exec(pointer ?? '')
-      expect(match).not.toBeNull()
-      const row = context[match![1] as Window]![Number(match![2])]
-      expect(row?.kind).toBe('observed')
-      expect(row?.content?.content?.externalObservationType).toBe('perspectra.action-receipt@1')
-      return row!.content!.content!.eventNotice!
+      const event = context.stimulus![0]!.content!
+      expect(event.externalObservationType).toBe('perspectra.action-receipt@1')
+      expect(context.history).toContainEqual({ kind: 'observed', content: { content: event } })
+      return event.eventNotice!
     })
     expect(focused).toEqual([expect.stringContaining('未执行'), expect.stringContaining('确认完成')])
 
@@ -146,7 +145,7 @@ it.each([false, true])(
     for (const id of issued) expect(JSON.stringify(calls)).not.toContain(id)
 
     const window = wakes.at(-1)!.input.context as Prompt
-    const rows = [...(window.history ?? []), ...(window.priorDeltas ?? []), ...(window.deltas ?? [])]
+    const rows = window.history
     const content = rows.filter(row => row.kind === 'observed').map(row => row.content?.content)
     const queued = content.flatMap(row => (row?.resultDescription?.includes('已排队') ? [row.resultDescription] : []))
     expect(queued).toHaveLength(2)

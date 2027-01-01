@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import type { Server } from 'node:http'
@@ -10,6 +11,8 @@ import { CharacterViewBuilder, WorldStore } from '@perspectra/core/store'
 import { afterEach, expect, it } from 'vitest'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 
 // dynamic-scheduling: the player and friend start in the back room, companion and witness in the front room.
 const PLAYER = 'character:player',
@@ -107,8 +110,10 @@ async function start(rules: SeamProvider<RulesInstance>, answers: Record<string,
     })
     request.on('end', () => {
       const last = String(JSON.parse(body).messages.at(-1).content)
-      const id = last.startsWith('{')
-        ? String(((JSON.parse(last).context as WorldJsonObject).character as WorldJsonObject).characterId)
+      const id = last.startsWith('【角色档案】')
+        ? String(
+            ((inputFromWire(JSON.parse(body)).context as WorldJsonObject).character as WorldJsonObject).characterId,
+          )
         : ''
       const answer = answers[id] !== undefined && !used.has(id) ? answers[id] : { decision: 'abstain' }
       if (answers[id] !== undefined) used.add(id)

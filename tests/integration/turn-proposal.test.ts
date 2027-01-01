@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { expect, it, onTestFinished } from 'vitest'
 import { brandId, type ActivityPolicy, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import {
@@ -12,6 +13,7 @@ import { validateActivityDecision } from '../../apps/host/src/gameplay/activity-
 import { runDecision } from '../../apps/host/src/runtime/character-decision.ts'
 import { fakeModels, startFakeProvider, type FakeAnswer, type FakeProviderCall } from '../support/fake-provider.ts'
 
+const inputFromWire = useModelInput()
 const expression = { segments: [{ type: 'speech', text: '雨停了。' }] }
 const express = { kind: 'express', ...expression }
 const secret = 'PRIVATE_REASONING'
@@ -107,7 +109,11 @@ function windows(raw: string) {
     if (typeof message.content === 'string') texts.push(message.content)
     else for (const part of message.parts ?? message.content) if (part.text) texts.push(part.text)
   }
-  return texts.filter(text => text.startsWith('{"context":')).map(text => JSON.parse(text))
+  return texts
+    .filter(text => text.startsWith('【角色档案】') || text.startsWith('【新增经历】'))
+    .map(content =>
+      inputFromWire({ messages: content.startsWith('【新增经历】') ? messages : [{ role: 'user', content }] }),
+    )
 }
 
 function sharedBytes(a: string, b: string) {
@@ -164,7 +170,7 @@ it.each([
     })
     expect(output).toMatchObject(mode === 'legacy_single' ? move : { ops: [move] })
     completeTurnTools(f.session, [], true)
-    const view = windows(f.raw.at(-1)!)[0].context
+    const view = windows(f.raw.at(-1)!)[0]!.context
     expect(view.affordances[0].destinations).toEqual(
       frozen ? offered.map((d, i) => [i + 1, d.name, d.locationId]) : offered,
     )
@@ -176,7 +182,7 @@ it.each([
     expect(f.calls[0]!.body.tools).toEqual(f.calls[1]!.body.tools)
     expect(sample[1]!.prefix).toBeGreaterThan(0)
   }
-  const context = windows(f.raw[1]!)[0].context
+  const context = windows(f.raw[1]!)[0]!.context
   if (frozen) expect(context.actionExplanations).toBeUndefined()
   else {
     expect(context.actionExplanations).toHaveLength(1)
@@ -301,7 +307,7 @@ it.each([
     console.info('query wire', protocol, mode, frozen, sample)
     expect(f.spent()).toBe(3)
     const first = f.raw[0]!
-    const boundary = first.indexOf(JSON.stringify(frozen ? '"deltas":[' : '{"context":').slice(1, -1))
+    const boundary = first.indexOf(frozen ? '【当前处境】' : '【角色档案】')
     expect(boundary).toBeGreaterThan(0)
     for (const item of sample.slice(1))
       expect(item.prefix).toBeGreaterThanOrEqual(Buffer.byteLength(first.slice(0, boundary)))
@@ -364,7 +370,7 @@ it.each(['unclosed', 'revoked', 'partial', 'changed', 'wrong id', 'closed'])(
     if (state === 'changed') current[1] = { callId: 'call_1', status: 'skipped' }
     await f.decide(true, step(1, current))
     const raw = f.raw[1]!
-    expect(windows(raw).at(-1).context.operationReceipts).toEqual(state === 'closed' ? undefined : current)
+    expect(windows(raw).at(-1)!.context.operationReceipts).toEqual(state === 'closed' ? undefined : current)
     if (state === 'revoked' || state === 'unclosed') expect(raw).not.toContain('tool_call_id')
     if (state === 'revoked') expect(raw).not.toContain('PRIVATE_RESULT')
   },
@@ -381,7 +387,7 @@ it('preserves next-window receipts after a text-only batch without any tool resu
   const receipts = [{ status: 'accepted', value: 'ONLY_IN_CONTEXT' }]
   completeTurnTools(f.session, receipts)
   await f.decide(true, step(1, receipts))
-  expect(windows(f.raw[1]!).at(-1).context.operationReceipts).toEqual(receipts)
+  expect(windows(f.raw[1]!).at(-1)!.context.operationReceipts).toEqual(receipts)
   expect(f.raw[1]).not.toContain('tool_call_id')
 })
 

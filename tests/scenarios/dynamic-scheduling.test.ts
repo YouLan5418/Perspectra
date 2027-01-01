@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { movementAttention, watchMovement } from '../support/watch-movement.ts'
 import { type Server } from 'node:http'
@@ -15,6 +16,8 @@ import { FrontendActions, projectPlayerView } from '../../apps/host/src/runtime/
 import { statusMarketWithoutRoundHook } from '../fixtures/status-market-no-hook.ts'
 import { DEFAULT_PLAY_SETTINGS } from '../../apps/host/src/play-settings.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 
 const roots: string[] = [],
   servers: Server[] = [],
@@ -104,9 +107,7 @@ async function fixture(
     request.on('end', () => {
       void (async () => {
         const wire = JSON.parse(body),
-          input = JSON.parse(
-            wire.messages.findLast((message: { role: string }) => message.role === 'user').content,
-          ) as WorldJsonObject
+          input = inputFromWire(wire) as WorldJsonObject
         requests.push(input)
         try {
           const output = await decide(input)

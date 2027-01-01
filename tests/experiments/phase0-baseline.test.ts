@@ -41,7 +41,7 @@ it('measures a fresh serial conversation through Host, loopback SSE and SQLite',
     for await (const chunk of request) body += chunk
     bytes = Buffer.byteLength(body)
     tokens = estimateRequestTokens(body)
-    const context = JSON.stringify(JSON.parse(JSON.parse(body).messages.at(-1).content).context)
+    const context = JSON.parse(body).messages.at(-1).content
     contextBytes = Buffer.byteLength(context)
     contextTokens = estimateRequestTokens(context)
     leaked ||= body.includes('decisionId')

@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { coreAdapter } from '../support/core-adapter.ts'
 import { createRuntimeWithCore } from '../support/core-memory-options.ts'
@@ -23,6 +24,8 @@ import { createHostServer } from '../../apps/host/src/runtime/http-server.ts'
 import { parseHostLaunchArguments } from '../../apps/host/src/runtime/launch-arguments.ts'
 import { coreRunnerGroups, type CoreRunner } from '../../packages/memory-core/src/node/worker-client.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 
 const roots: string[] = [],
   runtimes: WorldHostRuntime[] = [],
@@ -59,7 +62,7 @@ async function fixture(
     req.on('end', () => {
       bodies.push(body)
       const wire = JSON.parse(body)
-      requests.push(JSON.parse(wire.messages.at(-1).content))
+      requests.push(inputFromWire(wire))
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(
         JSON.stringify({
@@ -1901,4 +1904,12 @@ it('首次回填别名后不再解析旧日志，轮转保留上一份，角色�
   writeFileSync(path, JSON.stringify({ ...cache, schemaVersion: 99 }))
   expect(() => third.archivePrefix(actor)).toThrow('版本过高')
   await third.close()
+})
+
+it('D3 keeps the Core archive trigger, batch size and raw overlap independent of the provider limit', () => {
+  expect(DEFAULT_MEMORY_CONTEXT_BUDGET).toEqual({
+    triggerTokens: 170000,
+    compactTokens: 120000,
+    minimumRecentTokens: 16000,
+  })
 })

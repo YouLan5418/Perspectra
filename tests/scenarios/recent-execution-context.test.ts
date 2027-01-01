@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { createRuntimeWithCore } from '../support/core-memory-options.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -11,6 +12,8 @@ import { restoreStoryNode } from '../../apps/host/src/story-nodes.ts'
 import { playSettings } from '../../apps/host/src/play-settings.ts'
 import type { CoreRunner } from '../../packages/memory-core/src/node/worker-client.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 
 it('keeps disabled requests unchanged and isolates private evidence across a real saved-node fork', async () => {
   const root = mkdtempSync(join(tmpdir(), 'execution-context-')),
@@ -28,7 +31,7 @@ it('keeps disabled requests unchanged and isolates private evidence across a rea
     })
     request.on('end', () => {
       const wire = JSON.parse(body),
-        input = JSON.parse(wire.messages.findLast((m: { role: string }) => m.role === 'user').content)
+        input = inputFromWire(wire)
       requests.push({ wire, input })
       let decision: unknown = { decision: 'abstain' }
       if (input.context.character.characterId === 'character:friend' && !input.continuation && action !== 'none') {

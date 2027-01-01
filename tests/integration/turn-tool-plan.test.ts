@@ -104,7 +104,7 @@ it('keeps one stable named operation with separate fixed choices and preserves o
   expect(call.catalog?.entries.filter(e => e.kind === 'query').map(e => e.name)).toEqual(['read_map'])
   const serialized = JSON.stringify([call.messages, call.tools])
   expect(serialized).not.toMatch(/private-binding|private-offer|toolProjection|turnToolPlan/)
-  const prompt = JSON.parse(call.messages[1]!.content).context
+  const prompt = call.rendered!.input.context as Record<string, any>
   expect(prompt.actionRules[0].tool).toBe('study')
   const actions = proposal(structuredClone(call), invoke('study', 2, 'window'), invoke('study', 1, 'desk'))
   expect(actions).toEqual(
@@ -325,7 +325,7 @@ it('keeps authored argument keys intact when removing internal fields on an unnu
     arguments: { offerId: 'authored', sourceBinding: 'authored' },
   }
   const call = prepareToolCall(request([row], { activity: { id: 'game' } }, 'batch_single'))
-  const options = JSON.parse(call.messages[1]!.content).context.affordances[1].interactions
+  const options = (call.rendered!.input.context as Record<string, any>).affordances[1].interactions
   expect(options[0]).not.toHaveProperty('sourceBinding')
   expect(options[0].arguments).toEqual(row.arguments)
 })

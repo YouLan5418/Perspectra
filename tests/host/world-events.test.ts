@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { seedWakeHistory } from '../support/wake-history.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -60,6 +61,8 @@ import { FrontendActions, projectPlayerView } from '../../apps/host/src/runtime/
 import { readCommitted } from '../../apps/host/src/simulation/debug/journal.ts'
 import { LiveStep } from '../../apps/host/src/simulation/debug/live-step.ts'
 import { environmentOptions, resolveEnvironmentInput } from '../../apps/host/src/simulation/debug/player-menu.ts'
+
+const inputFromWire = useModelInput()
 
 const cleanup: (() => unknown)[] = []
 afterEach(async () => {
@@ -242,7 +245,7 @@ async function fixture(
   const stub = await startFakeProvider('openai', call => {
     if (wakes?.failModel) return { dropReply: true }
     if (respondReflection) {
-      const input = JSON.parse(call.userText) as WorldJsonObject
+      const input = inputFromWire(call.body) as WorldJsonObject
       if (Array.isArray(input.evidence)) return { tool: { updates: respondReflection(input) } }
     }
     return { tool: { decision: 'abstain' } }
@@ -501,7 +504,7 @@ it('nominates a remote NPC after a public status change settles during an active
   })
   const remote = () =>
     f.stub.calls
-      .map(call => JSON.parse(call.userText))
+      .map(call => inputFromWire(call.body))
       .filter(input => input.context?.character?.characterId === 'character:friend')
   await f.runtime.perform(wait)
   await f.runtime.perform(wait)
@@ -525,7 +528,7 @@ it('nominates a remote NPC after a public status change settles during an active
   })
   expect(simmer.activities!.find(row => row.activityKey === 'cook')).toMatchObject({ game: { active: true } })
   expect(remote()).toHaveLength(1)
-  expect(remote()[0].context.statusChanges).toEqual(
+  expect(remote()[0]!.context.statusChanges).toEqual(
     expect.arrayContaining([expect.objectContaining({ key: 'power', from: true, to: false })]),
   )
 })
@@ -2372,13 +2375,8 @@ const wakeCompanion = { recipients: ['character:companion', 'character:friend'] 
 const wakeTransitions = (f: Awaited<ReturnType<typeof fixture>>) =>
   f.history().commits.flatMap(c => (c.a.wakeKey ? [c.a.to] : []))
 
-function focusedNotice(context: {
-  stimulus: { observation?: string; content?: { eventNotice?: string } }[]
-  history: { kind: string; content: { content: { eventNotice?: string } } }[]
-}) {
-  const [item] = context.stimulus
-  const match = /^context\.history\[(\d+)\]$/.exec(item?.observation ?? '')
-  return match ? context.history[Number(match[1])]?.content.content.eventNotice : item?.content?.eventNotice
+function focusedNotice(context: { stimulus: { content?: { eventNotice?: string } }[] }) {
+  return context.stimulus[0]?.content?.eventNotice
 }
 
 it('reindexes an external-only wake immediately after returning its claim', async () => {
@@ -2474,11 +2472,11 @@ it('delivers one committed personal event decision outside ordinary autonomy, in
   await f.runtime.perform(wait)
   expect(f.stub.calls).toHaveLength(1)
   const wire = f.stub.calls[0]!.userText
-  const context = JSON.parse(wire).context
+  const context = inputFromWire(f.stub.calls[0]!.body).context
   expect(context.character.characterId).toBe('character:companion')
-  expect(context.stimulus).toEqual([{ observation: expect.stringMatching(/^context\.history\[\d+\]$/) }])
+  expect(context.stimulus).toEqual([{ content: { eventNotice: rule.observation } }])
   expect(focusedNotice(context)).toBe(rule.observation)
-  expect(wire.split(rule.observation)).toHaveLength(2)
+  expect(wire.split(rule.observation)).toHaveLength(3)
   expect(wire).not.toMatch(/kitchen-blackout|power\.outage@1|wakeRecipients|:witness:/)
   expect(wakeTransitions(f)).toEqual(['claimed', 'completed'])
   await f.reopen()
@@ -2524,7 +2522,9 @@ it('holds the event decision through an active cooking turn and reopen until its
   const revision = Number(simmer.activities!.find(a => a.activityKey === 'cook')!.revision)
   await step(revision, 'plate')
   const wire = f.stub.calls[0]!.userText
-  expect(JSON.parse(wire).context.stimulus).toEqual([{ content: { eventNotice: rule.observation } }])
+  expect(inputFromWire(f.stub.calls[0]!.body).context.stimulus).toEqual([
+    { content: { eventNotice: rule.observation } },
+  ])
   expect(wire.split(rule.observation)).toHaveLength(2)
   expect(wakeTransitions(f)).toEqual(['claimed', 'completed'])
   expect(f.stub.calls).toHaveLength(1)
@@ -2588,7 +2588,7 @@ it.each([false, true])(
     await f.runtime.perform(wait)
     expect(wakeTransitions(f)).toEqual(prior ? ['claimed'] : ['claimed', 'pending', 'claimed', 'completed'])
     expect(f.stub.calls).toHaveLength(1)
-    expect(JSON.parse(f.stub.calls[0]!.userText).context.character.characterId).toBe('character:companion')
+    expect(inputFromWire(f.stub.calls[0]!.body).context.character.characterId).toBe('character:companion')
   },
 )
 
@@ -2609,7 +2609,7 @@ it('leaves disabled wakeups pending without charging them against a different wi
     { recipients: [companion] },
   )
   const availability = new CharacterRuntimeAvailabilityService(join(f.runtime.dataDirectory, 'world.sqlite'))
-  const actors = () => f.stub.calls.map(call => JSON.parse(call.userText).context.character.characterId)
+  const actors = () => f.stub.calls.map(call => inputFromWire(call.body).context.character.characterId)
   try {
     availability.set(f.runtime.address, companion, 'disabled', 'fixture')
     await f.runtime.perform(wait)
@@ -2640,13 +2640,16 @@ it('reserves each occurrence separately and leaves excess work pending to the ne
   expect(wakeTransitions(f).filter(s => s === 'completed')).toHaveLength(4)
   await f.reopen()
   await f.runtime.perform(wait)
-  expect(f.stub.calls.map(c => focusedNotice(JSON.parse(c.userText).context))).toEqual([
+  expect(f.stub.calls.map(c => focusedNotice(inputFromWire(c.body).context))).toEqual([
     rule.observation,
     ...extra.map(e => e.observation),
   ])
-  const duplicateText = f.stub.calls.slice(1, 3).map(c => JSON.parse(c.userText).context)
+  const duplicateText = f.stub.calls.slice(1, 3).map(c => inputFromWire(c.body).context)
   expect(duplicateText[0].history).toEqual(duplicateText[1].history)
-  expect(duplicateText[0].stimulus).not.toEqual(duplicateText[1].stimulus)
+  expect(duplicateText[0].stimulus).toEqual(duplicateText[1].stimulus)
+  expect(
+    duplicateText[0].history.filter((row: WorldJsonObject) => JSON.stringify(row).includes('又一声雷响')),
+  ).toHaveLength(2)
   expect(wakeTransitions(f).filter(s => s === 'completed')).toHaveLength(5)
 })
 
@@ -2658,7 +2661,7 @@ it('serves a pending occurrence after ordinary autonomy runs out of its own budg
   fault.restore()
   await f.reopen()
   const state = await f.runtime.submit(work)
-  const prompts = f.stub.calls.map(c => JSON.parse(c.userText).context)
+  const prompts = f.stub.calls.map(c => inputFromWire(c.body).context)
   expect(prompts.some(c => c.character.characterId === 'character:friend')).toBe(true)
   expect(
     prompts.filter(c => focusedNotice(c) === rule.observation && c.character.characterId === 'character:companion'),
@@ -2829,16 +2832,16 @@ it('grants each selected authorized witness its own decision', async () => {
     { recipients: ['character:friend'] },
   )
   await f.runtime.perform(wait)
-  expect(f.stub.calls.map(c => JSON.parse(c.userText).context.character.characterId)).toEqual(wakeCompanion.recipients)
+  expect(f.stub.calls.map(c => inputFromWire(c.body).context.character.characterId)).toEqual(wakeCompanion.recipients)
   const inspected = f.runtime.creatorInspection({ limit: 1 }).worldEvents
   expect(inspected[0]?.occurrence?.witnesses).toHaveLength(2)
   expect(inspected[0]?.occurrence?.witnesses.every(w => w.notice === rule.observation && w.wake === null)).toBe(true)
   expect(inspected[1]?.occurrence?.witnesses).toHaveLength(3)
   expect(inspected[1]?.occurrence?.witnesses.every(w => w.notice === '电台通知')).toBe(true)
-  for (const { userText } of f.stub.calls) {
-    const context = JSON.parse(userText).context
+  for (const { userText, body } of f.stub.calls) {
+    const context = inputFromWire(body).context
     expect(focusedNotice(context)).toBe('电台通知')
-    expect(userText.split('电台通知')).toHaveLength(2)
+    expect(userText.split('电台通知')).toHaveLength(3)
     if (context.character.characterId === 'character:friend') expect(userText).not.toContain(rule.observation)
   }
 })

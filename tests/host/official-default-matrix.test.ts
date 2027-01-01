@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { Context } from '@deepseek-ai/cordis'
 import { executeWorldRound } from '@perspectra/core'
 import { WorldStore, WriterLeaseService } from '@perspectra/core/store'
@@ -14,6 +15,8 @@ import { writeFixture } from '../fixtures/world-source.ts'
 import { createRuntimeWithCore } from '../support/core-memory-options.ts'
 import { fakeModels, startFakeProvider, type FakeProviderCall } from '../support/fake-provider.ts'
 import { packFixture } from '../support/pack-fixture.ts'
+
+const inputFromWire = useModelInput()
 
 const companion = 'character:companion'
 const friend = 'character:friend'
@@ -101,7 +104,7 @@ it('uses native recall and expression with shared Core archives, then drops a wi
   const messages: string[] = []
   const f = await world(packFixture('prototype-g1'), call => {
     if (tools(call).includes('submit_actions')) return { tool: { decision: 'abstain' } }
-    const actor = JSON.parse(call.userText).context.character.characterId
+    const actor = inputFromWire(call.body).context.character.characterId
     if (actor !== companion) return { text: 'abstain' }
     seen.push(call)
     const receipts = (call.body.messages as { role: string; content: string }[]).filter(m => m.role === 'tool')
@@ -144,7 +147,7 @@ it('uses native recall and expression with shared Core archives, then drops a wi
 it('keeps the native channel during single-action play and recovers the activity at the committed revision', async () => {
   const f = await world(packFixture('cross-scene-activity'), call => {
     if (!tools(call).includes('interact')) return { text: 'abstain' }
-    const activity = JSON.parse(call.userText).context.activity
+    const activity = inputFromWire(call.body).context.activity
     if (!activity) return { text: 'abstain' }
     return {
       calls: [
@@ -265,7 +268,7 @@ it('applies a terminal receipt once to the initiating native actor after reopeni
   await f.runtime.perform(wait)
   expect(f.calls).toHaveLength(offset + 1)
   const wake = f.calls[offset]!
-  expect(JSON.parse(wake.userText).context.character.characterId).toBe(companion)
+  expect(inputFromWire(wake.body).context.character.characterId).toBe(companion)
   expect(wake.userText).toContain(receipt.text)
   expect(tools(wake)).toContain('express')
   expect(actions).toHaveLength(1)

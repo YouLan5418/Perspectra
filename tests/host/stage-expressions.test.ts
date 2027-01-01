@@ -30,7 +30,7 @@ it('offers expressions to a character only when its pack declares some', () => {
     expect(JSON.stringify(dressed.schema)).toContain('"expression":{"type":"string","enum":["smile","shy"]}')
   }
   expect(
-    characterTurnCall({ context: context({ expressions: ['smile', 'shy'] }), continuation: false }).messages[0]!
+    characterTurnCall({ context: context({ expressions: ['smile', 'shy'] }), continuation: false }).messages[1]!
       .content,
-  ).toContain('从 smile、shy 中选')
+  ).toContain('表情\nsmile\nshy')
 })

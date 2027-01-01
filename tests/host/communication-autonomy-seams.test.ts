@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { AutonomyRuntime } from '../../apps/host/src/runtime/autonomy-runtime.ts'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -20,6 +21,8 @@ import { PluginFaultError } from '../../apps/host/src/runtime/plugin-runtime.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { startFakeProvider, fakeModels } from '../support/fake-provider.ts'
 import { playSettings } from '../../apps/host/src/play-settings.ts'
+
+const inputFromWire = useModelInput()
 
 const roots: string[] = [],
   runtimes: WorldHostRuntime[] = [],
@@ -294,7 +297,7 @@ async function start(
 ) {
   const requests: WorldJsonObject[] = []
   const server = await startFakeProvider('openai', input => {
-    const request = JSON.parse(input.userText) as WorldJsonObject
+    const request = inputFromWire(input.body) as WorldJsonObject
     requests.push(request)
     return { tool: decide(request) }
   })
@@ -380,7 +383,7 @@ it('starts with private attention, preserves ordinary movement and never reseeds
     await retireSentinel(input, actor, rules[1]!.sentinelId, 1)
     await f.runtime.close()
     const server = await startFakeProvider('openai', input => {
-      f.requests.push(JSON.parse(input.userText))
+      f.requests.push(inputFromWire(input.body))
       return { tool: { decision: 'abstain' } }
     })
     servers.push(server)

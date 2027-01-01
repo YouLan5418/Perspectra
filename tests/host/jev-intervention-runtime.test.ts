@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -10,6 +11,8 @@ import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import type { InterventionRecord } from '../../packages/jev-audit/src/jev-publication-intervention.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
 
+const inputFromWire = useModelInput()
+
 it('real runtime commits a performed take once, repairs false recipient hold before observations, and keeps recipient scope', async () => {
   const root = mkdtempSync(join(tmpdir(), 'jev-correct-runtime-')),
     records: InterventionRecord[] = []
@@ -20,7 +23,7 @@ it('real runtime commits a performed take once, repairs false recipient hold bef
     let body = ''
     req.on('data', c => (body += String(c)))
     req.on('end', () => {
-      const request = JSON.parse(JSON.parse(body).messages.at(-1).content)
+      const request = inputFromWire(JSON.parse(body))
       let output: unknown = { decision: 'abstain' }
       if (request.context.publicationCorrection) {
         repairs++

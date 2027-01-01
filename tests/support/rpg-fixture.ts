@@ -1,3 +1,4 @@
+import { useDecisionInputs } from './decision-inputs.ts'
 import { packFixture } from './pack-fixture.ts'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -11,6 +12,7 @@ import { fakeModels, startFakeProvider } from './fake-provider.ts'
 // The generated fixture registers rpg.json; the host generates its activities, status module and rules. This
 // helper only copies the pack so a test can move people or edit rpg.json, and answers model calls.
 
+const resolveInput = useDecisionInputs()
 const FIXTURE = packFixture('rpg-pack')
 type Json = Record<string, any>
 const readJson = (path: string): Json => JSON.parse(readFileSync(path, 'utf8'))
@@ -21,7 +23,7 @@ export interface RpgFixtureOptions {
   config?: (config: Json) => void
   /** Initial locations by character id. */
   places?: Record<string, string>
-  /** The fake model's decision for each request (the parsed request JSON). Defaults to abstaining. */
+  /** The fake model's decision for each request (the structured input for the exact transmitted window). Defaults to abstaining. */
   decide?: (input: WorldJsonObject) => unknown
   /** Any other change to the copied pack directory. */
   edit?: (pack: string) => void
@@ -66,7 +68,7 @@ export async function openRpgWorld(
 ) {
   const inputs: WorldJsonObject[] = []
   const provider = await startFakeProvider('openai', async call => {
-    const input = JSON.parse(call.userText) as WorldJsonObject
+    const input = resolveInput(call)
     inputs.push(input)
     return { tool: (await options.decide?.(input)) ?? { decision: 'abstain' } }
   })

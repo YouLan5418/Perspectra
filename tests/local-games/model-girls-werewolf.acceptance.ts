@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { createRoleplayCore } from '../support/roleplay-runtime.ts'
 import { type Server } from 'node:http'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -10,6 +11,8 @@ import { CharacterViewBuilder, WorldStore } from '@perspectra/core/store'
 import { playSettings } from '../../apps/host/src/play-settings.ts'
 import { projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 
 type Game = {
   active: boolean
@@ -319,14 +322,17 @@ async function host(options: { talkOnly?: boolean } = {}) {
     let body = ''
     request.on('data', chunk => (body += String(chunk)))
     request.on('end', () => {
-      const user = (JSON.parse(body).messages as { role: string; content: string }[]).findLast(m => m.role === 'user')
-      const input = user?.content.startsWith('{') ? JSON.parse(user.content) : {}
+      const payload = JSON.parse(body)
+      const input = inputFromWire(payload)
       const activity = find(input, o => o.activityKey === 'werewolf' && typeof o.game === 'object')
       const game = activity?.game as Game | undefined
       const self = String(find(input.context, o => typeof o.characterId === 'string')?.characterId ?? '')
       seen.push({
         self,
-        text: JSON.stringify(input),
+        text: payload.messages
+          .filter((m: { role: string }) => m.role === 'user')
+          .map((m: { content: string }) => m.content)
+          .join('\n'),
         ...(game?.phase === 'night'
           ? {
               night: String(activity!.id) + ':' + String(game.public['第几天']),

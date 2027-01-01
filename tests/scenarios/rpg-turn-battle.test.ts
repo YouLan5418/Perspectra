@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { type Server } from 'node:http'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -12,6 +13,8 @@ import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
 import { loadStatus } from '../support/status-runtime.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 
 const PLAYER = 'character:player',
   ALLY = 'character:companion',
@@ -50,7 +53,7 @@ async function fixture(fault = false) {
     })
     request.on('end', () => {
       const messages = JSON.parse(body).messages as { role: string; content: string }[]
-      const input = JSON.parse(messages.findLast(m => m.role === 'user')!.content) as WorldJsonObject
+      const input = inputFromWire({ messages }) as WorldJsonObject
       requests.push(input)
       const activity = obj(obj(input.context).activity)
       const decision =

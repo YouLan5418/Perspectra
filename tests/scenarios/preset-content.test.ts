@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { afterEach, expect, it, vi } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -16,6 +17,8 @@ import {
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { WorldStore } from '@perspectra/core/store'
 import { fakeModels, streamingFetch } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 const roots: string[] = []
 afterEach(async () => {
   vi.unstubAllGlobals()
@@ -268,16 +271,7 @@ it('publishes cleaned text through the real Core, isolates role prompts, project
     streamingFetch(async (_url: unknown, init?: RequestInit) => {
       const body = JSON.parse(String(init!.body)) as { messages: { content: string }[] }
       requests.push(body)
-      const data = body.messages
-        .map(m => {
-          try {
-            return JSON.parse(m.content) as { context?: { character: { characterId: string } } }
-          } catch {
-            return {}
-          }
-        })
-        .find(m => m.context)
-      const actor = data!.context!.character.characterId
+      const actor = inputFromWire(body).context.character.characterId
       const decision = answered.has(actor)
         ? { decision: 'abstain' }
         : {
@@ -335,17 +329,7 @@ it('publishes cleaned text through the real Core, isolates role prompts, project
     }
     expect(JSON.stringify(requests)).toContain('甲专属')
     expect(JSON.stringify(requests)).not.toContain('未发布草稿')
-    const friendCalls = requests.filter(
-      r =>
-        JSON.stringify(r).includes('character:friend') &&
-        (r.messages as { content: string }[]).some(m => {
-          try {
-            return JSON.parse(m.content).context?.character?.characterId === 'character:friend'
-          } catch {
-            return false
-          }
-        }),
-    )
+    const friendCalls = requests.filter(r => inputFromWire(r).context.character.characterId === 'character:friend')
     expect(friendCalls.length).toBeGreaterThan(0)
     expect(JSON.stringify(friendCalls)).not.toContain('甲专属')
   } finally {

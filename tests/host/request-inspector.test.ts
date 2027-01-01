@@ -83,7 +83,7 @@ it('captures exact requests, preset sources and returned model content, without 
     content: 'npc:a简洁',
     source: { original: '{{char}}简洁', macroExpanded: true },
   })
-  expect(capture.contextParts.find(p => p.name === 'memories')?.content).toBe('["PRIVATE_MEMORY"]')
+  expect(capture.contextParts.find(p => p.name === 'memories')?.content).toBe('PRIVATE_MEMORY')
   expect(capture).toMatchObject({
     continuation: true,
     status: 'ok',

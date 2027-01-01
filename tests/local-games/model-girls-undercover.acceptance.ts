@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { createRoleplayCore } from '../support/roleplay-runtime.ts'
 import { type Server } from 'node:http'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -9,6 +10,8 @@ import { compileWorldPackSource } from '@perspectra/world-pack'
 import { WorldStore } from '@perspectra/core/store'
 import { loadStatus } from '../support/status-runtime.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 
 const HEROINES = ['character:gpt', 'character:claude', 'character:deepseek']
 const NAMES: Record<string, string> = {
@@ -80,18 +83,25 @@ async function fixture(atThreshold = false, outageScene?: 'living-room' | 'kitch
   const voters = outageScene ? HEROINES.slice(0, 2) : HEROINES
   // What each heroine was shown, by character.
   let holdLastVote = atThreshold
-  const seen: { self: string; text: string; leading: string; tools: string }[] = []
+  const seen: {
+    input: ReturnType<typeof inputFromWire>
+    self: string
+    text: string
+    leading: string
+    tools: string
+  }[] = []
   const server: Server = createChatServer((request, response) => {
     let body = ''
     request.on('data', chunk => (body += String(chunk)))
     request.on('end', () => {
       const payload = JSON.parse(body)
       const user = (payload.messages as { role: string; content: string }[]).findLast(m => m.role === 'user')
-      const input = user?.content.startsWith('{') ? JSON.parse(user.content) : {}
+      const input = inputFromWire(payload)
       const activity = find(input, o => o.activityKey === 'undercover' && typeof o.game === 'object')
       const game = activity?.game as WorldJsonObject | undefined
       const self = String(find(input.context, o => typeof o.characterId === 'string')?.characterId ?? '')
       seen.push({
+        input,
         self,
         text: user?.content ?? '',
         leading: JSON.stringify(payload.messages.slice(0, payload.messages.indexOf(user))),
@@ -280,17 +290,18 @@ it.each(['living-room', 'kitchen'] as const)(
     expect(gpt()).toHaveLength(0)
     for (let i = 0; i < 2; i++) await f.runtime.submit('我这个东西很常见。', 'description-' + i)
     const descriptions = gpt().filter(row =>
-      find(JSON.parse(row.text).context, o => o.phase === 'describe' && o.turn === 'character:gpt'),
+      find(row.input.context, o => o.phase === 'describe' && o.turn === 'character:gpt'),
     )
     expect(descriptions).toHaveLength(2)
-    expect(JSON.parse(descriptions[0]!.text).context.statusChanges).toContainEqual(
+    expect(descriptions[0]!.input.context.statusChanges).toContainEqual(
       expect.objectContaining({ key: 'power-on', from: true, to: false }),
     )
     for (const row of gpt()) {
-      const ctx = JSON.parse(row.text).context
+      const ctx = row.input.context
       expect(ctx.activity.activityKey).toBe('undercover')
       expect(find(ctx, o => '我的词' in o)).toBeDefined()
       expect(ctx.knownStatus).toContainEqual(expect.objectContaining({ key: 'power-on', value: false }))
+      expect(row.text).not.toMatch(/同一次 publish|publish 时设/)
       expect(row.text.split(notice).length - 1).toBe(witness ? 1 : 0)
       expect(JSON.stringify(ctx.history).includes(notice)).toBe(witness)
       expect(JSON.stringify(ctx.stimulus)).not.toMatch(/eventNotice|context\.history\[/)
@@ -301,11 +312,12 @@ it.each(['living-room', 'kitchen'] as const)(
     expect(gpt().length - before).toBe(witness ? 1 : 0)
     if (!witness) return
     const wake = gpt().at(-1)!
-    const ctx = JSON.parse(wake.text).context
-    const ref = /^context\.history\[(\d+)\]$/.exec(ctx.stimulus[0]?.observation)
-    expect(ref).not.toBeNull()
-    expect(ctx.history[Number(ref![1])].content.content).toEqual({ eventNotice: notice })
-    expect(wake.text.split(notice)).toHaveLength(2)
+    const ctx = wake.input.context
+    expect(ctx.stimulus).toEqual([{ content: { eventNotice: notice } }])
+    expect(ctx.history).toContainEqual(
+      expect.objectContaining({ content: expect.objectContaining({ content: { eventNotice: notice } }) }),
+    )
+    expect(wake.text.split(notice)).toHaveLength(3)
     // A real new private message adds a history row after the independent decision.
     await f.runtime.submit(
       '/act speak ' +
@@ -313,16 +325,16 @@ it.each(['living-room', 'kitchen'] as const)(
     )
     const ordinary = gpt().at(-1)!
     expect(gpt().length - before).toBe(2)
-    const next = JSON.parse(ordinary.text).context
+    const next = ordinary.input.context
     expect(JSON.stringify(next.stimulus)).not.toMatch(/eventNotice|context\.history\[/)
     expect(next.history.slice(0, ctx.history.length)).toEqual(ctx.history)
-    // The previous closing ] becomes a comma when the new row is appended.
+    // The complete authorized history is a byte-for-byte prefix of the next window.
     for (const [from, to] of [
       [descriptions[0]!, wake],
       [wake, ordinary],
     ] as const) {
-      const history = JSON.parse(from.text).context.history
-      const end = from.text.indexOf(',"history":') + ',"history":'.length + JSON.stringify(history).length - 1
+      const end = from.text.indexOf('\n【本次资料】')
+      expect(end).toBeGreaterThan(from.text.indexOf('【经历原文】'))
       const prefix = from.text.slice(0, end)
       expect(prefix).toContain(notice)
       expect(to.text.startsWith(prefix)).toBe(true)

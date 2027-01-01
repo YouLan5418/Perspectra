@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
-import { characterRequestText } from './character-context-text.ts'
+import { characterRequest } from './character-context-text.ts'
 import { characterActionExplanations } from './character-action-explanations.ts'
 
 it('renders offered moves and item transfers without adding targets or changing authority parameters', () => {
@@ -28,16 +28,15 @@ it('renders offered moves and item transfers without adding targets or changing 
   expect(options).toHaveLength(2)
   expect(options[0]).toMatchObject({
     meaning: '前往旅馆',
-    operation: { decision: 'perform', actionType: 'move', parameters: { locationId: 'location:inn' } },
+    operation: { tool: 'move', arguments: { locationId: 'location:inn' } },
   })
   expect(options[0]!.description).toContain('离开档案室')
   expect(options[0]!.description).toContain('成功后')
   expect(options[1]).toMatchObject({
     meaning: '把材料交给：封装材料',
     operation: {
-      decision: 'perform',
-      actionType: 'interact',
-      parameters: {
+      tool: 'interact',
+      arguments: {
         targetRef: option.targetRef,
         bindingId: 'status',
         definitionRef: option.definitionRef,
@@ -47,9 +46,19 @@ it('renders offered moves and item transfers without adding targets or changing 
   })
   expect(JSON.stringify(options)).not.toContain('私密备用物品')
   expect(JSON.stringify(context)).toBe(before)
-  expect(JSON.parse(characterRequestText({ context, canPerform: true })).context.actionExplanations).toEqual(options)
-  expect(JSON.parse(characterRequestText({ context, canPerform: false })).context.actionExplanations).toBeUndefined()
-  expect(JSON.parse(characterRequestText({ context, continuation: true })).context.actionExplanations).toBeUndefined()
+  expect(
+    characterRequest({ context, canPerform: true, toolProtocolMode: 'native_multi' }).context.actionExplanations,
+  ).toEqual(options)
+  for (const toolProtocolMode of ['batch_single', 'legacy_single']) {
+    const single = characterRequest({ context, canPerform: true, toolProtocolMode }).context.actionExplanations
+    expect(single).toMatchObject([
+      { operation: { actionType: 'move', parameters: { locationId: 'location:inn' } } },
+      { operation: { actionType: 'interact', parameters: { bindingId: option.bindingId } } },
+    ])
+    expect(JSON.stringify(single)).not.toContain('"tool"')
+  }
+  expect(characterRequest({ context, canPerform: false }).context.actionExplanations).toBeUndefined()
+  expect(characterRequest({ context, continuation: true }).context.actionExplanations).toBeUndefined()
 })
 
 it('never infers an effect for custom or changed-version definitions or items with no offered operation', () => {

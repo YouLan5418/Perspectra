@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -8,6 +9,8 @@ import { loadHostPlugins } from '../../apps/host/src/host-plugins.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { fakeModels, startFakeProvider } from '../support/fake-provider.ts'
 import { packFixture } from '../support/pack-fixture.ts'
+
+const inputFromWire = useModelInput()
 
 const example = (id: string) => resolve('examples/host-plugins', id + '.mjs')
 
@@ -67,7 +70,7 @@ it('continues the example loop after a real authorized query and publishes the a
     'single-action-loop',
     'prototype-g1',
     call => {
-      if (JSON.parse(call.userText).context.character.characterId !== 'character:companion') return { text: 'abstain' }
+      if (inputFromWire(call.body).context.character.characterId !== 'character:companion') return { text: 'abstain' }
       const received = (call.body.messages as { role: string }[]).some(message => message.role === 'tool')
       seen.push(received)
       return received
@@ -88,7 +91,7 @@ it('dispatches an off-scene nomination once through the current scheduler API', 
     'impulsive-scheduler',
     'autonomy-scheduling',
     call => {
-      actors.push(JSON.parse(call.userText).context.character.characterId)
+      actors.push(inputFromWire(call.body).context.character.characterId)
       return { tool: { decision: 'abstain' } }
     },
     false,

@@ -152,10 +152,8 @@ export function singleSchema(catalog: ToolCatalog, strict: boolean, batch: boole
         type: 'string',
         enum: ['abstain', ...(publish ? ['publish'] : []), 'perform', ...(retire ? ['retire_habit'] : [])],
         description:
-          'publish 只填 decision 和 segments（可选 scope/addresseeIds/endTurn）；perform 只填 decision、actionType 和 parameters；abstain 只填 decision。' +
-          (retire
-            ? 'retire_habit 只填 decision 和 habitId（可选 expectedVersion/reason）；其他决策严禁填写 habitId/expectedVersion/reason。'
-            : ''),
+          '表达时填写 segments，可选 scope、addresseeIds 和 endTurn。行动时填写 actionType 和 parameters。沉默只填 decision。' +
+          (retire ? '停用习惯时填写 habitId，可选 expectedVersion 和 reason。这些字段仅用于停用习惯。' : ''),
       },
 
       ...common,

@@ -149,8 +149,9 @@ it('reaches the characters in their next request, not attached to the player', a
   })
   const request = f.requests.findLast(text => text.includes(THUNDER))
   expect(request).toBeDefined()
-  const stimulus = obj(JSON.parse(request!).context).stimulus as unknown as { content: WorldJsonObject }[]
-  const line = stimulus.find(item => item.content?.eventNotice === THUNDER)!
+  const stimulus = request!.split('\n本次刺激\n').at(-1)!
+  expect(request).toContain('\n本次刺激\n')
+  const line = JSON.parse(stimulus.split('\n').find(row => row.includes(THUNDER))!)
   // It reads as something noticed: no actor, so nobody is said to have caused it.
   expect(line.content).toEqual({
     status: 'accepted',

@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { once } from 'node:events'
 import { Worker } from 'node:worker_threads'
@@ -13,6 +14,8 @@ import { fakeModels } from '../support/fake-provider.ts'
 import { coreAdapter } from '../support/core-adapter.ts'
 import { restoreStoryNode } from '../../apps/host/src/story-nodes.ts'
 import { object, rows, text } from '../../packages/memory-core/src/node/archive.ts'
+
+const inputFromWire = useModelInput()
 
 const assets = resolve(process.env.HCW_HINDSIGHT_ONNX_DIR ?? '.tmp/hindsight-e5-small')
 function removeTemporary(root: string) {
@@ -40,7 +43,9 @@ it.skipIf(!existsSync(join(assets, 'onnx/model_quantized.onnx'))).each([false, t
         const wire = JSON.parse(body),
           messages = wire.messages as { role: string; content: string }[]
         const system = messages.find(m => m.role === 'system')?.content ?? ''
-        const user = JSON.parse(messages.at(-1)!.content)
+        const user = /^(Split authorized evidence|Organize Event Atoms|Form revisable SUBJECTIVE)/u.test(system)
+          ? JSON.parse(messages.at(-1)!.content)
+          : inputFromWire(wire)
         let answer: WorldJsonObject
         if (system.startsWith('Split authorized evidence')) {
           utilityCalls++
@@ -139,8 +144,8 @@ it.skipIf(!existsSync(join(assets, 'onnx/model_quantized.onnx'))).each([false, t
         // Archive advancement must not delete an already delivered observation or append
         // the retrieval result itself to the permanent history.
         expect(JSON.stringify(recalled!.history)).toContain('我喜欢桂花热茶')
-        const additions = [...rows(recalled!.priorDeltas), ...rows(recalled!.deltas)]
-        expect(additions.filter(row => JSON.stringify(row).includes('还记得我喜欢什么茶吗'))).toHaveLength(1)
+        const additions = rows(recalled!.history).filter(row => JSON.stringify(row).includes('还记得我喜欢什么茶吗'))
+        expect(additions).toHaveLength(1)
         expect(JSON.stringify(additions)).not.toContain('桂花热茶')
       }
       expect(utilityCalls).toBe(before)
@@ -173,7 +178,14 @@ it.skipIf(!existsSync(join(assets, 'onnx/model_quantized.onnx'))).each([false, t
       contexts.length = 0
       expect((await runtime.submit('明天喝什么茶？')).error).toBe(false)
       expect(contexts.some(c => JSON.stringify(c.memories).includes('桂花热茶'))).toBe(true)
-      if (frozen) expect(contexts[0]).toMatchObject({ priorDeltas: [], deltas: [] })
+      if (frozen) {
+        const restoredHistory = rows(contexts[0]!.history)
+        expect(restoredHistory.filter(row => JSON.stringify(row).includes('明天喝什么茶？'))).toHaveLength(1)
+        expect(restoredHistory.filter(row => JSON.stringify(row).includes('还记得我喜欢什么茶吗'))).toHaveLength(1)
+        expect(
+          runtime.creatorInspection({ characterId: 'character:claude' }).character!.mind.decision!.segments,
+        ).toMatchObject({ rotation: 'initial', epoch: 1, deltaCount: 0 })
+      }
       expect(utilityCalls).toBe(before)
     } finally {
       await runtime?.close()

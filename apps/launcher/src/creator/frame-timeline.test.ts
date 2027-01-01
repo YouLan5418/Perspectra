@@ -570,3 +570,30 @@ it('renders literal marked sections of a non-JSON request without parsing adjace
   expect(html).toContain('>乙  丙<')
   expect(html).toContain('第 1 条 · 甲')
 })
+
+it('D3 reads old JSON and new UTF-16 ranges without rewriting either recording', async () => {
+  const old = JSON.stringify({ toolProtocolMode: 'native_multi', context: { history: [], stimulus: ['旧原文'] } })
+  const prefix = '🧭前段\n'
+  const current = '新原文  保留空白'
+  for (const [row, expected] of [
+    [{ role: 'user', content: old }, '旧原文'],
+    [
+      {
+        role: 'user',
+        content: prefix + current,
+        rendered: {
+          sections: [{ name: 'stimulus', start: prefix.length, end: prefix.length + current.length }],
+          notes: [],
+        },
+      },
+      current,
+    ],
+  ] as const) {
+    const evidence = { availability: 'captured' as const, value: [structuredClone(row)] }
+    const original = structuredClone(evidence)
+    const html = await renderToString(createSSRApp(FrameRequestBody, { evidence }))
+    expect(html.split('完整请求原文')[0]).toContain(expected)
+    expect(html).toContain('本次输入')
+    expect(evidence).toEqual(original)
+  }
+})

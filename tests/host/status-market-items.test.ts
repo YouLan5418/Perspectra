@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { createRoleplayCore } from '../support/roleplay-runtime.ts'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -12,6 +13,8 @@ import { WorldHostCore } from '../../apps/host/src/runtime/world-runtime.ts'
 import { projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
 import { loadStatus } from '../support/status-runtime.ts'
 import { fakeModels, startFakeProvider } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 
 // The market sample takes, drops and hands over its thermos with the author's script template only: the pack
 // binds none of the built-in item rules.
@@ -199,7 +202,7 @@ describe('a result told to nobody else', () => {
     cpSync(packFixture('status-market'), packPath, { recursive: true })
     const script = join(packPath, 'scripts/status.js')
     writeFileSync(script, readFileSync(script, 'utf8') + quiet)
-    const server = await startFakeProvider('openai', call => ({ tool: decide(JSON.parse(call.userText)) }))
+    const server = await startFakeProvider('openai', call => ({ tool: decide(inputFromWire(call.body)) }))
     servers.push(server)
     const runtime = await createRoleplayCore({
       packPath,

@@ -12,7 +12,7 @@ type Mark = {
 }
 
 // Locate engine coordinates during rendering. Never search for a string value in author prose.
-function markers(input: WorldJsonObject, reflection: boolean) {
+function markers(input: WorldJsonObject, reflection: boolean, rendered?: ChatCall['rendered']) {
   const marks: Mark[] = []
   const context = isJsonObject(input.context) ? input.context : {}
   const targets = new Map<object, { kind: string; key: string }>()
@@ -76,30 +76,22 @@ function markers(input: WorldJsonObject, reflection: boolean) {
     }
     return cursor + 1
   }
-  visit(input, 0)
+  if (reflection) visit(input, 0)
+  else
+    for (const { name, start } of rendered?.sections ?? []) {
+      if (name === 'activity' && context.activity) visit(context.activity, start)
+      if (name === 'result' && input.result) visit(input.result, start)
+      if (name === 'history' || name === 'stimulus') {
+        const list = context[name]
+        if (!Array.isArray(list)) continue
+        for (const [i, offset] of (rendered?.rows?.[name] ?? []).entries()) {
+          const row = list[i]
+          if (isJsonObject(row) && (name === 'stimulus' || (row.kind === 'observed' && row.content !== undefined)))
+            visit(name === 'history' ? row.content : row, offset)
+        }
+      }
+    }
   return marks
-}
-
-// Resolve only direct pointers into the same emitted history, before the structured input is discarded.
-function observationNotes(context: WorldJsonObject) {
-  const { stimulus, history } = context
-  if (!Array.isArray(stimulus) || !Array.isArray(history)) return []
-  const notes = new Map<number, string>()
-  for (const item of stimulus) {
-    if (!isJsonObject(item) || typeof item.observation !== 'string') continue
-    const index = Number(/^context\.history\[(0|[1-9]\d*)\]$/.exec(item.observation)?.[1])
-    const row = history[index]
-    if (
-      !isJsonObject(row) ||
-      row.kind !== 'observed' ||
-      !isJsonObject(row.content) ||
-      !isJsonObject(row.content.content)
-    )
-      continue
-    const { eventNotice } = row.content.content
-    if (typeof eventNotice === 'string' && eventNotice.trim()) notes.set(index, eventNotice)
-  }
-  return [...notes]
 }
 
 /** Only the recording gets these ranges. The environment and model keep the exact wire messages. */
@@ -119,8 +111,8 @@ export function recordMessages(
         i === index && input
           ? {
               sections: rendered?.sections ?? [],
-              marks: markers(input, !!reflection),
-              ...(rendered && { notes: observationNotes(rendered.input.context) }),
+              marks: markers(input, !!reflection, rendered),
+              ...(rendered && { notes: rendered.notes ?? [] }),
             }
           : { sections: [] },
     }

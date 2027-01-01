@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -6,6 +7,8 @@ import { expect, it } from 'vitest'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { command, object, settings, snapshot, takeRecord } from '../support/hidden-cure-scenario.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 
 it('compiles the experiment and preserves private knowledge and exclusive document custody', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'hidden-cure-')),
@@ -17,7 +20,7 @@ it('compiles the experiment and preserves private knowledge and exclusive docume
       body += String(chunk)
     })
     req.on('end', () => {
-      inputs.push(JSON.parse(JSON.parse(body).messages.at(-1).content))
+      inputs.push(inputFromWire(JSON.parse(body)))
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ message: { content: JSON.stringify({ decision: 'abstain' }) } }))
     })

@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -21,6 +22,8 @@ import { WorldHostCore, WorldHostRuntime } from '../../apps/host/src/runtime/wor
 import { assertSettled } from '../../apps/host/src/tail-storage.ts'
 import { writeFixture } from '../fixtures/world-source.ts'
 import { fakeModels, startFakeProvider } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -59,7 +62,10 @@ async function fixture(legacy: boolean, history: boolean, native = false, reflec
   }
   if (!history) vi.spyOn(WorldHostCore.prototype, 'supportsHistoryRestore').mockReturnValue(false)
   const provider = await startFakeProvider('openai', async call => ({
-    tool: reflect && Array.isArray(JSON.parse(call.userText).evidence) ? { updates: [] } : { decision: 'abstain' },
+    tool:
+      reflect && call.userText.startsWith('{') && Array.isArray(JSON.parse(call.userText).evidence)
+        ? { updates: [] }
+        : { decision: 'abstain' },
   }))
   const hosts: WorldHostRuntime[] = []
   onTestFinished(async () => {
@@ -160,7 +166,7 @@ async function checkRecoveredCognition(root: string, change: 'remove' | 'replace
   const decisions: string[] = []
   let published = false
   const provider = await startFakeProvider('openai', call => {
-    const request = JSON.parse(call.userText)
+    const request = inputFromWire(call.body)
     if (Array.isArray(request.evidence)) {
       const observations = request.evidence.filter((row: { kind: string }) => row.kind === 'observation')
       const seq = Math.max(...observations.map((row: { seq: number }) => row.seq))

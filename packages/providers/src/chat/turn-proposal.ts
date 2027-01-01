@@ -5,7 +5,7 @@ import { renderRequest, type ChatCall, type ChatMessage } from './wire.ts'
 
 export type ToolProtocolMode = 'legacy_single' | 'batch_single' | 'native_multi'
 export const nativeReminder =
-  '只用原生工具，正文不写对白或工具。direct/private 限当前 scene.people 中的他人。沉默单独用 abstain 工具，若无则只回复 abstain。'
+  '只用原生工具，正文不写对白或工具。direct/private 仅限现场的其他人。沉默单独用 abstain 工具，若无则只回复 abstain。'
 export function toolProtocolMode(value: unknown): ToolProtocolMode {
   if (value === undefined) return 'native_multi'
   if (value === 'legacy_single' || value === 'batch_single' || value === 'native_multi') return value
@@ -79,7 +79,7 @@ function decisionWindow(message: ChatMessage | undefined, closed?: string, rende
   if (!closed) return { message, rendered }
   const { operationReceipts, ...context } = rendered.input.context
   if (JSON.stringify(operationReceipts) !== closed) return { message, rendered }
-  const compact = renderRequest({ ...rendered.input, context })
+  const compact = renderRequest({ ...rendered.input, context }, rendered.notes)
   return { message: { role: 'user', content: compact.content }, rendered: compact.rendered }
 }
 
@@ -254,6 +254,13 @@ export function turnTranscript(
     rendered: current?.rendered,
     outcome,
     history: state.messages,
+    // A repair reuses the original position. Attach the selected grant to a new transcript
+    // before serialization, so an earlier, larger window cannot return via private history.
+    historyFor(selected?: ChatMessage) {
+      const index = state.windowIndex
+      if (!call.formatRepair || !selected || index === undefined) return state.messages
+      return state.messages.with(index, { role: 'user', content: selected.content, timestamp: 0 })
+    },
     append(message: AssistantMessage, observe?: ObservedReceipts, receiptNow?: () => number, scriptedRaw = false) {
       activation?.throwIfAborted()
       if (scriptedRaw) state.scriptedRaw = true

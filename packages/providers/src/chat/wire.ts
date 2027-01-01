@@ -1,3 +1,4 @@
+import { gameplaySections } from '../contexts/gameplay-text.ts'
 import type { CallInspection } from './request-inspector.ts'
 
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
@@ -20,24 +21,188 @@ export type RequestSection = { name: string; start: number; end: number }
 export type RenderedRequest = {
   input: WorldJsonObject & { context: WorldJsonObject }
   sections: RequestSection[]
+  notes?: [number, string][]
+  /** JSON row coordinates for engine-owned recording marks, never inferred from author text. */
+  rows?: { history: number[]; stimulus: number[] }
+  boundaries?: number[]
 }
 
-/** Serialize the same compact envelope while retaining the exact UTF-16 ranges of the written fields. */
-export function renderRequest(input: RenderedRequest['input']) {
+const labels = new Map(
+  Object.entries({
+    character: '身份',
+    history: '按发生顺序',
+    criticalHistory: '早期通知摘录',
+    knowledge: '可用知识',
+    gameplay: '玩法名录',
+    gameplayValues: '玩法状态',
+    knownStatusNote: '状态说明',
+    communicationInstruction: '交流说明',
+    actionRules: '交互规则',
+    autonomy: '自主活动',
+    expressions: '表情',
+    turnQueries: '可用查询',
+    cognition: '主观认知',
+    claims: '看法',
+    goals: '目标',
+    understandings: '个人理解',
+    memories: '回忆',
+    mindPolicies: '习惯与关注',
+    locationId: '当前位置',
+    scene: '现场',
+    knownStatus: '已确认状态',
+    statusChanges: '状态差异（上次行动所知，首次以初始状态为准；重新确认无法确定变化时间）',
+    items: '物品',
+    activity: '当前活动',
+    expressionPolicy: '表达许可',
+    affordances: '当前候选',
+    actionExplanations: '操作说明',
+    actionIndex: '候选编号',
+    recentExecutionEvidence: '近期执行证据',
+    operationReceipts: '本次回执',
+    turnLimits: '剩余额度',
+    publicationCharacters: '表达字数上限',
+    remainingReadSteps: '剩余读取次数',
+    stimulus: '本次刺激',
+    result: '上次结果',
+    currentSceneAfterMove: '抵达后现场',
+    turnInstructions: '本步许可',
+    continuation: '继续处理',
+    canPerform: '可申请行动',
+    canContinueAfterPublish: '表达后可继续',
+    afterPublication: '已发表表达',
+    canExpressBeforeAction: '可先表达再行动',
+    expressionOnly: '仅限表达',
+    toolProtocolMode: '调用方式',
+  }),
+)
+const reference = [
+  'knowledge',
+  'knownStatusNote',
+  'communicationInstruction',
+  'autonomy',
+  'expressions',
+  'turnQueries',
+  'actionRules',
+]
+const current = [
+  'cognition',
+  'claims',
+  'goals',
+  'understandings',
+  'memories',
+  'mindPolicies',
+  'locationId',
+  'knownStatus',
+  'statusChanges',
+  'items',
+  'scene',
+  'activity',
+  'expressionPolicy',
+  'affordances',
+  'actionExplanations',
+  'actionIndex',
+  'recentExecutionEvidence',
+  'operationReceipts',
+  'turnLimits',
+]
+const plain = (value: WorldJsonValue) => (typeof value === 'string' && value.length ? value : JSON.stringify(value))
+
+function describe(name: string, value: WorldJsonValue) {
+  if (!labels.has(name)) return JSON.stringify(value)
+  const record = object(value)
+  if (name === 'knowledge' && Array.isArray(record?.entries)) {
+    const { entries, ...rest } = record
+    return (
+      [
+        ...(Object.keys(rest).length ? [JSON.stringify(rest)] : []),
+        ...entries
+          .toSorted((a, b) => {
+            const x = String(object(a)?.documentId),
+              y = String(object(b)?.documentId)
+            return x < y ? -1 : x > y ? 1 : 0
+          })
+          .map(entry => {
+            const row = object(entry)
+            if (!row || typeof row.content !== 'string') return plain(entry)
+            const { content, ...source } = row
+            return JSON.stringify(source) + '\n' + content
+          }),
+      ].join('\n') || '无'
+    )
+  }
+  if (record && ['character', 'cognition', 'scene'].includes(name)) {
+    return (
+      Object.entries(record)
+        .map(([key, v]) => key + ' = ' + plain(v))
+        .join('\n') || '无'
+    )
+  }
+  if (Array.isArray(value)) return value.map(plain).join('\n') || '无'
+  return plain(value)
+}
+
+/** Emit UTF-16 ranges as we write. The structured grant stays on the local call. */
+export function renderRequest(input: RenderedRequest['input'], notes: [number, string][] = [], appendOnly = false) {
+  const { context, ...stage } = input
   const sections: RequestSection[] = []
-  let content = '{"context":{'
-  for (const [name, value] of Object.entries(input.context)) {
-    if (value === undefined) continue
-    const body = JSON.stringify(value)
-    content += (sections.length ? ',' : '') + JSON.stringify(name) + ':'
+  const rows = { history: [] as number[], stimulus: [] as number[] }
+  const written = new Set<string>()
+  let content = ''
+  function field(name: string, value = context[name], body?: string) {
+    if (value === undefined || written.has(name)) return
+    written.add(name)
+    const heading = labels.get(name) ?? name
+    content += '\n'
+    if (name !== 'history') content += heading + '\n'
     const start = content.length
-    content += body
+    if (name === 'history') content += heading
+    if ((name === 'history' || name === 'stimulus') && Array.isArray(value) && value.length) {
+      for (const [i, row] of value.entries()) {
+        if (i || name === 'history') content += '\n'
+        const item = object(row)
+        const history =
+          name === 'history' && (item?.kind === 'observed' || item?.kind === 'self') && item.content !== undefined
+        if (history) content += item.kind === 'self' ? '自己发表 · ' : '观察 · '
+        const event = history ? item.content : row
+        const data = object(event)
+        const inner = object(data?.content)
+        rows[name].push(content.length)
+        if (
+          data &&
+          inner &&
+          Object.keys(data).length === 1 &&
+          Object.keys(inner).length === 1 &&
+          typeof (inner.eventNotice ?? inner.text) === 'string'
+        )
+          content += plain((inner.eventNotice ?? inner.text)!)
+        else content += JSON.stringify(event)
+      }
+    } else if (name !== 'history' || !Array.isArray(value)) content += body ?? describe(name, value)
     sections.push({ name, start, end: content.length })
   }
-  const { context: _context, ...stage } = input
-  const rest = JSON.stringify(stage)
-  content += '}' + (rest === '{}' ? '' : ',' + rest.slice(1, -1)) + '}'
-  return { content, rendered: { input, sections } }
+  const boundaries = [0]
+  if (!appendOnly) content += '【角色档案】'
+  field('character')
+  boundaries.push(content.length)
+  content += appendOnly ? '【新增经历】' : '\n【经历原文】'
+  field('criticalHistory')
+  field('history')
+  boundaries.push(content.length)
+  if (!appendOnly) content += '\n【本次资料】'
+  for (const key of reference) field(key)
+  const gameplay =
+    context.gameplay === undefined
+      ? undefined
+      : gameplaySections(context.gameplay, object(context.character)?.characterId)
+  if (gameplay) field('gameplay', context.gameplay, gameplay.roster)
+  boundaries.push(content.length)
+  content += '\n【当前处境】'
+  for (const key of current) field(key)
+  for (const key of Object.keys(context)) if (key !== 'stimulus') field(key)
+  for (const [key, v] of Object.entries(stage)) field(key, v, typeof v === 'boolean' ? (v ? '是' : '否') : undefined)
+  if (gameplay?.current) field('gameplayValues', gameplay.current)
+  field('stimulus')
+  return { content, rendered: { input, sections, notes, rows, boundaries } }
 }
 
 /** One prepared call: the messages to send, the JSON Schema the answer is bound to, and what to ask for. */
@@ -46,7 +211,6 @@ export interface ChatCall {
   /** Private to one prepared decision, including its format retry. Never transmitted. */
   readonly catalog?: import('./tool-catalog.ts').ToolCatalog
   readonly historySeqs?: readonly number[]
-  readonly stimulusSeqs?: readonly (number | null)[]
   readonly formatRepair?: boolean
   readonly toolProtocolMode?: 'native_multi' | 'batch_single'
   readonly tools?: readonly import('./turn-proposal.ts').ToolSpec[]

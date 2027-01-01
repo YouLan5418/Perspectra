@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -14,6 +15,8 @@ import {
   type ClaimKind,
 } from '../../packages/jev-audit/src/jev-shadow-claims-client.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -42,7 +45,7 @@ it.each([0, 0.999])(
         })
         request.on('end', () => {
           calls += 1
-          const input = JSON.parse(JSON.parse(body).messages.at(-1).content)
+          const input = inputFromWire(JSON.parse(body))
           let output: unknown = { decision: 'abstain' }
           if (input.context.character.characterId === 'character:companion') {
             if (input.continuation)

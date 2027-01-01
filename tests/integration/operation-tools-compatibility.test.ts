@@ -52,7 +52,7 @@ it.each([
       return native ? { text: 'abstain' } : { tool: legacy ? { decision: 'abstain' } : { abstain: true } }
     const groups = inputFor(call).context.affordances as { options?: Option[] }[]
     // Correlate both authorized choices with the real serialized request.
-    expect(call.userText).toContain(JSON.stringify(groups))
+    expect(call.userText).toContain('当前候选\n' + groups.map(group => JSON.stringify(group)).join('\n'))
     gifts = groups.flatMap(group => group.options ?? []).filter(row => row[2] === cup && row[3]?.recipientId)
     const choice = gifts.find(row => row[3]?.recipientId === recipient)?.[0]
     const parameters = { choice, arguments: {} }

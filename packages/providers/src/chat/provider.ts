@@ -343,8 +343,7 @@ function decisionPayload(
   return next
 }
 
-// Model the SDK's JSON body without changing the actual call. Share the message
-// arrays so frozen rendering can still replace the current context in place.
+// Read-only projection of the SDK body, including protocol-specific wrappers.
 function decisionRequestBody(protocol: ProviderProtocol, payload: Record<string, unknown>): Record<string, unknown> {
   if (protocol === 'anthropic') {
     // The SDK turns betas into the anthropic-beta header.
@@ -888,6 +887,39 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
         kind === 'character' || cacheMode === 'opencode-go' ? cacheMode : 'passive',
         cacheKey,
       )
+      const decision = kind === 'character' && !privateCall
+      const tools = multi
+        ? requireNative
+          ? [...(prepared.tools ?? []), abstainTool]
+          : prepared.tools
+        : [
+            {
+              name: toolName,
+              description: prepared.description,
+              schema:
+                (protocol === 'openai' || protocol === 'openai-responses') && kind === 'character' && !privateCall
+                  ? singleToolSchema(prepared.schema, omitOpsLimit)
+                  : prepared.schema,
+            },
+          ]
+      const plan = (() => {
+        if (!frozen || !prepared.historySeqs || !inspection) return
+        if (inspection.asOfWorldSeq === undefined || !rendered)
+          throw new TypeError('Missing structured decision window')
+        return frozen.prepare(
+          messages,
+          rendered,
+          contextIndex,
+          inspection.characterId,
+          inspection.asOfWorldSeq,
+          prepared.historySeqs,
+          tools,
+          decision && protocol === 'openai' && options.cacheMode !== 'passive' ? transcript?.outcome : undefined,
+        )
+      })()
+      let selected: ReturnType<NonNullable<typeof plan>['preflight']> | undefined
+      let measuredWindow: { input: number; output: number } | undefined
+      const reassemble = new Error('Local decision window changed before HTTP')
       const streamOptions: SimpleStreamOptions = {
         ...authentication,
         ...(cacheHeaders ? { headers: { ...authentication.headers, ...cacheHeaders } } : {}),
@@ -929,7 +961,6 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
             kind === 'character' ? cacheMode : 'passive',
             cacheKey,
           )
-          const decision = kind === 'character' && !privateCall
           const wire = decision ? decisionRequestBody(protocol, payload) : payload
           const limits = decision ? decisionLimits(model, wire, maximum) : undefined
           let inputTokens: number | undefined
@@ -944,36 +975,40 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
               throw reason
             }
           }
-          if (frozen && prepared.historySeqs && inspection) {
-            if (inspection.asOfWorldSeq === undefined) throw new TypeError('Missing decision cutoff')
-            if (!rendered) throw new TypeError('Missing structured decision window')
-            const selected = frozen.render(
-              wire,
-              messages,
-              rendered.input,
-              contextIndex,
-              inspection.characterId,
-              inspection.asOfWorldSeq,
-              prepared.historySeqs,
-              prepared.stimulusSeqs,
-              decision && protocol === 'openai' && options.cacheMode !== 'passive' ? transcript?.outcome : undefined,
-              limits?.capacity,
-              limits && selectInput,
-            )
-            segments = selected.segments
+          if (plan) {
+            if (!selected) {
+              selected = plan.preflight(
+                wire,
+                limits?.capacity,
+                limits &&
+                  ((proposed, current) => {
+                    // Only Core's choice between two sizes needs an early observation. When
+                    // the soft limit already chose the compact window, wait for its SDK limits.
+                    if (!current) return proposed
+                    const input = selectInput(proposed, current)
+                    measuredWindow = { input, output: limits.output }
+                    return input
+                  }),
+              )
+              if (selected.reassemble) throw reassemble
+            } else selected.assertGranted()
+            const actual = selected.reassemble
+              ? estimateRequestTokens(JSON.stringify(wire))
+              : selected.segments.requestTokens
+            if (measuredWindow && (measuredWindow.input !== actual || measuredWindow.output !== limits?.output))
+              throw new TypeError('Reassembled decision size changed')
+            inputTokens = limits && !measuredWindow ? selectInput(actual) : actual
+            segments = { ...selected.segments, requestTokens: inputTokens }
             rendered = selected.rendered
-          }
-          // Frozen windows may already have run preflight to select their
-          // final input. All other requests take the same check exactly once.
-          if (limits && inputTokens === undefined)
-            selectInput(segments?.requestTokens ?? estimateRequestTokens(JSON.stringify(wire)))
+          } else if (limits) selectInput(estimateRequestTokens(JSON.stringify(wire)))
+          const logical = selected?.messages ?? messages
           if (inspection && rendered) inspection.rendered = rendered
           // The wire history contains opaque signatures and private reasoning. Inspect only the logical request.
           if (!privateCall)
             inspectionId = options.inspector?.begin(
-              transcript ? { model: modelId, messages, tools: wire.tools ?? prepared.tools } : wire,
+              transcript ? { model: modelId, messages: logical, tools: wire.tools ?? prepared.tools } : wire,
               segments && inspection ? { ...inspection, segments } : inspection,
-              messages,
+              logical,
               modelId,
               inputTokens,
             )
@@ -981,41 +1016,40 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
           return payload
         },
       }
-      const message = (assembled = await APIS[protocol]()
-        .streamSimple(
-          model,
-          context(
-            messages,
-            protocol,
-            modelId,
-            multi
-              ? requireNative
-                ? [...(prepared.tools ?? []), abstainTool]
-                : prepared.tools
-              : [
-                  {
-                    name: toolName,
-                    description: prepared.description,
-                    schema:
-                      (protocol === 'openai' || protocol === 'openai-responses') && kind === 'character' && !privateCall
-                        ? singleToolSchema(prepared.schema, omitOpsLimit)
-                        : prepared.schema,
-                  },
-                ],
-            transcript?.history,
-            contextIndex,
-            prepared.formatRepair,
-            windowFirst ? prepared.toolProtocolMode : undefined,
-          ),
-          streamOptions,
+      const stream = async () => {
+        const window = selected?.transport ?? plan?.initial
+        const input = context(
+          window?.messages ?? messages,
+          protocol,
+          modelId,
+          tools,
+          transcript?.historyFor(window?.messages[contextIndex]),
+          contextIndex,
+          prepared.formatRepair,
+          windowFirst ? prepared.toolProtocolMode : undefined,
         )
-        .result())
+        if (window?.tail) input.messages = [...input.messages, ...window.tail]
+        // A smaller prompt may cause pi-ai to increase maxTokens. Keep the reservation
+        // Core has already observed if it chose the alternate window.
+        const options = measuredWindow ? { ...streamOptions, maxTokens: measuredWindow.output } : streamOptions
+        return APIS[protocol]().streamSimple(model, input, options).result()
+      }
+      // pi-ai stops before fetch when onPayload rejects. Some adapters return an
+      // error message instead of rejecting, so gate the sole local rebuild on our selection.
+      let message = await stream().catch(error => {
+        if (error !== reassemble) throw error
+        return undefined
+      })
+      if (selected?.reassemble) message = await stream()
+      if (!message) throw reassemble
+      assembled = message
       if (exchange.stopped) throw exchange.stopped.reason
       // Preserve the caller's cancellation identity across the streaming adapter.
       // A provider timeout or an independent failure still uses the transport error.
       if (message.stopReason === 'aborted') signal?.throwIfAborted()
       checkCompletion(message, exchange)
       const payload = payloadOf(message, toolName, prepared, requireNative)
+      selected?.commit(segments?.requestTokens)
       transcript?.append(message)
       const usage = sdkUsage(message, exchange)
       options.inspector?.finish(

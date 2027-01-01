@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { evaluateHabit, moveFootprint, reflectionPolicy } from '@perspectra/providers/mind'
 import { createCausalLod } from '@perspectra/core'
@@ -23,6 +24,8 @@ import {
 import { advanceLogicalTime, type ClockInput } from '../../packages/core/src/application/world-round-execution.ts'
 import { fakeModels, startFakeProvider } from '../support/fake-provider.ts'
 
+const inputFromWire = useModelInput()
+
 const reservation = (key: string, dueAt: number) => ({ key, dueAt, characterId: 'character:companion' })
 
 async function fixture(reflect?: (seq: number) => Promise<unknown>) {
@@ -44,7 +47,7 @@ async function fixture(reflect?: (seq: number) => Promise<unknown>) {
     )
   }
   const provider = await startFakeProvider('openai', async call => {
-    const { evidence, context } = JSON.parse(call.userText)
+    const { evidence, context } = inputFromWire(call.body)
     const habit = context?.mindPolicies?.activeHabits[0]
     if (habit) return { tool: { decision: 'retire_habit', habitId: habit.habitId, expectedVersion: habit.version } }
     if (!evidence) return { tool: { decision: 'abstain' } }
@@ -372,13 +375,13 @@ it('delivers L3 habits to the next owner L2 only and records a silent veto befor
   const next = await host.submit('今天还去吗？')
   const activations = calls.slice(before)
   const owner = activations.filter(
-    call => JSON.parse(call.userText).context?.character.characterId === 'character:companion',
+    call => inputFromWire(call.body).context?.character.characterId === 'character:companion',
   )
-  expect(JSON.parse(owner[0]!.userText).context.mindPolicies.activeHabits).toEqual([
+  expect(inputFromWire(owner[0]!.body).context.mindPolicies.activeHabits).toEqual([
     { habitId: 'private-check', version: 1, summary: 'PRIVATE_HABIT' },
   ])
   const others = activations.filter(
-    call => JSON.parse(call.userText).context?.character.characterId === 'character:friend',
+    call => inputFromWire(call.body).context?.character.characterId === 'character:friend',
   )
   expect(others.length).toBeGreaterThan(0)
   expect(JSON.stringify(others)).not.toMatch(/PRIVATE_|private-check|mindPolicies/)
@@ -386,8 +389,8 @@ it('delivers L3 habits to the next owner L2 only and records a silent veto befor
   expect(JSON.stringify([generated, next])).not.toMatch(/PRIVATE_|private-check|mindPolicies/)
   expect(await policies()).toMatchObject([{ op: 'upsert_habit' }, { op: 'retire_habit', habitId: 'private-check' }])
   await host.submit('明天再去。')
-  const reflection = calls.filter(call => JSON.parse(call.userText).evidence).at(-1)!
-  expect(JSON.parse(reflection.userText)).toMatchObject({ activeHabits: [], retiredHabitIds: ['private-check'] })
+  const reflection = calls.filter(call => inputFromWire(call.body).evidence).at(-1)!
+  expect(inputFromWire(reflection.body)).toMatchObject({ activeHabits: [], retiredHabitIds: ['private-check'] })
   expect(reflection.userText).not.toContain('PRIVATE_HABIT')
   expect(await policies()).toHaveLength(2)
 })

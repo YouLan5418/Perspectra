@@ -164,7 +164,7 @@ it('preserves the latest request per character when other characters evict globa
     status: 'ok',
     asOfWorldSeq: 3,
     contextParts: expect.arrayContaining([
-      { name: 'memories', content: '["MEMORY_A"]', estimatedTokens: expect.any(Number) },
+      { name: 'memories', content: 'MEMORY_A', estimatedTokens: expect.any(Number) },
     ]),
   })
   inspector.latest('a')!.messages[0]!.content = 'changed'

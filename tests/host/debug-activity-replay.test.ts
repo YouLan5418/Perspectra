@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { isJsonObject, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { isJsonObject } from '@perspectra/sdk/contracts'
 import { expect, it, onTestFinished } from 'vitest'
 import type { CaseV1, RunTrace } from '@perspectra/sdk/debug'
 import { entry, example, workspace } from '../support/debug-entry.ts'
@@ -252,49 +252,76 @@ it('compares the activity in a live decision and its initiating stimulus without
         m =>
           isJsonObject(m) &&
           m.role === 'user' &&
-          typeof m.content === 'string' &&
-          m.content.includes(index === 0 ? '"toolProtocolMode"' : '"continuation":true'),
+          isJsonObject(m.rendered) &&
+          Array.isArray(m.rendered.sections) &&
+          m.rendered.sections.length,
       )
-      if (!isJsonObject(row) || typeof row.content !== 'string') throw Error('Missing decision request')
-      const value = JSON.parse(row.content)
-      const ctx = value.context
-      const receipt = ctx.stimulus.find(
-        (item: WorldJsonObject) => isJsonObject(item.content) && item.content.resultMetadata,
+      if (!isJsonObject(row) || typeof row.content !== 'string' || !isJsonObject(row.rendered))
+        throw Error('Missing decision request')
+      const body = row.content
+      type Range = { name: string; start: number; end: number }
+      const sections = row.rendered.sections as Range[]
+      const marks = row.rendered.marks as { kind: string; start: number; end: number; id: string }[]
+      const read = (name: string) => {
+        const { start, end } = sections.find(s => s.name === name)!
+        return body.slice(start, end)
+      }
+      const change = (range: Pick<Range, 'start' | 'end'>, value: string) => {
+        row.content = body.slice(0, range.start) + value + body.slice(range.end)
+      }
+      for (const mark of marks) expect(body.slice(mark.start, mark.end)).toBe(JSON.stringify(mark.id))
+      const stimulus = sections.find(s => s.name === 'stimulus')
+      const receipt = marks.find(
+        m => m.kind === 'activity' && stimulus && m.start >= stimulus.start && m.end <= stimulus.end,
       )
-      return { row, value, activity: ctx.activity, receipt: receipt.content.resultMetadata.activity }
+      const activity = JSON.parse(read('activity'))
+      const result = index ? JSON.parse(read('result')) : undefined
+      return {
+        activity,
+        receipt,
+        result,
+        replace(name: string, value: string) {
+          change(sections.find(s => s.name === name)!, value)
+        },
+        replaceReceipt(value: string) {
+          change(receipt!, JSON.stringify(value))
+        },
+        read,
+      }
     }
     const a = envelope(actual),
       b = envelope(right.trace!)
     expect(a.activity.id).toMatch(/^activity:/u)
     expect(b.activity.id).not.toBe(a.activity.id)
-    expect(a.receipt.id).toBe(a.activity.id)
-    expect(b.receipt.id).toBe(b.activity.id)
+    expect(a.receipt!.id).toBe(a.activity.id)
+    expect(b.receipt!.id).toBe(b.activity.id)
     expect(right.report.status, JSON.stringify(right.report.diagnostics).slice(0, 670)).toBe('passed')
     expect(right.trace!.normalizedDigest).toBe(digest)
     const normalized = projectTrace(actual)
     for (const path of ['current', 'stimulus', 'narrative', 'revision']) {
       const modified = structuredClone(actual)
-      const { row, value, activity: live, receipt } = envelope(modified)
+      const { activity: live, replace, replaceReceipt } = envelope(modified)
       if (path === 'current') live.id = b.activity.id
-      if (path === 'stimulus') receipt.id = b.activity.id
+      if (path === 'stimulus') replaceReceipt(b.activity.id)
       if (path === 'narrative') live.game.public.statusText = live.id
       if (path === 'revision') live.revision++
-      row.content = JSON.stringify(value)
+      if (path !== 'stimulus') replace('activity', JSON.stringify(live))
       expect(projectTrace(modified), path).not.toEqual(normalized)
     }
     const follow = envelope(actual, 1)
-    const binding = follow.value.result.action.parameters.bindingId
+    const binding = follow.result.action.parameters.bindingId
     expect(binding).toMatch(/^operation:/u)
-    expect(binding).not.toBe(envelope(right.trace!, 1).value.result.action.parameters.bindingId)
+    expect(binding).not.toBe(envelope(right.trace!, 1).result.action.parameters.bindingId)
     for (const path of ['binding', 'definition', 'actor', 'arguments']) {
       const modified = structuredClone(actual)
-      const { row, value } = envelope(modified, 1)
-      const params = value.result.action.parameters
+      const { result, replace, read } = envelope(modified, 1)
+      const params = result.action.parameters
       if (path === 'binding') params.bindingId = 'operation:abcdefabcdefabcdefabcdef'
       if (path === 'definition') params.definitionRef.version++
-      if (path === 'actor') value.context.character.characterId = 'character:player'
+      if (path === 'actor')
+        replace('character', read('character').replace(/^characterId = .+$/mu, 'characterId = character:player'))
       if (path === 'arguments') params.arguments.code = binding
-      row.content = JSON.stringify(value)
+      if (path !== 'actor') replace('result', JSON.stringify(result))
       expect(projectTrace(modified), path).not.toEqual(normalized)
     }
     expect(envelope(actual).activity.id).toBe(a.activity.id)

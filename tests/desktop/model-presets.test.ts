@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -10,6 +11,8 @@ import { LauncherCore } from '../../apps/launcher/backend/core.ts'
 import { rolePreset } from '../../packages/providers/src/chat/preset.ts'
 import { createChatProvider } from '../../packages/providers/src/chat/provider.ts'
 import { fakeModels, startFakeProvider, streamingFetch } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 const roots: string[] = []
 afterEach(async () => {
   vi.unstubAllGlobals()
@@ -211,7 +214,7 @@ it('routes each real Core character call to its selected preset without cross-ch
     'fetch',
     streamingFetch(async (_url: unknown, init?: RequestInit) => {
       const wire = JSON.parse(String(init!.body)) as Record<string, unknown>
-      const input = JSON.parse((wire.messages as { content: string }[]).at(-1)!.content) as {
+      const input = inputFromWire(wire) as {
         context: { character: { characterId: string } }
       }
       calls.push({ actor: input.context.character.characterId, wire })
@@ -267,7 +270,7 @@ it("routes each character's decision call to its own model and endpoint", async 
       }
       const headers = new Headers(init!.headers),
         anthropic = String(url).includes('/v1/messages')
-      const input = JSON.parse(String(wire.messages.at(-1)!.content)) as {
+      const input = inputFromWire(wire) as {
         context: { character: { characterId: string } }
       }
       calls.push({

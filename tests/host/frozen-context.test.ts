@@ -28,9 +28,9 @@ const inputFor = useDecisionInputs()
 const context = (call: FakeProviderCall) =>
   inputFor(call).context as {
     character: { characterId: string }
-    mindPolicies: { activeSentinels: unknown[] }
+    mindPolicies: { activeSentinels: unknown[]; activeHabits: unknown[] }
     criticalHistory: string[]
-    deltas: unknown[]
+    history: unknown[]
     cognition: unknown
   }
 const owner = (call: FakeProviderCall) => context(call).character.characterId === actorId
@@ -87,7 +87,7 @@ it('appends independent native NPC wakes by default, using only committed, still
   await write(observation('first', 'PRIVATE_FIRST'))
   const first = await wake()
   expect(JSON.stringify(first)).toContain('PRIVATE_FIRST')
-  expect(JSON.parse(first.find(m => m.role === 'user')!.content).context.deltas).toEqual([])
+  expect(first.find(m => m.role === 'user')!.content).toMatch(/^【角色档案】.*【经历原文】.*PRIVATE_FIRST/s)
   const tools = provider.calls[0]!.body.tools as { function: { name: string; parameters: { required: string[] } } }[]
   expect(tools.find(tool => tool.function.name === 'move')?.function.parameters.required).toEqual(['locationId'])
   await write(observation('second', 'PRIVATE_SECOND'))
@@ -111,7 +111,7 @@ it('appends independent native NPC wakes by default, using only committed, still
   await wake(friend)
   const passive = await wake(friend)
   expect(JSON.stringify(passive)).not.toMatch(/PRIVATE_|"tool_calls"/)
-  expect(JSON.parse(passive.find(m => m.role === 'user')!.content).context.deltas).toBeUndefined()
+  expect(passive.find(m => m.role === 'user')!.content).toMatch(/^【角色档案】/)
 })
 
 async function budgetFixture(triggerTokens = 8500) {
@@ -166,7 +166,7 @@ it('rebases replay-only pressure on the actual Core budget and resumes on the ne
   expect(builds()).toBe(0)
 })
 
-it('rebuilds accumulated goal snapshots before archiving a small number of real experiences', async () => {
+it('replaces superseded goals on every wake without archiving or displacing real experiences', async () => {
   const { wake, dataDirectory, host, builds } = await budgetFixture(13500)
   const path = join(dataDirectory, 'world.sqlite')
   const store = new WorldStore(path)
@@ -191,17 +191,19 @@ it('rebuilds accumulated goal snapshots before archiving a small number of real 
   let step = 1
   await write(goal(step))
   let current = await wake()
-  expect(context(current.last).deltas).toContainEqual(expect.objectContaining({ op: 'replaceState' }))
-  while (step < 20 && current.segments.rotation === 'append') {
+  for (;;) {
+    expect(current.segments).toMatchObject({
+      rotation: 'append',
+      epoch: first.segments.epoch,
+      baselineSeq: first.segments.baselineSeq,
+    })
+    expect(current.segments.wireAppended).toBeUndefined()
+    expect(current.actual.match(/PROGRESS_\d+_/g)).toEqual(['PROGRESS_' + step + '_'])
+    for (const note of notes) expect(current.actual).toContain(note)
+    if (step === 20) break
     await write(goal(++step))
     current = await wake()
   }
-  expect(current.segments).toMatchObject({ rotation: 'budget', epoch: first.segments.epoch + 1, deltaCount: 0 })
-  expect(current.segments.baselineSeq).toBe(current.segments.throughSeq)
-  expect(current.segments.wireAppended).toBeUndefined()
-  expect(current.actual.match(/PROGRESS_\d+_/g)).toEqual([`PROGRESS_${step}_`])
-  for (const note of notes) expect(current.actual).toContain(note)
-  expect(context(current.last)).toMatchObject({ priorDeltas: [], deltas: [] })
   expect(current.messages).toHaveLength(first.messages.length)
   const next = await wake()
   expect(next.segments.wireAppended).toBe(true)
@@ -211,8 +213,8 @@ it('rebuilds accumulated goal snapshots before archiving a small number of real 
 
 function prefix(call: FakeProviderCall) {
   const text = call.userText
-  const deltas = JSON.stringify(context(call).deltas)
-  const end = text.indexOf('"deltas":') + '"deltas":'.length + deltas.length - 1
+  const end = text.indexOf('\n【本次资料】')
+  expect(end).toBeGreaterThan(text.indexOf('【经历原文】'))
   const raw = bodies.get(call)!
   const escaped = JSON.stringify(text.slice(0, end)).slice(1, -1)
   const start = raw.indexOf(escaped)
@@ -345,7 +347,8 @@ it('preserves authored interests and retirements without exposing scanner rules 
   )
   await retireSentinel(input, actorId, authored!.sentinelId, 1)
   const retired = await send()
-  expect(context(retired).deltas).toContainEqual({ op: 'retire_sentinel', sentinelId: authored!.sentinelId })
+  expect(context(retired).mindPolicies.activeSentinels).toEqual([])
+  expect(JSON.stringify(retired.body)).not.toContain('PRIVATE_AUTHORED')
   expect(JSON.stringify(retired.body)).not.toMatch(/PRIVATE_SENTINEL|sentinel:PRIVATE_B/)
 })
 
@@ -355,7 +358,7 @@ it('freezes the wire prefix, appends policy edits and retirements and isolates c
   const { habit, sentinel } = await seed()
   const second = await send('下雨了。')
   samePrefix(first, second)
-  expect(context(second).deltas).toContainEqual(expect.objectContaining({ op: 'upsert_habit', version: 1 }))
+  expect(context(second).mindPolicies.activeHabits).toContainEqual(expect.objectContaining({ habitId, version: 1 }))
   // Learned rules are still persisted and evaluated. They are not part of the model's policy window.
   const policyEvents = () =>
     input.store
@@ -396,7 +399,9 @@ it('freezes the wire prefix, appends policy edits and retirements and isolates c
   expect(pair[0]!.body.tools).toEqual(repaired.body.tools)
   expect(JSON.stringify(repaired.body)).toContain('habitId 请填写')
   samePrefix(second, pair[0]!)
-  expect(context(repaired).deltas).toContainEqual(expect.objectContaining({ op: 'upsert_habit', version: 2 }))
+  expect(context(repaired).mindPolicies.activeHabits).toEqual([
+    expect.objectContaining({ habitId, version: 2, summary: 'PRIVATE_REVISION' }),
+  ])
   expect(policyEvents()).toContainEqual(
     expect.objectContaining({ op: 'retire_sentinel', sentinelId, expectedVersion: 2 }),
   )
@@ -425,7 +430,9 @@ it('freezes the wire prefix, appends policy edits and retirements and isolates c
   expect(host.creatorInspection().character).toBeUndefined()
   const next = await send('再聊聊。')
   samePrefix(pair[0]!, next)
-  expect(context(next).deltas).toContainEqual({ op: 'retire_habit', habitId })
+  expect(context(next).mindPolicies.activeHabits).toEqual([])
+  expect(policyEvents()).toContainEqual(expect.objectContaining({ op: 'retire_habit', habitId }))
+  expect(JSON.stringify(next.body)).not.toContain('PRIVATE_REVISION')
 })
 
 it.each(['remove', 'replace'])('rebuilds S1/S2/S3 on %s and never resurrects withdrawn evidence', async how => {
@@ -459,8 +466,8 @@ it.each(['remove', 'replace'])('rebuilds S1/S2/S3 on %s and never resurrects wit
   await write(observation('delta', 'PRIVATE_DELTA'))
   await remember('PRIVATE_REVISED')
   const second = await send()
-  expect(JSON.stringify(context(second).deltas)).toContain('PRIVATE_DELTA')
-  expect(JSON.stringify(context(second).deltas)).toContain('PRIVATE_REVISED')
+  expect(JSON.stringify(context(second).history)).toContain('PRIVATE_DELTA')
+  expect(JSON.stringify(context(second).cognition)).toContain('PRIVATE_REVISED')
   await write(
     ...['basis', 'delta'].map(
       (id): WorldEventDraft =>
@@ -487,7 +494,7 @@ it('keeps the entire authorized burst and drops a superseded policy withdrawn be
   await send()
   await write(...Array.from({ length: 8 }, (_, i) => observation('burst:' + i, 'BATCH_' + i)))
   const burst = await send()
-  expect(JSON.stringify(context(burst).deltas).match(/BATCH_/g)).toHaveLength(8)
+  expect(JSON.stringify(context(burst).history).match(/BATCH_/g)).toHaveLength(8)
   await write(observation('revision', 'PRIVATE_NEW'))
   const source = observationSource(input.store.readEvents(input.address).at(-2)!)
   await upsertHabit(input, { ...habit, version: 2, sourceRefs: [source] })
@@ -515,5 +522,5 @@ it('bounds forty long notices and rotates on complete wire size before appending
   expect(estimateRequestTokens(JSON.stringify(rotated.body))).toBeLessThanOrEqual(limit)
   const after = await send('天晴了。')
   samePrefix(rotated, after)
-  expect(context(after).deltas.length).toBeGreaterThan(0)
+  expect(context(after).history.length).toBeGreaterThan(context(rotated).history.length)
 })

@@ -251,7 +251,14 @@ it.each([
     if (shouldWake) {
       const context = f.calls.at(-1)!.context
       expect(JSON.stringify(context.history)).toContain(marker)
-      expect(context.stimulus).toEqual([{ observation: expect.stringMatching(/^context\.history\[\d+\]$/) }])
+      expect(context.stimulus).toEqual([
+        {
+          content: {
+            eventNotice: expect.stringContaining(marker),
+            externalObservationType: 'perspectra.action-receipt@1',
+          },
+        },
+      ])
     }
     await expect(f.submit(queued, 'not-executed', marker, senderWake)).resolves.toEqual({
       admission: 'duplicate',

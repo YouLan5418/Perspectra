@@ -112,11 +112,9 @@ it.each([clue, '封条写着 "三号筐"。\n暗号为甲\\乙。'])(
                   [])
                 : [],
             )
-            expect(
-              blocks.some(
-                block => block.includes(item.documentId) && block.includes(JSON.stringify(line).slice(1, -1)),
-              ),
-            ).toBe(step.stepId === 'second' && at.actorId === reader)
+            const granted = step.stepId === 'second' && at.actorId === reader
+            expect(blocks.some(block => block.includes(item.documentId) && block.includes('\n' + line))).toBe(granted)
+            expect(requests.some(message => message.content.includes(line))).toBe(granted)
           }
         }
         const peer = await send('observe', { handle: current.handle, perspective: bystander, after: 0, limit: 500 })

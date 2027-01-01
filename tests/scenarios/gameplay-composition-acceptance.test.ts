@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { Context } from '@deepseek-ai/cordis'
 import { randomUUID } from 'node:crypto'
@@ -16,6 +17,8 @@ import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { assembleRoleplay, type HostSeams, type WorldComposition } from '../../apps/host/src/official-bundle.ts'
 import { restoreStoryNode } from '../../apps/host/src/story-nodes.ts'
 import { fakeModels, startFakeProvider } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 
 // M7: different games differ only in the mechanisms they select and the pack scripts they bring. No test here reaches
 // a private host class: everything goes through composition, the host's player operations and committed events.
@@ -51,7 +54,7 @@ async function play(
 ) {
   const requests: WorldJsonObject[] = []
   const server = await startFakeProvider('openai', call => {
-    const input = JSON.parse(call.userText) as WorldJsonObject
+    const input = inputFromWire(call.body) as WorldJsonObject
     requests.push(input)
     return { tool: decide(input) }
   })

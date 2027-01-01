@@ -153,7 +153,7 @@ it('keeps distinct contracts and all choices while sharing only identical rules'
     request = { continuation: false, context: context() }
   const original = structuredClone(request)
   const call = prepareToolCall(request, menu)
-  const body = JSON.parse(call.messages[1]!.content).context
+  const body = call.rendered!.input.context as Record<string, any>
   expect(request).toEqual(original)
   expect(body.actionExplanations).toBeUndefined()
   expect(body.actionRules).toHaveLength(3)
@@ -228,6 +228,6 @@ it.each(['batch_single', 'native_multi'] as const)(
     )
     expect(disabled.catalog?.bindings).toEqual({})
     expect(disabled.tools).toEqual(call.tools)
-    expect(JSON.parse(disabled.messages[1]!.content).context.affordances).toEqual([{ actionType: 'speak' }])
+    expect(disabled.rendered!.input.context.affordances).toEqual([{ actionType: 'speak' }])
   },
 )

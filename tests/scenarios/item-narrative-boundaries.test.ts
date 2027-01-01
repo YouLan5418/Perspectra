@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { characterVisibleItems } from '../../packages/core/src/application/character-visible-items.ts'
-import { characterRequestText } from '../../packages/providers/src/chat/character-context-text.ts'
+import { characterRequest } from '../../packages/providers/src/chat/character-context-text.ts'
 import { frozenInteractionWorld } from '../fixtures/frozen-interaction-world.ts'
 
 const f = frozenInteractionWorld(),
@@ -34,7 +34,7 @@ const render = (events: Parameters<typeof characterVisibleItems>[1], extra: Worl
     continuation: false,
   }
   const before = JSON.stringify(request),
-    rendered = JSON.parse(characterRequestText(request))
+    rendered = characterRequest(request) as { context: Record<string, any> }
   expect(JSON.stringify(request)).toBe(before)
   expect(JSON.stringify(items)).not.toContain('narrativeBoundary')
   return rendered

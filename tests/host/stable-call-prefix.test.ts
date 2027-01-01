@@ -59,34 +59,35 @@ it('offers the same gateway tool whoever is present, wherever she can go and whe
 })
 
 it('puts her goals and feelings after the history, since they can change while the history only grows', () => {
-  const text = characterTurnCall({
+  const call = characterTurnCall({
     context: context({ cognition: { goals: [{ value: '切蛋糕' }] }, goals: [] }),
     continuation: false,
-  }).messages.at(-1)!.content
-  const keys = Object.keys(JSON.parse(text).context)
+  })
+  const keys = call.rendered!.sections.map(s => s.name)
   expect(keys.indexOf('cognition')).toBeGreaterThan(keys.indexOf('history'))
   expect(keys.indexOf('goals')).toBeGreaterThan(keys.indexOf('history'))
 })
 
 it('tells a step that can no longer perform so at the end, since the tool still offers perform', () => {
   const last = characterTurnCall({ context: context(), continuation: true, canPerform: false }).messages.at(-1)!.content
-  expect(JSON.parse(last).turnInstructions).toContain('本步不能 perform')
+  expect(last.split('本步许可').at(-1)).toContain('本步不能移动或执行交互')
 })
 
 it('still states every step-specific rule, at the end of the request after the authorized context', () => {
   const rules: [object, string][] = [
-    [variants[0]!, '本次首次 publish 后'],
-    [variants[1]!, '你刚才已经正式发表了表达'],
-    [variants[2]!, 'recentExecutionEvidence 是本次已经交付的授权执行证据'],
-    [variants[3]!, '当前 activity 是临时玩法'],
-    [variants[4]!, '本次 perform 可以附可选 before'],
-    [{ context: context(), continuation: false }, 'publish 会结束本次处理机会'],
+    [variants[0]!, '首次表达后'],
+    [variants[1]!, '刚才的表达已经发表'],
+    [variants[2]!, '执行证据只说明实际结果及其范围'],
+    [variants[3]!, '临时玩法以当前表达许可'],
+    [variants[4]!, '行动前的表达可以放在 before'],
+    [{ context: context(), continuation: false }, '单独表达后本次机会结束'],
   ]
   for (const [request, rule] of rules) {
     const call = characterTurnCall(request as Parameters<typeof characterTurnCall>[0])
     const last = call.messages.at(-1)!.content
-    expect(JSON.parse(last).context).toBeDefined()
+    expect(last).toContain('屋主走进厨房')
+    expect(last).toContain('【当前处境】')
     expect(last.indexOf(rule)).toBeGreaterThan(last.indexOf('屋主走进厨房'))
-    expect(Object.keys(JSON.parse(last)).at(-1)).toBe('turnInstructions')
+    expect(call.rendered!.sections.at(-1)?.name).toBe('turnInstructions')
   }
 })

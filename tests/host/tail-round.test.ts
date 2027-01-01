@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { coreAdapter } from '../support/core-adapter.ts'
 import { createRuntimeWithCore } from '../support/core-memory-options.ts'
@@ -39,6 +40,8 @@ import { Context } from '@deepseek-ai/cordis'
 import { PlayerFeed, type PlayerFeedEvent, type PlayerFeedLine } from '../../apps/host/src/host-plugins.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
 
+const inputFromWire = useModelInput()
+
 const roots: string[] = [],
   servers: Server[] = [],
   runtimes: WorldHostRuntime[] = []
@@ -78,6 +81,7 @@ async function fixture(core = false, build?: CoreRunner, playerFeed?: PlayerFeed
   let decide: (input: WorldJsonObject) => unknown | Promise<unknown> = () => ({ decision: 'abstain' })
   const requests: WorldJsonObject[] = [],
     memoryRequests: WorldJsonObject[] = []
+  let childReply: WorldJsonObject | undefined
   const server = createChatServer((request, response) => {
     let body = ''
     request.setEncoding('utf8').on('data', chunk => {
@@ -85,11 +89,13 @@ async function fixture(core = false, build?: CoreRunner, playerFeed?: PlayerFeed
     })
     request.on('end', () => {
       void (async () => {
-        const wire = JSON.parse(body),
-          input = JSON.parse(wire.messages.at(-1).content) as WorldJsonObject
-        requests.push(input)
         try {
-          const output = await decide(input)
+          let output: unknown = childReply
+          if (!childReply) {
+            const input = inputFromWire(JSON.parse(body)) as WorldJsonObject
+            requests.push(input)
+            output = await decide(input)
+          }
           response.writeHead(200, { 'content-type': 'application/json' })
           response.end(
             JSON.stringify(
@@ -143,6 +149,9 @@ async function fixture(core = false, build?: CoreRunner, playerFeed?: PlayerFeed
     events,
     requests,
     memoryRequests,
+    setChildReply: (value: WorldJsonObject) => {
+      childReply = value
+    },
     setDecision: (fn: typeof decide) => {
       decide = fn
     },
@@ -936,6 +945,8 @@ for (const phase of [
         ? (await f.runtime.state()).tailRound!.candidateIds![0]
         : undefined
       await f.runtime.close()
+      // The worker runs out of process. Its scripted reply is fixed and needs no request projection.
+      f.setChildReply({ decision: 'publish', segments: [{ type: 'speech', text: '新结果青松七号。' }] })
       const child = spawn(
         process.execPath,
         [

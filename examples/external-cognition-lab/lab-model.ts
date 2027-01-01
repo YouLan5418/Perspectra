@@ -105,6 +105,25 @@ export class LiveBudget {
   }
 }
 
+// This loopback endpoint sees only the actual wire text. Retain everything outside the
+// recall section for the bystander and short-term leak checks, including unfamiliar fields.
+function sampleWindow(body: string): WorldJsonObject {
+  const memory = /\n回忆\n([\s\S]*?)(?=\n(?:习惯与关注|当前位置|已确认状态|物品|现场|当前候选)\n|$)/u.exec(body)
+  const other = memory ? body.slice(0,memory.index)+body.slice(memory.index+memory[0].length) : body
+  const choices = /\n当前候选\n((?:\{[^\n]+\}\n?)+)/u.exec(body)?.[1]
+  return {
+    context:{
+      character:{characterId:/^characterId = (.+)$/mu.exec(body)?.[1]??''},
+      stimulus:body.split('\n本次刺激\n').at(1)??'',
+      history:other,
+      memories:memory?.[1]??'',
+      affordances:choices?.trim().split('\n').map(line=>JSON.parse(line))??[],
+    },
+    continuation:body.includes('\n继续处理\n是'),
+    canPerform:body.includes('\n可申请行动\n是'),
+  }
+}
+
 interface ModelFixture {
   decision?: (input: WorldJsonObject) => WorldJsonObject
   reflection?: (input: WorldJsonObject) => WorldJsonObject
@@ -129,14 +148,9 @@ export async function startLabModel(fixture: ModelFixture) {
           const messages = rows(wire.messages)
           const system = text(messages.find(m => m.role === 'system')?.content)
           const user = messages.findLast(m => m.role === 'user')?.content
-          const decoded = JSON.parse(
-            Array.isArray(user)
-              ? rows(user)
-                  .map(part => text(part.text))
-                  .join('')
-              : text(user),
-          )
-          const input = system.startsWith('Split authorized evidence') ? {} : object(decoded)
+          const body=Array.isArray(user) ? rows(user).map(part=>text(part.text)).join('') : text(user)
+          const input = system.startsWith('Split authorized evidence') ? {} :
+            body.startsWith('【角色档案】') ? sampleWindow(body) : object(JSON.parse(body))
           let answer: WorldJsonObject
           if (system.startsWith('Split authorized evidence')) {
             utilityCalls++

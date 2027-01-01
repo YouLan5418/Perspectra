@@ -69,7 +69,8 @@ it('uses the same publication limit in native/local schemas, instructions and ag
   }
   for (const call of [characterTurnCall(request), prepareToolCall(request)]) {
     expect(JSON.stringify(call.schema)).toContain('"maxLength":3000')
-    expect(call.messages[0]!.content).toContain('最多 3000 字符')
+    expect(call.messages[0]!.content).not.toContain('3000')
+    expect(call.messages[1]!.content.split('【当前处境】')[1]).toContain('表达字数上限\n3000')
   }
   const segments = [
     { type: 'speech', text: 'a'.repeat(1500) },

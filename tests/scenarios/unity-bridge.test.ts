@@ -220,7 +220,12 @@ it.skipIf(!playerExecutable)(
       await first.wait()
       expect(calls.slice(beforeReceipt).map(call => call.actor)).toEqual([ally])
       expect(calls.at(-1)?.context.stimulus).toEqual([
-        { observation: expect.stringMatching(/^context\.history\[\d+\]$/) },
+        {
+          content: {
+            eventNotice: expect.stringContaining(pulseText),
+            externalObservationType: 'perspectra.action-receipt@1',
+          },
+        },
       ])
       expect(sources(first.runtime, ally).filter(text => text.includes(pulseText))).toHaveLength(1)
       expect(sources(first.runtime, player).join('\n')).not.toContain(pulseText)
@@ -240,7 +245,7 @@ it.skipIf(!playerExecutable)(
       await first.wait()
       expect(calls.slice(beforeObservation).map(call => call.actor)).toEqual([ally])
       expect(calls.at(-1)?.context.stimulus).toEqual([
-        { observation: expect.stringMatching(/^context\.history\[\d+\]$/) },
+        { content: { eventNotice: signalText + ' [unity-wake]', externalObservationType: expect.any(String) } },
       ])
       expect(JSON.stringify(calls.at(-1)?.context.history)).toContain(signalText + ' [unity-wake]')
       expect(sources(first.runtime, ally).filter(text => text.includes(signalText))).toHaveLength(2)

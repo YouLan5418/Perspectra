@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { type Server } from 'node:http'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -9,6 +10,8 @@ import { WorldHostRuntime, providerFailureNotice } from '../../apps/host/src/run
 import { WorldStore } from '@perspectra/core/store'
 import { currentEntityState } from '@perspectra/core/kernel'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 
 describe('provider failure notice', () => {
   it('names the likely cause from the status class without quoting the endpoint', () => {
@@ -126,7 +129,7 @@ describe('the web playtest on a frozen world', () => {
       })
       request.on('end', () => {
         void (async () => {
-          const input = JSON.parse(JSON.parse(body).messages.at(-1).content)
+          const input = inputFromWire(JSON.parse(body))
           const actor = input.context.character.characterId as string
           if (!movingId) {
             movingId = actor
@@ -260,7 +263,7 @@ describe('the web playtest on a frozen world', () => {
         body += String(chunk)
       })
       request.on('end', () => {
-        inputs.push(JSON.parse(JSON.parse(body).messages.at(-1).content))
+        inputs.push(inputFromWire(JSON.parse(body)))
         response.writeHead(200, { 'content-type': 'application/json' })
         response.end(JSON.stringify({ message: { content: JSON.stringify({ decision: 'abstain' }) } }))
       })
@@ -370,7 +373,7 @@ describe('the web playtest on a frozen world', () => {
       })
       request.on('end', () => {
         const wire = JSON.parse(body)
-        const input = JSON.parse(wire.messages.at(-1).content)
+        const input = inputFromWire(wire)
         let answer: unknown = { decision: 'abstain' }
         if (input.context.character.characterId === 'character:claude') {
           claudeCalls++
@@ -568,7 +571,7 @@ describe('the web playtest on a frozen world', () => {
       })
       request.on('end', () => {
         const wire = JSON.parse(body)
-        const input = JSON.parse(wire.messages.at(-1).content)
+        const input = inputFromWire(wire)
         const actor = input.context.character.characterId as string
         seen.push({ actor, continuation: input.continuation })
         let answer: unknown = { decision: 'abstain' }

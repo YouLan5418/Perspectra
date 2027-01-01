@@ -22,7 +22,7 @@ for (const prepare of [characterTurnCall, prepareToolCall]) {
     const call = prepare({ ...request, canPerform: false })
     expect(JSON.stringify(call.schema)).toContain('retire_habit')
     expect(JSON.stringify(call.schema)).not.toContain('雨后散步')
-    const rendered = JSON.parse(call.messages.at(-1)!.content)
+    const rendered = call.rendered!.input
     expect(rendered).not.toHaveProperty('decisionId')
     expect(rendered.context.mindPolicies).toEqual(mindPolicies)
   })

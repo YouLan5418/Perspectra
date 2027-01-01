@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { WorldApplication } from '@perspectra/core'
 import { WorldStore } from '@perspectra/core/store'
@@ -14,6 +15,8 @@ import { restoreStoryNode } from '../../apps/host/src/story-nodes.ts'
 import { WorldHostRuntime, type WorldHostOptions } from '../../apps/host/src/runtime/world-runtime.ts'
 import { PluginFaultError } from '../../apps/host/src/runtime/plugin-runtime.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 
 const roots: string[] = [],
   servers: Server[] = [],
@@ -61,7 +64,7 @@ async function start(
       body += String(chunk)
     })
     request.on('end', () => {
-      const input = JSON.parse(JSON.parse(body).messages.at(-1).content)
+      const input = inputFromWire(JSON.parse(body))
       actors.push(String(input.context.character.characterId))
       response.writeHead(200, { 'content-type': 'application/json' })
       response.end(

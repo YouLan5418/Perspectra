@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { sourcesMatching } from '../support/authorized-sources.ts'
 import type { Server } from 'node:http'
@@ -12,9 +13,11 @@ import { AuthorizedSourceStore } from '@perspectra/core/memory'
 import { CharacterViewBuilder, WorldStore } from '@perspectra/core/store'
 import { WorldHostRuntime, type WorldHostOptions } from '../../apps/host/src/runtime/world-runtime.ts'
 import { createHostServer } from '../../apps/host/src/runtime/http-server.ts'
-import { characterRequestText } from '../../packages/providers/src/chat/character-context-text.ts'
+import { characterRequest } from '../../packages/providers/src/chat/character-context-text.ts'
 import type { ActivityRequest } from '@perspectra/sdk/contracts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 
 const roots: string[] = [],
   servers: Server[] = [],
@@ -66,9 +69,7 @@ async function fixture(
     req.on('end', () => {
       void (async () => {
         const wire = JSON.parse(body),
-          input = JSON.parse(
-            wire.messages.findLast((m: { role: string }) => m.role === 'user').content,
-          ) as WorldJsonObject
+          input = inputFromWire(wire) as WorldJsonObject
         inputs.push(input)
         schemas.push(wire.format ?? wire.tools[0].function.parameters)
         try {
@@ -308,9 +309,7 @@ describe('creator activity and host escape', () => {
         .toSorted((left, right) => left.sourceSeq - right.sourceSeq)
         .slice(-8)
         .map(o => o.value)
-      expect(context.stimulus).toEqual(
-        JSON.parse(characterRequestText({ context: { stimulus: expected } })).context.stimulus,
-      )
+      expect(context.stimulus).toEqual(characterRequest({ context: { stimulus: expected } }).context.stimulus)
       expect(JSON.stringify(context.stimulus)).toContain('第9条交流')
     } finally {
       store.close()

@@ -85,7 +85,7 @@ DeepSeek 自动不加 user_id（2026-11-07 调整）：例如玩家点“重新�
 
 轻量 onCall 回调与现有运行时诊断的 lastProviderCall 携带 SDK 用量，不需要开启正文捕获。创作者请求页在已捕获请求中展示实际策略、总输入、非缓存输入、缓存读写、输出及合计。总输入是 SDK 的 input + cacheRead + cacheWrite，而不是只计 SDK 的非缓存 input。SDK 的零值可能表示上游未报告，不能据此断言真实未命中；读取比例也不等于费用节省比例。
 
-当前仍把角色经历和处境组装成单条 JSON，上游缓存点之前的系统说明和工具 Schema 也可能变化。此次没有拆上下文、扩大工具权限或修改调度，不能保证完整角色历史命中。Gemini 显式缓存对象、方舟 Responses 会话链、跨启动保温均未接入。调研与离线复现见[缓存研究](../archive/studies/2026-11-06_character-prompt-cache-report.md)。
+角色正文按档案、经历原文、本次资料、当前处境分块。容量预检会在首次发送前选择授权窗口。工具定义、预设或可见材料变化都会影响实际前缀，命中率以供应商上报为准。Gemini 显式缓存对象、方舟 Responses 会话链、跨启动保温均未接入。调研与离线复现见[缓存研究](../archive/studies/2026-11-06_character-prompt-cache-report.md)。
 
 ## 模型能力声明
 

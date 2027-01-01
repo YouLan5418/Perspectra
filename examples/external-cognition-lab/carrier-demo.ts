@@ -17,7 +17,7 @@ const text = (value: unknown) => JSON.stringify(value) ?? ''
 const context = (input: WorldJsonObject) => (input.context ?? {}) as WorldJsonObject
 const actor = (input: WorldJsonObject) => (context(input).character as WorldJsonObject | undefined)?.characterId
 const wake = (input: WorldJsonObject) =>
-  text(context(input).stimulus).includes('context.history[') &&
+  text(context(input).stimulus).includes('The relay is sealed.') &&
   text(context(input).history).includes('The relay is sealed.')
 const finish = (id: string) => ({ op: 'result', inputId: id, state: 'complete', committed: true })
 const speak = (id: string, value: string) => ({

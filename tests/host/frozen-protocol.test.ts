@@ -111,7 +111,8 @@ it.each(['native_multi', 'batch_single'] as const)(
     expect(provider.calls.some(call => call.userText.includes('旧'.repeat(8000)))).toBe(true)
     expect(JSON.stringify(retry.body)).not.toContain('旧'.repeat(8000))
     expect(JSON.stringify(retry.body)).toContain('format_error')
-    expect(JSON.stringify(retry.body)).toContain('criticalHistory')
+    expect(JSON.stringify(retry.body)).toContain('【经历原文】')
+    expect(JSON.stringify(retry.body)).toContain('在吗？')
     const detail = host.creatorInspection({ characterId: actor }).character!
     expect(JSON.stringify(detail)).not.toContain('PRIVATE_THOUGHT')
     expect(detail.mind.decision?.segments?.requestTokens).toBe(estimateRequestTokens(JSON.stringify(retry.body)))

@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -12,6 +13,8 @@ import { observationSource } from '../../packages/core/src/application/deferred-
 import { mindContext, upsertHabit } from '../../packages/core/src/application/mind-policy.ts'
 import { executeWorldRound } from '../../packages/core/src/application/world-round-execution.ts'
 import { fakeModels, startFakeProvider } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 
 const actorId = brandId('character:companion', 'CharacterId')
 const friend = brandId('character:friend', 'CharacterId')
@@ -31,15 +34,15 @@ async function fixture(route?: 'return' | 'leave' | 'deferred' | 'limited' | 'co
   }
   let moved = false
   const provider = await startFakeProvider('openai', async call => {
-    if (JSON.parse(call.userText).context.character.characterId === actorId) {
+    if (inputFromWire(call.body).context.character.characterId === actorId) {
       await mode.wait?.()
       if (mode.fail) return { status: 400 }
     }
-    if (route === 'return' && !moved && JSON.parse(call.userText).context.character.characterId === actorId) {
+    if (route === 'return' && !moved && inputFromWire(call.body).context.character.characterId === actorId) {
       moved = true
       return { tool: { decision: 'perform', actionType: 'move', parameters: { locationId: 'location:back-room' } } }
     }
-    if (JSON.parse(call.userText).context.mindPolicies && mode.retire) {
+    if (inputFromWire(call.body).context.mindPolicies && mode.retire) {
       if (mode.repair) {
         mode.repair = false
         return { tool: { decision: 'retire_habit' } }
@@ -165,7 +168,7 @@ it.each([false, true])('leaves tied routes for the next ordinary decision of the
   expect(read().policies).toHaveLength(2)
   const state = await host.submit('现在几点了？')
   expect(JSON.stringify(state.transcript)).not.toMatch(privateText)
-  const contexts = calls.map(c => JSON.parse(c.userText).context)
+  const contexts = calls.map(c => inputFromWire(c.body).context)
   expect(contexts.filter(c => c.character.characterId === actorId)).toMatchObject([
     { lastMoveConflict: [habitId, 'habit:other'] },
   ])
@@ -194,7 +197,7 @@ it('does not undo a character’s own move during the same settlement', async ()
 it.each(['leave', 'deferred'] as const)('protects an addressed actor even without a turn (%s)', async route => {
   const { host, read, calls, mode } = await fixture(route)
   expect((await host.submit('同行者，等一下好吗？')).error).toBeFalsy()
-  expect(calls.filter(c => JSON.parse(c.userText).context.character.characterId === actorId)).toHaveLength(
+  expect(calls.filter(c => inputFromWire(c.body).context.character.characterId === actorId)).toHaveLength(
     route === 'leave' ? 1 : 0,
   )
   expect(read().moves).toEqual([])
@@ -206,7 +209,7 @@ it.each(['leave', 'deferred'] as const)('protects an addressed actor even withou
     mode.defer = false
     await host.submit('时间还早。')
     expect(calls).toHaveLength(1)
-    const stimulus = JSON.parse(calls[0]!.userText).context.stimulus
+    const stimulus = inputFromWire(calls[0]!.body).context.stimulus
     expect(stimulus).toMatchObject([
       { content: { speech: { text: '同行者，等一下好吗？' } } },
       { content: { speech: { text: '时间还早。' } } },
@@ -222,22 +225,19 @@ it('keeps a pending address when another actor spends the last activation', asyn
   const first = await host.submit('留守者，同行者，请等一下。')
   expect(first.debug.execution).toMatchObject({ status: 'budget_exhausted', usedActivations: 1 })
   expect(calls).toHaveLength(1)
-  expect(JSON.parse(calls[0]!.userText).context.character.characterId).toBe(friend)
+  expect(inputFromWire(calls[0]!.body).context.character.characterId).toBe(friend)
   expect(read().moves).toHaveLength(0)
   expect(read().policies).toHaveLength(1)
   const second = await host.submit('我想再确认一件事。')
   expect(second.error).toBeFalsy()
   expect(calls).toHaveLength(2)
-  const context = JSON.parse(calls[1]!.userText).context
+  const context = inputFromWire(calls[1]!.body).context
   expect(context.character.characterId).toBe(actorId)
   const addressed = ['留守者，同行者，请等一下。', '我想再确认一件事。']
   const indices = addressed.map(text => context.history.findIndex((row: unknown) => JSON.stringify(row).includes(text)))
   expect(indices[0]).toBeGreaterThanOrEqual(0)
   expect(indices[1]).toBeGreaterThan(indices[0]!)
-  expect(context.stimulus).toEqual([
-    { observation: `context.history[${indices[0]}]` },
-    { observation: `context.history[${indices[1]}]` },
-  ])
+  expect(context.stimulus).toEqual(indices.map(i => context.history[i].content))
   expect(read().moves).toHaveLength(0)
   await host.processStimulus()
   expect(calls).toHaveLength(2)
@@ -254,7 +254,7 @@ it('delivers distinct missed contacts once each, in order, without scheduling an
   await host.submit('现在几点？')
   expect(calls).toHaveLength(1)
   const speeches = (index: number) =>
-    JSON.parse(calls[index]!.userText).context.stimulus.map(
+    inputFromWire(calls[index]!.body).context.stimulus.map(
       (s: { content: { speech: { text: string } } }) => s.content.speech.text,
     )
   expect(speeches(0)).toEqual(['同行者，你听见铃声了吗？', '同行者，钥匙找到了吗？', '现在几点？'])
@@ -284,7 +284,7 @@ it.each(['interrupted', 'failed'])(
       const next = await host.submit('我还有话想说。')
       await prior
       expect(next.error).toBeFalsy()
-      const mine = calls.map(c => JSON.parse(c.userText).context).filter(c => c.character.characterId === actorId)
+      const mine = calls.map(c => inputFromWire(c.body).context).filter(c => c.character.characterId === actorId)
       expect(mine).toHaveLength(2)
       expect(mine.at(-1).stimulus).toMatchObject([
         { content: { speech: { text: '同行者，请等我一下。' } } },
@@ -308,7 +308,7 @@ it('does not carry an undelivered prompt across a reopen, and preserves the unde
   const reopened = await open()
   await reopened.submit('今天的天气很好。')
   expect(calls).toHaveLength(1)
-  const context = JSON.parse(calls[0]!.userText).context
+  const context = inputFromWire(calls[0]!.body).context
   expect(context.stimulus).toMatchObject([{ content: { speech: { text: '今天的天气很好。' } } }])
   expect(JSON.stringify(context.history)).toContain('同行者，我在等你。')
   expect(read().moves).toMatchObject([{ characterId: actorId }])
@@ -350,7 +350,7 @@ it('ends a missed exchange even when the speaker has returned before the next ac
   mode.defer = false
   await host.submit('我回来了。')
   expect(calls).toHaveLength(1)
-  expect(JSON.parse(calls[0]!.userText).context.stimulus).toMatchObject([
+  expect(inputFromWire(calls[0]!.body).context.stimulus).toMatchObject([
     { content: { speech: { text: '我回来了。' } } },
   ])
   expect(read().moves.at(-1)).toMatchObject({ characterId: actorId, toLocationId: 'location:back-room' })
@@ -374,7 +374,7 @@ it('stops carrying a deferred contact as a fresh stimulus when the only route is
   mode.defer = false
   await host.submit('我回来了。')
   expect(calls).toHaveLength(1)
-  const context = JSON.parse(calls[0]!.userText).context
+  const context = inputFromWire(calls[0]!.body).context
   expect(context.mindPolicies).toBeUndefined()
   expect(context.stimulus).toMatchObject([{ content: { speech: { text: '我回来了。' } } }])
   expect(JSON.stringify(context.history)).toContain('稍等片刻')
@@ -420,14 +420,14 @@ it('sends private habits only to their owner, retires in one decision and isolat
   const node = await host.saveNode('出发前')
   const result = await host.submit('一起出门吗？')
   expect(JSON.stringify(result.transcript)).not.toMatch(privateText)
-  const mine = calls.filter(call => JSON.parse(call.userText).context.character.characterId === actorId)
+  const mine = calls.filter(call => inputFromWire(call.body).context.character.characterId === actorId)
   expect(mine).toHaveLength(1)
-  const request = JSON.parse(mine[0]!.userText)
+  const request = inputFromWire(mine[0]!.body)
   expect(request.context.mindPolicies).toEqual(visible)
   expect(request).not.toHaveProperty('decisionId')
   expect(JSON.stringify(mine[0]!.body.tools)).toContain('retire_habit')
   expect(JSON.stringify(mine[0]!.body)).not.toMatch(/PRIVATE_TRIGGER|PRIVATE_TEMPLATE/)
-  const others = calls.filter(call => JSON.parse(call.userText).context.character.characterId === friend)
+  const others = calls.filter(call => inputFromWire(call.body).context.character.characterId === friend)
   expect(others.length).toBeGreaterThan(0)
   for (const call of others) expect(JSON.stringify(call.body)).not.toMatch(privateText)
   const original = read()
@@ -487,7 +487,7 @@ it('excludes withdrawn habits and their source from every HTTP body and retains 
     store.close()
   }
   await host.submit('你好。')
-  expect(calls.some(call => JSON.parse(call.userText).context.character.characterId === actorId)).toBe(true)
+  expect(calls.some(call => inputFromWire(call.body).context.character.characterId === actorId)).toBe(true)
   for (const call of calls) expect(JSON.stringify(call.body)).not.toMatch(privateText)
   expect(read().policies).toMatchObject([{ op: 'upsert_habit', summary }])
 })
@@ -509,7 +509,7 @@ it('keeps native tool receipts across guarded sends and isolates creator records
     if (
       first &&
       call.userText.includes(actorId) &&
-      JSON.parse(call.userText).context.character.characterId === actorId
+      inputFromWire(call.body).context.character.characterId === actorId
     ) {
       first = false
       return {
@@ -543,7 +543,7 @@ it('keeps native tool receipts across guarded sends and isolates creator records
   expect(JSON.stringify(result.transcript)).toContain('想喝点什么？')
   const resumed = provider.calls.filter(c => JSON.stringify(c.body).includes('PRIVATE_THINKING'))
   expect(resumed).toHaveLength(1)
-  expect(JSON.parse(resumed[0]!.userText).context.character.characterId).toBe(actorId)
+  expect(inputFromWire(resumed[0]!.body).context.character.characterId).toBe(actorId)
   const results = (resumed[0]!.body.messages as { role: string; content: string }[]).filter(m => m.role === 'tool')
   expect(results.map(m => JSON.parse(m.content).status)).toEqual(['accepted', 'accepted'])
   for (const row of host.creatorRecords({ kind: 'request', limit: 100 }).items)
@@ -627,14 +627,12 @@ it.each([false, true])('keeps blocked notes private until withdrawal (frozen=%s)
   const before2 = provider.calls.length
   await host.submit('刚才去后室了吗？')
   const round2Calls = provider.calls.slice(before2)
-  const ownerCall = round2Calls.find(c => JSON.parse(c.userText).context.character.characterId === actorId)
-  const friendCalls = round2Calls.filter(c => JSON.parse(c.userText).context.character.characterId === friend)
+  const ownerCall = round2Calls.find(c => inputFromWire(c.body).context.character.characterId === actorId)
+  const friendCalls = round2Calls.filter(c => inputFromWire(c.body).context.character.characterId === friend)
   expect(ownerCall).toBeDefined()
   expect(friendCalls.length).toBeGreaterThan(0)
-  const context = JSON.parse(ownerCall!.userText).context
-  const patrol = frozen
-    ? [...context.priorDeltas, ...context.deltas].find(row => row.op === 'upsert_habit')
-    : context.mindPolicies.activeHabits[0]
+  const context = inputFromWire(ownerCall!.body).context
+  const patrol = context.mindPolicies.activeHabits[0]
   expect(patrol).toMatchObject({
     habitId: 'habit:locked-patrol',
     lastBlocked: { cycle: 0, note: expect.stringContaining('后室门反锁了，推不开。') },
@@ -664,7 +662,7 @@ it('exposes built-in self-recall concurrent queries on default WorldHostRuntime,
   let receiptsSeen: { id: string; content: Record<string, unknown> }[] = []
   let toolsSeen: string[] = []
   const provider = await startFakeProvider('openai', call => {
-    const ctx = JSON.parse(call.userText).context
+    const ctx = inputFromWire(call.body).context
     if (ctx.character.characterId === actorId) {
       step++
       if (step === 1) {

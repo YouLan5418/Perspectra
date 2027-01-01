@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -9,6 +10,8 @@ import { projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.
 import { playSettings } from '../../apps/host/src/play-settings.ts'
 import { fakeModels, startFakeProvider } from '../support/fake-provider.ts'
 import { createRoleplayCore } from '../support/roleplay-runtime.ts'
+
+const inputFromWire = useModelInput()
 
 const player = 'character:player'
 const roccia = 'character:roccia'
@@ -34,7 +37,7 @@ async function campus() {
   const answers: (() => Promise<WorldJsonObject> | WorldJsonObject)[] = []
   const radioAnswers: typeof answers = []
   const provider = await startFakeProvider('openai', async call => {
-    const input = JSON.parse(call.userText)
+    const input = inputFromWire(call.body)
     const actor = input.context?.character?.characterId
     const queue = actor === roccia ? answers : actor === ciaccona ? radioAnswers : undefined
     const answer = input.continuation ? undefined : queue?.shift()

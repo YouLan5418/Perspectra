@@ -103,7 +103,7 @@ export async function startObservatoryLab(executable = windowsPlayer, v2 = false
         npcReserved = true
         return sealDecision as WorldJsonObject
       }
-      if (stimulus.includes('context.history[') && JSON.stringify(context.history ?? []).includes('The relay is sealed.'))
+      if (stimulus.includes('The relay is sealed.') && JSON.stringify(context.history ?? []).includes('The relay is sealed.'))
         return { decision: 'publish', segments: [{ type: 'speech', text: '暮宁确认了中继已经锁稳。' }] }
       return { decision: 'abstain' }
     }

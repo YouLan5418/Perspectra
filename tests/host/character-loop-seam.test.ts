@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -10,6 +11,8 @@ import { PluginFaultError } from '../../apps/host/src/runtime/plugin-runtime.ts'
 import { WorldHostRuntime, type WorldHostOptions } from '../../apps/host/src/runtime/world-runtime.ts'
 import { restoreStoryNode } from '../../apps/host/src/story-nodes.ts'
 import { startFakeProvider, fakeModels } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 
 const roots: string[] = [],
   servers: Awaited<ReturnType<typeof startFakeProvider>>[] = [],
@@ -92,7 +95,7 @@ it.each(['dynamic-scheduling', 'autonomy-scheduling', 'scripted-performance'])(
     } else {
       expect(calls.length).toBeGreaterThan(0)
       for (const call of calls) {
-        const request = JSON.parse(call.userText)
+        const request = inputFromWire(call.body)
         expect(actors).toContain(request.context.character.characterId)
         expect(request.context).not.toHaveProperty('store')
       }

@@ -1,4 +1,4 @@
-import { expect, it, onTestFinished } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import type { ContextSourceRef, WorldJsonObject } from '@perspectra/sdk/contracts'
 import {
   ChatTransportError,
@@ -102,7 +102,7 @@ it.each(['openai', 'anthropic', 'google'] as const)(
   },
 )
 
-it.each(['openai', 'anthropic', 'google'] as const)(
+it.each(['openai', 'openai-responses', 'anthropic', 'google'] as const)(
   'uses the final frozen %s window after dropping optional history, even without inspection',
   async protocol => {
     const f = await fixture(protocol, {
@@ -137,7 +137,9 @@ it.each(['openai', 'anthropic', 'google'] as const)(
     expect(tokens).toBeLessThanOrEqual(6000)
     expect(f.observations[0]!.segments?.requestTokens).toBe(tokens)
     const body = JSON.parse(f.wire[0]!)
-    const output = protocol === 'google' ? body.generationConfig.maxOutputTokens : body.max_tokens
+    const output =
+      protocol === 'google' ? body.generationConfig.maxOutputTokens : (body.max_output_tokens ?? body.max_tokens)
+    expect(output).toBe(2048)
     expect(f.measured).toEqual([[tokens, f.model.contextWindow - output]])
     expect(f.inspector.snapshot().requests).toEqual([])
   },
@@ -208,3 +210,126 @@ it('retains caller cancellation during measurement and never dispatches a stoppe
   expect(f.wire).toHaveLength(0)
   expect(f.inspector.snapshot().requests).toHaveLength(0)
 })
+
+// Inspect the SDK's own preflight argument. A successful HTTP assertion alone cannot
+// distinguish reassembly from writing through the SDK's nested message references.
+const probe = vi.hoisted(() => {
+  const snapshots: boolean[] = []
+  function instrument<T extends Record<string, () => import('@earendil-works/pi-ai').ProviderStreams>>(sdk: T) {
+    return Object.fromEntries(
+      Object.entries(sdk).map(([name, create]) => [
+        name,
+        () => {
+          const streams = create()
+          const streamSimple: typeof streams.streamSimple = (model, ctx, options) => {
+            const hook = options?.onPayload
+            return streams.streamSimple(model, ctx, {
+              ...options,
+              onPayload: async (raw, target) => {
+                const body = raw as Record<string, unknown>
+                const original = () => JSON.stringify(body.messages ?? body.input ?? body.contents)
+                const before = original()
+                try {
+                  return await hook?.(raw, target)
+                } finally {
+                  snapshots.push(before === original())
+                }
+              },
+            })
+          }
+          return { ...streams, streamSimple }
+        },
+      ]),
+    )
+  }
+  return { snapshots, instrument }
+})
+vi.mock('@earendil-works/pi-ai/api/openai-completions.lazy', async load =>
+  probe.instrument(await load<Parameters<typeof probe.instrument>[0]>()),
+)
+vi.mock('@earendil-works/pi-ai/api/openai-responses.lazy', async load =>
+  probe.instrument(await load<Parameters<typeof probe.instrument>[0]>()),
+)
+vi.mock('@earendil-works/pi-ai/api/anthropic-messages.lazy', async load =>
+  probe.instrument(await load<Parameters<typeof probe.instrument>[0]>()),
+)
+vi.mock('@earendil-works/pi-ai/api/google-generative-ai.lazy', async load =>
+  probe.instrument(await load<Parameters<typeof probe.instrument>[0]>()),
+)
+
+it.each([false, true])('D3 native contract on the final wire, numbered=%s', async numbered => {
+  const f = await fixture('openai')
+  await f.send(
+    prepare(
+      {
+        mindPolicies: { activeHabits: [{ habitId: 'morning', version: 1 }] },
+        affordances: [{ actionType: 'move', destinations: [{ locationId: 'hall', name: '前厅' }] }],
+      },
+      numbered ? new ChoiceSequence() : undefined,
+    ),
+  )
+  const { messages, tools } = JSON.parse(f.wire[0]!)
+  const system = messages[0].content as string
+  const count = system.match(/\p{Script=Han}/gu)?.length ?? 0
+  console.info('native system', { numbered, count, characters: system.length })
+  expect(count).toBeGreaterThanOrEqual(400)
+  expect.soft(count).toBeLessThanOrEqual(650)
+  expect.soft(system.length).toBeLessThanOrEqual(650)
+  expect(tools.map((t: { function: { name: string } }) => t.function.name)).toEqual(
+    expect.arrayContaining(['express', 'retire_habit', 'move']),
+  )
+  const visible = JSON.stringify([messages, tools])
+  expect
+    .soft(visible.match(/\b(?:publish|perform|ops|replaceState|priorDeltas|deltas|decision=retire_habit)\b/g))
+    .toBeNull()
+  if (!numbered) expect(visible.match(/\b(?:actionIndex|choice)\b/g)).toBeNull()
+})
+
+it.each(['openai', 'openai-responses', 'anthropic', 'google'] as const)(
+  'D3 immutable %s windows preflight before the only send',
+  async protocol => {
+    const f = await fixture(protocol, {
+      model: 'gpt-4',
+      maxOutputTokens: 1,
+      epoch: {
+        softLimitTokens: 5200,
+        read: () => ({
+          scope: 'same',
+          sources: [{ sourceSeq: 1 } as ContextSourceRef],
+          changes: [],
+          activeHabits: [],
+          activeSentinels: [],
+          invalidated: false,
+          valid: () => true,
+        }),
+      },
+    })
+    probe.snapshots.length = 0
+    for (const [i, size] of [10, 9000, 10].entries()) {
+      const call = prepare(
+        {
+          observations: [{ sourceSeq: 1, value: { content: { text: '旧'.repeat(size) } } }],
+          stimulus: [{ content: { text: '保留🧭\n"\\' + (i === 2 ? '必'.repeat(9000) : '') } }],
+        },
+        new ChoiceSequence(),
+      )
+      const original = structuredClone(call.messages)
+      const send = f.send(call)
+      if (i === 2) await expect(send).rejects.toMatchObject({ limit: 'context' })
+      else await send
+      expect(call.messages).toEqual(original)
+      expect(f.wire).toHaveLength(Math.min(i + 1, 2))
+    }
+    expect(f.wire[0]).toContain('旧'.repeat(10))
+    expect(f.wire[1]).not.toContain('旧'.repeat(10))
+    for (const [i, raw] of f.wire.entries()) {
+      expect(raw).toContain('保留🧭')
+      expect(f.measured[i]![0]).toBe(estimateRequestTokens(raw))
+      expect(f.observations[i]!.segments!.requestTokens).toBe(estimateRequestTokens(raw))
+    }
+    expect(f.measured).toHaveLength(3)
+    expect(f.inspector.snapshot().requests).toHaveLength(2)
+    expect(probe.snapshots.length).toBeGreaterThanOrEqual(3)
+    expect(probe.snapshots.every(Boolean)).toBe(true)
+  },
+)

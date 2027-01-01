@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { movementAttention, watchMovement } from '../support/watch-movement.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -16,6 +17,8 @@ import {
 import { WorldStore } from '@perspectra/core/store'
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 
 const keyAction = {
   decision: 'perform',
@@ -49,13 +52,7 @@ it('closes the frozen G1 combination: hand contact, shared key, two NPCs and two
     request.on('end', () => {
       try {
         const wire = JSON.parse(body)
-        // A format retry appends a plain-language user message after the original JSON context.
-        const input = JSON.parse(
-          wire.messages.findLast(
-            (message: { role: string; content: string }) =>
-              message.role === 'user' && message.content.trimStart().startsWith('{'),
-          ).content,
-        )
+        const input = inputFromWire(wire)
         const actor = String(input.context.character.characterId)
         expect(input.context.locationId).toBe(input.context.scene.locationId)
         calls.push({

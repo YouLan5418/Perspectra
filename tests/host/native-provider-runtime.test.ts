@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -8,12 +9,14 @@ import { WorldStore } from '@perspectra/core/store'
 import { currentEntityState } from '@perspectra/core/kernel'
 import { fakeModels, startFakeProvider } from '../support/fake-provider.ts'
 
+const inputFromWire = useModelInput()
+
 for (const protocol of ['openai', 'openai-responses', 'anthropic', 'google'] as const) {
   it(`${protocol}: real HTTP carries executed results into continuation; private world effects still commit through Rulebook`, async () => {
     const root = await mkdtemp(join(tmpdir(), 'native-runtime-'))
     let calls = 0
     const server = await startFakeProvider(protocol, call => {
-      const input = JSON.parse(call.userText)
+      const input = inputFromWire(call.body)
       let answer: unknown = { decision: 'abstain' }
       if (input.context.character.characterId === 'character:companion') {
         calls++

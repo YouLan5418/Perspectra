@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -9,6 +10,8 @@ import { projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.
 import { playSettings } from '../../apps/host/src/play-settings.ts'
 import { fakeModels, startFakeProvider } from '../support/fake-provider.ts'
 import { createRoleplayCore } from '../support/roleplay-runtime.ts'
+
+const inputFromWire = useModelInput()
 
 const player = 'character:player'
 const cart = 'character:cartethyia'
@@ -61,10 +64,10 @@ function shopButtons(view: ReturnType<typeof projectPlayerView>) {
 
 async function school() {
   const answers: WorldJsonObject[] = []
-  const contexts: string[] = []
+  const contexts: { text: string; actor: string }[] = []
   const provider = await startFakeProvider('openai', async call => {
-    contexts.push(call.userText)
-    const input = JSON.parse(call.userText)
+    const input = inputFromWire(call.body)
+    contexts.push({ text: call.userText, actor: input.context?.character?.characterId })
     const answer = !input.continuation && input.context?.character?.characterId === cart && answers.shift()
     return { tool: answer || { decision: 'abstain' } }
   })
@@ -253,9 +256,7 @@ it('玩家报名后换合排场地，实际到场写下的起拍在开放日展�
   await g.act('去社团招新')
   g.answers.push(signForBand)
   await g.core.submit('卡提希娅，你想试试报名吗？')
-  const inClub = g.contexts.find(
-    text => JSON.parse(text).context?.character?.characterId === cart && text.includes('节拍拖慢'),
-  )
+  const inClub = g.contexts.find(row => row.actor === cart && row.text.includes('节拍拖慢'))?.text
   expect(inClub).toContain('大提琴手代班')
   expect(inClub).not.toMatch(/你把空杯子推回去|请洛可可添了一杯|还没落笔的报名簿/)
   expect(await g.panel()).toContain('卡提希娅已经签名')

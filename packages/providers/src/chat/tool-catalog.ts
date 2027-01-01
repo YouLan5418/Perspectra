@@ -265,8 +265,8 @@ export class ChoiceSequence {
 }
 
 export const menuNote =
-  '当前只可选 context.affordances 中的编号 choice。移动 destinations 每行和交互 options 每行均为 [编号,名称,目标ID,可选参数提示]。移动成功只代表你抵达。' +
-  '交互的 rule 从 1 起对应 context.actionRules。规则本身不授予行动。按该规则的 argumentSchema 填 arguments，自由文本自己写，枚举选列出的值。targetFields 和 choiceFields 由系统分别绑定目标和选项中的固定值，不填。没有参数契约时参数已固定，传空对象。受控结果以实际裁定为准。'
+  '只可选当前候选中的编号 choice。移动 destinations 每行和交互 options 每行均为 [编号,名称,目标ID,可选参数提示]。移动成功只代表你抵达。' +
+  '交互的 rule 从 1 起对应交互规则，使用规则标明的工具，未标明时用 interact。规则本身不授予行动。按该规则的 argumentSchema 填 arguments，自由文本自己写，枚举选列出的值。targetFields 和 choiceFields 由系统分别绑定目标和选项中的固定值，不填。没有参数契约时参数已固定，传空对象。受控结果以实际裁定为准。'
 
 /** Equal bounds avoid this gateway returning a single numeric const or enum as a string. Host validation stays strict. */
 export function equalBounds(value: WorldJsonValue): WorldJsonValue {
@@ -350,13 +350,13 @@ export function prepareCatalog(
               type: 'string',
               enum: ['scene_public', 'direct', 'private', 'self'],
               description:
-                '整次发布的受众：scene_public 公开；direct 仅指定对象；private 指定对象收到内容、旁观者只知道发生交流；self 仅自己。direct/private 必须填写非空 addresseeIds，scene_public/self 不填或留空。',
+                '本次表达的受众：scene_public 公开；direct 仅指定对象；private 指定对象收到内容、旁观者只知道发生交流；self 仅自己。direct/private 必须填写非空 addresseeIds，scene_public/self 不填或留空。',
             },
             addresseeIds: {
               type: 'array',
               uniqueItems: true,
               items: { type: 'string' },
-              description: '只填 context.scene.people 中除你以外的角色 characterId。',
+              description: '只填当前场景中除你以外的角色 characterId。',
             },
             segments: {
               type: 'array',
@@ -364,9 +364,7 @@ export function prepareCatalog(
               maxItems: fixedSpeech && !narrationAllowed ? 1 : maximum,
               description:
                 `按发生顺序排列的表达片段；所有 text 合计最多 ${maximum} 字符。` +
-                (fixedSpeech
-                  ? '对白只能从 context.expressionPolicy.speechChoices 原样选一句，最多一个 speech 片段。'
-                  : ''),
+                (fixedSpeech ? '对白只能从固定对白列表原样选一句，最多一个 speech 片段。' : ''),
               items: {
                 type: 'object',
                 additionalProperties: false,
@@ -411,12 +409,12 @@ export function prepareCatalog(
         type: 'object',
         additionalProperties: false,
         properties: {
-          choice: { type: 'integer', minimum: 1, description: 'context.affordances 中本步对应操作的编号。' },
+          choice: { type: 'integer', minimum: 1, description: '当前候选中本步对应操作的编号。' },
           arguments: {
             type: 'object',
             description: named
-              ? '按对应 actionRules 的 argumentSchema 填值。无须填值时传 {}。'
-              : '仅 interact 填，按 actionRules 的 argumentSchema 填值。无须填值时传 {}。',
+              ? '按对应交互规则的 argumentSchema 填值。无须填值时传 {}。'
+              : '仅 interact 填，按交互规则的 argumentSchema 填值。无须填值时传 {}。',
           },
         },
         description: 'move 只填 choice，interact 填 choice 和 arguments。',
@@ -427,8 +425,7 @@ export function prepareCatalog(
         properties: {
           locationId: {
             type: 'string',
-            description:
-              'move 时填写 context.affordances 中 move 选项列出的目的地 locationId，不要填写 destinationId。',
+            description: 'move 时填写当前候选中 move 选项列出的目的地 locationId，不要填写 destinationId。',
           },
           targetRef: {
             type: 'object',
@@ -450,7 +447,7 @@ export function prepareCatalog(
           },
         },
         description:
-          'move 只填 locationId。interact 从 context.affordances 的同一个选项复制 targetRef、bindingId、definitionRef，再按该选项的约束填写 arguments。',
+          'move 只填 locationId。interact 从当前候选的同一个选项复制 targetRef、bindingId、definitionRef，再按该选项的约束填写 arguments。',
       }
   const fields = parameters.properties as WorldJsonObject
   const actions: ToolCatalog['actions'] = {}
@@ -499,18 +496,18 @@ export function prepareCatalog(
           habitId: {
             type: 'string',
             minLength: 1,
-            description: '仅 decision=retire_habit 时填写；publish/perform/abstain 严禁填写。',
+            description: '要停用的当前习惯的 habitId。',
           },
           expectedVersion: {
             type: 'integer',
             minimum: 1,
-            description: '仅 decision=retire_habit 时可选填写；其他决策严禁填写。',
+            description: '可填当前习惯的版本号。',
           },
           reason: {
             type: 'string',
             minLength: 1,
             maxLength: 240,
-            description: '仅 decision=retire_habit 时可选填写；publish/perform/abstain 严禁填写。',
+            description: '可填自己停用习惯的私下理由。',
           },
         },
       },

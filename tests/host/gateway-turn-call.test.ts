@@ -78,7 +78,7 @@ it.each([true, false])('keeps fixed dialogue literal in both tools (narration: %
     expect(valid(publish('speech', '我同意。'))).toBe(false)
     expect(valid(publish('narration', '点点头。'))).toBe(narration)
     expect(valid({ decision: 'abstain' })).toBe(true)
-    expect(JSON.parse(call.messages[1]!.content).turnInstructions).toContain('context.expressionPolicy.speechChoices')
+    expect(call.rendered!.input.turnInstructions).toContain('expressionPolicy.speechChoices')
   }
 })
 

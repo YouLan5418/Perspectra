@@ -1,3 +1,4 @@
+import { useModelInput } from '../support/decision-inputs.ts'
 import { packFixture } from '../support/pack-fixture.ts'
 import { ActivityRuntime } from '../../apps/host/src/runtime/activity-runtime.ts'
 import { createCoreRulebookRegistry } from '@perspectra/core/kernel'
@@ -13,6 +14,8 @@ import { loadHostPlugins, type HostPlugins } from '../../apps/host/src/host-plug
 import { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import { projectPlayerView } from '../../apps/host/src/runtime/frontend-adapter.ts'
 import { startFakeProvider, fakeModels } from '../support/fake-provider.ts'
+
+const inputFromWire = useModelInput()
 
 const roots: string[] = [],
   sessions: HostPlugins[] = [],
@@ -352,7 +355,7 @@ it('validates playerExpression.addresseeIds and only wakes addressed in-scene ob
   const woken: { id: string; raw: string }[] = []
   let addressees: unknown = ['character:friend']
   const server = await startFakeProvider('openai', call => {
-    const req = JSON.parse(call.userText)
+    const req = inputFromWire(call.body)
     woken.push({ id: String(req.context.character.characterId), raw: call.userText })
     return { tool: { decision: 'abstain' } }
   })
