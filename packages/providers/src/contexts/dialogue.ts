@@ -54,7 +54,7 @@ function exchange(last: DialogueHistory, additions: WorldJsonObject[]) {
         !isDeepStrictEqual(args.segments, self.segments)
       )
         return
-    } else if (last.session || (name !== 'move' && name !== 'interact')) return
+    } else if (last.session) return // Only verified world actions can accompany speech outside a direct dialogue.
     calls.push({ id, type: 'toolCall' as const, name, arguments: args })
   }
   const reply: AssistantMessage = {

@@ -70,12 +70,6 @@ export function singleSchema(catalog: ToolCatalog, strict: boolean, batch: boole
       type: 'object',
       additionalProperties: false,
       properties: {
-        ...common,
-        decision: {
-          type: 'string',
-          enum: ['abstain', ...(publish ? ['publish'] : []), 'perform', ...(retire ? ['retire_habit'] : [])],
-        },
-        ...(beforeSchema ? { before: beforeSchema } : {}),
         abstain: { type: 'boolean' },
         ops: {
           type: 'array',
@@ -175,9 +169,26 @@ export function decodeNativeCalls(
     const { kind } = tool
     if (kind === 'query') ops.push({ kind, tool: name, args, callId })
     else if (kind === 'world_action') {
-      if (catalog?.bindings && (typeof args.choice !== 'number' || catalog.bindings[args.choice]?.tool !== name))
-        return null
-      ops.push({ kind, callId, actionType: tool.actionType, parameters: args })
+      let parameters = args
+      const bindings = catalog?.bindings
+      if (bindings) {
+        if (tool.actionType === 'move' && typeof args.locationId === 'string' && Object.keys(args).length === 1) {
+          if (!objectValue(tool.schema.properties)?.locationId) return null
+          const entry = Object.entries(bindings).find(
+            ([, b]) => b.tool === name && b.parameters.locationId === args.locationId,
+          )
+          if (!entry) return null
+          parameters = { choice: Number(entry[0]) }
+        } else if (tool.actionType === 'interact') {
+          parameters = {
+            ...(tool.defaultChoice !== undefined && { choice: tool.defaultChoice }),
+            arguments: {},
+            ...args,
+          }
+        }
+        if (typeof parameters.choice !== 'number' || bindings[parameters.choice]?.tool !== name) return null
+      }
+      ops.push({ kind, callId, actionType: tool.actionType, parameters })
     } else {
       if (['kind', 'callId', 'op'].some(k => Object.hasOwn(args, k))) return null
       ops.push({ kind, callId, ...(kind === 'mind_op' ? { op: name } : {}), ...args })

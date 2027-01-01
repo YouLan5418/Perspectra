@@ -22,7 +22,10 @@ export type Binding = {
   schema?: WorldJsonObject
 }
 type Entry = ToolSpec &
-  ({ kind: 'query' | 'express' | 'mind_op' | 'abstain' } | { kind: 'world_action'; actionType: 'move' | 'interact' })
+  (
+    | { kind: 'query' | 'express' | 'mind_op' | 'abstain' }
+    | { kind: 'world_action'; actionType: 'move' | 'interact'; defaultChoice?: number }
+  )
 export interface ToolCatalog {
   readonly entries: readonly Entry[]
   readonly singleDecision: boolean
@@ -153,7 +156,7 @@ export class ChoiceSequence {
 
   number(context: WorldJsonObject, canPerform: boolean, project?: Projection) {
     const actions: Record<number, Binding> = {}
-    const aliases = new Map<string, Alias>()
+    const aliases = new Map<string, Alias & { defaultChoice?: number }>()
     const current = new Map<string, number>()
     const rules: WorldJsonObject[] = []
     const groups: WorldJsonObject[] = []
@@ -203,7 +206,6 @@ export class ChoiceSequence {
           const { fixed, rule, preset } = actionArguments(row, target.id!)
           const schema = objectValue(_schema)
           const alias = project?.(definitionRef, bindingId)
-          if (alias) aliases.set(alias.name, alias)
           const choice = choose(
             {
               actionType: 'interact',
@@ -218,6 +220,11 @@ export class ChoiceSequence {
             },
             row,
           )
+          if (alias) {
+            // Any second offer removes the shortcut, even if both use the same room.
+            const here = target.kind === 'location' && textValue(target.id) && target.id === character?.locationId
+            aliases.set(alias.name, here && !aliases.has(alias.name) ? { ...alias, defaultChoice: choice } : alias)
+          }
           const tool = alias?.name
           const description: WorldJsonObject = {
             definition: objectValue(definitionRef)!.id!,
@@ -232,7 +239,7 @@ export class ChoiceSequence {
             options = []
             byRule.set(key, options)
             const ruleId = rules.push(description)
-            groups.push({ actionType: 'interact', rule: ruleId, options })
+            groups.push({ actionType: 'interact', ...(tool && { tool }), rule: ruleId, options })
           }
           const item = target.kind === 'entity' ? items.find(i => i?.entityId === target.id) : undefined
           const title =
@@ -254,7 +261,7 @@ export class ChoiceSequence {
       const entries = group.destinations ?? group.options
       if (!Array.isArray(entries) || !entries.length) return []
       const rule = rules[Number(group.rule) - 1]
-      const title = rule ? (rule.medium ?? objectValue(rule.ui)?.label ?? rule.definition) : '移动'
+      const title = rule ? (rule.tool ?? rule.medium ?? objectValue(rule.ui)?.label ?? rule.definition) : '移动'
       const ids = entries.map(([id]) => Number(id))
       const numbers =
         ids.length > 2 && ids.every((id, i) => id === ids[0]! + i) ? ids[0] + '–' + ids.at(-1) : ids.join(',')
@@ -307,10 +314,15 @@ export function prepareCatalog(
 ) {
   const canPerform = request.canPerform ?? !request.continuation
   const singleDecision = request.context.activity !== undefined
-  const project =
-    !strict && canPerform && request.toolProtocolMode === 'native_multi' ? operationTools(request.context) : undefined
+  const native = !strict && request.toolProtocolMode === 'native_multi'
+  const project = native && canPerform ? operationTools(request.context) : undefined
+  const offers = request.context.affordances
+  const interactions =
+    sequence && Array.isArray(offers) && offers.some(group => objectValue(group)?.actionType === 'interact')
   const compact =
-    numbered || project ? (sequence ?? new ChoiceSequence()).number(request.context, canPerform, project) : undefined
+    numbered || project || (native && !singleDecision && (frozen || interactions))
+      ? (sequence ?? new ChoiceSequence()).number(request.context, canPerform, project)
+      : undefined
   const named = !!project
   const bindings = compact?.actions
   const habits = objectValue(request.context.mindPolicies)?.activeHabits
@@ -404,6 +416,7 @@ export function prepareCatalog(
         }
       : undefined
   if (express) entries.push({ kind: 'express', name: 'express', description: actionTools.express, schema: express })
+  const locationId = { type: 'string', description: '当前可达目的地的目标ID。' }
   const parameters: WorldJsonObject = compact
     ? {
         type: 'object',
@@ -412,8 +425,8 @@ export function prepareCatalog(
           choice: { type: 'integer', minimum: 1, description: '当前候选中本步对应操作的编号。' },
           arguments: {
             type: 'object',
-            description: named
-              ? '按对应交互规则的 argumentSchema 填值。无须填值时传 {}。'
+            description: native
+              ? '按当前交互规则填业务参数，没有参数时省略。'
               : '仅 interact 填，按交互规则的 argumentSchema 填值。无须填值时传 {}。',
           },
         },
@@ -423,10 +436,7 @@ export function prepareCatalog(
         type: 'object',
         additionalProperties: false,
         properties: {
-          locationId: {
-            type: 'string',
-            description: 'move 时填写当前候选中 move 选项列出的目的地 locationId，不要填写 destinationId。',
-          },
+          locationId,
           targetRef: {
             type: 'object',
             additionalProperties: false,
@@ -465,21 +475,22 @@ export function prepareCatalog(
       actions[actionType] = parameters
     }
   const visible = compact?.aliases ?? new Map<string, Alias>()
+  const offeredActions = Object.values(bindings ?? {})
   for (const actionType of ['move', 'interact'] as const) {
-    const required =
+    const keys =
       actionType === 'move'
-        ? [compact ? 'choice' : 'locationId']
+        ? [numbered ? 'choice' : 'locationId']
         : compact
           ? ['choice', 'arguments']
           : ['targetRef', 'bindingId', 'definitionRef', 'arguments']
     const schema = {
       type: 'object',
       additionalProperties: false,
-      required,
-      properties: Object.fromEntries(required.map(k => [k, fields[k]!])),
+      required: native && bindings && actionType === 'interact' ? ['choice'] : keys,
+      properties: Object.fromEntries(keys.map(k => [k, k === 'locationId' ? locationId : fields[k]!])),
     }
-    if (bindings && Object.values(bindings).some(b => b.actionType === actionType)) actions[actionType] = schema
-    const generic = bindings ? Object.values(bindings).some(b => b.tool === actionType) : !!actions[actionType]
+    if (bindings && offeredActions.some(b => b.actionType === actionType)) actions[actionType] = schema
+    const generic = bindings ? offeredActions.some(b => b.tool === actionType) : !!actions[actionType]
     if (generic || (!named && !singleDecision))
       entries.push({ kind: 'world_action', actionType, name: actionType, description: actionTools[actionType], schema })
   }
@@ -515,8 +526,14 @@ export function prepareCatalog(
   if (!singleDecision)
     for (const { name, description, schema } of (request.context.turnQueries ?? []) as ToolSpec[])
       entries.push({ kind: 'query', name, description, schema })
-  for (const name of [...visible.keys()].sort())
-    entries.push({ kind: 'world_action', actionType: 'interact', ...visible.get(name)!, schema: actions.interact! })
+  for (const name of [...visible.keys()].sort()) {
+    entries.push({
+      kind: 'world_action',
+      actionType: 'interact',
+      ...visible.get(name)!,
+      schema: { ...actions.interact!, required: [], description: '仅有一个候选且目标为当前地点时可省略 choice。' },
+    })
+  }
   let before: WorldJsonObject | undefined
   if (request.canExpressBeforeAction && !singleDecision && express) {
     const { endTurn: _end, ...properties } = express.properties as WorldJsonObject
@@ -551,8 +568,7 @@ export function actionContract(catalog: ToolCatalog, action: 'move' | 'interact'
   return catalog.actions[action]
 }
 
-export const choiceHint =
-  '请核对当前行动编号 choice 和对应的参数规则。移动只填 choice，交互须填 choice 和 arguments，禁止修改固定值。'
+export const choiceHint = '请核对当前工具、目标和参数规则。只使用本步有效的 choice 或目的地，禁止修改固定值。'
 /** Accept only a binding from this window. Apply the selected author's exact contract once. */
 export function bindChoice(
   catalog: ToolCatalog,

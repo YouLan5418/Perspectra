@@ -62,7 +62,7 @@ const invoke = (name: string, choice: number, id = 'original-id', args: WorldJso
   id,
   arguments: { choice, arguments: args },
 })
-function proposal(call: ChatCall, ...calls: ReturnType<typeof invoke>[]) {
+function proposal(call: ChatCall, ...calls: Parameters<typeof decodeNativeCalls>[0]) {
   const result = validateAndBind(call, decodeNativeCalls(calls, call.catalog))
   return (result as WorldJsonObject).ops as WorldJsonObject[]
 }
@@ -85,6 +85,58 @@ it('does not route a local control through the same short id as a named gameplay
     kind: 'world_action',
     parameters: { bindingId: 'activity:session' },
   })
+})
+
+it('binds a named tool to this room only when unambiguous and checks the author contract', () => {
+  const room: WorldJsonObject = {
+    ...offer(search, 'search_room'),
+    arguments: {},
+    argumentSchema: { type: 'object', properties: {}, additionalProperties: false },
+  }
+  const menu = new ChoiceSequence()
+  const call = prepareToolCall(request([room]), menu)
+  const invokeRoom = (args: WorldJsonObject) => ({ name: 'search_room', id: 'r', arguments: args })
+  const resolved = proposal(call, invokeRoom({ choice: 1, arguments: {} }))
+  expect(proposal(call, invokeRoom({}))).toEqual(resolved)
+  expect(proposal(call, invokeRoom({ choice: 1 }))).toEqual(resolved)
+  expect(resolved[0]).toMatchObject({ callId: 'r', parameters: { bindingId: room.bindingId, arguments: {} } })
+  expect(() => proposal(call, invokeRoom({ choice: 8 }))).toThrow(TypeError)
+  expect(() => proposal(call, invokeRoom({ arguments: { extra: 'x' } }))).toThrow(TypeError)
+  const next = prepareToolCall(request([room, { ...room, bindingId: 'second' }]), menu)
+  expect(next.tools).toEqual(call.tools)
+  expect(() => proposal(next, invokeRoom({}))).toThrow(TypeError)
+  const other = prepareToolCall(request([{ ...room, targetRef: { kind: 'location', id: 'hall' } }]), menu)
+  expect(() => proposal(other, invokeRoom({}))).toThrow(TypeError)
+  expect(() => proposal(other, invokeRoom({ choice: 1 }))).toThrow(TypeError)
+  const input = prepareToolCall(request([offer(search, 'search_room')]))
+  expect(() => proposal(input, invokeRoom({}))).toThrow(TypeError)
+  expect(proposal(input, invokeRoom({ arguments: { note: '签名' } }))[0]).toMatchObject({
+    parameters: { arguments: { area: 'desk', note: '签名' } },
+  })
+})
+
+it.each([true, false])('keeps move and interact stable across unrelated named offers (frozen=%s)', frozen => {
+  const sequence = new ChoiceSequence()
+  const move = { actionType: 'move', destinations: [{ name: '大厅', locationId: 'hall' }] }
+  const fold = offer('paper:fold', undefined, 'note', 'interaction')
+  const prepare = (interactions: WorldJsonObject[]) =>
+    prepareToolCall(request([], { affordances: [move, { actionType: 'interact', interactions }] }), sequence, {
+      frozen,
+      numbered: false,
+    })
+  const before = prepare([fold])
+  const both = prepare([fold, offer(search, 'study')])
+  const after = prepare([fold])
+  const shared = (call: ChatCall) => call.tools!.filter(t => t.name === 'move' || t.name === 'interact')
+  expect(shared(both)).toEqual(shared(before))
+  expect(shared(after)).toEqual(shared(before))
+  for (const call of [before, both, after]) {
+    expect(JSON.stringify(call.messages)).not.toContain('private-binding')
+    const go = (locationId: string) => ({ name: 'move', id: 'm', arguments: { locationId } })
+    expect(proposal(call, go('hall'))[0]).toMatchObject({ parameters: { locationId: 'hall' } })
+    expect(() => proposal(call, go('missing'))).toThrow(TypeError)
+    expect(proposal(call, invoke('interact', 2))[0]).toMatchObject({ parameters: { bindingId: fold.bindingId } })
+  }
 })
 
 it('keeps one stable named operation with separate fixed choices and preserves original call ids', () => {

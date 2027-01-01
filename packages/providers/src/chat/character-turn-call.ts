@@ -52,7 +52,7 @@ export function prepareToolCall(
   request = { ...request, context }
   frozen ||= named
   const numbered = !!catalog.bindings
-  const historySeqs = frozen || numbered ? ([] as number[]) : undefined
+  const historySeqs = frozen || useNumbers ? ([] as number[]) : undefined
   const notes: [number, string][] = []
   const expression = request.context.expressionPolicy
   const canPerform = request.canPerform ?? !request.continuation
@@ -69,7 +69,16 @@ export function prepareToolCall(
         : '',
     expression ? '临时玩法以当前表达许可和程序裁定为准。' : '',
     fixedSpeech ? '固定对白从 expressionPolicy.speechChoices 原样选一句，仅填一个对白片段，不改写或拼接。' : '',
-    !canPerform ? '本步不能移动或执行交互。' : numbered ? menuNote : '行动只能选择当前列出的目标。',
+    !canPerform
+      ? '本步不能移动或执行交互。'
+      : numbered && native
+        ? '每行依次是编号、名称、目标ID、可选参数提示。' +
+          (useNumbers ? '移动填编号 choice。' : '移动填目标ID locationId。') +
+          '交互用候选标明的工具，未标明用 interact。填编号 choice，按 rule 补充的业务参数放在 arguments。' +
+          (named ? '具名工具只有一个候选且目标是当前地点时可省略编号。' : '')
+        : numbered
+          ? menuNote
+          : '行动只能选择当前列出的目标。',
     request.context.recentExecutionEvidence
       ? '执行证据只说明实际结果及其范围，不能由此认定目标已经完成。失败也不必然要求立即换方案。'
       : '',

@@ -238,19 +238,16 @@ it('applies a terminal receipt once to the initiating native actor after reopeni
       if (tools(call).includes('submit_actions')) return { tool: { decision: 'abstain' } }
       if (requested) return { text: 'abstain' }
       requested = true
-      return {
-        calls: [
-          {
-            name: 'interact',
-            args: {
-              bindingId: 'status',
-              definitionRef: { id: 'status:greetings-queue', version: 1 },
-              targetRef: { kind: 'character', id: companion },
-              arguments: {},
-            },
-          },
-        ],
+      const { actionRules, affordances } = inputFromWire(call.body).context as {
+        actionRules: WorldJsonObject[]
+        affordances: { rule?: number; options?: [number, string, string][] }[]
       }
+      const rule = actionRules.findIndex(row => row.definition === 'status:greetings-queue') + 1
+      const group = affordances.find(row => row.rule === rule)
+      const choice = group?.options?.find(row => row[2] === companion)?.[0]
+      expect(choice).toBeDefined()
+      expect(call.userText).toContain(JSON.stringify(group))
+      return { calls: [{ name: 'interact', args: { choice } }] }
     },
     capabilities,
   )

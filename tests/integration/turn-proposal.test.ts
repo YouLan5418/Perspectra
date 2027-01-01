@@ -419,6 +419,75 @@ it('keeps the current window through a format repair without repeating a prior c
   expect(f.raw[3]!.split('FOUND_1')).toHaveLength(2)
 })
 
+it.each(['accepted', 'rejected', 'withdrawn', 'private args'] as const)(
+  'only replays a still granted, argument-free named action across wakes (%s)',
+  async scenario => {
+    const f = await setup(
+      'openai',
+      'native_multi',
+      () => ({
+        calls: [
+          { name: 'search_room', args: scenario === 'private args' ? { arguments: { note: 'PRIVATE_ARGS' } } : {} },
+        ],
+      }),
+      undefined,
+      true,
+      true,
+    )
+    const wake = async (bindingId: string) => {
+      const history = {}
+      const result = await f.decide(
+        false,
+        {
+          character: { characterId: 'npc', locationId: 'room' },
+          cognition: { asOfWorldSeq: 1 },
+          scene: { locationId: 'room' },
+          affordances: [
+            {
+              actionType: 'interact',
+              interactions: [
+                {
+                  definitionRef: { id: 'field:search', version: 1 },
+                  targetRef: { kind: 'location', id: 'room' },
+                  label: '搜查',
+                  bindingId,
+                  arguments: {},
+                  argumentSchema: {
+                    type: 'object',
+                    properties: { note: { type: 'string' } },
+                    additionalProperties: false,
+                  },
+                  toolProjection: { presentation: 'native', name: 'search_room' },
+                },
+              ],
+            },
+          ],
+        },
+        true,
+        new AbortController().signal,
+        history,
+      )
+      expect(result).toMatchObject({ ops: [{ callId: 'call_0', parameters: { bindingId } }] })
+      completeTurnTools(history, [
+        {
+          callId: 'call_0',
+          kind: 'world_action',
+          status: scenario === 'rejected' ? 'rejected' : 'accepted',
+          result: 'PRIVATE_RESULT',
+        },
+      ])
+    }
+    await wake('initial')
+    await wake(scenario === 'withdrawn' ? 'different' : 'initial')
+    const body = f.calls[1]!.body
+    const roles = (body.messages as WorldJsonObject[]).map(m => m.role)
+    expect(roles).toEqual(
+      scenario === 'accepted' ? ['system', 'user', 'assistant', 'tool', 'user'] : ['system', 'user'],
+    )
+    expect(f.raw[1]).not.toMatch(/PRIVATE_RESULT|PRIVATE_ARGS/)
+  },
+)
+
 it.each(['legacy_single', 'batch_single'] as const)(
   'keeps forced %s schemas small on the wire and on repair',
   async mode => {
@@ -435,17 +504,23 @@ it.each(['legacy_single', 'batch_single'] as const)(
     for (const { body } of f.calls) {
       expect(body.tool_choice).toEqual({ type: 'function', function: { name: 'submit_actions' } })
       const root = '0.function.parameters.properties.'
-      expect(body.tools).toHaveProperty(root + 'segments.items.properties.text.maxLength', 3000)
-      expect(body.tools).toHaveProperty(root + 'segments.minItems', 1)
+      const fields = mode === 'batch_single' ? root + 'ops.items.properties.' : root
+      expect(body.tools).toHaveProperty(fields + 'segments.items.properties.text.maxLength', 3000)
+      expect(body.tools).toHaveProperty(fields + 'segments.minItems', 1)
       expect(JSON.stringify(body.tools)).not.toContain('"maxItems":3000')
-      if (mode === 'batch_single') expect(body.tools).toHaveProperty(root + 'ops.maxItems', 16)
+      if (mode === 'batch_single') {
+        expect(body.tools).toHaveProperty(root + 'ops.maxItems', 16)
+        for (const key of ['decision', 'before', 'segments', 'parameters'])
+          expect(body.tools).not.toHaveProperty(root + key)
+      }
     }
-    expect(f.calls[0]!.body.tools).toHaveProperty('0.function.parameters.properties.before.properties.segments')
-    if (mode === 'legacy_single')
+    if (mode === 'legacy_single') {
+      expect(f.calls[0]!.body.tools).toHaveProperty('0.function.parameters.properties.before.properties.segments')
       expect(f.calls[1]!.body.tools).toHaveProperty('0.function.parameters.properties.decision', {
         type: 'string',
         enum: ['publish'],
       })
+    }
   },
 )
 

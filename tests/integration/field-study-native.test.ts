@@ -36,7 +36,7 @@ const begin = {
 }
 async function fixture(
   mode: 'ordinary' | 'study' | 'multiple' | 'unassigned' | 'legacy_single' | 'batch_single',
-  options: { inspectMenu?: boolean; autonomy?: readonly string[]; rename?: string } = {},
+  options: { inspectMenu?: boolean; autonomy?: readonly string[]; rename?: string; direct?: boolean } = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), 'study-native-')),
     pack = join(root, 'pack'),
@@ -115,7 +115,7 @@ async function fixture(
     const group = context.affordances.find(entry => entry.rule === rule)
     const choice = group?.options?.[0]?.[0]
     selected++
-    const operation = { name: 'search_room', args: { choice, arguments: {} } }
+    const operation = { name: 'search_room', args: options.direct ? {} : { choice, arguments: {} } }
     return { calls: mode === 'multiple' ? [operation, operation] : [operation] }
   })
   onTestFinished(stub.close)
@@ -139,6 +139,18 @@ async function fixture(
   }
   return { runtime, events, dataDirectory, calls: stub.calls, selected: () => selected }
 }
+it('accepts search_room({}) for the only authorized room and commits its effect exactly once', async () => {
+  const { runtime, events, selected } = await fixture('study', { direct: true })
+  const before = events().length
+  await runtime.submit('澄，看看门廊里的线索。', 'say')
+  expect(selected()).toBe(1)
+  expect(
+    events()
+      .slice(before)
+      .filter(event => event.eventType === 'status.updated'),
+  ).toHaveLength(1)
+})
+
 it.each(['ordinary', 'bound', 'inspect'] as const)(
   'preserves a world operation with an activity namespace during %s',
   async path => {

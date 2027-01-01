@@ -43,6 +43,7 @@ export interface CommittedTurn {
 // No pi-ai message is attached to the logical request, the loop or the inspector.
 type ObservedReceipts = (results: readonly WorldJsonObject[], invalidated: boolean, formatError: boolean) => void
 type Transcript = {
+  replayableActions?: Set<string>
   activation?: AbortSignal
   observe?: ObservedReceipts
   scriptedRaw?: boolean
@@ -182,7 +183,7 @@ export function completeTurnTools(
           !call.argumentsError &&
           receipt.status === 'accepted' &&
           ((call.name === 'express' && receipt.kind === 'express' && call.arguments.scope !== 'self') ||
-            ((call.name === 'move' || call.name === 'interact') && receipt.kind === 'world_action'))
+            (turn.replayableActions?.has(call.id) && receipt.kind === 'world_action'))
         )
       })
     )
@@ -192,6 +193,7 @@ export function completeTurnTools(
         args: structuredClone(args) as WorldJsonObject,
       }))
     delete turn.outcome
+    delete turn.replayableActions
   }
   for (const [index, call] of turn.pending.entries()) {
     const receipt = formatError
@@ -266,10 +268,27 @@ export function turnTranscript(
       if (scriptedRaw) state.scriptedRaw = true
       if (observe) state.observe = observe
       if (receiptNow) state.receiptNow = receiptNow
-      if (outcome) state.outcome = outcome
       state.batch = call.toolProtocolMode === 'batch_single'
       state.singleDecision = call.toolProtocolMode === 'native_multi' && call.catalog?.singleDecision === true
       state.pending = message.content.filter(block => block.type === 'toolCall')
+      if (outcome) {
+        state.outcome = outcome
+        state.replayableActions = new Set()
+        for (const tool of state.pending) {
+          const entry = call.catalog?.entries.find(e => e.name === tool.name)
+          if (entry?.kind !== 'world_action') continue
+          // A named tool can carry private authored text. Only retain the selection
+          // itself, and never rewrite a call to drop fields before replaying it.
+          if (entry.name !== entry.actionType) {
+            const args = objectValue(tool.arguments)
+            if (!args || Object.keys(args).some(k => k !== 'choice' && k !== 'arguments')) continue
+            if (args.choice !== undefined && typeof args.choice !== 'number') continue
+            const fields = objectValue(args.arguments)
+            if (args.arguments !== undefined && (!fields || Object.keys(fields).length)) continue
+          }
+          state.replayableActions.add(tool.id)
+        }
+      }
       // Explicit compact menus put the fresh window before the signed steps.
       // In ordinary multi-tool turns retain the current window until settlement.
       if (user && !windowFirst) {
