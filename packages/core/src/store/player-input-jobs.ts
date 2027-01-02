@@ -12,6 +12,7 @@ import {
   type WorldJsonValue,
 } from '@perspectra/sdk/contracts'
 import { openWorldDatabase } from './world-schema.ts'
+import { PACK_UPGRADED_EVENT } from './runtime-events.ts'
 import { rollbackAndThrow, worldJsonText } from './sqlite.ts'
 import { ACTIVE_INPUT_PREDICATE } from './player-input-schema.ts'
 import type { WriterLease } from './writer-lease.ts'
@@ -354,6 +355,41 @@ export class PlayerInputJobs {
         .get(key, key) as { manifest_hash: WorldHash; head_seq: number; event_hash: WorldHash | 'genesis' } | undefined
       if (accepted === undefined)
         this.#fail('BRANCH_DRAINING', address, 'player input branch has no active Manifest or Head')
+      let activeManifestHash = accepted.manifest_hash
+      // 按分支谱系与 fork_seq 截断解析当前生效修订，确保冷升级后的玩家输入绑定最新权威清单。
+      let currentKey: string | null = key
+      let effectiveThrough = accepted.head_seq
+      while (currentKey !== null && effectiveThrough > 0) {
+        const branch = this.#db
+          .prepare('SELECT parent_address_key, fork_seq FROM branches WHERE address_key = ?')
+          .get(currentKey) as { parent_address_key: string | null; fork_seq: number | null } | undefined
+        if (!branch) break
+        const afterSeq = branch.fork_seq ?? 0
+        if (effectiveThrough > afterSeq) {
+          const upgraded = this.#db
+            .prepare(
+              'SELECT data_json FROM events WHERE address_key = ? AND event_type = ? AND seq > ? AND seq <= ? ORDER BY seq DESC LIMIT 1',
+            )
+            .get(currentKey, PACK_UPGRADED_EVENT, afterSeq, effectiveThrough) as { data_json: string } | undefined
+          if (upgraded) {
+            const payload = parseWorldJson(upgraded.data_json)
+            const nextHash =
+              payload !== null && typeof payload === 'object' && !Array.isArray(payload)
+                ? (payload as WorldJsonObject).toManifestHash
+                : undefined
+            if (
+              typeof nextHash !== 'string' ||
+              !this.#db.prepare('SELECT 1 FROM world_manifests WHERE manifest_hash = ?').get(nextHash)
+            )
+              this.#fail('BRANCH_DRAINING', address, 'player input branch active Manifest revision is missing')
+            activeManifestHash = nextHash as WorldHash
+            break
+          }
+        }
+        if (branch.parent_address_key === null) break
+        effectiveThrough = Math.min(effectiveThrough, branch.fork_seq ?? 0)
+        currentKey = branch.parent_address_key
+      }
       const queue = scanPlayerInputs(this.#db, key)
       // Only the FIFO head can have crossed from validated into the Inbox. Its slot is already counted.
       const rounds = this.#db
@@ -379,7 +415,7 @@ export class PlayerInputJobs {
         principalId,
         input,
         inputHash,
-        acceptedManifestHash: accepted.manifest_hash,
+        acceptedManifestHash: activeManifestHash,
         acceptedHeadSeq: accepted.head_seq,
         acceptedHeadHash: accepted.event_hash,
         status: 'received',
