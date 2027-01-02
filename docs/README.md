@@ -5,7 +5,7 @@
 | 我想了解 | 入口 |
 | --- | --- |
 | 从游玩、制作世界到扩展引擎，一项功能怎样落地 | [玩家、创作者和开发者眼中的 Perspectra](current/engine-map.md) |
-| 产品愿景：最终想做什么游戏 | [Perspectra 项目愿景与核心设计理念](current/vision.md) |
+| 项目定位、核心设计理念与愿景 | [Perspectra README](../README.md) |
 | 当前阶段、P0/P1 边界与开发约束 | [AGENTS.md](../AGENTS.md) |
 | 普通玩家开始试玩 | [玩家指南](current/guides/player-playtest.md)、[门廊便笺公开示例](../examples/public-world/README.md) |
 | 整包创作工作台与全部操作指南 | [Perspectra Studio 工作台](current/guides/world-workbench.md)、[操作指南总表](current/guides/README.md) |

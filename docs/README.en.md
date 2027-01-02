@@ -5,9 +5,8 @@
 | What you want to know | Where to start |
 | --- | --- |
 | How Perspectra works across player, creator, and developer views | [Engine map](current/engine-map.md) (Chinese) |
-| The game platform Perspectra aims to become | [Product vision and core design principles](current/vision.en.md) |
+| Core design principles, capabilities & vision | [English project README](../README.en.md) |
 | Current stage, P0/P1 boundaries & dev rules | [AGENTS.md](../AGENTS.md) (Chinese) |
-| Main project overview and getting started | [English project README](../README.en.md) |
 | Start playtesting with the bundled starter pack | [Player playtest guide](current/guides/player-playtest.md), [Porch Note starter pack](../examples/public-world/README.md) (Chinese) |
 | Author world packs in Perspectra Studio & all guides | [World workbench](current/guides/world-workbench.md), [Creator guides](current/guides/README.md) (Chinese) |
 | Shared state, unified operations & registry-driven plugins | [Shared state](current/guides/shared-state.md), [Unified operations](current/guides/unified-operations.md), [Registry authoring](current/guides/registry-authoring.md) (Chinese) |
@@ -21,4 +20,4 @@ No up-to-date prebuilt package is currently published—please run from source o
 
 `current/` holds active guides, architecture, and contracts; `experiments/` holds experimental evidence; `archive/`, `adr/`, `spec/`, and `superpowers/` keep historical work and snapshots (read-only by default; not current constraints).
 
-**Language coverage:** the README, product vision, historical status snapshot, and this index are in English. Detailed implementation and creator guides are mainly in Chinese.
+**Language coverage:** the README, historical status snapshot, and this index are in English. Detailed implementation and creator guides are mainly in Chinese.
